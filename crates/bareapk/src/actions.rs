@@ -51,6 +51,19 @@ impl Action {
     }
 }
 
+/// Everything that a client can send, with JSON schemas: the options of a start and all actions.
+pub fn describe() -> Value {
+    let actions = ACTIONS.iter().map(|action| {
+        json!({
+            "name": action.name,
+            "description": action.description,
+            "read_only": action.read_only,
+            "arguments": action.schema(),
+        })
+    });
+    json!({ "start": schema::<crate::server::StartApp>(), "actions": actions.collect::<Vec<_>>() })
+}
+
 /// All actions.
 pub fn all() -> &'static [Action] {
     ACTIONS
@@ -106,31 +119,13 @@ fn to_json(value: impl serde::Serialize) -> Result<Output> {
 #[serde(deny_unknown_fields)]
 struct Nothing {}
 
-/// A place on the screen: a view, or a point.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Target {
-    /// The view: `text=Save`, `id=toolbar & class=ImageButton`, `text~=save` (part of the text), `desc=`, `hint=`.
-    selector: Option<String>,
-    /// Pixels from the left edge, when there is no selector.
-    x: Option<f32>,
-    /// Pixels from the top edge, when there is no selector.
-    y: Option<f32>,
-    /// How long to wait for the view, in milliseconds.
-    #[serde(default = "five_seconds")]
-    timeout_ms: u64,
-}
-
-impl Target {
-    fn point(&self, app: &App) -> Result<(f32, f32)> {
-        match (&self.selector, self.x, self.y) {
-            (Some(selector), None, None) => {
-                Ok(app.wait_for(selector, Duration::from_millis(self.timeout_ms))?.bounds.center())
-            }
-            (None, Some(x), Some(y)) => Ok((x, y)),
-            _ => Err(Failure::new(FailureKind::InvalidRequest, "give a selector, or x and y")),
-        }
-    }
+struct Point {
+    /// Pixels from the left edge.
+    x: f32,
+    /// Pixels from the top edge.
+    y: f32,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -150,9 +145,9 @@ struct Pinch {
     /// Middle between the fingers, `[x, y]` in pixels.
     center: (f32, f32),
     /// Distance of the fingers at the start, in pixels.
-    start: f32,
+    start_distance: f32,
     /// Distance at the end. A larger one zooms in.
-    end: f32,
+    end_distance: f32,
     #[serde(default = "three_hundred")]
     duration_ms: u64,
 }
@@ -197,6 +192,7 @@ struct Find {
 struct WaitFor {
     /// `text=Save`, `id=toolbar & class=ImageButton`, `text~=save` (part of the text), `desc=`, `hint=`.
     selector: String,
+    /// How long to wait for the view, in milliseconds.
     #[serde(default = "five_seconds")]
     timeout_ms: u64,
 }
@@ -481,13 +477,15 @@ const ACTIONS: &[Action] = &[
             app.wait_for_idle(Duration::from_millis(input.quiet_ms), Duration::from_millis(input.timeout_ms)),
         )
     }),
-    action!("tap", false, "Taps a view or a point.", Target, |app, input| {
-        let (x, y) = input.point(app)?;
-        done(app.tap(x, y))
+    action!("tap", false, "Taps a view. Waits for it when it is not there yet.", WaitFor, |app, input| done(
+        app.wait_for(&input.selector, Duration::from_millis(input.timeout_ms))?.tap()
+    )),
+    action!("tap_at", false, "Taps a point.", Point, |app, input| done(app.tap(input.x, input.y))),
+    action!("long_press", false, "Holds a finger on a view.", WaitFor, |app, input| {
+        done(app.wait_for(&input.selector, Duration::from_millis(input.timeout_ms))?.long_press())
     }),
-    action!("long_press", false, "Holds a finger on a view or a point.", Target, |app, input| {
-        let (x, y) = input.point(app)?;
-        done(app.long_press(x, y))
+    action!("long_press_at", false, "Holds a finger on a point.", Point, |app, input| {
+        done(app.long_press(input.x, input.y))
     }),
     action!(
         "swipe",
@@ -497,7 +495,12 @@ const ACTIONS: &[Action] = &[
         |app, input| { done(app.swipe(input.from, input.to, Duration::from_millis(input.duration_ms))) }
     ),
     action!("pinch", false, "Moves two fingers apart or together.", Pinch, |app, input| {
-        done(app.pinch(input.center, input.start, input.end, Duration::from_millis(input.duration_ms)))
+        done(app.pinch(
+            input.center,
+            input.start_distance,
+            input.end_distance,
+            Duration::from_millis(input.duration_ms),
+        ))
     }),
     action!("scroll", false, "Turns the mouse wheel at a point.", Scroll, |app, input| {
         order(app, Request::Scroll { x: input.x, y: input.y, dx: input.dx, dy: input.dy })
@@ -508,13 +511,11 @@ const ACTIONS: &[Action] = &[
         false,
         "Types text into the view that has the focus, or into the view of a selector.",
         TypeText,
-        |app, input| {
-            match input.selector {
-                Some(selector) => done(
-                    app.wait_for(&selector, Duration::from_millis(five_seconds()))?.type_text(input.text),
-                ),
-                None => done(app.type_text(input.text)),
+        |app, input| match input.selector {
+            Some(selector) => {
+                done(app.wait_for(&selector, Duration::from_millis(five_seconds()))?.type_text(input.text))
             }
+            None => done(app.type_text(input.text)),
         }
     ),
     action!("open_url", false, "Opens a web address or a deep link in the app.", Url, |app, input| done(
@@ -605,6 +606,16 @@ const ACTIONS: &[Action] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Clients in seven languages depend on these names.
+    #[test]
+    fn no_action_is_lost() {
+        let names: Vec<_> = all().iter().map(|action| action.name).collect();
+        let expected = "info stats screenshot view_tree find wait_for wait_for_idle tap tap_at long_press long_press_at swipe pinch scroll \
+            press_key type_text open_url send_intent rotate resize set_theme set_locale set_network set_location set_battery \
+            set_permission get_clipboard set_clipboard notifications logs shell pause resume";
+        assert_eq!(names, expected.split_whitespace().collect::<Vec<_>>());
+    }
 
     #[test]
     fn schemas_describe_objects_and_names_are_unique() {

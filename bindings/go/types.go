@@ -1,0 +1,114 @@
+package bareapk
+
+// Point is a place on the screen: pixels from the left and from the top.
+type Point [2]float64
+
+// Bounds is a rectangle in pixels of the screen.
+type Bounds struct {
+	Left   int `json:"left"`
+	Top    int `json:"top"`
+	Right  int `json:"right"`
+	Bottom int `json:"bottom"`
+}
+
+// View is a view on the screen.
+type View struct {
+	Class       string `json:"class"`
+	ID          string `json:"id"`
+	Text        string `json:"text"`
+	Hint        string `json:"hint"`
+	Description string `json:"description"`
+	Bounds      Bounds `json:"bounds"`
+	Clickable   bool   `json:"clickable"`
+	Focusable   bool   `json:"focusable"`
+	Focused     bool   `json:"focused"`
+	Enabled     bool   `json:"enabled"`
+	Checkable   bool   `json:"checkable"`
+	Checked     bool   `json:"checked"`
+	Selected    bool   `json:"selected"`
+	Scrollable  bool   `json:"scrollable"`
+	Editable    bool   `json:"editable"`
+	Password    bool   `json:"password"`
+	Children    []View `json:"children"`
+}
+
+// Info is the state of an app.
+type Info struct {
+	Package     string `json:"package"`
+	Label       string `json:"label"`
+	VersionName string `json:"version_name"`
+	VersionCode int64  `json:"version_code"`
+	Activity    string `json:"activity"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	Density     int    `json:"density"`
+	Orientation string `json:"orientation"`
+	Paused      bool   `json:"paused"`
+	ABI         string `json:"abi"`
+	APILevel    int    `json:"api_level"`
+}
+
+// Stats is what an app uses.
+type Stats struct {
+	MemoryBytes   uint64 `json:"memory_bytes"`
+	JavaHeapBytes uint64 `json:"java_heap_bytes"`
+	CPUMillis     uint64 `json:"cpu_ms"`
+	UptimeMillis  uint64 `json:"uptime_ms"`
+	Frames        uint64 `json:"frames"`
+	JankyFrames   uint64 `json:"janky_frames"`
+	Threads       int    `json:"threads"`
+}
+
+// Notification is a notification of an app.
+type Notification struct {
+	ID      int    `json:"id"`
+	Tag     string `json:"tag"`
+	Channel string `json:"channel"`
+	Title   string `json:"title"`
+	Text    string `json:"text"`
+}
+
+// LogLine is a line of the log.
+type LogLine struct {
+	TimeMillis uint64 `json:"time_ms"`
+	Level      string `json:"level"`
+	Tag        string `json:"tag"`
+	Message    string `json:"message"`
+	Thread     int    `json:"thread"`
+}
+
+// ShellResult is the exit code and the output of a shell command.
+type ShellResult struct {
+	Code   int    `json:"code"`
+	Output string `json:"output"`
+}
+
+// Event is something that happened in an app. Kind says which of the other fields have a value:
+// started (Package), first_frame (AfterMillis), activity (Name), log (Level, Tag, Message), toast (Text),
+// notifications (Count), open_url (URL), resized (Width, Height), not_responding (Trace) and
+// ended (Reason, with Code or Trace).
+type Event struct {
+	Kind        string `json:"event"`
+	Package     string `json:"package"`
+	Name        string `json:"name"`
+	AfterMillis uint64 `json:"after_ms"`
+	Level       string `json:"level"`
+	Tag         string `json:"tag"`
+	Message     string `json:"message"`
+	Text        string `json:"text"`
+	Count       int    `json:"count"`
+	URL         string `json:"url"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	Reason      string `json:"reason"`
+	Code        int    `json:"code"`
+	Trace       string `json:"trace"`
+}
+
+type picture struct {
+	PNG []byte `json:"png"`
+}
+
+type clipboard struct {
+	Text string `json:"text"`
+}

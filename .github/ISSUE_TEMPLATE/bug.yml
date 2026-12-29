@@ -1,0 +1,12 @@
+name: Something else is wrong
+description: The command line, a language package, the API or the documentation
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: What happens, and what should happen }
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes: { label: Your system and `bareapk --version` }
+    validations: { required: true }

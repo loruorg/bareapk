@@ -195,9 +195,18 @@ dependencies = [
 name = "bareapk-apk"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
+ "dsa",
  "memmap2",
  "miniz_oxide 0.9.1",
+ "p256",
+ "p384",
+ "p521",
+ "rsa",
+ "sha1 0.11.0",
+ "sha2",
+ "spki",
 ]
 
 [[package]]
@@ -215,6 +224,15 @@ name = "bareapk-dex"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "bareapk-ffi"
+version = "0.1.0"
+dependencies = [
+ "bareapk",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -648,6 +666,24 @@ dependencies = [
  "option-ext",
  "redox_users",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "dsa"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c8573b60d07b5b5cecadc1f978c9b71d5504151e703cbb0439ee4ad301338f3"
+dependencies = [
+ "crypto-bigint",
+ "crypto-common 0.2.2",
+ "crypto-primes",
+ "der",
+ "digest 0.11.3",
+ "pkcs8",
+ "rfc6979",
+ "sha2",
+ "signature",
+ "zeroize",
 ]
 
 [[package]]
@@ -1192,6 +1228,20 @@ dependencies = [
  "ecdsa",
  "elliptic-curve",
  "fiat-crypto",
+ "primefield",
+ "primeorder",
+ "sha2",
+]
+
+[[package]]
+name = "p521"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
+dependencies = [
+ "base16ct",
+ "ecdsa",
+ "elliptic-curve",
  "primefield",
  "primeorder",
  "sha2",
@@ -2243,6 +2293,9 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "zerocopy"

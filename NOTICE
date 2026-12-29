@@ -7,3 +7,12 @@ Parts that come from it are listed below.
 
 Android is a trademark of Google LLC. BareAPK is an independent project and has
 no connection with Google.
+
+From frameworks/base, android-14.0.0_r1 (Copyright 2005-2023 The Android Open Source Project):
+
+- crates/bareapk-apk/src/res/config: which resources fit a device and which one is better, from
+  libs/androidfw/ResourceTypes.cpp and LocaleData.cpp. The tables of locales are from LocaleDataTables.cpp,
+  which holds data of Unicode CLDR (Copyright 1991-2023 Unicode, Inc., Unicode License v3).
+- crates/bareapk-apk/src/res/manager.rs, dynamic.rs, theme.rs: the rules of AssetManager2, DynamicRefTable, Theme and
+  AttributeResolution in libs/androidfw.
+- crates/bareapk-apk/src/manifest/attr.rs: resource IDs of core/res/res/values/public-final.xml.

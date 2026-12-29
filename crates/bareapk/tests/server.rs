@@ -84,7 +84,7 @@ fn an_app_from_start_to_stop() {
         server.json("POST", &format!("{path}/tap"), json!({ "selector": "id=count" })),
         (200, json!({ "ok": true }))
     );
-    assert_eq!(server.json("POST", &format!("{path}/tap"), json!({ "x": 100, "y": 400 })).0, 200);
+    assert_eq!(server.json("POST", &format!("{path}/tap_at"), json!({ "x": 100, "y": 400 })).0, 200);
     let found = server.json("POST", &format!("{path}/find"), json!({ "selector": "class=Button" })).1;
     assert_eq!(found[0]["text"], "Taps: 2");
     let (status, png) = server.call("POST", &format!("{path}/screenshot"), Value::Null);
@@ -130,11 +130,9 @@ fn tools_for_ai_clients() {
     );
     let tools = ask("tools/list", json!({}))["result"]["tools"].take();
     assert!(
-        tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == "tap" && tool["inputSchema"]["required"][0] == "app")
+        tools.as_array().unwrap().iter().any(
+            |tool| tool["name"] == "tap" && tool["inputSchema"]["required"] == json!(["selector", "app"])
+        )
     );
     let started = server.tool("start_app", json!({ "apk": server.apk() }));
     let started: Value = serde_json::from_str(started["content"][0]["text"].as_str().unwrap()).unwrap();
