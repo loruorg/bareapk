@@ -40,13 +40,10 @@ icu_locale = "2.2"
 icu_normalizer = "2.2"
 icu_properties = "2.4"
 kurbo = "0.13"
-libc = "0.2"
-linesweeper = "0.5"
-memmap2 = "0.9"
 libc = "0.2.180"
-libm = "0.2.15"
 linesweeper = "0.5"
 memmap2 = "0.9.9"
+libm = "0.2.15"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
