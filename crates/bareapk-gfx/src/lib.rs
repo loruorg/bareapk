@@ -1,1 +1,20 @@
 //! 2D drawing, text layout and picture files for BareAPK, in pure Rust.
+//!
+//! - [`path`]: paths, strokes, effects, set operations, regions
+//! - [`shader`]: gradients, bitmaps and programs in Android's shading language
+//! - [`color`]: colour spaces and colour filters
+//! - [`raster`]: coverage, blend modes, pixel formats
+
+// `max(0).min(1)` turns a value that is not a number into zero, `clamp` would keep it.
+#![allow(clippy::manual_clamp)]
+// Loops over several arrays with one index are what the compiler turns into vector code.
+#![allow(clippy::needless_range_loop)]
+
+pub mod bitmap;
+pub mod canvas;
+pub mod color;
+pub mod filter;
+pub mod geom;
+pub mod path;
+pub mod raster;
+pub mod shader;

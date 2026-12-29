@@ -1,0 +1,220 @@
+//! Trees of nodes: what they draw and what a change damages.
+
+use std::sync::Arc;
+
+use super::*;
+use crate::bitmap::{Bitmap, ImageInfo};
+use crate::color::Color;
+use crate::filter::ImageFilter;
+use crate::geom::{IRect, Matrix, Rect, pt};
+use crate::path::Path;
+use crate::shader::TileMode;
+
+const RED: Color = Color::new(1.0, 0.0, 0.0, 1.0);
+const GREEN: Color = Color::new(0.0, 1.0, 0.0, 1.0);
+const BLUE: Color = Color::new(0.0, 0.0, 1.0, 1.0);
+
+fn fill(c: Color) -> Arc<Paint> {
+    Arc::new(Paint::fill(c))
+}
+
+/// A node at a place whose content is made by `f`.
+fn node(r: [i32; 4], f: impl FnOnce(&mut Recorder)) -> Arc<Node> {
+    let n = Node::new("test");
+    n.update(|p| [p.left, p.top, p.right, p.bottom] = r);
+    let mut rec = Recorder::new(r[2] - r[0], r[3] - r[1]);
+    f(&mut rec);
+    n.set_list(Some(rec.finish()));
+    n
+}
+
+fn block(r: [i32; 4], c: Color) -> Arc<Node> {
+    node(r, |rec| rec.push(Op::Rect(Rect::new(0.0, 0.0, 1000.0, 1000.0), fill(c))))
+}
+
+fn frame(root: &Arc<Node>) -> (Bitmap, IRect) {
+    let b = Bitmap::new(ImageInfo::rgba(100, 100)).unwrap();
+    b.erase(Color::WHITE);
+    let damage = root.sync(0).pixels(IRect::new(0, 0, 100, 100));
+    Surface::new(&b).draw(|c| root.draw(c));
+    (b, damage)
+}
+
+fn at(b: &Bitmap, x: u32, y: u32) -> u32 {
+    b.pixel(x, y).unwrap().to_argb()
+}
+
+#[test]
+fn properties_place_and_cut_the_content() {
+    let child = block([10, 20, 40, 60], RED);
+    let root = node([0, 0, 100, 100], |rec| {
+        rec.translate(5.0, 0.0);
+        rec.push(Op::Node(child.clone()));
+    });
+    let (b, damage) = frame(&root);
+    assert_eq!(damage, IRect::new(0, 0, 100, 100));
+    assert_eq!(
+        (at(&b, 15, 20), at(&b, 14, 20), at(&b, 44, 59), at(&b, 45, 59)),
+        (0xffff0000, 0xffffffff, 0xffff0000, 0xffffffff)
+    );
+    assert!(root.sync(0).damage.is_empty());
+    child.update(|p| {
+        p.translation[0] = 10.0;
+        p.alpha = 0.5;
+    });
+    let (b, damage) = frame(&root);
+    assert_eq!(damage, IRect::new(15, 20, 55, 60));
+    assert_eq!((at(&b, 20, 30), at(&b, 30, 30)), (0xffffffff, 0xffff7f7f));
+    child.update(|p| {
+        p.alpha = 1.0;
+        p.translation[0] = 0.0;
+        p.scale = [0.5, 0.5];
+    });
+    let (b, _) = frame(&root);
+    assert_eq!((at(&b, 21, 30), at(&b, 23, 31), at(&b, 23, 29)), (0xffffffff, 0xffff0000, 0xffffffff));
+    child.update(|p| {
+        p.scale = [1.0; 2];
+        p.clip_to_outline = true;
+        p.outline = Outline::Round { rect: Rect::new(0.0, 0.0, 30.0, 40.0), radius: 15.0, alpha: 1.0 };
+    });
+    let (b, _) = frame(&root);
+    assert_eq!((at(&b, 16, 21), at(&b, 30, 40)), (0xffffffff, 0xffff0000));
+    child.update(|p| p.reveal = Some((15.0, 20.0, 5.0)));
+    let (b, _) = frame(&root);
+    assert_eq!((at(&b, 30, 40), at(&b, 30, 50)), (0xffff0000, 0xffffffff));
+}
+
+#[test]
+fn heights_decide_the_order_and_cast_shadows() {
+    let (low, high) = (block([10, 10, 50, 50], RED), block([30, 30, 70, 70], BLUE));
+    for (n, z) in [(&low, 8.0), (&high, 4.0)] {
+        n.update(|p| {
+            p.elevation = z;
+            p.outline = Outline::Round { rect: Rect::new(0.0, 0.0, 40.0, 40.0), radius: 0.0, alpha: 1.0 };
+        });
+    }
+    let root = node([0, 0, 100, 100], |rec| {
+        rec.push(Op::ZOrder(true));
+        rec.push(Op::Node(low.clone()));
+        rec.push(Op::Node(high.clone()));
+        rec.push(Op::ZOrder(false));
+        rec.push(Op::Rect(Rect::new(90.0, 90.0, 95.0, 95.0), fill(GREEN)));
+    });
+    let (b, _) = frame(&root);
+    assert_eq!((at(&b, 40, 40), at(&b, 60, 60), at(&b, 92, 92)), (0xffff0000, 0xff0000ff, 0xff00ff00));
+    let shade = b.pixel(60, 71).unwrap();
+    assert!(shade.r < 0.98 && shade.r > 0.5, "{shade:?}");
+    low.update(|p| p.elevation = 0.0);
+    let (b, damage) = frame(&root);
+    assert_eq!(at(&b, 40, 40), 0xff0000ff);
+    assert!(damage.contains(&IRect::new(5, 5, 55, 55)));
+}
+
+#[test]
+fn layers_keep_their_picture() {
+    let inner = block([0, 0, 10, 10], RED);
+    let layer = node([20, 20, 60, 60], |rec| {
+        rec.push(Op::Color(GREEN, crate::raster::BlendMode::SrcOver));
+        rec.push(Op::Node(inner.clone()));
+    });
+    layer.update(|p| {
+        p.layer = LayerType::Hardware;
+        p.layer_paint.alpha = 0.5;
+    });
+    let root = node([0, 0, 100, 100], |rec| rec.push(Op::Node(layer.clone())));
+    let (b, _) = frame(&root);
+    assert_eq!((at(&b, 25, 25), at(&b, 50, 50), at(&b, 60, 60)), (0xffff7f7f, 0xff7fff7f, 0xffffffff));
+    inner.update(|p| p.translation[0] = 5.0);
+    let (b, damage) = frame(&root);
+    assert_eq!(damage, IRect::new(20, 20, 35, 30));
+    assert_eq!((at(&b, 22, 25), at(&b, 33, 25)), (0xff7fff7f, 0xffff7f7f));
+}
+
+#[test]
+fn effects_see_the_whole_node() {
+    let n = block([20, 20, 60, 60], RED);
+    n.update(|p| {
+        p.clip_to_bounds = false;
+        let blur = ImageFilter::Blur { sigma_x: 3.0, sigma_y: 3.0, edge: TileMode::Decal, input: None };
+        p.effect = Some(Arc::new(blur));
+    });
+    let root = node([0, 0, 100, 100], |rec| rec.push(Op::Node(n.clone())));
+    let (b, _) = frame(&root);
+    let edge = b.pixel(19, 40).unwrap();
+    assert!(edge.g > 0.3 && edge.g < 0.8, "{edge:?}");
+    assert_eq!(at(&b, 40, 40), 0xffff0000);
+    n.update(|p| {
+        p.effect = None;
+        p.clip_to_bounds = true;
+        p.stretch = Stretch { x: 0.0, y: 0.5, max: (0.0, 20.0) };
+    });
+    n.set_list(Some({
+        let mut rec = Recorder::new(40, 40);
+        rec.push(Op::Rect(Rect::new(0.0, 0.0, 40.0, 10.0), fill(BLUE)));
+        rec.push(Op::Rect(Rect::new(0.0, 10.0, 40.0, 40.0), fill(GREEN)));
+        rec.finish()
+    }));
+    let (b, _) = frame(&root);
+    assert_eq!((at(&b, 40, 21), at(&b, 40, 34), at(&b, 40, 45)), (0xff0000ff, 0xff0000ff, 0xff00ff00));
+}
+
+#[test]
+fn projected_nodes_lie_on_the_receiver() {
+    let ripple = node([-20, -20, 30, 30], |rec| {
+        rec.push(Op::Circle(pt(25.0, 25.0), 25.0, fill(BLUE)));
+    });
+    ripple.update(|p| {
+        p.project_backwards = true;
+        p.clip_to_bounds = false;
+    });
+    let button = node([40, 40, 50, 50], |rec| {
+        rec.push(Op::Node(ripple.clone()));
+        rec.push(Op::Rect(Rect::new(0.0, 0.0, 4.0, 4.0), fill(RED)));
+    });
+    let background = block([0, 0, 100, 100], GREEN);
+    background.update(|p| p.projection_receiver = true);
+    let root = node([0, 0, 100, 100], |rec| {
+        rec.push(Op::Node(background.clone()));
+        rec.push(Op::Node(button.clone()));
+    });
+    let (b, _) = frame(&root);
+    assert_eq!((at(&b, 42, 42), at(&b, 30, 45), at(&b, 5, 5)), (0xffff0000, 0xff0000ff, 0xff00ff00));
+    ripple.update(|p| p.translation[0] = 1.0);
+    let (_, damage) = frame(&root);
+    assert!(damage.contains(&IRect::new(20, 20, 70, 70)), "{damage:?}");
+}
+
+#[test]
+fn turned_nodes_have_the_right_place() {
+    let n = block([20, 20, 60, 40], RED);
+    n.update(|p| p.rotation = 90.0);
+    let root = node([0, 0, 100, 100], |rec| rec.push(Op::Node(n.clone())));
+    let (b, _) = frame(&root);
+    assert_eq!((at(&b, 40, 12), at(&b, 25, 30)), (0xffff0000, 0xffffffff));
+    n.update(|p| {
+        p.rotation = 0.0;
+        p.rotation_y = 60.0;
+    });
+    let m = n.read(|p| p.matrix());
+    assert!(m.has_perspective());
+    let mid = m.map_point(pt(20.0, 10.0));
+    assert!((mid - pt(40.0, 30.0)).length() < 1e-3);
+}
+
+#[test]
+fn a_recorder_knows_its_state() {
+    let mut r = Recorder::new(100, 50);
+    r.push(Op::Save);
+    r.push(Op::Concat(Matrix::scale(2.0, 2.0)));
+    r.push(Op::ClipRect(Rect::new(0.0, 0.0, 10.0, 10.0), false));
+    assert_eq!(r.local_clip(), Rect::new(0.0, 0.0, 10.0, 10.0));
+    assert!(r.quick_reject(&Rect::new(11.0, 0.0, 12.0, 5.0)));
+    r.push(Op::ClipPath(Arc::new(Path::from_rect(Rect::new(20.0, 0.0, 30.0, 10.0))), false));
+    assert!(r.clip_is_empty());
+    r.push(Op::Restore);
+    assert_eq!((r.save_count(), r.local_clip()), (1, Rect::new(0.0, 0.0, 100.0, 50.0)));
+    r.push(Op::Restore);
+    let list = r.finish();
+    assert_eq!(list.ops().len(), 5);
+    assert_eq!(r.save_count(), 1);
+}
