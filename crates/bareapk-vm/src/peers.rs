@@ -68,7 +68,7 @@ impl Peers {
         let index = free.0.pop().unwrap_or_else(|| {
             let i = free.1;
             assert!((i as usize) < CHUNK * CHUNKS, "more than two million native objects are alive");
-            if i as usize % CHUNK == 0 {
+            if (i as usize).is_multiple_of(CHUNK) {
                 let new =
                     || Entry { state: AtomicU64::new(1 << 32 | DEAD | EMPTY), value: UnsafeCell::new(None) };
                 let chunk: Box<Chunk> = Box::new(std::array::from_fn(|_| new()));

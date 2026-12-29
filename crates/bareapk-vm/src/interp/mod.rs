@@ -5,6 +5,7 @@ pub(crate) mod frame;
 pub(crate) mod handles;
 mod slow;
 mod unwind;
+mod varhandles;
 
 use std::cell::Cell;
 use std::sync::atomic::Ordering::*;
@@ -79,7 +80,7 @@ pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
     // The result of the last call, or the exception that a handler gets.
     let mut ret: u64 = 0;
 
-    // SAFETY, for the whole loop: `Code::check` has made sure that `pc` stays on instructions of the method, that all
+    // SAFETY: this holds for the whole loop. `Code::check` has made sure that `pc` stays on instructions of the method, that all
     // register operands are in the frame, and that all indexes are in their tables. References come from the heap, whose
     // objects start with their class. Fields and elements are accessed by the places that the linker gave them.
     unsafe {

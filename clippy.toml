@@ -1,0 +1,2 @@
+# Native methods have the arguments that Java gives them.
+too-many-arguments-threshold = 16

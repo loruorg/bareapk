@@ -1,0 +1,378 @@
+//! Signals of the host.
+
+use std::cell::Cell;
+use std::sync::OnceLock;
+
+use super::{Fault, Kind};
+
+/// The registers of a thread at a fault. They can be changed.
+pub struct Context<'a> {
+    raw: &'a mut libc::ucontext_t,
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "linux", target_os = "android")))]
+impl Context<'_> {
+    pub fn pc(&self) -> u64 {
+        self.raw.uc_mcontext.pc
+    }
+
+    pub fn set_pc(&mut self, v: u64) {
+        self.raw.uc_mcontext.pc = v;
+    }
+
+    /// `x0` to `x30`, and the stack pointer as 31.
+    pub fn register(&self, i: usize) -> u64 {
+        if i == 31 { self.raw.uc_mcontext.sp } else { self.raw.uc_mcontext.regs[i] }
+    }
+
+    pub fn set_register(&mut self, i: usize, v: u64) {
+        if i == 31 { self.raw.uc_mcontext.sp = v } else { self.raw.uc_mcontext.regs[i] = v }
+    }
+
+    /// Condition flags in bits 28 to 31.
+    pub fn flags(&self) -> u64 {
+        self.raw.uc_mcontext.pstate
+    }
+
+    /// The start of the vector registers, or null.
+    pub fn vectors(&self) -> *const u128 {
+        // The records behind the registers begin with a number and a size. The vectors have this number.
+        const FPSIMD: u32 = 0x4650_8001;
+        let base = (&raw const self.raw.uc_mcontext).cast::<u8>();
+        let start = size_of_val(&self.raw.uc_mcontext) - 4096;
+        // SAFETY: the kernel writes a list of records into the last 4096 bytes and ends it with a zero.
+        unsafe {
+            let mut at = base.add(start);
+            loop {
+                let (magic, size) = (at.cast::<u32>().read(), at.cast::<u32>().add(1).read());
+                if magic == FPSIMD {
+                    return at.add(16).cast();
+                }
+                if magic == 0 || size == 0 {
+                    return std::ptr::null();
+                }
+                at = at.add(size as usize);
+            }
+        }
+    }
+
+    pub fn set_argument(&mut self, v: u64) {
+        self.set_register(0, v);
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+impl Context<'_> {
+    fn state(&self) -> &libc::__darwin_arm_thread_state64 {
+        // SAFETY: the system passes a pointer to the registers with every signal.
+        unsafe { &(*self.raw.uc_mcontext).__ss }
+    }
+
+    fn state_mut(&mut self) -> &mut libc::__darwin_arm_thread_state64 {
+        // SAFETY: as in `state`.
+        unsafe { &mut (*self.raw.uc_mcontext).__ss }
+    }
+
+    pub fn pc(&self) -> u64 {
+        self.state().__pc
+    }
+
+    pub fn set_pc(&mut self, v: u64) {
+        self.state_mut().__pc = v;
+    }
+
+    /// `x0` to `x30`, and the stack pointer as 31.
+    pub fn register(&self, i: usize) -> u64 {
+        let s = self.state();
+        match i {
+            29 => s.__fp,
+            30 => s.__lr,
+            31 => s.__sp,
+            _ => s.__x[i],
+        }
+    }
+
+    pub fn set_register(&mut self, i: usize, v: u64) {
+        let s = self.state_mut();
+        match i {
+            29 => s.__fp = v,
+            30 => s.__lr = v,
+            31 => s.__sp = v,
+            _ => s.__x[i] = v,
+        }
+    }
+
+    /// Condition flags in bits 28 to 31.
+    pub fn flags(&self) -> u64 {
+        self.state().__cpsr as u64
+    }
+
+    /// The start of the vector registers, or null.
+    pub fn vectors(&self) -> *const u128 {
+        // SAFETY: as in `state`.
+        unsafe { (&raw const (*self.raw.uc_mcontext).__ns.__v).cast() }
+    }
+
+    pub fn set_argument(&mut self, v: u64) {
+        self.set_register(0, v);
+    }
+}
+
+/// Numbers of the x86 registers as instructions have them: rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8 to r15.
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "android")))]
+const ORDER: [i32; 16] = [
+    libc::REG_RAX,
+    libc::REG_RCX,
+    libc::REG_RDX,
+    libc::REG_RBX,
+    libc::REG_RSP,
+    libc::REG_RBP,
+    libc::REG_RSI,
+    libc::REG_RDI,
+    libc::REG_R8,
+    libc::REG_R9,
+    libc::REG_R10,
+    libc::REG_R11,
+    libc::REG_R12,
+    libc::REG_R13,
+    libc::REG_R14,
+    libc::REG_R15,
+];
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "android")))]
+impl Context<'_> {
+    pub fn pc(&self) -> u64 {
+        self.raw.uc_mcontext.gregs[libc::REG_RIP as usize] as u64
+    }
+
+    pub fn set_pc(&mut self, v: u64) {
+        self.raw.uc_mcontext.gregs[libc::REG_RIP as usize] = v as i64;
+    }
+
+    /// Registers in the order of their numbers in instructions.
+    pub fn register(&self, i: usize) -> u64 {
+        self.raw.uc_mcontext.gregs[ORDER[i] as usize] as u64
+    }
+
+    pub fn set_register(&mut self, i: usize, v: u64) {
+        self.raw.uc_mcontext.gregs[ORDER[i] as usize] = v as i64;
+    }
+
+    pub fn flags(&self) -> u64 {
+        self.raw.uc_mcontext.gregs[libc::REG_EFL as usize] as u64
+    }
+
+    /// The start of the XMM registers, or null.
+    pub fn vectors(&self) -> *const u128 {
+        let f = self.raw.uc_mcontext.fpregs;
+        if f.is_null() {
+            return std::ptr::null();
+        }
+        // SAFETY: the kernel stores the floating point state behind this pointer.
+        unsafe { (&raw const (*f)._xmm).cast() }
+    }
+
+    pub fn set_argument(&mut self, v: u64) {
+        self.set_register(7, v);
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_vendor = "apple"))]
+impl Context<'_> {
+    fn slot(&self, i: usize) -> *mut u64 {
+        // SAFETY: the system passes a pointer to the registers with every signal.
+        let s = unsafe { &mut (*self.raw.uc_mcontext).__ss };
+        match i {
+            0 => &mut s.__rax,
+            1 => &mut s.__rcx,
+            2 => &mut s.__rdx,
+            3 => &mut s.__rbx,
+            4 => &mut s.__rsp,
+            5 => &mut s.__rbp,
+            6 => &mut s.__rsi,
+            7 => &mut s.__rdi,
+            8 => &mut s.__r8,
+            9 => &mut s.__r9,
+            10 => &mut s.__r10,
+            11 => &mut s.__r11,
+            12 => &mut s.__r12,
+            13 => &mut s.__r13,
+            14 => &mut s.__r14,
+            15 => &mut s.__r15,
+            16 => &mut s.__rip,
+            _ => &mut s.__rflags,
+        }
+    }
+
+    pub fn pc(&self) -> u64 {
+        self.register(16)
+    }
+
+    pub fn set_pc(&mut self, v: u64) {
+        self.set_register(16, v);
+    }
+
+    /// Registers in the order of their numbers in instructions.
+    pub fn register(&self, i: usize) -> u64 {
+        // SAFETY: `slot` gives a place in the state of this signal.
+        unsafe { *self.slot(i) }
+    }
+
+    pub fn set_register(&mut self, i: usize, v: u64) {
+        // SAFETY: as in `register`.
+        unsafe { *self.slot(i) = v }
+    }
+
+    pub fn flags(&self) -> u64 {
+        self.register(17)
+    }
+
+    /// The start of the XMM registers, or null.
+    pub fn vectors(&self) -> *const u128 {
+        // SAFETY: as in `slot`.
+        unsafe { (&raw const (*self.raw.uc_mcontext).__fs.__fpu_xmm0).cast() }
+    }
+
+    pub fn set_argument(&mut self, v: u64) {
+        self.set_register(7, v);
+    }
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+impl Context<'_> {
+    pub fn pc(&self) -> u64 {
+        0
+    }
+}
+
+const SIGNALS: [i32; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGTRAP];
+static BEFORE: OnceLock<[libc::sigaction; 5]> = OnceLock::new();
+
+extern "C" fn handle(signal: i32, info: *mut libc::siginfo_t, context: *mut std::ffi::c_void) {
+    // SAFETY: the system passes valid pointers. The error number of the interrupted code is kept.
+    unsafe {
+        let saved = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        let mut c = Context { raw: &mut *context.cast() };
+        let code = (*info).si_code;
+        let kind = match signal {
+            // macOS keeps the first 4 GB closed instead of empty.
+            libc::SIGSEGV | libc::SIGBUS
+                if cfg!(target_vendor = "apple") && ((*info).si_addr() as usize) < 1 << 32 =>
+            {
+                Kind::Unmapped
+            }
+            libc::SIGSEGV if code == 2 => Kind::Denied,
+            libc::SIGSEGV => Kind::Unmapped,
+            // macOS reports a page without permission this way.
+            libc::SIGBUS if cfg!(target_vendor = "apple") && code == 2 => Kind::Denied,
+            libc::SIGBUS => Kind::Bus,
+            libc::SIGILL => Kind::Illegal,
+            libc::SIGFPE => Kind::Arithmetic,
+            _ => Kind::Trap,
+        };
+        let fault = Fault { address: (*info).si_addr() as usize, pc: c.pc() as usize, kind };
+        let known = super::dispatch(&mut c, &fault);
+        set_errno(saved);
+        if known {
+            return;
+        }
+        // Somebody else's fault. The old handler gets it when the instruction runs again.
+        let index = SIGNALS.iter().position(|&s| s == signal).unwrap_or(0);
+        match BEFORE.get() {
+            Some(old) => libc::sigaction(signal, &old[index], std::ptr::null_mut()),
+            None => libc::signal(signal, libc::SIG_DFL) as i32,
+        };
+    }
+}
+
+unsafe fn set_errno(value: i32) {
+    // SAFETY: each system gives the address of the thread's own error number.
+    unsafe {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            *libc::__errno_location() = value;
+        }
+        #[cfg(target_vendor = "apple")]
+        {
+            *libc::__error() = value;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+        let _ = value;
+    }
+}
+
+pub fn install() {
+    // SAFETY: the structures are plain data, and the handler has the signature that `SA_SIGINFO` asks for.
+    unsafe {
+        let mut old: [libc::sigaction; 5] = std::mem::zeroed();
+        let mut new: libc::sigaction = std::mem::zeroed();
+        new.sa_sigaction = handle as *const () as usize;
+        // Without `SA_NODEFER` a second fault after a jump out of the handler would end the process.
+        new.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER;
+        libc::sigemptyset(&mut new.sa_mask);
+        for (signal, old) in SIGNALS.iter().zip(&mut old) {
+            libc::sigaction(*signal, std::ptr::null(), old);
+        }
+        let _ = BEFORE.set(old);
+        for signal in SIGNALS {
+            libc::sigaction(signal, &new, std::ptr::null_mut());
+        }
+    }
+}
+
+const STACK: usize = 128 * 1024;
+
+/// The stack for signals of a thread that had none, or a small one.
+struct SignalStack(*mut std::ffi::c_void);
+
+impl Drop for SignalStack {
+    fn drop(&mut self) {
+        // SAFETY: the memory was mapped in `prepare_thread`, and the system no longer uses it after the first call.
+        unsafe {
+            let mut off: libc::stack_t = std::mem::zeroed();
+            off.ss_flags = libc::SS_DISABLE;
+            off.ss_size = STACK;
+            libc::sigaltstack(&off, std::ptr::null_mut());
+            libc::munmap(self.0, STACK);
+        }
+    }
+}
+
+thread_local! {
+    static READY: Cell<bool> = const { Cell::new(false) };
+    static OWN: std::cell::OnceCell<SignalStack> = const { std::cell::OnceCell::new() };
+}
+
+/// Gives the thread a stack for signals, because the guest may fault with its own one used up.
+pub fn prepare_thread() {
+    if READY.replace(true) {
+        return;
+    }
+    // SAFETY: plain calls with structures on this stack. The mapping stays until the thread ends.
+    unsafe {
+        let mut now: libc::stack_t = std::mem::zeroed();
+        libc::sigaltstack(std::ptr::null(), &mut now);
+        if now.ss_flags & libc::SS_DISABLE == 0 && now.ss_size >= STACK {
+            return;
+        }
+        let p = libc::mmap(
+            std::ptr::null_mut(),
+            STACK,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANON,
+            -1,
+            0,
+        );
+        if p == libc::MAP_FAILED {
+            return;
+        }
+        let new = libc::stack_t { ss_sp: p, ss_flags: 0, ss_size: STACK };
+        if libc::sigaltstack(&new, std::ptr::null_mut()) == 0 {
+            OWN.with(|own| {
+                let _ = own.set(SignalStack(p));
+            });
+        } else {
+            libc::munmap(p, STACK);
+        }
+    }
+}

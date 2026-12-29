@@ -1,0 +1,392 @@
+//! Sockets inside the session and to the outside.
+
+mod common;
+
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
+use std::time::{Duration, Instant};
+
+use bareapk_os::abi::*;
+use bareapk_os::{
+    Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, Os, PollFd, Proxy, ProxyKind, SockAddr, UnixAddr,
+};
+use common::{APP, session};
+
+fn inet(a: &str) -> SockAddr {
+    SockAddr::Inet(a.parse().unwrap())
+}
+
+fn port(os: &Os, fd: Fd) -> u16 {
+    match os.getsockname(fd).unwrap() {
+        SockAddr::Inet(a) => a.port(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn error(os: &Os, fd: Fd) -> i32 {
+    i32::from_le_bytes(os.getsockopt(fd, SOL_SOCKET, SO_ERROR).unwrap().try_into().unwrap())
+}
+
+#[test]
+fn unix_pairs() {
+    let s = session();
+    let (a, b) = s.socketpair(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    s.write(a, b"one").unwrap();
+    s.write(a, b"two").unwrap();
+    let mut buf = [0; 16];
+    assert_eq!(s.recvfrom(b, &mut buf, MSG_PEEK).unwrap().0, 6);
+    assert_eq!(s.read(b, &mut buf[..4]).unwrap(), 4);
+    assert_eq!(&buf[..4], b"onet");
+    assert_eq!(s.read(b, &mut buf).unwrap(), 2);
+    assert_eq!(s.recvfrom(b, &mut buf, MSG_DONTWAIT), Err(Errno::EAGAIN));
+    s.shutdown(a, SHUT_WR).unwrap();
+    assert_eq!(s.read(b, &mut buf).unwrap(), 0);
+    assert_eq!(s.write(a, b"x"), Err(Errno::EPIPE));
+    s.write(b, b"back").unwrap();
+    assert_eq!(s.read(a, &mut buf).unwrap(), 4);
+    s.close(b).unwrap();
+    assert_eq!(s.read(a, &mut buf).unwrap(), 0);
+    let (a, b) = s.socketpair(AF_UNIX, SOCK_SEQPACKET, 0).unwrap();
+    s.write(a, b"first").unwrap();
+    s.write(a, b"second").unwrap();
+    assert_eq!(s.read(b, &mut buf).unwrap(), 5);
+    let r = s.recvmsg(b, &mut buf[..3], 0).unwrap();
+    assert_eq!((r.len, r.flags), (3, MSG_TRUNC));
+    let (a, b) = s.socketpair(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    let os = s.os.clone();
+    let t = std::thread::spawn(move || {
+        assert_eq!(os.write(a, &vec![1; 1_000_000]).unwrap(), 1_000_000);
+        os.close(a).unwrap();
+    });
+    let (mut sum, mut big) = (0, vec![0; 70_000]);
+    loop {
+        match s.read(b, &mut big).unwrap() {
+            0 => break,
+            n => sum += n,
+        }
+    }
+    t.join().unwrap();
+    assert_eq!(sum, 1_000_000);
+}
+
+#[test]
+fn descriptors_travel_through_sockets() {
+    let s = session();
+    let (a, b) = s.socketpair(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    s.setsockopt(b, SOL_SOCKET, SO_PASSCRED, &1i32.to_le_bytes()).unwrap();
+    let (r, w) = s.pipe2(0).unwrap();
+    s.sendmsg(a, b"take", 0, None, &[Control::Rights(vec![w])]).unwrap();
+    s.close(w).unwrap();
+    let mut buf = [0; 8];
+    let got = s.recvmsg(b, &mut buf, MSG_CMSG_CLOEXEC).unwrap();
+    assert_eq!(got.len, 4);
+    let [Control::Credentials { pid, .. }, Control::Rights(fds)] = &got.control[..] else {
+        panic!("{got:?}")
+    };
+    assert_eq!(*pid, s.getpid());
+    assert!(s.cloexec(fds[0]).unwrap());
+    s.write(fds[0], b"via").unwrap();
+    assert_eq!(s.read(r, &mut buf).unwrap(), 3);
+    s.close(fds[0]).unwrap();
+    assert_eq!(s.read(r, &mut buf).unwrap(), 0);
+}
+
+#[test]
+fn unix_names() {
+    let s = session();
+    for name in [SockAddr::unix_path(format!("{APP}/sock")), SockAddr::unix_abstract("service")] {
+        let l = s.socket(AF_UNIX, SOCK_STREAM, 0).unwrap();
+        let c = s.socket(AF_UNIX, SOCK_STREAM, 0).unwrap();
+        assert!(matches!(s.connect(c, &name), Err(Errno::ENOENT | Errno::ECONNREFUSED)));
+        s.bind(l, &name).unwrap();
+        assert_eq!(s.connect(c, &name), Err(Errno::ECONNREFUSED));
+        s.listen(l, 5).unwrap();
+        s.connect(c, &name).unwrap();
+        let (n, from) = s.accept(l, SOCK_CLOEXEC).unwrap();
+        assert_eq!(from, SockAddr::Unix(UnixAddr::Unnamed));
+        assert_eq!(s.getpeername(c).unwrap(), name);
+        s.write(c, b"hi").unwrap();
+        let mut buf = [0; 4];
+        assert_eq!(s.read(n, &mut buf).unwrap(), 2);
+        let second = s.socket(AF_UNIX, SOCK_STREAM, 0).unwrap();
+        assert_eq!(s.bind(second, &name), Err(Errno::EADDRINUSE));
+    }
+    assert_eq!(s.lstat(format!("{APP}/sock")).unwrap().mode & S_IFMT, S_IFSOCK);
+    let (a, b) = (s.socket(AF_UNIX, SOCK_DGRAM, 0).unwrap(), s.socket(AF_UNIX, SOCK_DGRAM, 0).unwrap());
+    s.bind(b, &SockAddr::unix_abstract("d")).unwrap();
+    s.bind(a, &SockAddr::unix_abstract("sender")).unwrap();
+    s.sendto(a, b"datagram", 0, Some(&SockAddr::unix_abstract("d"))).unwrap();
+    let mut buf = [0; 16];
+    assert_eq!(s.recvfrom(b, &mut buf, 0).unwrap(), (8, Some(SockAddr::unix_abstract("sender"))));
+}
+
+#[test]
+fn tcp_inside_the_session() {
+    let s = session();
+    let l = s.socket(AF_INET6, SOCK_STREAM, 0).unwrap();
+    s.bind(l, &inet("[::]:8080")).unwrap();
+    s.listen(l, 10).unwrap();
+    // Another session has its own port 8080.
+    let other = session();
+    let l2 = other.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    other.bind(l2, &inet("127.0.0.1:8080")).unwrap();
+    let os = s.os.clone();
+    let server = std::thread::spawn(move || {
+        let (c, from) = os.accept(l, 0).unwrap();
+        let SockAddr::Inet(from) = from else { panic!() };
+        assert!(from.ip().to_canonical().is_loopback());
+        let mut buf = [0; 100];
+        let n = os.read(c, &mut buf).unwrap();
+        os.write(c, &buf[..n].to_ascii_uppercase()).unwrap();
+        os.close(c).unwrap();
+    });
+    let c = s.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP).unwrap();
+    s.connect(c, &inet("127.0.0.1:8080")).unwrap();
+    s.write(c, b"hello").unwrap();
+    let mut buf = [0; 16];
+    assert_eq!(s.recvfrom(c, &mut buf, MSG_WAITALL).unwrap().0, 5);
+    assert_eq!(&buf[..5], b"HELLO");
+    assert_eq!(s.read(c, &mut buf).unwrap(), 0);
+    server.join().unwrap();
+    assert_eq!(s.getpeername(c).unwrap(), inet("127.0.0.1:8080"));
+    let d = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    assert_eq!(s.connect(d, &inet("127.0.0.1:9")), Err(Errno::ECONNREFUSED));
+    assert_eq!(s.connect(d, &inet("[::1]:9")), Err(Errno::EAFNOSUPPORT));
+    assert_eq!(s.bind(d, &inet("127.0.0.1:80")), Err(Errno::EACCES));
+    assert_eq!(s.bind(d, &inet("127.0.0.1:8080")), Err(Errno::EADDRINUSE));
+    assert_eq!(s.bind(d, &inet("8.8.8.8:1234")), Err(Errno::EADDRNOTAVAIL));
+    assert_eq!(s.read(d, &mut buf), Err(Errno::ENOTCONN));
+}
+
+#[test]
+fn time_limits_of_sockets() {
+    let s = session();
+    let (a, _b) = s.socketpair(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    let limit = [0i64.to_le_bytes(), 20_000i64.to_le_bytes()].concat();
+    s.setsockopt(a, SOL_SOCKET, SO_RCVTIMEO, &limit).unwrap();
+    assert_eq!(s.getsockopt(a, SOL_SOCKET, SO_RCVTIMEO).unwrap(), limit);
+    let start = Instant::now();
+    assert_eq!(s.read(a, &mut [0; 4]), Err(Errno::EAGAIN));
+    assert!(start.elapsed() >= Duration::from_millis(20));
+    assert_eq!(s.setsockopt(a, 77, 1, &[0; 4]), Err(Errno::ENOPROTOOPT));
+    s.setsockopt(a, SOL_SOCKET, SO_SNDBUF, &5000i32.to_le_bytes()).unwrap();
+    assert_eq!(s.getsockopt(a, SOL_SOCKET, SO_SNDBUF).unwrap(), 10_000i32.to_le_bytes());
+    assert_eq!(s.getsockopt(a, SOL_SOCKET, SO_TYPE).unwrap(), SOCK_STREAM.to_le_bytes());
+}
+
+#[test]
+fn udp_inside_the_session() {
+    let s = session();
+    let a = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+    let b = s.socket(AF_INET6, SOCK_DGRAM, 0).unwrap();
+    s.bind(b, &inet("[::]:0")).unwrap();
+    let to = inet(&format!("127.0.0.1:{}", port(&s, b)));
+    assert_eq!(s.sendto(a, b"ping", 0, Some(&to)).unwrap(), 4);
+    let mut buf = [0; 16];
+    let (n, from) = s.recvfrom(b, &mut buf, 0).unwrap();
+    assert_eq!(n, 4);
+    let from = from.unwrap();
+    assert_eq!(from, inet(&format!("[::ffff:127.0.0.1]:{}", port(&s, a))));
+    s.connect(b, &from).unwrap();
+    s.write(b, b"pong!").unwrap();
+    assert_eq!(s.recvfrom(a, &mut buf[..2], MSG_TRUNC).unwrap().0, 5);
+    assert_eq!(s.sendto(a, b"lost", 0, Some(&inet("127.0.0.1:9"))).unwrap(), 4);
+    assert_eq!(s.write(a, b"x"), Err(Errno::EDESTADDRREQ));
+}
+
+/// An echo server on the real network address of this computer, or `None` without a network.
+fn echo(s: &Os) -> Option<SocketAddr> {
+    let ip: IpAddr = s.interfaces().get(1)?.addresses.first()?.0;
+    let l = TcpListener::bind((ip, 0)).ok()?;
+    let at = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for c in l.incoming().take(3) {
+            let mut c = c.unwrap();
+            std::thread::spawn(move || {
+                let mut buf = [0; 65536];
+                while let Ok(n) = c.read(&mut buf) {
+                    if n == 0 || c.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Some(at)
+}
+
+fn exchange(s: &Os, c: Fd) {
+    let mut buf = [0; 64];
+    s.write(c, b"over the host").unwrap();
+    assert_eq!(s.recvfrom(c, &mut buf[..13], MSG_WAITALL).unwrap().0, 13);
+    assert_eq!(&buf[..13], b"over the host");
+    // Epoll on a host socket: nothing, then something, level by level.
+    let ep = s.epoll_create(0).unwrap();
+    s.epoll_ctl(ep, EPOLL_CTL_ADD, c, EpollEvent { events: POLLIN, data: 5 }).unwrap();
+    let mut out = [EpollEvent::default(); 2];
+    assert_eq!(s.epoll_wait(ep, &mut out, Some(Duration::from_millis(10))).unwrap(), 0);
+    for _ in 0..20 {
+        s.write(c, b"again").unwrap();
+        assert_eq!(s.epoll_wait(ep, &mut out, Some(Duration::from_secs(20))).unwrap(), 1);
+        assert_eq!(out[0], EpollEvent { events: POLLIN, data: 5 });
+        assert_eq!(s.recvfrom(c, &mut buf[..5], MSG_WAITALL).unwrap().0, 5);
+    }
+    s.shutdown(c, SHUT_WR).unwrap();
+    assert_eq!(s.read(c, &mut buf).unwrap(), 0);
+}
+
+#[test]
+fn tcp_through_the_host() {
+    let s = session();
+    let Some(at) = echo(&s) else {
+        eprintln!("SKIPPED: this computer has no network address");
+        return;
+    };
+    let c = s.socket(AF_INET6, SOCK_STREAM, 0).unwrap();
+    s.setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &1i32.to_le_bytes()).unwrap();
+    s.connect(c, &SockAddr::Inet(at)).unwrap();
+    exchange(&s, c);
+    let c = s.socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+    match s.connect(c, &SockAddr::Inet(at)) {
+        Err(Errno::EINPROGRESS) => {
+            let mut p = [PollFd { fd: c, events: POLLOUT as i16, revents: 0 }];
+            assert_eq!(s.poll(&mut p, Some(Duration::from_secs(20))).unwrap(), 1);
+            assert_eq!(error(&s, c), 0);
+        }
+        other => other.unwrap(),
+    }
+    assert_eq!(s.recvfrom(c, &mut [0; 4], 0), Err(Errno::EAGAIN));
+    s.fcntl(c, F_SETFL, 0).unwrap();
+    exchange(&s, c);
+    s.set_network_policy(NetworkPolicy::Off);
+    let c = s.socket(AF_INET6, SOCK_STREAM, 0).unwrap();
+    assert_eq!(s.connect(c, &SockAddr::Inet(at)), Err(Errno::ENETUNREACH));
+    assert_eq!(s.resolve("example.org", AF_UNSPEC), Err(Lookup::NoData));
+    assert_eq!(s.interfaces().len(), 1);
+}
+
+#[test]
+fn udp_through_the_host() {
+    let s = session();
+    let Some(ip) = s.interfaces().get(1).and_then(|i| i.addresses.first().map(|a| a.0)) else {
+        eprintln!("SKIPPED: this computer has no network address");
+        return;
+    };
+    let far = UdpSocket::bind((ip, 0)).unwrap();
+    far.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let to = SockAddr::Inet(far.local_addr().unwrap());
+    let c = s.socket(AF_INET6, SOCK_DGRAM, 0).unwrap();
+    s.sendto(c, b"out", 0, Some(&to)).unwrap();
+    let mut buf = [0; 16];
+    let (n, from) = far.recv_from(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"out");
+    far.send_to(b"answer", from).unwrap();
+    let (n, from) = s.recvfrom(c, &mut buf, 0).unwrap();
+    assert_eq!(&buf[..n], b"answer");
+    let Some(SockAddr::Inet(from)) = from else { panic!() };
+    assert_eq!(from.port(), far.local_addr().unwrap().port());
+    // The same socket still hears the inside.
+    let d = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+    s.sendto(d, b"in", 0, Some(&inet(&format!("127.0.0.1:{}", port(&s, c))))).unwrap();
+    assert_eq!(s.recvfrom(c, &mut buf, 0).unwrap().0, 2);
+}
+
+/// A proxy for one connection that answers by itself as an echo server and returns the name that it was asked for.
+fn proxy(kind: ProxyKind) -> (u16, std::thread::JoinHandle<String>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let t = std::thread::spawn(move || {
+        let (mut c, _) = l.accept().unwrap();
+        let mut read = |n: usize| {
+            let mut b = vec![0; n];
+            c.read_exact(&mut b).unwrap();
+            b
+        };
+        let asked;
+        if kind == ProxyKind::Http {
+            let mut head = vec![];
+            while !head.ends_with(b"\r\n\r\n") {
+                head.extend(read(1));
+            }
+            let head = String::from_utf8(head).unwrap();
+            assert!(head.contains("Proxy-Authorization: Basic dTpw\r\n"), "{head}");
+            asked = head.split(' ').nth(1).unwrap().to_owned();
+            c.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+        } else {
+            assert_eq!(read(4), [5, 2, 0, 2]);
+            c.write_all(&[5, 2]).unwrap();
+            let mut read = |n: usize| {
+                let mut b = vec![0; n];
+                c.read_exact(&mut b).unwrap();
+                b
+            };
+            assert_eq!(read(5), [1, 1, b'u', 1, b'p']);
+            c.write_all(&[1, 0]).unwrap();
+            let mut head = [0; 5];
+            c.read_exact(&mut head).unwrap();
+            assert_eq!(head[..4], [5, 1, 0, 3]);
+            let mut name = vec![0; head[4] as usize + 2];
+            c.read_exact(&mut name).unwrap();
+            let p = u16::from_be_bytes([name[name.len() - 2], name[name.len() - 1]]);
+            asked = format!("{}:{p}", String::from_utf8_lossy(&name[..name.len() - 2]));
+            c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+        }
+        let mut buf = [0; 1024];
+        while let Ok(n) = c.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            c.write_all(&buf[..n]).unwrap();
+        }
+        asked
+    });
+    (port, t)
+}
+
+#[test]
+fn proxies_get_names_and_carry_tcp() {
+    for kind in [ProxyKind::Http, ProxyKind::Socks5] {
+        let s = session();
+        let (port, thread) = proxy(kind);
+        let user = Some(("u".to_owned(), "p".to_owned()));
+        s.set_network_policy(NetworkPolicy::Proxy(Proxy { kind, host: "127.0.0.1".into(), port, user }));
+        let ip = s.resolve("Hidden.Example", AF_UNSPEC).unwrap()[0];
+        assert_eq!(s.resolve("hidden.example.", AF_INET).unwrap()[0], ip);
+        assert_eq!(s.resolve("hidden.example", AF_INET6), Err(Lookup::NoData));
+        let c = s.socket(AF_INET6, SOCK_STREAM, 0).unwrap();
+        s.connect(c, &SockAddr::Inet(SocketAddr::new(ip, 443))).unwrap();
+        let SockAddr::Inet(peer) = s.getpeername(c).unwrap() else { panic!() };
+        assert_eq!((peer.ip().to_canonical(), peer.port()), (ip, 443));
+        exchange(&s, c);
+        s.close(c).unwrap();
+        assert_eq!(thread.join().unwrap(), "hidden.example:443");
+        let u = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+        assert_eq!(s.sendto(u, b"x", 0, Some(&inet("9.9.9.9:53"))), Err(Errno::ENETUNREACH));
+    }
+}
+
+#[test]
+fn a_proxy_that_is_not_there() {
+    let s = session();
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let p = Proxy { kind: ProxyKind::Http, host: "127.0.0.1".into(), port: gone, user: None };
+    s.set_network_policy(NetworkPolicy::Proxy(p));
+    let c = s.socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+    assert_eq!(s.connect(c, &inet("198.18.0.1:80")), Err(Errno::EINPROGRESS));
+    let mut p = [PollFd { fd: c, events: POLLOUT as i16, revents: 0 }];
+    assert_eq!(s.poll(&mut p, Some(Duration::from_secs(20))).unwrap(), 1);
+    assert_ne!(p[0].revents & POLLERR as i16, 0);
+    assert_eq!(error(&s, c), Errno::ECONNREFUSED.raw());
+}
+
+#[test]
+fn closing_ends_a_call_in_another_thread() {
+    let s = session();
+    let l = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.listen(l, 1).unwrap();
+    let os = s.os.clone();
+    let t = std::thread::spawn(move || os.accept(l, 0));
+    std::thread::sleep(Duration::from_millis(20));
+    s.shutdown(l, SHUT_RDWR).unwrap();
+    assert_eq!(t.join().unwrap().unwrap_err(), Errno::EINVAL);
+}

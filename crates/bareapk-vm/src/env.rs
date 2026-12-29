@@ -23,6 +23,9 @@ pub(crate) const STACK_RESERVE: usize = 32 << 10;
 /// Host code called from bytecode needs this much of the host stack at least.
 const NATIVE_RESERVE: usize = 160 << 10;
 
+/// A class, the hash of a name, and whether the field is static.
+type FieldKey = (u32, u64, bool);
+
 /// Entries of the cache for calls through interfaces.
 pub(crate) const CALL_CACHE: usize = 512;
 
@@ -54,7 +57,7 @@ pub struct Env {
     /// The `java.lang.Thread` object.
     pub(crate) peer: Cell<Ref>,
     rooted: RefCell<Vec<*const RefCell<Vec<Ref>>>>,
-    fields: RefCell<Map<(u32, u64, bool), (&'static Field, Box<str>)>>,
+    fields: RefCell<Map<FieldKey, (&'static Field, Box<str>)>>,
     vm: Arc<Vm>,
 }
 

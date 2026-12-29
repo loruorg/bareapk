@@ -72,11 +72,7 @@ impl Loader {
     /// Notes the answer for a name. The first answer stays.
     pub(crate) fn note(&self, class: &'static Class) -> &'static Class {
         let mut classes = self.classes.write().unwrap_or_else(|e| e.into_inner());
-        *classes.entry(class.descriptor).or_insert(class)
-    }
-
-    pub(crate) fn all(&self) -> Vec<&'static Class> {
-        self.classes.read().unwrap_or_else(|e| e.into_inner()).values().copied().collect()
+        classes.entry(class.descriptor).or_insert(class)
     }
 
     pub(crate) fn object(&self, env: &Env) -> Ref {

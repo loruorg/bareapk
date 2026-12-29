@@ -4,7 +4,7 @@ use crate::class::{Class, Method};
 use crate::{Env, Thrown};
 
 macro_rules! known {
-    (classes { $($c:ident = $name:literal,)* } fields { $($f:ident = $of:ident . $field:literal,)* }
+    (classes { $($c:ident = $name:literal,)* } holders { $($h:ident = $holder:literal,)* } fields { $($f:ident = $of:ident . $field:literal,)* }
      methods { $($m:ident = $on:ident . $method:literal $sig:literal,)* }) => {
         pub(crate) struct Known {
             $(pub $c: &'static Class,)*
@@ -15,6 +15,7 @@ macro_rules! known {
         impl Known {
             pub fn load(env: &Env) -> Result<Known, Thrown> {
                 $(let $c = env.find_class_static($name)?;)*
+                $(let $h = env.find_class_static($holder)?;)*
                 let field = |class: &'static Class, name: &str| {
                     class.find_field(name, None).map(|f| f.offset).ok_or_else(|| {
                         env.throw("java/lang/NoSuchFieldError", &format!("{}.{name}", class.name()))
@@ -47,6 +48,16 @@ known! {
         thread = "java/lang/Thread",
         thread_group = "java/lang/ThreadGroup",
         class_loader = "java/lang/ClassLoader",
+        method_handle = "java/lang/invoke/MethodHandle",
+        var_handle = "java/lang/invoke/VarHandle",
+        executable = "java/lang/reflect/Executable",
+        method = "java/lang/reflect/Method",
+        constructor = "java/lang/reflect/Constructor",
+        field = "java/lang/reflect/Field",
+        proxy = "java/lang/reflect/Proxy",
+    }
+    // Only their members are used.
+    holders {
         base_dex_loader = "dalvik/system/BaseDexClassLoader",
         dex_path_list = "dalvik/system/DexPathList",
         dex_element = "dalvik/system/DexPathList$Element",
@@ -54,24 +65,15 @@ known! {
         reference = "java/lang/ref/Reference",
         reference_queue = "java/lang/ref/ReferenceQueue",
         finalizer_reference = "java/lang/ref/FinalizerReference",
-        method_handle = "java/lang/invoke/MethodHandle",
-        var_handle = "java/lang/invoke/VarHandle",
         method_type = "java/lang/invoke/MethodType",
-        executable = "java/lang/reflect/Executable",
-        method = "java/lang/reflect/Method",
-        constructor = "java/lang/reflect/Constructor",
-        field = "java/lang/reflect/Field",
-        proxy = "java/lang/reflect/Proxy",
     }
     fields {
         referent = reference."referent",
         pending_next = reference."pendingNext",
         zombie = finalizer_reference."zombie",
         backtrace = throwable."backtrace",
-        stack_trace = throwable."stackTrace",
         thread_peer = thread."nativePeer",
         thread_name = thread."name",
-        thread_daemon = thread."daemon",
         thread_priority = thread."priority",
         thread_group_of = thread."group",
         loader_parent = class_loader."parent",

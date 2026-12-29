@@ -41,7 +41,6 @@ impl Hasher for NameHasher {
 }
 
 pub type Map<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<NameHasher>>;
-pub type Set<K> = std::collections::HashSet<K, BuildHasherDefault<NameHasher>>;
 
 /// Hashes text that arrives in pieces: `add(add(START, "ab"), "c") == add(START, "abc")`.
 pub const fn add(mut hash: u32, bytes: &[u8]) -> u32 {

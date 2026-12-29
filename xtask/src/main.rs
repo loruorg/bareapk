@@ -1,15 +1,29 @@
 //! Developer commands. Each command is one module.
 
 mod bindings;
+mod java_fixtures;
+mod version;
 
 use std::process::ExitCode;
 
 /// Name, help and function of each command.
-const COMMANDS: &[Command] = &[(
-    "bindings",
-    "Write the generated methods of the language packages. `--check` only compares.",
-    bindings::run,
-)];
+const COMMANDS: &[Command] = &[
+    (
+        "bindings",
+        "Write the generated methods of the language packages. `--check` only compares.",
+        bindings::run,
+    ),
+    (
+        "java-fixtures",
+        "Build the programs of tests/fixtures/java and run them on the JVM. Names pick some to run.",
+        java_fixtures::run,
+    ),
+    (
+        "version",
+        "Set the version of all packages, for example `version 1.2.3`. `--check` only compares.",
+        version::run,
+    ),
+];
 
 type Command = (&'static str, &'static str, fn(&[String]) -> Result<(), String>);
 

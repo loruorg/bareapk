@@ -9,7 +9,8 @@ const CHUNK: usize = 256;
 
 #[derive(Default)]
 struct Slots {
-    chunks: Vec<Box<[AtomicU32; CHUNK]>>,
+    /// Leaked boxes, because slots point into them. The table frees them.
+    chunks: Vec<&'static [AtomicU32; CHUNK]>,
     free: Vec<u32>,
 }
 
@@ -27,7 +28,7 @@ impl HandleTable {
             Some(i) => i,
             None => {
                 let first = (s.chunks.len() * CHUNK) as u32;
-                s.chunks.push(Box::new([const { AtomicU32::new(FREE) }; CHUNK]));
+                s.chunks.push(Box::leak(Box::new([const { AtomicU32::new(FREE) }; CHUNK])));
                 s.free.extend((first + 1..first + CHUNK as u32).rev());
                 first
             }
@@ -47,10 +48,14 @@ impl HandleTable {
             }
         }
     }
+}
 
-    pub fn len(&self) -> usize {
-        let s = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        s.chunks.len() * CHUNK - s.free.len()
+impl Drop for HandleTable {
+    fn drop(&mut self) {
+        for c in self.0.get_mut().unwrap_or_else(|e| e.into_inner()).chunks.drain(..) {
+            // SAFETY: the chunk came from a box, and each slot kept the table alive, so none is left.
+            drop(unsafe { Box::from_raw(std::ptr::from_ref(c).cast_mut()) });
+        }
     }
 }
 

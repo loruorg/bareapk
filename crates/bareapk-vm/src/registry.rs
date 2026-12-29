@@ -249,8 +249,6 @@ pub(crate) struct Entry {
     pub name: &'static str,
     pub descriptor: &'static str,
     pub code: &'static NativeCode,
-    /// Takes the place of code in the DEX file.
-    pub replaces: bool,
 }
 
 /// All native methods of a runtime. Each crate with natives adds its own before the runtime starts.
@@ -338,20 +336,14 @@ impl Drop for Registry {
 }
 
 impl ClassNatives<'_> {
-    fn add(
-        &mut self,
-        name: &'static str,
-        descriptor: &'static str,
-        code: NativeCode,
-        replaces: bool,
-    ) -> &mut Self {
+    fn add(&mut self, name: &'static str, descriptor: &'static str, code: NativeCode) -> &mut Self {
         let code = Box::leak(Box::new(code));
         if let Some(old) = self.entries.iter_mut().find(|e| e.name == name && e.descriptor == descriptor) {
-            let before = std::mem::replace(old, Entry { name, descriptor, code, replaces });
+            let before = std::mem::replace(old, Entry { name, descriptor, code });
             // SAFETY: the entry owned the leaked box, and the runtime has not started.
             drop(unsafe { Box::from_raw(std::ptr::from_ref(before.code).cast_mut()) });
         } else {
-            self.entries.push(Entry { name, descriptor, code, replaces });
+            self.entries.push(Entry { name, descriptor, code });
         }
         self
     }
@@ -364,21 +356,22 @@ impl ClassNatives<'_> {
         descriptor: &'static str,
         f: impl IntoNative<T>,
     ) -> &mut Self {
-        self.add(name, descriptor, f.into_native(), false)
+        self.add(name, descriptor, f.into_native())
     }
 
-    /// Puts Rust code in the place of a method that has code in the DEX file.
+    /// Puts Rust code in the place of a method that has code in the DEX file. It does the same as
+    /// [`method`](Self::method), and says to the reader that there is something to replace.
     pub fn replace<T>(
         &mut self,
         name: &'static str,
         descriptor: &'static str,
         f: impl IntoNative<T>,
     ) -> &mut Self {
-        self.add(name, descriptor, f.into_native(), true)
+        self.add(name, descriptor, f.into_native())
     }
 
     /// Adds code that takes the raw arguments, for methods whose types [`IntoNative`] cannot say.
     pub fn raw(&mut self, name: &'static str, descriptor: &'static str, code: NativeCode) -> &mut Self {
-        self.add(name, descriptor, code, true)
+        self.add(name, descriptor, code)
     }
 }

@@ -21,18 +21,21 @@ mod clock;
 mod config;
 mod errno;
 mod event;
+pub mod fault;
 mod fd;
 mod file;
 pub mod fs;
 mod futex;
 mod inotify;
 mod mem;
+pub mod net;
 mod parker;
 mod pipe;
 mod poll;
 mod proc;
 mod props;
 mod shm;
+mod stream;
 mod sysinfo;
 mod wait;
 
@@ -50,6 +53,7 @@ pub use file::{DirEntry, OpenFile, Stat, StatFs};
 pub use fs::host::HostFolder;
 pub use fs::synthetic::{Content, Sink};
 pub use mem::{Area, Memory};
+pub use net::{Control, Interface, Lookup, NetworkPolicy, Proxy, ProxyKind, Received, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
 pub use wait::{Task, deadline_after};
@@ -75,6 +79,7 @@ pub struct Os {
     pub(crate) futexes: futex::Futexes,
     pub(crate) fifos: pipe::Fifos,
     pub(crate) watchers: inotify::Watchers,
+    pub(crate) net: net::Net,
     pub(crate) temp_dir: PathBuf,
     pub(crate) boot_id: [u8; 16],
     pub(crate) uname: Uname,
@@ -109,6 +114,7 @@ impl Os {
             futexes: futex::Futexes::new(),
             fifos: pipe::Fifos::default(),
             watchers: inotify::Watchers::default(),
+            net: net::Net::default(),
             temp_dir: config.temp_dir,
             boot_id,
             uname: config.uname,
@@ -119,6 +125,7 @@ impl Os {
             props_file: props::AreaFile::default(),
             identity,
         });
+        os.set_network_policy(config.network);
         os.mount_all(config.mounts, config.folders, config.links)?;
         os.start_properties()?;
         for (name, value) in config.properties {
