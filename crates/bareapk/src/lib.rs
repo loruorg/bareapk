@@ -26,6 +26,7 @@ mod app;
 mod key;
 mod runtime;
 mod selector;
+pub mod server;
 pub mod session;
 
 pub use app::{App, Element, Events};
