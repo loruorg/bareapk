@@ -12,6 +12,7 @@ homepage = "https://bareapk.com"
 authors = ["The BareAPK authors"]
 
 [workspace.dependencies]
+bareapk-control = { path = "crates/bareapk-control", version = "0.1.0" }
 bareapk-dex = { path = "crates/bareapk-dex", version = "0.1.0" }
 bareapk-apk = { path = "crates/bareapk-apk", version = "0.1.0" }
 bareapk-image = { path = "crates/bareapk-image", version = "0.1.0" }
@@ -24,6 +25,10 @@ bareapk-native = { path = "crates/bareapk-native", version = "0.1.0" }
 bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.0" }
 bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
+memmap2 = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
