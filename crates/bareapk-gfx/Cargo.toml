@@ -13,10 +13,20 @@ keywords = ["graphics", "rasterizer", "text", "canvas", "android"]
 categories = ["graphics", "rendering"]
 
 [dependencies]
+harfrust.workspace = true
+icu_locale.workspace = true
+icu_normalizer.workspace = true
+icu_properties.workspace = true
+read-fonts.workspace = true
+quick-xml.workspace = true
+unicode-bidi.workspace = true
 bytemuck.workspace = true
 kurbo.workspace = true
 linesweeper.workspace = true
 parking_lot = { workspace = true, features = ["arc_lock"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+memmap2.workspace = true
 
 [dev-dependencies]
 png.workspace = true

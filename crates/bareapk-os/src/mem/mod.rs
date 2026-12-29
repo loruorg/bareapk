@@ -158,6 +158,11 @@ impl Memory {
         at >= end
     }
 
+    /// True when a page of the range is mapped with one of the bits of `prot`.
+    pub fn any(&self, addr: usize, len: usize, prot: i32) -> bool {
+        self.state.lock().table.overlapping(addr, addr.saturating_add(len)).any(|a| a.prot & prot != 0)
+    }
+
     /// Notes memory that somebody else owns, for `/proc/self/maps`. Unmapping it only removes the note.
     pub fn note(&self, start: usize, len: usize, prot: i32, name: &str) {
         let Ok(len) = round(len) else { return };
@@ -316,8 +321,17 @@ impl Os {
         let mut state = self.memory.state.lock();
         let State { table, host } = &mut *state;
         let gone = table.cut(start, end);
+        // Areas that share a page of the host go in one step. In two, the page could belong to another thread already when
+        // it is given back for the second time.
+        let mut ranges: Vec<(usize, usize)> = vec![];
         for a in gone {
-            host.unmap(table, a.start, a.end - a.start)?;
+            match ranges.last_mut() {
+                Some(r) if a.start <= r.1.next_multiple_of(host.page_size()) => r.1 = a.end,
+                _ => ranges.push((a.start, a.end)),
+            }
+        }
+        for (from, to) in ranges {
+            host.unmap(table, from, to - from)?;
         }
         Ok(())
     }

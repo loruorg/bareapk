@@ -1,0 +1,220 @@
+//! Calls with paths, and the state of files.
+
+use bareapk_os::{Errno, Os, Result, Stat, StatFs, Time};
+
+use super::{Answer, Args, ok};
+use crate::thread::Thread;
+use crate::user;
+
+/// `struct stat` of arm64.
+fn stat_bytes(s: &Stat) -> [u8; 128] {
+    let mut b = [0; 128];
+    let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+    put(0, &s.dev.to_le_bytes());
+    put(8, &s.ino.to_le_bytes());
+    put(16, &s.mode.to_le_bytes());
+    put(20, &s.nlink.to_le_bytes());
+    put(24, &s.uid.to_le_bytes());
+    put(28, &s.gid.to_le_bytes());
+    put(32, &s.rdev.to_le_bytes());
+    put(48, &s.size.to_le_bytes());
+    put(56, &(s.blksize as i32).to_le_bytes());
+    put(64, &s.blocks.to_le_bytes());
+    for (i, t) in [s.atime, s.mtime, s.ctime].iter().enumerate() {
+        put(72 + 16 * i, &t.sec.to_le_bytes());
+        put(80 + 16 * i, &t.nsec.to_le_bytes());
+    }
+    b
+}
+
+fn statx_bytes(s: &Stat) -> [u8; 256] {
+    let mut b = [0; 256];
+    let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+    // All of the basic fields.
+    put(0, &0x7ffu32.to_le_bytes());
+    put(4, &(s.blksize as u32).to_le_bytes());
+    put(16, &s.nlink.to_le_bytes());
+    put(20, &s.uid.to_le_bytes());
+    put(24, &s.gid.to_le_bytes());
+    put(28, &(s.mode as u16).to_le_bytes());
+    put(32, &s.ino.to_le_bytes());
+    put(40, &s.size.to_le_bytes());
+    put(48, &s.blocks.to_le_bytes());
+    for (at, t) in [(64, s.atime), (96, s.ctime), (112, s.mtime)] {
+        put(at, &t.sec.to_le_bytes());
+        put(at + 8, &(t.nsec as u32).to_le_bytes());
+    }
+    let (major, minor) = ((s.dev >> 8) as u32 & 0xfff, (s.dev & 0xff) as u32);
+    put(136, &major.to_le_bytes());
+    put(140, &minor.to_le_bytes());
+    b
+}
+
+fn statfs_bytes(s: &StatFs) -> [u8; 120] {
+    let mut b = [0; 120];
+    let words = [
+        s.kind as u64,
+        s.bsize,
+        s.blocks,
+        s.bfree,
+        s.bavail,
+        s.files,
+        s.ffree,
+        0,
+        s.namemax,
+        s.bsize,
+        s.flags | 0x20,
+    ];
+    for (i, w) in words.iter().enumerate() {
+        b[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+    }
+    b
+}
+
+/// The two times of `utimensat`. A null pointer means "now" for both.
+fn two_times(at: u64) -> Result<(Option<Time>, Option<Time>)> {
+    const NOW: i64 = 0x3fff_ffff;
+    const OMIT: i64 = 0x3fff_fffe;
+    if at == 0 {
+        return Ok((Some(Time::now()), Some(Time::now())));
+    }
+    let v: [i64; 4] = user::read(at)?;
+    let one = |sec: i64, nsec: i64| match nsec {
+        NOW => Ok(Some(Time::now())),
+        OMIT => Ok(None),
+        0..1_000_000_000 => Ok(Some(Time { sec, nsec })),
+        _ => Err(Errno::EINVAL),
+    };
+    Ok((one(v[0], v[1])?, one(v[2], v[3])?))
+}
+
+fn getdents(os: &Os, fd: i32, at: u64, len: usize) -> Result<usize> {
+    let mut b = Vec::with_capacity(len.min(1 << 16));
+    let mut full = false;
+    os.next_entries(fd, |entries, first| {
+        let mut n = 0;
+        for (i, e) in entries.iter().enumerate() {
+            let name = bareapk_os::fs::names::to_bytes(&e.name);
+            // Number, offset of the next entry, length, type, name with a zero, all up to a multiple of 8.
+            let size = (19 + name.len() + 1).next_multiple_of(8);
+            if b.len() + size > len {
+                full = true;
+                break;
+            }
+            let start = b.len();
+            b.extend(e.ino.to_le_bytes());
+            b.extend((first + i as u64 + 1).to_le_bytes());
+            b.extend((size as u16).to_le_bytes());
+            b.push(e.kind);
+            b.extend_from_slice(&name);
+            b.resize(start + size, 0);
+            n += 1;
+        }
+        n
+    })?;
+    if b.is_empty() && full {
+        return Err(Errno::EINVAL);
+    }
+    user::write_bytes(at, &b)?;
+    Ok(b.len())
+}
+
+fn xattr(value: Result<Vec<u8>>, at: u64, size: u64) -> Result<Answer> {
+    let v = value?;
+    if size != 0 {
+        if v.len() as u64 > size {
+            return Err(Errno::ERANGE);
+        }
+        user::write_bytes(at, &v)?;
+    }
+    Ok(v.len().into())
+}
+
+pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
+    let os = t.os().clone();
+    let os = &*os;
+    let (d0, i1, i2, i3, i4) = (a[0] as i32, a[1] as i32, a[2] as i32, a[3] as i32, a[4] as i32);
+    let path = user::text;
+    let name = |at: u64| path(at).map(|n| String::from_utf8_lossy(&n).into_owned());
+    let run = || -> Result<Answer> {
+        match number {
+            8 | 9 => xattr(os.getxattr(path(a[0])?, &name(a[1])?), a[2], a[3]),
+            10 => {
+                let file = os.file(d0)?.path();
+                xattr(
+                    if file.starts_with('/') { os.getxattr(file, &name(a[1])?) } else { Err(Errno::ENODATA) },
+                    a[2],
+                    a[3],
+                )
+            }
+            5..=7 => Err(Errno::EOPNOTSUPP),
+            11..=13 => Ok(0u64.into()),
+            14..=16 => Err(Errno::ENODATA),
+            17 => {
+                let mut cwd = os.getcwd();
+                cwd.push(0);
+                if cwd.len() as u64 > a[1] {
+                    return Err(Errno::ERANGE);
+                }
+                user::write_bytes(a[0], &cwd)?;
+                Ok(cwd.len().into())
+            }
+            33 => ok(os.mknodat(d0, path(a[1])?, i2 as u32)),
+            34 => ok(os.mkdirat(d0, path(a[1])?, i2 as u32)),
+            35 => ok(os.unlinkat(d0, path(a[1])?, i2)),
+            36 => ok(os.symlinkat(path(a[0])?, i1, path(a[2])?)),
+            37 => ok(os.linkat(d0, path(a[1])?, i2, path(a[3])?, i4)),
+            38 => ok(os.renameat2(d0, path(a[1])?, i2, path(a[3])?, 0)),
+            276 => ok(os.renameat2(d0, path(a[1])?, i2, path(a[3])?, i4)),
+            43 => ok(user::write(a[1], statfs_bytes(&os.statfs(path(a[0])?)?))),
+            44 => ok(user::write(a[1], statfs_bytes(&os.fstatfs(d0)?))),
+            45 => ok(os.truncate(path(a[0])?, a[1] as i64)),
+            46 => ok(os.ftruncate(d0, a[1] as i64)),
+            47 => ok(os.fallocate(d0, i1, a[2] as i64, a[3] as i64)),
+            48 => ok(os.faccessat(d0, path(a[1])?, i2, 0)),
+            439 => ok(os.faccessat(d0, path(a[1])?, i2, i3)),
+            49 => ok(os.chdir(path(a[0])?)),
+            50 => ok(os.fchdir(d0)),
+            52 => ok(os.fchmod(d0, i1 as u32)),
+            53 => ok(os.fchmodat(d0, path(a[1])?, i2 as u32)),
+            54 => ok(os.fchownat(d0, path(a[1])?, a[2] as u32, a[3] as u32, i4)),
+            55 => ok(os.fchown(d0, a[1] as u32, a[2] as u32)),
+            56 => ok(os.openat(d0, path(a[1])?, i2, i3 as u32)),
+            61 => ok(getdents(os, d0, a[1], a[2] as u32 as usize)),
+            78 => {
+                let target = os.readlinkat(d0, path(a[1])?)?;
+                let n = target.len().min(a[3] as usize);
+                user::write_bytes(a[2], &target[..n])?;
+                Ok(n.into())
+            }
+            79 => ok(user::write(a[2], stat_bytes(&os.fstatat(d0, path(a[1])?, i3)?))),
+            80 => ok(user::write(a[1], stat_bytes(&os.fstat(d0)?))),
+            291 => ok(user::write(a[4], statx_bytes(&os.fstatat(d0, path(a[1])?, i2)?))),
+            81 | 267 => Ok(0u64.into()),
+            82 => ok(os.fsync(d0, false)),
+            83 | 84 => ok(os.fsync(d0, true)),
+            88 => {
+                let (at, mt) = two_times(a[2])?;
+                if a[1] == 0 {
+                    ok(os.futimens(d0, at, mt))
+                } else {
+                    ok(os.utimensat(d0, path(a[1])?, at, mt, i3))
+                }
+            }
+            166 => Ok(os.umask(Some(a[0] as u32)).into()),
+            _ => Err(NOT_HERE),
+        }
+    };
+    here(run())
+}
+
+/// A number that no error has. It stands for "this file does not know the call".
+const NOT_HERE: Errno = Errno::from_raw(i32::MAX);
+
+pub(super) fn here(r: Result<Answer>) -> Option<Result<Answer>> {
+    if matches!(r, Err(NOT_HERE)) { None } else { Some(r) }
+}
+
+pub(super) fn not_here<T>() -> Result<T> {
+    Err(NOT_HERE)
+}

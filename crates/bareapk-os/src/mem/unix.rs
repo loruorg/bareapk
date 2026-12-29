@@ -20,6 +20,10 @@ impl Host {
         Host { page: page.max(GUEST_PAGE), native_code: false }
     }
 
+    pub fn page_size(&self) -> usize {
+        self.page
+    }
+
     /// Guest and host have the same bits for read, write and execute.
     fn bits(&self, prot: i32) -> i32 {
         if self.native_code || prot & PROT_EXEC == 0 { prot } else { prot & !PROT_EXEC | PROT_READ }

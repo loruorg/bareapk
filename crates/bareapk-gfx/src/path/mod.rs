@@ -11,6 +11,7 @@ mod region;
 mod shapes;
 mod stroke;
 
+pub(crate) use effect::bend_along;
 pub use effect::{Path1DStyle, PathEffect};
 pub use measure::PathMeasure;
 pub use op::PathOp;
