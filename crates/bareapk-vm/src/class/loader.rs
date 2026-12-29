@@ -1,0 +1,223 @@
+//! Which classes a class loader knows, and how a name becomes a class.
+
+use std::sync::{Condvar, Mutex, OnceLock, RwLock};
+
+use super::dexfile::DexFile;
+use super::{Class, link};
+use crate::hash::Map;
+use crate::mem::handles::Global;
+use crate::{Env, Ref, Thrown};
+
+/// The runtime's side of a `java.lang.ClassLoader`. The boot loader has no Java object.
+pub struct Loader {
+    pub(crate) id: u32,
+    pub(crate) object: Option<Global>,
+    classes: RwLock<Map<&'static [u8], &'static Class>>,
+    /// Classes that a thread defines right now.
+    busy: Mutex<Map<Vec<u8>, u32>>,
+    done: Condvar,
+    /// The class path of the boot loader.
+    pub(crate) path: OnceLock<BootPath>,
+}
+
+pub(crate) struct BootPath {
+    pub files: Vec<&'static DexFile>,
+    /// Where each class is. Made in the background, because it takes longer than what a small program needs.
+    pub index: OnceLock<Map<&'static [u8], (u16, u16)>>,
+}
+
+impl BootPath {
+    pub fn find(&self, descriptor: &[u8]) -> Option<(&'static DexFile, u32)> {
+        if let Some(index) = self.index.get() {
+            let (file, def) = *index.get(descriptor)?;
+            return Some((self.files[usize::from(file)], def.into()));
+        }
+        self.files.iter().find_map(|f| Some((*f, f.find_class(descriptor)?)))
+    }
+
+    pub fn build_index(&self) {
+        let mut index = Map::default();
+        for (i, file) in self.files.iter().enumerate() {
+            for def in 0..file.dex.class_count() {
+                if let Ok(name) = file.dex.class_def_type(def).and_then(|t| file.dex.type_name(t)) {
+                    index.entry(name.as_bytes()).or_insert((i as u16, def as u16));
+                }
+            }
+        }
+        let _ = self.index.set(index);
+    }
+}
+
+impl Loader {
+    pub(crate) fn new(id: u32, object: Option<Global>) -> Loader {
+        Loader {
+            id,
+            object,
+            classes: RwLock::default(),
+            busy: Mutex::default(),
+            done: Condvar::new(),
+            path: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn is_boot(&self) -> bool {
+        self.object.is_none()
+    }
+
+    /// A class that this loader has defined or was asked for before.
+    pub(crate) fn known(&self, descriptor: &[u8]) -> Option<&'static Class> {
+        self.classes.read().unwrap_or_else(|e| e.into_inner()).get(descriptor).copied()
+    }
+
+    /// Notes the answer for a name. The first answer stays.
+    pub(crate) fn note(&self, class: &'static Class) -> &'static Class {
+        let mut classes = self.classes.write().unwrap_or_else(|e| e.into_inner());
+        *classes.entry(class.descriptor).or_insert(class)
+    }
+
+    pub(crate) fn all(&self) -> Vec<&'static Class> {
+        self.classes.read().unwrap_or_else(|e| e.into_inner()).values().copied().collect()
+    }
+
+    pub(crate) fn object(&self, env: &Env) -> Ref {
+        self.object.as_ref().map_or(Ref::NULL, |g| g.get(env))
+    }
+}
+
+/// The descriptor for a name with slashes: `java/lang/String` or `[I`.
+pub(crate) fn descriptor_of(name: &str) -> Vec<u8> {
+    let bytes = bareapk_dex::mutf8::encode(name.encode_utf16());
+    if bytes.first() == Some(&b'[') {
+        return bytes;
+    }
+    [b"L", &bytes[..], b";"].concat()
+}
+
+impl Env {
+    /// The class for a descriptor as `loader` sees it. None if there is no such class.
+    pub(crate) fn load(
+        &self,
+        loader: &'static Loader,
+        descriptor: &[u8],
+    ) -> Result<Option<&'static Class>, Thrown> {
+        if let Some(c) = loader.known(descriptor) {
+            return Ok(Some(c));
+        }
+        match descriptor {
+            [b'[', element @ ..] => {
+                let component = match element {
+                    [letter] => self.vm().primitive(*letter),
+                    _ => self.load(loader, element)?,
+                };
+                let Some(component) = component.filter(|c| c.letter != b'V' || !c.is_primitive()) else {
+                    return Ok(None);
+                };
+                Ok(Some(loader.note(self.array_of(component)?)))
+            }
+            [b'L', .., b';'] => {
+                if loader.is_boot() {
+                    match loader.path.get().and_then(|p| p.find(descriptor)) {
+                        Some((file, def)) => self.define(loader, file, def).map(Some),
+                        None => Ok(None),
+                    }
+                } else {
+                    self.load_with_java(loader, descriptor)
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Defines a class of a DEX file, or waits until another thread has done it.
+    pub(crate) fn define(
+        &self,
+        loader: &'static Loader,
+        file: &'static DexFile,
+        def: u32,
+    ) -> Result<&'static Class, Thrown> {
+        let name = match file.dex.class_def_type(def).and_then(|t| file.dex.type_name(t)) {
+            Ok(n) => n.as_bytes(),
+            Err(e) => return Err(self.throw("java/lang/ClassFormatError", &e.to_string())),
+        };
+        let me = self.tid();
+        loop {
+            let mut busy = loader.busy.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = loader.known(name) {
+                return Ok(c);
+            }
+            match busy.get(name) {
+                None => {
+                    busy.insert(name.to_vec(), me);
+                    break;
+                }
+                Some(t) if *t == me => {
+                    drop(busy);
+                    return Err(self.throw("java/lang/ClassCircularityError", &super::dotted(name)));
+                }
+                Some(_) => {
+                    drop(busy);
+                    self.blocking(|| {
+                        let busy = loader.busy.lock().unwrap_or_else(|e| e.into_inner());
+                        let gone = loader.done.wait_while(busy, |b| b.contains_key(name));
+                        drop(gone);
+                    });
+                }
+            }
+        }
+        let result = link::define(self, loader, file, def);
+        if let Ok(c) = result {
+            loader.note(c);
+        }
+        loader.busy.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+        loader.done.notify_all();
+        result
+    }
+
+    /// The array type with this type of elements.
+    pub(crate) fn array_of(&self, component: &'static Class) -> Result<&'static Class, Thrown> {
+        // SAFETY: only classes of the runtime are stored, and they live as long as it.
+        if let Some(c) = unsafe { component.array.load(std::sync::atomic::Ordering::Acquire).as_ref() } {
+            return Ok(c);
+        }
+        let descriptor = [b"[", component.descriptor].concat();
+        if let Some(c) = component.loader.known(&descriptor) {
+            return Ok(c);
+        }
+        let class = component.loader.note(link::array(self, component, &descriptor)?);
+        component.array.store(std::ptr::from_ref(class).cast_mut(), std::sync::atomic::Ordering::Release);
+        Ok(class)
+    }
+
+    fn load_with_java(
+        &self,
+        loader: &'static Loader,
+        descriptor: &[u8],
+    ) -> Result<Option<&'static Class>, Thrown> {
+        let object = loader.object(self);
+        if let Some(found) = self.load_from_path(object, descriptor)? {
+            return Ok(Some(loader.note(found)));
+        }
+        let name = self.new_string(&super::dotted(descriptor))?;
+        let known = self.vm().known();
+        let class = match self.call_method::<Ref>(object, known.loader_load_class, &[name.offset()]) {
+            Ok(c) => c,
+            Err(t) => {
+                let e = self.exception();
+                if self.class_of(e).is_subclass_of(known.class_not_found) {
+                    self.catch(t);
+                    return Ok(None);
+                }
+                return Err(t);
+            }
+        };
+        if class.is_null() {
+            return Ok(None);
+        }
+        let class = self.class_static(class);
+        if class.descriptor != descriptor {
+            let text = format!("loader returned {} for {}", class.name(), super::dotted(descriptor));
+            return Err(self.throw("java/lang/NoClassDefFoundError", &text));
+        }
+        Ok(Some(loader.note(class)))
+    }
+}

@@ -1,0 +1,319 @@
+//! Rust values behind `long` fields of Java objects.
+
+use std::any::{TypeId, type_name};
+use std::cell::UnsafeCell;
+use std::fmt;
+use std::marker::PhantomData;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering::*};
+use std::sync::{Arc, Mutex};
+
+use crate::registry::{Arg, Ret};
+use crate::{Env, Thrown};
+
+const CHUNK: usize = 512;
+const CHUNKS: usize = 4096;
+/// The state of an entry: the generation in the upper half, a bit for "freed", a bit for "has no value", and the number
+/// of users.
+const DEAD: u64 = 1 << 31;
+const EMPTY: u64 = 1 << 30;
+const PINS: u64 = EMPTY - 1;
+
+struct Entry {
+    state: AtomicU64,
+    value: UnsafeCell<Option<Stored>>,
+}
+
+struct Stored {
+    ty: TypeId,
+    name: &'static str,
+    data: *mut (),
+    drop: unsafe fn(*mut ()),
+}
+
+type Chunk = [Entry; CHUNK];
+
+/// All peers of a runtime.
+pub(crate) struct Peers {
+    chunks: Box<[AtomicPtr<Chunk>]>,
+    free: Mutex<(Vec<u32>, u32)>,
+}
+
+// SAFETY: values are only reachable through entries with a pin count, and they are `Send` and `Sync`.
+unsafe impl Send for Peers {}
+// SAFETY: as above.
+unsafe impl Sync for Peers {}
+
+impl Default for Peers {
+    fn default() -> Self {
+        Peers { chunks: (0..CHUNKS).map(|_| AtomicPtr::default()).collect(), free: Mutex::default() }
+    }
+}
+
+impl Peers {
+    fn entry(&self, index: u32) -> Option<&Entry> {
+        let chunk = self.chunks.get(index as usize / CHUNK)?.load(Acquire);
+        // SAFETY: chunks are never freed before the table.
+        unsafe { chunk.as_ref() }.map(|c| &c[index as usize % CHUNK])
+    }
+
+    fn insert<T: Send + Sync + 'static>(&self, value: T) -> i64 {
+        unsafe fn drop_box<T>(p: *mut ()) {
+            // SAFETY: `p` came from `Box::into_raw` with this type.
+            drop(unsafe { Box::from_raw(p.cast::<T>()) });
+        }
+        let data = Box::into_raw(Box::new(value)).cast();
+        let stored = Stored { ty: TypeId::of::<T>(), name: type_name::<T>(), data, drop: drop_box::<T> };
+        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+        let index = free.0.pop().unwrap_or_else(|| {
+            let i = free.1;
+            assert!((i as usize) < CHUNK * CHUNKS, "more than two million native objects are alive");
+            if i as usize % CHUNK == 0 {
+                let new =
+                    || Entry { state: AtomicU64::new(1 << 32 | DEAD | EMPTY), value: UnsafeCell::new(None) };
+                let chunk: Box<Chunk> = Box::new(std::array::from_fn(|_| new()));
+                self.chunks[i as usize / CHUNK].store(Box::into_raw(chunk), Release);
+            }
+            free.1 += 1;
+            i
+        });
+        drop(free);
+        let e = self.entry(index).expect("the chunk was made above");
+        // SAFETY: the entry is empty and not in the free list, so only this thread uses its value.
+        unsafe { *e.value.get() = Some(stored) };
+        let generation = e.state.fetch_and(!(DEAD | EMPTY), AcqRel) >> 32;
+        // Aligned like an address, because some Java code takes low bits for its own use.
+        (generation << 32 | u64::from(index + 1) << 4) as i64
+    }
+
+    fn pin(&self, raw: i64) -> Option<(&Entry, &Stored)> {
+        let raw = raw as u64;
+        let index = ((raw & 0xffff_ffff) >> 4).checked_sub(1)? as u32;
+        let e = self.entry(index)?;
+        let state = e.state.fetch_add(1, Acquire);
+        if state >> 32 != raw >> 32 || state & DEAD != 0 {
+            self.unpin(e, index);
+            return None;
+        }
+        // SAFETY: the entry is alive, and the pin keeps the value.
+        unsafe { (*e.value.get()).as_ref() }.map(|s| (e, s))
+    }
+
+    fn unpin(&self, e: &Entry, index: u32) {
+        let state = e.state.fetch_sub(1, AcqRel);
+        if state & DEAD != 0 && state & PINS == 1 {
+            self.finish(e, index);
+        }
+    }
+
+    /// Drops the value of a dead entry that nobody uses, once.
+    fn finish(&self, e: &Entry, index: u32) {
+        let state = e.state.load(Acquire);
+        if state & DEAD == 0 || state & (PINS | EMPTY) != 0 {
+            return;
+        }
+        let next = ((state >> 32).wrapping_add(1) & 0x7fff_ffff).max(1) << 32 | DEAD | EMPTY;
+        if e.state.compare_exchange(state, next, AcqRel, Relaxed).is_err() {
+            return;
+        }
+        // SAFETY: the new generation makes all old names invalid, and only one thread gets here for each generation.
+        let old = unsafe { (*e.value.get()).take() };
+        if let Some(s) = old {
+            // SAFETY: the value is dropped once, with the function for its type.
+            unsafe { (s.drop)(s.data) };
+            self.free.lock().unwrap_or_else(|e| e.into_inner()).0.push(index);
+        }
+    }
+
+    fn free(&self, raw: i64) -> bool {
+        let Some((e, _)) = self.pin(raw) else { return false };
+        let first = e.state.fetch_or(DEAD, AcqRel) & DEAD == 0;
+        self.unpin(e, (((raw as u64 & 0xffff_ffff) >> 4) - 1) as u32);
+        first
+    }
+}
+
+impl Drop for Peers {
+    fn drop(&mut self) {
+        for c in &self.chunks {
+            let p = c.load(Relaxed);
+            if !p.is_null() {
+                // SAFETY: the chunk came from a box, and nobody uses the table any more.
+                let chunk = unsafe { Box::from_raw(p) };
+                for mut e in *chunk {
+                    if let Some(s) = e.value.get_mut().take() {
+                        // SAFETY: as in `finish`.
+                        unsafe { (s.drop)(s.data) };
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A Rust value that belongs to a Java object, which keeps its name in a `long` field.
+///
+/// As an argument of a native function, a `Peer<T>` is checked: a zero throws `NullPointerException`, and a number
+/// that is no longer valid or names another type throws `IllegalStateException`. The value stays alive while the
+/// `Peer` exists, even if another thread frees it.
+///
+/// ```
+/// use std::sync::Mutex;
+/// use bareapk_vm::{Env, Peer, Registry};
+///
+/// struct Path { points: Mutex<Vec<(f32, f32)>> }
+///
+/// fn create(env: &Env) -> Peer<Path> { Peer::new(env, Path { points: Mutex::default() }) }
+/// fn line_to(_: &Env, path: Peer<Path>, x: f32, y: f32) { path.points.lock().unwrap().push((x, y)); }
+///
+/// fn register(reg: &mut Registry) {
+///     reg.class("com/example/Path")
+///         .method("nCreate", "()J", create)
+///         .method("nLineTo", "(JFF)V", line_to)
+///         .method("nGetFinalizer", "()J", |env: &Env| Peer::<Path>::finalizer(env));
+/// }
+/// ```
+pub struct Peer<T: Send + Sync + 'static> {
+    peers: Arc<Peers>,
+    raw: i64,
+    value: *const T,
+    _type: PhantomData<T>,
+}
+
+impl<T: Send + Sync + 'static> Peer<T> {
+    /// Stores a value. It lives until [`free`](Self::free), or until its Java object is collected if the object has a
+    /// `NativeAllocationRegistry` with [`finalizer`](Self::finalizer).
+    pub fn new(env: &Env, value: T) -> Peer<T> {
+        let peers = env.vm().peers.clone();
+        let raw = peers.insert(value);
+        Self::pin(peers, raw).expect("the value was stored above")
+    }
+
+    fn pin(peers: Arc<Peers>, raw: i64) -> Option<Peer<T>> {
+        let value = {
+            let (entry, stored) = peers.pin(raw)?;
+            if stored.ty != TypeId::of::<T>() {
+                peers.unpin(entry, ((raw as u64 & 0xffff_ffff) >> 4) as u32 - 1);
+                return None;
+            }
+            stored.data.cast_const().cast::<T>()
+        };
+        Some(Peer { peers, raw, value, _type: PhantomData })
+    }
+
+    /// The value for a number that [`raw`](Self::raw) gave. None if it was freed or has another type.
+    pub fn from_raw(env: &Env, raw: i64) -> Option<Peer<T>> {
+        Self::pin(env.vm().peers.clone(), raw)
+    }
+
+    /// The number for the `long` field. It is never zero.
+    pub fn raw(&self) -> i64 {
+        self.raw
+    }
+
+    /// Ends the life of the value. It is dropped after its last user is done.
+    pub fn free(self) {
+        self.peers.free(self.raw);
+    }
+
+    /// The number of a function that frees values of any type, for `NativeAllocationRegistry` and other places where
+    /// Java code expects the address of a native function.
+    pub fn finalizer(_env: &Env) -> i64 {
+        FREE_PEER
+    }
+}
+
+/// What [`Peer::finalizer`] returns. `NativeAllocationRegistry.applyFreeFunction` knows it.
+pub(crate) const FREE_PEER: i64 = 0x10;
+
+impl Env {
+    /// Frees a peer of any type by its number. False if it was freed before.
+    pub fn free_peer(&self, raw: i64) -> bool {
+        self.vm().peers.free(raw)
+    }
+}
+
+impl<T: Send + Sync + 'static> Deref for Peer<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: the pin keeps the value alive, and its type was compared.
+        unsafe { &*self.value }
+    }
+}
+
+impl<T: Send + Sync + 'static> Drop for Peer<T> {
+    fn drop(&mut self) {
+        let index = ((self.raw as u64 & 0xffff_ffff) >> 4) as u32 - 1;
+        if let Some(e) = self.peers.entry(index) {
+            self.peers.unpin(e, index);
+        }
+    }
+}
+
+impl<T: Send + Sync + fmt::Debug + 'static> fmt::Debug for Peer<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Peer").field(&**self).finish()
+    }
+}
+
+impl<T: Send + Sync + 'static> Arg for Peer<T> {
+    const LETTER: u8 = b'J';
+    fn from_arg(env: &Env, raw: u64) -> Result<Self, Thrown> {
+        if raw == 0 {
+            let text = format!("native object is null ({})", type_name::<T>());
+            return Err(env.throw("java/lang/NullPointerException", &text));
+        }
+        Peer::from_raw(env, raw as i64).ok_or_else(|| {
+            let is = env.vm().peers.pin(raw as i64).map(|(e, s)| {
+                let name = s.name;
+                env.vm().peers.unpin(e, ((raw & 0xffff_ffff) >> 4) as u32 - 1);
+                name
+            });
+            let text = match is {
+                Some(other) => format!("native object is a {other}, not a {}", type_name::<T>()),
+                None => format!("native object {raw:#x} was freed ({})", type_name::<T>()),
+            };
+            env.throw("java/lang/IllegalStateException", &text)
+        })
+    }
+}
+
+/// Null is zero.
+impl<T: Send + Sync + 'static> Arg for Option<Peer<T>> {
+    const LETTER: u8 = b'J';
+    fn from_arg(env: &Env, raw: u64) -> Result<Self, Thrown> {
+        if raw == 0 { Ok(None) } else { Peer::from_arg(env, raw).map(Some) }
+    }
+}
+
+impl<T: Send + Sync + 'static> Ret for Peer<T> {
+    const LETTER: u8 = b'J';
+    fn into_raw(self, _: &Env) -> Result<u64, Thrown> {
+        Ok(self.raw as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_live_until_the_last_user() {
+        let peers = Arc::new(Peers::default());
+        let value = Arc::new(5);
+        let raw = peers.insert(value.clone());
+        let user = Peer::<Arc<i32>>::pin(peers.clone(), raw).unwrap();
+        assert!(Peer::<String>::pin(peers.clone(), raw).is_none());
+        assert!(peers.free(raw));
+        assert!(!peers.free(raw));
+        assert!(Peer::<Arc<i32>>::pin(peers.clone(), raw).is_none());
+        assert_eq!((**user, Arc::strong_count(&value)), (5, 2));
+        drop(user);
+        assert_eq!(Arc::strong_count(&value), 1);
+        // The place is used again under another name.
+        let again = peers.insert(value.clone());
+        assert_ne!(again, raw);
+        assert_eq!(again as u32, raw as u32);
+        assert!(!peers.free(raw));
+    }
+}

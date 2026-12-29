@@ -1,0 +1,373 @@
+//! What a thread has at hand: its place to allocate, its stacks, its pending exception.
+
+use std::cell::{Cell, RefCell};
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering, Ordering::*};
+
+use crate::class::{Class, Field, Method, flag};
+use crate::hash::Map;
+use crate::interp::frame::Frame;
+use crate::mem::handles::{Global, Weak};
+use crate::mem::heap::Bump;
+use crate::mem::sys;
+use crate::object::{ARRAY_LENGTH, CLASS_WORD, JavaType, Ref, array_data};
+use crate::thread::{NATIVE, Shared};
+use crate::{Thrown, Vm};
+
+/// Words of the stack for bytecode. The first thread has more, as on a phone.
+const JAVA_STACK: usize = 1 << 20;
+const MAIN_JAVA_STACK: usize = 4 << 20;
+/// Kept back for the code that reports an overflow.
+pub(crate) const STACK_RESERVE: usize = 32 << 10;
+/// Host code called from bytecode needs this much of the host stack at least.
+const NATIVE_RESERVE: usize = 160 << 10;
+
+/// Entries of the cache for calls through interfaces.
+pub(crate) const CALL_CACHE: usize = 512;
+
+/// The environment of one attached thread. Each native method gets a reference to it, and everything that touches Java
+/// objects goes through it.
+///
+/// It belongs to its thread: it is neither `Send` nor `Sync`. To work on another thread, that thread
+/// [attaches](Vm::attach) itself, and references travel as [`Global`]s.
+#[repr(C)]
+pub struct Env {
+    pub(crate) base: *mut u8,
+    /// Not zero if the thread must call [`safepoint`](Self::safepoint).
+    pub(crate) poll: AtomicU32,
+    pub(crate) state: AtomicU32,
+    pub(crate) exception: Cell<Ref>,
+    pub(crate) bump: Bump,
+    /// The youngest activation of a method.
+    pub(crate) frame: Cell<*mut Frame>,
+    /// The first free word of the stack for bytecode.
+    pub(crate) top: Cell<*mut u32>,
+    pub(crate) limit: Cell<*mut u32>,
+    pub(crate) call_cache: Box<[Cell<(u64, *const Method)>; CALL_CACHE]>,
+    stack: *mut u32,
+    stack_bytes: usize,
+    pub(crate) saved_sp: AtomicUsize,
+    host_low: usize,
+    host_high: usize,
+    pub(crate) shared: Arc<Shared>,
+    /// The `java.lang.Thread` object.
+    pub(crate) peer: Cell<Ref>,
+    rooted: RefCell<Vec<*const RefCell<Vec<Ref>>>>,
+    fields: RefCell<Map<(u32, u64, bool), (&'static Field, Box<str>)>>,
+    vm: Arc<Vm>,
+}
+
+impl Env {
+    pub(crate) fn new(vm: Arc<Vm>, shared: Arc<Shared>) -> std::io::Result<Env> {
+        let bytes = if shared.id == 1 { MAIN_JAVA_STACK } else { JAVA_STACK };
+        let stack = sys::reserve(bytes)?;
+        // SAFETY: the range was reserved in the line above.
+        unsafe { sys::commit(stack, bytes)? };
+        let stack: *mut u32 = stack.cast();
+        let (host_low, host_high) = sys::stack_bounds();
+        Ok(Env {
+            base: vm.space().base(),
+            poll: AtomicU32::new(0),
+            state: AtomicU32::new(NATIVE),
+            exception: Cell::new(Ref::NULL),
+            bump: Bump::default(),
+            frame: Cell::new(std::ptr::null_mut()),
+            top: Cell::new(stack),
+            limit: Cell::new(stack.wrapping_byte_add(bytes - STACK_RESERVE)),
+            call_cache: Box::new([const { Cell::new((0, std::ptr::null())) }; CALL_CACHE]),
+            stack,
+            stack_bytes: bytes,
+            // Until the thread is in managed code for the first time, its stack has no references.
+            saved_sp: AtomicUsize::new(host_high),
+            host_low,
+            host_high,
+            shared,
+            peer: Cell::new(Ref::NULL),
+            rooted: RefCell::default(),
+            fields: RefCell::default(),
+            vm,
+        })
+    }
+
+    /// The runtime of this thread.
+    #[inline(always)]
+    pub fn vm(&self) -> &Arc<Vm> {
+        &self.vm
+    }
+
+    pub(crate) fn java_stack_used(&self) -> (usize, usize) {
+        (self.stack as usize, self.top.get() as usize)
+    }
+
+    pub(crate) fn native_stack_used(&self) -> (usize, usize) {
+        (self.saved_sp.load(Relaxed), self.host_high)
+    }
+
+    pub(crate) fn set_saved_sp(&self, sp: usize) {
+        self.saved_sp.store(sp, Relaxed);
+    }
+
+    /// True if host code can go on without running into the end of its stack.
+    #[inline(always)]
+    pub(crate) fn has_host_stack(&self) -> bool {
+        let here = 0u8;
+        (&raw const here) as usize > self.host_low + NATIVE_RESERVE.min((self.host_high - self.host_low) / 4)
+    }
+
+    #[inline(always)]
+    pub(crate) fn at(&self, offset: u32) -> *mut u8 {
+        self.base.wrapping_add(offset as usize)
+    }
+
+    #[inline(always)]
+    pub(crate) fn load_at<T: JavaType>(&self, object: Ref, offset: u32, order: Ordering) -> T {
+        // SAFETY: the callers pass an object and a place inside of it.
+        unsafe { T::load(self.at(object.offset() + offset), order) }
+    }
+
+    #[inline(always)]
+    pub(crate) fn store_at<T: JavaType>(&self, object: Ref, offset: u32, value: T, order: Ordering) {
+        // SAFETY: as above.
+        unsafe { T::store(self.at(object.offset() + offset), value, order) }
+    }
+
+    #[inline(always)]
+    pub(crate) fn class_of_static(&self, object: Ref) -> &'static Class {
+        debug_assert!(!object.is_null());
+        let id = self.load_at::<i32>(object, CLASS_WORD, Relaxed) as u32;
+        // SAFETY: each object starts with the offset of its class.
+        unsafe { &*self.at(id).cast::<Class>() }
+    }
+
+    /// The class of an object, which must not be null.
+    #[inline(always)]
+    pub fn class_of(&self, object: Ref) -> &Class {
+        assert!(!object.is_null(), "null has no class");
+        self.class_of_static(object)
+    }
+
+    /// `instanceof`: false for null.
+    pub fn is_instance(&self, object: Ref, class: &Class) -> bool {
+        !object.is_null() && self.class_of_static(object).is_subclass_of(class)
+    }
+
+    /// The number that `System.identityHashCode` returns. Objects do not move, so their place is enough.
+    pub fn identity_hash(&self, object: Ref) -> i32 {
+        if object.is_null() {
+            return 0;
+        }
+        let x = (object.offset() >> 3).wrapping_mul(0x9e37_79b1);
+        ((x ^ x >> 15) & 0x0fff_ffff) as i32
+    }
+
+    // --- Allocation ---
+
+    /// Memory for an object, full of zeros. None if there is none even after a collection.
+    #[inline(always)]
+    pub(crate) fn alloc_words(&self, size: u32) -> Option<u32> {
+        match self.vm.heap().alloc(&self.bump, size, false) {
+            Some(p) => Some(p),
+            None => self.alloc_after_collection(size),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn alloc_after_collection(&self, size: u32) -> Option<u32> {
+        let heap = self.vm.heap();
+        for clear_soft in [false, true] {
+            self.vm.collect(self, clear_soft, Some(self.vm.gc_count()));
+            if let Some(p) = heap.alloc(&self.bump, size, true) {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    /// Makes an object without a call of a constructor. All fields are zero.
+    pub fn alloc_object(&self, class: &Class) -> Result<Ref, Thrown> {
+        let class = self.keep_class(class);
+        self.initialize(class)?;
+        self.alloc_initialized(class)
+    }
+
+    pub(crate) fn alloc_initialized(&self, class: &'static Class) -> Result<Ref, Thrown> {
+        if class.is_abstract() || class.flags & (flag::ARRAY | flag::PRIMITIVE | flag::CLASS) != 0 {
+            return Err(self.throw("java/lang/InstantiationError", &class.name()));
+        }
+        if class.is_string() {
+            return self.string_from_ascii(b"", false);
+        }
+        let Some(p) = self.alloc_words(class.object_size) else {
+            return Err(self.throw_no_memory(class.object_size as usize));
+        };
+        let object = Ref::from_offset(p);
+        self.store_at(object, CLASS_WORD, class.id as i32, Relaxed);
+        if class.flags & flag::FINALIZABLE != 0 {
+            self.invoke_raw(self.vm.known().finalizer_add, &[p])?;
+        }
+        Ok(object)
+    }
+
+    pub(crate) fn alloc_array(&self, class: &'static Class, len: i32) -> Result<Ref, Thrown> {
+        let shift = crate::object::shift_of(class.letter);
+        if len < 0 {
+            return Err(self.throw("java/lang/NegativeArraySizeException", &len.to_string()));
+        }
+        let size = (u64::from(array_data(shift)) + ((len as u64) << shift) + 7) & !7;
+        let place = u32::try_from(size).ok().and_then(|s| self.alloc_words(s));
+        let Some(p) = place else { return Err(self.throw_no_memory(size as usize)) };
+        let array = Ref::from_offset(p);
+        self.store_at(array, CLASS_WORD, class.id as i32, Relaxed);
+        self.store_at(array, ARRAY_LENGTH, len, Relaxed);
+        Ok(array)
+    }
+
+    pub(crate) fn throw_no_memory(&self, size: usize) -> Thrown {
+        let heap = self.vm.heap();
+        let text = format!(
+            "Failed to allocate a {size} byte allocation with {} free bytes until OOM, target footprint {}",
+            heap.max().saturating_sub(heap.used()),
+            heap.max()
+        );
+        self.throw("java/lang/OutOfMemoryError", &text)
+    }
+
+    /// Collects garbage now.
+    pub fn collect_garbage(&self) {
+        self.vm.collect(self, false, None);
+    }
+
+    // --- Handles ---
+
+    /// A reference that Rust code can keep anywhere. The object lives as long as the handle.
+    pub fn global(&self, object: Ref) -> Global {
+        Global::new(&self.vm.globals, object)
+    }
+
+    /// A reference that does not keep the object alive.
+    pub fn weak(&self, object: Ref) -> Weak {
+        Weak::new(&self.vm.weaks, object)
+    }
+
+    /// A growing list of references that the collector knows.
+    pub fn ref_vec(&self) -> RefVec<'_> {
+        let list = Box::new(RefCell::new(Vec::new()));
+        self.rooted.borrow_mut().push(&raw const *list);
+        RefVec { env: self, list }
+    }
+
+    pub(crate) fn each_rooted(&self, mut f: impl FnMut(Ref)) {
+        // SAFETY: the thread is stopped, so nobody changes the lists. Each one unregisters itself before it goes away.
+        unsafe {
+            for list in &*self.rooted.as_ptr() {
+                (*(**list).as_ptr()).iter().for_each(|r| f(*r));
+            }
+        }
+    }
+
+    // --- Class handles ---
+
+    /// Classes live as long as the runtime, which this thread keeps alive.
+    pub(crate) fn keep_class(&self, class: &Class) -> &'static Class {
+        // SAFETY: classes are never freed or moved before the runtime.
+        unsafe { &*std::ptr::from_ref(class) }
+    }
+
+    pub(crate) fn keep_method(&self, method: &Method) -> &'static Method {
+        // SAFETY: as for classes.
+        unsafe { &*std::ptr::from_ref(method) }
+    }
+
+    /// Finds a field by its name once for each class and thread.
+    pub(crate) fn field_named(
+        &self,
+        class: &'static Class,
+        name: &str,
+        letter: u8,
+        is_static: bool,
+    ) -> Result<&'static Field, Thrown> {
+        let hash = {
+            use std::hash::Hasher;
+            let mut h = crate::hash::NameHasher::default();
+            h.write(name.as_bytes());
+            h.finish()
+        };
+        let key = (class.id, hash, is_static);
+        let known = self.fields.borrow().get(&key).filter(|(_, n)| **n == *name).map(|(f, _)| *f);
+        let field = match known {
+            Some(f) => Some(f),
+            None => class.find_field_by(&|f| f.is_static() == is_static && f.name() == name),
+        };
+        let Some(field) = field else {
+            let kind = if is_static { "static" } else { "instance" };
+            let text = format!("no {kind} field {name} in {}", class.name());
+            return Err(self.throw("java/lang/NoSuchFieldError", &text));
+        };
+        if field.letter != letter {
+            let text =
+                format!("field {field:?} has the type {}, not {}", field.letter as char, letter as char);
+            return Err(self.throw("java/lang/NoSuchFieldError", &text));
+        }
+        if known.is_none() {
+            self.fields.borrow_mut().insert(key, (field, name.into()));
+        }
+        Ok(field)
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        // SAFETY: the stack was reserved with this size, and its thread is done with it.
+        unsafe { sys::release(self.stack.cast(), self.stack_bytes) }
+    }
+}
+
+/// A list of references that keeps its objects alive, for code that collects an unknown number of them.
+pub struct RefVec<'a> {
+    env: &'a Env,
+    list: Box<RefCell<Vec<Ref>>>,
+}
+
+impl RefVec<'_> {
+    pub fn push(&self, r: Ref) {
+        self.list.borrow_mut().push(r);
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.borrow().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, i: usize) -> Option<Ref> {
+        self.list.borrow().get(i).copied()
+    }
+
+    /// The references one after the other. More can be added meanwhile.
+    pub fn iter(&self) -> impl Iterator<Item = Ref> + '_ {
+        (0..).map_while(|i| self.get(i))
+    }
+
+    /// Makes a Java array of them.
+    pub fn to_array(&self, element: &Class) -> Result<Ref, Thrown> {
+        let array = self.env.new_object_array(element, self.len())?;
+        for (i, r) in self.iter().enumerate() {
+            self.env.store_at(array, array_data(2) + i as u32 * 4, r, Relaxed);
+        }
+        Ok(array)
+    }
+}
+
+impl Drop for RefVec<'_> {
+    fn drop(&mut self) {
+        let me = &raw const *self.list;
+        self.env.rooted.borrow_mut().retain(|l| *l != me);
+    }
+}
+
+/// Makes sure that values of the type stay on their thread.
+pub(crate) type NotSend = PhantomData<*const ()>;

@@ -26,6 +26,11 @@ bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
 
 bytemuck = "1.24"
+libc = "0.2.180"
+libm = "0.2.15"
+memmap2 = "0.9.9"
+miniz_oxide = "0.8.9"
+windows-sys = "0.61.2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
