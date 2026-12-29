@@ -32,8 +32,11 @@ bytes = "1.10"
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 getrandom = "0.4"
+kurbo = "0.13"
+linesweeper = "0.5"
 memmap2 = "0.9"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
+parking_lot = { version = "0.12", features = ["arc_lock"] }
 png = "0.18"
 quick-xml = "0.43"
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
