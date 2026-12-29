@@ -50,6 +50,12 @@ tokio-stream = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
+libc = "0.2"
+parking_lot = "0.12"
+polling = "3"
+socket2 = { version = "0.6", features = ["all"] }
+windows-sys = "0.61"
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"

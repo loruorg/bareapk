@@ -1,1 +1,177 @@
 //! The Linux that Android apps see in BareAPK: files, descriptors, pipes, sockets, epoll and shared memory on every host.
+//!
+//! An [`Os`] is the kernel of one session. It has no global state, so several can live in one process. Its methods are the
+//! system calls: they take Linux flags (see [`abi`]) and fail with Linux error numbers ([`Errno`]) on macOS, Windows and Linux.
+//!
+//! ```
+//! use bareapk_os::{Os, OsConfig, abi::*};
+//!
+//! let os = Os::new(OsConfig::default())?;
+//! let fd = os.open("/tmp/hello", O_CREAT | O_RDWR, 0o600)?;
+//! os.write(fd, b"hi")?;
+//! assert_eq!(os.stat("/tmp/hello")?.size, 2);
+//! os.close(fd)?;
+//! # Ok::<(), bareapk_os::Errno>(())
+//! ```
+//!
+//! Blocking calls sleep in the calling host thread. [`Task::interrupt`] and [`Os::interrupt_fd`] end them with `EINTR`.
+
+pub mod abi;
+mod clock;
+mod config;
+mod errno;
+mod event;
+mod fd;
+mod file;
+pub mod fs;
+mod futex;
+mod inotify;
+mod mem;
+mod parker;
+mod pipe;
+mod poll;
+mod proc;
+mod props;
+mod shm;
+mod sysinfo;
+mod wait;
+
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Weak};
+
+use parking_lot::Mutex;
+
+pub use clock::{NANOS, Time};
+pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig};
+pub use errno::{Errno, Result};
+pub use fd::Fd;
+pub use file::{DirEntry, OpenFile, Stat, StatFs};
+pub use fs::host::HostFolder;
+pub use fs::synthetic::{Content, Sink};
+pub use mem::{Area, Memory};
+pub use poll::{EpollEvent, PollFd};
+pub use sysinfo::{MemoryUse, SysInfo, Uname};
+pub use wait::{Task, deadline_after};
+
+/// The kernel of one session.
+pub struct Os {
+    pub(crate) me: Weak<Os>,
+    pub(crate) identity: Identity,
+    pub(crate) fds: fd::FdTable,
+    pub(crate) locks: fd::LockTable,
+    pub(crate) limits: Mutex<[(u64, u64); 16]>,
+    pub(crate) tasks: wait::Tasks,
+    pub(crate) clocks: clock::Clocks,
+    pub(crate) mounts: fs::Mounts,
+    pub(crate) root_fs: Arc<fs::memory::MemoryFs>,
+    pub(crate) proc_fs: Arc<fs::synthetic::SyntheticFs>,
+    pub(crate) sys_fs: Arc<fs::synthetic::SyntheticFs>,
+    pub(crate) dev_fs: Arc<fs::synthetic::SyntheticFs>,
+    /// Guest path of the current folder. The root is the empty string.
+    pub(crate) cwd: Mutex<String>,
+    pub(crate) umask: AtomicU32,
+    pub(crate) memory: Memory,
+    pub(crate) futexes: futex::Futexes,
+    pub(crate) fifos: pipe::Fifos,
+    pub(crate) watchers: inotify::Watchers,
+    pub(crate) temp_dir: PathBuf,
+    pub(crate) boot_id: [u8; 16],
+    pub(crate) uname: Uname,
+    pub(crate) command_line: Mutex<Vec<String>>,
+    pub(crate) auxv: Mutex<Vec<u8>>,
+    pub(crate) environment: Vec<(String, String)>,
+    pub(crate) props: props::Properties,
+    pub(crate) props_file: props::AreaFile,
+}
+
+impl Os {
+    /// Starts the kernel of a session.
+    pub fn new(config: OsConfig) -> Result<Arc<Os>> {
+        let identity = config.identity;
+        let mut boot_id = [0; 16];
+        sysinfo::fill_random(&mut boot_id);
+        let os = Arc::new_cyclic(|me: &Weak<Os>| Os {
+            me: me.clone(),
+            fds: fd::FdTable::default(),
+            locks: fd::LockTable::default(),
+            limits: Mutex::new(sysinfo::default_limits()),
+            tasks: wait::Tasks::new(identity.pid),
+            clocks: clock::Clocks::new(),
+            mounts: fs::Mounts::default(),
+            root_fs: fs::memory::MemoryFs::new(0o755, 0, 0),
+            proc_fs: proc::proc_fs(identity.pid),
+            sys_fs: proc::sys_fs(),
+            dev_fs: fs::synthetic::dev(),
+            cwd: Mutex::default(),
+            umask: AtomicU32::new(0o077),
+            memory: Memory::new(),
+            futexes: futex::Futexes::new(),
+            fifos: pipe::Fifos::default(),
+            watchers: inotify::Watchers::default(),
+            temp_dir: config.temp_dir,
+            boot_id,
+            uname: config.uname,
+            command_line: Mutex::new(vec![config.process_name]),
+            auxv: Mutex::default(),
+            environment: config.environment,
+            props: props::Properties::default(),
+            props_file: props::AreaFile::default(),
+            identity,
+        });
+        os.mount_all(config.mounts, config.folders, config.links)?;
+        os.start_properties()?;
+        for (name, value) in config.properties {
+            os.set_property(&name, &value)?;
+        }
+        // The thread that starts the session is the main thread, whose ID is that of the process.
+        os.task();
+        Ok(os)
+    }
+
+    pub fn memory(&self) -> &Memory {
+        &self.memory
+    }
+
+    pub fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
+    /// The variables that the process starts with.
+    pub fn environment(&self) -> &[(String, String)] {
+        &self.environment
+    }
+
+    /// What `/proc/self/cmdline` shows.
+    pub fn set_command_line(&self, arguments: Vec<String>) {
+        *self.command_line.lock() = arguments;
+    }
+
+    /// The bytes of `/proc/self/auxv`.
+    pub fn set_auxv(&self, bytes: Vec<u8>) {
+        *self.auxv.lock() = bytes;
+    }
+
+    /// The threads of the session.
+    pub fn threads(&self) -> Vec<Arc<Task>> {
+        self.tasks.list()
+    }
+
+    pub fn thread(&self, tid: i32) -> Option<Arc<Task>> {
+        self.tasks.find(tid)
+    }
+
+    /// Makes the task of a thread that is about to start. The new thread calls [`Os::adopt_thread`] with it.
+    pub fn new_thread(&self, name: &str) -> Arc<Task> {
+        self.tasks.create(name)
+    }
+
+    pub fn adopt_thread(&self, task: Arc<Task>) {
+        self.tasks.adopt(task);
+    }
+
+    /// The calling thread ends. Without this call its ID stays in the list of threads.
+    pub fn thread_exit(&self) {
+        self.tasks.exit();
+    }
+}

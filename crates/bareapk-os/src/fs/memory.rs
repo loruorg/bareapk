@@ -1,0 +1,408 @@
+//! Files that exist only in memory: the root of the guest, its fixed links, and small files that we make.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use parking_lot::{Mutex, RwLock};
+
+use super::{FileSystem, Found, names};
+use crate::Os;
+use crate::abi::*;
+use crate::clock::Time;
+use crate::errno::{Errno, Result};
+use crate::file::{DirEntry, FileObject, MapSource, Stat, StatFs, next_inode};
+
+enum Body {
+    Dir(BTreeMap<String, Arc<Node>>),
+    File(Arc<Vec<u8>>),
+    Link(String),
+    /// A FIFO or a socket name; the value is the type in `st_mode`.
+    Special(u32),
+}
+
+struct Info {
+    body: Body,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    nlink: u32,
+    mtime: Time,
+}
+
+struct Node {
+    ino: u64,
+    info: RwLock<Info>,
+}
+
+impl Node {
+    fn new(body: Body, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
+        let info = Info { body, mode, uid, gid, nlink: 1, mtime: Time::now() };
+        Arc::new(Node { ino: next_inode(), info: RwLock::new(info) })
+    }
+
+    fn stat(&self) -> Stat {
+        let i = self.info.read();
+        let (kind, size) = match &i.body {
+            Body::Dir(_) => (S_IFDIR, 4096),
+            Body::File(b) => (S_IFREG, b.len()),
+            Body::Link(t) => (S_IFLNK, names::to_bytes(t).len()),
+            Body::Special(kind) => (*kind, 0),
+        };
+        Stat {
+            dev: 1,
+            ino: self.ino,
+            mode: kind | i.mode,
+            nlink: i.nlink,
+            uid: i.uid,
+            gid: i.gid,
+            size: size as i64,
+            blksize: 4096,
+            blocks: size.div_ceil(4096) as i64 * 8,
+            atime: i.mtime,
+            mtime: i.mtime,
+            ctime: i.mtime,
+            ..Stat::default()
+        }
+    }
+}
+
+pub(crate) fn folder_stat(mode: u32) -> Stat {
+    let now = Time::now();
+    Stat {
+        dev: 1,
+        ino: 1,
+        mode: S_IFDIR | mode,
+        nlink: 1,
+        size: 4096,
+        blksize: 4096,
+        atime: now,
+        mtime: now,
+        ctime: now,
+        ..Stat::default()
+    }
+}
+
+pub(crate) fn empty_statfs() -> StatFs {
+    StatFs { kind: 0x0102_1994, bsize: 4096, namemax: 255, flags: 6, ..StatFs::default() }
+}
+
+pub(crate) struct MemoryFs {
+    root: Arc<Node>,
+    /// Two renames at once could make a loop.
+    renames: Mutex<()>,
+}
+
+impl MemoryFs {
+    pub fn new(mode: u32, uid: u32, gid: u32) -> Arc<MemoryFs> {
+        Arc::new(MemoryFs {
+            root: Node::new(Body::Dir(BTreeMap::new()), mode, uid, gid),
+            renames: Mutex::new(()),
+        })
+    }
+
+    fn node(&self, path: &str) -> Result<Arc<Node>> {
+        let mut at = self.root.clone();
+        for name in path.split('/').filter(|n| !n.is_empty()) {
+            let next = match &at.info.read().body {
+                Body::Dir(names) => names.get(name).cloned().ok_or(Errno::ENOENT)?,
+                _ => return Err(Errno::ENOTDIR),
+            };
+            at = next;
+        }
+        Ok(at)
+    }
+
+    /// Changes the names in the folder of `path`, if the caller may.
+    fn change<T>(
+        &self,
+        os: &Os,
+        path: &str,
+        f: impl FnOnce(&mut BTreeMap<String, Arc<Node>>, &str) -> Result<T>,
+    ) -> Result<T> {
+        let (dir, name) = names::split(path);
+        let dir = self.node(dir)?;
+        if !os.caller().may(&dir.stat(), W_OK | X_OK) {
+            return Err(Errno::EACCES);
+        }
+        self.change_unchecked(&dir, name, f)
+    }
+
+    fn change_unchecked<T>(
+        &self,
+        dir: &Node,
+        name: &str,
+        f: impl FnOnce(&mut BTreeMap<String, Arc<Node>>, &str) -> Result<T>,
+    ) -> Result<T> {
+        let mut info = dir.info.write();
+        let result = match &mut info.body {
+            Body::Dir(names) => f(names, name)?,
+            _ => return Err(Errno::ENOTDIR),
+        };
+        info.mtime = Time::now();
+        Ok(result)
+    }
+
+    /// Makes a folder and all above it, as the system does before the app runs.
+    pub fn make_dirs(&self, path: &str, mode: u32, uid: u32, gid: u32) -> Result<()> {
+        let mut at = self.root.clone();
+        let parts: Vec<&str> = path.split('/').filter(|n| !n.is_empty()).collect();
+        for (i, name) in parts.iter().enumerate() {
+            let last = i + 1 == parts.len();
+            let next = self.change_unchecked(&at, name, |names, name| {
+                let make = || {
+                    let (mode, uid, gid) = if last { (mode, uid, gid) } else { (0o755, 0, 0) };
+                    Node::new(Body::Dir(BTreeMap::new()), mode, uid, gid)
+                };
+                Ok(names.entry(name.to_owned()).or_insert_with(make).clone())
+            })?;
+            at = next;
+        }
+        Ok(())
+    }
+
+    pub fn put(&self, path: &str, body: Option<Vec<u8>>, link: Option<&str>, mode: u32) -> Result<()> {
+        let (dir, name) = names::split(path);
+        self.make_dirs(dir, 0o755, 0, 0)?;
+        let body = match link {
+            Some(target) => Body::Link(target.to_owned()),
+            None => Body::File(Arc::new(body.unwrap_or_default())),
+        };
+        self.change_unchecked(&*self.node(dir)?, name, |names, name| {
+            names.insert(name.to_owned(), Node::new(body, mode, 0, 0));
+            Ok(())
+        })
+    }
+}
+
+impl FileSystem for MemoryFs {
+    fn find(&self, _os: &Os, path: &str) -> Result<Found> {
+        Ok(match &self.node(path)?.info.read().body {
+            Body::Dir(_) => Found::Dir,
+            Body::Link(target) => Found::Link(target.clone()),
+            _ => Found::File,
+        })
+    }
+
+    fn stat(&self, _os: &Os, path: &str) -> Result<Stat> {
+        Ok(self.node(path)?.stat())
+    }
+
+    fn open(&self, os: &Os, path: &str, flags: i32, mode: u32) -> Result<Box<dyn FileObject>> {
+        let node = match self.node(path) {
+            Err(Errno::ENOENT) if flags & O_CREAT != 0 => {
+                let node = Node::new(Body::File(Arc::default()), mode, os.identity.uid, os.identity.gid);
+                self.change(os, path, |names, name| {
+                    names.insert(name.to_owned(), node.clone());
+                    Ok(())
+                })?;
+                node
+            }
+            other => {
+                let node = other?;
+                let want = match flags & O_ACCMODE {
+                    O_RDONLY => R_OK,
+                    O_WRONLY => W_OK,
+                    _ => R_OK | W_OK,
+                };
+                if flags & O_PATH == 0 && !os.caller().may(&node.stat(), want) {
+                    return Err(Errno::EACCES);
+                }
+                node
+            }
+        };
+        let object = MemoryFile { node };
+        if flags & O_TRUNC != 0 {
+            object.set_len(0)?;
+        }
+        Ok(Box::new(object))
+    }
+
+    fn mkdir(&self, os: &Os, path: &str, mode: u32) -> Result<()> {
+        let node = Node::new(Body::Dir(BTreeMap::new()), mode, os.identity.uid, os.identity.gid);
+        self.change(os, path, |names, name| {
+            names.insert(name.to_owned(), node);
+            Ok(())
+        })
+    }
+
+    fn rmdir(&self, os: &Os, path: &str) -> Result<()> {
+        match &self.node(path)?.info.read().body {
+            Body::Dir(names) if names.is_empty() => {}
+            Body::Dir(_) => return Err(Errno::ENOTEMPTY),
+            _ => return Err(Errno::ENOTDIR),
+        }
+        self.change(os, path, |names, name| names.remove(name).map(drop).ok_or(Errno::ENOENT))
+    }
+
+    fn unlink(&self, os: &Os, path: &str) -> Result<()> {
+        let node = self.node(path)?;
+        if node.stat().is_dir() {
+            return Err(Errno::EISDIR);
+        }
+        self.change(os, path, |names, name| names.remove(name).map(drop).ok_or(Errno::ENOENT))?;
+        let mut info = node.info.write();
+        info.nlink = info.nlink.saturating_sub(1);
+        Ok(())
+    }
+
+    fn rename(&self, os: &Os, from: &str, to: &str, flags: i32) -> Result<()> {
+        if flags & RENAME_EXCHANGE != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let _one = self.renames.lock();
+        let node = self.node(from)?;
+        if let Ok(old) = self.node(to)
+            && matches!(&old.info.read().body, Body::Dir(names) if !names.is_empty())
+        {
+            return Err(Errno::ENOTEMPTY);
+        }
+        self.change(os, to, |_, _| Ok(()))?;
+        self.change(os, from, |names, name| names.remove(name).map(drop).ok_or(Errno::ENOENT))?;
+        self.change(os, to, |names, name| {
+            names.insert(name.to_owned(), node);
+            Ok(())
+        })
+    }
+
+    fn link(&self, os: &Os, from: &str, to: &str) -> Result<()> {
+        let node = self.node(from)?;
+        node.info.write().nlink += 1;
+        self.change(os, to, |names, name| {
+            names.insert(name.to_owned(), node);
+            Ok(())
+        })
+    }
+
+    fn symlink(&self, os: &Os, target: &str, path: &str) -> Result<()> {
+        let node = Node::new(Body::Link(target.to_owned()), 0o777, os.identity.uid, os.identity.gid);
+        self.change(os, path, |names, name| {
+            names.insert(name.to_owned(), node);
+            Ok(())
+        })
+    }
+
+    fn mknod(&self, os: &Os, path: &str, mode: u32) -> Result<()> {
+        let node = Node::new(Body::Special(mode & S_IFMT), mode & 0o7777, os.identity.uid, os.identity.gid);
+        self.change(os, path, |names, name| {
+            names.insert(name.to_owned(), node);
+            Ok(())
+        })
+    }
+
+    fn chmod(&self, os: &Os, path: &str, mode: u32) -> Result<()> {
+        let node = self.node(path)?;
+        let mut info = node.info.write();
+        if os.identity.uid != 0 && info.uid != os.identity.uid {
+            return Err(Errno::EPERM);
+        }
+        info.mode = mode;
+        Ok(())
+    }
+
+    fn utimens(&self, path: &str, _atime: Option<Time>, mtime: Option<Time>) -> Result<()> {
+        if let Some(t) = mtime {
+            self.node(path)?.info.write().mtime = t;
+        }
+        Ok(())
+    }
+
+    fn statfs(&self) -> Result<StatFs> {
+        Ok(empty_statfs())
+    }
+
+    fn read_only(&self) -> bool {
+        false
+    }
+
+    fn type_name(&self) -> &'static str {
+        "tmpfs"
+    }
+}
+
+struct MemoryFile {
+    node: Arc<Node>,
+}
+
+impl FileObject for MemoryFile {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn seekable(&self) -> bool {
+        true
+    }
+
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        match &self.node.info.read().body {
+            Body::File(bytes) => Ok(read_slice(bytes, buf, at)),
+            Body::Dir(_) => Err(Errno::EISDIR),
+            _ => Err(Errno::EINVAL),
+        }
+    }
+
+    fn write_at(&self, buf: &[u8], at: u64, append: bool) -> Result<(usize, u64)> {
+        let mut info = self.node.info.write();
+        info.mtime = Time::now();
+        let Body::File(bytes) = &mut info.body else { return Err(Errno::EISDIR) };
+        let bytes = Arc::make_mut(bytes);
+        let at = if append { bytes.len() } else { usize::try_from(at).map_err(|_| Errno::EFBIG)? };
+        let end = at.checked_add(buf.len()).filter(|&e| e <= 1 << 31).ok_or(Errno::EFBIG)?;
+        if end > bytes.len() {
+            bytes.resize(end, 0);
+        }
+        bytes[at..end].copy_from_slice(buf);
+        Ok((buf.len(), end as u64))
+    }
+
+    fn stat(&self) -> Result<Stat> {
+        Ok(self.node.stat())
+    }
+
+    fn set_len(&self, len: u64) -> Result<()> {
+        let mut info = self.node.info.write();
+        let Body::File(bytes) = &mut info.body else { return Err(Errno::EINVAL) };
+        Arc::make_mut(bytes)
+            .resize(usize::try_from(len).ok().filter(|&l| l <= 1 << 31).ok_or(Errno::EFBIG)?, 0);
+        info.mtime = Time::now();
+        Ok(())
+    }
+
+    fn sync(&self, _data_only: bool) -> Result<()> {
+        Ok(())
+    }
+
+    fn map_source(&self) -> Result<MapSource<'_>> {
+        match &self.node.info.read().body {
+            Body::File(bytes) => Ok(MapSource::Bytes(bytes.clone())),
+            _ => Err(Errno::ENODEV),
+        }
+    }
+
+    fn entries(&self) -> Result<Vec<DirEntry>> {
+        match &self.node.info.read().body {
+            Body::Dir(names) => Ok(names
+                .iter()
+                .map(|(name, n)| DirEntry {
+                    name: name.clone(),
+                    ino: n.ino,
+                    kind: ((n.stat().mode & S_IFMT) >> 12) as u8,
+                })
+                .collect()),
+            _ => Err(Errno::ENOTDIR),
+        }
+    }
+
+    fn set_times(&self, _atime: Option<Time>, mtime: Option<Time>) -> Result<()> {
+        if let Some(t) = mtime {
+            self.node.info.write().mtime = t;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn read_slice(bytes: &[u8], buf: &mut [u8], at: u64) -> usize {
+    let from = usize::try_from(at).unwrap_or(usize::MAX).min(bytes.len());
+    let n = buf.len().min(bytes.len() - from);
+    buf[..n].copy_from_slice(&bytes[from..from + n]);
+    n
+}
