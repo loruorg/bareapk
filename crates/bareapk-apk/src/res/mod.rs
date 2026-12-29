@@ -19,3 +19,6 @@ pub use pool::{Span, StringPool};
 pub use table::{Listed, ListedValue, Package, Table, Usage};
 pub use theme::{Styled, Theme, xml_attributes};
 pub use value::{Value, kind};
+
+#[cfg(test)]
+mod tests;

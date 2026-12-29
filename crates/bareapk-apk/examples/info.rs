@@ -7,10 +7,14 @@ use std::sync::Arc;
 use bareapk_apk::manifest::{Component, Manifest};
 use bareapk_apk::res::xml::{Document, Event};
 use bareapk_apk::res::{ApkAssets, AssetManager, Config, ListedValue, Usage, Value, kind};
+use bareapk_apk::sign;
+use bareapk_apk::zip::Archive;
+use sha2::{Digest, Sha256};
 
 const USAGE: &str = "usage: info APK
        info --resources APK
-       info --xml FILE APK";
+       info --xml FILE APK
+       info --signature API APK";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -18,6 +22,7 @@ fn main() -> ExitCode {
     let done = match args[..] {
         ["--resources", apk] => resources(apk),
         ["--xml", file, apk] => xml(apk, file),
+        ["--signature", api, apk] => signature(apk, api),
         [apk] if !apk.starts_with('-') => summary(apk),
         _ => Err(USAGE.into()),
     };
@@ -76,6 +81,19 @@ fn text(value: Value, string: impl Fn(u32) -> Option<String>) -> String {
         kind::ATTRIBUTE | kind::DYNAMIC_ATTRIBUTE => format!("?{:#010x}", value.data),
         _ => value.to_text().unwrap_or_else(|| format!("({:#04x}) {:#010x}", value.kind, value.data)),
     }
+}
+
+fn signature(apk: &str, api: &str) -> Result<(), Box<dyn Error>> {
+    let found = sign::verify(&Archive::open(apk)?, api.parse()?)?;
+    let digest = |c: &[u8]| Sha256::digest(c).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    println!("scheme {:?}", found.scheme);
+    for signer in &found.signers {
+        println!("signer {}", signer.first().map(|c| digest(c)).unwrap_or_default());
+    }
+    for older in &found.lineage {
+        println!("lineage {}", digest(older));
+    }
+    Ok(())
 }
 
 fn resources(apk: &str) -> Result<(), Box<dyn Error>> {

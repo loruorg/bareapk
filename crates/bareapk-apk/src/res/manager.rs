@@ -326,8 +326,10 @@ impl AssetManager {
         let refs = self.groups[found.group].refs.clone();
         let mut bag = own_entries(&raw, &refs, found.cookie, id)?;
         bag.flags = found.flags;
-        if raw.parent != 0 && !seen.contains(&raw.parent) {
-            let parent = self.bag_below(refs.resolve_id(raw.parent).unwrap_or(raw.parent), seen)?;
+        // A style that is its own ancestor counts as one without a parent.
+        let parent = refs.resolve_id(raw.parent).unwrap_or(raw.parent);
+        if raw.parent != 0 && !seen.contains(&parent) {
+            let parent = self.bag_below(parent, seen)?;
             bag.flags |= parent.flags;
             bag.entries = merge(bag.entries, &parent.entries);
         }
