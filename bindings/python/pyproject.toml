@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bareapk"
+version = "0.1.0"
+description = "Run and automate Android apps on macOS, Windows and Linux without an emulator."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+keywords = ["android", "apk", "automation", "testing", "emulator", "mcp"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development :: Testing",
+  "Topic :: System :: Emulators",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://bareapk.com"
+Documentation = "https://bareapk.com/docs"
+Source = "https://github.com/loruorg/bareapk"
+Issues = "https://github.com/loruorg/bareapk/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bareapk"]
+artifacts = ["src/bareapk/bin/*"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "build_wheel.py"
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+extend-exclude = ["src/bareapk/_generated.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["UP006", "UP007", "UP035", "UP045", "E501"]
+
+[tool.mypy]
+strict = true

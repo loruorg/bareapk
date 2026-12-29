@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>CS1591;CS1573</NoWarn>
+    <PackageId>BareApk</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>The BareAPK authors</Authors>
+    <Description>Run and automate Android apps on macOS, Windows and Linux without an emulator.</Description>
+    <PackageProjectUrl>https://bareapk.com</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/loruorg/bareapk</RepositoryUrl>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageTags>android;apk;automation;testing;emulator;mcp</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../README.md" Pack="true" PackagePath="" />
+  </ItemGroup>
+</Project>

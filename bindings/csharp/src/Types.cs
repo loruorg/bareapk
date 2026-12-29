@@ -1,0 +1,92 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace BareApk;
+
+/// <summary>A place on the screen: pixels from the left and from the top.</summary>
+[JsonConverter(typeof(PointConverter))]
+public readonly record struct Point(double X, double Y);
+
+internal sealed class PointConverter : JsonConverter<Point>
+{
+    public override Point Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+    {
+        var values = JsonSerializer.Deserialize<double[]>(ref reader, options);
+        return values is [var x, var y] ? new Point(x, y) : throw new JsonException("a point has two numbers");
+    }
+
+    public override void Write(Utf8JsonWriter writer, Point value, JsonSerializerOptions options)
+    {
+        writer.WriteStartArray();
+        writer.WriteNumberValue(value.X);
+        writer.WriteNumberValue(value.Y);
+        writer.WriteEndArray();
+    }
+}
+
+/// <summary>A rectangle in pixels of the screen.</summary>
+public sealed record Bounds(int Left, int Top, int Right, int Bottom);
+
+/// <summary>A view on the screen.</summary>
+public sealed record View
+{
+    public required string Class { get; init; }
+    public required Bounds Bounds { get; init; }
+    public string? Id { get; init; }
+    public string? Text { get; init; }
+    public string? Hint { get; init; }
+    public string? Description { get; init; }
+    public bool Clickable { get; init; }
+    public bool Focusable { get; init; }
+    public bool Focused { get; init; }
+    public bool Enabled { get; init; }
+    public bool Checkable { get; init; }
+    public bool Checked { get; init; }
+    public bool Selected { get; init; }
+    public bool Scrollable { get; init; }
+    public bool Editable { get; init; }
+    public bool Password { get; init; }
+    public IReadOnlyList<View> Children { get; init; } = [];
+}
+
+/// <summary>State of an app.</summary>
+public sealed record Info(
+    string Package,
+    string Label,
+    string VersionName,
+    long VersionCode,
+    string? Activity,
+    int Width,
+    int Height,
+    int Density,
+    string Orientation,
+    bool Paused,
+    string? Abi,
+    int ApiLevel);
+
+/// <summary>What an app uses.</summary>
+public sealed record Stats(long MemoryBytes, long JavaHeapBytes, long CpuMs, long UptimeMs, long Frames, long JankyFrames, int Threads);
+
+/// <summary>A notification of an app.</summary>
+public sealed record Notification(int Id, string? Tag, string? Channel, string Title, string Text);
+
+/// <summary>A line of the log.</summary>
+public sealed record LogLine(long TimeMs, string Level, string Tag, string Message, int Thread);
+
+/// <summary>Exit code and output of a shell command.</summary>
+public sealed record ShellResult(int Code, string Output);
+
+/// <summary>
+/// Something that happened in an app. The kind is started, first_frame, activity, log, toast, notifications, open_url,
+/// resized, not_responding or ended.
+/// </summary>
+public sealed record AppEvent(string Kind, JsonElement Fields);
+
+/// <summary>A request that failed.</summary>
+public sealed class BareApkException(string kind, string message) : Exception(message)
+{
+    /// <summary>The kind, for programs: not_found, timeout, ended and others.</summary>
+    public string Kind { get; } = kind;
+}

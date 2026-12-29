@@ -8,7 +8,7 @@ use bareapk_control::{Failure, FailureKind, Network, SessionInfo, Theme};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{App, Result, Runtime};
+use crate::{App, AppBuilder, Result, Runtime};
 
 /// What to start.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -47,6 +47,38 @@ pub struct StartApp {
     /// Show a window. Without it the app is headless.
     #[serde(default)]
     window: bool,
+}
+
+impl StartApp {
+    /// The app with these options, not started.
+    pub(super) fn prepare(self, runtime: &Runtime) -> AppBuilder {
+        let mut app = runtime
+            .app(self.apk)
+            .screen(self.width, self.height, self.density)
+            .theme(if self.dark { Theme::Dark } else { Theme::Light })
+            .window(self.window)
+            .network(match (self.offline, self.proxy) {
+                (true, _) => Network::Off,
+                (false, Some(url)) => Network::Proxy { url },
+                (false, None) => Network::Host,
+            });
+        for split in self.splits {
+            app = app.split(split);
+        }
+        if let Some(profile) = self.profile {
+            app = app.profile(profile);
+        }
+        if let Some(locale) = self.locale {
+            app = app.locale(locale);
+        }
+        if let Some(zone) = self.time_zone {
+            app = app.time_zone(zone);
+        }
+        if let Some(activity) = self.activity {
+            app = app.activity(activity);
+        }
+        app
+    }
 }
 
 fn width() -> u32 {
@@ -97,33 +129,7 @@ impl Sessions {
 
     /// Starts an app.
     pub fn start(&self, what: StartApp) -> Result<Running> {
-        let mut app = self
-            .runtime
-            .app(what.apk)
-            .screen(what.width, what.height, what.density)
-            .theme(if what.dark { Theme::Dark } else { Theme::Light })
-            .window(what.window)
-            .network(match (what.offline, what.proxy) {
-                (true, _) => Network::Off,
-                (false, Some(url)) => Network::Proxy { url },
-                (false, None) => Network::Host,
-            });
-        for split in what.splits {
-            app = app.split(split);
-        }
-        if let Some(profile) = what.profile {
-            app = app.profile(profile);
-        }
-        if let Some(locale) = what.locale {
-            app = app.locale(locale);
-        }
-        if let Some(zone) = what.time_zone {
-            app = app.time_zone(zone);
-        }
-        if let Some(activity) = what.activity {
-            app = app.activity(activity);
-        }
-        let app = app.start()?;
+        let app = what.prepare(&self.runtime).start()?;
         let info = app.info()?;
         let mut state = self.state();
         state.last += 1;
@@ -144,6 +150,16 @@ impl Sessions {
         apps.into_iter()
             .filter_map(|(id, app)| Some(Running { id: id.to_string(), info: app.info().ok()? }))
             .collect()
+    }
+
+    /// Ends every app at the same time.
+    pub fn stop_all(&self) {
+        let apps = std::mem::take(&mut self.state().apps);
+        std::thread::scope(|scope| {
+            for app in apps.into_values() {
+                scope.spawn(move || app.stop());
+            }
+        });
     }
 
     /// Ends an app.
