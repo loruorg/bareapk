@@ -13,6 +13,13 @@ keywords = ["graphics", "rasterizer", "text", "canvas", "android"]
 categories = ["graphics", "rendering"]
 
 [dependencies]
+bytemuck.workspace = true
+kurbo.workspace = true
+linesweeper.workspace = true
+parking_lot = { workspace = true, features = ["arc_lock"] }
+
+[dev-dependencies]
+png.workspace = true
 
 [lints]
 workspace = true

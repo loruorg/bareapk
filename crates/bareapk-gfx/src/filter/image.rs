@@ -1,0 +1,420 @@
+//! `RenderEffect`: functions from pictures to pictures.
+
+use std::sync::Arc;
+
+use super::blur::{self, Plane};
+use crate::bitmap::{Bitmap, ImageInfo};
+use crate::color::{Color, ColorFilter, ColorSpace};
+use crate::geom::{IRect, Matrix, Rect, ScaleToFit};
+use crate::raster::band::{BAND, Target, render};
+use crate::raster::brush::{Brush, Mix};
+use crate::raster::format;
+use crate::raster::lanes::{N, Quad};
+use crate::raster::scene::{Geom, Item, Scene};
+use crate::raster::{BlendMode, Pool};
+use crate::shader::runtime::{Child, RuntimeEffect};
+use crate::shader::{Filter, Prepared, Shader, TileMode};
+
+/// A step or a chain of steps. An input that is `None` is the picture that the effect is applied to.
+#[derive(Clone, Debug)]
+pub enum ImageFilter {
+    Offset {
+        dx: f32,
+        dy: f32,
+        input: Option<Arc<ImageFilter>>,
+    },
+    /// Standard deviations, not radii.
+    Blur {
+        sigma_x: f32,
+        sigma_y: f32,
+        edge: TileMode,
+        input: Option<Arc<ImageFilter>>,
+    },
+    Color {
+        filter: Arc<ColorFilter>,
+        input: Option<Arc<ImageFilter>>,
+    },
+    /// A part of a bitmap, scaled to a rectangle.
+    Bitmap {
+        bitmap: Bitmap,
+        src: Rect,
+        dst: Rect,
+    },
+    Shader(Arc<Shader>),
+    /// A program whose named child is the input.
+    Runtime {
+        effect: Arc<RuntimeEffect>,
+        child: String,
+        input: Option<Arc<ImageFilter>>,
+    },
+    Blend {
+        mode: BlendMode,
+        dst: Option<Arc<ImageFilter>>,
+        src: Option<Arc<ImageFilter>>,
+    },
+    /// `inner` first.
+    Chain {
+        outer: Arc<ImageFilter>,
+        inner: Arc<ImageFilter>,
+    },
+}
+
+/// A picture with its place.
+#[derive(Clone, Debug)]
+pub(crate) struct Placed {
+    pub bitmap: Bitmap,
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Placed {
+    pub fn new(bounds: IRect, like: &ImageInfo) -> Option<Placed> {
+        if bounds.is_empty() {
+            return None;
+        }
+        let info = ImageInfo { width: bounds.width() as u32, height: bounds.height() as u32, ..*like };
+        Some(Placed { bitmap: Bitmap::new(info)?, x: bounds.left, y: bounds.top })
+    }
+
+    pub fn bounds(&self) -> IRect {
+        self.bitmap.info().bounds().offset(self.x, self.y)
+    }
+
+    /// The picture as a shader that is transparent outside.
+    pub fn shader(&self, edge: TileMode) -> Shader {
+        Shader::Image {
+            bitmap: self.bitmap.clone(),
+            tile: (edge, edge),
+            filter: Filter::Linear,
+            local: Matrix::translate(self.x as f32, self.y as f32),
+        }
+    }
+}
+
+/// Draws a scene on a new picture.
+pub(crate) fn draw(scene: &Scene, info: &ImageInfo, pool: &Pool) -> Option<Placed> {
+    let out = Placed::new(scene.bounds, info)?;
+    let stride = out.bitmap.stride();
+    let mut pixels = out.bitmap.write();
+    let target =
+        Target { bytes: pixels.bytes_mut(), stride, bounds: scene.bounds, format: out.bitmap.info().format };
+    render(scene, target, &[scene.bounds], pool, BAND);
+    drop(pixels);
+    Some(out)
+}
+
+/// What a filter needs besides its input.
+pub(crate) struct Context<'a> {
+    /// From the space of the filter to pixels.
+    pub matrix: Matrix,
+    /// The pixels that will be used.
+    pub wanted: IRect,
+    pub pool: &'a Pool,
+}
+
+impl ImageFilter {
+    /// The pixels that can be other than transparent when the input fills `src`. `None` when that has no limit.
+    pub(crate) fn reach(&self, src: IRect, m: &Matrix) -> Option<IRect> {
+        let of = |f: &Option<Arc<ImageFilter>>| match f {
+            Some(f) => f.reach(src, m),
+            None => Some(src),
+        };
+        match self {
+            ImageFilter::Offset { dx, dy, input } => {
+                let d = m.map_vector(crate::geom::pt(*dx, *dy));
+                let r = of(input)?;
+                Some(r.to_rect().offset(d.x, d.y).round_out())
+            }
+            ImageFilter::Blur { sigma_x, sigma_y, edge, input } => {
+                if *edge != TileMode::Decal {
+                    return None;
+                }
+                let (x, y) = sigmas(*sigma_x, *sigma_y, m);
+                Some(of(input)?.outset(blur::reach(x) as i32, blur::reach(y) as i32))
+            }
+            ImageFilter::Color { filter, input } => {
+                let clear = filter.color(Color::TRANSPARENT);
+                if clear.a > 0.0 { None } else { of(input) }
+            }
+            ImageFilter::Bitmap { dst, .. } => Some(m.map_rect(dst).round_out()),
+            ImageFilter::Shader(_) | ImageFilter::Runtime { .. } => None,
+            ImageFilter::Blend { dst, src, .. } => Some(of(dst)?.union(&of(src)?)),
+            ImageFilter::Chain { outer, inner } => outer.reach(inner.reach(src, m)?, m),
+        }
+    }
+
+    /// The pixels of the input that decide what `wanted` shows.
+    pub(crate) fn needs(&self, wanted: IRect, m: &Matrix) -> IRect {
+        let of = |f: &Option<Arc<ImageFilter>>, r: IRect| f.as_ref().map_or(r, |f| f.needs(r, m));
+        match self {
+            ImageFilter::Offset { dx, dy, input } => {
+                let d = m.map_vector(crate::geom::pt(*dx, *dy));
+                of(input, wanted.to_rect().offset(-d.x, -d.y).round_out())
+            }
+            ImageFilter::Blur { sigma_x, sigma_y, input, .. } => {
+                let (x, y) = sigmas(*sigma_x, *sigma_y, m);
+                of(input, wanted.outset(blur::reach(x) as i32, blur::reach(y) as i32))
+            }
+            ImageFilter::Color { input, .. } => of(input, wanted),
+            ImageFilter::Bitmap { .. } | ImageFilter::Shader(_) => IRect::EMPTY,
+            // A program can read anywhere.
+            ImageFilter::Runtime { input, .. } => of(input, wanted.outset(1 << 20, 1 << 20)),
+            ImageFilter::Blend { dst, src, .. } => of(dst, wanted).union(&of(src, wanted)),
+            ImageFilter::Chain { outer, inner } => inner.needs(outer.needs(wanted, m), m),
+        }
+    }
+
+    /// The result for the pixels of the context. `None` when all are transparent.
+    pub(crate) fn run(&self, src: &Placed, cx: &Context<'_>) -> Option<Placed> {
+        let input = |f: &Option<Arc<ImageFilter>>, wanted: IRect| match f {
+            Some(f) => f.run(src, &Context { wanted, ..*cx }),
+            None => Some(src.clone()),
+        };
+        let info = *src.bitmap.info();
+        let m = &cx.matrix;
+        match self {
+            ImageFilter::Offset { dx, dy, input: i } => {
+                let d = m.map_vector(crate::geom::pt(*dx, *dy));
+                let wanted = cx.wanted.to_rect().offset(-d.x, -d.y).round_out();
+                let mut p = input(i, wanted)?;
+                if d.x.fract() == 0.0 && d.y.fract() == 0.0 {
+                    p.x += d.x as i32;
+                    p.y += d.y as i32;
+                    return Some(p);
+                }
+                let shader = p.shader(TileMode::Decal).with_local(&Matrix::translate(d.x, d.y));
+                let bounds = p.bounds().to_rect().offset(d.x, d.y).round_out().intersect(&cx.wanted);
+                paint(&[(&shader, BlendMode::Src)], None, bounds, &info, cx.pool)
+            }
+            ImageFilter::Blur { sigma_x, sigma_y, edge, input: i } => {
+                let (sx, sy) = sigmas(*sigma_x, *sigma_y, m);
+                let pad = (blur::reach(sx) as i32, blur::reach(sy) as i32);
+                let p = input(i, cx.wanted.outset(pad.0, pad.1))?;
+                blurred(&p, sx, sy, *edge, cx)
+            }
+            ImageFilter::Color { filter, input: i } => {
+                let p = input(i, cx.wanted);
+                let spreads = filter.color(Color::TRANSPARENT).a > 0.0;
+                let bounds = match &p {
+                    Some(p) if !spreads => p.bounds().intersect(&cx.wanted),
+                    None if !spreads => return None,
+                    _ => cx.wanted,
+                };
+                let shader = match &p {
+                    Some(p) => p.shader(TileMode::Decal),
+                    None => Shader::Color(Color::TRANSPARENT, ColorSpace::SRGB),
+                };
+                paint(&[(&shader, BlendMode::Src)], Some(filter), bounds, &info, cx.pool)
+            }
+            ImageFilter::Bitmap { bitmap, src: from, dst } => {
+                let local = m.concat(&Matrix::rect_to_rect(from, dst, ScaleToFit::Fill)?);
+                let shader = Shader::Image {
+                    bitmap: bitmap.clone(),
+                    tile: (TileMode::Clamp, TileMode::Clamp),
+                    filter: Filter::Linear,
+                    local,
+                };
+                let bounds = m.map_rect(dst).round_out().intersect(&cx.wanted);
+                paint(&[(&shader, BlendMode::Src)], None, bounds, &info, cx.pool)
+            }
+            ImageFilter::Shader(s) => {
+                paint(&[(&s.with_local(m), BlendMode::Src)], None, cx.wanted, &info, cx.pool)
+            }
+            ImageFilter::Runtime { effect, child, input: i } => {
+                let p = input(i, cx.wanted.outset(1 << 20, 1 << 20));
+                let content = match &p {
+                    // The program works in its own space, so the picture gets there with the inverse.
+                    Some(p) => p.shader(TileMode::Decal).with_local(&m.invert()?),
+                    None => Shader::Color(Color::TRANSPARENT, ColorSpace::SRGB),
+                };
+                let mut effect = (**effect).clone();
+                effect.set_child(child, Child::Shader(content)).ok()?;
+                let shader = Shader::Runtime(Arc::new(effect), *m);
+                paint(&[(&shader, BlendMode::Src)], None, cx.wanted, &info, cx.pool)
+            }
+            ImageFilter::Blend { mode, dst, src: s } => {
+                let (d, s) = (input(dst, cx.wanted), input(s, cx.wanted));
+                let around = |p: &Option<Placed>| p.as_ref().map_or(IRect::EMPTY, Placed::bounds);
+                let bounds = around(&d).union(&around(&s)).intersect(&cx.wanted);
+                let clear = Shader::Color(Color::TRANSPARENT, ColorSpace::SRGB);
+                let shader =
+                    |p: &Option<Placed>| p.as_ref().map_or(clear.clone(), |p| p.shader(TileMode::Decal));
+                paint(&[(&shader(&d), BlendMode::Src), (&shader(&s), *mode)], None, bounds, &info, cx.pool)
+            }
+            ImageFilter::Chain { outer, inner } => {
+                let mid = inner.run(src, &Context { wanted: outer.needs(cx.wanted, m), ..*cx })?;
+                outer.run(&mid, cx)
+            }
+        }
+    }
+}
+
+fn sigmas(x: f32, y: f32, m: &Matrix) -> (f32, f32) {
+    // Android computes blurs of at most this size.
+    const MOST: f32 = 532.0;
+    let of = |v: crate::geom::Point| v.length().min(MOST);
+    (of(m.map_vector(crate::geom::pt(x, 0.0))), of(m.map_vector(crate::geom::pt(0.0, y))))
+}
+
+/// Paints shaders over each other on a new picture.
+fn paint(
+    layers: &[(&Shader, BlendMode)],
+    filter: Option<&Arc<ColorFilter>>,
+    bounds: IRect,
+    info: &ImageInfo,
+    pool: &Pool,
+) -> Option<Placed> {
+    if bounds.is_empty() {
+        return None;
+    }
+    let mut scene = Scene::new(bounds, info.format, info.space);
+    for (s, mode) in layers {
+        // A shader that cannot be drawn is transparent.
+        let source =
+            s.prepare(&Matrix::IDENTITY, &info.space, Color::BLACK).unwrap_or(Prepared::Color([0.0; 4]));
+        let brush = Brush::new(source, false, 1.0, filter.cloned(), Mix::Mode(*mode), info.space);
+        scene.items.push(Item::Draw { bounds, clip: 0, geom: Geom::All, brush });
+    }
+    draw(&scene, info, pool)
+}
+
+fn blurred(p: &Placed, sx: f32, sy: f32, edge: TileMode, cx: &Context<'_>) -> Option<Placed> {
+    let (px, py) = (blur::reach(sx) as i32, blur::reach(sy) as i32);
+    let from = p.bounds();
+    let mut out = cx.wanted;
+    if edge == TileMode::Decal {
+        out = out.intersect(&from.outset(px, py));
+    }
+    if out.is_empty() {
+        return None;
+    }
+    if sx <= 0.0 && sy <= 0.0 && edge == TileMode::Decal {
+        return Some(p.clone());
+    }
+    let (fx, fy) = (blur::shrink_factor(sx), blur::shrink_factor(sy));
+    // The picture with its surroundings, already in small blocks.
+    let around = out.outset(px, py);
+    let (w, h) = (around.width() as usize, around.height() as usize);
+    let info = *p.bitmap.info();
+    let mut small: Plane<4> = Plane::new(w.div_ceil(fx), h.div_ceil(fy));
+    let index = |i: i32, start: i32, size: i32| -> Option<i32> {
+        let i = i - start;
+        if (0..size).contains(&i) {
+            return Some(i);
+        }
+        match edge {
+            TileMode::Decal => None,
+            TileMode::Clamp => Some(i.clamp(0, size - 1)),
+            TileMode::Repeat => Some(i.rem_euclid(size)),
+            TileMode::Mirror => {
+                let k = i.rem_euclid(2 * size);
+                Some(if k < size { k } else { 2 * size - 1 - k })
+            }
+        }
+    };
+    let columns: Vec<Option<i32>> =
+        (0..w as i32).map(|x| index(around.left + x, from.left, from.width())).collect();
+    let pixels = p.bitmap.read();
+    let (stride, size) = (p.bitmap.stride(), info.format.bytes());
+    let k = 1.0 / (fx * fy) as f32;
+    let width = small.width;
+    blur::each_part(cx.pool, &mut small.data, width, |i, row| {
+        let mut line = vec![[0.0f32; 4]; from.width() as usize];
+        for y in i * fy..((i + 1) * fy).min(h) {
+            let Some(sy) = index(around.top + y as i32, from.top, from.height()) else { continue };
+            let bytes = &pixels.bytes()[sy as usize * stride..][..line.len() * size];
+            for (to, part) in line.chunks_mut(N).zip(bytes.chunks(N * size)) {
+                let mut q = Quad::default();
+                format::load(info.format, part, to.len(), &mut q);
+                to.iter_mut().enumerate().for_each(|(i, t)| *t = q.get(i));
+            }
+            for (o, block) in row.iter_mut().zip(columns.chunks(fx)) {
+                for x in block.iter().flatten() {
+                    let v = line[*x as usize];
+                    (0..4).for_each(|c| o[c] += v[c] * k);
+                }
+            }
+        }
+    });
+    drop(pixels);
+    blur::blur(&mut small, sx / fx as f32, sy / fy as f32, cx.pool);
+    let result = Placed::new(out, &info)?;
+    let stride = result.bitmap.stride();
+    let mut write = result.bitmap.write();
+    let (kx, ky) = (1.0 / fx as f32, 1.0 / fy as f32);
+    blur::each_part(cx.pool, write.bytes_mut(), stride, |y, row| {
+        let mut q = Quad::default();
+        for (i, part) in row.chunks_mut(N * size).enumerate() {
+            let n = part.len() / size;
+            for j in 0..n {
+                let (x, y) = ((px as usize + i * N + j) as f32 + 0.5, (py as usize + y) as f32 + 0.5);
+                q.set(j, blur::sample(&small, x * kx, y * ky));
+            }
+            format::store(info.format, part, n, &q);
+        }
+    });
+    drop(write);
+    Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source() -> Placed {
+        let p = Placed::new(IRect::new(10, 10, 30, 30), &ImageInfo::rgba(0, 0)).unwrap();
+        p.bitmap.erase(Color::new(1.0, 0.0, 0.0, 1.0));
+        p
+    }
+
+    fn run(f: &ImageFilter, wanted: IRect) -> Placed {
+        let pool = Pool::new(0);
+        f.run(&source(), &Context { matrix: Matrix::IDENTITY, wanted, pool: &pool }).unwrap()
+    }
+
+    fn at(p: &Placed, x: i32, y: i32) -> Color {
+        p.bitmap.pixel((x - p.x) as u32, (y - p.y) as u32).unwrap_or(Color::TRANSPARENT)
+    }
+
+    const ALL: IRect = IRect::new(0, 0, 40, 40);
+
+    #[test]
+    fn blur_with_edges() {
+        let mk = |edge| ImageFilter::Blur { sigma_x: 2.0, sigma_y: 2.0, edge, input: None };
+        let d = run(&mk(TileMode::Decal), ALL);
+        assert_eq!(d.bounds(), IRect::new(4, 4, 36, 36));
+        assert!((at(&d, 20, 20).a - 1.0).abs() < 0.01);
+        assert!((at(&d, 10, 20).a + at(&d, 9, 20).a - 1.0).abs() < 0.02);
+        let c = run(&mk(TileMode::Clamp), ALL);
+        assert!((at(&c, 1, 1).a - 1.0).abs() < 0.01);
+        assert_eq!(
+            mk(TileMode::Decal).reach(IRect::new(10, 10, 30, 30), &Matrix::IDENTITY),
+            Some(d.bounds())
+        );
+        assert_eq!(mk(TileMode::Clamp).reach(ALL, &Matrix::IDENTITY), None);
+    }
+
+    #[test]
+    fn chains_and_blends() {
+        let move_it = Arc::new(ImageFilter::Offset { dx: 5.0, dy: 0.0, input: None });
+        let blue = Arc::new(ColorFilter::Blend(Color::new(0.0, 0.0, 1.0, 1.0), BlendMode::SrcIn));
+        let tint = Arc::new(ImageFilter::Color { filter: blue, input: None });
+        let chain = ImageFilter::Chain { outer: tint, inner: move_it.clone() };
+        let c = run(&chain, ALL);
+        assert_eq!((at(&c, 34, 20).b, at(&c, 14, 20).a), (1.0, 0.0));
+        let both = ImageFilter::Blend { mode: BlendMode::SrcIn, dst: None, src: Some(move_it) };
+        let b = run(&both, ALL);
+        assert_eq!((at(&b, 12, 20).a, at(&b, 20, 20).a, at(&b, 32, 20).a), (0.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn programs_read_their_input() {
+        use crate::shader::runtime::{Kind, Program};
+        let text =
+            "uniform shader content; half4 main(float2 p) { return content.eval(p + float2(10, 0)).grba; }";
+        let effect = Arc::new(RuntimeEffect::new(Arc::new(Program::compile(text, Kind::Shader).unwrap())));
+        let f = ImageFilter::Runtime { effect, child: "content".into(), input: None };
+        let p = run(&f, ALL);
+        assert_eq!((at(&p, 5, 20).g, at(&p, 25, 20).a), (1.0, 0.0));
+    }
+}
