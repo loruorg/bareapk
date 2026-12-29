@@ -4,6 +4,8 @@ mod crc;
 mod error;
 mod file;
 mod le;
+pub mod manifest;
+pub mod res;
 pub mod zip;
 
 pub use bytes::Bytes;
