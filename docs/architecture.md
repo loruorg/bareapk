@@ -34,7 +34,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 |---|---|---|
 | `bareapk-dex` | DEX parsing, class and code access, verifier facts, disassembler | |
 | `bareapk-apk` | ZIP, binary XML, `resources.arsc`, manifest, signatures, split archives | |
-| `bareapk-image` | downloads a platform package from Google and makes an image: GPT, super, sparse, ext4, EROFS, APEX | |
+| `bareapk-image` | downloads a platform package from Google and makes an image: GPT, super, sparse, ext4, EROFS, APEX | `apk` (ZIP) |
 | `bareapk-gfx` | 2D drawing, paths, text (fonts, shaping, bidi, line breaks), picture files, display lists | |
 | `bareapk-media` | audio and video containers, decoders, mixing | |
 | `bareapk-os` | the Linux that guests see: descriptors, path mapping, files, pipes, sockets, epoll, shared memory, clocks, `/proc` | |
@@ -56,15 +56,24 @@ releases never contain platform files.
 
 ```
 image/
-  image.json            version, API level, ABI list, source package, file hashes
-  framework/*.dex       every DEX file of the boot class path, uncompressed, in boot order (boot.json)
+  image.json            format version, API level, release, ABI list, source packages
+  files.json            size and SHA-256 of each file
+  framework/*.dex       every DEX file of the boot class path, uncompressed
+  framework/boot.json   those files in boot order, each with the path of its JAR on a device
+  framework/optional/   DEX files of libraries that apps name in `uses-library`
+  framework/libraries.json   names, files and dependencies of those libraries
   framework-res.apk
-  fonts/  etc/fonts.xml
-  icu/                  ICU data, time zones
-  lib/arm64-v8a/        bionic, linker, libc++, and platform libraries that apps load
+  fonts/  etc/fonts.xml  etc/font_fallback.xml
+  hyphen/               hyphenation patterns
+  icu/  tz/             ICU data, time zones (`tz/icu` is newer than the zones in `icu`)
+  input/                key layouts and key character maps
+  lib/arm64-v8a/        bionic, `linker64`, libc++, and the public libraries of the platform
   lib/x86_64/           the same, when that package was added
-  etc/                  permissions, public libraries, root certificates
+  etc/                  build.prop, permissions, sysconfig, compatconfig, public libraries, root certificates
+  licenses/NOTICE.txt   licences of the software in the package
 ```
+
+The folder appears under its name only when it is complete. `image.json` has `version` 1. A program refuses a larger number.
 
 ## Object model and heap
 

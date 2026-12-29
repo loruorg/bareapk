@@ -25,6 +25,18 @@ bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.0" }
 bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
 
+bytes = "1.10"
+memmap2 = "0.9.12"
+miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
+quick-xml = "0.43"
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = "0.1.0-pre.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.11"
+sha2 = "0.11.3"
+ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"

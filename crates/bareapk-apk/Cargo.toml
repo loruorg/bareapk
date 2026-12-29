@@ -13,6 +13,11 @@ keywords = ["android", "apk", "manifest", "axml", "arsc"]
 categories = ["parser-implementations", "development-tools"]
 
 [dependencies]
+bytes.workspace = true
+miniz_oxide.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+memmap2.workspace = true
 
 [lints]
 workspace = true
