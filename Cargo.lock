@@ -43,6 +43,10 @@ name = "bareapk-native"
 version = "0.1.0"
 
 [[package]]
+name = "bareapk-os"
+version = "0.1.0"
+
+[[package]]
 name = "bareapk-vm"
 version = "0.1.0"
 
