@@ -1,0 +1,389 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{LogLevel, LogLine, Network, Orientation, Theme};
+
+/// What a finger does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum PointerAction {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
+/// What a key does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyAction {
+    /// Down, then up.
+    Press,
+    /// Down only.
+    Down,
+    /// Up only.
+    Up,
+}
+
+/// How an intent is delivered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum IntentKind {
+    #[default]
+    Activity,
+    Service,
+    Broadcast,
+}
+
+/// A value among the extras of an intent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum IntentValue {
+    String(String),
+    Bool(bool),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Strings(Vec<String>),
+}
+
+/// An Android intent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+#[allow(missing_docs)]
+pub struct Intent {
+    pub kind: IntentKind,
+    pub action: Option<String>,
+    pub data: Option<String>,
+    pub mime_type: Option<String>,
+    /// Full class name, or `.Name` below the package.
+    pub component: Option<String>,
+    pub categories: Vec<String>,
+    pub flags: u32,
+    pub extras: BTreeMap<String, IntentValue>,
+}
+
+/// A question or an order for a session. Coordinates are pixels of the screen as it is held now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "request")]
+#[non_exhaustive]
+pub enum Request {
+    /// State of the session.
+    Info,
+    /// Memory, processor time and frames.
+    Stats,
+    /// One finger.
+    Pointer {
+        /// Down, move, up or cancel.
+        action: PointerAction,
+        /// Number of the finger, from 0.
+        id: u32,
+        /// Pixels from the left.
+        x: f32,
+        /// Pixels from the top.
+        y: f32,
+        /// 0 to 1.
+        #[serde(default = "one")]
+        pressure: f32,
+    },
+    /// The wheel of a mouse at a place.
+    Scroll {
+        /// Pixels from the left.
+        x: f32,
+        /// Pixels from the top.
+        y: f32,
+        /// Wheel steps, positive to the right.
+        dx: f32,
+        /// Wheel steps, positive away from the user.
+        dy: f32,
+    },
+    /// A key with a number from `android.view.KeyEvent`.
+    Key {
+        /// Press, down or up.
+        action: KeyAction,
+        /// Key code.
+        code: i32,
+        /// Meta state, for example 1 for Shift.
+        #[serde(default)]
+        meta: i32,
+    },
+    /// Types text into the view that has the focus.
+    Text {
+        /// The text.
+        text: String,
+    },
+    /// The present picture. The reply has PNG bytes as its payload, or RGBA pixels.
+    Screenshot {
+        /// Raw RGBA in place of PNG.
+        #[serde(default)]
+        raw: bool,
+    },
+    /// The views on the screen, as assistive technology sees them.
+    ViewTree,
+    /// Waits until the main thread and the screen have been quiet for a while.
+    WaitForIdle {
+        /// How long it has to be quiet, in milliseconds.
+        quiet_ms: u64,
+        /// When to give up, in milliseconds.
+        timeout_ms: u64,
+    },
+    /// Sends an intent to the app.
+    Send(Intent),
+    /// Holds the device in another way.
+    Rotate {
+        /// The new way.
+        orientation: Orientation,
+    },
+    /// Changes the screen.
+    Resize {
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+        /// Density in dots per inch.
+        density: u32,
+    },
+    /// Changes the system theme.
+    SetTheme {
+        /// Light or dark.
+        theme: Theme,
+    },
+    /// Changes the language, for example to `de-DE`.
+    SetLocale {
+        /// Language tag.
+        locale: String,
+    },
+    /// Changes the network access.
+    SetNetwork {
+        /// The new access.
+        network: Network,
+    },
+    /// Sets the position that the app reads.
+    SetLocation {
+        /// Degrees north.
+        latitude: f64,
+        /// Degrees east.
+        longitude: f64,
+        /// Metres above the sea.
+        #[serde(default)]
+        altitude: f64,
+        /// Radius of the error in metres.
+        #[serde(default = "accuracy")]
+        accuracy: f32,
+    },
+    /// Sets the battery that the app reads.
+    SetBattery {
+        /// 0 to 100.
+        percent: u8,
+        /// Connected to power.
+        charging: bool,
+    },
+    /// Grants or takes back a permission.
+    SetPermission {
+        /// Full name, such as `android.permission.CAMERA`.
+        permission: String,
+        /// Granted or not.
+        granted: bool,
+    },
+    /// Reads the clipboard.
+    GetClipboard,
+    /// Writes the clipboard.
+    SetClipboard {
+        /// The text.
+        text: String,
+    },
+    /// The last lines of the log.
+    Logs {
+        /// Least important level to return.
+        level: LogLevel,
+        /// How many lines at most.
+        limit: u32,
+    },
+    /// Notifications that the app shows.
+    Notifications,
+    /// Runs a line in the shell of the device.
+    Shell {
+        /// The command line.
+        command: String,
+    },
+    /// Stops drawing and all threads of the app, and keeps the state.
+    Pause,
+    /// Goes on after a pause.
+    Resume,
+    /// Lets the app save its state, then ends the session.
+    Stop,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn accuracy() -> f32 {
+    10.0
+}
+
+/// A rectangle in pixels of the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct Bounds {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Bounds {
+    /// The middle, where a tap goes.
+    pub fn center(&self) -> (f32, f32) {
+        ((self.left + self.right) as f32 / 2.0, (self.top + self.bottom) as f32 / 2.0)
+    }
+
+    /// Whether it covers no pixel.
+    pub fn is_empty(&self) -> bool {
+        self.right <= self.left || self.bottom <= self.top
+    }
+}
+
+/// One view on the screen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[allow(missing_docs)]
+pub struct ViewNode {
+    /// Class name, such as `android.widget.Button`.
+    pub class: String,
+    /// Resource name, such as `com.example:id/save`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// Content description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub bounds: Bounds,
+    pub clickable: bool,
+    pub focusable: bool,
+    pub focused: bool,
+    pub enabled: bool,
+    pub checkable: bool,
+    pub checked: bool,
+    pub selected: bool,
+    pub scrollable: bool,
+    pub editable: bool,
+    pub password: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<ViewNode>,
+}
+
+impl ViewNode {
+    /// This node and all nodes below it, parents first.
+    pub fn iter(&self) -> impl Iterator<Item = &ViewNode> {
+        let mut stack = vec![self];
+        std::iter::from_fn(move || {
+            let node = stack.pop()?;
+            stack.extend(node.children.iter().rev());
+            Some(node)
+        })
+    }
+}
+
+/// State of a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct SessionInfo {
+    pub package: String,
+    pub label: String,
+    pub version_name: String,
+    pub version_code: i64,
+    /// Full class name of the visible activity.
+    pub activity: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub density: u32,
+    pub orientation: Orientation,
+    pub paused: bool,
+    /// ABI of the app's machine code, when it has some.
+    pub abi: Option<String>,
+    /// Android API level of the platform.
+    pub api_level: u32,
+}
+
+/// What a session uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct Stats {
+    /// Memory of the process that only it uses, in bytes.
+    pub memory_bytes: u64,
+    /// Java heap in use, in bytes.
+    pub java_heap_bytes: u64,
+    /// Processor time since the start, in milliseconds.
+    pub cpu_ms: u64,
+    pub uptime_ms: u64,
+    pub frames: u64,
+    /// Frames that came too late.
+    pub janky_frames: u64,
+    pub threads: u32,
+}
+
+/// A notification of the app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct NotificationInfo {
+    pub id: i32,
+    pub tag: Option<String>,
+    pub channel: Option<String>,
+    pub title: String,
+    pub text: String,
+}
+
+/// The answer to a request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "reply")]
+#[non_exhaustive]
+pub enum Reply {
+    /// It is done.
+    Done,
+    /// Answer to [`Request::Info`].
+    Info(SessionInfo),
+    /// Answer to [`Request::Stats`].
+    Stats(Stats),
+    /// Answer to [`Request::Screenshot`]. The bytes are the payload of the message.
+    Screenshot {
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+    },
+    /// Answer to [`Request::ViewTree`]: one root for each window, the lowest first.
+    ViewTree {
+        /// Roots of the windows.
+        windows: Vec<ViewNode>,
+    },
+    /// Answer to [`Request::GetClipboard`].
+    Clipboard {
+        /// The text, when there is one.
+        text: Option<String>,
+    },
+    /// Answer to [`Request::Logs`].
+    Logs {
+        /// Oldest first.
+        lines: Vec<LogLine>,
+    },
+    /// Answer to [`Request::Notifications`].
+    Notifications {
+        /// Newest first.
+        items: Vec<NotificationInfo>,
+    },
+    /// Answer to [`Request::Shell`].
+    Shell {
+        /// Exit code of the command.
+        code: i32,
+        /// Standard output and error together.
+        output: String,
+    },
+}

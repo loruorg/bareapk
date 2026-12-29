@@ -1,0 +1,137 @@
+//! The control layer against the built-in test app: start, input, views, screens, events and every kind of end.
+
+use std::{path::Path, time::Duration};
+
+use bareapk::{Event, ExitReason, FailureKind, Key, LogLevel, Request, Runtime};
+
+const SECOND: Duration = Duration::from_secs(1);
+
+struct Fixture {
+    folder: tempfile::TempDir,
+    runtime: Runtime,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("test.apk"), "").unwrap();
+        let runtime = Runtime::in_folder(folder.path())
+            .unwrap()
+            .with_image(folder.path())
+            .with_program(env!("CARGO_BIN_EXE_bareapk-test-session"));
+        Self { folder, runtime }
+    }
+
+    fn start(&self) -> bareapk::App {
+        self.runtime.app(self.folder.path().join("test.apk")).screen(720, 1280, 320).start().unwrap()
+    }
+}
+
+#[test]
+fn views_and_input() {
+    let fixture = Fixture::new();
+    let app = fixture.start();
+    let button = app.wait_for("id=count", SECOND).unwrap();
+    assert_eq!(button.text.as_deref(), Some("Taps: 0"));
+    button.tap().unwrap();
+    app.find("class=Button & text~=taps").unwrap().unwrap().tap().unwrap();
+    assert!(app.find("text=Taps: 2").unwrap().is_some());
+    app.type_text("guavas").unwrap();
+    app.press(Key::DELETE).unwrap();
+    assert_eq!(app.find("id=field").unwrap().unwrap().text.as_deref(), Some("guava"));
+    assert_eq!(app.find_all("class=android.widget.Button").unwrap().len(), 1);
+    let missing = app.wait_for("text=Nothing", Duration::from_millis(120)).unwrap_err();
+    assert_eq!(missing.kind, FailureKind::Timeout);
+}
+
+#[test]
+fn screens() {
+    let fixture = Fixture::new();
+    let app = fixture.start();
+    let first = app.frame().unwrap();
+    assert_eq!((first.width, first.height, first.pixels.len()), (720, 1280, 720 * 1280 * 4));
+    let at = (400 * 720 + 100) * 4;
+    assert_eq!(first.pixels[at..at + 4], [11, 59, 46, 255]);
+    app.tap(100.0, 400.0).unwrap();
+    assert!(app.frame_sequence() > first.sequence);
+    assert_eq!(app.frame().unwrap().pixels[at + 2], 47);
+    assert!(app.screenshot().unwrap().starts_with(b"\x89PNG"));
+}
+
+#[test]
+fn events_logs_and_the_rest() {
+    let fixture = Fixture::new();
+    let app = fixture.start();
+    let events = app.events();
+    assert_eq!(events.next_within(SECOND), Some(Event::Started { package: "com.bareapk.test".into() }));
+    assert_eq!(app.logs(LogLevel::Info, 10).unwrap()[0].message, "started");
+    assert_eq!(app.clipboard().unwrap(), None);
+    app.request(Request::SetClipboard { text: "copied".into() }).unwrap();
+    assert_eq!(app.clipboard().unwrap().as_deref(), Some("copied"));
+    assert_eq!(app.shell("echo").unwrap(), (0, "echo\n".into()));
+    assert_eq!(app.notifications().unwrap()[0].title, "Hello");
+    let info = app.info().unwrap();
+    assert_eq!((info.package.as_str(), info.width, info.density), ("com.bareapk.test", 720, 320));
+    let unsupported = app.request(Request::SetLocale { locale: "de-DE".into() }).unwrap_err();
+    assert_eq!(unsupported.kind, FailureKind::Unsupported);
+    app.stop().unwrap();
+    assert_eq!(app.wait(), ExitReason::Stopped);
+    assert_eq!(events.last(), Some(Event::Ended(ExitReason::Stopped)));
+    assert_eq!(app.info().unwrap_err().kind, FailureKind::Ended);
+}
+
+#[test]
+fn a_crash_and_an_exit_are_told_apart() {
+    let fixture = Fixture::new();
+    let app = fixture.start();
+    let failure = app.shell("crash").unwrap_err();
+    assert_eq!(failure.kind, FailureKind::Ended);
+    assert!(matches!(app.wait(), ExitReason::Crashed { trace } if trace.contains("asked to crash")));
+    let app = fixture.start();
+    assert!(app.shell("exit").is_err());
+    assert_eq!(app.wait(), ExitReason::Finished { code: 7 });
+}
+
+#[test]
+fn a_slow_request_does_not_hold_back_others() {
+    let fixture = Fixture::new();
+    let app = fixture.start();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| app.wait_for_idle(SECOND, SECOND));
+        std::thread::sleep(Duration::from_millis(50));
+        let begin = std::time::Instant::now();
+        app.info().unwrap();
+        assert!(begin.elapsed() < SECOND / 2);
+        waiting.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn many_apps_at_the_same_time() {
+    let fixture = Fixture::new();
+    let apps: Vec<_> = (0..12).map(|_| fixture.start()).collect();
+    for (taps, app) in apps.iter().enumerate() {
+        for _ in 0..taps {
+            app.tap(100.0, 400.0).unwrap();
+        }
+    }
+    for (taps, app) in apps.iter().enumerate() {
+        assert!(app.find(&format!("text=Taps: {taps}")).unwrap().is_some());
+    }
+}
+
+#[test]
+fn a_start_that_fails_says_why() {
+    let fixture = Fixture::new();
+    let path = fixture.folder.path().join("note.txt");
+    std::fs::write(&path, "").unwrap();
+    assert_eq!(fixture.runtime.app(&path).start().unwrap_err().message, "the file is not an APK");
+    let missing = fixture.runtime.app("missing.apk").start().unwrap_err();
+    assert!(missing.message.contains("missing.apk"));
+    let named = fixture.runtime.app(&path).profile("../other").start().unwrap_err();
+    assert_eq!(named.kind, FailureKind::InvalidRequest);
+    let program = fixture.runtime.clone().with_program(Path::new("/no/such/program"));
+    assert_eq!(program.app(&path).start().unwrap_err().kind, FailureKind::NotFound);
+    let empty = Runtime::in_folder(fixture.folder.path().join("empty")).unwrap();
+    assert!(empty.app(&path).start().unwrap_err().message.contains("bareapk setup"));
+}

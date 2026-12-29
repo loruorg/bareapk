@@ -12,6 +12,7 @@ homepage = "https://bareapk.com"
 authors = ["The BareAPK authors"]
 
 [workspace.dependencies]
+bareapk-control = { path = "crates/bareapk-control", version = "0.1.0" }
 bareapk-dex = { path = "crates/bareapk-dex", version = "0.1.0" }
 bareapk-apk = { path = "crates/bareapk-apk", version = "0.1.0" }
 bareapk-image = { path = "crates/bareapk-image", version = "0.1.0" }
@@ -25,16 +26,25 @@ bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.0" }
 bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
 
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+bytemuck = "1.24"
 bytes = "1.10"
-memmap2 = "0.9.12"
+clap = { version = "4", features = ["derive"] }
+directories = "6"
+getrandom = "0.4"
+memmap2 = "0.9"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
+png = "0.18"
 quick-xml = "0.43"
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = "0.1.0-pre.0"
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.11"
 sha2 = "0.11.3"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [workspace.lints.rust]

@@ -32,6 +32,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 
 | Crate | Contents | Uses |
 |---|---|---|
+| `bareapk-control` | requests, events and screen frames between a session and its controller, and the `Engine` trait | |
 | `bareapk-dex` | DEX parsing, class and code access, verifier facts, disassembler | |
 | `bareapk-apk` | ZIP, binary XML, `resources.arsc`, manifest, signatures, split archives | |
 | `bareapk-image` | downloads a platform package from Google and makes an image: GPT, super, sparse, ext4, EROFS, APEX | `apk` (ZIP) |
@@ -42,7 +43,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
 | `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm`, `os` |
 | `bareapk-gl` | EGL and OpenGL ES for guests | `gfx` |
-| `bareapk-framework` | `android.*` natives and system services | `vm`, `os`, `native`, `apk`, `gfx`, `gl`, `media` |
+| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `os`, `native`, `apk`, `gfx`, `gl`, `media` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
 
@@ -166,7 +167,14 @@ Translation and direct execution must give the same result.
 
 ## Sessions and control
 
-`bareapk` as a library starts each session as a child process and talks to it over a private local socket. A crash in
-guest machine code ends one session and nothing else. Screens travel through shared memory. The same control protocol
-serves the Rust API, the C ABI, the language bindings, the HTTP API and the MCP server. An adb server can be opened for
-each session on its own port.
+`bareapk` as a library starts each session as a child process (`bareapk session`). A crash in guest machine code ends one
+session and nothing else. Control messages (`bareapk-control`) go through the standard input and output of the child, so
+there is no port, no path and no permission to manage, and a session ends when its controller ends. Screens travel through
+a memory-mapped file with a sequence counter.
+
+`bareapk-framework` implements the trait `Engine`: it answers requests and calls an `EngineHost` with events and frames.
+The session process connects that to a window, to the control channel, or to both. The Rust API, the C ABI, the language
+bindings, the HTTP API, the MCP server and the adb server all send the same requests.
+
+A person and a program can do the same things to an app: touch, type, read the view tree, take pictures. Nothing is
+limited to debuggable apps.

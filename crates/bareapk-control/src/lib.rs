@@ -1,0 +1,25 @@
+//! Messages between a BareAPK session and the program that controls it.
+//!
+//! A controller sends [`Request`]s and gets one [`Reply`] or [`Failure`] for each. The session sends [`Event`]s at any
+//! time. [`Channel`] carries both over a pair of byte streams. Screens go through a [`FrameBuffer`], a memory-mapped file.
+
+#![warn(missing_docs)]
+
+mod channel;
+mod engine;
+mod event;
+mod failure;
+mod frame;
+mod options;
+mod request;
+
+pub use channel::{Channel, FromController, FromSession, Payload, Receiver, Sender};
+pub use engine::{Engine, EngineHost};
+pub use event::{Event, ExitReason, LogLevel, LogLine};
+pub use failure::{Failure, FailureKind};
+pub use frame::{Frame, FrameBuffer, FrameView};
+pub use options::{Display, Network, Orientation, SessionOptions, Theme};
+pub use request::{
+    Bounds, Intent, IntentKind, IntentValue, KeyAction, NotificationInfo, PointerAction, Reply, Request,
+    SessionInfo, Stats, ViewNode,
+};

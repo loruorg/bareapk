@@ -1,0 +1,131 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// The screen of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Display {
+    /// Width in pixels when the device is held upright.
+    pub width: u32,
+    /// Height in pixels when the device is held upright.
+    pub height: u32,
+    /// Density in dots per inch.
+    pub density: u32,
+    /// Frames per second at most.
+    pub refresh_rate: f32,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self { width: 1080, height: 2400, density: 420, refresh_rate: 60.0 }
+    }
+}
+
+/// How the app reaches the network.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "mode")]
+pub enum Network {
+    /// Through the host, like any other program.
+    #[default]
+    Host,
+    /// The device is offline.
+    Off,
+    /// Every connection goes through a proxy: `http://`, `socks5://`, with optional user and password.
+    Proxy {
+        /// Address of the proxy.
+        url: String,
+    },
+}
+
+/// Light or dark system theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    /// Light theme.
+    #[default]
+    Light,
+    /// Dark theme.
+    Dark,
+}
+
+/// How the device is held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    /// Upright.
+    #[default]
+    Portrait,
+    /// Turned a quarter to the left.
+    Landscape,
+    /// Upside down.
+    ReversePortrait,
+    /// Turned a quarter to the right.
+    ReverseLandscape,
+}
+
+/// Everything that a session needs to start.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionOptions {
+    /// Platform folder made by `bareapk-image`.
+    pub image: PathBuf,
+    /// The APK, followed by its split APKs. An archive (`.apks`, `.xapk`, `.apkm`) is one entry.
+    pub apks: Vec<PathBuf>,
+    /// Folder for the data of the app. It is made when it does not exist.
+    pub profile: PathBuf,
+    /// The screen.
+    #[serde(default)]
+    pub display: Display,
+    /// How the device is held at the start.
+    #[serde(default)]
+    pub orientation: Orientation,
+    /// Light or dark.
+    #[serde(default)]
+    pub theme: Theme,
+    /// Language tag such as `en-US`. The host decides when it is absent.
+    #[serde(default)]
+    pub locale: Option<String>,
+    /// Time zone such as `Europe/Berlin`. The host decides when it is absent.
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    /// Network access.
+    #[serde(default)]
+    pub network: Network,
+    /// Activity to open instead of the main one, as a full class name.
+    #[serde(default)]
+    pub activity: Option<String>,
+    /// Show a window on the host. Without it the session is headless.
+    #[serde(default)]
+    pub window: bool,
+    /// Grant every permission that the app asks for in its manifest.
+    #[serde(default = "yes")]
+    pub grant_permissions: bool,
+    /// Host folder that the app sees as `/sdcard/Computer`.
+    #[serde(default)]
+    pub shared_folder: Option<PathBuf>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl SessionOptions {
+    /// Options with defaults for everything except the three paths.
+    pub fn new(image: impl Into<PathBuf>, apk: impl Into<PathBuf>, profile: impl Into<PathBuf>) -> Self {
+        Self {
+            image: image.into(),
+            apks: vec![apk.into()],
+            profile: profile.into(),
+            display: Display::default(),
+            orientation: Orientation::default(),
+            theme: Theme::default(),
+            locale: None,
+            time_zone: None,
+            network: Network::default(),
+            activity: None,
+            window: false,
+            grant_permissions: true,
+            shared_folder: None,
+        }
+    }
+}

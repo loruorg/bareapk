@@ -1,0 +1,24 @@
+[package]
+name = "bareapk-control"
+description = "Messages between a BareAPK session and the program that controls it: requests, events and screen frames."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["android", "automation", "protocol", "apk", "testing"]
+categories = ["emulators", "api-bindings"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+memmap2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
