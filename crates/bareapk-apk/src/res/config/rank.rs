@@ -131,7 +131,7 @@ impl Config {
             // Larger ones than the screen were left out, so the largest is the nearest.
             .or_else(|| {
                 (a.smallest_width_dp != b.smallest_width_dp)
-                    .then(|| a.smallest_width_dp > b.smallest_width_dp)
+                    .then_some(a.smallest_width_dp > b.smallest_width_dp)
             })
             .or_else(|| {
                 nearer([a.width_dp, a.height_dp], [b.width_dp, b.height_dp], [r.width_dp, r.height_dp])
@@ -160,7 +160,7 @@ impl Config {
                     [r.screen_width, r.screen_height],
                 )
             })
-            .or_else(|| (a.sdk != b.sdk && r.sdk != 0).then(|| a.sdk > b.sdk))
+            .or_else(|| (a.sdk != b.sdk && r.sdk != 0).then_some(a.sdk > b.sdk))
             .or_else(|| word(a.minor, b.minor, r.minor))
             .unwrap_or(false)
     }
@@ -212,7 +212,7 @@ fn better_keys(mine: u8, theirs: u8, requested: u8) -> Option<bool> {
         return None;
     }
     // An exposed keyboard also fits a soft one, so the exact value decides.
-    given(mine.into(), theirs.into()).or_else(|| {
+    given(mine.into(), theirs.into()).or({
         if mine == requested {
             Some(true)
         } else if theirs == requested {

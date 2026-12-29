@@ -1,0 +1,89 @@
+---
+title: Control an app
+description: Selectors, actions, events and errors that every BareAPK interface shares.
+order: 3
+---
+
+The Rust crate, the language packages, the HTTP API, the MCP server and the C interface can do the same things to an app. They
+use the same names: `tap`, `type_text`, `wait_for`. JavaScript and Java write `typeText`, Go and C# write `TypeText`.
+
+## Find a view
+
+A selector describes a view:
+
+| Selector | Finds |
+|---|---|
+| `text=Save` | the view with exactly this text |
+| `text~=save` | a view with this part in its text, in any case |
+| `id=save` | the view with the resource name `save`. `id=com.example:id/save` works too |
+| `desc=Back` | the content description, which screen readers read |
+| `hint=Search` | the hint of an empty text field |
+| `class=Button` | the class name, with or without its Java package |
+| `class=Button & text=Save` | both at the same time |
+| `Save` | the text or the content description |
+
+When several views fit, the first one of the top window counts. Views without a size are never found.
+
+`tap`, `long_press` and `wait_for` wait up to 5 seconds until the view is there. `find` looks once and returns a list.
+`view_tree` returns every view on the screen with its state and its bounds.
+
+## Points
+
+`tap_at`, `long_press_at`, `swipe`, `pinch` and `scroll` take pixels of the screen as the app is held now. A pixel of a screenshot
+is a pixel of the screen.
+
+## Actions
+
+| Action | Arguments |
+|---|---|
+| `info`, `stats` | |
+| `screenshot` | |
+| `view_tree`, `find` | `selector` for `find` |
+| `wait_for` | `selector`, `timeout_ms` |
+| `wait_for_idle` | `quiet_ms`, `timeout_ms` |
+| `tap`, `long_press` | `selector`, `timeout_ms` |
+| `tap_at`, `long_press_at` | `x`, `y` |
+| `swipe` | `from`, `to`, `duration_ms` |
+| `pinch` | `center`, `start_distance`, `end_distance`, `duration_ms` |
+| `scroll` | `x`, `y`, `dx`, `dy` |
+| `press_key` | `key`: `back`, `enter`, a letter, a digit or a number of `KeyEvent` |
+| `type_text` | `text`, `selector` |
+| `open_url` | `url` |
+| `send_intent` | `kind`, `action`, `data`, `mime_type`, `component`, `categories`, `flags`, `extras` |
+| `rotate`, `resize`, `set_theme`, `set_locale` | `orientation`, or `width`, `height`, `density`, or `dark`, or `locale` |
+| `set_network` | `online`, `proxy` |
+| `set_location`, `set_battery` | `latitude`, `longitude`, `altitude`, or `percent`, `charging` |
+| `set_permission` | `permission`, `granted` |
+| `get_clipboard`, `set_clipboard` | `text` |
+| `notifications` | |
+| `logs` | `level`, `limit` |
+| `shell` | `command` |
+| `pause`, `resume` | |
+
+`bareapk actions` prints the JSON schema of each one.
+
+## Events
+
+An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `open_url`, `resized`,
+`not_responding` and `ended`. The last one says why: `stopped`, `finished` with an exit code, or `crashed` with a stack trace.
+
+## Errors
+
+| Kind | Meaning |
+|---|---|
+| `invalid_request` | an argument has a wrong name or value |
+| `not_found` | there is no such app, action or file |
+| `timeout` | the view did not come, or the app did not become quiet |
+| `unsupported` | BareAPK cannot do this yet |
+| `ended` | the app has ended. The message has the stack trace of a crash |
+| `internal` | a mistake in BareAPK. Please [report it](https://github.com/loruorg/bareapk/issues) |
+
+## Profiles
+
+A profile is the data folder of an app. Two runs with the same profile continue where the last one stopped. Two profiles of one
+app do not see each other, so you can run one app many times:
+
+```sh
+bareapk run chat.apk --profile anna
+bareapk run chat.apk --profile ben
+```

@@ -1,0 +1,174 @@
+name: release
+
+# A tag `v1.2.3` builds the programs, then publishes the crates, the npm and Python packages, the Go tag and the GitHub release.
+# crates.io, npm and PyPI trust this workflow and its environment `release`, so there is no token to keep.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        name: The tag and every package have the same version
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml has $version"; exit 1
+          fi
+          cargo xtask version --check
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest, npm: darwin-arm64, wheel: macosx_11_0_arm64 }
+          - { target: x86_64-apple-darwin, os: macos-latest, npm: darwin-x64, wheel: macosx_10_15_x86_64 }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, npm: win32-x64, wheel: win_amd64 }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm, npm: win32-arm64, wheel: win_arm64 }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, npm: linux-x64, wheel: manylinux_2_35_x86_64 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, npm: linux-arm64, wheel: manylinux_2_35_aarch64 }
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run: { shell: bash }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --profile dist --target "$TARGET" -p bareapk -p bareapk-ffi
+      - name: Pack
+        run: |
+          out="target/$TARGET/dist"; name="bareapk-$VERSION-$TARGET"; exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          mkdir -p "pack/$name/include" "pack/$name/lib" release
+          cp "$out/bareapk$exe" LICENSE NOTICE README.md "pack/$name/"
+          cp crates/bareapk-ffi/include/bareapk.h "pack/$name/include/"
+          for file in libbareapk_ffi.so libbareapk_ffi.dylib libbareapk_ffi.a bareapk_ffi.dll bareapk_ffi.dll.lib bareapk_ffi.lib; do
+            [ -f "$out/$file" ] && cp "$out/$file" "pack/$name/lib/"
+          done
+          if [ "$RUNNER_OS" = Windows ]; then (cd pack && 7z a -bso0 "../release/$name.zip" "$name")
+          else tar -C pack -czf "release/$name.tar.gz" "$name"; fi
+          "pack/$name/bareapk$exe" --version || [ "$TARGET" = x86_64-apple-darwin ]
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - name: Python wheel
+        env:
+          BAREAPK_WHEEL_PLATFORM: ${{ matrix.wheel }}
+        run: |
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          export BAREAPK_WHEEL_PROGRAM="$PWD/target/$TARGET/dist/bareapk$exe"
+          pip install --quiet build && python -m build --wheel --outdir wheels bindings/python
+      - name: npm package with the program
+        env:
+          NPM: ${{ matrix.npm }}
+        run: |
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          mkdir -p npm && cp "target/$TARGET/dist/bareapk$exe" LICENSE npm/
+          node bindings/javascript/scripts/platform.mjs "$NPM" "bareapk$exe" npm
+      - uses: actions/attest-build-provenance@v3
+        if: github.ref_type == 'tag'
+        with: { subject-path: release/* }
+      - uses: actions/upload-artifact@v7
+        with: { name: "release-${{ matrix.target }}", path: release/* }
+      - uses: actions/upload-artifact@v7
+        with: { name: "wheel-${{ matrix.target }}", path: wheels/* }
+      - uses: actions/upload-artifact@v7
+        with: { name: "npm-${{ matrix.npm }}", path: npm/* }
+
+  crates:
+    if: github.ref_type == 'tag'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - run: cargo publish --workspace
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  npm:
+    if: github.ref_type == 'tag'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 26, registry-url: "https://registry.npmjs.org" }
+      - uses: actions/download-artifact@v8
+        with: { pattern: "npm-*", path: npm }
+      - run: |
+          for folder in npm/*; do
+            chmod +x "$folder"/bareapk* && npm publish --access public "./$folder"
+          done
+          cd bindings/javascript && npm ci && node scripts/platform.mjs --main && npm publish --access public
+
+  pypi:
+    if: github.ref_type == 'tag'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: "wheel-*", path: dist, merge-multiple: true }
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  github:
+    if: github.ref_type == 'tag'
+    needs: [version, build, crates]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { pattern: "release-*", path: release, merge-multiple: true }
+      - run: |
+          (cd release && sha256sum * > SHA256SUMS)
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/bindings/go/v$VERSION" -f sha="$GITHUB_SHA" --silent
+          gh release create "v$VERSION" --title "BareAPK $VERSION" --generate-notes release/*

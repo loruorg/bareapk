@@ -138,7 +138,7 @@ impl Component {
                 .name(attr::PROCESS)
                 .map_or_else(|| context.process.to_owned(), |name| process_name(context.package, name)),
             enabled: a.bool(attr::ENABLED).unwrap_or(true),
-            exported: a.bool(attr::EXPORTED).unwrap_or_else(|| match kind {
+            exported: a.bool(attr::EXPORTED).unwrap_or(match kind {
                 // Old apps shared their providers unless they said no.
                 ComponentKind::Provider => context.target_sdk < 17,
                 _ => !filters.is_empty(),

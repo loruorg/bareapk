@@ -35,6 +35,8 @@ clap = { version = "4", features = ["derive"] }
 directories = "6"
 dsa = { version = "0.7", default-features = false, features = ["pkcs8"] }
 getrandom = "0.4"
+kurbo = "0.13"
+linesweeper = "0.5"
 libc = "0.2"
 memmap2 = "0.9"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }

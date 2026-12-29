@@ -10,6 +10,7 @@
     "seo": "node scripts/check-seo.mjs"
   },
   "dependencies": {
+    "@astrojs/markdown-remark": "^7.4.0",
     "@fontsource-variable/commit-mono": "^6.0.1",
     "@fontsource-variable/funnel-display": "^6.0.0",
     "@fontsource-variable/funnel-sans": "^6.0.0",

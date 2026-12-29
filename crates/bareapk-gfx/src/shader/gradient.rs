@@ -1,0 +1,428 @@
+//! Linear, radial and sweep gradients.
+
+use super::{Coords, TileMode};
+use crate::color::{Color, ColorSpace, Xform};
+use crate::geom::{Matrix, Point};
+use crate::raster::lanes::{Lanes, N, Quad};
+use crate::raster::simd::kernels;
+
+/// Where the colours lie.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientKind {
+    Linear {
+        from: Point,
+        to: Point,
+    },
+    Radial {
+        center: Point,
+        radius: f32,
+    },
+    /// Between two circles, `RadialGradient` with a focal circle.
+    Focal {
+        start: Point,
+        start_radius: f32,
+        end: Point,
+        end_radius: f32,
+    },
+    /// Around a centre, clockwise from the right.
+    Sweep {
+        center: Point,
+    },
+}
+
+/// Colours along a line, a radius or an angle.
+#[derive(Clone, Debug)]
+pub struct Gradient {
+    kind: GradientKind,
+    colors: Vec<Color>,
+    /// Increasing, from 0 to 1, one for each colour.
+    stops: Vec<f32>,
+    space: ColorSpace,
+    tile: TileMode,
+}
+
+impl Gradient {
+    /// `positions` may be empty, then the colours are spread evenly. `None` without colours or when the counts
+    /// differ.
+    pub fn new(
+        kind: GradientKind,
+        colors: &[Color],
+        positions: &[f32],
+        space: ColorSpace,
+        tile: TileMode,
+    ) -> Option<Gradient> {
+        if colors.is_empty() || (!positions.is_empty() && positions.len() != colors.len()) {
+            return None;
+        }
+        let mut c = colors.to_vec();
+        let mut stops: Vec<f32> = if positions.is_empty() {
+            let last = (c.len() - 1).max(1) as f32;
+            (0..c.len()).map(|i| i as f32 / last).collect()
+        } else {
+            let mut low = 0.0f32;
+            positions
+                .iter()
+                .map(|p| {
+                    low = p.clamp(low, 1.0);
+                    low
+                })
+                .collect()
+        };
+        if stops[0] > 0.0 {
+            stops.insert(0, 0.0);
+            c.insert(0, c[0]);
+        }
+        if stops[stops.len() - 1] < 1.0 {
+            stops.push(1.0);
+            c.push(c[c.len() - 1]);
+        }
+        Some(Gradient { kind, colors: c, stops, space, tile })
+    }
+
+    pub fn is_opaque(&self) -> bool {
+        self.colors.iter().all(|c| c.is_opaque())
+            && self.tile != TileMode::Decal
+            && !matches!(self.kind, GradientKind::Focal { .. })
+    }
+
+    pub(crate) fn prepare(&self, to_local: &Matrix, space: &ColorSpace) -> Option<PreparedGradient> {
+        let xform = Xform::new(&self.space, space);
+        let colors: Vec<[f32; 4]> = self
+            .colors
+            .iter()
+            .map(|c| {
+                let c = xform.color(*c);
+                [c.r, c.g, c.b, c.a]
+            })
+            .collect();
+        const NEARLY: f32 = 1.0 / (1 << 15) as f32;
+        let mut shape = Position::Linear;
+        let matrix = match self.kind {
+            GradientKind::Linear { from, to } => {
+                let d = to - from;
+                let l = d.length();
+                if l.is_nan() || l < NEARLY {
+                    return self.degenerate(&colors);
+                }
+                // Turns and scales the line onto the x axis from zero to one.
+                let k = 1.0 / l;
+                let u = d * k;
+                Matrix([u.x * k, u.y * k, 0.0, -u.y * k, u.x * k, 0.0, 0.0, 0.0, 1.0])
+                    .pre_translate(-from.x, -from.y)
+            }
+            GradientKind::Radial { center, radius } => {
+                if radius.is_nan() || radius < NEARLY {
+                    return self.degenerate(&colors);
+                }
+                shape = Position::Radial;
+                Matrix::scale(1.0 / radius, 1.0 / radius).pre_translate(-center.x, -center.y)
+            }
+            GradientKind::Sweep { center } => {
+                shape = Position::Sweep;
+                Matrix::translate(-center.x, -center.y)
+            }
+            GradientKind::Focal { start, start_radius, end, end_radius } => {
+                let d = end - start;
+                if d.length() < NEARLY && (end_radius - start_radius).abs() < NEARLY {
+                    return self.degenerate(&colors);
+                }
+                shape = Position::Focal { d, r0: start_radius, dr: end_radius - start_radius };
+                Matrix::translate(-start.x, -start.y)
+            }
+        };
+        let mut pieces = Vec::with_capacity(self.stops.len());
+        for i in 0..self.stops.len().max(2) - 1 {
+            let (a, b) = (i, (i + 1).min(self.stops.len() - 1));
+            let (t0, t1) = (self.stops[a], self.stops[b]);
+            if t1 <= t0 && self.stops.len() > 2 {
+                continue;
+            }
+            let k = if t1 > t0 { 1.0 / (t1 - t0) } else { 0.0 };
+            let slope: [f32; 4] = std::array::from_fn(|c| (colors[b][c] - colors[a][c]) * k);
+            let base = std::array::from_fn(|c| colors[a][c] - slope[c] * t0);
+            pieces.push(Piece { from: t0, base, slope });
+        }
+        Some(PreparedGradient {
+            matrix: matrix.concat(to_local),
+            shape,
+            pieces,
+            first: colors[0],
+            last: colors[colors.len() - 1],
+            tile: self.tile,
+            opaque: self.colors.iter().all(|c| c.is_opaque()),
+        })
+    }
+
+    /// What Android draws when start and end are the same.
+    fn degenerate(&self, colors: &[[f32; 4]]) -> Option<PreparedGradient> {
+        let color = match self.tile {
+            TileMode::Decal => return None,
+            TileMode::Clamp => colors[colors.len() - 1],
+            TileMode::Repeat | TileMode::Mirror => {
+                // The average over the whole length.
+                let mut sum = [0.0f32; 4];
+                for i in 0..self.stops.len() - 1 {
+                    let w = (self.stops[i + 1] - self.stops[i]) * 0.5;
+                    for (c, s) in sum.iter_mut().enumerate() {
+                        *s += w * (colors[i][c] + colors[i + 1][c]);
+                    }
+                }
+                sum
+            }
+        };
+        Some(PreparedGradient {
+            matrix: Matrix::IDENTITY,
+            shape: Position::Linear,
+            pieces: vec![Piece { from: 0.0, base: color, slope: [0.0; 4] }],
+            first: color,
+            last: color,
+            tile: TileMode::Clamp,
+            opaque: color[3] >= 1.0,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Position {
+    Linear,
+    Radial,
+    Sweep,
+    Focal { d: Point, r0: f32, dr: f32 },
+}
+
+/// Colours between two stops: `base + slope * t`.
+#[derive(Clone, Copy, Debug)]
+struct Piece {
+    from: f32,
+    base: [f32; 4],
+    slope: [f32; 4],
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedGradient {
+    matrix: Matrix,
+    shape: Position,
+    pieces: Vec<Piece>,
+    first: [f32; 4],
+    last: [f32; 4],
+    tile: TileMode,
+    opaque: bool,
+}
+
+impl PreparedGradient {
+    pub fn eval(&self, at: &Coords, n: usize, out: &mut Quad) {
+        let p = at.mapped(&self.matrix);
+        let mut t = Lanes::default();
+        match self.shape {
+            Position::Linear => t = p.x,
+            Position::Radial => radial(&p, &mut t),
+            Position::Sweep => {
+                for i in 0..n {
+                    let a = p.y.0[i].atan2(p.x.0[i]) * (0.5 / std::f32::consts::PI);
+                    t.0[i] = if a < 0.0 { a + 1.0 } else { a };
+                }
+            }
+            Position::Focal { d, r0, dr } => {
+                for i in 0..n {
+                    t.0[i] = focal(p.point(i), d, r0, dr);
+                }
+            }
+        }
+        let holes = matches!(self.shape, Position::Focal { .. }) || self.tile == TileMode::Decal;
+        let raw = t;
+        match self.tile {
+            TileMode::Clamp | TileMode::Decal => clamp(&mut t),
+            TileMode::Repeat => repeat(&mut t),
+            TileMode::Mirror => mirror(&mut t),
+        }
+        match &self.pieces[..] {
+            [one] => line(one, &t, out),
+            many if many.len() <= 8 => {
+                line(&many[0], &t, out);
+                for p in &many[1..] {
+                    line_from(p, &t, out);
+                }
+            }
+            many => {
+                for i in 0..n {
+                    let k = many.partition_point(|p| p.from <= t.0[i]).max(1) - 1;
+                    let p = &many[k];
+                    out.set(i, std::array::from_fn(|c| p.base[c] + p.slope[c] * t.0[i]));
+                }
+            }
+        }
+        if self.tile == TileMode::Clamp {
+            // Exactly at the ends a hard stop shows the outer colour.
+            for i in 0..n {
+                if raw.0[i] < 0.0 {
+                    out.set(i, self.first);
+                } else if raw.0[i] > 1.0 {
+                    out.set(i, self.last);
+                }
+            }
+        }
+        if !self.opaque {
+            out.premultiply(n);
+        }
+        if holes {
+            for i in 0..n {
+                let v = raw.0[i];
+                if v.is_nan() || (self.tile == TileMode::Decal && !(0.0..=1.0).contains(&v)) {
+                    out.set(i, [0.0; 4]);
+                }
+            }
+        }
+    }
+}
+
+/// The largest `t` whose circle goes through the point and has a radius that is not negative.
+fn focal(p: Point, d: Point, r0: f32, dr: f32) -> f32 {
+    let a = d.dot(d) - dr * dr;
+    let b = p.dot(d) + r0 * dr;
+    let c = p.dot(p) - r0 * r0;
+    let ok = |t: f32| r0 + t * dr >= 0.0;
+    if a.abs() < 1e-6 {
+        let t = c / (2.0 * b);
+        return if t.is_finite() && ok(t) { t } else { f32::NAN };
+    }
+    let disc = b * b - a * c;
+    if disc < 0.0 {
+        return f32::NAN;
+    }
+    let root = disc.sqrt();
+    let (t0, t1) = ((b + root) / a, (b - root) / a);
+    let (high, low) = (t0.max(t1), t0.min(t1));
+    if ok(high) {
+        high
+    } else if ok(low) {
+        low
+    } else {
+        f32::NAN
+    }
+}
+
+kernels! {
+    fn radial(p: &Coords, t: &mut Lanes) {
+        for i in 0..N {
+            t.0[i] = (p.x.0[i] * p.x.0[i] + p.y.0[i] * p.y.0[i]).sqrt();
+        }
+    }
+
+    fn clamp(t: &mut Lanes) {
+        for v in &mut t.0 {
+            *v = v.max(0.0).min(1.0);
+        }
+    }
+
+    fn repeat(t: &mut Lanes) {
+        for v in &mut t.0 {
+            *v -= v.floor();
+        }
+    }
+
+    fn mirror(t: &mut Lanes) {
+        for v in &mut t.0 {
+            let u = *v - 1.0;
+            *v = (u - 2.0 * (u * 0.5).floor() - 1.0).abs();
+        }
+    }
+
+    fn line(p: &Piece, t: &Lanes, out: &mut Quad) {
+        for i in 0..N {
+            let t = t.0[i];
+            out.r.0[i] = p.base[0] + p.slope[0] * t;
+            out.g.0[i] = p.base[1] + p.slope[1] * t;
+            out.b.0[i] = p.base[2] + p.slope[2] * t;
+            out.a.0[i] = p.base[3] + p.slope[3] * t;
+        }
+    }
+
+    fn line_from(p: &Piece, t: &Lanes, out: &mut Quad) {
+        for (c, ch) in [&mut out.r, &mut out.g, &mut out.b, &mut out.a].into_iter().enumerate() {
+            for i in 0..N {
+                let v = p.base[c] + p.slope[c] * t.0[i];
+                ch.0[i] = if t.0[i] >= p.from { v } else { ch.0[i] };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::pt;
+
+    fn at(g: &Gradient, p: Point) -> [f32; 4] {
+        let g = g.prepare(&Matrix::IDENTITY, &ColorSpace::SRGB).unwrap();
+        let mut c = Coords::default();
+        c.x.0[0] = p.x;
+        c.y.0[0] = p.y;
+        let mut q = Quad::default();
+        g.eval(&c, 1, &mut q);
+        q.get(0)
+    }
+
+    fn near(a: [f32; 4], b: [f32; 4]) {
+        assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-3), "{a:?} != {b:?}");
+    }
+
+    const RED: Color = Color::new(1.0, 0.0, 0.0, 1.0);
+    const BLUE: Color = Color::new(0.0, 0.0, 1.0, 1.0);
+
+    fn make(kind: GradientKind, colors: &[Color], stops: &[f32], tile: TileMode) -> Gradient {
+        Gradient::new(kind, colors, stops, ColorSpace::SRGB, tile).unwrap()
+    }
+
+    #[test]
+    fn linear_with_each_tile_mode() {
+        let kind = GradientKind::Linear { from: pt(10.0, 0.0), to: pt(20.0, 0.0) };
+        let g = |t| make(kind, &[RED, BLUE], &[], t);
+        near(at(&g(TileMode::Clamp), pt(12.5, 9.0)), [0.75, 0.0, 0.25, 1.0]);
+        near(at(&g(TileMode::Clamp), pt(0.0, 9.0)), [1.0, 0.0, 0.0, 1.0]);
+        near(at(&g(TileMode::Repeat), pt(22.5, 0.0)), [0.75, 0.0, 0.25, 1.0]);
+        near(at(&g(TileMode::Mirror), pt(22.5, 0.0)), [0.25, 0.0, 0.75, 1.0]);
+        near(at(&g(TileMode::Decal), pt(22.5, 0.0)), [0.0; 4]);
+    }
+
+    #[test]
+    fn stops_and_transparency() {
+        let kind = GradientKind::Linear { from: pt(0.0, 0.0), to: pt(1.0, 0.0) };
+        let clear = Color::new(0.0, 0.0, 1.0, 0.0);
+        let g = make(kind, &[RED, RED, BLUE, clear], &[0.0, 0.5, 0.5, 1.0], TileMode::Clamp);
+        near(at(&g, pt(0.49, 0.0)), [1.0, 0.0, 0.0, 1.0]);
+        near(at(&g, pt(0.5, 0.0)), [0.0, 0.0, 1.0, 1.0]);
+        near(at(&g, pt(0.75, 0.0)), [0.0, 0.0, 0.5, 0.5]);
+        let many: Vec<Color> = (0..20).map(|i| Color::new(i as f32 / 19.0, 0.0, 0.0, 1.0)).collect();
+        near(at(&make(kind, &many, &[], TileMode::Clamp), pt(0.35, 0.0)), [0.35, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn round_kinds() {
+        let g = make(
+            GradientKind::Radial { center: pt(5.0, 5.0), radius: 10.0 },
+            &[RED, BLUE],
+            &[],
+            TileMode::Clamp,
+        );
+        near(at(&g, pt(5.0, 10.0)), [0.5, 0.0, 0.5, 1.0]);
+        let g = make(GradientKind::Sweep { center: pt(0.0, 0.0) }, &[RED, BLUE], &[], TileMode::Clamp);
+        near(at(&g, pt(0.0, 3.0)), [0.75, 0.0, 0.25, 1.0]);
+        near(at(&g, pt(0.0, -3.0)), [0.25, 0.0, 0.75, 1.0]);
+        let kind = GradientKind::Focal {
+            start: pt(0.0, 0.0),
+            start_radius: 0.0,
+            end: pt(0.0, 0.0),
+            end_radius: 10.0,
+        };
+        near(at(&make(kind, &[RED, BLUE], &[], TileMode::Clamp), pt(5.0, 0.0)), [0.5, 0.0, 0.5, 1.0]);
+        let cone = GradientKind::Focal {
+            start: pt(0.0, 0.0),
+            start_radius: 1.0,
+            end: pt(10.0, 0.0),
+            end_radius: 1.0,
+        };
+        let g = make(cone, &[RED, BLUE], &[], TileMode::Clamp);
+        near(at(&g, pt(5.0, 1.0)), [0.5, 0.0, 0.5, 1.0]);
+        near(at(&g, pt(5.0, 1.5)), [0.0; 4]);
+    }
+}
