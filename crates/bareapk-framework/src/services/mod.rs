@@ -4,10 +4,17 @@
 //! nothing, and each call is counted as missing.
 
 pub(crate) mod activity;
+mod assist;
+mod display;
+mod input;
 mod names;
+mod network;
 pub(crate) mod package;
+mod policy;
+mod power;
 pub(crate) mod provider;
 mod user;
+pub(crate) mod window;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -66,6 +73,12 @@ fn make(env: &Env, entry: &Entry) -> Result<Ref, Thrown> {
         None => Service::new(&class, "android/os/Binder", &[entry.interface], ()).build(env)?,
     };
     publish(env, made, entry.interface)
+}
+
+/// The names of all services.
+#[cfg(test)]
+pub(crate) fn names() -> impl Iterator<Item = &'static str> {
+    TABLE.iter().map(|e| e.name)
 }
 
 /// The service with a name, or null when a device has none.

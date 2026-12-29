@@ -5,7 +5,8 @@ use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use bareapk_control::{
-    Engine, EngineHost, ExitReason, Failure, FailureKind, Payload, Reply, Request, SessionInfo, SessionOptions, Stats,
+    Engine, EngineHost, ExitReason, Failure, FailureKind, Payload, Reply, Request, SessionInfo,
+    SessionOptions, Stats,
 };
 use bareapk_vm::{Env, Thrown, Vm};
 

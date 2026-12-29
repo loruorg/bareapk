@@ -62,10 +62,9 @@ pub(super) fn register(reg: &mut Registry) {
         .method("getNativeHeapFreeSize", "()J", free_native_heap)
         .method("getPss", "()J", pss)
         .method("getPss", "(I[J[J)J", pss_of)
-        .method("getLocalObjectCount", "()I", count)
-        .method("getProxyObjectCount", "()I", count)
-        .method("getDeathObjectCount", "()I", count)
+        .method("getBinderLocalObjectCount", "()I", count)
+        .method("getBinderProxyObjectCount", "()I", count)
+        .method("getBinderDeathObjectCount", "()I", count)
         .method("getBinderReceivedTransactions", "()I", count)
-        .method("getBinderSentTransactions", "()I", count)
-        .method("getGlobalClassInitCount", "()I", count);
+        .method("getBinderSentTransactions", "()I", count);
 }

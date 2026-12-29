@@ -8,8 +8,11 @@ mod image;
 mod java;
 mod launch;
 mod natives;
+mod raw;
 mod services;
 mod session;
+#[cfg(test)]
+mod tests;
 mod text;
 
 use std::sync::Arc;

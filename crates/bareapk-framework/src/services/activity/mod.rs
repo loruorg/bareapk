@@ -16,6 +16,8 @@ use crate::java;
 use crate::session::Session;
 use stack::Stack;
 
+pub(crate) use compat::disabled as disabled_changes;
+
 /// `ActivityThread.H.BIND_APPLICATION`.
 const BIND_APPLICATION: i32 = 110;
 /// `RunningAppProcessInfo.IMPORTANCE_FOREGROUND`.
