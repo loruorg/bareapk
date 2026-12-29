@@ -12,6 +12,7 @@ mod stretch;
 mod surface;
 #[cfg(test)]
 mod tests;
+mod text;
 
 pub use node::{Changes, LayerType, Node, Outline, Properties};
 pub use op::{DisplayList, Grid, Live, Op, Recorder};
@@ -20,3 +21,4 @@ pub use painter::{LayerPaint, Painter, Quality};
 pub use shapes::{PointMode, VertexMode, Vertices};
 pub use stretch::Stretch;
 pub use surface::{Renderer, Surface};
+pub use text::{GlyphRun, clear_glyph_cache};
