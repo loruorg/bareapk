@@ -1,0 +1,42 @@
+---
+import { site } from "../data/site";
+import Logo from "./Logo.astro";
+---
+
+<header>
+  <a class="home" href="/" aria-label="BareAPK home"><Logo /><span>BareAPK</span></a>
+  <nav aria-label="Main">
+    
+    <a href={site.repo}>GitHub</a>
+  </nav>
+</header>
+
+<style>
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 1.5rem var(--gutter);
+  }
+  .home {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font: 800 1.45rem/1 var(--display);
+    text-decoration: none;
+  }
+  nav {
+    display: flex;
+    gap: 0.25rem;
+    margin-right: -0.75rem;
+  }
+  nav a {
+    padding: 0.7rem 0.75rem;
+    font-weight: 600;
+    text-decoration-color: transparent;
+    transition: text-decoration-color 0.2s;
+  }
+  nav a:hover {
+    text-decoration-color: currentcolor;
+  }
+</style>

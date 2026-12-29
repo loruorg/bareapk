@@ -1,0 +1,37 @@
+---
+import { site } from "../data/site";
+---
+
+<footer>
+  <nav aria-label="Footer">
+    
+    <a href={site.repo}>GitHub</a>
+    <a href="https://emufleet.com">EmuFleet</a>
+    <a href="https://loru.org">loru.org</a>
+  </nav>
+  <p>
+    Apache-2.0. Android is a trademark of Google LLC. BareAPK is an independent project and has no connection with
+    Google.
+  </p>
+</footer>
+
+<style>
+  footer {
+    display: grid;
+    gap: 1.5rem;
+    padding: 4rem var(--gutter) 3rem;
+  }
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.75rem;
+    font-weight: 600;
+  }
+  nav a {
+    padding: 0.4rem 0;
+  }
+  p {
+    max-width: 62ch;
+    font-size: 1rem;
+  }
+</style>
