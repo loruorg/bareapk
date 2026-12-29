@@ -37,11 +37,12 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-image` | downloads a platform package from Google and makes an image: GPT, super, sparse, ext4, EROFS, APEX | |
 | `bareapk-gfx` | 2D drawing, paths, text (fonts, shaping, bidi, line breaks), picture files, display lists | |
 | `bareapk-media` | audio and video containers, decoders, mixing | |
-| `bareapk-vm` | object model, heap, class linker, interpreter, threads, `java.*` natives | `dex` |
+| `bareapk-os` | the Linux that guests see: descriptors, path mapping, files, pipes, sockets, epoll, shared memory, clocks, `/proc` | |
+| `bareapk-vm` | object model, heap, class linker, interpreter, threads, `java.*` natives | `dex`, `os` |
 | `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
-| `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm` |
+| `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm`, `os` |
 | `bareapk-gl` | EGL and OpenGL ES for guests | `gfx` |
-| `bareapk-framework` | `android.*` natives and system services | `vm`, `native`, `apk`, `gfx`, `gl`, `media` |
+| `bareapk-framework` | `android.*` natives and system services | `vm`, `os`, `native`, `apk`, `gfx`, `gl`, `media` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
 
@@ -129,10 +130,21 @@ A call into a service is a function call on the thread of the caller. A service 
 tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. OpenGL ES
 runs on `wgpu`, which uses Metal, Direct3D 12 or Vulkan.
 
+## The Linux that guests see
+
+`libcore.io.Linux`, `android.os.MessageQueue` and the system calls of guest machine code all end in `bareapk-os`. One
+descriptor table, one mount table and one set of rules serve them, so a file that Java opens can be read by a library.
+
+- Guest paths are mapped, never passed on: `/data/data/<package>` is in the profile, `/system` is the image. A guest
+  cannot name a host path that is not mapped. Windows and macOS file systems lack parts of what guests expect (case,
+  symbolic links, permission bits, names with `:`), and this crate hides that.
+- Errors are Linux `errno` numbers on every host.
+- Waiting calls (`epoll_wait`, `futex`, `poll`) work with every kind of descriptor on every host.
+
 ## Guest machine code
 
 Guest libraries run in the address space of the session. The bionic of the image is loaded as it is, and its system calls
-arrive in a Linux personality written in Rust.
+arrive in `bareapk-os`.
 
 | Guest ABI | on x86-64 hosts | on arm64 hosts | elsewhere |
 |---|---|---|---|

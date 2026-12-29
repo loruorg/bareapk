@@ -1,0 +1,18 @@
+[package]
+name = "bareapk-os"
+description = "The Linux that Android apps see in BareAPK: files, descriptors, pipes, sockets, epoll and shared memory on every host."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["android", "linux", "syscalls", "vfs", "emulation"]
+categories = ["emulators", "os"]
+
+[dependencies]
+
+[lints]
+workspace = true
