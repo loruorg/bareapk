@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::node::Node;
-use super::{LayerPaint, Paint, Painter, PointMode, Vertices};
+use super::{GlyphRun, LayerPaint, Paint, Painter, PointMode, Vertices};
 use crate::bitmap::Bitmap;
 use crate::color::Color;
 use crate::geom::{Matrix, Point, RRect, Rect, pt};
@@ -76,6 +76,15 @@ pub enum Op {
         grid: Arc<Grid>,
         paint: Arc<Paint>,
     },
+    /// Letters with the start of their base line.
+    Text(Arc<GlyphRun>, Point, Arc<Paint>),
+    TextOnPath {
+        run: Arc<GlyphRun>,
+        path: Arc<Path>,
+        along: f32,
+        above: f32,
+        paint: Arc<Paint>,
+    },
     Node(Arc<Node>),
     /// `RecordingCanvas.enableZ` and `disableZ`: nodes between them are drawn in the order of their height.
     ZOrder(bool),
@@ -121,6 +130,8 @@ impl Op {
             Op::Bitmap { .. } | Op::BitmapMatrix(..) => "drawBitmap",
             Op::BitmapMesh { .. } => "drawBitmapMesh",
             Op::BitmapGrid { .. } => "drawNinePatch",
+            Op::Text(..) => "drawText",
+            Op::TextOnPath { .. } => "drawTextOnPath",
             Op::Node(_) => "drawRenderNode",
             Op::ZOrder(_) => "enableZ",
             Op::Picture(_) => "drawPicture",
@@ -183,6 +194,10 @@ impl Op {
             }
             Op::BitmapGrid { bitmap, grid, paint } => {
                 c.draw_bitmap_grid(bitmap, &grid.columns, &grid.rows, paint);
+            }
+            Op::Text(run, at, p) => c.draw_glyphs(run, at.x, at.y, p),
+            Op::TextOnPath { run, path, along, above, paint } => {
+                c.draw_glyphs_on_path(run, path, *along, *above, paint);
             }
             Op::Node(n) => n.draw(c),
             Op::ZOrder(_) => {}

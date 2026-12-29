@@ -35,11 +35,15 @@ clap = { version = "4", features = ["derive"] }
 directories = "6"
 dsa = { version = "0.7", default-features = false, features = ["pkcs8"] }
 getrandom = "0.4"
+harfrust = "0.16"
+icu_locale = "2.2"
+icu_normalizer = "2.2"
+icu_properties = "2.4"
 kurbo = "0.13"
 libc = "0.2.180"
-libm = "0.2.15"
 linesweeper = "0.5"
 memmap2 = "0.9.9"
+libm = "0.2.15"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
@@ -48,6 +52,7 @@ parking_lot = "0.12"
 png = "0.18"
 polling = "3"
 quick-xml = "0.43"
+read-fonts = "0.47"
 rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15", "std"] }
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = "0.1.0-pre.0"
@@ -61,6 +66,7 @@ spki = "0.8"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
 tokio-stream = "0.1"
+unicode-bidi = "0.3.18"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 windows-sys = "0.61.2"
 
