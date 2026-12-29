@@ -1,0 +1,235 @@
+use std::path::{Path, PathBuf};
+
+use bareapk_control::{Display, Failure, FailureKind, Network, Orientation, SessionOptions, Theme};
+
+use crate::{App, Result};
+
+/// Where BareAPK keeps its platform folders and profiles, and which program runs the sessions.
+#[derive(Clone, Debug)]
+pub struct Runtime {
+    data: PathBuf,
+    image: Option<PathBuf>,
+    program: PathBuf,
+}
+
+impl Runtime {
+    /// Uses the data folder of the current user and the `bareapk` program beside this program or on the `PATH`.
+    pub fn open() -> Result<Self> {
+        let folders = directories::ProjectDirs::from("", "", "bareapk").ok_or_else(|| {
+            Failure::new(FailureKind::NotFound, "this user has no home folder. Use `Runtime::in_folder`.")
+        })?;
+        Self::in_folder(folders.data_local_dir())
+    }
+
+    /// Uses another data folder.
+    pub fn in_folder(data: impl Into<PathBuf>) -> Result<Self> {
+        Ok(Self { data: data.into(), image: None, program: find_program() })
+    }
+
+    /// Uses another `bareapk` program.
+    #[must_use]
+    pub fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.program = program.into();
+        self
+    }
+
+    /// Uses this platform folder in place of an installed one.
+    #[must_use]
+    pub fn with_image(mut self, image: impl Into<PathBuf>) -> Self {
+        self.image = Some(image.into());
+        self
+    }
+
+    /// The data folder.
+    pub fn data_folder(&self) -> &Path {
+        &self.data
+    }
+
+    /// The program that runs the sessions.
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// Folder that holds one platform folder for each installed Android version.
+    pub fn platforms_folder(&self) -> PathBuf {
+        self.data.join("platforms")
+    }
+
+    /// The platform folder: the given one, or the newest installed one.
+    pub fn image(&self) -> Result<PathBuf> {
+        if let Some(image) = &self.image {
+            return Ok(image.clone());
+        }
+        let installed = std::fs::read_dir(self.platforms_folder()).into_iter().flatten().flatten();
+        let newest = installed
+            .filter(|entry| entry.path().join("image.json").is_file())
+            .filter_map(|entry| {
+                Some((
+                    entry.file_name().to_str()?.strip_prefix("android-")?.parse::<u32>().ok()?,
+                    entry.path(),
+                ))
+            })
+            .max();
+        newest.map(|(_, path)| path).ok_or_else(|| {
+            Failure::new(
+                FailureKind::NotFound,
+                "the Android platform files are not installed. Run `bareapk setup` once to get them.",
+            )
+        })
+    }
+
+    /// Prepares an app. The path is an APK or an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
+    pub fn app(&self, apk: impl Into<PathBuf>) -> AppBuilder {
+        AppBuilder {
+            runtime: self.clone(),
+            options: SessionOptions::new("", apk, ""),
+            profile: Profile::Named("default".into()),
+        }
+    }
+}
+
+/// The program beside the current one, else the name, which the system looks up on the `PATH`.
+fn find_program() -> PathBuf {
+    let name = format!("bareapk{}", std::env::consts::EXE_SUFFIX);
+    let beside = std::env::current_exe().ok().and_then(|current| Some(current.parent()?.join(&name)));
+    beside.filter(|path| path.is_file()).unwrap_or_else(|| name.into())
+}
+
+#[derive(Clone, Debug)]
+enum Profile {
+    Named(String),
+    Folder(PathBuf),
+}
+
+/// An app that is about to start.
+#[derive(Clone, Debug)]
+pub struct AppBuilder {
+    runtime: Runtime,
+    options: SessionOptions,
+    profile: Profile,
+}
+
+impl AppBuilder {
+    /// Adds a split APK of the same app.
+    #[must_use]
+    pub fn split(mut self, apk: impl Into<PathBuf>) -> Self {
+        self.options.apks.push(apk.into());
+        self
+    }
+
+    /// Name of the profile. Each profile of an app has its own data. The default is `default`.
+    #[must_use]
+    pub fn profile(mut self, name: impl Into<String>) -> Self {
+        self.profile = Profile::Named(name.into());
+        self
+    }
+
+    /// Keeps the data of the app in this folder.
+    #[must_use]
+    pub fn profile_folder(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.profile = Profile::Folder(folder.into());
+        self
+    }
+
+    /// Size of the screen in pixels and its density in dots per inch.
+    #[must_use]
+    pub fn screen(mut self, width: u32, height: u32, density: u32) -> Self {
+        self.options.display = Display { width, height, density, ..self.options.display };
+        self
+    }
+
+    /// Frames per second at most.
+    #[must_use]
+    pub fn refresh_rate(mut self, rate: f32) -> Self {
+        self.options.display.refresh_rate = rate;
+        self
+    }
+
+    /// How the device is held.
+    #[must_use]
+    pub fn orientation(mut self, orientation: Orientation) -> Self {
+        self.options.orientation = orientation;
+        self
+    }
+
+    /// Light or dark theme.
+    #[must_use]
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.options.theme = theme;
+        self
+    }
+
+    /// Language, for example `de-DE`.
+    #[must_use]
+    pub fn locale(mut self, locale: impl Into<String>) -> Self {
+        self.options.locale = Some(locale.into());
+        self
+    }
+
+    /// Time zone, for example `Europe/Berlin`.
+    #[must_use]
+    pub fn time_zone(mut self, zone: impl Into<String>) -> Self {
+        self.options.time_zone = Some(zone.into());
+        self
+    }
+
+    /// Network access.
+    #[must_use]
+    pub fn network(mut self, network: Network) -> Self {
+        self.options.network = network;
+        self
+    }
+
+    /// Opens this activity in place of the main one.
+    #[must_use]
+    pub fn activity(mut self, name: impl Into<String>) -> Self {
+        self.options.activity = Some(name.into());
+        self
+    }
+
+    /// Shows the app in a window of the host. Without this it is headless.
+    #[must_use]
+    pub fn window(mut self, window: bool) -> Self {
+        self.options.window = window;
+        self
+    }
+
+    /// Host folder that the app sees as `/sdcard/Computer`.
+    #[must_use]
+    pub fn shared_folder(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.options.shared_folder = Some(folder.into());
+        self
+    }
+
+    /// The options that [`start`](Self::start) uses.
+    pub fn options(&self) -> Result<SessionOptions> {
+        let mut options = self.options.clone();
+        options.image = self.runtime.image()?;
+        options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
+        options.profile = match &self.profile {
+            Profile::Folder(folder) => folder.clone(),
+            Profile::Named(name) => {
+                let plain =
+                    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':', '\0']);
+                if !plain {
+                    let text = format!(
+                        "`{name}` cannot be the name of a profile: it is empty, starts with a dot or has a / \\ or :"
+                    );
+                    return Err(Failure::new(FailureKind::InvalidRequest, text));
+                }
+                self.runtime.data.join("profiles").join(name)
+            }
+        };
+        Ok(options)
+    }
+
+    /// Starts the app and returns when it answers requests.
+    pub fn start(&self) -> Result<App> {
+        App::start(&self.runtime.program, self.options()?)
+    }
+}
+
+fn absolute(path: &Path) -> Result<PathBuf> {
+    let found = path.is_file().then(|| std::path::absolute(path).ok()).flatten();
+    found.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("there is no file `{}`", path.display())))
+}

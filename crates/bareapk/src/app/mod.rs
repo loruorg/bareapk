@@ -1,0 +1,239 @@
+//! A running app, seen from the program that controls it.
+
+mod element;
+mod gesture;
+mod process;
+
+use std::{
+    path::Path,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+use bareapk_control::{
+    Event, ExitReason, Failure, FailureKind, Frame, Intent, KeyAction, LogLevel, LogLine, NotificationInfo,
+    Orientation, Reply, Request, SessionInfo, SessionOptions, Stats, Theme, ViewNode,
+};
+
+pub use self::element::Element;
+use self::process::Process;
+use crate::{Key, Result, Selector};
+
+/// A running app. Clones refer to the same app. The app ends when the last one is dropped.
+#[derive(Clone, Debug)]
+pub struct App {
+    process: Arc<Process>,
+}
+
+/// Events of an app, from the moment of the subscription. It ends when the app ends.
+#[derive(Debug)]
+pub struct Events(mpsc::Receiver<Event>);
+
+impl Iterator for Events {
+    type Item = Event;
+
+    fn next(&mut self) -> Option<Event> {
+        self.0.recv().ok()
+    }
+}
+
+impl Events {
+    /// The next event, or `None` when none comes in this time or the app has ended.
+    pub fn next_within(&self, time: Duration) -> Option<Event> {
+        self.0.recv_timeout(time).ok()
+    }
+}
+
+fn unexpected(reply: &Reply) -> Failure {
+    Failure::new(FailureKind::Internal, format!("the session gave an answer to another question: {reply:?}"))
+}
+
+macro_rules! ask {
+    ($app:expr, $request:expr, $pattern:pat => $value:expr) => {
+        match $app.request($request)?.0 {
+            $pattern => Ok($value),
+            other => Err(unexpected(&other)),
+        }
+    };
+}
+
+impl App {
+    /// Starts an app with a given `bareapk` program. [`Runtime::app`](crate::Runtime::app) is the usual way.
+    pub fn start(program: &Path, options: SessionOptions) -> Result<Self> {
+        Ok(Self { process: Arc::new(Process::start(program, options)?) })
+    }
+
+    /// Sends a request and waits for the answer. The other methods are shortcuts for this.
+    pub fn request(&self, request: Request) -> Result<(Reply, Vec<u8>)> {
+        self.process.request(request)
+    }
+
+    fn order(&self, request: Request) -> Result<()> {
+        ask!(self, request, Reply::Done => ())
+    }
+
+    /// Events from now on.
+    pub fn events(&self) -> Events {
+        Events(self.process.subscribe())
+    }
+
+    /// Number of the process on the host.
+    pub fn process_id(&self) -> u32 {
+        self.process.id()
+    }
+
+    /// Why the app ended, or `None` while it runs.
+    pub fn exit_reason(&self) -> Option<ExitReason> {
+        self.process.exit_reason()
+    }
+
+    /// Waits until the app ends.
+    pub fn wait(&self) -> ExitReason {
+        self.process.wait()
+    }
+
+    /// Package, version, visible activity and screen.
+    pub fn info(&self) -> Result<SessionInfo> {
+        ask!(self, Request::Info, Reply::Info(info) => info)
+    }
+
+    /// Memory, processor time and frames.
+    pub fn stats(&self) -> Result<Stats> {
+        ask!(self, Request::Stats, Reply::Stats(stats) => stats)
+    }
+
+    /// The present picture as a PNG file.
+    pub fn screenshot(&self) -> Result<Vec<u8>> {
+        match self.request(Request::Screenshot { raw: false })? {
+            (Reply::Screenshot { .. }, png) => Ok(png),
+            (other, _) => Err(unexpected(&other)),
+        }
+    }
+
+    /// The last picture that the app drew, without a question to the app. It is fast enough for a live view.
+    pub fn frame(&self) -> Option<Frame> {
+        self.process.frame()
+    }
+
+    /// Number of the last picture. When it has not changed, [`frame`](Self::frame) gives the same picture again.
+    pub fn frame_sequence(&self) -> u64 {
+        self.process.frame_sequence()
+    }
+
+    /// The views on the screen: one root for each window, the top window last.
+    pub fn view_tree(&self) -> Result<Vec<ViewNode>> {
+        ask!(self, Request::ViewTree, Reply::ViewTree { windows } => windows)
+    }
+
+    /// The first view that fits, or `None`.
+    pub fn find(&self, selector: &str) -> Result<Option<Element>> {
+        let selector: Selector = selector.parse()?;
+        Ok(selector.find(&self.view_tree()?).map(|node| Element::new(self, node)))
+    }
+
+    /// All views that fit.
+    pub fn find_all(&self, selector: &str) -> Result<Vec<Element>> {
+        let selector: Selector = selector.parse()?;
+        Ok(selector.find_all(&self.view_tree()?).into_iter().map(|node| Element::new(self, node)).collect())
+    }
+
+    /// Waits until a view fits.
+    pub fn wait_for(&self, selector: &str, timeout: Duration) -> Result<Element> {
+        let parsed: Selector = selector.parse()?;
+        let end = Instant::now() + timeout;
+        loop {
+            if let Some(node) = parsed.find(&self.view_tree()?) {
+                return Ok(Element::new(self, node));
+            }
+            if Instant::now() >= end {
+                return Err(Failure::new(
+                    FailureKind::Timeout,
+                    format!(
+                        "no view fits `{parsed}` after {} ms. Read the view tree to see what is there.",
+                        timeout.as_millis()
+                    ),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Waits until the app has been quiet for `quiet`.
+    pub fn wait_for_idle(&self, quiet: Duration, timeout: Duration) -> Result<()> {
+        self.order(Request::WaitForIdle { quiet_ms: millis(quiet), timeout_ms: millis(timeout) })
+    }
+
+    /// Types into the view that has the focus.
+    pub fn type_text(&self, text: impl Into<String>) -> Result<()> {
+        self.order(Request::Text { text: text.into() })
+    }
+
+    /// Presses a key.
+    pub fn press(&self, key: Key) -> Result<()> {
+        self.order(Request::Key { action: KeyAction::Press, code: key.0, meta: 0 })
+    }
+
+    /// Sends an intent.
+    pub fn send(&self, intent: Intent) -> Result<()> {
+        self.order(Request::Send(intent))
+    }
+
+    /// Opens an address in the app, as a tapped link would.
+    pub fn open_url(&self, url: impl Into<String>) -> Result<()> {
+        self.send(Intent {
+            action: Some("android.intent.action.VIEW".into()),
+            data: Some(url.into()),
+            categories: vec!["android.intent.category.BROWSABLE".into()],
+            ..Intent::default()
+        })
+    }
+
+    /// Holds the device in another way.
+    pub fn rotate(&self, orientation: Orientation) -> Result<()> {
+        self.order(Request::Rotate { orientation })
+    }
+
+    /// Switches between the light and the dark theme.
+    pub fn set_theme(&self, theme: Theme) -> Result<()> {
+        self.order(Request::SetTheme { theme })
+    }
+
+    /// Lines of the log, oldest first.
+    pub fn logs(&self, level: LogLevel, limit: u32) -> Result<Vec<LogLine>> {
+        ask!(self, Request::Logs { level, limit }, Reply::Logs { lines } => lines)
+    }
+
+    /// Notifications that the app shows.
+    pub fn notifications(&self) -> Result<Vec<NotificationInfo>> {
+        ask!(self, Request::Notifications, Reply::Notifications { items } => items)
+    }
+
+    /// Text on the clipboard of the device.
+    pub fn clipboard(&self) -> Result<Option<String>> {
+        ask!(self, Request::GetClipboard, Reply::Clipboard { text } => text)
+    }
+
+    /// Runs a line in the shell of the device. Returns the exit code and the output.
+    pub fn shell(&self, command: impl Into<String>) -> Result<(i32, String)> {
+        ask!(self, Request::Shell { command: command.into() }, Reply::Shell { code, output } => (code, output))
+    }
+
+    /// Freezes the app.
+    pub fn pause(&self) -> Result<()> {
+        self.order(Request::Pause)
+    }
+
+    /// Goes on after [`pause`](Self::pause).
+    pub fn resume(&self) -> Result<()> {
+        self.order(Request::Resume)
+    }
+
+    /// Lets the app save its state and ends it.
+    pub fn stop(&self) -> Result<()> {
+        self.process.stop()
+    }
+}
+
+fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+}

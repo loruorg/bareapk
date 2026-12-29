@@ -25,10 +25,17 @@ bareapk-native = { path = "crates/bareapk-native", version = "0.1.0" }
 bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.0" }
 bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+clap = { version = "4", features = ["derive"] }
+directories = "6"
+getrandom = "0.4"
 memmap2 = "0.9"
+png = "0.18"
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
 
 bytemuck = "1.24"
 
