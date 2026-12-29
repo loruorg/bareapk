@@ -1,0 +1,176 @@
+//! Runs the programs of `tests/fixtures/java` and compares what they print with the JVM.
+//!
+//! `cargo xtask fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
+//! picks programs.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bareapk_os::{HostFolder, Mount, Os, OsConfig};
+use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
+
+/// Collects what a program prints.
+#[derive(Clone, Default)]
+struct Printed(Arc<Mutex<Vec<u8>>>);
+
+impl Printed {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl Write for Printed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn session(image: &Path, programs: &Path, out: &Printed) -> Result<Arc<Os>, bareapk_os::Errno> {
+    let mut config = OsConfig::default();
+    for (at, path) in [
+        ("/system/etc", image.join("etc")),
+        ("/apex/com.android.i18n/etc/icu", image.join("icu")),
+        ("/apex/com.android.tzdata/etc/tz", image.join("tz/tz")),
+        ("/apex/com.android.tzdata/etc/icu", image.join("tz/icu")),
+        ("/data/app/test", programs.into()),
+    ] {
+        config.mounts.push(Mount::host(at, HostFolder::read_only(path)));
+    }
+    let os = Os::new(config)?;
+    os.open_stream(Some(Box::new(std::io::empty())), None, "stdin")?;
+    os.open_stream(None, Some(Box::new(out.clone())), "stdout")?;
+    os.open_stream(None, Some(Box::new(out.clone())), "stderr")?;
+    Ok(os)
+}
+
+/// Runs one program in a runtime of its own. Several run in this process at the same time.
+fn run(image: &Path, programs: &Path, name: &str) -> Result<String, String> {
+    let out = Printed::default();
+    let os = session(image, programs, &out).map_err(|e| e.message().to_string())?;
+    let mut registry = Registry::new();
+    bareapk_vm::natives::register(&mut registry);
+    let mut options = Options::new(image, os);
+    options.heap_max = 256 << 20;
+    options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
+    let env = Vm::start(options, registry).map_err(|e| e.to_string())?;
+    if let Err(t) = call_main(&env, name) {
+        let e = env.catch(t);
+        return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
+    }
+    env.vm().wait_for_threads(&env);
+    let missing: Vec<String> = env.vm().missing().into_iter().map(|(n, _)| n).collect();
+    if missing.is_empty() {
+        Ok(out.text())
+    } else {
+        Err(format!("{}\nmissing: {}", out.text(), missing.join("\nmissing: ")))
+    }
+}
+
+fn call_main(env: &Env, name: &str) -> Result<(), Thrown> {
+    let loader = env.new_object(
+        "dalvik/system/PathClassLoader",
+        "(Ljava/lang/String;Ljava/lang/ClassLoader;)V",
+        (env.new_string("/data/app/test/programs.dex")?, Ref::NULL),
+    )?;
+    let thread: Ref = env.call_static("java/lang/Thread", "currentThread", "()Ljava/lang/Thread;", ())?;
+    env.call::<()>(thread, "setContextClassLoader", "(Ljava/lang/ClassLoader;)V", (loader,))?;
+    let class = env.find_class_in(loader, name)?;
+    let main = env.method(class, "main", "([Ljava/lang/String;)V")?;
+    env.invoke(main, Ref::NULL, (env.new_string_array::<&str>(&[])?,))
+}
+
+/// The first lines that differ.
+fn difference(want: &str, got: &str) -> String {
+    let mut out = String::new();
+    let (mut a, mut b) = (want.lines(), got.lines());
+    let (mut number, mut shown) = (0, 0);
+    loop {
+        number += 1;
+        match (a.next(), b.next()) {
+            (None, None) => return out,
+            (x, y) if x == y => {}
+            (x, y) => {
+                shown += 1;
+                if shown > 12 {
+                    return out + "  ...\n";
+                }
+                let show = |l: Option<&str>| l.unwrap_or("(end)").chars().take(300).collect::<String>();
+                out += &format!("  line {number}\n    want: {}\n    got:  {}\n", show(x), show(y));
+            }
+        }
+    }
+}
+
+struct Outcome {
+    name: String,
+    time: Duration,
+    problem: Option<String>,
+}
+
+fn run_all(image: &Path, folder: &Path, names: &[String]) -> Vec<Outcome> {
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<Outcome>> = Mutex::default();
+    let work = || {
+        while let Some(name) = names.get(next.fetch_add(1, Relaxed)) {
+            let want = std::fs::read_to_string(folder.join(format!("{name}.expected"))).unwrap();
+            let start = Instant::now();
+            let problem = match run(image, folder, name) {
+                Ok(got) if got == want => None,
+                Ok(got) => Some(difference(&want, &got)),
+                Err(text) => {
+                    let tail: Vec<&str> = text.lines().rev().take(40).collect();
+                    Some(tail.into_iter().rev().map(|l| format!("  {l}\n")).collect())
+                }
+            };
+            results.lock().unwrap().push(Outcome { name: name.clone(), time: start.elapsed(), problem });
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2)).min(12);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            // Main threads need the stack that they have on a phone.
+            std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(s, work).unwrap();
+        }
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by(|a, b| a.name.cmp(&b.name));
+    results
+}
+
+#[test]
+fn programs_print_what_the_jvm_prints() {
+    let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
+        eprintln!("skipped: BAREAPK_IMAGE is not set");
+        return;
+    };
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"), PathBuf::from);
+    let folder = target.join("fixtures/java");
+    assert!(folder.join("programs.dex").exists(), "run `cargo xtask fixtures` first: {}", folder.display());
+    let wanted = std::env::var("BAREAPK_PROGRAMS").unwrap_or_default();
+    let mut names: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".expected").map(String::from))
+        .filter(|n| wanted.is_empty() || wanted.split(',').any(|w| w == n))
+        .collect();
+    names.sort();
+    let mut results = run_all(&image, &folder, &names);
+    let failed: Vec<String> = results.iter().filter(|r| r.problem.is_some()).map(|r| r.name.clone()).collect();
+    for r in &results {
+        if let Some(problem) = &r.problem {
+            eprintln!("{}:\n{problem}", r.name);
+        }
+    }
+    results.sort_by_key(|r| std::cmp::Reverse(r.time));
+    let slow: Vec<String> =
+        results.iter().take(5).map(|r| format!("{} {:.1} s", r.name, r.time.as_secs_f32())).collect();
+    eprintln!("{} programs, {} failed. Slowest: {}", results.len(), failed.len(), slow.join(", "));
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}

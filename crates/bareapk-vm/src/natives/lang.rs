@@ -76,8 +76,18 @@ pub(super) fn register(reg: &mut Registry) {
     reg.class("java/lang/ProcessEnvironment").method("environ", "()[[B", environ);
     reg.class("java/io/ObjectStreamClass").method(
         "hasStaticInitializer",
-        "(Ljava/lang/Class;)Z",
-        |env: &Env, c: Ref| env.class_static(c).methods.iter().any(|m| m.name_bytes() == b"<clinit>"),
+        "(Ljava/lang/Class;Z)Z",
+        |env: &Env, c: Ref, inherited: bool| {
+            let own = |c: &Class| c.methods.iter().any(|m| m.name_bytes() == b"<clinit>");
+            let mut up = Some(env.class_static(c));
+            while let Some(c) = up {
+                if own(c) || !inherited {
+                    return own(c);
+                }
+                up = c.superclass;
+            }
+            false
+        },
     );
     reg.class("java/io/ObjectInputStream")
         .method(
@@ -254,7 +264,7 @@ fn log(env: &Env, level: u16, text: Option<String>, error: Ref) {
 
 fn special_properties(env: &Env) -> Result<Ref, Thrown> {
     env.new_string_array(&[
-        format!("java.class.path={}", env.vm().options.class_path),
+        format!("user.dir={}", String::from_utf8_lossy(&env.vm().os().getcwd())),
         "java.library.path=/system/lib64:/system_ext/lib64".into(),
         "android.zlib.version=1.2.13".into(),
         "android.openssl.version=OpenSSL 1.1.1 (compatible; BoringSSL)".into(),

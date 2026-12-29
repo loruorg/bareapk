@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
+use bareapk_os::Os;
+
 use crate::class::dexfile::{Bytes, DexFile};
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
@@ -16,11 +18,11 @@ use crate::hostmem::HostMemory;
 use crate::interp::call::NativeLinker;
 use crate::known::{Known, MirrorFields};
 use crate::mem::collect::GcStats;
-use crate::mem::handles::HandleTable;
+use crate::mem::handles::{Global, HandleTable};
 use crate::mem::heap::Heap;
 use crate::mem::space::Space;
 use crate::monitor::Monitors;
-use crate::object::Ref;
+use crate::natives::icu::Icu;
 use crate::peers::Peers;
 use crate::registry::Registry;
 use crate::strings::Interned;
@@ -28,7 +30,7 @@ use crate::thread::{Attached, Threads};
 use crate::{Env, Thrown};
 
 /// How to start a runtime.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Options {
     /// The folder with the platform files.
     pub image: PathBuf,
@@ -38,11 +40,47 @@ pub struct Options {
     pub properties: Vec<(String, String)>,
     /// The value of `java.class.path`.
     pub class_path: String,
+    /// The Linux that the code sees.
+    pub os: Arc<Os>,
+}
+
+/// The files of an image and nothing else: ICU data, time zones and configuration at the places where the platform looks
+/// for them, and folders in memory for the rest. It serves tests and programs without an app. Descriptors 0 to 2 are
+/// those of this process.
+pub fn plain_os(image: &Path, mounts: Vec<bareapk_os::Mount>) -> bareapk_os::Result<Arc<Os>> {
+    let mut config = bareapk_os::OsConfig::default();
+    for (at, from) in [
+        ("/system/etc", "etc"),
+        ("/apex/com.android.i18n/etc/icu", "icu"),
+        ("/apex/com.android.tzdata/etc/tz", "tz/tz"),
+        ("/apex/com.android.tzdata/etc/icu", "tz/icu"),
+    ] {
+        config.mounts.push(bareapk_os::Mount::host(at, bareapk_os::HostFolder::read_only(image.join(from))));
+    }
+    config.mounts.extend(mounts);
+    let os = Os::new(config)?;
+    os.use_host_streams()?;
+    Ok(os)
+}
+
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Options")
+            .field("image", &self.image)
+            .field("heap_max", &self.heap_max)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Options {
-    pub fn new(image: impl Into<PathBuf>) -> Options {
-        Options { image: image.into(), heap_max: 512 << 20, properties: Vec::new(), class_path: ".".into() }
+    pub fn new(image: impl Into<PathBuf>, os: Arc<Os>) -> Options {
+        Options {
+            image: image.into(),
+            heap_max: 512 << 20,
+            properties: Vec::new(),
+            class_path: ".".into(),
+            os,
+        }
     }
 }
 
@@ -153,6 +191,11 @@ pub struct Vm {
     pub(crate) target_sdk: AtomicI32,
     pub(crate) api_level: OnceLock<Option<i32>>,
     pub(crate) started: Instant,
+    pub(crate) environment: Mutex<Vec<(String, String)>>,
+    pub(crate) icu: OnceLock<Result<&'static Icu, String>>,
+    default_locale: Mutex<String>,
+    /// Method handles, method types and call sites by file, table and index.
+    pub(crate) dynamic: Mutex<Map<(usize, u8, u32), Global>>,
     /// Functions that free native objects. Java code has their numbers.
     free_functions: RwLock<Vec<FreeFunction>>,
     exit: OnceLock<Box<dyn Fn(i32) + Send + Sync>>,
@@ -199,7 +242,6 @@ impl Vm {
             pending: AtomicU32::new(0),
             tasks: Tasks::default(),
             init_gate: (Mutex::new(()), Condvar::new()),
-            options,
             classes: RwLock::default(),
             loaders: RwLock::default(),
             boot: OnceLock::new(),
@@ -216,6 +258,11 @@ impl Vm {
             target_sdk: AtomicI32::new(0),
             api_level: OnceLock::new(),
             started: Instant::now(),
+            environment: Mutex::new(options.os.environment().to_vec()),
+            icu: OnceLock::new(),
+            default_locale: Mutex::new("en-US".into()),
+            dynamic: Mutex::default(),
+            options,
             free_functions: RwLock::default(),
             exit: OnceLock::new(),
             daemons: AtomicBool::new(false),
@@ -468,9 +515,18 @@ impl Vm {
         });
     }
 
-    /// The file of the host behind a path that Java code uses.
-    pub(crate) fn host_path(&self, path: &str) -> PathBuf {
-        PathBuf::from(path)
+    pub(crate) fn default_locale(&self) -> String {
+        self.default_locale.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn set_default_locale(&self, tag: String) {
+        *self.default_locale.lock().unwrap_or_else(|e| e.into_inner()) = tag;
+    }
+
+    /// The Linux of this session.
+    #[inline(always)]
+    pub fn os(&self) -> &Arc<Os> {
+        &self.options.os
     }
 
     /// The folder with the platform files.
@@ -553,13 +609,6 @@ fn boot_list(text: &str) -> Option<Vec<(String, String)>> {
         }
     }
     (!rows.is_empty()).then_some(rows)
-}
-
-impl Ref {
-    /// For lists of roots that are plain numbers.
-    pub(crate) fn from_word(cell: &AtomicU32) -> Ref {
-        Ref::from_offset(cell.load(Relaxed))
-    }
 }
 
 #[cfg(test)]

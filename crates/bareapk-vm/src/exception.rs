@@ -208,17 +208,6 @@ impl Env {
         self.new_array_from(&pairs)
     }
 
-    /// `Throwable.nativeFillInStackTrace`: the active methods without those that make the exception.
-    pub(crate) fn capture_for(&self, exception: Ref) -> Result<Ref, Error> {
-        let class = self.class_of_static(exception);
-        let making = |m: &Method| {
-            m.name_bytes() == b"fillInStackTrace" && m.class() == self.vm().known().throwable
-                || m.is_constructor() && class.is_subclass_of(m.class())
-        };
-        // The first frame is the native method itself.
-        self.capture(self.frames().skip(1).skip_while(|(m, _)| making(m)))
-    }
-
     pub(crate) fn backtrace_of(&self, exception: Ref) -> Vec<(&'static Method, u32)> {
         let at = self.vm().known().backtrace;
         let data: Ref = self.load_at(exception, at, Relaxed);

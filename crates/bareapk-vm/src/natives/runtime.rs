@@ -324,8 +324,9 @@ fn cookie(env: &Env, files: Vec<DexFile>) -> Result<Ref, Thrown> {
 
 fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
     let open = || -> Result<Vec<DexFile>, String> {
-        let host = env.vm().host_path(path);
-        let bytes = Bytes::map(&host).map_err(|e| e.to_string())?;
+        let bytes = Bytes::copy(
+            &env.blocking(|| super::posix::read_file(env.vm().os(), path)).map_err(|e| e.message())?,
+        );
         if bytes.get().starts_with(b"dex\n") {
             return DexFile::open(bytes, path).map_err(|e| e.to_string());
         }

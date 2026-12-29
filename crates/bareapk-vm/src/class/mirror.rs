@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering::*;
 
 use super::Class;
-use crate::object::{JavaType, Ref};
+use crate::object::Ref;
 use crate::{Env, Thrown};
 
 /// Makes the `Class` object. The first classes are linked before `java.lang.Class` is, and get theirs later.
@@ -64,10 +64,5 @@ impl Env {
         let id = self.load_at::<i32>(object, self.vm().static_base() - 4, Relaxed) as u32;
         // SAFETY: `create` wrote the place of the class into its object.
         unsafe { &*self.at(id).cast::<Class>() }
-    }
-
-    /// Reads a static field that the linker placed.
-    pub(crate) fn static_raw<T: JavaType>(&self, class: &Class, offset: u32) -> T {
-        self.load_at(class.object(), offset, Relaxed)
     }
 }

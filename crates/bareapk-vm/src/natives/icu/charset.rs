@@ -1,0 +1,302 @@
+//! `com.android.icu.charset.NativeConverter`.
+
+use std::sync::Mutex;
+
+use super::convert::{Kind, State, Step};
+use super::icu;
+use crate::object::Ref;
+use crate::{Env, Peer, Registry, Thrown};
+
+/// Error numbers of ICU that the Java code knows.
+const UNMAPPABLE: i32 = 10;
+const TRUNCATED: i32 = 11;
+const MALFORMED: i32 = 12;
+const NO_ROOM: i32 = 15;
+
+/// What to do with a character that does not fit: report, leave out, or replace.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Report,
+    Ignore,
+    Replace,
+}
+
+impl From<i32> for Action {
+    fn from(v: i32) -> Action {
+        match v {
+            1 => Action::Ignore,
+            2 => Action::Replace,
+            _ => Action::Report,
+        }
+    }
+}
+
+struct Converter {
+    kind: Kind,
+    inner: Mutex<Inner>,
+}
+
+struct Inner {
+    decode: State,
+    encode: State,
+    /// For malformed and unmappable input.
+    on_decode: [Action; 2],
+    on_encode: [Action; 2],
+    replacement: Vec<u16>,
+    substitute: Vec<u8>,
+}
+
+pub(super) fn register(reg: &mut Registry) {
+    reg.class("com/android/icu/charset/NativeConverter")
+        .method("openConverter", "(Ljava/lang/String;)J", |env: &Env, name: String| {
+            let icu = icu(env)?;
+            let kind = icu.aliases.converter(&name).and_then(|c| Kind::open(&icu.package, c));
+            let Some(kind) = kind else {
+                return Err(env.throw("java/nio/charset/UnsupportedCharsetException", &name));
+            };
+            let inner = Inner {
+                decode: State::new(),
+                encode: State::new(),
+                on_decode: [Action::Replace; 2],
+                on_encode: [Action::Replace; 2],
+                replacement: vec![0xfffd],
+                substitute: kind.substitute(),
+            };
+            Ok(Peer::new(env, Converter { kind, inner: Mutex::new(inner) }))
+        })
+        .method("closeConverter", "(J)V", |env: &Env, raw: i64| {
+            env.free_peer(raw);
+        })
+        .method("getNativeFinalizer", "()J", |env: &Env| Peer::<Converter>::finalizer(env))
+        .method("charsetForName", "(Ljava/lang/String;)Ljava/nio/charset/Charset;", for_name)
+        .method("contains", "(Ljava/lang/String;Ljava/lang/String;)Z", |env: &Env, a: String, b: String| {
+            let names = &icu(env)?.aliases;
+            let (a, b) = (names.converter(&a), names.converter(&b));
+            let all = a.is_some_and(|a| a.starts_with("UTF-"));
+            Ok::<_, Thrown>(a.is_some() && b.is_some() && (all || a == b || b == Some("US-ASCII")))
+        })
+        .method("getAvailableCharsetNames", "()[Ljava/lang/String;", |env: &Env| {
+            let icu = icu(env)?;
+            let usable = icu.aliases.converters().iter().filter(|c| Kind::open(&icu.package, c).is_some());
+            let names: Vec<String> = usable.filter_map(|c| Some(icu.aliases.java_names(c)?.0)).collect();
+            env.new_string_array(&names)
+        })
+        .method("getAveBytesPerChar", "(J)F", |_: &Env, c: Peer<Converter>| {
+            let (min, max) = c.kind.sizes();
+            f32::from(min + max) / 2.0
+        })
+        .method("getAveCharsPerByte", "(J)F", |_: &Env, c: Peer<Converter>| 1.0 / f32::from(c.kind.sizes().1))
+        .method("getMaxBytesPerChar", "(J)I", |_: &Env, c: Peer<Converter>| i32::from(c.kind.sizes().1))
+        .method("getSubstitutionBytes", "(J)[B", |env: &Env, c: Peer<Converter>| {
+            env.new_array_from(bytemuck::cast_slice::<u8, i8>(&c.lock().substitute))
+        })
+        .method("resetByteToChar", "(J)V", |_: &Env, c: Peer<Converter>| c.lock().decode = State::new())
+        .method("resetCharToByte", "(J)V", |_: &Env, c: Peer<Converter>| c.lock().encode = State::new())
+        .method(
+            "setCallbackDecode",
+            "(JIILjava/lang/String;)V",
+            |env: &Env, c: Peer<Converter>, malformed: i32, unmappable: i32, text: Ref| {
+                let units = if text.is_null() { Vec::new() } else { env.text(text).units().collect() };
+                let mut c = c.lock();
+                (c.on_decode, c.replacement) = ([malformed.into(), unmappable.into()], units);
+            },
+        )
+        .method(
+            "setCallbackEncode",
+            "(JII[B)V",
+            |env: &Env, c: Peer<Converter>, malformed: i32, unmappable: i32, bytes: Ref| {
+                let bytes = env.read_array::<i8>(bytes)?.into_iter().map(|b| b as u8).collect();
+                let mut c = c.lock();
+                (c.on_encode, c.substitute) = ([malformed.into(), unmappable.into()], bytes);
+                Ok::<_, Thrown>(())
+            },
+        )
+        .method("decode", "(J[BI[CI[IZ)I", decode)
+        .method("encode", "(J[CI[BI[IZ)I", encode);
+}
+
+impl Converter {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn for_name(env: &Env, name: String) -> Result<Ref, Thrown> {
+    let icu = icu(env)?;
+    // Java says which names are allowed at all, and throws for the others before this.
+    let Some(converter) = icu.aliases.converter(&name).filter(|c| Kind::open(&icu.package, c).is_some())
+    else {
+        return Ok(Ref::NULL);
+    };
+    let Some((shown, others)) = icu.aliases.java_names(converter) else { return Ok(Ref::NULL) };
+    let args = (env.new_string(&shown)?, env.new_string(converter)?, env.new_string_array(&others)?);
+    env.new_object(
+        "com/android/icu/charset/CharsetICU",
+        "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V",
+        args,
+    )
+}
+
+/// `data` has the used input, the written output and the length of a wrong sequence. The first two come in as places
+/// in the arrays and go out as counts.
+fn places(env: &Env, data: Ref) -> Result<(usize, usize), Thrown> {
+    let d = env.array_range::<i32>(data, 0, 3)?;
+    Ok((d.get(0) as usize, d.get(1) as usize))
+}
+
+fn decode(
+    env: &Env,
+    c: Peer<Converter>,
+    source: Ref,
+    source_end: i32,
+    target: Ref,
+    target_end: i32,
+    data: Ref,
+    flush: bool,
+) -> Result<i32, Thrown> {
+    let (from, to) = places(env, data)?;
+    let input = env.array_range::<i8>(source, from as i32, source_end - from as i32)?;
+    let output = env.array_range::<u16>(target, to as i32, target_end - to as i32)?;
+    let mut guard = c.lock();
+    let inner = &mut *guard;
+    let kept = inner.decode.bytes.len();
+    let mut bytes = std::mem::take(&mut inner.decode.bytes);
+    bytes.extend(input.iter().map(|b| b as u8));
+    let (mut at, mut out, mut wrong) = (0, 0, 0);
+    let mut code = 0;
+    let waiting = std::mem::take(&mut inner.decode.units);
+    let put = |units: &[u16], out: &mut usize| {
+        let fits = units.len() <= output.len() - *out;
+        if fits {
+            output.write(*out, units);
+            *out += units.len();
+        }
+        fits
+    };
+    if !put(&waiting, &mut out) {
+        let room = output.len();
+        put(&waiting[..room], &mut out);
+        inner.decode.units = waiting[room..].to_vec();
+        code = NO_ROOM;
+    }
+    while code == 0 && at < bytes.len() {
+        let before = inner.decode.clone();
+        let step = c.kind.decode(&bytes[at..], &mut inner.decode);
+        let (units, used): (&[u16], u8) = match &step {
+            Step::Units(u, n, used) => (&u[..usize::from(*n)], *used),
+            Step::Long(v, used) => match &c.kind {
+                Kind::Table(t) => (t.long_text(*v), *used),
+                _ => (&[], *used),
+            },
+            Step::Nothing(used) => (&[], *used),
+            Step::More if !flush => {
+                inner.decode = before;
+                break;
+            }
+            Step::More | Step::Malformed(_) | Step::Unmappable(_) => {
+                let (used, action, number) = match step {
+                    Step::More => ((bytes.len() - at) as u8, inner.on_decode[0], TRUNCATED),
+                    Step::Malformed(n) => (n, inner.on_decode[0], MALFORMED),
+                    Step::Unmappable(n) => (n, inner.on_decode[1], UNMAPPABLE),
+                    _ => unreachable!("the other steps are above"),
+                };
+                match action {
+                    Action::Report => {
+                        (code, wrong) = (number, i32::from(used));
+                        at += usize::from(used);
+                        break;
+                    }
+                    Action::Ignore => (&[], used),
+                    Action::Replace => (&inner.replacement, used),
+                }
+            }
+        };
+        if !put(units, &mut out) {
+            inner.decode = before;
+            code = NO_ROOM;
+            break;
+        }
+        at += usize::from(used);
+    }
+    if code == 0 {
+        // The start of a character waits here for its rest, and counts as used.
+        inner.decode.bytes = bytes.split_off(at);
+        at += inner.decode.bytes.len();
+    }
+    // Bytes from an earlier call were counted then.
+    let used = at.saturating_sub(kept);
+    if at < kept {
+        inner.decode.bytes = bytes[at..kept].to_vec();
+    }
+    env.elements::<i32>(data)?.write(0, &[used as i32, out as i32, wrong]);
+    Ok(code)
+}
+
+fn encode(
+    env: &Env,
+    c: Peer<Converter>,
+    source: Ref,
+    source_end: i32,
+    target: Ref,
+    target_end: i32,
+    data: Ref,
+    flush: bool,
+) -> Result<i32, Thrown> {
+    let (from, to) = places(env, data)?;
+    let input = env.array_range::<u16>(source, from as i32, source_end - from as i32)?;
+    let output = env.array_range::<i8>(target, to as i32, target_end - to as i32)?;
+    let mut guard = c.lock();
+    let inner = &mut *guard;
+    let kept = usize::from(inner.encode.high.is_some());
+    let mut units: Vec<u16> = inner.encode.high.take().into_iter().collect();
+    units.extend(input.iter());
+    let (mut at, mut out, mut wrong, mut code) = (0, 0, 0, 0);
+    let mut made = Vec::new();
+    while at < units.len() {
+        let unit = units[at];
+        let (step, used) = match unit {
+            0xd800..0xdc00 => match units.get(at + 1) {
+                Some(low @ 0xdc00..0xe000) => {
+                    let c = 0x1_0000 + ((u32::from(unit) - 0xd800) << 10) + (u32::from(*low) - 0xdc00);
+                    (char::from_u32(c), 2)
+                }
+                None if !flush => {
+                    inner.encode.high = Some(unit);
+                    at += 1;
+                    break;
+                }
+                _ => (None, 1),
+            },
+            0xdc00..0xe000 => (None, 1),
+            u => (char::from_u32(u.into()), 1),
+        };
+        made.clear();
+        let before = inner.encode.clone();
+        let fits = step.is_some_and(|ch| c.kind.encode(ch, &mut inner.encode, &mut made));
+        if !fits {
+            let malformed = step.is_none();
+            match inner.on_encode[usize::from(!malformed)] {
+                Action::Report => {
+                    (code, wrong) = (if malformed { MALFORMED } else { UNMAPPABLE }, used as i32);
+                    at += used;
+                    break;
+                }
+                Action::Ignore => {}
+                Action::Replace => made.extend_from_slice(&inner.substitute),
+            }
+        }
+        if made.len() > output.len() - out {
+            inner.encode = before;
+            code = NO_ROOM;
+            break;
+        }
+        output.write(out, bytemuck::cast_slice(&made));
+        out += made.len();
+        at += used;
+    }
+    if at < kept {
+        inner.encode.high = units.first().copied();
+    }
+    env.elements::<i32>(data)?.write(0, &[at.saturating_sub(kept) as i32, out as i32, wrong]);
+    Ok(code)
+}

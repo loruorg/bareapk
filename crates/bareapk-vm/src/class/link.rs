@@ -67,8 +67,11 @@ fn letter_of(descriptor: &[u8]) -> u8 {
     }
 }
 
-/// Letters of the fields of a definition, static ones first.
-fn field_letters(file: &DexFile, def: &ClassDef) -> bareapk_dex::Result<(Vec<(u32, u32, u8)>, usize)> {
+/// Index, access flags and letter of a field.
+pub(crate) type FieldRow = (u32, u32, u8);
+
+/// The fields of a definition, and how many of them are static. Those come first.
+fn field_letters(file: &DexFile, def: &ClassDef) -> bareapk_dex::Result<(Vec<FieldRow>, usize)> {
     let data = file.dex.class_data(def)?;
     let mut fields = Vec::with_capacity((data.static_fields + data.instance_fields) as usize);
     for f in data.fields() {
@@ -183,8 +186,7 @@ pub(crate) fn define(
     check_parents(env, &class)?;
 
     let (fields, statics) = field_letters(file, &def).map_err(bad)?;
-    let rows: Vec<(u32, u32, u8)> = fields;
-    set_fields(env.vm(), &mut class, &rows, statics);
+    set_fields(env.vm(), &mut class, &fields, statics);
 
     let data = dex.class_data(&def).map_err(bad)?;
     let methods: Vec<MethodDef> = data.methods().map_err(bad)?.collect::<Result<_, _>>().map_err(bad)?;
@@ -227,8 +229,8 @@ pub(crate) fn new_method(shorty: &'static [u8], access: u32, index: u32, hash: u
     }
 }
 
-/// Gives the fields their places. Each row has an index, access flags and a letter.
-pub(crate) fn set_fields(vm: &Vm, class: &mut Class, rows: &[(u32, u32, u8)], statics: usize) {
+/// Gives the fields their places.
+pub(crate) fn set_fields(vm: &Vm, class: &mut Class, rows: &[FieldRow], statics: usize) {
     let letters: Vec<u8> = rows.iter().map(|f| f.2).collect();
     let of_class = layout(vm.static_base(), &letters[..statics]);
     let of_object = layout(class.superclass.map_or(0, |s| s.fields_end), &letters[statics..]);

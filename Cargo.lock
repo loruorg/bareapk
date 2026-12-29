@@ -265,6 +265,7 @@ name = "bareapk-vm"
 version = "0.1.0"
 dependencies = [
  "bareapk-dex",
+ "bareapk-os",
  "bytemuck",
  "libc",
  "libm",

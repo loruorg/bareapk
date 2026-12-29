@@ -312,7 +312,7 @@ impl Env {
         Ok(self.type_class(from, descriptor)?.object())
     }
 
-    pub(super) fn type_class(
+    pub(crate) fn type_class(
         &self,
         from: &'static Class,
         descriptor: &[u8],

@@ -42,4 +42,4 @@ pub use registry::{Arg, ClassNatives, IntoNative, NativeCode, Registry, Ret};
 pub use service::{Service, ServiceFn};
 pub use strings::Text;
 pub use thread::Attached;
-pub use vm::{Options, StartError, Vm};
+pub use vm::{Options, StartError, Vm, plain_os};

@@ -1,0 +1,100 @@
+//! Descriptors whose other end is code of the host: standard input and output, or a test that collects what it sees.
+
+use std::any::Any;
+use std::io::{Read, Write};
+
+use parking_lot::Mutex;
+
+use crate::abi::*;
+use crate::errno::{Errno, Result};
+use crate::file::{FileObject, Io, OpenFile, Stat};
+use crate::{Fd, Os};
+
+struct Stream {
+    from: Option<Mutex<Box<dyn Read + Send>>>,
+    to: Option<Mutex<Box<dyn Write + Send>>>,
+}
+
+impl FileObject for Stream {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn read(&self, _io: &Io<'_>, buf: &mut [u8]) -> Result<usize> {
+        let from = self.from.as_ref().ok_or(Errno::EBADF)?;
+        Ok(from.lock().read(buf)?)
+    }
+
+    fn write(&self, _io: &Io<'_>, buf: &[u8]) -> Result<usize> {
+        let mut to = self.to.as_ref().ok_or(Errno::EBADF)?.lock();
+        to.write_all(buf)?;
+        to.flush()?;
+        Ok(buf.len())
+    }
+
+    fn stat(&self) -> Result<Stat> {
+        Ok(Stat { mode: S_IFCHR | 0o620, nlink: 1, blksize: 1024, ..Stat::default() })
+    }
+}
+
+impl Os {
+    /// Opens a descriptor that reads from one stream and writes to another. It gets the lowest free number. Each write is
+    /// flushed. Reads wait in the calling thread, and [`Os::interrupt_fd`] does not end them.
+    pub fn open_stream(
+        &self,
+        from: Option<Box<dyn Read + Send>>,
+        to: Option<Box<dyn Write + Send>>,
+        name: &str,
+    ) -> Result<Fd> {
+        let flags = match (&from, &to) {
+            (Some(_), Some(_)) => O_RDWR,
+            (None, Some(_)) => O_WRONLY,
+            _ => O_RDONLY,
+        };
+        let stream = Stream { from: from.map(Mutex::new), to: to.map(Mutex::new) };
+        self.install(OpenFile::new(self, Box::new(stream), flags, name.to_owned()), false)
+    }
+
+    /// Connects descriptors 0, 1 and 2 of a new session with those of this process.
+    pub fn use_host_streams(&self) -> Result<()> {
+        self.open_stream(Some(Box::new(std::io::stdin())), None, "/dev/stdin")?;
+        self.open_stream(None, Some(Box::new(std::io::stdout())), "/dev/stdout")?;
+        self.open_stream(None, Some(Box::new(std::io::stderr())), "/dev/stderr")?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::OsConfig;
+
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn code_of_the_host_is_the_other_end() {
+        let os = Os::new(OsConfig::default()).unwrap();
+        let seen = Shared::default();
+        let fd = os.open_stream(Some(Box::new(&b"abc"[..])), Some(Box::new(seen.clone())), "test").unwrap();
+        assert_eq!(os.write(fd, b"hello"), Ok(5));
+        assert_eq!(*seen.0.lock(), b"hello");
+        let mut buf = [0; 8];
+        assert_eq!(os.read(fd, &mut buf), Ok(3));
+        assert_eq!(&buf[..3], b"abc");
+        assert_eq!(os.read(fd, &mut buf), Ok(0));
+        assert!(os.lseek(fd, 0, SEEK_SET).is_err());
+    }
+}

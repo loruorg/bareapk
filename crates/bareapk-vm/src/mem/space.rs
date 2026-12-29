@@ -76,10 +76,6 @@ impl Space {
         *next = end;
         self.at(start)
     }
-
-    pub fn meta_used(&self) -> usize {
-        (*self.meta_next.lock().unwrap_or_else(|e| e.into_inner()) - META_START) as usize
-    }
 }
 
 impl Drop for Space {

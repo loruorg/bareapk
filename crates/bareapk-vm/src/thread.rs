@@ -1,6 +1,6 @@
 //! Java threads are host threads. This file has their states, and how the collector stops them.
 
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
@@ -42,8 +42,6 @@ pub(crate) struct Shared {
     wake: Condvar,
     pub interrupted: AtomicBool,
     pub activity: AtomicU8,
-    /// Host thread ID, for tools that name threads.
-    pub host_id: AtomicU64,
     pub name: Mutex<String>,
     pub daemon: AtomicBool,
 }
@@ -137,8 +135,7 @@ impl Threads {
             gate: Mutex::default(),
             wake: Condvar::new(),
             interrupted: AtomicBool::new(false),
-            activity: AtomicU8::new(0),
-            host_id: AtomicU64::new(0),
+            activity: AtomicU8::new(Activity::Running as u8),
             name: Mutex::new(name.to_string()),
             daemon: AtomicBool::new(daemon),
         });

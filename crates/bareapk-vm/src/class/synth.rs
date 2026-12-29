@@ -27,8 +27,6 @@ pub(crate) struct Attached {
     pub members: Vec<Member>,
     /// Names and types of static fields.
     pub fields: Vec<(&'static str, &'static str)>,
-    /// Code of the members.
-    pub codes: Vec<Box<NativeCode>>,
     /// Exceptions that each method of a proxy declares.
     pub throws: std::sync::OnceLock<crate::Global>,
 }
@@ -167,12 +165,12 @@ pub(crate) fn finish(
     fields: Vec<(&'static str, &'static str)>,
 ) -> Result<&'static Class, Thrown> {
     let vm = env.vm();
-    let rows: Vec<(u32, u32, u8)> =
+    let rows: Vec<link::FieldRow> =
         (0..fields.len()).map(|i| (i as u32, access::PRIVATE | access::STATIC, b'L')).collect();
     link::set_fields(vm, &mut class, &rows, rows.len());
-    let codes: Vec<Box<NativeCode>> = codes.into_iter().map(Box::new).collect();
     let mut methods = Vec::with_capacity(members.len());
-    for (i, (m, code)) in members.iter().zip(&codes).enumerate() {
+    for (i, (m, code)) in members.iter().zip(codes).enumerate() {
+        let code = vm.keep(code);
         let flags = if (i as u32) < direct {
             access::PUBLIC | access::CONSTRUCTOR
         } else {
@@ -183,11 +181,11 @@ pub(crate) fn finish(
         let shorty = vm.keep_slice(&shorty_of(&m.params, m.ret));
         let mut method = link::new_method(shorty, flags, i as u32, hash::method(m.name, descriptor));
         method.access |= super::mflag::REPLACED;
-        method.native = std::sync::atomic::AtomicPtr::new(std::ptr::from_ref(&**code).cast_mut());
+        method.native = std::sync::atomic::AtomicPtr::new(std::ptr::from_ref(code).cast_mut());
         methods.push(method);
     }
     class.direct_count = direct;
-    let _ = class.attached.set(Attached { members, fields, codes, throws: std::sync::OnceLock::new() });
+    let _ = class.attached.set(Attached { members, fields, throws: std::sync::OnceLock::new() });
     link::finish(env, class, methods)
 }
 
