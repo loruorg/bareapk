@@ -1,0 +1,386 @@
+//! ZIP archives as Android reads them.
+//!
+//! The central directory is the authority. The encryption flag and the version fields are ignored, and a compression
+//! method other than deflate is read as stored, because the platform does the same and some packers depend on it.
+
+use bytes::Bytes;
+
+use crate::{Error, Result, crc, le};
+
+const WHAT: &str = "ZIP archive";
+
+const EOCD: u32 = 0x0605_4b50;
+const EOCD_LEN: usize = 22;
+const EOCD64: u32 = 0x0606_4b50;
+const EOCD64_LOCATOR: u32 = 0x0706_4b50;
+const EOCD64_LOCATOR_LEN: usize = 20;
+const CENTRAL: u32 = 0x0201_4b50;
+const CENTRAL_LEN: usize = 46;
+const LOCAL: u32 = 0x0403_4b50;
+const LOCAL_LEN: usize = 30;
+const FLAG_DESCRIPTOR: u16 = 1 << 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Stored,
+    Deflated,
+}
+
+/// One file of an archive.
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    name_at: u32,
+    name_len: u16,
+    /// General purpose flags of the central directory.
+    pub flags: u16,
+    pub method: Method,
+    /// The method number as written in the archive.
+    pub raw_method: u16,
+    pub crc32: u32,
+    pub compressed_len: u64,
+    pub len: u64,
+    pub header_at: u64,
+    /// MS-DOS time (low half) and date (high half).
+    pub modified: u32,
+}
+
+/// An open archive. Clones share the data.
+#[derive(Clone, Debug)]
+pub struct Archive {
+    data: Bytes,
+    /// First byte of the central directory. Name positions count from here.
+    directory_at: u64,
+    directory: Bytes,
+    entries: std::sync::Arc<Index>,
+}
+
+#[derive(Debug)]
+struct Index {
+    entries: Vec<Entry>,
+    /// Open addressing table over `entries`, 0 is free, else index + 1.
+    slots: Vec<u32>,
+}
+
+fn hash(name: &[u8]) -> usize {
+    name.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+        as usize
+}
+
+impl Archive {
+    pub fn new(data: Bytes) -> Result<Self> {
+        let end = End::find(&data)?;
+        let bad = |detail: String| Error::malformed(WHAT, detail);
+        let directory_end = end.directory_at.checked_add(end.directory_len);
+        if directory_end.is_none_or(|e| e > end.at) {
+            return Err(bad(format!(
+                "the central directory ({} bytes at {}) runs into its end record at {}",
+                end.directory_len, end.directory_at, end.at
+            )));
+        }
+        let directory =
+            data.slice(end.directory_at as usize..(end.directory_at + end.directory_len) as usize);
+        let index = Index::read(&directory, end.count, end.directory_at)?;
+        Ok(Self { data, directory_at: end.directory_at, directory, entries: std::sync::Arc::new(index) })
+    }
+
+    /// Opens a file of the host.
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        Self::new(crate::map_file(path)?)
+    }
+
+    /// The bytes of the whole archive.
+    pub fn data(&self) -> &Bytes {
+        &self.data
+    }
+
+    /// Position of the central directory in the file.
+    pub fn directory_at(&self) -> u64 {
+        self.directory_at
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries.entries
+    }
+
+    /// Name of an entry of this archive. Names are bytes; Android expects UTF-8 but does not check.
+    pub fn name_bytes(&self, entry: &Entry) -> &[u8] {
+        let at = entry.name_at as usize;
+        self.directory.get(at..at + usize::from(entry.name_len)).unwrap_or_default()
+    }
+
+    pub fn name(&self, entry: &Entry) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(self.name_bytes(entry))
+    }
+
+    pub fn find(&self, name: &str) -> Option<&Entry> {
+        self.find_bytes(name.as_bytes())
+    }
+
+    pub fn find_bytes(&self, name: &[u8]) -> Option<&Entry> {
+        self.entries.find(&self.directory, name)
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.find(name).is_some()
+    }
+
+    /// Position of the contents of an entry in the file. Checks the local header as Android does.
+    pub fn content_at(&self, entry: &Entry) -> Result<u64> {
+        let bad = |detail: &str| Error::malformed(WHAT, format!("{}: {detail}", self.name(entry)));
+        let at = usize::try_from(entry.header_at).map_err(|_| bad("local header is too far away"))?;
+        if entry.header_at + LOCAL_LEN as u64 > self.directory_at {
+            return Err(bad("local header lies behind the contents"));
+        }
+        let header = self.data.get(at..at + LOCAL_LEN).ok_or_else(|| bad("local header is cut off"))?;
+        if le::u32(header, 0) != Some(LOCAL) {
+            return Err(bad("local header has no signature"));
+        }
+        let field16 = |o| le::u16(header, o).unwrap_or_default();
+        let field32 = |o| le::u32(header, o).unwrap_or_default();
+        let (name_len, extra_len) = (usize::from(field16(26)), usize::from(field16(28)));
+        let name_at = at + LOCAL_LEN;
+        if self.data.get(name_at..name_at + name_len) != Some(self.name_bytes(entry)) {
+            return Err(bad("the local header has another name"));
+        }
+        if field16(6) & FLAG_DESCRIPTOR == 0 {
+            let small = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+            let (compressed, len) = (field32(18), field32(22));
+            let same = |local: u32, central: u64| local == small(central) || local == u32::MAX;
+            if field32(14) != entry.crc32 || !same(compressed, entry.compressed_len) || !same(len, entry.len)
+            {
+                return Err(bad("the local header has other sizes"));
+            }
+        }
+        let content = (name_at + name_len + extra_len) as u64;
+        if content.checked_add(self.stored_len(entry)).is_none_or(|end| end > self.directory_at) {
+            return Err(bad("contents are cut off"));
+        }
+        Ok(content)
+    }
+
+    fn stored_len(&self, entry: &Entry) -> u64 {
+        match entry.method {
+            Method::Deflated => entry.compressed_len,
+            Method::Stored => entry.len,
+        }
+    }
+
+    /// The bytes of an entry as they are in the file, without a copy.
+    pub fn raw(&self, entry: &Entry) -> Result<Bytes> {
+        let at = self.content_at(entry)? as usize;
+        Ok(self.data.slice(at..at + self.stored_len(entry) as usize))
+    }
+
+    /// The contents of an entry. A stored entry is not copied.
+    pub fn read(&self, entry: &Entry) -> Result<Bytes> {
+        let raw = self.raw(entry)?;
+        match entry.method {
+            Method::Stored => Ok(raw),
+            Method::Deflated => {
+                let bad = |detail: String| Error::malformed(WHAT, format!("{}: {detail}", self.name(entry)));
+                // A deflate stream grows at most 1032 times, so a larger number is a lie that must not cost memory.
+                if entry.len > (raw.len() as u64).saturating_mul(1032) {
+                    return Err(bad(format!("{} bytes cannot hold {}", raw.len(), entry.len)));
+                }
+                let out = miniz_oxide::inflate::decompress_to_vec_with_limit(&raw, entry.len as usize)
+                    .map_err(|e| bad(format!("deflate stream: {e}")))?;
+                if out.len() as u64 != entry.len {
+                    return Err(bad(format!("holds {} bytes instead of {}", out.len(), entry.len)));
+                }
+                Ok(Bytes::from(out))
+            }
+        }
+    }
+
+    /// The contents of an entry, compared with their checksum.
+    pub fn read_checked(&self, entry: &Entry) -> Result<Bytes> {
+        let data = self.read(entry)?;
+        let found = crc::crc32(&data);
+        if found != entry.crc32 {
+            return Err(Error::malformed(
+                WHAT,
+                format!("{}: checksum is {found:08x}, not {:08x}", self.name(entry), entry.crc32),
+            ));
+        }
+        Ok(data)
+    }
+
+    pub fn read_name(&self, name: &str) -> Result<Bytes> {
+        self.read(self.find(name).ok_or_else(|| Error::not_found("ZIP entry", name))?)
+    }
+
+    /// Whether the contents can be mapped in place: stored, and on a multiple of `align` bytes.
+    pub fn is_mappable(&self, entry: &Entry, align: u64) -> Result<bool> {
+        Ok(entry.method == Method::Stored && self.content_at(entry)?.is_multiple_of(align))
+    }
+
+    /// Stored entries that miss their alignment: `.so` files need `page` bytes, others need 4.
+    pub fn misaligned(&self, page: u64) -> Result<Vec<&Entry>> {
+        let mut out = Vec::new();
+        for entry in self.entries().iter().filter(|e| e.method == Method::Stored && e.len > 0) {
+            let align = if self.name_bytes(entry).ends_with(b".so") { page } else { 4 };
+            if !self.content_at(entry)?.is_multiple_of(align) {
+                out.push(entry);
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl Index {
+    fn read(directory: &[u8], count: u64, directory_at: u64) -> Result<Self> {
+        let cut =
+            |n: usize| Error::malformed(WHAT, format!("central directory ends in entry {n} of {count}"));
+        // Each entry takes at least CENTRAL_LEN bytes, so the count of a damaged file cannot reserve too much.
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        if count > directory.len() / CENTRAL_LEN {
+            return Err(cut(directory.len() / CENTRAL_LEN));
+        }
+        let mut entries = Vec::with_capacity(count);
+        let mut at = 0;
+        for n in 0..count {
+            let header = directory.get(at..at + CENTRAL_LEN).ok_or_else(|| cut(n))?;
+            if le::u32(header, 0) != Some(CENTRAL) {
+                return Err(Error::malformed(
+                    WHAT,
+                    format!("entry {n} of the central directory has no signature"),
+                ));
+            }
+            let field16 = |o| le::u16(header, o).unwrap_or_default();
+            let field32 = |o| le::u32(header, o).unwrap_or_default();
+            let (name_len, extra_len, comment_len) = (field16(28), field16(30), field16(32));
+            let extra_at = at + CENTRAL_LEN + usize::from(name_len);
+            let next = extra_at + usize::from(extra_len) + usize::from(comment_len);
+            if next > directory.len() {
+                return Err(cut(n));
+            }
+            let raw_method = field16(10);
+            let mut entry = Entry {
+                name_at: (at + CENTRAL_LEN) as u32,
+                name_len,
+                flags: field16(8),
+                method: if raw_method == 8 { Method::Deflated } else { Method::Stored },
+                raw_method,
+                crc32: field32(16),
+                compressed_len: field32(20).into(),
+                len: field32(24).into(),
+                header_at: field32(42).into(),
+                modified: field32(12),
+            };
+            entry.read_zip64(&directory[extra_at..extra_at + usize::from(extra_len)]);
+            if entry.header_at >= directory_at {
+                return Err(Error::malformed(WHAT, format!("entry {n} starts behind the central directory")));
+            }
+            entries.push(entry);
+            at = next;
+        }
+        let mut index = Self { slots: vec![0; (entries.len() * 2).next_power_of_two().max(2)], entries };
+        index.fill(directory)?;
+        Ok(index)
+    }
+
+    fn fill(&mut self, directory: &[u8]) -> Result<()> {
+        let mask = self.slots.len() - 1;
+        for n in 0..self.entries.len() {
+            let name = name_of(directory, &self.entries[n]);
+            let mut slot = hash(name) & mask;
+            while self.slots[slot] != 0 {
+                if name_of(directory, &self.entries[self.slots[slot] as usize - 1]) == name {
+                    let name = String::from_utf8_lossy(name).into_owned();
+                    return Err(Error::malformed(WHAT, format!("two entries have the name {name}")));
+                }
+                slot = (slot + 1) & mask;
+            }
+            self.slots[slot] = n as u32 + 1;
+        }
+        Ok(())
+    }
+
+    fn find(&self, directory: &[u8], name: &[u8]) -> Option<&Entry> {
+        let mask = self.slots.len() - 1;
+        let mut slot = hash(name) & mask;
+        while self.slots[slot] != 0 {
+            let entry = &self.entries[self.slots[slot] as usize - 1];
+            if name_of(directory, entry) == name {
+                return Some(entry);
+            }
+            slot = (slot + 1) & mask;
+        }
+        None
+    }
+}
+
+fn name_of<'a>(directory: &'a [u8], entry: &Entry) -> &'a [u8] {
+    let at = entry.name_at as usize;
+    directory.get(at..at + usize::from(entry.name_len)).unwrap_or_default()
+}
+
+impl Entry {
+    /// Takes the 64-bit sizes from the extra field, for each 32-bit field that is full.
+    fn read_zip64(&mut self, mut extra: &[u8]) {
+        while let (Some(tag), Some(len)) = (le::u16(extra, 0), le::u16(extra, 2)) {
+            let end = (4 + usize::from(len)).min(extra.len());
+            if tag == 1 {
+                let mut at = 4;
+                for field in [&mut self.len, &mut self.compressed_len, &mut self.header_at] {
+                    if *field == u64::from(u32::MAX) {
+                        let Some(value) = le::u64(&extra[..end], at) else { return };
+                        *field = value;
+                        at += 8;
+                    }
+                }
+                return;
+            }
+            extra = &extra[end..];
+        }
+    }
+
+    pub fn is_dir(&self, archive: &Archive) -> bool {
+        archive.name_bytes(self).ends_with(b"/")
+    }
+}
+
+/// What the end records say about the central directory.
+struct End {
+    at: u64,
+    count: u64,
+    directory_len: u64,
+    directory_at: u64,
+}
+
+impl End {
+    fn find(data: &[u8]) -> Result<Self> {
+        let bad = |detail: &str| Error::malformed(WHAT, detail.to_owned());
+        let last = data.len().checked_sub(EOCD_LEN).ok_or_else(|| bad("shorter than its end record"))?;
+        let first = last.saturating_sub(usize::from(u16::MAX));
+        let at = (first..=last)
+            .rev()
+            .find(|&at| le::u32(data, at) == Some(EOCD))
+            .ok_or_else(|| bad("no end record; this is not a ZIP file"))?;
+        let field16 = |o| le::u16(data, at + o).unwrap_or_default();
+        let field32 = |o| le::u32(data, at + o).unwrap_or_default();
+        let mut end = Self {
+            at: at as u64,
+            count: field16(10).into(),
+            directory_len: field32(12).into(),
+            directory_at: field32(16).into(),
+        };
+        let full = field16(10) == u16::MAX || field32(12) == u32::MAX || field32(16) == u32::MAX;
+        if full
+            && let Some(locator) = at.checked_sub(EOCD64_LOCATOR_LEN)
+            && le::u32(data, locator) == Some(EOCD64_LOCATOR)
+        {
+            let at64 = le::u64(data, locator + 8).unwrap_or_default();
+            let start = usize::try_from(at64).map_err(|_| bad("64-bit end record is too far away"))?;
+            if at64 >= locator as u64 || le::u32(data, start) != Some(EOCD64) {
+                return Err(bad("64-bit end record is missing"));
+            }
+            let field = |o| le::u64(data, start + o).ok_or_else(|| bad("64-bit end record is cut off"));
+            end = Self { at: at64, count: field(32)?, directory_len: field(40)?, directory_at: field(48)? };
+        }
+        Ok(end)
+    }
+}
+
+#[cfg(test)]
+mod tests;
