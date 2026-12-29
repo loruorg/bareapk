@@ -39,6 +39,10 @@ impl Host {
         Host { blocks: BTreeMap::new(), native_code: false }
     }
 
+    pub fn page_size(&self) -> usize {
+        GUEST_PAGE
+    }
+
     fn bits(&self, prot: i32, kind: Kind) -> u32 {
         let exec = prot & PROT_EXEC != 0 && self.native_code;
         if prot & PROT_WRITE != 0 {

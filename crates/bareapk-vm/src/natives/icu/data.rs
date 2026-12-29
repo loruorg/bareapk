@@ -1,0 +1,151 @@
+//! The ICU data file of the image and the parts that all users of it share.
+
+use std::path::Path;
+
+/// Little-endian numbers of a file. Places outside of it read as zero, so damaged data gives wrong answers and no
+/// crash.
+#[derive(Clone, Copy)]
+pub(crate) struct Data<'a>(pub &'a [u8]);
+
+impl<'a> Data<'a> {
+    #[inline]
+    pub fn u16(&self, i: usize) -> u16 {
+        self.0.get(i..i + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    #[inline]
+    pub fn u32(&self, i: usize) -> u32 {
+        self.0.get(i..i + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    pub fn from(&self, i: usize) -> Data<'a> {
+        Data(self.0.get(i..).unwrap_or(&[]))
+    }
+
+    /// Bytes up to a zero.
+    pub fn text(&self, i: usize) -> &'a [u8] {
+        let rest = self.0.get(i..).unwrap_or(&[]);
+        &rest[..rest.iter().position(|b| *b == 0).unwrap_or(rest.len())]
+    }
+}
+
+/// The file `icudt*.dat`: named items, sorted by name.
+pub(crate) struct Package {
+    bytes: memmap2::Mmap,
+    /// Start of the table of contents.
+    toc: usize,
+    count: usize,
+    /// `icudt72l/`, in front of each name.
+    prefix: Vec<u8>,
+}
+
+impl Package {
+    pub fn open(folder: &Path) -> std::io::Result<Package> {
+        let damaged = || std::io::Error::other("the ICU data file is damaged");
+        let is_data = |p: &Path| p.extension().is_some_and(|e| e == "dat");
+        let path = std::fs::read_dir(folder)?
+            .filter_map(|e| Some(e.ok()?.path()))
+            .find(|p| is_data(p))
+            .ok_or_else(|| std::io::Error::other(format!("{} has no ICU data file", folder.display())))?;
+        // SAFETY: files of the image do not change while a runtime uses them.
+        let bytes = unsafe { memmap2::Mmap::map(&std::fs::File::open(path)?)? };
+        let d = Data(&bytes);
+        let toc = usize::from(d.u16(0));
+        if d.0.get(12..16) != Some(b"CmnD") {
+            return Err(damaged());
+        }
+        let count = d.u32(toc) as usize;
+        let first = d.text(toc + d.u32(toc + 4) as usize);
+        let end = first.iter().position(|b| *b == b'/').ok_or_else(damaged)?;
+        let prefix = first[..=end].to_vec();
+        Ok(Package { toc, count, prefix, bytes })
+    }
+
+    /// The number in the name of the package: 72 for `icudt72l`.
+    pub fn major(&self) -> String {
+        self.prefix.iter().filter(|b| b.is_ascii_digit()).map(|b| *b as char).collect()
+    }
+
+    fn entry(&self, i: usize) -> (&[u8], usize) {
+        let d = Data(&self.bytes);
+        let row = self.toc + 4 + i * 8;
+        (d.text(self.toc + d.u32(row) as usize), self.toc + d.u32(row + 4) as usize)
+    }
+
+    /// An item with its header.
+    pub fn item(&self, name: &str) -> Option<Item<'_>> {
+        let (mut low, mut high) = (0, self.count);
+        while low < high {
+            let middle = (low + high) / 2;
+            let (full, at) = self.entry(middle);
+            match full.get(self.prefix.len()..).unwrap_or(b"").cmp(name.as_bytes()) {
+                std::cmp::Ordering::Equal => {
+                    let d = Data(self.bytes.get(at..)?);
+                    let header = usize::from(d.u16(0));
+                    let version = d.0.get(20..24)?.try_into().ok()?;
+                    return Some(Item { body: d.from(header), version });
+                }
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+            }
+        }
+        None
+    }
+}
+
+pub(crate) struct Item<'a> {
+    /// What follows the header.
+    pub body: Data<'a>,
+    /// The version of the contents, for example that of Unicode.
+    pub version: [u8; 4],
+}
+
+/// A map from characters to 16-bit or 32-bit values.
+pub(crate) struct Trie {
+    index: Vec<u16>,
+    /// Empty if the values are behind the index in the same table.
+    data: Vec<u32>,
+    high_start: u32,
+    high_value: u32,
+}
+
+impl Trie {
+    /// Reads a serialized trie. None if it is not one.
+    pub fn read(d: Data<'_>) -> Option<Trie> {
+        if d.u32(0) != 0x5472_6932 {
+            return None;
+        }
+        let wide = d.u16(4) & 0xf == 1;
+        let index_len = usize::from(d.u16(6));
+        let data_len = usize::from(d.u16(8)) << 2;
+        let high_start = u32::from(d.u16(14)) << 11;
+        let words = if wide { index_len } else { index_len + data_len };
+        let index: Vec<u16> = (0..words).map(|i| d.u16(16 + i * 2)).collect();
+        let data: Vec<u32> = if wide {
+            (0..data_len).map(|i| d.u32(16 + index_len * 2 + i * 4)).collect()
+        } else {
+            Vec::new()
+        };
+        let last = data_len.checked_sub(4)?;
+        let high_value = if wide { *data.get(last)? } else { (*index.get(index_len + last)?).into() };
+        Some(Trie { index, data, high_start, high_value })
+    }
+
+    #[inline]
+    pub fn get(&self, c: u32) -> u32 {
+        let at = |i: usize| usize::from(self.index.get(i).copied().unwrap_or(0));
+        let block = match c {
+            0..0xd800 | 0xdc00..=0xffff => at((c >> 5) as usize),
+            // Lead surrogates as code points have a place of their own.
+            0xd800..0xdc00 => at((c >> 5) as usize + 320),
+            _ if c >= self.high_start => return self.high_value,
+            _ => at(at(2080 + (c >> 11) as usize) + (c >> 5 & 0x3f) as usize),
+        };
+        let i = (block << 2) + (c & 0x1f) as usize;
+        if self.data.is_empty() {
+            self.index.get(i).copied().unwrap_or(0).into()
+        } else {
+            self.data.get(i).copied().unwrap_or(0)
+        }
+    }
+}

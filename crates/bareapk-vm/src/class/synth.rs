@@ -1,0 +1,255 @@
+//! Classes that are made at run time: proxies, and system services whose methods are Rust code.
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use bareapk_dex::access;
+
+use super::{Class, Field, Method, link, mutf8_str};
+use crate::hash;
+use crate::object::{Ref, Value};
+use crate::registry::{Arg, NativeCode};
+use crate::{Env, Thrown};
+
+/// A method of a runtime-made class.
+#[derive(Clone)]
+pub(crate) struct Member {
+    pub name: &'static [u8],
+    pub params: Vec<&'static [u8]>,
+    pub ret: &'static [u8],
+    /// The method of an interface or superclass that it stands for.
+    pub origin: Option<&'static Method>,
+}
+
+/// What belongs to a runtime-made class.
+#[derive(Default)]
+pub(crate) struct Attached {
+    pub members: Vec<Member>,
+    /// Names and types of static fields.
+    pub fields: Vec<(&'static str, &'static str)>,
+    /// Exceptions that each method of a proxy declares.
+    pub throws: std::sync::OnceLock<crate::Global>,
+}
+
+fn attached(class: &Class) -> &Attached {
+    class.attached.get().expect("a class without a DEX file was made at run time")
+}
+
+fn member(m: &Method) -> &Member {
+    &attached(m.class_static()).members[m.index as usize]
+}
+
+pub(super) fn field_name(f: &Field) -> Cow<'_, str> {
+    attached(f.class()).fields[f.index as usize].0.into()
+}
+
+pub(super) fn field_type(f: &Field) -> &[u8] {
+    attached(f.class()).fields[f.index as usize].1.as_bytes()
+}
+
+pub(super) fn method_name(m: &Method) -> Cow<'_, str> {
+    mutf8_str(member(m).name)
+}
+
+pub(super) fn method_name_bytes(m: &Method) -> &'static [u8] {
+    member(m).name
+}
+
+pub(super) fn method_descriptor(m: &Method) -> String {
+    member(m).descriptor()
+}
+
+pub(super) fn method_types(m: &Method) -> (Vec<&'static [u8]>, &'static [u8]) {
+    let m = member(m);
+    (m.params.clone(), m.ret)
+}
+
+/// The method that a member stands for.
+pub(crate) fn origin(m: &Method) -> Option<&'static Method> {
+    member(m).origin
+}
+
+impl Member {
+    fn descriptor(&self) -> String {
+        let params: String = self.params.iter().map(|p| mutf8_str(p)).collect();
+        format!("({params}){}", mutf8_str(self.ret))
+    }
+
+    pub fn of(origin: &'static Method) -> Member {
+        let (params, ret) = origin.types();
+        Member { name: origin.name_bytes(), params, ret, origin: Some(origin) }
+    }
+}
+
+/// A call of a method that Rust code implements.
+pub struct Invocation<'a> {
+    this: Ref,
+    method: &'a Method,
+    args: &'a [u32],
+}
+
+impl<'a> Invocation<'a> {
+    /// The object on which the method was called.
+    pub fn this(&self) -> Ref {
+        self.this
+    }
+
+    /// The method of the interface.
+    pub fn method(&self) -> &'a Method {
+        self.method
+    }
+
+    /// Number of arguments without `this`.
+    pub fn len(&self) -> usize {
+        self.method.shorty.len() - 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn raw(&self, i: usize) -> Option<(u8, u64)> {
+        let letters = &self.method.shorty[1..];
+        let letter = *letters.get(i)?;
+        let at = link::words_of(&letters[..i]) as usize;
+        let low = u64::from(self.args[at]);
+        let wide = matches!(letter, b'J' | b'D');
+        Some((letter, if wide { low | u64::from(self.args[at + 1]) << 32 } else { low }))
+    }
+
+    /// The value of an argument, or None if the method has fewer.
+    pub fn arg(&self, i: usize) -> Option<Value> {
+        self.raw(i).map(|(letter, raw)| Value::from_raw(letter, raw))
+    }
+
+    /// An argument as a Rust type. Throws if the method has another type there.
+    pub fn get<T: Arg>(&self, env: &Env, i: usize) -> Result<T, Thrown> {
+        match self.raw(i) {
+            Some((letter, raw)) if letter == T::LETTER => T::from_arg(env, raw),
+            _ => {
+                let text =
+                    format!("argument {i} of {} is not a {}", self.method.full_name(), T::LETTER as char);
+                Err(env.throw("java/lang/InternalError", &text))
+            }
+        }
+    }
+}
+
+/// Rust code behind the methods of interfaces. One value serves all objects of its class.
+pub trait Dispatch: Send + Sync + 'static {
+    /// Runs a method. The kind of the result must be that of the method.
+    fn call(&self, env: &Env, call: &Invocation<'_>) -> Result<Value, Thrown>;
+}
+
+impl<F> Dispatch for F
+where
+    F: Fn(&Env, &Invocation<'_>) -> Result<Value, Thrown> + Send + Sync + 'static,
+{
+    fn call(&self, env: &Env, call: &Invocation<'_>) -> Result<Value, Thrown> {
+        self(env, call)
+    }
+}
+
+fn shorty_of(params: &[&'static [u8]], ret: &[u8]) -> Vec<u8> {
+    let letter = |d: &[u8]| if d[0] == b'[' { b'L' } else { d[0] };
+    std::iter::once(letter(ret)).chain(params.iter().map(|p| letter(p))).collect()
+}
+
+/// Finishes a class whose members are `members` with the code in `codes`. The first `direct` ones are constructors.
+pub(crate) fn finish(
+    env: &Env,
+    mut class: Class,
+    members: Vec<Member>,
+    codes: Vec<NativeCode>,
+    direct: u32,
+    fields: Vec<(&'static str, &'static str)>,
+) -> Result<&'static Class, Thrown> {
+    let vm = env.vm();
+    let rows: Vec<link::FieldRow> =
+        (0..fields.len()).map(|i| (i as u32, access::PRIVATE | access::STATIC, b'L')).collect();
+    link::set_fields(vm, &mut class, &rows, rows.len());
+    let mut methods = Vec::with_capacity(members.len());
+    for (i, (m, code)) in members.iter().zip(codes).enumerate() {
+        let code = vm.keep(code);
+        let flags = if (i as u32) < direct {
+            access::PUBLIC | access::CONSTRUCTOR
+        } else {
+            let keep = access::PUBLIC | access::PROTECTED | access::VARARGS;
+            m.origin.map_or(access::PUBLIC, |o| o.access & keep) | access::FINAL
+        };
+        let descriptor = hash::add(hash::START, m.descriptor().as_bytes());
+        let shorty = vm.keep_slice(&shorty_of(&m.params, m.ret));
+        let mut method = link::new_method(shorty, flags, i as u32, hash::method(m.name, descriptor));
+        method.access |= super::mflag::REPLACED;
+        method.native = std::sync::atomic::AtomicPtr::new(std::ptr::from_ref(code).cast_mut());
+        methods.push(method);
+    }
+    class.direct_count = direct;
+    let _ = class.attached.set(Attached { members, fields, throws: std::sync::OnceLock::new() });
+    link::finish(env, class, methods)
+}
+
+/// A class to make with [`Env::make_class`].
+pub struct ClassSpec<'a> {
+    /// With slashes: `bareapk/service/Clipboard`.
+    pub name: &'a str,
+    /// Must have a constructor without parameters.
+    pub superclass: &'a str,
+    pub interfaces: &'a [&'a str],
+}
+
+impl Env {
+    /// Makes a class that implements interfaces with Rust code, for example a system service:
+    /// `extends android.os.Binder implements android.content.IClipboard`.
+    ///
+    /// Each abstract method of the interfaces that the superclass does not have goes to `dispatch`. The class has one
+    /// constructor without parameters. It belongs to the boot class loader.
+    pub fn make_class(&self, spec: &ClassSpec<'_>, dispatch: Arc<dyn Dispatch>) -> Result<&Class, Thrown> {
+        let superclass = self.find_class_static(spec.superclass)?;
+        let interfaces: Vec<&'static Class> =
+            spec.interfaces.iter().map(|i| self.find_class_static(i)).collect::<Result<_, _>>()?;
+        let descriptor = super::loader::descriptor_of(spec.name);
+        let loader = self.vm().boot_loader();
+        if loader.known(&descriptor).is_some() {
+            return Err(self.throw("java/lang/LinkageError", &format!("{} exists already", spec.name)));
+        }
+        let class = link::made_class(self, loader, &descriptor, superclass, &interfaces)?;
+        let Some(init) = superclass.find_own_method("<init>", "()V") else {
+            let text = format!("{} has no constructor without parameters", superclass.name());
+            return Err(self.throw("java/lang/NoSuchMethodError", &text));
+        };
+        let mut members = vec![Member { name: b"<init>", params: vec![], ret: b"V", origin: None }];
+        let mut codes = vec![NativeCode::raw(move |env, _, args| env.invoke_raw(init, args))];
+        for m in abstract_methods(superclass, &interfaces) {
+            members.push(Member::of(m));
+            let dispatch = dispatch.clone();
+            codes.push(NativeCode::raw(move |env, _, args| {
+                let call = Invocation { this: Ref::from_offset(args[0]), method: m, args: &args[1..] };
+                let value = dispatch.call(env, &call)?;
+                if value.letter() != m.shorty[0] {
+                    let text = format!("Rust code returned {value:?} for {}", m.full_name());
+                    return Err(env.throw("java/lang/InternalError", &text));
+                }
+                Ok(value.to_raw())
+            }));
+        }
+        Ok(loader.note(finish(self, class, members, codes, 1, Vec::new())?))
+    }
+}
+
+/// The methods of the interfaces that need code, each signature once.
+fn abstract_methods(superclass: &'static Class, interfaces: &[&'static Class]) -> Vec<&'static Method> {
+    let mut found: Vec<&'static Method> = Vec::new();
+    let all =
+        interfaces.iter().flat_map(|i| i.implements.iter().map(|x| x.interface).chain(std::iter::once(*i)));
+    for m in all.flat_map(|i| &i.methods[i.direct_count as usize..]) {
+        let inherited = superclass
+            .slots_with(m.hash)
+            .map(|s| superclass.vtable_method(s))
+            .any(|s| !s.is_abstract() && s.access & access::PUBLIC != 0 && s.same_signature(m));
+        if m.is_abstract() && !inherited && !found.iter().any(|f| f.same_signature(m)) {
+            found.push(m);
+        }
+    }
+    found
+}

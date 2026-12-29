@@ -13,6 +13,11 @@ keywords = ["android", "jni", "arm64", "translator", "elf"]
 categories = ["emulators", "virtualization"]
 
 [dependencies]
+bareapk-os.workspace = true
+parking_lot.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [lints]
 workspace = true

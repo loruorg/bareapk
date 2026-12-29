@@ -1,0 +1,309 @@
+//! `VarHandle`: reads, writes and atomic changes of fields, array elements and views of bytes.
+
+use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
+
+use super::handles::{Shape, letter};
+use crate::class::{Class, Field};
+use crate::object::{ARRAY_LENGTH, Ref, array_data, shift_of};
+use crate::{Env, Thrown};
+
+/// What an access mode does. The memory order is always the strongest, which each mode allows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Get,
+    Set,
+    /// Returns whether it changed the value.
+    CompareSet,
+    /// Returns the value that was there.
+    CompareExchange,
+    Swap,
+    Add,
+    Or,
+    And,
+    Xor,
+}
+
+/// The names of `VarHandle.AccessMode` in their order, which is that of the bits in `accessModesBitMask`.
+const MODES: [(&str, Mode); 31] = [
+    ("get", Mode::Get),
+    ("set", Mode::Set),
+    ("getVolatile", Mode::Get),
+    ("setVolatile", Mode::Set),
+    ("getAcquire", Mode::Get),
+    ("setRelease", Mode::Set),
+    ("getOpaque", Mode::Get),
+    ("setOpaque", Mode::Set),
+    ("compareAndSet", Mode::CompareSet),
+    ("compareAndExchange", Mode::CompareExchange),
+    ("compareAndExchangeAcquire", Mode::CompareExchange),
+    ("compareAndExchangeRelease", Mode::CompareExchange),
+    ("weakCompareAndSetPlain", Mode::CompareSet),
+    ("weakCompareAndSet", Mode::CompareSet),
+    ("weakCompareAndSetAcquire", Mode::CompareSet),
+    ("weakCompareAndSetRelease", Mode::CompareSet),
+    ("getAndSet", Mode::Swap),
+    ("getAndSetAcquire", Mode::Swap),
+    ("getAndSetRelease", Mode::Swap),
+    ("getAndAdd", Mode::Add),
+    ("getAndAddAcquire", Mode::Add),
+    ("getAndAddRelease", Mode::Add),
+    ("getAndBitwiseOr", Mode::Or),
+    ("getAndBitwiseOrRelease", Mode::Or),
+    ("getAndBitwiseOrAcquire", Mode::Or),
+    ("getAndBitwiseAnd", Mode::And),
+    ("getAndBitwiseAndRelease", Mode::And),
+    ("getAndBitwiseAndAcquire", Mode::And),
+    ("getAndBitwiseXor", Mode::Xor),
+    ("getAndBitwiseXorRelease", Mode::Xor),
+    ("getAndBitwiseXorAcquire", Mode::Xor),
+];
+
+/// Where a variable is.
+struct Place {
+    address: *mut u8,
+    letter: u8,
+    /// The bytes are in the order that this processor does not have.
+    swapped: bool,
+}
+
+/// A number of some size, changed in one step. Numbers are plain bits here.
+trait Cell: Copy + PartialEq {
+    unsafe fn load(p: *mut u8) -> Self;
+    unsafe fn store(p: *mut u8, v: Self);
+    /// The value that was there.
+    unsafe fn exchange(p: *mut u8, old: Self, new: Self) -> Result<Self, Self>;
+    fn flip(self) -> Self;
+    fn cut(v: u64) -> Self;
+    fn widen(self) -> u64;
+}
+
+macro_rules! cell {
+    ($($t:ty, $atomic:ty;)*) => {$(
+        impl Cell for $t {
+            unsafe fn load(p: *mut u8) -> Self {
+                // SAFETY: the caller passes an aligned variable of this size.
+                unsafe { <$atomic>::from_ptr(p.cast()) }.load(SeqCst)
+            }
+            unsafe fn store(p: *mut u8, v: Self) {
+                // SAFETY: as above.
+                unsafe { <$atomic>::from_ptr(p.cast()) }.store(v, SeqCst)
+            }
+            unsafe fn exchange(p: *mut u8, old: Self, new: Self) -> Result<Self, Self> {
+                // SAFETY: as above.
+                unsafe { <$atomic>::from_ptr(p.cast()) }.compare_exchange(old, new, SeqCst, SeqCst)
+            }
+            fn flip(self) -> Self {
+                self.swap_bytes()
+            }
+            fn cut(v: u64) -> Self {
+                v as $t
+            }
+            fn widen(self) -> u64 {
+                self.into()
+            }
+        }
+    )*};
+}
+cell! { u8, AtomicU8; u16, AtomicU16; u32, AtomicU32; u64, AtomicU64; }
+
+/// The sum of two raw values of a type.
+fn add(letter: u8, a: u64, b: u64) -> u64 {
+    match letter {
+        b'F' => (f32::from_bits(a as u32) + f32::from_bits(b as u32)).to_bits().into(),
+        b'D' => (f64::from_bits(a) + f64::from_bits(b)).to_bits(),
+        _ => a.wrapping_add(b),
+    }
+}
+
+/// # Safety
+/// `p` names an aligned variable of the size of `T`.
+unsafe fn access<T: Cell>(p: &Place, mode: Mode, values: &[u64]) -> u64 {
+    let turn = |v: T| if p.swapped { v.flip() } else { v };
+    let arg = |i: usize| turn(T::cut(values.get(i).copied().unwrap_or(0)));
+    // SAFETY: passed on to the caller.
+    unsafe {
+        match mode {
+            Mode::Get => turn(T::load(p.address)).widen(),
+            Mode::Set => {
+                T::store(p.address, arg(0));
+                0
+            }
+            Mode::CompareSet => T::exchange(p.address, arg(0), arg(1)).is_ok().into(),
+            Mode::CompareExchange => match T::exchange(p.address, arg(0), arg(1)) {
+                Ok(v) | Err(v) => turn(v).widen(),
+            },
+            _ => {
+                let by = values.first().copied().unwrap_or(0);
+                let mut old = T::load(p.address);
+                loop {
+                    let was = turn(old).widen();
+                    let new = match mode {
+                        Mode::Swap => by,
+                        Mode::Add => add(p.letter, was, by),
+                        Mode::Or => was | by,
+                        Mode::And => was & by,
+                        _ => was ^ by,
+                    };
+                    match T::exchange(p.address, old, turn(T::cut(new))) {
+                        Ok(_) => return was,
+                        Err(now) => old = now,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Gives a raw value the sign that its type has.
+fn signed(letter: u8, raw: u64) -> u64 {
+    match letter {
+        b'B' => raw as i8 as i32 as u32 as u64,
+        b'S' => raw as i16 as i32 as u32 as u64,
+        _ => raw,
+    }
+}
+
+impl Env {
+    /// Runs one of the methods of `VarHandle`. `values` has the coordinates and then the values, with the types that
+    /// the call has.
+    pub(super) fn use_var_handle(
+        &self,
+        handle: Ref,
+        name: &str,
+        shape: &Shape,
+        values: &[u64],
+    ) -> Result<u64, Thrown> {
+        let Some(index) = MODES.iter().position(|m| m.0 == name) else {
+            return Err(self.throw("java/lang/InternalError", &format!("VarHandle.{name}")));
+        };
+        let mode = MODES[index].1;
+        let mask: i32 = self.field(handle, "accessModesBitMask")?;
+        if mask >> index & 1 == 0 {
+            return Err(self.throw("java/lang/UnsupportedOperationException", ""));
+        }
+        let var = self.class_static(self.field(handle, "varType")?);
+        let mut coordinates: Vec<&'static Class> = Vec::with_capacity(2);
+        for f in ["coordinateType0", "coordinateType1"] {
+            let c: Ref = self.field(handle, f)?;
+            if !c.is_null() {
+                coordinates.push(self.class_static(c));
+            }
+        }
+        let count = match mode {
+            Mode::Get => 0,
+            Mode::CompareSet | Mode::CompareExchange => 2,
+            _ => 1,
+        };
+        if values.len() != coordinates.len() + count {
+            let text = format!("{} arguments for VarHandle.{name}", coordinates.len() + count);
+            return Err(self.throw_wrong_type(&text, &values.len().to_string()));
+        }
+        let wanted = coordinates.iter().copied().chain(std::iter::repeat_n(var, count));
+        let mut given = Vec::with_capacity(values.len());
+        for ((v, from), to) in values.iter().zip(&shape.params).zip(wanted) {
+            given.push(self.adapt(*v, from, to)?);
+        }
+        let place = self.var_place(handle, var, &given)?;
+        let rest = &given[coordinates.len()..];
+        // SAFETY: `var_place` checked that the variable exists and is aligned.
+        let raw = unsafe {
+            match shift_of(place.letter) {
+                0 => access::<u8>(&place, mode, rest),
+                1 => access::<u16>(&place, mode, rest),
+                2 => access::<u32>(&place, mode, rest),
+                _ => access::<u64>(&place, mode, rest),
+            }
+        };
+        let result = match mode {
+            Mode::Set => self.vm().primitive(b'V'),
+            Mode::CompareSet => self.vm().primitive(b'Z'),
+            _ => Some(var),
+        };
+        let result = result.expect("all primitive types exist");
+        self.adapt(signed(letter(result), raw), result, shape.result)
+    }
+
+    fn var_place(&self, handle: Ref, var: &'static Class, given: &[u64]) -> Result<Place, Thrown> {
+        let class = self.class_of_static(handle);
+        let object = Ref::from_offset(given.first().copied().unwrap_or(0) as u32);
+        let index = given.get(1).copied().unwrap_or(0) as i32;
+        let letter = letter(var);
+        let null = || self.throw_null("the object of a VarHandle is null");
+        let at = |address: *mut u8| Place { address, letter, swapped: false };
+        match class.descriptor {
+            b"Ljava/lang/invoke/FieldVarHandle;" | b"Ljava/lang/invoke/StaticFieldVarHandle;" => {
+                let raw: i64 = self.field(handle, "artField")?;
+                // SAFETY: the platform fills this from `Field.getArtField`, which gives the address of a field.
+                let f = unsafe { &*(raw as usize as *const Field) };
+                let holder = if f.is_static() {
+                    self.initialize(crate::class::resolve::field_class(f))?;
+                    f.class().object()
+                } else {
+                    object.non_null().ok_or_else(null)?
+                };
+                Ok(at(self.at(holder.offset() + f.offset)))
+            }
+            b"Ljava/lang/invoke/ArrayElementVarHandle;" => {
+                let array = object.non_null().ok_or_else(null)?;
+                let len: i32 = self.load_at(array, ARRAY_LENGTH, Relaxed);
+                if index as u32 >= len as u32 {
+                    let text = format!("length={len}; index={index}");
+                    return Err(self.throw("java/lang/ArrayIndexOutOfBoundsException", &text));
+                }
+                let shift = shift_of(letter);
+                Ok(at(self.at(array.offset() + array_data(shift) + ((index as u32) << shift))))
+            }
+            b"Ljava/lang/invoke/ByteArrayViewVarHandle;" | b"Ljava/lang/invoke/ByteBufferViewVarHandle;" => {
+                let object = object.non_null().ok_or_else(null)?;
+                let size = 1i64 << shift_of(letter);
+                let (start, len) = if self.class_of(object).is_array() {
+                    (
+                        self.at(object.offset() + array_data(0)),
+                        i64::from(self.load_at::<i32>(object, ARRAY_LENGTH, Relaxed)),
+                    )
+                } else {
+                    let limit: i32 = self.field(object, "limit")?;
+                    let array: Ref = self.field(object, "hb")?;
+                    let start = match array.non_null() {
+                        Some(a) => self
+                            .at(a.offset() + array_data(0))
+                            .wrapping_offset(self.field::<i32>(object, "offset")? as isize),
+                        None => self.field::<i64>(object, "address")? as usize as *mut u8,
+                    };
+                    (start, limit.into())
+                };
+                if index < 0 || i64::from(index) > len - size {
+                    let text = format!("Index {index} out of bounds for length {}", (len - size + 1).max(0));
+                    return Err(self.throw("java/lang/IndexOutOfBoundsException", &text));
+                }
+                let address = start.wrapping_add(index as usize);
+                if !(address as usize).is_multiple_of(size as usize) {
+                    return Err(self.throw_state(&format!("Misaligned access at index: {index}")));
+                }
+                Ok(Place { address, letter, swapped: !self.field::<bool>(handle, "nativeByteOrder")? })
+            }
+            _ => {
+                Err(self.throw("java/lang/InternalError", &format!("a VarHandle of class {}", class.name())))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Value;
+
+    #[test]
+    fn sums_follow_the_type() {
+        assert_eq!(add(b'F', 1.5f32.to_bits().into(), 2.0f32.to_bits().into()), u64::from(3.5f32.to_bits()));
+        assert_eq!(add(b'I', 7, u64::from(-9i32 as u32)) as u32 as i32, -2);
+        assert_eq!(signed(b'B', 0xff) as u32 as i32, -1);
+        assert_eq!(Value::from_raw(b'C', signed(b'C', 0xffff)), Value::Char(0xffff));
+    }
+
+    #[test]
+    fn each_mode_has_one_bit() {
+        assert_eq!(MODES.iter().position(|m| m.0 == "getAndBitwiseXorAcquire"), Some(30));
+    }
+}

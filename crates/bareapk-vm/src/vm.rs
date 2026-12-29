@@ -1,0 +1,626 @@
+//! A runtime: one heap, one set of classes, its threads. Several can exist in one process.
+
+use std::any::{Any, TypeId};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard};
+use std::time::Instant;
+
+use bareapk_os::Os;
+
+use crate::class::dexfile::{Bytes, DexFile};
+use crate::class::link::{self, ArrayParents};
+use crate::class::loader::{BootPath, Loader};
+use crate::class::{Class, mirror};
+use crate::hash::Map;
+use crate::hostmem::HostMemory;
+use crate::interp::call::NativeLinker;
+use crate::known::{Known, MirrorFields};
+use crate::mem::collect::GcStats;
+use crate::mem::handles::{Global, HandleTable};
+use crate::mem::heap::Heap;
+use crate::mem::space::Space;
+use crate::monitor::Monitors;
+use crate::natives::icu::Icu;
+use crate::peers::Peers;
+use crate::registry::Registry;
+use crate::strings::Interned;
+use crate::thread::{Attached, Threads};
+use crate::{Env, Thrown};
+
+/// How to start a runtime.
+#[derive(Clone)]
+pub struct Options {
+    /// The folder with the platform files.
+    pub image: PathBuf,
+    /// The largest size of the Java heap in bytes.
+    pub heap_max: usize,
+    /// System properties in addition to those of the platform. They win over those.
+    pub properties: Vec<(String, String)>,
+    /// The value of `java.class.path`.
+    pub class_path: String,
+    /// The Linux that the code sees.
+    pub os: Arc<Os>,
+}
+
+/// The files of an image and nothing else: ICU data, time zones and configuration at the places where the platform looks
+/// for them, and folders in memory for the rest. It serves tests and programs without an app. Descriptors 0 to 2 are
+/// those of this process.
+pub fn plain_os(image: &Path, mounts: Vec<bareapk_os::Mount>) -> bareapk_os::Result<Arc<Os>> {
+    let mut config = bareapk_os::OsConfig::default();
+    for (at, from) in [
+        ("/system/etc", "etc"),
+        ("/apex/com.android.i18n/etc/icu", "icu"),
+        ("/apex/com.android.tzdata/etc/tz", "tz/tz"),
+        ("/apex/com.android.tzdata/etc/icu", "tz/icu"),
+    ] {
+        config.mounts.push(bareapk_os::Mount::host(at, bareapk_os::HostFolder::read_only(image.join(from))));
+    }
+    config.mounts.extend(mounts);
+    let os = Os::new(config)?;
+    os.use_host_streams()?;
+    Ok(os)
+}
+
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Options")
+            .field("image", &self.image)
+            .field("heap_max", &self.heap_max)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Options {
+    pub fn new(image: impl Into<PathBuf>, os: Arc<Os>) -> Options {
+        Options {
+            image: image.into(),
+            heap_max: 512 << 20,
+            properties: Vec::new(),
+            class_path: ".".into(),
+            os,
+        }
+    }
+}
+
+/// Why a runtime did not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// A file of the image is missing or cannot be read.
+    Image {
+        path: PathBuf,
+        error: std::io::Error,
+    },
+    /// A file of the image has wrong contents.
+    Damaged {
+        path: PathBuf,
+        reason: String,
+    },
+    Memory(std::io::Error),
+    /// Java code of the platform failed. The text has the exception.
+    Platform(String),
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StartError::Image { path, error } => {
+                write!(
+                    f,
+                    "cannot read {}: {error}. Make the image again or name another folder",
+                    path.display()
+                )
+            }
+            StartError::Damaged { path, reason } => write!(f, "{} is damaged: {reason}", path.display()),
+            StartError::Memory(e) => write!(f, "no address space for the Java heap: {e}"),
+            StartError::Platform(text) => write!(f, "the platform code did not start: {text}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// Work for the thread that hands dead references to their queues.
+#[derive(Default)]
+pub(crate) struct Tasks {
+    state: Mutex<TaskState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct TaskState {
+    due: bool,
+    stopped: bool,
+}
+
+impl Tasks {
+    pub fn wake(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).due = true;
+        self.ready.notify_all();
+    }
+
+    pub fn stop(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).stopped = true;
+        self.ready.notify_all();
+    }
+
+    /// Waits for work. False if there will be none any more.
+    pub fn wait(&self) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.ready.wait_while(guard, |s| !s.due && !s.stopped).unwrap_or_else(|e| e.into_inner());
+        s.due = false;
+        !s.stopped
+    }
+}
+
+/// Memory that lives as long as the runtime.
+#[derive(Default)]
+struct Keep(Mutex<Vec<Box<dyn Any + Send + Sync>>>);
+
+pub struct Vm {
+    pub(crate) id: u64,
+    pub(crate) globals: Arc<HandleTable>,
+    pub(crate) weaks: Arc<HandleTable>,
+    pub(crate) threads: Threads,
+    pub(crate) monitors: Monitors,
+    pub(crate) interned: Interned,
+    pub(crate) peers: Arc<Peers>,
+    pub(crate) gc_stats: Mutex<GcStats>,
+    pub(crate) gc_workers: usize,
+    /// The ring of references that wait for their queues.
+    pub(crate) pending: AtomicU32,
+    pub(crate) tasks: Tasks,
+    /// Threads that wait for a static initializer.
+    pub(crate) init_gate: (Mutex<()>, Condvar),
+    pub(crate) options: Options,
+    classes: RwLock<Vec<&'static Class>>,
+    loaders: RwLock<Vec<&'static Loader>>,
+    boot: OnceLock<&'static Loader>,
+    class_class: OnceLock<&'static Class>,
+    mirror_fields: OnceLock<MirrorFields>,
+    static_base: AtomicU32,
+    primitives: OnceLock<[&'static Class; 9]>,
+    array_parents: OnceLock<ArrayParents>,
+    known: OnceLock<Known>,
+    missing: Mutex<BTreeMap<String, u64>>,
+    pub(crate) linker: OnceLock<Box<dyn NativeLinker>>,
+    /// Files that apps opened. Java code has their numbers, which start at 1.
+    dex_files: RwLock<Vec<&'static DexFile>>,
+    pub(crate) host_memory: HostMemory,
+    pub(crate) target_sdk: AtomicI32,
+    pub(crate) api_level: OnceLock<Option<i32>>,
+    pub(crate) started: Instant,
+    pub(crate) environment: Mutex<Vec<(String, String)>>,
+    pub(crate) icu: OnceLock<Result<&'static Icu, String>>,
+    default_locale: Mutex<String>,
+    /// Method handles, method types and call sites by file, table and index.
+    pub(crate) dynamic: Mutex<Map<(usize, u8, u32), Global>>,
+    /// Functions that free native objects. Java code has their numbers.
+    free_functions: RwLock<Vec<FreeFunction>>,
+    exit: OnceLock<Box<dyn Fn(i32) + Send + Sync>>,
+    daemons: AtomicBool,
+    extensions: Mutex<Map<TypeIdKey, Arc<dyn Any + Send + Sync>>>,
+    /// What went wrong before exceptions could be made.
+    pub(crate) early_error: Mutex<Option<String>>,
+    /// The order matters: natives and files go after the heap that names them.
+    heap: Heap,
+    keep: Keep,
+    registry: Registry,
+    space: Arc<Space>,
+}
+
+type TypeIdKey = TypeId;
+
+/// A function that frees a native object by its number.
+type FreeFunction = Arc<dyn Fn(&Env, i64) -> Result<(), Thrown> + Send + Sync>;
+
+/// Numbers of functions start here, away from null and from the number for peers.
+const FIRST_FREE_FUNCTION: i64 = 0x1000;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+const PRIMITIVES: &[u8; 9] = b"VZBCSIJFD";
+
+impl Vm {
+    /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
+    pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
+        let files = open_boot_files(&options.image)?;
+        let space = Arc::new(Space::new().map_err(StartError::Memory)?);
+        let heap = Heap::new(space.clone(), options.heap_max).map_err(StartError::Memory)?;
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let vm = Arc::new(Vm {
+            id: NEXT_ID.fetch_add(1, Relaxed),
+            globals: Arc::default(),
+            weaks: Arc::default(),
+            threads: Threads::default(),
+            monitors: Monitors::default(),
+            interned: Interned::default(),
+            peers: Arc::default(),
+            gc_stats: Mutex::default(),
+            gc_workers: cores.div_ceil(2).min(4),
+            pending: AtomicU32::new(0),
+            tasks: Tasks::default(),
+            init_gate: (Mutex::new(()), Condvar::new()),
+            classes: RwLock::default(),
+            loaders: RwLock::default(),
+            boot: OnceLock::new(),
+            class_class: OnceLock::new(),
+            mirror_fields: OnceLock::new(),
+            static_base: AtomicU32::new(0),
+            primitives: OnceLock::new(),
+            array_parents: OnceLock::new(),
+            known: OnceLock::new(),
+            missing: Mutex::default(),
+            linker: OnceLock::new(),
+            dex_files: RwLock::default(),
+            host_memory: HostMemory::default(),
+            target_sdk: AtomicI32::new(0),
+            api_level: OnceLock::new(),
+            started: Instant::now(),
+            environment: Mutex::new(options.os.environment().to_vec()),
+            icu: OnceLock::new(),
+            default_locale: Mutex::new("en-US".into()),
+            dynamic: Mutex::default(),
+            options,
+            free_functions: RwLock::default(),
+            exit: OnceLock::new(),
+            daemons: AtomicBool::new(false),
+            extensions: Mutex::default(),
+            early_error: Mutex::default(),
+            heap,
+            keep: Keep::default(),
+            registry,
+            space,
+        });
+        let env = vm.attach("main", false).map_err(StartError::Memory)?;
+        vm.link_first_classes(&env, files).map_err(|_| vm.start_error(&env))?;
+        crate::natives::start::run(&env).map_err(|_| vm.start_error(&env))?;
+        Ok(env)
+    }
+
+    fn start_error(&self, env: &Env) -> StartError {
+        let early = self.early_error.lock().unwrap_or_else(|e| e.into_inner()).take();
+        StartError::Platform(early.unwrap_or_else(|| env.describe_pending()))
+    }
+
+    fn link_first_classes(self: &Arc<Self>, env: &Env, files: Vec<DexFile>) -> Result<(), Thrown> {
+        let files: Vec<&'static DexFile> = files.into_iter().map(|f| self.keep(f)).collect();
+        let boot = self.add_loader(None);
+        let path = BootPath { files, index: OnceLock::new() };
+        let (file, def) = path
+            .find(b"Ljava/lang/Class;")
+            .ok_or_else(|| env.throw("java/lang/NoClassDefFoundError", "java/lang/Class"))?;
+        let base = link::mirror_base(file, def)
+            .map_err(|e| env.throw("java/lang/ClassFormatError", &e.to_string()))?;
+        // One word in front of the static fields leads from the object to the class.
+        self.static_base.store(base.next_multiple_of(4) + 4, Relaxed);
+        let _ = boot.path.set(path);
+        let _ = self.boot.set(boot);
+
+        let class_class = env.find_class_static("java/lang/Class")?;
+        let fields = MirrorFields::of(class_class)
+            .ok_or_else(|| env.throw("java/lang/NoSuchFieldError", "a field of java.lang.Class"))?;
+        let _ = self.mirror_fields.set(fields);
+        let _ = self.class_class.set(class_class);
+        // Superclasses come first in the list, so their objects exist when a subclass names them.
+        let first: Vec<_> = self.classes().clone();
+        for class in first {
+            mirror::create(env, class)?;
+        }
+        let mut primitives = Vec::with_capacity(PRIMITIVES.len());
+        for letter in PRIMITIVES {
+            primitives.push(link::primitive(env, boot, *letter)?);
+        }
+        let _ = self.primitives.set(std::array::from_fn(|i| primitives[i]));
+        let _ = self.known.set(Known::load(env)?);
+        Ok(())
+    }
+
+    /// Looks up each class of the boot class path in the background, so later lookups are faster.
+    pub(crate) fn index_boot_path(self: &Arc<Self>) {
+        let vm = Arc::downgrade(self);
+        let build = move || {
+            if let Some(path) = vm.upgrade().as_deref().and_then(|vm| vm.boot_loader().path.get()) {
+                path.build_index();
+            }
+        };
+        // Without the thread, lookups stay slower and give the same answers.
+        drop(std::thread::Builder::new().name("boot index".into()).spawn(build));
+    }
+
+    // --- Memory that stays ---
+
+    pub(crate) fn keep<T: Send + Sync + 'static>(&self, value: T) -> &'static T {
+        let boxed = Box::new(value);
+        let p: *const T = &*boxed;
+        self.keep.0.lock().unwrap_or_else(|e| e.into_inner()).push(boxed);
+        // SAFETY: the box is never moved out of or dropped before the runtime, and references do not leave it.
+        unsafe { &*p }
+    }
+
+    /// Moves values to the memory for class data.
+    pub(crate) fn keep_all<T: Send + Sync + 'static>(&self, values: Vec<T>) -> &'static [T] {
+        if values.is_empty() {
+            return &[];
+        }
+        const { assert!(align_of::<T>() <= 8 && !std::mem::needs_drop::<T>()) };
+        let p = self.space.alloc_meta(size_of::<T>() * values.len()).cast::<T>();
+        // SAFETY: the memory is new, aligned to 8 and large enough. The values have nothing to drop.
+        unsafe {
+            std::ptr::copy_nonoverlapping(values.as_ptr(), p, values.len());
+            std::slice::from_raw_parts(p, values.len())
+        }
+    }
+
+    pub(crate) fn keep_slice<T: Copy + Send + Sync + 'static>(&self, values: &[T]) -> &'static [T] {
+        self.keep_all(values.to_vec())
+    }
+
+    // --- Parts ---
+
+    #[inline(always)]
+    pub(crate) fn space(&self) -> &Space {
+        &self.space
+    }
+
+    #[inline(always)]
+    pub(crate) fn heap(&self) -> &Heap {
+        &self.heap
+    }
+
+    pub(crate) fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    pub(crate) fn boot_loader(&self) -> &'static Loader {
+        self.boot.get().expect("the boot loader exists since the start")
+    }
+
+    pub(crate) fn add_loader(&self, object: Option<crate::Global>) -> &'static Loader {
+        let mut loaders = self.loaders.write().unwrap_or_else(|e| e.into_inner());
+        let loader = self.keep(Loader::new(loaders.len() as u32, object));
+        loaders.push(loader);
+        loader
+    }
+
+    pub(crate) fn loader(&self, id: u32) -> Option<&'static Loader> {
+        self.loaders.read().unwrap_or_else(|e| e.into_inner()).get(id as usize).copied()
+    }
+
+    pub(crate) fn classes(&self) -> RwLockReadGuard<'_, Vec<&'static Class>> {
+        self.classes.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn add_class(&self, class: &'static Class) {
+        self.classes.write().unwrap_or_else(|e| e.into_inner()).push(class);
+    }
+
+    pub(crate) fn class_class(&self) -> Option<&'static Class> {
+        self.class_class.get().copied()
+    }
+
+    pub(crate) fn mirror_fields(&self) -> &MirrorFields {
+        self.mirror_fields.get().expect("known as soon as `Class` objects are made")
+    }
+
+    /// Where the static fields start in a `Class` object.
+    #[inline(always)]
+    pub(crate) fn static_base(&self) -> u32 {
+        self.static_base.load(Relaxed)
+    }
+
+    pub(crate) fn primitive(&self, letter: u8) -> Option<&'static Class> {
+        let i = PRIMITIVES.iter().position(|l| *l == letter)?;
+        self.primitives.get().map(|p| p[i])
+    }
+
+    pub(crate) fn array_parents(&self, env: &Env) -> Result<ArrayParents, Thrown> {
+        if let Some(p) = self.array_parents.get() {
+            return Ok(*p);
+        }
+        let object = env.find_class_static("java/lang/Object")?;
+        let interfaces =
+            [env.find_class_static("java/lang/Cloneable")?, env.find_class_static("java/io/Serializable")?];
+        let rows = interfaces.map(|interface| crate::class::Implements { interface, methods: &[] });
+        let made = ArrayParents {
+            object,
+            interfaces: self.keep_slice(&interfaces),
+            implements: self.keep_slice(&rows),
+        };
+        Ok(*self.array_parents.get_or_init(|| made))
+    }
+
+    #[inline(always)]
+    pub(crate) fn known(&self) -> &Known {
+        self.known.get().expect("loaded at the start")
+    }
+
+    /// True as soon as exceptions can be made.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.known.get().is_some()
+    }
+
+    pub(crate) fn add_dex_file(&self, file: DexFile) -> i64 {
+        let file = self.keep(file);
+        let mut files = self.dex_files.write().unwrap_or_else(|e| e.into_inner());
+        files.push(file);
+        files.len() as i64
+    }
+
+    pub(crate) fn dex_file(&self, number: i64) -> Option<&'static DexFile> {
+        let index = usize::try_from(number).ok()?.checked_sub(1)?;
+        self.dex_files.read().unwrap_or_else(|e| e.into_inner()).get(index).copied()
+    }
+
+    /// Sets what finds the code of native methods in the libraries of an app. Only the first one counts.
+    pub fn set_native_linker(&self, linker: impl NativeLinker) -> bool {
+        self.linker.set(Box::new(linker)).is_ok()
+    }
+
+    /// Gives a function a number that Java code can use as the address of a native function that frees objects, for
+    /// example in `NativeAllocationRegistry`. For a [`Peer`](crate::Peer), use its `finalizer`.
+    pub fn add_free_function(
+        &self,
+        f: impl Fn(&Env, i64) -> Result<(), Thrown> + Send + Sync + 'static,
+    ) -> i64 {
+        let mut all = self.free_functions.write().unwrap_or_else(|e| e.into_inner());
+        all.push(Arc::new(f));
+        FIRST_FREE_FUNCTION + (all.len() as i64 - 1) * 16
+    }
+
+    pub(crate) fn free_function(&self, number: i64) -> Option<FreeFunction> {
+        let index = number.checked_sub(FIRST_FREE_FUNCTION).filter(|n| *n >= 0 && n % 16 == 0)? / 16;
+        self.free_functions.read().unwrap_or_else(|e| e.into_inner()).get(index as usize).cloned()
+    }
+
+    /// Sets what `System.exit` does. Without it, the process ends. Only the first one counts.
+    pub fn on_exit(&self, f: impl Fn(i32) + Send + Sync + 'static) -> bool {
+        self.exit.set(Box::new(f)).is_ok()
+    }
+
+    pub(crate) fn exit(&self, code: i32) {
+        match self.exit.get() {
+            Some(f) => f(code),
+            None => std::process::exit(code),
+        }
+    }
+
+    /// Starts the threads for finalizers and reference queues, when there is work for them the first time.
+    pub(crate) fn start_daemons(self: &Arc<Self>) {
+        if self.daemons.swap(true, Relaxed) {
+            return;
+        }
+        let vm = self.clone();
+        let start = move || {
+            if let Ok(env) = vm.attach_java("daemon start", true) {
+                env.ignore(env.call_static::<()>("java/lang/Daemons", "start", "()V", ()));
+                env.end_thread();
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("daemon start".into()).spawn(start) {
+            eprintln!("finalizers will not run: {e}");
+            self.daemons.store(false, Relaxed);
+        }
+    }
+
+    /// Waits until all threads except `env` and daemons have ended.
+    pub fn wait_for_threads(&self, env: &Env) {
+        env.blocking(|| {
+            let (lock, ended) = &self.threads.ended;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while self.threads.has_user_threads(env.tid()) {
+                guard = ended.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+        });
+    }
+
+    pub(crate) fn default_locale(&self) -> String {
+        self.default_locale.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn set_default_locale(&self, tag: String) {
+        *self.default_locale.lock().unwrap_or_else(|e| e.into_inner()) = tag;
+    }
+
+    /// The Linux of this session.
+    #[inline(always)]
+    pub fn os(&self) -> &Arc<Os> {
+        &self.options.os
+    }
+
+    /// The folder with the platform files.
+    pub fn image(&self) -> &Path {
+        &self.options.image
+    }
+
+    // --- Services for other crates ---
+
+    /// State of a crate that belongs to this runtime. It is made when it is first asked for.
+    ///
+    /// ```
+    /// # use bareapk_vm::Vm;
+    /// #[derive(Default)]
+    /// struct Clipboard { text: std::sync::Mutex<String> }
+    ///
+    /// fn set(vm: &Vm, text: &str) { *vm.extension::<Clipboard>().text.lock().unwrap() = text.into(); }
+    /// ```
+    pub fn extension<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        self.extension_or(T::default)
+    }
+
+    /// Like [`extension`](Self::extension), for state that needs arguments.
+    pub fn extension_or<T: Send + Sync + 'static>(&self, make: impl FnOnce() -> T) -> Arc<T> {
+        let key = TypeId::of::<T>();
+        let known = self.extensions.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+        // The lock is free while `make` runs, so it can ask for other extensions.
+        let found = known.unwrap_or_else(|| {
+            let made: Arc<dyn Any + Send + Sync> = Arc::new(make());
+            self.extensions.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(made).clone()
+        });
+        found.downcast().unwrap_or_else(|_| unreachable!("the key is the type"))
+    }
+
+    /// Counts a call of something that nobody has written.
+    pub fn note_missing(&self, name: &str) {
+        *self.missing.lock().unwrap_or_else(|e| e.into_inner()).entry(name.to_string()).or_default() += 1;
+    }
+
+    /// What was called but is not written yet, with the number of calls.
+    pub fn missing(&self) -> Vec<(String, u64)> {
+        self.missing.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), *v)).collect()
+    }
+}
+
+fn open_boot_files(image: &Path) -> Result<Vec<DexFile>, StartError> {
+    let list = image.join("framework/boot.json");
+    let text =
+        std::fs::read_to_string(&list).map_err(|error| StartError::Image { path: list.clone(), error })?;
+    let rows = boot_list(&text).ok_or_else(|| StartError::Damaged {
+        path: list.clone(),
+        reason: "it is not a list of files".into(),
+    })?;
+    let mut files = Vec::new();
+    for (file, jar) in rows {
+        let path = image.join(&file);
+        let bytes = Bytes::map(&path).map_err(|error| StartError::Image { path: path.clone(), error })?;
+        let made = DexFile::open(bytes, &jar)
+            .map_err(|e| StartError::Damaged { path: path.clone(), reason: e.to_string() })?;
+        files.extend(made);
+    }
+    Ok(files)
+}
+
+/// The pairs of `file` and `jar` in a list of flat objects with strings.
+fn boot_list(text: &str) -> Option<Vec<(String, String)>> {
+    let mut rows = Vec::new();
+    for object in text.trim().strip_prefix('[')?.strip_suffix(']')?.split('}') {
+        let mut strings = object.split('"').skip(1).step_by(2);
+        let (mut file, mut jar) = (None, None);
+        while let (Some(key), Some(value)) = (strings.next(), strings.next()) {
+            match key {
+                "file" => file = Some(value.to_string()),
+                "jar" => jar = Some(value.to_string()),
+                _ => {}
+            }
+        }
+        if let Some(file) = file {
+            rows.push((file.clone(), jar.unwrap_or(file)));
+        }
+    }
+    (!rows.is_empty()).then_some(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_list_of_boot_files() {
+        let text = r#"[ {"file": "a.dex", "jar": "/x/a.jar"}, { "jar": "/x/b.jar", "file": "b.dex" } ]"#;
+        let want =
+            [("a.dex", "/x/a.jar"), ("b.dex", "/x/b.jar")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(boot_list(text).unwrap(), want);
+        assert!(boot_list("{}").is_none());
+    }
+}

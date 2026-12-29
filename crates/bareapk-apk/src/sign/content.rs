@@ -34,16 +34,16 @@ impl Contents<'_> {
         let hash = |pages: &[u8]| Digest::Sha256.of(&[&VERITY_SALT, pages]);
         // Pages go over the borders of the sections, so what is behind the last whole page is put together.
         let len: usize = self.sections().iter().map(|s| s.len()).sum();
-        let mut tail = self.before.chunks_exact(PAGE).remainder().to_vec();
-        let whole: Vec<&[u8]> = self.before.chunks_exact(PAGE).collect();
+        let (whole, tail) = self.before.as_chunks::<PAGE>();
+        let mut tail = tail.to_vec();
         tail.extend_from_slice(self.directory);
         tail.extend_from_slice(&self.end);
         tail.resize(tail.len().next_multiple_of(PAGE), 0);
-        let mut level = in_parallel(&whole, |page| hash(page)).concat();
-        level.extend(tail.chunks_exact(PAGE).flat_map(hash));
+        let mut level = in_parallel(whole, |page| hash(page)).concat();
+        level.extend(tail.as_chunks::<PAGE>().0.iter().flat_map(|page| hash(page)));
         while level.len() > PAGE {
             level.resize(level.len().next_multiple_of(PAGE), 0);
-            level = level.chunks_exact(PAGE).flat_map(hash).collect();
+            level = level.as_chunks::<PAGE>().0.iter().flat_map(|page| hash(page)).collect();
         }
         level.resize(PAGE, 0);
         let mut out = hash(&level);
