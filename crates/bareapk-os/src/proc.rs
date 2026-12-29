@@ -93,12 +93,13 @@ fn stat_line(os: &Os, task: Option<&Task>) -> String {
     let start = up - started.map_or(0, age);
     format!(
         "{id} ({name}) S {} {} 0 0 -1 4194624 0 0 0 0 {cpu} 0 0 0 20 0 {threads} 0 {start} {} {} {} \
-         1 1 0 0 0 0 4608 4097 1073775864 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+         1 1 {} 0 0 0 4608 4097 1073775864 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
         os.identity.ppid,
         os.identity.ppid,
         info.virtual_size,
         info.resident / 4096,
         u64::MAX,
+        os.start_stack.load(std::sync::atomic::Ordering::Relaxed),
     )
 }
 

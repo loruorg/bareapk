@@ -212,9 +212,11 @@ mod real {
         let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x1234_5678_9abc_def1);
         let mut r = Random(seed ^ group as u64);
         let mut wrong = std::collections::BTreeMap::<String, (usize, String)>::new();
+        let mut seen = std::collections::BTreeSet::new();
         for _ in 0..rounds {
             let all: Vec<_> = (0..2000).map(|_| good_instruction(&mut r, group)).collect();
             let batch = Batch::new(&all.iter().map(|a| a.0).collect::<Vec<_>>());
+            seen.extend(all.iter().map(|(_, i)| kind_of(i)));
             for (k, (raw, inst)) in all.iter().enumerate() {
                 let mut buffers = Box::new([Buffer([0; 4096]), Buffer([0; 4096])]);
                 for _ in 0..4 {
@@ -243,11 +245,7 @@ mod real {
                     }
                     if !text.is_empty() {
                         let name = format!("{inst:?}");
-                        // One report for each kind of instruction.
-                        let words: Vec<&str> =
-                            name.split([' ', ',', '{', '}', '(', ')']).filter(|w| !w.is_empty()).collect();
-                        let kind = words.iter().take(3).copied().collect::<Vec<_>>().join(" ");
-                        let e = wrong.entry(kind).or_insert_with(|| {
+                        let e = wrong.entry(kind_of(inst)).or_insert_with(|| {
                             (
                                 0,
                                 format!(
@@ -261,6 +259,11 @@ mod real {
                 }
             }
         }
+        if std::env::var_os("KINDS").is_some() {
+            eprintln!("{} kinds: {seen:?}", seen.len());
+        }
+        let missing: Vec<_> = expected(group).filter(|k| !seen.contains(*k)).collect();
+        assert!(missing.is_empty(), "the test never met {missing:?}");
         if !wrong.is_empty() {
             let mut out = String::new();
             for (kind, (n, text)) in wrong.iter().take(12) {

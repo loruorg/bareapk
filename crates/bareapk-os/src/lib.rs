@@ -58,6 +58,9 @@ pub use poll::{EpollEvent, PollFd};
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
 pub use wait::{Task, deadline_after};
 
+/// Gets the number of the signal and the report when guest code crashes.
+pub type CrashLog = Box<dyn Fn(i32, &str) + Send + Sync>;
+
 /// The kernel of one session.
 pub struct Os {
     pub(crate) me: Weak<Os>,
@@ -85,6 +88,8 @@ pub struct Os {
     pub(crate) uname: Uname,
     pub(crate) command_line: Mutex<Vec<String>>,
     pub(crate) auxv: Mutex<Vec<u8>>,
+    pub(crate) start_stack: std::sync::atomic::AtomicU64,
+    pub(crate) crash_log: Mutex<Option<CrashLog>>,
     pub(crate) environment: Vec<(String, String)>,
     pub(crate) props: props::Properties,
     pub(crate) props_file: props::AreaFile,
@@ -120,6 +125,8 @@ impl Os {
             uname: config.uname,
             command_line: Mutex::new(vec![config.process_name]),
             auxv: Mutex::default(),
+            start_stack: std::sync::atomic::AtomicU64::new(0),
+            crash_log: Mutex::new(None),
             environment: config.environment,
             props: props::Properties::default(),
             props_file: props::AreaFile::default(),
@@ -157,6 +164,24 @@ impl Os {
     /// The bytes of `/proc/self/auxv`.
     pub fn set_auxv(&self, bytes: Vec<u8>) {
         *self.auxv.lock() = bytes;
+    }
+
+    /// The first stack pointer of the main thread, which `/proc/self/stat` shows.
+    pub fn set_start_stack(&self, address: u64) {
+        self.start_stack.store(address, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Sets who hears about crashes of guest code. Without anybody the report goes to the standard error of the host.
+    pub fn set_crash_log(&self, f: CrashLog) {
+        *self.crash_log.lock() = Some(f);
+    }
+
+    /// Reports a crash of guest code.
+    pub fn log_crash(&self, signal: i32, report: &str) {
+        match &*self.crash_log.lock() {
+            Some(f) => f(signal, report),
+            None => eprintln!("*** *** *** native crash *** *** ***\n{report}"),
+        }
     }
 
     /// The threads of the session.

@@ -158,6 +158,11 @@ impl Memory {
         at >= end
     }
 
+    /// True when a page of the range is mapped with one of the bits of `prot`.
+    pub fn any(&self, addr: usize, len: usize, prot: i32) -> bool {
+        self.state.lock().table.overlapping(addr, addr.saturating_add(len)).any(|a| a.prot & prot != 0)
+    }
+
     /// Notes memory that somebody else owns, for `/proc/self/maps`. Unmapping it only removes the note.
     pub fn note(&self, start: usize, len: usize, prot: i32, name: &str) {
         let Ok(len) = round(len) else { return };

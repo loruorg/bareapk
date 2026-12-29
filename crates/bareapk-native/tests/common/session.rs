@@ -1,0 +1,54 @@
+//! A session with the platform folder that `BAREAPK_IMAGE` names, for tests that run guest programs.
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use bareapk_native::{Process, Start, Thread};
+use bareapk_os::{AndroidLayout, Os, OsConfig};
+
+pub struct Session {
+    pub os: Arc<Os>,
+    pub process: Arc<Process>,
+    pub main: Thread,
+    dir: PathBuf,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub fn image() -> Option<PathBuf> {
+    let image = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from);
+    if image.is_none() {
+        eprintln!("SKIPPED: set BAREAPK_IMAGE to the platform folder to run this test");
+    }
+    image
+}
+
+pub const PACKAGE: &str = "org.example";
+/// The folder of the app in the guest.
+pub const APP: &str = "/data/app/~~test==/org.example-test==";
+
+/// `apks` are files that the guest sees in the folder of the app.
+pub fn start(apks: Vec<(String, PathBuf)>, start: &Start) -> Option<Session> {
+    let image = image()?;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("bareapk-native-{}-{n}", std::process::id()));
+    let layout = AndroidLayout {
+        image,
+        profile: dir.clone(),
+        package: PACKAGE.into(),
+        app_dir: APP.into(),
+        apks,
+        abi: "arm64-v8a".into(),
+    };
+    let os = Os::new(OsConfig::android(&layout).unwrap()).unwrap();
+    os.set_property("ro.build.version.sdk", "34").unwrap();
+    let (process, main) = Process::start(os.clone(), start).unwrap_or_else(|e| panic!("{e}"));
+    Some(Session { os, process, main, dir })
+}

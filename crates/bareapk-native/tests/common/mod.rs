@@ -237,19 +237,20 @@ pub fn good_instruction(r: &mut Random, group: Group) -> (u32, Inst) {
         let raw = r.instruction(group);
         let i = decode(raw);
         // Register 18 belongs to the system on macOS and Windows.
-        if !unfit(raw, &i) && !uses_18(raw, group) {
+        if !unfit(raw, &i) && !uses_18(raw, &i) {
             return (raw, i);
         }
     }
 }
 
-fn uses_18(raw: u32, group: Group) -> bool {
-    if group == Group::Vector {
-        // Only the general registers matter; a few instructions too many are left out.
-        return raw & 31 == 18 || raw >> 5 & 31 == 18;
-    }
-    [0, 5, 10, 16].iter().any(|s| raw >> s & 31 == 18)
-        || (group == Group::Memory && (raw >> 16 & 31 == 17 || raw & 31 == 17))
+fn uses_18(raw: u32, i: &Inst) -> bool {
+    let field = |at: u32| raw >> at & 31 == 18;
+    let third = matches!(
+        i,
+        Inst::Data3 { .. } | Inst::Pair { .. } | Inst::LoadExclusive { .. } | Inst::StoreExclusive { .. }
+    );
+    let pairs = matches!(i, Inst::Casp { .. }) && (raw & 31 == 17 || raw >> 16 & 31 == 17);
+    field(0) || field(5) || field(16) || (third && field(10)) || pairs
 }
 
 /// Points the address registers of an instruction into a buffer of 4096 bytes.
@@ -298,4 +299,24 @@ pub fn describe(c: &Cpu, raw: u32) -> String {
         out += &format!("  {n} = {}: x {:016x} v {:032x}\n", r(s), c.x[r(s)], c.v[r(s)]);
     }
     out
+}
+
+/// The variant of an instruction and its operation, such as `V3 Smax`.
+pub fn kind_of(i: &Inst) -> String {
+    let name = format!("{i:?}");
+    let mut words = name.split([' ', ',', '{', '}', '(', ')', ':']).filter(|w| !w.is_empty());
+    let first = words.next().unwrap_or("").to_owned();
+    match (words.next(), words.next()) {
+        (Some("op"), Some(op)) => {
+            // Operations with something inside of them, as `Fp(Mla)`.
+            let more = words.next().filter(|w| w.starts_with(char::is_uppercase)).unwrap_or("");
+            format!("{first} {op} {more}").trim_end().to_owned()
+        }
+        _ => first,
+    }
+}
+
+/// Kinds that a test of the group must meet. A decoder that refuses one of them would hide it otherwise.
+pub fn expected(group: Group) -> impl Iterator<Item = &'static str> {
+    include_str!("kinds.txt").lines().nth(group as usize).unwrap_or("").split(',')
 }
