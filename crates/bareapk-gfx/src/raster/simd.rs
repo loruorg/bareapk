@@ -44,20 +44,20 @@ macro_rules! kernels {
         $vis fn $name($($arg: $ty),*) $(-> $ret)? {
             #[inline(always)]
             #[allow(clippy::too_many_arguments)]
-            fn body($($arg: $ty),*) $(-> $ret)? $body
+            fn plain($($arg: $ty),*) $(-> $ret)? $body
             #[cfg(target_arch = "x86_64")]
             {
                 #[target_feature(enable = "avx2")]
                 #[allow(clippy::too_many_arguments)]
-                fn wide($($arg: $ty),*) $(-> $ret)? {
-                    body($($arg),*)
+                fn with_avx2($($arg: $ty),*) $(-> $ret)? {
+                    plain($($arg),*)
                 }
                 if $crate::raster::simd::has_avx2() {
                     // SAFETY: the processor has AVX2.
-                    return unsafe { wide($($arg),*) };
+                    return unsafe { with_avx2($($arg),*) };
                 }
             }
-            body($($arg),*)
+            plain($($arg),*)
         }
     )*};
 }
