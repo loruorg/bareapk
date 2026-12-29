@@ -250,7 +250,7 @@ impl Os {
             Area { start: 0, end: 0, prot, shared, name: "".into(), file: false, offset: 0, ino: 0 };
         let mut source = MapSource::Zero;
         if let Some(f) = &file {
-            if offset < 0 || offset as usize % GUEST_PAGE != 0 {
+            if offset < 0 || !(offset as usize).is_multiple_of(GUEST_PAGE) {
                 return Err(Errno::EINVAL);
             }
             if !f.can_read() || shared && prot & PROT_WRITE != 0 && !f.can_write() {

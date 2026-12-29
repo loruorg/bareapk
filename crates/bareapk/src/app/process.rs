@@ -1,0 +1,294 @@
+use std::{
+    collections::HashMap,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use bareapk_control::{
+    Channel, Event, ExitReason, Failure, FailureKind, Frame, FrameBuffer, FromController, FromSession,
+    Payload, Receiver, Reply, Request, Sender, SessionOptions,
+};
+
+use crate::Result;
+
+/// Pixels that the frame file can hold at least, so that a session can get a larger screen later.
+const FRAME_PIXELS: u32 = 1600 * 2560;
+const STDERR_TAIL: usize = 16 << 10;
+const STOP_TIME: Duration = Duration::from_secs(5);
+
+type Answer = (Result<Reply>, Payload);
+
+/// The child process of an app and the threads that read from it.
+#[derive(Debug)]
+pub(super) struct Process {
+    child: Mutex<Child>,
+    id: u32,
+    sender: Mutex<Option<Sender<ChildStdin>>>,
+    shared: Arc<Shared>,
+    next: AtomicU64,
+    frames: Option<FrameBuffer>,
+    frames_path: PathBuf,
+}
+
+#[derive(Debug, Default)]
+struct Shared {
+    state: Mutex<State>,
+    ended: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    waiting: HashMap<u64, mpsc::Sender<Answer>>,
+    listeners: Vec<mpsc::Sender<Event>>,
+    /// Events before the first listener, so that nobody misses the start.
+    early: Option<Vec<Event>>,
+    reason: Option<ExitReason>,
+    closed: bool,
+    stderr: Vec<u8>,
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn failed(action: &str, error: impl std::fmt::Display) -> Failure {
+    Failure::new(FailureKind::Internal, format!("cannot {action}: {error}"))
+}
+
+impl Process {
+    pub fn start(program: &Path, options: SessionOptions) -> Result<Self> {
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let name =
+            format!("bareapk-{}-{}.frames", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed));
+        let frames_path = std::env::temp_dir().join(name);
+        let pixels = options.display.width.saturating_mul(options.display.height).max(FRAME_PIXELS);
+        let frames = FrameBuffer::create(&frames_path, pixels, 1)
+            .map_err(|error| failed("make the screen file", error))?;
+
+        let mut command = Command::new(program);
+        command.arg("session").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn().map_err(|error| {
+            let _ = std::fs::remove_file(&frames_path);
+            Failure::new(FailureKind::NotFound, format!("cannot start `{}`: {error}", program.display()))
+        })?;
+        let (Some(input), Some(output), Some(errors)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(failed("talk to the session", "its streams are missing"));
+        };
+        let shared = Arc::new(Shared::default());
+        shared.state().early = Some(Vec::new());
+        let collector = {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || collect_errors(errors, &shared))
+        };
+        let Channel { receiver, sender } = Channel::new(output, input);
+        let process = Self {
+            id: child.id(),
+            child: Mutex::new(child),
+            sender: Mutex::new(Some(sender)),
+            shared: Arc::clone(&shared),
+            next: AtomicU64::new(1),
+            frames: Some(frames),
+            frames_path: frames_path.clone(),
+        };
+        process.write(&FromController::Start { options: Box::new(options), frames: Some(frames_path) })?;
+
+        let (ready, started) = mpsc::channel();
+        thread::spawn(move || {
+            read(receiver, &shared, &ready);
+            let _ = collector.join();
+            finish(&shared);
+        });
+        match started.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(failure)) => return Err(failure),
+            Err(_) => {
+                process.wait();
+                return Err(process.end_failure());
+            }
+        }
+        // Both sides have mapped the file. Unix forgets its name now, Windows when the app has ended.
+        let _ = std::fs::remove_file(&process.frames_path);
+        Ok(process)
+    }
+
+    fn write(&self, message: &FromController) -> Result<()> {
+        let mut sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sender) = sender.as_mut() else { return Err(self.end_failure()) };
+        sender.send(message, &[]).map_err(|_| self.end_failure())
+    }
+
+    pub fn request(&self, body: Request) -> Result<(Reply, Payload)> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (answer, answers) = mpsc::channel();
+        {
+            let mut state = self.shared.state();
+            if state.closed {
+                drop(state);
+                return Err(self.end_failure());
+            }
+            state.waiting.insert(id, answer);
+        }
+        if let Err(failure) = self.write(&FromController::Ask { id, body }) {
+            self.shared.state().waiting.remove(&id);
+            return Err(failure);
+        }
+        let (reply, payload) = answers.recv().map_err(|_| self.end_failure())?;
+        reply.map(|reply| (reply, payload))
+    }
+
+    pub fn subscribe(&self) -> mpsc::Receiver<Event> {
+        let (sender, receiver) = mpsc::channel();
+        let mut state = self.shared.state();
+        for event in state.early.take().unwrap_or_default() {
+            let _ = sender.send(event);
+        }
+        if !state.closed {
+            state.listeners.push(sender);
+        }
+        receiver
+    }
+
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn frame(&self) -> Option<Frame> {
+        self.frames.as_ref()?.read()
+    }
+
+    pub fn frame_sequence(&self) -> u64 {
+        self.frames.as_ref().map_or(0, FrameBuffer::sequence)
+    }
+
+    pub fn exit_reason(&self) -> Option<ExitReason> {
+        let state = self.shared.state();
+        state.closed.then(|| state.reason.clone()).flatten()
+    }
+
+    pub fn wait(&self) -> ExitReason {
+        let state = self.shared.state();
+        let state = self
+            .shared
+            .ended
+            .wait_while(state, |state| !state.closed)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.reason.clone().unwrap_or(ExitReason::Stopped)
+    }
+
+    pub fn stop(&self) -> Result<()> {
+        if !self.shared.state().closed {
+            let _ = self.write(&FromController::Ask { id: 0, body: Request::Stop });
+            self.sender.lock().unwrap_or_else(PoisonError::into_inner).take();
+        }
+        self.reap(STOP_TIME);
+        Ok(())
+    }
+
+    /// Waits for the end of the process and kills it when it takes too long.
+    fn reap(&self, time: Duration) {
+        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        let end = Instant::now() + time;
+        while Instant::now() < end {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    fn end_failure(&self) -> Failure {
+        let state = self.shared.state();
+        let text = match &state.reason {
+            Some(ExitReason::Crashed { trace }) => format!("the app has crashed:\n{trace}"),
+            Some(ExitReason::Finished { code }) => format!("the app has ended with code {code}"),
+            Some(ExitReason::Stopped) | None => "the app has ended".to_owned(),
+        };
+        Failure::new(FailureKind::Ended, text)
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // The session ends by itself when its input closes.
+        self.sender.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+        self.reap(STOP_TIME);
+        self.frames.take();
+        let _ = std::fs::remove_file(&self.frames_path);
+    }
+}
+
+fn read(mut receiver: Receiver<ChildStdout>, shared: &Shared, ready: &mpsc::Sender<Result<()>>) {
+    while let Ok(Some((message, payload))) = receiver.receive::<FromSession>() {
+        match message {
+            FromSession::Ready => {
+                let _ = ready.send(Ok(()));
+            }
+            FromSession::Refused { failure } => {
+                let _ = ready.send(Err(failure));
+            }
+            FromSession::Answer { id, body } => {
+                if let Some(waiting) = shared.state().waiting.remove(&id) {
+                    let _ = waiting.send((body, payload));
+                }
+            }
+            FromSession::Happened { event } => publish(shared, event),
+        }
+    }
+}
+
+fn publish(shared: &Shared, event: Event) {
+    let mut state = shared.state();
+    if let Event::Ended(reason) = &event {
+        state.reason = Some(reason.clone());
+    }
+    if let Some(early) = &mut state.early {
+        early.push(event);
+        return;
+    }
+    state.listeners.retain(|listener| listener.send(event.clone()).is_ok());
+}
+
+/// The stream has closed. Without a last word of the session, its error output says why.
+fn finish(shared: &Shared) {
+    if shared.state().reason.is_none() {
+        let trace = String::from_utf8_lossy(&shared.state().stderr).trim().to_owned();
+        let trace =
+            if trace.is_empty() { "the session process ended without a message".to_owned() } else { trace };
+        publish(shared, Event::Ended(ExitReason::Crashed { trace }));
+    }
+    let mut state = shared.state();
+    state.closed = true;
+    state.waiting.clear();
+    state.listeners.clear();
+    drop(state);
+    shared.ended.notify_all();
+}
+
+fn collect_errors(mut errors: impl Read, shared: &Shared) {
+    let mut part = [0; 4096];
+    while let Ok(count @ 1..) = errors.read(&mut part) {
+        let tail = &mut shared.state().stderr;
+        tail.extend_from_slice(&part[..count]);
+        let extra = tail.len().saturating_sub(STDERR_TAIL);
+        tail.drain(..extra);
+    }
+}

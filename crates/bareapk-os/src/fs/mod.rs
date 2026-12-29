@@ -186,7 +186,7 @@ impl Os {
         if path.is_empty() {
             return Err(Errno::ENOENT);
         }
-        if path.len() >= 4096 {
+        if path.len() >= 4096 || path.split('/').any(|n| names::to_bytes(n).len() > 255) {
             return Err(Errno::ENAMETOOLONG);
         }
         let mounts = self.mounts.list();
@@ -202,7 +202,6 @@ impl Os {
                     at.truncate(at.rfind('/').unwrap_or(0));
                     continue;
                 }
-                n if names::to_bytes(n).len() > 255 => return Err(Errno::ENAMETOOLONG),
                 _ => {}
             }
             let next = format!("{at}/{name}");
@@ -433,8 +432,8 @@ impl Os {
 
     pub fn mkdirat(&self, dir: Fd, path: impl AsRef<[u8]>, mode: u32) -> Result<()> {
         let path = names::from_bytes(path.as_ref());
-        let place = self.walk_at(dir, path.trim_end_matches('/'), false).or_else(|e| {
-            if path.trim_matches('/').is_empty() && !path.is_empty() { Err(Errno::EEXIST) } else { Err(e) }
+        let place = self.walk_at(dir, path.trim_end_matches('/'), false).map_err(|e| {
+            if path.trim_matches('/').is_empty() && !path.is_empty() { Errno::EEXIST } else { e }
         })?;
         match self.stat_place(&place) {
             Ok(_) => return Err(Errno::EEXIST),

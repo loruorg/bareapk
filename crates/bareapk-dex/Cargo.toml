@@ -13,6 +13,7 @@ keywords = ["android", "dex", "dalvik", "parser", "bytecode"]
 categories = ["parser-implementations", "development-tools"]
 
 [dependencies]
+bytemuck.workspace = true
 
 [lints]
 workspace = true

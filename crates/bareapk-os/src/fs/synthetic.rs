@@ -219,7 +219,7 @@ impl FileObject for SyntheticFile {
     }
 
     fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
-        Ok(read_slice(&*self.bytes(at == 0)?, buf, at))
+        Ok(read_slice(&self.bytes(at == 0)?, buf, at))
     }
 
     fn write_at(&self, buf: &[u8], at: u64, _append: bool) -> Result<(usize, u64)> {

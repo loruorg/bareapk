@@ -12,7 +12,44 @@ readme = "README.md"
 keywords = ["android", "apk", "emulator", "runtime", "adb"]
 categories = ["emulators", "command-line-utilities"]
 
+[features]
+# A small built-in app for tests of the control layer. It needs no platform folder.
+test-engine = ["dep:png"]
+
+[[bin]]
+name = "bareapk"
+path = "src/main.rs"
+
+[[bin]]
+name = "bareapk-test-session"
+path = "src/bin/test_session.rs"
+required-features = ["test-engine"]
+
+[[test]]
+name = "control"
+required-features = ["test-engine"]
+
+[[test]]
+name = "server"
+required-features = ["test-engine"]
+
 [dependencies]
+bareapk-control.workspace = true
+axum.workspace = true
+base64.workspace = true
+clap.workspace = true
+directories.workspace = true
+getrandom.workspace = true
+png = { workspace = true, optional = true }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+
+[dev-dependencies]
+ureq.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

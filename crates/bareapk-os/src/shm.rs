@@ -28,20 +28,17 @@ struct Ashmem {
 }
 
 /// A file of the host that nobody can see and that is gone when the last handle is closed.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn hidden_file(_os: &Os) -> Result<File> {
-    use std::os::fd::FromRawFd;
-    // SAFETY: the name is a C string.
-    let fd = unsafe { libc::memfd_create(c"bareapk".as_ptr(), libc::MFD_CLOEXEC) };
-    if fd < 0 {
-        return Err(Errno::last());
-    }
-    // SAFETY: the descriptor is new and has no other owner.
-    Ok(unsafe { File::from_raw_fd(fd) })
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn hidden_file(os: &Os) -> Result<File> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::FromRawFd;
+        // SAFETY: the name is a C string.
+        let fd = unsafe { libc::memfd_create(c"bareapk".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd >= 0 {
+            // SAFETY: the descriptor is new and has no other owner.
+            return Ok(unsafe { File::from_raw_fd(fd) });
+        }
+    }
     let path = os.temp_dir.join(format!("bareapk-{}-{}", std::process::id(), next_inode()));
     let mut options = File::options();
     options.read(true).write(true).create_new(true);

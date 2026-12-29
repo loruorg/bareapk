@@ -159,6 +159,8 @@ impl Os {
 
 #[cfg(unix)]
 mod host {
+    // The fields are narrower on 32-bit hosts.
+    #[allow(clippy::unnecessary_cast)]
     fn read(clock: libc::clockid_t) -> i64 {
         let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         // SAFETY: `t` is a valid place for the result.
