@@ -1,0 +1,151 @@
+use serde_json::Value;
+
+/// Type of an argument, as far as the packages tell types apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Type {
+    Text,
+    Bool,
+    Integer,
+    Number,
+    /// Two numbers: x and y.
+    Point,
+    Texts,
+    /// Text with a fixed set of values.
+    Choice(Vec<String>),
+    /// Names with values of different types.
+    Map,
+}
+
+pub struct Argument {
+    pub name: String,
+    pub kind: Type,
+    pub required: bool,
+    pub help: String,
+}
+
+/// Shape of a result, for typed languages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    Nothing,
+    Png,
+    Info,
+    Stats,
+    View,
+    Views,
+    Notifications,
+    LogLines,
+    Clipboard,
+    Shell,
+}
+
+pub struct Action {
+    pub name: String,
+    pub help: String,
+    pub arguments: Vec<Argument>,
+    pub output: Output,
+}
+
+impl Action {
+    pub fn required(&self) -> impl Iterator<Item = &Argument> {
+        self.arguments.iter().filter(|argument| argument.required)
+    }
+
+    pub fn optional(&self) -> impl Iterator<Item = &Argument> {
+        self.arguments.iter().filter(|argument| !argument.required)
+    }
+}
+
+pub struct Api {
+    pub start: Vec<Argument>,
+    pub actions: Vec<Action>,
+}
+
+impl Api {
+    pub fn parse(json: &[u8]) -> Result<Self, String> {
+        let root: Value =
+            serde_json::from_slice(json).map_err(|error| format!("the actions are not JSON: {error}"))?;
+        let actions = root["actions"].as_array().ok_or("there are no actions")?;
+        Ok(Self {
+            start: arguments(&root["start"])?,
+            actions: actions.iter().map(action).collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+fn action(value: &Value) -> Result<Action, String> {
+    let name = text(&value["name"]);
+    let output = match name.as_str() {
+        "screenshot" => Output::Png,
+        "info" => Output::Info,
+        "stats" => Output::Stats,
+        "wait_for" => Output::View,
+        "view_tree" | "find" => Output::Views,
+        "notifications" => Output::Notifications,
+        "logs" => Output::LogLines,
+        "get_clipboard" => Output::Clipboard,
+        "shell" => Output::Shell,
+        _ => Output::Nothing,
+    };
+    let arguments = arguments(&value["arguments"]).map_err(|error| format!("{name}: {error}"))?;
+    Ok(Action { help: text(&value["description"]), name, arguments, output })
+}
+
+/// Required arguments first, in the order of the schema. Then the others by name.
+fn arguments(schema: &Value) -> Result<Vec<Argument>, String> {
+    let empty = serde_json::Map::new();
+    let fields = schema["properties"].as_object().unwrap_or(&empty);
+    let required: Vec<&str> =
+        schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let others = fields.keys().map(String::as_str).filter(|name| !required.contains(name));
+    let names = required.iter().copied().chain(others);
+    names
+        .map(|name| {
+            let field = &fields[name];
+            let kind =
+                kind(field).ok_or_else(|| format!("the type of `{name}` is not known here: {field}"))?;
+            let help = text(&field["description"]).replace('\n', " ");
+            Ok(Argument { name: name.to_owned(), kind, required: required.contains(&name), help })
+        })
+        .collect()
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+fn kind(field: &Value) -> Option<Type> {
+    if let Some(values) = field["enum"].as_array() {
+        return Some(Type::Choice(values.iter().map(text).collect()));
+    }
+    let name = match &field["type"] {
+        Value::Array(names) => names.iter().filter_map(Value::as_str).find(|name| *name != "null")?,
+        name => name.as_str()?,
+    };
+    Some(match name {
+        "string" => Type::Text,
+        "boolean" => Type::Bool,
+        "integer" => Type::Integer,
+        "number" => Type::Number,
+        "array" if field["prefixItems"].is_array() => Type::Point,
+        "array" => Type::Texts,
+        "object" => Type::Map,
+        _ => return None,
+    })
+}
+
+/// `set_time_zone` as `setTimeZone`.
+pub fn camel(name: &str) -> String {
+    let mut parts = name.split('_');
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |all, part| all + &capital(part))
+}
+
+/// `set_time_zone` as `SetTimeZone`.
+pub fn pascal(name: &str) -> String {
+    name.split('_').map(capital).collect()
+}
+
+fn capital(part: &str) -> String {
+    let mut letters = part.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}

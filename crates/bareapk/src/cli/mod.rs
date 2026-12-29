@@ -2,7 +2,7 @@ use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
 use bareapk::{
     Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Result, Runtime, SessionOptions,
-    Theme, server,
+    Theme, actions, server,
 };
 use bareapk_control::{Engine, EngineHost};
 use clap::{Args, Parser, Subcommand};
@@ -19,6 +19,9 @@ struct Cli {
     /// Folder for platform files, profiles and the API token, in place of the one of the user.
     #[arg(long, global = true, value_name = "FOLDER")]
     data: Option<PathBuf>,
+    /// Program that runs the sessions, in place of this one.
+    #[arg(long, global = true, hide = true, value_name = "FILE")]
+    session_program: Option<PathBuf>,
     /// Platform folder to use, in place of an installed one.
     #[arg(long, global = true, value_name = "FOLDER")]
     image: Option<PathBuf>,
@@ -38,6 +41,12 @@ enum Command {
     },
     /// Serve MCP over standard input and output, for AI clients that start their servers.
     Mcp,
+    /// Answer JSON lines on standard input, for the packages of other languages.
+    #[command(hide = true)]
+    Driver,
+    /// Print every action with the JSON schema of its arguments.
+    #[command(hide = true)]
+    Actions,
     /// Print the token that clients of the HTTP API need.
     Token,
     /// The process of one app. Programs start it, not people.
@@ -121,12 +130,25 @@ pub fn run() -> Result<ExitCode> {
     if let Some(image) = cli.image {
         runtime = runtime.with_image(image);
     }
+    if let Some(program) = cli.session_program {
+        runtime = runtime.with_program(program);
+    }
     match cli.command {
         Command::Run(run) => open(&runtime, *run),
         Command::Serve { port } => serve(runtime, port),
         Command::Mcp => {
             let failed = |error| Failure::new(FailureKind::Internal, format!("the client is gone: {error}"));
             server::serve_stdio(&server::Sessions::new(runtime)).map_err(failed)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Driver => {
+            let failed = |error| Failure::new(FailureKind::Internal, format!("the client is gone: {error}"));
+            server::serve_driver(server::Sessions::new(runtime), std::io::stdin().lock(), std::io::stdout())
+                .map_err(failed)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Actions => {
+            println!("{:#}", actions::describe());
             Ok(ExitCode::SUCCESS)
         }
         Command::Token => {

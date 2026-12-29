@@ -1,0 +1,39 @@
+import pytest
+
+from bareapk import App, BareApkError, Runtime
+
+
+def test_input_and_views(app: App) -> None:
+    app.tap("id=count")
+    app.tap_at(100, 400)
+    assert app.wait_for("class=Button").text == "Taps: 2"
+    app.type_text("guava", selector="id=field")
+    assert app.find("id=field")[0].text == "guava"
+    assert [view.class_name for view in app.view_tree()[0].children][0] == "android.widget.TextView"
+    app.swipe((10, 10), (10, 200), duration_ms=20)
+
+
+def test_the_rest(app: App) -> None:
+    assert app.screenshot().startswith(b"\x89PNG")
+    assert app.info().package == "com.bareapk.test"
+    assert app.get_clipboard() is None
+    app.set_clipboard("copied")
+    assert app.get_clipboard() == "copied"
+    assert app.shell("echo").output == "echo\n"
+    assert app.logs(limit=1)[0].message == "started"
+    assert app.stats().threads == 1
+
+
+def test_events_and_errors(app: App) -> None:
+    with pytest.raises(BareApkError) as error:
+        app.wait_for("text=Nothing", timeout_ms=50)
+    assert error.value.kind == "timeout"
+    app.stop()
+    assert [event["event"] for event in app.events()] == ["started", "activity", "log", "first_frame", "ended"]
+    with pytest.raises(BareApkError):
+        app.info()
+
+
+def test_many_apps(runtime: Runtime, apk: str) -> None:
+    apps = [runtime.start(apk) for _ in range(5)]
+    assert len({app.id for app in apps}) == 5

@@ -1,0 +1,23 @@
+{
+  "name": "bareapk",
+  "version": "0.1.0",
+  "description": "Run and automate Android apps on macOS, Windows and Linux without an emulator.",
+  "keywords": ["android", "apk", "automation", "testing", "emulator", "mcp"],
+  "homepage": "https://bareapk.com",
+  "bugs": "https://github.com/loruorg/bareapk/issues",
+  "repository": { "type": "git", "url": "git+https://github.com/loruorg/bareapk.git", "directory": "bindings/javascript" },
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "types": "./dist/index.d.ts",
+  "bin": { "bareapk": "dist/cli.js" },
+  "files": ["dist"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test test/*.test.js",
+    "prepack": "npm run build"
+  },
+  "devDependencies": { "@types/node": "^26.6.12", "typescript": "^6.0.3" }
+}

@@ -209,6 +209,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bareapk-ffi"
+version = "0.1.0"
+dependencies = [
+ "bareapk",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bareapk-framework"
 version = "0.1.0"
 
@@ -2085,6 +2094,9 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "zerocopy"
