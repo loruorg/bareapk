@@ -1,5 +1,6 @@
 //! HTTP API and MCP server on this computer.
 
+mod driver;
 mod mcp;
 mod rest;
 mod sessions;
@@ -17,8 +18,13 @@ use axum::{
 use bareapk_control::{Failure, FailureKind};
 use tokio::net::TcpListener;
 
-pub use self::{mcp::serve_stdio, sessions::Sessions, token::token};
-use crate::{Result, Runtime};
+pub use self::{
+    driver::serve_driver,
+    mcp::serve_stdio,
+    sessions::{Sessions, StartApp},
+    token::token,
+};
+use crate::{AppBuilder, Result, Runtime};
 
 struct Shared {
     sessions: Sessions,
@@ -50,6 +56,11 @@ pub async fn serve(
         .with_state(shared);
     ready(address);
     axum::serve(listener, app).with_graceful_shutdown(stop).await.map_err(failed)
+}
+
+/// Prepares an app from the JSON options that all clients share. `StartApp` has the fields.
+pub fn prepare(runtime: &Runtime, options: serde_json::Value) -> Result<AppBuilder> {
+    Ok(crate::actions::arguments::<StartApp>(options)?.prepare(runtime))
 }
 
 /// Lets a request through when it has the token and does not come from a web page.

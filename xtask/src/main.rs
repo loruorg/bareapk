@@ -1,16 +1,50 @@
 //! Developer commands. Each command is one module.
 
+mod bindings;
+mod java_fixtures;
+mod version;
+
 use std::process::ExitCode;
 
+/// Name, help and function of each command.
+const COMMANDS: &[Command] = &[
+    (
+        "bindings",
+        "Write the generated methods of the language packages. `--check` only compares.",
+        bindings::run,
+    ),
+    (
+        "java-fixtures",
+        "Build the programs of tests/fixtures/java and run them on the JVM. Names pick some to run.",
+        java_fixtures::run,
+    ),
+    (
+        "version",
+        "Set the version of all packages, for example `version 1.2.3`. `--check` only compares.",
+        version::run,
+    ),
+];
+
+type Command = (&'static str, &'static str, fn(&[String]) -> Result<(), String>);
+
 fn main() -> ExitCode {
-    let command = std::env::args().nth(1);
-    match command.as_deref() {
-        None | Some("--help" | "help") => {
-            println!("usage: cargo xtask <command>\n\nNo commands yet.");
-            ExitCode::SUCCESS
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let name = arguments.first().map_or("--help", String::as_str);
+    if matches!(name, "--help" | "-h" | "help") {
+        println!("usage: cargo xtask <command>\n");
+        for (name, help, _) in COMMANDS {
+            println!("  {name:12} {help}");
         }
-        Some(other) => {
-            eprintln!("error: no command named `{other}`. Run `cargo xtask --help` for the list.");
+        return ExitCode::SUCCESS;
+    }
+    let Some((_, _, run)) = COMMANDS.iter().find(|(known, _, _)| *known == name) else {
+        eprintln!("error: no command named `{name}`. Run `cargo xtask --help` for the list.");
+        return ExitCode::FAILURE;
+    };
+    match run(&arguments[1..]) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
             ExitCode::FAILURE
         }
     }

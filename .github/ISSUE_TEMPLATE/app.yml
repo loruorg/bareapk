@@ -1,0 +1,27 @@
+name: An app does not work
+description: It does not start, stops, looks wrong or is slow
+labels: [app]
+body:
+  - type: input
+    id: app
+    attributes: { label: App and version, placeholder: Markor 2.14.1 }
+    validations: { required: true }
+  - type: input
+    id: source
+    attributes: { label: Where to get the APK, description: A public link. Do not attach APKs of others. }
+    validations: { required: true }
+  - type: textarea
+    id: problem
+    attributes: { label: What happens, and what should happen }
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes: { label: Your system, placeholder: macOS 26 on an M4 }
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: Output of `bareapk --version` }
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes: { label: Output of `bareapk run app.apk --log warn`, description: It can contain names and addresses. Read it first., render: text }

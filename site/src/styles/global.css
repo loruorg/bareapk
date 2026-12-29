@@ -34,6 +34,12 @@
   --mono: "Commit Mono", ui-monospace, monospace;
 }
 
+.reading {
+  --ground: light-dark(var(--pith), #082a21);
+  --code: light-dark(#ffdfe2, #0d3a2d);
+  --mark: light-dark(var(--flesh), var(--pith));
+}
+
 *,
 *::before,
 *::after {
@@ -131,4 +137,8 @@ pre {
     transition-duration: 0.01ms;
     animation-duration: 0.01ms;
   }
+}
+.astro-code,
+.astro-code span {
+  color: light-dark(var(--shiki-light), var(--shiki-dark));
 }

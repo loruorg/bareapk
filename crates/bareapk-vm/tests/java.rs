@@ -1,6 +1,6 @@
 //! Runs the programs of `tests/fixtures/java` and compares what they print with the JVM.
 //!
-//! `cargo xtask fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
+//! `cargo xtask java-fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
 //! picks programs.
 
 use std::io::Write;
@@ -153,7 +153,11 @@ fn programs_print_what_the_jvm_prints() {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map_or(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"), PathBuf::from);
     let folder = target.join("fixtures/java");
-    assert!(folder.join("programs.dex").exists(), "run `cargo xtask fixtures` first: {}", folder.display());
+    assert!(
+        folder.join("programs.dex").exists(),
+        "run `cargo xtask java-fixtures` first: {}",
+        folder.display()
+    );
     let wanted = std::env::var("BAREAPK_PROGRAMS").unwrap_or_default();
     let mut names: Vec<String> = std::fs::read_dir(&folder)
         .unwrap()
@@ -162,7 +166,8 @@ fn programs_print_what_the_jvm_prints() {
         .collect();
     names.sort();
     let mut results = run_all(&image, &folder, &names);
-    let failed: Vec<String> = results.iter().filter(|r| r.problem.is_some()).map(|r| r.name.clone()).collect();
+    let failed: Vec<String> =
+        results.iter().filter(|r| r.problem.is_some()).map(|r| r.name.clone()).collect();
     for r in &results {
         if let Some(problem) = &r.problem {
             eprintln!("{}:\n{problem}", r.name);

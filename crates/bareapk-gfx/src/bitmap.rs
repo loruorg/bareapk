@@ -1,0 +1,431 @@
+//! Pictures in memory.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use parking_lot::{ArcRwLockReadGuard, ArcRwLockWriteGuard, Mutex, RawRwLock, RwLock};
+
+use crate::color::{Color, ColorSpace, Xform};
+use crate::geom::IRect;
+use crate::raster::format::{self, PixelFormat};
+use crate::raster::lanes::{N, Quad};
+
+/// What the alpha of a pixel means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AlphaType {
+    Opaque,
+    Premultiplied,
+    Unpremultiplied,
+}
+
+/// Size and pixel format of a bitmap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImageInfo {
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+    pub alpha: AlphaType,
+    pub space: ColorSpace,
+}
+
+impl ImageInfo {
+    /// 8888 with premultiplied alpha in sRGB.
+    pub fn rgba(width: u32, height: u32) -> ImageInfo {
+        ImageInfo {
+            width,
+            height,
+            format: PixelFormat::Rgba8888,
+            alpha: AlphaType::Premultiplied,
+            space: ColorSpace::SRGB,
+        }
+    }
+
+    pub fn with_format(self, format: PixelFormat) -> ImageInfo {
+        let alpha = if format.has_alpha() { self.alpha } else { AlphaType::Opaque };
+        ImageInfo { format, alpha, ..self }
+    }
+
+    pub fn stride(&self) -> usize {
+        self.width as usize * self.format.bytes()
+    }
+
+    pub fn bounds(&self) -> IRect {
+        let k = |v: u32| v.min(i32::MAX as u32) as i32;
+        IRect::new(0, 0, k(self.width), k(self.height))
+    }
+}
+
+/// The memory of a bitmap, aligned to 16 bytes.
+#[derive(Debug, Default)]
+pub struct PixelBuf {
+    words: Vec<u128>,
+    len: usize,
+}
+
+impl PixelBuf {
+    /// Zeroed memory, or `None` when there is not enough of it.
+    fn new(len: usize) -> Option<PixelBuf> {
+        let count = len.div_ceil(16);
+        let mut words = Vec::new();
+        words.try_reserve_exact(count).ok()?;
+        words.resize(count, 0);
+        Some(PixelBuf { words, len })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &bytemuck::cast_slice(&self.words)[..self.len]
+    }
+
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut bytemuck::cast_slice_mut(&mut self.words)[..self.len]
+    }
+}
+
+pub type PixelsRead = ArcRwLockReadGuard<RawRwLock, PixelBuf>;
+pub type PixelsWrite = ArcRwLockWriteGuard<RawRwLock, PixelBuf>;
+
+/// A picture in memory. Clones share the pixels, so a display list shows later changes, as in Android.
+#[derive(Clone, Debug)]
+pub struct Bitmap {
+    info: ImageInfo,
+    stride: usize,
+    pixels: Arc<RwLock<PixelBuf>>,
+    shared: Arc<Shared>,
+    /// `Bitmap.setHasMipMap`.
+    pub mipmaps: bool,
+}
+
+#[derive(Debug, Default)]
+struct Shared {
+    generation: AtomicU32,
+    levels: Mutex<Option<(u32, Arc<Vec<Bitmap>>)>>,
+}
+
+/// `Bitmap.createBitmap` refuses more memory than this.
+const MAX_BYTES: u64 = 1 << 31;
+
+impl Bitmap {
+    /// A cleared bitmap. `None` when it is too large or there is no memory.
+    pub fn new(info: ImageInfo) -> Option<Bitmap> {
+        let size = info.stride() as u64 * info.height as u64;
+        if size > MAX_BYTES {
+            return None;
+        }
+        let pixels = PixelBuf::new(size as usize)?;
+        Some(Bitmap {
+            info,
+            stride: info.stride(),
+            pixels: Arc::new(RwLock::new(pixels)),
+            shared: Arc::default(),
+            mipmaps: false,
+        })
+    }
+
+    /// Takes rows without gaps. `None` when there are too few bytes.
+    pub fn from_bytes(info: ImageInfo, bytes: &[u8]) -> Option<Bitmap> {
+        let b = Bitmap::new(info)?;
+        let mut w = b.write();
+        let to = w.bytes_mut();
+        to.copy_from_slice(bytes.get(..to.len())?);
+        drop(w);
+        Some(b)
+    }
+
+    pub fn info(&self) -> &ImageInfo {
+        &self.info
+    }
+
+    pub fn width(&self) -> u32 {
+        self.info.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.info.height
+    }
+
+    /// Bytes from one row to the next.
+    pub fn stride(&self) -> usize {
+        self.stride
+    }
+
+    pub fn byte_count(&self) -> usize {
+        self.stride * self.info.height as usize
+    }
+
+    /// The size of the memory, which `reconfigure` does not change.
+    pub fn allocation(&self) -> usize {
+        self.pixels.read().len
+    }
+
+    /// Two bitmaps over the same memory.
+    pub fn shares_pixels(&self, other: &Bitmap) -> bool {
+        Arc::ptr_eq(&self.pixels, &other.pixels)
+    }
+
+    /// Changes with each change of the pixels.
+    pub fn generation(&self) -> u32 {
+        self.shared.generation.load(Ordering::Acquire)
+    }
+
+    /// To be called after someone wrote to the memory without [`Bitmap::write`].
+    pub fn notify_changed(&self) {
+        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Locks the pixels for reading. Several readers may hold the lock, also on one thread.
+    pub fn read(&self) -> PixelsRead {
+        self.pixels.read_arc_recursive()
+    }
+
+    /// Locks the pixels for writing and counts a change.
+    pub fn write(&self) -> PixelsWrite {
+        let w = self.pixels.write_arc();
+        self.notify_changed();
+        w
+    }
+
+    /// The address of the pixels, for guest code that locks them. It stays valid while a clone lives.
+    pub fn address(&self) -> *mut u8 {
+        // The lock is only taken to read the pointer. Guests race with others as on a phone.
+        self.pixels.read_recursive().words.as_ptr() as *mut u8
+    }
+
+    /// `Bitmap.reconfigure`: another size and format in the same memory. False when it does not fit.
+    pub fn reconfigure(&mut self, info: ImageInfo) -> bool {
+        if info.stride() as u64 * info.height as u64 > self.allocation() as u64 {
+            return false;
+        }
+        self.info = info;
+        self.stride = info.stride();
+        self.notify_changed();
+        true
+    }
+
+    pub fn set_alpha_type(&mut self, alpha: AlphaType) {
+        self.info.alpha = if self.info.format.has_alpha() { alpha } else { AlphaType::Opaque };
+        self.notify_changed();
+    }
+
+    pub fn set_color_space(&mut self, space: ColorSpace) {
+        self.info.space = space;
+        self.notify_changed();
+    }
+
+    /// Fills everything with one colour, given in sRGB.
+    pub fn erase(&self, color: Color) {
+        let c = Xform::new(&ColorSpace::SRGB, &self.info.space).color(color);
+        let c = match self.info.alpha {
+            AlphaType::Unpremultiplied => [c.r, c.g, c.b, c.a],
+            AlphaType::Premultiplied => c.premultiplied(),
+            AlphaType::Opaque => [c.r, c.g, c.b, 1.0],
+        };
+        let mut one = [0u8; 8];
+        let size = self.info.format.bytes();
+        format::store(self.info.format, &mut one, 1, &Quad::splat(c));
+        let mut w = self.write();
+        for p in w.bytes_mut()[..].chunks_exact_mut(size) {
+            p.copy_from_slice(&one[..size]);
+        }
+    }
+
+    /// One pixel without premultiplied alpha, in the colour space of the bitmap.
+    pub fn pixel(&self, x: u32, y: u32) -> Option<Color> {
+        if x >= self.info.width || y >= self.info.height {
+            return None;
+        }
+        let size = self.info.format.bytes();
+        let at = y as usize * self.stride + x as usize * size;
+        let mut q = Quad::default();
+        format::load(self.info.format, &self.read().bytes()[at..at + size], 1, &mut q);
+        let [r, g, b, a] = q.get(0);
+        Some(match self.info.alpha {
+            AlphaType::Premultiplied => Color::from_premultiplied([r, g, b, a]),
+            AlphaType::Unpremultiplied => Color::new(r, g, b, a),
+            AlphaType::Opaque => Color::new(r, g, b, 1.0),
+        })
+    }
+
+    /// Copies all pixels into another format, alpha type and colour space.
+    pub fn converted(&self, to: ImageInfo) -> Option<Bitmap> {
+        let to = ImageInfo { width: self.info.width, height: self.info.height, ..to };
+        let out = Bitmap::new(to)?;
+        {
+            let read = self.read();
+            let mut write = out.write();
+            if to == self.info && self.stride == out.stride {
+                let n = out.byte_count();
+                write.bytes_mut()[..n].copy_from_slice(&read.bytes()[..n]);
+            } else {
+                convert(&self.info, read.bytes(), self.stride, &to, write.bytes_mut(), out.stride);
+            }
+        }
+        Some(out)
+    }
+
+    /// A copy of a part. `None` when the part is not inside.
+    pub fn cropped(&self, r: IRect) -> Option<Bitmap> {
+        if r.is_empty() || !self.info.bounds().contains(&r) {
+            return None;
+        }
+        let info = ImageInfo { width: r.width() as u32, height: r.height() as u32, ..self.info };
+        let out = Bitmap::new(info)?;
+        {
+            let read = self.read();
+            let mut write = out.write();
+            let n = info.stride();
+            let x = r.left as usize * info.format.bytes();
+            for (i, row) in write.bytes_mut().chunks_exact_mut(n).enumerate() {
+                let at = (r.top as usize + i) * self.stride + x;
+                row.copy_from_slice(&read.bytes()[at..at + n]);
+            }
+        }
+        Some(out)
+    }
+
+    /// Same size, format and pixels.
+    pub fn same_as(&self, other: &Bitmap) -> bool {
+        if self.info != other.info {
+            return false;
+        }
+        let (a, b) = (self.read(), other.read());
+        let n = self.info.stride();
+        (0..self.info.height as usize)
+            .all(|y| a.bytes()[y * self.stride..][..n] == b.bytes()[y * other.stride..][..n])
+    }
+
+    /// Halved copies, from the largest to a single pixel.
+    pub(crate) fn levels(&self) -> Arc<Vec<Bitmap>> {
+        let generation = self.generation();
+        let mut slot = self.shared.levels.lock();
+        if let Some((g, levels)) = &*slot
+            && *g == generation
+        {
+            return levels.clone();
+        }
+        let mut levels: Vec<Bitmap> = Vec::new();
+        loop {
+            let last = levels.last().unwrap_or(self);
+            if last.width() <= 1 && last.height() <= 1 {
+                break;
+            }
+            let Some(next) = last.halved() else { break };
+            levels.push(next);
+        }
+        let levels = Arc::new(levels);
+        *slot = Some((generation, levels.clone()));
+        levels
+    }
+
+    fn halved(&self) -> Option<Bitmap> {
+        let info = ImageInfo {
+            width: (self.info.width / 2).max(1),
+            height: (self.info.height / 2).max(1),
+            ..self.info
+        };
+        let out = Bitmap::new(info)?;
+        {
+            let read = self.read();
+            let mut write = out.write();
+            let size = info.format.bytes();
+            let load = |x: usize, y: usize| {
+                let (x, y) = (x.min(self.info.width as usize - 1), y.min(self.info.height as usize - 1));
+                let mut q = Quad::default();
+                format::load(info.format, &read.bytes()[y * self.stride + x * size..][..size], 1, &mut q);
+                q.get(0)
+            };
+            let mut q = Quad::default();
+            for (y, row) in write.bytes_mut().chunks_exact_mut(out.stride).enumerate() {
+                for (i, part) in row.chunks_mut(N * size).enumerate() {
+                    let n = part.len() / size;
+                    for k in 0..n {
+                        let (x2, y2) = ((i * N + k) * 2, y * 2);
+                        let p = [load(x2, y2), load(x2 + 1, y2), load(x2, y2 + 1), load(x2 + 1, y2 + 1)];
+                        q.set(k, std::array::from_fn(|c| p.iter().map(|v| v[c]).sum::<f32>() * 0.25));
+                    }
+                    format::store(info.format, part, n, &q);
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Converts rows of pixels between two formats of the same size.
+pub fn convert(
+    from: &ImageInfo,
+    src: &[u8],
+    src_stride: usize,
+    to: &ImageInfo,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    let xform = Xform::new(&from.space, &to.space);
+    let (fs, ts) = (from.format.bytes(), to.format.bytes());
+    let mut q = Quad::default();
+    for y in 0..from.height.min(to.height) as usize {
+        let width = from.width.min(to.width) as usize;
+        let a = &src[y * src_stride..][..width * fs];
+        let b = &mut dst[y * dst_stride..][..width * ts];
+        for (a, b) in a.chunks(N * fs).zip(b.chunks_mut(N * ts)) {
+            let n = a.len() / fs;
+            format::load(from.format, a, n, &mut q);
+            if from.alpha == AlphaType::Opaque {
+                q.a.0 = [1.0; N];
+            }
+            let unpremultiplied = from.alpha != AlphaType::Premultiplied;
+            if !xform.is_none() {
+                if !unpremultiplied {
+                    q.unpremultiply(n);
+                }
+                xform.apply(&mut q, n);
+            }
+            let is_unpremultiplied = unpremultiplied || !xform.is_none();
+            match to.alpha {
+                AlphaType::Premultiplied if is_unpremultiplied => q.premultiply(n),
+                AlphaType::Unpremultiplied if !is_unpremultiplied => q.unpremultiply(n),
+                _ => {}
+            }
+            format::store(to.format, b, n, &q);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversion_keeps_colours() {
+        let b = Bitmap::new(ImageInfo::rgba(5, 3)).unwrap();
+        b.erase(Color::new(1.0, 0.5, 0.25, 0.5));
+        let f = b.converted(ImageInfo::rgba(5, 3).with_format(PixelFormat::RgbaF16)).unwrap();
+        let c = f.pixel(4, 2).unwrap();
+        assert!((c.g - 0.5).abs() < 0.01 && (c.a - 0.5).abs() < 0.01, "{c:?}");
+        let o = b.converted(ImageInfo::rgba(5, 3).with_format(PixelFormat::Rgb565)).unwrap();
+        assert_eq!(o.info().alpha, AlphaType::Opaque);
+        assert!(b.pixel(5, 0).is_none());
+    }
+
+    #[test]
+    fn generation_and_sharing() {
+        let b = Bitmap::new(ImageInfo::rgba(8, 8)).unwrap();
+        let c = b.clone();
+        let g = b.generation();
+        c.erase(Color::WHITE);
+        assert_ne!(b.generation(), g);
+        assert!(b.shares_pixels(&c) && b.same_as(&c));
+        assert_eq!(b.levels().len(), 3);
+        assert_eq!(b.levels()[2].pixel(0, 0), Some(Color::WHITE));
+        assert!(Bitmap::new(ImageInfo::rgba(1 << 20, 1 << 20)).is_none());
+    }
+
+    #[test]
+    fn reconfigure_needs_room() {
+        let mut b = Bitmap::new(ImageInfo::rgba(8, 8)).unwrap();
+        assert!(b.reconfigure(ImageInfo::rgba(4, 16)));
+        assert!(!b.reconfigure(ImageInfo::rgba(9, 9)));
+        assert_eq!(b.byte_count(), 256);
+        assert!(b.cropped(IRect::new(1, 1, 4, 4)).is_some());
+        assert!(b.cropped(IRect::new(1, 1, 5, 4)).is_none());
+    }
+}

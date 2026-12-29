@@ -1,0 +1,118 @@
+---
+import { type CollectionEntry, getCollection, render } from "astro:content";
+import Base from "../../layouts/Base.astro";
+
+export async function getStaticPaths() {
+  const pages = (await getCollection("docs")).sort((a, b) => a.data.order - b.data.order);
+  return pages.map((page) => ({ params: { slug: page.id }, props: { page, pages } }));
+}
+
+interface Props {
+  page: CollectionEntry<"docs">;
+  pages: CollectionEntry<"docs">[];
+}
+const { page, pages } = Astro.props;
+const { Content } = await render(page);
+---
+
+<Base title={`${page.data.title} - BareAPK docs`} description={page.data.description} reading>
+  <div class="docs">
+    <nav aria-label="Documentation">
+      {pages.map(({ id, data }) => <a href={`/docs/${id}`} aria-current={id === page.id ? "page" : undefined}>{data.title}</a>)}
+    </nav>
+    <article>
+      <h1>{page.data.title}</h1>
+      <Content />
+    </article>
+  </div>
+</Base>
+
+<style>
+  .docs {
+    display: grid;
+    grid-template-columns: 13rem minmax(0, 46rem);
+    gap: 3rem 5rem;
+    padding: 2rem var(--gutter) 5rem;
+  }
+  nav {
+    position: sticky;
+    top: 2rem;
+    display: grid;
+    align-content: start;
+    height: max-content;
+    margin-left: -0.9rem;
+  }
+  nav a {
+    padding: 0.45rem 0.9rem;
+    border-radius: 0.8rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  nav a:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+  }
+  nav a[aria-current] {
+    background: var(--ink);
+    color: var(--ground);
+  }
+  article h1 {
+    margin-bottom: 1.75rem;
+    font-size: clamp(2.5rem, 5vw, 3.75rem);
+  }
+  article :global(h2) {
+    margin: 3.25rem 0 1rem;
+    font-size: 1.85rem;
+  }
+  article :global(h3) {
+    margin: 2rem 0 0.75rem;
+    font-size: 1.3rem;
+  }
+  article :global(:is(p, ul, ol, table, pre)) {
+    margin-bottom: 1.15rem;
+  }
+  article :global(:is(ul, ol)) {
+    padding-left: 1.3rem;
+  }
+  article :global(li) {
+    margin-bottom: 0.4rem;
+  }
+  article :global(table) {
+    display: block;
+    overflow-x: auto;
+    border-spacing: 0;
+    font-size: 1.0625rem;
+    line-height: 1.45;
+  }
+  article :global(:is(th, td)) {
+    padding: 0.5rem 1.5rem 0.5rem 0;
+    text-align: left;
+    vertical-align: top;
+  }
+  article :global(th) {
+    font-weight: 700;
+  }
+  article :global(:not(pre) > code) {
+    font-weight: 550;
+  }
+  article :global(pre) {
+    overflow-x: auto;
+    padding: 1.25rem 1.4rem;
+    border-radius: 1.1rem;
+    background: var(--code) !important;
+    font-size: 0.95rem;
+    line-height: 1.6;
+    tab-size: 4;
+  }
+  @media (max-width: 56rem) {
+    .docs {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    nav {
+      position: static;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem;
+    }
+  }
+</style>
