@@ -36,9 +36,10 @@ directories = "6"
 dsa = { version = "0.7", default-features = false, features = ["pkcs8"] }
 getrandom = "0.4"
 kurbo = "0.13"
+libc = "0.2.180"
+libm = "0.2.15"
 linesweeper = "0.5"
-libc = "0.2"
-memmap2 = "0.9"
+memmap2 = "0.9.9"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
@@ -61,7 +62,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
 tokio-stream = "0.1"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
-windows-sys = "0.61"
+windows-sys = "0.61.2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

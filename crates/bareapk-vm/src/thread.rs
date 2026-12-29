@@ -1,0 +1,421 @@
+//! Java threads are host threads. This file has their states, and how the collector stops them.
+
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering::*};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
+use std::time::{Duration, Instant};
+
+use crate::mem::sys;
+use crate::{Env, Vm};
+
+/// The thread may touch the heap, and the collector waits for it.
+pub(crate) const MANAGED: u32 = 0;
+/// The thread does not touch the heap.
+pub(crate) const NATIVE: u32 = 1;
+
+/// Reasons why a thread must call [`Env::safepoint`].
+pub(crate) const POLL_STOP: u32 = 1;
+
+/// What `Thread.getState` tells while a thread is blocked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(crate) enum Activity {
+    Running = 0,
+    /// Waits for a monitor.
+    Blocked = 1,
+    Waiting = 2,
+    TimedWaiting = 3,
+    Ended = 4,
+}
+
+#[derive(Default)]
+struct Gate {
+    /// `LockSupport.unpark` came before `park`.
+    permit: bool,
+    notified: bool,
+}
+
+/// What other threads can see and do with a thread.
+pub(crate) struct Shared {
+    pub id: u32,
+    env: AtomicPtr<Env>,
+    gate: Mutex<Gate>,
+    wake: Condvar,
+    pub interrupted: AtomicBool,
+    pub activity: AtomicU8,
+    pub name: Mutex<String>,
+    pub daemon: AtomicBool,
+}
+
+/// Why a wait ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Woken {
+    Notified,
+    Interrupted,
+    TimedOut,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Gate> {
+        self.gate.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn wait_for(
+        &self,
+        until: Option<Instant>,
+        done: impl Fn(&mut Gate) -> bool,
+        interruptible: bool,
+    ) -> Woken {
+        let mut gate = self.lock();
+        loop {
+            if done(&mut gate) {
+                return Woken::Notified;
+            }
+            if interruptible && self.interrupted.load(SeqCst) {
+                return Woken::Interrupted;
+            }
+            gate = match until {
+                None => self.wake.wait(gate).unwrap_or_else(|e| e.into_inner()),
+                Some(t) => {
+                    let left = t.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Woken::TimedOut;
+                    }
+                    self.wake.wait_timeout(gate, left).unwrap_or_else(|e| e.into_inner()).0
+                }
+            };
+        }
+    }
+
+    pub fn unpark(&self) {
+        self.lock().permit = true;
+        self.wake.notify_all();
+    }
+
+    pub fn notify(&self) {
+        self.lock().notified = true;
+        self.wake.notify_all();
+    }
+
+    pub fn interrupt(&self) {
+        // The lock makes sure that the thread is either before its test of the flag or already waiting.
+        let gate = self.lock();
+        self.interrupted.store(true, SeqCst);
+        drop(gate);
+        self.wake.notify_all();
+    }
+}
+
+/// All threads of a runtime.
+#[derive(Default)]
+pub(crate) struct Threads {
+    slots: RwLock<Vec<Option<Arc<Shared>>>>,
+    /// Only the thread that has it may stop the others.
+    pub world: Mutex<()>,
+    stopped: Mutex<()>,
+    resume: Condvar,
+    arrived: Condvar,
+    /// Signals each end of a thread that is no daemon.
+    pub ended: (Mutex<()>, Condvar),
+}
+
+/// Lock words have 16 bits for the owner.
+const MAX_THREADS: usize = 0xffff;
+
+impl Threads {
+    pub fn add(&self, name: &str, daemon: bool) -> Option<Arc<Shared>> {
+        let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
+        // Zero means that nobody owns a lock.
+        let index = slots.iter().position(Option::is_none).unwrap_or(slots.len());
+        if index + 1 >= MAX_THREADS {
+            return None;
+        }
+        let shared = Arc::new(Shared {
+            id: index as u32 + 1,
+            env: AtomicPtr::default(),
+            gate: Mutex::default(),
+            wake: Condvar::new(),
+            interrupted: AtomicBool::new(false),
+            activity: AtomicU8::new(Activity::Running as u8),
+            name: Mutex::new(name.to_string()),
+            daemon: AtomicBool::new(daemon),
+        });
+        if index == slots.len() {
+            slots.push(None);
+        }
+        slots[index] = Some(shared.clone());
+        Some(shared)
+    }
+
+    /// Takes back the place of a thread that did not start.
+    pub fn remove(&self, id: u32) {
+        self.slots.write().unwrap_or_else(|e| e.into_inner())[id as usize - 1] = None;
+    }
+
+    pub fn get(&self, id: u32) -> Option<Arc<Shared>> {
+        let slots = self.slots.read().unwrap_or_else(|e| e.into_inner());
+        slots.get((id as usize).checked_sub(1)?)?.clone()
+    }
+
+    pub fn all(&self) -> Vec<Arc<Shared>> {
+        self.slots.read().unwrap_or_else(|e| e.into_inner()).iter().flatten().cloned().collect()
+    }
+
+    pub fn has_user_threads(&self, except: u32) -> bool {
+        self.all().iter().any(|t| t.id != except && !t.daemon.load(Relaxed))
+    }
+}
+
+/// The world while it stands still. Dropping it lets the threads go on.
+pub(crate) struct Stopped<'a> {
+    threads: &'a Threads,
+    /// The other threads, all outside of managed code.
+    pub others: Vec<&'a Env>,
+    /// Keeps threads from coming and going.
+    _slots: std::sync::RwLockReadGuard<'a, Vec<Option<Arc<Shared>>>>,
+    _world: MutexGuard<'a, ()>,
+}
+
+impl Vm {
+    /// Stops all other threads. `world` is the guard of [`Threads::world`].
+    pub(crate) fn stop_world<'a>(&'a self, me: Option<&Env>, world: MutexGuard<'a, ()>) -> Stopped<'a> {
+        let threads = &self.threads;
+        let slots = threads.slots.read().unwrap_or_else(|e| e.into_inner());
+        let mut others = Vec::new();
+        for t in slots.iter().flatten() {
+            // SAFETY: a thread clears the pointer under the write lock before its `Env` goes away.
+            if let Some(env) = unsafe { t.env.load(Acquire).as_ref() }
+                && !me.is_some_and(|m| std::ptr::eq(m, env))
+            {
+                env.poll.fetch_or(POLL_STOP, SeqCst);
+                others.push(env);
+            }
+        }
+        for env in &others {
+            let mut spins = 0;
+            while env.state.load(SeqCst) == MANAGED {
+                spins += 1;
+                if spins < 200 {
+                    std::hint::spin_loop();
+                } else {
+                    // The time limit covers a signal that came between the test and the wait.
+                    let guard = threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
+                    drop(threads.arrived.wait_timeout(guard, Duration::from_micros(200)));
+                }
+            }
+        }
+        Stopped { threads, others, _slots: slots, _world: world }
+    }
+}
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        let guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        for env in &self.others {
+            env.poll.fetch_and(!POLL_STOP, SeqCst);
+        }
+        drop(guard);
+        self.threads.resume.notify_all();
+    }
+}
+
+/// Puts a thread back into managed code, also when a panic passes.
+struct Return<'a>(&'a Env);
+
+impl Drop for Return<'_> {
+    fn drop(&mut self) {
+        self.0.enter_managed();
+    }
+}
+
+impl Env {
+    /// The number of this thread, from 1.
+    pub(crate) fn tid(&self) -> u32 {
+        self.shared.id
+    }
+
+    /// Runs code that can take long or wait, and that does not touch the heap. Collections go on meanwhile.
+    ///
+    /// Do not use a `Ref` inside of `f`. Copy what you need before.
+    pub fn blocking<R>(&self, f: impl FnOnce() -> R) -> R {
+        if self.state.load(Relaxed) == NATIVE {
+            return f();
+        }
+        let (mut f, mut out) = (Some(f), None);
+        self.leave(&mut || out = f.take().map(|f| f()));
+        out.expect("`leave` calls its argument")
+    }
+
+    /// The opposite of [`blocking`](Self::blocking): code inside of it that must touch the heap again.
+    pub fn managed<R>(&self, f: impl FnOnce() -> R) -> R {
+        if self.state.load(Relaxed) == MANAGED {
+            return f();
+        }
+        let sp = self.saved_sp.load(Relaxed);
+        self.enter_managed();
+        let out = f();
+        self.saved_sp.store(sp, Relaxed);
+        self.enter_native();
+        out
+    }
+
+    /// Never inlined, so that everything the callers keep is on the stack above, or in the registers that are saved.
+    #[inline(never)]
+    fn leave(&self, f: &mut dyn FnMut()) {
+        sys::with_registers(&mut |sp| {
+            self.saved_sp.store(sp, Relaxed);
+            self.enter_native();
+            let _back = Return(self);
+            f();
+        });
+    }
+
+    fn enter_native(&self) {
+        self.state.store(NATIVE, SeqCst);
+        if self.poll.load(SeqCst) & POLL_STOP != 0 {
+            self.vm().threads.arrived.notify_all();
+        }
+    }
+
+    pub(crate) fn enter_managed(&self) {
+        let threads = &self.vm().threads;
+        loop {
+            self.state.store(MANAGED, SeqCst);
+            if self.poll.load(SeqCst) & POLL_STOP == 0 {
+                return;
+            }
+            self.state.store(NATIVE, SeqCst);
+            threads.arrived.notify_all();
+            let mut guard = threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
+            while self.poll.load(SeqCst) & POLL_STOP != 0 {
+                guard = threads.resume.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+
+    /// Lets a collection run if one waits for this thread. Long loops in natives call it now and then.
+    #[inline(always)]
+    pub fn safepoint(&self) {
+        if self.poll.load(Relaxed) != 0 {
+            self.stop_here();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn stop_here(&self) {
+        self.blocking(|| {});
+    }
+
+    fn wait_as<R>(&self, activity: Activity, f: impl FnOnce() -> R) -> R {
+        let before = self.shared.activity.swap(activity as u8, Relaxed);
+        let out = self.blocking(f);
+        self.shared.activity.store(before, Relaxed);
+        out
+    }
+
+    pub(crate) fn wait_blocked<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.wait_as(Activity::Blocked, f)
+    }
+
+    fn wait_gate(
+        &self,
+        until: Option<Instant>,
+        done: impl Fn(&mut Gate) -> bool,
+        interruptible: bool,
+    ) -> Woken {
+        let activity = if until.is_some() { Activity::TimedWaiting } else { Activity::Waiting };
+        self.wait_as(activity, || self.shared.wait_for(until, done, interruptible))
+    }
+
+    /// `LockSupport.park`: until a permit comes, the time is over or the thread is interrupted.
+    pub(crate) fn park(&self, until: Option<Instant>) {
+        if std::mem::take(&mut self.shared.lock().permit) {
+            return;
+        }
+        self.wait_gate(until, |g| std::mem::take(&mut g.permit), true);
+    }
+
+    /// `Object.wait` after the monitor was given up.
+    pub(crate) fn wait_notified(&self, until: Option<Instant>) -> Woken {
+        self.wait_gate(until, |g| g.notified, true)
+    }
+
+    pub(crate) fn clear_notified(&self) {
+        self.shared.lock().notified = false;
+    }
+
+    /// Sleeps until the time or an interrupt.
+    pub(crate) fn sleep_until(&self, until: Instant) -> Woken {
+        self.wait_gate(Some(until), |_| false, true)
+    }
+}
+
+impl Vm {
+    /// Makes this host thread a thread of the runtime until the guard is dropped.
+    ///
+    /// Returns an error if there are too many threads or no memory for a stack.
+    pub fn attach(self: &Arc<Self>, name: &str, daemon: bool) -> std::io::Result<Attached> {
+        let too_many = || std::io::Error::other("too many threads");
+        self.attach_as(self.threads.add(name, daemon).ok_or_else(too_many)?)
+    }
+
+    /// Attaches this host thread in a place that was taken before.
+    pub(crate) fn attach_as(self: &Arc<Self>, shared: Arc<Shared>) -> std::io::Result<Attached> {
+        let env = match Env::new(self.clone(), shared.clone()) {
+            Ok(env) => Box::into_raw(Box::new(env)),
+            Err(e) => {
+                self.threads.remove(shared.id);
+                return Err(e);
+            }
+        };
+        shared.env.store(env, Release);
+        CURRENT.with_borrow_mut(|all| all.push((self.id, env)));
+        let guard = Attached(env);
+        guard.enter_managed();
+        Ok(guard)
+    }
+
+    /// The environment of this host thread, if it is attached.
+    pub fn current(&self) -> Option<&Env> {
+        let env = CURRENT.with_borrow(|all| all.iter().rev().find(|e| e.0 == self.id).map(|e| e.1))?;
+        // SAFETY: the guard removes the entry on this same thread before the `Env` goes away.
+        Some(unsafe { &*env })
+    }
+}
+
+thread_local! {
+    /// Which runtimes this host thread is attached to. It is no shared state: each entry names its runtime.
+    static CURRENT: std::cell::RefCell<Vec<(u64, *mut Env)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A host thread that belongs to a runtime. It gives the [`Env`] of the thread.
+pub struct Attached(*mut Env);
+
+impl std::ops::Deref for Attached {
+    type Target = Env;
+    fn deref(&self) -> &Env {
+        // SAFETY: the box lives until `drop`.
+        unsafe { &*self.0 }
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let vm = self.vm().clone();
+        self.state.store(NATIVE, SeqCst);
+        vm.threads.arrived.notify_all();
+        self.shared.activity.store(Activity::Ended as u8, Relaxed);
+        let id = self.shared.id;
+        // The write lock waits for a collection, which holds the read lock while it uses the pointer.
+        let mut slots = vm.threads.slots.write().unwrap_or_else(|e| e.into_inner());
+        self.shared.env.store(std::ptr::null_mut(), Release);
+        slots[id as usize - 1] = None;
+        drop(slots);
+        CURRENT.with_borrow_mut(|all| all.retain(|e| e.1 != self.0));
+        // SAFETY: the pointer came from a box in `attach`, and nobody can find it any more.
+        drop(unsafe { Box::from_raw(self.0) });
+        let ended = vm.threads.ended.0.lock().unwrap_or_else(|e| e.into_inner());
+        drop(ended);
+        vm.threads.ended.1.notify_all();
+    }
+}

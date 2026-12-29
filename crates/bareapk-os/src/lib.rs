@@ -35,6 +35,7 @@ mod poll;
 mod proc;
 mod props;
 mod shm;
+mod stream;
 mod sysinfo;
 mod wait;
 

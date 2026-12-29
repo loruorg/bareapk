@@ -1,0 +1,159 @@
+//! System services as Rust types: each method of an interface goes to a Rust function with typed arguments.
+
+use std::sync::Arc;
+
+use crate::class::synth::{ClassSpec, Dispatch, Invocation};
+use crate::object::{Ref, Value};
+use crate::registry::{Arg, Ret};
+use crate::{Class, Env, Thrown};
+
+type Code<T> = Box<dyn Fn(&T, &Env, &Invocation<'_>) -> Result<u64, Thrown> + Send + Sync>;
+
+struct Bound<T> {
+    name: &'static str,
+    returns: u8,
+    takes: Vec<u8>,
+    code: Code<T>,
+}
+
+/// Functions that can serve a method: `Fn(&T, &Env, A, B, ...) -> R` with up to eight arguments.
+pub trait ServiceFn<T, Types> {
+    #[doc(hidden)]
+    fn letters() -> (u8, Vec<u8>);
+    #[doc(hidden)]
+    fn into_code(self) -> Code<T>;
+}
+
+macro_rules! service_fn {
+    ($($a:ident $i:tt)*) => {
+        impl<T, F, R, $($a,)*> ServiceFn<T, fn($($a,)*) -> R> for F
+        where
+            F: Fn(&T, &Env, $($a,)*) -> R + Send + Sync + 'static,
+            R: Ret,
+            $($a: Arg,)*
+        {
+            fn letters() -> (u8, Vec<u8>) {
+                (R::LETTER, vec![$($a::LETTER,)*])
+            }
+            fn into_code(self) -> Code<T> {
+                #[allow(unused_variables)]
+                Box::new(move |service, env, call| self(service, env, $(call.get::<$a>(env, $i)?,)*).into_raw(env))
+            }
+        }
+    };
+}
+service_fn!();
+service_fn!(A 0);
+service_fn!(A 0 B 1);
+service_fn!(A 0 B 1 C 2);
+service_fn!(A 0 B 1 C 2 D 3);
+service_fn!(A 0 B 1 C 2 D 3 E 4);
+service_fn!(A 0 B 1 C 2 D 3 E 4 G 5);
+service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6);
+service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7);
+
+/// Builds an object that implements interfaces with a Rust value behind it.
+///
+/// Methods bind by name. A Rust function can take fewer arguments than the Java method, but those that it takes must
+/// have the types of the first ones, so one function serves several versions of an interface. A method without a function
+/// returns zero, false, null or nothing, and is counted in [`Vm::missing`](crate::Vm::missing).
+///
+/// ```no_run
+/// use std::sync::Mutex;
+/// use bareapk_vm::{Env, Ref, Service, Thrown};
+///
+/// #[derive(Default)]
+/// struct Clipboard { text: Mutex<String> }
+///
+/// impl Clipboard {
+///     fn has_text(&self, _env: &Env) -> bool { !self.text.lock().unwrap().is_empty() }
+/// }
+///
+/// fn make(env: &Env) -> Result<Ref, Thrown> {
+///     Service::new("bareapk/Clipboard", "android/os/Binder", &["android/content/IClipboard"], Clipboard::default())
+///         .method("hasClipboardText", Clipboard::has_text)
+///         .build(env)
+/// }
+/// ```
+pub struct Service<T> {
+    name: String,
+    superclass: String,
+    interfaces: Vec<String>,
+    value: T,
+    bound: Vec<Bound<T>>,
+}
+
+impl<T: Send + Sync + 'static> Service<T> {
+    /// `name` is the name of the new class. All names have slashes.
+    pub fn new(name: &str, superclass: &str, interfaces: &[&str], value: T) -> Self {
+        Service {
+            name: name.into(),
+            superclass: superclass.into(),
+            interfaces: interfaces.iter().map(|s| s.to_string()).collect(),
+            value,
+            bound: Vec::new(),
+        }
+    }
+
+    /// Gives a method its code. If the interface has several methods with the name, all whose types fit get it.
+    pub fn method<Types>(mut self, name: &'static str, f: impl ServiceFn<T, Types>) -> Self {
+        fn letters<T, Types, F: ServiceFn<T, Types>>(_: &F) -> (u8, Vec<u8>) {
+            F::letters()
+        }
+        let (returns, takes) = letters(&f);
+        self.bound.push(Bound { name, returns, takes, code: f.into_code() });
+        self
+    }
+
+    /// Makes the class and one object of it.
+    ///
+    /// Throws `IllegalArgumentException` if a function has a name that the interfaces lack, or types that do not fit.
+    pub fn build(self, env: &Env) -> Result<Ref, Thrown> {
+        let interfaces: Vec<&str> = self.interfaces.iter().map(String::as_str).collect();
+        let classes: Vec<&Class> = interfaces.iter().map(|i| env.find_class(i)).collect::<Result<_, _>>()?;
+        for b in &self.bound {
+            let all = classes.iter().flat_map(|c| {
+                c.declared_methods().iter().chain(c.implements.iter().flat_map(|i| i.interface.methods))
+            });
+            let named: Vec<_> = all.filter(|m| m.name() == b.name).collect();
+            if !named.iter().any(|m| fits(b, m.shorty())) {
+                let have: Vec<String> = named.iter().map(|m| m.full_name()).collect();
+                let text = format!(
+                    "the Rust function for {} of {} has the types {}({}), but the interface has: {}",
+                    b.name,
+                    self.name,
+                    b.returns as char,
+                    String::from_utf8_lossy(&b.takes),
+                    if have.is_empty() { "no such method".into() } else { have.join(", ") }
+                );
+                return Err(env.throw_argument(&text));
+            }
+        }
+        let spec = ClassSpec { name: &self.name, superclass: &self.superclass, interfaces: &interfaces };
+        let class = env.make_class(&spec, Arc::new(Table { value: self.value, bound: self.bound }))?;
+        env.new_object_of(class, "()V", ())
+    }
+}
+
+fn fits<T>(b: &Bound<T>, shorty: &[u8]) -> bool {
+    b.returns == shorty[0] && shorty[1..].starts_with(&b.takes)
+}
+
+struct Table<T> {
+    value: T,
+    bound: Vec<Bound<T>>,
+}
+
+impl<T: Send + Sync + 'static> Dispatch for Table<T> {
+    fn call(&self, env: &Env, call: &Invocation<'_>) -> Result<Value, Thrown> {
+        let method = call.method();
+        let name = method.name();
+        match self.bound.iter().find(|b| b.name == name && fits(b, method.shorty())) {
+            Some(b) => (b.code)(&self.value, env, call).map(|raw| Value::from_raw(method.shorty()[0], raw)),
+            None => {
+                env.vm().note_missing(&method.full_name());
+                Ok(Value::zero(method.shorty()[0]))
+            }
+        }
+    }
+}

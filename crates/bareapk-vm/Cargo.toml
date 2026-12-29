@@ -13,6 +13,18 @@ keywords = ["android", "dalvik", "vm", "interpreter", "runtime"]
 categories = ["emulators", "virtualization"]
 
 [dependencies]
+bareapk-dex.workspace = true
+bareapk-os.workspace = true
+bytemuck.workspace = true
+libm.workspace = true
+memmap2.workspace = true
+miniz_oxide.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Memory", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

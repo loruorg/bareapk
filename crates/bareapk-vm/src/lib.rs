@@ -1,1 +1,45 @@
 //! Runtime for Android DEX bytecode: heap, class linker, interpreter and threads.
+//!
+//! [`Vm::start`] makes a runtime from the platform files of an image and a [`Registry`] of native methods. The guard that
+//! it returns is the [`Env`] of the main thread, and everything that touches Java objects goes through an `Env`. How to
+//! write native methods is in `docs/natives.md`.
+
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("the runtime reserves 4 GB of addresses and needs a 64-bit processor");
+
+mod api;
+mod array;
+mod class;
+mod env;
+mod exception;
+mod hash;
+mod hostmem;
+mod interp;
+mod known;
+mod mem;
+mod monitor;
+pub mod natives;
+mod object;
+mod peers;
+mod registry;
+mod service;
+mod strings;
+mod thread;
+mod vm;
+
+pub use api::{Args, FieldId, MethodId, Outcome};
+pub use array::Elements;
+pub use class::synth::{ClassSpec, Dispatch, Invocation};
+pub use class::{Class, Field, Method};
+pub use env::{Env, RefVec};
+pub use exception::Thrown;
+pub use interp::call::NativeLinker;
+pub use mem::collect::GcStats;
+pub use mem::handles::{Global, Weak};
+pub use object::{JavaType, Ref, Value};
+pub use peers::Peer;
+pub use registry::{Arg, ClassNatives, IntoNative, NativeCode, Registry, Ret};
+pub use service::{Service, ServiceFn};
+pub use strings::Text;
+pub use thread::Attached;
+pub use vm::{Options, StartError, Vm, plain_os};
