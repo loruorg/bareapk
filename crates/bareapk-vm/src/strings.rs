@@ -1,0 +1,266 @@
+//! `java.lang.String`: text of 8-bit units if all of it is ASCII without U+0000, else of 16-bit units.
+
+use std::sync::Mutex;
+use std::sync::atomic::Ordering::*;
+
+use bareapk_dex::mutf8;
+
+use crate::hash::Map;
+use crate::mem::heap::BlockState;
+use crate::object::{CLASS_WORD, Ref, STRING_COUNT, STRING_DATA, STRING_HASH};
+use crate::{Env, Thrown};
+
+/// The units of a string in the heap.
+#[derive(Clone, Copy)]
+pub enum Text<'a> {
+    /// ASCII without U+0000.
+    Narrow(&'a [u8]),
+    Wide(&'a [u16]),
+}
+
+impl Text<'_> {
+    pub fn len(&self) -> usize {
+        match self {
+            Text::Narrow(t) => t.len(),
+            Text::Wide(t) => t.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn unit(&self, i: usize) -> u16 {
+        match self {
+            Text::Narrow(t) => t[i].into(),
+            Text::Wide(t) => t[i],
+        }
+    }
+
+    pub fn units(&self) -> impl Iterator<Item = u16> + '_ {
+        (0..self.len()).map(|i| self.unit(i))
+    }
+
+    /// The hash that `String.hashCode` has.
+    pub fn java_hash(&self) -> i32 {
+        match self {
+            Text::Narrow(t) => t.iter().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add((*c).into())),
+            Text::Wide(t) => t.iter().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add((*c).into())),
+        }
+    }
+
+    pub fn same(&self, other: &Text<'_>) -> bool {
+        match (self, other) {
+            (Text::Narrow(a), Text::Narrow(b)) => a == b,
+            (Text::Wide(a), Text::Wide(b)) => a == b,
+            // Text that fits into 8 bits is always stored so.
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Display for Text<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Text::Narrow(t) => t.iter().try_for_each(|c| std::fmt::Write::write_char(f, *c as char)),
+            Text::Wide(t) => char::decode_utf16(t.iter().copied())
+                .try_for_each(|c| std::fmt::Write::write_char(f, c.unwrap_or('\u{fffd}'))),
+        }
+    }
+}
+
+fn is_narrow(unit: u16) -> bool {
+    unit.wrapping_sub(1) < 0x7f
+}
+
+/// Strings of which only one with the same text exists.
+#[derive(Default)]
+pub(crate) struct Interned(Mutex<Map<u32, Vec<Entry>>>);
+
+#[derive(Clone, Copy)]
+struct Entry {
+    string: Ref,
+    /// Literals stay, because the tables of DEX files name them.
+    literal: bool,
+}
+
+impl Interned {
+    /// Drops strings that nobody uses.
+    pub fn sweep(&self, is_alive: impl Fn(Ref) -> bool) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, list| {
+            list.retain(|e| e.literal || is_alive(e.string));
+            !list.is_empty()
+        });
+    }
+}
+
+impl Env {
+    /// Makes a string of `len` zero units. The caller fills it in before anybody else sees it.
+    fn blank_string(&self, len: usize, wide: bool, keep: bool) -> Result<Ref, Thrown> {
+        let bytes = if wide { len.saturating_mul(2) } else { len };
+        let size = bytes.saturating_add(STRING_DATA as usize + 7) & !7;
+        let place = u32::try_from(size).ok().filter(|_| len < 1 << 30).and_then(|size| {
+            if keep && let Some(p) = self.vm().heap().alloc_immortal(size) {
+                return Some(p);
+            }
+            self.alloc_words(size)
+        });
+        let Some(place) = place else { return Err(self.throw_no_memory(size)) };
+        let s = Ref::from_offset(place);
+        self.store_at(s, CLASS_WORD, self.vm().known().string.id as i32, Relaxed);
+        self.store_at(s, STRING_COUNT, (len as i32) << 1 | i32::from(wide), Relaxed);
+        Ok(s)
+    }
+
+    /// Makes a `java.lang.String`.
+    pub fn new_string(&self, text: &str) -> Result<Ref, Thrown> {
+        if text.bytes().all(|b| is_narrow(b.into())) {
+            return self.string_from_ascii(text.as_bytes(), false);
+        }
+        let units: Vec<u16> = text.encode_utf16().collect();
+        self.string_from_wide(&units, false)
+    }
+
+    /// Makes a `java.lang.String` from UTF-16 units, lone surrogates included.
+    pub fn new_string_utf16(&self, units: &[u16]) -> Result<Ref, Thrown> {
+        if units.iter().all(|u| is_narrow(*u)) {
+            let bytes: Vec<u8> = units.iter().map(|u| *u as u8).collect();
+            return self.string_from_ascii(&bytes, false);
+        }
+        self.string_from_wide(units, false)
+    }
+
+    /// Makes a `java.lang.String` from modified UTF-8, as DEX files and JNI have it.
+    pub fn new_string_mutf8(&self, bytes: &[u8]) -> Result<Ref, Thrown> {
+        self.string_mutf8(bytes, false)
+    }
+
+    fn string_mutf8(&self, bytes: &[u8], keep: bool) -> Result<Ref, Thrown> {
+        if bytes.iter().all(|b| is_narrow((*b).into())) {
+            return self.string_from_ascii(bytes, keep);
+        }
+        let units: Vec<u16> = mutf8::Units::new(bytes).collect();
+        if units.iter().all(|u| is_narrow(*u)) {
+            let narrow: Vec<u8> = units.iter().map(|u| *u as u8).collect();
+            return self.string_from_ascii(&narrow, keep);
+        }
+        self.string_from_wide(&units, keep)
+    }
+
+    /// `bytes` must be ASCII without zeros.
+    pub(crate) fn string_from_ascii(&self, bytes: &[u8], keep: bool) -> Result<Ref, Thrown> {
+        debug_assert!(bytes.iter().all(|b| is_narrow((*b).into())));
+        let s = self.blank_string(bytes.len(), false, keep)?;
+        // SAFETY: the new string has room for `len` bytes, and nobody else sees it.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.at(s.offset() + STRING_DATA), bytes.len())
+        };
+        Ok(s)
+    }
+
+    /// `units` must have one that does not fit into the narrow form.
+    fn string_from_wide(&self, units: &[u16], keep: bool) -> Result<Ref, Thrown> {
+        let s = self.blank_string(units.len(), true, keep)?;
+        // SAFETY: the new string has room for `len` units, and nobody else sees it.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                units.as_ptr(),
+                self.at(s.offset() + STRING_DATA).cast(),
+                units.len(),
+            )
+        };
+        Ok(s)
+    }
+
+    /// Makes a string by a function that writes its units, for joins and copies without a buffer in between.
+    pub(crate) fn string_with(
+        &self,
+        len: usize,
+        wide: bool,
+        fill: impl FnOnce(&mut [u8], &mut [u16]),
+    ) -> Result<Ref, Thrown> {
+        let s = self.blank_string(len, wide, false)?;
+        let p = self.at(s.offset() + STRING_DATA);
+        // SAFETY: the new string has room for `len` units of the chosen size, and nobody else sees it.
+        unsafe {
+            if wide {
+                fill(&mut [], std::slice::from_raw_parts_mut(p.cast(), len));
+            } else {
+                fill(std::slice::from_raw_parts_mut(p, len), &mut []);
+            }
+        }
+        Ok(s)
+    }
+
+    /// The units of a string, without a copy. The text never changes, and it lives as long as the string.
+    ///
+    /// # Panics
+    /// If `s` is not a string.
+    pub fn text(&self, s: Ref) -> Text<'_> {
+        assert!(!s.is_null() && self.class_of(s).is_string(), "{s:?} is not a string");
+        let count = self.load_at::<i32>(s, STRING_COUNT, Relaxed) as u32;
+        let len = (count >> 1) as usize;
+        let p = self.at(s.offset() + STRING_DATA);
+        // SAFETY: a string has `count >> 1` units behind its header, and they do not change.
+        unsafe {
+            if count & 1 == 0 {
+                Text::Narrow(std::slice::from_raw_parts(p, len))
+            } else {
+                Text::Wide(std::slice::from_raw_parts(p.cast(), len))
+            }
+        }
+    }
+
+    /// Copies a `java.lang.String`. Lone surrogates become U+FFFD. Throws `NullPointerException` for null.
+    pub fn string(&self, s: Ref) -> Result<String, Thrown> {
+        if s.is_null() {
+            return Err(self.throw("java/lang/NullPointerException", "string is null"));
+        }
+        Ok(match self.text(s) {
+            Text::Narrow(t) => t.iter().map(|c| *c as char).collect(),
+            wide => wide.to_string(),
+        })
+    }
+
+    /// `String.hashCode`, which remembers its answer.
+    pub(crate) fn string_hash(&self, s: Ref) -> i32 {
+        let known = self.load_at::<i32>(s, STRING_HASH, Relaxed);
+        if known != 0 {
+            return known;
+        }
+        let h = self.text(s).java_hash();
+        self.store_at(s, STRING_HASH, h, Relaxed);
+        h
+    }
+
+    /// The one string with this text.
+    pub fn intern(&self, s: Ref) -> Ref {
+        self.intern_as(s, false)
+    }
+
+    fn intern_as(&self, s: Ref, literal: bool) -> Ref {
+        let hash = self.string_hash(s) as u32;
+        let text = self.text(s);
+        // The thread stays managed while it holds the lock, so no collection starts before it is free again.
+        let mut map = self.vm().interned.0.lock().unwrap_or_else(|e| e.into_inner());
+        let list = map.entry(hash).or_default();
+        if let Some(e) = list.iter_mut().find(|e| self.text(e.string).same(&text)) {
+            e.literal |= literal;
+            return e.string;
+        }
+        list.push(Entry { string: s, literal });
+        s
+    }
+
+    /// The string of a literal in code.
+    pub(crate) fn intern_literal(&self, bytes: &[u8]) -> Result<Ref, Thrown> {
+        let s = self.string_mutf8(bytes, true)?;
+        let only = self.intern_as(s, true);
+        if self.vm().heap().state(only.offset()) != BlockState::Immortal {
+            // A literal that is too long for the immortal blocks, or one that `String.intern` has met before.
+            std::mem::forget(self.global(only));
+        }
+        Ok(only)
+    }
+}
