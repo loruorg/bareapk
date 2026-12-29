@@ -64,6 +64,7 @@ pub struct OsConfig {
     pub uname: Uname,
     pub environment: Vec<(String, String)>,
     pub properties: Vec<(String, String)>,
+    pub network: crate::NetworkPolicy,
 }
 
 impl Default for OsConfig {
@@ -142,6 +143,7 @@ impl Default for OsConfig {
                 variable("ASEC_MOUNTPOINT", "/mnt/asec"),
             ],
             properties: vec![],
+            network: crate::NetworkPolicy::default(),
         }
     }
 }
