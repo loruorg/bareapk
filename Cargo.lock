@@ -282,6 +282,11 @@ version = "0.1.0"
 [[package]]
 name = "bareapk-native"
 version = "0.1.0"
+dependencies = [
+ "bareapk-os",
+ "libc",
+ "parking_lot",
+]
 
 [[package]]
 name = "bareapk-os"
