@@ -454,9 +454,13 @@ pub(crate) struct Aliases {
 fn plain(name: &str) -> String {
     let mut out = String::new();
     let mut after_digit = false;
-    let mut rest = name.chars().filter(char::is_ascii_alphanumeric).peekable();
-    // Zeros count if they are not in front of another digit.
+    let mut rest = name.chars().peekable();
     while let Some(c) = rest.next() {
+        if !c.is_ascii_alphanumeric() {
+            after_digit = false;
+            continue;
+        }
+        // A zero in front of another digit counts only inside of a number.
         if c == '0' && !after_digit && rest.peek().is_some_and(char::is_ascii_digit) {
             continue;
         }

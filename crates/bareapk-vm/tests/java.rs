@@ -108,6 +108,9 @@ fn difference(want: &str, got: &str) -> String {
     }
 }
 
+/// Lines of a failed program to show.
+const TAIL: usize = 16;
+
 struct Outcome {
     name: String,
     time: Duration,
@@ -125,7 +128,7 @@ fn run_all(image: &Path, folder: &Path, names: &[String]) -> Vec<Outcome> {
                 Ok(got) if got == want => None,
                 Ok(got) => Some(difference(&want, &got)),
                 Err(text) => {
-                    let tail: Vec<&str> = text.lines().rev().take(40).collect();
+                    let tail: Vec<&str> = text.lines().rev().take(TAIL).collect();
                     Some(tail.into_iter().rev().map(|l| format!("  {l}\n")).collect())
                 }
             };

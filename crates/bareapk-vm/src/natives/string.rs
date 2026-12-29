@@ -22,7 +22,7 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("fillBytesUTF16", "([BI)V", |env: &Env, s: Ref, to: Ref, at: i32| {
             let text = env.text(s);
-            let out = env.array_range::<i8>(to, at.saturating_mul(2), (text.len() * 2) as i32)?;
+            let out = env.array_range::<i8>(to, at, (text.len() * 2) as i32)?;
             text.units().enumerate().for_each(|(i, u)| out.write(i * 2, &u.to_le_bytes().map(|b| b as i8)));
             Ok(())
         })
