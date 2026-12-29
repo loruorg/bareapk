@@ -5,7 +5,9 @@ use std::path::Path as FilePath;
 use std::sync::Arc;
 
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
-use bareapk_gfx::canvas::{LayerPaint, Paint, Painter, ShadowLayer, Style, Surface, VertexMode, Vertices};
+use bareapk_gfx::canvas::{
+    GlyphRun, LayerPaint, Paint, Painter, ShadowLayer, Style, Surface, VertexMode, Vertices,
+};
 use bareapk_gfx::color::{Color, ColorFilter, ColorSpace};
 use bareapk_gfx::filter::{BlurStyle, ImageFilter, Light, MaskFilter};
 use bareapk_gfx::geom::{Matrix, RRect, Rect, pt};
@@ -14,6 +16,7 @@ use bareapk_gfx::raster::BlendMode;
 use bareapk_gfx::shader::gradient::{Gradient, GradientKind};
 use bareapk_gfx::shader::runtime::{Kind, Program, RuntimeEffect, UniformKind};
 use bareapk_gfx::shader::{Filter, Shader, TileMode};
+use bareapk_gfx::text::{Bidi, EndEdit, FontStyle, Layout, StartEdit, SystemFonts, TextStyle};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -273,6 +276,69 @@ fn images(c: &mut Painter) -> Result<()> {
     Ok(())
 }
 
+fn text(c: &mut Painter, fonts: &SystemFonts) -> Result<()> {
+    let run = |s: &str, style: &TextStyle| {
+        let t: Vec<u16> = s.encode_utf16().collect();
+        let l = Layout::new(&t, 0..t.len(), Bidi::DefaultLtr, style, StartEdit::None, EndEdit::None);
+        GlyphRun::new(&l, style)
+    };
+    let plain = TextStyle::new(fonts.default_typeface(), 28.0);
+    let ink = Paint::fill(Color::BLACK);
+    let mut y = 36.0;
+    for s in [
+        "The quick brown fox jumps over",
+        "Привет, κόσμε! שלום سلام नमस्ते",
+        "你好 こんにちは 안녕하세요 สวัสดี",
+        "😀👩\u{200d}💻🇩🇪👍🏽❤️🏳️\u{200d}🌈 1️⃣ ☺︎ ☺️",
+    ] {
+        c.draw_glyphs(&run(s, &plain), 12.0, y, &ink);
+        y += 42.0;
+    }
+    for (i, size) in [9.0, 12.0, 14.0, 18.0].into_iter().enumerate() {
+        let style = TextStyle { size, ..plain.clone() };
+        c.draw_glyphs(&run("Small text stays sharp: 0123456789", &style), 12.0, y, &ink);
+        let light = Paint::fill(Color::WHITE);
+        c.draw_rect(&Rect::new(300.0, y - size, 580.0, y + size * 0.4), &ink);
+        c.draw_glyphs(&run("White on black 0123", &style), 304.0, y, &light);
+        y += 16.0 + 4.0 * i as f32;
+    }
+    y += 14.0;
+    let mut x = 12.0;
+    for (weight, italic) in [(100, false), (400, true), (700, false), (900, true)] {
+        let style = TextStyle { style: FontStyle::new(weight, italic), ..plain.clone() };
+        let r = run("Weight ", &style);
+        c.draw_glyphs(&r, x, y, &ink);
+        x += r.advance;
+    }
+    y += 60.0;
+    let big = TextStyle { size: 64.0, ..plain.clone() };
+    let mut outline = Paint::stroke(BLUE, 2.0);
+    outline.stroke.join = Join::Round;
+    c.draw_glyphs(&run("Aß", &big), 12.0, y, &outline);
+    let g = Gradient::new(
+        GradientKind::Linear { from: pt(110.0, 0.0), to: pt(250.0, 0.0) },
+        &[RED, BLUE],
+        &[],
+        ColorSpace::SRGB,
+        TileMode::Clamp,
+    );
+    let shaded = Paint::with_shader(Shader::Gradient(Arc::new(g.ok_or("gradient")?), Matrix::IDENTITY));
+    c.draw_glyphs(&run("Grad", &big), 110.0, y, &shaded);
+    let mut p = Paint::fill(GREEN);
+    p.shadow = ShadowLayer::new(6.0, 3.0, 3.0, Color::new(0.0, 0.0, 0.0, 0.7));
+    c.draw_glyphs(&run("Sh😀", &big), 270.0, y, &p);
+    c.save();
+    c.concat(&Matrix::rotate(-15.0).around(420.0, y));
+    c.draw_glyphs(&run("Turned", &plain), 430.0, y, &ink);
+    c.restore();
+    let mut circle = Path::new();
+    circle.add_arc(Rect::new(20.0, y + 30.0, 220.0, y + 230.0), 180.0, 180.0);
+    c.draw_glyphs_on_path(&run("Text on a curved path", &plain), &circle, 10.0, 0.0, &ink);
+    let huge = TextStyle { size: 150.0, ..plain };
+    c.draw_glyphs(&run("🎉g", &huge), 250.0, y + 150.0, &Paint::fill(RED));
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let folder = std::env::args().nth(1).ok_or("the folder for the pictures is missing")?;
     let folder = FilePath::new(&folder);
@@ -282,5 +348,12 @@ fn main() -> Result<()> {
     save(&page(485, 245, blends)?, &folder.join("blends.png"))?;
     save(&page(510, 320, effects)?, &folder.join("effects.png"))?;
     save(&page(480, 330, images)?, &folder.join("images.png"))?;
+    match std::env::var_os("BAREAPK_IMAGE") {
+        Some(image) => {
+            let fonts = SystemFonts::open(FilePath::new(&image), None)?;
+            save(&page(600, 560, |c| text(c, &fonts))?, &folder.join("text.png"))?;
+        }
+        None => eprintln!("no text, because BAREAPK_IMAGE is not set"),
+    }
     Ok(())
 }

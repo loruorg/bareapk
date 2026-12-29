@@ -65,6 +65,7 @@ image/
   files.json            size and SHA-256 of each file
   framework/*.dex       every DEX file of the boot class path, uncompressed
   framework/boot.json   those files in boot order, each with the path of its JAR on a device
+  framework/resources.jar    the other files of the boot JARs, such as `security.properties`, uncompressed
   framework/optional/   DEX files of libraries that apps name in `uses-library`
   framework/libraries.json   names, files and dependencies of those libraries
   framework-res.apk

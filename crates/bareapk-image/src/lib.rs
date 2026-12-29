@@ -33,6 +33,7 @@ mod le;
 mod package;
 mod progress;
 mod proto;
+mod resources;
 mod tree;
 mod write;
 

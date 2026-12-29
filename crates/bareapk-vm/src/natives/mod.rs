@@ -1,23 +1,27 @@
 //! Native methods of the core libraries.
 
 mod annotations;
+mod bn;
+mod compress;
 mod constants;
 mod files;
 pub(crate) mod icu;
 mod invoke;
 mod lang;
 mod loaders;
+mod nio;
+mod paths;
 mod posix;
 mod proxy;
 pub(crate) mod reflect;
+mod regex;
 mod runtime;
 pub(crate) mod start;
 mod string;
 mod threads;
 mod unsafe_;
-// `java.util.zip.ZipFile` will use the rest of it.
-#[allow(dead_code)]
 mod zip;
+mod zipfile;
 
 use crate::Registry;
 
@@ -35,5 +39,11 @@ pub fn register(reg: &mut Registry) {
     posix::register(reg);
     icu::register(reg);
     invoke::register(reg);
+    regex::register(reg);
+    nio::register(reg);
+    paths::register(reg);
+    bn::register(reg);
+    compress::register(reg);
+    zipfile::register(reg);
     files::register(reg);
 }

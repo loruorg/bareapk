@@ -297,6 +297,7 @@ fn encode(
     if at < kept {
         inner.encode.high = units.first().copied();
     }
-    env.elements::<i32>(data)?.write(0, &[at.saturating_sub(kept) as i32, out as i32, wrong]);
+    // The used input is a count, and the written output a place in the array.
+    env.elements::<i32>(data)?.write(0, &[at.saturating_sub(kept) as i32, (to + out) as i32, wrong]);
     Ok(code)
 }

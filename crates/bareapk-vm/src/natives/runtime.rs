@@ -23,7 +23,10 @@ pub(super) fn register(reg: &mut Registry) {
             },
         )
         .method("getBootClassPathEntries", "()[Ljava/lang/String;", |env: &Env| {
-            env.new_string_array(&boot_jars(env.vm()))
+            // Java code opens these for resources. The image has those of all JARs in one file.
+            const RESOURCES: &str = "/system/framework/resources.jar";
+            let there = env.vm().os().stat(RESOURCES).is_ok();
+            env.new_string_array(if there { &[RESOURCES] } else { &[][..] })
         });
     reg.class("sun/misc/Version")
         .method("getJdkVersionInfo", "()V", |env: &Env| {
@@ -330,12 +333,12 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
         if bytes.get().starts_with(b"dex\n") {
             return DexFile::open(bytes, path).map_err(|e| e.to_string());
         }
-        let zip = super::zip::Archive::open(bytes.get()).map_err(|e| e.to_string())?;
+        let zip = super::zip::Directory::read(bytes.get()).map_err(|e| e.to_string())?;
         let mut files = Vec::new();
         for i in 1.. {
             let name = if i == 1 { "classes.dex".to_string() } else { format!("classes{i}.dex") };
             let Some(entry) = zip.find(name.as_bytes()) else { break };
-            let data = zip.read(entry).map_err(|e| e.to_string())?;
+            let data = entry.read(bytes.get()).map_err(|e| e.to_string())?;
             let location = if i == 1 { path.to_string() } else { format!("{path}!{name}") };
             files.extend(DexFile::open(Bytes::copy(&data), &location).map_err(|e| e.to_string())?);
         }
