@@ -197,7 +197,7 @@ impl<'a> Greedy<'a> {
                     if run.can_break() || walk.next_break == run.range.end {
                         self.reached(i + 1, run, &walk);
                     }
-                    walk.next_break = walk.breaker.next();
+                    walk.next_break = walk.breaker.advance();
                 }
             }
         }
@@ -490,7 +490,8 @@ fn choose(all: &[Candidate], line_penalty: f32, space: f32, o: &LineOptions) -> 
         let mut width = o.width_of(line);
         let mut left = c.after - width;
         let mut hope = 0.0;
-        for j in active..i {
+        let first = active;
+        for j in first..i {
             let n = best[j].lines;
             if n != line {
                 let new = o.width_of(n);

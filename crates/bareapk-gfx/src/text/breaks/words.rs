@@ -160,7 +160,7 @@ impl<'a> WordBreaker<'a> {
             self.current = from;
             self.last = from;
             self.scanned = from;
-            self.next();
+            self.advance();
         }
         self.current
     }
@@ -203,7 +203,7 @@ impl<'a> WordBreaker<'a> {
     }
 
     /// The next place where a line may end.
-    pub fn next(&mut self) -> usize {
+    pub fn advance(&mut self) -> usize {
         self.last = self.current;
         self.detect_address();
         self.current = if self.in_address {
@@ -336,7 +336,7 @@ mod tests {
         let mut w = WordBreaker::new(&rules, &t);
         let mut out = vec![w.follow(&Locale::parse("en-US"), LineBreakStyle::None, 0)];
         while *out.last().unwrap() < t.len() {
-            out.push(w.next());
+            out.push(w.advance());
         }
         out
     }

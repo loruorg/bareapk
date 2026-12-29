@@ -68,7 +68,7 @@ impl Platform {
         while start < t.len() {
             out.push(String::from_utf16_lossy(&t[start..at]));
             start = at;
-            at = w.next();
+            at = w.advance();
         }
         out
     }

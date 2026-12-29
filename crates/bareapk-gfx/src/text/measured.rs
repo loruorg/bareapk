@@ -321,7 +321,7 @@ impl<'a> Walk<'a> {
                 self.previous_break = self.next_break;
                 self.sum_at_break = self.sum;
             }
-            self.next_break = self.breaker.next();
+            self.next_break = self.breaker.advance();
         }
         if c == b' ' as u16 {
             self.spaces += 1;
