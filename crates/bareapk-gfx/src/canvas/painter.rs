@@ -6,8 +6,8 @@ use super::clip::ClipState;
 use super::paint::{Blender, Paint};
 use crate::bitmap::{Bitmap, ImageInfo};
 use crate::color::{Color, ColorFilter, ColorSpace};
-use crate::filter::ImageFilter;
-use crate::filter::image::{Context, draw};
+use crate::filter::image::{Context, Placed, draw};
+use crate::filter::{ImageFilter, Light};
 use crate::geom::{IRect, Matrix, RRect, Rect};
 use crate::path::Path;
 use crate::raster::brush::{Brush, Mix};
@@ -79,6 +79,8 @@ pub struct Painter {
     layers: usize,
     /// The bitmap that is drawn on, when it is locked while its own pixels could be read.
     pub(crate) target: Option<Bitmap>,
+    /// The lamp for shadows of nodes.
+    pub light: Light,
 }
 
 impl Painter {
@@ -101,6 +103,7 @@ impl Painter {
             pool: Pool::global(),
             layers: 0,
             target: None,
+            light: Light::default(),
         }
     }
 
@@ -402,6 +405,31 @@ impl Painter {
                 Brush::new(c, p.color.is_opaque(), 1.0, p.color_filter.clone(), mix, space)
             }
         })
+    }
+
+    /// Format and colour space of pictures that are drawn on this canvas later.
+    pub(crate) fn layer_info(&self) -> ImageInfo {
+        ImageInfo { format: self.scene.layer_format(), space: self.scene.space, ..ImageInfo::rgba(0, 0) }
+    }
+
+    /// Runs a filter on a bitmap. `wanted` are the pixels of the result that can be seen.
+    pub(crate) fn filtered(&self, b: &Bitmap, filter: &ImageFilter, wanted: IRect) -> Option<Placed> {
+        let all = b.info().bounds();
+        let wanted = match filter.reach(all, &Matrix::IDENTITY) {
+            Some(r) => r.intersect(&wanted),
+            None => wanted.intersect(&all.outset(FAR, FAR)),
+        };
+        if wanted.is_empty() {
+            return None;
+        }
+        let src = Placed { bitmap: b.clone(), x: 0, y: 0 };
+        filter.run(&src, &Context { matrix: Matrix::IDENTITY, wanted, pool: self.pool })
+    }
+
+    /// Draws the steps on a part of a bitmap that was made for them.
+    pub(crate) fn draw_on(&self, b: &Bitmap, part: IRect) {
+        let stride = b.stride();
+        super::Renderer::new(self.pool).draw(self, b.write().bytes_mut(), stride, &[part]);
     }
 
     /// Fills everything that the clip allows.

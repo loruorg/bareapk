@@ -1,8 +1,10 @@
 //! Points, rectangles and 3x3 matrices with the rules of `android.graphics.Matrix`.
 
+mod camera;
 mod matrix;
 mod rect;
 
+pub use camera::Camera;
 pub(crate) use matrix::snapped_sin_cos;
 pub use matrix::{Matrix, ScaleToFit};
 pub use rect::{IRect, RRect, Rect};

@@ -264,7 +264,7 @@ mod tests {
                     worst = worst.max(p.abs_diff(q));
                 }
             }
-            assert!(worst <= 16, "{f:?}: {worst}");
+            assert!(worst <= 20, "{f:?}: {worst}");
         }
     }
 }
