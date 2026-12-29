@@ -39,8 +39,9 @@ pub(crate) struct Entry {
     pub header: u64,
 }
 
-pub(crate) struct Archive<'a> {
-    data: &'a [u8],
+/// The list at the end of an archive. The bytes of the archive stay with the caller.
+#[derive(Default)]
+pub(crate) struct Directory {
     pub entries: Vec<Entry>,
     pub comment: Vec<u8>,
 }
@@ -55,8 +56,8 @@ fn u64_at(b: &[u8], i: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(i..i + 8)?.try_into().ok()?))
 }
 
-impl<'a> Archive<'a> {
-    pub fn open(data: &'a [u8]) -> Result<Archive<'a>, ZipError> {
+impl Directory {
+    pub fn read(data: &[u8]) -> Result<Directory, ZipError> {
         let last = data.len().checked_sub(22).ok_or(ZipError::NoEnd)?;
         let is_end = |i: &usize| {
             data[*i..].starts_with(b"PK\x05\x06")
@@ -105,30 +106,33 @@ impl<'a> Archive<'a> {
             Some(entries)
         };
         let entries = read().ok_or(ZipError::Directory)?;
-        Ok(Archive { data, entries, comment: data[end + 22..].to_vec() })
+        Ok(Directory { entries, comment: data[end + 22..].to_vec() })
     }
 
     pub fn find(&self, name: &[u8]) -> Option<&Entry> {
         self.entries.iter().find(|e| e.name == name)
     }
+}
 
-    /// The bytes of an entry as they are in the file.
-    pub fn stored(&self, e: &Entry) -> Result<&'a [u8], ZipError> {
+impl Entry {
+    /// The bytes of the entry as they are in the file.
+    pub fn stored<'a>(&self, archive: &'a [u8]) -> Result<&'a [u8], ZipError> {
         let read = || {
             let h =
-                self.data.get(usize::try_from(e.header).ok()?..).filter(|h| h.starts_with(b"PK\x03\x04"))?;
+                archive.get(usize::try_from(self.header).ok()?..).filter(|h| h.starts_with(b"PK\x03\x04"))?;
             let start = 30 + usize::from(u16_at(h, 26)?) + usize::from(u16_at(h, 28)?);
-            h.get(start..start.checked_add(usize::try_from(e.compressed).ok()?)?)
+            h.get(start..start.checked_add(usize::try_from(self.compressed).ok()?)?)
         };
         read().ok_or(ZipError::Entry)
     }
 
-    pub fn read(&self, e: &Entry) -> Result<Cow<'a, [u8]>, ZipError> {
-        let stored = self.stored(e)?;
-        match e.method {
+    /// The contents of the entry.
+    pub fn read<'a>(&self, archive: &'a [u8]) -> Result<Cow<'a, [u8]>, ZipError> {
+        let stored = self.stored(archive)?;
+        match self.method {
             0 => Ok(Cow::Borrowed(stored)),
             8 => {
-                let max = usize::try_from(e.size).map_err(|_| ZipError::Data)?;
+                let max = usize::try_from(self.size).map_err(|_| ZipError::Data)?;
                 miniz_oxide::inflate::decompress_to_vec_with_limit(stored, max)
                     .ok()
                     .filter(|d| d.len() == max)
@@ -138,9 +142,7 @@ impl<'a> Archive<'a> {
             _ => Err(ZipError::Method),
         }
     }
-}
 
-impl Entry {
     /// Takes large numbers from the extra field, where the header has the largest 32-bit number.
     fn widen(&mut self) {
         let mut rest = &self.extra[..];

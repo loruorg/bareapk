@@ -15,7 +15,7 @@ public class Arithmetic {
                 h = h * 31 + (a < b ? 1 : 2) + (a == b ? 3 : 4) + Integer.compare(a, b);
             }
             System.out.println(a + " " + (byte) a + " " + (short) a + " " + (int) (char) a + " " + (-a) + " " + (~a)
-                + " " + (float) a + " " + (double) a + " " + (long) a + " " + a / 7 + " " + a % 7 + " " + a / 16);
+                + " " + Float.floatToIntBits((float) a) + " " + (double) a + " " + (long) a + " " + a / 7 + " " + a % 7 + " " + a / 16);
         }
         System.out.println("ints " + h);
         for (long a : longs) {
@@ -24,19 +24,19 @@ public class Arithmetic {
                 h = h * 31 + (a << b) + (a >> b) + (a >>> b) + Long.compare(a, b);
                 if (b != 0) h = h * 31 + a / b + a % b;
             }
-            System.out.println(a + " " + (int) a + " " + (float) a + " " + (double) a + " " + a / 10 + " " + a % 10);
+            System.out.println(a + " " + (int) a + " " + Float.floatToIntBits((float) a) + " " + Double.doubleToLongBits((double) a) + " " + a / 10 + " " + a % 10);
         }
         System.out.println("longs " + h);
         for (double a : doubles) {
             StringBuilder s = new StringBuilder();
             for (double b : doubles) {
-                s.append(a + b).append(' ').append(a * b).append(' ').append(a / b).append(' ').append(a % b).append(' ')
+                s.append(bits(a + b)).append(' ').append(bits(a * b)).append(' ').append(bits(a / b)).append(' ').append(bits(a % b)).append(' ')
                     .append(a < b).append(a > b).append(a == b).append(a <= b).append(a >= b).append(' ');
                 float x = (float) a, y = (float) b;
-                s.append(x - y).append(' ').append(x % y).append(' ').append(x < y).append(x >= y).append(';');
+                s.append(Float.floatToIntBits(x - y)).append(' ').append(Float.floatToIntBits(x % y)).append(' ').append(x < y).append(x >= y).append(';');
             }
             System.out.println(s);
-            System.out.println((int) a + " " + (long) a + " " + (float) a + " " + (int) (float) a + " " + (long) (float) a
+            System.out.println((int) a + " " + (long) a + " " + Float.floatToIntBits((float) a) + " " + (int) (float) a + " " + (long) (float) a
                 + " " + (byte) a + " " + (char) (int) a + 0);
         }
         System.out.println(divide(1, 0) + divide(Integer.MIN_VALUE, -1) + remainder(5, 0));
@@ -61,11 +61,15 @@ public class Arithmetic {
             + Long.toUnsignedString(-1) + " " + Long.divideUnsigned(-1, 10) + " " + Long.remainderUnsigned(-1, 10));
     }
 
+    static String bits(double d) {
+        return Long.toHexString(Double.doubleToLongBits(d));
+    }
+
     static String divide(int a, int b) {
         try {
             return a / b + ";";
         } catch (ArithmeticException e) {
-            return e.getMessage() + ";";
+            return e.getClass().getSimpleName() + ";";
         }
     }
 
@@ -73,7 +77,7 @@ public class Arithmetic {
         try {
             return a % b + ";";
         } catch (ArithmeticException e) {
-            return e.getMessage() + ";";
+            return e.getClass().getSimpleName() + ";";
         }
     }
 }

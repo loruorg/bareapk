@@ -10,8 +10,6 @@ pub(crate) struct Props {
     pub(crate) script_extensions: Vec<u16>,
     case: Trie,
     exceptions: Vec<u16>,
-    /// Characters whose case folding is several characters, with those characters.
-    unfold: Vec<u16>,
     bidi: Trie,
     pub version: [u8; 4],
 }
@@ -74,7 +72,6 @@ impl Props {
         let words =
             |d: Data<'_>, at: usize, n: usize| (0..n).map(|i| d.u16(at + i * 2)).collect::<Vec<u16>>();
         let exceptions = words(c, after, c.u32(12) as usize);
-        let unfold = words(c, after + exceptions.len() * 2, c.u32(16) as usize);
         Some(Props {
             main,
             more,
@@ -83,7 +80,6 @@ impl Props {
             script_extensions,
             case: Trie::read(c.from(64))?,
             exceptions,
-            unfold,
             bidi: Trie::read(p.item("ubidi.icu")?.body.from(64))?,
             version: item.version,
         })
@@ -263,20 +259,6 @@ impl Props {
             }
             let units = self.exceptions.get(start..start + len).unwrap_or(&[]);
             char::decode_utf16(units.iter().copied()).flatten().for_each(|c| add(c.into()));
-        }
-    }
-
-    /// Texts whose folding is the same as that of one character, for example `ss` and `ß`.
-    pub fn unfold(&self, folded: &[u16], mut add: impl FnMut(u32)) {
-        let [rows, width, text_width, ..] = self.unfold[..] else { return };
-        let (width, text_width) = (usize::from(width), usize::from(text_width));
-        for row in self.unfold.get(width..).unwrap_or(&[]).chunks_exact(width.max(1)).take(rows.into()) {
-            let (text, chars) = row.split_at(text_width.min(row.len()));
-            let len = text.iter().position(|u| *u == 0).unwrap_or(text.len());
-            if text[..len] == *folded {
-                let end = chars.iter().position(|u| *u == 0).unwrap_or(chars.len());
-                char::decode_utf16(chars[..end].iter().copied()).flatten().for_each(|c| add(c.into()));
-            }
         }
     }
 }

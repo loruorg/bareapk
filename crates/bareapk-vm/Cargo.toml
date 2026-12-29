@@ -16,9 +16,11 @@ categories = ["emulators", "virtualization"]
 bareapk-dex.workspace = true
 bareapk-os.workspace = true
 bytemuck.workspace = true
+crc32fast.workspace = true
 libm.workspace = true
 memmap2.workspace = true
 miniz_oxide.workspace = true
+num-bigint.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

@@ -51,6 +51,7 @@ pub fn plain_os(image: &Path, mounts: Vec<bareapk_os::Mount>) -> bareapk_os::Res
     let mut config = bareapk_os::OsConfig::default();
     for (at, from) in [
         ("/system/etc", "etc"),
+        ("/system/framework", "framework"),
         ("/apex/com.android.i18n/etc/icu", "icu"),
         ("/apex/com.android.tzdata/etc/tz", "tz/tz"),
         ("/apex/com.android.tzdata/etc/icu", "tz/icu"),
