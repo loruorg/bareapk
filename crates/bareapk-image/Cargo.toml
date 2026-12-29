@@ -13,6 +13,19 @@ keywords = ["android", "ext4", "erofs", "apex", "image"]
 categories = ["filesystem", "emulators"]
 
 [dependencies]
+bareapk-apk.workspace = true
+bytes.workspace = true
+miniz_oxide.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rustls.workspace = true
+rustls-rustcrypto.workspace = true
+ureq.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,114 @@
+use serde::{Deserialize, Serialize};
+
+/// Priority of a log line, with the letters of `logcat`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum LogLevel {
+    Verbose,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Fatal,
+}
+
+impl LogLevel {
+    /// The letter that `logcat` prints.
+    pub fn letter(self) -> char {
+        match self {
+            Self::Verbose => 'V',
+            Self::Debug => 'D',
+            Self::Info => 'I',
+            Self::Warn => 'W',
+            Self::Error => 'E',
+            Self::Fatal => 'F',
+        }
+    }
+}
+
+/// One line of the app's log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogLine {
+    /// Milliseconds since 1970.
+    pub time_ms: u64,
+    /// Priority.
+    pub level: LogLevel,
+    /// Tag of the caller.
+    pub tag: String,
+    /// The text, which can have several lines.
+    pub message: String,
+    /// Thread that wrote it.
+    pub thread: u32,
+}
+
+/// Why a session ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "reason")]
+pub enum ExitReason {
+    /// The controller asked for it, or a person closed the window.
+    Stopped,
+    /// The app ended itself.
+    Finished {
+        /// The exit code of the app.
+        code: i32,
+    },
+    /// An exception that nobody caught.
+    Crashed {
+        /// Stack trace.
+        trace: String,
+    },
+}
+
+/// Something that happened in a session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "event")]
+#[non_exhaustive]
+pub enum Event {
+    /// The app process exists and its code runs.
+    Started {
+        /// Package name.
+        package: String,
+    },
+    /// The first complete picture of the app is on the screen.
+    FirstFrame {
+        /// Milliseconds since the session began.
+        after_ms: u64,
+    },
+    /// The visible activity changed.
+    Activity {
+        /// Full class name.
+        name: String,
+    },
+    /// The app wrote to its log.
+    Log(LogLine),
+    /// The app showed a toast.
+    Toast {
+        /// Its text.
+        text: String,
+    },
+    /// The app posted, changed or removed notifications. The list can be read with a request.
+    Notifications {
+        /// How many there are now.
+        count: u32,
+    },
+    /// The app wants another program to open an address.
+    OpenUrl {
+        /// The address.
+        url: String,
+    },
+    /// The screen has another size now.
+    Resized {
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+    },
+    /// The app does not answer input.
+    NotResponding {
+        /// What the main thread does.
+        trace: String,
+    },
+    /// The session has ended. Nothing comes after this.
+    Ended(ExitReason),
+}

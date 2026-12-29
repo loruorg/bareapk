@@ -1,0 +1,264 @@
+//! Host pages on Unix. They may be larger than those of the guest.
+
+use std::fs::File;
+use std::os::fd::AsRawFd;
+
+use super::{Errno, Result, Table};
+use crate::abi::{GUEST_PAGE, PROT_EXEC, PROT_READ, PROT_WRITE};
+
+pub struct Host {
+    page: usize,
+    pub native_code: bool,
+}
+
+const RW: i32 = PROT_READ | PROT_WRITE;
+
+impl Host {
+    pub fn new() -> Host {
+        // SAFETY: the call only reads a constant of the system.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        Host { page: page.max(GUEST_PAGE), native_code: false }
+    }
+
+    /// Guest and host have the same bits for read, write and execute.
+    fn bits(&self, prot: i32) -> i32 {
+        if self.native_code || prot & PROT_EXEC == 0 { prot } else { prot & !PROT_EXEC | PROT_READ }
+    }
+
+    fn raw(&self, at: usize, len: usize, prot: i32, flags: i32, file: Option<(&File, u64)>) -> Result<usize> {
+        let (fd, offset) = file.map_or((-1, 0), |(f, o)| (f.as_raw_fd(), o));
+        // SAFETY: with MAP_FIXED the callers pass only host pages whose guest areas they replace. Without it nothing changes.
+        let p = unsafe { libc::mmap(at as *mut _, len, self.bits(prot), flags, fd, offset as libc::off_t) };
+        if p == libc::MAP_FAILED { Err(Errno::last()) } else { Ok(p as usize) }
+    }
+
+    fn change(&self, at: usize, len: usize, prot: i32) -> Result<()> {
+        // SAFETY: the range has whole host pages that belong to the guest.
+        match unsafe { libc::mprotect(at as *mut _, len, self.bits(prot)) } {
+            0 => Ok(()),
+            _ => Err(Errno::last()),
+        }
+    }
+
+    fn down(&self, at: usize) -> usize {
+        at & !(self.page - 1)
+    }
+
+    fn up(&self, at: usize) -> usize {
+        (at + self.page - 1) & !(self.page - 1)
+    }
+
+    pub fn map_zero(&mut self, hint: usize, len: usize, prot: i32) -> Result<usize> {
+        let quiet = if prot == 0 { libc::MAP_NORESERVE } else { 0 };
+        self.raw(self.down(hint), self.up(len), prot, libc::MAP_PRIVATE | libc::MAP_ANON | quiet, None)
+    }
+
+    pub fn map_file(
+        &mut self,
+        hint: usize,
+        len: usize,
+        prot: i32,
+        file: &File,
+        offset: u64,
+        shared: bool,
+    ) -> Result<usize> {
+        let slack = offset as usize % self.page;
+        let flags = if shared { libc::MAP_SHARED } else { libc::MAP_PRIVATE };
+        let at = self.raw(
+            self.down(hint),
+            self.up(len + slack),
+            prot,
+            flags,
+            Some((file, offset - slack as u64)),
+        )?;
+        Ok(at + slack)
+    }
+
+    /// Takes a free range, or fails when somebody has a part of it.
+    pub fn claim(&mut self, at: usize, len: usize) -> Result<()> {
+        let (from, to) = (self.down(at), self.up(at + len));
+        let got =
+            self.raw(from, to - from, 0, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE, None)?;
+        if got == from {
+            return Ok(());
+        }
+        // SAFETY: the mapping was made two lines before, at another place than the wanted one.
+        unsafe { libc::munmap(got as *mut _, to - from) };
+        Err(Errno::EEXIST)
+    }
+
+    /// Calls `whole` for the host pages that lie in the range, and `part` for each piece of a page at its edges.
+    fn pieces(
+        &self,
+        at: usize,
+        len: usize,
+        mut whole: impl FnMut(usize, usize) -> Result<()>,
+        mut part: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<()> {
+        let end = at + len;
+        let (first, last) = (self.up(at), self.down(end));
+        if first > last {
+            return part(at, end);
+        }
+        if at < first {
+            part(at, first)?;
+        }
+        if first < last {
+            whole(first, last)?;
+        }
+        if last < end {
+            part(last, end)?;
+        }
+        Ok(())
+    }
+
+    /// Makes the host page of a piece writable, lets `write` change the piece, and sets the permissions of all in the page.
+    fn edit(
+        &self,
+        table: &Table,
+        from: usize,
+        to: usize,
+        prot: i32,
+        write: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let page = self.down(from);
+        match table.union(page, page + self.page) {
+            None => {
+                self.raw(page, self.page, RW, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED, None)?;
+            }
+            Some(_) if table.overlapping(page, page + self.page).any(|a| a.shared) => {
+                return Err(Errno::ENOMEM);
+            }
+            Some(_) => self.change(page, self.page, RW)?,
+        }
+        // SAFETY: the page was made writable above, and the piece belongs to the new mapping.
+        unsafe { std::ptr::write_bytes(from as *mut u8, 0, to - from) };
+        write()?;
+        self.change(page, self.page, table.union(page, page + self.page).unwrap_or(0) | prot)
+    }
+
+    pub fn map_zero_at(&mut self, table: &Table, at: usize, len: usize, prot: i32) -> Result<()> {
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED;
+        self.pieces(
+            at,
+            len,
+            |from, to| self.raw(from, to - from, prot, flags, None).map(drop),
+            |from, to| self.edit(table, from, to, prot, || Ok(())),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn map_file_at(
+        &mut self,
+        table: &Table,
+        at: usize,
+        len: usize,
+        prot: i32,
+        file: &File,
+        offset: u64,
+        shared: bool,
+    ) -> Result<()> {
+        let fits = (at as u64).wrapping_sub(offset).is_multiple_of(self.page as u64);
+        if shared && !fits {
+            return Err(Errno::EINVAL);
+        }
+        let copy = |from: usize, to: usize| {
+            // SAFETY: the callers have made this range writable, and it belongs to the new mapping.
+            let buf = unsafe { std::slice::from_raw_parts_mut(from as *mut u8, to - from) };
+            read_full(file, buf, offset + (from - at) as u64)
+        };
+        let anon = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED;
+        self.pieces(
+            at,
+            len,
+            |from, to| {
+                if fits {
+                    let kind = if shared { libc::MAP_SHARED } else { libc::MAP_PRIVATE };
+                    let place = Some((file, offset + (from - at) as u64));
+                    return self.raw(from, to - from, prot, kind | libc::MAP_FIXED, place).map(drop);
+                }
+                self.raw(from, to - from, RW, anon, None)?;
+                copy(from, to)?;
+                self.change(from, to - from, prot)
+            },
+            |from, to| self.edit(table, from, to, prot, || copy(from, to)),
+        )
+    }
+
+    /// Gives back the host pages in which no guest page is left. `table` no longer has the range.
+    pub fn unmap(&mut self, table: &Table, at: usize, len: usize) -> Result<()> {
+        let free = |from: usize, to: usize| {
+            // SAFETY: no guest area lies in these host pages any more.
+            match unsafe { libc::munmap(from as *mut _, to - from) } {
+                0 => Ok(()),
+                _ => Err(Errno::last()),
+            }
+        };
+        self.pieces(at, len, free, |from, _| {
+            let page = self.down(from);
+            match table.union(page, page + self.page) {
+                None => free(page, page + self.page),
+                Some(prot) => self.change(page, self.page, prot),
+            }
+        })
+    }
+
+    /// `table` has the new permissions already, except for a mapping that is being made.
+    pub fn protect(&mut self, table: &Table, at: usize, len: usize, prot: i32) -> Result<()> {
+        self.pieces(
+            at,
+            len,
+            |from, to| self.change(from, to - from, prot),
+            |from, _| {
+                let page = self.down(from);
+                self.change(page, self.page, table.union(page, page + self.page).unwrap_or(0) | prot)
+            },
+        )
+    }
+
+    /// Private anonymous memory becomes zero, and the host gets its pages back.
+    pub fn discard(&mut self, table: &Table, at: usize, len: usize, prot: i32) -> Result<()> {
+        if cfg!(target_os = "linux") && self.page == GUEST_PAGE {
+            // SAFETY: the caller asked for zeros in this range.
+            return match unsafe { libc::madvise(at as *mut _, len, libc::MADV_DONTNEED) } {
+                0 => Ok(()),
+                _ => Err(Errno::last()),
+            };
+        }
+        self.map_zero_at(table, at, len, prot)
+    }
+
+    /// The host may take the contents when it needs memory.
+    pub fn offer(&mut self, at: usize, len: usize) {
+        let (from, to) = (self.up(at), self.down(at + len));
+        if from < to {
+            // SAFETY: the guest said that it does not need the contents. A failure changes nothing.
+            unsafe { libc::madvise(from as *mut _, to - from, libc::MADV_FREE) };
+        }
+    }
+
+    pub fn sync(&self, at: usize, len: usize) -> Result<()> {
+        let from = self.down(at);
+        // SAFETY: the range is mapped.
+        match unsafe { libc::msync(from as *mut _, at + len - from, libc::MS_SYNC) } {
+            0 => Ok(()),
+            _ => Err(Errno::last()),
+        }
+    }
+}
+
+fn read_full(file: &File, mut buf: &mut [u8], mut at: u64) -> Result<()> {
+    use std::os::unix::fs::FileExt;
+    while !buf.is_empty() {
+        match file.read_at(buf, at) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf = &mut buf[n..];
+                at += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}

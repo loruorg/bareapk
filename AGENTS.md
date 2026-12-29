@@ -21,8 +21,8 @@ code. It has the decisions that all crates share.
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
 ```
 
 Tests that need the platform image read `BAREAPK_IMAGE` and are skipped, with a message, when it is not set.

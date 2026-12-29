@@ -1,0 +1,349 @@
+//! Constants of the Linux interface, with the values that arm64 guests use.
+//!
+//! x86 has other values for `O_DIRECTORY`, `O_NOFOLLOW`, `O_DIRECT` and `O_LARGEFILE`. Code that serves x86 guests converts
+//! them before it calls this crate.
+#![allow(missing_docs)]
+
+macro_rules! consts {
+    ($ty:ty: $($(#[$doc:meta])* $name:ident = $value:expr;)*) => { $($(#[$doc])* pub const $name: $ty = $value;)* };
+}
+
+consts! { i32:
+    O_RDONLY = 0;
+    O_WRONLY = 1;
+    O_RDWR = 2;
+    O_ACCMODE = 3;
+    O_CREAT = 0o100;
+    O_EXCL = 0o200;
+    O_NOCTTY = 0o400;
+    O_TRUNC = 0o1000;
+    O_APPEND = 0o2000;
+    O_NONBLOCK = 0o4000;
+    O_DSYNC = 0o10000;
+    O_ASYNC = 0o20000;
+    O_DIRECTORY = 0o40000;
+    O_NOFOLLOW = 0o100000;
+    O_DIRECT = 0o200000;
+    O_LARGEFILE = 0o400000;
+    O_NOATIME = 0o1000000;
+    O_CLOEXEC = 0o2000000;
+    O_SYNC = 0o4010000;
+    O_PATH = 0o10000000;
+    O_TMPFILE = 0o20040000;
+
+    AT_FDCWD = -100;
+    AT_SYMLINK_NOFOLLOW = 0x100;
+    AT_EACCESS = 0x200;
+    AT_REMOVEDIR = 0x200;
+    AT_SYMLINK_FOLLOW = 0x400;
+    AT_NO_AUTOMOUNT = 0x800;
+    AT_EMPTY_PATH = 0x1000;
+
+    RENAME_NOREPLACE = 1;
+    RENAME_EXCHANGE = 2;
+
+    SEEK_SET = 0;
+    SEEK_CUR = 1;
+    SEEK_END = 2;
+    SEEK_DATA = 3;
+    SEEK_HOLE = 4;
+
+    F_OK = 0;
+    X_OK = 1;
+    W_OK = 2;
+    R_OK = 4;
+
+    F_DUPFD = 0;
+    F_GETFD = 1;
+    F_SETFD = 2;
+    F_GETFL = 3;
+    F_SETFL = 4;
+    F_GETLK = 5;
+    F_SETLK = 6;
+    F_SETLKW = 7;
+    F_SETOWN = 8;
+    F_GETOWN = 9;
+    F_OFD_GETLK = 36;
+    F_OFD_SETLK = 37;
+    F_OFD_SETLKW = 38;
+    F_DUPFD_CLOEXEC = 1030;
+    F_SETPIPE_SZ = 1031;
+    F_GETPIPE_SZ = 1032;
+    F_ADD_SEALS = 1033;
+    F_GET_SEALS = 1034;
+    FD_CLOEXEC = 1;
+    F_RDLCK = 0;
+    F_WRLCK = 1;
+    F_UNLCK = 2;
+    LOCK_SH = 1;
+    LOCK_EX = 2;
+    LOCK_NB = 4;
+    LOCK_UN = 8;
+
+    PROT_NONE = 0;
+    PROT_READ = 1;
+    PROT_WRITE = 2;
+    PROT_EXEC = 4;
+    MAP_SHARED = 1;
+    MAP_PRIVATE = 2;
+    MAP_SHARED_VALIDATE = 3;
+    MAP_TYPE = 0xf;
+    MAP_FIXED = 0x10;
+    MAP_ANONYMOUS = 0x20;
+    MAP_GROWSDOWN = 0x100;
+    MAP_LOCKED = 0x2000;
+    MAP_NORESERVE = 0x4000;
+    MAP_POPULATE = 0x8000;
+    MAP_STACK = 0x20000;
+    MAP_FIXED_NOREPLACE = 0x100000;
+    MREMAP_MAYMOVE = 1;
+    MREMAP_FIXED = 2;
+    MREMAP_DONTUNMAP = 4;
+    MS_ASYNC = 1;
+    MS_INVALIDATE = 2;
+    MS_SYNC = 4;
+    MADV_NORMAL = 0;
+    MADV_RANDOM = 1;
+    MADV_SEQUENTIAL = 2;
+    MADV_WILLNEED = 3;
+    MADV_DONTNEED = 4;
+    MADV_FREE = 8;
+    MADV_REMOVE = 9;
+    PR_SET_VMA = 0x53564d41;
+
+    MFD_CLOEXEC = 1;
+    MFD_ALLOW_SEALING = 2;
+    F_SEAL_SEAL = 1;
+    F_SEAL_SHRINK = 2;
+    F_SEAL_GROW = 4;
+    F_SEAL_WRITE = 8;
+    F_SEAL_FUTURE_WRITE = 16;
+
+    EFD_SEMAPHORE = 1;
+    EFD_CLOEXEC = O_CLOEXEC;
+    EFD_NONBLOCK = O_NONBLOCK;
+    TFD_TIMER_ABSTIME = 1;
+    TFD_TIMER_CANCEL_ON_SET = 2;
+    EPOLL_CLOEXEC = O_CLOEXEC;
+    EPOLL_CTL_ADD = 1;
+    EPOLL_CTL_DEL = 2;
+    EPOLL_CTL_MOD = 3;
+
+    CLOCK_REALTIME = 0;
+    CLOCK_MONOTONIC = 1;
+    CLOCK_PROCESS_CPUTIME_ID = 2;
+    CLOCK_THREAD_CPUTIME_ID = 3;
+    CLOCK_MONOTONIC_RAW = 4;
+    CLOCK_REALTIME_COARSE = 5;
+    CLOCK_MONOTONIC_COARSE = 6;
+    CLOCK_BOOTTIME = 7;
+    CLOCK_REALTIME_ALARM = 8;
+    CLOCK_BOOTTIME_ALARM = 9;
+
+    AF_UNSPEC = 0;
+    AF_UNIX = 1;
+    AF_INET = 2;
+    AF_INET6 = 10;
+    AF_NETLINK = 16;
+    AF_PACKET = 17;
+    SOCK_STREAM = 1;
+    SOCK_DGRAM = 2;
+    SOCK_RAW = 3;
+    SOCK_SEQPACKET = 5;
+    SOCK_TYPE_MASK = 0xf;
+    SOCK_NONBLOCK = O_NONBLOCK;
+    SOCK_CLOEXEC = O_CLOEXEC;
+    SHUT_RD = 0;
+    SHUT_WR = 1;
+    SHUT_RDWR = 2;
+
+    SOL_SOCKET = 1;
+    IPPROTO_IP = 0;
+    IPPROTO_ICMP = 1;
+    IPPROTO_TCP = 6;
+    IPPROTO_UDP = 17;
+    IPPROTO_IPV6 = 41;
+    IPPROTO_ICMPV6 = 58;
+    SO_DEBUG = 1;
+    SO_REUSEADDR = 2;
+    SO_TYPE = 3;
+    SO_ERROR = 4;
+    SO_DONTROUTE = 5;
+    SO_BROADCAST = 6;
+    SO_SNDBUF = 7;
+    SO_RCVBUF = 8;
+    SO_KEEPALIVE = 9;
+    SO_OOBINLINE = 10;
+    SO_PRIORITY = 12;
+    SO_LINGER = 13;
+    SO_REUSEPORT = 15;
+    SO_PASSCRED = 16;
+    SO_PEERCRED = 17;
+    SO_RCVLOWAT = 18;
+    SO_SNDLOWAT = 19;
+    SO_RCVTIMEO = 20;
+    SO_SNDTIMEO = 21;
+    SO_BINDTODEVICE = 25;
+    SO_TIMESTAMP = 29;
+    SO_ACCEPTCONN = 30;
+    SO_PEERSEC = 31;
+    SO_SNDBUFFORCE = 32;
+    SO_RCVBUFFORCE = 33;
+    SO_MARK = 36;
+    SO_PROTOCOL = 38;
+    SO_DOMAIN = 39;
+    TCP_NODELAY = 1;
+    TCP_MAXSEG = 2;
+    TCP_CORK = 3;
+    TCP_KEEPIDLE = 4;
+    TCP_KEEPINTVL = 5;
+    TCP_KEEPCNT = 6;
+    TCP_SYNCNT = 7;
+    TCP_DEFER_ACCEPT = 9;
+    TCP_INFO = 11;
+    TCP_QUICKACK = 12;
+    TCP_CONGESTION = 13;
+    TCP_USER_TIMEOUT = 18;
+    IP_TOS = 1;
+    IP_TTL = 2;
+    IP_PKTINFO = 8;
+    IP_MTU_DISCOVER = 10;
+    IP_RECVERR = 11;
+    IP_RECVTTL = 12;
+    IP_RECVTOS = 13;
+    IP_MULTICAST_IF = 32;
+    IP_MULTICAST_TTL = 33;
+    IP_MULTICAST_LOOP = 34;
+    IP_ADD_MEMBERSHIP = 35;
+    IP_DROP_MEMBERSHIP = 36;
+    MCAST_JOIN_GROUP = 42;
+    MCAST_LEAVE_GROUP = 45;
+    IP_MULTICAST_ALL = 49;
+    IPV6_UNICAST_HOPS = 16;
+    IPV6_MULTICAST_IF = 17;
+    IPV6_MULTICAST_HOPS = 18;
+    IPV6_MULTICAST_LOOP = 19;
+    IPV6_JOIN_GROUP = 20;
+    IPV6_LEAVE_GROUP = 21;
+    IPV6_MTU_DISCOVER = 23;
+    IPV6_RECVERR = 25;
+    IPV6_V6ONLY = 26;
+    IPV6_RECVPKTINFO = 49;
+    IPV6_PKTINFO = 50;
+    IPV6_RECVHOPLIMIT = 51;
+    IPV6_RECVTCLASS = 66;
+    IPV6_TCLASS = 67;
+
+    MSG_OOB = 1;
+    MSG_PEEK = 2;
+    MSG_CTRUNC = 8;
+    MSG_TRUNC = 0x20;
+    MSG_DONTWAIT = 0x40;
+    MSG_EOR = 0x80;
+    MSG_WAITALL = 0x100;
+    MSG_ERRQUEUE = 0x2000;
+    MSG_NOSIGNAL = 0x4000;
+    MSG_CMSG_CLOEXEC = 0x40000000;
+
+    FUTEX_WAIT = 0;
+    FUTEX_WAKE = 1;
+    FUTEX_REQUEUE = 3;
+    FUTEX_CMP_REQUEUE = 4;
+    FUTEX_WAKE_OP = 5;
+    FUTEX_LOCK_PI = 6;
+    FUTEX_UNLOCK_PI = 7;
+    FUTEX_TRYLOCK_PI = 8;
+    FUTEX_WAIT_BITSET = 9;
+    FUTEX_WAKE_BITSET = 10;
+    FUTEX_LOCK_PI2 = 13;
+    FUTEX_PRIVATE_FLAG = 128;
+    FUTEX_CLOCK_REALTIME = 256;
+
+    RLIMIT_CPU = 0;
+    RLIMIT_FSIZE = 1;
+    RLIMIT_DATA = 2;
+    RLIMIT_STACK = 3;
+    RLIMIT_CORE = 4;
+    RLIMIT_RSS = 5;
+    RLIMIT_NPROC = 6;
+    RLIMIT_NOFILE = 7;
+    RLIMIT_MEMLOCK = 8;
+    RLIMIT_AS = 9;
+    RLIMIT_LOCKS = 10;
+    RLIMIT_SIGPENDING = 11;
+    RLIMIT_MSGQUEUE = 12;
+    RLIMIT_NICE = 13;
+    RLIMIT_RTPRIO = 14;
+    RLIMIT_RTTIME = 15;
+}
+
+consts! { u32:
+    S_IFMT = 0o170000;
+    S_IFSOCK = 0o140000;
+    S_IFLNK = 0o120000;
+    S_IFREG = 0o100000;
+    S_IFBLK = 0o060000;
+    S_IFDIR = 0o040000;
+    S_IFCHR = 0o020000;
+    S_IFIFO = 0o010000;
+    S_ISUID = 0o4000;
+    S_ISGID = 0o2000;
+    S_ISVTX = 0o1000;
+
+    IN_ACCESS = 0x1;
+    IN_MODIFY = 0x2;
+    IN_ATTRIB = 0x4;
+    IN_CLOSE_WRITE = 0x8;
+    IN_CLOSE_NOWRITE = 0x10;
+    IN_OPEN = 0x20;
+    IN_MOVED_FROM = 0x40;
+    IN_MOVED_TO = 0x80;
+    IN_CREATE = 0x100;
+    IN_DELETE = 0x200;
+    IN_DELETE_SELF = 0x400;
+    IN_MOVE_SELF = 0x800;
+    IN_ALL_EVENTS = 0xfff;
+    IN_Q_OVERFLOW = 0x4000;
+    IN_IGNORED = 0x8000;
+    IN_ONLYDIR = 0x0100_0000;
+    IN_DONT_FOLLOW = 0x0200_0000;
+    IN_MASK_CREATE = 0x1000_0000;
+    IN_MASK_ADD = 0x2000_0000;
+    IN_ISDIR = 0x4000_0000;
+    IN_ONESHOT = 0x8000_0000;
+
+    FIONREAD = 0x541b;
+    FIONBIO = 0x5421;
+    TCGETS = 0x5401;
+    TIOCGWINSZ = 0x5413;
+    ASHMEM_SET_NAME = 0x4100_7701;
+    ASHMEM_GET_NAME = 0x8100_7702;
+    ASHMEM_SET_SIZE = 0x4008_7703;
+    ASHMEM_GET_SIZE = 0x7704;
+    ASHMEM_SET_PROT_MASK = 0x4008_7705;
+    ASHMEM_GET_PROT_MASK = 0x7706;
+    ASHMEM_PIN = 0x4008_7707;
+    ASHMEM_UNPIN = 0x4008_7708;
+    ASHMEM_GET_PIN_STATUS = 0x7709;
+    ASHMEM_PURGE_ALL_CACHES = 0x770a;
+
+    /// Readiness bits. `poll` and `epoll` use the same numbers.
+    POLLIN = 0x1;
+    POLLPRI = 0x2;
+    POLLOUT = 0x4;
+    POLLERR = 0x8;
+    POLLHUP = 0x10;
+    POLLNVAL = 0x20;
+    POLLRDNORM = 0x40;
+    POLLRDBAND = 0x80;
+    POLLWRNORM = 0x100;
+    POLLWRBAND = 0x200;
+    POLLRDHUP = 0x2000;
+    EPOLLEXCLUSIVE = 1 << 28;
+    EPOLLWAKEUP = 1 << 29;
+    EPOLLONESHOT = 1 << 30;
+    EPOLLET = 1 << 31;
+}
+
+/// Page size of every guest, whatever the host has.
+pub const GUEST_PAGE: usize = 4096;

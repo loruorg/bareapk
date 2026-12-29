@@ -1,1 +1,43 @@
-//! Runs Android apps on macOS, Windows and Linux without an emulator or a virtual machine.
+//! Runs Android apps as normal programs on macOS, Windows and Linux.
+//!
+//! ```no_run
+//! use std::time::Duration;
+//!
+//! use bareapk::Runtime;
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let runtime = Runtime::open()?;
+//! let app = runtime.app("notes.apk").profile("work").start()?;
+//! app.wait_for("text=New note", Duration::from_secs(10))?.tap()?;
+//! app.type_text("Buy guavas")?;
+//! std::fs::write("notes.png", app.screenshot()?)?;
+//! app.stop()?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Each app is a child process with its own data folder (its profile), so many apps run at the same time and one crash
+//! ends one app.
+
+#![warn(missing_docs)]
+
+pub mod actions;
+mod app;
+mod key;
+mod runtime;
+mod selector;
+pub mod server;
+pub mod session;
+
+pub use app::{App, Element, Events};
+pub use bareapk_control::{
+    Bounds, Display, Event, ExitReason, Failure, FailureKind, Frame, Intent, IntentKind, IntentValue,
+    KeyAction, LogLevel, LogLine, Network, NotificationInfo, Orientation, PointerAction, Reply, Request,
+    SessionInfo, SessionOptions, Stats, Theme, ViewNode,
+};
+pub use key::Key;
+pub use runtime::{AppBuilder, Runtime};
+pub use selector::Selector;
+
+/// Result of everything that talks to an app.
+pub type Result<T, E = Failure> = std::result::Result<T, E>;
