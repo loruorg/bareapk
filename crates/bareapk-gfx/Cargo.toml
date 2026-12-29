@@ -1,0 +1,18 @@
+[package]
+name = "bareapk-gfx"
+description = "2D drawing, text layout and picture files for BareAPK, in pure Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["graphics", "rasterizer", "text", "canvas", "android"]
+categories = ["graphics", "rendering"]
+
+[dependencies]
+
+[lints]
+workspace = true

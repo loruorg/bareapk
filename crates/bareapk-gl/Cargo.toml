@@ -1,0 +1,18 @@
+[package]
+name = "bareapk-gl"
+description = "EGL and OpenGL ES for Android apps in BareAPK, on top of wgpu."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["android", "opengl", "gles", "egl", "wgpu"]
+categories = ["graphics", "rendering", "emulators"]
+
+[dependencies]
+
+[lints]
+workspace = true

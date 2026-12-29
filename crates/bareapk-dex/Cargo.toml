@@ -1,0 +1,18 @@
+[package]
+name = "bareapk-dex"
+description = "Parser and disassembler for Android DEX files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["android", "dex", "dalvik", "parser", "bytecode"]
+categories = ["parser-implementations", "development-tools"]
+
+[dependencies]
+
+[lints]
+workspace = true

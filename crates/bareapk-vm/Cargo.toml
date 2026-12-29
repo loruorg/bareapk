@@ -1,0 +1,18 @@
+[package]
+name = "bareapk-vm"
+description = "Runtime for Android DEX bytecode: heap, class linker, interpreter and threads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["android", "dalvik", "vm", "interpreter", "runtime"]
+categories = ["emulators", "virtualization"]
+
+[dependencies]
+
+[lints]
+workspace = true

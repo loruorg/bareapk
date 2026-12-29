@@ -1,0 +1,18 @@
+[package]
+name = "bareapk-image"
+description = "Makes the platform files that BareAPK needs from an official Android system image package."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["android", "ext4", "erofs", "apex", "image"]
+categories = ["filesystem", "emulators"]
+
+[dependencies]
+
+[lints]
+workspace = true

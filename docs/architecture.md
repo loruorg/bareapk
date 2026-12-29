@@ -1,0 +1,151 @@
+# Architecture
+
+BareAPK runs an Android app as a normal program of the host computer. It has no guest kernel, no virtual machine and no
+booted phone. One process holds a Dalvik bytecode runtime, the unchanged Android framework classes, and Rust code for
+everything below them: native methods, system services, drawing, sound, files and network.
+
+This file fixes the decisions that more than one crate depends on. Change it in the same commit as the code.
+
+## Words
+
+| Word | Meaning |
+|---|---|
+| host | the computer and system that BareAPK runs on |
+| guest | code of the app or of the platform image |
+| image | the folder with the platform files (framework DEX, resources, fonts, ICU data, bionic), made by `bareapk-image` |
+| session | one running app: APK, data folder, device settings. One session is one host process |
+| profile | the data folder of a session. Two sessions of one app with two profiles do not see each other |
+
+## Requirements that shape the design
+
+1. The host may be macOS, Windows or Linux, on x86-64 or arm64. Linux on riscv64 and loongarch64 also works. Each
+   feature has a portable path first. A fast path for one processor or one system is an addition, never the only path.
+2. All code of this repository is Rust. No C, C++ or Java in a build, no `cc`, no `bindgen`, no system library except
+   those of the operating system itself. Test fixtures may be Java or C, because they stand for apps.
+3. Many sessions run at the same time on one computer. No lock, port or path is global.
+4. An app that uses several threads gets several processor cores.
+5. The device tells the truth about itself. It has no Google services and passes no device certification.
+
+## Crates
+
+Arrows point from a crate to what it uses. A crate never uses one that is not listed for it.
+
+| Crate | Contents | Uses |
+|---|---|---|
+| `bareapk-dex` | DEX parsing, class and code access, verifier facts, disassembler | |
+| `bareapk-apk` | ZIP, binary XML, `resources.arsc`, manifest, signatures, split archives | |
+| `bareapk-image` | downloads a platform package from Google and makes an image: GPT, super, sparse, ext4, EROFS, APEX | |
+| `bareapk-gfx` | 2D drawing, paths, text (fonts, shaping, bidi, line breaks), picture files, display lists | |
+| `bareapk-media` | audio and video containers, decoders, mixing | |
+| `bareapk-vm` | object model, heap, class linker, interpreter, threads, `java.*` natives | `dex` |
+| `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
+| `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm` |
+| `bareapk-gl` | EGL and OpenGL ES for guests | `gfx` |
+| `bareapk-framework` | `android.*` natives and system services | `vm`, `native`, `apk`, `gfx`, `gl`, `media` |
+| `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
+| `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
+
+`dex`, `apk`, `image`, `gfx` and `media` have no knowledge of the runtime and also build for `wasm32-unknown-unknown`.
+
+## Platform image
+
+The first platform is Android 14 (API 34), package `system-images;android-34;default`. Nothing in the runtime may assume
+that number: ask the image. The user downloads the package from Google and accepts its licence. This repository and its
+releases never contain platform files.
+
+```
+image/
+  image.json            version, API level, ABI list, source package, file hashes
+  framework/*.dex       every DEX file of the boot class path, uncompressed, in boot order (boot.json)
+  framework-res.apk
+  fonts/  etc/fonts.xml
+  icu/                  ICU data, time zones
+  lib/arm64-v8a/        bionic, linker, libc++, and platform libraries that apps load
+  lib/x86_64/           the same, when that package was added
+  etc/                  permissions, public libraries, root certificates
+```
+
+## Object model and heap
+
+- A reference is `Ref`, a `u32` offset into one reserved address range (`Heap::base`). Zero is null. Object headers have 8
+  bytes: class reference (`u32`) and lock word (`u32`). Field order and array layout follow the platform image, so
+  `Unsafe` offsets work.
+- Objects never move. The address of an array element stays valid while the array lives, so JNI and Rust code can use it.
+- The collector marks and sweeps lines in blocks. Each thread allocates by bumping a pointer in its own block.
+- Roots on machine stacks are found conservatively: each stopped thread stores its registers and gives its stack bounds,
+  and a bitmap of object starts tells whether a word is an object. So Rust natives keep a `Ref` in a local variable
+  without a guard, and compiled code needs no stack maps. A `Ref` that is stored outside the stack and outside the heap
+  needs a `Global` or `Weak` handle.
+- The heap range starts at an offset that small integers, colours and resource IDs do not hit.
+
+## Threads
+
+A Java thread is a host thread. A thread is in one of two states. In `Managed` it may touch the heap and it polls for
+safepoints (method entry, loop back edge, allocation, return from a native). In `Native` it does not touch the heap, and
+the collector does not wait for it. Every blocking host call happens in `Native`.
+
+Heap access from Rust uses atomic loads and stores (`Relaxed` for plain fields, `Acquire`/`Release` or `SeqCst` for
+volatile ones), because Java programs race.
+
+## Execution
+
+1. The interpreter runs every method. It is portable Rust, it decodes DEX in place, and it is the definition of correct.
+2. Hot methods and loops are compiled by Cranelift on background threads. Compiled code never gives another result than
+   the interpreter. Where Cranelift has no backend, the interpreter stays.
+
+Each DEX file has flat tables from its string, type, field and method indexes to resolved entries. They are anonymous
+memory, so pages that nobody uses cost nothing.
+
+Every activation of a method links a small frame record (method, DEX position), also in compiled code. Stack traces,
+exception handlers and class-loader lookups use it.
+
+## Natives
+
+A native method is a Rust function with typed arguments:
+
+```rust
+fn uptime_millis(env: &Env) -> i64 { env.vm().clock().uptime_millis() }
+
+reg.class("android/os/SystemClock").method("uptimeMillis", "()J", uptime_millis);
+```
+
+- A function that can throw returns `Result<T, Thrown>`. `Thrown` is proof that an exception is pending on the thread.
+- A native object behind a `long` field is a `Peer<T>`: registered, typed and checked.
+- A native method that nobody has written throws `UnsatisfiedLinkError` with its full name, and is counted.
+  `bareapk run --missing` prints the list.
+
+## System services
+
+There is no `system_server`. A service is a Rust type that implements the methods of an AIDL interface. At run time the
+class linker makes a class `extends android.os.Binder implements <interface>` whose methods call the Rust type. Services
+are looked up by name in `ServiceManager`. A method that nobody has written returns zero, false, null or an empty list
+and is counted. Methods bind by name and check their arguments by type, so one implementation serves several API levels.
+
+A call into a service is a function call on the thread of the caller. A service holds no lock while it calls guest code.
+
+## Drawing
+
+`android.graphics` natives record display lists (`bareapk-gfx`). The render thread of the session rasterizes damaged
+tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. OpenGL ES
+runs on `wgpu`, which uses Metal, Direct3D 12 or Vulkan.
+
+## Guest machine code
+
+Guest libraries run in the address space of the session. The bionic of the image is loaded as it is, and its system calls
+arrive in a Linux personality written in Rust.
+
+| Guest ABI | on x86-64 hosts | on arm64 hosts | elsewhere |
+|---|---|---|---|
+| `arm64-v8a` | translated | direct, or translated | interpreted |
+| `x86_64` | direct | not offered | not offered |
+| `armeabi-v7a` | translated | translated | interpreted |
+
+The session offers only the ABIs that it can run, best first. The interpreter for a guest ABI is complete and portable.
+Translation and direct execution must give the same result.
+
+## Sessions and control
+
+`bareapk` as a library starts each session as a child process and talks to it over a private local socket. A crash in
+guest machine code ends one session and nothing else. Screens travel through shared memory. The same control protocol
+serves the Rust API, the C ABI, the language bindings, the HTTP API and the MCP server. An adb server can be opened for
+each session on its own port.

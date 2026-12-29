@@ -1,0 +1,18 @@
+[package]
+name = "bareapk-native"
+description = "Loads and runs the native libraries of Android apps: ELF, guest processors, Linux system calls and JNI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["android", "jni", "arm64", "translator", "elf"]
+categories = ["emulators", "virtualization"]
+
+[dependencies]
+
+[lints]
+workspace = true

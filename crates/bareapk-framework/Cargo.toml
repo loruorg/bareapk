@@ -1,0 +1,18 @@
+[package]
+name = "bareapk-framework"
+description = "Native methods and system services of the Android framework, written in Rust for BareAPK."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["android", "framework", "binder", "services", "runtime"]
+categories = ["emulators"]
+
+[dependencies]
+
+[lints]
+workspace = true

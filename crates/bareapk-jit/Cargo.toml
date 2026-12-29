@@ -1,0 +1,18 @@
+[package]
+name = "bareapk-jit"
+description = "Compiler from Android DEX bytecode to machine code, based on Cranelift."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["android", "jit", "cranelift", "dalvik", "compiler"]
+categories = ["compilers", "emulators"]
+
+[dependencies]
+
+[lints]
+workspace = true
