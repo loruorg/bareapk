@@ -25,6 +25,12 @@ bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.0" }
 bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
 
+libc = "0.2"
+parking_lot = "0.12"
+polling = "3"
+socket2 = { version = "0.6", features = ["all"] }
+windows-sys = "0.61"
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
