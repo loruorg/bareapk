@@ -3,6 +3,9 @@
 //! Guest threads race with each other as their programs want it, so every access goes through a pointer and never through a
 //! Rust reference. Where the guest asks for order or atomicity, host atomics give it.
 
+// `with_atomic` runs the same text for every size, and for one of them a conversion does nothing.
+#![allow(clippy::unnecessary_cast)]
+
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
 
 use super::super::cpu::{Cpu, Stop};

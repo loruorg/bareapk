@@ -92,6 +92,7 @@ fn doubling_high(a: i64, b: i64, size: u8, round: bool, add: i128) -> (u64, bool
     saturate(r >> bits, size, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn three(cpu: &mut Cpu, op: V3, q: bool, scalar: bool, size: u8, rd: u8, a: u128, b: u128) {
     let old = cpu.v[rd as usize];
     let half = |v: u128| if q { v } else { v as u64 as u128 };

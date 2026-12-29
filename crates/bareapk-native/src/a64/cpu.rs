@@ -2,7 +2,7 @@
 
 /// Registers of one guest thread. The translators know the offsets of the fields, so the layout is fixed.
 #[repr(C, align(16))]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Cpu {
     /// `x[31]` is a place that always holds zero, so a read of the zero register needs no test.
     pub x: [u64; 32],
@@ -41,26 +41,6 @@ pub const FPSR_OFC: u32 = 1 << 2;
 pub const FPSR_DZC: u32 = 1 << 1;
 pub const FPSR_IOC: u32 = 1;
 pub const FPSR_MASK: u32 = FPSR_QC | 0x9f;
-
-impl Default for Cpu {
-    fn default() -> Cpu {
-        Cpu {
-            x: [0; 32],
-            sp: 0,
-            pc: 0,
-            nzcv: 0,
-            fpcr: 0,
-            fpsr: 0,
-            _pad: 0,
-            tpidr: 0,
-            exclusive_addr: 0,
-            exclusive_value: [0; 2],
-            exclusive_size: 0,
-            attention: 0,
-            v: [0; 32],
-        }
-    }
-}
 
 impl Cpu {
     /// Register 31 is zero.

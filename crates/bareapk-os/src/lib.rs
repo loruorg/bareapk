@@ -21,6 +21,7 @@ mod clock;
 mod config;
 mod errno;
 mod event;
+pub mod fault;
 mod fd;
 mod file;
 pub mod fs;
