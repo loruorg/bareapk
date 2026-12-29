@@ -1,0 +1,396 @@
+//! Files, folders, links and permissions.
+
+mod common;
+
+use bareapk_os::abi::*;
+use bareapk_os::{Errno, Os, Time};
+use common::{APP, session};
+
+fn put(os: &Os, path: &str, text: &str) {
+    let fd = os.open(path, O_CREAT | O_TRUNC | O_WRONLY, 0o666).unwrap();
+    assert_eq!(os.write(fd, text.as_bytes()).unwrap(), text.len());
+    os.close(fd).unwrap();
+}
+
+fn get(os: &Os, path: &str) -> Result<String, Errno> {
+    let fd = os.open(path, O_RDONLY, 0)?;
+    let (mut all, mut buf) = (vec![], [0; 7]);
+    loop {
+        match os.read(fd, &mut buf)? {
+            0 => break,
+            n => all.extend_from_slice(&buf[..n]),
+        }
+    }
+    os.close(fd)?;
+    Ok(String::from_utf8(all).unwrap())
+}
+
+fn names(os: &Os, path: &str) -> Vec<String> {
+    let mut all: Vec<String> = os.read_dir(path).unwrap().into_iter().map(|e| e.name).collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn read_write_seek_append() {
+    let s = session();
+    let path = format!("{APP}/a.txt");
+    let fd = s.open(&path, O_CREAT | O_RDWR, 0o666).unwrap();
+    assert_eq!(fd, 0);
+    s.write(fd, b"hello world").unwrap();
+    assert_eq!(s.lseek(fd, 6, SEEK_SET).unwrap(), 6);
+    let mut b = [0; 32];
+    assert_eq!(s.read(fd, &mut b).unwrap(), 5);
+    assert_eq!(&b[..5], b"world");
+    assert_eq!(s.read(fd, &mut b).unwrap(), 0);
+    assert_eq!(s.pwrite(fd, b"J", 0).unwrap(), 1);
+    assert_eq!(s.lseek(fd, 0, SEEK_CUR).unwrap(), 11);
+    assert_eq!(s.lseek(fd, -1, SEEK_SET), Err(Errno::EINVAL));
+    let again = s.open(&path, O_WRONLY | O_APPEND, 0).unwrap();
+    s.write(again, b"!").unwrap();
+    assert_eq!(s.read(again, &mut b), Err(Errno::EBADF));
+    s.write(fd, b"?").unwrap();
+    s.write(again, b".").unwrap();
+    s.close(again).unwrap();
+    s.close(fd).unwrap();
+    assert_eq!(s.close(fd), Err(Errno::EBADF));
+    assert_eq!(get(&s, &path).unwrap(), "Jello world?.");
+    s.truncate(&path, 4).unwrap();
+    assert_eq!(get(&s, &path).unwrap(), "Jell");
+    let fd = s.open(&path, O_RDWR, 0).unwrap();
+    s.fallocate(fd, 0, 0, 10).unwrap();
+    assert_eq!(s.fstat(fd).unwrap().size, 10);
+    s.lseek(fd, 1 << 33, SEEK_SET).unwrap();
+    assert_eq!(s.ftruncate(fd, -1), Err(Errno::EINVAL));
+}
+
+#[test]
+fn errors_are_those_of_linux() {
+    let s = session();
+    let at = |n: &str| format!("{APP}/{n}");
+    put(&s, &at("f"), "x");
+    s.mkdir(at("d"), 0o777).unwrap();
+    assert_eq!(s.open(at("no"), O_RDONLY, 0), Err(Errno::ENOENT));
+    assert_eq!(s.open(at("no/x"), O_CREAT | O_RDWR, 0o600), Err(Errno::ENOENT));
+    assert_eq!(s.open(at("f/x"), O_RDONLY, 0), Err(Errno::ENOTDIR));
+    assert_eq!(s.open(at("f/"), O_RDONLY, 0), Err(Errno::ENOTDIR));
+    assert_eq!(s.open(at("f"), O_RDONLY | O_DIRECTORY, 0), Err(Errno::ENOTDIR));
+    assert_eq!(s.open(at("d"), O_RDWR, 0), Err(Errno::EISDIR));
+    assert_eq!(s.open(at("f"), O_CREAT | O_EXCL | O_RDWR, 0o600), Err(Errno::EEXIST));
+    assert_eq!(s.mkdir(at("d"), 0o777), Err(Errno::EEXIST));
+    assert_eq!(s.mkdir(at("f/d"), 0o777), Err(Errno::ENOTDIR));
+    assert_eq!(s.rmdir(at("f")), Err(Errno::ENOTDIR));
+    assert_eq!(s.unlink(at("d")), Err(Errno::EISDIR));
+    put(&s, &at("d/inner"), "1");
+    assert_eq!(s.rmdir(at("d")), Err(Errno::ENOTEMPTY));
+    assert_eq!(s.rename(at("f"), at("d")), Err(Errno::EISDIR));
+    assert_eq!(s.rename(at("d"), at("f")), Err(Errno::ENOTDIR));
+    assert_eq!(s.rename(at("d"), at("d/deeper")), Err(Errno::EINVAL));
+    assert_eq!(s.rename(at("gone"), at("x")), Err(Errno::ENOENT));
+    assert_eq!(s.readlink(at("f")), Err(Errno::EINVAL));
+    assert_eq!(s.open("", O_RDONLY, 0), Err(Errno::ENOENT));
+    assert_eq!(s.open(format!("{APP}/{}", "n".repeat(256)), O_RDONLY, 0), Err(Errno::ENAMETOOLONG));
+    let fd = s.open(at("d"), O_RDONLY, 0).unwrap();
+    assert_eq!(s.read(fd, &mut [0; 4]), Err(Errno::EISDIR));
+    assert_eq!(s.rename(at("f"), "/storage/emulated/0/f"), Err(Errno::EXDEV));
+}
+
+#[test]
+fn the_system_is_read_only_and_data_is_closed() {
+    let s = session();
+    assert_eq!(get(&s, "/etc/fixed.txt").unwrap(), "platform");
+    assert_eq!(s.open("/system/etc/fixed.txt", O_RDWR, 0), Err(Errno::EROFS));
+    assert_eq!(s.open("/system/etc/new", O_CREAT | O_WRONLY, 0o600), Err(Errno::EROFS));
+    assert_eq!(s.unlink("/system/etc/fixed.txt"), Err(Errno::EROFS));
+    assert_eq!(s.open("/data/new", O_CREAT | O_WRONLY, 0o600), Err(Errno::EACCES));
+    assert_eq!(s.access("/data", R_OK), Err(Errno::EACCES));
+    assert_eq!(s.access("/data", X_OK), Ok(()));
+    assert_eq!(s.access("/system/etc/fixed.txt", R_OK), Ok(()));
+    assert!(matches!(s.access("/system/etc/fixed.txt", W_OK), Err(Errno::EACCES | Errno::EROFS)));
+    let stat = s.stat("/system/etc/fixed.txt").unwrap();
+    assert_eq!((stat.uid, stat.mode, stat.size), (0, S_IFREG | 0o644, 8));
+    assert_eq!(s.stat("/").unwrap().mode, S_IFDIR | 0o755);
+    assert_eq!(s.lstat("/sdcard").unwrap().mode & S_IFMT, S_IFLNK);
+    assert_eq!(s.realpath("/sdcard").unwrap(), b"/storage/emulated/0");
+}
+
+#[test]
+fn links_are_followed_in_the_guest() {
+    let s = session();
+    let at = |n: &str| format!("{APP}/{n}");
+    s.mkdir(at("dir"), 0o700).unwrap();
+    put(&s, &at("dir/f"), "deep");
+    s.symlink("dir", at("l")).unwrap();
+    s.symlink(at("dir/f"), at("abs")).unwrap();
+    s.symlink("../../org.example/dir/../abs", at("dir/up")).unwrap();
+    s.symlink("loop", at("loop")).unwrap();
+    s.symlink("nowhere", at("dead")).unwrap();
+    assert_eq!(get(&s, &at("l/f")).unwrap(), "deep");
+    assert_eq!(get(&s, &at("abs")).unwrap(), "deep");
+    assert_eq!(get(&s, &at("dir/up")).unwrap(), "deep");
+    assert_eq!(get(&s, &at("loop")), Err(Errno::ELOOP));
+    assert_eq!(get(&s, &at("dead")), Err(Errno::ENOENT));
+    assert_eq!(s.open(at("abs"), O_RDONLY | O_NOFOLLOW, 0), Err(Errno::ELOOP));
+    assert_eq!(s.readlink(at("l")).unwrap(), b"dir");
+    assert_eq!(s.lstat(at("l")).unwrap().size, 3);
+    assert!(s.lstat(at("l")).unwrap().is_symlink());
+    assert!(s.stat(at("l")).unwrap().is_dir());
+    assert_eq!(s.realpath(at("l/f")).unwrap(), at("dir/f").as_bytes());
+    assert_eq!(names(&s, APP), ["abs", "dead", "dir", "l", "loop"]);
+    assert_eq!(s.symlink("x", at("l")), Err(Errno::EEXIST));
+    // A new file through a link whose target does not exist.
+    put(&s, &at("dead"), "made");
+    assert_eq!(get(&s, &at("nowhere")).unwrap(), "made");
+    s.unlink(at("l")).unwrap();
+    assert_eq!(s.lstat(at("l")), Err(Errno::ENOENT));
+    s.rename(at("dir"), at("moved")).unwrap();
+    assert_eq!(s.readlink(at("moved/up")).unwrap(), b"../../org.example/dir/../abs");
+    s.unlink(at("moved/f")).unwrap();
+    assert_eq!(s.rmdir(at("moved")), Err(Errno::ENOTEMPTY));
+    s.unlink(at("moved/up")).unwrap();
+    s.rmdir(at("moved")).unwrap();
+}
+
+#[test]
+fn names_that_hosts_refuse() {
+    let s = session();
+    let all = ["Foo", "FOO", "foo", "a:b", "con", "x%2F", "q?", "dot.", "Ünï", "ünï", "tab\t", "back\\slash"];
+    for n in all {
+        put(&s, &format!("{APP}/{n}"), n);
+    }
+    for n in all {
+        assert_eq!(get(&s, &format!("{APP}/{n}")).unwrap(), n);
+    }
+    let mut want = all.to_vec();
+    want.sort();
+    assert_eq!(names(&s, APP), want);
+    s.unlink(format!("{APP}/FOO")).unwrap();
+    assert_eq!(get(&s, &format!("{APP}/FOO")), Err(Errno::ENOENT));
+    assert_eq!(get(&s, &format!("{APP}/Foo")).unwrap(), "Foo");
+    s.rename(format!("{APP}/Foo"), format!("{APP}/fOO")).unwrap();
+    assert_eq!(get(&s, &format!("{APP}/fOO")).unwrap(), "Foo");
+    assert_eq!(get(&s, &format!("{APP}/Foo")), Err(Errno::ENOENT));
+    s.mkdir(format!("{APP}/Dir"), 0o700).unwrap();
+    s.mkdir(format!("{APP}/dir"), 0o700).unwrap();
+    put(&s, &format!("{APP}/Dir/in"), "1");
+    assert_eq!(names(&s, &format!("{APP}/dir")), Vec::<String>::new());
+    let raw = [APP.as_bytes(), b"/\xff\xfe"].concat();
+    s.close(s.open(&raw, O_CREAT | O_WRONLY, 0o600).unwrap()).unwrap();
+    assert_eq!(s.stat(&raw).unwrap().size, 0);
+}
+
+#[test]
+fn permission_bits_are_kept() {
+    let s = session();
+    let f = format!("{APP}/p");
+    put(&s, &f, "1");
+    assert_eq!(s.stat(&f).unwrap().mode, S_IFREG | 0o600);
+    s.chmod(&f, 0o640).unwrap();
+    assert_eq!(s.stat(&f).unwrap().mode, S_IFREG | 0o640);
+    s.chmod(&f, 0o400).unwrap();
+    assert_eq!(s.open(&f, O_RDWR, 0), Err(Errno::EACCES));
+    assert_eq!(s.access(&f, W_OK), Err(Errno::EACCES));
+    let fd = s.open(&f, O_RDONLY, 0).unwrap();
+    s.fchmod(fd, 0o755).unwrap();
+    assert_eq!(s.fstat(fd).unwrap().mode, S_IFREG | 0o755);
+    assert_eq!(s.access(&f, X_OK), Ok(()));
+    s.rename(&f, format!("{APP}/q")).unwrap();
+    assert_eq!(s.stat(format!("{APP}/q")).unwrap().mode, S_IFREG | 0o755);
+    assert_eq!(s.umask(Some(0o022)), 0o077);
+    s.mkdir(format!("{APP}/open"), 0o777).unwrap();
+    assert_eq!(s.stat(format!("{APP}/open")).unwrap().mode, S_IFDIR | 0o755);
+    assert_eq!(s.fchown(fd, 0, 0), Err(Errno::EPERM));
+    // Bits outlive the session.
+    let dir = s.dir.clone();
+    let os = Os::new(common::config(&dir)).unwrap();
+    assert_eq!(os.stat(format!("{APP}/q")).unwrap().mode, S_IFREG | 0o755);
+}
+
+#[test]
+fn a_file_without_a_name_lives_until_it_is_closed() {
+    let s = session();
+    let f = format!("{APP}/t");
+    let fd = s.open(&f, O_CREAT | O_RDWR, 0o600).unwrap();
+    s.write(fd, b"still here").unwrap();
+    s.unlink(&f).unwrap();
+    assert_eq!(s.stat(&f), Err(Errno::ENOENT));
+    put(&s, &f, "other");
+    let mut b = [0; 16];
+    assert_eq!(s.pread(fd, &mut b, 0).unwrap(), 10);
+    let again = s.open(format!("/proc/self/fd/{fd}"), O_RDONLY, 0).unwrap();
+    assert_eq!(s.read(again, &mut b).unwrap(), 10);
+    assert_eq!(&b[..10], b"still here");
+    // A rename replaces a file that somebody reads.
+    let old = s.open(&f, O_RDONLY, 0).unwrap();
+    put(&s, &format!("{APP}/new"), "fresh");
+    s.rename(format!("{APP}/new"), &f).unwrap();
+    assert_eq!(s.read(old, &mut b).unwrap(), 5);
+    assert_eq!(&b[..5], b"other");
+    assert_eq!(get(&s, &f).unwrap(), "fresh");
+}
+
+#[test]
+fn times_and_hard_links() {
+    let s = session();
+    let (f, l) = (format!("{APP}/f"), format!("{APP}/l"));
+    put(&s, &f, "1");
+    let (a, m) = (Time { sec: 1_000_000_000, nsec: 0 }, Time { sec: 1_500_000_000, nsec: 123_456_700 });
+    s.utimensat(AT_FDCWD, &f, Some(a), Some(m), 0).unwrap();
+    let stat = s.stat(&f).unwrap();
+    assert_eq!((stat.atime, stat.mtime), (a, m));
+    s.utimensat(AT_FDCWD, &f, None, Some(a), 0).unwrap();
+    assert_eq!(s.stat(&f).unwrap().mtime, a);
+    s.link(&f, &l).unwrap();
+    assert_eq!(s.stat(&l).unwrap().ino, stat.ino);
+    assert_eq!(s.stat(&l).unwrap().nlink, 2);
+    assert_eq!(s.link(&f, &l), Err(Errno::EEXIST));
+    assert!(s.statfs(&f).unwrap().blocks > 0);
+}
+
+#[test]
+fn folders_list_names_and_mounts() {
+    let s = session();
+    assert!(names(&s, "/").contains(&"proc".to_owned()));
+    assert!(names(&s, "/system").contains(&"etc".to_owned()));
+    for i in 0..300 {
+        s.mkdir(format!("{APP}/d{i}"), 0o700).unwrap();
+    }
+    let fd = s.open(APP, O_RDONLY | O_DIRECTORY, 0).unwrap();
+    let mut seen = 0;
+    loop {
+        let n = s.next_entries(fd, |e, _| e.len().min(7)).unwrap();
+        seen += n;
+        if n == 0 {
+            break;
+        }
+    }
+    assert_eq!(seen, 300);
+    s.lseek(fd, 0, SEEK_SET).unwrap();
+    s.rmdir(format!("{APP}/d0")).unwrap();
+    assert_eq!(s.next_entries(fd, |e, _| e.len()).unwrap(), 299);
+    s.fchdir(fd).unwrap();
+    assert_eq!(s.getcwd(), APP.as_bytes());
+    assert!(s.stat("d1").unwrap().is_dir());
+    let sub = s.open("d1", O_RDONLY, 0).unwrap();
+    s.mkdirat(sub, "deeper", 0o700).unwrap();
+    assert!(s.stat("d1/deeper/..").unwrap().is_dir());
+    assert_eq!(s.fstatat(sub, "", AT_EMPTY_PATH).unwrap(), s.fstat(sub).unwrap());
+}
+
+#[test]
+fn proc_and_dev() {
+    let s = session();
+    let pid = s.getpid();
+    assert_eq!(s.readlink("/proc/self").unwrap(), pid.to_string().as_bytes());
+    assert!(get(&s, "/proc/self/status").unwrap().contains(&format!("Pid:\t{pid}\n")));
+    assert!(get(&s, "/proc/meminfo").unwrap().starts_with("MemTotal:"));
+    assert!(get(&s, "/proc/self/maps").unwrap().contains("rw-s"));
+    assert_eq!(get(&s, "/proc/self/cmdline").unwrap(), "app\0");
+    assert!(get(&s, "/proc/cpuinfo").unwrap().contains("processor\t: 0"));
+    assert_eq!(s.open("/proc/1/status", O_RDONLY, 0), Err(Errno::ENOENT));
+    assert_eq!(s.open("/proc/net/tcp", O_RDONLY, 0), Err(Errno::EACCES));
+    let task = s.new_thread("worker");
+    assert_eq!(get(&s, &format!("/proc/self/task/{}/comm", task.tid())).unwrap(), "worker\n");
+    let fd = s.open("/dev/null", O_RDWR, 0).unwrap();
+    assert_eq!(s.write(fd, b"gone").unwrap(), 4);
+    assert_eq!(s.read(fd, &mut [1; 4]).unwrap(), 0);
+    let fd = s.open("/dev/urandom", O_RDONLY, 0).unwrap();
+    let mut b = [0; 32];
+    assert_eq!(s.read(fd, &mut b).unwrap(), 32);
+    assert_ne!(b, [0; 32]);
+    assert_eq!(s.readlink(format!("/proc/self/fd/{fd}")).unwrap(), b"/dev/urandom");
+    s.add_synthetic("/proc/cpuinfo", |os| format!("cores {}", os.cpu_count()).into_bytes()).unwrap();
+    assert!(get(&s, "/proc/cpuinfo").unwrap().starts_with("cores "));
+}
+
+#[test]
+fn descriptors() {
+    let s = session();
+    let f = format!("{APP}/d");
+    let a = s.open(&f, O_CREAT | O_RDWR | O_CLOEXEC, 0o600).unwrap();
+    let b = s.dup(a).unwrap();
+    assert_eq!((s.fcntl(a, F_GETFD, 0), s.fcntl(b, F_GETFD, 0)), (Ok(1), Ok(0)));
+    s.write(a, b"abc").unwrap();
+    assert_eq!(s.lseek(b, 0, SEEK_CUR).unwrap(), 3);
+    assert_eq!(s.fcntl(a, F_DUPFD, 100).unwrap(), 100);
+    assert_eq!(s.dup2(a, 50, false).unwrap(), 50);
+    assert_eq!(s.dup2(a, 50, false).unwrap(), 50);
+    assert_eq!(s.fcntl(a, F_GETFL, 0).unwrap() & O_ACCMODE, O_RDWR);
+    s.fcntl(a, F_SETFL, (O_NONBLOCK | O_APPEND) as i64).unwrap();
+    assert_eq!(s.fcntl(b, F_GETFL, 0).unwrap(), O_RDWR | O_NONBLOCK | O_APPEND);
+    s.close_range(3, 200, false).unwrap();
+    assert_eq!(s.fstat(50), Err(Errno::EBADF));
+    s.setrlimit(RLIMIT_NOFILE, 4, 32_768).unwrap();
+    let mut last = Ok(0);
+    for _ in 0..5 {
+        last = s.dup(a);
+    }
+    assert_eq!(last, Err(Errno::EMFILE));
+}
+
+#[test]
+fn locks() {
+    let s = session();
+    let f = format!("{APP}/lock");
+    let a = s.open(&f, O_CREAT | O_RDWR, 0o600).unwrap();
+    let b = s.open(&f, O_RDWR, 0).unwrap();
+    s.flock(a, LOCK_EX).unwrap();
+    assert_eq!(s.flock(b, LOCK_SH | LOCK_NB), Err(Errno::EAGAIN));
+    let os = s.os.clone();
+    let t = std::thread::spawn(move || os.flock(b, LOCK_EX));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    s.close(a).unwrap();
+    t.join().unwrap().unwrap();
+    let c = s.open(&f, O_RDWR, 0).unwrap();
+    s.ofd_lock(b, F_WRLCK, 0, 10, false).unwrap();
+    assert_eq!(s.ofd_lock(c, F_RDLCK, 5, 1, false), Err(Errno::EAGAIN));
+    s.ofd_lock(c, F_RDLCK, 10, 0, false).unwrap();
+    s.ofd_lock(b, F_UNLCK, 5, 5, false).unwrap();
+    s.ofd_lock(c, F_WRLCK, 5, 5, false).unwrap();
+}
+
+#[test]
+fn inotify_tells_about_changes() {
+    let s = session();
+    let i = s.inotify_init(O_NONBLOCK).unwrap();
+    let w = s
+        .inotify_add_watch(i, APP, IN_CREATE | IN_DELETE | IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM)
+        .unwrap();
+    put(&s, &format!("{APP}/n"), "1");
+    s.rename(format!("{APP}/n"), format!("{APP}/m")).unwrap();
+    s.unlink(format!("{APP}/m")).unwrap();
+    let mut b = [0u8; 1024];
+    let n = s.read(i, &mut b).unwrap();
+    let mut events = vec![];
+    let mut rest = &b[..n];
+    while !rest.is_empty() {
+        let word = |k: usize| u32::from_le_bytes(rest[k * 4..k * 4 + 4].try_into().unwrap());
+        assert_eq!(word(0) as i32, w);
+        let len = word(3) as usize;
+        let name = String::from_utf8_lossy(&rest[16..16 + len]).trim_end_matches('\0').to_owned();
+        events.push((word(1), name));
+        rest = &rest[16 + len..];
+    }
+    let want =
+        [(IN_CREATE, "n"), (IN_CLOSE_WRITE, "n"), (IN_MOVED_FROM, "n"), (IN_MOVED_TO, "m"), (IN_DELETE, "m")];
+    assert_eq!(events, want.map(|(m, n)| (m, n.to_owned())));
+    assert_eq!(s.read(i, &mut b), Err(Errno::EAGAIN));
+    s.inotify_rm_watch(i, w).unwrap();
+}
+
+#[test]
+fn properties() {
+    let s = session();
+    s.set_property("ro.build.version.sdk", "34").unwrap();
+    s.set_property("debug.x", "1").unwrap();
+    s.set_property("debug.x", "22").unwrap();
+    s.set_property("ro.long", &"v".repeat(200)).unwrap();
+    assert_eq!(s.property("debug.x").as_deref(), Some("22"));
+    assert_eq!(s.set_property("ro.long", "x"), Err(Errno::EPERM));
+    let stat = s.stat("/dev/__properties__").unwrap();
+    assert_eq!((stat.uid, stat.gid, stat.mode & 0o022), (0, 0, 0));
+    let fd = s.open("/dev/__properties__", O_RDONLY, 0).unwrap();
+    let mut head = [0; 16];
+    s.read(fd, &mut head).unwrap();
+    assert_eq!(&head[8..12], &0x504f_5250u32.to_le_bytes());
+}

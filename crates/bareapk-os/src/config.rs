@@ -1,0 +1,278 @@
+//! What a session starts with: who the process is and which files it sees.
+
+use std::path::{Path, PathBuf};
+
+use crate::errno::Result;
+use crate::fs::MountPoint;
+use crate::fs::host::{HostFolder, HostFs};
+use crate::fs::memory::MemoryFs;
+use crate::{Os, Uname};
+
+/// User, groups and process number of the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub uid: u32,
+    pub gid: u32,
+    pub groups: Vec<u32>,
+    pub pid: i32,
+    pub ppid: i32,
+}
+
+impl Default for Identity {
+    /// The first app of the first user, with the groups that every app has: internet, everybody and its cache.
+    fn default() -> Identity {
+        let uid = 10_100;
+        let pid = 2000 + (std::process::id() % 28_000) as i32;
+        Identity { uid, gid: uid, groups: vec![uid, 3003, 9997, uid + 10_000, uid + 40_000], pid, ppid: 512 }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum MountSource {
+    /// A folder or a file of the host.
+    Host(HostFolder),
+    /// An empty file system in memory.
+    Memory { mode: u32, uid: u32, gid: u32 },
+}
+
+#[derive(Clone, Debug)]
+pub struct Mount {
+    /// Absolute guest path.
+    pub at: String,
+    pub source: MountSource,
+}
+
+impl Mount {
+    pub fn host(at: impl Into<String>, folder: HostFolder) -> Mount {
+        Mount { at: at.into(), source: MountSource::Host(folder) }
+    }
+}
+
+/// Everything that [`Os::new`] needs. The default is an empty Android without an app, with a writable `/tmp` in memory.
+#[derive(Clone, Debug)]
+pub struct OsConfig {
+    pub identity: Identity,
+    /// Name in `/proc/self/cmdline`, which is the package of an app.
+    pub process_name: String,
+    pub mounts: Vec<Mount>,
+    /// Folders in memory: path, permission bits, owner and group.
+    pub folders: Vec<(String, u32, u32, u32)>,
+    /// Symbolic links in memory: path and target.
+    pub links: Vec<(String, String)>,
+    /// Host folder for hidden temporary files.
+    pub temp_dir: PathBuf,
+    pub uname: Uname,
+    pub environment: Vec<(String, String)>,
+    pub properties: Vec<(String, String)>,
+}
+
+impl Default for OsConfig {
+    fn default() -> OsConfig {
+        const SYSTEM: u32 = 1000;
+        const SHELL: u32 = 2000;
+        let folder = |path: &str, mode, uid, gid| (path.to_owned(), mode, uid, gid);
+        let link = |path: &str, target: &str| (path.to_owned(), target.to_owned());
+        let variable = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        OsConfig {
+            identity: Identity::default(),
+            process_name: "app".to_owned(),
+            mounts: vec![Mount {
+                at: "/tmp".to_owned(),
+                source: MountSource::Memory { mode: 0o1777, uid: 0, gid: 0 },
+            }],
+            folders: vec![
+                folder("/system/bin", 0o751, 0, SHELL),
+                folder("/system/etc", 0o755, 0, 0),
+                folder("/system/lib64", 0o755, 0, 0),
+                folder("/vendor/lib64", 0o755, 0, SHELL),
+                folder("/product", 0o755, 0, 0),
+                folder("/system_ext", 0o755, 0, 0),
+                folder("/odm", 0o755, 0, 0),
+                folder("/apex", 0o755, 0, 0),
+                folder("/linkerconfig", 0o755, 0, 0),
+                folder("/mnt", 0o755, 0, SYSTEM),
+                folder("/storage", 0o755, 0, 0),
+                folder("/storage/emulated", 0o755, 0, 0),
+                folder("/storage/self", 0o755, 0, 0),
+                folder("/data", 0o771, SYSTEM, SYSTEM),
+                folder("/data/app", 0o771, SYSTEM, SYSTEM),
+                folder("/data/data", 0o771, SYSTEM, SYSTEM),
+                folder("/data/user", 0o711, SYSTEM, SYSTEM),
+                folder("/data/user_de", 0o711, SYSTEM, SYSTEM),
+                folder("/data/user_de/0", 0o771, SYSTEM, SYSTEM),
+                folder("/data/local", 0o751, 0, 0),
+                folder("/data/local/tmp", 0o771, SHELL, SHELL),
+                folder("/data/misc", 0o1771, SYSTEM, 9998),
+            ],
+            links: vec![
+                link("/bin", "/system/bin"),
+                link("/etc", "/system/etc"),
+                link("/d", "/sys/kernel/debug"),
+                link("/sdcard", "/storage/self/primary"),
+                link("/mnt/sdcard", "/storage/self/primary"),
+                link("/storage/self/primary", "/storage/emulated/0"),
+                link("/data/user/0", "/data/data"),
+                link("/system/vendor", "/vendor"),
+                link("/system/product", "/product"),
+                link("/system/system_ext", "/system_ext"),
+            ],
+            temp_dir: std::env::temp_dir(),
+            uname: Uname {
+                sysname: "Linux".to_owned(),
+                nodename: "localhost".to_owned(),
+                release: "5.15.110-android14-11-bareapk".to_owned(),
+                version: "#1 SMP PREEMPT Thu Jan 1 00:00:00 UTC 2026".to_owned(),
+                machine: "aarch64".to_owned(),
+                domainname: "localdomain".to_owned(),
+            },
+            environment: vec![
+                variable(
+                    "PATH",
+                    "/product/bin:/apex/com.android.runtime/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin",
+                ),
+                variable("ANDROID_BOOTLOGO", "1"),
+                variable("ANDROID_ROOT", "/system"),
+                variable("ANDROID_ASSETS", "/system/app"),
+                variable("ANDROID_DATA", "/data"),
+                variable("ANDROID_STORAGE", "/storage"),
+                variable("ANDROID_ART_ROOT", "/apex/com.android.art"),
+                variable("ANDROID_I18N_ROOT", "/apex/com.android.i18n"),
+                variable("ANDROID_TZDATA_ROOT", "/apex/com.android.tzdata"),
+                variable("EXTERNAL_STORAGE", "/sdcard"),
+                variable("ASEC_MOUNTPOINT", "/mnt/asec"),
+            ],
+            properties: vec![],
+        }
+    }
+}
+
+/// Where the parts of an Android session are on the host.
+#[derive(Clone, Debug)]
+pub struct AndroidLayout {
+    /// The platform folder that `bareapk-image` makes.
+    pub image: PathBuf,
+    /// The data of the session. It gets the folders `data`, `data_de`, `storage` and `tmp`.
+    pub profile: PathBuf,
+    pub package: String,
+    /// Guest folder of the app, such as `/data/app/~~x==/org.example-y==`.
+    pub app_dir: String,
+    /// The package files: name in the guest folder (`base.apk`) and host file.
+    pub apks: Vec<(String, PathBuf)>,
+    /// Folder of the platform libraries in the image, such as `arm64-v8a`.
+    pub abi: String,
+}
+
+impl OsConfig {
+    /// The files of a phone with one app.
+    pub fn android(layout: &AndroidLayout) -> Result<OsConfig> {
+        let mut c = OsConfig { process_name: layout.package.clone(), ..OsConfig::default() };
+        let uid = c.identity.uid;
+        let (image, profile) = (&layout.image, &layout.profile);
+        for dir in ["data", "data_de", "storage", "tmp"] {
+            std::fs::create_dir_all(profile.join(dir))?;
+        }
+        for dir in ["data/cache", "data/code_cache", "data/files", "storage/Android", "storage/Download"] {
+            std::fs::create_dir_all(profile.join(dir))?;
+        }
+        c.temp_dir = profile.join("tmp");
+        let lib = format!("lib/{}", layout.abi);
+        let system: [(&str, &str); 14] = [
+            ("/system/framework", "framework"),
+            ("/system/framework/framework-res.apk", "framework-res.apk"),
+            ("/system/fonts", "fonts"),
+            ("/system/etc", "etc"),
+            ("/system/build.prop", "etc/build.prop"),
+            ("/system/usr/hyphen-data", "hyphen"),
+            ("/system/lib64", &lib),
+            ("/system/bin/linker64", &format!("{lib}/linker64")),
+            ("/apex/com.android.runtime/lib64/bionic", &lib),
+            ("/apex/com.android.i18n/etc/icu", "icu"),
+            ("/apex/com.android.i18n/lib64", &lib),
+            ("/apex/com.android.art/lib64", &lib),
+            ("/apex/com.android.tzdata/etc/tz", "tz/tz"),
+            ("/apex/com.android.tzdata/etc/icu", "tz/icu"),
+        ];
+        for (at, from) in system {
+            // An image may lack a part, for example the hyphenation data of a small one.
+            if image.join(from).exists() {
+                c.mounts.push(Mount::host(at, HostFolder::read_only(image.join(from))));
+            }
+        }
+        let package = &layout.package;
+        c.mounts.push(Mount::host(
+            format!("/data/data/{package}"),
+            HostFolder::private(profile.join("data"), uid),
+        ));
+        c.mounts.push(Mount::host(
+            format!("/data/user_de/0/{package}"),
+            HostFolder::private(profile.join("data_de"), uid),
+        ));
+        c.mounts.push(Mount::host("/storage/emulated/0", HostFolder::shared(profile.join("storage"), uid)));
+        for (name, file) in &layout.apks {
+            let mut one = HostFolder::read_only(file);
+            (one.uid, one.gid) = (1000, 1000);
+            c.mounts.push(Mount::host(format!("{}/{name}", layout.app_dir), one));
+        }
+        c.folders.push((layout.app_dir.clone(), 0o755, 1000, 1000));
+        Ok(c)
+    }
+}
+
+impl Os {
+    pub(crate) fn mount_all(
+        &self,
+        mounts: Vec<Mount>,
+        folders: Vec<(String, u32, u32, u32)>,
+        links: Vec<(String, String)>,
+    ) -> Result<()> {
+        let point = |at: &str, fs: std::sync::Arc<dyn crate::fs::FileSystem>| MountPoint {
+            at: at.trim_end_matches('/').to_owned(),
+            fs,
+            root: String::new(),
+        };
+        self.mounts.add(point("", self.root_fs.clone()));
+        self.mounts.add(point("/proc", self.proc_fs.clone()));
+        self.mounts.add(point("/sys", self.sys_fs.clone()));
+        self.mounts.add(point("/dev", self.dev_fs.clone()));
+        for (path, mode, uid, gid) in folders {
+            self.root_fs.make_dirs(&path, mode, uid, gid)?;
+        }
+        for (path, target) in links {
+            self.root_fs.put(path.trim_start_matches('/'), None, Some(&target), 0o777)?;
+        }
+        for m in mounts {
+            self.mount(m)?;
+        }
+        Ok(())
+    }
+
+    /// Adds a mount to the running session. A mount at the same path is replaced.
+    pub fn mount(&self, mount: Mount) -> Result<()> {
+        let fs: std::sync::Arc<dyn crate::fs::FileSystem> = match mount.source {
+            MountSource::Host(folder) => HostFs::new(folder)?,
+            MountSource::Memory { mode, uid, gid } => MemoryFs::new(mode, uid, gid),
+        };
+        let at = mount.at.trim_end_matches('/').to_owned();
+        if !at.starts_with('/') {
+            return Err(crate::Errno::EINVAL);
+        }
+        self.mounts.add(MountPoint { at, fs, root: String::new() });
+        Ok(())
+    }
+
+    pub fn unmount(&self, at: &str) -> Result<()> {
+        if self.mounts.remove(at.trim_end_matches('/')) { Ok(()) } else { Err(crate::Errno::EINVAL) }
+    }
+
+    /// Puts a small file with fixed contents into the memory part of the file tree, owned by root.
+    pub fn add_file(&self, path: &str, contents: Vec<u8>, mode: u32) -> Result<()> {
+        self.root_fs.put(path.trim_start_matches('/'), Some(contents), None, mode)
+    }
+
+    /// The host file behind a guest path, for programs of the host that need one. `None` for files without one.
+    pub fn host_path(&self, path: impl AsRef<Path>) -> Option<PathBuf> {
+        let path = path.as_ref().to_str()?;
+        let place = self.walk("", path, true).ok()?;
+        place.fs.host_path(&place.rel)
+    }
+}

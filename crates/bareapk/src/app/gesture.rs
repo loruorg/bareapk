@@ -4,6 +4,9 @@ use bareapk_control::{PointerAction, Request};
 
 use crate::{App, Result};
 
+/// A point on the screen in pixels.
+type Point = (f32, f32);
+
 /// Time between two positions of a moving finger.
 const STEP: Duration = Duration::from_millis(8);
 const LONG_PRESS: Duration = Duration::from_millis(700);
@@ -38,12 +41,12 @@ impl App {
     }
 
     /// Moves a finger in a straight line at an even speed.
-    pub fn swipe(&self, from: (f32, f32), to: (f32, f32), time: Duration) -> Result<()> {
+    pub fn swipe(&self, from: Point, to: Point, time: Duration) -> Result<()> {
         self.fingers(&[(from, to)], time)
     }
 
     /// Moves two fingers on a horizontal line around a point. The distance goes from `start` to `end` pixels.
-    pub fn pinch(&self, center: (f32, f32), start: f32, end: f32, time: Duration) -> Result<()> {
+    pub fn pinch(&self, center: Point, start: f32, end: f32, time: Duration) -> Result<()> {
         let (x, y) = center;
         let left = ((x - start / 2.0, y), (x - end / 2.0, y));
         let right = ((x + start / 2.0, y), (x + end / 2.0, y));
@@ -51,7 +54,7 @@ impl App {
     }
 
     /// Moves several fingers at the same time, each from its first point to its second.
-    pub fn fingers(&self, lines: &[((f32, f32), (f32, f32))], time: Duration) -> Result<()> {
+    pub fn fingers(&self, lines: &[(Point, Point)], time: Duration) -> Result<()> {
         for (id, (from, _)) in (0..).zip(lines) {
             self.pointer(PointerAction::Down, id, from.0, from.1)?;
         }

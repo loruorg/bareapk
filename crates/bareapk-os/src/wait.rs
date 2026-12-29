@@ -1,0 +1,264 @@
+//! Waiting: threads of a session, the queues of objects they wait for, and the sleep itself.
+//!
+//! An object that can become ready owns a [`WaitQueue`]. It changes its state first and calls [`WaitQueue::notify`] after
+//! that. A thread that waits enters the queue first and looks at the state after that, so no wake-up is lost.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+
+use crate::errno::{Errno, Result};
+use crate::parker::Parker;
+
+/// One thread of a session, as the guest's Linux sees it.
+pub struct Task {
+    tid: i32,
+    name: Mutex<String>,
+    parker: Parker,
+    interrupted: AtomicBool,
+    /// Descriptor that a blocking call of this thread uses now, or -1.
+    pub(crate) blocked_fd: std::sync::atomic::AtomicI32,
+    pub(crate) nice: std::sync::atomic::AtomicI32,
+    pub(crate) started: Instant,
+}
+
+impl Task {
+    fn new(tid: i32, name: String) -> Task {
+        Task {
+            tid,
+            name: Mutex::new(name),
+            parker: Parker::new(),
+            interrupted: AtomicBool::new(false),
+            blocked_fd: std::sync::atomic::AtomicI32::new(-1),
+            nice: std::sync::atomic::AtomicI32::new(0),
+            started: Instant::now(),
+        }
+    }
+
+    pub fn tid(&self) -> i32 {
+        self.tid
+    }
+
+    /// The name that `/proc/self/task/<tid>/comm` shows. Linux keeps 15 bytes.
+    pub fn name(&self) -> String {
+        self.name.lock().clone()
+    }
+
+    pub fn set_name(&self, name: &str) {
+        let mut end = name.len().min(15);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        *self.name.lock() = name[..end].to_owned();
+    }
+
+    /// Ends the blocking call of this thread with `EINTR`, or the next one if it is not in one.
+    pub fn interrupt(&self) {
+        self.interrupted.store(true, Ordering::SeqCst);
+        self.parker.unpark();
+    }
+
+    /// Takes back an interrupt that no call has seen.
+    pub fn clear_interrupt(&self) -> bool {
+        self.interrupted.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn is_interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn unpark(&self) {
+        self.parker.unpark();
+    }
+
+    /// Sleeps until somebody calls `unpark`, or until `deadline`. May wake for no reason.
+    pub(crate) fn park(&self, deadline: Option<Instant>) {
+        self.parker.park(deadline);
+    }
+}
+
+/// Something that wants to know about readiness changes.
+pub(crate) trait Observer: Send + Sync {
+    fn wake(&self, key: u64);
+}
+
+impl Observer for Task {
+    fn wake(&self, _key: u64) {
+        self.unpark();
+    }
+}
+
+struct Entry {
+    id: u64,
+    key: u64,
+    observer: Arc<dyn Observer>,
+}
+
+/// The threads and epoll sets that wait for one object.
+#[derive(Default)]
+pub(crate) struct WaitQueue {
+    waiting: AtomicUsize,
+    entries: Mutex<Vec<Entry>>,
+}
+
+static NEXT_ENTRY: AtomicU64 = AtomicU64::new(1);
+
+impl WaitQueue {
+    /// Returns the ID for [`WaitQueue::leave`].
+    pub fn enter(&self, observer: Arc<dyn Observer>, key: u64) -> u64 {
+        let id = NEXT_ENTRY.fetch_add(1, Ordering::Relaxed);
+        let mut entries = self.entries.lock();
+        entries.push(Entry { id, key, observer });
+        self.waiting.store(entries.len(), Ordering::SeqCst);
+        drop(entries);
+        fence(Ordering::SeqCst);
+        id
+    }
+
+    pub fn leave(&self, id: u64) {
+        let mut entries = self.entries.lock();
+        entries.retain(|e| e.id != id);
+        self.waiting.store(entries.len(), Ordering::SeqCst);
+    }
+
+    /// Wakes everybody. Call it after the state of the object has changed.
+    pub fn notify(&self) {
+        fence(Ordering::SeqCst);
+        if self.waiting.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        for e in self.entries.lock().iter() {
+            e.observer.wake(e.key);
+        }
+    }
+}
+
+/// Leaves its queues when it goes out of scope.
+struct Waiting<'a> {
+    entered: Vec<(&'a WaitQueue, u64)>,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        for (queue, id) in &self.entered {
+            queue.leave(*id);
+        }
+    }
+}
+
+/// What an attempt says that did not succeed.
+pub(crate) enum Attempt<T> {
+    Done(Result<T>),
+    /// Try again after a wake-up, or at this time without one.
+    Again(Option<Instant>),
+}
+
+/// Repeats `attempt` until it is done. `Err(ETIMEDOUT)` at the deadline, `Err(EINTR)` after an interrupt.
+pub(crate) fn wait_for<T>(
+    task: &Arc<Task>,
+    queues: &[&WaitQueue],
+    deadline: Option<Instant>,
+    mut attempt: impl FnMut() -> Attempt<T>,
+) -> Result<T> {
+    let mut waiting = Waiting { entered: Vec::with_capacity(queues.len()) };
+    for queue in queues {
+        let id = queue.enter(task.clone(), 0);
+        waiting.entered.push((queue, id));
+    }
+    loop {
+        let wake_at = match attempt() {
+            Attempt::Done(result) => return result,
+            Attempt::Again(at) => at,
+        };
+        if task.clear_interrupt() {
+            return Err(Errno::EINTR);
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err(Errno::ETIMEDOUT);
+        }
+        task.park(match (deadline, wake_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        });
+    }
+}
+
+/// A deadline for a relative wait. `None` (forever) when the time does not fit.
+pub fn deadline_after(wait: Duration) -> Option<Instant> {
+    Instant::now().checked_add(wait)
+}
+
+thread_local! {
+    static TASKS: RefCell<Vec<(u64, Arc<Task>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// All threads of one session.
+pub(crate) struct Tasks {
+    session: u64,
+    next_tid: std::sync::atomic::AtomicI32,
+    all: Mutex<Vec<Arc<Task>>>,
+}
+
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+impl Tasks {
+    /// The first thread that asks for its task gets the ID of the process.
+    pub fn new(pid: i32) -> Tasks {
+        Tasks {
+            session: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
+            next_tid: std::sync::atomic::AtomicI32::new(pid),
+            all: Mutex::default(),
+        }
+    }
+
+    /// The task of the calling thread. It is made when the thread first asks.
+    pub fn current(&self) -> Arc<Task> {
+        TASKS.with_borrow_mut(|tasks| {
+            if let Some((_, task)) = tasks.iter().find(|(session, _)| *session == self.session) {
+                return task.clone();
+            }
+            let name = std::thread::current().name().unwrap_or("Thread").to_owned();
+            let task = self.create(&name);
+            tasks.push((self.session, task.clone()));
+            task
+        })
+    }
+
+    /// Makes the task of a thread that does not run yet. The thread itself calls [`Tasks::adopt`].
+    pub fn create(&self, name: &str) -> Arc<Task> {
+        let tid = self.next_tid.fetch_add(1, Ordering::Relaxed);
+        let task = Arc::new(Task::new(tid, String::new()));
+        task.set_name(name);
+        self.all.lock().push(task.clone());
+        task
+    }
+
+    pub fn adopt(&self, task: Arc<Task>) {
+        TASKS.with_borrow_mut(|tasks| {
+            tasks.retain(|(session, _)| *session != self.session);
+            tasks.push((self.session, task));
+        });
+    }
+
+    /// The calling thread ends. Its ID is no longer in `/proc/self/task`.
+    pub fn exit(&self) {
+        let task = TASKS.with_borrow_mut(|tasks| {
+            let at = tasks.iter().position(|(session, _)| *session == self.session)?;
+            Some(tasks.swap_remove(at).1)
+        });
+        if let Some(task) = task {
+            self.all.lock().retain(|t| t.tid != task.tid);
+        }
+    }
+
+    pub fn find(&self, tid: i32) -> Option<Arc<Task>> {
+        self.all.lock().iter().find(|t| t.tid == tid).cloned()
+    }
+
+    pub fn list(&self) -> Vec<Arc<Task>> {
+        self.all.lock().clone()
+    }
+}

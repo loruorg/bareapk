@@ -1,0 +1,2 @@
+# Each lane adds dependencies here. Both sides of a merge stay.
+/Cargo.toml merge=union
