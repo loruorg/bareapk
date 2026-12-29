@@ -1,0 +1,171 @@
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
+
+use bareapk_control::{Failure, FailureKind, Network, SessionInfo, Theme};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{App, AppBuilder, Result, Runtime};
+
+/// What to start.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartApp {
+    /// Path of an APK, or of an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
+    apk: PathBuf,
+    /// Split APKs of the same app.
+    #[serde(default)]
+    splits: Vec<PathBuf>,
+    /// Name of the profile. Each profile has its own data.
+    profile: Option<String>,
+    /// Width of the screen in pixels.
+    #[serde(default = "width")]
+    width: u32,
+    /// Height of the screen in pixels.
+    #[serde(default = "height")]
+    height: u32,
+    /// Dots per inch.
+    #[serde(default = "density")]
+    density: u32,
+    /// Language tag such as `de-DE`.
+    locale: Option<String>,
+    /// Time zone such as `Europe/Berlin`.
+    time_zone: Option<String>,
+    /// Dark theme.
+    #[serde(default)]
+    dark: bool,
+    /// Proxy for all connections: `http://host:port` or `socks5://user:password@host:port`.
+    proxy: Option<String>,
+    /// Start without a network.
+    #[serde(default)]
+    offline: bool,
+    /// Activity to open in place of the main one.
+    activity: Option<String>,
+    /// Show a window. Without it the app is headless.
+    #[serde(default)]
+    window: bool,
+}
+
+impl StartApp {
+    /// The app with these options, not started.
+    pub(super) fn prepare(self, runtime: &Runtime) -> AppBuilder {
+        let mut app = runtime
+            .app(self.apk)
+            .screen(self.width, self.height, self.density)
+            .theme(if self.dark { Theme::Dark } else { Theme::Light })
+            .window(self.window)
+            .network(match (self.offline, self.proxy) {
+                (true, _) => Network::Off,
+                (false, Some(url)) => Network::Proxy { url },
+                (false, None) => Network::Host,
+            });
+        for split in self.splits {
+            app = app.split(split);
+        }
+        if let Some(profile) = self.profile {
+            app = app.profile(profile);
+        }
+        if let Some(locale) = self.locale {
+            app = app.locale(locale);
+        }
+        if let Some(zone) = self.time_zone {
+            app = app.time_zone(zone);
+        }
+        if let Some(activity) = self.activity {
+            app = app.activity(activity);
+        }
+        app
+    }
+}
+
+fn width() -> u32 {
+    1080
+}
+fn height() -> u32 {
+    2400
+}
+fn density() -> u32 {
+    420
+}
+
+/// A running app with its number.
+#[derive(Clone, Debug, Serialize)]
+pub struct Running {
+    /// Number of the app, as text.
+    pub id: String,
+    /// Its state.
+    #[serde(flatten)]
+    pub info: SessionInfo,
+}
+
+/// The apps that a server has started.
+#[derive(Debug)]
+pub struct Sessions {
+    runtime: Runtime,
+    state: Mutex<State>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    last: u64,
+    apps: BTreeMap<u64, App>,
+}
+
+impl Sessions {
+    /// No apps yet.
+    pub fn new(runtime: Runtime) -> Self {
+        Self { runtime, state: Mutex::default() }
+    }
+
+    /// The running apps. Those that have ended are forgotten.
+    fn state(&self) -> MutexGuard<'_, State> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.apps.retain(|_, app| app.exit_reason().is_none());
+        state
+    }
+
+    /// Starts an app.
+    pub fn start(&self, what: StartApp) -> Result<Running> {
+        let app = what.prepare(&self.runtime).start()?;
+        let info = app.info()?;
+        let mut state = self.state();
+        state.last += 1;
+        let id = state.last;
+        state.apps.insert(id, app);
+        Ok(Running { id: id.to_string(), info })
+    }
+
+    /// The app with this number.
+    pub fn get(&self, id: &str) -> Result<App> {
+        let app = id.parse().ok().and_then(|id| self.state().apps.get(&id).cloned());
+        app.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("no running app has the id `{id}`")))
+    }
+
+    /// All running apps.
+    pub fn list(&self) -> Vec<Running> {
+        let apps: Vec<_> = self.state().apps.iter().map(|(id, app)| (*id, app.clone())).collect();
+        apps.into_iter()
+            .filter_map(|(id, app)| Some(Running { id: id.to_string(), info: app.info().ok()? }))
+            .collect()
+    }
+
+    /// Ends every app at the same time.
+    pub fn stop_all(&self) {
+        let apps = std::mem::take(&mut self.state().apps);
+        std::thread::scope(|scope| {
+            for app in apps.into_values() {
+                scope.spawn(move || app.stop());
+            }
+        });
+    }
+
+    /// Ends an app.
+    pub fn stop(&self, id: &str) -> Result<()> {
+        self.get(id)?.stop()?;
+        drop(self.state());
+        Ok(())
+    }
+}

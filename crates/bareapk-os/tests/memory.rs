@@ -1,0 +1,167 @@
+//! `mmap` with guest pages of 4 KB on hosts with other rules.
+
+mod common;
+
+use bareapk_os::Errno;
+use bareapk_os::abi::*;
+use common::{APP, session};
+
+const RW: i32 = PROT_READ | PROT_WRITE;
+const ANON: i32 = MAP_PRIVATE | MAP_ANONYMOUS;
+const PAGE: usize = GUEST_PAGE;
+
+unsafe fn bytes<'a>(at: usize, len: usize) -> &'a mut [u8] {
+    // SAFETY: the tests pass ranges that they have mapped.
+    unsafe { std::slice::from_raw_parts_mut(at as *mut u8, len) }
+}
+
+#[test]
+fn anonymous_memory_in_pieces() {
+    let s = session();
+    // SAFETY: every access is to pages that the test maps itself.
+    unsafe {
+        let at = s.mmap(0, 16 * PAGE, 0, ANON, -1, 0).unwrap();
+        assert!(!s.memory().allows(at, 1, PROT_READ));
+        s.mprotect(at + PAGE, 2 * PAGE, RW).unwrap();
+        bytes(at + PAGE, 2 * PAGE).fill(1);
+        // One page in the middle is replaced and is zero again. Its neighbour keeps its contents.
+        assert_eq!(s.mmap(at + 2 * PAGE, PAGE, RW, ANON | MAP_FIXED, -1, 0).unwrap(), at + 2 * PAGE);
+        assert_eq!(bytes(at + PAGE, 2 * PAGE).iter().map(|&b| b as usize).sum::<usize>(), PAGE);
+        s.munmap(at + 2 * PAGE, PAGE).unwrap();
+        assert!(s.memory().area(at + 2 * PAGE).is_none());
+        assert_eq!(bytes(at + PAGE, PAGE)[17], 1);
+        assert_eq!(s.mprotect(at, 16 * PAGE, RW), Err(Errno::ENOMEM));
+        s.madvise(at + PAGE, PAGE, MADV_DONTNEED).unwrap();
+        assert_eq!(bytes(at + PAGE, PAGE)[17], 0);
+        s.munmap(at, 16 * PAGE).unwrap();
+        assert!(s.memory().area(at).is_none());
+        assert_eq!(s.mmap(1, PAGE, RW, ANON | MAP_FIXED, -1, 0), Err(Errno::EINVAL));
+        assert_eq!(s.mmap(0, 0, RW, ANON, -1, 0), Err(Errno::EINVAL));
+        let again = s.mmap(0, PAGE, RW, ANON, -1, 0).unwrap();
+        assert_eq!(s.mmap(again, PAGE, RW, ANON | MAP_FIXED_NOREPLACE, -1, 0), Err(Errno::EEXIST));
+    }
+}
+
+#[test]
+fn private_files_as_a_linker_maps_them() {
+    let s = session();
+    let path = format!("{APP}/lib.so");
+    let fd = s.open(&path, O_CREAT | O_RDWR, 0o600).unwrap();
+    let text: Vec<u8> = (0..5 * PAGE + 100).map(|i| (i / PAGE) as u8 + 1).collect();
+    s.write(fd, &text).unwrap();
+    // SAFETY: every access is to pages that the test maps itself.
+    unsafe {
+        let base = s.mmap(0, 12 * PAGE, 0, ANON, -1, 0).unwrap();
+        // Segments at places that do not fit the pages or the granularity of every host.
+        s.mmap(base, 2 * PAGE, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0).unwrap();
+        s.mmap(base + 3 * PAGE, 2 * PAGE, RW, MAP_PRIVATE | MAP_FIXED, fd, 2 * PAGE as i64).unwrap();
+        s.mmap(base + 6 * PAGE, 2 * PAGE, RW, MAP_PRIVATE | MAP_FIXED, fd, 4 * PAGE as i64).unwrap();
+        s.mmap(base + 8 * PAGE, PAGE, RW, ANON | MAP_FIXED, -1, 0).unwrap();
+        assert_eq!((bytes(base, 1)[0], bytes(base + PAGE, 1)[0]), (1, 2));
+        assert_eq!((bytes(base + 3 * PAGE, 1)[0], bytes(base + 4 * PAGE + 5, 1)[0]), (3, 4));
+        assert_eq!(bytes(base + 7 * PAGE, PAGE)[99..101], [6, 0]);
+        bytes(base + 3 * PAGE, PAGE).fill(9);
+        bytes(base + 8 * PAGE, PAGE).fill(8);
+        s.mprotect(base + 3 * PAGE, PAGE, PROT_READ).unwrap();
+        bytes(base + 4 * PAGE, PAGE).fill(7);
+        assert_eq!(bytes(base + 3 * PAGE, 1)[0], 9);
+        let mut b = [0; 1];
+        s.pread(fd, &mut b, 2 * PAGE as i64).unwrap();
+        assert_eq!(b, [3], "a private mapping never changes the file");
+        let maps = s.memory().areas();
+        let mine: Vec<_> =
+            maps.iter().filter(|a| &*a.name == path.as_str()).map(|a| (a.start - base, a.offset)).collect();
+        assert_eq!(mine.len(), 4);
+        s.munmap(base, 12 * PAGE).unwrap();
+    }
+}
+
+#[test]
+fn files_at_any_page_offset() {
+    let s = session();
+    let fd = s.open(format!("{APP}/f"), O_CREAT | O_RDWR, 0o600).unwrap();
+    let text: Vec<u8> = (0..40 * PAGE).map(|i| (i / PAGE) as u8).collect();
+    s.write(fd, &text).unwrap();
+    // SAFETY: every access is to pages that the test maps itself.
+    unsafe {
+        for page in [0, 1, 3, 17, 39] {
+            let at = s.mmap(0, PAGE, PROT_READ, MAP_PRIVATE, fd, (page * PAGE) as i64).unwrap();
+            assert_eq!(at % PAGE, 0);
+            assert_eq!(bytes(at, PAGE)[4000], page as u8);
+            s.munmap(at, PAGE).unwrap();
+        }
+        let at = s.mmap(0, 2 * PAGE, RW, MAP_SHARED, fd, 5 * PAGE as i64).unwrap();
+        bytes(at, 2 * PAGE)[PAGE + 1] = 200;
+        s.msync(at, 2 * PAGE, MS_SYNC).unwrap();
+        let mut b = [0; 2];
+        s.pread(fd, &mut b, 6 * PAGE as i64).unwrap();
+        assert_eq!(b, [6, 200]);
+        s.pwrite(fd, &[99], 5 * PAGE as i64).unwrap();
+        assert_eq!(bytes(at, 1)[0], 99);
+        s.munmap(at, 2 * PAGE).unwrap();
+        let read = s.open(format!("{APP}/f"), O_RDONLY, 0).unwrap();
+        assert_eq!(s.mmap(0, PAGE, RW, MAP_SHARED, read, 0), Err(Errno::EACCES));
+        assert_eq!(s.mmap(0, PAGE, RW, MAP_PRIVATE, read, 100), Err(Errno::EINVAL));
+        let (r, _w) = s.pipe2(0).unwrap();
+        assert_eq!(s.mmap(0, PAGE, PROT_READ, MAP_PRIVATE, r, 0), Err(Errno::ENODEV));
+    }
+}
+
+#[test]
+fn shared_memory_has_one_content() {
+    let s = session();
+    let fd = s.memfd_create("m", MFD_ALLOW_SEALING).unwrap();
+    s.ftruncate(fd, 3 * PAGE as i64).unwrap();
+    // SAFETY: every access is to pages that the test maps itself.
+    unsafe {
+        let a = s.mmap(0, 3 * PAGE, RW, MAP_SHARED, fd, 0).unwrap();
+        let b = s.mmap(0, PAGE, PROT_READ, MAP_SHARED, fd, PAGE as i64).unwrap();
+        bytes(a, 3 * PAGE)[PAGE + 3] = 42;
+        assert_eq!(bytes(b, PAGE)[3], 42);
+        let copy = s.dup(fd).unwrap();
+        s.close(fd).unwrap();
+        s.fcntl(copy, F_ADD_SEALS, (F_SEAL_WRITE | F_SEAL_SHRINK) as i64).unwrap();
+        assert_eq!(s.fcntl(copy, F_GET_SEALS, 0).unwrap(), F_SEAL_WRITE | F_SEAL_SHRINK);
+        assert_eq!(s.mmap(0, PAGE, RW, MAP_SHARED, copy, 0), Err(Errno::EPERM));
+        assert_eq!(s.ftruncate(copy, 0), Err(Errno::EPERM));
+        let ash = s.open("/dev/ashmem", O_RDWR, 0).unwrap();
+        s.ioctl(ash, ASHMEM_SET_NAME, 0, &mut b"region\0".to_vec()).unwrap();
+        assert_eq!(s.mmap(0, PAGE, RW, MAP_SHARED, ash, 0), Err(Errno::EINVAL));
+        s.ioctl(ash, ASHMEM_SET_SIZE, 2 * PAGE, &mut []).unwrap();
+        assert_eq!(s.ioctl(ash, ASHMEM_GET_SIZE, 0, &mut []).unwrap(), 2 * PAGE as i32);
+        let at = s.mmap(0, 2 * PAGE, RW, MAP_SHARED, ash, 0).unwrap();
+        bytes(at, 2 * PAGE).fill(5);
+        s.ioctl(ash, ASHMEM_SET_PROT_MASK, PROT_READ as usize, &mut []).unwrap();
+        assert_eq!(s.mmap(0, PAGE, RW, MAP_SHARED, ash, 0), Err(Errno::EPERM));
+    }
+}
+
+#[test]
+fn remap_keeps_contents() {
+    let s = session();
+    // SAFETY: every access is to pages that the test maps itself.
+    unsafe {
+        let at = s.mmap(0, 4 * PAGE, RW, ANON, -1, 0).unwrap();
+        bytes(at, 4 * PAGE).fill(3);
+        assert_eq!(s.mremap(at, 4 * PAGE, 2 * PAGE, 0, 0).unwrap(), at);
+        assert_eq!(s.mremap(at, 2 * PAGE, 900 * PAGE, 0, 0), Err(Errno::ENOMEM));
+        let new = s.mremap(at, 2 * PAGE, 900 * PAGE, MREMAP_MAYMOVE, 0).unwrap();
+        assert_eq!(bytes(new, 900 * PAGE).iter().map(|&b| b as usize).sum::<usize>(), 6 * PAGE);
+        s.memory().set_name(new, PAGE, "[anon:test]");
+        assert_eq!(&*s.memory().area(new).unwrap().name, "[anon:test]");
+        assert_eq!(&*s.memory().area(new + PAGE).unwrap().name, "");
+    }
+}
+
+#[test]
+fn a_huge_reservation_costs_nothing() {
+    let s = session();
+    // SAFETY: every access is to pages that the test maps itself.
+    unsafe {
+        let size = 8usize << 30;
+        let at = s.mmap(0, size, 0, ANON | MAP_NORESERVE, -1, 0).unwrap();
+        s.mprotect(at + (4 << 30), 1 << 20, RW).unwrap();
+        bytes(at + (4 << 30), 1 << 20).fill(1);
+        s.munmap(at, size).unwrap();
+    }
+}

@@ -1,0 +1,96 @@
+/** A rectangle in pixels of the screen. */
+export interface Bounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** A view on the screen. */
+export interface View {
+  class: string;
+  bounds: Bounds;
+  id?: string;
+  text?: string;
+  hint?: string;
+  description?: string;
+  clickable: boolean;
+  focusable: boolean;
+  focused: boolean;
+  enabled: boolean;
+  checkable: boolean;
+  checked: boolean;
+  selected: boolean;
+  scrollable: boolean;
+  editable: boolean;
+  password: boolean;
+  children?: View[];
+}
+
+/** State of an app. */
+export interface Info {
+  package: string;
+  label: string;
+  versionName: string;
+  versionCode: number;
+  activity: string | null;
+  width: number;
+  height: number;
+  density: number;
+  orientation: "portrait" | "landscape" | "reverse_portrait" | "reverse_landscape";
+  paused: boolean;
+  abi: string | null;
+  apiLevel: number;
+}
+
+/** What an app uses. */
+export interface Stats {
+  memoryBytes: number;
+  javaHeapBytes: number;
+  cpuMs: number;
+  uptimeMs: number;
+  frames: number;
+  jankyFrames: number;
+  threads: number;
+}
+
+/** A notification of an app. */
+export interface Notification {
+  id: number;
+  tag: string | null;
+  channel: string | null;
+  title: string;
+  text: string;
+}
+
+export type LogLevel = "verbose" | "debug" | "info" | "warn" | "error" | "fatal";
+
+/** A line of the log. */
+export interface LogLine {
+  timeMs: number;
+  level: LogLevel;
+  tag: string;
+  message: string;
+  thread: number;
+}
+
+/** Exit code and output of a shell command. */
+export interface ShellResult {
+  code: number;
+  output: string;
+}
+
+/** Something that happened in an app. */
+export type AppEvent =
+  | { event: "started"; package: string }
+  | { event: "first_frame"; afterMs: number }
+  | { event: "activity"; name: string }
+  | ({ event: "log" } & LogLine)
+  | { event: "toast"; text: string }
+  | { event: "notifications"; count: number }
+  | { event: "open_url"; url: string }
+  | { event: "resized"; width: number; height: number }
+  | { event: "not_responding"; trace: string }
+  | { event: "ended"; reason: "stopped" }
+  | { event: "ended"; reason: "finished"; code: number }
+  | { event: "ended"; reason: "crashed"; trace: string };

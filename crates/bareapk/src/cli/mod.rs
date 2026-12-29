@@ -1,0 +1,233 @@
+use std::{path::PathBuf, process::ExitCode, sync::Arc};
+
+use bareapk::{
+    Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Result, Runtime, SessionOptions,
+    Theme, actions, server,
+};
+use bareapk_control::{Engine, EngineHost};
+use clap::{Args, Parser, Subcommand};
+
+/// Runs Android apps on this computer without an emulator.
+#[derive(Parser)]
+#[command(
+    name = "bareapk",
+    version,
+    arg_required_else_help = true,
+    after_help = "Documentation: https://bareapk.com/docs"
+)]
+struct Cli {
+    /// Folder for platform files, profiles and the API token, in place of the one of the user.
+    #[arg(long, global = true, value_name = "FOLDER")]
+    data: Option<PathBuf>,
+    /// Program that runs the sessions, in place of this one.
+    #[arg(long, global = true, hide = true, value_name = "FILE")]
+    session_program: Option<PathBuf>,
+    /// Platform folder to use, in place of an installed one.
+    #[arg(long, global = true, value_name = "FOLDER")]
+    image: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Open an app in a window.
+    Run(Box<Run>),
+    /// Start the HTTP API and the MCP server on this computer.
+    Serve {
+        /// Port on 127.0.0.1.
+        #[arg(long, default_value_t = 47400)]
+        port: u16,
+    },
+    /// Serve MCP over standard input and output, for AI clients that start their servers.
+    Mcp,
+    /// Answer JSON lines on standard input, for the packages of other languages.
+    #[command(hide = true)]
+    Driver,
+    /// Print every action with the JSON schema of its arguments.
+    #[command(hide = true)]
+    Actions,
+    /// Print the token that clients of the HTTP API need.
+    Token,
+    /// The process of one app. Programs start it, not people.
+    #[command(hide = true)]
+    Session,
+}
+
+#[derive(Args)]
+struct Run {
+    /// An APK, or an archive with split APKs (.apks, .xapk, .apkm).
+    apk: PathBuf,
+    /// Split APKs of the same app.
+    splits: Vec<PathBuf>,
+    /// Each profile of an app has its own data.
+    #[arg(long, default_value = "default")]
+    profile: String,
+    /// Size of the screen in pixels.
+    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = size, default_value = "1080x2400")]
+    size: (u32, u32),
+    /// Density of the screen in dots per inch.
+    #[arg(long, default_value_t = 420)]
+    density: u32,
+    /// Hold the device sideways.
+    #[arg(long)]
+    landscape: bool,
+    /// Use the dark theme.
+    #[arg(long)]
+    dark: bool,
+    /// Language, for example de-DE.
+    #[arg(long)]
+    locale: Option<String>,
+    /// Time zone, for example Europe/Berlin.
+    #[arg(long, value_name = "ZONE")]
+    time_zone: Option<String>,
+    /// Give the app no network.
+    #[arg(long, conflicts_with = "proxy")]
+    offline: bool,
+    /// Send all connections through a proxy: http://host:port or socks5://user:password@host:port.
+    #[arg(long, value_name = "URL")]
+    proxy: Option<String>,
+    /// Activity to open in place of the main one.
+    #[arg(long)]
+    activity: Option<String>,
+    /// Show no window.
+    #[arg(long)]
+    headless: bool,
+    /// Folder of this computer that the app sees as /sdcard/Computer.
+    #[arg(long, value_name = "FOLDER")]
+    share: Option<PathBuf>,
+    /// Print the log of the app from this level: verbose, debug, info, warn, error.
+    #[arg(long, value_name = "LEVEL", value_parser = level)]
+    log: Option<LogLevel>,
+}
+
+fn size(text: &str) -> Result<(u32, u32), String> {
+    let parts = text
+        .split_once(['x', 'X'])
+        .and_then(|(width, height)| Some((width.parse().ok()?, height.parse().ok()?)));
+    parts
+        .filter(|(width, height)| (1..=16384).contains(width) && (1..=16384).contains(height))
+        .ok_or_else(|| "use the form 1080x2400, with sides from 1 to 16384".to_owned())
+}
+
+fn level(text: &str) -> Result<LogLevel, String> {
+    Ok(match text {
+        "verbose" => LogLevel::Verbose,
+        "debug" => LogLevel::Debug,
+        "info" => LogLevel::Info,
+        "warn" => LogLevel::Warn,
+        "error" => LogLevel::Error,
+        _ => return Err("use verbose, debug, info, warn or error".to_owned()),
+    })
+}
+
+pub fn run() -> Result<ExitCode> {
+    let cli = Cli::parse();
+    let mut runtime = match cli.data {
+        Some(folder) => Runtime::in_folder(folder)?,
+        None => Runtime::open()?,
+    };
+    if let Some(image) = cli.image {
+        runtime = runtime.with_image(image);
+    }
+    if let Some(program) = cli.session_program {
+        runtime = runtime.with_program(program);
+    }
+    match cli.command {
+        Command::Run(run) => open(&runtime, *run),
+        Command::Serve { port } => serve(runtime, port),
+        Command::Mcp => {
+            let failed = |error| Failure::new(FailureKind::Internal, format!("the client is gone: {error}"));
+            server::serve_stdio(&server::Sessions::new(runtime)).map_err(failed)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Driver => {
+            let failed = |error| Failure::new(FailureKind::Internal, format!("the client is gone: {error}"));
+            server::serve_driver(server::Sessions::new(runtime), std::io::stdin().lock(), std::io::stdout())
+                .map_err(failed)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Actions => {
+            println!("{:#}", actions::describe());
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Token => {
+            println!("{}", server::token(runtime.data_folder())?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Session => {
+            bareapk::session::serve(std::io::stdin(), std::io::stdout(), engine)?;
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn engine(_options: SessionOptions, _host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>> {
+    Err(Failure::new(FailureKind::Unsupported, "this build has no runtime"))
+}
+
+fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
+    let mut app = runtime
+        .app(run.apk)
+        .profile(run.profile)
+        .screen(run.size.0, run.size.1, run.density)
+        .orientation(if run.landscape { Orientation::Landscape } else { Orientation::Portrait })
+        .theme(if run.dark { Theme::Dark } else { Theme::Light })
+        .network(match (run.offline, run.proxy) {
+            (true, _) => Network::Off,
+            (false, Some(url)) => Network::Proxy { url },
+            (false, None) => Network::Host,
+        })
+        .window(!run.headless);
+    for split in run.splits {
+        app = app.split(split);
+    }
+    if let Some(locale) = run.locale {
+        app = app.locale(locale);
+    }
+    if let Some(zone) = run.time_zone {
+        app = app.time_zone(zone);
+    }
+    if let Some(activity) = run.activity {
+        app = app.activity(activity);
+    }
+    if let Some(folder) = run.share {
+        app = app.shared_folder(folder);
+    }
+    let app = app.start()?;
+    for event in app.events() {
+        match event {
+            Event::Log(line) if run.log.is_some_and(|level| line.level >= level) => {
+                println!("{} {}: {}", line.level.letter(), line.tag, line.message);
+            }
+            Event::OpenUrl { url } => eprintln!("The app opens {url}"),
+            _ => {}
+        }
+    }
+    Ok(match app.wait() {
+        ExitReason::Stopped => ExitCode::SUCCESS,
+        ExitReason::Finished { code } => u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from),
+        ExitReason::Crashed { trace } => {
+            eprintln!("The app has crashed.\n{trace}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
+fn serve(runtime: Runtime, port: u16) -> Result<ExitCode> {
+    let failed = |error| Failure::new(FailureKind::Internal, format!("cannot start the server: {error}"));
+    let stop = async {
+        // Without a signal handler the server runs until the process ends, which is what a failure here means.
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    let ready = |address| {
+        println!("BareAPK listens on http://{address}. MCP is at http://{address}/mcp.");
+        println!(
+            "`bareapk token` prints the token that each request needs. Ctrl+C stops the server and its apps."
+        );
+    };
+    tokio::runtime::Runtime::new().map_err(failed)?.block_on(server::serve(runtime, port, ready, stop))?;
+    Ok(ExitCode::SUCCESS)
+}

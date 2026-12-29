@@ -18,3 +18,14 @@ node_modules
 __pycache__
 *.pyc
 /site/dist
+/bindings/**/node_modules
+/bindings/javascript/dist
+/bindings/java/target
+/bindings/csharp/**/bin
+/bindings/csharp/**/obj
+/bindings/python/src/bareapk/bin
+.venv
+.pytest_cache
+.mypy_cache
+.ruff_cache
+uv.lock
