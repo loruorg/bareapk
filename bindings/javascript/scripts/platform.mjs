@@ -1,0 +1,34 @@
+// Prepares the npm packages that hold the program for one platform each.
+//   node platform.mjs <platform>-<arch> <file> <folder>   writes package.json and README.md of one such package
+//   node platform.mjs --main                              makes this package depend on all of them, before it is published
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const platforms = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
+const path = join(import.meta.dirname, "../package.json");
+const main = JSON.parse(readFileSync(path, "utf8"));
+const write = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+const [name, file, folder] = process.argv.slice(2);
+
+if (name === "--main") {
+  main.optionalDependencies = Object.fromEntries(platforms.map((platform) => [`@bareapk/${platform}`, main.version]));
+  write(path, main);
+} else {
+  if (!platforms.includes(name)) throw new Error(`no such platform: ${name}`);
+  const [os, cpu] = name.split("-");
+  const description = `The bareapk program for ${name}. The package \`bareapk\` installs it.`;
+  const { version, homepage, bugs, repository, license } = main;
+  write(join(folder, "package.json"), {
+    name: `@bareapk/${name}`,
+    version,
+    description,
+    homepage,
+    bugs,
+    repository,
+    license,
+    os: [os],
+    cpu: [cpu],
+    files: [file],
+  });
+  writeFileSync(join(folder, "README.md"), `# @bareapk/${name}\n\n${description}\n\nWebsite: [bareapk.com](https://bareapk.com)\n`);
+}

@@ -1,4 +1,8 @@
-# Architecture
+---
+title: Architecture
+description: How BareAPK runs an Android app without an emulator, and the decisions that its crates share.
+order: 20
+---
 
 BareAPK runs an Android app as a normal program of the host computer. It has no guest kernel, no virtual machine and no
 booted phone. One process holds a Dalvik bytecode runtime, the unchanged Android framework classes, and Rust code for

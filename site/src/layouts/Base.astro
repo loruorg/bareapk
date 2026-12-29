@@ -10,8 +10,10 @@ interface Props {
   title: string;
   description: string;
   schema?: Record<string, unknown>[];
+  /** A calm ground for long texts. */
+  reading?: boolean;
 }
-const { title, description, schema = [] } = Astro.props;
+const { title, description, schema = [], reading = false } = Astro.props;
 const canonical = new URL(Astro.url.pathname.replace(/\.html$/, "").replace(/\/index$/, "/"), site.url).href.replace(
   /(?<=.com\/.+)\/$/,
   "",
@@ -39,7 +41,7 @@ const graph = {
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" class:list={{ reading }}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -50,7 +52,7 @@ const graph = {
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="preload" href={displayFont} as="font" type="font/woff2" crossorigin />
     <link rel="preload" href={textFont} as="font" type="font/woff2" crossorigin />
-    <meta name="theme-color" content="#ffa9ba" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content={reading ? "#fff6f3" : "#ffa9ba"} media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#082a21" media="(prefers-color-scheme: dark)" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content={site.name} />
