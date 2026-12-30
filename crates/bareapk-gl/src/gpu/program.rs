@@ -225,7 +225,7 @@ impl CardProgram {
         };
         let device = &self.gpu.card.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let made = device.create_render_pipeline(&descriptor);
+        let made = one_at_a_time(|| device.create_render_pipeline(&descriptor));
         match super::start::wait_for(scope.pop()) {
             Some(e) => Err(format!("the card refuses a pipeline: {e}")),
             None => Ok((next_number(), made)),
@@ -245,7 +245,7 @@ impl CardProgram {
         let module = self.module(Stage::Compute, options)?;
         let device = &self.gpu.card.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let made = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let descriptor = wgpu::ComputePipelineDescriptor {
             label: None,
             layout: Some(&layouts.pipeline),
             module: &module,
@@ -255,7 +255,8 @@ impl CardProgram {
                 zero_initialize_workgroup_memory: false,
             },
             cache: None,
-        });
+        };
+        let made = one_at_a_time(|| device.create_compute_pipeline(&descriptor));
         let made = match super::start::wait_for(scope.pop()) {
             Some(e) => Err(format!("the card refuses a compute shader: {e}")),
             None => Ok((next_number(), made)),
@@ -263,6 +264,14 @@ impl CardProgram {
         self.compute.lock().insert(key, made.as_ref().ok().cloned());
         made
     }
+}
+
+/// Compiles without another thread that compiles. The compilers of some drivers never end when two devices of a process use
+/// them at the same moment.
+fn one_at_a_time<R>(compile: impl FnOnce() -> R) -> R {
+    static COMPILER: Mutex<()> = Mutex::new(());
+    let _guard = COMPILER.lock();
+    compile()
 }
 
 fn color_state(c: &Color) -> wgpu::ColorTargetState {

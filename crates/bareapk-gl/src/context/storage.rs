@@ -317,6 +317,23 @@ impl Context {
         Ok(())
     }
 
+    /// Binds an external texture.
+    pub fn bind_external(&mut self, name: u32) {
+        // Only a texture of another kind refuses, and then the program sees the error at its next draw.
+        let _ = self.bind_texture(crate::gl::TEXTURE_EXTERNAL_OES, name);
+    }
+
+    /// Binds an external texture and shows a picture in it. This makes the texture if the name is new.
+    pub fn show_external(
+        &mut self,
+        name: u32,
+        picture: Option<Arc<dyn device::Texture>>,
+    ) -> crate::api::Gl<()> {
+        self.bind_texture(crate::gl::TEXTURE_EXTERNAL_OES, name)?;
+        self.set_external(crate::gl::TEXTURE_EXTERNAL_OES, picture);
+        Ok(())
+    }
+
     /// Puts a picture from outside behind a texture: a frame of a video, or an image of EGL.
     pub fn set_external(&mut self, target: u32, picture: Option<Arc<dyn device::Texture>>) -> bool {
         let Ok(texture) = self.texture_at(target) else { return false };

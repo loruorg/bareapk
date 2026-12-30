@@ -1,0 +1,85 @@
+//! OpenGL ES for apps: the Java classes and the libraries for machine code over the crate `bareapk-gl`.
+//!
+//! Nothing here exists before an app calls its first function of EGL or OpenGL. Methods and library functions are found by
+//! their names at their first call.
+
+mod guest;
+mod java;
+mod texture;
+mod window;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+
+use bareapk_gl::api::Memory;
+use bareapk_gl::egl::Egl;
+use bareapk_native::user;
+use bareapk_os::fault;
+use bareapk_vm::{Global, Vm};
+use parking_lot::Mutex;
+
+pub(crate) use guest::{egl_function, gl_function};
+pub(crate) use java::find;
+pub(crate) use texture::Attached;
+
+/// OpenGL ES of a runtime.
+pub(crate) struct Gl {
+    pub egl: Egl,
+    vm: Weak<Vm>,
+    /// Buffers of Java that vertices are read from later, by the context, the function and the number of the attribute.
+    arrays: Mutex<HashMap<(u64, &'static str, u32), Global>>,
+    guest: guest::Tables,
+}
+
+/// The state, which the first call makes.
+pub(crate) fn of(vm: &Arc<Vm>) -> Arc<Gl> {
+    vm.extension_or(|| Gl {
+        egl: Egl::new(Box::new(|| bareapk_gl::gpu::open(None).map(|gpu| Arc::new(gpu) as _))),
+        vm: Arc::downgrade(vm),
+        arrays: Mutex::default(),
+        guest: guest::Tables::default(),
+    })
+}
+
+impl Gl {
+    /// Writes what the shaders and draws of the current context had to say into the log of the app.
+    fn log_notes(&self) {
+        let notes = self.egl.with_context(|c| c.take_notes()).unwrap_or_default();
+        if notes.is_empty() {
+            return;
+        }
+        if let Some(session) = self.vm.upgrade().and_then(|vm| crate::session::of(&vm)) {
+            notes.iter().for_each(|n| session.log_error("OpenGL", n));
+        }
+    }
+}
+
+/// Longer texts of shaders are no texts.
+const LONGEST_TEXT: usize = 1 << 24;
+
+/// Memory of the app as OpenGL sees it. Every address may be wrong.
+struct AppMemory {
+    /// Bytes of an address.
+    word: usize,
+}
+
+/// Memory for calls from Java.
+const JAVA_MEMORY: AppMemory = AppMemory { word: 8 };
+
+impl Memory for AppMemory {
+    fn read(&self, at: u64, len: usize) -> Option<&[u8]> {
+        user::input(at, len as u64).ok().filter(|b| b.len() == len)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Option<()> {
+        user::write_bytes(at, bytes).ok()
+    }
+
+    fn text(&self, at: u64) -> Option<Vec<u8>> {
+        fault::copy_text(user::host(at) as usize, LONGEST_TEXT).ok()
+    }
+
+    fn word(&self) -> usize {
+        self.word
+    }
+}

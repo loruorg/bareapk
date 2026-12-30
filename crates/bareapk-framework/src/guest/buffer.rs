@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bareapk_gfx::bitmap::ImageInfo;
 use bareapk_native::{Thread, user};
 use bareapk_vm::Peer;
 
@@ -97,6 +98,17 @@ fn to_java(g: &Guest, t: &mut Thread) -> Answer {
         Ok(java.local(java.env.new_object("android/hardware/HardwareBuffer", "(J)V", (peer.raw(),))?))
     });
     Ok(made.unwrap_or(0))
+}
+
+impl Guest {
+    /// Width, height and pixels of a buffer, for textures.
+    pub fn buffer_pixels(&self, name: u64) -> Option<(u32, u32, Vec<u8>)> {
+        let bitmap = self.buffers.get(name)?.0.bitmap.clone();
+        let info = ImageInfo::rgba(bitmap.width(), bitmap.height());
+        let plain = bitmap.converted(info)?;
+        let pixels = plain.read().bytes()[..plain.byte_count()].to_vec();
+        Some((info.width, info.height, pixels))
+    }
 }
 
 pub(super) fn register(library: Library) -> Library {

@@ -38,7 +38,7 @@ pub(super) fn to_picture(p: &Decoded, degrees: u32) -> Picture {
 
 /// A function that shows pictures on a surface, over its whole size.
 pub(super) fn show_on(target: Target, degrees: u32) -> Show {
-    Arc::new(move |p| target.present_scaled(to_picture(&p, degrees)))
+    Arc::new(move |p| target.present_scaled(&Arc::new(to_picture(&p, degrees))))
 }
 
 #[cfg(test)]

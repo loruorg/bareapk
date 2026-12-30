@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 
 use super::super::os::parcel;
 use crate::raw::{Words, nothing};
-use crate::screen::{self, Picture, Screen};
+use crate::screen::{self, Content, Picture, Screen};
 use crate::session::{Session, session};
 
 const FLAG_HIDDEN: i32 = 1;
@@ -35,7 +35,7 @@ pub(crate) struct Layer {
     id: i32,
     pub state: Mutex<LayerState>,
     parent: Mutex<Option<Arc<Layer>>>,
-    picture: Mutex<Option<Arc<Picture>>>,
+    content: Mutex<Option<Content>>,
     /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
     pub by_hand: Mutex<Option<Bitmap>>,
     /// Runs after each new picture, for a `SurfaceTexture`.
@@ -83,7 +83,7 @@ impl Layer {
             id,
             state: Mutex::new(state),
             parent: Mutex::default(),
-            picture: Mutex::default(),
+            content: Mutex::default(),
             by_hand: Mutex::default(),
             listener: Mutex::default(),
         };
@@ -98,20 +98,29 @@ impl Layer {
 
     /// The last picture that was drawn into the layer.
     pub fn picture(&self) -> Option<Arc<Picture>> {
-        self.picture.lock().clone()
+        self.content().map(|c| c.picture())
+    }
+
+    /// The same as [`picture`](Self::picture), without a copy from the graphics card.
+    pub fn content(&self) -> Option<Content> {
+        self.content.lock().clone()
     }
 
     /// Forgets the picture, as a window does when it is hidden.
     pub fn clear(&self) {
-        *self.picture.lock() = None;
+        *self.content.lock() = None;
     }
 }
 
 impl Target {
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Arc<Picture>) {
+        self.present_content(Content::Memory(picture));
+    }
+
+    pub fn present_content(&self, content: Content) {
         self.layer.state.lock().frames += 1;
-        *self.layer.picture.lock() = Some(picture);
+        *self.layer.content.lock() = Some(content);
         let listener = self.layer.listener.lock().clone();
         match listener {
             // The picture is not on the screen by itself.
@@ -126,14 +135,14 @@ impl Target {
     }
 
     /// Shows a picture of any size on the whole surface.
-    pub fn present_scaled(&self, picture: Picture) {
+    pub fn present_scaled(&self, picture: &Arc<Picture>) {
         let (width, height) = self.size();
         let picture = if (picture.width as i32, picture.height as i32) == (width, height) {
-            picture
+            picture.clone()
         } else {
-            scale(&picture, width.max(1) as u32, height.max(1) as u32)
+            Arc::new(scale(picture, width.max(1) as u32, height.max(1) as u32))
         };
-        self.present(Arc::new(picture));
+        self.present(picture);
     }
 
     pub fn size(&self) -> (i32, i32) {

@@ -13,4 +13,9 @@ pub trait EngineHost: Send + Sync {
 
     /// A new picture is ready. The view is valid only during the call.
     fn present(&self, frame: FrameView<'_>);
+
+    /// False when [`present`](Self::present) does nothing, so that no picture has to be put together for it.
+    fn takes_pictures(&self) -> bool {
+        true
+    }
 }

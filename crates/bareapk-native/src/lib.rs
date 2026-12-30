@@ -15,7 +15,7 @@ mod thread;
 pub mod user;
 mod x86;
 
-pub use abi::Abi;
+pub use abi::{Abi, Reader};
 pub use hostlib::HostLibrary;
 pub use jni::{Java, Jni, Setup};
 pub use objects::Objects;

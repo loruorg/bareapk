@@ -16,6 +16,7 @@ use super::bitmap::no_memory;
 use super::canvas::CanvasPeer;
 use super::paint::PaintRef;
 use super::peers::{MatrixPeer, matrix, read_rect, write_rect};
+use crate::gl::Attached;
 use crate::natives::view::surface::{Layer, Target, new_target};
 use crate::screen::Picture;
 
@@ -25,6 +26,8 @@ pub(crate) struct TexturePeer {
     released: AtomicBool,
     /// When the picture came that `updateTexImage` has taken last.
     time: AtomicU64,
+    /// The texture of OpenGL that shows the pictures.
+    attached: Mutex<Attached>,
 }
 
 const TEXTURE: &str = "android/graphics/SurfaceTexture";
@@ -36,13 +39,14 @@ pub(crate) fn texture_of(env: &Env, object: Ref) -> Result<Peer<TexturePeer>, Th
     Peer::from_raw(env, raw).ok_or_else(|| env.throw_state("the SurfaceTexture was released"))
 }
 
-fn init(env: &Env, this: Ref, _detached: bool, _name: i32, _single: bool, weak: Ref) -> Result<(), Thrown> {
+fn init(env: &Env, this: Ref, detached: bool, name: i32, _single: bool, weak: Ref) -> Result<(), Thrown> {
     let layer = Layer::new(env, 1, 1);
     let tell = callback(env, weak, |env, weak| {
         env.call_static(TEXTURE, "postEventFromNative", "(Ljava/lang/ref/WeakReference;)V", (weak,))
     });
     *layer.listener.lock() = Some(tell);
-    let peer = TexturePeer { layer, released: AtomicBool::new(false), time: AtomicU64::new(0) };
+    let attached = Mutex::new(Attached::new((!detached).then_some(name as u32)));
+    let peer = TexturePeer { layer, released: AtomicBool::new(false), time: AtomicU64::new(0), attached };
     env.set_field(this, FIELD, Peer::new(env, peer).raw())
 }
 
@@ -53,6 +57,9 @@ fn finalize(env: &Env, this: Ref) -> Result<(), Thrown> {
 
 fn update(env: &Env, this: Ref) -> Result<(), Thrown> {
     let texture = texture_of(env, this)?;
+    if !env.blocking(|| texture.attached.lock().update(env.vm(), &texture.layer)) {
+        return Err(env.throw_state("Unable to update texture contents (see logcat for details)"));
+    }
     texture.time.store(env.vm().os().monotonic_nanos() as u64, Ordering::Relaxed);
     Ok(())
 }
@@ -65,10 +72,19 @@ fn transform(env: &Env, _this: Ref, to: Ref) -> Result<(), Thrown> {
     Ok(())
 }
 
-/// Tells that OpenGL cannot read the texture yet.
-fn attach(env: &Env, _this: Ref, _name: i32) -> i32 {
-    env.vm().note_missing("android.graphics.SurfaceTexture.attachToGLContext");
-    -1
+/// The result of the native methods that Java turns into an exception.
+const NO_CONTEXT: i32 = -1;
+
+fn attach(env: &Env, this: Ref, name: i32) -> Result<i32, Thrown> {
+    let texture = texture_of(env, this)?;
+    let done = texture.attached.lock().attach(env.vm(), name as u32);
+    Ok(if done { 0 } else { NO_CONTEXT })
+}
+
+fn detach(env: &Env, this: Ref) -> Result<i32, Thrown> {
+    let texture = texture_of(env, this)?;
+    let done = env.blocking(|| texture.attached.lock().detach(env.vm()));
+    Ok(if done { 0 } else { NO_CONTEXT })
 }
 
 fn register_texture(reg: &mut Registry) {
@@ -82,9 +98,13 @@ fn register_texture(reg: &mut Registry) {
             Ok::<(), Thrown>(())
         })
         .method("nativeUpdateTexImage", "()V", update)
-        .method("nativeReleaseTexImage", "()V", |_: &Env, _: Ref| {})
+        .method("nativeReleaseTexImage", "()V", |env: &Env, this: Ref| {
+            let texture = texture_of(env, this)?;
+            env.blocking(|| texture.attached.lock().release(env.vm()));
+            Ok::<(), Thrown>(())
+        })
         .method("nativeAttachToGLContext", "(I)I", attach)
-        .method("nativeDetachFromGLContext", "()I", |_: &Env, _: Ref| 0)
+        .method("nativeDetachFromGLContext", "()I", detach)
         .method("nativeGetTransformMatrix", "([F)V", transform)
         .method("nativeGetTimestamp", "()J", |env: &Env, this: Ref| {
             Ok::<i64, Thrown>(texture_of(env, this)?.time.load(Ordering::Relaxed) as i64)

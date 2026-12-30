@@ -51,6 +51,10 @@ impl<W: Write + Send> EngineHost for ToController<W> {
             let _ = frames.write(frame);
         }
     }
+
+    fn takes_pictures(&self) -> bool {
+        self.frames.is_some()
+    }
 }
 
 /// Runs a session over two byte streams until the app ends, or the controller stops it or goes away.

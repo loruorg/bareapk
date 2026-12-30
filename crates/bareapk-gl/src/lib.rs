@@ -13,7 +13,7 @@ pub mod device;
 pub mod egl;
 mod es1;
 #[allow(non_upper_case_globals)] // The names are those of OpenGL.
-mod gl;
+pub mod gl;
 pub mod glsl;
 pub mod gpu;
 pub mod limits;

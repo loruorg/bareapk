@@ -3,10 +3,12 @@
 use std::sync::Arc;
 
 use super::constants as egl;
-use super::{Done, Egl};
+use super::{Done, Egl, Frame};
 use crate::context::Context;
-use crate::device::{Description, Fence, Kind, Region, Texture};
-use crate::pixels::format::Format;
+use crate::device::{
+    Attachment, Blit, Clear, Description, Fence, Kind, Rect, Region, Target, Texture, next_target_number,
+};
+use crate::pixels::format::{Base, Format};
 
 pub(super) enum Sync {
     /// Work of the card.
@@ -57,6 +59,66 @@ impl Egl {
         let picture = self.device()?.texture(description).map_err(|_| egl::BAD_ALLOC)?;
         picture.write(Region { level: 0, at: [0; 3], size: [width, height, 1] }, pixels);
         Ok(picture)
+    }
+
+    /// The same in the memory of an older picture, if it has the right size and nobody else shows it.
+    pub fn renewed_picture(
+        &self,
+        old: Option<Arc<dyn Texture>>,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Done<Arc<dyn Texture>> {
+        let fits = |t: &Arc<dyn Texture>| {
+            let d = t.description();
+            (d.width, d.height) == (width, height)
+        };
+        match old.filter(fits) {
+            Some(old) => {
+                old.write(Region { level: 0, at: [0; 3], size: [width, height, 1] }, pixels);
+                Ok(old)
+            }
+            None => self.picture_from_pixels(width, height, pixels),
+        }
+    }
+
+    /// A copy of a frame whose first row is the highest one, as in all other pictures of the system.
+    pub fn upright(&self, frame: &Frame) -> Done<Arc<dyn Texture>> {
+        let device = self.device()?;
+        let (width, height) = (frame.width, frame.height);
+        let description = frame.picture.description().clone();
+        let to = device.texture(description).map_err(|_| egl::BAD_ALLOC)?;
+        let base = if frame.opaque { Base::Rgb } else { Base::Rgba };
+        let target = |texture: &Arc<dyn Texture>| Target {
+            colors: vec![Some(Attachment { texture: texture.clone(), level: 0, layer: 0, layers: 1, base })],
+            width,
+            height,
+            samples: 1,
+            number: next_target_number(),
+            ..Target::default()
+        };
+        let (from, place) = (target(&frame.picture), target(&to));
+        let whole = [0, 0, width as i32, height as i32];
+        let scissor = Rect::new(0, 0, whole[2], whole[3]);
+        if frame.opaque {
+            // The copy leaves alpha as it is.
+            let mut clear = Clear { area: scissor, ..Clear::default() };
+            clear.colors[0] = Some(([0, 0, 0, 1.0f32.to_bits()], 15));
+            device.clear(&place, &clear);
+        }
+        device.blit(&Blit {
+            from: &from,
+            color: 0,
+            to: &place,
+            source: whole,
+            place: [0, whole[3], whole[2], 0],
+            scissor,
+            colors: 1,
+            depth: false,
+            stencil: false,
+            smooth: false,
+        });
+        Ok(to)
     }
 
     pub fn destroy_image(&self, display: u64, image: u64) -> Done<()> {

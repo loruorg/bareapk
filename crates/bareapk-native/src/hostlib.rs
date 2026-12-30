@@ -39,16 +39,26 @@ const HOSTED: [&str; 16] = [
 /// Libraries of the platform that can run as they are, if everything that they want is there.
 const KEPT: [&str; 5] = ["libicuuc.so", "libicui18n.so", "libicu.so", "libandroidicu.so", "liblog.so"];
 
+/// Code for all names of a library that have none of their own. It gets the place of the name among them, and the name.
+/// The result is false when it does not know the name either.
+type Rest = Box<dyn Fn(&mut Thread, usize, &str) -> Result<bool, Exit> + Send + Sync>;
+
 /// Functions of the host for one library of the platform.
 pub struct HostLibrary {
     name: String,
+    parts: Parts,
+}
+
+#[derive(Default)]
+struct Parts {
     functions: BTreeMap<String, HostFunction>,
+    rest: Option<Rest>,
 }
 
 impl HostLibrary {
     /// `name` is that of the file, such as `libEGL.so`.
     pub fn new(name: &str) -> HostLibrary {
-        HostLibrary { name: name.to_owned(), functions: BTreeMap::new() }
+        HostLibrary { name: name.to_owned(), parts: Parts::default() }
     }
 
     /// Adds a function. It takes its arguments from the thread, with [`Thread::argument`] and [`Thread::float_argument`], and
@@ -58,7 +68,19 @@ impl HostLibrary {
         name: &str,
         f: impl Fn(&mut Thread) -> Result<(), Exit> + Send + Sync + 'static,
     ) -> HostLibrary {
-        self.functions.insert(name.to_owned(), Box::new(f));
+        self.parts.functions.insert(name.to_owned(), Box::new(f));
+        self
+    }
+
+    /// Adds code for all names of the original library that get no function of their own. It gets the place of the name among
+    /// them, which stays the same, and the name. When it returns false, the function is reported as missing.
+    ///
+    /// Use this for a large library: a function costs nothing before its first call.
+    pub fn rest(
+        mut self,
+        f: impl Fn(&mut Thread, usize, &str) -> Result<bool, Exit> + Send + Sync + 'static,
+    ) -> HostLibrary {
+        self.parts.rest = Some(Box::new(f));
         self
     }
 }
@@ -106,8 +128,7 @@ impl Process {
     /// Puts the libraries of the host into the file system of the guest. Everything that `given` lacks is reported when it is
     /// called. This must happen before the guest loads one of them.
     pub fn add_libraries(&self, given: Vec<HostLibrary>) -> Result<(), NativeError> {
-        let mut given: HashMap<String, BTreeMap<String, HostFunction>> =
-            given.into_iter().map(|l| (l.name, l.functions)).collect();
+        let mut given: HashMap<String, Parts> = given.into_iter().map(|l| (l.name, l.parts)).collect();
         // Names that a library which stays wants from one that does not exist here.
         let mut orphans: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for name in KEPT {
@@ -129,20 +150,20 @@ impl Process {
             }
         }
         for name in HOSTED {
-            let functions = given.remove(name).unwrap_or_default();
+            let parts = given.remove(name).unwrap_or_default();
             let original = self.exports(name)?;
-            if original.is_none() && functions.is_empty() {
+            if original.is_none() && parts.functions.is_empty() {
                 continue;
             }
-            self.add_library(name, functions, original.unwrap_or_default())?;
+            self.add_library(name, parts, original.unwrap_or_default())?;
         }
-        for (name, functions) in given {
-            self.add_library(&name, functions, Exports::default())?;
+        for (name, parts) in given {
+            self.add_library(&name, parts, Exports::default())?;
         }
         for (name, mut wanted) in orphans {
             wanted.sort();
             wanted.dedup();
-            self.add_library(&name, BTreeMap::new(), Exports { functions: wanted, ..Exports::default() })?;
+            self.add_library(&name, Parts::default(), Exports { functions: wanted, ..Exports::default() })?;
         }
         Ok(())
     }
@@ -167,7 +188,7 @@ impl Process {
             Ok(())
         });
         let functions = BTreeMap::from([("netdClientInitDnsOpenProxy".to_owned(), start)]);
-        self.add_library("libnetd_client.so", functions, Exports::default())
+        self.add_library("libnetd_client.so", Parts { functions, rest: None }, Exports::default())
     }
 
     /// The names of a library in the image.
@@ -183,23 +204,25 @@ impl Process {
         exports::read(&bytes[..n]).map(Some).map_err(bad)
     }
 
-    fn add_library(
-        &self,
-        name: &str,
-        functions: BTreeMap<String, HostFunction>,
-        original: Exports,
-    ) -> Result<(), NativeError> {
+    fn add_library(&self, name: &str, parts: Parts, original: Exports) -> Result<(), NativeError> {
+        let Parts { functions, rest } = parts;
         let abi = self.abi();
         let mut b = Builder::new(abi.machine());
         b.soname = Some(name.to_owned());
         b.needed = vec!["libc.so".to_owned()];
-        let missing: Vec<String> =
+        let others: Vec<String> =
             original.functions.into_iter().filter(|f| !functions.contains_key(f)).collect();
-        let names = Arc::new(missing);
+        let names = Arc::new(others);
         let library = name.to_owned();
         let known = names.clone();
         let report = self.add_function(Box::new(move |t| {
-            let f = known.get(index(t)).map_or("?", String::as_str);
+            let at = index(t);
+            let f = known.get(at).map_or("?", String::as_str);
+            if let Some(rest) = &rest
+                && rest(t, at, f)?
+            {
+                return Ok(());
+            }
             t.process().note_missing(format!("{library}: {f}"));
             t.give(0);
             Ok(())
@@ -242,6 +265,11 @@ impl Process {
 
 /// Arguments and results of functions of the host.
 impl Thread {
+    /// All arguments in their order, for functions whose numbers with and without a point follow each other.
+    pub fn arguments(&self) -> Reader {
+        Reader::direct(self.abi(), &self.cpu, 0)
+    }
+
     /// An argument that is an integer or an address. `i` counts these only.
     pub fn argument(&self, i: usize) -> u64 {
         match self.abi().arguments().get(i) {

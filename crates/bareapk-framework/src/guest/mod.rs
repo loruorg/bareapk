@@ -12,7 +12,7 @@ mod input;
 mod looper;
 mod misc;
 mod vulkan;
-mod window;
+pub(crate) mod window;
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
@@ -118,7 +118,12 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let native_window = buffer::register(window::register(library("libnativewindow.so")));
     let graphics = graphics::register(library("libjnigraphics.so"));
     let vulkan = vulkan::register(library("libvulkan.so"));
-    vec![android.library, native_window.library, graphics.library, vulkan.library]
+    let egl = HostLibrary::new("libEGL.so").rest(crate::gl::egl_function(vm));
+    let gl = ["libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so"];
+    let gl = gl.map(|name| HostLibrary::new(name).rest(crate::gl::gl_function(vm)));
+    let mut all = vec![android.library, native_window.library, graphics.library, vulkan.library, egl];
+    all.extend(gl);
+    all
 }
 
 /// `-1` as C code has it.

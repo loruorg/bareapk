@@ -31,6 +31,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 pub use framebuffer::Framebuffer;
+pub use state::Store;
 pub use texture::Texture;
 
 use self::buffer::BufferObject;
@@ -150,6 +151,11 @@ impl Context {
     /// Texts for the log that nobody has read.
     pub fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
+    }
+
+    /// Says how pixels that come from the app lie in memory, and returns what was set before.
+    pub fn replace_unpack(&mut self, store: Store) -> Store {
+        std::mem::replace(&mut self.state.unpack, store)
     }
 
     /// The first call for a surface sets the viewport to its size.

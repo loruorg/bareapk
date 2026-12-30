@@ -304,7 +304,7 @@ impl Context {
         Ok(self.textures.texture(self.textures.active, place).clone())
     }
 
-    pub(crate) fn delete_textures(&mut self, names: &[u32]) {
+    pub fn delete_textures(&mut self, names: &[u32]) {
         for name in names {
             let Some(object) = self.shared.textures.lock().remove(*name) else { continue };
             self.textures.units.iter_mut().flatten().for_each(|b| b.drop_name(*name));

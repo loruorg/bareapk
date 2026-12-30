@@ -16,6 +16,7 @@ categories = ["emulators"]
 bareapk-apk.workspace = true
 bareapk-control.workspace = true
 bareapk-gfx.workspace = true
+bareapk-gl.workspace = true
 bareapk-jit.workspace = true
 bareapk-media.workspace = true
 bareapk-native.workspace = true
