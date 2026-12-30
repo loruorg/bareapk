@@ -1,0 +1,67 @@
+# A home screen with words in place of icons.
+apk com.geecee.escapelauncher_2.apk
+sha256 b697cd91ef7cd212a895d0ae3b295d7f32e8f74fd8aa0f48b29b06d2875cecef
+
+> start
+> tap text=Continue
+> wait_for text~=Most people
+> tap text=Continue
+> wait_for text~=favourite
+> tap text=Files
+> tap text=Continue
+> wait {"ms":500}
+> tap text=Continue
+> wait {"ms":500}
+> tap text=Continue
+> wait_for text~=Swipe for all apps
+> wait_for text=Files
+> picture home
+# Back does nothing on a home screen.
+> press_key back
+> press_key back
+> wait_for text=Files
+> swipe_left class=View
+> wait_for text=All Apps
+> tap text=Search
+> type_text {"selector":"class=EditText","text":"zz"}
+> gone text=Files
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"fi"}
+> tap text=Files
+> wait_for text=Internal storage
+# The app goes to its first page when it comes back.
+> press_key back
+> wait_for text~=Swipe for all apps
+> long_press text=Files
+> wait {"ms":500}
+> picture options
+> press_key back
+> press_key home
+> wait {"ms":500}
+> picture again
+> long_press text~=Swipe
+> wait_for text=Settings
+> tap text=Theme
+> wait {"ms":500}
+> picture themes
+> press_key back
+> stop
+> start
+> wait {"ms":1000}
+> picture again
+
+> rotate landscape
+> wait {"ms":800}
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait {"ms":800}
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait {"ms":800}
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait {"ms":800}
+> picture large
+> resize {"width":1080,"height":2400,"density":420}

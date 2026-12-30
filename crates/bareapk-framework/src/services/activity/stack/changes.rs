@@ -13,6 +13,14 @@ use crate::services::{display, window};
 /// `Configuration.diff` counts from this version of the resources. Such changes never make an activity again.
 const ASSETS_CHANGED: i32 = i32::MIN;
 
+/// What an activity has to hear about changes of the device.
+#[derive(Default)]
+pub(super) struct Missed {
+    pub items: Vec<Ref>,
+    /// The activity is destroyed and made again.
+    pub makes_again: bool,
+}
+
 impl Stack {
     /// Changes the device and tells everybody.
     pub fn change_device(&self, env: &Env, change: impl FnOnce(&mut DeviceState)) -> Result<(), Thrown> {
@@ -42,17 +50,20 @@ impl Stack {
             (shown, hidden)
         };
         for id in shown {
-            let items = self.missed_changes(env, id)?;
-            if !items.is_empty() {
-                let resumed = self.with(id, |r| r.state) == Some(State::Resumed);
-                let state = if resumed {
-                    self.resume_item(env)?
-                } else {
-                    // It is seen below another one, and stays so.
-                    Item::new(env, "PauseActivityItem")?.set("mDontReport", true).object
-                };
-                self.send(env, id, &items, Some(state))?;
+            let missed = self.missed_changes(env, id)?;
+            if missed.items.is_empty() {
+                continue;
             }
+            // Only an activity that is made again has to get back into its state.
+            let state = if !missed.makes_again {
+                None
+            } else if self.with(id, |r| r.state) == Some(State::Resumed) {
+                Some(self.resume_item(env)?)
+            } else {
+                // It is seen below another one, and stays so.
+                Some(Item::new(env, "PauseActivityItem")?.set("mDontReport", true).object)
+            };
+            self.send(env, id, &missed.items, state)?;
         }
         if let Some(windows) = window::windows_of(env.vm()) {
             windows.device_changed(env, &hidden)?;
@@ -75,30 +86,29 @@ impl Stack {
             stopped.map(|r| (r.state = State::Paused, r.id).1).collect()
         };
         for id in seen {
-            let items = self.missed_changes(env, id)?;
+            let missed = self.missed_changes(env, id)?;
             let start = Item::new(env, "StartActivityItem")?;
-            self.send(env, id, &items, Some(start.object))?;
+            self.send(env, id, &missed.items, Some(start.object))?;
         }
         Ok(())
     }
 
     /// What an activity has to hear about changes since it was last told.
-    pub(super) fn missed_changes(&self, env: &Env, id: u64) -> Result<Vec<Ref>, Thrown> {
+    pub(super) fn missed_changes(&self, env: &Env, id: u64) -> Result<Missed, Thrown> {
         let missed = self.with(id, |r| (std::mem::take(&mut r.changes), r.info.clone()));
         let Some((changes, info)) = missed.filter(|(changes, _)| *changes != 0) else {
-            return Ok(Vec::new());
+            return Ok(Missed::default());
         };
         let takes: i32 = env.call(info.get(env), "getRealConfigChanged", "()I", ())?;
         let overrides = self.session.device.overrides(env)?;
         if changes & !takes == 0 {
             let item = Item::new(env, "ActivityConfigurationChangeItem")?.set("mConfiguration", overrides);
-            return Ok(vec![item.object]);
+            return Ok(Missed { items: vec![item.object], makes_again: false });
         }
-        if let (Some(windows), Some(token)) =
-            (window::windows_of(env.vm()), self.with(id, |r| r.token.clone()))
-        {
-            windows.hold(env, token.get(env));
-        }
+        let token = self.with(id, |r| r.token.clone());
+        let has_window = window::windows_of(env.vm())
+            .zip(token)
+            .is_some_and(|(windows, token)| windows.hold(env, token.get(env)));
         let config = self.session.device.configuration(env)?;
         let text = "(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)V";
         let merged = env.new_object("android/util/MergedConfiguration", text, (config, overrides))?;
@@ -107,9 +117,9 @@ impl Stack {
             .set("mConfigChanges", changes)
             .set("mConfig", merged)
             .set("mPendingResults", results.unwrap_or_default())
-            // The old window stays until the new one has drawn.
-            .set("mPreserveWindow", true);
-        Ok(vec![item.object])
+            // The old window stays until the new one has drawn. An activity that has none yet must add its own.
+            .set("mPreserveWindow", has_window);
+        Ok(Missed { items: vec![item.object], makes_again: true })
     }
 
     /// Holds the device as the top activity wants it.

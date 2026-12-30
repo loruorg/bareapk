@@ -1,7 +1,6 @@
 //! `IDevicePolicyManager`: apps that a person has made an administrator of the device. The device has no lock and no other app,
 //! so what an administrator can do is to erase the data.
 
-use bareapk_control::ExitReason;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
@@ -81,11 +80,8 @@ impl Policy {
             return Err(env.throw("java/lang/SecurityException", text));
         }
         let own = session(env);
-        let folder = own.app.data_dir();
-        // The app must not write again what is deleted.
-        own.end(ExitReason::Stopped);
         // What a program of the host still holds open goes with the profile.
-        let _ = crate::files::remove_all(env.vm().os(), &folder);
+        env.blocking(|| _ = own.erase(env.vm()));
         Ok(())
     }
 }

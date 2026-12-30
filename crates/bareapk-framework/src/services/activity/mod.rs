@@ -209,6 +209,7 @@ impl ActivityManager {
         services(env).bind(env, intent, mime.as_deref(), connection, flags)
     }
 
+    #[allow(clippy::too_many_arguments)] // The interface has them.
     fn set_foreground(
         &self,
         env: &Env,
@@ -311,6 +312,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("checkPermission", M::check_permission)
         // All addresses that an app can name are its own or were chosen by a person.
         .method("checkUriPermission", |_: &M, _: &Env| GRANTED)
+        .method("grantUriPermission", |_: &M, _: &Env| {})
+        .method("revokeUriPermission", |_: &M, _: &Env| {})
         .method("handleApplicationCrash", M::crash)
         .method("handleApplicationWtf", |_: &M, _: &Env| false)
         .method("getMyMemoryState", M::memory_state)

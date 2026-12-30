@@ -1,0 +1,101 @@
+# Encrypts texts and files with a key.
+apk com.encrypt.bwt_10.apk
+sha256 fa4b9b2ef2a0460c9dfd58af8f387ef4934cb0c91d5446993c97a21a6c67291b
+
+file secret.txt
+| The treasure is under the oak.
+> start
+> type_text {"selector":"id=secretKeyInput","text":"secret"}
+> type_text {"selector":"id=plainTextInput","text":"Hello Zoë"}
+> tap text=ENCRYPT
+> find id=encryptedTextOutput
+~ "text":"Encrypted text"
+> picture encrypted
+
+# A text that another device has made with the same key.
+> scroll_to id=encryptedTextInput
+> type_text {"selector":"id=encryptedTextInput","text":"rbBEhn0FxlbrL6SP5u2dsqQh9/KH1762cDFFd+Pc8oC7DV0Lseob8wuHftVmEROSmNPag3Wu"}
+> tap text=DECRYPT
+> scroll_to id=decryptedTextOutput
+> find id=decryptedTextOutput
+< Hello Zoë
+> picture decrypted
+
+# The list of keys is behind a number.
+> scroll_to id=manageKeysButton
+> tap id=manageKeysButton
+> wait_for text=Configurar PIN
+> type_text {"selector":"class=EditText & hint~=PIN","text":"4711"}
+> tap text=GUARDAR
+> tap text=ADD KEY
+> type_text {"selector":"id=editNickname","text":"Garden"}
+> type_text {"selector":"id=editSecret","text":"Rose-77"}
+> tap text=SAVE
+> wait_for text=Garden
+> tap text=GENERATE RANDOM KEY
+> type_text {"selector":"text~=Nickname for this key","text":"Meadow"}
+> tap text=OK
+> wait_for text=Meadow
+# The app looks for a key among those that were there when the screen opened.
+> long_press text=Garden
+! "text":"Error: clave no encontrada"
+> press_key back
+> tap id=manageKeysButton
+> type_text {"selector":"class=EditText & hint~=PIN","text":"4711"}
+> tap text=OK
+> long_press text=Garden
+> tap text=Export Key as QR
+> wait_for text~=Garden
+> picture code
+> press_key back
+> press_key back
+> scroll_to id=selectKeyButton
+> tap id=selectKeyButton
+> wait_for text=Choose a key
+> tap text=Garden
+
+# A file, there and back.
+> scroll_to id=buttonFileEncryption
+> tap id=buttonFileEncryption
+> tap id=buttonPickFile
+> tap text=Computer/
+> tap text=secret.txt
+> wait_for text~=secret.txt
+> tap id=buttonPickKey
+> tap text=Garden
+> tap id=buttonPickOutputDir
+> tap text=Computer/
+> tap text=USE THIS FOLDER
+> tap id=buttonProcess
+> wait_for text~=Success
+> picture file
+> shell rm /sdcard/Computer/secret.txt
+> tap id=radioDecrypt
+> tap id=buttonPickFile
+> tap text=Computer/
+> tap text=secret.txt.encrypted
+> wait_for text~=secret.txt.encrypted
+> tap id=buttonProcess
+> picture back
+> wait_for text~=secret.txt.bin
+> read_file secret.txt.bin
+< The treasure is under the oak.
+> press_key back
+> stop
+> start
+> wait_for text=Secret Key
+
+> rotate landscape
+> wait_for id=secretKeyLabel
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for id=secretKeyLabel
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for id=secretKeyLabel
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for id=secretKeyLabel
+> picture large

@@ -32,6 +32,8 @@ type Named = Mutex<Vec<(String, Arc<Global>)>>;
 #[derive(Default)]
 pub(crate) struct Notifications {
     posted: Mutex<Vec<Posted>>,
+    /// IDs of services in the foreground.
+    held: Mutex<Vec<i32>>,
     /// `NotificationChannel` objects and their groups, by ID.
     channels: Named,
     groups: Named,
@@ -43,6 +45,40 @@ struct Slot(OnceLock<Arc<Notifications>>);
 /// The notifications, if the app has used any.
 pub(crate) fn of(vm: &Vm) -> Option<Arc<Notifications>> {
     vm.extension::<Slot>().0.get().cloned()
+}
+
+fn get_or_make(vm: &Vm) -> Arc<Notifications> {
+    vm.extension::<Slot>().0.get_or_init(Arc::default).clone()
+}
+
+/// Shows the notification of a service in the foreground. The app cannot remove it while the service holds it.
+pub(crate) fn hold(env: &Env, id: i32, object: Ref) -> Result<(), Thrown> {
+    let all = get_or_make(env.vm());
+    all.held.lock().push(id);
+    all.post(env, &crate::session::session(env), None, id, object)
+}
+
+/// A service gives its notification up. It goes, or it stays as one of the app.
+pub(crate) fn let_go(env: &Env, id: i32, removes: bool) -> Result<(), Thrown> {
+    let Some(all) = of(env.vm()) else { return Ok(()) };
+    let is_held = {
+        let mut held = all.held.lock();
+        if let Some(at) = held.iter().position(|h| *h == id) {
+            held.remove(at);
+        }
+        held.contains(&id)
+    };
+    if is_held {
+        // Another service has it too.
+        return Ok(());
+    }
+    if removes {
+        all.cancel(env, &crate::session::session(env), |p| p.id == id && p.tag.is_none());
+    } else if let Some(object) = all.object(id, None) {
+        let flags: i32 = env.field(object.get(env), "flags")?;
+        env.set_field(object.get(env), "flags", flags & !FOREGROUND_SERVICE)?;
+    }
+    Ok(())
 }
 
 /// Hears of each change of the list.
@@ -134,25 +170,6 @@ pub(crate) fn dismiss(env: &Env, id: i32, tag: Option<&str>) -> Result<bool, Thr
     Ok(true)
 }
 
-/// Shows the notification of a service that is in front.
-pub(crate) fn show_service(env: &Env, id: i32, object: Ref) -> Result<(), Thrown> {
-    let all = env.vm().extension::<Slot>().0.get_or_init(Arc::default).clone();
-    all.post(env, &crate::session::session(env), None, id, object, FOREGROUND_SERVICE)
-}
-
-/// The service is not in front any more. Its notification goes, or stays like any other.
-pub(crate) fn end_service(env: &Env, id: i32, remove: bool) -> Result<(), Thrown> {
-    let Some(all) = of(env.vm()) else { return Ok(()) };
-    if remove {
-        all.cancel(env, &crate::session::session(env), |p| p.id == id && p.tag.is_none());
-    } else if let Some(object) = all.object(id, None) {
-        let object = object.get(env);
-        let flags = env.field::<i32>(object, "flags")?;
-        env.set_field(object, "flags", flags & !FOREGROUND_SERVICE)?;
-    }
-    Ok(())
-}
-
 type N = Arc<Notifications>;
 
 fn is_allowed(session: &Session) -> bool {
@@ -192,14 +209,16 @@ impl Notifications {
         tag: Option<String>,
         id: i32,
         object: Ref,
-        flags: i32,
     ) -> Result<(), Thrown> {
         // The buttons of a player need no permission.
         if !is_allowed(session) && !env.call::<bool>(object, "isMediaNotification", "()Z", ())? {
             return Ok(());
         }
         let object: Ref = env.call(object, "clone", "()Landroid/app/Notification;", ())?;
-        env.set_field(object, "flags", env.field::<i32>(object, "flags")? | flags)?;
+        if tag.is_none() && self.held.lock().contains(&id) {
+            let flags: i32 = env.field(object, "flags")?;
+            env.set_field(object, "flags", flags | FOREGROUND_SERVICE | ONGOING)?;
+        }
         let time =
             env.vm().os().clock_gettime(bareapk_os::abi::CLOCK_REALTIME).unwrap_or_default() / 1_000_000;
         let new = Posted { id, tag, object: Arc::new(env.global(object)), time };
@@ -222,6 +241,12 @@ impl Notifications {
         if gone {
             self.changed(env, session);
         }
+    }
+
+    /// What the app removes. It cannot remove that of a service in the foreground.
+    fn cancel_own(&self, env: &Env, session: &Session, which: impl Fn(&Posted) -> bool) {
+        let held = self.held.lock().clone();
+        self.cancel(env, session, |p| which(p) && !(p.tag.is_none() && held.contains(&p.id)));
     }
 
     /// Adds channels. Those that exist keep the choices of the person who uses the device, and get only a new name.
@@ -318,23 +343,23 @@ struct Manager {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = Manager;
-    let all = env.vm().extension::<Slot>().0.get_or_init(Arc::default).clone();
+    let all = get_or_make(env.vm());
     fn quiet(_: &M, _: &Env) {}
     context
         .service(M { all, session: context.session.clone() })
         .method(
             "enqueueNotificationWithTag",
             |m: &M, env: &Env, _: Ref, _: Ref, tag: Option<String>, id: i32, object: Ref| {
-                m.all.post(env, &m.session, tag, id, object, 0)
+                m.all.post(env, &m.session, tag, id, object)
             },
         )
         .method(
             "cancelNotificationWithTag",
             |m: &M, env: &Env, _: Ref, _: Ref, tag: Option<String>, id: i32| {
-                m.all.cancel(env, &m.session, |p| p.id == id && p.tag == tag);
+                m.all.cancel_own(env, &m.session, |p| p.id == id && p.tag == tag);
             },
         )
-        .method("cancelAllNotifications", |m: &M, env: &Env| m.all.cancel(env, &m.session, |_| true))
+        .method("cancelAllNotifications", |m: &M, env: &Env| m.all.cancel_own(env, &m.session, |_| true))
         .method("getActiveNotifications", |m: &M, env: &Env| m.all.active(env, &m.session))
         .method("getActiveNotificationsWithAttribution", |m: &M, env: &Env| m.all.active(env, &m.session))
         .method("getAppActiveNotifications", |m: &M, env: &Env| {
