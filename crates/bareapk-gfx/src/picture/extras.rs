@@ -69,11 +69,6 @@ impl Orientation {
         self.0 <= 1
     }
 
-    /// Degrees to the right that turn a picture upright.
-    pub fn degrees(self) -> u16 {
-        u16::from(self.turns().0) * 90
-    }
-
     /// Width and height change places.
     pub fn swaps(self) -> bool {
         self.0 >= 5
@@ -125,73 +120,23 @@ impl Orientation {
         if super::isobmff::detect(bytes).is_some() {
             return super::isobmff::Container::open(bytes).map(|c| c.orientation()).unwrap_or_default();
         }
-        let found = if bytes.starts_with(&[0xff, 0xd8]) {
-            jpeg_exif(bytes)
-        } else if bytes.starts_with(b"RIFF") {
-            webp_exif(bytes)
-        } else {
-            None
-        };
-        found.and_then(orientation_of).unwrap_or_default()
+        super::exif::orientation(bytes).unwrap_or_default()
     }
-}
 
-fn jpeg_exif(bytes: &[u8]) -> Option<&[u8]> {
-    let mut rest = &bytes[2..];
-    loop {
-        let [mark, kind, high, low] = *rest.first_chunk::<4>()?;
-        if mark != 0xff || kind == 0xda {
-            return None;
-        }
-        if kind == 0xff {
-            rest = &rest[1..];
-            continue;
-        }
-        let len = usize::from(u16::from_be_bytes([high, low]));
-        let content = rest.get(4..len + 2)?;
-        if kind == 0xe1
-            && let Some(tiff) = content.strip_prefix(b"Exif\0\0")
-        {
-            return Some(tiff);
-        }
-        rest = &rest[len + 2..];
+    /// The number that EXIF data has for it.
+    pub(super) fn from_number(number: u16) -> Option<Orientation> {
+        (1..=8).contains(&number).then_some(Orientation(number as u8))
     }
-}
 
-fn webp_exif(bytes: &[u8]) -> Option<&[u8]> {
-    let mut rest = bytes.get(12..)?;
-    loop {
-        let kind = rest.get(..4)?;
-        let len = u32::from_le_bytes(rest.get(4..8)?.try_into().ok()?) as usize;
-        let content = rest.get(8..8usize.checked_add(len)?)?;
-        if kind == b"EXIF" {
-            return Some(content.strip_prefix(b"Exif\0\0").unwrap_or(content));
+    /// Degrees to the right that Android gives for a photo. It does not say when one is mirrored.
+    pub fn degrees(self) -> u32 {
+        match self.0 {
+            3 | 4 => 180,
+            5 | 6 => 90,
+            7 | 8 => 270,
+            _ => 0,
         }
-        rest = rest.get(8 + len + len % 2..)?;
     }
-}
-
-/// The tag for the orientation in the first directory.
-fn orientation_of(tiff: &[u8]) -> Option<Orientation> {
-    const TAG: u16 = 0x0112;
-    let little = match tiff.get(..2)? {
-        b"II" => true,
-        b"MM" => false,
-        _ => return None,
-    };
-    let short = |at: usize| {
-        let b = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
-        Some(if little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
-    };
-    let long = |at: usize| {
-        let (a, b) = (u32::from(short(at)?), u32::from(short(at + 2)?));
-        Some(if little { a | b << 16 } else { a << 16 | b })
-    };
-    let directory = long(4)? as usize;
-    let count = usize::from(short(directory)?);
-    let entry = (0..count).map(|i| directory + 2 + i * 12).find(|at| short(*at) == Some(TAG))?;
-    let value = short(entry + 8)?;
-    (1..=8).contains(&value).then_some(Orientation(value as u8))
 }
 
 #[cfg(test)]
@@ -202,14 +147,15 @@ mod tests {
     #[test]
     fn reads_the_orientation() {
         let mut tiff = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0".to_vec();
-        assert_eq!(orientation_of(&tiff), Some(Orientation(6)));
         let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xe1, 0, (tiff.len() + 8) as u8];
         jpeg.extend(b"Exif\0\0");
         jpeg.extend(&tiff);
-        assert_eq!(Orientation::read(&jpeg), Orientation(6));
+        assert_eq!((Orientation::read(&jpeg), Orientation(6).degrees()), (Orientation(6), 90));
         assert!(Orientation::read(&jpeg[..20]).is_upright());
         tiff[19] = 9;
-        assert_eq!(orientation_of(&tiff), None);
+        jpeg.truncate(jpeg.len() - tiff.len());
+        jpeg.extend(&tiff);
+        assert_eq!(Orientation::read(&jpeg), Orientation::default());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use bareapk_sql::Value;
 
 use super::super::documents::STORAGE;
+use super::java_hash;
 
 /// What a table takes.
 #[derive(Clone, Copy, Debug)]
@@ -74,11 +75,6 @@ impl Rules {
     }
 }
 
-/// `String.hashCode`, from which the number of a folder is made.
-pub(super) fn java_hash(text: &str) -> i64 {
-    i64::from(text.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c))))
-}
-
 /// The columns that say where a file lies.
 pub(super) fn columns(path: &str) -> Vec<(&'static str, Value)> {
     let (folder, name) = path.rsplit_once('/').unwrap_or_default();
@@ -99,12 +95,6 @@ pub(super) fn columns(path: &str) -> Vec<(&'static str, Value)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn numbers_folders_as_java_does() {
-        assert_eq!(java_hash("/storage/emulated/0/dcim/camera"), -1_739_773_001);
-        assert_eq!(java_hash(""), 0);
-    }
 
     #[test]
     fn tables_have_folders() {

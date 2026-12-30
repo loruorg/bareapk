@@ -1,7 +1,9 @@
 //! The tables behind `MediaStore`, with the columns that apps can ask for.
 
 /// `MediaStore.getVersion`. Apps read everything again when it changes.
-pub(super) const VERSION: &str = "1400:1";
+pub(super) const VERSION: &str = "1400:2";
+/// The number of the present layout of the tables, which stands in the file.
+pub(super) const LAYOUT: i64 = 2;
 
 pub(super) const IMAGE: i64 = 1;
 pub(super) const AUDIO: i64 = 2;
@@ -24,7 +26,7 @@ pub(super) fn media_type(mime: &str) -> i64 {
     }
 }
 
-/// Columns that an app may set. What the file says itself takes their place when the file is read again.
+/// Columns that an app may set. The others come from the file.
 pub(super) const WRITABLE: [&str; 24] = [
     "title",
     "description",
@@ -52,6 +54,17 @@ pub(super) const WRITABLE: [&str; 24] = [
     "tags",
 ];
 
+/// The next number of a change. Apps ask for all that is newer than the last one that they know.
+pub(super) const NEXT: &str = "(SELECT coalesce(max(generation_modified), 0) + 1 FROM files)";
+
+/// Changes the tables of the first layout, and forgets the sizes of pictures, sounds and films, so that all of them are read again.
+pub(super) const UPGRADE: &str = "
+ALTER TABLE files ADD COLUMN genre_id INTEGER;
+DROP VIEW IF EXISTS audio;
+DROP VIEW IF EXISTS albums;
+UPDATE files SET _size = -1 WHERE media_type IN (1, 2, 3);
+";
+
 pub(super) const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS files (
     _id INTEGER PRIMARY KEY AUTOINCREMENT, _data TEXT UNIQUE COLLATE NOCASE, _size INTEGER, _display_name TEXT, title TEXT,
@@ -77,19 +90,15 @@ CREATE INDEX IF NOT EXISTS files_type ON files(media_type);
 CREATE INDEX IF NOT EXISTS files_generation ON files(generation_modified);
 CREATE TABLE IF NOT EXISTS thumbnails (_id INTEGER PRIMARY KEY, _data TEXT, image_id INTEGER, video_id INTEGER, kind INTEGER,
     width INTEGER, height INTEGER);
+CREATE TABLE IF NOT EXISTS album_art (album_id INTEGER PRIMARY KEY, _data TEXT);
 CREATE TABLE IF NOT EXISTS lists (_id INTEGER PRIMARY KEY, name TEXT, _data TEXT, date_added INTEGER, date_modified INTEGER,
     audio_id INTEGER, playlist_id INTEGER, genre_id INTEGER, play_order INTEGER);
-";
-
-/// A column that databases of older versions lack.
-pub(super) const NEW_COLUMN: [&str; 2] = ["genre_id", "ALTER TABLE files ADD COLUMN genre_id INTEGER"];
-
-pub(super) const VIEWS: &str = "
 CREATE VIEW IF NOT EXISTS images AS SELECT * FROM files WHERE media_type = 1;
-CREATE VIEW IF NOT EXISTS audio AS SELECT * FROM files WHERE media_type = 2;
+CREATE VIEW IF NOT EXISTS audio AS SELECT *, _id AS audio_id FROM files WHERE media_type = 2;
 CREATE VIEW IF NOT EXISTS video AS SELECT * FROM files WHERE media_type = 3;
 CREATE VIEW IF NOT EXISTS downloads AS SELECT * FROM files WHERE is_download = 1;
-CREATE VIEW IF NOT EXISTS albums AS SELECT album_id AS _id, album_id, album, album_key, artist, artist_id, artist_key,
+CREATE VIEW IF NOT EXISTS albums AS SELECT album_id AS _id, album_id, album, album_key,
+    coalesce(album_artist, artist) AS artist, artist_id, artist_key,
     count(*) AS numsongs, count(*) AS numsongs_by_artist, min(year) AS minyear, max(year) AS maxyear, NULL AS album_art
     FROM files WHERE media_type = 2 AND is_music = 1 GROUP BY album_id;
 CREATE VIEW IF NOT EXISTS artists AS SELECT artist_id AS _id, artist, artist_key, count(*) AS number_of_tracks,
@@ -106,5 +115,20 @@ mod tests {
     fn sorts_types() {
         let kinds = ["image/png", "audio/mpeg", "video/mp4", "audio/x-mpegurl", "application/pdf", "a/b"];
         assert_eq!(kinds.map(media_type), [1, 2, 3, 4, 6, 0]);
+    }
+
+    #[test]
+    fn older_tables_get_the_new_columns() {
+        let mut base = bareapk_sql::Connection::open(":memory:").unwrap();
+        base.execute(&TABLES.replace(", genre_id INTEGER", "").replace(", _id AS audio_id", "")).unwrap();
+        let add = "INSERT INTO files (_data, _size, media_type) VALUES ('/a.mp3', 9, 2), ('/a.png', 9, 1)";
+        base.execute(add).unwrap();
+        base.execute(UPGRADE).unwrap();
+        base.execute(TABLES).unwrap();
+        base.execute("UPDATE files SET genre_id = 5, genre = 'Rock' WHERE media_type = 2").unwrap();
+        let mut one = |sql: &str| base.query(sql, &[]).unwrap()[0][0].to_text().text().into_owned();
+        assert_eq!(one("SELECT _size || ' ' || audio_id FROM audio"), "-1 1");
+        assert_eq!(one("SELECT _id || ' ' || name FROM genres"), "5 Rock");
+        assert_eq!(one("SELECT _size FROM images"), "-1");
     }
 }

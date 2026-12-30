@@ -85,14 +85,13 @@ impl Props {
         })
     }
 
-    pub fn category(&self, c: u32) -> u8 {
-        (self.main.get(c) & 0x1f) as u8
+    /// Two blocks of 32 characters for which this is equal have the same properties.
+    pub fn block(&self, c: u32) -> [Option<usize>; 4] {
+        [&self.main, &self.more, &self.case, &self.bidi].map(|trie| trie.block(c))
     }
 
-    /// Names what the 32 characters around this one are like. Those of another block with the same name have the same
-    /// properties, each in its place.
-    pub fn block(&self, c: u32) -> [Option<u16>; 4] {
-        [&self.main, &self.more, &self.case, &self.bidi].map(|trie| trie.block(c))
+    pub fn category(&self, c: u32) -> u8 {
+        (self.main.get(c) & 0x1f) as u8
     }
 
     /// True if the category is one of the bits in `mask`.

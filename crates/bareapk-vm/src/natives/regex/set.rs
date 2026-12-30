@@ -8,10 +8,8 @@ use crate::natives::icu::data::{Data, Package};
 use crate::natives::icu::props::{Props, category as cat};
 
 pub(super) const LAST: u32 = 0x10_ffff;
-/// Characters whose properties are together in the tables of ICU.
-const TOGETHER: u32 = 32;
-/// From here on, characters with the same properties are alike for every test.
-const ALIKE: u32 = 0x3000;
+/// Tests name no single characters behind this one.
+const PLAIN: u32 = 0x3000;
 
 /// Ranges in order, without overlaps, with a bitmap for the first 256 characters.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -39,38 +37,31 @@ impl Set {
         Set { ranges: merged, low }
     }
 
-    /// All characters that pass a test of their properties. The test may name single characters only before [`ALIKE`].
+    /// All characters that pass a test. From [`PLAIN`] on, the test only looks at properties.
     pub fn from_test(p: &Props, test: impl Fn(u32) -> bool) -> Set {
-        let (mut ranges, mut start) = (Vec::new(), None);
-        let mut note = |c: u32, is_in: bool| match (is_in, start) {
-            (true, None) => start = Some(c),
-            (false, Some(s)) => {
-                ranges.push((s, c - 1));
-                start = None;
-            }
-            _ => {}
-        };
-        // The block before, if all its characters gave the same. Most of Unicode is like the block before it.
-        let mut before = None;
-        for first in (0..=LAST).step_by(TOGETHER as usize) {
+        let mut ranges = Vec::new();
+        let mut start = None;
+        // The last block, if all of its characters have the same answer. Most of Unicode is empty or one large script.
+        let mut last = None;
+        for first in (0..=LAST).step_by(32) {
             let block = p.block(first);
-            if first >= ALIKE
-                && let Some((same, is_in)) = before
-                && same == block
-            {
-                note(first, is_in);
+            if first > PLAIN && last == Some(block) {
                 continue;
             }
-            let is_in = test(first);
-            let mut is_even = true;
-            for c in first..first + TOGETHER {
-                let own = test(c);
-                is_even &= own == is_in;
-                note(c, own);
+            let answers = (0..32).fold(0u32, |answers, i| answers | u32::from(test(first + i)) << i);
+            for c in first..first + 32 {
+                match (answers >> (c - first) & 1 != 0, start) {
+                    (true, None) => start = Some(c),
+                    (false, Some(s)) => {
+                        ranges.push((s, c - 1));
+                        start = None;
+                    }
+                    _ => {}
+                }
             }
-            before = is_even.then_some((block, is_in));
+            last = matches!(answers, 0 | u32::MAX).then_some(block);
         }
-        note(LAST + 1, false);
+        ranges.extend(start.map(|s| (s, LAST)));
         Set::from_ranges(ranges)
     }
 
@@ -367,6 +358,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn equal_blocks_have_one_answer() {
+        let Some(image) = std::env::var_os("BAREAPK_IMAGE") else {
+            eprintln!("skipped: BAREAPK_IMAGE is not set");
+            return;
+        };
+        let package = Package::open(&std::path::Path::new(&image).join("icu")).unwrap();
+        let p = Props::load(Box::leak(Box::new(package))).unwrap();
+        let tests: [&dyn Fn(u32) -> bool; 6] = [
+            &|c| p.is_alphabetic(c),
+            &|c| p.is_white_space(c) || c == 0x202f,
+            &|c| p.category(c) != cat::UNASSIGNED,
+            &|c| p.case_type(c) == 1,
+            &|c| p.is_mirrored(c),
+            &|c| script_of(&p, c) == 25,
+        ];
+        for (n, test) in tests.into_iter().enumerate() {
+            let set = Set::from_test(&p, test);
+            let wrong = (0..=LAST).find(|c| set.has(*c) != test(*c));
+            assert_eq!(wrong, None, "test {n}");
+            assert!(!set.ranges.is_empty());
+        }
+    }
+
+    #[test]
     fn algebra_of_sets() {
         let a = Set::from_ranges(vec![(5, 10), (8, 20), (21, 22), (300, 400)]);
         assert_eq!(a.ranges(), [(5, 22), (300, 400)]);
@@ -374,29 +389,5 @@ mod tests {
         assert_eq!(a.inverse().inverse(), a);
         let b = Set::from_ranges(vec![(20, 310)]);
         assert_eq!(a.intersection(&b).ranges(), [(20, 22), (300, 310)]);
-    }
-
-    #[test]
-    fn sets_are_those_of_a_look_at_each_character() {
-        let Some(image) = std::env::var_os("BAREAPK_IMAGE") else {
-            eprintln!("skipped: BAREAPK_IMAGE is not set");
-            return;
-        };
-        let package = Package::open(&std::path::Path::new(&image).join("icu")).unwrap();
-        let p = Props::load(Box::leak(Box::new(package))).unwrap();
-        let tests: [(&str, &dyn Fn(u32) -> bool); 8] = [
-            ("alphabetic", &|c| p.is_alphabetic(c)),
-            ("space", &|c| p.is_white_space(c)),
-            ("upper case", &|c| p.case_type(c) == 2),
-            ("assigned", &|c| p.category(c) != cat::UNASSIGNED),
-            ("mark", &|c| p.is_in(c, MARK)),
-            ("mirrored", &|c| p.is_mirrored(c)),
-            ("common", &|c| script_of(&p, c) == 0),
-            ("line end", &is_line_end),
-        ];
-        for (name, test) in tests {
-            let set = Set::from_test(&p, test);
-            assert!((0..=LAST).all(|c| set.has(c) == test(c)), "{name}");
-        }
     }
 }

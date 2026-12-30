@@ -3,75 +3,118 @@
 //! The rows are kept in a database in the profile, so a file has the same number each time. Before a question is answered,
 //! the database is compared with the files.
 
-mod base;
 mod facts;
 mod place;
 mod schema;
+mod write;
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use bareapk_os::Fd;
-use bareapk_os::abi::AT_FDCWD;
-use bareapk_sql::Value;
+use bareapk_os::{Fd, Os};
+use bareapk_sql::{Connection, Value};
 use bareapk_vm::{Env, Ref, Thrown};
+use parking_lot::Mutex;
 
-use super::documents::{STORAGE, create, free_name, full_name, mime_of, open_flags};
-use super::rows::{Row, answer, cursor, text_of, values_of};
+use super::documents::{STORAGE, mime_of, open_flags};
+use super::rows::{answer, cursor, failed, values_of};
 use super::{Provider, Query, Uri};
+use crate::files;
+use crate::launch::COMPUTER;
 use crate::session::Session;
-use base::Base;
-use place::Rules;
+use facts::Facts;
 
-/// From this version on, an app cannot put a file where its type does not belong.
-const STRICT_FROM: i32 = 29;
+/// A second question within this time gets the same rows.
+const FRESH: Duration = Duration::from_millis(1500);
+/// A shared folder of the host can have any size.
+const MOST_FILES: usize = 50_000;
 
-pub(super) struct Media(Arc<Base>);
-
-/// What an address names.
-#[derive(Debug, Default, PartialEq)]
-struct Target {
-    table: &'static str,
-    id: Option<i64>,
-    /// A condition for its rows that is in the address.
-    only: Option<String>,
+pub(super) struct Media {
+    session: Arc<Session>,
+    base: Mutex<Connection>,
+    compared: Mutex<Option<Instant>>,
+    /// Who compares the rows with the files. Others wait for the result.
+    comparing: Mutex<()>,
 }
 
-fn target(uri: &Uri) -> Option<Target> {
+/// A file that was found.
+struct Found {
+    path: String,
+    size: i64,
+    changed: i64,
+}
+
+/// Collects the files below a folder. Hidden folders and those with a file `.nomedia` are left out, as on a phone.
+fn walk(os: &Os, folder: &str, out: &mut Vec<Found>) {
+    let names = files::list(os, folder);
+    if names.iter().any(|n| n == ".nomedia") {
+        return;
+    }
+    for name in names.iter().filter(|n| !n.starts_with('.')) {
+        let path = format!("{folder}/{name}");
+        if out.len() >= MOST_FILES || path == format!("{STORAGE}/Android") {
+            continue;
+        }
+        match os.stat(&path) {
+            Ok(stat) if stat.is_dir() => walk(os, &path, out),
+            Ok(stat) => out.push(Found { path, size: stat.size, changed: stat.mtime.sec }),
+            Err(_) => {}
+        }
+    }
+}
+
+/// The table for an address, and the number of the row that it names.
+fn target(uri: &Uri) -> Option<(&'static str, Option<i64>)> {
     let parts = uri.parts();
     let number = |text: &str| text.parse::<i64>().ok();
-    let all = |table| Target { table, ..Target::default() };
-    let one = |table, id: &str| Some(Target { table, id: Some(number(id)?), only: None });
-    let some = |table, only: String| Target { table, id: None, only: Some(only) };
     Some(match parts.get(1..)? {
-        ["images", "media"] => all("images"),
-        ["images", "media", id] => one("images", id)?,
-        ["images" | "video", "thumbnails", ..] => all("thumbnails"),
-        ["video", "media"] => all("video"),
-        ["video", "media", id] => one("video", id)?,
-        ["audio", "media"] => all("audio"),
-        ["audio", "media", id] => one("audio", id)?,
-        ["audio", "media", id, "genres"] => {
-            some("genres", format!("_id IN (SELECT genre_id FROM files WHERE _id = {})", number(id)?))
-        }
-        ["audio", "albums"] => all("albums"),
-        ["audio", "albums", id] => one("albums", id)?,
-        ["audio", "artists"] => all("artists"),
-        ["audio", "artists", id] => one("artists", id)?,
-        ["audio", "artists", id, "albums"] => some("albums", format!("artist_id = {}", number(id)?)),
-        ["audio", "genres"] => all("genres"),
-        ["audio", "genres", "all", "members"] => some("audio", "genre_id IS NOT NULL".into()),
-        ["audio", "genres", id] => one("genres", id)?,
-        ["audio", "genres", id, "members"] => some("audio", format!("genre_id = {}", number(id)?)),
-        ["audio", "playlists", ..] => all("lists"),
-        ["file" | "object"] => all("files"),
-        ["file" | "object", id] => one("files", id)?,
-        ["downloads"] => all("downloads"),
-        ["downloads", id] => one("downloads", id)?,
+        ["images", "media"] => ("images", None),
+        ["images", "media", id] => ("images", Some(number(id)?)),
+        ["images" | "video", "thumbnails", ..] => ("thumbnails", None),
+        ["video", "media"] => ("video", None),
+        ["video", "media", id] => ("video", Some(number(id)?)),
+        ["audio", "media"] => ("audio", None),
+        ["audio", "media", id] => ("audio", Some(number(id)?)),
+        ["audio", "albums"] => ("albums", None),
+        ["audio", "albums", id] => ("albums", Some(number(id)?)),
+        ["audio", "albumart"] => ("album_art", None),
+        ["audio", "artists"] => ("artists", None),
+        ["audio", "artists", id] => ("artists", Some(number(id)?)),
+        ["audio", "genres"] => ("genres", None),
+        ["audio", "genres", id] => ("genres", Some(number(id)?)),
+        // Rows that belong to another one, see `owner_of`.
+        ["audio", "albumart", id] => number(id).map(|_| ("album_art", None))?,
+        ["audio", "media", id, "genres"] => number(id).map(|_| ("genres", None))?,
+        ["audio", "genres", id, "members"] => number(id).map(|_| ("audio", None))?,
+        ["audio", "artists", id, "albums"] => number(id).map(|_| ("albums", None))?,
+        ["audio", "playlists", ..] => ("lists", None),
+        ["file" | "object"] => ("files", None),
+        ["file" | "object", id] => ("files", Some(number(id)?)),
+        ["downloads"] => ("downloads", None),
+        ["downloads", id] => ("downloads", Some(number(id)?)),
         _ => return None,
     })
 }
 
-/// Playlists and thumbnails, which are always empty here.
+/// What an address says about the rows beyond its table: those that belong to another one.
+fn owner_of(uri: &Uri) -> Option<String> {
+    let parts = uri.parts();
+    let number = |text: &str| text.parse::<i64>().ok();
+    Some(match parts.get(1..)? {
+        ["audio", "albumart", id] => format!("album_id = {}", number(id)?),
+        ["audio", "genres", id, "members"] => format!("genre_id = {}", number(id)?),
+        ["audio", "media", id, "genres"] => {
+            format!("_id = (SELECT genre_id FROM files WHERE files._id = {})", number(id)?)
+        }
+        ["audio", "artists", id, "albums"] => {
+            format!("_id IN (SELECT album_id FROM files WHERE files.artist_id = {})", number(id)?)
+        }
+        _ => return None,
+    })
+}
+
+/// Tables that are always empty here.
 fn is_empty(table: &str) -> bool {
     ["lists", "thumbnails"].contains(&table)
 }
@@ -90,22 +133,161 @@ fn fits(column: &str, how: i64, usual: i64) -> String {
     }
 }
 
-/// A row that an app changes or deletes.
-struct Changed {
-    id: i64,
-    path: String,
-    media_type: i64,
-    is_download: bool,
-    mime: String,
-}
-
 impl Media {
     pub fn new(env: &Env, session: &Arc<Session>) -> Result<Self, Thrown> {
-        Base::new(env, session).map(Self)
+        let file = session.options.profile.join("media.db");
+        let open = |path: &str| -> bareapk_sql::Result<Connection> {
+            let mut base = Connection::open(path)?;
+            let mut number =
+                |sql: &str| -> bareapk_sql::Result<i64> { Ok(base.query(sql, &[])?[0][0].to_int()) };
+            if number("PRAGMA user_version")? < schema::LAYOUT {
+                if number("SELECT count(*) FROM sqlite_master WHERE name = 'files'")? > 0 {
+                    base.execute(schema::UPGRADE)?;
+                }
+                base.execute(&format!("PRAGMA user_version = {}", schema::LAYOUT))?;
+            }
+            base.execute(schema::TABLES)?;
+            Ok(base)
+        };
+        // A damaged file loses only the numbers of the rows.
+        let base =
+            open(&file.to_string_lossy()).or_else(|_| open(":memory:")).map_err(|e| failed(env, &e))?;
+        Ok(Self {
+            session: session.clone(),
+            base: Mutex::new(base),
+            compared: Mutex::default(),
+            comparing: Mutex::default(),
+        })
     }
 
-    fn session(&self) -> &Session {
-        &self.0.session
+    fn sql(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Vec<Vec<Value>>, Thrown> {
+        let result = self.base.lock().query(sql, values);
+        result.map_err(|e| failed(env, &e))
+    }
+
+    /// Brings the rows in line with the files.
+    fn compare(&self, env: &Env, always: bool) -> Result<(), Thrown> {
+        let is_fresh = || self.compared.lock().is_some_and(|at| at.elapsed() < FRESH);
+        if !always && is_fresh() {
+            return Ok(());
+        }
+        let _turn = env.blocking(|| self.comparing.lock());
+        if !always && is_fresh() {
+            return Ok(());
+        }
+        let os = env.vm().os().clone();
+        let mut found = Vec::new();
+        env.blocking(|| walk(&os, STORAGE, &mut found));
+        let mut known: HashMap<String, (i64, i64, i64)> = HashMap::new();
+        for row in self.sql(env, "SELECT _data, _id, _size, date_modified FROM files", &[])? {
+            let path = row[0].to_text().text().into_owned();
+            known.insert(path, (row[1].to_int(), row[2].to_int(), row[3].to_int()));
+        }
+        let mut news = Vec::new();
+        for file in &found {
+            let id = match known.remove(&file.path) {
+                Some((_, size, changed)) if size == file.size && changed == file.changed => continue,
+                other => other.map(|(id, ..)| id),
+            };
+            news.push((file, id, mime_of(env, &file.path)?));
+        }
+        let asked: Vec<_> = news
+            .iter()
+            .map(|(file, _, mime)| (file.path.as_str(), schema::media_type(mime), file.changed))
+            .collect();
+        let facts = env.blocking(|| facts::read_all(&os, &asked));
+        // One write to the disk for all of them.
+        let many = news.len() > 1;
+        if many {
+            self.sql(env, "BEGIN", &[])?;
+        }
+        let done = news.into_iter().zip(facts).try_for_each(|((file, id, mime), facts)| match id {
+            Some(id) => self.refresh(env, id, file, facts),
+            None => {
+                let owner = self.owner_by_place(&file.path);
+                self.add(env, file, &mime, facts, owner).map(|_| ())
+            }
+        });
+        if many {
+            self.sql(env, "COMMIT", &[])?;
+        }
+        done?;
+        for (id, ..) in known.into_values() {
+            self.sql(env, "DELETE FROM files WHERE _id = ?", &[Value::Int(id)])?;
+        }
+        *self.compared.lock() = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Who has made a file that nobody told about. The user has put files into the folder of the computer. All others are from
+    /// the app, which sees them without a permission.
+    fn owner_by_place(&self, path: &str) -> Option<&str> {
+        (!path.starts_with(COMPUTER)).then(|| self.session.app.package())
+    }
+
+    fn refresh(&self, env: &Env, id: i64, file: &Found, facts: Facts) -> Result<(), Thrown> {
+        let next = schema::NEXT;
+        let sql =
+            format!("UPDATE files SET _size = ?, date_modified = ?, generation_modified = {next} WHERE _id = ?");
+        let values = [Value::Int(file.size), Value::Int(file.changed), Value::Int(id)];
+        self.sql(env, &sql, &values)?;
+        self.describe(env, id, facts)
+    }
+
+    /// Writes what a file says about itself.
+    fn describe(&self, env: &Env, id: i64, facts: Facts) -> Result<(), Thrown> {
+        if facts.is_empty() {
+            return Ok(());
+        }
+        let columns: Vec<_> = facts.iter().map(|(name, _)| format!("{name} = ?")).collect();
+        let sql = format!("UPDATE files SET {} WHERE _id = ?", columns.join(", "));
+        let values: Vec<_> = facts.into_iter().map(|(_, value)| value).chain([Value::Int(id)]).collect();
+        self.sql(env, &sql, &values)?;
+        self.number_names(env, id)
+    }
+
+    /// Adds a row for a file and gives its number.
+    fn add(
+        &self,
+        env: &Env,
+        file: &Found,
+        mime: &str,
+        facts: Facts,
+        owner: Option<&str>,
+    ) -> Result<i64, Thrown> {
+        let kind = schema::media_type(mime);
+        let (folder, name) = file.path.rsplit_once('/').unwrap_or_default();
+        let relative = folder.strip_prefix(STORAGE).unwrap_or(folder).trim_start_matches('/');
+        let bucket = folder.rsplit('/').next().unwrap_or_default();
+        let is_download = relative == "Download" || relative.starts_with("Download/");
+        let next = schema::NEXT;
+        let sql = format!(
+            "INSERT INTO files (_data, _display_name, title, mime_type, media_type, _size, date_added, \
+             date_modified, datetaken, bucket_id, bucket_display_name, relative_path, \
+             is_download, owner_package_name, generation_added, generation_modified) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7 * 1000, ?8, ?9, ?10, ?11, ?12, {next}, {next})"
+        );
+        let values = [
+            Value::from(file.path.as_str()),
+            Value::from(name),
+            Value::from(name.rsplit_once('.').map_or(name, |(stem, _)| stem)),
+            Value::from(mime),
+            Value::Int(kind),
+            Value::Int(file.size),
+            Value::Int(file.changed),
+            Value::Int(java_hash(&folder.to_lowercase())),
+            Value::from(bucket),
+            Value::from(if relative.is_empty() { "/".to_owned() } else { format!("{relative}/") }.as_str()),
+            Value::Int(is_download.into()),
+            owner.map_or(Value::Null, Value::from),
+        ];
+        let mut base = self.base.lock();
+        let result = base.query(&sql, &values);
+        let id = base.last_insert_rowid();
+        drop(base);
+        result.map_err(|e| failed(env, &e))?;
+        self.describe(env, id, facts)?;
+        Ok(id)
     }
 
     /// The condition that all questions of the app get: without the permission it sees only its own files.
@@ -117,170 +299,116 @@ impl Media {
             "READ_MEDIA_AUDIO",
             "MANAGE_EXTERNAL_STORAGE",
         ];
-        let may = NAMES.iter().any(|n| self.session().may(&format!("android.permission.{n}")));
+        let may = NAMES.iter().any(|n| self.session.may(&format!("android.permission.{n}")));
         if may { "1" } else { "owner_package_name IS NOT NULL" }
     }
 
     /// The part of a statement from `WHERE` on, with its values.
-    fn condition(&self, uri: &Uri, target: &Target, query: &Query) -> (String, Vec<Value>) {
-        const INCLUDE: i64 = 1;
-        const EXCLUDE: i64 = 2;
-        let mut out = String::from(" WHERE ");
-        if has_files(target.table) {
-            out += self.visible();
-            // Whoever knows the number of a file finds it also before it is complete, and in the trash.
-            let usual = if target.id.is_some() { INCLUDE } else { EXCLUDE };
-            let asked = uri.parameters.iter().any(|(name, value)| name == "includePending" && value == "1");
-            let [pending, trashed, favorite] = query.matches;
-            out += &fits("is_pending", if asked { INCLUDE } else { pending }, usual);
-            out += &fits("is_trashed", trashed, usual);
-            out += &fits("is_favorite", favorite, INCLUDE);
-        } else {
-            out += "1";
-        }
-        if let Some(id) = target.id {
+    fn condition(&self, uri: &Uri, table: &str, id: Option<i64>, query: &Query) -> (String, Vec<Value>) {
+        let mut out = String::from(" WHERE (");
+        out += query.selection.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("1");
+        out += ")";
+        if let Some(id) = id {
             out += &format!(" AND _id = {id}");
         }
-        if let Some(only) = &target.only {
-            out += &format!(" AND ({only})");
+        if let Some(owner) = owner_of(uri) {
+            out += &format!(" AND {owner}");
         }
-        // It comes last, because old apps close the bracket of the selection to add a `GROUP BY`.
-        let selection = query.selection.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("1");
-        out += &format!(" AND ({selection})");
+        if uri.path.first().is_some_and(|volume| volume == "internal") {
+            // A phone has its own sounds there. This one has none.
+            out += " AND 0";
+        }
+        if has_files(table) {
+            const INCLUDE: i64 = 1;
+            const EXCLUDE: i64 = 2;
+            // Whoever knows the number of a file finds it also before it is complete, and in the trash.
+            let usual = if id.is_some() { INCLUDE } else { EXCLUDE };
+            let asked = uri.parameters.iter().any(|(name, value)| name == "includePending" && value == "1");
+            let [pending, trashed, favorite] = query.matches;
+            let own = [
+                fits("is_pending", if asked { INCLUDE } else { pending }, usual),
+                fits("is_trashed", trashed, usual),
+                fits("is_favorite", favorite, INCLUDE),
+            ];
+            // It stands in front, because old apps close the bracket of the selection to add a `GROUP BY`.
+            let own = format!(" WHERE {}{} AND (", self.visible(), own.concat());
+            out = out.replacen(" WHERE (", &own, 1);
+        }
         (out, query.arguments.iter().map(|a| Value::from(a.as_str())).collect())
     }
 
-    /// The files that an address and a selection name.
-    fn chosen(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Vec<Changed>, Thrown> {
-        let target = target(uri).ok_or_else(|| Self::unknown(env, uri))?;
-        if is_empty(target.table) {
-            return Ok(Vec::new());
-        }
-        if !has_files(target.table) {
-            return Err(Self::fixed(env, uri));
-        }
-        let (condition, arguments) = self.condition(uri, &target, query);
-        let columns = "_id, _data, media_type, is_download, mime_type";
-        let rows = self.0.sql(env, &format!("SELECT {columns} FROM {}{condition}", target.table), &arguments)?;
-        let text = |v: &Value| v.to_text().text().into_owned();
-        let one = |row: &Vec<Value>| Changed {
-            id: row[0].to_int(),
-            path: text(&row[1]),
-            media_type: row[2].to_int(),
-            is_download: row[3].to_int() != 0,
-            mime: text(&row[4]),
-        };
-        Ok(rows.iter().map(one).collect())
-    }
-
-    fn tell(&self, env: &Env, rows: &[Changed]) -> Result<(), Thrown> {
-        let rows: Vec<_> = rows.iter().map(|r| (Some(r.id), r.media_type, r.is_download)).collect();
-        self.0.tell(env, &rows)
-    }
-
-    fn uri_of(env: &Env, uri: &Uri, table: &str, id: i64) -> Result<Ref, Thrown> {
-        let volume = uri.path.first().map_or("external", String::as_str);
-        let kind = match table {
-            "images" => "images/media",
-            "video" => "video/media",
-            "audio" => "audio/media",
-            "downloads" => "downloads",
-            _ => "file",
-        };
-        Uri::object(env, &format!("content://media/{volume}/{kind}/{id}"))
+    fn path_of(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
+        let Some((_, Some(id))) = target(uri) else { return Ok(None) };
+        let rows = self.sql(env, "SELECT _data FROM files WHERE _id = ?", &[Value::Int(id)])?;
+        Ok(rows.first().map(|r| r[0].to_text().text().into_owned()))
     }
 
     fn unknown(env: &Env, uri: &Uri) -> Thrown {
         env.throw_argument(&format!("Unknown URI {uri}"))
     }
 
-    /// Albums, artists and genres come from the files, so nobody can write them.
-    fn fixed(env: &Env, uri: &Uri) -> Thrown {
-        let text = format!("Unknown or unsupported URL: {uri}");
-        env.throw("java/lang/UnsupportedOperationException", &text)
+    /// Adds the file with a path, or finds its row.
+    fn row_for(&self, env: &Env, path: &str, owner: Option<&str>) -> Result<Option<i64>, Thrown> {
+        let rows = self.sql(env, "SELECT _id FROM files WHERE _data = ?", &[Value::from(path)])?;
+        if let Some(row) = rows.first() {
+            return Ok(Some(row[0].to_int()));
+        }
+        let Ok(stat) = env.vm().os().stat(path) else { return Ok(None) };
+        let file = Found { path: path.to_owned(), size: stat.size, changed: stat.mtime.sec };
+        let mime = mime_of(env, path)?;
+        let asked = [(path, schema::media_type(&mime), file.changed)];
+        let facts = env.blocking(|| facts::read_all(env.vm().os(), &asked)).pop().unwrap_or_default();
+        self.add(env, &file, &mime, facts, owner).map(Some)
     }
 
-    fn is_strict(&self) -> bool {
-        self.session().app.manifest.target_sdk >= STRICT_FROM
+    /// Sets the columns that an app may change.
+    fn set(&self, env: &Env, id: i64, values: &[(String, Value)]) -> Result<(), Thrown> {
+        for (name, value) in values.iter().filter(|(n, _)| schema::WRITABLE.contains(&n.as_str())) {
+            self.sql(
+                env,
+                &format!("UPDATE files SET {name} = ? WHERE _id = ?"),
+                &[value.clone(), Value::Int(id)],
+            )?;
+        }
+        let sql = format!("UPDATE files SET generation_modified = {} WHERE _id = ?", schema::NEXT);
+        self.sql(env, &sql, &[Value::Int(id)])?;
+        if values.iter().any(|(n, _)| ["album", "artist", "relative_path"].contains(&n.as_str())) {
+            self.number_names(env, id)
+        } else {
+            Ok(())
+        }
     }
 
-    /// The folder on the device for a path in the storage. Makes it when it is not there.
-    fn folder(&self, env: &Env, uri: &Uri, table: &str, wish: &str, mime: &str) -> Result<String, Thrown> {
-        let wish = wish.trim_matches('/');
-        if wish.split('/').any(|p| p == "..") {
-            return Err(env.throw_argument(&format!("the path {wish} leaves the storage")));
+    /// Gives the album, the artist and the genre of a sound their numbers, which come from the names. Albums with the same name
+    /// are the same one only when they have the same artist, or lie in the same folder.
+    fn number_names(&self, env: &Env, id: i64) -> Result<(), Thrown> {
+        let id = Value::Int(id);
+        let sql = "SELECT album || char(10) || coalesce(album_artist, relative_path, ''), artist, genre \
+                   FROM files WHERE _id = ?";
+        for row in self.sql(env, sql, std::slice::from_ref(&id))? {
+            let number = |v: &Value| match v {
+                Value::Null => Value::Null,
+                v => Value::Int(java_hash(&v.to_text().text()).unsigned_abs() as i64 + 1),
+            };
+            let values = [number(&row[0]), number(&row[1]), number(&row[2]), id.clone()];
+            let sql = "UPDATE files SET album_id = ?, artist_id = ?, genre_id = ? WHERE _id = ?";
+            self.sql(env, sql, &values)?;
         }
-        let rules = Rules::of(table);
-        if self.is_strict() && !rules.allows(wish, mime) {
-            let top = wish.split('/').next().unwrap_or_default();
-            let text = format!(
-                "Primary directory {top} not allowed for {uri}; allowed directories are [{}]",
-                rules.folders.join(", ")
-            );
-            return Err(env.throw_argument(&text));
-        }
-        let mut full = STORAGE.to_owned();
-        for part in wish.split('/').filter(|p| !p.is_empty()) {
-            full = format!("{full}/{part}");
-            // A folder that exists is fine, and the file cannot be made if there is another reason.
-            let _ = env.vm().os().mkdirat(AT_FDCWD, &full, 0o770);
-        }
-        Ok(full)
+        Ok(())
     }
 
-    /// Makes an empty file for a new row and gives its path and type.
-    fn new_file(&self, env: &Env, uri: &Uri, table: &str, values: &Row) -> Result<(String, String), Thrown> {
-        let rules = Rules::of(table);
-        let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis()).to_string();
-        let name = text_of(values, "_display_name").or_else(|| text_of(values, "title")).unwrap_or(now);
-        let mime = match text_of(values, "mime_type").filter(|m| !m.is_empty()) {
-            Some(mime) => mime,
-            None => {
-                let mime = mime_of(env, &name)?;
-                if rules.takes(&mime) { mime } else { rules.mime.to_owned() }
-            }
-        };
-        if self.is_strict() && !rules.takes(&mime) {
-            let kind = rules.kind;
-            let text =
-                format!("MIME type {mime} cannot be inserted into {uri}; expected MIME type under {kind}/*");
-            return Err(env.throw_argument(&text));
-        }
-        let wish = text_of(values, "relative_path").unwrap_or_else(|| rules.usual.to_owned());
-        let folder = self.folder(env, uri, table, &wish, &mime)?;
-        // The ending alone says what an unknown file is.
-        let ending = if mime == "application/octet-stream" { "" } else { &mime };
-        Ok((create(env, &folder, ending, &name)?, mime))
+    /// The cover of an album, which is that of the first song that has one.
+    fn album_cover(&self, env: &Env, album: i64) -> Result<Option<Vec<u8>>, Thrown> {
+        const MOST: &str = "SELECT _data FROM audio WHERE album_id = ? ORDER BY track, _id LIMIT 10";
+        let songs = self.sql(env, MOST, &[Value::Int(album)])?;
+        let os = env.vm().os().clone();
+        Ok(env.blocking(|| songs.iter().find_map(|song| facts::cover(&os, &song[0].to_text().text()))))
     }
+}
 
-    /// Gives a file the folder and the name that the app wants.
-    fn place(&self, env: &Env, uri: &Uri, row: &Changed, values: &Row) -> Result<(), Thrown> {
-        let (wish, name) = (text_of(values, "relative_path"), text_of(values, "_display_name"));
-        if wish.is_none() && name.is_none() {
-            return Ok(());
-        }
-        let (old_folder, old_name) = row.path.rsplit_once('/').unwrap_or_default();
-        let folder = match wish {
-            Some(wish) => {
-                let table = target(uri).map_or("files", |t| t.table);
-                self.folder(env, uri, table, &wish, &row.mime)?
-            }
-            None => old_folder.to_owned(),
-        };
-        let name = match name {
-            Some(name) if name != old_name => full_name(env, &row.mime, &name)?,
-            _ => old_name.to_owned(),
-        };
-        if format!("{folder}/{name}") == row.path {
-            return Ok(());
-        }
-        let os = env.vm().os();
-        let to = format!("{folder}/{}", free_name(os, &folder, &name));
-        os.rename(&row.path, &to).map_err(|e| {
-            env.throw_state(&format!("Failed to move {} to {to}: {}", row.path, e.message()))
-        })?;
-        self.0.moved(env, row.id, &to)
-    }
+/// `String.hashCode`, from which the number of a folder is made.
+fn java_hash(text: &str) -> i64 {
+    i64::from(text.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c))))
 }
 
 impl Provider for Media {
@@ -293,92 +421,77 @@ impl Provider for Media {
             Some("media_scanner") => return cursor(env, &["volume".into()], Vec::new()),
             _ => {}
         }
-        let target = target(uri).ok_or_else(|| Self::unknown(env, uri))?;
-        self.0.compare(env, false)?;
-        let (condition, values) = self.condition(uri, &target, query);
+        let (table, id) = target(uri).ok_or_else(|| Self::unknown(env, uri))?;
+        self.compare(env, false)?;
+        let (condition, values) = self.condition(uri, table, id, query);
         let limit = uri.parameters.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok());
         let query = Query { limit: query.limit.or(limit), ..query.clone() };
-        answer(env, &self.0.rows, target.table, &condition, &values, &query)
+        answer(env, &self.base, table, &condition, &values, &query)
     }
 
     fn mime(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
-        let Some(target) = target(uri) else { return Ok(None) };
-        let (many, one) = match target.table {
-            "images" => ("image", None),
-            "video" => ("video", None),
-            "audio" => ("audio", None),
-            "albums" => ("albums", Some("album")),
-            "artists" => ("artists", Some("artist")),
-            "genres" => ("genre", Some("genre")),
-            _ if target.id.is_some() => ("", None),
-            _ => return Ok(None),
-        };
-        let Some(id) = target.id else { return Ok(Some(format!("vnd.android.cursor.dir/{many}"))) };
-        if let Some(one) = one {
-            return Ok(Some(format!("vnd.android.cursor.item/{one}")));
+        if uri.path.iter().any(|part| part == "albumart") {
+            return Ok(Some("image/jpeg".into()));
         }
-        let rows = self.0.sql(env, "SELECT mime_type FROM files WHERE _id = ?", &[Value::Int(id)])?;
+        let Some((table, id)) = target(uri) else { return Ok(None) };
+        let Some(id) = id else {
+            let kind = match table {
+                "images" => "image",
+                "video" => "video",
+                "audio" => "audio",
+                _ => return Ok(None),
+            };
+            return Ok(Some(format!("vnd.android.cursor.dir/{kind}")));
+        };
+        let rows = self.sql(env, "SELECT mime_type FROM files WHERE _id = ?", &[Value::Int(id)])?;
         Ok(rows.first().map(|r| r[0].to_text().text().into_owned()))
     }
 
     fn insert(&self, env: &Env, uri: &Uri, values: Ref) -> Result<Ref, Thrown> {
-        let Target { table, id: None, only: None } = target(uri).ok_or_else(|| Self::unknown(env, uri))?
-        else {
-            return Err(Self::unknown(env, uri));
-        };
-        if is_empty(table) {
-            return super::unsupported(env, "insert into playlists or thumbnails", uri);
-        }
-        if !has_files(table) {
-            return Err(Self::fixed(env, uri));
-        }
-        let values = values_of(env, values)?;
-        let owner = Some(self.session().app.package());
-        let (path, mime) = match text_of(&values, "_data") {
-            Some(path) => {
-                (path.replacen("/sdcard/", &format!("{STORAGE}/"), 1), text_of(&values, "mime_type"))
-            }
-            None => self.new_file(env, uri, table, &values).map(|(path, mime)| (path, Some(mime)))?,
-        };
-        let Some(id) = self.0.row_for(env, &path, owner, mime.as_deref())? else { return Ok(Ref::NULL) };
-        self.0.set(env, id, &values)?;
-        let row = Uri::parse(&format!("content://media/external/file/{id}"));
-        self.tell(env, &self.chosen(env, &row, &Query::default())?)?;
-        Self::uri_of(env, uri, table, id)
+        self.write_new(env, uri, &values_of(env, values)?)
     }
 
     fn update(&self, env: &Env, uri: &Uri, values: Ref, query: &Query) -> Result<i32, Thrown> {
-        let rows = self.chosen(env, uri, query)?;
-        let values = values_of(env, values)?;
-        for row in &rows {
-            self.place(env, uri, row, &values)?;
-            self.0.set(env, row.id, &values)?;
-            self.0.read_again(env, row.id)?;
-        }
-        self.tell(env, &rows)?;
-        Ok(rows.len() as i32)
+        self.change(env, uri, &values_of(env, values)?, query)
     }
 
     fn delete(&self, env: &Env, uri: &Uri, query: &Query) -> Result<i32, Thrown> {
-        let rows = self.chosen(env, uri, query)?;
-        for row in &rows {
-            // The row of a file that is gone already goes too.
-            let _ = env.vm().os().unlinkat(AT_FDCWD, row.path.as_bytes(), 0);
-            self.0.sql(env, "DELETE FROM files WHERE _id = ?", &[Value::Int(row.id)])?;
-        }
-        self.tell(env, &rows)?;
-        Ok(rows.len() as i32)
+        self.erase(env, uri, query)
     }
 
     fn open(&self, env: &Env, uri: &Uri, mode: &str) -> Result<Fd, Thrown> {
         let missing = || env.throw("java/io/FileNotFoundException", &format!("No item at {uri}"));
-        let id = target(uri).filter(|t| has_files(t.table)).and_then(|t| t.id).ok_or_else(missing)?;
-        let rows = self.0.sql(env, "SELECT _data FROM files WHERE _id = ?", &[Value::Int(id)])?;
-        let path = rows.first().ok_or_else(missing)?[0].to_text().text().into_owned();
-        if mode.contains('w') {
-            self.0.forget();
+        // `content://media/external/audio/albumart/12`, which older apps make themselves.
+        if let ["audio", "albumart", id] = uri.parts().get(1..).unwrap_or_default() {
+            let album: i64 = id.parse().map_err(|_| missing())?;
+            let cover = self.album_cover(env, album)?.ok_or_else(missing)?;
+            return files::unnamed(env.vm().os(), &cover).map_err(|_| missing());
         }
+        let path = self.path_of(env, uri)?.ok_or_else(missing)?;
+        *self.compared.lock() = None;
         env.vm().os().open(&path, open_flags(mode), 0o660).map_err(|_| missing())
+    }
+
+    /// Pictures for sounds, albums and films.
+    fn open_as(&self, env: &Env, uri: &Uri, mime: &str) -> Result<Option<Fd>, Thrown> {
+        if !mime.starts_with("image/") {
+            return Ok(None);
+        }
+        let picture = match target(uri) {
+            Some(("albums", Some(id))) => self.album_cover(env, id)?,
+            Some(("audio" | "video" | "files" | "downloads", Some(_))) => {
+                let Some(path) = self.path_of(env, uri)? else { return Ok(None) };
+                let os = env.vm().os().clone();
+                match schema::media_type(&mime_of(env, &path)?) {
+                    schema::AUDIO => env.blocking(|| facts::cover(&os, &path)),
+                    schema::VIDEO => env.blocking(|| facts::still(&os, &path)),
+                    _ => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let missing = || env.throw("java/io/FileNotFoundException", &format!("No picture for {uri}"));
+        files::unnamed(env.vm().os(), &picture.ok_or_else(missing)?).map(Some).map_err(|_| missing())
     }
 
     fn call(&self, env: &Env, method: &str, argument: Option<String>, _extras: Ref) -> Result<Ref, Thrown> {
@@ -390,17 +503,15 @@ impl Provider for Media {
         match method {
             "get_version" => put_text("android.intent.extra.TEXT", schema::VERSION)?,
             "get_generation" => {
-                self.0.compare(env, false)?;
-                let sql = "SELECT coalesce(max(generation_modified), 0) FROM files";
-                let rows = self.0.sql(env, sql, &[])?;
+                self.compare(env, false)?;
+                let rows = self.sql(env, "SELECT coalesce(max(generation_modified), 0) FROM files", &[])?;
                 let key = env.new_string("android.intent.extra.INDEX")?;
                 env.call::<()>(out, "putLong", "(Ljava/lang/String;J)V", (key, rows[0][0].to_int()))?;
             }
-            "scan_volume" => self.0.compare(env, true)?,
+            "scan_volume" => self.compare(env, true)?,
             "scan_file" => {
                 let path = argument.unwrap_or_default().replacen("/sdcard/", &format!("{STORAGE}/"), 1);
-                if let Some(id) = self.0.row_for(env, &path, None, None)? {
-                    self.0.read_again(env, id)?;
+                if let Some(id) = self.row_for(env, &path, self.owner_by_place(&path))? {
                     let uri = Uri::object(env, &format!("content://media/external_primary/file/{id}"))?;
                     let key = env.new_string("android.intent.extra.STREAM")?;
                     let types = "(Ljava/lang/String;Landroid/os/Parcelable;)V";
@@ -419,14 +530,17 @@ mod tests {
 
     #[test]
     fn finds_tables() {
-        let of = |text: &str| target(&Uri::parse(text)).map(|t| (t.table, t.id, t.only));
-        assert_eq!(of("content://media/external/images/media"), Some(("images", None, None)));
-        assert_eq!(of("content://media/external_primary/audio/media/12"), Some(("audio", Some(12), None)));
-        let albums = of("content://media/external/audio/artists/7/albums");
-        assert_eq!(albums, Some(("albums", None, Some("artist_id = 7".into()))));
-        assert_eq!(of("content://media/external/audio/genres/x/members"), None);
+        let of = |text: &str| target(&Uri::parse(text));
+        assert_eq!(of("content://media/external/images/media"), Some(("images", None)));
+        assert_eq!(of("content://media/external_primary/audio/media/12"), Some(("audio", Some(12))));
         assert_eq!(of("content://media/external/file/x"), None);
+        assert_eq!(of("content://media/external/audio/albumart/3"), Some(("album_art", None)));
         assert_eq!(of("content://media"), None);
+        assert_eq!(of("content://media/external/audio/genres/7/members"), Some(("audio", None)));
+        let owner = |text: &str| owner_of(&Uri::parse(text));
+        assert_eq!(owner("content://media/external/audio/genres/7/members").as_deref(), Some("genre_id = 7"));
+        assert_eq!(owner("content://media/external/audio/genres/7"), None);
+        assert_eq!(of("content://media/external/audio/artists/1 OR 1/albums"), None);
     }
 
     #[test]
@@ -434,5 +548,33 @@ mod tests {
         assert_eq!(fits("is_pending", 0, 2), " AND coalesce(is_pending, 0) = 0");
         assert_eq!(fits("is_pending", 1, 2), "");
         assert_eq!(fits("is_trashed", 3, 1), " AND is_trashed = 1");
+    }
+
+    #[test]
+    fn numbers_folders_as_java_does() {
+        assert_eq!(java_hash("/storage/emulated/0/dcim/camera"), -1_739_773_001);
+        assert_eq!(java_hash(""), 0);
+    }
+
+    #[test]
+    fn tables_answer() {
+        let mut base = Connection::open(":memory:").unwrap();
+        base.execute(schema::TABLES).unwrap();
+        base.execute(schema::TABLES).unwrap();
+        base.execute(
+            "INSERT INTO files (_data, media_type, title, album_id, artist_id, is_music) VALUES
+             ('/a.mp3', 2, 'a', 5, 6, 1), ('/b.mp3', 2, 'b', 5, 6, 1), ('/c.png', 1, 'c', 7, NULL, 0)",
+        )
+        .unwrap();
+        let count = |base: &mut Connection, table: &str| {
+            base.query(&format!("SELECT count(*) FROM {table}"), &[]).unwrap()[0][0].to_int()
+        };
+        assert_eq!(
+            ["files", "images", "audio", "video", "albums", "artists"].map(|t| count(&mut base, t)),
+            [3, 1, 2, 0, 1, 1]
+        );
+        for column in schema::WRITABLE {
+            base.query(&format!("SELECT {column} FROM files"), &[]).unwrap();
+        }
     }
 }
