@@ -7,7 +7,16 @@ mod compile;
 mod flow;
 mod fuse;
 mod lex;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod live;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod machine;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "no_machine.rs"]
+mod machine;
 mod mesh;
+mod samples;
+mod taps;
 pub(crate) mod vm;
 
 use std::fmt;
@@ -20,8 +29,17 @@ use crate::raster::blend::{BlendMode, blend};
 use crate::raster::lanes::{Lanes, N, Quad};
 use ast::Ty;
 pub use compile::Kind;
+use machine::Warm;
 pub(crate) use mesh::PreparedPixels;
 pub use mesh::{Attribute, AttributeKind, MeshProgram, ProgramMesh};
+use samples::Known;
+pub(crate) use samples::clear_caches;
+
+/// Frees the buffers of the calling thread.
+pub(crate) fn forget_buffers() {
+    vm::forget_buffers();
+    taps::forget_buffers();
+}
 
 /// A program that cannot be used, with the line of the fault.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +93,7 @@ pub enum ChildKind {
 #[derive(Debug)]
 pub struct Program {
     code: vm::Code,
+    warm: Warm,
     /// Uniforms first (as zeros), then constants.
     bank: Vec<Lanes>,
     uniforms: Vec<Uniform>,
@@ -112,7 +131,19 @@ impl Program {
         }
         let mut bank = vec![Lanes::default(); offset];
         bank.extend(consts.iter().map(|c| Lanes([*c; N])));
-        Ok(Program { code, bank, uniforms, children, uniform_count: offset, kind })
+        let warm = Warm::default();
+        Ok(Program { code, warm, bank, uniforms, children, uniform_count: offset, kind })
+    }
+
+    /// The fastest code that is ready. The program runs for one more block of pixels.
+    pub(crate) fn steps(&self) -> &vm::Code {
+        self.warm.code(&self.code, self.bank.len())
+    }
+
+    /// Whether the program reads a child only at the place that it gives a colour for.
+    pub fn reads_in_place(&self, child: &str) -> bool {
+        let index = self.children.iter().position(|c| c.0 == child);
+        index.is_some_and(|i| self.code.reads_in_place(i as u16))
     }
 
     pub fn uniforms(&self) -> &[Uniform] {
@@ -266,9 +297,12 @@ impl RuntimeEffect {
                 Some(match c {
                     None => PreparedChild::Missing,
                     // A shader that cannot be drawn, for example with a zero matrix, is transparent.
-                    Some(Child::Shader(s)) => s
-                        .prepare(&Matrix::IDENTITY, space, color)
-                        .map_or(PreparedChild::Empty, PreparedChild::Shader),
+                    Some(Child::Shader(s)) => {
+                        s.prepare(&Matrix::IDENTITY, space, color).map_or(PreparedChild::Empty, |mut s| {
+                            s.read_anywhere();
+                            PreparedChild::Shader(s)
+                        })
+                    }
                     Some(Child::ColorFilter(f)) => PreparedChild::Filter(f.clone()),
                     Some(Child::Blend(m)) => PreparedChild::Blend(*m),
                     Some(Child::Runtime(e)) => {
@@ -277,12 +311,17 @@ impl RuntimeEffect {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        let bank = self.bank(space);
+        // Only a program that looks at the pixels of a picture where they are can be a list of samples.
+        let in_place = self.program.kind == Kind::Shader && to_local.is_translate();
+        let known = if in_place { samples::known(&self.program, &bank, &children) } else { None };
         Some(PreparedEffect {
             program: self.program.clone(),
-            bank: self.bank(space),
+            bank,
             matrix: *to_local,
             children,
             space: *space,
+            known,
         })
     }
 
@@ -313,12 +352,16 @@ pub(crate) struct PreparedEffect {
     matrix: Matrix,
     children: Vec<PreparedChild>,
     space: ColorSpace,
+    /// What is known of a program that may be a list of samples.
+    known: Option<Arc<Known>>,
 }
 
 impl PreparedEffect {
     pub fn eval(&self, at: &Coords, n: usize, out: &mut Quad) {
         let p = at.mapped(&self.matrix);
-        self.run(&[&p.x, &p.y], n, out);
+        if !self.add_samples(&p, n, out) {
+            self.run(&[&p.x, &p.y], n, out);
+        }
     }
 
     pub fn filter(&self, q: &mut Quad, n: usize) {
@@ -368,7 +411,7 @@ impl PreparedEffect {
             }
         };
         let mut out = [&mut out.r, &mut out.g, &mut out.b, &mut out.a];
-        vm::run(&self.program.code, &self.bank, n, input, &mut out, &mut child);
+        vm::run(self.program.steps(), &self.bank, n, input, &mut out, &mut child);
     }
 }
 

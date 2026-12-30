@@ -2,10 +2,10 @@
 //! compiled a second time with AVX2, and a check at run time chooses. The numbers are the same, because
 //! nothing here allows the compiler to reorder float operations.
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 static LEVEL: AtomicU8 = AtomicU8::new(0);
 
 /// True when the wide versions may run.
@@ -16,6 +16,12 @@ pub fn has_avx2() -> bool {
         0 => detect(),
         level => level == 2,
     }
+}
+
+/// True when code for NEON may run. All 64-bit Arm processors have it.
+#[cfg(target_arch = "aarch64")]
+pub fn has_neon() -> bool {
+    LEVEL.load(Ordering::Relaxed) != 1
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -29,9 +35,9 @@ fn detect() -> bool {
 /// Chooses the plain versions for the whole process. For tests that compare both.
 #[doc(hidden)]
 pub fn force_portable(on: bool) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     LEVEL.store(if on { 1 } else { 0 }, Ordering::Relaxed);
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let _ = on;
 }
 

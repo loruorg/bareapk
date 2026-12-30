@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
+use bareapk_mem::{publish_code, writable};
+
 use super::{Link, LinkTarget, bridge};
 use crate::mem::space::{CELLS_END, CELLS_RUN, CODE_END, CODE_RUN, LEAVE, Space};
 use crate::mem::sys;
@@ -91,7 +93,8 @@ impl CodeMemory {
         assert_eq!(code.len(), len, "the place was taken for this length");
         // SAFETY: the place was free, so nobody reads or runs it.
         writable(|| unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), to, code.len()) });
-        publish(to, code.len());
+        // SAFETY: the place lies in the memory for code.
+        unsafe { publish_code(to, code.len()) };
         Ok(at)
     }
 
@@ -125,7 +128,8 @@ impl CodeMemory {
         Link { at: 0, target: LinkTarget::Code(target) }.apply(&mut bytes, at, target);
         // SAFETY: as above.
         writable(|| unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), place, CALL) });
-        publish(place, CALL);
+        // SAFETY: as above.
+        unsafe { publish_code(place, CALL) };
     }
 
     /// Gives the place of code back.
@@ -148,63 +152,6 @@ impl CodeMemory {
         }
         places.free.insert(start, end - start);
     }
-}
-
-/// Runs `f` while this thread may write to code memory. Other threads can still run code.
-fn writable(f: impl FnOnce()) {
-    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-    // SAFETY: between the calls this thread runs no code from that memory.
-    unsafe {
-        libc::pthread_jit_write_protect_np(0);
-        f();
-        libc::pthread_jit_write_protect_np(1);
-    }
-    #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
-    f();
-}
-
-/// Makes the processors forget what they had for these addresses. Only some kinds of processors remember.
-fn publish(at: *const u8, len: usize) {
-    #[cfg(target_vendor = "apple")]
-    {
-        unsafe extern "C" {
-            fn sys_icache_invalidate(start: *const std::ffi::c_void, len: usize);
-        }
-        // SAFETY: the range is code memory.
-        unsafe { sys_icache_invalidate(at.cast(), len) };
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
-        use windows_sys::Win32::System::Threading::GetCurrentProcess;
-        // SAFETY: the range is code memory of this process.
-        unsafe { FlushInstructionCache(GetCurrentProcess(), at.cast(), len) };
-    }
-    #[cfg(all(unix, not(target_vendor = "apple"), target_arch = "aarch64"))]
-    // SAFETY: programs may use these instructions on memory that they can read.
-    unsafe {
-        use std::arch::asm;
-        let kinds: u64;
-        asm!("mrs {}, ctr_el0", out(reg) kinds);
-        let (data, code) = (4usize << (kinds >> 16 & 15), 4usize << (kinds & 15));
-        let (start, end) = (at as usize, at as usize + len);
-        for line in (start & !(data - 1)..end).step_by(data) {
-            asm!("dc cvau, {}", in(reg) line);
-        }
-        asm!("dsb ish");
-        for line in (start & !(code - 1)..end).step_by(code) {
-            asm!("ic ivau, {}", in(reg) line);
-        }
-        asm!("dsb ish", "isb");
-    }
-    #[cfg(all(unix, not(target_vendor = "apple"), target_arch = "riscv64"))]
-    // SAFETY: the system call only makes the harts of this process forget old instructions.
-    unsafe {
-        const FLUSH_ICACHE: libc::c_long = 259;
-        libc::syscall(FLUSH_ICACHE, at, at.add(len), 0);
-    }
-    #[cfg(not(any(windows, target_vendor = "apple", target_arch = "aarch64", target_arch = "riscv64")))]
-    let _ = (at, len);
 }
 
 #[cfg(test)]

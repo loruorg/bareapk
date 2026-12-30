@@ -161,13 +161,18 @@ pub(super) fn compile(module: &Module, kind: Kind) -> Res<(Code, Vec<f32>)> {
             Insn::Bin(_, _, a, b) => [a, b].into_iter().for_each(fix),
             Insn::MulAdd(_, a, b, c) | Insn::Select(_, a, b, c) => [a, b, c].into_iter().for_each(fix),
             Insn::Masked { from, mask, .. } => [from, mask].into_iter().for_each(fix),
-            Insn::Child { .. } | Insn::Jump(_) | Insn::SetCounter(..) | Insn::Repeat(..) => {}
+            Insn::Child { .. }
+            | Insn::Jump(_)
+            | Insn::SetCounter(..)
+            | Insn::Repeat(..)
+            | Insn::Native(_) => {}
         }
     }
     if c.consts.len() + c.uniform_count >= CONST as usize || c.highest >= BANK as usize {
         return Err(CompileError::new(1, "the program needs too many values"));
     }
-    let mut code = Code { insns, registers: c.highest.max(1), counters: c.counters, input, output };
+    let mut code =
+        Code { insns, registers: c.highest.max(1), counters: c.counters, input, output, machine: None };
     super::fuse::fuse(&mut code);
     Ok((code, c.consts))
 }

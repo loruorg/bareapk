@@ -141,12 +141,19 @@ impl Env {
         if let Err(t) = self.call_method::<()>(peer, known.thread_run, &[]) {
             self.report_uncaught(t);
         }
+        if self.vm().is_over() {
+            // Nobody is left who could hear of the end of this thread.
+            return;
+        }
         self.end_thread();
     }
 
     /// Hands an exception that nobody caught to the handlers of this thread.
     pub fn report_uncaught(&self, thrown: Thrown) {
         let e = self.catch(thrown);
+        if self.is_end(e) {
+            return;
+        }
         let known = self.vm().known();
         if let Err(t) = self.call_method::<()>(self.peer.get(), known.dispatch_uncaught, &[e.offset()]) {
             // An exception in a handler has nobody left to report it.

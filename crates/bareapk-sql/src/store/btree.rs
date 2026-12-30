@@ -250,8 +250,8 @@ fn place(pager: &mut Pager, path: Path, cell: &[u8]) -> Result<()> {
     }
     let page = pager.page(step.page)?;
     let head = Head::read(&page, step.page)?;
-    if head.kind == Kind::TableLeaf && step.at == head.count && path.len() > 1 && is_last(pager, &path)? {
-        return append(pager, path, &page, &head, cell);
+    if head.kind.is_leaf() && step.at == head.count && head.count > 1 && path.len() > 1 {
+        return append(pager, path, page, &head, cell);
     }
     let mut content = Content::read(page, step.page, usable)?;
     let piece = content.own(cell);
@@ -259,29 +259,30 @@ fn place(pager: &mut Pager, path: Path, cell: &[u8]) -> Result<()> {
     settle(pager, path, content)
 }
 
-/// Whether a path leads to the last leaf.
-fn is_last(pager: &mut Pager, path: &Path) -> Result<bool> {
-    for step in &path[..path.len() - 1] {
-        let page = pager.page(step.page)?;
-        if step.at < Head::read(&page, step.page)?.count {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// Starts a new last leaf with a cell. The full one before it stays full, so tables that only grow have full pages.
-fn append(pager: &mut Pager, mut path: Path, leaf: &Page, head: &Head, cell: &[u8]) -> Result<()> {
+/// Starts a new leaf with a cell that belongs behind all of a full one. That one stays full, so entries that come in their
+/// order fill the pages, and no other cell moves.
+fn append(pager: &mut Pager, mut path: Path, leaf: Page, head: &Head, cell: &[u8]) -> Result<()> {
     let usable = pager.usable;
     let new = allocate(pager)?;
-    node::build(pager.page_mut(new)?, 0, Kind::TableLeaf, [cell].into_iter(), 0, usable)?;
+    node::build(pager.page_mut(new)?, 0, head.kind, [cell].into_iter(), 0, usable)?;
     pager.note(new, Note::NODE);
-    let mut divider = path[path.len() - 1].page.to_be_bytes().to_vec();
-    put_varint(&mut divider, head.rowid(leaf, head.count - 1) as u64);
-    path.pop();
-    let parent = path[path.len() - 1];
-    let page = pager.page_mut(parent.page)?;
-    put_u32(page, base_of(parent.page) + 8, new);
+    let number = path.pop().map_or(0, |step| step.page);
+    let mut divider = number.to_be_bytes().to_vec();
+    let last = head.cell(&leaf, head.count - 1, usable)?;
+    if head.kind.is_table() {
+        put_varint(&mut divider, last.rowid as u64);
+    } else {
+        // The entry between two leaves of an index is in none of them.
+        divider.extend_from_slice(&leaf[last.at..last.at + last.len]);
+        drop(leaf);
+        node::remove(pager.page_mut(number)?, number, head.count - 1, usable)?;
+    }
+    let Some(step) = path.last().copied() else { return Err(Error::corrupt()) };
+    // What led to the full leaf leads to the new one, and the divider in front of it to the full one.
+    let page = pager.page_mut(step.page)?;
+    let parent = Head::read(page, step.page)?;
+    let at = if step.at < parent.count { parent.place(page, step.at) } else { base_of(step.page) + 8 };
+    put_u32(page, at, new);
     place(pager, path, &divider)
 }
 
@@ -478,14 +479,17 @@ fn spread(pager: &mut Pager, path: &Path, content: Content) -> Result<Content> {
 }
 
 /// Finds how many cells each page gets. The numbers are the ends of the ranges. In all trees but tables the cell at an
-/// end goes to the parent.
+/// end goes to the parent. A tenth of the pages stays free, because full neighbours would have to be divided again after a few
+/// more entries.
 fn divide(all: &Content, room: usize) -> Result<Vec<usize>> {
+    let limit = room - room / 10;
     let size = |i: usize| all.cells[i].len.max(4) + 2;
     let is_leaf_data = all.kind == Kind::TableLeaf;
     let (mut ends, mut sizes) = (Vec::with_capacity(5), Vec::with_capacity(5));
     let mut sum = 0;
     for i in 0..all.cells.len() {
-        if sum + size(i) > room {
+        // A cell can be larger than the limit, but no cell is larger than a page.
+        if sum > 0 && sum + size(i) > limit {
             ends.push(i);
             sizes.push(sum);
             sum = if is_leaf_data { size(i) } else { 0 };
