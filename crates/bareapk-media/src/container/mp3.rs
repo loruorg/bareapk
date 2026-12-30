@@ -121,8 +121,9 @@ impl File {
         let time =
             |frames: u64| (u128::from(frames) * u128::from(h.length) * 1_000_000 / u128::from(h.rate)) as i64;
         let duration = match notes.as_ref().and_then(|n| n.frames) {
-            Some(n) => time(n.into()),
-            None => (u128::from(bytes) * 8000 / u128::from(h.kbps)) as i64,
+            Some(n) => Some(time(n.into())),
+            // Nobody knows how long a live stream is.
+            None => r.size().map(|_| (u128::from(bytes) * 8000 / u128::from(h.kbps)) as i64),
         };
         let notes = notes.unwrap_or_default();
         let sound =
@@ -130,11 +131,10 @@ impl File {
         let track = Track {
             codec: Some(Codec::Mp3),
             mime: Codec::Mp3.mime().into(),
-            duration: Some(duration),
-            bit_rate: Some(if duration > 0 {
-                (bytes as i128 * 8_000_000 / i128::from(duration)) as u32
-            } else {
-                h.kbps * 1000
+            duration,
+            bit_rate: Some(match duration.filter(|d| *d > 0 && bytes > 0) {
+                Some(d) => (bytes as i128 * 8_000_000 / i128::from(d)) as u32,
+                None => h.kbps * 1000,
             }),
             longest: 4096,
             sound: Some(sound),

@@ -65,7 +65,7 @@ fn delete(g: &Guest, t: &mut Thread) -> Answer {
     r.images.close();
     *r.news.lock() = None;
     r.busy.end();
-    g.windows.remove(Arc::as_ptr(&r.window) as u64);
+    g.windows.remove(g.windows.name(&r.window));
     Ok(OK as u64)
 }
 

@@ -28,6 +28,8 @@ impl Source for Vec<u8> {
 
 /// Bytes that are read at once.
 const BLOCK: usize = 32 << 10;
+/// The same for a live stream, whose bytes come only as fast as they are played.
+const LIVE_BLOCK: usize = 2 << 10;
 /// No packet and no table is longer.
 const MOST: usize = 256 << 20;
 
@@ -66,7 +68,8 @@ impl Reader {
         }
         let inside = |r: &Reader| at >= r.at && at + count as u64 <= r.at + r.block.len() as u64;
         if !inside(self) {
-            if count > BLOCK / 2 {
+            let size = if self.size().is_some() { BLOCK } else { LIVE_BLOCK };
+            if count > size / 2 {
                 // Memory grows with what is there, not with what the file claims.
                 let mut out = Vec::new();
                 while out.len() < count {
@@ -81,7 +84,7 @@ impl Reader {
                 return Ok(out);
             }
             let mut block = std::mem::take(&mut self.block);
-            block.resize(BLOCK, 0);
+            block.resize(size, 0);
             let done = self.fill(at, &mut block)?;
             block.truncate(done);
             (self.block, self.at) = (block, at);

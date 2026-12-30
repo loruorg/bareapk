@@ -1,6 +1,8 @@
 //! `android.media.MediaPlayer`: the states that an app can see, over the player.
 
-use std::sync::{Arc, Weak};
+use std::io;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_media::container::{Seek, Source};
 use bareapk_media::player::{Event, Options, Player};
@@ -20,6 +22,7 @@ const CONTEXT: &str = "mNativeContext";
 /// Events of `MediaPlayer`, and the kinds of errors.
 const PREPARED: i32 = 1;
 const COMPLETED: i32 = 2;
+const BUFFERED: i32 = 3;
 const SEEK_COMPLETE: i32 = 4;
 const VIDEO_SIZE: i32 = 5;
 const STARTED: i32 = 6;
@@ -337,23 +340,38 @@ fn set_callback(env: &Env, this: Ref, object: Ref) -> Result<(), Thrown> {
 /// A download is opened by the preparation, because it takes time.
 struct Later {
     download: Mutex<Option<Download>>,
-    open: std::sync::OnceLock<std::io::Result<Download>>,
+    open: OnceLock<io::Result<Download>>,
+    /// Who hears how much is there, and the last percentage that was told.
+    media: Weak<Media>,
+    told: AtomicI32,
 }
 
 impl Later {
-    fn get(&self) -> std::io::Result<&Download> {
+    fn get(&self) -> io::Result<&Download> {
         let open = || {
-            let mut download =
-                self.download.lock().take().ok_or_else(|| std::io::Error::other("no address"))?;
+            let mut download = self.download.lock().take().ok_or_else(|| io::Error::other("no address"))?;
             download.begin().map(|()| download)
         };
-        self.open.get_or_init(open).as_ref().map_err(|e| std::io::Error::other(e.to_string()))
+        self.open.get_or_init(open).as_ref().map_err(|e| io::Error::other(e.to_string()))
+    }
+
+    /// Tells the app how far the file was read, in percent.
+    fn tell(&self, end: u64) {
+        let size = self.size().unwrap_or(0).max(1);
+        let percent = (end.min(size) * 100 / size) as i32;
+        if self.told.fetch_max(percent, Ordering::Relaxed) < percent
+            && let Some(media) = self.media.upgrade()
+        {
+            media.tell(BUFFERED, percent, 0);
+        }
     }
 }
 
 impl Source for Later {
-    fn read_at(&self, at: u64, out: &mut [u8]) -> std::io::Result<usize> {
-        self.get()?.read_at(at, out)
+    fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<usize> {
+        let count = self.get()?.read_at(at, out)?;
+        self.tell(at + count as u64);
+        Ok(count)
     }
 
     fn size(&self) -> Option<u64> {
@@ -369,13 +387,19 @@ fn set_address(
     keys: Ref,
     values: Ref,
 ) -> Result<(), Thrown> {
-    media(env, this)?;
+    let media = media(env, this)?;
     if service.is_null() {
         env.vm().note_missing("addresses of MediaPlayer that are not http");
         return Err(env.throw("java/io/IOException", "setDataSource failed.: status=0x80000000"));
     }
     let download = Download::new(env, service, &address, &headers(env, keys, values)?)?;
-    set_source(env, this, Arc::new(Later { download: Mutex::new(Some(download)), open: Default::default() }))
+    let later = Later {
+        download: Mutex::new(Some(download)),
+        open: OnceLock::new(),
+        media: Arc::downgrade(&media),
+        told: AtomicI32::new(0),
+    };
+    set_source(env, this, Arc::new(later))
 }
 
 fn prepare(env: &Env, this: Ref, _id: Ref) -> Result<i32, Thrown> {

@@ -52,8 +52,10 @@ impl File {
         let tags = if start > 0 { id3::read(&r.up_to(0, start as usize)?) } else { Tags::default() };
         let mut frames =
             Frames { places: vec![start], next: 0, length: 1024, rate, measure: frame, head: HEAD };
-        // The mean of some frames tells how long the file is.
-        frames.seek(&mut r, 5_000_000, Seek::Before)?;
+        // The mean of some frames tells how long the file is. A live stream has no end, and its frames are not there yet.
+        if r.size().is_some() {
+            frames.seek(&mut r, 5_000_000, Seek::Before)?;
+        }
         let (seen, last) = (frames.places.len() as u64 - 1, *frames.places.last().unwrap_or(&start));
         frames.next = 0;
         let bytes = r.size().map_or(0, |s| s.saturating_sub(start));
