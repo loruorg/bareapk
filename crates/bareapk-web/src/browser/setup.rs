@@ -7,6 +7,9 @@ use crate::page::{Cache, Size};
 
 const AGENT: &str = include_str!("agent.js");
 const OBJECTS: &str = include_str!("objects.js");
+/// What pages see when the app did not turn their storage on.
+const NO_STORAGE: &str = "for (const name of ['localStorage', 'sessionStorage'])\
+    Object.defineProperty(window, name, { get: () => null, enumerable: true, configurable: true })";
 
 impl Core {
     pub(super) fn apply_size(&self, place: &Place) {
@@ -40,7 +43,7 @@ impl Core {
         let color = json!({ "r": part(16), "g": part(8), "b": part(0), "a": f64::from(part(24)) / 255.0 });
         place.send("Emulation.setDefaultBackgroundColorOverride", json!({ "color": color }));
         let [standard, fixed, serif, sans, cursive, fantasy] =
-            settings.fonts.each_ref().map(|name| host_font(name, place));
+            settings.fonts.each_ref().map(|name| host_font(name));
         let families = json!({ "standard": standard, "fixed": fixed, "serif": serif, "sansSerif": sans,
             "cursive": cursive, "fantasy": fantasy });
         place.send("Page.setFontFamilies", json!({ "fontFamilies": families }));
@@ -73,6 +76,9 @@ impl Core {
                 );
                 new.push(json!({ "source": source, "worldName": WORLD }));
             }
+            if !state.settings.has_storage {
+                new.push(json!({ "source": NO_STORAGE }));
+            }
             for (script, origins) in state.scripts.values() {
                 new.push(json!({ "source": for_origins(script, origins) }));
             }
@@ -103,8 +109,7 @@ pub(super) fn css_size(size: Size) -> (u32, u32) {
 }
 
 /// Families of Android that other systems do not have get the nearest one there.
-fn host_font(name: &str, place: &Place) -> &'static str {
-    let _ = place;
+fn host_font(name: &str) -> &'static str {
     let generic = name.to_ascii_lowercase();
     if cfg!(target_os = "linux") {
         return match generic.as_str() {

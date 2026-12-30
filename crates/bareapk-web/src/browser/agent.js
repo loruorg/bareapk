@@ -48,6 +48,16 @@
     }
   }
 
+  // --- The first scale ---
+
+  /** True when the document leaves it to the view at which scale it begins. */
+  const leavesScale = () => {
+    const names = document.querySelector("meta[name=viewport i]")?.content ?? "";
+    const width = /(?:^|[,;\s])width\s*=\s*([^,;\s]+)/i.exec(names)?.[1];
+    return !/initial-scale\s*=/i.test(names) && (!width || width.toLowerCase() === "device-width");
+  };
+  if (isMain) document.addEventListener("DOMContentLoaded", () => tell("scale", leavesScale()), { once: true });
+
   // --- Title and icons ---
 
   let title = null;

@@ -314,6 +314,20 @@ impl Core {
                     action: text("action"),
                 })));
             }
+            "scale" => {
+                let (settings, density) = {
+                    let state = self.state.lock();
+                    (state.settings.clone(), state.size.density.max(0.1))
+                };
+                let scale = match settings.initial_scale {
+                    0 if settings.wide_viewport && !settings.overview && value.as_bool() == Some(true) => 1.0,
+                    0 => return,
+                    percent => percent as f32 / 100.0 / density,
+                };
+                self.when_there(move |_, place| {
+                    place.send("Emulation.setPageScaleFactor", json!({ "pageScaleFactor": scale }));
+                });
+            }
             "selected" => {
                 let density = self.state.lock().size.density.max(0.1);
                 let edge = |i: usize| {

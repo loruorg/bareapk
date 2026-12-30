@@ -345,8 +345,10 @@ fn arguments(options: &Options) -> Vec<String> {
         BackForwardCache,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,\
         InterestFeedContentSuggestions,GlobalMediaControls,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,\
         PaintHolding,LocalNetworkAccessChecks";
-    const FIXED: [&str; 27] = [
+    const FIXED: [&str; 28] = [
         "--headless=new",
+        // Each page has a setting for this, which is obeyed where its requests are looked at.
+        "--allow-file-access-from-files",
         "--no-first-run",
         "--no-default-browser-check",
         "--no-startup-window",
