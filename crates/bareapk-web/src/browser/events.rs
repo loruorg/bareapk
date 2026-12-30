@@ -12,7 +12,7 @@ use super::calls::Calls;
 use super::cdp::read;
 use super::frames::Packed;
 use super::input::Inputs;
-use super::page::{Core, Own, Place, can_navigate};
+use super::page::{Core, Place, can_navigate};
 use super::requests::error_of;
 use crate::page::*;
 use crate::url::scheme;
@@ -163,10 +163,11 @@ impl Core {
             let state = &mut *state;
             let at = history["currentIndex"].as_u64().unwrap_or_default() as usize;
             let current_id = history["entries"][at]["id"].as_i64();
-            if let (Some(document), Some(id)) = (state.arriving.take(), current_id) {
-                state.documents.insert(id, document);
-            }
-            if let (Some(form), Some(id)) = (state.arrived_form.take(), current_id) {
+            let arrived = state.arrived.take();
+            if let (Some((form, document)), Some(id)) = (arrived, current_id) {
+                if let Some(document) = document {
+                    state.documents.insert(id, document);
+                }
                 match form {
                     Some(form) => state.forms.insert(id, form),
                     None => state.forms.remove(&id),
@@ -295,7 +296,8 @@ impl Core {
                 {
                     let mut state = self.state.lock();
                     state.url.clone_from(&url);
-                    if is_fragment {
+                    state.trips.moved();
+                    if is_fragment && state.trips.is_empty() {
                         state.pending = None;
                     }
                 }
@@ -376,16 +378,24 @@ impl Core {
             if url == "about:blank" && state.entries.is_empty() && state.pending.as_deref() != Some(&*url) {
                 return;
             }
-            let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
-            state.own = None;
-            state.pending = None;
-            state.arrived_form = Some(state.form.take());
+            let entry = state.trips.entry.take();
+            let is_reload =
+                entry.is_some() && state.entries.get(state.current).map(|(id, _)| *id) == entry;
+            if let Some(trip) = state.trips.arrived(failed_url.unwrap_or(&url)) {
+                state.arriving = trip.document;
+            }
+            // The embedder may have ordered another document already.
+            if state.trips.is_empty() {
+                state.pending = None;
+            }
             state.asked_by_proxy.clear();
             state.refused.clear();
             // A document from memory without an address of its own.
-            if state.arriving.is_some() && url.starts_with("data:") {
+            let document = state.arriving.take();
+            if document.is_some() && url.starts_with("data:") {
                 url = "about:blank".into();
             }
+            state.arrived = Some((state.form.take(), document));
             if let Some(failed) = failed_url {
                 failed.clone_into(&mut url);
             }
@@ -438,7 +448,7 @@ impl Core {
             if state.pending.as_deref() != Some(url) {
                 return;
             }
-            (state.own, state.pending) = (None, None);
+            state.pending = None;
         }
         self.emit(Event::Progress(100));
         self.emit(Event::Finished { url: url.to_owned() });
@@ -465,7 +475,6 @@ impl Core {
         }
         {
             let mut state = self.state.lock();
-            state.own = None;
             (state.is_loading, state.pending) = (false, None);
             // The event of the network may have told it already.
             if state.is_error && state.url == url {

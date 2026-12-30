@@ -21,6 +21,7 @@ mod requests;
 mod service;
 mod setup;
 mod snap;
+mod trips;
 mod values;
 
 use std::collections::{HashMap, HashSet, VecDeque};

@@ -7,7 +7,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::super::{events, requests};
-use super::{Core, Document, Own, State};
+use super::super::trips::{Document, Own};
+use super::{Core, State};
 use crate::page::*;
 
 impl Core {
@@ -24,17 +25,15 @@ impl Core {
     }
 
     fn load_again(&self) {
-        let place = {
-            let mut state = self.state.lock();
+        let (place, entry) = {
+            let state = self.state.lock();
             let entry = state.entries.get(state.current).map(|(id, _)| *id);
-            if let Some(id) = entry {
-                state.own = Some(match state.forms.get(&id).and_then(|form| form.body.clone()) {
-                    Some(body) => Own::Post { body, entry },
-                    None => Own::Entry(id),
-                });
-            }
-            state.place.clone()
+            let form = entry.and_then(|id| state.forms.get(&id)).and_then(|form| form.body.clone());
+            (state.place.clone(), entry.map(|id| (id, form)))
         };
+        if let Some((id, form)) = entry {
+            self.go_or_load(id, form.map_or(Own::Entry(id), |body| Own::Post { body }));
+        }
         if let Some(place) = place {
             place.send("Page.reload", json!({}));
         }
@@ -51,9 +50,9 @@ impl Page for Core {
             Load::Url { url, .. } if url.get(..11).is_some_and(|s| s.eq_ignore_ascii_case("javascript:")) => {
                 me.run_script(place, decode_percent(&url[11..]), None);
             }
-            Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }),
+            Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }, None),
             Load::Post { url, body } => {
-                me.navigate(place, &url, Own::Post { body: Arc::new(body), entry: None })
+                me.navigate(place, &url, Own::Post { body: Arc::new(body) }, None)
             }
             Load::Data { body, mime, base, history } => {
                 let shown = history.unwrap_or_else(|| "about:blank".into());

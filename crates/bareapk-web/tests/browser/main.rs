@@ -177,6 +177,38 @@ fn keys_without_a_use_come_back() {
     assert_eq!(s.evaluate("i.value"), "\"y\"");
 }
 
+/// The embedder is asked about links, and never about what it has ordered itself.
+#[test]
+fn orders_are_no_questions() {
+    let Some(mut s) = open(|_| {}) else { return };
+    for name in ["one", "two", "three"] {
+        s.book.file(&format!("https://own.test/{name}"), "text/html", &format!("<title>{name}</title>"));
+    }
+    s.book.taken.lock().unwrap().push("https://own.test".into());
+    let load = |s: &book::Session, name: &str| {
+        s.page.load(Load::Url { url: format!("https://own.test/{name}"), headers: Vec::new() });
+    };
+    for _ in 0..5 {
+        load(&s, "one");
+        load(&s, "two");
+        s.wait("finished https://own.test/two");
+        // The second one comes at the moment when the first one is there.
+        load(&s, "one");
+        s.wait("started https://own.test/one");
+        load(&s, "three");
+        s.wait("finished https://own.test/three");
+        s.until("document.title", "\"three\"");
+        s.page.reload();
+        s.wait("visited https://own.test/three true");
+        s.page.go(-1);
+        s.wait("finished https://own.test/one");
+    }
+    let lines = s.book.lines.lock().unwrap().clone();
+    assert!(!lines.iter().any(|l| l.starts_with("asks")), "{lines:#?}");
+    s.evaluate("location.href = 'https://own.test/two'");
+    s.wait("asks https://own.test/two redirect=false taken=true");
+}
+
 /// A person who types and taps, in all the ways in which apps use a page.
 #[test]
 fn no_tap_is_lost() {

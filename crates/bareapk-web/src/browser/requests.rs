@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use super::calls;
 use super::cdp::read;
-use super::page::{Core, Document, Form, Own, Place, can_navigate};
+use super::page::{Core, Place, can_navigate};
+use super::trips::{Document, Form, Own};
 use crate::page::{Decision, Event, Headers, LoadError, Request, Response, Settings};
 use crate::url::{decode_percent, scheme};
 
@@ -276,41 +277,47 @@ impl Core {
             let response = Response { status: 204, headers: open_to(&request), ..Response::default() };
             return fulfill(&place, &paused.request_id, &response);
         }
-        let own = if is_main_frame && !is_redirect { self.state.lock().own.take() } else { None };
         let id = paused.request_id;
         if !is_main_frame {
             let source = if access.is_some() { Source::Script } else { Source::Page };
             return self.load(place, id, request, Headers::new(), source);
         }
-        {
+        let own = {
             let mut state = self.state.lock();
+            let trip = if is_redirect { None } else { state.trips.take(&request.url) };
+            if !is_redirect {
+                state.arriving = trip.as_ref().and_then(|trip| trip.document.clone());
+            }
+            let own = trip.map(|trip| trip.own);
             state.is_error = false;
             state.form = match &own {
-                Some(Own::Post { body, .. }) => Some(Form { body: Some(body.clone()) }),
+                Some(Own::Post { body }) => Some(Form { body: Some(body.clone()) }),
                 Some(Own::Entry(entry)) => state.forms.get(entry).cloned(),
                 _ => (request.method == "POST").then_some(Form { body: None }),
             };
             // The browser writes addresses in its own way, and redirects lead to others.
-            if let Some(pending) = &mut state.pending {
+            if state.trips.is_empty()
+                && let Some(pending) = &mut state.pending
+            {
                 pending.clone_from(&request.url);
             }
-        }
+            own
+        };
         match own {
-            Some(Own::Data(document)) => {
+            Some(Own::Data) => {
+                let document = self.state.lock().arriving.clone();
                 self.emit(Event::Resource { url: request.url.clone() });
-                fulfill(&place, &id, &from_memory(&document));
+                fulfill(&place, &id, &document.map(|d| from_memory(&d)).unwrap_or_default());
             }
             Some(Own::Entry(entry)) => {
                 let document = self.state.lock().documents.get(&entry).cloned();
-                self.state.lock().own = Some(Own::Entry(entry));
                 match document {
                     Some(document) => fulfill(&place, &id, &from_memory(&document)),
                     None => self.load(place, id, request, Headers::new(), Source::Page),
                 }
             }
             Some(Own::Url { headers }) => self.load(place, id, request, headers, Source::Page),
-            Some(Own::Post { body, entry }) => {
-                self.state.lock().own = entry.map(Own::Entry);
+            Some(Own::Post { body }) => {
                 let form = ("Content-Type".into(), "application/x-www-form-urlencoded".into());
                 let request = Request { method: "POST".into(), ..request };
                 self.load(place, id, request, vec![form], Source::Post(body));

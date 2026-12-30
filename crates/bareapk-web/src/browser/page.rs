@@ -15,6 +15,7 @@ use super::calls::Calls;
 use super::cdp::Outcome;
 use super::input::Inputs;
 use super::setup::css_size;
+use super::trips::{Document, Form, Own, Trips};
 use super::{Host, Link, Target};
 use crate::page::*;
 
@@ -42,30 +43,6 @@ pub struct Opened {
     place: Place,
 }
 
-/// A navigation that the embedder has ordered, so nobody is asked about it.
-pub(super) enum Own {
-    Url {
-        headers: Headers,
-    },
-    /// Sends a form, for the first time or again for an entry of the history.
-    Post {
-        body: Arc<Vec<u8>>,
-        entry: Option<i64>,
-    },
-    Data(Document),
-    /// The entry of the history that is loaded again.
-    Entry(i64),
-}
-
-/// A document that came from memory.
-#[derive(Clone)]
-pub(super) struct Document {
-    pub body: Arc<Vec<u8>>,
-    pub mime: String,
-    /// Its address in the history.
-    pub shown: String,
-}
-
 #[derive(Default)]
 pub(super) struct Channels {
     /// The other end of each port of the embedder.
@@ -74,13 +51,6 @@ pub(super) struct Channels {
     pub moved: HashSet<u64>,
     /// Ports that answer a listener: the context of the script and the listener.
     pub answers: HashMap<u64, (i64, u64)>,
-}
-
-/// Something that was sent with a request for a document.
-#[derive(Clone)]
-pub(super) struct Form {
-    /// What the embedder has sent. The browser itself knows what a page has sent.
-    pub body: Option<Arc<Vec<u8>>>,
 }
 
 #[derive(Default)]
@@ -97,8 +67,8 @@ pub(super) struct State {
     pub installed: Vec<String>,
     /// The name by which scripts of the embedder reach `objects.js`.
     pub key: String,
-    pub own: Option<Own>,
-    /// A document from memory that is on its way, until its entry in the history is known.
+    pub trips: Trips,
+    /// A document from memory that is on its way.
     pub arriving: Option<Document>,
     /// Documents from memory, by their entry in the history.
     pub documents: HashMap<i64, Document>,
@@ -108,8 +78,8 @@ pub(super) struct State {
     pub forms: HashMap<i64, Form>,
     /// The one that is sent for the document on its way.
     pub form: Option<Form>,
-    /// The same for the document that has come, until its entry is known.
-    pub arrived_form: Option<Option<Form>>,
+    /// Both for the document that has come, until its entry in the history is known.
+    pub arrived: Option<(Option<Form>, Option<Document>)>,
     pub entries: Vec<(i64, Entry)>,
     pub current: usize,
     /// Address of the document as the embedder sees it.
@@ -467,48 +437,76 @@ impl Core {
     }
 
     /// Goes to an address by order of the embedder.
-    pub(super) fn navigate(&self, place: &Place, url: &str, own: Own) {
-        {
+    pub(super) fn navigate(&self, place: &Place, url: &str, own: Own, document: Option<Document>) {
+        self.navigate_then(place, url, own, document, |_| {});
+    }
+
+    /// `then` comes when the browser has the new document. Nothing waits for it, because a server can be slow.
+    fn navigate_then(
+        &self,
+        place: &Place,
+        url: &str,
+        own: Own,
+        document: Option<Document>,
+        then: impl FnOnce(&Place) + Send + 'static,
+    ) {
+        let number = {
             let mut state = self.state.lock();
-            state.own = Some(own);
             state.pending = Some(url.to_owned());
-        }
+            state.trips.entry = None;
+            state.trips.add(url, own, document)
+        };
         self.emit(Event::Progress(10));
-        match place.call("Page.navigate", json!({ "url": url, "transitionType": "typed" })) {
-            // Errors of the network are also reported as events.
-            Ok(answer) if answer["errorText"].is_null() => {}
-            Ok(answer) => {
-                let text = answer["errorText"].as_str().unwrap_or_default().to_owned();
-                self.navigation_failed(url, &text);
+        let (me, target, next) = (self.me.clone(), url.to_owned(), place.clone());
+        let params = json!({ "url": url, "transitionType": "typed" });
+        place.ask("Page.navigate", params, move |outcome| {
+            let Some(me) = me.upgrade() else { return };
+            let is_last = me.state.lock().trips.finish(number);
+            match outcome {
+                Ok(answer) if answer["errorText"].is_null() => then(&next),
+                // Another order has taken its place.
+                _ if !is_last => {}
+                // Errors of the network are also reported as events.
+                Ok(answer) => {
+                    me.navigation_failed(&target, answer["errorText"].as_str().unwrap_or_default());
+                }
+                Err(text) => me.navigation_failed(&target, &format!("net::ERR_INVALID_URL ({text})")),
             }
-            Err(text) => self.navigation_failed(url, &format!("net::ERR_INVALID_URL ({text})")),
-        }
+        });
     }
 
     fn load_data(&self, place: &Place, document: Document, base: Option<String>) {
         /// Addresses are cut above this size.
         const LONGEST: usize = 1 << 20;
-        self.state.lock().arriving = Some(document.clone());
+        let usual = Own::Url { headers: Vec::new() };
         match base.filter(|b| can_navigate(b)) {
-            Some(base) => self.navigate(place, &base, Own::Data(document)),
+            Some(base) => self.navigate(place, &base, Own::Data, Some(document)),
             None if document.body.len() < LONGEST => {
                 use base64::Engine;
                 let body = base64::prelude::BASE64_STANDARD.encode(&*document.body);
                 let url = format!("data:{};charset=utf-8;base64,{body}", document.mime);
-                self.navigate(place, &url, Own::Url { headers: Vec::new() });
+                self.navigate(place, &url, usual, Some(document));
             }
             None => {
-                self.navigate(place, "about:blank", Own::Url { headers: Vec::new() });
-                let html = String::from_utf8_lossy(&document.body);
-                let params = json!({ "frameId": place.target, "html": html });
-                let _ = place.call("Page.setDocumentContent", params);
+                let html = String::from_utf8_lossy(&document.body).into_owned();
+                self.navigate_then(place, "about:blank", usual, Some(document), move |place| {
+                    place.send("Page.setDocumentContent", json!({ "frameId": place.target, "html": html }));
+                });
             }
         }
     }
 
     pub(super) fn go_to_entry(&self, place: &Place, id: i64) {
-        self.state.lock().own = Some(Own::Entry(id));
+        self.go_or_load(id, Own::Entry(id));
         place.send("Page.navigateToHistoryEntry", json!({ "entryId": id }));
+    }
+
+    /// Notes that an entry of the history comes, for the first time or again.
+    pub(super) fn go_or_load(&self, id: i64, own: Own) {
+        let mut state = self.state.lock();
+        let url = state.entries.iter().find(|(entry, _)| *entry == id).map(|(_, e)| e.url.clone());
+        state.trips.entry = Some(id);
+        state.trips.add(&url.unwrap_or_default(), own, None);
     }
 
     /// Leaves the browser.
@@ -565,7 +563,7 @@ impl Core {
         };
         let reply = Box::new(move |is_taken| {
             if let Some(me) = me.upgrade().filter(|_| !is_taken) {
-                me.need(move |me, place| me.navigate(place, &url, Own::Url { headers: Vec::new() }));
+                me.need(move |me, place| me.navigate(place, &url, Own::Url { headers: Vec::new() }, None));
             }
         });
         self.client.takes_over(request, reply);
