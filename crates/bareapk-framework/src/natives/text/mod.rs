@@ -1,6 +1,7 @@
 //! Fonts, `Paint`, measured text and line breaks, over the text part of `bareapk-gfx`.
 
 mod breaks;
+mod characters;
 mod fonts;
 mod measure;
 mod metrics;
@@ -136,6 +137,7 @@ fn out_of_bounds(env: &Env) -> Thrown {
 
 pub(super) fn register(reg: &mut Registry) {
     breaks::register(reg);
+    characters::register(reg);
     fonts::register(reg);
     measure::register(reg);
     metrics::register(reg);

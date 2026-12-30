@@ -2,8 +2,8 @@
 
 use icu_normalizer::properties::{CanonicalDecompositionBorrowed, Decomposed};
 use icu_properties::props::{
-    CanonicalCombiningClass, EmojiModifier, EmojiModifierBase, ExtendedPictographic, GeneralCategory,
-    GeneralCategoryGroup, GraphemeClusterBreak, Script,
+    BidiClass, BidiMirroringGlyph, CanonicalCombiningClass, EastAsianWidth, EmojiModifier, EmojiModifierBase,
+    ExtendedPictographic, GeneralCategory, GeneralCategoryGroup, GraphemeClusterBreak, Script,
 };
 use icu_properties::{CodePointMapData, CodePointSetData};
 
@@ -38,6 +38,21 @@ pub fn is_low_surrogate(c: u16) -> bool {
 
 pub fn category(c: u32) -> GeneralCategory {
     CodePointMapData::<GeneralCategory>::new().get32(c)
+}
+
+/// The direction of a character by the numbers of ICU.
+pub fn direction(c: u32) -> u8 {
+    CodePointMapData::<BidiClass>::new().get32(c).to_icu4c_value()
+}
+
+/// How wide a character is in East Asian text, by the numbers of ICU, which are also those of `AndroidCharacter`.
+pub fn east_asian_width(c: u32) -> u8 {
+    CodePointMapData::<EastAsianWidth>::new().get32(c).to_icu4c_value()
+}
+
+/// The character that stands for this one in text that runs the other way. Most characters are their own.
+pub fn mirror(c: u32) -> u32 {
+    CodePointMapData::<BidiMirroringGlyph>::new().get32(c).mirroring_glyph.map_or(c, u32::from)
 }
 
 /// Marks that belong to the character before them.

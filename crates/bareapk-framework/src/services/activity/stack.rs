@@ -705,7 +705,8 @@ impl Stack {
             records.list.retain(|r| r.id != id);
             records.list.is_empty()
         };
-        if empty {
+        // Tests open the next activity when they like.
+        if empty && self.session.tests.is_none() {
             self.session.end(ExitReason::Finished { code: 0 });
         }
         Ok(())

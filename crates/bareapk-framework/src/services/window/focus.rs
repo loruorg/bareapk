@@ -41,6 +41,8 @@ impl Front {
 impl Windows {
     /// An activity comes to the front. Keys are for its windows from now on, also when none is there yet.
     pub fn set_front(&self, env: &Env, token: Ref) {
+        // Tests go on after the last activity, and then open another one.
+        self.left.store(false, Ordering::Relaxed);
         {
             let mut list = self.list.lock();
             self.front.lock().token = Some(env.global(token));

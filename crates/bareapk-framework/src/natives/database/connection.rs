@@ -4,7 +4,6 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bareapk_os::Fd;
-use bareapk_os::abi::{ASHMEM_SET_SIZE, O_CLOEXEC, O_RDWR};
 use bareapk_sql::{Aggregate, Connection, Error, Flags, Interrupt, OpenMode, Statement, Value, code};
 use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
@@ -271,17 +270,7 @@ fn for_descriptor(env: &Env, db: Db, statement: Stmt) -> Result<Fd, Thrown> {
     if value.is_null() {
         return Ok(-1);
     }
-    let bytes = value.to_text();
-    let os = env.vm().os();
-    let made = (|| {
-        let fd = os.open("/dev/ashmem", O_RDWR | O_CLOEXEC, 0)?;
-        let written = os
-            .ioctl(fd, ASHMEM_SET_SIZE, bytes.len(), &mut [])
-            .and_then(|_| if bytes.is_empty() { Ok(0) } else { os.pwrite(fd, bytes.bytes(), 0) });
-        written.map(|_| fd).inspect_err(|_| {
-            let _ = os.close(fd);
-        })
-    })();
+    let made = env.vm().os().ashmem_with("SQLiteBlob", value.to_text().bytes());
     made.map_err(|error| env.throw_io(error.message()))
 }
 
