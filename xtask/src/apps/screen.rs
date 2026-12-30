@@ -50,8 +50,8 @@ impl Screen {
     /// Whether the color is there, and the one that is.
     pub fn has(&self, wanted: &Wanted) -> Result<(), String> {
         let at = (wanted.y * self.width + wanted.x) * self.samples;
-        let there = Some(at).filter(|_| wanted.x < self.width && self.samples >= 3);
-        let there = there.and_then(|at| self.pixels.get(at..at + 3));
+        let inside = wanted.x < self.width && self.samples >= 3;
+        let there = if inside { self.pixels.get(at..at + 3) } else { None };
         let [r, g, b] = there.and_then(|c| <[u8; 3]>::try_from(c).ok()).ok_or("the screen ends before it")?;
         if [r, g, b].iter().zip(wanted.color).all(|(a, b)| a.abs_diff(b) <= NEAR) {
             return Ok(());
