@@ -8,6 +8,7 @@ use parking_lot::Mutex;
 use socket2::{Domain, Protocol, SockRef, Type};
 
 use super::address::{plain, shown, unspecified};
+use super::door::{self, Door};
 use super::host::{HostSocket, in_progress};
 use super::local::{Endpoint, Flavor, run};
 use super::options::{Options, apply};
@@ -109,6 +110,8 @@ enum Link {
     /// A thread talks to a proxy.
     Working,
     Host(Arc<HostSocket>),
+    /// A server that other computers reach.
+    Door(Arc<Door>),
 }
 
 #[derive(Default)]
@@ -160,6 +163,25 @@ impl InetSocket {
             outside: Arc::default(),
             options,
             ino: Os::socket_inode(),
+        }
+    }
+
+    /// A connection that came from another computer.
+    fn arrived(&self, os: &Os, socket: socket2::Socket, from: SocketAddr) -> Result<InetSocket> {
+        let new = self.accepted(Endpoint::new(Flavor::Stream));
+        for (level, name, value) in new.options.all() {
+            // An option that the host does not have changes the speed at most.
+            let _ = apply(&SockRef::from(&socket), level, name, &value, self.domain);
+        }
+        let link = Link::Host(HostSocket::new(os, socket, new.end.queue.clone())?);
+        *new.outside.lock() = Outside { link, announced: true, error: None, remote: Some(from) };
+        Ok(new)
+    }
+
+    fn door(&self) -> Option<Arc<Door>> {
+        match &self.outside.lock().link {
+            Link::Door(d) => Some(d.clone()),
+            _ => None,
         }
     }
 
@@ -345,7 +367,12 @@ impl Socket for InetSocket {
         if !is_inside(a.ip()) && !a.ip().is_multicast() && !own {
             return Err(Errno::EADDRNOTAVAIL);
         }
-        self.bind_to(os, a)
+        self.bind_to(os, a)?;
+        if !self.tcp && a.port() != 0 && door::is_open(os, a) {
+            // Packets from other computers come also before the first one has left. Without a port there, none come.
+            let _ = self.udp_host(os);
+        }
+        Ok(())
     }
 
     fn listen(&self, os: &Os, backlog: i32) -> Result<()> {
@@ -353,14 +380,37 @@ impl Socket for InetSocket {
             return Err(Errno::EOPNOTSUPP);
         }
         self.ensure_bound(os, unspecified(self.domain).ip())?;
-        self.end.listen(backlog)
+        self.end.listen(backlog)?;
+        if self.door().is_none()
+            && let Some(SockAddr::Inet(at)) = self.end.local()
+            && door::is_open(os, at)
+        {
+            let only_v6 = self.options.flag(IPPROTO_IPV6, IPV6_V6ONLY);
+            let at =
+                if self.domain == AF_INET6 && at.ip().is_unspecified() { shown(at, AF_INET6) } else { at };
+            if let Some(door) = Door::open(os, at, only_v6, &self.end.queue) {
+                self.outside.lock().link = Link::Door(Arc::new(door));
+            }
+        }
+        Ok(())
     }
 
     fn accept(&self, os: &Os, wait: Wait) -> Result<Box<dyn FileObject>> {
         if !self.tcp {
             return Err(Errno::EOPNOTSUPP);
         }
-        Ok(Box::new(self.accepted(self.end.accept(os, wait)?)))
+        let door = self.door();
+        let new = run(os, &self.end.queue, wait, || {
+            if let Attempt::Done(r) = self.end.try_accept() {
+                return Attempt::Done(r.map(|end| self.accepted(end)));
+            }
+            match door.as_ref().map(|d| d.accept()) {
+                None | Some(Ok(None)) => Attempt::Again(None),
+                Some(Ok(Some((socket, from)))) => Attempt::Done(self.arrived(os, socket, from)),
+                Some(Err(e)) => Attempt::Done(Err(e.into())),
+            }
+        })?;
+        Ok(Box::new(new))
     }
 
     fn connect(&self, os: &Os, to: &SockAddr, wait: Wait) -> Result<()> {
@@ -594,7 +644,14 @@ impl Socket for InetSocket {
     }
 
     fn shutdown(&self, how: i32) -> Result<()> {
-        let Some(h) = self.host().filter(|_| self.tcp) else { return self.end.shutdown(how) };
+        let Some(h) = self.host().filter(|_| self.tcp) else {
+            let mut o = self.outside.lock();
+            if matches!(o.link, Link::Door(_)) {
+                o.link = Link::None;
+            }
+            drop(o);
+            return self.end.shutdown(how);
+        };
         let how = match how {
             SHUT_RD => std::net::Shutdown::Read,
             SHUT_WR => std::net::Shutdown::Write,
@@ -677,7 +734,10 @@ impl FileObject for InetSocket {
         if working {
             return 0;
         }
-        let Some(h) = host else { return self.end.poll() };
+        let Some(h) = host else {
+            let waits = self.door().is_some_and(|d| d.is_ready());
+            return self.end.poll() | if waits { POLLIN | POLLRDNORM } else { 0 };
+        };
         let mut ready = h.poll();
         if self.tcp {
             if ready & POLLIN != 0 && h.at_end() {
@@ -696,6 +756,8 @@ impl FileObject for InetSocket {
     fn watch(&self, _os: &Os, events: u32) {
         if let Some(h) = self.host() {
             h.watch(events);
+        } else if let Some(d) = self.door() {
+            d.watch(events);
         }
     }
 
