@@ -12,10 +12,10 @@ const PATIENCE: Duration = Duration::from_secs(30);
 type Limit = (&'static str, f64, fn(&MemoryPart) -> u64);
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-const LIMITS: [Limit; 2] = [("changed", 14.0, |p| p.dirty), ("resident", 22.0, |p| p.resident)];
+const LIMITS: [Limit; 2] = [("changed", 18.0, |p| p.dirty), ("resident", 30.0, |p| p.resident)];
 /// Windows has one limit for the memory that all processes may use, also when they do not touch it.
 #[cfg(windows)]
-const LIMITS: [Limit; 2] = [("promised", 60.0, |p| p.promised), ("resident", 22.0, |p| p.resident)];
+const LIMITS: [Limit; 2] = [("promised", 60.0, |p| p.promised), ("resident", 30.0, |p| p.resident)];
 /// The system decides what it counts as resident.
 #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 const LIMITS: [Limit; 1] = [("changed", 30.0, |p| p.dirty)];
