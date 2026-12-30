@@ -5,7 +5,7 @@
 
 mod accounts;
 pub(crate) mod activity;
-mod alarm;
+pub(crate) mod alarm;
 mod assist;
 pub(crate) mod audio;
 pub(crate) mod clipboard;

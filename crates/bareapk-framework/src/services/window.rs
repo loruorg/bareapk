@@ -7,7 +7,8 @@ use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
-use crate::device::{State, new_rect};
+use crate::bars::Look;
+use crate::device::{Frame, State, new_rect};
 use crate::java;
 use crate::natives::view::input::{self, Channel, InputEvent};
 use crate::natives::view::surface::{self, Layer};
@@ -34,6 +35,9 @@ const FIRST_SYSTEM: i32 = 2000;
 /// `WindowInsets.Type`.
 const STATUS_BARS: i32 = 1;
 const NAVIGATION_BARS: i32 = 2;
+/// `WindowInsetsController.APPEARANCE_LIGHT_*`: the app has a light background there.
+const LIGHT_STATUS_BARS: i32 = 1 << 3;
+const LIGHT_NAVIGATION_BARS: i32 = 1 << 4;
 const WINDOWING_FULLSCREEN: i32 = 1;
 
 struct Window {
@@ -49,9 +53,8 @@ struct Window {
     channel: Option<Arc<Channel>>,
     /// `WindowManager.LayoutParams.type`.
     kind: i32,
-    flags: i32,
-    dim: f32,
-    /// Left, top, right and bottom on the screen.
+    style: Style,
+    /// On the screen.
     frame: Frame,
     visible: bool,
     focused: bool,
@@ -59,7 +62,29 @@ struct Window {
     has_surface: bool,
 }
 
-type Frame = (i32, i32, i32, i32);
+/// What the parameters of a window say about its look.
+#[derive(Clone, Copy, Debug, Default)]
+struct Style {
+    flags: i32,
+    dim: f32,
+    /// `WindowInsetsController.APPEARANCE_*`.
+    appearance: i32,
+}
+
+impl Style {
+    fn read(env: &Env, params: Ref) -> Result<Self, Thrown> {
+        let insets: Ref = env.field(params, "insetsFlags")?;
+        Ok(Self {
+            flags: env.field(params, "flags")?,
+            dim: env.field(params, "dimAmount")?,
+            appearance: env.field(insets, "appearance")?,
+        })
+    }
+
+    fn dims(&self) -> bool {
+        self.flags & FLAG_DIM_BEHIND != 0 && self.dim > 0.0
+    }
+}
 
 /// A window that gets a touch, and where it is.
 pub(crate) struct Touched {
@@ -104,11 +129,11 @@ fn fill_insets(env: &Env, state: &State, types: i32, out: Ref) -> Result<(), Thr
     let (width, height) = state.size();
     let frame = new_rect(env, 0, 0, width, height)?;
     env.call::<()>(out, "setDisplayFrame", "(Landroid/graphics/Rect;)V", (frame,))?;
-    let bars =
-        [(STATUS_BARS, 0, state.status_bar()), (NAVIGATION_BARS, height - state.navigation_bar(), height)];
-    for (index, (kind, top, bottom)) in bars.into_iter().enumerate() {
+    let bars = [(STATUS_BARS, state.status_bar()), (NAVIGATION_BARS, state.navigation_bar())];
+    for (index, (kind, place)) in bars.into_iter().enumerate() {
+        let Some((left, top, right, bottom)) = place else { continue };
         let source = env.new_object("android/view/InsetsSource", "(II)V", (index as i32 + 1, kind))?;
-        let rect = new_rect(env, 0, top, width, bottom)?;
+        let rect = new_rect(env, left, top, right, bottom)?;
         let text = "(Landroid/graphics/Rect;)Landroid/view/InsetsSource;";
         env.call::<Ref>(source, "setFrame", text, (rect,))?;
         env.call::<Ref>(source, "setVisible", "(Z)Landroid/view/InsetsSource;", (types & kind != 0,))?;
@@ -180,8 +205,7 @@ impl Windows {
             layer: Layer::new(env, width, height),
             channel: way,
             kind: env.field(params, "type")?,
-            flags: env.field(params, "flags")?,
-            dim: env.field(params, "dimAmount")?,
+            style: Style::read(env, params)?,
             frame: (0, 0, width, height),
             visible: false,
             focused: false,
@@ -231,14 +255,10 @@ impl Windows {
         _controls: Ref,
         _extra: Ref,
     ) -> Result<i32, Thrown> {
-        let look: Option<(i32, f32)> = if params.is_null() {
-            None
-        } else {
-            Some((env.field(params, "flags")?, env.field(params, "dimAmount")?))
-        };
+        let style = params.non_null().map(|p| Style::read(env, p)).transpose()?;
         let visible = visibility == VISIBLE;
         let (layer, first, types, params) = self.with(env, window, |w| {
-            (w.flags, w.dim) = look.unwrap_or((w.flags, w.dim));
+            w.style = style.unwrap_or(w.style);
             if !params.is_null() {
                 w.params = Arc::new(env.global(params));
             }
@@ -366,13 +386,9 @@ impl Windows {
 
     /// The window has computed its place by itself, and only tells about its new look.
     fn relayout_later(&self, env: &Env, window: Ref, params: Ref, visibility: i32) -> Result<(), Thrown> {
-        let look: Option<(i32, f32)> = if params.is_null() {
-            None
-        } else {
-            Some((env.field(params, "flags")?, env.field(params, "dimAmount")?))
-        };
+        let style = params.non_null().map(|p| Style::read(env, p)).transpose()?;
         self.with(env, window, |w| {
-            (w.flags, w.dim) = look.unwrap_or((w.flags, w.dim));
+            w.style = style.unwrap_or(w.style);
             w.visible = visibility == VISIBLE;
         })?;
         self.changed(env);
@@ -382,12 +398,41 @@ impl Windows {
     /// The screen and the focus follow each change of the list.
     fn changed(&self, env: &Env) {
         self.update_focus();
-        let show = |w: &Window| {
-            let dim = if w.flags & FLAG_DIM_BEHIND != 0 { w.dim } else { 0.0 };
-            Shown { layer: w.layer.clone(), dim }
+        let show = |w: &Window| Shown {
+            layer: w.layer.clone(),
+            dim: if w.style.dims() { w.style.dim } else { 0.0 },
         };
         let shown = self.list.lock().iter().filter(|w| w.visible).map(show).collect();
-        screen::of(env.vm()).set_windows(&self.session, shown);
+        let screen = screen::of(env.vm());
+        screen.bars.set_look(self.look());
+        screen.set_windows(&self.session, shown);
+        screen.bars.start_clock(env);
+    }
+
+    /// What the bars of the system look like: the window with the focus says which are there, and the one that fills the
+    /// screen says what is behind them.
+    fn look(&self) -> Look {
+        let (width, height) = self.session.device.state().size();
+        let list = self.list.lock();
+        let mut look = Look::default();
+        let seen = |w: &&Window| w.visible && w.kind < FIRST_SYSTEM;
+        if let Some(w) = list.iter().rev().filter(seen).find(|w| w.focused) {
+            look.shows_status = w.requested_types & STATUS_BARS != 0;
+            look.shows_navigation = w.requested_types & NAVIGATION_BARS != 0;
+        }
+        let fills =
+            |w: &Window| w.kind < FIRST_PANEL && w.frame.0 <= 0 && w.frame.2 >= width && w.frame.3 >= height;
+        for w in list.iter().rev().filter(seen) {
+            if fills(w) {
+                look.dark_status = w.style.appearance & LIGHT_STATUS_BARS != 0;
+                look.dark_navigation = w.style.appearance & LIGHT_NAVIGATION_BARS != 0;
+                break;
+            }
+            if w.style.dims() {
+                break;
+            }
+        }
+        look
     }
 
     /// The user leaves the app, so the focus goes to something else on the screen.
@@ -400,7 +445,7 @@ impl Windows {
     fn update_focus(&self) {
         let mut list = self.list.lock();
         let left = self.left.load(Ordering::Relaxed);
-        let wants = |w: &Window| !left && w.visible && w.flags & FLAG_NOT_FOCUSABLE == 0;
+        let wants = |w: &Window| !left && w.visible && w.style.flags & FLAG_NOT_FOCUSABLE == 0;
         let top = list.iter().rposition(wants);
         for (n, window) in list.iter_mut().enumerate() {
             let focused = Some(n) == top;
@@ -422,7 +467,8 @@ impl Windows {
     pub fn touched(&self, x: f32, y: f32) -> (Option<Touched>, Vec<Touched>) {
         let mut outside = Vec::new();
         for window in self.list.lock().iter().rev().filter(|w| w.visible) {
-            let Some(channel) = window.channel.clone().filter(|_| window.flags & FLAG_NOT_TOUCHABLE == 0)
+            let Some(channel) =
+                window.channel.clone().filter(|_| window.style.flags & FLAG_NOT_TOUCHABLE == 0)
             else {
                 continue;
             };
@@ -430,10 +476,10 @@ impl Windows {
             let inside = x >= left as f32 && y >= top as f32 && x < right as f32 && y < bottom as f32;
             let found = Touched { channel, left, top };
             // A window that takes keys takes all touches too, unless it says otherwise.
-            if inside || window.flags & (FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL) == 0 {
+            if inside || window.style.flags & (FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL) == 0 {
                 return (Some(found), outside);
             }
-            if window.flags & FLAG_WATCH_OUTSIDE_TOUCH != 0 {
+            if window.style.flags & FLAG_WATCH_OUTSIDE_TOUCH != 0 {
                 outside.push(found);
             }
         }

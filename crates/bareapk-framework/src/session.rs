@@ -6,6 +6,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, SessionOptions};
 use bareapk_native::Jni;
+use bareapk_os::Os;
 use bareapk_vm::{Env, Vm};
 use parking_lot::Mutex;
 
@@ -17,6 +18,7 @@ pub(crate) struct Session {
     pub host: Arc<dyn EngineHost>,
     pub app: InstalledApp,
     pub device: Device,
+    pub os: Arc<Os>,
     pub log: Log,
     pub start: Instant,
     ended: OnceLock<ExitReason>,
@@ -33,6 +35,7 @@ impl Session {
         host: Arc<dyn EngineHost>,
         app: InstalledApp,
         device: Device,
+        os: Arc<Os>,
     ) -> Arc<Self> {
         let log = Log { host: host.clone(), lines: Mutex::default() };
         Arc::new(Self {
@@ -40,6 +43,7 @@ impl Session {
             host,
             app,
             device,
+            os,
             log,
             start: Instant::now(),
             ended: OnceLock::new(),

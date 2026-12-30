@@ -151,7 +151,7 @@ pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Resul
     let network = crate::services::network::policy(&options.network)?;
     let os = kernel(&options, &image, &app, &device)?;
     os.set_network_policy(network);
-    let session = Session::new(options, host, app, device);
+    let session = Session::new(options, host, app, device, os.clone());
 
     let (tell, told) = sync_channel(1);
     let own = session.clone();

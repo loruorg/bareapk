@@ -74,6 +74,13 @@ impl Runtime {
         [self.vm.missing(), self.session.missing_native()].concat()
     }
 
+    /// Something that the bars of the system show is another one now.
+    fn show_bars(&self) {
+        if self.session.options.system_bars {
+            screen::of(&self.vm).show(&self.session);
+        }
+    }
+
     fn info(&self) -> SessionInfo {
         let (app, state) = (&self.session.app, self.session.device.state());
         let (width, height) = state.size();
@@ -148,6 +155,7 @@ impl Engine for Runtime {
                 if broadcasts::exist(&self.vm) {
                     self.on_main(|env| broadcasts::broadcasts(env).battery_changed(env))?;
                 }
+                self.show_bars();
                 Reply::Done
             }
             Request::WaitForIdle { quiet_ms, timeout_ms } => {
