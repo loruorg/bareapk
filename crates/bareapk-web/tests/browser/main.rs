@@ -245,6 +245,10 @@ fn settings_change_the_page() {
         assert!(Instant::now() < end, "the letters stay {before} high");
         std::thread::sleep(Duration::from_millis(50));
     }
+    // The next page has large letters too, and it is still as wide as the view, whatever it wants.
+    s.show("<!doctype html><meta name=viewport content='width=1200'><p id=p style='font-size:16px'>text</p>");
+    s.until("innerWidth", "400");
+    assert!(s.evaluate(height).parse::<f64>().unwrap() >= before * 1.8);
 }
 
 #[test]
@@ -257,13 +261,15 @@ fn a_finger_that_rests_selects_a_word() {
     );
     let ask = |ask: &dyn Fn(Reply<bool>)| {
         let (tell, told) = sync_channel(1);
-        ask(Box::new(move |is_so| drop(tell.send(is_so))));
+        ask(Box::new(move |is_so| tell.send(is_so).unwrap()));
         told.recv_timeout(PATIENCE).unwrap()
     };
     assert!(!ask(&|r| s.page.select_at(40.0, 120.0, r)), "a link is no word to select");
     assert!(!ask(&|r| s.page.select_at(700.0, 1000.0, r)), "there is nothing");
     assert!(ask(&|r| s.page.select_at(40.0, 40.0, r)));
     assert_eq!(s.wait("selected"), "selected \"Wonderful\"");
+    s.page.select_to(700.0, 40.0);
+    assert_eq!(s.wait("selected"), "selected \"Wonderful morning\"");
     s.page.clear_selection();
     assert_eq!(s.wait("selected"), "selected \"\"");
     s.page.select_all();

@@ -58,6 +58,31 @@
   };
   if (isMain) document.addEventListener("DOMContentLoaded", () => tell("scale", leavesScale()), { once: true });
 
+  // --- Larger and smaller text ---
+
+  let zoomSheet = null;
+  let width = null;
+  /**
+   * Text has another size only on pages for phones, and those can name their width. This keeps a page as wide as its view.
+   * The last such element counts.
+   */
+  const keepWidth = (isOn) => {
+    width?.remove();
+    width = null;
+    if (!isOn || !isMain) return;
+    width = document.createElement("meta");
+    width.name = "viewport";
+    width.content = "width=device-width, initial-scale=1, minimum-scale=1";
+    const put = () => { if (width) (document.head ?? document.documentElement)?.append(width); };
+    if (document.head) put();
+    if (document.readyState !== "loading") return;
+    const waiting = new MutationObserver(() => {
+      if (document.head) { waiting.disconnect(); put(); }
+    });
+    waiting.observe(document, { childList: true, subtree: true });
+    document.addEventListener("DOMContentLoaded", put, { once: true });
+  };
+
   // --- Title and icons ---
 
   let title = null;
@@ -143,6 +168,8 @@
   // --- Selected words ---
 
   let isTaken = false;
+  /** The word with which the selection began. */
+  let firstWord = null;
   addEventListener("touchstart", (event) => {
     // The page has its turn first.
     setTimeout(() => { isTaken = event.defaultPrevented; });
@@ -547,7 +574,21 @@
       const selection = getSelection();
       selection.removeAllRanges();
       selection.addRange(word);
+      firstWord = word.cloneRange();
       return true;
+    },
+    selectTo: (x, y) => {
+      const to = document.caretRangeFromPoint(x, y);
+      if (!to || !firstWord || fieldOf(to.startContainer)) return;
+      const [first, selection] = [firstWord, getSelection()];
+      const start = first.comparePoint(to.startContainer, to.startOffset);
+      if (start < 0) {
+        selection.setBaseAndExtent(first.endContainer, first.endOffset, to.startContainer, to.startOffset);
+      } else if (start > 0) {
+        selection.setBaseAndExtent(first.startContainer, first.startOffset, to.startContainer, to.startOffset);
+      } else {
+        selection.setBaseAndExtent(first.startContainer, first.startOffset, first.endContainer, first.endOffset);
+      }
     },
     selectAll: () => {
       const field = fieldOf(document.activeElement);
@@ -569,13 +610,13 @@
       selectIn(field, Math.max(state.range[0] - before, 0), Math.min(state.range[1] + after, state.text.length));
       document.execCommand("delete");
     },
-    // The percentage counts for all text, whatever sizes the page names.
-    textZoom: (percent) => {
-      const root = document.documentElement;
-      if (!root) return;
-      if (percent === 100) root.style.removeProperty("text-size-adjust");
-      else root.style.setProperty("text-size-adjust", percent + "%", "important");
-      if (!root.getAttribute("style")) root.removeAttribute("style");
+    /** The percentage counts for all text, whatever the page says about it. */
+    textZoom: (percent, keepsWidth) => {
+      const others = document.adoptedStyleSheets.filter((sheet) => sheet !== zoomSheet);
+      zoomSheet = percent === 100 ? null : new CSSStyleSheet();
+      zoomSheet?.replaceSync(`* { text-size-adjust: ${percent}% !important }`);
+      document.adoptedStyleSheets = zoomSheet ? [...others, zoomSheet] : others;
+      keepWidth(keepsWidth && percent !== 100);
     },
   };
 

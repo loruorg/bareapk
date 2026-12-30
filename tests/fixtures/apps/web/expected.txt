@@ -28,7 +28,8 @@ Web: ready
 > {"request":"view_tree"}
 < "text":"Copy"
 > {"request":"pointer","action":"up","id":0,"x":40,"y":289}
-> {"request":"key","action":"press","code":4}
+> {"request":"pointer","action":"down","id":0,"x":540,"y":1500}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":1500}
 > {"request":"wait_for_idle","quiet_ms":300,"timeout_ms":9000}
 > {"request":"pointer","action":"down","id":0,"x":540,"y":604}
 > {"request":"pointer","action":"up","id":0,"x":540,"y":604}

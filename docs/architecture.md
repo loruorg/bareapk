@@ -217,6 +217,10 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - A script that calls an object of the app stops at a `debugger` statement until the answer is there. This works in every
   frame and changes nothing about the rules of the page.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
+- An app must never wait for a browser that it may not need. So the version in the user agent comes from the list of installed
+  packages, from folder names, or from the last start (`web/browser.version`), never from a start of the program.
+- A finger that rests is first a long click of the view. If the app does not use it, the word below is selected, and the
+  bar of the platform (`ActionMode`) offers to copy and share it. A page that handles the touch itself gets all of it.
 - Without a browser, the small engine shows every page as well as it can and says so in the log.
 
 `crates/bareapk-web/tests/compare.rs` compares the places of all elements in both engines. It runs on Linux, where a browser

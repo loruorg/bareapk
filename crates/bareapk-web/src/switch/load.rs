@@ -224,7 +224,7 @@ impl Switch {
         let platform = (self.engines.platform)();
         {
             let mut state = self.state.lock();
-            let page = crate::browser::error_page(address);
+            let page = crate::browser::error_page(address, text);
             let source = Source::read(&page, address, &state.settings, &mut |_| Ok(None));
             let size = state.size;
             if let Some(platform) = platform.filter(|_| size.width > 0) {

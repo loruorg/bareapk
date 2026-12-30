@@ -421,6 +421,8 @@ impl Drawn {
             boxes: &mut self.boxes,
             pictures: &[],
             window,
+            // Everything has its place already.
+            is_quirky: false,
             overflows: false,
             border_of_cell: None,
         };

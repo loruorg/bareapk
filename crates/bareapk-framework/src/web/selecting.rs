@@ -46,7 +46,7 @@ pub(super) fn follow(
     {
         let mut known = view.known.lock();
         known.resting = Some(number);
-        known.is_spent = false;
+        (known.is_spent, known.is_selecting) = (false, false);
     }
     let me = view.weak();
     let task = messages::task(env, move |_| {
@@ -86,6 +86,7 @@ fn pressed_long(env: &Env, view: &Weak<View>, number: u64) -> Result<(), Thrown>
                 on_main(&vm, move |_| {
                     if let Some(view) = still_resting(&me, number) {
                         spend(&view);
+                        view.known.lock().is_selecting = true;
                     }
                     Ok(())
                 });

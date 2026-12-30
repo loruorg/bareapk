@@ -255,7 +255,11 @@ impl Core {
                         return fail(&place, &id, LoadError::Aborted);
                     }
                     if let Some(me) = me.upgrade() {
-                        me.state.lock().is_loading = true;
+                        {
+                            let mut state = me.state.lock();
+                            state.is_loading = true;
+                            state.pending = Some(request.url.clone());
+                        }
                         me.emit(Event::Progress(10));
                         me.load(place, id, request, Headers::new(), Source::Page);
                     }

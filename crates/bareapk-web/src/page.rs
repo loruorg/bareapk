@@ -672,6 +672,8 @@ pub trait Page: Send + Sync {
     fn is_touch_free(&self, reply: Reply<bool>);
     /// Selects the word at this place of the view. The answer is false when there is none.
     fn select_at(&self, x: f32, y: f32, reply: Reply<bool>);
+    /// Extends the selection from the word of [`select_at`](Self::select_at) to this place.
+    fn select_to(&self, x: f32, y: f32);
     fn select_all(&self);
     fn clear_selection(&self);
     fn exit_fullscreen(&self);

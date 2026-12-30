@@ -199,7 +199,17 @@ pub(super) fn touch(view: &View, env: &Env, event: Ref, top: f32) -> Result<bool
         action::CANCEL => (TouchAction::Cancel, None),
         _ => return Ok(false),
     };
-    if kind != action::DOWN && view.known.lock().is_spent {
+    let (is_spent, is_selecting) = {
+        let known = view.known.lock();
+        (known.is_spent, known.is_selecting)
+    };
+    if kind != action::DOWN && is_spent {
+        if is_selecting && kind == action::MOVE {
+            page.select_to(
+                env.call(event, "getX", "()F", ())?,
+                env.call::<f32>(event, "getY", "()F", ())? - top,
+            );
+        }
         return Ok(true);
     }
     let mut fingers = Vec::new();

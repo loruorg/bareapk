@@ -412,6 +412,12 @@ impl Page for Switch {
         self.in_browser("somebody selects words", move |page| page.select_at(x, y, reply));
     }
 
+    fn select_to(&self, x: f32, y: f32) {
+        if let Some(browser) = self.browser() {
+            browser.select_to(x, y);
+        }
+    }
+
     fn select_all(&self) {
         self.in_browser("somebody selects words", |page| page.select_all());
     }

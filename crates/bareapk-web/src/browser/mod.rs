@@ -6,6 +6,7 @@
 
 mod asks;
 mod cdp;
+mod certificate;
 mod events;
 mod find;
 mod frames;
@@ -17,7 +18,7 @@ mod setup;
 mod values;
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -117,7 +118,39 @@ impl Host {
             Some(path) => path.is_file().then_some(Program { path, version: None }),
             None => find(),
         };
+        let find = || {
+            let mut program = find()?;
+            if program.version.is_none() {
+                program.version = self.last_version(&program.path);
+            }
+            Some(program)
+        };
         self.program.get_or_init(find).as_ref()
+    }
+
+    fn version_file(&self) -> PathBuf {
+        self.options.lock().folder.with_extension("version")
+    }
+
+    /// The version that the browser told when it ran the last time, if it is still the same program.
+    fn last_version(&self, program: &Path) -> Option<String> {
+        let text = std::fs::read_to_string(self.version_file()).ok()?;
+        let (version, stamp) = text.split_once('\n')?;
+        (stamp == stamp_of(program)?).then(|| version.to_owned())
+    }
+
+    fn keep_version(&self, version: &str) {
+        let Some(program) = self.program().filter(|p| p.version.as_deref() != Some(version)) else { return };
+        if let Some(stamp) = stamp_of(&program.path) {
+            // Without the file, pages see the usual version at the next start too.
+            let _ = std::fs::write(self.version_file(), format!("{version}\n{stamp}"));
+        }
+    }
+
+    /// Pages reach servers without a proxy between.
+    pub(crate) fn has_direct_network(&self) -> bool {
+        let options = self.options.lock();
+        !options.is_offline && options.proxy.is_none()
     }
 
     /// Makes a page. The browser starts when the page gets something to show.
@@ -316,7 +349,9 @@ impl Host {
         made.map_err(|e| format!("cannot read from the browser: {e}"))?;
         let version = link.connection.call(None, "Browser.getVersion", json!({}))?;
         let product = version["product"].as_str().unwrap_or_default();
-        let _ = link.version.set(product.rsplit('/').next().unwrap_or_default().to_owned());
+        let version = product.rsplit('/').next().unwrap_or_default().to_owned();
+        self.keep_version(&version);
+        let _ = link.version.set(version);
         let attach = json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
             "filter": [{ "type": "page" }] });
         link.connection.call(None, "Target.setAutoAttach", attach)?;
@@ -341,6 +376,13 @@ impl Drop for Host {
             link.connection.close();
         }
     }
+}
+
+/// Changes when a program is replaced.
+fn stamp_of(program: &Path) -> Option<String> {
+    let data = std::fs::metadata(program).ok()?;
+    let time = data.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{} {} {}", program.display(), data.len(), time.as_secs()))
 }
 
 fn arguments(options: &Options) -> Vec<String> {

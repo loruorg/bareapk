@@ -150,6 +150,7 @@ public final class Webkit extends Activity {
         steps.add(this::cookies);
         steps.add(this::storage);
         steps.add(this::network);
+        steps.add(this::library);
         steps.add(this::printing);
         steps.add(this::ending);
         next();
@@ -493,6 +494,28 @@ public final class Webkit extends Activity {
                 });
             });
         });
+    }
+
+    private void library() {
+        try {
+            Library library = new Library(Webkit::say);
+            library.prepare(web);
+            web.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public void onReceivedTitle(WebView view, String title) {
+                    if (title.startsWith("early")) {
+                        say(title);
+                        web.setWebChromeClient(null);
+                        library.whenDrawn(web, Webkit.this::next);
+                    }
+                }
+            });
+            data("<script>own.onmessage = e => document.title = early + ' ' + e.data + ' ' + typeof far;"
+                    + "own.postMessage('to app')</script>", () -> { });
+        } catch (ReflectiveOperationException e) {
+            say("no library " + e);
+            next();
+        }
     }
 
     private void printing() {

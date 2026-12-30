@@ -7,6 +7,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use super::cdp::read;
+use super::certificate;
 use super::page::{Core, Place};
 use super::values;
 use crate::page::*;
@@ -100,17 +101,20 @@ impl Core {
             _ => CertificateProblem::Invalid,
         };
         let client = self.client.clone();
-        let next = place.clone();
-        let origin = crate::url::origin(&url);
-        place.ask("Network.getCertificate", json!({ "origin": origin }), move |outcome| {
-            let first = outcome.ok().and_then(|o| Some(o["tableNames"][0].as_str()?.to_owned()));
-            let der = first.and_then(|t| BASE64_STANDARD.decode(t).ok()).unwrap_or_default();
+        // A connection of our own would go around the proxy.
+        let may_ask = self.host.has_direct_network();
+        let ask = move || {
+            let der = if may_ask { certificate::read(&url) } else { None }.unwrap_or_default();
             let reply = Box::new(move |goes_on: bool| {
                 let action = if goes_on { "continue" } else { "cancel" };
-                next.send("Security.handleCertificateError", json!({ "eventId": id, "action": action }));
+                place.send("Security.handleCertificateError", json!({ "eventId": id, "action": action }));
             });
             client.ask(Question::Certificate { url, problem, der, reply });
-        });
+        };
+        // This thread reads what the browser says, so it must not wait for a server.
+        if let Err(e) = std::thread::Builder::new().name("web-certificate".into()).spawn(ask) {
+            self.emit(Event::Note(format!("cannot read a certificate: {e}")));
+        }
     }
 
     pub(super) fn told(&self, params: &RawValue) {

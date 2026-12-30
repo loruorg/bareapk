@@ -2,7 +2,7 @@
 //! `delegate.rs`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_vm::{Env, Kind, Ref, This, Thrown};
@@ -18,6 +18,11 @@ use crate::java;
 const CLASS: &str = "com/bareapk/web/Provider";
 /// The tag that keeps the Java objects of a view. Tags of the platform have this first byte.
 const TAG: i32 = 0x01ff_fb01;
+
+/// `WebSettingsCompat.DARK_STRATEGY_USER_AGENT_DARKENING_ONLY` and the two that follow it.
+const DARKEN_ONLY: i32 = 0;
+const THEME_ONLY: i32 = 1;
+const THEME_OR_DARKEN: i32 = 2;
 
 pub(super) type V = This<Arc<View>>;
 
@@ -74,6 +79,8 @@ pub(super) struct Known {
     pub resting: Option<u64>,
     /// The present touch was a long click, and the page gets nothing more of it.
     pub is_spent: bool,
+    /// The long click has selected a word, and the finger goes on to others.
+    pub is_selecting: bool,
     pub selected: Option<bareapk_web::page::Selected>,
 }
 
@@ -88,6 +95,8 @@ pub(super) struct View {
     pub objects: Objects,
     pub is_destroyed: AtomicBool,
     pub initial_scale: Mutex<u32>,
+    /// How a page gets dark when the app forces it, by the numbers of `androidx.webkit`.
+    pub dark_behavior: AtomicI32,
     next: AtomicU64,
     me: Weak<View>,
 }
@@ -109,6 +118,7 @@ pub(super) fn create(env: &Env, web: &Arc<Web>, view: Ref, access: Ref) -> Resul
         objects: Objects::default(),
         is_destroyed: AtomicBool::new(false),
         initial_scale: Mutex::new(0),
+        dark_behavior: AtomicI32::new(THEME_OR_DARKEN),
         next: AtomicU64::new(1),
         me: me.clone(),
     });
@@ -171,7 +181,11 @@ impl View {
     }
 
     pub fn change(&self, change: impl FnOnce(&mut Values)) {
-        change(&mut self.values.lock());
+        {
+            let mut values = self.values.lock();
+            change(&mut values);
+            values.limit();
+        }
         self.tell_settings();
     }
 
@@ -185,8 +199,18 @@ impl View {
         let has_network = session.app.has_permission("android.permission.INTERNET");
         let state = session.device.state();
         let mut out = self.values().for_engine(&self.texts(), has_network);
-        out.is_dark = state.app_theme.unwrap_or(state.theme) == bareapk_control::Theme::Dark;
-        out.darkens = out.is_dark && self.values.lock().darkens;
+        let is_night = state.app_theme.unwrap_or(state.theme) == bareapk_control::Theme::Dark;
+        let (is_forced, may_darken) = {
+            let values = self.values.lock();
+            (values.is_forced_dark(), values.darkens)
+        };
+        // Apps for older versions decide by themselves, newer ones follow their theme.
+        (out.is_dark, out.darkens) = if self.web.session.app.manifest.target_sdk >= 33 {
+            (is_night, is_night && may_darken)
+        } else {
+            let how = self.dark_behavior.load(Ordering::Relaxed);
+            (is_forced && how != DARKEN_ONLY, is_forced && how != THEME_ONLY)
+        };
         out.languages = state.locale.clone();
         out.background = self.known.lock().background;
         out.initial_scale = *self.initial_scale.lock();

@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::page::{Core, Place, WORLD};
-use crate::page::{Cache, Size};
+use crate::page::{Cache, Settings, Size};
 
 const AGENT: &str = include_str!("agent.js");
 const OBJECTS: &str = include_str!("objects.js");
@@ -13,12 +13,13 @@ const NO_STORAGE: &str = "for (const name of ['localStorage', 'sessionStorage'])
 
 impl Core {
     pub(super) fn apply_size(&self, place: &Place) {
-        let (size, is_wide) = {
+        let (size, is_phone) = {
             let state = self.state.lock();
-            (state.size, state.settings.wide_viewport)
+            // Only pages for phones have larger text. The agent keeps the width of those that should not name one.
+            (state.size, state.settings.wide_viewport || state.settings.text_zoom != 100)
         };
         let (width, height) = css_size(size);
-        let metrics = json!({ "width": width, "height": height, "deviceScaleFactor": 0, "mobile": is_wide,
+        let metrics = json!({ "width": width, "height": height, "deviceScaleFactor": 0, "mobile": is_phone,
             "screenWidth": width, "screenHeight": height });
         place.send("Emulation.setDeviceMetricsOverride", metrics);
     }
@@ -53,7 +54,7 @@ impl Core {
         let network = json!({ "offline": !settings.is_online, "latency": 0, "downloadThroughput": -1,
             "uploadThroughput": -1 });
         place.send("Network.emulateNetworkConditions", network);
-        self.ask_agent(format!("bareapk.textZoom({})", settings.text_zoom), |_| {});
+        self.ask_agent(zoom_script(&settings), |_| {});
     }
 
     /// Registers the scripts that run before those of each new document.
@@ -70,11 +71,7 @@ impl Core {
                 json!({ "source": format!("{}({config})", OBJECTS.trim_end()) }),
             ];
             if state.settings.text_zoom != 100 {
-                let source = format!(
-                    "addEventListener('DOMContentLoaded',()=>bareapk.textZoom({}))",
-                    state.settings.text_zoom
-                );
-                new.push(json!({ "source": source, "worldName": WORLD }));
+                new.push(json!({ "source": zoom_script(&state.settings), "worldName": WORLD }));
             }
             if !state.settings.has_storage {
                 new.push(json!({ "source": NO_STORAGE }));
@@ -99,6 +96,10 @@ impl Core {
             place.send("Debugger.enable", json!({ "maxScriptsCacheSize": 0 }));
         }
     }
+}
+
+fn zoom_script(settings: &Settings) -> String {
+    format!("bareapk.textZoom({}, {})", settings.text_zoom, !settings.wide_viewport)
 }
 
 /// Size in pixels of a page at scale 1. Parts of a pixel count as one, as on a phone.

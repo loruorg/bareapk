@@ -1,6 +1,7 @@
 //! The library `androidx.webkit` in an app. It reaches the web view through `InvocationHandler`s, so that both sides can have
 //! different versions of the interfaces between them. Methods go by their names here.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use bareapk_vm::{Env, Kind, NativeCode, Ref, This, Thrown};
@@ -93,6 +94,14 @@ fn handler(
         )
     })?;
     env.new_of_kind(HANDLER, "()V", (), Box::new(answer) as Answer)
+}
+
+/// Asks a handler from here.
+fn answer(env: &Env, handler: Ref, name: &str, arguments: &[Ref]) -> Result<Ref, Thrown> {
+    match env.value_of::<Answer>(handler)? {
+        Some(own) => own(env, name, arguments),
+        None => Ok(Ref::NULL),
+    }
 }
 
 fn missing(env: &Env, part: &str, name: &str) -> Ref {
@@ -237,8 +246,26 @@ fn convert(env: &Env, name: &str, arguments: &[Ref]) -> Result<Ref, Thrown> {
         _ if !from.is_null() && env.is_instance(from, env.find_class(INVOCATION)?) => {
             Ok(missing(env, "WebkitToCompatConverter", name))
         }
-        "convertSettings"
-        | "convertServiceWorkerSettings"
+        "convertSettings" => {
+            let settings = env.global(from);
+            let platform = env.global(pass_on(env, from)?);
+            handler(env, move |env, name, arguments| {
+                let view = env.value_of::<Arc<View>>(settings.get(env))?;
+                match (name, view) {
+                    ("setForceDarkBehavior", Some(view)) => {
+                        let how = number(env, argument(arguments, 0)) as i32;
+                        view.dark_behavior.store(how, Ordering::Relaxed);
+                        view.tell_settings();
+                        Ok(Ref::NULL)
+                    }
+                    ("getForceDarkBehavior", Some(view)) => {
+                        integer(env, view.dark_behavior.load(Ordering::Relaxed))
+                    }
+                    _ => answer(env, platform.get(env), name, arguments),
+                }
+            })
+        }
+        "convertServiceWorkerSettings"
         | "convertWebResourceError"
         | "convertWebResourceRequest"
         | "convertSafeBrowsingResponse"

@@ -101,9 +101,13 @@ pub(super) struct State {
     /// Address of the document as the embedder sees it.
     pub url: String,
     pub is_error: bool,
+    /// Why, in the words of the browser, until the page that says so is there.
+    pub error: String,
     pub is_loading: bool,
     /// The browser has begun with what the embedder wants to see.
     pub has_begun: bool,
+    /// Address of a document that is on its way.
+    pub pending: Option<String>,
     pub was_visible: bool,
     pub requests: HashMap<String, Request>,
     /// Contexts of `agent.js` and of the page in the main frame.
@@ -442,6 +446,7 @@ impl Core {
             let mut state = self.state.lock();
             state.own = Some(own);
             (state.is_loading, state.has_begun) = (true, false);
+            state.pending = Some(url.to_owned());
         }
         self.emit(Event::Progress(10));
         match place.call("Page.navigate", json!({ "url": url, "transitionType": "typed" })) {
@@ -891,6 +896,10 @@ impl Page for Core {
         self.ask_agent(self.at_place("selectAt", x, y), move |is_there| {
             reply(is_there.as_bool().unwrap_or_default())
         });
+    }
+
+    fn select_to(&self, x: f32, y: f32) {
+        self.ask_agent(self.at_place("selectTo", x, y), |_| {});
     }
 
     fn select_all(&self) {

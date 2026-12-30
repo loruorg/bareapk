@@ -150,7 +150,7 @@ fn the_embedder_decides_about_certificates() {
     let url = format!("https://localhost:{port}/");
     s.page.load(Load::Url { url: url.clone(), headers: Vec::new() });
     assert_eq!(s.wait("certificate"), format!("certificate {url} Untrusted 322"));
-    assert!(s.wait("error").contains(&url));
+    s.wait(&format!("finished {url}"));
     s.book.has_trust.store(true, Relaxed);
     s.page.load(Load::Url { url: url.clone(), headers: Vec::new() });
     s.wait("certificate");

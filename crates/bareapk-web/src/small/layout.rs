@@ -85,14 +85,13 @@ impl Layout<'_> {
         self.boxes[root].y = top;
         let height = top + self.boxes[root].height + bottom;
         if self.is_quirky {
-            self.fill_window(root);
+            self.fill_window(root, self.window.1 - height);
         }
         height
     }
 
     /// The first two boxes of an old page are as high as the window at least. That is no content, so it does not count.
-    fn fill_window(&mut self, root: BoxId) {
-        let mut room = self.window.1;
+    fn fill_window(&mut self, root: BoxId, room: f32) {
         let body = match &self.boxes[root].content {
             Content::Blocks(children) => children.first().copied(),
             _ => None,
@@ -102,8 +101,7 @@ impl Layout<'_> {
             if b.style.own.height != Length::Auto {
                 return;
             }
-            b.height = b.height.max(room - b.margin[0] - b.margin[2]);
-            room = b.height - b.edge(0) - b.edge(2);
+            b.height += room.max(0.0);
         }
     }
 

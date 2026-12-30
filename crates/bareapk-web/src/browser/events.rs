@@ -253,9 +253,16 @@ impl Core {
             "Page.frameNavigated" => self.navigated(&place, &value["frame"], text("type")),
             "Page.navigatedWithinDocument" if is_main => {
                 let url = text("url").to_owned();
-                self.state.lock().url.clone_from(&url);
+                let is_fragment = text("navigationType") == "fragment";
+                {
+                    let mut state = self.state.lock();
+                    state.url.clone_from(&url);
+                    if is_fragment && state.pending.take().is_some() {
+                        state.is_loading = false;
+                    }
+                }
                 let mut then = vec![Event::Visited { url: url.clone(), is_reload: false }];
-                if text("navigationType") == "fragment" {
+                if is_fragment {
                     then.push(Event::Finished { url });
                 }
                 self.read_history(&place, then);
@@ -274,7 +281,7 @@ impl Core {
                     let state = self.state.lock();
                     state.is_loading && state.has_begun
                 };
-                if is_own {
+                if is_own && !self.gave_up() {
                     self.finished(&place);
                 }
             }
@@ -334,10 +341,11 @@ impl Core {
         let failed_url = frame["unreachableUrl"].as_str().filter(|u| !u.is_empty());
         let mut url = frame["url"].as_str().unwrap_or_default().to_owned();
         url += frame["urlFragment"].as_str().unwrap_or_default();
-        let (then, is_error) = {
+        let (then, why) = {
             let mut state = self.state.lock();
             let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
             state.own = None;
+            state.pending = None;
             if url == "about:blank"
                 && state.first_entry.is_none()
                 && state.entries.is_empty()
@@ -359,11 +367,11 @@ impl Core {
             let started = Event::Started { url: url.clone() };
             let then =
                 if state.is_error { vec![visited] } else { vec![started, visited, Event::Progress(30)] };
-            (then, state.is_error)
+            (then, state.is_error.then(|| std::mem::take(&mut state.error)))
         };
         self.read_history(place, then);
-        if is_error {
-            let html = error_page(&url);
+        if let Some(why) = why {
+            let html = error_page(&url, &why);
             let params = json!({ "frameId": place.target, "html": html });
             place.send("Page.setDocumentContent", params);
         }
@@ -376,6 +384,8 @@ impl Core {
             if !std::mem::take(&mut state.is_loading) || state.is_error {
                 return;
             }
+            // The embedder may want the next document already.
+            state.is_loading = state.pending.is_some();
             state.url.clone()
         };
         self.became_visible();
@@ -384,6 +394,21 @@ impl Core {
         self.emit(Event::Finished { url });
         // The title came after the entry in the history was made.
         self.read_history(place, Vec::new());
+    }
+
+    /// The end of a load that brought no document: it was stopped, or the server had nothing to show. False if a document
+    /// came.
+    fn gave_up(&self) -> bool {
+        let (url, was_loading) = {
+            let mut state = self.state.lock();
+            let Some(url) = state.pending.take() else { return false };
+            (url, std::mem::take(&mut state.is_loading))
+        };
+        if was_loading {
+            self.emit(Event::Progress(100));
+            self.emit(Event::Finished { url });
+        }
+        true
     }
 
     fn became_visible(&self) {
@@ -401,18 +426,21 @@ impl Core {
     /// Reports that the main document could not be loaded, in the order of a phone.
     pub(super) fn navigation_failed(&self, url: &str, text: &str) {
         let error = error_of(text);
+        if error == LoadError::Aborted {
+            self.state.lock().own = None;
+            self.gave_up();
+            return;
+        }
         {
             let mut state = self.state.lock();
             state.own = None;
-            state.is_loading = false;
-            if error == LoadError::Aborted {
-                return;
-            }
+            (state.is_loading, state.pending) = (false, None);
             // The event of the network may have told it already.
             if state.is_error && state.url == url {
                 return;
             }
             state.is_error = true;
+            text.clone_into(&mut state.error);
             url.clone_into(&mut state.url);
         }
         let request = Request {
@@ -501,10 +529,12 @@ impl Core {
 }
 
 /// What a person sees in place of a page that could not be loaded.
-pub(crate) fn error_page(url: &str) -> String {
-    let url = url.replace('&', "&amp;").replace('<', "&lt;");
+pub(crate) fn error_page(url: &str, why: &str) -> String {
+    let plain = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;");
+    let (url, why) = (plain(url), plain(why));
     format!(
         "<html><head><title>Webpage not available</title><meta name=viewport content='width=device-width'></head>\
-         <body><h2>Webpage not available</h2><p>The webpage at <strong>{url}</strong> could not be loaded.</p></body></html>"
+         <body><h2>Webpage not available</h2><p>The webpage at <strong>{url}</strong> could not be loaded because:</p>\
+         <p>{why}</p></body></html>"
     )
 }
