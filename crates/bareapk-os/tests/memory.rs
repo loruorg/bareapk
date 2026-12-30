@@ -2,8 +2,8 @@
 
 mod common;
 
-use bareapk_os::Errno;
 use bareapk_os::abi::*;
+use bareapk_os::{Errno, Os, OsConfig};
 use common::{APP, session};
 
 const RW: i32 = PROT_READ | PROT_WRITE;
@@ -183,5 +183,35 @@ fn files_in_memory_can_be_shared() {
         assert_eq!(s.stat("/tmp/f").unwrap().size, 5000);
         s.ftruncate(fd, 10).unwrap();
         assert_eq!(s.fstat(fd).unwrap().size, 10);
+    }
+}
+
+/// The lower half of an address is the address that a guest with 32 bits sees, also for memory that two mappings share.
+#[test]
+fn shared_memory_lies_where_small_guests_reach() {
+    let mut config = OsConfig::default();
+    config.uname.machine = "armv8l".into();
+    let os = Os::new(config).unwrap();
+    let fd = os.memfd_create("shared", MFD_CLOEXEC).unwrap();
+    let len = 3 << 16;
+    os.ftruncate(fd, len as i64).unwrap();
+    let map = |len: usize, offset: i64| {
+        // SAFETY: a new mapping changes nothing that exists.
+        unsafe { os.mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset) }.unwrap()
+    };
+    for _ in 0..3 {
+        // Of different size and from the middle, so that free places are cut and joined.
+        let (one, two, part) = (map(len, 0), map(len, 0), map(0x3000, 0x1_1000));
+        assert!([one, two, part].iter().all(|at| at >> 32 == one >> 32));
+        // SAFETY: all three were mapped above, and nobody else uses them.
+        unsafe {
+            ((one + 0x1_2000) as *mut u32).write_volatile(0x1234_5678);
+            assert_eq!(((two + 0x1_2000) as *const u32).read_volatile(), 0x1234_5678);
+            assert_eq!(((part + 0x1000) as *const u32).read_volatile(), 0x1234_5678);
+            ((one + 0x1_2000) as *mut u32).write_volatile(0);
+            os.munmap(two, len).unwrap();
+            os.munmap(one, len).unwrap();
+            os.munmap(part, 0x3000).unwrap();
+        }
     }
 }
