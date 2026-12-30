@@ -248,13 +248,17 @@ impl Target {
 
     /// Shows a picture that `fill` writes, in the memory of the last one where that is possible.
     pub fn present_filled(&self, width: u32, height: u32, fill: impl FnOnce(&mut [u8])) {
-        let last = self.layer.content().and_then(|c| c.in_memory());
-        let last = last.filter(|p| (p.width, p.height) == (width, height));
-        // The layer has one of the two. A renderer that keeps its sheet draws only changes into it.
-        let own = last.filter(|p| Arc::strong_count(p) <= 2);
-        let sheet = own.unwrap_or_else(|| Arc::new(Sheet::new(width, height)));
+        let sheet = self.own_sheet(width, height).unwrap_or_else(|| Arc::new(Sheet::new(width, height)));
+        sheet.forget();
         sheet.fill(fill);
         self.present_part(sheet, IRect::new(0, 0, width as i32, height as i32));
+    }
+
+    /// The sheet of the last picture, when nobody else has it.
+    fn own_sheet(&self, width: u32, height: u32) -> Option<Arc<Sheet>> {
+        let last = self.layer.content()?.in_memory()?;
+        // The layer has one of the two. A renderer that keeps its sheet draws only changes into it.
+        ((last.width, last.height) == (width, height) && Arc::strong_count(&last) <= 2).then_some(last)
     }
 
     fn count(&self) {
@@ -305,15 +309,18 @@ impl Target {
         if (picture.width as i32, picture.height as i32) == self.size() {
             self.present(picture);
         } else {
-            self.present_rows(&picture);
+            self.present_rows(picture);
         }
     }
 
-    /// The same for a picture that stays with its owner. It goes into the memory of the last one.
-    pub fn present_rows(&self, picture: &impl Rows) {
+    /// The same for any kind of picture. Its colors and its size are made only when somebody looks.
+    pub fn present_rows(&self, picture: impl Rows + Send + 'static) {
         let (width, height) = self.size();
         let (width, height) = (width.max(1) as u32, height.max(1) as u32);
-        self.present_filled(width, height, |to| scale(picture, width, height, to));
+        let sheet = self.own_sheet(width, height);
+        let sheet = sheet.unwrap_or_else(|| Arc::new(Sheet::without_memory(width, height)));
+        sheet.later(Box::new(move |to| scale(&picture, width, height, to)));
+        self.present_part(sheet, IRect::new(0, 0, width as i32, height as i32));
     }
 
     pub fn size(&self) -> (i32, i32) {

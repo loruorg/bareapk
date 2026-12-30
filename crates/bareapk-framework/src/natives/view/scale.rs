@@ -1,5 +1,7 @@
 //! Pictures in another size.
 
+use std::sync::Arc;
+
 use bareapk_media::codec::Picture as Decoded;
 
 use crate::screen::Picture;
@@ -34,6 +36,16 @@ pub(crate) trait Rows {
 
     /// Writes a row, whose length is that of `to`: premultiplied red, green, blue and how solid they are.
     fn write(&self, row: usize, to: &mut [[u8; 4]]);
+}
+
+impl<T: Rows> Rows for Arc<T> {
+    fn size(&self) -> (u32, u32) {
+        (**self).size()
+    }
+
+    fn write(&self, row: usize, to: &mut [[u8; 4]]) {
+        (**self).write(row, to);
+    }
 }
 
 impl Rows for Picture {

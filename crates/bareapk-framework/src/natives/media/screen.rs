@@ -40,7 +40,7 @@ pub(crate) fn to_picture(p: &Decoded, degrees: u32) -> Picture {
 pub(crate) fn show_on(target: Target, degrees: u32) -> Show {
     Arc::new(move |p| match target.taker() {
         Some(taker) => taker(Frame::Decoded(p, None)),
-        None if degrees == 0 => target.present_rows(&p),
+        None if degrees == 0 => target.present_rows(p),
         None => target.present_scaled(to_picture(&p, degrees)),
     })
 }

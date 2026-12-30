@@ -35,8 +35,8 @@ impl Writer {
             let frame = image.send(time, colors(space));
             match (self.target.taker(), frame) {
                 (Some(taker), frame) => taker(frame),
-                (None, Frame::Pixels(p, _)) => self.target.present_rows(&*p),
-                (None, Frame::Decoded(p, _)) => self.target.present_rows(&p),
+                (None, Frame::Pixels(p, _)) => self.target.present_rows(p),
+                (None, Frame::Decoded(p, _)) => self.target.present_rows(p),
             }
         });
         self.listener.tell_plainly();
