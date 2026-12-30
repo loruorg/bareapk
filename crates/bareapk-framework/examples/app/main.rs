@@ -1,6 +1,6 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
-//! [--methods FILE.txt] app.apk`.
+//! [--methods FILE.txt] [--shared DIR] [--software] [--profile DIR] [--request JSON] app.apk`.
 //!
 //! `--classes FILE` writes the names of the platform's classes that the app used. `--make-image` makes the start image of the
 //! platform folder, from the built-in list or from the list in the file that follows. `--survey` lists the natives that keep
@@ -8,6 +8,8 @@
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
+//! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card. `--request` sends a request to
+//! the session after its start, and can be there several times.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
@@ -52,6 +54,7 @@ fn main() -> ExitCode {
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
+    let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -67,6 +70,10 @@ fn main() -> ExitCode {
             "--make-image" => make = true,
             "--survey" => survey = true,
             "--no-image" => use_image = false,
+            "--shared" => shared = args.next().map(std::path::PathBuf::from),
+            "--request" => requests.extend(args.next()),
+            "--software" => software = true,
+            "--profile" => folder = args.next().map(std::path::PathBuf::from),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -86,11 +93,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let name = first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let profile = std::env::temp_dir().join(format!("bareapk-profile-{name}"));
+    let usual = || std::env::temp_dir().join(format!("bareapk-profile-{name}"));
+    let profile = folder.unwrap_or_else(usual);
     if !keep && profile.exists() {
         std::fs::remove_dir_all(&profile).expect("the profile of the last run can be removed");
     }
-    let options = SessionOptions { apks, ..SessionOptions::new(image, first, profile) };
+    let options = SessionOptions {
+        apks,
+        shared_folder: shared,
+        software_graphics: software,
+        ..SessionOptions::new(image, first, profile)
+    };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
     // The image has methods that are compiled, and classes that this app does not use.
@@ -106,6 +119,23 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    for request in requests {
+        let answer = serde_json::from_str::<Request>(&request).map(|r| {
+            // The app needs a moment until it can take one.
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                match engine.handle(r.clone()) {
+                    Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+                    answer => break answer,
+                }
+            }
+        });
+        match answer {
+            Ok(Ok((reply, _))) => println!("{reply:?}"),
+            Ok(Err(e)) => println!("the request failed: {e}"),
+            Err(e) => println!("{request} is no request: {e}"),
+        }
+    }
     if !commands.is_empty() {
         std::thread::sleep(Duration::from_secs(1));
     }

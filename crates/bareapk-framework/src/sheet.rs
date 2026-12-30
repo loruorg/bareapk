@@ -2,8 +2,9 @@
 
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use bareapk_gl::show;
 use parking_lot::{RwLock, RwLockReadGuard};
 
 use crate::screen::Picture;
@@ -12,6 +13,8 @@ pub(crate) struct Sheet {
     pub width: u32,
     pub height: u32,
     pixels: RwLock<Pixels>,
+    /// Changes when somebody has drawn.
+    version: AtomicU64,
 }
 
 pub(crate) enum Pixels {
@@ -49,7 +52,7 @@ impl Deref for Look<'_> {
 impl From<Picture> for Sheet {
     fn from(picture: Picture) -> Self {
         let Picture { width, height, pixels } = picture;
-        Sheet { width, height, pixels: RwLock::new(Pixels::Plain(pixels)) }
+        Sheet { width, height, pixels: RwLock::new(Pixels::Plain(pixels)), version: AtomicU64::new(0) }
     }
 }
 
@@ -99,6 +102,7 @@ impl Sheet {
         }
         if let Pixels::Plain(pixels) = &mut *guard {
             f(pixels);
+            self.version.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -110,6 +114,7 @@ impl Sheet {
         }
         if let Pixels::Plain(pixels) = &mut *guard {
             f(pixels);
+            self.version.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -123,6 +128,20 @@ impl Sheet {
                 *guard = Pixels::Packed(Packed { bytes: out.into(), looked: AtomicBool::new(false) });
             }
         }
+    }
+}
+
+impl show::Pixels for Sheet {
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    fn see(&self, f: &mut dyn FnMut(&[u8])) {
+        f(&self.look());
     }
 }
 

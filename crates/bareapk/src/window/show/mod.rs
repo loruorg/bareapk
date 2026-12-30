@@ -1,6 +1,7 @@
 //! Puts the pictures of the app into the window. This happens on the thread that has drawn them, so nothing waits for the
 //! thread of the window and no picture is copied more often than its host needs.
 
+mod card;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -10,9 +11,10 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bareapk_control::FrameView;
+use bareapk_gl::show::{Gpu, Scene};
 use winit::window::Window;
 
 use super::view::{Place, View};
@@ -21,6 +23,12 @@ use super::view::{Place, View};
 trait Surface: Send {
     /// Shows a picture at a place of a window with this size.
     fn show(&mut self, frame: &FrameView<'_>, place: Place, window: (u32, u32)) -> Result<(), String>;
+
+    /// Shows pictures that are on a graphics card. None when this one cannot.
+    fn show_scene(&mut self, scene: &Scene, place: Place, window: (u32, u32)) -> Option<Result<(), String>> {
+        let _ = (scene, place, window);
+        None
+    }
 
     /// The window has another size, and the last picture has a new place in it. True when the host needs the picture
     /// again for that.
@@ -39,11 +47,22 @@ struct State {
     view: View,
     surface: Option<Box<dyn Surface>>,
     shown: bool,
+    /// Somebody has asked for a surface of the graphics card. That happens once.
+    asked: bool,
+}
+
+/// What became of a scene.
+pub enum Shown {
+    First,
+    Again,
+    /// The window can show scenes after [`Screen::take_card`].
+    NeedsCard(Arc<Gpu>),
+    No,
 }
 
 impl Screen {
     pub fn new(view: View) -> Self {
-        Self { state: Mutex::new(State { view, surface: None, shown: false }) }
+        Self { state: Mutex::new(State { view, surface: None, shown: false, asked: false }) }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -55,7 +74,7 @@ impl Screen {
     }
 
     /// Takes a window. Pictures from before are lost, so the app has to give the present one again.
-    pub fn open(&self, window: &std::sync::Arc<Window>) -> Result<(), String> {
+    pub fn open(&self, window: &Arc<Window>) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         let surface = mac::Layer::new(window)?;
         #[cfg(windows)]
@@ -78,6 +97,34 @@ impl Screen {
         let view = state.view;
         let shown = state.shown;
         state.surface.as_mut().is_some_and(|s| s.moved(view.place(), view.window, view.scale)) && shown
+    }
+
+    /// Lets the graphics card of the app put its pictures into the window. This runs on the thread of the window.
+    pub fn take_card(&self, window: &Arc<Window>, gpu: &Arc<Gpu>) {
+        // Two of them cannot have the same window.
+        self.state().surface = None;
+        match card::Card::new(window, gpu) {
+            Ok(card) => self.state().surface = Some(Box::new(card)),
+            // Without it the pixels take the way through memory, as before.
+            Err(_) => _ = self.open(window),
+        }
+    }
+
+    /// Shows a picture whose parts are on a graphics card.
+    pub fn show_scene(&self, scene: &Scene) -> Shown {
+        let mut state = self.state();
+        state.view.screen = (scene.width, scene.height);
+        let view = state.view;
+        let Some(surface) = &mut state.surface else { return Shown::No };
+        match surface.show_scene(scene, view.place(), view.window) {
+            Some(Ok(())) if std::mem::replace(&mut state.shown, true) => Shown::Again,
+            Some(Ok(())) => Shown::First,
+            Some(Err(_)) => Shown::No,
+            None => match scene.card() {
+                Some(gpu) if !std::mem::replace(&mut state.asked, true) => Shown::NeedsCard(gpu),
+                _ => Shown::No,
+            },
+        }
     }
 
     /// Shows a picture. True for the first one of the window.
