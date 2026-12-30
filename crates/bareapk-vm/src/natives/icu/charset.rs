@@ -77,7 +77,7 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("getAvailableCharsetNames", "()[Ljava/lang/String;", |env: &Env| {
             let icu = icu(env)?;
-            let usable = icu.aliases.converters().iter().filter(|c| Kind::open(&icu.package, c).is_some());
+            let usable = icu.aliases.converters().filter(|c| Kind::open(&icu.package, c).is_some());
             let names: Vec<String> = usable.filter_map(|c| Some(icu.aliases.java_names(c)?.0)).collect();
             env.new_string_array(&names)
         })

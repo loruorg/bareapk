@@ -129,12 +129,12 @@ impl OpenPackage {
     /// The licences of the software in the package.
     pub fn notice(&self) -> Result<Option<bytes::Bytes>> {
         let entry = self.zip.find(&format!("{}NOTICE.txt", self.prefix));
-        Ok(entry.map(|e| self.zip.read_checked(e)).transpose()?)
+        Ok(entry.map(|e| self.zip.read_checked(&e)).transpose()?)
     }
 
     fn disk(&self, name: &str) -> Result<Option<Disk>> {
         let Some(entry) = self.zip.find(&format!("{}{name}", self.prefix)) else { return Ok(None) };
-        let raw = self.zip.raw(entry)?;
+        let raw = self.zip.raw(&entry)?;
         let disk: Disk = match entry.method {
             Method::Stored => Arc::new(raw),
             Method::Deflated => Arc::new(Inflate::new(raw, entry.len)),

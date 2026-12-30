@@ -1,5 +1,6 @@
 //! The ICU data file of the image and the parts that all users of it share.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 /// Little-endian numbers of a file. Places outside of it read as zero, so damaged data gives wrong answers and no
@@ -25,6 +26,24 @@ impl<'a> Data<'a> {
 
     pub fn from(&self, i: usize) -> Data<'a> {
         Data(self.0.get(i..).unwrap_or(&[]))
+    }
+
+    /// `n` numbers with 16 bits. They stay in the file when it has them at an even address, which is usual.
+    pub fn words(&self, i: usize, n: usize) -> Cow<'a, [u16]> {
+        let there = self.0.get(i..).and_then(|b| b.get(..n * 2));
+        match there.map(bytemuck::try_cast_slice) {
+            Some(Ok(words)) if cfg!(target_endian = "little") => Cow::Borrowed(words),
+            _ => (0..n).map(|k| self.u16(i + k * 2)).collect(),
+        }
+    }
+
+    /// The same for numbers with 32 bits.
+    pub fn longs(&self, i: usize, n: usize) -> Cow<'a, [u32]> {
+        let there = self.0.get(i..).and_then(|b| b.get(..n * 4));
+        match there.map(bytemuck::try_cast_slice) {
+            Some(Ok(longs)) if cfg!(target_endian = "little") => Cow::Borrowed(longs),
+            _ => (0..n).map(|k| self.u32(i + k * 4)).collect(),
+        }
     }
 
     /// Bytes up to a zero.
@@ -107,16 +126,16 @@ pub(crate) struct Item<'a> {
 
 /// A map from characters to 16-bit or 32-bit values.
 pub(crate) struct Trie {
-    index: Vec<u16>,
+    index: Cow<'static, [u16]>,
     /// Empty if the values are behind the index in the same table.
-    data: Vec<u32>,
+    data: Cow<'static, [u32]>,
     high_start: u32,
     high_value: u32,
 }
 
 impl Trie {
     /// Reads a serialized trie. None if it is not one.
-    pub fn read(d: Data<'_>) -> Option<Trie> {
+    pub fn read(d: Data<'static>) -> Option<Trie> {
         if d.u32(0) != 0x5472_6932 {
             return None;
         }
@@ -125,12 +144,8 @@ impl Trie {
         let data_len = usize::from(d.u16(8)) << 2;
         let high_start = u32::from(d.u16(14)) << 11;
         let words = if wide { index_len } else { index_len + data_len };
-        let index: Vec<u16> = (0..words).map(|i| d.u16(16 + i * 2)).collect();
-        let data: Vec<u32> = if wide {
-            (0..data_len).map(|i| d.u32(16 + index_len * 2 + i * 4)).collect()
-        } else {
-            Vec::new()
-        };
+        let index = d.words(16, words);
+        let data = if wide { d.longs(16 + index_len * 2, data_len) } else { Cow::default() };
         let last = data_len.checked_sub(4)?;
         let high_value = if wide { *data.get(last)? } else { (*index.get(index_len + last)?).into() };
         Some(Trie { index, data, high_start, high_value })
