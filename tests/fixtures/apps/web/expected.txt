@@ -36,6 +36,7 @@ Web: ready
 Web: override bareapk://command?x=1 main true GET
 > {"request":"pointer","action":"down","id":0,"x":540,"y":761}
 > {"request":"pointer","action":"up","id":0,"x":540,"y":761}
+> {"request":"wait_for_idle","quiet_ms":300,"timeout_ms":9000}
 > {"request":"text","text":"Zoë"}
 > {"request":"pointer","action":"down","id":0,"x":540,"y":919}
 > {"request":"pointer","action":"up","id":0,"x":540,"y":919}

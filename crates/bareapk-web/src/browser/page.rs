@@ -626,11 +626,12 @@ impl Page for Core {
         });
     }
 
-    fn clear_history(&self) {
-        self.when_there(|me, place| {
+    fn clear_history(&self, done: Reply<()>) {
+        self.when_there(move |me, place| {
             // The current entry stays, also in the browser.
             let _ = place.call("Page.resetNavigationHistory", json!({}));
             me.state.lock().first_entry = None;
+            done(());
             me.read_history(place, Vec::new());
         });
     }

@@ -73,7 +73,7 @@ impl Page for Switch {
         });
     }
 
-    fn clear_history(&self) {
+    fn clear_history(&self, done: Reply<()>) {
         let event = {
             let mut state = self.state.lock();
             if state.browser.is_some() {
@@ -88,8 +88,9 @@ impl Page for Switch {
             }
         };
         if let Some(browser) = self.browser() {
-            browser.clear_history();
+            return browser.clear_history(done);
         }
+        done(());
         if let Some(event) = event {
             self.client.event(event);
         }
@@ -473,7 +474,7 @@ impl Switch {
         let Some(page) = usize::try_from(to).ok().and_then(|at| before.get(at)) else { return };
         // The browser goes on from here, so what came after this page is no longer in the history.
         self.state.lock().past.truncate(to as usize);
-        browser.clear_history();
+        browser.clear_history(Box::new(|()| {}));
         browser.load(page.load.clone());
     }
 }

@@ -164,6 +164,9 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
         Event::History { entries, current } => {
             let mut known = view.known.lock();
             (known.entries, known.current) = (entries, current);
+            if known.is_clearing {
+                known.keep_current();
+            }
             Ok(())
         }
         Event::Resource { url } => {

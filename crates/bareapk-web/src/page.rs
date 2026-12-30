@@ -618,7 +618,7 @@ pub trait Page: Send + Sync {
     /// Goes through the history.
     fn go(&self, steps: i32);
     /// Keeps only the current place of the history.
-    fn clear_history(&self);
+    fn clear_history(&self, done: Reply<()>);
     /// Puts a history in the place of the present one and loads its current entry.
     fn restore(&self, entries: Vec<Entry>, current: usize);
 

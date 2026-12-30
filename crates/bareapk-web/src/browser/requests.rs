@@ -188,6 +188,12 @@ impl Core {
         })
     }
 
+    /// A request for a document ends without one, and nobody waits for it.
+    fn nothing_comes(&self) {
+        let mut state = self.state.lock();
+        (state.is_loading, state.pending) = (false, None);
+    }
+
     pub(super) fn paused(&self, params: &RawValue) {
         let Some(paused) = read::<Paused>(params) else { return };
         let Some(place) = self.state.lock().place.clone() else { return };
@@ -250,7 +256,7 @@ impl Core {
                 let reply = Box::new(move |is_taken| {
                     if is_taken {
                         if let Some(me) = me.upgrade() {
-                            me.state.lock().is_loading = false;
+                            me.nothing_comes();
                         }
                         return fail(&place, &id, LoadError::Aborted);
                     }
@@ -355,7 +361,7 @@ impl Core {
                 .filter(|to| scheme(to).is_some_and(|s| !can_navigate(to) && s != "data" && s != "about"));
             if let Some(to) = to {
                 fail(place, &paused.request_id, LoadError::Aborted);
-                self.state.lock().is_loading = false;
+                self.nothing_comes();
                 let request = Request {
                     url: to.to_owned(),
                     method: "GET".into(),
@@ -375,7 +381,7 @@ impl Core {
         if (200..300).contains(&status) && (is_attached || !is_shown(&mime)) {
             let length = find("content-length").and_then(|l| l.parse().ok()).unwrap_or(-1);
             fail(place, &paused.request_id, LoadError::Aborted);
-            self.state.lock().is_loading = false;
+            self.nothing_comes();
             return self.emit(Event::Download {
                 url: paused.request.url.clone(),
                 disposition: disposition.to_owned(),
@@ -393,7 +399,7 @@ impl Core {
             let found = headers.iter().flatten().find(|(n, _)| n.eq_ignore_ascii_case(name));
             found.map(|(_, v)| v.clone()).unwrap_or_default()
         };
-        self.state.lock().is_loading = false;
+        self.nothing_comes();
         self.emit(Event::Download {
             url: url.to_owned(),
             disposition: find("content-disposition"),

@@ -55,6 +55,8 @@ pub(super) enum Slot {
 pub(super) struct Known {
     pub entries: Vec<Entry>,
     pub current: usize,
+    /// The app has cleared the history, and what the page still tells about older entries does not count.
+    pub is_clearing: bool,
     pub url: Option<String>,
     pub title: Option<String>,
     pub progress: i32,
@@ -82,6 +84,14 @@ pub(super) struct Known {
     /// The long click has selected a word, and the finger goes on to others.
     pub is_selecting: bool,
     pub selected: Option<bareapk_web::page::Selected>,
+}
+
+impl Known {
+    /// Forgets all entries of the history but the one that is shown.
+    pub fn keep_current(&mut self) {
+        self.entries = self.entries.get(self.current).cloned().into_iter().collect();
+        self.current = 0;
+    }
 }
 
 pub(super) struct View {
@@ -524,7 +534,20 @@ fn loading(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
         .method("restoreState", |view: &V, env: &Env, from: Ref| history::restore(env, view, from))
         .method("clearHistory", |view: &V, _: &Env| {
             if let Some(page) = view.open_page() {
-                page.clear_history();
+                {
+                    let mut known = view.known.lock();
+                    known.keep_current();
+                    known.is_clearing = true;
+                }
+                let (me, vm) = (view.weak(), view.web.vm());
+                page.clear_history(Box::new(move |()| {
+                    on_main(&vm, move |_| {
+                        if let Some(view) = me.upgrade() {
+                            view.known.lock().is_clearing = false;
+                        }
+                        Ok(())
+                    });
+                }));
             }
         })
         .method("clearCache", |view: &V, _: &Env, _: bool| {
