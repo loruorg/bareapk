@@ -149,8 +149,9 @@ fn calls(notes: &str) -> Calls {
 
 /// The calls for which most apps have the same few classes.
 fn seen(notes: &[Calls]) -> Calls {
-    // How many apps make a call, and how many of them have each class there.
-    let mut all: BTreeMap<(&Name, &str), (usize, BTreeMap<&str, usize>)> = BTreeMap::new();
+    /// How many apps make a call, and how many of them have each class there.
+    type Count<'a> = (usize, BTreeMap<&'a str, usize>);
+    let mut all: BTreeMap<(&Name, &str), Count> = BTreeMap::new();
     for (name, calls) in notes.iter().flatten() {
         for (call, classes) in calls {
             let (apps, counts) = all.entry((name, call.as_str())).or_default();
