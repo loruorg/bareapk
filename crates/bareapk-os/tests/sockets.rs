@@ -179,7 +179,7 @@ fn a_connection_without_waiting_is_on_its_way_first() {
     let d = s.socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
     assert_eq!(s.connect(d, &inet("127.0.0.1:9")), Err(Errno::EINPROGRESS));
     assert_eq!(ready(d), POLLOUT | POLLERR | POLLHUP);
-    assert_eq!(error(&s, d), Errno::ECONNREFUSED as i32);
+    assert_eq!(error(&s, d), Errno::ECONNREFUSED.raw());
 }
 
 #[test]
