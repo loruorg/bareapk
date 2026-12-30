@@ -186,7 +186,7 @@ impl Core {
     }
 
     /// Runs work if the page is in the browser by then.
-    fn when_there(&self, work: impl FnOnce(&Core, &Place) + Send + 'static) {
+    pub(super) fn when_there(&self, work: impl FnOnce(&Core, &Place) + Send + 'static) {
         let me = self.me.clone();
         self.host.run(move |_| {
             let Some(me) = me.upgrade().filter(|me| !me.is_closed()) else { return };

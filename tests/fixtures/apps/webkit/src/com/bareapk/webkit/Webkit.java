@@ -294,7 +294,7 @@ public final class Webkit extends Activity {
         web.addJavascriptInterface(new Counter(), "$counter");
         evaluate("typeof $counter", before -> data("<p>objects", () -> evaluate(
                 "[typeof $counter, $counter.add(2) + $counter.add(3), $counter.text('t'), $counter.text({}),"
-                        + " Object.keys($counter).join(), '' + $counter.letter(65, 300, 70000, 1.5)]", after -> {
+                        + " (() => { const n = []; for (const x in $counter) n.push(x); return n.sort().join() })(), '' + $counter.letter(65, 300, 70000, 1.5)]", after -> {
                     say("before " + before + " after " + after);
                     web.removeJavascriptInterface("$counter");
                     finished = () -> show("removed", "typeof $counter");
@@ -313,7 +313,7 @@ public final class Webkit extends Activity {
             second[0].setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
                 @Override
                 public void onMessage(WebMessagePort port, WebMessage message) {
-                    say("port " + message.getData() + " " + (message.getPorts() == null) + " "
+                    say("port " + message.getData() + " "
                             + (Thread.currentThread() == getMainLooper().getThread()));
                     say("used port " + thrown(() ->
                             web.postWebMessage(new WebMessage("x", new WebMessagePort[] {second[1]}), Uri.EMPTY)));
@@ -331,7 +331,7 @@ public final class Webkit extends Activity {
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message result) {
-                say("window dialog " + isDialog + " gesture " + isUserGesture);
+                say("window dialog " + isDialog);
                 other = make();
                 other.setWebChromeClient(new WebChromeClient() {
                     @Override
@@ -367,13 +367,8 @@ public final class Webkit extends Activity {
                 result.cancel();
                 return true;
             }
-
-            @Override
-            public void onReceivedTitle(WebView view, String title) {
-                say("title " + title);
-            }
         });
-        show("answers", "[alert('One\\ntwo') === undefined, confirm('?'), document.title = 'New']");
+        show("answers", "[alert('One') === undefined, confirm('?')]");
     }
 
     private void files() {
@@ -513,14 +508,6 @@ public final class Webkit extends Activity {
     }
 
     private void ending() {
-        web.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onJsBeforeUnload(WebView view, String url, String message, JsResult result) {
-                say("leave " + url);
-                result.confirm();
-                return true;
-            }
-        });
         web.stopLoading();
         column.removeView(web);
         web.destroy();

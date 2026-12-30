@@ -1,5 +1,7 @@
 //! A page in the browser: each document and each part of one that it asks for, and why it did not get it.
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -138,6 +140,15 @@ enum Access {
     All,
 }
 
+/// Where a request comes from.
+enum Source {
+    Page,
+    /// A script of a document from a file.
+    Script,
+    /// The embedder, with the body of a form. The browser only knows that it should go to the address.
+    Post(Vec<u8>),
+}
+
 /// The browser asks a server whether a script may send this request.
 fn asks_first(request: &Request) -> bool {
     let asks = |(name, _): &(String, String)| name.eq_ignore_ascii_case("access-control-request-method");
@@ -209,7 +220,8 @@ impl Core {
         let own = if is_main_frame && !is_redirect { self.state.lock().own.take() } else { None };
         let id = paused.request_id;
         if !is_main_frame {
-            return self.load(place, id, request, Headers::new(), access.is_some());
+            let source = if access.is_some() { Source::Script } else { Source::Page };
+            return self.load(place, id, request, Headers::new(), source);
         }
         self.state.lock().is_error = false;
         match own {
@@ -222,20 +234,14 @@ impl Core {
                 self.state.lock().own = Some(Own::Entry(entry));
                 match document {
                     Some(document) => fulfill(&place, &id, &from_memory(&document)),
-                    None => self.load(place, id, request, Headers::new(), false),
+                    None => self.load(place, id, request, Headers::new(), Source::Page),
                 }
             }
-            Some(Own::Url { headers }) => self.load(place, id, request, headers, false),
+            Some(Own::Url { headers }) => self.load(place, id, request, headers, Source::Page),
             Some(Own::Post(body)) => {
-                use base64::Engine;
-                let mut headers = request.headers;
-                headers.retain(|(n, _)| !n.eq_ignore_ascii_case("content-type"));
-                headers.push(("Content-Type".into(), "application/x-www-form-urlencoded".into()));
-                self.emit(Event::Resource { url: request.url });
-                let body = base64::prelude::BASE64_STANDARD.encode(body);
-                let params = json!({ "requestId": id, "method": "POST", "postData": body,
-                    "headers": header_list(&headers) });
-                place.send("Fetch.continueRequest", params);
+                let form = ("Content-Type".into(), "application/x-www-form-urlencoded".into());
+                let request = Request { method: "POST".into(), ..request };
+                self.load(place, id, request, vec![form], Source::Post(body));
             }
             // The page goes there by itself, so the embedder is asked first. A form that is sent is not its business.
             None if request.method == "GET" => {
@@ -251,17 +257,17 @@ impl Core {
                     if let Some(me) = me.upgrade() {
                         me.state.lock().is_loading = true;
                         me.emit(Event::Progress(10));
-                        me.load(place, id, request, Headers::new(), false);
+                        me.load(place, id, request, Headers::new(), Source::Page);
                     }
                 });
                 self.client.takes_over(asked, reply);
             }
-            None => self.load(place, id, request, Headers::new(), false),
+            None => self.load(place, id, request, Headers::new(), Source::Page),
         }
     }
 
     /// Lets the embedder answer a request, or the network.
-    fn load(&self, place: Place, id: String, mut request: Request, extra: Headers, is_from_script: bool) {
+    fn load(&self, place: Place, id: String, mut request: Request, extra: Headers, source: Source) {
         if !extra.is_empty() {
             request.headers.retain(|(n, _)| !extra.iter().any(|(e, _)| e.eq_ignore_ascii_case(n)));
             request.headers.extend(extra.iter().cloned());
@@ -280,8 +286,9 @@ impl Core {
         let me = self.me.clone();
         let (url, headers) = (request.url.clone(), request.headers.clone());
         let is_main_frame = request.is_main_frame;
-        let access = (is_from_script && self.access_from_files("Fetch") == Some(Access::All))
-            .then(|| open_to(&request));
+        let access = (matches!(source, Source::Script)
+            && self.access_from_files("Fetch") == Some(Access::All))
+        .then(|| open_to(&request));
         let reply = Box::new(move |decision| match decision {
             Decision::Respond(mut response) => {
                 response.headers.extend(access.into_iter().flatten());
@@ -300,6 +307,10 @@ impl Core {
                 let mut params = json!({ "requestId": id });
                 if !extra.is_empty() {
                     params["headers"] = header_list(&headers);
+                }
+                if let Source::Post(body) = source {
+                    params["method"] = "POST".into();
+                    params["postData"] = BASE64_STANDARD.encode(body).into();
                 }
                 // The answer of a document is looked at too, for downloads.
                 params["interceptResponse"] = (is_main_frame || access.is_some()).into();
@@ -464,7 +475,6 @@ fn fail(place: &Place, id: &str, error: LoadError) {
 }
 
 fn fulfill(place: &Place, id: &str, response: &Response) {
-    use base64::Engine;
     let mut headers = response.headers.clone();
     if let Some(mime) = &response.mime {
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
@@ -474,7 +484,7 @@ fn fulfill(place: &Place, id: &str, response: &Response) {
     }
     let status = if (100..=599).contains(&response.status) { response.status } else { 200 };
     let mut params = json!({ "requestId": id, "responseCode": status, "responseHeaders": header_list(&headers),
-        "body": base64::prelude::BASE64_STANDARD.encode(&response.body) });
+        "body": BASE64_STANDARD.encode(&response.body) });
     if !response.reason.is_empty() {
         params["responsePhrase"] = response.reason.clone().into();
     }
