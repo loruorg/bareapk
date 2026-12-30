@@ -81,7 +81,7 @@ public sealed record ShellResult(int Code, string Output);
 
 /// <summary>
 /// Something that happened in an app. The kind is started, first_frame, activity, log, toast, notifications, open_url,
-/// resized, not_responding or ended.
+/// install_app, resized, not_responding or ended.
 /// </summary>
 public sealed record AppEvent(string Kind, JsonElement Fields);
 

@@ -92,24 +92,27 @@ type ShellResult struct {
 
 // Event is something that happened in an app. Kind says which of the other fields have a value:
 // started (Package), first_frame (AfterMillis), activity (Name), log (Level, Tag, Message), toast (Text),
-// notifications (Count), open_url (URL), resized (Width, Height), not_responding (Trace) and
-// ended (Reason, with Code or Trace).
+// notifications (Count), open_url (URL), install_app (Number, Files, Package, Label), resized (Width, Height),
+// not_responding (Trace) and ended (Reason, with Code or Trace).
 type Event struct {
-	Kind        string `json:"event"`
-	Package     string `json:"package"`
-	Name        string `json:"name"`
-	AfterMillis uint64 `json:"after_ms"`
-	Level       string `json:"level"`
-	Tag         string `json:"tag"`
-	Message     string `json:"message"`
-	Text        string `json:"text"`
-	Count       int    `json:"count"`
-	URL         string `json:"url"`
-	Width       int    `json:"width"`
-	Height      int    `json:"height"`
-	Reason      string `json:"reason"`
-	Code        int    `json:"code"`
-	Trace       string `json:"trace"`
+	Kind        string   `json:"event"`
+	Package     string   `json:"package"`
+	Name        string   `json:"name"`
+	AfterMillis uint64   `json:"after_ms"`
+	Level       string   `json:"level"`
+	Tag         string   `json:"tag"`
+	Message     string   `json:"message"`
+	Text        string   `json:"text"`
+	Count       int      `json:"count"`
+	URL         string   `json:"url"`
+	Number      int      `json:"number"`
+	Files       []string `json:"files"`
+	Label       string   `json:"label"`
+	Width       int      `json:"width"`
+	Height      int      `json:"height"`
+	Reason      string   `json:"reason"`
+	Code        int      `json:"code"`
+	Trace       string   `json:"trace"`
 }
 
 type picture struct {

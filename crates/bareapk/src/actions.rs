@@ -202,6 +202,15 @@ struct DismissNotification {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct AnswerInstall {
+    /// Number of the event `install_app`.
+    number: u32,
+    /// Why the other app is not installed. Without it, it is.
+    error: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Find {
     /// `text=Save`, `id=toolbar & class=ImageButton`, `text~=save` (part of the text), `desc=`, `hint=`.
     selector: String,
@@ -616,6 +625,13 @@ const ACTIONS: &[Action] = &[
         DismissNotification,
         |app, input| done(app.dismiss_notification(input.id, input.tag))
     ),
+    action!(
+        "answer_install",
+        false,
+        "Tells the app how the installation of another app has ended, after the event `install_app`.",
+        AnswerInstall,
+        |app, input| done(app.answer_install(input.number, input.error))
+    ),
     action!("logs", true, "Last lines of the app's log, oldest first.", Logs, |app, input| {
         let level = match input.level {
             Level::Verbose => LogLevel::Verbose,
@@ -648,6 +664,7 @@ mod tests {
         let expected = "info stats screenshot view_tree find wait_for wait_for_idle tap tap_at long_press long_press_at swipe pinch scroll \
             press_key type_text open_url send_intent rotate resize set_theme set_locale set_network set_location set_battery \
             set_permission get_clipboard set_clipboard notifications tap_notification dismiss_notification \
+            answer_install \
             logs shell pause resume";
         assert_eq!(names, expected.split_whitespace().collect::<Vec<_>>());
     }

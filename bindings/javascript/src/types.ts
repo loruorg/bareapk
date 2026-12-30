@@ -96,6 +96,7 @@ export type AppEvent =
   | { event: "toast"; text: string }
   | { event: "notifications"; count: number }
   | { event: "open_url"; url: string }
+  | { event: "install_app"; number: number; files: string[]; package: string; label: string }
   | { event: "resized"; width: number; height: number }
   | { event: "not_responding"; trace: string }
   | { event: "ended"; reason: "stopped" }

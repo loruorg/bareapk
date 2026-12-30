@@ -60,6 +60,7 @@ is a pixel of the screen.
 | `notifications` | |
 | `tap_notification` | `id`, `tag`, `action`: the label of a button, or nothing for the notification itself |
 | `dismiss_notification` | `id`, `tag` |
+| `answer_install` | `number`, `error` |
 | `logs` | `level`, `limit` |
 | `shell` | `command` |
 | `pause`, `resume` | |
@@ -77,8 +78,14 @@ and the buttons for back and home below.
 
 ## Events
 
-An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `open_url`, `resized`,
-`not_responding` and `ended`. The last one says why: `stopped`, `finished` with an exit code, or `crashed` with a stack trace.
+An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `open_url`,
+`install_app`, `resized`, `not_responding` and `ended`. The last one says why: `stopped`, `finished` with an exit code, or `crashed`
+with a stack trace.
+
+`install_app` comes when the app installs another app and a person has agreed. It has a `number`, the `package`, its `label` and the
+`files`: the base APK first, then its split APKs. A session runs one app, so start another session with these files, or do with them what
+you want. Then answer with `answer_install` and the number. With an `error`, the first app hears that the installation failed.
+`bareapk run` opens the other app by itself.
 
 ## Errors
 
