@@ -8,7 +8,6 @@ use std::time::Duration;
 use bareapk_gl::auto::Auto;
 use bareapk_gl::device::Device;
 use bareapk_gl::soft::{Settings, open};
-use common::words::*;
 use common::{App, RED, card};
 
 fn processor() -> Arc<dyn Device> {

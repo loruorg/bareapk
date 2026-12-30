@@ -4,6 +4,7 @@ use super::Coverage;
 use crate::device::{Blend, BlendEquation, BlendFactor, Compare, StencilOp, StencilSide};
 use crate::pixels::convert::{read_texel, write_texel};
 use crate::pixels::format::{Base, Class, Format};
+use crate::soft::samples::Marks;
 use crate::soft::shader::code::Lanes;
 use crate::soft::texture::{from_light, to_light};
 
@@ -17,9 +18,13 @@ pub struct Surface {
     pub format: Format,
     /// Bytes of a row.
     pub row: usize,
-    /// Bytes of a pixel with all its samples.
+    /// Bytes of a pixel, or of one of its samples.
     pub pixel: usize,
     pub base: Base,
+    /// Bytes from one sample of a pixel to the next.
+    pub plane: usize,
+    /// For a picture with several samples.
+    pub marks: Option<Marks>,
 }
 
 // SAFETY: each thread works on its own rows.
@@ -29,8 +34,8 @@ unsafe impl Send for Surface {}
 
 impl Surface {
     /// The bytes of a sample. The place lies in the picture, because the area of a draw does.
-    fn sample(&self, x: i32, y: i32, sample: usize) -> *mut u8 {
-        let skip = self.row * y as usize + self.pixel * x as usize + self.format.bytes() * sample;
+    pub fn sample(&self, x: i32, y: i32, sample: usize) -> *mut u8 {
+        let skip = self.row * y as usize + self.pixel * x as usize + self.plane * sample;
         // SAFETY: the sample lies in the memory of the picture.
         unsafe { self.at.add(skip) }
     }
@@ -38,7 +43,7 @@ impl Surface {
     /// The addresses of a sample of four pixels. Some of them can lie outside of the picture.
     #[inline(always)]
     fn four(&self, x: i32, y: i32, sample: usize) -> [*mut u8; 4] {
-        let skip = self.row * y as usize + self.pixel * x as usize + self.format.bytes() * sample;
+        let skip = self.row * y as usize + self.pixel * x as usize + self.plane * sample;
         let first = self.at.wrapping_add(skip);
         let above = first.wrapping_add(self.row);
         [first, first.wrapping_add(self.pixel), above, above.wrapping_add(self.pixel)]
@@ -335,6 +340,10 @@ impl Paint {
         Self { surface, simple: blend.as_ref().is_some_and(is_simple), blend, mask }
     }
 
+    pub fn surface(&self) -> &Surface {
+        &self.surface
+    }
+
     pub fn blend(&self) -> Option<&Blend> {
         self.blend.as_ref()
     }
@@ -527,7 +536,8 @@ mod tests {
 
     fn surface(bytes: &mut [u8], format: Format) -> Surface {
         let pixel = format.bytes();
-        Surface { at: bytes.as_mut_ptr(), format, row: pixel * 2, pixel, base: Base::Rgba }
+        let at = bytes.as_mut_ptr();
+        Surface { at, format, row: pixel * 2, pixel, base: Base::Rgba, plane: 0, marks: None }
     }
 
     #[test]

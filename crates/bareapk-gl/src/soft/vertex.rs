@@ -10,6 +10,7 @@ use super::shader::{Machine, Shader};
 use crate::device::vertices::read;
 use crate::device::{self, Attribute, Buffer, Number, Source, Topology, Vertices, vertices::alone};
 use crate::glsl::link::{Captured, Linked, Source as Origin};
+use crate::glsl::tree::{Interpolation, Sampling};
 use crate::glsl::types::Scalar;
 
 /// Numbers in front of those for the next stage: the place and the size of a point.
@@ -21,6 +22,8 @@ pub struct Varying {
     /// The place in the outputs, and in the inputs of the next shader.
     pub at: u32,
     pub flat: bool,
+    /// Each sample of a pixel gets its own number.
+    pub each: bool,
 }
 
 /// All numbers that a program passes on.
@@ -29,9 +32,10 @@ pub fn varyings(linked: &Linked) -> Vec<Varying> {
     for s in &linked.varyings {
         for c in 0..s.count {
             let at = u32::from(s.location) * 4 + u32::from(s.component + c);
-            let flat = s.scalar != Scalar::Float || s.interpolation == crate::glsl::tree::Interpolation::Flat;
+            let flat = s.scalar != Scalar::Float || s.interpolation == Interpolation::Flat;
+            let each = s.sampling == Sampling::Sample;
             if out.iter().all(|v| v.at != at) {
-                out.push(Varying { at, flat });
+                out.push(Varying { at, flat, each });
             }
         }
     }

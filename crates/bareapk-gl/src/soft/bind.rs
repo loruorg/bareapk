@@ -12,7 +12,7 @@ use super::shader::code::{BUFFERS, FIRST_STORAGE, Lanes};
 use super::shader::frame::{Answer, Frame, Part};
 use super::texture::{SoftTexture, own};
 use crate::device::driver::numbers;
-use crate::device::{Attachment, Buffer, Contents, Pages, Range, Rect, Resources, Target, Texture};
+use crate::device::{Attachment, Buffer, Contents, Pages, Range, Rect, Resources, Target};
 use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK};
 
 /// A lock on a buffer or on a picture.
@@ -83,18 +83,14 @@ impl<'a> Locks<'a> {
     pub fn surface(&mut self, a: &'a Attachment) -> Option<Surface> {
         let texture = own(&a.texture)?;
         let (at, _) = self.picture(texture, true);
-        let level = texture.levels().get(a.level as usize)?;
-        if a.layer >= level.depth {
-            return None;
-        }
-        Some(Surface {
-            // SAFETY: the layer lies in the memory of the picture.
-            at: unsafe { at.add(level.start + level.layer * a.layer as usize) },
-            format: texture.description().format,
-            row: level.row,
-            pixel: texture.texel(),
-            base: a.base,
-        })
+        texture.surface(at, a.level, a.layer, a.base)
+    }
+
+    /// A layer that is only read.
+    pub fn source(&mut self, a: &'a Attachment) -> Option<Surface> {
+        let texture = own(&a.texture)?;
+        let (at, _) = self.picture(texture, false);
+        texture.surface(at, a.level, a.layer, a.base)
     }
 
     /// Bytes of an attribute.

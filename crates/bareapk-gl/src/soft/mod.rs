@@ -10,6 +10,7 @@ mod pool;
 mod raster;
 mod rows;
 mod sample;
+mod samples;
 mod shader;
 mod stages;
 mod texture;

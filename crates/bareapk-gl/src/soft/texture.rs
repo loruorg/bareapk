@@ -5,9 +5,11 @@ use std::sync::{Arc, OnceLock};
 
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::device::{Description, Kind, OutOfMemory, Pages, Region, Texture};
+use super::raster::pixel::Surface;
+use super::samples::{Marks, Planes};
+use crate::device::{Description, Kind, OutOfMemory, Pages, Rect, Region, Texture};
 use crate::pixels::convert::{read_texel, write_texel};
-use crate::pixels::format::{Class, Format};
+use crate::pixels::format::{Base, Class, Format};
 
 /// Where the texels of a level are.
 #[derive(Clone, Copy, Debug, Default)]
@@ -26,6 +28,8 @@ pub struct Level {
 pub struct SoftTexture {
     description: Description,
     levels: Vec<Level>,
+    /// For a picture with several samples.
+    planes: Option<Planes>,
     pages: RwLock<Pages>,
     /// The app does not need the pixels, and nobody has written new ones.
     given_up: AtomicBool,
@@ -38,7 +42,7 @@ const MOST: usize = 1 << 31;
 
 impl SoftTexture {
     pub fn new(description: Description) -> Result<Self, OutOfMemory> {
-        let texel = description.format.bytes() * description.samples.max(1) as usize;
+        let texel = description.format.bytes();
         let (mut levels, mut at) = (Vec::new(), 0usize);
         for level in 0..description.levels.max(1) {
             let [width, height, depth] = description.size(level);
@@ -49,20 +53,73 @@ impl SoftTexture {
             // Compiled loops read whole vectors, so a level starts at a multiple of 16.
             at = at.checked_add(size).ok_or(OutOfMemory)?.next_multiple_of(16);
         }
+        let mut planes = None;
+        if description.samples > 1 {
+            let (made, all) = Planes::new(&levels[0], at, description.samples as usize).ok_or(OutOfMemory)?;
+            (planes, at) = (Some(made), all);
+        }
         if at > MOST {
             return Err(OutOfMemory);
         }
         let pages = RwLock::new(Pages::new(at).ok_or(OutOfMemory)?);
-        Ok(Self { description, levels, pages, given_up: AtomicBool::new(true), moved: OnceLock::new() })
+        Ok(Self {
+            description,
+            levels,
+            planes,
+            pages,
+            given_up: AtomicBool::new(true),
+            moved: OnceLock::new(),
+        })
     }
 
     pub fn levels(&self) -> &[Level] {
         &self.levels
     }
 
-    /// Bytes of a texel with all its samples.
+    pub fn planes(&self) -> Option<&Planes> {
+        self.planes.as_ref()
+    }
+
+    /// Bytes of a texel, or of one of its samples.
     pub fn texel(&self) -> usize {
-        self.description.format.bytes() * self.description.samples.max(1) as usize
+        self.description.format.bytes()
+    }
+
+    /// A layer that is drawn into. `at` is the memory of the picture. None when there is no such layer.
+    pub fn surface(&self, at: *mut u8, level: u32, layer: u32, base: Base) -> Option<Surface> {
+        let level = self.levels.get(level as usize).filter(|l| layer < l.depth)?;
+        let marks = self.planes.map(|p| Marks {
+            // SAFETY: the marks lie in the memory of the picture.
+            at: unsafe { at.add(p.mark(0, 0, layer)) },
+            row: p.row,
+            width: level.width as i32,
+            height: level.height as i32,
+            samples: self.description.samples as usize,
+        });
+        Some(Surface {
+            // SAFETY: the layer lies in the memory of the picture.
+            at: unsafe { at.add(level.start + level.layer * layer as usize) },
+            format: self.description.format,
+            row: level.row,
+            pixel: self.texel(),
+            base,
+            plane: self.planes.map_or(0, |p| p.plane),
+            marks,
+        })
+    }
+
+    /// Calls a function with the bytes of each row of a region, for one sample after the other.
+    fn sample_rows(&self, bytes: &mut [u8], region: &Region, see: &mut dyn FnMut(&mut [u8])) {
+        let ([x, y, z], [width, height, depth]) = (region.at, region.size);
+        let l = &self.levels[0];
+        if region.level > 0 || x + width > l.width || y + height > l.height {
+            return;
+        }
+        let area = Rect::new(x as i32, y as i32, width as i32, height as i32);
+        for sample in 0..self.description.samples as usize {
+            let layers = (z..z + depth).filter_map(|z| self.surface(bytes.as_mut_ptr(), 0, z, Base::Rgba));
+            layers.for_each(|s| s.sample_rows(&area, sample, see));
+        }
     }
 
     pub fn read_pages(&self) -> RwLockReadGuard<'_, Pages> {
@@ -188,18 +245,33 @@ impl Texture for SoftTexture {
         }
         let bytes = pages.bytes_mut();
         let row = (region.size[0] as usize * self.texel()).max(1);
+        if self.planes.is_some() {
+            let mut data = data.chunks_exact(row);
+            let mut next = |to: &mut [u8]| data.next().into_iter().for_each(|from| to.copy_from_slice(from));
+            return self.sample_rows(bytes, &region, &mut next);
+        }
         for (to, from) in self.rows(&region).zip(data.chunks_exact(row)) {
             bytes[to].copy_from_slice(from);
         }
     }
 
     fn read(&self, region: Region) -> Vec<u8> {
+        let mut out = Vec::new();
+        if self.planes.is_some() {
+            let mut pages = self.pages.write();
+            if let Some(new) = self.moved.get() {
+                drop(pages);
+                return new.read(region);
+            }
+            // Only a picture with as many samples takes these bytes, so nobody else has to know their order.
+            self.sample_rows(pages.bytes_mut(), &region, &mut |row| out.extend(&*row));
+            return out;
+        }
         let pages = self.pages.read();
         if let Some(new) = self.moved.get() {
             drop(pages);
             return new.read(region);
         }
-        let mut out = Vec::new();
         self.rows(&region).for_each(|r| out.extend(&pages.bytes()[r]));
         out
     }
