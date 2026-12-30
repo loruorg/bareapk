@@ -1,19 +1,25 @@
 //! `IActivityManager`: the process of the app, its providers, and what crosses between its parts.
 
+pub(crate) mod broadcasts;
 mod compat;
+pub(crate) mod pending;
+pub(crate) mod services;
 pub(crate) mod stack;
 pub(crate) mod tasks;
 
 use std::sync::Arc;
 
 use bareapk_control::{Event, ExitReason};
-use bareapk_vm::{Env, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Ref, Thrown, Vm};
 
 use super::Context;
 use super::package::{info, providers_of};
 use super::provider;
 use crate::java;
 use crate::session::Session;
+use broadcasts::{Outcome, broadcasts};
+use pending::{Wanted, senders};
+use services::services;
 use stack::Stack;
 
 pub(crate) use compat::disabled as disabled_changes;
@@ -75,9 +81,8 @@ impl ActivityManager {
         let os = env.vm().os();
         let millis = |clock| os.clock_gettime(clock).unwrap_or_default() / 1_000_000;
         // Names that some versions of the platform do not have.
-        env.ignore(env.set_field(data, "startRequestedElapsedTime", millis(bareapk_os::abi::CLOCK_BOOTTIME)));
-        env.ignore(env.set_field(data, "startRequestedUptime", millis(bareapk_os::abi::CLOCK_MONOTONIC)));
-        Ok(())
+        java::set_known(env, data, "startRequestedElapsedTime", millis(bareapk_os::abi::CLOCK_BOOTTIME))?;
+        java::set_known(env, data, "startRequestedUptime", millis(bareapk_os::abi::CLOCK_MONOTONIC))
     }
 
     /// Settings that the framework reads so often that each process has a copy.
@@ -106,6 +111,128 @@ impl ActivityManager {
         if uid == 0 || uid == 1000 || own && has { GRANTED } else { DENIED }
     }
 
+    #[allow(clippy::too_many_arguments)] // The interface has them.
+    fn send_broadcast(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        _feature: Ref,
+        intent: Ref,
+        mime: Option<String>,
+        result_to: Ref,
+        code: i32,
+        data: Option<String>,
+        extras: Ref,
+        _permissions: Ref,
+        _excluded: Ref,
+        _excluded_packages: Ref,
+        _operation: i32,
+        _options: Ref,
+        ordered: bool,
+        sticky: bool,
+    ) -> Result<i32, Thrown> {
+        let extras = extras.non_null().map(|e| Arc::new(env.global(e)));
+        let outcome = Outcome { code, data, extras };
+        broadcasts(env).send(env, intent, broadcasts::Options { mime, result_to, outcome, ordered, sticky })
+    }
+
+    #[allow(clippy::too_many_arguments)] // The interface has them.
+    fn register_receiver(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        _package: Ref,
+        _feature: Ref,
+        _id: Ref,
+        receiver: Ref,
+        filter: Ref,
+    ) -> Result<Ref, Thrown> {
+        broadcasts(env).register(env, receiver, filter)
+    }
+
+    fn finish_receiver(
+        &self,
+        env: &Env,
+        _who: Ref,
+        code: i32,
+        data: Option<String>,
+        extras: Ref,
+        abort: bool,
+    ) -> Result<(), Thrown> {
+        let extras = extras.non_null().map(|e| Arc::new(env.global(e)));
+        broadcasts(env).finished(env, Outcome { code, data, extras }, abort)
+    }
+
+    fn start_service(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        intent: Ref,
+        mime: Option<String>,
+    ) -> Result<Ref, Thrown> {
+        services(env).start(env, intent, mime.as_deref())
+    }
+
+    fn stop_service(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        intent: Ref,
+        mime: Option<String>,
+    ) -> Result<i32, Thrown> {
+        services(env).stop(env, intent, mime.as_deref())
+    }
+
+    #[allow(clippy::too_many_arguments)] // The interface has them.
+    fn bind_service(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        _token: Ref,
+        intent: Ref,
+        mime: Option<String>,
+        connection: Ref,
+        flags: i64,
+    ) -> Result<i32, Thrown> {
+        services(env).bind(env, intent, mime.as_deref(), connection, flags)
+    }
+
+    fn set_foreground(&self, env: &Env, _name: Ref, token: Ref, _id: i32, notification: Ref) {
+        services(env).set_foreground(env, token, !notification.is_null());
+    }
+
+    #[allow(clippy::too_many_arguments)] // The interface has them.
+    fn intent_sender(
+        &self,
+        env: &Env,
+        kind: i32,
+        _package: Ref,
+        _feature: Ref,
+        to: Ref,
+        who: Option<String>,
+        request: i32,
+        intents: Ref,
+        types: Ref,
+        flags: i32,
+    ) -> Result<Ref, Thrown> {
+        senders(env).get(env, &Wanted { kind, to, who, request, intents, types, flags })
+    }
+
+    #[allow(clippy::too_many_arguments)] // The interface has them.
+    fn send_intent_sender(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        sender: Ref,
+        _token: Ref,
+        code: i32,
+        intent: Ref,
+        mime: Option<String>,
+        finished: Ref,
+    ) -> Result<i32, Thrown> {
+        senders(env).send(env, sender, code, intent, mime, finished)
+    }
+
     fn crash(&self, env: &Env, _app: Ref, crash: Ref) -> Result<(), Thrown> {
         let trace = java::text_field(env, crash, "stackTrace")?.unwrap_or_default();
         self.session.end(ExitReason::Crashed { trace });
@@ -132,7 +259,7 @@ impl ActivityManager {
         let info = env.vm().os().sysinfo();
         env.set_field(out, "availMem", info.available_ram as i64)?;
         env.set_field(out, "totalMem", info.total_ram as i64)?;
-        env.ignore(env.set_field(out, "advertisedMem", info.total_ram as i64));
+        java::set_known(env, out, "advertisedMem", info.total_ram as i64)?;
         env.set_field(out, "threshold", (info.total_ram / 20) as i64)?;
         env.set_field(out, "lowMemory", false)
     }
@@ -145,10 +272,6 @@ impl ActivityManager {
         java::empty_slice(env)
     }
 
-    fn empty_list(&self, env: &Env) -> Result<Ref, Thrown> {
-        env.new_object("java/util/ArrayList", "()V", ())
-    }
-
     fn configuration(&self, env: &Env) -> Result<Ref, Thrown> {
         self.session.device.configuration(env)
     }
@@ -157,7 +280,8 @@ impl ActivityManager {
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = ActivityManager;
     let value = M { session: context.session.clone(), stack: stack(env) };
-    Service::new(context.class, "android/os/Binder", &[context.interface], value)
+    context
+        .service(value)
         .method("attachApplication", M::attach)
         .method("finishAttachApplication", M::finish_attach)
         .method("getContentProvider", M::content_provider)
@@ -177,7 +301,45 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isUserAMonkey", |_: &M, _: &Env| false)
         .method("getProcessesInErrorState", |_: &M, _: &Env| Ref::NULL)
         .method("getHistoricalProcessExitReasons", M::empty_slice)
-        .method("getServices", M::empty_list)
+        .method("getServices", |m: &M, env: &Env| {
+            services(env).infos(env, &m.session.app.manifest.application.process)
+        })
+        .method("broadcastIntentWithFeature", M::send_broadcast)
+        .method("registerReceiverWithFeature", M::register_receiver)
+        .method("unregisterReceiver", |_: &M, env: &Env, receiver: Ref| {
+            broadcasts(env).unregister(env, receiver)
+        })
+        .method("finishReceiver", M::finish_receiver)
+        .method("startService", M::start_service)
+        .method("stopService", M::stop_service)
+        .method("stopServiceToken", |_: &M, env: &Env, _: Ref, token: Ref, number: i32| {
+            services(env).stop_self(env, token, number)
+        })
+        .method("bindServiceInstance", M::bind_service)
+        .method("bindService", M::bind_service)
+        .method("unbindService", |_: &M, env: &Env, connection: Ref| {
+            services(env).unbind(env, connection, None)
+        })
+        .method("updateServiceGroup", |_: &M, _: &Env| {})
+        .method("publishService", |_: &M, env: &Env, token: Ref, intent: Ref, binder: Ref| {
+            services(env).publish(env, token, intent, binder)
+        })
+        .method("unbindFinished", |_: &M, env: &Env, token: Ref, intent: Ref, rebind: bool| {
+            services(env).unbound(env, token, intent, rebind)
+        })
+        .method("peekService", |_: &M, env: &Env, intent: Ref, mime: Option<String>| {
+            services(env).peek(env, intent, mime.as_deref())
+        })
+        .method("serviceDoneExecuting", |_: &M, _: &Env| {})
+        .method("setServiceForeground", M::set_foreground)
+        .method("getIntentSenderWithFeature", M::intent_sender)
+        .method("sendIntentSender", M::send_intent_sender)
+        .method("cancelIntentSender", |_: &M, env: &Env, sender: Ref| senders(env).cancel(env, sender))
+        .method("getInfoForIntentSender", |_: &M, env: &Env, sender: Ref| senders(env).info(env, sender))
+        .method("isIntentSenderAnActivity", |_: &M, env: &Env, sender: Ref| {
+            senders(env).is_activity(env, sender)
+        })
+        .method("registerIntentSenderCancelListenerEx", |_: &M, _: &Env| true)
         .method("getMemoryTrimLevel", |_: &M, _: &Env| 0)
         .method("isBackgroundRestricted", |_: &M, _: &Env| false)
         .method("setRenderThread", |_: &M, _: &Env| {})

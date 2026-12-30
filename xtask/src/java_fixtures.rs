@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 /// Options for the JVM, so that both sides have the same surroundings.
 const JVM_OPTIONS: [&str; 5] =
@@ -17,8 +17,10 @@ const JVM_OPTIONS: [&str; 5] =
 
 pub(crate) struct Tools {
     pub java: PathBuf,
-    d8: PathBuf,
-    platform: PathBuf,
+    /// The newest `build-tools`.
+    pub android: PathBuf,
+    pub d8: PathBuf,
+    pub platform: PathBuf,
 }
 
 impl Tools {
@@ -37,6 +39,7 @@ impl Tools {
             java: folder("JAVA_HOME", "a JDK")?.join("bin"),
             d8: tools.join("lib/d8.jar"),
             platform: sdk.join("platforms/android-34/android.jar"),
+            android: tools,
         })
     }
 }
@@ -92,7 +95,7 @@ fn build(names: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn class_files(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
+pub(crate) fn class_files(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for e in std::fs::read_dir(folder)? {
         let path = e?.path();
         if path.is_dir() {

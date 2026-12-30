@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard};
-use std::time::Instant;
 
 use bareapk_dex::Live;
 use bareapk_os::Os;
@@ -194,7 +193,6 @@ pub struct Vm {
     pub(crate) host_memory: HostMemory,
     pub(crate) target_sdk: AtomicI32,
     pub(crate) api_level: OnceLock<Option<i32>>,
-    pub(crate) started: Instant,
     pub(crate) environment: Mutex<Vec<(String, String)>>,
     pub(crate) icu: OnceLock<Result<&'static Icu, String>>,
     default_locale: Mutex<String>,
@@ -262,7 +260,6 @@ impl Vm {
             host_memory: HostMemory::default(),
             target_sdk: AtomicI32::new(0),
             api_level: OnceLock::new(),
-            started: Instant::now(),
             environment: Mutex::new(options.os.environment().to_vec()),
             icu: OnceLock::new(),
             default_locale: Mutex::new("en-US".into()),

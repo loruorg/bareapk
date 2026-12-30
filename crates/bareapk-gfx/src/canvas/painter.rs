@@ -62,6 +62,8 @@ struct State {
 enum Below {
     /// A step of the same scene. `clip` is that of the time when the layer started.
     Step { push: usize, bounds: IRect, clip: ClipState, paint: Box<LayerPaint> },
+    /// Pixels that were taken away.
+    Aside(IRect),
     /// A scene of its own, because a filter reads pixels of other bands.
     Scene { index: usize, clip: ClipState, paint: Box<LayerPaint>, matrix: Matrix },
 }
@@ -227,8 +229,36 @@ impl Painter {
         count
     }
 
+    /// `Canvas.saveUnclippedLayer`: the pixels in the bounds are away until the matching restore, which puts them below
+    /// everything that was painted since then. Drawing is not limited to the bounds.
+    pub fn save_behind(&mut self, bounds: &Rect) -> usize {
+        let count = self.save();
+        self.layers += 1;
+        let s = self.stack.last_mut().expect("the first state stays");
+        let area = s.matrix.map_rect(bounds).round_out().intersect(&s.clip.bounds).union(&IRect::EMPTY);
+        s.layer = Some(Below::Aside(area));
+        self.scene.items.push(Item::Aside(area));
+        count
+    }
+
+    /// Goes back to a count that [`save_behind`](Self::save_behind) gave. Before that, `p` paints on the pixels in its
+    /// bounds.
+    pub fn restore_behind(&mut self, count: usize, p: &Paint) {
+        self.restore_to_count(count + 1);
+        if self.stack.len() != count + 1 {
+            return;
+        }
+        if let Some(Below::Aside(area)) = self.top().layer
+            && let Some(brush) = self.brush(p)
+        {
+            self.step(area, Geom::All, brush);
+        }
+        self.restore();
+    }
+
     fn end_layer(&mut self, b: Below) {
         match b {
+            Below::Aside(_) => self.scene.items.push(Item::Back),
             Below::Step { push, bounds, mut clip, paint } => {
                 if self.scene.items.len() == push + 1 && keeps(&paint) {
                     // Nothing was painted.
@@ -376,6 +406,18 @@ impl Painter {
         let m = s.matrix;
         s.clip.rrect(r, &m, difference, true);
         !s.clip.bounds.is_empty()
+    }
+
+    /// Everything can be painted again, or the whole layer when one is open. Old apps do this with
+    /// `Region.Op.REPLACE`.
+    pub fn reset_clip(&mut self) {
+        let layer = self.stack.iter().rev().find_map(|s| match s.layer.as_ref()? {
+            Below::Step { bounds, .. } => Some(ClipState::new(*bounds)),
+            Below::Scene { .. } => Some(ClipState::new(self.scene.bounds)),
+            Below::Aside(_) => None,
+        });
+        let clip = layer.unwrap_or_else(|| self.stack[0].clip.clone());
+        self.top_mut().clip = clip;
     }
 
     /// The colours for a shape. `None` when a shader cannot be drawn.

@@ -3,11 +3,15 @@
 mod animated;
 mod bmp;
 mod encode;
+mod extras;
 mod formats;
 mod icc;
 mod ico;
 mod isobmff;
+mod moving;
 mod sample;
+mod target;
+mod yuv;
 
 use std::fmt;
 
@@ -18,7 +22,11 @@ use crate::raster::PixelFormat;
 
 pub use animated::{Animation, Frame};
 pub use encode::{EncodeFormat, encode};
+pub use extras::{Insets, NinePatchFile, Orientation};
 pub use isobmff::{StillDecoder, set_still_decoder};
+pub use moving::{After, Look, Moving, Shape};
+pub use target::{Target, decode_to, redraw};
+pub use yuv::{YuvLayout, encode_yuv};
 
 /// The kind of a picture file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,6 +124,8 @@ pub struct PictureInfo {
     pub has_alpha: bool,
     /// The colours have more than eight bits.
     pub deep: bool,
+    /// Only shades of gray, all opaque, in eight bits or less.
+    pub gray: bool,
     pub space: ColorSpace,
     /// More than one frame.
     pub animated: bool,
@@ -188,7 +198,21 @@ pub fn decode(bytes: &[u8]) -> Option<Bitmap> {
 pub fn decode_with(bytes: &[u8], options: &DecodeOptions) -> Result<Bitmap, PictureError> {
     let info = inspect(bytes)?;
     let raw = decode_raw(bytes, &info)?;
-    finish(raw, info.format, options)
+    finish(raw, &info, options)
+}
+
+impl PictureInfo {
+    /// The format of the bitmap when an app asks for `wanted`. Pictures with alpha never lose it, and colours with more
+    /// than eight bits become half floats.
+    pub fn output_format(&self, wanted: PixelFormat) -> PixelFormat {
+        match wanted {
+            PixelFormat::Alpha8 if self.gray => PixelFormat::Alpha8,
+            PixelFormat::Rgb565 if !self.has_alpha => PixelFormat::Rgb565,
+            PixelFormat::RgbaF16 | PixelFormat::Rgba1010102 => wanted,
+            _ if self.deep => PixelFormat::RgbaF16,
+            _ => PixelFormat::Rgba8888,
+        }
+    }
 }
 
 fn decode_raw(bytes: &[u8], info: &PictureInfo) -> Result<Raw, PictureError> {
@@ -209,20 +233,12 @@ fn decode_raw(bytes: &[u8], info: &PictureInfo) -> Result<Raw, PictureError> {
 }
 
 /// Cuts, shrinks and converts decoded pixels.
-pub(crate) fn finish(raw: Raw, file: FileFormat, o: &DecodeOptions) -> Result<Bitmap, PictureError> {
+pub(crate) fn finish(raw: Raw, info: &PictureInfo, o: &DecodeOptions) -> Result<Bitmap, PictureError> {
     let deep = matches!(raw.pixels, Pixels::Words(_));
-    let native = file == FileFormat::Jpeg;
-    let raw = sample::apply(raw, o.region, o.sample.max(1), native)?;
-    let mut format = o.format.unwrap_or(PixelFormat::Rgba8888);
-    if format == PixelFormat::Rgb565 && raw.has_alpha {
-        // Transparent pictures keep their alpha.
-        format = PixelFormat::Rgba8888;
-    }
-    if format == PixelFormat::Rgba4444 {
-        format = PixelFormat::Rgba8888;
-    }
+    let raw = sample::apply(raw, o.region, o.sample.max(1), info.format == FileFormat::Jpeg)?;
+    let format = info.output_format(o.format.unwrap_or(PixelFormat::Rgba8888));
     if format == PixelFormat::Alpha8 {
-        format = PixelFormat::Rgba8888;
+        return shades(&raw).ok_or(PictureError::TooLarge(raw.width, raw.height));
     }
     let from = ImageInfo {
         width: raw.width,
@@ -231,8 +247,7 @@ pub(crate) fn finish(raw: Raw, file: FileFormat, o: &DecodeOptions) -> Result<Bi
         alpha: if raw.has_alpha { AlphaType::Unpremultiplied } else { AlphaType::Opaque },
         space: raw.space,
     };
-    // Only 8888 and half floats can hold other colour spaces than sRGB.
-    let space = o.space.unwrap_or(if format == PixelFormat::Rgb565 { ColorSpace::SRGB } else { raw.space });
+    let space = o.space.unwrap_or(raw.space);
     let alpha = match (raw.has_alpha && format.has_alpha(), o.unpremultiplied) {
         (false, _) => AlphaType::Opaque,
         (true, true) => AlphaType::Unpremultiplied,
@@ -265,6 +280,13 @@ pub(crate) fn finish(raw: Raw, file: FileFormat, o: &DecodeOptions) -> Result<Bi
         }
     }
     Ok(out)
+}
+
+/// Shades of gray in a bitmap that has only alpha.
+fn shades(raw: &Raw) -> Option<Bitmap> {
+    let Pixels::Bytes(bytes) = &raw.pixels else { return None };
+    let gray: Vec<u8> = bytes.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+    Bitmap::from_bytes(ImageInfo::rgba(raw.width, raw.height).with_format(PixelFormat::Alpha8), &gray)
 }
 
 fn premultiply(bytes: &mut [u8]) {

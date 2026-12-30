@@ -116,7 +116,7 @@ fn fill(env: &Env, data: Ref, time: i64, interval: i64, frame: i32) -> Result<()
     env.set_field(data, "preferredFrameTimelineIndex", 0)?;
     let lines = env.elements::<Ref>(env.field(data, "frameTimelines")?)?;
     // One timeline is enough. The field is missing in versions that always expect all of them.
-    env.ignore(env.set_field(data, "frameTimelinesLength", 1));
+    crate::java::set_known(env, data, "frameTimelinesLength", 1)?;
     for (n, line) in lines.iter().enumerate().filter(|(_, line)| !line.is_null()) {
         let shown = time + interval * (n as i64 + 2);
         env.set_field(line, "vsyncId", i64::from(frame) + n as i64)?;

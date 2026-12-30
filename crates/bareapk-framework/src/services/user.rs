@@ -1,6 +1,6 @@
 //! `IUserManager`: the device has one user.
 
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use crate::java;
@@ -19,7 +19,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let users = |_: &(), env: &Env| java::list(env, [()], |()| info(env));
     let ids = |_: &(), env: &Env| env.new_array_from(&[0i32]);
     let empty = |_: &(), env: &Env| env.new_object("android/os/Bundle", "()V", ());
-    Service::new(context.class, "android/os/Binder", &[context.interface], ())
+    context
+        .service(())
         .method("getUserInfo", |_: &(), env: &Env| info(env))
         .method("getPrimaryUser", |_: &(), env: &Env| info(env))
         .method("getUsers", users)

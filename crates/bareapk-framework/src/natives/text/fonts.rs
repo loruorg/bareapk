@@ -42,7 +42,7 @@ impl Font {
         })
     }
 
-    fn face(&self, env: &Env) -> Result<&Arc<Face>, Thrown> {
+    pub fn face(&self, env: &Env) -> Result<&Arc<Face>, Thrown> {
         self.entry.face().ok_or_else(|| {
             let path = self.path.as_deref().unwrap_or("in memory");
             env.throw_argument(&format!(

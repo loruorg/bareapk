@@ -1,7 +1,6 @@
 //! `dalvik.system`: facts about the runtime, and DEX files that apps open.
 
 use std::sync::atomic::Ordering::*;
-use std::time::Instant;
 
 use crate::class::dexfile::{Bytes, DexFile};
 use crate::class::loader::descriptor_of;
@@ -179,9 +178,9 @@ impl Vm {
         })
     }
 
-    /// Nanoseconds since the runtime started, with an offset so that no program sees a time close to zero.
+    /// The clock that `SystemClock.uptimeMillis` has too. Android code compares the two.
     pub(crate) fn nano_time(&self) -> i64 {
-        1_000_000_000_000 + Instant::now().duration_since(self.started).as_nanos() as i64
+        self.os().monotonic_nanos()
     }
 }
 

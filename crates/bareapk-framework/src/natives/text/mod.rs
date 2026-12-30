@@ -16,8 +16,8 @@ use bareapk_gfx::text::{BreakRules, HostFonts, LocaleList, SystemFonts, Typeface
 use bareapk_vm::{Env, Ref, Registry, Text, Thrown};
 use parking_lot::{Mutex, RwLock};
 
-#[allow(unused_imports)] // The natives of the canvas use it.
 pub(crate) use breaks::MeasuredPeer;
+pub(crate) use fonts::FontPeer;
 pub(crate) use paint::PaintPeer;
 pub(crate) use typeface::TypefacePeer;
 
@@ -83,12 +83,12 @@ impl Shared {
 }
 
 /// The units `start..start + count` of a `char[]`.
-fn chars(env: &Env, array: Ref, start: i32, count: i32) -> Result<Vec<u16>, Thrown> {
+pub(crate) fn chars(env: &Env, array: Ref, start: i32, count: i32) -> Result<Vec<u16>, Thrown> {
     Ok(env.array_range::<u16>(array, start, count)?.to_vec())
 }
 
 /// The units `start..start + count` of a `String`.
-fn units(env: &Env, string: Ref, start: i32, count: i32) -> Result<Vec<u16>, Thrown> {
+pub(crate) fn units(env: &Env, string: Ref, start: i32, count: i32) -> Result<Vec<u16>, Thrown> {
     if string.is_null() {
         return Err(env.throw_null("text"));
     }

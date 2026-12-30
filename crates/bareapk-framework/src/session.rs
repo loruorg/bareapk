@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, SessionOptions};
 use bareapk_vm::{Env, Vm};
@@ -17,6 +17,7 @@ pub(crate) struct Session {
     pub app: InstalledApp,
     pub device: Device,
     pub log: Log,
+    pub start: Instant,
     ended: OnceLock<ExitReason>,
 }
 
@@ -32,7 +33,7 @@ impl Session {
         device: Device,
     ) -> Arc<Self> {
         let log = Log { host: host.clone(), lines: Mutex::default() };
-        Arc::new(Self { options, host, app, device, log, ended: OnceLock::new() })
+        Arc::new(Self { options, host, app, device, log, start: Instant::now(), ended: OnceLock::new() })
     }
 
     pub fn attach(self: &Arc<Self>, vm: &Vm) {

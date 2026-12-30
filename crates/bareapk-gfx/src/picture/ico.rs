@@ -31,6 +31,7 @@ pub(super) fn info(b: &[u8]) -> Result<PictureInfo, PictureError> {
         height: r.height,
         has_alpha: true,
         deep: false,
+        gray: false,
         space: r.space,
         animated: false,
     })
@@ -85,6 +86,7 @@ pub(super) fn wbmp_info(b: &[u8]) -> Result<PictureInfo, PictureError> {
         height,
         has_alpha: false,
         deep: false,
+        gray: false,
         space: ColorSpace::SRGB,
         animated: false,
     })

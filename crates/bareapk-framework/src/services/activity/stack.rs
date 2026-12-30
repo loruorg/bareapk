@@ -3,6 +3,8 @@
 //! The app is told with `ClientTransaction`s, which its main thread runs later. It answers through
 //! `IActivityClientController`, and the answer to one step starts the next.
 
+mod changes;
+
 use std::sync::Arc;
 
 use bareapk_control::{Event, ExitReason};
@@ -76,6 +78,8 @@ struct Record {
     results: Vec<Outcome>,
     /// `Bundle` of a stopped activity.
     saved: Option<Global>,
+    /// Changes of the device that the activity has not heard of, as `ActivityInfo.CONFIG_*`.
+    changes: i32,
 }
 
 #[derive(Default)]
@@ -115,7 +119,8 @@ impl<'a> Item<'a> {
 
     /// Sets a field. A version that does not have it needs no value.
     fn set<T: bareapk_vm::JavaType>(self, name: &str, value: T) -> Self {
-        self.env.ignore(self.env.set_field(self.object, name, value));
+        // A failure inside of the class library is the same for the caller as a missing field.
+        self.env.ignore(java::set_known(self.env, self.object, name, value));
         self
     }
 }
@@ -181,10 +186,11 @@ impl Stack {
         self.find(env, token).and_then(|id| self.with(id, |r| r.orientation)).unwrap_or(-1)
     }
 
-    pub fn set_orientation(&self, env: &Env, token: Ref, orientation: i32) {
+    pub fn set_orientation(&self, env: &Env, token: Ref, orientation: i32) -> Result<(), Thrown> {
         if let Some(id) = self.find(env, token) {
             self.with(id, |r| r.orientation = orientation);
         }
+        self.follow_orientation(env)
     }
 
     /// Says whether the activity shows what is below it. Gives the value before.
@@ -287,6 +293,7 @@ impl Stack {
             orientation,
             results: Vec::new(),
             saved: None,
+            changes: 0,
         };
         let mut records = self.records.lock();
         records.next += 1;
@@ -320,8 +327,10 @@ impl Stack {
         match (top, resumed) {
             (Some((top, _)), Some((resumed, false))) if top == resumed => Ok(()),
             (_, Some((resumed, finishing))) => self.pause(env, resumed, finishing),
-            (Some((top, State::Waiting)), None) => self.launch(env, top),
-            (Some((top, _)), None) => self.resume(env, top),
+            (Some((top, state)), None) => {
+                self.follow_orientation(env)?;
+                if state == State::Waiting { self.launch(env, top) } else { self.resume(env, top) }
+            }
             (None, None) => self.end(env),
         }
     }
@@ -329,12 +338,17 @@ impl Stack {
     /// Sends items to an activity.
     fn send(&self, env: &Env, id: u64, callbacks: &[Ref], state: Option<Ref>) -> Result<(), Thrown> {
         let Some(token) = self.with(id, |r| r.token.clone()) else { return Ok(()) };
+        self.send_to(env, token.get(env), callbacks, state)
+    }
+
+    /// Sends items to the activity with a token, or without one to the process.
+    fn send_to(&self, env: &Env, token: Ref, callbacks: &[Ref], state: Option<Ref>) -> Result<(), Thrown> {
         let thread = self.thread(env);
         let transaction: Ref = env.call_static(
             "android/app/servertransaction/ClientTransaction",
             "obtain",
             "(Landroid/app/IApplicationThread;Landroid/os/IBinder;)Landroid/app/servertransaction/ClientTransaction;",
-            (thread, token.get(env)),
+            (thread, token),
         )?;
         for item in callbacks {
             let text = "(Landroid/app/servertransaction/ClientTransactionItem;)V";
@@ -379,7 +393,7 @@ impl Stack {
             return Ok(());
         };
         let config = self.session.device.configuration(env)?;
-        let overrides = env.new_object("android/content/res/Configuration", "()V", ())?;
+        let overrides = self.session.device.overrides(env)?;
         let results = self.results(env, id)?;
         let controller = self.controller.lock().clone();
         let referrer = env.new_string(self.session.app.package())?;
@@ -408,14 +422,47 @@ impl Stack {
     }
 
     fn resume(&self, env: &Env, id: u64) -> Result<(), Thrown> {
-        let mut items = Vec::new();
+        let mut items = self.missed_changes(env, id)?;
+        let has_missed = !items.is_empty();
         if let Some(results) = self.results(env, id)? {
             items.push(Item::new(env, "ActivityResultItem")?.set("mResultInfoList", results).object);
         }
         self.with(id, |r| r.state = State::Resumed);
         self.tell_visible(id);
         let resume = self.resume_item(env)?;
-        self.send(env, id, &items, Some(resume))
+        self.send(env, id, &items, Some(resume))?;
+        let token = self.with(id, |r| r.token.clone()).filter(|_| has_missed);
+        match (crate::services::window::windows_of(env.vm()), token) {
+            (Some(windows), Some(token)) => windows.activity_changed(env, token.get(env)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Gives an activity a result that no other activity made.
+    pub fn add_result(
+        &self,
+        env: &Env,
+        token: Ref,
+        who: Option<String>,
+        request: i32,
+        code: i32,
+        data: Ref,
+    ) -> Result<(), Thrown> {
+        let Some(id) = self.find(env, token) else { return Ok(()) };
+        let data = data.non_null().map(|d| env.global(d));
+        let to = ResultTo { id, who, code: request };
+        let shown = self.with(id, |r| {
+            r.results.push(Outcome { to, code, data });
+            r.state == State::Resumed
+        });
+        // Others get it when they come to the front.
+        if shown == Some(true)
+            && let Some(results) = self.results(env, id)?
+        {
+            let item = Item::new(env, "ActivityResultItem")?.set("mResultInfoList", results).object;
+            self.send(env, id, &[item], None)?;
+        }
+        Ok(())
     }
 
     fn tell_visible(&self, id: u64) {

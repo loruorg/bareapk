@@ -91,6 +91,25 @@ fn filter_object(env: &Env, filter: &IntentFilter) -> Result<Ref, Thrown> {
     Ok(out)
 }
 
+/// If an `IntentFilter` accepts an intent. The type is that of the intent, unless the sender names another one.
+pub(crate) fn matches(env: &Env, filter: Ref, intent: Ref, mime: Option<&str>) -> Result<bool, Thrown> {
+    let mime = match mime {
+        Some(mime) => env.new_string(mime)?,
+        None => env.field(intent, "mType")?,
+    };
+    Ok(quality(env, filter, intent, mime)? >= 0)
+}
+
+/// How well an `IntentFilter` fits an intent. Less than 0 if it does not.
+fn quality(env: &Env, filter: Ref, intent: Ref, mime: Ref) -> Result<i32, Thrown> {
+    let text = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/net/Uri;Ljava/util/Set;\
+                Ljava/lang/String;)I";
+    let (action, categories): (Ref, Ref) = (env.field(intent, "mAction")?, env.field(intent, "mCategories")?);
+    let data: Ref = env.field(intent, "mData")?;
+    let scheme: Ref = env.call(intent, "getScheme", "()Ljava/lang/String;", ())?;
+    env.call(filter, "match", text, (action, mime, scheme, data, categories, Ref::NULL))
+}
+
 impl Intents {
     fn filters(&self, env: &Env, session: &Session) -> Result<&[Filter], Thrown> {
         if let Some(filters) = self.0.get() {
@@ -139,10 +158,6 @@ impl Intents {
         if java::text_field(env, intent, "mPackage")?.is_some_and(|p| p != session.app.package()) {
             return Ok(Vec::new());
         }
-        let action: Ref = env.field(intent, "mAction")?;
-        let categories: Ref = env.field(intent, "mCategories")?;
-        let data: Ref = env.field(intent, "mData")?;
-        let scheme: Ref = env.call(intent, "getScheme", "()Ljava/lang/String;", ())?;
         let own_type: Ref = env.field(intent, "mType")?;
         let mime = match mime {
             Some(mime) => env.new_string(mime)?,
@@ -157,12 +172,7 @@ impl Intents {
                 continue;
             }
             let object = filter.object.get(env);
-            let quality: i32 = env.call(
-                object,
-                "match",
-                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/net/Uri;Ljava/util/Set;Ljava/lang/String;)I",
-                (action, mime, scheme, data, categories, Ref::NULL),
-            )?;
+            let quality = quality(env, object, intent, mime)?;
             // Another filter of the same component may fit too, but a component counts once.
             if quality >= 0 && !found.iter().any(|f| std::ptr::eq(f.component, component)) {
                 found.push(Found { component, filter: Some((description, object)), quality });

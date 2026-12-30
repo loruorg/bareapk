@@ -27,6 +27,34 @@ pub(super) fn register(reg: &mut Registry) {
             ("setLayerPaths", "(Ljava/lang/ClassLoader;Ljava/lang/String;)V"),
         ],
     );
+    // A phone keeps statistics of the frames of all apps. Those of a session are in the answers to its controller.
+    reg.class("android/graphics/HardwareRenderer$ProcessInitializer").replace(
+        "requestBuffer",
+        "()V",
+        |_: &Env, _: Ref| {},
+    );
+    // Memory that only drivers of a phone hand out.
+    let none = [
+        "getDmabufHeapPoolsSizeKb",
+        "getDmabufHeapTotalExportedKb",
+        "getDmabufMappedSizeKb",
+        "getDmabufTotalExportedKb",
+        "getGpuPrivateMemoryKb",
+        "getGpuTotalUsageKb",
+        "getIonHeapsSizeKb",
+        "getIonPoolsSizeKb",
+        "getZramFreeKb",
+    ]
+    .map(|name| (name, "()J"));
+    nothing(reg, "android/os/Debug", &none);
+    nothing(
+        reg,
+        "android/content/res/ResourceTimer",
+        &[
+            ("nativeEnableTimers", "(Landroid/content/res/ResourceTimer$Config;)I"),
+            ("nativeGetTimers", "([Landroid/content/res/ResourceTimer$Timer;Z)I"),
+        ],
+    );
     // A manager of 0 means that the device takes no hints, which apps expect.
     nothing(
         reg,
@@ -69,6 +97,7 @@ pub(super) fn register(reg: &mut Registry) {
         )],
     );
     // No warning about old libraries: those of the app load, or the error is an exception.
+    nothing(reg, "android/app/ActivityThread", &[("nPurgePendingResources", "()V")]);
     nothing(reg, "android/app/Activity", &[("getDlWarning", "()Ljava/lang/String;")]);
     nothing(
         reg,

@@ -5,7 +5,8 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown};
+use bareapk_gfx::bitmap::Bitmap;
+use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
 use super::super::os::parcel;
@@ -34,13 +35,17 @@ pub(crate) struct Layer {
     pub state: Mutex<LayerState>,
     parent: Mutex<Option<Arc<Layer>>>,
     picture: Mutex<Option<Arc<Picture>>>,
+    /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
+    pub by_hand: Mutex<Option<Bitmap>>,
+    /// Runs after each new picture, for a `SurfaceTexture`.
+    pub listener: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// The Rust side of a `SurfaceControl`.
 pub(crate) struct Control(pub Arc<Layer>);
 
 /// The Rust side of a `Surface`. Drawing code gives its pictures to [`Target::present`].
-#[allow(dead_code)] // The natives of the canvas call it.
+#[derive(Clone)]
 pub(crate) struct Target {
     pub layer: Arc<Layer>,
     session: Arc<Session>,
@@ -57,7 +62,11 @@ type Change = Box<dyn FnOnce() + Send + Sync>;
 
 /// The Rust side of a `SurfaceControl.Transaction`.
 #[derive(Default)]
-struct Transaction(Mutex<Vec<Change>>);
+struct Transaction {
+    changes: Mutex<Vec<Change>>,
+    /// `TransactionCommittedListener` objects that hear when it is done.
+    listeners: Mutex<Vec<Global>>,
+}
 
 #[derive(Default)]
 struct Numbers(std::sync::atomic::AtomicI32);
@@ -67,8 +76,14 @@ impl Layer {
         let numbers = env.vm().extension::<Numbers>();
         let id = numbers.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let state = LayerState { width, height, x: 0.0, y: 0.0, z: 0, alpha: 1.0, visible: true, frames: 0 };
-        let layer =
-            Self { id, state: Mutex::new(state), parent: Mutex::default(), picture: Mutex::default() };
+        let layer = Self {
+            id,
+            state: Mutex::new(state),
+            parent: Mutex::default(),
+            picture: Mutex::default(),
+            by_hand: Mutex::default(),
+            listener: Mutex::default(),
+        };
         let layer = Arc::new(layer);
         screen::of(env.vm()).add_layer(&layer);
         layer
@@ -90,12 +105,16 @@ impl Layer {
 }
 
 impl Target {
-    #[allow(dead_code)] // The natives of the canvas call it.
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Arc<Picture>) {
         self.layer.state.lock().frames += 1;
         *self.layer.picture.lock() = Some(picture);
-        self.screen.show(&self.session);
+        let listener = self.layer.listener.lock().clone();
+        match listener {
+            // The picture is not on the screen by itself.
+            Some(listener) => listener(),
+            None => self.screen.show(&self.session),
+        }
     }
 
     pub fn size(&self) -> (i32, i32) {
@@ -104,7 +123,6 @@ impl Target {
     }
 }
 
-#[allow(dead_code)] // The natives of the canvas call it.
 /// The target behind a `Surface` object.
 pub(crate) fn target_of(env: &Env, surface: Ref) -> Result<Peer<Target>, Thrown> {
     let raw = env.field::<i64>(surface, "mNativeObject")?;
@@ -118,7 +136,7 @@ pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> R
     env.call(control, "assignNativeObject", "(JLjava/lang/String;)V", (peer.raw(), by))
 }
 
-fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
+pub(crate) fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
     Peer::new(env, Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()) })
 }
 
@@ -150,13 +168,29 @@ fn write_control(env: &Env, control: Peer<Control>, parcel: Ref) -> Result<(), T
 impl Transaction {
     fn change(&self, control: &Control, change: impl FnOnce(&mut LayerState) + Send + Sync + 'static) {
         let layer = control.0.clone();
-        self.0.lock().push(Box::new(move || change(&mut layer.state.lock())));
+        self.changes.lock().push(Box::new(move || change(&mut layer.state.lock())));
     }
 
-    fn apply(&self) {
-        let changes = std::mem::take(&mut *self.0.lock());
+    fn apply(&self, env: &Env) -> Result<(), Thrown> {
+        let changes = std::mem::take(&mut *self.changes.lock());
         changes.into_iter().for_each(|change| change());
+        let listeners = std::mem::take(&mut *self.listeners.lock());
+        listeners.iter().try_for_each(|l| env.call(l.get(env), "onTransactionCommitted", "()V", ()))
     }
+
+    fn take_from(&self, other: &Self) {
+        let changes = std::mem::take(&mut *other.changes.lock());
+        self.changes.lock().extend(changes);
+        let listeners = std::mem::take(&mut *other.listeners.lock());
+        self.listeners.lock().extend(listeners);
+    }
+}
+
+fn write_transaction(env: &Env, from: Peer<Transaction>, parcel: Ref) -> Result<(), Thrown> {
+    let kept = Peer::new(env, Transaction::default());
+    kept.take_from(&from);
+    parcel::of_object(env, parcel)?.write_i64(kept.raw());
+    Ok(())
 }
 
 type T = Peer<Transaction>;
@@ -187,12 +221,21 @@ fn register_control(reg: &mut Registry) {
         })
         .method("nativeCreateTransaction", "()J", |env: &Env| Peer::new(env, Transaction::default()))
         .method("nativeGetNativeTransactionFinalizer", "()J", |env: &Env| Peer::<Transaction>::finalizer(env))
-        .method("nativeApplyTransaction", "(JZ)V", |_: &Env, t: T, _: bool| t.apply())
-        .method("nativeClearTransaction", "(J)V", |_: &Env, t: T| t.0.lock().clear())
-        .method("nativeMergeTransaction", "(JJ)V", |_: &Env, t: T, other: T| {
-            let more = std::mem::take(&mut *other.0.lock());
-            t.0.lock().extend(more);
+        .method("nativeApplyTransaction", "(JZ)V", |env: &Env, t: T, _: bool| t.apply(env))
+        .method("nativeClearTransaction", "(J)V", |_: &Env, t: T| {
+            t.changes.lock().clear();
+            t.listeners.lock().clear();
         })
+        .method("nativeMergeTransaction", "(JJ)V", |_: &Env, t: T, other: T| t.take_from(&other))
+        .method("nativeWriteTransactionToParcel", "(JLandroid/os/Parcel;)V", write_transaction)
+        .method("nativeReadTransactionFromParcel", "(Landroid/os/Parcel;)J", |env: &Env, parcel: Ref| {
+            Ok::<i64, Thrown>(parcel::of_object(env, parcel)?.read_i64())
+        })
+        .method(
+            "nativeAddTransactionCommittedListener",
+            "(JLandroid/view/SurfaceControl$TransactionCommittedListener;)V",
+            |env: &Env, t: T, listener: Ref| t.listeners.lock().push(env.global(listener)),
+        )
         .method("nativeGetTransactionId", "(J)J", |_: &Env, t: T| t.raw())
         .method("nativeSetLayer", "(JJI)V", |_: &Env, t: T, c: C, z: i32| t.change(&c, move |s| s.z = z))
         .method("nativeSetPosition", "(JJFF)V", |_: &Env, t: T, c: C, x: f32, y: f32| {
@@ -221,7 +264,7 @@ fn register_control(reg: &mut Registry) {
         )
         .method("nativeReparent", "(JJJ)V", |_: &Env, t: T, c: C, parent: Option<C>| {
             let (layer, parent) = (c.0.clone(), parent.map(|p| p.0.clone()));
-            t.0.lock().push(Box::new(move || *layer.parent.lock() = parent));
+            t.changes.lock().push(Box::new(move || *layer.parent.lock() = parent));
         });
     // Effects of a compositor that the screen of a session does not have, and tools for tests of the platform.
     nothing(
@@ -266,14 +309,15 @@ fn register_control(reg: &mut Registry) {
             ("nativeRemoveJankDataListener", "(J)V"),
             ("nativeSurfaceFlushJankData", "(J)V"),
             ("nativeUnsetBuffer", "(JJ)V"),
+            ("nativeSetTransformHint", "(JI)V"),
+            ("nativeSanitize", "(JII)V"),
+            ("nativeSetColorTransform", "(JJ[F[F)V"),
+            ("nativeAddWindowInfosReportedListener", "(JLjava/lang/Runnable;)V"),
+            ("nativeGetOverlaySupport", "()Landroid/hardware/OverlayProperties;"),
+            ("nativeGetGPUContextPriority", "()I"),
+            ("nativeGetProtectedContentSupport", "()Z"),
         ],
     );
-}
-
-/// Draws by hand into a surface. The picture comes from the bitmap of the canvas, which the graphics natives own.
-fn lock_canvas(env: &Env, _target: Peer<Target>, _canvas: Ref, _dirty: Ref) -> Result<i64, Thrown> {
-    env.vm().note_missing("android.view.Surface.lockCanvas");
-    Err(env.throw("android/view/Surface$OutOfResourcesException", "this surface cannot be drawn by hand yet"))
 }
 
 pub(super) fn register(reg: &mut Registry) {
@@ -309,7 +353,6 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeSetSharedBufferModeEnabled", "(JZ)I", |_: &Env, _: S, _: bool| 0)
         .method("nativeSetAutoRefreshEnabled", "(JZ)I", |_: &Env, _: S, _: bool| 0)
         .method("nativeSetFrameRate", "(JFII)I", |_: &Env, _: S, _: f32, _: i32, _: i32| 0)
-        .method("nativeLockCanvas", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J", lock_canvas)
         .method("nativeReadFromParcel", "(JLandroid/os/Parcel;)J", |env: &Env, _: i64, parcel: Ref| {
             let raw = parcel::of_object(env, parcel)?.read_i64();
             let copy = Peer::<Target>::from_raw(env, raw).map_or(0, |t| new_target(env, &t.layer).raw());
@@ -360,7 +403,7 @@ fn register_queue(reg: &mut Registry) {
             "(JLjava/util/function/Consumer;Z)Z",
             |_: &Env, _: Q, _: Ref, _: bool| false,
         )
-        .method("nativeMergeWithNextTransaction", "(JJJ)V", |_: &Env, _: Q, t: T, _: i64| t.apply())
+        .method("nativeMergeWithNextTransaction", "(JJJ)V", |env: &Env, _: Q, t: T, _: i64| t.apply(env))
         .method(
             "nativeGatherPendingTransactions",
             "(JJ)Landroid/view/SurfaceControl$Transaction;",

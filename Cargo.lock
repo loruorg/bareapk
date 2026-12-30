@@ -258,6 +258,7 @@ dependencies = [
  "bareapk-gfx",
  "bareapk-os",
  "bareapk-vm",
+ "bytemuck",
  "bytes",
  "parking_lot",
  "png",

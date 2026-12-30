@@ -1,0 +1,94 @@
+//! Views that follow their place in the window, as `SurfaceView` does.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bareapk_gfx::canvas::{Changes, Node};
+use bareapk_gfx::geom::IRect;
+use bareapk_vm::{Env, Global, Ref, Thrown};
+use parking_lot::Mutex;
+
+const LISTENER: &str = "android/graphics/RenderNode$PositionUpdateListener";
+
+/// A node with the weak reference to its listener.
+struct Watcher {
+    node: Arc<Node>,
+    listener: Global,
+}
+
+/// The watched nodes of a runtime, by their addresses.
+#[derive(Default)]
+struct Watchers(Mutex<HashMap<usize, Watcher>>);
+
+fn key(node: &Arc<Node>) -> usize {
+    Arc::as_ptr(node) as usize
+}
+
+/// `RenderNode.requestPositionUpdates`. Null ends it.
+pub(super) fn watch(env: &Env, node: &Arc<Node>, listener: Ref) {
+    let watchers = env.vm().extension::<Watchers>();
+    node.observe(!listener.is_null());
+    let old = if listener.is_null() {
+        watchers.0.lock().remove(&key(node))
+    } else {
+        let watcher = Watcher { node: node.clone(), listener: env.global(listener) };
+        watchers.0.lock().insert(key(node), watcher)
+    };
+    drop(old);
+}
+
+/// The nodes that a window has shown, with their places.
+#[derive(Default)]
+pub(super) struct Shown(HashMap<usize, IRect>);
+
+impl Shown {
+    /// Tells listeners what has changed with a frame. They run on the thread that draws.
+    pub fn update(&mut self, env: &Env, changes: &Changes, frame: i64) -> Result<(), Thrown> {
+        if changes.places.is_empty() && self.0.is_empty() {
+            return Ok(());
+        }
+        let watchers = env.vm().extension::<Watchers>();
+        let listener =
+            |key: usize| watchers.0.lock().get(&key).map(|w| (w.listener.get(env), w.node.clone()));
+        let now: HashMap<usize, IRect> =
+            changes.places.iter().map(|(node, place)| (key(node), place.round())).collect();
+        let old = std::mem::replace(&mut self.0, now.clone());
+        let mut gone = Vec::new();
+        for (key, place) in &now {
+            let Some((listener, _)) = listener(*key).filter(|_| old.get(key) != Some(place)) else {
+                continue;
+            };
+            let IRect { left, top, right, bottom } = *place;
+            let arguments = (listener, frame, left, top, right, bottom);
+            let wanted: bool = env.call_static(
+                LISTENER,
+                "callPositionChanged",
+                "(Ljava/lang/ref/WeakReference;JIIII)Z",
+                arguments,
+            )?;
+            if !wanted {
+                gone.push(*key);
+            }
+        }
+        for key in old.keys().filter(|key| !now.contains_key(key)) {
+            let Some((listener, _)) = listener(*key) else { continue };
+            let wanted: bool = env.call_static(
+                LISTENER,
+                "callPositionLost",
+                "(Ljava/lang/ref/WeakReference;J)Z",
+                (listener, frame),
+            )?;
+            if !wanted {
+                gone.push(*key);
+            }
+        }
+        // The listener was collected.
+        for key in gone {
+            let watcher = watchers.0.lock().remove(&key);
+            if let Some(watcher) = watcher {
+                watcher.node.observe(false);
+            }
+        }
+        Ok(())
+    }
+}

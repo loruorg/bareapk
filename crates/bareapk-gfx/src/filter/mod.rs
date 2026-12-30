@@ -6,7 +6,7 @@ pub(crate) mod mask;
 pub(crate) mod shadow;
 
 pub use image::ImageFilter;
-pub use mask::{BlurStyle, MaskFilter};
+pub use mask::{BlurStyle, MaskFilter, extract_alpha};
 pub use shadow::Light;
 
 /// Turns the radius of Android's blur functions into the standard deviation.

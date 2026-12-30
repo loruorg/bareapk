@@ -1,0 +1,134 @@
+//! Decoding to a wanted size, as `ImageDecoder.setTargetSize` and `setCrop` do.
+
+use super::{DecodeOptions, Orientation, PictureError, PictureInfo, decode_with, inspect, sampled_size};
+use crate::bitmap::{AlphaType, Bitmap, ImageInfo};
+use crate::canvas::{Paint, Surface};
+use crate::color::Color;
+use crate::geom::{IRect, Matrix};
+use crate::raster::BlendMode;
+
+/// How large a picture becomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// Size of the whole picture after it was turned upright.
+    pub width: u32,
+    pub height: u32,
+    /// The part of it that is wanted.
+    pub crop: Option<IRect>,
+}
+
+/// The best sample size for a target, and the size that comes out of it. That size is smaller than the target only when
+/// the file has too few pixels.
+fn best_sample(info: &PictureInfo, wanted: (u32, u32)) -> (u32, (u32, u32)) {
+    let whole = (info.width, info.height);
+    let wanted = (wanted.0.max(1), wanted.1.max(1));
+    if whole == wanted || whole.0 < wanted.0 || whole.1 < wanted.1 {
+        return (1, whole);
+    }
+    let fits = |size: (u32, u32)| size.0 >= wanted.0 && size.1 >= wanted.1;
+    let mut sample = (whole.0 / wanted.0).min(whole.1 / wanted.1);
+    while sample > 1 && !fits(sampled_size(info, sample)) {
+        sample -= 1;
+    }
+    // Blocks of a JPEG file round up, so a larger number can fit too.
+    while sampled_size(info, sample) != wanted
+        && fits(sampled_size(info, sample + 1))
+        && sampled_size(info, sample + 1) != sampled_size(info, sample)
+    {
+        sample += 1;
+    }
+    (sample, sampled_size(info, sample))
+}
+
+/// Draws a bitmap with a matrix into a new one of the same format.
+pub fn redraw(b: &Bitmap, m: &Matrix, width: u32, height: u32) -> Option<Bitmap> {
+    let own = *b.info();
+    let flat = |i: ImageInfo| match i.alpha {
+        AlphaType::Unpremultiplied => ImageInfo { alpha: AlphaType::Premultiplied, ..i },
+        _ => i,
+    };
+    let from = if own.alpha == AlphaType::Unpremultiplied { b.converted(flat(own))? } else { b.clone() };
+    let out = Bitmap::new(flat(ImageInfo { width, height, ..own }))?;
+    let paint = Paint { filter_bitmap: true, anti_alias: false, ..Paint::fill(Color::BLACK) };
+    Surface::new(&out).draw(|p| p.draw_bitmap_matrix(&from, m, &paint.with_blend(BlendMode::Src)));
+    if own.alpha == AlphaType::Unpremultiplied {
+        out.converted(ImageInfo { width, height, ..own })
+    } else {
+        Some(out)
+    }
+}
+
+/// Decodes a picture, turns it upright, scales it and cuts it. The sample size of the options has no effect.
+pub fn decode_to(bytes: &[u8], target: &Target, options: &DecodeOptions) -> Result<Bitmap, PictureError> {
+    let info = inspect(bytes)?;
+    let turn = Orientation::read(bytes);
+    let whole = IRect::new(0, 0, target.width as i32, target.height as i32);
+    let part = target.crop.unwrap_or(whole);
+    if part.is_empty() || !whole.contains(&part) {
+        return Err(PictureError::BadOptions("the part is outside of the picture"));
+    }
+    let swap = |(w, h): (u32, u32)| if turn.swaps() { (h, w) } else { (w, h) };
+    let lying = swap((target.width, target.height));
+    let (sample, size) = best_sample(&info, lying);
+    let picture = decode_with(bytes, &DecodeOptions { sample, region: None, ..options.clone() })?;
+    if size == lying && turn.is_upright() && part == whole {
+        return Ok(picture);
+    }
+    let scale = Matrix::scale(lying.0 as f32 / size.0 as f32, lying.1 as f32 / size.1 as f32);
+    let m = Matrix::translate(-part.left as f32, -part.top as f32)
+        .concat(&turn.matrix(target.width as f32, target.height as f32))
+        .concat(&scale);
+    let (width, height) = (part.width() as u32, part.height() as u32);
+    redraw(&picture, &m, width, height).ok_or(PictureError::TooLarge(width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{EncodeFormat, encode};
+    use super::*;
+
+    /// Red left, blue right.
+    fn file(format: EncodeFormat) -> Vec<u8> {
+        let b = Bitmap::new(ImageInfo::rgba(64, 32)).unwrap();
+        b.erase(Color::new(0.0, 0.0, 1.0, 1.0));
+        Surface::new(&b).draw(|p| {
+            let red = Paint::fill(Color::new(1.0, 0.0, 0.0, 1.0));
+            p.draw_rect(&crate::geom::Rect::new(0.0, 0.0, 32.0, 32.0), &red);
+        });
+        let mut out = Vec::new();
+        assert!(encode(&b, format, &mut out));
+        out
+    }
+
+    #[test]
+    fn sizes_and_parts() {
+        let png = file(EncodeFormat::Png);
+        let options = DecodeOptions::default();
+        for (width, height) in [(64, 32), (32, 16), (20, 10), (100, 100), (1, 1)] {
+            let b = decode_to(&png, &Target { width, height, crop: None }, &options).unwrap();
+            assert_eq!((b.width(), b.height()), (width, height));
+            if width > 1 {
+                assert_eq!(b.pixel(0, 0).map(|c| c.to_argb()), Some(0xffff_0000), "{width}");
+                assert_eq!(b.pixel(width - 1, 0).map(|c| c.to_argb()), Some(0xff00_00ff), "{width}");
+            }
+        }
+        let crop = Some(IRect::new(30, 0, 34, 2));
+        let b = decode_to(&png, &Target { width: 64, height: 32, crop }, &options).unwrap();
+        let row: Vec<u32> = (0..4).map(|x| b.pixel(x, 1).unwrap().to_argb()).collect();
+        assert_eq!(row, [0xffff_0000, 0xffff_0000, 0xff00_00ff, 0xff00_00ff]);
+        let crop = Some(IRect::new(30, 0, 65, 2));
+        assert!(decode_to(&png, &Target { width: 64, height: 32, crop }, &options).is_err());
+    }
+
+    #[test]
+    fn turned_photos() {
+        let jpeg = file(EncodeFormat::Jpeg(100));
+        // Turned to the right by a quarter: the left side of the file is at the top.
+        let exif = b"\xff\xe1\0\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0";
+        let turned = [&jpeg[..2], exif, &jpeg[2..]].concat();
+        let b = decode_to(&turned, &Target { width: 32, height: 64, crop: None }, &DecodeOptions::default());
+        let b = b.unwrap();
+        let (top, bottom) = (b.pixel(16, 4).unwrap(), b.pixel(16, 60).unwrap());
+        assert!(top.r > 0.9 && top.b < 0.1 && bottom.b > 0.9 && bottom.r < 0.1, "{top:?} {bottom:?}");
+    }
+}

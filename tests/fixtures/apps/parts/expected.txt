@@ -1,0 +1,52 @@
+Parts: steps onCreate true
+Parts: steps onResume 1
+Parts: steps onPause
+Parts: answer onCreate from .Steps
+Parts: result 7 -1 42
+Parts: steps onResume 2
+Parts: steps onPause
+Parts: single onCreate
+Parts: single onResume
+Parts: single onNewIntent
+Parts: single onResume
+Parts: steps onResume 3
+Parts: started .Counter
+Parts: bound true
+Parts: service onCreate
+Parts: service onStartCommand 1 one
+Parts: service onStartCommand 2 two
+Parts: service onBind
+Parts: connected .Counter 1 2
+Parts: service onUnbind
+Parts: stopped true
+Parts: service onDestroy
+Parts: battery 100 of 100
+Parts: own receiver plain ordered false
+Parts: declared receiver plain ordered false
+Parts: own receiver ordered ordered true
+Parts: declared receiver ordered ordered true
+Parts: last receiver 3 start+own+declared
+Parts: pending true false true com.bareapk.parts
+Parts: canceled
+Parts: declared receiver pending ordered false
+Parts: alarm true
+Parts: clip copied true
+Parts: preferences 2 ü<&>
+Parts: file true
+Parts: permission false
+Parts: shared /storage/emulated/0/Android/data/com.bareapk.parts/files/notes true mounted
+Parts: volume 15 of 15
+Parts: changed content://com.bareapk.parts/list/5
+Parts: focus of first -2
+Parts: focus of first 1
+Parts: channel Other news 2 1
+Parts: notifications 2 true
+Parts: notifications tag
+Parts: scheduled 1 1
+Parts: job 4 hello
+Parts: jobs left 0
+Parts: steps onPause
+Parts: permissions 5 android.permission.CAMERA android.permission.RECORD_AUDIO 0 -1
+Parts: steps onResume 4
+Parts: steps onPause
+Parts: steps onDestroy
