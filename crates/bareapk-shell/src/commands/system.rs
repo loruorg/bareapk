@@ -402,7 +402,11 @@ pub(super) fn kill(env: &mut Env, arguments: &[String]) -> Done {
             continue;
         }
         let request = match signal {
-            0 | 3 | 10 => continue,
+            0 | 10 => continue,
+            3 => {
+                env.device.log_stacks();
+                continue;
+            }
             18 => Request::Resume,
             19 => Request::Pause,
             _ => Request::Stop,

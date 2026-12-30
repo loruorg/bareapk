@@ -121,21 +121,27 @@ impl Runtime {
         }
     }
 
-    /// Writes into the log what all threads do, as a phone does for an app that does not respond.
+    /// Tells what the app does while it does not answer, as a phone does.
     fn report_silence(&self) {
-        let package = &self.session.app.package;
+        let (all, main) = self.stacks();
+        self.log_error(format!("ANR in {}{all}", self.session.app.package));
+        self.session.host.event(Event::NotResponding { trace: main });
+    }
+
+    fn log_error(&self, text: String) {
+        self.session.log.write(0, LogLevel::Error, "ActivityManager".to_owned(), text);
+    }
+
+    /// The calls that all threads are in, as lines for the log, and those of the main thread.
+    fn stacks(&self) -> (String, String) {
         let Some(stacks) = self.vm.stacks() else {
-            let text = format!("ANR in {package}: a thread does not stop, so there are no stacks");
-            return self.session.log.write(0, LogLevel::Error, "ActivityManager".to_owned(), text);
+            return (": a thread does not stop, so there are no stacks".to_owned(), String::new());
         };
         let trace = |lines: &[String]| lines.iter().map(|line| format!("\n\tat {line}")).collect::<String>();
-        let mut text = format!("ANR in {package}");
-        for stack in stacks.iter().filter(|stack| !stack.lines.is_empty()) {
-            text += &format!("\n\"{}\"{}", stack.name, trace(&stack.lines));
-        }
-        self.session.log.write(0, LogLevel::Error, "ActivityManager".to_owned(), text);
-        let trace = stacks.first().map(|main| trace(&main.lines)).unwrap_or_default();
-        self.session.host.event(Event::NotResponding { trace: trace.trim_start().to_owned() });
+        let busy = stacks.iter().filter(|stack| !stack.lines.is_empty());
+        let all = busy.map(|stack| format!("\n\"{}\"{}", stack.name, trace(&stack.lines))).collect();
+        let main = stacks.first().map(|main| trace(&main.lines)).unwrap_or_default();
+        (all, main.trim_start().to_owned())
     }
 
     /// Lets no code of the app run. The last picture stays.

@@ -297,6 +297,10 @@ impl Device for Runtime {
         self.session.log.clear();
     }
 
+    fn log_stacks(&self) {
+        self.log_error(format!("Stacks of {}{}", self.session.app.package, self.stacks().0));
+    }
+
     fn battery(&self) -> (u8, bool) {
         let state = self.session.device.state();
         (state.battery_percent, state.charging)
