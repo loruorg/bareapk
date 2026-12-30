@@ -1,0 +1,445 @@
+//! One codec of an app, for `MediaCodec` in Java code and `AMediaCodec` in machine code.
+
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use bareapk_media::codec::{BadMedia, Codec};
+use bareapk_media::coder::{self, Coder, Form, Info, Layout, Setup, Taken};
+use bareapk_media::pcm::Sample;
+use bareapk_media::player::Show;
+use bareapk_native::user;
+use parking_lot::Mutex;
+
+use super::codec_list::Entry;
+use super::format::{Format, Value};
+
+/// `COLOR_FormatYUV420SemiPlanar` and `Planar`.
+const MIXED: i32 = 21;
+const PLANAR: i32 = 19;
+/// `AudioFormat.ENCODING_PCM_16BIT` and `FLOAT`.
+const PCM_16: i32 = 2;
+const PCM_FLOAT: i32 = 4;
+
+pub(crate) const INPUTS: usize = 8;
+pub(crate) const OUTPUTS: usize = 8;
+
+/// Why something was not done.
+#[derive(Debug)]
+pub(crate) enum Trouble {
+    /// It is not the time for it.
+    State,
+    Argument,
+    Broken(BadMedia),
+}
+
+type Done<T = ()> = Result<T, Trouble>;
+
+/// What a codec tells an app that does not ask.
+pub(crate) enum News {
+    Input(usize),
+    Output(usize, Info),
+    Form(Format),
+    Failed(BadMedia),
+}
+
+pub(crate) type Tell = Arc<dyn Fn(News) + Send + Sync>;
+
+/// What an app gets when it asks for an output.
+pub(crate) enum Got {
+    Output(usize, Info),
+    /// The form of the outputs is another one from here on.
+    Form,
+    /// The outputs have other places.
+    Places,
+    Nothing,
+}
+
+/// Memory that the app sees. It stays at its place as long as the codec lives.
+#[derive(Default)]
+struct Memory(Vec<u8>);
+
+impl Memory {
+    fn grow(&mut self, size: usize) {
+        if self.0.len() < size {
+            // Zeroed memory costs nothing until somebody writes into it.
+            self.0 = vec![0; size];
+        }
+    }
+
+    fn place(&self) -> Place {
+        (self.0.as_ptr() as u64, self.0.len())
+    }
+}
+
+/// Address and size of a buffer.
+pub(crate) type Place = (u64, usize);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    New,
+    Configured,
+    Running,
+}
+
+struct State {
+    phase: Phase,
+    format: Format,
+    show: Option<Show>,
+    tell: Option<Tell>,
+    /// After a flush, a codec that tells by itself waits for the next start.
+    halted: bool,
+    coder: Option<Arc<Coder>>,
+    inputs: [Memory; INPUTS],
+    input_size: usize,
+    outputs: [Memory; OUTPUTS],
+    infos: [Info; OUTPUTS],
+    /// The app has the list of all outputs, so their places cannot change without a word.
+    shares_outputs: bool,
+    /// An output that waits until the app has heard of new places.
+    waiting: Option<(usize, Info)>,
+}
+
+pub(crate) struct Machine {
+    pub entry: &'static Entry,
+    state: Mutex<State>,
+    /// Held during a start. The first news can reach the app before it is over.
+    starting: Mutex<()>,
+}
+
+impl Machine {
+    pub fn new(entry: &'static Entry) -> Arc<Machine> {
+        let state = State {
+            phase: Phase::New,
+            format: Format::default(),
+            show: None,
+            tell: None,
+            halted: false,
+            coder: None,
+            inputs: Default::default(),
+            input_size: 0,
+            outputs: Default::default(),
+            infos: Default::default(),
+            shares_outputs: false,
+            waiting: None,
+        };
+        Arc::new(Machine { entry, state: Mutex::new(state), starting: Mutex::new(()) })
+    }
+
+    pub fn configure(&self, format: Format, show: Option<Show>, encodes: bool) -> Done {
+        if encodes != self.entry.encoder {
+            return Err(Trouble::Argument);
+        }
+        let mut s = self.state.lock();
+        if s.phase != Phase::New {
+            return Err(Trouble::State);
+        }
+        let number = |name: &str| format.get_int(name).unwrap_or(0).max(0) as usize;
+        let area = number("width").saturating_mul(number("height"));
+        let usual = if self.entry.codec.is_sound() { 64 << 10 } else { (area / 4 * 3).max(1 << 20) };
+        s.input_size = usual.max(number("max-input-size")).min(64 << 20);
+        (s.format, s.show, s.phase) = (format, show, Phase::Configured);
+        Ok(())
+    }
+
+    /// From the next start on, the codec tells by itself what happens.
+    pub fn set_listener(&self, tell: Option<Tell>) {
+        self.state.lock().tell = tell;
+    }
+
+    pub fn start(self: &Arc<Self>) -> Done {
+        let starting = self.starting.lock();
+        let mut s = self.state.lock();
+        if s.phase == Phase::Running && std::mem::take(&mut s.halted) {
+            let coder = s.coder.clone();
+            drop(s);
+            if let Some(c) = coder {
+                c.go_on();
+            }
+            return Ok(());
+        }
+        if s.phase != Phase::Configured {
+            return Err(Trouble::State);
+        }
+        let f = &s.format;
+        let number = |name: &str| f.get_int(name).unwrap_or(0).max(0) as usize;
+        let setup = Setup {
+            codec: self.entry.codec,
+            encode: self.entry.encoder.then(|| number("bitrate").max(1) as u32),
+            config: f.config(),
+            rate: number("sample-rate").max(1) as u32,
+            channels: number("channel-count").max(1),
+            delay: number("encoder-delay"),
+            padding: number("encoder-padding"),
+            sample: if f.get_int("pcm-encoding") == Some(PCM_FLOAT) { Sample::F32 } else { Sample::I16 },
+            layout: if f.get_int("color-format") == Some(MIXED) { Layout::Mixed } else { Layout::Planar },
+            show: s.show.clone(),
+            tell: s.tell.clone().map(|tell| pass_on(Arc::downgrade(self), tell)),
+        };
+        s.phase = Phase::Running;
+        drop(s);
+        let coder = Coder::start(setup).map_err(|e| {
+            self.state.lock().phase = Phase::New;
+            Trouble::Broken(e)
+        })?;
+        self.state.lock().coder = Some(Arc::new(coder));
+        drop(starting);
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        let mut s = self.state.lock();
+        (s.phase, s.waiting, s.shares_outputs, s.halted) = (Phase::New, None, false, false);
+        s.show = None;
+        let coder = s.coder.take();
+        drop(s);
+        // Its threads may be on their way to the lock.
+        drop(coder);
+    }
+
+    fn coder(&self) -> Done<Arc<Coder>> {
+        drop(self.starting.lock());
+        let s = self.state.lock();
+        s.coder.clone().filter(|_| s.phase == Phase::Running).ok_or(Trouble::State)
+    }
+
+    /// The codec for an app that asks. One that tells by itself has no answers.
+    fn asked(&self) -> Done<Arc<Coder>> {
+        let coder = self.coder()?;
+        if self.state.lock().tell.is_some() { Err(Trouble::State) } else { Ok(coder) }
+    }
+
+    pub fn flush(&self) -> Done {
+        let coder = self.coder()?;
+        let mut s = self.state.lock();
+        s.waiting = None;
+        s.halted = s.tell.is_some();
+        drop(s);
+        coder.flush();
+        Ok(())
+    }
+
+    pub fn dequeue_input(&self, wait: Option<Duration>) -> Done<Option<usize>> {
+        self.asked()?.input(wait).map_err(Trouble::Broken)
+    }
+
+    /// Gives a packet to the codec: a part of the input with that number.
+    pub fn queue(&self, n: usize, start: usize, size: usize, time: i64, flags: u32) -> Done {
+        let coder = self.coder()?;
+        let data = {
+            let s = self.state.lock();
+            let (address, room) = s.inputs.get(n).ok_or(Trouble::Argument)?.place();
+            if size > 0 && start.checked_add(size).is_none_or(|end| end > room) {
+                return Err(Trouble::Argument);
+            }
+            user::read_bytes(address + start as u64, size).map_err(|_| Trouble::Argument)?
+        };
+        // The length of the page stands behind each packet of Vorbis with sound.
+        let is_sound = self.entry.codec == Codec::Vorbis && flags & coder::flag::CONFIG == 0;
+        let data = if is_sound && size > 4 { data[..size - 4].to_vec() } else { data };
+        coder.queue(n, data, time, flags);
+        Ok(())
+    }
+
+    pub fn dequeue_output(&self, wait: Option<Duration>) -> Done<Got> {
+        let coder = self.asked()?;
+        let waiting = self.state.lock().waiting.take();
+        let taken = match waiting {
+            Some((n, info)) => Taken::Output(n, info),
+            None => coder.output(wait).map_err(Trouble::Broken)?,
+        };
+        Ok(match taken {
+            Taken::Output(n, info) => {
+                let mut s = self.state.lock();
+                s.infos[n] = info;
+                if !fill(&mut s, &coder, n) {
+                    (s.waiting, s.shares_outputs) = (Some((n, info)), false);
+                    return Ok(Got::Places);
+                }
+                Got::Output(n, info)
+            }
+            Taken::Form(_) => Got::Form,
+            Taken::Nothing => Got::Nothing,
+        })
+    }
+
+    /// Gives an output back. `show` puts its picture on the screen, now or at a time.
+    pub fn release(&self, n: usize, show: Option<Option<Instant>>) -> Done<Info> {
+        let coder = self.coder()?;
+        let info = *self.state.lock().infos.get(n).ok_or(Trouble::Argument)?;
+        coder.release(n, show);
+        Ok(info)
+    }
+
+    /// The memory for an input.
+    pub fn input(&self, n: usize) -> Done<Option<Place>> {
+        self.coder()?;
+        let mut s = self.state.lock();
+        let size = s.input_size;
+        Ok(s.inputs.get_mut(n).map(|memory| {
+            memory.grow(size);
+            memory.place()
+        }))
+    }
+
+    /// The memory of an output, with what is in it. `None` when the picture goes to the screen.
+    pub fn output(&self, n: usize) -> Done<Option<(Place, Info)>> {
+        self.coder()?;
+        let s = self.state.lock();
+        Ok(s.outputs.get(n).filter(|_| s.show.is_none()).map(|memory| (memory.place(), s.infos[n])))
+    }
+
+    /// The memory of all inputs or outputs, for apps that keep the list.
+    pub fn all(&self, input: bool) -> Done<Vec<Place>> {
+        self.asked()?;
+        let mut s = self.state.lock();
+        if input {
+            let size = s.input_size;
+            s.inputs.iter_mut().for_each(|memory| memory.grow(size));
+            return Ok(s.inputs.iter().map(Memory::place).collect());
+        }
+        if s.show.is_none() {
+            // Room for a second of sound, or for one more kind of picture than now.
+            let usual = if self.entry.codec.is_sound() { 128 << 10 } else { 0 };
+            let least = s.waiting.map_or(0, |w| w.1.size).max(usual);
+            s.outputs.iter_mut().for_each(|memory| memory.grow(least));
+        }
+        s.shares_outputs = true;
+        Ok(s.outputs.iter().map(Memory::place).collect())
+    }
+
+    /// Another screen for the pictures.
+    pub fn set_show(&self, show: Show) -> Done {
+        let coder = self.coder()?;
+        self.state.lock().show = Some(show.clone());
+        coder.set_screen(show);
+        Ok(())
+    }
+
+    /// What the app has asked for.
+    pub fn wishes(&self) -> Done<Format> {
+        let s = self.state.lock();
+        if s.phase == Phase::New { Err(Trouble::State) } else { Ok(s.format.clone()) }
+    }
+
+    /// The format of what comes out.
+    pub fn format(&self) -> Done<Format> {
+        let wishes = self.wishes()?;
+        let coder = self.state.lock().coder.clone();
+        let (form, config) = coder.map(|c| (c.form(), c.config())).unwrap_or_default();
+        Ok(output_format(&wishes, form, config))
+    }
+
+    /// Width and height of the pictures, and whether the two parts of the color are mixed.
+    pub fn picture_form(&self) -> Done<Option<(usize, usize, bool)>> {
+        let coder = self.coder()?;
+        let mixed = self.state.lock().format.get_int("color-format") == Some(MIXED);
+        Ok(match coder.form() {
+            Some(Form::Pictures { width, height, .. }) => Some((width, height, mixed)),
+            _ => None,
+        })
+    }
+}
+
+/// Copies an output into the memory that the app sees. False when it has no room there.
+fn fill(s: &mut State, coder: &Coder, n: usize) -> bool {
+    if s.show.is_some() {
+        return true;
+    }
+    let Some(bytes) = coder.bytes(n) else { return true };
+    if s.outputs[n].0.len() < bytes.len() {
+        if s.shares_outputs {
+            return false;
+        }
+        s.outputs[n].grow(bytes.len().next_multiple_of(4096));
+    }
+    // The app may write there at the same time. The memory is long enough.
+    let _ = user::write_bytes(s.outputs[n].place().0, &bytes);
+    true
+}
+
+/// Prepares the memory for each event before the app hears of it.
+fn pass_on(machine: Weak<Machine>, tell: Tell) -> coder::Tell {
+    Arc::new(move |event| {
+        let Some(m) = machine.upgrade() else { return };
+        let news = match event {
+            coder::Event::Input(n) => {
+                let mut s = m.state.lock();
+                let size = s.input_size;
+                s.inputs[n].grow(size);
+                News::Input(n)
+            }
+            coder::Event::Output(n, info) => {
+                let mut s = m.state.lock();
+                s.infos[n] = info;
+                if let Some(coder) = s.coder.clone() {
+                    fill(&mut s, &coder, n);
+                }
+                News::Output(n, info)
+            }
+            coder::Event::Form(form) => {
+                let s = m.state.lock();
+                let config = s.coder.as_ref().map(|c| c.config()).unwrap_or_default();
+                News::Form(output_format(&s.format, Some(form), config))
+            }
+            coder::Event::Failed(e) => News::Failed(e),
+        };
+        tell(news);
+    })
+}
+
+/// The format of what comes out, from the wishes of the app and the form that the decoder has found.
+fn output_format(wishes: &Format, form: Option<Form>, config: Vec<Vec<u8>>) -> Format {
+    let mut f = Format::default();
+    let int = |name: &str| wishes.get_int(name);
+    match form {
+        Some(Form::Sound { rate, channels }) => {
+            f.text("mime", "audio/raw");
+            f.int("sample-rate", rate);
+            f.int("channel-count", channels);
+            f.int("pcm-encoding", if int("pcm-encoding") == Some(PCM_FLOAT) { PCM_FLOAT } else { PCM_16 });
+        }
+        Some(Form::Pictures { width, height, colors }) => {
+            f.text("mime", "video/raw");
+            for (name, value) in
+                [("width", width), ("height", height), ("stride", width), ("slice-height", height)]
+            {
+                f.int(name, value);
+            }
+            for (name, value) in
+                [("crop-left", 0), ("crop-top", 0), ("crop-right", width - 1), ("crop-bottom", height - 1)]
+            {
+                f.int(name, value);
+            }
+            f.int("color-format", if int("color-format") == Some(MIXED) { MIXED } else { PLANAR });
+            f.set_colors(colors);
+            if let Some(turned) = int("rotation-degrees") {
+                f.int("rotation-degrees", turned);
+            }
+        }
+        Some(Form::Packets { rate, channels }) => {
+            // What the app has asked for, and what a decoder needs.
+            f = wishes.clone();
+            f.int("sample-rate", rate);
+            f.int("channel-count", channels);
+            for (n, part) in config.into_iter().enumerate() {
+                f.set(&format!("csd-{n}"), Value::Bytes(part));
+            }
+        }
+        None => {
+            let sound = wishes.get_text("mime").is_some_and(|m| m.starts_with("audio/"));
+            f.text("mime", if sound { "audio/raw" } else { "video/raw" });
+            for name in ["sample-rate", "channel-count", "width", "height"] {
+                if let Some(v) = int(name) {
+                    f.int(name, v);
+                }
+            }
+            if sound {
+                f.int(
+                    "pcm-encoding",
+                    if int("pcm-encoding") == Some(PCM_FLOAT) { PCM_FLOAT } else { PCM_16 },
+                );
+            }
+        }
+    }
+    f
+}

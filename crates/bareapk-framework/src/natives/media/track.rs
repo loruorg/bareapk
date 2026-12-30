@@ -7,9 +7,10 @@ use bareapk_media::mixer::{Between, Curve, Event, Format, Options, Shaper, Track
 use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
+use super::events::Listener;
 use super::{
-    BAD_VALUE, ERROR, INVALID_OPERATION, Listener, OUTPUT_LATENCY_MS, SUCCESS, WOULD_BLOCK, mixer,
-    new_number, places_of, sample_of, stream_of, system,
+    BAD_VALUE, ERROR, INVALID_OPERATION, OUTPUT_LATENCY_MS, SUCCESS, WOULD_BLOCK, mixer, new_number,
+    places_of, sample_of, stream_of, system,
 };
 use crate::raw::{Words, nothing};
 
@@ -82,6 +83,7 @@ fn set_up(env: &Env, words: &[u32]) -> Result<i32, Thrown> {
     if ids.get(0) == 0 {
         ids.set(0, new_number(env.vm()));
     }
+    player.track.set_session(ids.get(0));
     env.set_field(this, TRACK, Peer::new(env, player).raw())?;
     env.set_field(this, "mStreamType", stream)?;
     Ok(SUCCESS)
