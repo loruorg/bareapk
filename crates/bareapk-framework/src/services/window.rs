@@ -113,6 +113,25 @@ fn fill_insets(env: &Env, state: &State, types: i32, out: Ref) -> Result<(), Thr
     Ok(())
 }
 
+/// Gives a layer the place of its window. A window with a shadow has more pixels on each side, which it names in its
+/// parameters. True when the size is another one.
+fn place(
+    env: &Env,
+    layer: &Layer,
+    (left, top, right, bottom): (i32, i32, i32, i32),
+    params: Ref,
+) -> Result<bool, Thrown> {
+    let room: Ref = env.field(params, "surfaceInsets")?;
+    let side = |name: &str| env.field::<i32>(room, name);
+    let (left, top) = (left - side("left")?, top - side("top")?);
+    let size = (right + side("right")? - left, bottom + side("bottom")? - top);
+    let mut state = layer.state.lock();
+    (state.x, state.y) = (left as f32, top as f32);
+    let changed = (state.width, state.height) != size;
+    (state.width, state.height) = size;
+    Ok(changed)
+}
+
 impl Windows {
     #[allow(clippy::too_many_arguments)] // The interface has them.
     fn add(
@@ -235,11 +254,7 @@ impl Windows {
         if !params.is_null() {
             let frame = compute_frames(env, &state, params, insets, (width, height), types, frames)?;
             self.with(env, window, |w| w.frame = frame)?;
-            let size = (frame.2 - frame.0, frame.3 - frame.1);
-            let mut layer = layer.state.lock();
-            (layer.x, layer.y) = (frame.0 as f32, frame.1 as f32);
-            if (layer.width, layer.height) != size {
-                (layer.width, layer.height) = size;
+            if place(env, &layer, frame, params)? {
                 result |= SURFACE_CHANGED;
             }
         }
@@ -332,11 +347,7 @@ impl Windows {
             fill_insets(env, &state, types, insets)?;
             let frames = env.new_object("android/window/ClientWindowFrames", "()V", ())?;
             let frame = compute_frames(env, &state, params.get(env), insets, state.size(), types, frames)?;
-            {
-                let mut layer = layer.state.lock();
-                (layer.x, layer.y) = (frame.0 as f32, frame.1 as f32);
-                (layer.width, layer.height) = (frame.2 - frame.0, frame.3 - frame.1);
-            }
+            place(env, &layer, frame, params.get(env))?;
             self.with(env, window, |w| w.frame = frame)?;
             let config = self.report_config(env, window)?;
             let text = "(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)V";
