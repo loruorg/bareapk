@@ -1,26 +1,38 @@
 //! `android.media`: sound and moving pictures.
 
 mod codecs;
+mod player;
 mod policy;
 mod record;
+mod retriever;
+mod screen;
+mod sound_pool;
+mod source;
 mod system;
 mod track;
 
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
 
+use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
 use bareapk_media::mixer::Mixer;
 use bareapk_media::pcm::{Sample, places_for};
 use bareapk_native::user;
 use bareapk_vm::{Env, Global, Ref, Registry, Thrown, Vm};
 
+use crate::natives::graphics::bitmap::{self, NewBitmap};
 use crate::natives::os::looper;
 use crate::raw::nothing;
+use crate::screen::Picture;
 
 pub(super) fn register(reg: &mut Registry) {
     codecs::register(reg);
     policy::register(reg);
+    player::register(reg);
     record::register(reg);
+    retriever::register(reg);
+    sound_pool::register(reg);
+    source::register(reg);
     system::register(reg);
     track::register(reg);
     // These look for fields and methods in the platform, which is not necessary here.
@@ -42,9 +54,9 @@ pub(crate) const OUTPUT_FRAMES: i32 = 960;
 pub(crate) const OUTPUT_LATENCY_MS: i32 = 40;
 
 /// The mixer of a session. It makes a sound only when the session has one.
-struct Sound(Mixer);
+pub(crate) struct Sound(Mixer);
 
-pub(crate) fn mixer(vm: &Vm) -> Arc<impl std::ops::Deref<Target = Mixer>> {
+pub(crate) fn mixer(vm: &Vm) -> Arc<Sound> {
     let audible = crate::session::of(vm).is_some_and(|s| s.options.sound.unwrap_or(s.options.window));
     vm.extension_or(|| Sound(Mixer::new(audible)))
 }
@@ -55,6 +67,38 @@ impl std::ops::Deref for Sound {
     fn deref(&self) -> &Mixer {
         &self.0
     }
+}
+
+impl AsRef<Mixer> for Sound {
+    fn as_ref(&self) -> &Mixer {
+        &self.0
+    }
+}
+
+/// A `PlaybackParams` object.
+fn playback_params(env: &Env, speed: f32, pitch: f32) -> Result<Ref, Thrown> {
+    let params = env.new_object("android/media/PlaybackParams", "()V", ())?;
+    let same = "Landroid/media/PlaybackParams;";
+    env.call::<Ref>(params, "setSpeed", &format!("(F){same}"), (speed,))?;
+    env.call::<Ref>(params, "setPitch", &format!("(F){same}"), (pitch,))?;
+    env.call::<Ref>(params, "allowDefaults", &format!("(){same}"), ())?;
+    Ok(params)
+}
+
+/// A `Bitmap` object that the app can change.
+fn picture_to_bitmap(env: &Env, picture: Picture) -> Result<Ref, Thrown> {
+    let info = ImageInfo::rgba(picture.width, picture.height);
+    let bitmap = Bitmap::from_bytes(info, &picture.pixels);
+    let bitmap = bitmap.ok_or_else(|| bitmap::no_memory(env, picture.width, picture.height))?;
+    let how = NewBitmap {
+        mutable: true,
+        hardware: false,
+        shared: false,
+        density: None,
+        nine_patch: None,
+        insets: None,
+    };
+    bitmap::new_object(env, bitmap, how)
 }
 
 /// Numbers for audio sessions, players and ports. The lower bits say what they are for.
