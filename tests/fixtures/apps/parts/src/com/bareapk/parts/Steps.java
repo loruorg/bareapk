@@ -1,0 +1,238 @@
+package com.bareapk.parts;
+
+import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.ServiceConnection;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.database.ContentObserver;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PersistableBundle;
+import android.os.SystemClock;
+
+/** Uses one part of the system after the other, and says what happened. */
+public final class Steps extends Activity {
+    static final String PING = "com.bareapk.parts.PING";
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private int resumed;
+
+    private final ServiceConnection connection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            Counter.Local local = (Counter.Local) binder;
+            Say.it("connected " + name.getShortClassName() + " " + local.next() + " " + local.next());
+            unbindService(this);
+            handler.post(Steps.this::stopStarted);
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            Say.it("disconnected");
+        }
+    };
+
+    private final BroadcastReceiver pings = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            Say.it("own receiver " + intent.getStringExtra("text") + " ordered " + isOrderedBroadcast());
+            if (isOrderedBroadcast()) {
+                setResultData(getResultData() + "+own");
+            }
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        Say.it("steps onCreate " + (state == null));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Say.it("steps onResume " + ++resumed);
+        if (resumed == 1) {
+            startActivityForResult(new Intent(this, Answer.class).putExtra("question", 21), 7);
+        } else if (resumed == 2) {
+            startActivity(new Intent(this, Single.class));
+        } else if (resumed == 3) {
+            handler.post(this::services);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        Say.it("steps onPause");
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        Say.it("result " + request + " " + result + " " + data.getIntExtra("answer", 0));
+    }
+
+    private void services() {
+        ComponentName name = startService(new Intent(this, Counter.class).putExtra("text", "one"));
+        Say.it("started " + name.getShortClassName());
+        startService(new Intent(this, Counter.class).putExtra("text", "two"));
+        Say.it("bound " + bindService(new Intent(this, Counter.class), connection, BIND_AUTO_CREATE));
+    }
+
+    private void stopStarted() {
+        Say.it("stopped " + stopService(new Intent(this, Counter.class)));
+        handler.post(this::broadcasts);
+    }
+
+    private void broadcasts() {
+        Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        Say.it("battery " + battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) + " of "
+                + battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1));
+        IntentFilter filter = new IntentFilter(PING);
+        filter.setPriority(9);
+        registerReceiver(pings, filter, RECEIVER_NOT_EXPORTED);
+        sendBroadcast(new Intent(PING).setPackage(getPackageName()).putExtra("text", "plain"));
+        Intent ordered = new Intent(PING).setPackage(getPackageName()).putExtra("text", "ordered");
+        sendOrderedBroadcast(ordered, null, new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                Say.it("last receiver " + getResultCode() + " " + getResultData());
+                handler.post(Steps.this::pending);
+            }
+        }, null, 3, "start", null);
+    }
+
+    private void pending() {
+        unregisterReceiver(pings);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE;
+        Intent base = new Intent(this, Declared.class).putExtra("text", "pending");
+        PendingIntent first = PendingIntent.getBroadcast(this, 1, base, flags);
+        PendingIntent same = PendingIntent.getBroadcast(this, 1, base, flags);
+        PendingIntent other = PendingIntent.getBroadcast(this, 2, base, flags);
+        PendingIntent none = PendingIntent.getBroadcast(this, 3, base, PendingIntent.FLAG_NO_CREATE | flags);
+        Say.it("pending " + first.equals(same) + " " + first.equals(other) + " " + (none == null) + " "
+                + first.getCreatorPackage());
+        try {
+            first.send(this, 0, new Intent().putExtra("text", "filled"));
+            first.cancel();
+            first.send();
+        } catch (PendingIntent.CanceledException e) {
+            Say.it("canceled");
+        }
+        AlarmManager alarms = getSystemService(AlarmManager.class);
+        long start = SystemClock.elapsedRealtime();
+        alarms.set(AlarmManager.ELAPSED_REALTIME, start + 50, "test", () -> {
+            Say.it("alarm " + (SystemClock.elapsedRealtime() - start >= 50));
+            storage();
+        }, handler);
+    }
+
+    private void storage() {
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        clipboard.setPrimaryClip(ClipData.newPlainText("label", "copied"));
+        Say.it("clip " + clipboard.getPrimaryClip().getItemAt(0).getText() + " " + clipboard.hasPrimaryClip());
+        SharedPreferences preferences = getSharedPreferences("numbers", MODE_PRIVATE);
+        preferences.edit().putInt("n", 5).putString("s", "\u00fc<&>").commit();
+        Say.it("preferences " + preferences.getAll().size() + " " + preferences.getString("s", ""));
+        Say.it("file " + new java.io.File(getDataDir(), "shared_prefs/numbers.xml").exists());
+        Say.it("permission " + (checkSelfPermission("android.permission.INTERNET")
+                == PackageManager.PERMISSION_GRANTED));
+        shared();
+    }
+
+    private void shared() {
+        java.io.File folder = getExternalFilesDir("notes");
+        Say.it("shared " + folder + " " + folder.isDirectory() + " " + Environment.getExternalStorageState());
+        Uri list = Uri.parse("content://com.bareapk.parts/list");
+        ContentObserver observer = new ContentObserver(handler) {
+            @Override
+            public void onChange(boolean own, Uri uri) {
+                Say.it("changed " + uri);
+            }
+        };
+        getContentResolver().registerContentObserver(list, true, observer);
+        getContentResolver().notifyChange(Uri.withAppendedPath(list, "5"), null);
+        getContentResolver().notifyChange(Uri.parse("content://com.bareapk.parts/other"), null);
+        getContentResolver().unregisterContentObserver(observer);
+        getContentResolver().notifyChange(list, null);
+        AudioManager audio = getSystemService(AudioManager.class);
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 99, 0);
+        Say.it("volume " + audio.getStreamVolume(AudioManager.STREAM_MUSIC) + " of "
+                + audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        AudioManager.OnAudioFocusChangeListener first = change -> Say.it("focus of first " + change);
+        AudioManager.OnAudioFocusChangeListener second = change -> Say.it("focus of second " + change);
+        audio.requestAudioFocus(first, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+        audio.requestAudioFocus(second, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
+        audio.abandonAudioFocus(second);
+        handler.post(this::notifications);
+    }
+
+    private void notifications() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        NotificationChannel channel =
+                new NotificationChannel("news", "News", NotificationManager.IMPORTANCE_LOW);
+        manager.createNotificationChannel(channel);
+        channel.setName("Other news");
+        channel.setImportance(NotificationManager.IMPORTANCE_HIGH);
+        manager.createNotificationChannel(channel);
+        NotificationChannel known = manager.getNotificationChannel("news");
+        Say.it("channel " + known.getName() + " " + known.getImportance() + " "
+                + manager.getNotificationChannels().size());
+        Notification notification = new Notification.Builder(this, "news")
+                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Title").setContentText("Text")
+                .build();
+        manager.notify(1, notification);
+        manager.notify("tag", 1, notification);
+        manager.notify(1, notification);
+        Say.it("notifications " + manager.getActiveNotifications().length + " " + manager.areNotificationsEnabled());
+        manager.cancel(1);
+        Say.it("notifications " + manager.getActiveNotifications()[0].getTag());
+        manager.cancelAll();
+        jobs();
+    }
+
+    private void jobs() {
+        JobScheduler scheduler = getSystemService(JobScheduler.class);
+        PersistableBundle extras = new PersistableBundle();
+        extras.putString("text", "hello");
+        Work.whenDone = () -> handler.post(() -> {
+            Say.it("jobs left " + scheduler.getAllPendingJobs().size());
+            requestPermissions(new String[] {"android.permission.CAMERA", "android.permission.RECORD_AUDIO"}, 5);
+        });
+        JobInfo job = new JobInfo.Builder(4, new ComponentName(this, Work.class))
+                .setExtras(extras).setMinimumLatency(20).build();
+        Say.it("scheduled " + scheduler.schedule(job) + " " + scheduler.getAllPendingJobs().size());
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        Say.it("permissions " + request + " " + String.join(" ", names) + " " + results[0] + " " + results[1]);
+        handler.post(this::finish);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        Say.it("steps onDestroy");
+    }
+}

@@ -15,8 +15,9 @@ use crate::raster::BlendMode;
 pub trait Live: Send + Sync {
     fn draw(&self, painter: &mut Painter);
 
-    /// Goes on to the time of a frame. True when it will look different.
-    fn advance(&self, nanos: i64) -> bool;
+    /// Goes on to the time of a frame. True when it will look different. `take` is false for frames that must not show what
+    /// the app has changed since the last one.
+    fn advance(&self, nanos: i64, take: bool) -> bool;
 
     /// True when it needs another frame.
     fn is_running(&self) -> bool;
@@ -33,11 +34,17 @@ pub enum Op {
     RestoreToCount(usize),
     Restore,
     SaveLayer(Option<Rect>, Arc<LayerPaint>),
+    /// See [`Painter::save_behind`].
+    SaveBehind(Rect),
+    /// The count and the paint of [`Painter::restore_behind`].
+    RestoreBehind(usize, Arc<Paint>),
     Concat(Matrix),
     SetMatrix(Matrix),
     /// The flag takes the shape away instead of keeping it.
     ClipRect(Rect, bool),
     ClipPath(Arc<Path>, bool),
+    /// See [`Painter::reset_clip`].
+    ResetClip,
     /// Fills the clip.
     Fill(Arc<Paint>),
     Color(Color, BlendMode),
@@ -112,10 +119,13 @@ impl Op {
             Op::RestoreToCount(_) => "restoreToCount",
             Op::Restore => "restore",
             Op::SaveLayer(..) => "saveLayer",
+            Op::SaveBehind(_) => "saveUnclippedLayer",
+            Op::RestoreBehind(..) => "restoreUnclippedLayer",
             Op::Concat(_) => "concat",
             Op::SetMatrix(_) => "setMatrix",
             Op::ClipRect(..) => "clipRect",
             Op::ClipPath(..) => "clipPath",
+            Op::ResetClip => "resetClip",
             Op::Fill(_) => "drawPaint",
             Op::Color(..) => "drawColor",
             Op::Rect(..) => "drawRect",
@@ -150,8 +160,20 @@ impl Op {
                 | Op::SetMatrix(_)
                 | Op::ClipRect(..)
                 | Op::ClipPath(..)
+                | Op::ResetClip
                 | Op::ZOrder(_)
         )
+    }
+
+    /// Makes a call of a list. Counts were taken on a canvas that started with one state, and here it had `count` of them
+    /// before the list saved its own.
+    pub(super) fn play_in_list(&self, c: &mut Painter, base: &Matrix, count: usize) {
+        match self {
+            Op::RestoreToCount(n) => c.restore_to_count((count + n).max(count + 1)),
+            Op::RestoreBehind(n, p) => c.restore_behind((count + n).max(count + 1), p),
+            Op::Restore if c.save_count() <= count + 1 => {}
+            op => op.play(c, base),
+        }
     }
 
     /// Makes the call on a canvas. Nodes are drawn in place, without the order of heights. `base` is the matrix
@@ -168,6 +190,10 @@ impl Op {
             Op::SaveLayer(b, p) => {
                 c.save_layer(b.as_ref(), p);
             }
+            Op::SaveBehind(r) => {
+                c.save_behind(r);
+            }
+            Op::RestoreBehind(n, p) => c.restore_behind(*n, p),
             Op::Concat(m) => c.concat(m),
             Op::SetMatrix(m) => c.set_matrix(&base.concat(m)),
             Op::ClipRect(r, difference) => {
@@ -176,6 +202,7 @@ impl Op {
             Op::ClipPath(p, difference) => {
                 c.clip_path(p, *difference);
             }
+            Op::ResetClip => c.reset_clip(),
             Op::Fill(p) => c.draw_paint(p),
             Op::Color(color, mode) => c.draw_color(*color, *mode),
             Op::Rect(r, p) => c.draw_rect(r, p),
@@ -231,12 +258,7 @@ impl DisplayList {
         let base = *c.matrix();
         let count = c.save();
         for op in &self.ops {
-            match op {
-                // Counts were taken on a canvas that started with one state.
-                Op::RestoreToCount(n) => c.restore_to_count((count + n).max(count + 1)),
-                Op::Restore if c.save_count() <= count + 1 => {}
-                op => op.play(c, &base),
-            }
+            op.play_in_list(c, &base, count);
         }
         c.restore_to_count(count);
     }
@@ -308,7 +330,7 @@ impl Recorder {
     pub fn push(&mut self, op: Op) {
         let top = self.stack.len() - 1;
         match &op {
-            Op::Save | Op::SaveLayer(..) => {
+            Op::Save | Op::SaveLayer(..) | Op::SaveBehind(_) => {
                 let s = self.stack[top];
                 self.stack.push(s);
             }
@@ -318,7 +340,7 @@ impl Recorder {
                 }
                 self.stack.pop();
             }
-            Op::RestoreToCount(n) => {
+            Op::RestoreToCount(n) | Op::RestoreBehind(n, _) => {
                 if *n > top {
                     return;
                 }
@@ -334,6 +356,7 @@ impl Recorder {
                 let (m, clip) = &mut self.stack[top];
                 *clip = clip.intersect(&m.map_rect(&p.bounds()));
             }
+            Op::ResetClip => self.stack[top].1 = Recorder::new(self.size.0, self.size.1).stack[0].1,
             Op::Node(_) => self.list.nodes.push((self.list.ops.len(), self.stack[top].0)),
             Op::Live(_) => self.list.live = true,
             Op::Picture(p) => self.list.live |= p.live,

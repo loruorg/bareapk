@@ -214,6 +214,7 @@ pub(super) fn gif_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         height,
         has_alpha: true,
         deep: false,
+        gray: false,
         space: ColorSpace::SRGB,
         animated: frames > 1,
     })

@@ -4,16 +4,23 @@
 //! nothing, and each call is counted as missing.
 
 pub(crate) mod activity;
+mod alarm;
 mod assist;
+mod audio;
 pub(crate) mod clipboard;
-mod display;
+mod content;
+pub(crate) mod display;
 mod input;
+mod jobs;
 mod names;
 mod network;
+pub(crate) mod notification;
 pub(crate) mod package;
 mod policy;
 mod power;
 pub(crate) mod provider;
+mod storage;
+mod toast;
 mod user;
 pub(crate) mod window;
 
@@ -23,6 +30,7 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Global, Ref, Service, Thrown};
 use parking_lot::{Condvar, Mutex};
 
+use crate::java;
 use crate::session::{Session, session};
 use names::TABLE;
 
@@ -33,6 +41,13 @@ pub(crate) struct Context<'a> {
     pub class: &'a str,
     /// The interface, with slashes.
     pub interface: &'a str,
+}
+
+impl Context<'_> {
+    /// Starts to make the service with a Rust value behind it.
+    pub fn service<T: Send + Sync + 'static>(&self, value: T) -> Service<T> {
+        Service::new(self.class, "android/os/Binder", &[self.interface], value).otherwise(java::empty)
+    }
 }
 
 type Make = fn(&Env, &Context) -> Result<Ref, Thrown>;
@@ -71,9 +86,39 @@ fn make(env: &Env, entry: &Entry) -> Result<Ref, Thrown> {
     let context = Context { session: &session, class: &class, interface: entry.interface };
     let made = match entry.make {
         Some(make) => make(env, &context)?,
-        None => Service::new(&class, "android/os/Binder", &[entry.interface], ()).build(env)?,
+        None => quiet(entry.name, context.service(())).build(env)?,
     };
     publish(env, made, entry.interface)
+}
+
+/// Reports to services that have nothing to do with them on this device. All other calls of a service without Rust code are
+/// counted as missing.
+fn quiet(name: &str, service: Service<()>) -> Service<()> {
+    fn no(_: &(), _: &Env) {}
+    match name {
+        "voiceinteraction" => service.method("notifyActivityEventChanged", no),
+        "network_management" => service.method("setUidCleartextNetworkPolicy", no),
+        "content_capture" => service.method("registerContentCaptureOptionsCallback", no),
+        "game" => service
+            .method("isAngleEnabled", |_: &(), _: &Env| false)
+            .method("notifyGraphicsEnvironmentSetup", no),
+        "textservices" => service
+            .method("getCurrentSpellCheckerSubtype", |_: &(), _: &Env| Ref::NULL)
+            .method("isSpellCheckerEnabled", |_: &(), _: &Env| false),
+        // `SubscriptionManager.INVALID_SUBSCRIPTION_ID`: there is no SIM card.
+        "isub" => service
+            .method("getDefaultSubId", |_: &(), _: &Env| -1)
+            .method("getDefaultDataSubId", |_: &(), _: &Env| -1)
+            .method("getDefaultVoiceSubId", |_: &(), _: &Env| -1)
+            .method("getDefaultSmsSubId", |_: &(), _: &Env| -1)
+            .method("getPhoneId", |_: &(), _: &Env| -1),
+        "autofill" => service.method("setHasCallback", no),
+        "deviceidle" => service.method("isPowerSaveWhitelistApp", |_: &(), _: &Env| false),
+        // This device cannot vibrate.
+        "vibrator_manager" => service.method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0)),
+        "appwidget" => service.method("getAppWidgetIds", |_: &(), env: &Env| env.new_array::<i32>(0)),
+        _ => service,
+    }
 }
 
 /// The names of all services.
@@ -146,7 +191,8 @@ fn make_manager(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         let names: Vec<&str> = TABLE.iter().map(|e| e.name).collect();
         env.new_string_array(&names)
     };
-    Service::new(context.class, "android/os/Binder", &[context.interface], ())
+    context
+        .service(())
         .method("getService", get)
         .method("checkService", get)
         .method("addService", add)

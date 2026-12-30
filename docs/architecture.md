@@ -138,6 +138,18 @@ are looked up by name in `ServiceManager`. A method that nobody has written retu
 and is counted. Methods bind by name and check their arguments by type, so one implementation serves several API levels.
 
 A call into a service is a function call on the thread of the caller. A service holds no lock while it calls guest code.
+Objects are not copied on the way, as a phone does it with parcels. A service that keeps an object which the app can change
+makes a copy first (`java::copy`).
+
+`services/names.rs` lists all services by name. An entry with `plain` has no Rust code yet, and all of its calls are
+counted. `services/activity/stack.rs` decides which activity runs, and `services/window.rs` where windows are and who gets
+touches and keys.
+
+## Test apps
+
+`tests/fixtures/apps` has small apps in Java. `cargo xtask app-fixtures` builds them with the Android SDK, and
+`cargo test -p bareapk-framework --test apps` runs each one against its `expected.txt`: lines that a phone logs, requests
+of a controller (`> `) and parts of the reply (`< `).
 
 ## Drawing
 

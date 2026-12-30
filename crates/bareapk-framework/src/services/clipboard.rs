@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
@@ -77,7 +77,8 @@ impl Clipboard {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type C = Arc<Clipboard>;
-    Service::new(context.class, "android/os/Binder", &[context.interface], of(env.vm()))
+    context
+        .service(of(env.vm()))
         .method("getPrimaryClip", |c: &C, env: &Env| c.clip(env))
         .method("getPrimaryClipDescription", |c: &C, env: &Env| c.description(env))
         .method("hasPrimaryClip", |c: &C, env: &Env| !c.clip(env).is_null())

@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread::ThreadId;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bareapk_os::abi::{
     EFD_CLOEXEC, EFD_NONBLOCK, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD,
@@ -35,6 +35,8 @@ pub(crate) struct Looper {
     /// Set when the wake descriptor has a value, so that many wakes cost one write.
     awake: AtomicBool,
     polling: AtomicBool,
+    /// When the thread began to wait, or None while it runs.
+    asleep: Mutex<Option<Instant>>,
     /// Descriptors that Java code watches, with their events.
     watched: Mutex<HashMap<Fd, i32>>,
     posts: Mutex<VecDeque<Post>>,
@@ -66,6 +68,7 @@ impl Looper {
             wake,
             awake: AtomicBool::new(false),
             polling: AtomicBool::new(false),
+            asleep: Mutex::default(),
             watched: Mutex::default(),
             posts: Mutex::default(),
         })
@@ -88,6 +91,11 @@ impl Looper {
             let _ = loopers.main.set(looper.clone());
         }
         Ok(looper)
+    }
+
+    /// Since when the thread waits for work, or None while it works.
+    pub fn asleep_since(&self) -> Option<Instant> {
+        *self.asleep.lock()
     }
 
     pub fn wake(&self) {
@@ -128,7 +136,9 @@ impl Looper {
         };
         let mut events = [EpollEvent::default(); 16];
         self.polling.store(true, Ordering::Relaxed);
+        *self.asleep.lock() = Some(Instant::now());
         let ready = env.blocking(|| self.os.epoll_wait(self.epoll, &mut events, timeout));
+        *self.asleep.lock() = None;
         self.polling.store(false, Ordering::Relaxed);
         // An interruption is like a wake: the caller looks at its messages and comes back.
         let ready = ready.unwrap_or(0);

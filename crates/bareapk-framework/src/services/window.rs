@@ -40,6 +40,10 @@ struct Window {
     object: Global,
     /// What the window belongs to: its activity, or for a panel the `IWindow` below it.
     token: Global,
+    /// `WindowManager.LayoutParams` as the app gave them last.
+    params: Arc<Global>,
+    /// `Configuration` that the window was told last.
+    config: Arc<Global>,
     layer: Arc<Layer>,
     channel: Option<Arc<Channel>>,
     /// `WindowManager.LayoutParams.type`.
@@ -70,11 +74,19 @@ pub(crate) struct Windows {
     session: Arc<Session>,
     /// The lowest first.
     list: Mutex<Vec<Window>>,
+    /// Tokens of activities that are being made again. Their windows hear of changes of the device after that.
+    held: Mutex<Vec<Arc<Global>>>,
 }
 
 pub(crate) fn windows(env: &Env) -> Arc<Windows> {
     let slot = env.vm().extension::<Slot>();
-    let make = || Arc::new(Windows { session: crate::session::session(env), list: Mutex::default() });
+    let make = || {
+        Arc::new(Windows {
+            session: crate::session::session(env),
+            list: Mutex::default(),
+            held: Mutex::default(),
+        })
+    };
     slot.0.get_or_init(make).clone()
 }
 
@@ -83,8 +95,8 @@ pub(crate) fn windows_of(vm: &Vm) -> Option<Arc<Windows>> {
     vm.extension::<Slot>().0.get().cloned()
 }
 
-/// The bars of the system and the size of the screen, as `InsetsState` has them.
-fn fill_insets(env: &Env, state: &State, out: Ref) -> Result<(), Thrown> {
+/// The bars of the system and the size of the screen, as `InsetsState` has them. A window sees the bars that it asks for.
+fn fill_insets(env: &Env, state: &State, types: i32, out: Ref) -> Result<(), Thrown> {
     let (width, height) = state.size();
     let frame = new_rect(env, 0, 0, width, height)?;
     env.call::<()>(out, "setDisplayFrame", "(Landroid/graphics/Rect;)V", (frame,))?;
@@ -95,7 +107,7 @@ fn fill_insets(env: &Env, state: &State, out: Ref) -> Result<(), Thrown> {
         let rect = new_rect(env, 0, top, width, bottom)?;
         let text = "(Landroid/graphics/Rect;)Landroid/view/InsetsSource;";
         env.call::<Ref>(source, "setFrame", text, (rect,))?;
-        env.call::<Ref>(source, "setVisible", "(Z)Landroid/view/InsetsSource;", (true,))?;
+        env.call::<Ref>(source, "setVisible", "(Z)Landroid/view/InsetsSource;", (types & kind != 0,))?;
         env.call::<()>(out, "addSource", "(Landroid/view/InsetsSource;)V", (source,))?;
     }
     Ok(())
@@ -119,7 +131,7 @@ impl Windows {
         scale: Ref,
     ) -> Result<i32, Thrown> {
         let state = self.session.device.state();
-        fill_insets(env, &state, insets)?;
+        fill_insets(env, &state, requested_types, insets)?;
         let way = if channel.is_null() {
             None
         } else {
@@ -140,6 +152,8 @@ impl Windows {
         let new = Window {
             object: env.global(window),
             token: env.global(token),
+            params: Arc::new(env.global(params)),
+            config: Arc::new(env.global(self.session.device.configuration(env)?)),
             layer: Layer::new(env, width, height),
             channel: way,
             kind: env.field(params, "type")?,
@@ -202,18 +216,20 @@ impl Windows {
         let visible = visibility == VISIBLE;
         let (layer, first, types) = self.with(env, window, |w| {
             (w.flags, w.dim) = look.unwrap_or((w.flags, w.dim));
+            if !params.is_null() {
+                w.params = Arc::new(env.global(params));
+            }
             w.visible = visible;
             let first = visible && !w.has_surface;
             w.has_surface = visible;
             (w.layer.clone(), first, w.requested_types)
         })?;
         let state = self.session.device.state();
-        fill_insets(env, &state, insets)?;
+        fill_insets(env, &state, types, insets)?;
         if !config.is_null() {
-            let (global, overrides) =
-                (self.session.device.configuration(env)?, self.session.device.configuration(env)?);
+            let current = self.report_config(env, window)?;
             let text = "(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)V";
-            env.call::<()>(config, "setConfiguration", text, (global, overrides))?;
+            env.call::<()>(config, "setConfiguration", text, (current, current))?;
         }
         let mut result = 0;
         if !params.is_null() {
@@ -240,6 +256,112 @@ impl Windows {
         }
         self.changed(env);
         Ok(result)
+    }
+
+    /// A window shows or hides the bars of the system. A call that comes before the window is added changes nothing: the
+    /// window brings its wish when it is added.
+    fn show_bars(&self, env: &Env, window: Ref, types: i32) -> Result<(), Thrown> {
+        let token = {
+            let mut list = self.list.lock();
+            let Some(w) = list.iter_mut().find(|w| w.object.get(env) == window) else { return Ok(()) };
+            if w.requested_types == types {
+                return Ok(());
+            }
+            w.requested_types = types;
+            w.token.get(env)
+        };
+        self.activity_changed(env, token)
+    }
+
+    fn is_held(&self, env: &Env, token: Ref) -> bool {
+        self.held.lock().iter().any(|held| held.get(env) == token)
+    }
+
+    /// The configuration that a window is told now: the present one, unless its activity is being made again.
+    fn report_config(&self, env: &Env, window: Ref) -> Result<Ref, Thrown> {
+        let (token, known) = self.with(env, window, |w| (w.token.get(env), w.config.clone()))?;
+        if self.is_held(env, token) {
+            return Ok(known.get(env));
+        }
+        let config = self.session.device.configuration(env)?;
+        let kept = Arc::new(env.global(config));
+        self.with(env, window, |w| w.config = kept)?;
+        Ok(config)
+    }
+
+    /// An activity is about to be made again.
+    pub fn hold(&self, env: &Env, token: Ref) {
+        self.held.lock().push(Arc::new(env.global(token)));
+    }
+
+    /// An activity was made again. Its windows hear what they missed.
+    pub fn release(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        self.held.lock().retain(|held| held.get(env) != token);
+        self.activity_changed(env, token)
+    }
+
+    /// The device has another size, language or theme. Windows of activities that nobody sees, which are named by their
+    /// tokens, hear it when they come back.
+    pub fn device_changed(&self, env: &Env, hidden: &[Arc<Global>]) -> Result<(), Thrown> {
+        self.tell_change(env, |token| hidden.iter().all(|h| h.get(env) != token))
+    }
+
+    /// Tells the windows of one activity what they missed.
+    pub fn activity_changed(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        self.tell_change(env, |t| t == token)
+    }
+
+    /// Gives windows their new place, and lets them draw again.
+    fn tell_change(&self, env: &Env, which: impl Fn(Ref) -> bool) -> Result<(), Thrown> {
+        let state = self.session.device.state();
+        let all: Vec<_> = {
+            let list = self.list.lock();
+            let fits = |w: &&Window| which(w.token.get(env));
+            let copy = |w: &Window| {
+                let object = Arc::new(env.global(w.object.get(env)));
+                (object, w.token.get(env), w.params.clone(), w.layer.clone(), w.requested_types)
+            };
+            list.iter().filter(fits).map(copy).collect()
+        };
+        for (window, token, params, layer, types) in all {
+            if self.is_held(env, token) {
+                continue;
+            }
+            let window = window.get(env);
+            let insets = env.new_object("android/view/InsetsState", "()V", ())?;
+            fill_insets(env, &state, types, insets)?;
+            let frames = env.new_object("android/window/ClientWindowFrames", "()V", ())?;
+            let frame = compute_frames(env, &state, params.get(env), insets, state.size(), types, frames)?;
+            {
+                let mut layer = layer.state.lock();
+                (layer.x, layer.y) = (frame.0 as f32, frame.1 as f32);
+                (layer.width, layer.height) = (frame.2 - frame.0, frame.3 - frame.1);
+            }
+            self.with(env, window, |w| w.frame = frame)?;
+            let config = self.report_config(env, window)?;
+            let text = "(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)V";
+            let merged = env.new_object("android/util/MergedConfiguration", text, (config, config))?;
+            let text = "(Landroid/window/ClientWindowFrames;ZLandroid/util/MergedConfiguration;\
+                        Landroid/view/InsetsState;ZZIIZ)V";
+            let arguments = (frames, true, merged, insets, true, false, 0, -1, false);
+            env.call::<()>(window, "resized", text, arguments)?;
+        }
+        Ok(())
+    }
+
+    /// The window has computed its place by itself, and only tells about its new look.
+    fn relayout_later(&self, env: &Env, window: Ref, params: Ref, visibility: i32) -> Result<(), Thrown> {
+        let look: Option<(i32, f32)> = if params.is_null() {
+            None
+        } else {
+            Some((env.field(params, "flags")?, env.field(params, "dimAmount")?))
+        };
+        self.with(env, window, |w| {
+            (w.flags, w.dim) = look.unwrap_or((w.flags, w.dim));
+            w.visible = visibility == VISIBLE;
+        })?;
+        self.changed(env);
+        Ok(())
     }
 
     /// The screen and the focus follow each change of the list.
@@ -366,13 +488,19 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
                  m: Ref,
                  n: Ref| { w.relayout(env, a, b, c, d, e, f, g, h, i, j, k, l, m, n) },
             )
+            .method(
+                "relayoutAsync",
+                |w: &W, env: &Env, window: Ref, params: Ref, _: i32, _: i32, visibility: i32| {
+                    w.relayout_later(env, window, params, visibility)
+                },
+            )
             .method("remove", |w: &W, env: &Env, window: Ref| w.remove(env, window))
             .method("finishDrawing", |_: &W, env: &Env, _window: Ref, transaction: Ref| {
                 // Changes that the window wanted to come together with its picture.
                 if transaction.is_null() { Ok(()) } else { env.call(transaction, "apply", "()V", ()) }
             })
             .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
-                w.with(env, window, |one| one.requested_types = types)
+                w.show_bars(env, window, types)
             })
             .method("cancelDraw", |_: &W, _: &Env, _: Ref| false)
             .method("outOfMemory", |_: &W, _: &Env, _: Ref| false)
@@ -415,7 +543,7 @@ impl Manager {
     }
 
     fn insets(&self, env: &Env, _display: i32, _token: Ref, out: Ref) -> Result<bool, Thrown> {
-        fill_insets(env, &self.state(), out)?;
+        fill_insets(env, &self.state(), STATUS_BARS | NAVIGATION_BARS, out)?;
         // The bars of the system do not always take room from windows.
         Ok(false)
     }
@@ -429,7 +557,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = Manager;
     let value = M { windows: windows(env), session: Mutex::default() };
     let density = |m: &M, _: &Env| m.state().display.density as i32;
-    Service::new(context.class, "android/os/Binder", &[context.interface], value)
+    context
+        .service(value)
         .method("openSession", M::open)
         .method("getInitialDisplaySize", M::size)
         .method("getBaseDisplaySize", M::size)
@@ -445,6 +574,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerProposedRotationListener", |m: &M, _: &Env| m.state().rotation())
         .method("attachWindowContextToDisplayArea", M::configuration)
         .method("attachToDisplayContent", M::configuration)
+        .method("useBLAST", |_: &M, _: &Env| true)
         .method("hasNavigationBar", |_: &M, _: &Env| true)
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
         .method("isKeyguardSecure", |_: &M, _: &Env| false)

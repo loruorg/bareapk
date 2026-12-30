@@ -1,6 +1,6 @@
 //! The app of a session: its APKs, its description and where a device has its files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,8 +36,20 @@ pub(crate) struct InstalledApp {
     pub libraries: Vec<Library>,
     /// Permissions that the app has now.
     pub granted: RwLock<BTreeSet<String>>,
+    /// Components that the app has switched on or off, as `PackageManager.COMPONENT_ENABLED_STATE_*`.
+    switches: RwLock<BTreeMap<String, i32>>,
     /// Milliseconds since 1970.
     pub installed_at: i64,
+}
+
+/// `PackageManager.COMPONENT_ENABLED_STATE_ENABLED`.
+const ENABLED: i32 = 1;
+/// File in the profile with the components that the app has switched.
+const SWITCHES: &str = "components.json";
+
+fn read_switches(profile: &Path) -> BTreeMap<String, i32> {
+    let text = std::fs::read(profile.join(SWITCHES)).unwrap_or_default();
+    serde_json::from_slice(&text).unwrap_or_default()
 }
 
 fn refused(error: impl std::fmt::Display) -> Failure {
@@ -127,6 +139,7 @@ impl InstalledApp {
             signature,
             libraries,
             granted: RwLock::new(granted),
+            switches: RwLock::new(read_switches(profile)),
             installed_at: installed_at.map_or(0, |t| t.as_millis() as i64),
         })
     }
@@ -147,6 +160,32 @@ impl InstalledApp {
             ComponentKind::Provider => &self.manifest.providers,
         };
         list.iter().find(|c| c.name == name)
+    }
+
+    /// The state that the app gave a component, or 0 for the one of the manifest.
+    pub fn switch(&self, class: &str) -> i32 {
+        self.switches.read().get(class).copied().unwrap_or(0)
+    }
+
+    pub fn is_enabled(&self, component: &Component) -> bool {
+        match self.switch(&component.name) {
+            0 => component.enabled,
+            state => state == ENABLED,
+        }
+    }
+
+    /// Switches a component. It stays so when the app starts the next time.
+    pub fn set_switch(&self, profile: &Path, class: String, state: i32) {
+        let mut all = self.switches.write();
+        if state == 0 {
+            all.remove(&class);
+        } else {
+            all.insert(class, state);
+        }
+        // A profile that cannot be written loses this only at its next start.
+        if let Ok(text) = serde_json::to_vec(&*all) {
+            let _ = std::fs::write(profile.join(SWITCHES), text);
+        }
     }
 
     pub fn has_permission(&self, name: &str) -> bool {

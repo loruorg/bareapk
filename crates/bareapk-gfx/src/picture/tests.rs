@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::color::Color;
 
@@ -257,4 +259,44 @@ fn heif_needs_a_decoder() {
     let i = inspect(&f).unwrap();
     assert_eq!((i.format, i.width, i.height), (FileFormat::Heif, 512, 256));
     assert!(matches!(decode_with(&f, &DecodeOptions::default()), Err(PictureError::Unsupported(..))));
+}
+
+#[test]
+fn an_animation_runs_and_ends() {
+    use crate::canvas::{Live, Surface};
+    // Two frames of one pixel, red for 100 ms and blue for 200 ms, shown twice.
+    let mut gif = Vec::new();
+    {
+        let mut e = gif::Encoder::new(&mut gif, 1, 1, &[255, 0, 0, 0, 0, 255]).unwrap();
+        e.set_repeat(gif::Repeat::Finite(1)).unwrap();
+        for (index, delay) in [(0u8, 10u16), (1, 20)] {
+            let frame = gif::Frame {
+                width: 1,
+                height: 1,
+                delay,
+                buffer: vec![index].into(),
+                ..gif::Frame::default()
+            };
+            e.write_frame(&frame).unwrap();
+        }
+    }
+    let m = Moving::new(&gif, Shape { width: 4, height: 4, ..Shape::default() }).unwrap();
+    m.look(|l| l.bounds = crate::geom::Rect::new(0.0, 0.0, 4.0, 4.0));
+    let color = || {
+        let b = Bitmap::new(ImageInfo::rgba(4, 4)).unwrap();
+        Surface::new(&b).draw(|c| m.draw(c));
+        b.pixel(2, 2).unwrap().to_argb()
+    };
+    let ended = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = ended.clone();
+    m.set_listener(Some(Arc::new(move || _ = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+    assert_eq!((m.repeats(), color()), (Some(1), 0xffff_0000));
+    assert!(m.start() && !m.start());
+    let at = |ms: i64| m.advance(ms * 1_000_000, true);
+    assert!(at(1000) && !at(1050) && color() == 0xffff_0000);
+    assert!(at(1100) && color() == 0xff00_00ff);
+    assert!(!at(1250) && at(1300) && color() == 0xffff_0000);
+    assert!(at(1400) && m.is_running());
+    assert!(!at(1600) && !m.is_running());
+    assert_eq!((ended.load(std::sync::atomic::Ordering::Relaxed), color()), (1, 0xff00_00ff));
 }

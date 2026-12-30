@@ -15,8 +15,9 @@ use crate::file::{DirEntry, FileObject, MapSource, Stat, StatFs, next_inode};
 enum Body {
     Dir(BTreeMap<String, Arc<Node>>),
     File(Arc<Vec<u8>>),
-    /// A file that was mapped for sharing. The host has the contents, so that mappings and calls see the same.
-    Hidden(Arc<std::fs::File>),
+    /// A file that was mapped for sharing, and its length. The host has the contents, so that mappings and calls see the same.
+    /// Its file may be longer, because Windows does not shorten a file that is mapped.
+    Hidden(Arc<std::fs::File>, u64),
     Link(String),
     /// A FIFO or a socket name; the value is the type in `st_mode`.
     Special(u32),
@@ -47,7 +48,7 @@ impl Node {
         let (kind, size) = match &i.body {
             Body::Dir(_) => (S_IFDIR, 4096),
             Body::File(b) => (S_IFREG, b.len()),
-            Body::Hidden(f) => (S_IFREG, f.metadata().map_or(0, |m| m.len() as usize)),
+            Body::Hidden(_, len) => (S_IFREG, *len as usize),
             Body::Link(t) => (S_IFLNK, names::to_bytes(t).len()),
             Body::Special(kind) => (*kind, 0),
         };
@@ -338,7 +339,10 @@ impl FileObject for MemoryFile {
     fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
         match &self.node.info.read().body {
             Body::File(bytes) => Ok(read_slice(bytes, buf, at)),
-            Body::Hidden(f) => super::native::read_at(f, buf, at),
+            Body::Hidden(f, len) => {
+                let n = len.saturating_sub(at).min(buf.len() as u64) as usize;
+                super::native::read_at(f, &mut buf[..n], at)
+            }
             Body::Dir(_) => Err(Errno::EISDIR),
             _ => Err(Errno::EINVAL),
         }
@@ -349,9 +353,10 @@ impl FileObject for MemoryFile {
         info.mtime = Time::now();
         let bytes = match &mut info.body {
             Body::File(bytes) => Arc::make_mut(bytes),
-            Body::Hidden(f) => {
-                let at = if append { f.metadata()?.len() } else { at };
+            Body::Hidden(f, len) => {
+                let at = if append { *len } else { at };
                 let n = super::native::write_at(f, buf, at)?;
+                *len = (*len).max(at + n as u64);
                 return Ok((n, at + n as u64));
             }
             _ => return Err(Errno::EISDIR),
@@ -373,7 +378,18 @@ impl FileObject for MemoryFile {
         let mut info = self.node.info.write();
         let bytes = match &mut info.body {
             Body::File(bytes) => bytes,
-            Body::Hidden(f) => return Ok(f.set_len(len)?),
+            Body::Hidden(f, old) => {
+                match f.set_len(len).map_err(Errno::from) {
+                    Err(e) if e != Errno::ETXTBSY => return Err(e),
+                    Err(_) if len < *old => {
+                        // The rest must be zero when the file grows again.
+                        super::native::write_at(f, &vec![0; (*old - len) as usize], len)?;
+                    }
+                    _ => {}
+                }
+                *old = len;
+                return Ok(());
+            }
             _ => return Err(Errno::EINVAL),
         };
         Arc::make_mut(bytes)
@@ -395,12 +411,12 @@ impl FileObject for MemoryFile {
                 while done < bytes.len() {
                     done += super::native::write_at(&file, &bytes[done..], done as u64)?;
                 }
-                info.body = Body::Hidden(Arc::new(file));
+                info.body = Body::Hidden(Arc::new(file), done as u64);
             }
         }
         match &self.node.info.read().body {
             Body::File(bytes) => Ok(MapSource::Bytes(bytes.clone())),
-            Body::Hidden(f) => Ok(MapSource::Hidden(f.clone())),
+            Body::Hidden(f, _) => Ok(MapSource::Hidden(f.clone())),
             _ => Err(Errno::ENODEV),
         }
     }

@@ -86,6 +86,40 @@ pub(super) fn fp_immediate(imm8: u32, ty: u8) -> u64 {
     }
 }
 
+/// Reads the instruction at an address of guest code.
+///
+/// The allocator of Android's C library sets bit 57 in the addresses of its block headers. An arm64 processor ignores the
+/// highest byte of an address, but on x86-64 each access with such an address would be a fault. Inside of `tagging` the one
+/// instruction that sets the bit is a plain move, so the tag never comes to be.
+///
+/// # Safety
+/// A fault on this address must have somebody who handles it.
+#[inline]
+pub unsafe fn decode_at(pc: u64, tagging: [u64; 2]) -> (u32, Inst) {
+    // SAFETY: the caller takes care of faults.
+    let raw = unsafe { (pc as usize as *const u32).read_unaligned() };
+    let inst = match decode(raw) {
+        Inst::LogicImm { sf: true, op: Logic::Orr, rd, rn, imm: TAG }
+            if (tagging[0]..tagging[1]).contains(&pc) =>
+        {
+            Inst::LogicReg {
+                sf: true,
+                op: Logic::Orr,
+                invert: false,
+                rd,
+                rn: 31,
+                rm: rn,
+                shift: Shift::Lsl,
+                amount: 0,
+            }
+        }
+        i => i,
+    };
+    (raw, inst)
+}
+
+const TAG: u64 = 2 << 56;
+
 pub fn decode(raw: u32) -> Inst {
     let decoded = match bits(raw, 28, 25) {
         0b1000 | 0b1001 => immediate(raw),

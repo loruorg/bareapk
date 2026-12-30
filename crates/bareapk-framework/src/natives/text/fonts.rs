@@ -28,6 +28,13 @@ pub(crate) struct FamilyPeer {
     locales: Option<Arc<LocaleList>>,
 }
 
+impl FamilyPeer {
+    /// A family of which the Java side asks nothing.
+    pub fn of_family(family: Arc<FontFamily>) -> Self {
+        Self { family, fonts: Vec::new(), locales: None }
+    }
+}
+
 impl Font {
     /// A font that a layout has chosen.
     pub fn of_face(env: &Env, face: &Arc<Face>) -> Arc<Self> {
@@ -42,7 +49,7 @@ impl Font {
         })
     }
 
-    fn face(&self, env: &Env) -> Result<&Arc<Face>, Thrown> {
+    pub fn face(&self, env: &Env) -> Result<&Arc<Face>, Thrown> {
         self.entry.face().ok_or_else(|| {
             let path = self.path.as_deref().unwrap_or("in memory");
             env.throw_argument(&format!(
@@ -57,7 +64,7 @@ impl Font {
 }
 
 /// The memory of a direct `ByteBuffer`, which lives as long as this value.
-struct Buffer {
+pub(super) struct Buffer {
     at: usize,
     len: usize,
     _object: Global,
@@ -70,7 +77,7 @@ impl AsRef<[u8]> for Buffer {
     }
 }
 
-fn buffer(env: &Env, object: Ref) -> Result<Buffer, Thrown> {
+pub(super) fn buffer(env: &Env, object: Ref) -> Result<Buffer, Thrown> {
     if object.is_null() {
         return Err(env.throw_null("buffer"));
     }

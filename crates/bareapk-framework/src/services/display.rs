@@ -2,13 +2,16 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
+use parking_lot::Mutex;
 
 use super::Context;
 use crate::java;
 use crate::session::Session;
 
 const DEFAULT_DISPLAY: i32 = 0;
+/// `DisplayManagerGlobal.EVENT_DISPLAY_CHANGED`.
+const EVENT_CHANGED: i32 = 2;
 const TYPE_INTERNAL: i32 = 1;
 const STATE_ON: i32 = 2;
 /// `FLAG_SUPPORTS_PROTECTED_BUFFERS`, `FLAG_SECURE`, `FLAG_TRUSTED`.
@@ -30,7 +33,7 @@ pub(crate) fn info(env: &Env, session: &Session) -> Result<Ref, Thrown> {
     int("type", TYPE_INTERNAL)?;
     int("flags", FLAGS)?;
     int("state", STATE_ON)?;
-    env.ignore(int("committedState", STATE_ON));
+    java::set_known(env, out, "committedState", STATE_ON)?;
     java::set_text(env, out, "name", Some("Built-in Screen"))?;
     java::set_text(env, out, "uniqueId", Some("local:0"))?;
     for name in ["appWidth", "logicalWidth"] {
@@ -52,7 +55,7 @@ pub(crate) fn info(env: &Env, session: &Session) -> Result<Ref, Thrown> {
     int("modeId", 1)?;
     int("defaultModeId", 1)?;
     let rate = state.display.refresh_rate;
-    env.ignore(float("renderFrameRate", rate));
+    java::set_known(env, out, "renderFrameRate", rate)?;
     let (native_width, native_height) = (state.display.width as i32, state.display.height as i32);
     let mode = java::array(env, "android/view/Display$Mode", [()], |()| {
         env.new_object("android/view/Display$Mode", "(IIIF)V", (1, native_width, native_height, rate))
@@ -77,9 +80,26 @@ impl Displays {
     }
 }
 
+/// `IDisplayManagerCallback` objects.
+#[derive(Default)]
+struct Listeners(Mutex<Vec<Arc<Global>>>);
+
+fn listen(env: &Env, callback: Ref) {
+    env.vm().extension::<Listeners>().0.lock().push(Arc::new(env.global(callback)));
+}
+
+/// Tells the app that the screen has another size or rotation.
+pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
+    let all = env.vm().extension::<Listeners>().0.lock().clone();
+    all.iter().try_for_each(|callback| {
+        env.call(callback.get(env), "onDisplayEvent", "(II)V", (DEFAULT_DISPLAY, EVENT_CHANGED))
+    })
+}
+
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let value = Displays(context.session.clone());
-    Service::new(context.class, "android/os/Binder", &[context.interface], value)
+    context
+        .service(value)
         .method("getDisplayInfo", Displays::info)
         .method("getDisplayIds", |_: &Displays, env: &Env| env.new_array_from(&[DEFAULT_DISPLAY]))
         .method("getStableDisplaySize", Displays::size)
@@ -87,8 +107,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getBrightness", |_: &Displays, _: &Env| 0.5f32)
         .method("isUidPresentOnDisplay", |_: &Displays, _: &Env| true)
         .method("isMinimalPostProcessingRequested", |_: &Displays, _: &Env| false)
-        // The screen never changes by itself. Changes reach the app with its configuration.
-        .method("registerCallback", |_: &Displays, _: &Env| {})
-        .method("registerCallbackWithEventMask", |_: &Displays, _: &Env| {})
+        .method("registerCallback", |_: &Displays, env: &Env, callback: Ref| listen(env, callback))
+        .method("registerCallbackWithEventMask", |_: &Displays, env: &Env, callback: Ref| {
+            listen(env, callback)
+        })
+        .method("getOverlaySupport", |_: &Displays, _: &Env| Ref::NULL)
         .build(env)
 }

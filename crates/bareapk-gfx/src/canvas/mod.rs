@@ -1,6 +1,7 @@
 //! Drawing calls with a matrix, a clip and layers, as `android.graphics.Canvas` has them.
 
 mod clip;
+mod nine;
 mod node;
 #[cfg(test)]
 mod node_tests;
@@ -14,6 +15,7 @@ mod surface;
 mod tests;
 mod text;
 
+pub use nine::NinePatch;
 pub use node::{Changes, LayerType, Node, Outline, Properties};
 pub use op::{DisplayList, Grid, Live, Op, Recorder};
 pub use paint::{Blender, Paint, ShadowLayer, Style};

@@ -8,13 +8,14 @@ mod intents;
 use std::sync::Arc;
 
 use bareapk_apk::manifest::ComponentKind;
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use crate::java;
 use crate::session::Session;
 use info::get;
 use intents::Intents;
+pub(crate) use intents::matches;
 
 const GRANTED: i32 = 0;
 const DENIED: i32 = -1;
@@ -264,6 +265,26 @@ impl Packages {
         if self.is_app(&package) && self.session.app.has_permission(&name) { GRANTED } else { DENIED }
     }
 
+    /// `PackageManager.COMPONENT_ENABLED_STATE_*`. 0 stands for what the manifest says.
+    fn enabled(&self, env: &Env, name: Ref) -> Result<i32, Thrown> {
+        let name = component_name(env, name)?.map(|(_, class)| class).unwrap_or_default();
+        Ok(self.session.app.switch(&name))
+    }
+
+    fn set_enabled(&self, env: &Env, name: Ref, state: i32) -> Result<(), Thrown> {
+        if let Some((_, class)) = component_name(env, name)? {
+            self.session.app.set_switch(&self.session.options.profile, class, state);
+        }
+        Ok(())
+    }
+
+    fn set_all_enabled(&self, env: &Env, list: Ref) -> Result<(), Thrown> {
+        java::for_each(env, list, |one| {
+            let name = env.call(one, "getComponentName", "()Landroid/content/ComponentName;", ())?;
+            self.set_enabled(env, name, env.call(one, "getEnabledState", "()I", ())?)
+        })
+    }
+
     fn library_names(&self, env: &Env) -> Result<Ref, Thrown> {
         let names: Vec<&str> = self.session.app.libraries.iter().map(|l| l.name.as_str()).collect();
         env.new_string_array(&names)
@@ -317,7 +338,8 @@ fn platform(env: &Env, api: u32) -> Result<Ref, Thrown> {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let value = Packages { session: context.session.clone(), intents: Intents::default() };
-    let service = Service::new(context.class, "android/os/Binder", &[context.interface], value)
+    let service = context
+        .service(value)
         .method("getPackageInfo", Packages::package_info)
         .method("getApplicationInfo", Packages::application_info)
         .method("getActivityInfo", Packages::activity_info)
@@ -353,8 +375,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getInstallReason", |_: &Packages, _: &Env| 0)
         .method("isInstantApp", |_: &Packages, _: &Env| false)
         .method("isSafeMode", |_: &Packages, _: &Env| false)
-        // Everything is as the manifest says.
-        .method("getComponentEnabledSetting", |_: &Packages, _: &Env| 0)
+        .method("getComponentEnabledSetting", Packages::enabled)
+        .method("setComponentEnabledSetting", Packages::set_enabled)
+        .method("setComponentEnabledSettings", Packages::set_all_enabled)
         .method("getApplicationEnabledSetting", |_: &Packages, _: &Env| 0)
         .method("notifyPackageUse", |_: &Packages, _: &Env| {})
         .method("getServicesSystemSharedLibraryPackageName", |_: &Packages, _: &Env| "android.ext.services")

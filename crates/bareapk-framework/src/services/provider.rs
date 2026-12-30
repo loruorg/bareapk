@@ -113,7 +113,10 @@ impl Settings {
         let out = env.new_object("android/os/Bundle", "()V", ())?;
         let (action, table) = method.split_once('_').unwrap_or((&method, ""));
         let Some(table) = NAMES.iter().position(|n| *n == table).map(|n| &self.tables[n]) else {
-            // Device configuration (`LIST_config` and so on) has no values.
+            // Device configuration has no values, and a list says so with an empty map.
+            if action == "LIST" {
+                put_map(env, out, &BTreeMap::new())?;
+            }
             return Ok(out);
         };
         let name = name.unwrap_or_default();
@@ -139,6 +142,7 @@ impl Settings {
             "DELETE" => {
                 table.lock().remove(&name);
             }
+            "LIST" => put_map(env, out, &table.lock().clone())?,
             _ => env.vm().note_missing(&format!("settings provider, method {method}")),
         }
         Ok(out)
@@ -148,6 +152,18 @@ impl Settings {
 fn put_text(env: &Env, bundle: Ref, key: &str, value: Option<&str>) -> Result<(), Thrown> {
     let (key, value) = (env.new_string(key)?, java::text(env, value)?);
     env.call(bundle, "putString", "(Ljava/lang/String;Ljava/lang/String;)V", (key, value))
+}
+
+/// Puts all values of a table into a `HashMap` below the key that the platform reads.
+fn put_map(env: &Env, bundle: Ref, values: &BTreeMap<String, String>) -> Result<(), Thrown> {
+    let map = env.new_object("java/util/HashMap", "()V", ())?;
+    for (name, value) in values {
+        let (name, value) = (env.new_string(name)?, env.new_string(value)?);
+        let text = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+        env.call::<Ref>(map, "put", text, (name, value))?;
+    }
+    let key = env.new_string("value")?;
+    env.call(bundle, "putSerializable", "(Ljava/lang/String;Ljava/io/Serializable;)V", (key, map))
 }
 
 /// A number for the app on this device. It is made from the folder of the profile, so another profile has another one.

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bareapk_os::abi::*;
@@ -15,6 +15,7 @@ use bareapk_os::{Errno, Os, fault};
 use parking_lot::{Mutex, RwLock};
 
 use crate::a64::cpu::Cpu;
+use crate::a64::engine::Shared;
 use crate::elf::{Builder, EM_AARCH64, Header, Loaded, Symbol};
 use crate::signal::Signals;
 use crate::thread::{Exit, Thread, ThreadLink};
@@ -119,8 +120,9 @@ pub type OnExit = Box<dyn Fn(i32) + Send + Sync>;
 
 pub struct Process {
     os: Arc<Os>,
-    /// Counts changes of code that was there before. Threads drop what they made from old code.
-    pub(crate) code_changes: AtomicU32,
+    pub(crate) engine: Shared,
+    /// The code of the C library, whose allocator tags addresses. Start and end.
+    tagging: RwLock<[u64; 2]>,
     functions: Box<[OnceLock<HostFunction>]>,
     next_function: AtomicU16,
     /// Start of the stubs, one of 8 bytes for each number of `HLT`.
@@ -137,6 +139,9 @@ pub struct Process {
     /// Called with the code when the guest ends the process.
     on_exit: Mutex<Option<OnExit>>,
     pub(crate) system_calls: AtomicU64,
+    /// Why the program ends itself, for the crash report.
+    abort_message: Mutex<Option<String>>,
+    pub(crate) hosted: crate::hostlib::Hosted,
 }
 
 /// The parts of the session that the guest program starts with.
@@ -156,7 +161,7 @@ impl Process {
         let process = Process::new(os)?;
         let mut program = Builder::new(EM_AARCH64);
         program.interpreter = Some(LINKER.to_owned());
-        program.needed = ["libc.so", "libdl.so"].map(str::to_owned).to_vec();
+        program.needed = ["libc.so", "libdl.so", "libdl_android.so"].map(str::to_owned).to_vec();
         program.needed.extend(start.needed.iter().cloned());
         program.code = [hlt(gate::START), RET].concat();
         process.os.add_file(PROGRAM, program.build(), 0o755)?;
@@ -191,7 +196,8 @@ impl Process {
         os.memory().set_name(stubs as usize, size, "[anon:host functions]");
         let process = Arc::new(Process {
             signals: Signals::default(),
-            code_changes: AtomicU32::new(0),
+            engine: Shared::with_gates(stubs..stubs + size as u64),
+            tagging: RwLock::default(),
             functions: (0..FUNCTIONS).map(|_| OnceLock::new()).collect(),
             next_function: AtomicU16::new(gate::FIRST),
             stubs,
@@ -203,6 +209,8 @@ impl Process {
             missing: Mutex::default(),
             on_exit: Mutex::new(None),
             system_calls: AtomicU64::new(0),
+            abort_message: Mutex::new(None),
+            hosted: Default::default(),
             os,
         });
         for n in [gate::RETURN, gate::START, gate::PARK] {
@@ -466,10 +474,36 @@ impl Process {
     }
 
     /// Notes a change of the memory map. Code from before must not run again when its place got other contents.
-    pub(crate) fn mapped(&self, _at: u64, _len: u64, prot: i32, had_code: bool) {
-        if had_code || prot & PROT_EXEC != 0 {
-            self.code_changes.fetch_add(1, Ordering::AcqRel);
+    pub(crate) fn mapped(&self, at: u64, len: u64, had_code: bool) {
+        if had_code {
+            self.engine.invalidate(at..at.saturating_add(len));
         }
+    }
+
+    /// Notes where the code of the C library is.
+    pub(crate) fn loaded(&self, path: &str, at: u64, len: u64) {
+        let platform = path.starts_with("/system/") || path.starts_with("/apex/");
+        if cfg!(target_arch = "x86_64") && platform && path.ends_with("/libc.so") {
+            *self.tagging.write() = [at, at + len];
+        }
+    }
+
+    pub(crate) fn tagging(&self) -> [u64; 2] {
+        *self.tagging.read()
+    }
+
+    /// Runs all guest code in the interpreter from now on.
+    pub fn interpret_only(&self) {
+        self.engine.interpret_only();
+    }
+
+    /// Notes why the program is about to end itself. Only the first reason counts.
+    pub(crate) fn set_abort_message(&self, text: &str) {
+        self.abort_message.lock().get_or_insert_with(|| text.to_owned());
+    }
+
+    pub(crate) fn abort_message(&self) -> Option<String> {
+        self.abort_message.lock().clone()
     }
 
     /// Number of system calls that guest code has made.

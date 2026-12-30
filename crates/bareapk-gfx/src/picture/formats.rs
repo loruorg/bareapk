@@ -77,6 +77,9 @@ pub(super) fn png_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         height: i.height,
         has_alpha,
         deep: i.bit_depth == png::BitDepth::Sixteen,
+        gray: i.color_type == png::ColorType::Grayscale
+            && !has_alpha
+            && i.bit_depth != png::BitDepth::Sixteen,
         space: png_space(i),
         animated: false,
     })
@@ -149,6 +152,7 @@ pub(super) fn jpeg_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         height: h as u32,
         has_alpha: false,
         deep: false,
+        gray: d.info().is_some_and(|i| i.components == 1),
         space,
         animated: false,
     })
@@ -184,6 +188,7 @@ pub(super) fn webp_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         height,
         has_alpha: d.has_alpha(),
         deep: false,
+        gray: false,
         space: webp_space(&mut d),
         animated: d.is_animated(),
     })

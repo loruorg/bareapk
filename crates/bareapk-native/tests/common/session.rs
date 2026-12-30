@@ -12,12 +12,15 @@ pub struct Session {
     pub os: Arc<Os>,
     pub process: Arc<Process>,
     pub main: Thread,
-    dir: PathBuf,
+    pub dir: Folder,
 }
 
-impl Drop for Session {
+/// Removes the folder of the session at its end.
+pub struct Folder(PathBuf);
+
+impl Drop for Folder {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -50,5 +53,5 @@ pub fn start(apks: Vec<(String, PathBuf)>, start: &Start) -> Option<Session> {
     let os = Os::new(OsConfig::android(&layout).unwrap()).unwrap();
     os.set_property("ro.build.version.sdk", "34").unwrap();
     let (process, main) = Process::start(os.clone(), start).unwrap_or_else(|e| panic!("{e}"));
-    Some(Session { os, process, main, dir })
+    Some(Session { os, process, main, dir: Folder(dir) })
 }

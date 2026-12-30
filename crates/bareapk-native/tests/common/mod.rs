@@ -120,11 +120,11 @@ impl Random {
 
     pub fn state(&mut self) -> Cpu {
         let mut c = Cpu::default();
-        for i in 0..31 {
-            c.x[i] = self.integer();
+        for x in &mut c.x[..31] {
+            *x = self.integer();
         }
-        for i in 0..32 {
-            c.v[i] = self.vector();
+        for v in &mut c.v {
+            *v = self.vector();
         }
         c.nzcv = (self.next() as u32) & 0xf000_0000;
         if self.below(3) == 0 {

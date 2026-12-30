@@ -1,0 +1,44 @@
+Views: title 0,210 392x168
+Views: paragraph 0,378 1080x168
+Views: edit 0,546 1080x168
+Views: press 0,714 1080x168
+Views: check 0,882 1080x168
+Views: list 0,1050 1080x1287
+Views: paragraph 2 lines of 55|The quick brown fox jumps over the lazy dog, and the dog |does not mind it at all.
+Views: ready
+> {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}
+> {"request":"view_tree"}
+< {"class":"android.widget.Button","id":"com.bareapk.views:id/press","text":"PRESS","bounds":{"left":0,"top":714,"right":1080,"bottom":882},"clickable":true
+< "hint":"Name"
+> {"request":"pointer","action":"down","id":0,"x":540,"y":630}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":630}
+> {"request":"text","text":"Zoë"}
+Views: text Zoë at 0 0 3
+> {"request":"pointer","action":"down","id":0,"x":540,"y":798}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":798}
+Views: pressed with Zoë
+> {"request":"key","action":"press","code":67}
+Views: text Zo at 2 1 0
+> {"request":"pointer","action":"down","id":0,"x":540,"y":966}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":966}
+Views: checked true
+> {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}
+> {"request":"view_tree"}
+< "text":"Question"
+< "text":"Is it on?"
+> {"request":"key","action":"press","code":4}
+Views: dialog gone
+> {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}
+> {"request":"pointer","action":"down","id":0,"x":540,"y":1373}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":1373}
+Views: row 2
+> {"request":"pointer","action":"down","id":0,"x":540,"y":2000}
+> {"request":"pointer","action":"move","id":0,"x":540,"y":1800}
+> {"request":"pointer","action":"move","id":0,"x":540,"y":1600}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":1600}
+Views: scroll state 1
+Views: scroll state 2
+Views: scroll state 0 moved true
+> {"request":"screenshot"}
+< {"reply":"screenshot","width":1080,"height":2400}
+> {"request":"stop"}

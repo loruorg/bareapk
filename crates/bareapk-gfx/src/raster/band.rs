@@ -124,6 +124,7 @@ impl Worker {
     fn band(&mut self, scene: &Scene, area: IRect, base: &mut Layer<'_>) {
         self.clips.reset(area);
         let mut layers: Vec<Layer<'_>> = Vec::new();
+        let mut aside: Vec<(IRect, Vec<u8>)> = Vec::new();
         let mut i = first_visible(scene, area);
         while let Some(item) = scene.items.get(i) {
             i += 1;
@@ -153,6 +154,16 @@ impl Worker {
                         format,
                         used: vec![(i32::MAX, i32::MIN); r.height() as usize],
                     });
+                }
+                Item::Aside(bounds) => {
+                    let r = bounds.intersect(&area);
+                    let r = if r.is_empty() { IRect::EMPTY } else { r };
+                    aside.push((r, take(layers.last_mut().unwrap_or(base), r)));
+                }
+                Item::Back => {
+                    if let Some((r, pixels)) = aside.pop() {
+                        put_below(layers.last_mut().unwrap_or(base), r, &pixels);
+                    }
                 }
                 Item::Pop { bounds, clip, brush } => {
                     let Some(mut layer) = layers.pop() else { continue };
@@ -275,14 +286,47 @@ impl Worker {
     }
 }
 
+/// The pixels of a rectangle, which are transparent afterwards.
+fn take(from: &mut Layer<'_>, r: IRect) -> Vec<u8> {
+    let size = r.width() as usize * from.format.bytes();
+    let mut out = Vec::with_capacity(size * r.height() as usize);
+    for y in r.top..r.bottom {
+        let row = &mut from.row(r.left, y).bytes[..size];
+        out.extend_from_slice(row);
+        row.fill(0);
+    }
+    out
+}
+
+/// Paints the pixels of a rectangle below those that are there.
+fn put_below(to: &mut Layer<'_>, r: IRect, pixels: &[u8]) {
+    let bytes = to.format.bytes();
+    let width = r.width() as usize;
+    if width == 0 {
+        return;
+    }
+    for (y, saved) in (r.top..r.bottom).zip(pixels.chunks_exact(width * bytes)) {
+        to.touch(r.left, y, width);
+        let row = to.row(r.left, y);
+        for (own, saved) in row.bytes[..width * bytes].chunks_mut(N * bytes).zip(saved.chunks(N * bytes)) {
+            let n = own.len() / bytes;
+            let (mut above, mut below) = (Quad::default(), Quad::default());
+            format::load(row.format, own, n, &mut above);
+            format::load(row.format, saved, n, &mut below);
+            super::blend::blend(super::BlendMode::SrcOver, &mut above, &below, n);
+            format::store(row.format, own, n, &above);
+        }
+    }
+}
+
 /// Steps before one that hides the whole area need not run.
 fn first_visible(scene: &Scene, area: IRect) -> usize {
     let mut depth = 0;
     let mut first = 0;
     for (i, item) in scene.items.iter().enumerate() {
         match item {
-            Item::Push { .. } => depth += 1,
-            Item::Pop { .. } => depth -= 1,
+            Item::Push { .. } | Item::Aside(_) => depth += 1,
+            Item::Pop { .. } | Item::Back => depth -= 1,
             Item::Draw { bounds, clip: 0, geom, brush } if depth == 0 => {
                 let covers = match geom {
                     Geom::All => bounds.contains(&area),

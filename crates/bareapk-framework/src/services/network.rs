@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use bareapk_control::Network;
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use crate::java;
@@ -82,26 +82,22 @@ impl Connectivity {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type C = Connectivity;
-    Service::new(
-        context.class,
-        "android/os/Binder",
-        &[context.interface],
-        Connectivity(context.session.clone()),
-    )
-    .method("getActiveNetwork", C::network)
-    .method("getActiveNetworkInfo", C::info)
-    .method("getNetworkInfo", C::info_of)
-    .method("getNetworkInfoForUid", C::info)
-    .method("getAllNetworks", C::networks)
-    .method("getNetworkCapabilities", C::capabilities)
-    .method("getActiveLinkProperties", C::link)
-    .method("getLinkProperties", C::link)
-    .method("isActiveNetworkMetered", |_: &C, _: &Env| false)
-    .method("isDefaultNetworkActive", |c: &C, _: &Env| c.is_online())
-    .method("isNetworkSupported", |_: &C, _: &Env, kind: i32| kind == TYPE_WIFI)
-    // `RESTRICT_BACKGROUND_STATUS_DISABLED`.
-    .method("getRestrictBackgroundStatusByCaller", |_: &C, _: &Env| 1)
-    .method("getProxyForNetwork", |_: &C, _: &Env| Ref::NULL)
-    .method("getGlobalProxy", |_: &C, _: &Env| Ref::NULL)
-    .build(env)
+    context
+        .service(Connectivity(context.session.clone()))
+        .method("getActiveNetwork", C::network)
+        .method("getActiveNetworkInfo", C::info)
+        .method("getNetworkInfo", C::info_of)
+        .method("getNetworkInfoForUid", C::info)
+        .method("getAllNetworks", C::networks)
+        .method("getNetworkCapabilities", C::capabilities)
+        .method("getActiveLinkProperties", C::link)
+        .method("getLinkProperties", C::link)
+        .method("isActiveNetworkMetered", |_: &C, _: &Env| false)
+        .method("isDefaultNetworkActive", |c: &C, _: &Env| c.is_online())
+        .method("isNetworkSupported", |_: &C, _: &Env, kind: i32| kind == TYPE_WIFI)
+        // `RESTRICT_BACKGROUND_STATUS_DISABLED`.
+        .method("getRestrictBackgroundStatusByCaller", |_: &C, _: &Env| 1)
+        .method("getProxyForNetwork", |_: &C, _: &Env| Ref::NULL)
+        .method("getGlobalProxy", |_: &C, _: &Env| Ref::NULL)
+        .build(env)
 }

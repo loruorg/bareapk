@@ -18,9 +18,12 @@ public class MainActivity extends Activity {
         findViewById(R.id.open).setOnClickListener(
                 view -> startActivityForResult(new Intent(this, SecondActivity.class), 7));
         View box = findViewById(R.id.box);
-        box.getViewTreeObserver().addOnGlobalLayoutListener(() -> Log.i("Hello", "layout box "
-                + box.getLeft() + "," + box.getTop() + " " + box.getWidth() + "x" + box.getHeight()
-                + " title " + title.getWidth() + "x" + title.getHeight()));
+        box.addOnLayoutChangeListener((view, left, top, right, bottom, l, t, r, b) -> {
+            if (left != l || top != t || right != r || bottom != b) {
+                Log.i("Hello", "box " + left + "," + top + " " + right + "," + bottom + " title "
+                        + title.getWidth() + "x" + title.getHeight());
+            }
+        });
     }
 
     @Override

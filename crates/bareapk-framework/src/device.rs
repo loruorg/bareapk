@@ -30,8 +30,13 @@ mod value {
 #[derive(Clone, Debug)]
 pub(crate) struct State {
     pub display: Display,
+    /// How a person holds the device.
     pub orientation: Orientation,
+    /// What the visible activity asks for, as `ActivityInfo.SCREEN_ORIENTATION_*`.
+    pub requested: i32,
     pub theme: Theme,
+    /// What the app wants for itself, through `UiModeManager.setApplicationNightMode`.
+    pub app_theme: Option<Theme>,
     /// BCP 47 tag.
     pub locale: String,
     pub battery_percent: u8,
@@ -39,6 +44,9 @@ pub(crate) struct State {
     /// Counts changes, for `Configuration.seq`.
     pub sequence: i32,
 }
+
+/// `ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED`.
+const UNSPECIFIED: i32 = -1;
 
 pub(crate) struct Device {
     state: RwLock<State>,
@@ -58,16 +66,40 @@ impl State {
     }
 
     fn is_turned(&self) -> bool {
-        matches!(self.orientation, Orientation::Landscape | Orientation::ReverseLandscape)
+        self.rotation() % 2 == 1
     }
 
-    /// `Surface.ROTATION_*`.
+    /// `Surface.ROTATION_*`: as the device is held, unless the activity wants it otherwise.
     pub fn rotation(&self) -> i32 {
-        match self.orientation {
+        let held = match self.orientation {
             Orientation::Portrait => 0,
             Orientation::Landscape => 1,
             Orientation::ReversePortrait => 2,
             Orientation::ReverseLandscape => 3,
+        };
+        // On a wide device, the upright position is the wide one.
+        let wide = i32::from(self.display.width > self.display.height);
+        let is_landscape = |rotation: i32| (rotation + wide) % 2 == 1;
+        let (landscape, portrait) = (1 - wide, wide);
+        match self.requested {
+            // Landscape and portrait as such, turned by half, and in whichever way the device is held.
+            0 => landscape,
+            1 => portrait,
+            8 => landscape + 2,
+            9 => portrait + 2,
+            6 | 11 if !is_landscape(held) => landscape,
+            7 | 12 if is_landscape(held) => portrait,
+            _ => held,
+        }
+    }
+
+    /// The position of the picture on the screen.
+    pub fn shown_orientation(&self) -> Orientation {
+        match self.rotation() {
+            0 => Orientation::Portrait,
+            1 => Orientation::Landscape,
+            2 => Orientation::ReversePortrait,
+            _ => Orientation::ReverseLandscape,
         }
     }
 
@@ -112,8 +144,12 @@ impl State {
         size | long | direction | 0x100
     }
 
+    pub fn is_dark(&self) -> bool {
+        self.app_theme.unwrap_or(self.theme) == Theme::Dark
+    }
+
     fn ui_mode(&self) -> i32 {
-        value::UI_NORMAL | if self.theme == Theme::Dark { value::UI_NIGHT } else { value::UI_DAY }
+        value::UI_NORMAL | if self.is_dark() { value::UI_NIGHT } else { value::UI_DAY }
     }
 
     /// The configuration for resources that are read before the app runs.
@@ -153,7 +189,9 @@ impl Device {
         let state = State {
             display: options.display,
             orientation: options.orientation,
+            requested: UNSPECIFIED,
             theme: options.theme,
+            app_theme: None,
             locale: options.locale.clone().unwrap_or_else(host_locale),
             battery_percent: 100,
             charging: true,
@@ -172,6 +210,14 @@ impl Device {
         change(&mut state);
         state.sequence += 1;
         state.clone()
+    }
+
+    /// What an activity has of its own beside the configuration of the device: nothing, with the number of the last
+    /// change. The platform drops a change whose number is not higher than the one before.
+    pub fn overrides(&self, env: &Env) -> Result<Ref, Thrown> {
+        let object = env.new_object("android/content/res/Configuration", "()V", ())?;
+        env.set_field(object, "seq", self.state().sequence)?;
+        Ok(object)
     }
 
     /// Makes a `android.content.res.Configuration` for the present state.
@@ -233,4 +279,37 @@ fn host_locale() -> String {
     let named = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
     let tag = named.unwrap_or_default().split(['.', '@']).next().unwrap_or_default().replace('_', "-");
     if tag.len() < 2 || tag == "POSIX" { "en-US".to_owned() } else { tag }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(width: u32, height: u32, orientation: Orientation, requested: i32) -> State {
+        State {
+            display: Display { width, height, ..Display::default() },
+            orientation,
+            requested,
+            theme: Theme::Light,
+            app_theme: None,
+            locale: "en-US".into(),
+            battery_percent: 100,
+            charging: true,
+            sequence: 1,
+        }
+    }
+
+    #[test]
+    fn activities_choose_their_orientation() {
+        use Orientation::*;
+        let rotation = |held, requested| state(1080, 2400, held, requested).rotation();
+        assert_eq!([rotation(Portrait, -1), rotation(ReverseLandscape, -1)], [0, 3]);
+        assert_eq!([rotation(Portrait, 0), rotation(Landscape, 1), rotation(Portrait, 8)], [1, 0, 3]);
+        assert_eq!([rotation(ReverseLandscape, 6), rotation(Portrait, 6)], [3, 1]);
+        assert_eq!([rotation(ReversePortrait, 7), rotation(Landscape, 7)], [2, 0]);
+        assert_eq!(state(1080, 2400, Portrait, 0).size(), (2400, 1080));
+        // A tablet that is wide when it is upright.
+        assert_eq!(state(1280, 800, Portrait, 0).size(), (1280, 800));
+        assert_eq!(state(1280, 800, Portrait, 1).size(), (800, 1280));
+    }
 }

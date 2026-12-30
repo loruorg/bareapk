@@ -394,3 +394,18 @@ fn properties() {
     s.read(fd, &mut head).unwrap();
     assert_eq!(&head[8..12], &0x504f_5250u32.to_le_bytes());
 }
+
+#[test]
+fn a_file_in_memory_covers_one_of_a_mount() {
+    let s = session();
+    let before = get(&s, "/system/etc/fixed.txt").unwrap();
+    s.add_file("/system/etc/fixed.txt", b"mine".to_vec(), 0o644).unwrap();
+    s.add_file("/system/etc/new", b"more".to_vec(), 0o644).unwrap();
+    assert_ne!(before, "mine");
+    assert_eq!(get(&s, "/system/etc/fixed.txt").unwrap(), "mine");
+    assert_eq!(get(&s, "/system/etc/../etc/new").unwrap(), "more");
+    assert_eq!(s.stat("/system/etc/fixed.txt").unwrap().size, 4);
+    let all = names(&s, "/system/etc");
+    assert_eq!(all.iter().filter(|n| *n == "fixed.txt").count(), 1);
+    assert!(all.contains(&"new".to_owned()));
+}

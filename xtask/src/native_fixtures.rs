@@ -3,9 +3,13 @@
 //! Each file `tests/fixtures/native/name.c` or `name.cpp` becomes a program, and `plugin.cpp` a library. The result goes to
 //! `target/fixtures/native`. `name-static` is the same program without a dynamic linker, for `qemu-aarch64`. What that prints
 //! is in `name.expected` beside the source.
+//!
+//! `tests/fixtures/jni` has a Java program with its library. `target/fixtures/jni` gets both.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use crate::java_fixtures::{Tools, execute, make_dex};
 
 fn compiler() -> Result<PathBuf, String> {
     let ndk = match std::env::var_os("ANDROID_NDK_HOME") {
@@ -82,5 +86,26 @@ pub fn run(names: &[String]) -> Result<(), String> {
         }
     }
     println!("{} files in {}", jobs.len(), out.display());
+    if names.is_empty() || names.iter().any(|n| n == "jni") {
+        build_jni(root, &target.join("fixtures/jni"), &bin).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The library of `Jni.java` for the guest, and its classes. `Jni.expected` is what the JVM of a computer prints with the same
+/// library: `java -Djava.library.path=... Jni`.
+fn build_jni(root: &Path, out: &Path, bin: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let folder = root.join("tests/fixtures/jni");
+    let classes = out.join("classes");
+    std::fs::create_dir_all(&classes)?;
+    let mut clang = Command::new(bin.join("aarch64-linux-android28-clang"));
+    clang.args(["-O2", "-g1", "-Wall", "-Wextra", "-shared", "-fPIC", "-Wl,-soname,libjnifixture.so", "-o"]);
+    execute(clang.arg(out.join("libjnifixture.so")).arg(folder.join("jni.c")))?;
+    let tools = Tools::find()?;
+    let mut javac = Command::new(tools.java.join("javac"));
+    javac.args(["-nowarn", "-g", "--release", "17", "-encoding", "UTF-8", "-d"]);
+    execute(javac.arg(&classes).arg(folder.join("Jni.java")))?;
+    make_dex(&tools, &classes, out)?;
+    println!("a library and its classes in {}", out.display());
     Ok(())
 }

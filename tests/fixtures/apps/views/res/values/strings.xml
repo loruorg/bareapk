@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Views</string>
+    <string name="title">Hello, %1$s</string>
+    <string name="paragraph">The quick brown fox jumps over the lazy dog, and the dog does not mind it at all.</string>
+</resources>
