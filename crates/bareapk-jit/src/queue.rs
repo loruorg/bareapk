@@ -26,6 +26,8 @@ const IDLE: Duration = Duration::from_millis(500);
 /// A wish is urgent when the interpreter has noted its method this many times more often than it takes to be compiled. Then
 /// it runs all the time, and nothing else is as useful as its code.
 const URGENT: u32 = 4;
+/// A method has much of the time if one of this many notes is about it.
+const MUCH: u32 = 10;
 
 impl Options {
     /// How often a method must be seen before it is compiled.
@@ -205,8 +207,10 @@ impl Compiler for Jit {
         if self.work.options.seed != 0 && scatter(method.number() ^ self.work.options.seed) & 1 != 0 {
             return false;
         }
-        let is_young = self.work.notes.fetch_add(1, Relaxed) < self.work.options.young;
-        heat >= self.work.options.threshold(method, is_young)
+        let notes = self.work.notes.fetch_add(1, Relaxed) + 1;
+        // A young program that spends its time in few methods is no app that starts.
+        let is_much = heat.saturating_mul(MUCH) >= notes;
+        heat >= self.work.options.threshold(method, notes < self.work.options.young && !is_much)
     }
 }
 
