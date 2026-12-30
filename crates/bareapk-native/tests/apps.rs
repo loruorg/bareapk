@@ -25,10 +25,18 @@ impl NativeLinker for Linker {
         self.0.find(env, method).or_else(|| {
             let name = method.full_name();
             eprintln!("native method of the platform: {name}");
-            // A property that is not set has the value that the caller names.
             let is_property =
                 name.starts_with("android.os.SystemProperties.native_get(Ljava/lang/String;Ljava");
-            Some(NativeCode::raw(move |_, _, args| Ok(if is_property { args[1].into() } else { 0 })))
+            Some(NativeCode::raw(move |env, _, args| {
+                if !is_property {
+                    return Ok(0);
+                }
+                let key = env.string(Ref::from_offset(args[0]))?;
+                match env.vm().os().property(&key) {
+                    Some(v) => env.new_string(&v).map(|r| r.offset().into()),
+                    None => Ok(args[1].into()),
+                }
+            }))
         })
     }
 
@@ -73,6 +81,14 @@ fn try_app(apk: &Path) -> Vec<String> {
     let Some(s) = session::start(vec![("base.apk".into(), apk.to_owned())], &Start::default()) else {
         return vec![];
     };
+    let device = [
+        ("ro.product.cpu.abilist", ABI),
+        ("ro.product.cpu.abilist64", ABI),
+        ("ro.build.version.all_codenames", "REL"),
+    ];
+    for (key, value) in device {
+        s.os.set_property(key, value).unwrap();
+    }
     let names = install(&s.os, apk);
     s.process.add_libraries(vec![]).unwrap();
     let mut registry = Registry::new();
@@ -109,7 +125,12 @@ fn try_app(apk: &Path) -> Vec<String> {
                     eprintln!("{app}: lib{name}.so needs a library that the app does not have");
                     continue;
                 }
-                let text = text.lines().take(6).collect::<Vec<_>>().join("\n    ");
+                let text = text
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("at java.lang.Runtime"))
+                    .take(10)
+                    .collect::<Vec<_>>()
+                    .join("\n    ");
                 wrong.push(format!("{app}: lib{name}.so: {text}"));
             }
         }
