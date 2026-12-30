@@ -43,11 +43,16 @@ const ABSENT: [(&str, &[&str]); 1] =
     [("libbase.so", &["libicuuc.so", "libicui18n.so", "libicu.so", "libandroidicu.so", "liblog.so"])];
 const LIB64: &str = "/system/lib64";
 
+/// Code for all names of a library that have none of their own. It gets the place of the name among them, and the name.
+/// The result is false when it does not know the name either.
+type Rest = Box<dyn Fn(&mut Thread, usize, &str) -> Result<bool, Exit> + Send + Sync>;
+
 /// Functions of the host for one library of the platform.
 pub struct HostLibrary {
     name: String,
     functions: BTreeMap<String, HostFunction>,
     pointers: BTreeMap<String, Vec<u8>>,
+    rest: Option<Rest>,
     /// Functions that nobody has written.
     names: Vec<String>,
 }
@@ -59,6 +64,7 @@ impl HostLibrary {
             name: name.to_owned(),
             functions: BTreeMap::new(),
             pointers: BTreeMap::new(),
+            rest: None,
             names: Vec::new(),
         }
     }
@@ -71,6 +77,18 @@ impl HostLibrary {
         f: impl Fn(&mut Thread) -> Result<(), Exit> + Send + Sync + 'static,
     ) -> HostLibrary {
         self.functions.insert(name.to_owned(), Box::new(f));
+        self
+    }
+
+    /// Adds code for all names of the original library that get no function of their own. It gets the place of the name among
+    /// them, which stays the same, and the name. When it returns false, the function is reported as missing.
+    ///
+    /// Use this for a large library: a function costs nothing before its first call.
+    pub fn rest(
+        mut self,
+        f: impl Fn(&mut Thread, usize, &str) -> Result<bool, Exit> + Send + Sync + 'static,
+    ) -> HostLibrary {
+        self.rest = Some(Box::new(f));
         self
     }
 
@@ -267,7 +285,7 @@ impl Process {
     }
 
     fn make_library(&self, library: HostLibrary, original: Exports) -> Result<Vec<u8>, NativeError> {
-        let HostLibrary { name, functions, pointers, names } = library;
+        let HostLibrary { name, functions, pointers, rest, names } = library;
         let abi = self.abi();
         let mut b = Builder::new(abi.machine());
         b.soname = Some(name.clone());
@@ -278,7 +296,13 @@ impl Process {
         let library = name.clone();
         let known = names.clone();
         let report = self.add_function(Box::new(move |t| {
-            let f = known.get(index(t)).map_or("?", String::as_str);
+            let at = index(t);
+            let f = known.get(at).map_or("?", String::as_str);
+            if let Some(rest) = &rest
+                && rest(t, at, f)?
+            {
+                return Ok(());
+            }
             t.process().note_missing(format!("{library}: {f}"));
             t.give(0);
             Ok(())

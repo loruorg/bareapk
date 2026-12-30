@@ -7,6 +7,7 @@ mod callback;
 mod device;
 mod engine;
 mod files;
+mod gl;
 mod guest;
 mod image;
 mod instrument;

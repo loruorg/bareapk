@@ -1,0 +1,228 @@
+//! Pictures in the memory of the processor.
+
+use std::sync::Arc;
+
+use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use crate::device::{Description, Kind, OutOfMemory, Pages, Region, Texture};
+use crate::pixels::convert::{read_texel, write_texel};
+use crate::pixels::format::{Class, Format};
+
+/// Where the texels of a level are.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Level {
+    /// Bytes in front of the level.
+    pub start: usize,
+    pub width: u32,
+    pub height: u32,
+    /// Layers, sides, or the depth.
+    pub depth: u32,
+    /// Bytes from one row to the next, and from one layer to the next.
+    pub row: usize,
+    pub layer: usize,
+}
+
+pub struct SoftTexture {
+    description: Description,
+    levels: Vec<Level>,
+    pages: RwLock<Pages>,
+}
+
+/// The largest picture, in bytes. More than this is a fault of the app.
+const MOST: usize = 1 << 31;
+
+impl SoftTexture {
+    pub fn new(description: Description) -> Result<Self, OutOfMemory> {
+        let texel = description.format.bytes() * description.samples.max(1) as usize;
+        let (mut levels, mut at) = (Vec::new(), 0usize);
+        for level in 0..description.levels.max(1) {
+            let [width, height, depth] = description.size(level);
+            let row = texel * width as usize;
+            let layer = row.checked_mul(height as usize).ok_or(OutOfMemory)?;
+            levels.push(Level { start: at, width, height, depth, row, layer });
+            let size = layer.checked_mul(depth as usize).ok_or(OutOfMemory)?;
+            // Compiled loops read whole vectors, so a level starts at a multiple of 16.
+            at = at.checked_add(size).ok_or(OutOfMemory)?.next_multiple_of(16);
+        }
+        if at > MOST {
+            return Err(OutOfMemory);
+        }
+        let pages = RwLock::new(Pages::new(at).ok_or(OutOfMemory)?);
+        Ok(Self { description, levels, pages })
+    }
+
+    pub fn levels(&self) -> &[Level] {
+        &self.levels
+    }
+
+    /// Bytes of a texel with all its samples.
+    pub fn texel(&self) -> usize {
+        self.description.format.bytes() * self.description.samples.max(1) as usize
+    }
+
+    pub fn read_pages(&self) -> RwLockReadGuard<'_, Pages> {
+        self.pages.read()
+    }
+
+    pub fn write_pages(&self) -> RwLockWriteGuard<'_, Pages> {
+        self.pages.write()
+    }
+
+    /// The places of the rows in a part of a level.
+    fn rows(&self, region: &Region) -> impl Iterator<Item = std::ops::Range<usize>> + use<> {
+        let level = self.levels.get(region.level as usize).copied().unwrap_or_default();
+        let texel = self.texel();
+        let ([x, y, z], [width, height, depth]) = (region.at, region.size);
+        let fits = x + width <= level.width && y + height <= level.height && z + depth <= level.depth;
+        let (height, depth) = if fits { (height, depth) } else { (0, 0) };
+        (z..z + depth).flat_map(move |z| {
+            (y..y + height).map(move |y| {
+                let start =
+                    level.start + level.layer * z as usize + level.row * y as usize + texel * x as usize;
+                start..start + texel * width as usize
+            })
+        })
+    }
+
+    /// Joins the texels of a level in pairs for the next one.
+    fn halve(&self, level: u32) {
+        let (from, to) = (self.levels[level as usize - 1], self.levels[level as usize]);
+        let format = self.description.format;
+        let texel = self.texel();
+        let is_3d = self.description.kind == Kind::D3;
+        let mut pages = self.pages.write();
+        let bytes = pages.bytes_mut();
+        for z in 0..to.depth {
+            for y in 0..to.height {
+                for x in 0..to.width {
+                    let far = |v: u32, size: u32| [(v * 2).min(size - 1), (v * 2 + 1).min(size - 1)];
+                    let (xs, ys) = (far(x, from.width), far(y, from.height));
+                    let zs = if is_3d { far(z, from.depth) } else { [z, z] };
+                    let mut sum = [0.0f32; 4];
+                    for z in zs {
+                        for y in ys {
+                            for x in xs {
+                                let at = from.start
+                                    + from.layer * z as usize
+                                    + from.row * y as usize
+                                    + texel * x as usize;
+                                let v = to_light(format, read_texel(format, &bytes[at..at + texel]));
+                                sum.iter_mut().zip(v).for_each(|(s, v)| *s += v / 8.0);
+                            }
+                        }
+                    }
+                    let at = to.start + to.layer * z as usize + to.row * y as usize + texel * x as usize;
+                    write_texel(format, from_light(format, sum), &mut bytes[at..at + texel]);
+                }
+            }
+        }
+    }
+}
+
+/// The numbers of a color as amounts of light.
+pub fn to_light(format: Format, v: [u32; 4]) -> [f32; 4] {
+    let v = v.map(f32::from_bits);
+    if format.is_srgb() { [linear(v[0]), linear(v[1]), linear(v[2]), v[3]] } else { v }
+}
+
+/// The opposite of [`to_light`].
+pub fn from_light(format: Format, v: [f32; 4]) -> [u32; 4] {
+    let v = if format.is_srgb() { [curved(v[0]), curved(v[1]), curved(v[2]), v[3]] } else { v };
+    v.map(f32::to_bits)
+}
+
+pub fn linear(v: f32) -> f32 {
+    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+pub fn curved(v: f32) -> f32 {
+    if v <= 0.003_130_8 { v.max(0.0) * 12.92 } else { 1.055 * v.min(1.0).powf(1.0 / 2.4) - 0.055 }
+}
+
+impl Texture for SoftTexture {
+    fn description(&self) -> &Description {
+        &self.description
+    }
+
+    fn write(&self, region: Region, data: &[u8]) {
+        let mut pages = self.pages.write();
+        let bytes = pages.bytes_mut();
+        let row = (region.size[0] as usize * self.texel()).max(1);
+        for (to, from) in self.rows(&region).zip(data.chunks_exact(row)) {
+            bytes[to].copy_from_slice(from);
+        }
+    }
+
+    fn read(&self, region: Region) -> Vec<u8> {
+        let pages = self.pages.read();
+        let mut out = Vec::new();
+        self.rows(&region).for_each(|r| out.extend(&pages.bytes()[r]));
+        out
+    }
+
+    fn copy(&self, to: Region, from: &Arc<dyn Texture>, at: Region) {
+        // The other picture can be this one.
+        let data = from.read(at);
+        self.write(to, &data);
+    }
+
+    fn make_levels(&self, first: u32, last: u32) {
+        let whole = !matches!(self.description.format.class(), Class::Float);
+        if whole || self.description.samples > 1 {
+            return;
+        }
+        (first + 1..=last.min(self.levels.len() as u32 - 1)).for_each(|level| self.halve(level));
+    }
+}
+
+/// The picture of this back end behind a name for any.
+pub fn own(texture: &Arc<dyn Texture>) -> Option<&SoftTexture> {
+    let any: &dyn std::any::Any = texture.as_ref();
+    any.downcast_ref()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(format: Format, width: u32, height: u32) -> SoftTexture {
+        SoftTexture::new(Description {
+            kind: Kind::D2,
+            format,
+            width,
+            height,
+            depth: 1,
+            levels: 3,
+            samples: 1,
+            target: true,
+            storage: false,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn parts_and_levels() {
+        let t = picture(Format::Rgba8, 4, 4);
+        let whole = Region { level: 0, at: [0; 3], size: [4, 4, 1] };
+        t.write(whole, &[[40, 80, 120, 255]; 16].concat());
+        t.write(Region { level: 0, at: [0; 3], size: [2, 1, 1] }, &[0; 8]);
+        assert_eq!(
+            t.read(Region { level: 0, at: [1, 0, 0], size: [2, 1, 1] }),
+            [0, 0, 0, 0, 40, 80, 120, 255]
+        );
+        t.make_levels(0, 9);
+        let small = |level, size| t.read(Region { level, at: [0; 3], size });
+        assert_eq!(small(1, [1, 1, 1]), [20, 40, 60, 128]);
+        assert_eq!(small(2, [1, 1, 1]), [35, 70, 105, 223]);
+        assert!(t.read(Region { level: 0, at: [3, 0, 0], size: [2, 1, 1] }).is_empty());
+    }
+
+    #[test]
+    fn light_is_mixed_and_not_numbers() {
+        assert!((curved(linear(0.5)) - 0.5).abs() < 1e-5 && (linear(0.5) - 0.214).abs() < 1e-3);
+        let t = picture(Format::Srgba8, 2, 1);
+        t.write(Region { level: 0, at: [0; 3], size: [2, 1, 1] }, &[0, 0, 0, 255, 255, 255, 255, 255]);
+        t.make_levels(0, 1);
+        assert_eq!(t.read(Region { level: 1, at: [0; 3], size: [1, 1, 1] }), [188, 188, 188, 255]);
+    }
+}

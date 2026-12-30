@@ -1,12 +1,14 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
-//! [--methods FILE.txt] [--timing] [--samples]
-//! [--wakes TIME] app.apk`.
+//! [--methods FILE.txt] [--timing] [--samples] [--wakes TIME]
+//! [--shared DIR] [--software] [--profile DIR] [--request JSON] app.apk`.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
 //! `--timing` prints the parts of the start after SECONDS and ends. `--samples` prints which Java code ran in it.
 //! `--wakes TIME` counts after SECONDS how often each thread wakes up in TIME seconds, on Linux.
+//! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card. `--request` sends a request to
+//! the session after its start, and can be there several times.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
@@ -53,6 +55,7 @@ fn main() -> ExitCode {
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut timing, mut samples, mut wakes) = (false, false, None);
+    let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -67,6 +70,10 @@ fn main() -> ExitCode {
             "--timing" => timing = true,
             "--samples" => samples = true,
             "--wakes" => wakes = args.next().and_then(|v| v.parse().ok()),
+            "--shared" => shared = args.next().map(std::path::PathBuf::from),
+            "--request" => requests.extend(args.next()),
+            "--software" => software = true,
+            "--profile" => folder = args.next().map(std::path::PathBuf::from),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -75,12 +82,19 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let name = first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let profile = std::env::temp_dir().join(format!("bareapk-profile-{name}"));
+    let usual = || std::env::temp_dir().join(format!("bareapk-profile-{name}"));
+    let profile = folder.unwrap_or_else(usual);
     if !keep && profile.exists() {
         std::fs::remove_dir_all(&profile).expect("the profile of the last run can be removed");
     }
     let asked_at = UNIX_EPOCH.elapsed().ok().and_then(|t| u64::try_from(t.as_micros()).ok());
-    let options = SessionOptions { apks, asked_at, ..SessionOptions::new(image, first, profile) };
+    let options = SessionOptions {
+        apks,
+        asked_at,
+        shared_folder: shared,
+        software_graphics: software,
+        ..SessionOptions::new(image, first, profile)
+    };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
     let compiler =
@@ -114,6 +128,23 @@ fn main() -> ExitCode {
         let _ = ended.recv_timeout(Duration::from_secs(seconds));
         wakes::print(Duration::from_secs(time));
         std::process::exit(0)
+    }
+    for request in requests {
+        let answer = serde_json::from_str::<Request>(&request).map(|r| {
+            // The app needs a moment until it can take one.
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                match engine.handle(r.clone()) {
+                    Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+                    answer => break answer,
+                }
+            }
+        });
+        match answer {
+            Ok(Ok((reply, _))) => println!("{reply:?}"),
+            Ok(Err(e)) => println!("the request failed: {e}"),
+            Err(e) => println!("{request} is no request: {e}"),
+        }
     }
     if !commands.is_empty() {
         std::thread::sleep(Duration::from_secs(1));

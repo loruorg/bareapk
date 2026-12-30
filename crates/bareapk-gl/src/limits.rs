@@ -1,0 +1,46 @@
+//! What a program may use at most. Both back ends hold these numbers, so an app sees the same device on every computer.
+
+pub const VERTEX_ATTRIBS: usize = 16;
+pub const VERTEX_ATTRIB_STRIDE: usize = 2048;
+pub const VERTEX_UNIFORM_VECTORS: usize = 1024;
+pub const FRAGMENT_UNIFORM_VECTORS: usize = 1024;
+pub const VARYING_VECTORS: usize = 15;
+/// Units of one stage, and of all stages.
+pub const TEXTURE_UNITS: usize = 16;
+pub const COMBINED_TEXTURE_UNITS: usize = 48;
+pub const DRAW_BUFFERS: usize = 8;
+pub const UNIFORM_BLOCKS: usize = 12;
+pub const UNIFORM_BUFFER_BINDINGS: usize = 36;
+pub const UNIFORM_BLOCK_SIZE: usize = 65536;
+pub const UNIFORM_BUFFER_ALIGNMENT: usize = 256;
+pub const STORAGE_BLOCKS: usize = 4;
+pub const STORAGE_BUFFER_BINDINGS: usize = 8;
+pub const STORAGE_BLOCK_SIZE: usize = 1 << 27;
+pub const STORAGE_BUFFER_ALIGNMENT: usize = 256;
+pub const IMAGE_UNITS: usize = 8;
+pub const IMAGE_UNIFORMS: usize = 4;
+pub const ATOMIC_BUFFER_BINDINGS: usize = 1;
+pub const ATOMIC_BUFFERS: usize = 1;
+pub const ATOMIC_COUNTERS: usize = 8;
+pub const ATOMIC_BUFFER_SIZE: usize = 32;
+pub const FEEDBACK_COMPONENTS: usize = 64;
+pub const FEEDBACK_SEPARATE_COMPONENTS: usize = 4;
+pub const FEEDBACK_BUFFERS: usize = 4;
+pub const TEXEL_OFFSET: (i32, i32) = (-8, 7);
+pub const UNIFORM_LOCATIONS: usize = 1024;
+pub const COMPUTE_GROUPS: usize = 65535;
+pub const COMPUTE_GROUP_SIZE: [usize; 3] = [128, 128, 64];
+pub const COMPUTE_INVOCATIONS: usize = 128;
+pub const COMPUTE_SHARED_BYTES: usize = 16384;
+pub const SAMPLES: usize = 4;
+pub const PATCH_VERTICES: usize = 32;
+pub const TESS_LEVEL: usize = 64;
+pub const GEOMETRY_VERTICES: usize = 256;
+pub const GEOMETRY_COMPONENTS: usize = 64;
+pub const GEOMETRY_TOTAL_COMPONENTS: usize = 1024;
+pub const GEOMETRY_INVOCATIONS: usize = 32;
+pub const LINE_WIDTH: f32 = 64.0;
+pub const TEXTURE_SIZE: usize = 8192;
+pub const TEXTURE_3D_SIZE: usize = 2048;
+pub const TEXTURE_LAYERS: usize = 256;
+pub const TEXTURE_BUFFER_SIZE: usize = 65536;
