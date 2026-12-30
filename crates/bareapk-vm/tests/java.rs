@@ -149,12 +149,16 @@ impl Lullaby {
         let is_done = Arc::new(AtomicBool::new(false));
         let (vm, done) = (vm.clone(), is_done.clone());
         let work = move || {
+            // The program gets three quarters of the time.
+            let mut pause = Duration::from_millis(5);
             while !done.load(Relaxed) {
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(pause);
+                let start = Instant::now();
                 let woken = || _ = SLEEPS.fetch_add(1, Relaxed);
                 if let Some((before, after)) = vm.sleep(woken) {
                     assert!(after < before);
                 }
+                pause = (start.elapsed() * 3).max(Duration::from_millis(5));
             }
         };
         Lullaby { is_done, thread: Some(std::thread::spawn(work)) }
