@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Core, Document, Own, values};
+use super::super::{events, values};
+use super::{Core, Document, Own};
 use crate::page::*;
 
 impl Page for Core {
@@ -261,7 +262,7 @@ impl Page for Core {
     fn tree(&self, reply: Reply<Vec<Node>>) {
         let density = self.state.lock().size.density.max(0.1);
         self.ask_agent("bareapk.tree()".into(), move |root| {
-            reply(if root.is_null() { Vec::new() } else { vec![super::events::node(&root, density)] });
+            reply(if root.is_null() { Vec::new() } else { vec![events::node(&root, density)] });
         });
     }
 
