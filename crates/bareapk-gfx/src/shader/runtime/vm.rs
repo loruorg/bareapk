@@ -287,7 +287,8 @@ fn with<const K: usize>(
     from: [Slot; K],
     f: impl FnOnce(&mut Lanes, [&Lanes; K]),
 ) {
-    if from.contains(&to) {
+    // `contains` would be a call of its own for these few numbers.
+    if from.iter().fold(false, |is_same, s| is_same | (*s == to)) {
         let copies = from.map(|s| *read(regs, bank, s));
         f(&mut regs[to as usize], copies.each_ref());
         return;
