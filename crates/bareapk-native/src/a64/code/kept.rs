@@ -16,8 +16,12 @@ use super::super::x64::run::RAW;
 use super::{Code, State, Translation, host, range};
 use crate::abi::Abi;
 
-/// What a file needs beside the code: places in it, and jumps with the guest addresses to which they go.
-pub(super) type Kept = Box<(Places, Vec<(u32, u64)>)>;
+/// What a file needs beside the code: places in it, and jumps with the guest addresses to which they go, counted from the start
+/// of the library, or [`ELSEWHERE`].
+pub(super) type Kept = Box<(Places, Vec<(u32, u32)>)>;
+
+/// In the place of the distance to code outside of the library.
+const ELSEWHERE: u32 = u32::MAX;
 
 /// True for guests whose translations hold no address that changes from one session to the next, except that of the library.
 /// Code for 32-bit Arm has numbers that count from the start of the window, so the place in the window is a part of the key.
@@ -96,9 +100,14 @@ impl Code {
         if t.places.is_bound {
             return None;
         }
-        self.libraries.write().iter_mut().find(|l| l.first == library)?.fresh += 1;
+        let links = {
+            let mut all = self.libraries.write();
+            let l = all.iter_mut().find(|l| l.first == library)?;
+            l.fresh += 1;
+            let distance = |to: u64| l.offset(to).unwrap_or(ELSEWHERE);
+            t.links.iter().map(|(site, to)| ((site - start) as u32, distance(*to))).collect()
+        };
         self.wake_writer();
-        let links = t.links.iter().map(|(site, to)| ((site - start) as u32, *to)).collect();
         Some(Box::new((t.places.clone(), links)))
     }
 
@@ -123,7 +132,7 @@ impl Code {
         if self.entries.read().contains_key(&pc) {
             return;
         }
-        state.links.get(&pc).into_iter().flatten().for_each(|site| host::disconnect(*site));
+        state.links.to(pc).for_each(host::disconnect);
         self.connect_kept(pc, None);
     }
 
@@ -194,10 +203,9 @@ impl Code {
     /// The regions of this session for a library, whose addresses are as the program counter has them.
     fn pieces(&self, range: &Range<u64>) -> (Vec<u64>, Vec<Piece>) {
         let state = self.state.lock();
-        let offset = |pc: u64| (pc - range.start) as u32;
         let (mut starts, mut all) = (vec![], vec![]);
         for (start, i) in &state.regions {
-            let Some(kept) = i.kept.as_ref().filter(|_| !i.is_old && range.contains(&i.region.entry)) else {
+            let Some(kept) = i.kept.as_ref().filter(|_| !i.is_old && range.contains(&i.entry)) else {
                 continue;
             };
             let (places, links) = &**kept;
@@ -213,20 +221,13 @@ impl Code {
             // A file has the address of its library in the first place.
             let mut near = places.near.clone();
             near.iter_mut().filter(|n| n.to as usize >= SLOTS).for_each(|n| n.to = SLOTS as u16);
-            let mut words = vec![];
-            i.region.to_words(range.start, &mut words);
-            i.recovery.to_words(&mut words);
             starts.push(*start);
             all.push(Piece {
-                entry: offset(i.region.entry),
+                entry: (i.entry - range.start) as u32,
                 code,
                 near,
-                links: links
-                    .iter()
-                    .filter(|(_, to)| range.contains(to))
-                    .map(|(at, to)| (*at, offset(*to)))
-                    .collect(),
-                state: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+                links: links.iter().filter(|(_, to)| *to != ELSEWHERE).copied().collect(),
+                state: i.recovery.notes.to_vec(),
             });
         }
         (starts, all)
@@ -235,16 +236,8 @@ impl Code {
     /// The same as for other regions after a fault in the code of a file.
     pub(super) fn recover_kept(&self, context: &mut Context<'_>, at: u64, cpu: &mut Cpu) -> bool {
         let all = self.libraries.read();
-        let Some((l, (start, state))) = all.iter().find_map(|l| Some((l, l.at_code(at)?))) else {
-            return false;
-        };
-        let mut words = state.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b));
-        let Some(region) = Region::from_words(&mut words, l.first) else { return false };
-        let Some(recovery) = host::Recovery::from_words(&mut words) else { return false };
-        if recovery.places.iter().any(|p| p.index as usize >= region.pcs.len()) {
-            return false;
-        }
-        host::recover(context, &recovery, &region, (at - start) as u32, cpu)
+        let Some((start, entry, notes)) = all.iter().find_map(|l| l.at_code(at)) else { return false };
+        host::recover(context, &notes, entry, (at - start) as u32, cpu)
     }
 
     /// Brings code and tables of a file into memory.

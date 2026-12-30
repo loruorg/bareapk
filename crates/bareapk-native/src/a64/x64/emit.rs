@@ -13,10 +13,11 @@ use std::mem::offset_of;
 use super::super::code::{Options, Translation};
 use super::super::cpu::Cpu;
 use super::super::inst::*;
+use super::super::notes::{self, Writer, can_fault};
 use super::super::region::{Flow, Region, Set, Ways, best};
 use super::asm::*;
 use super::consts::Consts;
-use super::run::Recovery;
+use super::run::{Hosts, Recovery};
 use crate::abi::Abi;
 
 /// RBP points this far into the state, so that the general registers need one byte for their distance.
@@ -272,20 +273,25 @@ pub fn translate(
     }
     let mut places = std::mem::take(&mut e.a.places);
     places.helped = e.helped.iter().map(|(at, index)| (*at as u32, region.raw[*index])).collect();
-    e.places.shrink_to_fit();
+    let mut notes = Writer::new(region.entry);
+    Hosts { general: e.general, vector: e.vector, settled: e.settled }.write(&mut notes);
+    // The settled ones are always in the host, and the ones without a register there are in memory.
+    let held = e.held & !Set(e.settled, 0);
+    for p in e.places.iter().filter(|p| can_fault(&region.code[p.index as usize])) {
+        let Set(general, vector) = e.flow.written[p.index as usize] & held;
+        notes.place(notes::Place {
+            at: p.at,
+            pc: region.pcs[p.index as usize],
+            kind: p.flags.map_or(3, |k| k as u8),
+            set: general as u64 | (vector as u64) << 32,
+        });
+    }
     Translation {
         code: e.a.code,
         places,
         links: e.links,
         entries: vec![(region.entry, 0)],
-        recovery: Recovery {
-            places: e.places,
-            general: e.general,
-            vector: e.vector,
-            held: e.held,
-            settled: e.settled,
-            _helped: helped,
-        },
+        recovery: Recovery { notes: notes.finish(), _helped: helped },
     }
 }
 

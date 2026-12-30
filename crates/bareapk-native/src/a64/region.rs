@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use super::decode::{decode, decode_at};
+use super::decode::decode_at;
 use super::inst::*;
 use super::uses::Uses;
 
@@ -548,72 +548,12 @@ impl Region {
         [b.jump, b.next].into_iter().flatten().filter_map(|to| self.block_at(to))
     }
 
-    /// Drops what only the translation needs. [`flow`](Self::flow) can make it again.
-    pub fn shrink(&mut self) {
-        (self.code, self.uses, self.flags_live) = (vec![], vec![], vec![]);
-        (self.flags_in, self.flags_read, self.edges) = (vec![], vec![], vec![]);
-        self.pcs.shrink_to_fit();
-        self.raw.shrink_to_fit();
-        self.blocks.shrink_to_fit();
-        self.places.shrink_to_fit();
-    }
-
-    /// What [`from_words`](Self::from_words) needs, with addresses that count from `base`. Only for regions without rare
-    /// operations.
-    pub fn to_words(&self, base: u64, out: &mut Vec<u32>) {
-        let offset = |pc: u64| pc.wrapping_sub(base) as u32;
-        let maybe = |pc: Option<u64>| pc.map_or(NOWHERE, offset);
-        out.extend([offset(self.entry), self.raw.len() as u32, self.blocks.len() as u32]);
-        out.extend(&self.raw);
-        out.extend(self.pcs.iter().map(|pc| offset(*pc)));
-        for b in &self.blocks {
-            out.extend([offset(b.pc), b.first as u32, b.len as u32]);
-            out.extend([maybe(b.jump), maybe(b.next), maybe(b.back)]);
-        }
-    }
-
-    /// A region as it is behind [`shrink`](Self::shrink). `None` when the words are wrong.
-    pub fn from_words(words: &mut impl Iterator<Item = u32>, base: u64) -> Option<Region> {
-        let mut next = || words.next();
-        let (entry, insts, blocks) = (next()?, next()? as usize, next()? as usize);
-        if insts > MOST || blocks > insts {
-            return None;
-        }
-        let address = |offset: u32| base + offset as u64;
-        let maybe = |offset: u32| (offset != NOWHERE).then(|| address(offset));
-        let mut r = Region { entry: address(entry), ..Region::default() };
-        for _ in 0..insts {
-            r.raw.push(next()?);
-        }
-        for _ in 0..insts {
-            r.pcs.push(address(next()?));
-        }
-        for _ in 0..blocks {
-            let (pc, first, len) = (address(next()?), next()? as usize, next()? as usize);
-            if first.checked_add(len).is_none_or(|end| end > insts) {
-                return None;
-            }
-            let (jump, on, back) = (maybe(next()?), maybe(next()?), maybe(next()?));
-            r.blocks.push(Block { pc, first, len, jump, next: on, back, ..Block::default() });
-        }
-        r.places = r.blocks.iter().enumerate().map(|(k, b)| (b.pc, k)).collect();
-        r.places.sort_unstable();
-        Some(r)
-    }
-
     /// Follows the registers through the region.
     pub fn flow(&self) -> Flow {
-        let again: Vec<Uses>;
-        let uses = if self.uses.is_empty() {
-            again = self.raw.iter().map(|raw| Uses::of(&from_raw(*raw))).collect();
-            &again
-        } else {
-            &self.uses
-        };
         let effect = |k: usize| {
             let b = &self.blocks[k];
             let mut e = (Set::default(), Set::default());
-            for u in &uses[b.first..b.first + b.len] {
+            for u in &self.uses[b.first..b.first + b.len] {
                 // Read before a write in this block.
                 e.0 = e.0 | (Set(u.reads, u.v_reads) & !e.1);
                 e.1 = e.1 | Set(u.writes, u.v_writes);
@@ -667,31 +607,21 @@ impl Region {
                 }
             }
         }
-        let mut written = vec![Set::default(); uses.len()];
+        let mut written = vec![Set::default(); self.uses.len()];
         for (k, b) in self.blocks.iter().enumerate() {
             let mut now = at_start[k];
             for i in b.first..b.first + b.len {
                 written[i] = now;
-                now = now | Set(uses[i].writes, uses[i].v_writes);
+                now = now | Set(self.uses[i].writes, self.uses[i].v_writes);
             }
         }
         Flow { live, at_start, written }
     }
 }
 
-/// In the place of the offset of an address that is not known.
-const NOWHERE: u32 = u32::MAX;
-
 /// Numbers that no instruction has stand for the rare operations of a front end.
 pub fn raw_of_rare(number: u16) -> u32 {
     1 + number as u32
-}
-
-fn from_raw(raw: u32) -> Inst {
-    match raw {
-        1..=0x1_0000 => Inst::Rare((raw - 1) as u16),
-        _ => decode(raw),
-    }
 }
 
 /// General and vector registers.

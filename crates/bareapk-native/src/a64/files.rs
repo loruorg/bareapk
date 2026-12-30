@@ -94,7 +94,8 @@ impl Library {
         self.mapped = Some(Mapped { code, head, tables, file: Mutex::new(file), hidden: HashSet::new() });
     }
 
-    fn offset(&self, pc: u64) -> Option<u32> {
+    /// The distance of a guest address from the first one, when it is in the library.
+    pub fn offset(&self, pc: u64) -> Option<u32> {
         pc.checked_sub(self.first).filter(|d| *d < self.range.end - self.range.start).map(|d| d as u32)
     }
 
@@ -124,8 +125,8 @@ impl Library {
         }
     }
 
-    /// The region with a place in the code: where its code begins, and its state.
-    pub fn at_code(&self, at: u64) -> Option<(u64, Vec<u8>)> {
+    /// The region with a place in the code: where its code begins, its guest address, and its state.
+    pub fn at_code(&self, at: u64) -> Option<(u64, u64, Vec<u8>)> {
         let m = self.mapped.as_ref()?;
         let offset = at.checked_sub(m.code).filter(|o| *o < m.head.code_len as u64)? as u32;
         let has = |u: &Unit| u.code <= offset && offset - u.code < u.code_len;
@@ -134,7 +135,7 @@ impl Library {
         let mut file = m.file.lock();
         file.seek(SeekFrom::Start(m.head.states() as u64 + u.state as u64)).ok()?;
         file.read_exact(&mut state).ok()?;
-        Some((m.code + u.code as u64, state))
+        Some((m.code + u.code as u64, self.first + u.entry as u64, state))
     }
 
     /// What is necessary to write the file, without this library.

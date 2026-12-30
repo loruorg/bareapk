@@ -14,11 +14,12 @@ use super::super::cpu::{
 use super::super::decode::decode;
 use super::super::inst::Inst;
 use super::super::interp::{Flow, execute};
+use super::super::notes::{Reader, Writer};
 use super::super::region::{Region, Set};
 use super::Consts;
 use super::asm::{Asm, Cc, RAX, RCX, RDX, RSP, Rm};
 use super::emit::exit::{find_target, take_flags};
-use super::emit::{BIAS, Kind, Place, Runtime as Addresses, exclusive, fixed, home, stack};
+use super::emit::{BIAS, Kind, Runtime as Addresses, exclusive, fixed, home, stack};
 use crate::front::Rare;
 
 /// Kinds of translations of the same code. The second is for threads whose FPCR asks for the default NaN as the only result.
@@ -31,53 +32,45 @@ pub fn kind(cpu: &Cpu) -> usize {
 
 /// What a fault in a region needs to know.
 pub struct Recovery {
-    pub places: Vec<Place>,
-    pub general: [Option<u8>; 32],
-    pub vector: [Option<u8>; 32],
-    /// The registers of the guest that have one of the host.
-    pub held: Set,
-    /// Those of them that are at the place that they have in all regions. Memory never has their value.
-    pub settled: u32,
+    /// See [`Hosts`] and [`notes`](super::super::notes). The first number of a place is the kind of the flags, or 3 when
+    /// memory has them. The second one has the registers of the guest whose values are only in the host.
+    pub notes: Box<[u8]>,
     /// Instructions that the code gives to the interpreter by their address.
     pub _helped: Box<[Inst]>,
 }
 
-impl Recovery {
-    /// What [`from_words`](Self::from_words) needs.
-    pub fn to_words(&self, out: &mut Vec<u32>) {
-        let hosts = |all: &[Option<u8>; 32]| all.map(|h| h.unwrap_or(NONE)).as_chunks::<4>().0.to_vec();
-        for four in [hosts(&self.general), hosts(&self.vector)].concat() {
-            out.push(u32::from_le_bytes(four));
-        }
-        out.extend([self.held.0, self.held.1, self.settled, self.places.len() as u32]);
-        for p in &self.places {
-            let flags = p.flags.map_or(3, |k| k as u32);
-            out.extend([p.at, p.index | flags << 30]);
-        }
-    }
-
-    pub fn from_words(words: &mut impl Iterator<Item = u32>) -> Option<Recovery> {
-        let mut hosts = || -> Option<[Option<u8>; 32]> {
-            let mut all = [None; 32];
-            for four in all.as_chunks_mut::<4>().0 {
-                *four = words.next()?.to_le_bytes().map(|h| (h < 16).then_some(h));
-            }
-            Some(all)
-        };
-        let (general, vector) = (hosts()?, hosts()?);
-        let (held, settled, count) = (Set(words.next()?, words.next()?), words.next()?, words.next()?);
-        let mut places = vec![];
-        for _ in 0..count {
-            let (at, index) = (words.next()?, words.next()?);
-            let flags = [Some(Kind::Sub), Some(Kind::Add), Some(Kind::Fp), None][(index >> 30) as usize];
-            places.push(Place { at, index: index & 0x3fff_ffff, flags });
-        }
-        Some(Recovery { places, general, vector, held, settled, _helped: Box::default() })
-    }
+/// The registers of the host that a region uses for those of the guest.
+pub struct Hosts {
+    pub general: [Option<u8>; 32],
+    pub vector: [Option<u8>; 32],
+    /// The registers of the guest that are at the place that they have in all regions. Memory never has their value.
+    pub settled: u32,
 }
 
-/// In the place of the number of a register of the host.
-const NONE: u8 = 255;
+impl Hosts {
+    /// The first part of the notes.
+    pub fn write(&self, to: &mut Writer) {
+        for all in [&self.general, &self.vector] {
+            to.number(all.iter().flatten().count() as u64);
+            for (guest, host) in all.iter().enumerate().filter_map(|(g, h)| Some((g, (*h)?))) {
+                to.number((guest as u64) << 4 | host as u64);
+            }
+        }
+        to.number(self.settled as u64);
+    }
+
+    fn read(from: &mut Reader<'_>) -> Option<Hosts> {
+        let mut all = [[None; 32]; 2];
+        for one in &mut all {
+            for _ in 0..from.number()? {
+                let pair = from.number()?;
+                *one.get_mut((pair >> 4) as usize)? = Some(pair as u8 & 15);
+            }
+        }
+        let [general, vector] = all;
+        Some(Hosts { general, vector, settled: from.number()?.try_into().ok()? })
+    }
+}
 
 /// Things at the start of each piece of code memory.
 pub struct Runtime {
@@ -320,15 +313,15 @@ pub fn fault_in_helper(cpu: &mut Cpu) {
     cpu.nzcv = from_host(cpu.host_flags);
 }
 
-/// Puts the registers of the guest back into the state after a fault at `at` in the code of a region.
-pub fn recover(context: &mut Context<'_>, i: &Recovery, region: &Region, at: u32, cpu: &mut Cpu) -> bool {
-    // Code for rare cases lies behind the rest, so the places are in order in each of both parts.
-    let place = i.places.iter().filter(|p| p.at <= at).max_by_key(|p| p.at);
-    let Some(&Place { index, flags, .. }) = place else { return false };
-    cpu.pc = region.pcs[index as usize];
+/// Puts the registers of the guest back into the state after a fault at `at` in the code of the region that begins at `entry`.
+pub fn recover(context: &mut Context<'_>, notes: &[u8], entry: u64, at: u32, cpu: &mut Cpu) -> bool {
+    let mut from = Reader(notes);
+    let Some(i) = Hosts::read(&mut from) else { return false };
+    let Some(place) = from.find(entry, at) else { return false };
+    cpu.pc = place.pc;
     let vectors = context.vectors();
-    // The others are in memory still, and those of the host have nothing.
-    let written = region.flow().written[index as usize] & i.held | Set(i.settled, 0);
+    // The others are in memory still.
+    let written = Set(place.set as u32 | i.settled, (place.set >> 32) as u32);
     for r in 0..32 {
         if let Some(h) = i.general[r]
             && written.0 >> r & 1 != 0
@@ -344,7 +337,7 @@ pub fn recover(context: &mut Context<'_>, i: &Recovery, region: &Region, at: u32
             cpu.v[r] = unsafe { vectors.add(h as usize).read_unaligned() };
         }
     }
-    cpu.nzcv = match flags {
+    cpu.nzcv = match [Kind::Sub, Kind::Add, Kind::Fp].into_iter().find(|k| *k as u8 == place.kind) {
         Some(kind) => from_register(context.flags(), kind),
         None => from_host(cpu.host_flags),
     };
