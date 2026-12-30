@@ -36,7 +36,10 @@ fn set(g: &Guest, t: &Thread, source: Result<Arc<dyn Source>, i32>) -> Answer {
 }
 
 fn set_file(g: &Guest, t: &mut Thread) -> Answer {
-    let (fd, start, size) = (t.argument(1) as i32, t.argument(2) as i64, t.argument(3) as i64);
+    let mut all = t.arguments();
+    let (_, fd, start, size) = (all.integer(), all.integer(), all.long(), all.long());
+    let (Ok(fd), Ok(start), Ok(size)) = (fd, start, size) else { return Ok(INVALID_PARAMETER as u64) };
+    let (fd, start, size) = (fd as i32, start as i64, size as i64);
     let file = File::new(t.os(), fd, start, size);
     set(g, t, file.map(|f| Arc::new(f) as Arc<dyn Source>).map_err(|_| IO))
 }
@@ -76,14 +79,15 @@ fn read(g: &Guest, t: &mut Thread) -> Answer {
 }
 
 fn seek(g: &Guest, t: &mut Thread) -> Answer {
-    let how = match t.argument(2) as i32 {
+    let mut all = t.arguments();
+    let (_, time, how) = (all.integer(), all.long(), all.integer());
+    let how = match how.unwrap_or(0) as i32 {
         0 => Seek::Before,
         1 => Seek::After,
         2 => Seek::Closest,
         _ => return Ok(INVALID_PARAMETER as u64),
     };
-    let time = t.argument(1) as i64;
-    with(g, t, (), |r| r.seek(time, how));
+    with(g, t, (), |r| r.seek(time.unwrap_or(0) as i64, how));
     Ok(OK as u64)
 }
 

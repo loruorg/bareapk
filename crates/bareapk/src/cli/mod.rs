@@ -134,6 +134,9 @@ struct Run {
     /// Play no sound.
     #[arg(long)]
     mute: bool,
+    /// Let the app hear the microphone of this computer. Without it the app records silence.
+    #[arg(long)]
+    microphone: bool,
     /// Folder of this computer that the app sees as /sdcard/Computer.
     #[arg(long, value_name = "FOLDER")]
     share: Option<PathBuf>,
@@ -244,7 +247,8 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             (false, Some(url)) => Network::Proxy { url },
             (false, None) => Network::Host,
         })
-        .window(!run.headless);
+        .window(!run.headless)
+        .microphone(run.microphone);
     for split in run.splits {
         app = app.split(split);
     }

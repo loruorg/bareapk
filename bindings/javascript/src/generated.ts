@@ -17,6 +17,8 @@ export interface StartOptions {
   height?: number;
   /** Language tag such as `de-DE`. */
   locale?: string;
+  /** Let the app hear the microphone of this computer. Without it the app records silence. */
+  microphone?: boolean;
   /** Start without a network. */
   offline?: boolean;
   /** Name of the profile. Each profile has its own data. */

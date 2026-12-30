@@ -1,25 +1,23 @@
 //! `libcamera2ndk` of a device without cameras.
 
-use bareapk_native::{Thread, user};
+use bareapk_native::Thread;
 
+use super::misc::manager;
 use super::{Answer, Guest, Library};
 
 /// `ACAMERA_ERROR_INVALID_PARAMETER`: there is no camera with this name.
 const NO_CAMERA: u64 = -10_001i64 as u64;
 
-/// Something to point at for a manager without any state.
-static MANAGER: [u64; 2] = [0; 2];
-/// `ACameraIdList`: the number of names, and where they are.
-static NOBODY: [u64; 2] = [0; 2];
-
-fn list(_: &Guest, t: &mut Thread) -> Answer {
-    let written = user::write(t.argument(1), NOBODY.as_ptr() as u64);
+/// Gives an empty `ACameraIdList`, which has the number of names and the place where they are.
+fn list(g: &Guest, t: &mut Thread) -> Answer {
+    let nobody = manager(g, t)?;
+    let written = t.write_address(t.argument(1), nobody);
     Ok(if written.is_ok() { 0 } else { NO_CAMERA })
 }
 
 pub(super) fn register(library: Library) -> Library {
     library.functions(&[
-        ("ACameraManager_create", |_, _| Ok(MANAGER.as_ptr() as u64)),
+        ("ACameraManager_create", manager),
         ("ACameraManager_delete", |_, _| Ok(0)),
         ("ACameraManager_getCameraIdList", list),
         ("ACameraManager_deleteCameraIdList", |_, _| Ok(0)),

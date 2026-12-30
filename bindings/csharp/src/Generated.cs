@@ -38,6 +38,10 @@ public sealed record StartOptions
     [JsonPropertyName("locale")]
     public string? Locale { get; init; }
 
+    /// <summary>Let the app hear the microphone of this computer. Without it the app records silence.</summary>
+    [JsonPropertyName("microphone")]
+    public bool? Microphone { get; init; }
+
     /// <summary>Start without a network.</summary>
     [JsonPropertyName("offline")]
     public bool? Offline { get; init; }

@@ -9,7 +9,7 @@ use bareapk_media::pcm::Sample;
 use bareapk_native::{Thread, user};
 use parking_lot::Mutex;
 
-use super::{Answer, Busy, Function, Guest, Library, mixer, places, silence};
+use super::{Answer, Busy, Function, Guest, Library, long, mixer, places, silence};
 use crate::natives::media::microphone::Microphone;
 use crate::natives::media::{new_number, stream_for, system};
 
@@ -37,40 +37,40 @@ mod state {
 }
 
 const RESULTS: [(i32, &str); 18] = [
-    (0, "AAUDIO_OK\0"),
-    (-899, "AAUDIO_ERROR_DISCONNECTED\0"),
-    (-898, "AAUDIO_ERROR_ILLEGAL_ARGUMENT\0"),
-    (-896, "AAUDIO_ERROR_INTERNAL\0"),
-    (-895, "AAUDIO_ERROR_INVALID_STATE\0"),
-    (-892, "AAUDIO_ERROR_INVALID_HANDLE\0"),
-    (-890, "AAUDIO_ERROR_UNIMPLEMENTED\0"),
-    (-889, "AAUDIO_ERROR_UNAVAILABLE\0"),
-    (-888, "AAUDIO_ERROR_NO_FREE_HANDLES\0"),
-    (-887, "AAUDIO_ERROR_NO_MEMORY\0"),
-    (-886, "AAUDIO_ERROR_NULL\0"),
-    (-885, "AAUDIO_ERROR_TIMEOUT\0"),
-    (-884, "AAUDIO_ERROR_WOULD_BLOCK\0"),
-    (-883, "AAUDIO_ERROR_INVALID_FORMAT\0"),
-    (-882, "AAUDIO_ERROR_OUT_OF_RANGE\0"),
-    (-881, "AAUDIO_ERROR_NO_SERVICE\0"),
-    (-880, "AAUDIO_ERROR_INVALID_RATE\0"),
-    (i32::MIN, "Unrecognized AAudio error\0"),
+    (0, "AAUDIO_OK"),
+    (-899, "AAUDIO_ERROR_DISCONNECTED"),
+    (-898, "AAUDIO_ERROR_ILLEGAL_ARGUMENT"),
+    (-896, "AAUDIO_ERROR_INTERNAL"),
+    (-895, "AAUDIO_ERROR_INVALID_STATE"),
+    (-892, "AAUDIO_ERROR_INVALID_HANDLE"),
+    (-890, "AAUDIO_ERROR_UNIMPLEMENTED"),
+    (-889, "AAUDIO_ERROR_UNAVAILABLE"),
+    (-888, "AAUDIO_ERROR_NO_FREE_HANDLES"),
+    (-887, "AAUDIO_ERROR_NO_MEMORY"),
+    (-886, "AAUDIO_ERROR_NULL"),
+    (-885, "AAUDIO_ERROR_TIMEOUT"),
+    (-884, "AAUDIO_ERROR_WOULD_BLOCK"),
+    (-883, "AAUDIO_ERROR_INVALID_FORMAT"),
+    (-882, "AAUDIO_ERROR_OUT_OF_RANGE"),
+    (-881, "AAUDIO_ERROR_NO_SERVICE"),
+    (-880, "AAUDIO_ERROR_INVALID_RATE"),
+    (i32::MIN, "Unrecognized AAudio error"),
 ];
 const STATES: [&str; 14] = [
-    "AAUDIO_STREAM_STATE_UNINITIALIZED\0",
-    "AAUDIO_STREAM_STATE_UNKNOWN\0",
-    "AAUDIO_STREAM_STATE_OPEN\0",
-    "AAUDIO_STREAM_STATE_STARTING\0",
-    "AAUDIO_STREAM_STATE_STARTED\0",
-    "AAUDIO_STREAM_STATE_PAUSING\0",
-    "AAUDIO_STREAM_STATE_PAUSED\0",
-    "AAUDIO_STREAM_STATE_FLUSHING\0",
-    "AAUDIO_STREAM_STATE_FLUSHED\0",
-    "AAUDIO_STREAM_STATE_STOPPING\0",
-    "AAUDIO_STREAM_STATE_STOPPED\0",
-    "AAUDIO_STREAM_STATE_CLOSING\0",
-    "AAUDIO_STREAM_STATE_CLOSED\0",
-    "AAUDIO_STREAM_STATE_DISCONNECTED\0",
+    "AAUDIO_STREAM_STATE_UNINITIALIZED",
+    "AAUDIO_STREAM_STATE_UNKNOWN",
+    "AAUDIO_STREAM_STATE_OPEN",
+    "AAUDIO_STREAM_STATE_STARTING",
+    "AAUDIO_STREAM_STATE_STARTED",
+    "AAUDIO_STREAM_STATE_PAUSING",
+    "AAUDIO_STREAM_STATE_PAUSED",
+    "AAUDIO_STREAM_STATE_FLUSHING",
+    "AAUDIO_STREAM_STATE_FLUSHED",
+    "AAUDIO_STREAM_STATE_STOPPING",
+    "AAUDIO_STREAM_STATE_STOPPED",
+    "AAUDIO_STREAM_STATE_CLOSING",
+    "AAUDIO_STREAM_STATE_CLOSED",
+    "AAUDIO_STREAM_STATE_DISCONNECTED",
 ];
 
 /// What an app chooses for a stream, and asks from it later.
@@ -223,6 +223,7 @@ impl Stream {
             n => n as usize,
         };
         let mut buffer = silence(frames * self.frame, self.sample);
+        let Ok(place) = t.lend(buffer.clone()) else { return };
         let mut rest = std::mem::take(&mut self.state.lock().rest);
         while self.is_running(run) {
             match &self.end {
@@ -234,19 +235,20 @@ impl Stream {
                 }
                 End::Out(_) => (),
                 End::In(microphone) => {
-                    let read = microphone.read(frames, None, |_| ());
-                    self.done.fetch_add(read as u64, Ordering::Relaxed);
-                    if read < frames {
+                    buffer = microphone.read(frames, None, |_| ());
+                    self.done.fetch_add((buffer.len() / self.frame) as u64, Ordering::Relaxed);
+                    if buffer.len() < frames * self.frame {
                         return;
                     }
-                    // The app may have written into it.
-                    buffer = silence(buffer.len(), self.sample);
                 }
             }
-            let arguments = [name, word, buffer.as_mut_ptr() as u64, frames as u64];
-            match self.busy.call(t, function, &arguments) {
+            // The app writes into this memory, or reads from it.
+            if user::write_bytes(place.address(), &buffer).is_err() {
+                return;
+            }
+            match self.busy.call(t, function, &[name, word, place.address(), frames as u64]) {
                 None => return,
-                Some(0) => (),
+                Some(answer) if answer as i32 == 0 => (),
                 Some(_) => {
                     if self.is_running(run) {
                         self.stop();
@@ -255,7 +257,8 @@ impl Stream {
                 }
             }
             if matches!(self.end, End::Out(_)) {
-                rest.extend_from_slice(&buffer);
+                let Ok(made) = place.read() else { return };
+                rest = made;
             }
         }
         self.state.lock().rest = rest;
@@ -340,10 +343,10 @@ fn build(g: &Guest, Builder { mut values, callback }: Builder) -> Result<Stream,
     if values.get(Session) == 0 {
         *values.at(Session) = new_number(&vm);
     }
+    let format = self::Format { rate: rate as u32, places, sample };
     let end = if input {
-        End::In(Microphone::new(rate as u32, capacity))
+        End::In(Microphone::new(&vm, format, capacity).ok_or(INTERNAL)?)
     } else {
-        let format = self::Format { rate: rate as u32, places, sample };
         let group = stream_for(usage) as usize;
         let track =
             mixer(g).ok_or(INTERNAL)?.stream(Options { format, frames: capacity, group, listener: None });
@@ -463,7 +466,7 @@ fn close(g: &Guest, stream: &Arc<Stream>, t: &mut Thread) -> i64 {
 }
 
 fn wait_for_change(_: &Guest, stream: &Arc<Stream>, t: &mut Thread) -> i64 {
-    let (old, out, wait) = (t.argument(1) as i32, t.argument(2), t.argument(3) as i64);
+    let (old, out, wait) = (t.argument(1) as i32, t.argument(2), long(t, 3) as i64);
     let end = Instant::now().checked_add(Duration::from_nanos(wait.max(0) as u64));
     loop {
         let now = stream.now();
@@ -480,7 +483,7 @@ fn wait_for_change(_: &Guest, stream: &Arc<Stream>, t: &mut Thread) -> i64 {
 
 /// Reads or writes frames, and returns their number.
 fn transfer(stream: &Stream, t: &Thread, input: bool) -> i64 {
-    let (at, frames, wait) = (t.argument(1), t.argument(2) as i32, t.argument(3) as i64);
+    let (at, frames, wait) = (t.argument(1), t.argument(2) as i32, long(t, 3) as i64);
     if at == 0 {
         return NULL.into();
     }
@@ -498,11 +501,11 @@ fn transfer(stream: &Stream, t: &Thread, input: bool) -> i64 {
             Err(_) => return ILLEGAL_ARGUMENT.into(),
         },
         End::In(microphone) if input => {
-            let read = microphone.read(frames as usize, wait, |_| ());
-            if user::write_bytes(at, &silence(read * stream.frame, stream.sample)).is_err() {
+            let bytes = microphone.read(frames as usize, wait, |_| ());
+            if user::write_bytes(at, &bytes).is_err() {
                 return ILLEGAL_ARGUMENT.into();
             }
-            read
+            bytes.len() / stream.frame
         }
         _ => return INVALID_STATE.into(),
     };
@@ -578,13 +581,13 @@ const ACTIONS: [(&str, Action); 21] = [
 
 const FUNCTIONS: [(&str, Function); 10] = [
     ("AAudio_createStreamBuilder", new_builder),
-    ("AAudio_convertResultToText", |_, t| {
+    ("AAudio_convertResultToText", |g, t| {
         let code = t.argument(0) as i32;
         let found = RESULTS.iter().find(|r| r.0 == code).unwrap_or(&RESULTS[RESULTS.len() - 1]);
-        Ok(found.1.as_ptr() as u64)
+        Ok(g.constant(t, found.1))
     }),
-    ("AAudio_convertStreamStateToText", |_, t| {
-        Ok(STATES.get(t.argument(0) as usize).unwrap_or(&STATES[1]).as_ptr() as u64)
+    ("AAudio_convertStreamStateToText", |g, t| {
+        Ok(g.constant(t, STATES.get(t.argument(0) as usize).unwrap_or(&STATES[1])))
     }),
     // Sound goes through the mixer, never through memory that the app shares with the loudspeaker.
     ("AAudio_getMMapPolicy", |_, _| Ok(1)),
