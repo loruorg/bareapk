@@ -173,7 +173,7 @@ impl Threads {
         for thread in self.all() {
             // SAFETY: a thread goes through the door before its `Env` goes away, and the door is closed.
             if let Some(env) = unsafe { thread.env.load(Acquire).as_ref() } {
-                env.poll.fetch_and(!POLL_STOP, SeqCst);
+                env.let_go();
             }
         }
         drop(guard);
@@ -277,7 +277,7 @@ impl Vm {
         }
         for e in all.iter().filter_map(|t| env(t)) {
             let _guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
-            e.poll.fetch_and(!POLL_STOP, SeqCst);
+            e.let_go();
         }
         self.threads.resume.notify_all();
         out
@@ -327,8 +327,7 @@ impl Drop for Stopped<'_> {
     fn drop(&mut self) {
         let guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
         for env in &self.others {
-            env.ask(POLL_CLEAR);
-            env.poll.fetch_and(!POLL_STOP, SeqCst);
+            env.let_go();
         }
         drop(guard);
         self.threads.resume.notify_all();
@@ -363,6 +362,13 @@ impl Drop for Return<'_> {
 }
 
 impl Env {
+    /// Ends the wish that this thread stops. The other wish makes it look at its stack and set the limit of the stack again,
+    /// which [`ask`](Self::ask) has moved.
+    fn let_go(&self) {
+        self.ask(POLL_CLEAR);
+        self.poll.fetch_and(!POLL_STOP, SeqCst);
+    }
+
     /// The number of this thread, from 1.
     pub(crate) fn tid(&self) -> u32 {
         self.shared.id

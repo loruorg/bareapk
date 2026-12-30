@@ -8,17 +8,17 @@ use bareapk::{App, LogLevel, MemoryPart, MemoryReport, Runtime};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// The most that a small app may have after its rest, in MB.
+/// A name, the most that a small app may have after its rest in MB, and where the report says it.
+type Limit = (&'static str, f64, fn(&MemoryPart) -> u64);
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
-const LIMITS: [(&str, f64, fn(&MemoryPart) -> u64); 2] =
-    [("changed", 14.0, |p| p.dirty), ("resident", 22.0, |p| p.resident)];
+const LIMITS: [Limit; 2] = [("changed", 14.0, |p| p.dirty), ("resident", 22.0, |p| p.resident)];
 /// Windows has one limit for the memory that all processes may use, also when they do not touch it.
 #[cfg(windows)]
-const LIMITS: [(&str, f64, fn(&MemoryPart) -> u64); 2] =
-    [("promised", 60.0, |p| p.promised), ("resident", 22.0, |p| p.resident)];
+const LIMITS: [Limit; 2] = [("promised", 60.0, |p| p.promised), ("resident", 22.0, |p| p.resident)];
 /// The system decides what it counts as resident.
 #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
-const LIMITS: [(&str, f64, fn(&MemoryPart) -> u64); 1] = [("changed", 30.0, |p| p.dirty)];
+const LIMITS: [Limit; 1] = [("changed", 30.0, |p| p.dirty)];
 
 fn rested(app: &App) -> MemoryReport {
     let before = app.memory().unwrap().rests;
@@ -48,7 +48,12 @@ fn an_app_rests_and_goes_on() {
         .with_image(image)
         .with_program(env!("CARGO_BIN_EXE_bareapk"));
     let app = runtime.app(apk).screen(720, 1280, 320).start().unwrap();
-    app.wait_for("id=press", PATIENCE).unwrap();
+    let start = Instant::now();
+    // An app that has just started answers with an error.
+    while app.wait_for("id=press", Duration::from_secs(1)).is_err() {
+        assert!(start.elapsed() < PATIENCE, "the app shows no button");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     app.wait_for_idle(Duration::from_millis(300), PATIENCE).unwrap();
     let before = app.screenshot().unwrap();
 

@@ -93,9 +93,9 @@ impl std::ops::Deref for Sound {
     }
 }
 
-/// True while the app plays a sound.
+/// True while the app plays something, or waits for the first part of it.
 pub(crate) fn is_playing(vm: &Vm) -> bool {
-    vm.known_extension::<Sound>().is_some_and(|sound| sound.is_active())
+    vm.known_extension::<Sound>().is_some_and(|sound| sound.is_active()) || player::is_at_work(vm)
 }
 
 impl AsRef<Mixer> for Sound {

@@ -88,6 +88,17 @@ struct Media {
     inner: Mutex<Inner>,
 }
 
+/// The players of a session.
+#[derive(Default)]
+struct Players(Mutex<Vec<Weak<Media>>>);
+
+/// True while a player plays, or gets ready for it.
+pub(super) fn is_at_work(vm: &Vm) -> bool {
+    let Some(players) = vm.known_extension::<Players>() else { return false };
+    let players: Vec<_> = players.0.lock().iter().filter_map(Weak::upgrade).collect();
+    players.iter().any(|p| matches!(p.inner.lock().state, State::Preparing | State::Started))
+}
+
 fn media(env: &Env, this: Ref) -> Result<Arc<Media>, Thrown> {
     let raw = env.field::<i64>(this, CONTEXT)?;
     let peer = Peer::<Arc<Media>>::from_raw(env, raw);
@@ -311,6 +322,12 @@ fn set_up(env: &Env, this: Ref, weak: Ref, _source: Ref, session: i32) -> Result
         listener: Listener::new(env, CLASS, weak),
         inner: Mutex::new(inner),
     });
+    {
+        let players = env.vm().extension::<Players>();
+        let mut players = players.0.lock();
+        players.retain(|p| p.strong_count() > 0);
+        players.push(Arc::downgrade(&media));
+    }
     env.set_field(this, CONTEXT, Peer::new(env, media).raw())
 }
 
