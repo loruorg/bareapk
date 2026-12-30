@@ -114,8 +114,23 @@ tables of an app are unpacked once into the profile and mapped from there. The p
 `bareapk_mem::Rest` does work when something was not used for a while. When an app shows at most 6 pictures in 2 seconds, a
 session collects garbage, empties its caches, packs its pictures and takes the pages of files out of its memory
 (`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. An app with a cursor that blinks rests
-again after 4, 8 and then each 16 seconds. While the app plays sound there is no collection, because apps forget to keep
-their players. An app that never stops takes the pages of files out of its memory every 3 seconds.
+again after 4, 16 and at last every 32 seconds. While the app plays sound there is no collection, because apps forget to keep
+their players. An app that never stops takes the pages of files out of its memory after 3, 12 and then
+every 48 seconds.
+
+At the end of a rest the runtime sleeps on Linux (`Vm::sleep`). All threads stand still outside of managed code, as for a
+collection. Then the changed pages of class data and of the Java heap are packed, and the parts are closed
+(`bareapk_mem::Cold`). The world stays stopped, so the first thread that wants to run managed code brings all pages back before
+it goes on. The runtime does not fall asleep while a thread or the compiler works. Two rules make it safe:
+
+- Code in `Env::blocking` does not use memory of the runtime. If it does, the fault brings the pages back, and the test
+  `drowsy` fails.
+- The system can write to a buffer at any time without a fault. So whoever gives the address of an array away calls
+  `Env::lend`, and the pages of such arrays stay as they are.
+
+A session that is paused is packed after a second, too.
+
+A window that rests has no pixels when they do not pack well. Its display list draws them again (`Sheet`).
 
 `bareapk memory APP.apk --code` prints what the memory of an app is used for.
 

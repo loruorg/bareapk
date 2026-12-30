@@ -15,7 +15,7 @@ use crate::geom::{IRect, Rect};
 /// Rows of one band.
 pub const BAND: i32 = 32;
 
-/// Less work than this is done faster by one thread alone.
+/// Less work than this is done faster by one thread alone. Each further thread needs as much.
 const ALONE: u64 = 48 * 1024;
 
 /// Memory with pixels that a scene is drawn on.
@@ -55,7 +55,8 @@ pub(crate) fn render(scene: &Scene, target: Target<'_>, damage: &[IRect], pool: 
             }
         });
     };
-    if pool.width() == 1 || rows <= band as usize || scene.work() < ALONE {
+    let helpers = usize::try_from(scene.work() / ALONE).unwrap_or(usize::MAX);
+    if pool.width() == 1 || rows <= band as usize || helpers == 0 {
         for (i, part) in
             bytes.chunks_mut(stride * band as usize).take(rows.div_ceil(band as usize)).enumerate()
         {
@@ -68,7 +69,7 @@ pub(crate) fn render(scene: &Scene, target: Target<'_>, damage: &[IRect], pool: 
         .take(rows.div_ceil(band as usize))
         .map(parking_lot::Mutex::new)
         .collect();
-    pool.run(bands.len(), &|i| draw(&mut bands[i].lock(), area.top + i as i32 * band));
+    pool.run_with(helpers, bands.len(), &|i| draw(&mut bands[i].lock(), area.top + i as i32 * band));
 }
 
 thread_local! {

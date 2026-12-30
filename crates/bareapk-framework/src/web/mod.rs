@@ -104,7 +104,7 @@ impl Web {
         };
         let vm = env.vm();
         let host = Host::new(options, Arc::new(Jar::open(Some(folder.join("cookies.json")))));
-        let ports = ports::Ports::new(vm);
+        let ports = ports::Ports::new(vm.os());
         host.set_loopback(ports.clone());
         let (texts, platform) = (crate::natives::text::shared(env), OnceLock::new());
         let engines = Engines::new(host.clone(), move || {

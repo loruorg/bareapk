@@ -50,7 +50,7 @@ impl Bits {
         let len = BITS_BYTES.next_multiple_of(sys::PAGE);
         let p = sys::reserve(len)?;
         // SAFETY: the range was reserved in the line above.
-        unsafe { sys::commit(p, len)? };
+        unsafe { sys::commit_late(p, len)? };
         Ok(Bits(p.cast(), len))
     }
 
