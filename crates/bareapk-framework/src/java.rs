@@ -1,7 +1,7 @@
 //! Short ways to make and read common Java objects.
 
 use bareapk_os::Errno;
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, JavaType, Ref, Thrown};
 
 /// `android.system.ErrnoException`, which names a system call and its error.
 pub(crate) fn errno_exception(env: &Env, call: &str, error: Errno) -> Thrown {
@@ -28,6 +28,18 @@ pub(crate) fn text_field(env: &Env, object: Ref, name: &str) -> Result<Option<St
 pub(crate) fn set_text(env: &Env, object: Ref, name: &str, value: Option<&str>) -> Result<(), Thrown> {
     let value = text(env, value)?;
     env.set_field(object, name, value)
+}
+
+/// Sets a field that some versions of the platform do not have.
+pub(crate) fn set_known<T: JavaType>(env: &Env, object: Ref, name: &str, value: T) -> Result<(), Thrown> {
+    let mut class = Some(env.class_of(object));
+    while let Some(c) = class {
+        if c.declared_fields().iter().any(|f| f.name() == name) {
+            return env.set_field(object, name, value);
+        }
+        class = c.superclass();
+    }
+    Ok(())
 }
 
 /// A `java.util.ArrayList` of objects that `each` makes.

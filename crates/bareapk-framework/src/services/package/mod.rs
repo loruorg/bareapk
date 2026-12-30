@@ -15,6 +15,7 @@ use crate::java;
 use crate::session::Session;
 use info::get;
 use intents::Intents;
+pub(crate) use intents::matches;
 
 const GRANTED: i32 = 0;
 const DENIED: i32 = -1;

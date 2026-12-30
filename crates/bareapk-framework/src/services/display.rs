@@ -30,7 +30,7 @@ pub(crate) fn info(env: &Env, session: &Session) -> Result<Ref, Thrown> {
     int("type", TYPE_INTERNAL)?;
     int("flags", FLAGS)?;
     int("state", STATE_ON)?;
-    env.ignore(int("committedState", STATE_ON));
+    java::set_known(env, out, "committedState", STATE_ON)?;
     java::set_text(env, out, "name", Some("Built-in Screen"))?;
     java::set_text(env, out, "uniqueId", Some("local:0"))?;
     for name in ["appWidth", "logicalWidth"] {
@@ -52,7 +52,7 @@ pub(crate) fn info(env: &Env, session: &Session) -> Result<Ref, Thrown> {
     int("modeId", 1)?;
     int("defaultModeId", 1)?;
     let rate = state.display.refresh_rate;
-    env.ignore(float("renderFrameRate", rate));
+    java::set_known(env, out, "renderFrameRate", rate)?;
     let (native_width, native_height) = (state.display.width as i32, state.display.height as i32);
     let mode = java::array(env, "android/view/Display$Mode", [()], |()| {
         env.new_object("android/view/Display$Mode", "(IIIF)V", (1, native_width, native_height, rate))

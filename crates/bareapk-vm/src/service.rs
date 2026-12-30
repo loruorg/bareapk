@@ -16,7 +16,7 @@ struct Bound<T> {
     code: Code<T>,
 }
 
-/// Functions that can serve a method: `Fn(&T, &Env, A, B, ...) -> R` with up to 14 arguments.
+/// Functions that can serve a method: `Fn(&T, &Env, A, B, ...) -> R` with up to 16 arguments.
 pub trait ServiceFn<T, Types> {
     #[doc(hidden)]
     fn letters() -> (u8, Vec<u8>);
@@ -57,6 +57,8 @@ service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8 K 9 L 10);
 service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8 K 9 L 10 M 11);
 service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8 K 9 L 10 M 11 N 12);
 service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8 K 9 L 10 M 11 N 12 O 13);
+service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8 K 9 L 10 M 11 N 12 O 13 P 14);
+service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8 K 9 L 10 M 11 N 12 O 13 P 14 Q 15);
 
 /// Builds an object that implements interfaces with a Rust value behind it.
 ///

@@ -18,8 +18,6 @@ const SUCCESS: i32 = 0;
 const TASK: i32 = 1;
 
 struct Tasks {
-    session: Arc<Session>,
-    stack: Arc<Stack>,
     controller: bareapk_vm::Global,
 }
 
@@ -37,39 +35,7 @@ impl Tasks {
         result_who: Option<String>,
         request_code: i32,
     ) -> Result<i32, Thrown> {
-        self.start_one(env, intent, mime, StartOptions { result_to, result_who, request_code })
-    }
-
-    fn start_one(
-        &self,
-        env: &Env,
-        intent: Ref,
-        mime: Option<String>,
-        options: StartOptions,
-    ) -> Result<i32, Thrown> {
-        let packages = crate::services::find(env, "package")?;
-        let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
-        let mime = java::text(env, mime.as_deref())?;
-        let found: Ref =
-            env.call(packages, "resolveIntent", text, (intent, mime, info::get::META_DATA, 0))?;
-        if !found.is_null() {
-            let activity: Ref = env.field(found, "activityInfo")?;
-            return self.stack.start(env, intent, activity, options);
-        }
-        // No other app is there. An address goes to the host, which has a browser and other programs.
-        let action = java::text_field(env, intent, "mAction")?;
-        let data: Ref = env.field(intent, "mData")?;
-        let shows =
-            matches!(action.as_deref(), Some("android.intent.action.VIEW" | "android.intent.action.SENDTO"));
-        if shows && !data.is_null() {
-            let url: Ref = env.call(data, "toString", "()Ljava/lang/String;", ())?;
-            let url = env.string(url)?;
-            if ["http:", "https:", "mailto:"].iter().any(|scheme| url.starts_with(scheme)) {
-                open_url(&self.session, url);
-                return Ok(SUCCESS);
-            }
-        }
-        Ok(NOT_RESOLVED)
+        open(env, intent, mime, StartOptions { result_to, result_who, request_code })
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -85,12 +51,7 @@ impl Tasks {
     ) -> Result<i32, Thrown> {
         let mut result = SUCCESS;
         for intent in env.elements::<Ref>(intents)?.iter() {
-            result = self.start_one(
-                env,
-                intent,
-                None,
-                StartOptions { result_to, result_who: None, request_code: -1 },
-            )?;
+            result = open(env, intent, None, StartOptions { result_to, result_who: None, request_code: -1 })?;
         }
         Ok(result)
     }
@@ -109,11 +70,41 @@ impl Tasks {
     }
 }
 
+/// Starts an activity of the app, or lets the host open an address. Gives a result of `startActivity`.
+pub(crate) fn open(
+    env: &Env,
+    intent: Ref,
+    mime: Option<String>,
+    options: StartOptions,
+) -> Result<i32, Thrown> {
+    let packages = crate::services::find(env, "package")?;
+    let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
+    let mime = java::text(env, mime.as_deref())?;
+    let found: Ref = env.call(packages, "resolveIntent", text, (intent, mime, info::get::META_DATA, 0))?;
+    if !found.is_null() {
+        let activity: Ref = env.field(found, "activityInfo")?;
+        return stack(env).start(env, intent, activity, options);
+    }
+    // No other app is there. An address goes to the host, which has a browser and other programs.
+    let action = java::text_field(env, intent, "mAction")?;
+    let data: Ref = env.field(intent, "mData")?;
+    let shows =
+        matches!(action.as_deref(), Some("android.intent.action.VIEW" | "android.intent.action.SENDTO"));
+    if shows && !data.is_null() {
+        let url: Ref = env.call(data, "toString", "()Ljava/lang/String;", ())?;
+        let url = env.string(url)?;
+        if ["http:", "https:", "mailto:"].iter().any(|scheme| url.starts_with(scheme)) {
+            open_url(&crate::session::session(env), url);
+            return Ok(SUCCESS);
+        }
+    }
+    Ok(NOT_RESOLVED)
+}
+
 pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let controller = make_controller(env, context.session)?;
-    let stack = stack(env);
-    stack.set_controller(env, controller);
-    let value = Tasks { session: context.session.clone(), stack, controller: env.global(controller) };
+    stack(env).set_controller(env, controller);
+    let value = Tasks { controller: env.global(controller) };
     Service::new(context.class, "android/os/Binder", &[context.interface], value)
         .method("startActivity", Tasks::start)
         .method("startActivityAsUser", Tasks::start)

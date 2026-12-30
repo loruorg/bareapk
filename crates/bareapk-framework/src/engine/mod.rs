@@ -1,6 +1,7 @@
 //! Answers the requests of a controller.
 
 mod input;
+mod intents;
 mod picture;
 mod views;
 
@@ -17,7 +18,8 @@ use bareapk_vm::{Env, Thrown, Vm};
 use crate::launch::{self, Started};
 use crate::natives::os::looper;
 use crate::screen;
-use crate::services::{activity, clipboard};
+use crate::services::activity::{self, broadcasts};
+use crate::services::clipboard;
 use crate::session::Session;
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
@@ -136,6 +138,13 @@ impl Engine for Runtime {
                 self.session
                     .device
                     .change(|s| (s.battery_percent, s.charging) = (percent.min(100), charging));
+                if broadcasts::exist(&self.vm) {
+                    self.on_main(|env| broadcasts::broadcasts(env).battery_changed(env))?;
+                }
+                Reply::Done
+            }
+            Request::Send(intent) => {
+                self.send(intent)?;
                 Reply::Done
             }
             Request::GetClipboard => {
