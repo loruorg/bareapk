@@ -161,6 +161,13 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
             let class = class.replace('.', "/");
             SCREENS.iter().find(|s| s.class == class)
         }
+        Some((package, class)) if package == settings::OF_PHONES => {
+            // The page is lost with the name of the class, so the intent gets its action.
+            let action = env.new_string(settings::action_of(&class))?;
+            let types = "(Ljava/lang/String;)Landroid/content/Intent;";
+            env.call::<Ref>(intent, "setAction", types, (action,))?;
+            Some(&SCREENS[2])
+        }
         Some(_) => None,
         None => {
             if java::text_field(env, intent, "mPackage")?

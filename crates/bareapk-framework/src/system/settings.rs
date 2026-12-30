@@ -30,6 +30,22 @@ pub(super) fn has(action: &str) -> bool {
     action.starts_with(PREFIX) || OTHERS.contains(&action)
 }
 
+/// The package that has the settings on a phone.
+pub(super) const OF_PHONES: &str = "com.android.settings";
+
+/// The action for a page that an app names by its class, such as `Settings$AccessibilitySettingsActivity`.
+pub(super) fn action_of(class: &str) -> &'static str {
+    match class.rsplit(['.', '$']).next().unwrap_or_default() {
+        "AccessibilitySettingsActivity" => "android.settings.ACCESSIBILITY_SETTINGS",
+        "NotificationAccessSettingsActivity" => "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS",
+        "DeviceAdminSettings" | "DeviceAdminSettingsActivity" | "DeviceAdminAdd" => {
+            "android.app.action.ADD_DEVICE_ADMIN"
+        }
+        "HighPowerApplicationsActivity" => "android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS",
+        _ => "android.settings.SETTINGS",
+    }
+}
+
 /// `android.settings.WIFI_SETTINGS` as `Wifi settings`.
 fn title(action: &str) -> String {
     let words = action.rsplit('.').next().unwrap_or_default().replace('_', " ").to_lowercase();
@@ -131,6 +147,8 @@ mod tests {
         assert!(has("android.settings.WIFI_SETTINGS") && !has("android.intent.action.DIAL"));
         assert_eq!(title("android.settings.WIFI_SETTINGS"), "Wifi settings");
         assert!(is_about_app("android.settings.APPLICATION_DETAILS_SETTINGS"));
+        let page = action_of("com.android.settings.Settings$NotificationAccessSettingsActivity");
+        assert_eq!(Kind::of_page(page), Some(Kind::Notifications));
         assert!(is_about_battery("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"));
         assert_eq!(line(&("android.permission.READ_SMS".into(), true)), "\u{2611} read sms");
     }
