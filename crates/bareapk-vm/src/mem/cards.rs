@@ -24,7 +24,7 @@ unsafe impl Sync for Cards {}
 
 impl Cards {
     pub fn new(space: &Space) -> std::io::Result<Cards> {
-        space.commit(CARDS_START, (HEAP_LIMIT >> CARD_SHIFT).next_multiple_of(sys::PAGE as u32))?;
+        space.commit_late(CARDS_START, (HEAP_LIMIT >> CARD_SHIFT).next_multiple_of(sys::PAGE as u32))?;
         Ok(Cards(space.at(CARDS_START)))
     }
 

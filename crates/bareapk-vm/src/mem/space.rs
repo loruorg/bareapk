@@ -286,6 +286,12 @@ impl Space {
         unsafe { std::slice::from_raw_parts(self.at(from), (to - from) as usize) }
     }
 
+    /// Start and length of the memory that the runtime writes to, without code and without the memory of guests.
+    pub fn usable_parts(&self) -> Vec<(usize, usize)> {
+        let end = if self.shared { GUESTS_START } else { CODE_START };
+        bareapk_mem::writable_parts(self.at(META_START) as usize, (end - META_START) as usize)
+    }
+
     /// What classes name by number.
     pub fn tables(&self) -> &'static Tables {
         // SAFETY: `new` has made the part usable, and it lives as long as everything that uses it.
@@ -322,6 +328,12 @@ impl Space {
     pub fn natives(&self) -> u32 {
         (self.natives.lock().unwrap_or_else(|e| e.into_inner()).next - NATIVES_START)
             / size_of::<usize>() as u32
+    }
+
+    /// Like [`commit`](Self::commit), for a table of which most pages stay unused.
+    pub fn commit_late(&self, offset: u32, len: u32) -> io::Result<()> {
+        // SAFETY: as in `commit`.
+        unsafe { sys::commit_late(self.at(offset), len as usize) }
     }
 
     /// Makes a part of the object range usable.
