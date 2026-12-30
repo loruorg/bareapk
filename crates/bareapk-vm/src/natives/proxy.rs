@@ -48,11 +48,11 @@ fn generate(
 
 /// The constructor, and a method for each `java.lang.reflect.Method` in an array.
 fn parts(env: &Env, init: &'static Method, methods: Ref) -> Result<(Vec<Member>, Vec<NativeCode>), Thrown> {
-    let mut members = vec![Member { origin: None, ..Member::of(init) }];
+    let mut members = vec![Member::constructor(init)];
     let mut codes = vec![NativeCode::raw(move |env, _, args| env.invoke_raw(init, args))];
     for (i, m) in env.elements::<Ref>(methods)?.iter().enumerate() {
         let origin = env.method_of_object(m);
-        members.push(Member::of(origin));
+        members.push(Member::For(origin));
         // The same `Method` object for each call, as handlers can expect.
         let object = env.global(m);
         codes.push(NativeCode::raw(move |env, me, args| call(env, me, origin, object.get(env), i, args)));
