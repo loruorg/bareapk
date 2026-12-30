@@ -179,9 +179,9 @@ impl Vm {
         })
     }
 
-    /// Nanoseconds since the runtime started, with an offset so that no program sees a time close to zero.
+    /// The clock that `SystemClock.uptimeMillis` has too. Android code compares the two.
     pub(crate) fn nano_time(&self) -> i64 {
-        1_000_000_000_000 + Instant::now().duration_since(self.started).as_nanos() as i64
+        self.os().monotonic_nanos()
     }
 }
 

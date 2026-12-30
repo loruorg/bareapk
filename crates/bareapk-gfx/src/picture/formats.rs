@@ -77,7 +77,9 @@ pub(super) fn png_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         height: i.height,
         has_alpha,
         deep: i.bit_depth == png::BitDepth::Sixteen,
-        gray: i.color_type == png::ColorType::Grayscale && !has_alpha && i.bit_depth != png::BitDepth::Sixteen,
+        gray: i.color_type == png::ColorType::Grayscale
+            && !has_alpha
+            && i.bit_depth != png::BitDepth::Sixteen,
         space: png_space(i),
         animated: false,
     })

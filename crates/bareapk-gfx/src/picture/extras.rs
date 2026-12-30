@@ -194,12 +194,8 @@ mod tests {
 
     #[test]
     fn reads_nine_patch_chunks() {
-        let patch = NinePatch {
-            columns: vec![1, 2],
-            rows: vec![1, 2],
-            colors: vec![1; 9],
-            padding: [1, 1, 1, 1],
-        };
+        let patch =
+            NinePatch { columns: vec![1, 2], rows: vec![1, 2], colors: vec![1; 9], padding: [1, 1, 1, 1] };
         let mut content = patch.to_memory();
         content[4..].as_chunks_mut::<4>().0.iter_mut().for_each(|w| w.reverse());
         let mut file = b"\x89PNG\r\n\x1a\n".to_vec();

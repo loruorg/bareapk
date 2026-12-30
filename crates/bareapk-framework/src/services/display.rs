@@ -90,5 +90,6 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         // The screen never changes by itself. Changes reach the app with its configuration.
         .method("registerCallback", |_: &Displays, _: &Env| {})
         .method("registerCallbackWithEventMask", |_: &Displays, _: &Env| {})
+        .method("getOverlaySupport", |_: &Displays, _: &Env| Ref::NULL)
         .build(env)
 }

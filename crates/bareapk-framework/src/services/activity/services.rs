@@ -24,6 +24,8 @@ struct Binding {
     intent: Arc<Global>,
     connections: Vec<Connection>,
     asked: bool,
+    /// `onBind` or `onRebind` was called, and `onUnbind` was not called after it.
+    bound: bool,
     /// The answer of `onBind`, which can be a null reference.
     binder: Option<Arc<Global>>,
     /// `onUnbind` wants to hear of the next connection through `onRebind`.
@@ -103,7 +105,6 @@ impl Services {
             "(Landroid/os/IBinder;Landroid/content/pm/ServiceInfo;Landroid/content/res/CompatibilityInfo;I)V";
         let thread = self.stack.thread(env);
         env.call::<()>(thread, "scheduleCreateService", text, (token, info, compat, STATE_TOP))?;
-        // Connections that did not want to make the service get it now.
         Ok((class, name))
     }
 
@@ -164,7 +165,7 @@ impl Services {
         };
         let Some(gone) = gone else { return Ok(()) };
         let thread = self.stack.thread(env);
-        for binding in gone.bindings.iter().filter(|b| b.asked) {
+        for binding in gone.bindings.iter().filter(|b| b.bound) {
             let text = "(Landroid/os/IBinder;Landroid/content/Intent;)V";
             let arguments = (gone.token.get(env), binding.intent.get(env));
             env.call::<()>(thread, "scheduleUnbindService", text, arguments)?;
@@ -230,6 +231,7 @@ impl Services {
                     intent: copy,
                     connections: Vec::new(),
                     asked: false,
+                    bound: false,
                     binder: None,
                     rebind: false,
                 });
@@ -238,6 +240,7 @@ impl Services {
             let binding = &mut s.bindings[at];
             binding.connections.push(Connection { object: object.clone(), flags });
             let again = binding.rebind && binding.connections.len() == 1;
+            binding.bound |= again;
             binding.rebind = false;
             (binding.binder.clone(), s.name.clone(), again.then(|| (s.token.clone(), binding.intent.clone())))
         });
@@ -265,7 +268,7 @@ impl Services {
             let token = s.token.clone();
             let new = s.bindings.iter_mut().filter(|b| !b.asked && !b.connections.is_empty());
             new.map(|b| {
-                b.asked = true;
+                (b.asked, b.bound) = (true, true);
                 (token.clone(), b.intent.clone())
             })
             .collect::<Vec<_>>()
@@ -292,7 +295,7 @@ impl Services {
     }
 
     pub fn unbind(&self, env: &Env, connection: Ref) -> Result<bool, Thrown> {
-        let (mut found, mut empty, mut classes) = (false, Vec::new(), Vec::new());
+        let (mut classes, mut left) = (Vec::new(), Vec::new());
         for s in self.list.lock().iter_mut() {
             for b in &mut s.bindings {
                 let before = b.connections.len();
@@ -300,25 +303,21 @@ impl Services {
                 if b.connections.len() == before {
                     continue;
                 }
-                found = true;
                 classes.push(s.class.clone());
-                if b.connections.is_empty() && b.asked && (s.started || b.binder.is_some()) {
-                    empty.push((s.class.clone(), s.token.clone(), b.intent.clone()));
+                if b.connections.is_empty() && std::mem::take(&mut b.bound) {
+                    left.push((s.token.clone(), b.intent.clone()));
                 }
             }
+        }
+        for (token, intent) in left {
+            let text = "(Landroid/os/IBinder;Landroid/content/Intent;)V";
+            let thread = self.stack.thread(env);
+            env.call::<()>(thread, "scheduleUnbindService", text, (token.get(env), intent.get(env)))?;
         }
         for class in &classes {
             self.end_if_unused(env, class)?;
         }
-        // Services that go on hear that nobody is bound any more. For the others that was part of their end.
-        for (class, token, intent) in empty {
-            if self.with(&class, |_| ()).is_some() {
-                let text = "(Landroid/os/IBinder;Landroid/content/Intent;)V";
-                let thread = self.stack.thread(env);
-                env.call::<()>(thread, "scheduleUnbindService", text, (token.get(env), intent.get(env)))?;
-            }
-        }
-        Ok(found)
+        Ok(!classes.is_empty())
     }
 
     /// `onUnbind` has answered, and says if it wants `onRebind`.

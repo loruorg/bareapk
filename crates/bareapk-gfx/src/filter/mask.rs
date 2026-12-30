@@ -6,8 +6,8 @@ use super::blur::{self, Plane};
 use super::sigma_of_radius;
 use crate::bitmap::{Bitmap, ImageInfo};
 use crate::geom::{IRect, Matrix};
-use crate::raster::{PixelFormat, Pool};
 use crate::raster::scene::Mask;
+use crate::raster::{PixelFormat, Pool};
 
 /// `BlurMaskFilter.Blur`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

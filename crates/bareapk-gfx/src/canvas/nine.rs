@@ -52,8 +52,9 @@ impl NinePatch {
         };
         let [_, x, y, c] = *bytes.first_chunk::<4>()?;
         let [x, y, c] = [x, y, c].map(usize::from);
-        let numbers =
-            |from: usize, count: usize| (0..count).map(|i| word(HEADER + (from + i) * 4)).collect::<Option<Vec<u32>>>();
+        let numbers = |from: usize, count: usize| {
+            (0..count).map(|i| word(HEADER + (from + i) * 4)).collect::<Option<Vec<u32>>>()
+        };
         let signed = |v: Vec<u32>| v.into_iter().map(|v| v as i32).collect();
         let [left, right, top, bottom] = [word(12)?, word(16)?, word(20)?, word(24)?].map(|v| v as i32);
         Some(NinePatch {
