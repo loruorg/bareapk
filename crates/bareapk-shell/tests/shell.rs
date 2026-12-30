@@ -114,7 +114,7 @@ fn android_commands_reach_the_session() {
     assert_eq!(ask("am start -n com.example/.Missing").0, 1);
     assert_eq!(ask("am start -n org.other/.Main").2.lines().next(), None);
     assert_eq!(ask("pm path com.example").1, "package:/data/app/com.example/base.apk\n");
-    assert_eq!(ask("pm list packages -3").1, "package:com.example\n");
+    assert_eq!(ask("pm list packages -3").1, "package:com.example\npackage:com.example.test\n");
     let window = "  mCurrentFocus=Window{1 u0 com.example/com.example.Main}\n";
     assert_eq!(ask("dumpsys window windows | grep -E mCurrentFocus").1, window);
     let log = "02-29 12:34:58.000 E/AndroidRuntime(";

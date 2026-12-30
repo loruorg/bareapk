@@ -280,11 +280,7 @@ impl Hub {
         let port: i32 = env.call(service, "getPort", "()I", ())?;
         let mut attributes: Vec<TxtProperty> = Vec::new();
         let map: Ref = env.call(service, "getAttributes", "()Ljava/util/Map;", ())?;
-        let entries: Ref = env.call(map, "entrySet", "()Ljava/util/Set;", ())?;
-        let entries: Ref = env.call(entries, "toArray", "()[Ljava/lang/Object;", ())?;
-        for entry in env.elements::<Ref>(entries)?.iter() {
-            let key: Ref = env.call(entry, "getKey", "()Ljava/lang/Object;", ())?;
-            let value: Ref = env.call(entry, "getValue", "()Ljava/lang/Object;", ())?;
+        java::for_each_entry(env, map, |key, value| {
             let key = env.string(key)?;
             attributes.push(if value.is_null() {
                 TxtProperty::from(key.as_str())
@@ -292,7 +288,8 @@ impl Hub {
                 let bytes: Vec<u8> = env.read_array::<i8>(value)?.into_iter().map(|b| b as u8).collect();
                 TxtProperty::from((key, bytes))
             });
-        }
+            Ok(())
+        })?;
         let Ok(port) = u16::try_from(port) else { return Ok(false) };
         let made = ServiceInfo::new(&format!("{}{DOMAIN}", plain(&kind)), &name, HOST, (), port, attributes);
         let made = made.map(ServiceInfo::enable_addr_auto);

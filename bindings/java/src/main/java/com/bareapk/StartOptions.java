@@ -80,6 +80,12 @@ public final class StartOptions {
         return this;
     }
 
+    /** ID of a shortcut to open instead of the main activity. */
+    public StartOptions shortcut(String shortcut) {
+        values.put("shortcut", shortcut);
+        return this;
+    }
+
     /** Draw OpenGL on the processor, also when the computer has a graphics card. */
     public StartOptions softwareGraphics(boolean softwareGraphics) {
         values.put("software_graphics", softwareGraphics);

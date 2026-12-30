@@ -93,7 +93,14 @@ fn wake_ups(time: Duration) -> Vec<(String, u64)> {
 
 fn ask(app: &App, request: Request) -> Reply {
     use bareapk_control::Engine;
-    app.handle(request).unwrap().0
+    // The app needs a moment until it can take the first one.
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        match app.handle(request.clone()) {
+            Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            answer => return answer.unwrap().0,
+        }
+    }
 }
 
 fn shell(app: &App, command: &str) -> String {

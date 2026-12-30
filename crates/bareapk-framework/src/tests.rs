@@ -10,6 +10,7 @@ use bareapk_vm::{Attached, Env, Options, Ref, Registry, Thrown, Vm};
 use crate::app::{Chosen, InstalledApp};
 use crate::device::Device;
 use crate::image::Image;
+use crate::java;
 use crate::session::Session;
 
 struct Silent;
@@ -86,11 +87,7 @@ struct Face {
 /// The typefaces in a map by name.
 fn faces(env: &Env, map: Ref) -> Result<BTreeMap<String, Face>, Thrown> {
     let mut out = BTreeMap::new();
-    let entries: Ref = env.call(map, "entrySet", "()Ljava/util/Set;", ())?;
-    let entries: Ref = env.call(entries, "toArray", "()[Ljava/lang/Object;", ())?;
-    for entry in env.elements::<Ref>(entries)?.iter() {
-        let name: Ref = env.call(entry, "getKey", "()Ljava/lang/Object;", ())?;
-        let face: Ref = env.call(entry, "getValue", "()Ljava/lang/Object;", ())?;
+    java::for_each_entry(env, map, |name, face| {
         let axes: Ref = env.call_static(
             "android/graphics/Typeface",
             "nativeGetSupportedAxes",
@@ -103,7 +100,8 @@ fn faces(env: &Env, map: Ref) -> Result<BTreeMap<String, Face>, Thrown> {
             env.string(name)?,
             Face { style: number("getStyle")?, weight: number("getWeight")?, axes },
         );
-    }
+        Ok(())
+    })?;
     Ok(out)
 }
 

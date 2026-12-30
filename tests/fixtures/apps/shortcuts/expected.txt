@@ -19,10 +19,10 @@ Shortcuts: done 0 The chat
 < "width":8,"height":8} [255, 0, 0, 255]
 > {"request": "open_shortcut", "id": "chat"}
 < done
-Shortcuts: note EDIT chat
+Shortcuts: note android.intent.action.EDIT chat
 > {"request": "open_shortcut", "id": "note"}
 < done
-Shortcuts: note INSERT yellow
+Shortcuts: note android.intent.action.INSERT yellow
 > {"request": "shell", "command": "input keyevent BACK"}
 < "code":0
 Shortcuts: opened with VIEW

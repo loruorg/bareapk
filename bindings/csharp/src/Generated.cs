@@ -58,6 +58,10 @@ public sealed record StartOptions
     [JsonPropertyName("shared_folder")]
     public string? SharedFolder { get; init; }
 
+    /// <summary>ID of a shortcut to open instead of the main activity.</summary>
+    [JsonPropertyName("shortcut")]
+    public string? Shortcut { get; init; }
+
     /// <summary>Draw OpenGL on the processor, also when the computer has a graphics card.</summary>
     [JsonPropertyName("software_graphics")]
     public bool? SoftwareGraphics { get; init; }
@@ -252,6 +256,21 @@ public sealed partial class App
     /// <param name="tag">Its tag, when it has one.</param>
     public Task DismissNotificationAsync(int id, string? tag = null, CancellationToken cancellation = default) =>
         ActAsync("dismiss_notification", new Dictionary<string, object?> { ["id"] = id, ["tag"] = tag }, cancellation);
+
+    /// <summary>What the app offers to open from outside, as a phone shows it when a person presses the icon of the app.</summary>
+    public Task<IReadOnlyList<Shortcut>> ShortcutsAsync(CancellationToken cancellation = default) =>
+        ActAsync<IReadOnlyList<Shortcut>>("shortcuts", new Dictionary<string, object?> { }, cancellation);
+
+    /// <summary>Opens a shortcut of the app. `shortcuts` lists them.</summary>
+    /// <param name="id">ID of the shortcut.</param>
+    public Task OpenShortcutAsync(string id, CancellationToken cancellation = default) =>
+        ActAsync("open_shortcut", new Dictionary<string, object?> { ["id"] = id }, cancellation);
+
+    /// <summary>Tells the app how the installation of another app has ended, after the event `install_app`.</summary>
+    /// <param name="number">Number of the event `install_app`.</param>
+    /// <param name="error">Why the other app is not installed. Without it, it is.</param>
+    public Task AnswerInstallAsync(int number, string? error = null, CancellationToken cancellation = default) =>
+        ActAsync("answer_install", new Dictionary<string, object?> { ["number"] = number, ["error"] = error }, cancellation);
 
     /// <summary>Last lines of the app's log, oldest first.</summary>
     /// <param name="level">Least important level. One of verbose, debug, info, warn, error, fatal.</param>

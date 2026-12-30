@@ -176,7 +176,7 @@ mod tests {
             [0, 1, 2, 3, 22]
         );
         assert_eq!(
-            ['\u{e9}', '\u{a1}', '\u{ff21}', 'a', '\u{3042}'].map(|c| east_asian_width(c as u32)),
+            ['\u{c0}', '\u{a1}', '\u{ff21}', 'a', '\u{3042}'].map(|c| east_asian_width(c as u32)),
             [0, 1, 3, 4, 5]
         );
     }
