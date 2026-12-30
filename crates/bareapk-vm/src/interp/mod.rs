@@ -14,8 +14,9 @@ use crate::Env;
 use crate::class::dexfile::Tables;
 use crate::class::resolve::Call;
 use crate::class::{Class, Kind, Method, VTABLE, flag};
+use crate::mem::sys;
 use crate::object::{ARRAY_LENGTH, Ref};
-use frame::{ENTRY, Frame, HEADER, LOCKED};
+use frame::{ENTRY, Frame, HEADER, LOCKED, Region};
 use unwind::unwind;
 
 /// Offset of the branch of a `packed-switch`, or 3 for the next instruction.
@@ -72,6 +73,24 @@ fn compare<T: PartialOrd>(a: T, b: T, unordered: i32) -> u32 {
 
 /// Runs the activation `entry` until it returns or throws. The result is raw, and an exception stays pending.
 pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
+    let mut out = 0;
+    // The registers of the callers can hold references. The loop's own part of the stack starts below their copies.
+    sys::with_registers(&mut |high| out = run_loop(env, entry, high));
+    out
+}
+
+#[inline(never)]
+fn run_loop(env: &Env, entry: *mut Frame, high: usize) -> u64 {
+    let region = Region { low: sys::stack_pointer(), high, outer: env.region.get() };
+    env.region.set(&region);
+    let out = interpret(env, entry);
+    env.region.set(region.outer);
+    out
+}
+
+/// Part of `run_loop`, so its variables are in the region that the collector leaves out.
+#[inline(always)]
+fn interpret(env: &Env, entry: *mut Frame) -> u64 {
     let base = env.base;
     let mut frame = entry;
     let mut regs: *mut u32 = Frame::regs(frame);
@@ -423,10 +442,13 @@ pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
                             }
                             0x0a | 0x0c | 0x0d => {
                                 set!(inst >> 8, ret as u32);
+                                // `ret` can stay in a register of the processor for long, where the collector finds it.
+                                ret = 0;
                                 next!(1)
                             }
                             0x0b => {
                                 set_w!(inst >> 8, ret);
+                                ret = 0;
                                 next!(1)
                             }
                             0x0e => return_!(0),
@@ -920,7 +942,11 @@ pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
                 if !env.exception.get().is_null() {
                     unwind!()
                 }
-                env.safepoint();
+                if env.poll.load(Relaxed) != 0 {
+                    env.held.set(ret);
+                    env.stop_here();
+                    env.held.set(0);
+                }
                 pc = pc.add(3);
                 continue 'resume;
             }

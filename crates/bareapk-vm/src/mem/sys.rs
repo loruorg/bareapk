@@ -160,6 +160,24 @@ pub fn with_registers(f: &mut dyn FnMut(usize)) {
     std::hint::black_box(&mut saved);
 }
 
+/// The stack pointer of the function that this is inlined into.
+#[inline(always)]
+pub fn stack_pointer() -> usize {
+    let sp: usize;
+    // SAFETY: the instruction only copies a register.
+    unsafe {
+        #[cfg(target_arch = "aarch64")]
+        std::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags));
+        #[cfg(target_arch = "x86_64")]
+        std::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags));
+        #[cfg(target_arch = "riscv64")]
+        std::arch::asm!("mv {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags));
+        #[cfg(target_arch = "loongarch64")]
+        std::arch::asm!("move {}, $sp", out(reg) sp, options(nomem, nostack, preserves_flags));
+    }
+    sp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
