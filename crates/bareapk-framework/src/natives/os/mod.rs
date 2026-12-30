@@ -9,6 +9,7 @@ mod memory;
 mod observer;
 pub(crate) mod parcel;
 mod process;
+mod programs;
 mod properties;
 
 use bareapk_vm::Registry;
@@ -23,5 +24,6 @@ pub(super) fn register(reg: &mut Registry) {
     observer::register(reg);
     parcel::register(reg);
     process::register(reg);
+    programs::register(reg);
     properties::register(reg);
 }

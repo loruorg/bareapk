@@ -6,7 +6,7 @@ mod empty;
 mod media;
 mod messages;
 mod rows;
-mod settings;
+pub(crate) mod settings;
 mod uri;
 
 use std::collections::HashMap;

@@ -12,7 +12,7 @@ fn init(env: &Env) -> Result<(), Thrown> {
     let set = |name: &str, value: i32| {
         // The class of another version can lack a name, which hurts nobody.
         if let Some(f) =
-            class.fields.iter().find(|f| f.is_static() && f.letter == i32::LETTER && f.name() == name)
+            class.fields().iter().find(|f| f.is_static() && f.letter == i32::LETTER && f.name() == name)
         {
             env.store_at(class.object(), f.offset, value, std::sync::atomic::Ordering::Relaxed);
         }

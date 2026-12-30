@@ -5,15 +5,17 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use crate::class::dexfile::Tables;
 use crate::class::{Class, Method};
-use crate::compiled::Unit;
+use crate::compiled::Site;
 use crate::object::Ref;
 
 /// `run` returns to Rust code when this activation ends.
 pub(crate) const ENTRY: u32 = 1;
 /// The activation waits for machine code that has copies of the arguments.
 pub(crate) const CALLED: u32 = 2;
-/// Added to the number of the [`Unit`] that a frame of machine code has in place of its method. Such a frame has only
-/// the first three fields, and `pc` is the number of a site.
+/// Machine code made the record of a native method. `pc` has the site, and `tables` the frame pointer of the machine code.
+pub(crate) const MACHINE: u32 = 4;
+/// What a record has in place of a method if a bridge from machine code made it. Such a record has only the first three
+/// fields, and `pc` is the frame pointer of the bridge.
 pub(crate) const COMPILED: usize = 1;
 
 #[repr(C)]
@@ -43,7 +45,7 @@ pub(crate) struct Region {
 impl Frame {
     #[inline(always)]
     pub fn method(&self) -> &'static Method {
-        debug_assert!(!self.is_compiled());
+        debug_assert!(!self.is_anchor());
         // SAFETY: activations are made for methods of the runtime, which live as long as it.
         unsafe { &*self.method }
     }
@@ -53,26 +55,15 @@ impl Frame {
         self.method().class_static()
     }
 
-    /// The machine code that runs this activation, and the number of the site in it.
-    pub fn compiled(&self, base: *mut u8) -> Option<(&'static Unit, u32)> {
-        // SAFETY: the bit says that the rest is the number of a unit, and units live as long as the runtime.
-        self.is_compiled().then(|| unsafe {
-            let unit = &*base.add(self.method as usize - COMPILED).cast::<Unit>();
-            (unit, self.pc.get() as usize as u32)
-        })
+    /// True for the record of a bridge from machine code.
+    pub fn is_anchor(&self) -> bool {
+        self.method as usize == COMPILED
     }
 
-    pub fn is_compiled(&self) -> bool {
-        self.method as usize & COMPILED != 0
-    }
-
-    /// The method that runs and the position in it, in units. It is another one than `method` if machine code has the
-    /// code of several methods in one.
-    pub fn place(&self, base: *mut u8) -> (&'static Method, u32) {
-        match self.compiled(base) {
-            None => (self.method(), self.pc_offset()),
-            Some((unit, site)) => unit.place(base, site).0,
-        }
+    /// The site in the machine code that called a native method, see [`MACHINE`].
+    pub fn site(&self) -> Site {
+        let word = self.pc.get() as usize as u64;
+        Site { unit: (word >> 32) as u32, site: word as u32 }
     }
 
     /// The position of the instruction in the code, in units.

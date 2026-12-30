@@ -4,6 +4,7 @@ use std::io;
 use std::sync::Mutex;
 
 use super::sys;
+use crate::class::at::Tables;
 
 /// Class data starts here. Lower offsets are never mapped, so a null reference that slips through faults.
 pub const META_START: u32 = 0x0010_0000;
@@ -11,12 +12,19 @@ pub const META_START: u32 = 0x0010_0000;
 pub const HEAP_START: u32 = 0x1000_0000;
 /// The heap cannot grow past this offset.
 pub const HEAP_LIMIT: u32 = 0x3c00_0000;
+/// The tables of loaders and DEX files, which are different in each session.
+pub const SESSION_START: u32 = 0x3d00_0000;
 /// Machine code that was made ahead of time starts here.
 pub const CODE_START: u32 = 0xe000_0000;
 /// Machine code that this process makes starts here.
 pub const CODE_RUN: u32 = 0xe800_0000;
 pub const CODE_END: u32 = 0xf000_0000;
-/// All of what 32 bits can name is reserved, so a damaged reference faults and never reaches other memory.
+/// Words that machine code writes: first those of code that was made ahead of time, then those of code of this process.
+pub const CELLS_START: u32 = 0xf000_0000;
+pub const CELLS_RUN: u32 = 0xf080_0000;
+pub const CELLS_END: u32 = 0xf100_0000;
+/// All of what 32 bits can name is reserved, so a damaged reference faults and never reaches other memory. The range starts
+/// at a multiple of its size, so everything in it finds the start from its own address.
 const RESERVED: usize = 1 << 32;
 /// Room behind the range for the last field of the last object.
 const GUARD: usize = sys::PAGE;
@@ -35,7 +43,18 @@ unsafe impl Sync for Space {}
 impl Space {
     pub fn new() -> io::Result<Space> {
         let base = reserve()?;
+        // References between structures in the range are offsets, and become pointers again from this address.
+        base.expose_provenance();
+        let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
+        // SAFETY: the part lies in the reservation, and nobody else uses it.
+        unsafe { sys::commit(base.add(SESSION_START as usize), tables)? };
         Ok(Space { base, meta_next: Mutex::new(META_START), meta_ready: Mutex::new(META_START) })
+    }
+
+    /// What classes name by number.
+    pub fn tables(&self) -> &'static Tables {
+        // SAFETY: `new` has made the part usable, and it lives as long as everything that uses it.
+        unsafe { &*self.at(SESSION_START).cast::<Tables>() }
     }
 
     #[inline(always)]
@@ -60,6 +79,20 @@ impl Space {
     pub fn commit(&self, offset: u32, len: u32) -> io::Result<()> {
         // SAFETY: the callers pass whole pages of the object range.
         unsafe { sys::commit(self.at(offset), len as usize) }
+    }
+
+    /// Moves values to the memory for class data, where they stay.
+    pub fn keep_all<T: Send + Sync + 'static>(&self, values: Vec<T>) -> &'static [T] {
+        if values.is_empty() {
+            return &[];
+        }
+        const { assert!(align_of::<T>() <= 8 && !std::mem::needs_drop::<T>()) };
+        let p = self.alloc_meta(size_of::<T>() * values.len()).cast::<T>();
+        // SAFETY: the memory is new, aligned to 8 and large enough. The values have nothing to drop.
+        unsafe {
+            std::ptr::copy_nonoverlapping(values.as_ptr(), p, values.len());
+            std::slice::from_raw_parts(p, values.len())
+        }
     }
 
     /// Permanent zeroed memory for class data.
@@ -92,7 +125,7 @@ fn reserve() -> io::Result<*mut u8> {
         const TRIES: usize = 16;
         let len = (CODE_END - CODE_RUN) as usize;
         for _ in 0..TRIES {
-            let base = sys::reserve(RESERVED + GUARD)?;
+            let base = sys::reserve_aligned(RESERVED + GUARD, RESERVED)?;
             // SAFETY: the hole lies in the range that was reserved in the line above, and nobody uses it yet.
             if unsafe { sys::replace_with_code(base.add(CODE_RUN as usize), len) } {
                 return Ok(base);
@@ -106,7 +139,7 @@ fn reserve() -> io::Result<*mut u8> {
         Err(io::Error::other("other threads took the addresses for code"))
     }
     #[cfg(not(target_vendor = "apple"))]
-    sys::reserve(RESERVED + GUARD)
+    sys::reserve_aligned(RESERVED + GUARD, RESERVED)
 }
 
 impl Drop for Space {

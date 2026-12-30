@@ -1,0 +1,294 @@
+//! The device behind the shell: what its commands ask is answered by the session.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bareapk_control::{Engine, ExitReason, Failure, LogLevel, LogLine, Payload, Reply, Request};
+use bareapk_os::Os;
+use bareapk_shell::{ActivityState, App, Content, Device, Row, Shell, Streams, User};
+use bareapk_vm::{Env, Ref, Thrown, Vm};
+use parking_lot::Mutex;
+
+use super::Runtime;
+use crate::java;
+use crate::services::activity::{self, services};
+use crate::services::provider::{Uri, as_shell, settings};
+
+/// How long a command of a request may run. A caller with streams can wait for ever.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// More output of a request is cut.
+const MOST_OUTPUT: usize = 16 << 20;
+
+/// Keeps output and errors together, in their order.
+#[derive(Clone, Default)]
+struct Kept(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Kept {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let mut all = self.0.lock();
+        if all.len() + data.len() > MOST_OUTPUT {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        all.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Runtime {
+    /// The shell of the device, for a user such as [`User::SHELL`]. It works as long as the session.
+    pub fn shell(&self, user: User) -> Shell {
+        Shell::new(Arc::new(self.clone()), user)
+    }
+
+    /// Runs a command line without input and gives its exit code and its output with the errors.
+    pub(super) fn run_command(&self, command: &str) -> (i32, String) {
+        let kept = Kept::default();
+        let streams = Streams::new(std::io::empty(), kept.clone(), kept.clone());
+        let stopper = streams.stopper();
+        let (tell, told) = std::sync::mpsc::channel::<()>();
+        let watch = std::thread::spawn(move || {
+            let is_late = told.recv_timeout(PATIENCE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+            if is_late {
+                stopper.stop();
+            }
+            is_late
+        });
+        let code = self.shell(User::SHELL).run(command, streams);
+        drop(tell);
+        let is_late = watch.join().unwrap_or(false);
+        let output = String::from_utf8_lossy(&kept.0.lock()).into_owned();
+        // The exit code of `timeout` for a command that took too long.
+        (if is_late { 124 } else { code }, output)
+    }
+}
+
+/// The shell for programs that the app starts itself. None before the session is ready.
+pub(crate) fn of_app(vm: &Arc<Vm>) -> Option<Shell> {
+    let session = crate::session::of(vm)?;
+    let user = User::app(vm.os().getuid());
+    Some(Runtime { session, vm: vm.clone(), fingers: Arc::default() }.shell(user))
+}
+
+fn text(env: &Env, value: &str) -> Result<Ref, Thrown> {
+    env.new_string(value)
+}
+
+fn resolver(env: &Env) -> Result<Ref, Thrown> {
+    let types = "()Landroid/app/Application;";
+    let app: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
+    env.call(app, "getContentResolver", "()Landroid/content/ContentResolver;", ())
+}
+
+/// `ContentValues` from names, letters of types and texts.
+fn values(env: &Env, all: &[(String, char, String)]) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/content/ContentValues", "()V", ())?;
+    for (name, kind, value) in all {
+        let (key, value) = (text(env, name)?, text(env, value)?);
+        // The classes of numbers read the text as `content` does.
+        let (class, method) = match kind {
+            'i' => ("java/lang/Integer", "putInt"),
+            'l' => ("java/lang/Long", "putLong"),
+            'f' => ("java/lang/Float", "putFloat"),
+            'd' => ("java/lang/Double", "putDouble"),
+            'b' => ("java/lang/Boolean", "putBoolean"),
+            'n' => {
+                env.call::<()>(out, "putNull", "(Ljava/lang/String;)V", (key,))?;
+                continue;
+            }
+            _ => ("java/lang/String", "put"),
+        };
+        let value = if *kind == 's' {
+            value
+        } else {
+            env.call_static(class, "valueOf", &format!("(Ljava/lang/String;)L{class};"), (value,))?
+        };
+        // `ContentValues` has one method `put` for each type.
+        let _ = method;
+        env.call::<()>(out, "put", &format!("(Ljava/lang/String;L{class};)V"), (key, value))?;
+    }
+    Ok(out)
+}
+
+fn result(value: Option<String>) -> Vec<Row> {
+    vec![vec![("result".to_owned(), value)]]
+}
+
+fn cursor_rows(env: &Env, cursor: Ref) -> Result<Vec<Row>, Thrown> {
+    let mut rows = Vec::new();
+    if cursor.is_null() {
+        return Ok(rows);
+    }
+    let names: Ref = env.call(cursor, "getColumnNames", "()[Ljava/lang/String;", ())?;
+    let names: Vec<String> =
+        env.elements::<Ref>(names)?.iter().map(|n| env.string(n)).collect::<Result<_, _>>()?;
+    while env.call::<bool>(cursor, "moveToNext", "()Z", ())? {
+        let mut row = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            // `Cursor.FIELD_TYPE_BLOB`.
+            let is_blob = env.call::<i32>(cursor, "getType", "(I)I", (i as i32,))? == 4;
+            let value = if is_blob {
+                Some("BLOB".to_owned())
+            } else {
+                java::string(env, env.call(cursor, "getString", "(I)Ljava/lang/String;", (i as i32,))?)?
+            };
+            row.push((name.clone(), value));
+        }
+        rows.push(row);
+    }
+    env.call::<()>(cursor, "close", "()V", ())?;
+    Ok(rows)
+}
+
+fn ask_provider(env: &Env, question: Content) -> Result<Vec<Row>, Thrown> {
+    let resolver = resolver(env)?;
+    let null = Ref::NULL;
+    let optional = |value: &Option<String>| java::text(env, value.as_deref());
+    match question {
+        Content::Query { uri, columns, selection, order } => {
+            let columns = if columns.is_empty() { null } else { env.new_string_array(&columns)? };
+            let types = "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;\
+                         Ljava/lang/String;)Landroid/database/Cursor;";
+            let (selection, order) = (optional(&selection)?, optional(&order)?);
+            let args = (Uri::object(env, &uri)?, columns, selection, null, order);
+            let cursor = env.call(resolver, "query", types, args)?;
+            cursor_rows(env, cursor)
+        }
+        Content::Insert { uri, values: all } => {
+            let types = "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;";
+            let new = env.call(resolver, "insert", types, (Uri::object(env, &uri)?, values(env, &all)?))?;
+            Ok(result(java::string(env, new)?))
+        }
+        Content::Update { uri, values: all, selection } => {
+            let types =
+                "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I";
+            let args = (Uri::object(env, &uri)?, values(env, &all)?, optional(&selection)?, null);
+            let count: i32 = env.call(resolver, "update", types, args)?;
+            Ok(result(Some(count.to_string())))
+        }
+        Content::Delete { uri, selection } => {
+            let types = "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I";
+            let args = (Uri::object(env, &uri)?, optional(&selection)?, null);
+            let count: i32 = env.call(resolver, "delete", types, args)?;
+            Ok(result(Some(count.to_string())))
+        }
+        Content::Call { uri, method, argument } => {
+            let types = "(Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;Landroid/os/Bundle;)Landroid/os/Bundle;";
+            let args = (Uri::object(env, &uri)?, text(env, &method)?, optional(&argument)?, null);
+            let bundle = env.call(resolver, "call", types, args)?;
+            Ok(result(java::string(env, bundle)?))
+        }
+        Content::Type { uri } => {
+            let types = "(Landroid/net/Uri;)Ljava/lang/String;";
+            let kind = env.call(resolver, "getType", types, (Uri::object(env, &uri)?,))?;
+            Ok(result(java::string(env, kind)?))
+        }
+        Content::Read { uri } => {
+            let types = "(Landroid/net/Uri;)Ljava/io/InputStream;";
+            let input: Ref = env.call(resolver, "openInputStream", types, (Uri::object(env, &uri)?,))?;
+            let bytes: Ref = env.call(input, "readAllBytes", "()[B", ())?;
+            env.call::<()>(input, "close", "()V", ())?;
+            let bytes: Vec<u8> = env.read_array::<i8>(bytes)?.into_iter().map(|b| b as u8).collect();
+            Ok(result(Some(String::from_utf8_lossy(&bytes).into_owned())))
+        }
+    }
+}
+
+impl Device for Runtime {
+    fn os(&self) -> &Arc<Os> {
+        self.vm.os()
+    }
+
+    fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {
+        self.handle(request)
+    }
+
+    fn app(&self) -> App {
+        let app = &self.session.app;
+        let m = &app.manifest;
+        let names = |list: &[bareapk_apk::manifest::Component]| list.iter().map(|c| c.name.clone()).collect();
+        App {
+            package: m.package.clone(),
+            label: app.label.clone(),
+            version_name: m.version_name.clone().unwrap_or_default(),
+            version_code: m.version_code,
+            apks: app.apks.iter().map(|a| a.path.clone()).collect(),
+            data: app.data_dir(),
+            uid: self.vm.os().getuid(),
+            min_sdk: m.min_sdk,
+            target_sdk: m.target_sdk,
+            debuggable: m
+                .application
+                .attributes
+                .bool(bareapk_apk::manifest::attr::DEBUGGABLE)
+                .unwrap_or(false),
+            abi: app.abi.clone(),
+            installed_at: app.installed_at,
+            main_activity: m.main_activity().map(|a| a.name.clone()),
+            activities: names(&m.activities),
+            services: names(&m.services),
+            receivers: names(&m.receivers),
+            providers: m.providers.iter().map(|p| (p.name.clone(), p.authorities.clone())).collect(),
+            permissions: m
+                .permissions
+                .iter()
+                .map(|p| (p.name.clone(), app.has_permission(&p.name)))
+                .collect(),
+        }
+    }
+
+    fn activities(&self) -> Vec<ActivityState> {
+        let package = self.session.app.package();
+        let all = activity::states(&self.vm);
+        let shown = |(class, state): (String, &'static str)| {
+            let short = class.strip_prefix(package).filter(|c| c.starts_with('.')).unwrap_or(&class);
+            ActivityState { intent: format!("cmp={package}/{short}"), state, class }
+        };
+        all.into_iter().map(shown).collect()
+    }
+
+    fn services(&self) -> Vec<String> {
+        services::running(&self.vm)
+    }
+
+    fn settings(&self, table: &str) -> Vec<(String, String)> {
+        settings::of(&self.vm).map(|s| s.all(table)).unwrap_or_default()
+    }
+
+    fn set_setting(&self, table: &str, name: &str, value: Option<&str>) {
+        if let Some(settings) = settings::of(&self.vm) {
+            settings.set(table, name, value);
+        }
+    }
+
+    fn logs(&self, after: u64, wait: Duration) -> Vec<(u64, LogLine)> {
+        self.session.log.since(after, wait)
+    }
+
+    fn log(&self, level: LogLevel, tag: &str, text: &str) {
+        self.session.log.write(self.vm.os().getpid() as u32, level, tag.to_owned(), text.to_owned());
+    }
+
+    fn clear_logs(&self) {
+        self.session.log.clear();
+    }
+
+    fn battery(&self) -> (u8, bool) {
+        let state = self.session.device.state();
+        (state.battery_percent, state.charging)
+    }
+
+    fn content(&self, question: Content) -> Result<Vec<Row>, String> {
+        self.on_main(move |env| as_shell(|| ask_provider(env, question))).map_err(|e| e.message)
+    }
+
+    fn clear_data(&self) -> Result<(), String> {
+        let folder = self.session.app.data_dir();
+        // The app must not write again what is deleted.
+        self.session.end(ExitReason::Stopped);
+        crate::files::remove_all(self.vm.os(), &folder).map_err(|e| format!("{folder}: {}", e.message()))
+    }
+}
