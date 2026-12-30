@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn a_new_session_has_streams_that_lead_nowhere() {
-        let os = Os::new(crate::OsConfig::default()).unwrap();
+        let os = Os::new(OsConfig::default()).unwrap();
         os.use_null_streams().unwrap();
         assert_eq!((os.write(1, b"text"), os.read(0, &mut [0; 4])), (Ok(4), Ok(0)));
         assert_eq!(os.open("/dev/null", O_RDONLY, 0), Ok(3));
