@@ -379,8 +379,7 @@ impl Core {
                 return;
             }
             let entry = state.trips.entry.take();
-            let is_reload =
-                entry.is_some() && state.entries.get(state.current).map(|(id, _)| *id) == entry;
+            let is_reload = entry.is_some() && state.entries.get(state.current).map(|(id, _)| *id) == entry;
             if let Some(trip) = state.trips.arrived(failed_url.unwrap_or(&url)) {
                 state.arriving = trip.document;
             }

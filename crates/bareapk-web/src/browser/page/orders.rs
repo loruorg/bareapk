@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::super::{events, requests};
 use super::super::trips::{Document, Own};
+use super::super::{events, requests};
 use super::{Core, State};
 use crate::page::*;
 
@@ -51,9 +51,7 @@ impl Page for Core {
                 me.run_script(place, decode_percent(&url[11..]), None);
             }
             Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }, None),
-            Load::Post { url, body } => {
-                me.navigate(place, &url, Own::Post { body: Arc::new(body) }, None)
-            }
+            Load::Post { url, body } => me.navigate(place, &url, Own::Post { body: Arc::new(body) }, None),
             Load::Data { body, mime, base, history } => {
                 let shown = history.unwrap_or_else(|| "about:blank".into());
                 me.load_data(place, Document { body: Arc::new(body), mime, shown }, base);
