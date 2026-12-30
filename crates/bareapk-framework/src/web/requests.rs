@@ -356,7 +356,7 @@ pub(super) fn read_uri(env: &Env, address: Ref) -> Result<Option<(String, Vec<u8
 /// `WebViewClient.ERROR_*`.
 fn code_of(error: LoadError) -> i32 {
     match error {
-        LoadError::NameNotResolved => -2,
+        LoadError::NameNotResolved | LoadError::Offline => -2,
         LoadError::Connect => -6,
         LoadError::Io => -7,
         LoadError::Timeout => -8,

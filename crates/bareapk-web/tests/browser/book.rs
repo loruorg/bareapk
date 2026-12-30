@@ -184,11 +184,17 @@ pub struct Session {
 
 /// A page of 400 x 600 pixels at twice the density of a page.
 pub fn open(change: impl FnOnce(&mut Settings)) -> Option<Session> {
+    open_with(|_| {}, change)
+}
+
+pub fn open_with(prepare: impl FnOnce(&mut Options), change: impl FnOnce(&mut Settings)) -> Option<Session> {
     // A test that failed says nothing about the next one.
     let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let folder = tempfile::tempdir().unwrap();
     let app = Some("com.test.app".into());
-    let options = Options { folder: folder.path().join("browser"), density: 2.0, app, ..Options::default() };
+    let mut options =
+        Options { folder: folder.path().join("browser"), density: 2.0, app, ..Options::default() };
+    prepare(&mut options);
     let host = Host::new(options, Arc::new(Jar::open(None)));
     if host.program().is_none() {
         eprintln!("skipped: this computer has no browser");

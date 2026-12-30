@@ -55,6 +55,8 @@ pub enum LoadError {
     #[default]
     Unknown,
     NameNotResolved,
+    /// The device has no network.
+    Offline,
     Connect,
     Io,
     Timeout,

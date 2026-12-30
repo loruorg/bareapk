@@ -6,11 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
+use bareapk_web::browser::Loopback;
 use bareapk_web::page::*;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
-use crate::book::{Session, open};
+use crate::book::{Session, open, open_with};
 
 /// Listens on a port of its own and gives each connection to a function.
 fn listen(serve: impl Fn(TcpStream) + Send + 'static) -> u16 {
@@ -153,6 +154,31 @@ fn forms_redirects_and_downloads() {
     s.page.load(Load::Url { url: url("/none"), headers: Vec::new() });
     s.wait(&format!("http 404 {}", url("/none")));
     s.wait("title Nothing");
+}
+
+/// Servers of an app are there in a plane too.
+#[test]
+fn the_device_itself_needs_no_network() {
+    struct Way(u16);
+    impl Loopback for Way {
+        fn relay(&self) -> Option<u16> {
+            Some(self.0)
+        }
+        fn is_open(&self, port: u16, _: bool) -> bool {
+            port == 4711
+        }
+    }
+    let Some(mut s) = open_with(|o| o.is_offline = true, |_| {}) else { return };
+    s.book.has_network.store(true, Relaxed);
+    let page = "<script>onload = () => fetch('/more').then(() => document.title = navigator.onLine)</script>";
+    let port = serve(|_, _, _| http("200 OK", "Content-Type: text/html\r\n", page));
+    s.host.set_loopback(Arc::new(Way(port)));
+    s.page.load(Load::Url { url: "http://localhost:4711/".into(), headers: Vec::new() });
+    s.wait("title false");
+    s.page.load(Load::Url { url: "http://localhost:4712/".into(), headers: Vec::new() });
+    s.wait("error http://localhost:4712/ Connect");
+    s.page.load(Load::Url { url: "http://other.test/".into(), headers: Vec::new() });
+    s.wait("error http://other.test/ Offline net::ERR_INTERNET_DISCONNECTED");
 }
 
 #[test]

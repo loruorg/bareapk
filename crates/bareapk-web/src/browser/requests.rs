@@ -13,13 +13,13 @@ use super::cdp::read;
 use super::page::{Core, Place, can_navigate};
 use super::trips::{Document, Form, Own};
 use crate::page::{Decision, Event, Headers, LoadError, Request, Response, Settings};
-use crate::url::{decode_percent, scheme};
+use crate::url::{decode_percent, host_and_port, is_loopback, scheme};
 
 /// What Chromium calls an error of the network, and what it is for the embedder.
 const ERRORS: [(&str, LoadError); 26] = [
     ("ERR_NAME_NOT_RESOLVED", LoadError::NameNotResolved),
     ("ERR_NAME_RESOLUTION_FAILED", LoadError::NameNotResolved),
-    ("ERR_INTERNET_DISCONNECTED", LoadError::NameNotResolved),
+    ("ERR_INTERNET_DISCONNECTED", LoadError::Offline),
     ("ERR_CONNECTION_REFUSED", LoadError::Connect),
     ("ERR_CONNECTION_RESET", LoadError::Connect),
     ("ERR_CONNECTION_CLOSED", LoadError::Connect),
@@ -59,6 +59,7 @@ pub(super) fn error_of(text: &str) -> LoadError {
 fn reason_of(error: LoadError) -> &'static str {
     match error {
         LoadError::NameNotResolved => "NameNotResolved",
+        LoadError::Offline => "InternetDisconnected",
         LoadError::Connect => "ConnectionRefused",
         LoadError::Timeout => "TimedOut",
         LoadError::Blocked | LoadError::Cleartext => "BlockedByClient",
@@ -124,6 +125,11 @@ const REQUESTED_WITH: &str = "X-Requested-With";
 pub(super) fn keeps_back(settings: &Settings, url: &str) -> bool {
     let is_network = || matches!(scheme(url).as_deref(), Some("http" | "https"));
     !settings.loads_images || settings.blocks_network_images && is_network()
+}
+
+/// Whether an address belongs to the device itself.
+fn is_own(url: &str) -> bool {
+    host_and_port(url).is_some_and(|(host, _)| is_loopback(host))
 }
 
 /// Whether the browser shows a type itself.
@@ -371,6 +377,7 @@ impl Core {
         let app = if is_network && request.is_document { self.host.app() } else { None };
         let me = self.me.clone();
         let is_refused = is_network && self.host.is_refused(&request.url);
+        let is_offline = is_network && self.host.is_offline() && !is_own(&request.url);
         let (url, headers) = (request.url.clone(), request.headers.clone());
         let is_main_frame = request.is_main_frame;
         let access = (matches!(source, Source::Script)
@@ -407,6 +414,7 @@ impl Core {
             }
             Decision::Continue if blocks_network => refuse(LoadError::Blocked),
             Decision::Continue if is_refused => refuse(LoadError::Connect),
+            Decision::Continue if is_offline => refuse(LoadError::Offline),
             Decision::Continue => {
                 if let Some(me) = me.upgrade() {
                     me.emit(Event::Resource { url });

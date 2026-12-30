@@ -66,7 +66,14 @@ impl Core {
         let is_offline = !settings.is_online || self.host.is_offline();
         let network = json!({ "offline": is_offline, "latency": 0, "downloadThroughput": -1,
             "uploadThroughput": -1 });
-        place.send("Network.emulateNetworkConditions", network);
+        // The page only hears of it. Servers of the app itself are there without a network too. Older browsers have nothing
+        // but an order that also stops all requests.
+        let next = place.clone();
+        place.ask("Network.overrideNetworkState", network.clone(), move |outcome| {
+            if outcome.is_err() {
+                next.send("Network.emulateNetworkConditions", network);
+            }
+        });
         self.ask_agent(zoom_script(&settings), |_| {});
     }
 
