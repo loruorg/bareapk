@@ -50,4 +50,6 @@ The app and your system have one clipboard. The app sees your text when its wind
 Drop an APK on the window to open that app too. Other files go to the folder of `--share`, which the app sees as
 `/sdcard/Computer`. Links that the app opens go to your browser.
 
-When you close the window, the app has 3 seconds to save its state.
+With `--notifications` your system shows the notifications of the app.
+
+When you go back from the first screen, the window is minimized and the app goes on. When you close the window, the app has 3 seconds to save its state.

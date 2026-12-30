@@ -201,6 +201,13 @@ impl AppBuilder {
         self
     }
 
+    /// Shows the notifications of the app as notifications of the host. This needs a window.
+    #[must_use]
+    pub fn host_notifications(mut self, show: bool) -> Self {
+        self.options.host_notifications = show;
+        self
+    }
+
     /// Host folder that the app sees as `/sdcard/Computer`.
     #[must_use]
     pub fn shared_folder(mut self, folder: impl Into<PathBuf>) -> Self {

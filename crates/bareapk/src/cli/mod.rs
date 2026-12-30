@@ -125,6 +125,9 @@ struct Run {
     /// Show no window.
     #[arg(long)]
     headless: bool,
+    /// Show the notifications of the app as notifications of this computer.
+    #[arg(long, conflicts_with = "headless")]
+    notifications: bool,
     /// Folder of this computer that the app sees as /sdcard/Computer.
     #[arg(long, value_name = "FOLDER")]
     share: Option<PathBuf>,
@@ -225,6 +228,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         .profile(run.profile)
         .fixed_screen(run.size.is_some() || run.density.is_some())
         .system_bars(run.system_bars)
+        .host_notifications(run.notifications)
         .orientation(if run.landscape { Orientation::Landscape } else { Orientation::Portrait })
         .theme(if run.dark { Theme::Dark } else { Theme::Light })
         .network(match (run.offline, run.proxy) {

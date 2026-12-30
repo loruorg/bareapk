@@ -11,6 +11,7 @@ mod drops;
 mod icon;
 mod keys;
 mod links;
+mod notices;
 mod orders;
 mod pointer;
 mod saved;

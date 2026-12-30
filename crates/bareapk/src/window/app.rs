@@ -26,6 +26,7 @@ use super::{
     drops, icon,
     keys::{self, Modifiers, Shortcut},
     links,
+    notices::Notices,
     orders::Orders,
     pointer::Pointers,
     saved::{File, Saved},
@@ -66,6 +67,8 @@ pub struct App {
     modifiers: Modifiers,
     clipboard: Clipboard,
     awake: Awake,
+    /// None when the user has not asked for them.
+    notices: Option<Notices>,
     engine: Option<Arc<dyn Engine>>,
     info: Option<SessionInfo>,
     /// When the window appears without a picture.
@@ -111,6 +114,7 @@ impl App {
             modifiers: Modifiers::default(),
             clipboard: Clipboard::default(),
             awake: Awake::default(),
+            notices: None,
             engine: None,
             info: None,
             appear: None,
@@ -205,6 +209,7 @@ impl App {
         }
         let window = Arc::new(events.create_window(attributes).map_err(|error| error.to_string())?);
         self.shared.screen.open(&window)?;
+        self.notices = self.options.host_notifications.then(|| Notices::new(&window));
         self.window = Some(Arc::clone(&window));
         self.appear = Some(Instant::now() + PATIENCE);
         let (real, scale) = (window.inner_size(), window.scale_factor());
@@ -212,6 +217,10 @@ impl App {
         self.settle();
         self.order(Request::Redraw);
         Ok(())
+    }
+
+    fn title(&self) -> String {
+        self.window.as_ref().map_or_else(|| self.first_title(), |w| w.title())
     }
 
     /// The name of the app is not known before it runs.
@@ -339,6 +348,11 @@ impl App {
             Event::Clipboard => {
                 if let Some(engine) = self.engine.clone() {
                     self.clipboard.take_from(engine);
+                }
+            }
+            Event::Notifications { .. } => {
+                if let (Some(notices), Some(engine)) = (&self.notices, self.engine.clone()) {
+                    notices.update(self.title(), engine);
                 }
             }
             Event::Background => {
