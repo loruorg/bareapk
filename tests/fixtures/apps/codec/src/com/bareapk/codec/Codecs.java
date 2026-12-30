@@ -1,7 +1,9 @@
 package com.bareapk.codec;
 
 import android.app.Activity;
+import android.content.ContentValues;
 import android.content.res.AssetFileDescriptor;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -19,19 +21,24 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
-import android.media.MediaRecorder;
 import android.media.MediaPlayer;
+import android.media.MediaRecorder;
 import android.media.UnsupportedSchemeException;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.provider.MediaStore;
 import android.util.Log;
+import android.util.Size;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -71,6 +78,7 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
                 written();
                 drawn();
                 recorded();
+                library();
                 protection();
                 log("done");
             } catch (Throwable t) {
@@ -388,6 +396,29 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
 
     private static ByteBuffer part(Image i, int n) {
         return i.getPlanes()[n].getBuffer();
+    }
+
+    // The library of the phone knows what a film says about itself, and has a picture of it.
+    private void library() throws Exception {
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, "library.mp4");
+        v.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+        v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+        try (InputStream in = getAssets().open("colors.mp4"); OutputStream out = getContentResolver().openOutputStream(uri)) {
+            byte[] part = new byte[8192];
+            for (int n; (n = in.read(part)) > 0;) out.write(part, 0, n);
+        }
+        v.clear();
+        v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+        getContentResolver().update(uri, v, null, null);
+        String[] columns = {MediaStore.Video.Media.TITLE, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.WIDTH, MediaStore.Video.Media.ALBUM};
+        try (Cursor c = getContentResolver().query(uri, columns, null, null, null)) {
+            c.moveToFirst();
+            log("library " + c.getString(0) + " " + c.getLong(1) + " " + c.getInt(2) + " " + c.getString(3));
+        }
+        log("thumbnail " + color(getContentResolver().loadThumbnail(uri, new Size(32, 32), null)));
+        getContentResolver().delete(uri, null, null);
     }
 
     // A film of what the app draws, as a recorder of the screen makes it.

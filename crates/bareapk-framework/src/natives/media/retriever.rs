@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
+use bareapk_gfx::picture::{EncodeFormat, encode};
 use bareapk_media::codec::{Codec, Picture as Decoded, picture_decoder};
 use bareapk_media::container::{Container, Result as Media, Seek, Source, open};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
@@ -263,6 +265,19 @@ fn fit(picture: Picture, width: u32, height: u32) -> Picture {
     let size = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
     let (w, h) = (size(picture.width), size(picture.height));
     scaled(&picture, w, h)
+}
+
+/// What a film shows in the middle, as a JPEG file whose sides are at most `largest`.
+pub(crate) fn still(mut file: Box<dyn Container>, largest: u32) -> Option<Vec<u8>> {
+    let middle = file.tracks().iter().filter_map(|t| t.duration).max().unwrap_or(0) / 2;
+    let found = on_own_stack(|| picture_at(&mut *file, middle, Seek::Closest, false)).ok()?;
+    let (picture, turned) = found?;
+    let picture = screen::to_picture(&picture, turned);
+    let is_large = picture.width.max(picture.height) > largest;
+    let picture = if is_large { fit(picture, largest, largest) } else { picture };
+    let bitmap = Bitmap::from_bytes(ImageInfo::rgba(picture.width, picture.height), &picture.pixels)?;
+    let mut out = Vec::new();
+    encode(&bitmap, EncodeFormat::Jpeg(90), &mut out).then_some(out)
 }
 
 pub(super) fn register(reg: &mut Registry) {

@@ -19,7 +19,7 @@ mod profiles;
 mod record;
 mod recorder;
 mod recording;
-mod retriever;
+pub(crate) mod retriever;
 pub(crate) mod screen;
 mod sound_pool;
 pub(crate) mod source;
