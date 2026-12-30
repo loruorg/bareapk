@@ -264,7 +264,7 @@ impl Inner {
                 // Pages behind the run stay closed until they are right, for threads that touch them meanwhile.
                 let end = run.start + run.len;
                 make_usable(open, end - open);
-                populate(run.start, run.len);
+                crate::pages::populate(run.start, run.len);
                 // SAFETY: the pages belong to the part and are open now.
                 let pages = unsafe { std::slice::from_raw_parts_mut(run.start as *mut u8, run.len) };
                 let bytes = &self.bytes[from..run.end];
@@ -359,18 +359,6 @@ fn protect(start: usize, len: usize, access: Access) -> bool {
             }
         }
     }
-}
-
-/// Takes all pages of a range at once, which is cheaper than a fault for each. Without it they come one by one.
-fn populate(start: usize, len: usize) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    // SAFETY: the call does not change the contents of the pages.
-    unsafe {
-        const MADV_POPULATE_WRITE: i32 = 23;
-        let _ = libc::madvise(start as *mut _, len, MADV_POPULATE_WRITE);
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let _ = (start, len);
 }
 
 /// # Safety
