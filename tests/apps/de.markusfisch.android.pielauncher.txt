@@ -1,0 +1,40 @@
+# A home screen with a pie menu.
+apk de.markusfisch.android.pielauncher_76.apk
+sha256 c43ec071c785433464637fc6ff25186b71e1f680c5c9ab4a59fe3a1c90a1ac31
+
+> start
+> wait_for text=Welcome!
+> picture welcome
+> tap text=Skip
+> wait_for id=pie
+> tap id=pie
+> wait_for desc=Settings
+> picture drawer
+> type_text file
+> wait_for_idle
+> picture search
+> press_key back
+> wait_for_idle
+> tap id=pie
+> tap desc=Settings
+> wait_for_idle
+> picture settings
+
+> rotate landscape
+> wait_for text=Home
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Home
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Home
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Home
+> picture large
+
+> stop
+> start
+> wait_for id=pie

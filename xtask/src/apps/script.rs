@@ -1,5 +1,6 @@
 //! The scripts in `tests/apps`. `tests/apps/README.md` describes their form.
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 use super::make;
@@ -26,17 +27,76 @@ pub struct File {
     pub content: Content,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     /// It can have the address of the web server in it.
     Text(String),
     Bytes(Vec<u8>),
 }
 
+impl Default for Content {
+    fn default() -> Self {
+        Self::Text(String::new())
+    }
+}
+
+impl Content {
+    /// Adds what follows the `|` of a line: text, `= BASE64`, or `~` and a sound or a picture.
+    fn add(&mut self, line: &str) -> Result<(), String> {
+        let bytes = if let Some(text) = line.strip_prefix('=') {
+            STANDARD.decode(text.trim()).map_err(|e| format!("this is no Base64: {e}"))?
+        } else if let Some(text) = line.strip_prefix('~') {
+            let (kind, numbers) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
+            made(kind, numbers)?
+        } else {
+            let Self::Text(own) = self else { return Err("text cannot follow bytes".into()) };
+            own.push_str(line.strip_prefix(' ').unwrap_or(line));
+            own.push('\n');
+            return Ok(());
+        };
+        match self {
+            Self::Bytes(own) => own.extend(bytes),
+            Self::Text(text) if text.is_empty() => *self = Self::Bytes(bytes),
+            Self::Text(_) => return Err("bytes cannot follow text".into()),
+        }
+        Ok(())
+    }
+
+    /// The bytes, with the address of the web server in a text.
+    pub fn filled(&self, fill: impl Fn(&str) -> String) -> Vec<u8> {
+        match self {
+            Self::Text(text) => fill(text).into_bytes(),
+            Self::Bytes(bytes) => bytes.clone(),
+        }
+    }
+}
+
+/// A `tone` with a frequency and a length, or an `image` with a width and a height.
+fn made(kind: &str, numbers: &str) -> Result<Vec<u8>, String> {
+    let all: Result<Vec<u32>, _> = numbers.split_whitespace().map(str::parse).collect();
+    match (kind, &all.unwrap_or_default()[..]) {
+        ("tone", &[hertz, millis]) => Ok(make::tone(hertz, millis)),
+        ("image", &[width, height]) => make::image(width, height),
+        ("film", &[width, height, millis]) => make::film(width, height, millis),
+        ("tone" | "image", _) => Err(format!("`{kind}` needs two numbers")),
+        ("film", _) => Err("`film` needs three numbers".into()),
+        _ => Err(format!("nothing makes `{kind}`, only `tone`, `image` and `film`")),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Scheme {
+    #[default]
+    Http,
+    Https,
+    /// A file of a file server.
+    Ftp,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
     pub method: String,
-    pub is_secure: bool,
+    pub scheme: Scheme,
     /// A WebSocket, which sends each line of the content as a message.
     pub is_socket: bool,
     pub host: String,
@@ -46,7 +106,7 @@ pub struct Page {
     pub status: u16,
     /// `Name: value`.
     pub headers: Vec<String>,
-    pub content: String,
+    pub content: Content,
 }
 
 impl Page {
@@ -56,19 +116,24 @@ impl Page {
         let is_method = |w: &&str| w.bytes().all(|b| b.is_ascii_uppercase());
         let method = words.next_if(is_method).unwrap_or("GET").to_owned();
         let address = words.next()?;
-        let (scheme, rest) = address.split_once("://").unwrap_or(("http", address));
+        let (word, rest) = address.split_once("://").unwrap_or(("http", address));
+        let scheme = match word {
+            "https" | "wss" => Scheme::Https,
+            "ftp" => Scheme::Ftp,
+            _ => Scheme::Http,
+        };
         let at = rest.find('/')?;
         let host = if at == 0 { HOST } else { &rest[..at] };
         Some(Self {
             method,
-            is_secure: matches!(scheme, "https" | "wss"),
-            is_socket: matches!(scheme, "ws" | "wss"),
+            scheme,
+            is_socket: matches!(word, "ws" | "wss"),
             host: host.to_owned(),
             path: rest[at..].to_owned(),
             mime_type: words.next().unwrap_or("text/plain").to_owned(),
             status: words.next().map_or(Some(200), |s| s.parse().ok())?,
             headers: Vec::new(),
-            content: String::new(),
+            content: Content::default(),
         })
     }
 }
@@ -134,19 +199,14 @@ impl Script {
         for (at, line) in text.lines().enumerate() {
             let fail = |why: String| format!("line {}: {why}", at + 1);
             if let Some(more) = line.strip_prefix('|') {
-                let more = more.strip_prefix(' ').unwrap_or(more);
                 let content = match block {
-                    Some(Block::File) => out.files.last_mut().and_then(|f| match &mut f.content {
-                        Content::Text(text) => Some(text),
-                        Content::Bytes(_) => None,
-                    }),
+                    Some(Block::File) => out.files.last_mut().map(|f| &mut f.content),
                     Some(Block::Page) => out.pages.last_mut().map(|p| &mut p.content),
                     None => None,
                 };
                 let content = content
                     .ok_or_else(|| fail("`|` needs a line with `file` or `serve` before it".into()))?;
-                content.push_str(more);
-                content.push('\n');
+                content.add(more).map_err(fail)?;
                 continue;
             }
             block = None;
@@ -170,27 +230,33 @@ impl Script {
                     continue;
                 }
                 "file" => {
-                    out.files.push(File { name: rest.into(), content: Content::Text(String::new()) });
+                    out.files.push(File { name: rest.into(), content: Content::default() });
                     block = Some(Block::File);
                     continue;
                 }
                 "tone" | "image" | "film" => {
                     let count = if word == "film" { 3 } else { 2 };
-                    let wrong = || fail(format!("`{word}` needs a name and {count} numbers"));
                     // The name can have spaces, so the numbers are taken from the end.
-                    let mut parts = rest.rsplitn(count + 1, ' ');
-                    let mut numbers = Vec::new();
-                    for text in parts.by_ref().take(count) {
-                        numbers.push(text.parse::<u32>().map_err(|_| wrong())?);
-                    }
-                    numbers.reverse();
-                    let name = parts.next().ok_or_else(wrong)?;
-                    let content = match (word, &numbers[..]) {
-                        ("tone", &[hertz, millis]) => make::tone(hertz, millis),
-                        ("image", &[width, height]) => make::image(width, height)?,
-                        (_, &[width, height, millis]) => make::film(width, height, millis)?,
-                        _ => return Err(wrong()),
+                    let at = rest.rmatch_indices(' ').nth(count - 1).map(|(at, _)| at);
+                    let at = at.ok_or_else(|| fail(format!("`{word}` needs a name and {count} numbers")))?;
+                    let (name, numbers) = rest.split_at(at);
+                    let content = made(word, numbers).map_err(fail)?;
+                    out.files.push(File { name: name.into(), content: Content::Bytes(content) });
+                    continue;
+                }
+                "song" => {
+                    let wrong = || {
+                        fail(
+                            "`song` needs a name without spaces, two numbers, and `TITLE / ARTIST / ALBUM`"
+                                .into(),
+                        )
                     };
+                    let parts: Vec<&str> = rest.splitn(4, ' ').collect();
+                    let &[name, hertz, millis, texts] = &parts[..] else { return Err(wrong()) };
+                    let number = |text: &str| text.parse::<u32>().map_err(|_| wrong());
+                    let texts: Vec<_> =
+                        ["TITLE", "ARTIST", "ALBUM"].into_iter().zip(texts.split(" / ")).collect();
+                    let content = make::song(number(hertz)?, number(millis)?, &texts)?;
                     out.files.push(File { name: name.into(), content: Content::Bytes(content) });
                     continue;
                 }
@@ -245,16 +311,23 @@ mod tests {
     #[test]
     fn reads_all_kinds_of_lines() {
         let s = script(
-            "allow java.io.IOException\nfile a.txt\n| one\n|\n| two\ntone my tone.wav 440 10\nserve /x text/html\n| <p>\n\
+            "allow java.io.IOException\nfile a.txt\n| one\n|\n| two\ntone my tone.wav 440 10\nsong b.flac 440 10 A song / Me\nserve /x text/html\n| <p>\n\
              > start {\"dark\":true}\n> tap text=A & class=Button\n< \"checked\":true\n~ no\n! \"text\":\"Saved\"\n> set_theme dark\n",
         )
         .unwrap();
         assert_eq!((s.apk.as_str(), s.allowed.len()), ("a.apk", 1));
         assert_eq!(s.files[0], File { name: "a.txt".into(), content: Content::Text("one\n\ntwo\n".into()) });
         assert!(s.files[1].name == "my tone.wav" && matches!(s.files[1].content, Content::Bytes(_)));
-        assert_eq!((s.pages[0].mime_type.as_str(), s.pages[0].content.as_str()), ("text/html", "<p>\n"));
+        assert!(s.files[2].name == "b.flac" && matches!(s.files[2].content, Content::Bytes(_)));
+        assert_eq!(
+            (s.pages[0].mime_type.as_str(), &s.pages[0].content),
+            ("text/html", &Content::Text("<p>\n".into()))
+        );
         let page = Page::parse("POST https://a.example/b?c=1 application/json 201").unwrap();
-        assert_eq!((page.method.as_str(), page.is_secure, page.host.as_str()), ("POST", true, "a.example"));
+        assert_eq!(
+            (page.method.as_str(), page.scheme, page.host.as_str()),
+            ("POST", Scheme::Https, "a.example")
+        );
         assert_eq!((page.path.as_str(), page.status), ("/b?c=1", 201));
         assert!(Page::parse("https://a.example").is_none() && Page::parse("/a text/html x").is_none());
         let request = |name: &str, arguments| What::Do { name: name.into(), arguments };
@@ -265,7 +338,19 @@ mod tests {
         assert_eq!(*steps[3], What::Answer { part: "no".into(), present: false });
         assert_eq!(*steps[4], What::Event { part: "\"text\":\"Saved\"".into() });
         assert_eq!(*steps[5], request("set_theme", json!({ "dark": true })));
-        assert_eq!(s.steps[0].line, 12);
+        assert_eq!(s.steps[0].line, 13);
+    }
+
+    #[test]
+    fn content_can_be_bytes() {
+        let s = script("file a\n|= AAEC\nserve PROPFIND /a image/png 207\n|~ image 2 2\n> start").unwrap();
+        assert_eq!(s.files[0].content, Content::Bytes(vec![0, 1, 2]));
+        let page = &s.pages[0];
+        assert_eq!((page.method.as_str(), page.status), ("PROPFIND", 207));
+        assert_eq!(page.content.filled(str::to_owned)[1..4], *b"PNG");
+        for wrong in ["file a\n|= ???", "file a\n|~ moon 1 2", "file a\n| x\n|= AAEC", "file a\n|~ tone 1"] {
+            assert!(script(&format!("{wrong}\n> start")).is_err(), "{wrong}");
+        }
     }
 
     #[test]
@@ -273,6 +358,7 @@ mod tests {
         for (steps, part) in [
             ("tap a", "line 4: no line begins with `tap`"),
             ("| a", "line 4: `|` needs"),
+            ("song a.flac 440 x One", "line 4: `song` needs"),
             ("> swipe left", "takes its arguments as JSON"),
             ("> tap {a", "not JSON"),
             ("", "no steps"),

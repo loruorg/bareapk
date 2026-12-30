@@ -65,7 +65,7 @@ impl Runtime {
         let newest = self.platforms().into_iter().next();
         newest.map(|platform| platform.folder).ok_or_else(|| {
             Failure::new(
-                FailureKind::NotFound,
+                FailureKind::SetupNeeded,
                 "the Android platform files are not installed. Run `bareapk setup` once to get them.",
             )
         })

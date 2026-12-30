@@ -123,14 +123,16 @@ impl<T: Send + Sync + 'static> Service<T> {
     /// Makes the class and one object of it.
     ///
     /// Throws `IllegalArgumentException` if a function has a name that the interfaces lack, or types that do not fit.
-    pub fn build(self, env: &Env) -> Result<Ref, Thrown> {
+    pub fn build(mut self, env: &Env) -> Result<Ref, Thrown> {
         let interfaces: Vec<&str> = self.interfaces.iter().map(String::as_str).collect();
         let classes: Vec<&Class> = interfaces.iter().map(|i| env.find_class(i)).collect::<Result<_, _>>()?;
+        let methods = by_name(classes.iter().flat_map(|c| {
+            c.declared_methods().iter().chain(c.rows().iter().flat_map(|i| i.interface().methods()))
+        }));
+        // Functions with the same name stay in the order in which they were given.
+        self.bound.sort_by_key(|b| b.name);
         for b in &self.bound {
-            let all = classes.iter().flat_map(|c| {
-                c.declared_methods().iter().chain(c.rows().iter().flat_map(|i| i.interface().methods()))
-            });
-            let named: Vec<_> = all.filter(|m| m.name() == b.name).collect();
+            let named = named(&methods, b.name);
             if !named.iter().any(|m| fits(b, m.shorty())) {
                 let have: Vec<String> = named.iter().map(|m| m.full_name()).collect();
                 let text = format!(
@@ -162,8 +164,30 @@ pub(crate) fn fits<T>(b: &Bound<T>, shorty: &[u8]) -> bool {
     b.returns == shorty[0] && shorty[1..].starts_with(&b.takes)
 }
 
+/// Methods with their names, in the order of the names. An interface can have hundreds, and each start of an app makes many
+/// services.
+pub(crate) fn by_name<'a>(methods: impl Iterator<Item = &'a Method>) -> Vec<(&'a [u8], &'a Method)> {
+    let mut all: Vec<(&[u8], &Method)> = methods.map(|m| (m.name_bytes(), m)).collect();
+    all.sort_by_key(|m| m.0);
+    all
+}
+
+/// Those with one name.
+pub(crate) fn named<'a>(methods: &[(&'a [u8], &'a Method)], name: &str) -> Vec<&'a Method> {
+    let first = methods.partition_point(|m| m.0 < name.as_bytes());
+    methods[first..].iter().take_while(|m| m.0 == name.as_bytes()).map(|m| m.1).collect()
+}
+
+/// The function for a method, out of a list in the order of the names.
+pub(crate) fn function_of<'a, T>(bound: &'a [Bound<T>], method: &Method) -> Option<&'a Bound<T>> {
+    let name = method.name_bytes();
+    let first = bound.partition_point(|b| b.name.as_bytes() < name);
+    bound[first..].iter().take_while(|b| b.name.as_bytes() == name).find(|b| fits(b, method.shorty()))
+}
+
 struct Table<T> {
     value: T,
+    /// In the order of the names.
     bound: Vec<Bound<T>>,
     otherwise: Otherwise,
 }
@@ -171,11 +195,10 @@ struct Table<T> {
 impl<T: Send + Sync + 'static> Dispatch for Table<T> {
     fn call(&self, env: &Env, call: &Invocation<'_>) -> Result<Value, Thrown> {
         let method = call.method();
-        let name = method.name();
-        match self.bound.iter().find(|b| b.name == name && fits(b, method.shorty())) {
+        match function_of(&self.bound, method) {
             Some(b) => (b.code)(&self.value, env, call).map(|raw| Value::from_raw(method.shorty()[0], raw)),
             // `IInterface` has this method, and a service in the same process is its own binder.
-            None if name == "asBinder" && call.is_empty() => Ok(Value::Ref(call.this())),
+            None if method.name_bytes() == b"asBinder" && call.is_empty() => Ok(Value::Ref(call.this())),
             None => {
                 env.vm().note_missing(&method.full_name());
                 (self.otherwise)(env, method)

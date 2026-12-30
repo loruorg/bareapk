@@ -1,0 +1,13 @@
+# Pipes that have to be turned until water flows.
+apk com.sidhant.pipes_23.apk
+sha256 170a91cb301aeaaed6fcfeb23585a07ac23730c5370d947f19473623062d7660
+
+> start
+> pixel {"at":"200 1480 #81d4fa","ms":20000}
+> wait {"ms":500}
+> tap_at {"x":536,"y":1480}
+> pixel 100 1418 #0284c7
+> picture level
+> tap_at {"x":420,"y":900}
+> wait {"ms":800}
+> picture turned

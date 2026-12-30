@@ -1,6 +1,7 @@
 //! Plays many sounds at once. The loudspeaker of the computer takes the sum. Without one the time runs on in the same way, so
 //! that an app cannot tell the difference.
 
+mod dynamics;
 mod effects;
 mod resample;
 mod room;
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
+pub use dynamics::{Band, Press, Side, Slope};
 pub use effects::{BANDS, Effects, Settings};
 pub use resample::{Frame, Resampler};
 pub use room::Room;
@@ -191,7 +193,8 @@ impl Shared {
             if inner.ended {
                 return;
             }
-            if active || std::mem::take(&mut inner.woken) {
+            let woken = std::mem::take(&mut inner.woken);
+            if active || woken {
                 last = Instant::now();
             } else if last.elapsed() > LINGER {
                 // The next start makes a new thread.
@@ -216,7 +219,10 @@ impl Shared {
                 continue;
             }
             if !active {
-                self.changed.wait_for(&mut inner, LINGER);
+                // What has called may play since the look at the tracks, and it does not call again.
+                if !woken {
+                    self.changed.wait_for(&mut inner, LINGER);
+                }
                 next = Instant::now();
                 continue;
             }

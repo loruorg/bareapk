@@ -1,0 +1,33 @@
+# Says whether the storage of the phone is encrypted. BareAPK reports file encryption, as each phone with Android 14 has it.
+apk name.seguri.android.isphoneencrypted_1.apk
+sha256 6cb390e212dc277776aa94019e9d28c6194549e1b0795b1b23845f8ebd653e16
+
+> start
+> wait_for text=IsPhoneEncrypted
+> tap id=imageButton
+> wait_for text~=encrypted :)
+> picture encrypted
+> tap desc=More options
+> tap text=About
+> find text=v1.0
+< "text":"v1.0"
+> press_key back
+> gone text=v1.0
+
+> rotate landscape
+> tap id=imageButton
+> wait_for text~=encrypted :)
+> rotate portrait
+> set_theme dark
+> wait_for id=imageButton
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> tap id=imageButton
+> wait_for text~=encrypted :)
+> resize {"width":1600,"height":2560,"density":320}
+> tap id=imageButton
+> wait_for text~=encrypted :)
+> stop
+> start
+> tap id=imageButton
+> wait_for text~=encrypted :)

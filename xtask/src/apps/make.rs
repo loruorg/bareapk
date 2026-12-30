@@ -53,6 +53,61 @@ pub fn image(width: u32, height: u32) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Remainders by which a FLAC decoder checks a frame, with `bits` of them for `poly`.
+fn remainder(data: &[u8], bits: u32, poly: u32) -> u32 {
+    let (top, mask) = (1 << (bits - 1), (1 << bits) - 1);
+    data.iter().fold(0, |sum, byte| {
+        (0..8).fold(sum ^ u32::from(*byte) << (bits - 8), |sum, _| {
+            (if sum & top == 0 { sum << 1 } else { sum << 1 ^ poly }) & mask
+        })
+    })
+}
+
+/// A FLAC file with one channel of a sine wave, a title, an artist, an album and a cover. The samples are not packed.
+pub fn song(hertz: u32, millis: u32, texts: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+    const BLOCK: usize = 4096;
+    const COVER: u32 = 64;
+    let count = (u64::from(RATE) * u64::from(millis) / 1000) as u32;
+    let mut out = b"fLaC".to_vec();
+    let mut part = |kind: u8, is_last: bool, body: &[u8]| {
+        out.extend((u32::from(kind | u8::from(is_last) << 7) << 24 | body.len() as u32).to_be_bytes());
+        out.extend(body);
+    };
+    // The sizes of the blocks, unknown sizes of the frames, then rate, one channel, 16 bits and the length in 64 bits. The check
+    // sum of the samples is not given.
+    let facts = u64::from(RATE) << 44 | 15 << 36 | u64::from(count);
+    let info =
+        [&(BLOCK as u16).to_be_bytes().repeat(2)[..], &[0; 6], &facts.to_be_bytes(), &[0; 16]].concat();
+    part(0, false, &info);
+    let text = |t: &str| [&(t.len() as u32).to_le_bytes()[..], t.as_bytes()].concat();
+    let lines: Vec<u8> = texts.iter().flat_map(|(name, value)| text(&format!("{name}={value}"))).collect();
+    part(4, false, &[text("BareAPK"), (texts.len() as u32).to_le_bytes().to_vec(), lines].concat());
+    let cover = image(COVER, COVER)?;
+    let words = |all: &[u32]| all.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+    // Kind 3 is the front, and a pixel has 24 bits.
+    let head = [words(&[3, 9]), b"image/png".to_vec(), words(&[0, COVER, COVER, 24, 0, cover.len() as u32])];
+    part(6, true, &[head.concat(), cover].concat());
+
+    let step = std::f64::consts::TAU * f64::from(hertz) / f64::from(RATE);
+    let samples: Vec<i16> =
+        (0..count).map(|n| ((f64::from(n) * step).sin() * 8000.0).round() as i16).collect();
+    for (n, block) in samples.chunks(BLOCK).enumerate() {
+        // A block with its size at the end of the head, 44100 Hz, one channel, 16 bits.
+        let mut frame = vec![0xff, 0xf8, 0x79, 0x08];
+        // The number is written as text is in UTF-8.
+        let number = char::from_u32(n as u32).ok_or("the song is too long")?;
+        frame.extend(number.encode_utf8(&mut [0; 4]).as_bytes());
+        frame.extend((block.len() as u16 - 1).to_be_bytes());
+        frame.push(remainder(&frame, 8, 0x07) as u8);
+        // The samples follow as they are.
+        frame.push(2);
+        frame.extend(block.iter().flat_map(|s| s.to_be_bytes()));
+        frame.extend((remainder(&frame, 16, 0x8005) as u16).to_be_bytes());
+        out.extend(frame);
+    }
+    Ok(out)
+}
+
 /// The bytes of a file, which the writer gives back only through this.
 #[derive(Clone, Default)]
 struct Bytes(Arc<Mutex<Vec<u8>>>);
@@ -130,6 +185,8 @@ fn film_file(width: usize, height: usize, millis: u32) -> Result<Vec<u8>, BadMed
 
 #[cfg(test)]
 mod tests {
+    use bareapk_media::codec::{Pcm, sound_decoder};
+
     use super::*;
 
     #[test]
@@ -139,6 +196,22 @@ mod tests {
         // A quarter of a wave has 25 samples.
         assert_eq!(i16::from_le_bytes([sound[44 + 50], sound[44 + 51]]), 8000);
         assert_eq!(&image(4, 3).unwrap()[1..4], b"PNG");
+        assert_eq!(remainder(b"123456789", 16, 0x8005), 0xfee8);
+        assert_eq!(remainder(b"123456789", 8, 0x07), 0xf4);
+        let song = song(441, 1000, &[("TITLE", "One"), ("ALBUM", "Tones")]).unwrap();
+        let mut song = bareapk_media::container::open(Arc::new(song)).unwrap();
+        let tags = song.tags();
+        assert_eq!((tags.title.as_deref(), tags.album.as_deref()), (Some("One"), Some("Tones")));
+        assert!(tags.cover.is_some_and(|c| c[1..4] == *b"PNG"));
+        let track = song.tracks()[0].clone();
+        assert_eq!((song.mime(), track.duration), ("audio/flac", Some(1_000_000)));
+        let mut decoder = sound_decoder(Codec::Flac, &track.config, RATE, 1).unwrap();
+        let mut heard = Pcm::default();
+        while let Some(packet) = song.read(0).unwrap() {
+            decoder.decode(&packet.data, &mut heard).unwrap();
+        }
+        assert_eq!(heard.samples.len(), 44_100);
+        assert!((heard.samples[25] - 8000.0 / 32768.0).abs() < 0.001 && heard.samples[50].abs() < 0.001);
         let film = bareapk_media::container::open(Arc::new(film(160, 96, 2000).unwrap())).unwrap();
         assert_eq!((film.mime(), film.tracks().len()), ("video/mp4", 2));
         assert!(film.tracks()[0].duration.is_some_and(|d| d.abs_diff(2_000_000) < 50_000));

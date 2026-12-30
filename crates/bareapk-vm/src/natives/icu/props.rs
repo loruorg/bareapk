@@ -32,6 +32,7 @@ pub(crate) mod category {
     pub const CONTROL: u8 = 15;
     pub const FORMAT: u8 = 16;
     pub const CONNECTOR: u8 = 22;
+    pub const CURRENCY: u8 = 25;
 }
 
 /// Bits of the second column of the property vectors.
@@ -83,6 +84,11 @@ impl Props {
             bidi: Trie::read(p.item("ubidi.icu")?.body.from(64))?,
             version: item.version,
         })
+    }
+
+    /// Two blocks of 32 characters for which this is equal have the same properties.
+    pub fn block(&self, c: u32) -> [Option<usize>; 4] {
+        [&self.main, &self.more, &self.case, &self.bidi].map(|trie| trie.block(c))
     }
 
     pub fn category(&self, c: u32) -> u8 {

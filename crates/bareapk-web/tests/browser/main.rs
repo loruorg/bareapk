@@ -160,6 +160,27 @@ fn no_tap_is_lost() {
     }
 }
 
+/// An app can load a page before its view has a size.
+#[test]
+fn a_page_with_a_late_size_has_pictures() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.page = s.host.open(s.book.clone());
+    s.page.set_settings(Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() });
+    s.show("<body style='background:rgb(10,200,30)'>");
+    s.page.set_size(Size { width: 800, height: 1200, density: 2.0 });
+    let end = Instant::now() + PATIENCE;
+    let has_colour = |picture: Picture| match picture {
+        Picture::Pixels { bitmap, .. } => {
+            bitmap.pixel(400, 600).is_some_and(|colour| colour.to_argb() == 0xff0a_c81e)
+        }
+        _ => false,
+    };
+    while !has_colour(s.page.picture()) {
+        assert!(Instant::now() < end, "no picture came");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn pictures_come() {
     let Some(mut s) = open(|_| {}) else { return };

@@ -7,7 +7,7 @@ use bareapk_control::{Event, NotificationInfo};
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
-use super::{Context, toast};
+use super::{Context, listeners, toast};
 use crate::java;
 use crate::natives::os::looper;
 use crate::session::Session;
@@ -18,6 +18,8 @@ const FILTER_ALL: i32 = 1;
 const ASKS_FROM: i32 = 33;
 const PERMISSION: &str = "android.permission.POST_NOTIFICATIONS";
 
+const STATUS_BAR: &str = "android/service/notification/StatusBarNotification";
+
 #[derive(Clone)]
 struct Posted {
     id: i32,
@@ -25,6 +27,21 @@ struct Posted {
     /// `Notification`.
     object: Arc<Global>,
     time: i64,
+}
+
+impl Posted {
+    /// `StatusBarNotification`.
+    fn for_status_bar(&self, env: &Env, session: &Session) -> Result<Ref, Thrown> {
+        let package = env.new_string(session.app.package())?;
+        let tag = java::text(env, self.tag.as_deref())?;
+        let user: Ref = env.static_field("android/os/UserHandle", "SYSTEM")?;
+        let text = "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;IILandroid/app/Notification;\
+                    Landroid/os/UserHandle;Ljava/lang/String;J)V";
+        let (uid, pid) = (env.vm().os().getuid() as i32, env.vm().os().getpid());
+        let object = self.object.get(env);
+        let arguments = (package, package, self.id, tag, uid, pid, object, user, Ref::NULL, self.time);
+        env.new_object(STATUS_BAR, text, arguments)
+    }
 }
 
 type Named = Mutex<Vec<(String, Arc<Global>)>>;
@@ -83,6 +100,18 @@ pub(crate) fn let_go(env: &Env, id: i32, removes: bool) -> Result<(), Thrown> {
 
 /// Hears of each change of the list.
 pub(crate) type Watcher = Arc<dyn Fn(&Env) -> Result<(), Thrown> + Send + Sync>;
+
+/// `StatusBarNotification.getKey` of all notifications, the newest first.
+pub(crate) fn keys(env: &Env) -> Result<Vec<String>, Thrown> {
+    let Some(all) = of(env.vm()) else { return Ok(Vec::new()) };
+    let session = crate::session::session(env);
+    let posted = all.posted.lock().clone();
+    let key = |p: &Posted| {
+        let object = p.for_status_bar(env, &session)?;
+        Ok(java::string(env, env.call(object, "getKey", "()Ljava/lang/String;", ())?)?.unwrap_or_default())
+    };
+    posted.iter().rev().map(key).collect()
+}
 
 /// Who shows the notifications now.
 #[derive(Default)]
@@ -197,6 +226,10 @@ impl Notifications {
         tell_watcher(env);
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.posted.lock().is_empty()
+    }
+
     fn object(&self, id: i32, tag: Option<&str>) -> Option<Arc<Global>> {
         let posted = self.posted.lock();
         posted.iter().find(|p| p.id == id && p.tag.as_deref() == tag).map(|p| p.object.clone())
@@ -210,7 +243,8 @@ impl Notifications {
         id: i32,
         object: Ref,
     ) -> Result<(), Thrown> {
-        if !is_allowed(session) {
+        // The buttons of a player need no permission.
+        if !is_allowed(session) && !env.call::<bool>(object, "isMediaNotification", "()Z", ())? {
             return Ok(());
         }
         let object: Ref = env.call(object, "clone", "()Landroid/app/Notification;", ())?;
@@ -221,24 +255,30 @@ impl Notifications {
         let time =
             env.vm().os().clock_gettime(bareapk_os::abi::CLOCK_REALTIME).unwrap_or_default() / 1_000_000;
         let new = Posted { id, tag, object: Arc::new(env.global(object)), time };
+        let shown = new.for_status_bar(env, session)?;
         {
             let mut posted = self.posted.lock();
             posted.retain(|p| (p.id, &p.tag) != (new.id, &new.tag));
             posted.push(new);
         }
         self.changed(env, session);
-        Ok(())
+        listeners::tell(env, shown, false)
     }
 
     fn cancel(&self, env: &Env, session: &Session, which: impl Fn(&Posted) -> bool) {
-        let gone = {
+        let gone: Vec<Posted> = {
             let mut posted = self.posted.lock();
-            let before = posted.len();
-            posted.retain(|p| !which(p));
-            before != posted.len()
+            let (gone, stay) = posted.drain(..).partition(|p| which(p));
+            *posted = stay;
+            gone
         };
-        if gone {
-            self.changed(env, session);
+        if gone.is_empty() {
+            return;
+        }
+        self.changed(env, session);
+        for one in gone {
+            // An error of a listener is not one of the app that takes its notification back.
+            env.ignore(one.for_status_bar(env, session).and_then(|n| listeners::tell(env, n, true)));
         }
     }
 
@@ -286,21 +326,7 @@ impl Notifications {
     /// An array of `StatusBarNotification`.
     fn active(&self, env: &Env, session: &Session) -> Result<Ref, Thrown> {
         let posted = self.posted.lock().clone();
-        let class = "android/service/notification/StatusBarNotification";
-        java::array(env, class, posted, |p| {
-            let package = env.new_string(session.app.package())?;
-            let tag = java::text(env, p.tag.as_deref())?;
-            let user: Ref = env.static_field("android/os/UserHandle", "SYSTEM")?;
-            let text = "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;IILandroid/app/Notification;\
-                        Landroid/os/UserHandle;Ljava/lang/String;J)V";
-            let (uid, pid) = (env.vm().os().getuid() as i32, env.vm().os().getpid());
-            let object = p.object.get(env);
-            env.new_object(
-                class,
-                text,
-                (package, package, p.id, tag, uid, pid, object, user, Ref::NULL, p.time),
-            )
-        })
+        java::array(env, STATUS_BAR, posted, |p| p.for_status_bar(env, session))
     }
 
     /// The newest first, for a controller.
@@ -340,6 +366,27 @@ struct Manager {
     session: Arc<Session>,
 }
 
+impl Manager {
+    /// A listener dismisses notifications, all of them when it names none.
+    fn dismiss_keys(&self, env: &Env, wanted: Ref) -> Result<(), Thrown> {
+        let mut names = Vec::new();
+        if !wanted.is_null() {
+            for name in env.elements::<Ref>(wanted)?.iter() {
+                names.extend(java::string(env, name)?);
+            }
+        }
+        // The keys have the newest first.
+        let keys: Vec<String> = keys(env)?.into_iter().rev().collect();
+        let posted = self.all.posted.lock().clone();
+        for (one, key) in posted.iter().zip(keys) {
+            if wanted.is_null() || names.contains(&key) {
+                dismiss(env, one.id, one.tag.as_deref())?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = Manager;
     let all = get_or_make(env.vm());
@@ -361,6 +408,26 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("cancelAllNotifications", |m: &M, env: &Env| m.all.cancel_own(env, &m.session, |_| true))
         .method("getActiveNotifications", |m: &M, env: &Env| m.all.active(env, &m.session))
         .method("getActiveNotificationsWithAttribution", |m: &M, env: &Env| m.all.active(env, &m.session))
+        .method("getActiveNotificationsFromListener", |m: &M, env: &Env| {
+            let all = m.all.active(env, &m.session)?;
+            let list = java::list(env, env.elements::<Ref>(all)?.iter(), Ok)?;
+            java::slice(env, list)
+        })
+        .method("cancelNotificationsFromListener", |m: &M, env: &Env, _: Ref, keys: Ref| {
+            m.dismiss_keys(env, keys)
+        })
+        .method("isNotificationListenerAccessGranted", |_: &M, env: &Env, name: Ref| {
+            listeners::is_granted(env, name)
+        })
+        .method("getEnabledNotificationListenerPackages", |m: &M, env: &Env| {
+            let on = listeners::listeners(env).has_any();
+            java::list(env, on.then_some(()), |()| env.new_string(m.session.app.package()))
+        })
+        .method("requestBindListener", |_: &M, env: &Env| listeners::start(env))
+        .method("setNotificationsShownFromListener", quiet)
+        .method("setOnNotificationPostedTrimFromListener", quiet)
+        .method("getHintsFromListener", |_: &M, _: &Env| 0)
+        .method("getInterruptionFilterFromListener", |_: &M, _: &Env| FILTER_ALL)
         .method("getAppActiveNotifications", |m: &M, env: &Env| {
             let all = m.all.active(env, &m.session)?;
             let list = java::list(env, env.elements::<Ref>(all)?.iter(), Ok)?;
@@ -396,7 +463,6 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("getZenMode", |_: &M, _: &Env| 0)
         .method("isNotificationPolicyAccessGranted", |_: &M, _: &Env| false)
-        .method("getInterruptionFilterFromListener", |_: &M, _: &Env| FILTER_ALL)
         .method("areBubblesAllowed", |_: &M, _: &Env| false)
         .method("canUseFullScreenIntent", |_: &M, _: &Env| true)
         .method("enqueueTextToast", |_: &M, env: &Env, _: Ref, token: Ref, text: Ref, duration: i32| {
