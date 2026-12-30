@@ -12,7 +12,8 @@ public class LoopShapes {
                 sum = sum * 31 + a[i];
             }
         } catch (ArrayIndexOutOfBoundsException e) {
-            sum = sum * 7 + e.getMessage().length();
+            // The text of the exception is another one on Android.
+            sum = sum * 7 + 1;
         }
         return sum;
     }
