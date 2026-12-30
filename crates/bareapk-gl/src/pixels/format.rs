@@ -230,7 +230,7 @@ const PLAIN: &[Internal] = &[
     internal(gl::RGB9_E5, B::Rgb, F::Rgb9e5, [9, 9, 9, 0, 0, 0], false),
     internal(gl::R16F, B::Red, F::R16Float, [16, 0, 0, 0, 0, 0], true),
     internal(gl::RG16F, B::Rg, F::Rg16Float, [16, 16, 0, 0, 0, 0], true),
-    internal(gl::RGB16F, B::Rgb, F::Rgba16Float, [16, 16, 16, 0, 0, 0], false),
+    internal(gl::RGB16F, B::Rgb, F::Rgba16Float, [16, 16, 16, 0, 0, 0], true),
     internal(gl::RGBA16F, B::Rgba, F::Rgba16Float, [16, 16, 16, 16, 0, 0], true),
     internal(gl::R32F, B::Red, F::R32Float, [32, 0, 0, 0, 0, 0], true),
     internal(gl::RG32F, B::Rg, F::Rg32Float, [32, 32, 0, 0, 0, 0], true),

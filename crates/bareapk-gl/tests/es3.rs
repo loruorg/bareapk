@@ -396,3 +396,38 @@ fn points_know_their_numbers() {
         app.expect(32, 45, BLACK);
     });
 }
+
+#[test]
+fn a_part_of_a_depth_can_be_written() {
+    everywhere(30, |app| {
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST));
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST));
+        let near = [0u16; 64];
+        let far = [0xffffu16; 8];
+        gl!(
+            app,
+            glTexImage2D(TEXTURE_2D, 0, DEPTH_COMPONENT16, 8, 8, 0, DEPTH_COMPONENT, UNSIGNED_SHORT, &near)
+        );
+        gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 4, 2, 2, 4, DEPTH_COMPONENT, UNSIGNED_SHORT, &far));
+        whole(app, "uniform highp sampler2D map; void main() { color = vec4(texture(map, uv).r, 1, 0, 1); }");
+        draw(app);
+        app.expect(4 * 8 + 4, 3 * 6 + 3, [255, 255, 0, 255]);
+        app.expect(3 * 8 + 4, 3 * 6 + 3, GREEN);
+        app.expect(4 * 8 + 4, 6 * 6 + 3, GREEN);
+    });
+}
+
+#[test]
+fn numbers_change_their_type_and_count() {
+    everywhere(30, |app| {
+        whole(
+            app,
+            "void main() { vec4 v = vec4(uv, uv) * 0.5 + 3.25; uvec3 a = uvec3(v); uint b = uint(v);\n\
+             ivec2 c = ivec2(v); color = vec4(a == uvec3(3), b == 3u, c == ivec2(3), 1); }",
+        );
+        draw(app);
+        app.expect(10, 10, WHITE);
+    });
+}

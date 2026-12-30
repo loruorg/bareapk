@@ -268,6 +268,9 @@ impl Context {
         size: [i32; 3],
     ) -> Gl<(Region, Internal)> {
         let level = positive(level)?;
+        if level > limits::TEXTURE_SIZE.ilog2() {
+            return fail(gl::INVALID_VALUE);
+        }
         let (at, size) = (
             [positive(at[0])?, positive(at[1])?, positive(at[2])?],
             [positive(size[0])?, positive(size[1])?, positive(size[2])?],

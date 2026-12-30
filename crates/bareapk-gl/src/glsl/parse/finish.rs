@@ -86,8 +86,17 @@ impl Parser {
         if self.stage != Stage::Fragment {
             return Ok(());
         }
-        let used = |known| self.variables.iter().any(|v| v.used && v.known == Some(known));
-        if used(Known::FragColor) && used(Known::FragData) {
+        // A function that nobody calls counts too.
+        let mut named = [false; 2];
+        let mut look = |e: &crate::glsl::tree::Expr| {
+            if let ExprKind::Variable(id) = &e.kind {
+                let known = self.variables[*id as usize].known;
+                named[0] |= known == Some(Known::FragColor);
+                named[1] |= known == Some(Known::FragData);
+            }
+        };
+        self.functions.iter().flat_map(|f| f.body.iter().flatten()).for_each(|s| s.visit(&mut look));
+        if named == [true; 2] {
             return self.fail("the shader writes gl_FragColor and gl_FragData");
         }
         let own: Vec<_> =

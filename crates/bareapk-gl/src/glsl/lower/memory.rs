@@ -177,7 +177,7 @@ impl Writer<'_, '_> {
         })
     }
 
-    fn index_memory(&mut self, mut m: Memory, index: &Expr) -> Lowered<Memory> {
+    pub fn index_memory(&mut self, mut m: Memory, index: &Expr) -> Lowered<Memory> {
         let known = index.constant().map(|v| v[0]);
         let is_block = matches!(m.base, Base::Block | Base::Storage(_)) && m.offset == 0 && m.index.is_none();
         let (stride, element, step) = match m.ty.clone() {

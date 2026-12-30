@@ -1,0 +1,16 @@
+# Builds an empire on a map of hexagons.
+apk com.unciv.app_1294.apk
+sha256 8fae52d95841b48274bc7b84a8a10bbec16d427885cbdaeda6127b7494f7daca
+
+> start
+> pixel {"at":"2248 985 #334c7f","ms":60000}
+> tap_at {"x":1187,"y":177}
+> wait {"ms":500}
+> tap_at {"x":2248,"y":998}
+> wait {"ms":6000}
+> picture menu
+> tap_at {"x":876,"y":354}
+> pixel {"at":"1130 640 #112d49","ms":60000}
+> picture game
+> tap_at {"x":1200,"y":640}
+> pixel 1200 580 #334c7f
