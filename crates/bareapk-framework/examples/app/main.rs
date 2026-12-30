@@ -108,7 +108,10 @@ fn main() -> ExitCode {
     };
     if samples {
         match engine.runtime().sample_start(Duration::from_micros(500), Duration::from_secs(20)) {
-            Ok(stacks) => samples::print(&stacks),
+            Ok(stacks) => {
+                println!("services: {}", engine.runtime().services_made().join(" "));
+                samples::print(&stacks);
+            }
             Err(error) => println!("{error}"),
         }
     }

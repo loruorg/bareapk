@@ -40,6 +40,11 @@ fn stack(env: &Env, thread: Ref) -> Result<Vec<String>, Thrown> {
 }
 
 impl Runtime {
+    /// The names of the system services that exist now, in the order in which the app asked for them.
+    pub fn services_made(&self) -> Vec<String> {
+        crate::services::made(&self.vm)
+    }
+
     /// Looks at the main thread again and again until the first picture, at most for `most`. Gives each stack, the outermost
     /// method first, with how often it was there. The looks make the start slower.
     pub fn sample_start(

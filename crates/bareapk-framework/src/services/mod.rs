@@ -49,10 +49,9 @@ pub(crate) mod widgets;
 mod wifi;
 pub(crate) mod window;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, Ref, Service, Thrown};
+use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use crate::java;
@@ -89,7 +88,8 @@ pub(crate) struct Entry {
 /// The services that run, and what the app registered itself.
 #[derive(Default)]
 struct Running {
-    objects: Mutex<HashMap<String, Arc<Global>>>,
+    /// In the order in which they were made. There are never many of them.
+    objects: Mutex<Vec<(String, Arc<Global>)>>,
     /// `Binder.setExtension`, by the identity of the binder.
     extensions: Mutex<Vec<(Global, Global)>>,
     /// Names of services that are being made.
@@ -125,7 +125,7 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
 /// The service with a name, or null when a device has none.
 pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     let running = env.vm().extension::<Running>();
-    if let Some(known) = running.objects.lock().get(name).cloned() {
+    if let Some(known) = running.known(name) {
         return Ok(known.get(env));
     }
     if fixed::ABSENT.contains(&name) {
@@ -144,11 +144,11 @@ pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     // The class can be made only once, so one thread makes it while others wait. No lock is held: a service can ask for
     // another one while it is made.
     let _turn = env.blocking(|| running.turn(name));
-    if let Some(known) = running.objects.lock().get(name).cloned() {
+    if let Some(known) = running.known(name) {
         return Ok(known.get(env));
     }
     let object = make(env, entry)?;
-    running.objects.lock().insert(name.to_owned(), Arc::new(env.global(object)));
+    running.keep(name.to_owned(), Arc::new(env.global(object)));
     Ok(object)
 }
 
@@ -156,6 +156,17 @@ pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
 struct Turn(Arc<Running>, String);
 
 impl Running {
+    fn known(&self, name: &str) -> Option<Arc<Global>> {
+        self.objects.lock().iter().find(|(own, _)| own == name).map(|(_, object)| object.clone())
+    }
+
+    /// Keeps a service, in the place of an older one with the same name.
+    fn keep(&self, name: String, object: Arc<Global>) {
+        let mut objects = self.objects.lock();
+        objects.retain(|(own, _)| *own != name);
+        objects.push((name, object));
+    }
+
     /// Waits until nobody else makes this service.
     fn turn(self: &Arc<Self>, name: &str) -> Turn {
         let mut making = self.making.lock();
@@ -174,6 +185,11 @@ impl Drop for Turn {
     }
 }
 
+/// Names of the services that were made so far, in their order.
+pub(crate) fn made(vm: &Vm) -> Vec<String> {
+    vm.extension::<Running>().objects.lock().iter().map(|(name, _)| name.clone()).collect()
+}
+
 /// The service manager itself, which `ServiceManager` asks for all others.
 pub(crate) fn service_manager(env: &Env) -> Result<Ref, Thrown> {
     find(env, "manager")
@@ -183,7 +199,7 @@ fn make_manager(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let get = |_: &(), env: &Env, name: String| find(env, &name);
     let add = |_: &(), env: &Env, name: String, service: Ref| {
         let object = Arc::new(env.global(service));
-        env.vm().extension::<Running>().objects.lock().insert(name, object);
+        env.vm().extension::<Running>().keep(name, object);
     };
     let list = |_: &(), env: &Env| {
         let names: Vec<&str> = TABLE.iter().map(|e| e.name).collect();
