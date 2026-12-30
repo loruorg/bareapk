@@ -50,7 +50,7 @@ pub(super) fn register(reg: &mut Registry) {
     reg.class("com/android/icu/charset/NativeConverter")
         .method("openConverter", "(Ljava/lang/String;)J", |env: &Env, name: String| {
             let icu = icu(env)?;
-            let kind = icu.aliases.converter(&name).and_then(|c| Kind::open(&icu.package, c));
+            let kind = icu.aliases.converter(&name).and_then(|c| Kind::open(icu.package, c));
             let Some(kind) = kind else {
                 return Err(env.throw("java/nio/charset/UnsupportedCharsetException", &name));
             };
@@ -77,7 +77,7 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("getAvailableCharsetNames", "()[Ljava/lang/String;", |env: &Env| {
             let icu = icu(env)?;
-            let usable = icu.aliases.converters().filter(|c| Kind::open(&icu.package, c).is_some());
+            let usable = icu.aliases.converters().filter(|c| Kind::open(icu.package, c).is_some());
             let names: Vec<String> = usable.filter_map(|c| Some(icu.aliases.java_names(c)?.0)).collect();
             env.new_string_array(&names)
         })
@@ -124,7 +124,7 @@ impl Converter {
 fn for_name(env: &Env, name: String) -> Result<Ref, Thrown> {
     let icu = icu(env)?;
     // Java says which names are allowed at all, and throws for the others before this.
-    let Some(converter) = icu.aliases.converter(&name).filter(|c| Kind::open(&icu.package, c).is_some())
+    let Some(converter) = icu.aliases.converter(&name).filter(|c| Kind::open(icu.package, c).is_some())
     else {
         return Ok(Ref::NULL);
     };

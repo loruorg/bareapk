@@ -225,7 +225,7 @@ impl NamedSets {
             _ => {}
         }
         let (name, value) = name.split_once(['=', ':']).map_or((name, None), |(n, v)| (n, Some(v)));
-        let names = self.names.get_or_init(|| PropertyNames::load(&icu.package));
+        let names = self.names.get_or_init(|| PropertyNames::load(icu.package));
         let script = |n: &str| {
             let code = *names.scripts.get(n)?;
             Some(Set::from_test(|c| script_of(p, c) == code))

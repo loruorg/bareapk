@@ -1,7 +1,5 @@
 //! `HardwareBuffer`: pixels that several programs and chips share on a phone. Here they are plain memory.
 
-use std::sync::Arc;
-
 use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::color::ColorSpace;
 use bareapk_gfx::raster::PixelFormat;

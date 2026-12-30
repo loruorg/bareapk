@@ -4,7 +4,7 @@
 //! one, and a transaction changes several at a time.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_gfx::geom::IRect;
@@ -53,8 +53,18 @@ pub(crate) struct Target {
     pub layer: Arc<Layer>,
     session: Arc<Session>,
     screen: Arc<Screen>,
-    /// References beside the first one.
-    extra: AtomicU32,
+    /// References of Java beside the first one.
+    extra: Extra,
+}
+
+#[derive(Default)]
+struct Extra(Mutex<u32>);
+
+impl Clone for Extra {
+    /// A copy is an object of its own, with no other references.
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 /// The Rust side of a `BLASTBufferQueue`.
@@ -112,7 +122,7 @@ impl Layer {
 impl Target {
     /// Adds a reference, for which [`release`] has to be called once more.
     pub fn keep(&self) {
-        self.extra.fetch_add(1, Ordering::Relaxed);
+        *self.extra.0.lock() += 1;
     }
 
     /// Shows a finished picture. The screen keeps it until the next one comes.
@@ -194,13 +204,18 @@ pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> R
 
 pub(crate) fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
     let (session, screen) = (session(env), screen::of(env.vm()));
-    Peer::new(env, Target { layer: layer.clone(), session, screen, extra: AtomicU32::new(0) })
+    Peer::new(env, Target { layer: layer.clone(), session, screen, extra: Extra::default() })
 }
 
 /// Gives up one reference. The object goes away with the last one.
 fn release(_: &Env, target: Peer<Target>) {
-    let less = |extra: u32| extra.checked_sub(1);
-    if target.extra.fetch_update(Ordering::AcqRel, Ordering::Acquire, less).is_err() {
+    let last = {
+        let mut extra = target.extra.0.lock();
+        let last = *extra == 0;
+        *extra = extra.saturating_sub(1);
+        last
+    };
+    if last {
         target.free();
     }
 }
