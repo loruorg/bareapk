@@ -179,7 +179,7 @@ impl Env {
         self.vm().threads.get(u32::try_from(id).ok()?)
     }
 
-    fn stack_of(&self, thread: Ref) -> Vec<(&'static crate::Method, u32)> {
+    pub(super) fn stack_of(&self, thread: Ref) -> Vec<(&'static crate::Method, u32)> {
         if thread == self.peer.get() {
             // Without the native method that asks.
             return self.frames().skip(1).collect();

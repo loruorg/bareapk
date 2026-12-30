@@ -57,12 +57,18 @@ fn run(image: &Path, programs: &Path, name: &str) -> Result<String, String> {
     let os = session(image, programs, &out).map_err(|e| e.message().to_string())?;
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);
-    // The core libraries ask the framework for this clock, whose natives are in another crate.
+    // The core libraries use these parts of the framework, whose natives are in another crate.
     registry
         .class("android/os/SystemClock")
         .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
+    registry.class("android/util/StatsLog").method(
+        "writeImpl",
+        "([BII)V",
+        |_: &Env, _: Ref, _: i32, _: i32| {},
+    );
     let mut options = Options::new(image, os);
     options.heap_max = 256 << 20;
+    options.class_path = "/data/app/test/programs.dex".into();
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
     let env = Vm::start(options, registry).map_err(|e| e.to_string())?;
     if let Err(t) = call_main(&env, name) {
@@ -79,10 +85,12 @@ fn run(image: &Path, programs: &Path, name: &str) -> Result<String, String> {
 }
 
 fn call_main(env: &Env, name: &str) -> Result<(), Thrown> {
+    let boot: Ref =
+        env.call_static("java/lang/BootClassLoader", "getInstance", "()Ljava/lang/BootClassLoader;", ())?;
     let loader = env.new_object(
         "dalvik/system/PathClassLoader",
         "(Ljava/lang/String;Ljava/lang/ClassLoader;)V",
-        (env.new_string("/data/app/test/programs.dex")?, Ref::NULL),
+        (env.new_string("/data/app/test/programs.dex")?, boot),
     )?;
     let thread: Ref = env.call_static("java/lang/Thread", "currentThread", "()Ljava/lang/Thread;", ())?;
     env.call::<()>(thread, "setContextClassLoader", "(Ljava/lang/ClassLoader;)V", (loader,))?;

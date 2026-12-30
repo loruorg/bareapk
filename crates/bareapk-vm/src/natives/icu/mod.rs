@@ -8,6 +8,7 @@ pub(crate) mod data;
 mod iso;
 mod locale;
 pub(crate) mod props;
+mod zones;
 
 use crate::{Env, Registry, Thrown};
 use convert::Aliases;
@@ -25,6 +26,7 @@ pub(super) fn register(reg: &mut Registry) {
     chars::register(reg);
     charset::register(reg);
     locale::register(reg);
+    zones::register(reg);
 }
 
 /// The ICU data, opened when it is first used.

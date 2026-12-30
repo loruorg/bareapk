@@ -22,6 +22,17 @@ impl std::fmt::Debug for Thrown {
     }
 }
 
+/// A place in the code as a stack trace shows it.
+pub(crate) fn place_text(method: &Method, pc: u32) -> String {
+    let place = match (method.class().source_file(), method.line(pc)) {
+        _ if method.is_native() => "Native Method".to_string(),
+        (Some(f), Some(l)) => format!("{f}:{l}"),
+        (Some(f), None) => f,
+        (None, _) => "Unknown Source".to_string(),
+    };
+    format!("{}.{}({place})", method.class().name(), method.name())
+}
+
 impl Env {
     /// The pending exception, or null.
     #[inline(always)]
@@ -153,7 +164,7 @@ impl Env {
                 out.push_str(&self.text(m).to_string());
             }
             for (method, pc) in self.backtrace_of(e) {
-                out.push_str(&format!("\n\tat {}", self.place_text(method, pc)));
+                out.push_str(&format!("\n\tat {}", place_text(method, pc)));
             }
             // Some classes had a field of their own before `Throwable` got causes.
             let causes = ["cause", "exception", "target"].map(|f| self.peek_ref(e, f).unwrap_or_default());
@@ -174,16 +185,6 @@ impl Env {
     pub(crate) fn describe_pending(&self) -> String {
         let e = self.exception.replace(Ref::NULL);
         self.describe(e)
-    }
-
-    pub(crate) fn place_text(&self, method: &Method, pc: u32) -> String {
-        let place = match (method.class().source_file(), method.line(pc)) {
-            _ if method.is_native() => "Native Method".to_string(),
-            (Some(f), Some(l)) => format!("{f}:{l}"),
-            (Some(f), None) => f,
-            (None, _) => "Unknown Source".to_string(),
-        };
-        format!("{}.{}({place})", method.class().name(), method.name())
     }
 
     /// The methods that are active on this thread, the youngest first, with positions in their code.

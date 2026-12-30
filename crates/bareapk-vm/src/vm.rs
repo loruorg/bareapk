@@ -169,8 +169,8 @@ pub struct Vm {
     pub(crate) peers: Arc<Peers>,
     pub(crate) gc_stats: Mutex<GcStats>,
     pub(crate) gc_workers: usize,
-    /// Registers that are alive, by method and position.
-    pub(crate) live: Mutex<Map<u64, Arc<Live>>>,
+    /// Registers that are alive, by method and position, and if the call there has started.
+    pub(crate) live: Mutex<Map<(u32, u32, bool), Arc<Live>>>,
     /// The ring of references that wait for their queues.
     pub(crate) pending: AtomicU32,
     pub(crate) tasks: Tasks,

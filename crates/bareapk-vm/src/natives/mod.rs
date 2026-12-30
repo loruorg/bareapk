@@ -14,14 +14,19 @@ mod net;
 mod nio;
 mod paths;
 mod posix;
+mod process;
 mod proxy;
 pub(crate) mod reflect;
 mod regex;
 mod runtime;
 pub(crate) mod start;
+mod strict;
 mod string;
 mod threads;
 mod unsafe_;
+mod walker;
+mod watch;
+mod xml;
 mod zip;
 mod zipfile;
 
@@ -48,6 +53,10 @@ pub fn register(reg: &mut Registry) {
     compress::register(reg);
     zipfile::register(reg);
     files::register(reg);
+    xml::register(reg);
+    walker::register(reg);
+    watch::register(reg);
+    process::register(reg);
     crypto::register(reg);
     net::register(reg);
 }

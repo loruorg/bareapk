@@ -110,7 +110,7 @@ fn knows_which_registers_are_read_later() {
     let data = dex.class_data(&dex.class_def(0).unwrap()).unwrap();
     let mut code = dex.code(data.methods().unwrap().next().unwrap().unwrap().code_off).unwrap();
     let live = |code: &bareapk_dex::Code<'_>, pc| {
-        let l = code.live_at(pc).unwrap();
+        let l = code.live_at(pc, true).unwrap();
         (0..3).filter(|r| l.has(*r)).collect::<Vec<_>>()
     };
     // Before the division both arguments are read. After it only the result is.
@@ -125,6 +125,9 @@ fn knows_which_registers_are_read_later() {
     // The same, but the arguments are not read after the call.
     code.insns = &[0x2071, 0, 0x0021, 0x000a, 0x0038, 4, 0x000f, 0, 0x000f];
     assert_eq!(live(&code, 0), [0; 0]);
+    // Until the called method runs, only the caller has them.
+    let early = code.live_at(0, false).unwrap();
+    assert!(!early.has(0) && early.has(1) && early.has(2));
 }
 
 #[test]

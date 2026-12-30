@@ -42,11 +42,11 @@ fn effects(i: &Insn) -> (Vec<u32>, Vec<u32>) {
 }
 
 impl Code<'_> {
-    /// The registers whose values can be read after the instruction at `pc` has started.
+    /// The registers whose values can be read from the instruction at `pc` on.
     ///
-    /// For a normal call that means after the call, because the called method has copies of its arguments. For all other
-    /// instructions the operands count too. The code must have passed [`check`](Self::check).
-    pub fn live_at(&self, pc: u32) -> Result<Live> {
+    /// With `called`, the instruction is a call and the method in it runs already. That method has copies of its arguments, so
+    /// they only count if something behind the call reads them too. The code must have passed [`check`](Self::check).
+    pub fn live_at(&self, pc: u32, called: bool) -> Result<Live> {
         let words = usize::from(self.registers).div_ceil(64);
         let mut insns: Vec<(usize, Insn)> = Vec::new();
         let mut index = HashMap::new();
@@ -122,7 +122,7 @@ impl Code<'_> {
         // The result is not there yet.
         effects[n].1.iter().for_each(|r| out[*r as usize / 64] &= !(1 << (r % 64)));
         let is_call = matches!(insns[n].1.code, 0x6e..=0x72 | 0x74..=0x78);
-        if !is_call {
+        if !(is_call && called) {
             out.iter_mut().zip(&live[n]).for_each(|(a, b)| *a |= b);
         }
         Ok(Live(out))
