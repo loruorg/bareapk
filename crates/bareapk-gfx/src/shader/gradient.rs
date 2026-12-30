@@ -142,6 +142,7 @@ impl Gradient {
             let base = std::array::from_fn(|c| colors[a][c] - slope[c] * t0);
             pieces.push(Piece { from: t0, base, slope });
         }
+        let n = self.stops.len();
         Some(PreparedGradient {
             matrix: matrix.concat(to_local),
             shape,
@@ -150,6 +151,7 @@ impl Gradient {
             last: colors[colors.len() - 1],
             tile: self.tile,
             opaque: self.colors.iter().all(|c| c.is_opaque()),
+            hard_ends: n > 2 && (self.stops[0] == self.stops[1] || self.stops[n - 2] == self.stops[n - 1]),
         })
     }
 
@@ -178,6 +180,7 @@ impl Gradient {
             last: color,
             tile: TileMode::Clamp,
             opaque: color[3] >= 1.0,
+            hard_ends: false,
         })
     }
 }
@@ -207,6 +210,8 @@ pub(crate) struct PreparedGradient {
     last: [f32; 4],
     tile: TileMode,
     opaque: bool,
+    /// Two colours lie at the same place at one of the ends.
+    hard_ends: bool,
 }
 
 impl PreparedGradient {
@@ -251,15 +256,9 @@ impl PreparedGradient {
                 }
             }
         }
-        if self.tile == TileMode::Clamp {
+        if self.tile == TileMode::Clamp && self.hard_ends {
             // Exactly at the ends a hard stop shows the outer colour.
-            for i in 0..n {
-                if raw.0[i] < 0.0 {
-                    out.set(i, self.first);
-                } else if raw.0[i] > 1.0 {
-                    out.set(i, self.last);
-                }
-            }
+            ends(&raw, &self.first, &self.last, out);
         }
         if !self.opaque {
             out.premultiply(n);
@@ -334,6 +333,15 @@ kernels! {
             out.g.0[i] = p.base[1] + p.slope[1] * t;
             out.b.0[i] = p.base[2] + p.slope[2] * t;
             out.a.0[i] = p.base[3] + p.slope[3] * t;
+        }
+    }
+
+    fn ends(raw: &Lanes, first: &[f32; 4], last: &[f32; 4], out: &mut Quad) {
+        for (c, ch) in [&mut out.r, &mut out.g, &mut out.b, &mut out.a].into_iter().enumerate() {
+            for i in 0..N {
+                let v = if raw.0[i] < 0.0 { first[c] } else { ch.0[i] };
+                ch.0[i] = if raw.0[i] > 1.0 { last[c] } else { v };
+            }
         }
     }
 

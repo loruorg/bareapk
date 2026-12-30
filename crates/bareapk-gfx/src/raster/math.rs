@@ -1,6 +1,8 @@
 //! Functions of floats without branches, so that loops over them become vector code. The errors are a few units
 //! in the last place in the range that pictures use.
 
+use super::simd::to_int;
+
 /// Splits a positive number into its exponent and a mantissa from sqrt(1/2) to sqrt(2).
 #[inline(always)]
 fn split(x: f32) -> (f32, f32) {
@@ -37,9 +39,10 @@ pub fn exp2(x: f32) -> f32 {
     let p = 1.0 + f * p;
     let p = 1.0 + f * p;
     // Two factors, because the exponent can be 128.
-    let half = (i as i32) >> 1;
+    let whole = to_int(i);
+    let half = whole >> 1;
     let a = f32::from_bits(((half + 127) << 23) as u32);
-    let b = f32::from_bits(((i as i32 - half + 127) << 23) as u32);
+    let b = f32::from_bits(((whole - half + 127) << 23) as u32);
     let v = p * a * b;
     let v = if x < -126.0 { 0.0 } else { v };
     let v = if x >= 128.0 { f32::INFINITY } else { v };
@@ -70,7 +73,7 @@ fn quarter_sin(x: f32, turns: i32) -> f32 {
     let c = 2.443_315_7e-5 * z - 1.388_731_6e-3;
     let c = c * z + 4.166_664_6e-2;
     let c = c * z * z - 0.5 * z + 1.0;
-    let k = q as i32 + turns;
+    let k = to_int(q).wrapping_add(turns);
     let v = if k & 1 == 0 { s } else { c };
     if k & 2 == 0 { v } else { -v }
 }

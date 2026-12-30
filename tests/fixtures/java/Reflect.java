@@ -1,0 +1,45 @@
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.function.*;
+
+/** Reflection, annotations, generic types, proxies and arrays. */
+public class Reflect {
+    enum Level { LOW, HIGH }
+    @Retention(RetentionPolicy.RUNTIME) @interface Inner { int value(); }
+    @Retention(RetentionPolicy.RUNTIME) @Target({ElementType.TYPE, ElementType.METHOD, ElementType.FIELD, ElementType.PARAMETER, ElementType.CONSTRUCTOR}) @interface Mark {
+        String name() default "none"; int[] nums() default {1, 2}; Level level() default Level.LOW; Class<?> type() default Object.class; Inner inner() default @Inner(3); String[] texts() default {}; long big() default 1L << 40; char c() default 'q'; double d() default 0.5; boolean b() default true; byte y() default 1;
+    }
+    @Repeatable(Tags.class) @Retention(RetentionPolicy.RUNTIME) @interface Tag { String value(); }
+    @Retention(RetentionPolicy.RUNTIME) @interface Tags { Tag[] value(); }
+    @Retention(RetentionPolicy.RUNTIME) @Inherited @interface Family { }
+    @Family static class Base<T> { protected T held; public int pub = 1; public static String stat = "s"; public T get() { return held; } private void hidden() { } }
+    @Mark(name = "x", nums = {5}, level = Level.HIGH, type = String.class, inner = @Inner(9), texts = {"a", "b"}) @Tag("one") @Tag("two")
+    public static class Sub extends Base<String> implements Comparable<Sub>, Consumer<List<? super Integer>> {
+        @Mark private final int secret = 42; volatile transient long count; Map<String, List<int[]>> map;
+        @Mark(name = "ctor") public Sub() { } private Sub(int a, String b) throws java.io.IOException, IllegalStateException { held = b + a; if (a < 0) throw new java.io.IOException("neg"); }
+        public int compareTo(Sub o) { return 7; } public void accept(List<? super Integer> l) { } public List<? super Integer> get(int... many) { return null; } public List<Integer> getList() { return List.of(1); }
+        @Deprecated protected static <E extends Number & Comparable<E>> E pick(@Mark(name = "p") E e, List<? extends E>[] l) { return e; } public String get() { return super.get(); }
+        private long mix(byte b, short s, char c, int i, long l, float f, double d, boolean z, Object o) { return b + s + c + i + l + (long) f + (long) d + (z ? 1 : 0) + o.hashCode(); }
+    }
+    static String sorted(Object[] a) { String[] s = new String[a.length]; for (int i = 0; i < s.length; i++) s[i] = a[i].toString(); Arrays.sort(s); return String.join("\n  ", s); }
+
+    public static void main(String[] args) throws Exception {
+        Class<Sub> c = Sub.class;
+        System.out.println(c + " " + c.getSimpleName() + " " + c.getSuperclass() + " " + Modifier.toString(c.getModifiers()) + " " + Arrays.toString(c.getInterfaces()) + c.getDeclaringClass() + c.getEnclosingClass() + c.isMemberClass() + c.getPackageName().isEmpty() + c.getTypeName());
+        System.out.println("  " + sorted(c.getDeclaredFields())); System.out.println("  " + sorted(c.getDeclaredConstructors())); System.out.println("  " + sorted(Arrays.stream(c.getDeclaredMethods()).filter(m -> !m.isSynthetic()).toArray()));
+        System.out.println(c.getGenericSuperclass() + " " + Arrays.toString(c.getGenericInterfaces()) + c.getDeclaredField("map").getGenericType()); Method pick = Arrays.stream(c.getDeclaredMethods()).filter(m -> m.getName().equals("pick")).findFirst().get(); System.out.println(pick.getName() + Arrays.toString(pick.getTypeParameters()[0].getBounds()) + Arrays.toString(pick.getGenericParameterTypes()) + pick.isAnnotationPresent(Deprecated.class));
+        Constructor<Sub> k = c.getDeclaredConstructor(int.class, String.class); k.setAccessible(true); Sub s = k.newInstance(5, "v"); System.out.println(s.get() + Arrays.toString(k.getExceptionTypes()) + k.getParameterCount() + Arrays.toString(k.getParameters())); try { k.newInstance(-1, ""); } catch (InvocationTargetException e) { System.out.println(e.getCause()); } try { k.newInstance("x"); } catch (IllegalArgumentException e) { System.out.println("args"); }
+        Method mix = c.getDeclaredMethod("mix", byte.class, short.class, char.class, int.class, long.class, float.class, double.class, boolean.class, Object.class); mix.setAccessible(true); System.out.println(mix.invoke(s, (byte) 1, (byte) 2, 'c', 'd', 5, 6L, 7f, true, "o"));
+        Field f = c.getDeclaredField("count"); f.set(s, 5); System.out.println(f.getLong(s) + " " + f.get(s).getClass() + Modifier.toString(f.getModifiers())); try { f.getInt(s); } catch (IllegalArgumentException e) { System.out.println("narrow"); } f.setInt(s, 9); System.out.println(s.count); Field pub = c.getField("pub"); pub.setInt(s, 3); System.out.println(pub.get(s) + "" + c.getField("stat").get(null)); try { f.set(s, "x"); } catch (IllegalArgumentException e) { System.out.println("type"); }
+        try { c.getMethod("nope"); } catch (NoSuchMethodException e) { System.out.println("no method"); } try { c.getDeclaredField("nope"); } catch (NoSuchFieldException e) { System.out.println("no field"); } try { Class.forName("no.Such"); } catch (ClassNotFoundException e) { System.out.println(e.getMessage()); }
+        Mark m = c.getAnnotation(Mark.class); System.out.println(m.name() + Arrays.toString(m.nums()) + m.level() + m.type() + m.inner().value() + Arrays.toString(m.texts()) + m.big() + m.c() + m.d() + m.b() + m.y() + m.annotationType()); Mark dm = c.getDeclaredField("secret").getAnnotation(Mark.class); System.out.println(dm.name() + dm.nums().length + dm.inner().value() + dm.equals(m) + dm.equals(c.getDeclaredField("secret").getAnnotation(Mark.class)) + (dm.hashCode() == c.getDeclaredField("secret").getAnnotation(Mark.class).hashCode()));
+        System.out.println(c.getAnnotationsByType(Tag.class).length + c.getAnnotationsByType(Tag.class)[1].value() + c.isAnnotationPresent(Family.class) + c.getDeclaredAnnotations().length + ((Mark) pick.getParameterAnnotations()[0][0]).name() + pick.getParameterAnnotations()[1].length + c.getConstructor().getAnnotation(Mark.class).name() + Mark.class.getMethod("big").getDefaultValue());
+        Object p = Proxy.newProxyInstance(Reflect.class.getClassLoader(), new Class<?>[] {Comparator.class, Runnable.class, IntBinaryOperator.class}, (proxy, method, a) -> switch (method.getName()) { case "compare" -> a[0].toString().length() - a[1].toString().length(); case "applyAsInt" -> (int) a[0] * (int) a[1]; case "toString" -> "proxy!"; case "hashCode" -> 5; case "equals" -> proxy == a[0]; case "reversed" -> InvocationHandler.class; case "run" -> throw new java.io.IOException("checked"); default -> null; });
+        System.out.println(((Comparator<Object>) p).compare("abc", "z") + " " + ((IntBinaryOperator) p).applyAsInt(6, 7) + p + p.hashCode() + p.equals(p) + p.equals("x") + Proxy.isProxyClass(p.getClass()) + Modifier.isFinal(p.getClass().getModifiers()) + (Proxy.getInvocationHandler(p) != null)); try { ((Runnable) p).run(); } catch (UndeclaredThrowableException e) { System.out.println(e.getCause()); } try { ((Comparator<?>) p).reversed(); } catch (ClassCastException e) { System.out.println("cce"); } try { ((IntBinaryOperator) Proxy.newProxyInstance(null, new Class<?>[] {IntBinaryOperator.class}, (x, y, z) -> null)).applyAsInt(1, 1); } catch (NullPointerException e) { System.out.println("npe"); }
+        Object arr = Array.newInstance(int.class, 3); Array.setInt(arr, 1, 5); Array.set(arr, 2, (short) 6); System.out.println(Array.getLength(arr) + Arrays.toString((int[]) arr) + Array.get(arr, 1) + Array.newInstance(String.class, 2, 3).getClass() + ((Object[][]) Array.newInstance(String.class, 2, 3))[1].length); try { Array.setInt(new byte[1], 0, 5); } catch (IllegalArgumentException e) { System.out.println("array type"); }
+        Class<?> anon = new Object() { }.getClass(); class Local { } System.out.println(anon.isAnonymousClass() + anon.getSimpleName() + "|" + Local.class.isLocalClass() + Local.class.getSimpleName() + Local.class.getEnclosingMethod().getName() + int.class.isPrimitive() + Level.HIGH.getClass().isEnum() + Mark.class.isAnnotation() + Runnable.class.isInterface() + int[][].class.getComponentType() + Class.forName("[Ljava.lang.String;") + Class.forName("[I").getName());
+        System.out.println(Number.class.isAssignableFrom(Integer.class) + "" + Integer.class.isInstance(5) + c.cast(s).equals(s) + Object[].class.isAssignableFrom(String[].class) + Reflect.class.getDeclaredClasses().length + Level.class.getEnumConstants().length); try { Integer.class.cast("s"); } catch (ClassCastException e) { System.out.println("cast"); } try { Reflect.class.getDeclaredMethod("sorted", Object[].class).invoke(null, 5); } catch (IllegalArgumentException e) { System.out.println("iae"); }
+        Method over = Base.class.getMethod("get"); System.out.println(over.invoke(s) + " " + over.getReturnType() + over.getGenericReturnType() + over.equals(Base.class.getMethod("get")) + over.getDeclaringClass().getSimpleName()); Method va = c.getMethod("get", int[].class); System.out.println(va.isVarArgs() + "" + va.invoke(s, new int[] {1}) + va.isBridge() + va.isDefault());
+    }
+}

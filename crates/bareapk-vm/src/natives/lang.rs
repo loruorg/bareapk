@@ -287,12 +287,16 @@ fn environ(env: &Env) -> Result<Ref, Thrown> {
     list.to_array(env.array_of(byte)?)
 }
 
-fn load(env: &Env, path: String, loader: Ref, caller: Ref) -> Option<String> {
+fn load(env: &Env, path: String, loader: Ref, caller: Ref) -> Result<Option<String>, Thrown> {
+    // The libraries of the platform are the Rust code of this program.
+    if env.loader_of_object(loader)?.is_boot() {
+        return Ok(None);
+    }
     let caller = caller.non_null().map(|c| env.class_from_object(c));
-    match env.vm().linker.get() {
+    Ok(match env.vm().linker.get() {
         Some(l) => l.load(env, &path, loader, caller).err(),
         None => Some(format!("dlopen failed: this runtime has no loader for native libraries ({path})")),
-    }
+    })
 }
 
 fn fill_in_stack_trace(env: &Env) -> Result<Ref, Thrown> {

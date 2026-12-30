@@ -1,0 +1,13 @@
+setjmp 3 30
+fault 11 at 0x1000 other stack 1
+fault 11 at 0x2000 other stack 1
+fault 11 at 0x3000 other stack 1
+write 11 5
+illegal 4
+trap 5
+overflow 11 other stack 1
+repaired 4711
+blocked 12 1 1210
+ignored 1210
+sigwait 1
+read -1 Interrupted system call 14

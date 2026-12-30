@@ -236,7 +236,7 @@ impl FileObject for SyntheticFile {
         Ok(())
     }
 
-    fn map_source(&self) -> Result<MapSource<'_>> {
+    fn map_source(&self, _os: &Os, _shared: bool) -> Result<MapSource<'_>> {
         Ok(MapSource::Bytes(self.bytes(false)?))
     }
 }
@@ -302,7 +302,7 @@ impl FileObject for Simple {
         Ok(Stat { mode: S_IFCHR | 0o666, rdev: 0x100 | minor, size: 0, ino: minor + 4, ..folder_stat(0) })
     }
 
-    fn map_source(&self) -> Result<MapSource<'_>> {
+    fn map_source(&self, _os: &Os, _shared: bool) -> Result<MapSource<'_>> {
         if self.kind == Kind::Zero { Ok(MapSource::Zero) } else { Err(Errno::ENODEV) }
     }
 }

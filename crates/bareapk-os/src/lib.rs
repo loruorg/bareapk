@@ -193,6 +193,14 @@ impl Os {
         self.tasks.find(tid)
     }
 
+    /// The calling thread becomes the main thread, whose ID is that of the process. At first that is the thread which has
+    /// made the session.
+    pub fn become_main_thread(&self) {
+        if let Some(task) = self.thread(self.identity.pid) {
+            self.tasks.adopt(task);
+        }
+    }
+
     /// Makes the task of a thread that is about to start. The new thread calls [`Os::adopt_thread`] with it.
     pub fn new_thread(&self, name: &str) -> Arc<Task> {
         self.tasks.create(name)

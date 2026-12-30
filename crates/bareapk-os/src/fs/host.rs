@@ -626,7 +626,7 @@ impl FileObject for HostFile {
         native::sync(&self.file, data_only)
     }
 
-    fn map_source(&self) -> Result<MapSource<'_>> {
+    fn map_source(&self, _os: &Os, _shared: bool) -> Result<MapSource<'_>> {
         Ok(MapSource::Host(&self.file))
     }
 
