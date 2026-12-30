@@ -14,7 +14,7 @@ use crate::{Options, Refused, Report};
 const STACK: usize = 16 << 20;
 
 pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
-    let shared = Arc::new(Shared::new(vm)?);
+    let shared = Arc::new(Shared::new(vm.object_class(), vm.starts())?);
     let jit = Jit { shared, queue: Arc::default(), threads: Mutex::default(), options };
     if vm.set_compiler(jit) { Ok(()) } else { Err(Refused::Failed("the runtime has a compiler already".into())) }
 }
@@ -62,7 +62,9 @@ impl Jit {
             if state.1 {
                 return;
             }
-            let Some(wish) = state.0.pop_front() else { continue };
+            // The hottest one first, because others can wait. Of two equal ones, the first.
+            let hottest = (0..state.0.len()).rev().max_by_key(|i| state.0[*i].method.heat());
+            let Some(wish) = hottest.and_then(|i| state.0.remove(i)) else { continue };
             drop(state);
             // SAFETY: the runtime waits for this thread before it goes away.
             fulfil(shared, options, unsafe { &*wish.vm }, wish.method, wish.loop_at);

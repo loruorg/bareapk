@@ -1,73 +1,93 @@
 //! Calls of methods.
 
+use std::rc::Rc;
+
 use bareapk_dex::Insn;
 use bareapk_vm::Method;
 use bareapk_vm::compiled::helper::{self, call};
-use bareapk_vm::compiled::{is_exact, layout};
+use bareapk_vm::compiled::layout;
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value, types::*};
+use cranelift_codegen::ir::{InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, Value, types::*};
 
-use super::Translator;
+use super::{Frame, Returns, Scope, Translator, region};
 use crate::Refused;
 use crate::operands::{Bank, signature};
+use crate::plan::{Body, Call, Target};
 use crate::shape::{Shape, type_of};
 
-/// Methods lie in the memory of the runtime, and their numbers are offsets there.
+/// Methods lie in the memory of the runtime, and stay there.
 fn address(method: &Method) -> i64 {
     std::ptr::from_ref(method) as i64
 }
 
 impl Translator<'_> {
     pub(super) fn invoke(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
-        let how = match i.code {
-            0x6e | 0x74 => call::VIRTUAL,
-            0x6f | 0x75 => call::SUPER,
-            0x70 | 0x76 => call::DIRECT,
-            0x71 | 0x77 => call::STATIC,
-            _ => call::INTERFACE,
-        };
-        let s = signature(self.scope.source.dex(), i)?;
-        let args: Vec<Value> = s.args.iter().map(|(r, l)| self.get(*r, Bank::of(*l))).collect();
-        if self.scope.facts.makes_string.contains_key(&n) {
-            return self.make_string(n, i, &args, &s.args);
+        let body = self.scope.body.clone();
+        let call = body.calls.get(&n).ok_or(Refused::Damaged)?;
+        let args: Vec<Value> = call.args.iter().map(|(r, l)| self.get(*r, Bank::of(*l))).collect();
+        if let Target::String(factory) = call.target {
+            return self.make_string(n, i, &args, call, factory);
         }
-        let shape = Shape::new(s.args.iter().map(|a| a.1), s.result);
-        let target = self.scope.source.target(i.index, how).filter(|m| Shape::of(m) == shape);
-        let callee = match target {
-            None => {
-                let (index, how) = (self.int(i.index), self.int(how));
-                let object = args.first().copied().filter(|_| i.code != 0x71 && i.code != 0x77);
+        if !matches!(call.target, Target::Unknown) && call.how != call::STATIC && !body.facts.not_null[n] {
+            self.guard(args[0], |t| {
+                let (index, how) = (t.int(i.index), t.int(call.how));
+                t.throw(n, helper::NULL_CALL, &[index, how]);
+            });
+        }
+        let result = match &call.target {
+            Target::Unknown => {
+                let (index, how) = (self.int(i.index), self.int(call.how));
+                let object = args.first().copied().filter(|_| call.how != call::STATIC);
                 let object = object.unwrap_or(index);
-                self.call_checked(n, helper::FIND_METHOD, &[index, how, object]).ok_or(Refused::Damaged)?
+                let callee = self.call_checked(n, helper::FIND_METHOD, &[index, how, object]);
+                self.call_method(n, callee.ok_or(Refused::Damaged)?, &call.shape, &args)?
             }
-            Some(m) => {
-                if how == call::STATIC {
-                    if let Some(class) = m.needs_start() {
-                        self.start_class(n, class);
-                    }
-                } else if !self.scope.facts.not_null[n] {
-                    self.guard(args[0], |t| {
-                        let (index, how) = (t.int(i.index), t.int(how));
-                        t.throw(n, helper::NULL_CALL, &[index, how]);
-                    });
+            Target::Method { method, exact } => {
+                self.start_class_of(n, method);
+                let callee = self.callee(n, method, *exact, args.first().copied())?;
+                self.call_method(n, callee, &call.shape, &args)?
+            }
+            Target::Native(method) => {
+                self.start_class_of(n, method);
+                self.call_native(n, method, call, &args)
+            }
+            Target::Op(method, op) => match self.operation(n, *op, &args, call) {
+                Some(v) => Some(v),
+                None => {
+                    let callee = self.constant(address(method));
+                    self.call_method(n, callee, &call.shape, &args)?
                 }
-                self.callee(n, m, how, args.first().copied())?
+            },
+            Target::Inline { method, exact: true, body } => {
+                self.start_class_of(n, method);
+                self.inline(n, body, &args, &call.shape)?
             }
+            Target::Inline { method, body, .. } => self.inline_or_call(n, method, body, &args, &call.shape)?,
+            Target::String(_) => None,
         };
-        let result = self.call_method(n, callee, &shape, &args)?;
-        self.scope.result = result.map(|v| (v, s.result));
+        self.scope.result = result.map(|v| (v, call.result));
         Ok(())
     }
 
+    fn start_class_of(&mut self, n: usize, method: &Method) {
+        if let Some(class) = method.needs_start() {
+            self.start_class(n, class);
+        }
+    }
+
+    /// The method that an object of a class has in its table in the place of `m`, as a number.
+    fn table_entry(&mut self, class: Value, m: &Method) -> Value {
+        let fixed = self.fixed();
+        let at = self.heap(class);
+        self.b.ins().load(I32, fixed, at, layout::CLASS_TABLE + m.slot() as i32 * 4)
+    }
+
     /// The address of the method that a call reaches. The object is not null.
-    fn callee(&mut self, n: usize, m: &'static Method, how: u32, object: Option<Value>) -> Result<Value, Refused> {
-        let direct = matches!(how, call::SUPER | call::DIRECT | call::STATIC) || is_exact(m);
-        let Some(object) = object.filter(|_| !direct) else { return Ok(self.constant(address(m))) };
+    fn callee(&mut self, n: usize, m: &'static Method, exact: bool, object: Option<Value>) -> Result<Value, Refused> {
+        let Some(object) = object.filter(|_| !exact) else { return Ok(self.constant(address(m))) };
         let class = self.class_word(object);
-        if !m.class().is_interface() || how == call::VIRTUAL {
-            let fixed = self.fixed();
-            let at = self.heap(class);
-            let method = self.b.ins().load(I32, fixed, at, layout::CLASS_TABLE + m.slot() as i32 * 4);
+        if !m.is_of_interface() {
+            let method = self.table_entry(class, m);
             return Ok(self.heap(method));
         }
         // The last answer is in a cell: the class in the low half, the method in the high half.
@@ -87,18 +107,121 @@ impl Translator<'_> {
         self.b.switch_to_block(miss);
         self.b.seal_block(miss);
         let declared = self.constant(address(m));
-        let there = self
-            .call_checked(n, helper::FIND_INTERFACE, &[class, declared, cell])
-            .ok_or(Refused::Damaged)?;
-        self.b.ins().jump(found, &[there.into()]);
+        let there = self.call_checked(n, helper::FIND_INTERFACE, &[class, declared, cell]);
+        self.b.ins().jump(found, &[there.ok_or(Refused::Damaged)?.into()]);
         self.b.switch_to_block(found);
         self.b.seal_block(found);
         Ok(method)
     }
 
+    /// Makes the code of a method a part of this one. The result is where its returns meet.
+    fn inline(
+        &mut self,
+        n: usize,
+        body: &Rc<Body>,
+        args: &[Value],
+        shape: &Shape,
+    ) -> Result<Option<Value>, Refused> {
+        let caller = self.site(self.scope.body.flow.insns[n].pc);
+        let outer = self.landing(n);
+        let after = self.b.create_block();
+        let result = (shape.result != b'V').then(|| self.b.append_block_param(after, type_of(shape.result)));
+        let inner = Scope::new(&mut self.b, body.clone(), Returns::To(after), outer, Some(caller));
+        let mine = std::mem::replace(&mut self.scope, inner);
+        self.start_registers(args);
+        let first = self.scope.blocks[0];
+        self.b.ins().jump(first, &[]);
+        self.translate_scope()?;
+        self.scope = mine;
+        self.b.switch_to_block(after);
+        self.b.seal_block(after);
+        Ok(result)
+    }
+
+    /// The same for a method that no class overrides so far. An object that has another one gets a normal call.
+    fn inline_or_call(
+        &mut self,
+        n: usize,
+        method: &'static Method,
+        body: &Rc<Body>,
+        args: &[Value],
+        shape: &Shape,
+    ) -> Result<Option<Value>, Refused> {
+        let class = self.class_word(args[0]);
+        let has = self.table_entry(class, method);
+        let same = self.b.ins().icmp_imm_s(IntCC::Equal, has, i64::from(method.number()));
+        let (part, other, next) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(other);
+        let result = (shape.result != b'V').then(|| self.b.append_block_param(next, type_of(shape.result)));
+        self.b.ins().brif(same, part, &[], other, &[]);
+        self.b.switch_to_block(part);
+        self.b.seal_block(part);
+        let v = self.inline(n, body, args, shape)?.map(|v| v.into());
+        self.b.ins().jump(next, v.as_slice());
+        self.b.switch_to_block(other);
+        self.b.seal_block(other);
+        let callee = self.heap(has);
+        let v = self.call_method(n, callee, shape, args)?.map(|v| v.into());
+        self.b.ins().jump(next, v.as_slice());
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        Ok(result)
+    }
+
+    /// Calls the function of a native method. Its frame, with the arguments behind it, is on this stack too.
+    pub(super) fn call_native(&mut self, n: usize, method: &Method, call: &Call, args: &[Value]) -> Option<Value> {
+        self.at_site(self.scope.body.flow.insns[n].pc);
+        let words: u32 = call.args.iter().map(|(_, l)| 1 + u32::from(Bank::of(*l).is_wide())).sum();
+        let size = layout::FRAME_SIZE + words * 4;
+        let slot = match self.native_frame {
+            Some(s) if self.b.func.sized_stack_slots[s].size >= size => s,
+            _ => {
+                let data = StackSlotData::new(StackSlotKind::ExplicitSlot, size.max(64), 3);
+                self.b.create_sized_stack_slot(data)
+            }
+        };
+        self.native_frame = Some(slot);
+        let flags = self.flags(region::NATIVE).with_aligned(false);
+        let frame = self.b.ins().stack_addr(I64, slot, 0);
+        let mine = match self.frame {
+            Frame::Own(slot) => self.b.ins().stack_addr(I64, slot, 0),
+            Frame::Given(p) => p,
+        };
+        let callee = self.constant(address(method));
+        let zero = self.constant(0);
+        for (v, at) in [
+            (mine, layout::FRAME_PREV),
+            (callee, layout::FRAME_CODE),
+            (zero, layout::FRAME_SITE),
+            (zero, layout::FRAME_FLAGS),
+        ] {
+            self.b.ins().store(flags, v, frame, at);
+        }
+        let mut at = layout::FRAME_REGISTERS;
+        for (value, (_, letter)) in args.iter().zip(&call.args) {
+            self.b.ins().store(flags, *value, frame, at);
+            at += if Bank::of(*letter).is_wide() { 8 } else { 4 };
+        }
+        let env = self.flags(region::ENV);
+        self.b.ins().store(env, frame, self.env, layout::ENV_FRAME);
+        // Libraries can give a method other code at any time.
+        let any = MemFlagsData::trusted().with_volatile(true);
+        let native = self.b.ins().load(I64, any, callee, layout::METHOD_NATIVE);
+        let fixed = self.fixed();
+        let function = self.b.ins().load(I64, fixed, native, layout::NATIVE_CALL);
+        let data = self.b.ins().load(I64, fixed, native, layout::NATIVE_DATA);
+        let signature = self.signature(crate::shape::enter_signature(self.shared.conv));
+        let words = self.b.ins().iadd_imm_s(frame, i64::from(layout::FRAME_REGISTERS));
+        let made = self.b.ins().call_indirect(signature, function, &[data, self.env, callee, words]);
+        let raw = self.b.inst_results(made)[0];
+        self.b.ins().store(env, mine, self.env, layout::ENV_FRAME);
+        self.check_exception(n);
+        (call.shape.result != b'V').then(|| self.value_from(raw, Bank::of(call.result)))
+    }
+
     fn call_method(&mut self, n: usize, callee: Value, shape: &Shape, args: &[Value]) -> Result<Option<Value>, Refused> {
         let stub = self.shared.leave(shape)?;
-        self.at_site(self.scope.flow.insns[n].pc);
+        self.at_site(self.scope.body.flow.insns[n].pc);
         let signature = self.signature(shape.signature(self.shared.conv));
         let mut all = vec![self.env, callee];
         all.extend(args);
@@ -135,14 +258,30 @@ impl Translator<'_> {
         });
     }
 
-    /// A constructor of `String`: the runtime makes the string, and it takes the place of the empty one in each register.
-    fn make_string(&mut self, n: usize, i: &Insn, args: &[Value], types: &[(u16, u8)]) -> Result<(), Refused> {
-        let typed: Vec<_> = args.iter().zip(types).map(|(v, (_, l))| (*v, *l)).collect();
-        let words = self.words(&typed);
-        let (index, count) = (self.int(i.index), self.int(u32::from(i.arg_count)));
-        let made =
-            self.call_checked(n, helper::NEW_STRING, &[index, words, count]).ok_or(Refused::Damaged)?;
-        for register in self.scope.facts.makes_string[&n].clone() {
+    /// A constructor of `String`: another method makes the string, and it takes the place of the empty one in each register.
+    fn make_string(
+        &mut self,
+        n: usize,
+        i: &Insn,
+        args: &[Value],
+        call: &Call,
+        factory: Option<&'static Method>,
+    ) -> Result<(), Refused> {
+        let made = match factory {
+            Some(f) => {
+                let shape = Shape::of(f);
+                let callee = self.constant(address(f));
+                self.call_method(n, callee, &shape, &args[1..])?
+            }
+            None => {
+                let typed: Vec<_> = args.iter().zip(&call.args).map(|(v, (_, l))| (*v, *l)).collect();
+                let words = self.words(&typed);
+                let (index, count) = (self.int(i.index), self.int(u32::from(i.arg_count)));
+                self.call_checked(n, helper::NEW_STRING, &[index, words, count])
+            }
+        };
+        let made = made.ok_or(Refused::Damaged)?;
+        for register in self.scope.body.facts.makes_string[&n].clone() {
             let v = self.get(register, Bank::Int);
             let same = self.b.ins().icmp(IntCC::Equal, v, args[0]);
             let now = self.b.ins().select(same, made, v);
@@ -160,7 +299,7 @@ impl Translator<'_> {
             self.set(n, Bank::Int, v);
             return Ok(());
         }
-        let s = signature(self.scope.source.dex(), i)?;
+        let s = signature(self.scope.body.source.dex(), i)?;
         let typed: Vec<_> = s.args.iter().map(|(r, l)| (self.get(*r, Bank::of(*l)), *l)).collect();
         let words = self.words(&typed);
         let raw = self.call_checked(n, helper::DYNAMIC, &[words]).ok_or(Refused::Damaged)?;

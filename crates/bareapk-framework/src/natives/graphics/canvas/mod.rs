@@ -139,7 +139,7 @@ impl CanvasPeer {
     }
 
     /// A paint as this canvas uses it.
-    fn paint(&self, mut paint: Paint) -> Paint {
+    pub fn paint(&self, mut paint: Paint) -> Paint {
         paint.anti_alias = self.flag(paint.anti_alias, ANTI_ALIAS);
         paint.filter_bitmap = self.flag(paint.filter_bitmap, FILTER_BITMAP);
         paint

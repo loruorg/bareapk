@@ -7,6 +7,7 @@ use crate::class::{Class, Method, VTABLE};
 use crate::interp::frame::{COMPILED, Frame};
 use crate::mem::heap::Bump;
 use crate::mem::space;
+use crate::registry::NativeCode;
 
 pub use crate::class::DISPLAY;
 pub use crate::object::{
@@ -29,26 +30,31 @@ pub const ENV_FREE_END: i32 = (offset_of!(Env, bump) + offset_of!(Bump, end)) as
 
 pub const FRAME_SIZE: u32 = size_of::<Frame>() as u32;
 pub const FRAME_PREV: i32 = offset_of!(Frame, prev) as i32;
-pub const FRAME_METHOD: i32 = offset_of!(Frame, method) as i32;
 /// 64 bits: the number of the site.
 pub const FRAME_SITE: i32 = offset_of!(Frame, pc) as i32;
-/// The address of the [`CompiledCode`](super::CompiledCode).
-pub const FRAME_CODE: i32 = offset_of!(Frame, tables) as i32;
-/// 32 bits.
+/// The address of the [`CompiledCode`](super::CompiledCode) plus [`FRAME_IS_CODE`]. For a native method, the address of
+/// the method.
+pub const FRAME_CODE: i32 = offset_of!(Frame, method) as i32;
+pub const FRAME_IS_CODE: i64 = COMPILED as i64;
+/// 64 bits that are zero for a native method.
 pub const FRAME_FLAGS: i32 = offset_of!(Frame, flags) as i32;
-/// 32 bits, zero.
-pub const FRAME_LOCK: i32 = offset_of!(Frame, lock) as i32;
-/// What `FRAME_FLAGS` must have.
-pub const FRAME_IS_COMPILED: u32 = COMPILED;
-/// The registers of an activation of the interpreter, 32 bits each.
+const _: () = assert!(offset_of!(Frame, lock) == offset_of!(Frame, flags) + 4);
+/// The registers of an activation of the interpreter or the arguments of a native method, 32 bits each.
 pub const FRAME_REGISTERS: i32 = size_of::<Frame>() as i32;
 
 /// In a method: the address of its machine code, or zero.
 pub const METHOD_ENTRY: i32 = offset_of!(Method, compiled) as i32;
+/// In a native method: the address of its [`NativeCode`].
+pub const METHOD_NATIVE: i32 = offset_of!(Method, native) as i32;
+/// In a [`NativeCode`]: the function `extern "C" fn(data, &Env, &Method, words: *const u32) -> u64`, and its first argument.
+pub const NATIVE_CALL: i32 = NativeCode::CALL as i32;
+pub const NATIVE_DATA: i32 = NativeCode::DATA as i32;
 
 /// In a class: 8 bits, [`CLASS_READY`] after its static initializer.
 pub const CLASS_STATUS: i32 = offset_of!(Class, status) as i32;
 pub const CLASS_READY: i64 = crate::class::Status::Initialized as i64;
+/// 32 bits: its `Class` object.
+pub const CLASS_OBJECT: i32 = offset_of!(Class, mirror) as i32;
 /// The numbers of its superclasses by their depth, 32 bits each.
 pub const CLASS_SUPERS: i32 = offset_of!(Class, display) as i32;
 /// The address of the class of the elements.

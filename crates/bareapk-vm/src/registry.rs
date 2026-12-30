@@ -7,7 +7,7 @@ use crate::hash::Map;
 use crate::object::{JavaType, Ref};
 use crate::{Env, Thrown};
 
-type Call = unsafe fn(*const (), &Env, &Method, *const u32) -> u64;
+type Call = unsafe extern "C" fn(*const (), &Env, &Method, *const u32) -> u64;
 
 /// Code that runs when a native method is called.
 pub struct NativeCode {
@@ -32,13 +32,17 @@ impl Drop for NativeCode {
 }
 
 impl NativeCode {
+    /// Offsets of the fields that machine code reads.
+    pub(crate) const CALL: usize = std::mem::offset_of!(NativeCode, call);
+    pub(crate) const DATA: usize = std::mem::offset_of!(NativeCode, data);
+
     /// Code for any signature. `f` gets the method and the raw arguments: one word for each 32 bits, `this` first.
     /// It returns the raw result, or an error after it has thrown.
     pub fn raw<F>(f: F) -> NativeCode
     where
         F: Fn(&Env, &Method, &[u32]) -> Result<u64, Thrown> + Send + Sync + 'static,
     {
-        unsafe fn call<F>(data: *const (), env: &Env, method: &Method, args: *const u32) -> u64
+        unsafe extern "C" fn call<F>(data: *const (), env: &Env, method: &Method, args: *const u32) -> u64
         where
             F: Fn(&Env, &Method, &[u32]) -> Result<u64, Thrown>,
         {
@@ -204,7 +208,7 @@ macro_rules! into_native {
         {
             fn into_native(self) -> NativeCode {
                 #[allow(non_snake_case, unused_mut, unused_variables, unused_assignments)]
-                unsafe fn call<F, R, $($a,)*>(data: *const (), env: &Env, _: &Method, args: *const u32) -> u64
+                unsafe extern "C" fn call<F, R, $($a,)*>(data: *const (), env: &Env, _: &Method, args: *const u32) -> u64
                 where
                     F: Fn(&Env, $($a,)*) -> R,
                     R: Ret,

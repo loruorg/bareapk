@@ -7,6 +7,7 @@ mod compile;
 mod flow;
 mod fuse;
 mod lex;
+mod mesh;
 mod vm;
 
 use std::fmt;
@@ -19,6 +20,8 @@ use crate::raster::blend::{BlendMode, blend};
 use crate::raster::lanes::{Lanes, N, Quad};
 use ast::Ty;
 pub use compile::Kind;
+pub(crate) use mesh::PreparedPixels;
+pub use mesh::{Attribute, AttributeKind, MeshProgram, ProgramMesh};
 
 /// A program that cannot be used, with the line of the fault.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -364,7 +367,8 @@ impl PreparedEffect {
                 },
             }
         };
-        vm::run(&self.program.code, &self.bank, n, input, out, &mut child);
+        let mut out = [&mut out.r, &mut out.g, &mut out.b, &mut out.a];
+        vm::run(&self.program.code, &self.bank, n, input, &mut out, &mut child);
     }
 }
 

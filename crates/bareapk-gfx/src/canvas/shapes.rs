@@ -18,6 +18,7 @@ use crate::raster::coverage::{Accumulator, Cov};
 use crate::raster::mesh::{Mesh, moved};
 use crate::raster::scene::{Geom, Mask, PlacedMask};
 use crate::raster::shape::Shape;
+use crate::shader::runtime::ProgramMesh;
 use crate::shader::{Filter, Shader, TileMode};
 
 /// What the numbers of `drawPoints` and `drawLines` mean.
@@ -368,7 +369,38 @@ impl Painter {
             shader,
             mode,
             color: xform.color(p.color.with_alpha(1.0)).premultiplied(),
+            program: None,
         };
+        self.draw_triangles(mesh, p);
+    }
+
+    /// `drawMesh`: the programs of the app say where the corners are and what the pixels show.
+    pub fn draw_program_mesh(&mut self, mesh: &ProgramMesh, mode: BlendMode, p: &Paint) {
+        let space = self.scene.space;
+        let shader = match &p.shader {
+            Some(s) => match self.prepare(s, &Matrix::IDENTITY, p.color) {
+                Some(s) => Some(s),
+                None => return,
+            },
+            None => None,
+        };
+        let placed = mesh.placed();
+        let xform = Xform::new(&ColorSpace::SRGB, &space);
+        let mesh = Mesh {
+            points: moved(&placed.points, self.matrix()),
+            texture: Vec::new(),
+            colors: Vec::new(),
+            indices: mesh.indices().to_vec(),
+            shader,
+            mode,
+            color: xform.color(p.color.with_alpha(1.0)).premultiplied(),
+            program: Some((mesh.prepare(&space), placed.values, mesh.has_color())),
+        };
+        self.draw_triangles(mesh, p);
+    }
+
+    fn draw_triangles(&mut self, mesh: Mesh, p: &Paint) {
+        let space = self.scene.space;
         let bounds = mesh.bounds().round_out();
         let brush = Brush::for_colors(p.color.a, p.color_filter.clone(), self.mix(&p.blender), space);
         self.step(bounds, Geom::Mesh(Box::new(mesh)), brush);

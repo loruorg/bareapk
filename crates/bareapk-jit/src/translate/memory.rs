@@ -26,14 +26,14 @@ impl Translator<'_> {
     pub(super) fn access(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
         match i.code {
             0x1a | 0x1b => {
-                let v = match self.scope.source.string(i.index) {
+                let v = match self.scope.body.source.string(i.index) {
                     Some(known) => self.int(known),
                     None => self.by_index(n, helper::STRING, i.index)?,
                 };
                 self.set(n, Bank::Int, v);
             }
             0x1c => {
-                let v = match self.scope.source.class(i.index) {
+                let v = match self.scope.body.source.class(i.index) {
                     Some(c) => self.int(facts(c).object),
                     None => self.by_index(n, helper::CLASS, i.index)?,
                 };
@@ -47,7 +47,7 @@ impl Translator<'_> {
             0x20 => self.instance_of(n, i)?,
             0x21 => {
                 let array = self.get(i.b, Bank::Int);
-                if !self.scope.facts.not_null[n] {
+                if !self.scope.body.facts.not_null[n] {
                     self.guard(array, |t| t.throw(n, helper::NULL_LENGTH, &[]));
                 }
                 let v = self.length(array);
@@ -56,7 +56,7 @@ impl Translator<'_> {
             0x22 => self.new_object(n, i)?,
             0x23 => self.new_array(n, i)?,
             0x24 | 0x25 => {
-                let name = self.scope.source.dex().type_name(i.index).map_err(|_| Refused::Damaged)?.as_bytes();
+                let name = self.scope.body.source.dex().type_name(i.index).map_err(|_| Refused::Damaged)?.as_bytes();
                 let letter = name.get(1).copied().unwrap_or(b'I');
                 let values: Vec<_> = i.args().map(|r| (self.get(r, Bank::of(letter)), letter)).collect();
                 let words = self.words(&values);
@@ -100,7 +100,7 @@ impl Translator<'_> {
         let (array, index) = (self.get(i.b, Bank::Int), self.get(i.c, Bank::Int));
         let bad = self.b.create_block();
         self.b.set_cold_block(bad);
-        if !self.scope.facts.not_null[n] {
+        if !self.scope.body.facts.not_null[n] {
             let next = self.b.create_block();
             self.b.ins().brif(array, next, &[], bad, &[]);
             self.b.switch_to_block(next);
@@ -132,7 +132,7 @@ impl Translator<'_> {
 
     /// Loads a value for the result of instruction `n`. Its type only tells the size, so the readers choose the kind.
     fn load_to(&mut self, n: usize, letter: u8, flags: MemFlagsData, at: Value, offset: i32) {
-        let wanted = self.scope.facts.wanted[n];
+        let wanted = self.scope.body.facts.wanted[n];
         let ins = self.b.ins();
         let (bank, v) = match letter {
             b'Z' | b'B' => (Bank::Int, ins.sload8(I32, flags, at, offset)),
@@ -148,7 +148,7 @@ impl Translator<'_> {
 
     fn write_element(&mut self, n: usize, i: &Insn) {
         let letter = b"IJLZBCS"[usize::from(i.code - 0x4b)];
-        let bank = if letter == b'L' { Bank::Int } else { self.scope.facts.stored[n] };
+        let bank = if letter == b'L' { Bank::Int } else { self.scope.body.facts.stored[n] };
         let shift = layout::shift_of(letter);
         let at = self.element(n, i, shift, true);
         let value = self.get(i.a, bank);
@@ -203,7 +203,7 @@ impl Translator<'_> {
     /// The address of an object that has a field, after the check for null.
     fn object_with(&mut self, n: usize, i: &Insn, throw: impl FnOnce(&mut Self)) -> Value {
         let object = self.get(i.b, Bank::Int);
-        if !self.scope.facts.not_null[n] {
+        if !self.scope.body.facts.not_null[n] {
             self.guard(object, throw);
         }
         self.heap(object)
@@ -211,7 +211,7 @@ impl Translator<'_> {
 
     fn read_field(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
         let index = self.int(i.index);
-        let Some(field) = self.scope.source.field(i.index, false, false) else {
+        let Some(field) = self.scope.body.source.field(i.index, false, false) else {
             let object = self.get(i.b, Bank::Int);
             let raw = self.call_checked(n, helper::GET_FIELD, &[index, object]).ok_or(Refused::Damaged)?;
             self.set_raw(n, i, raw);
@@ -228,7 +228,7 @@ impl Translator<'_> {
 
     fn write_field(&mut self, n: usize, i: &Insn) {
         let index = self.int(i.index);
-        let Some(field) = self.scope.source.field(i.index, false, true) else {
+        let Some(field) = self.scope.body.source.field(i.index, false, true) else {
             let object = self.get(i.b, Bank::Int);
             let raw = self.raw_operand(i);
             self.call_checked(n, helper::PUT_FIELD, &[index, object, raw]);
@@ -243,7 +243,7 @@ impl Translator<'_> {
     }
 
     fn read_static(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
-        let Some(field) = self.scope.source.field(i.index, true, false) else {
+        let Some(field) = self.scope.body.source.field(i.index, true, false) else {
             let index = self.int(i.index);
             let raw = self.call_checked(n, helper::GET_STATIC, &[index]).ok_or(Refused::Damaged)?;
             self.set_raw(n, i, raw);
@@ -258,7 +258,7 @@ impl Translator<'_> {
     }
 
     fn write_static(&mut self, n: usize, i: &Insn) {
-        let Some(field) = self.scope.source.field(i.index, true, true) else {
+        let Some(field) = self.scope.body.source.field(i.index, true, true) else {
             let index = self.int(i.index);
             let raw = self.raw_operand(i);
             self.call_checked(n, helper::PUT_STATIC, &[index, raw]);
@@ -312,7 +312,7 @@ impl Translator<'_> {
 
     /// The kind of the value of a field access whose field the runtime has not looked up.
     fn field_bank(&self, i: &Insn) -> Bank {
-        let dex = self.scope.source.dex();
+        let dex = self.scope.body.source.dex();
         let name = dex.field(i.index).and_then(|f| dex.type_name(f.ty));
         name.map_or(Bank::Int, |n| Bank::of(n.as_bytes().first().copied().unwrap_or(b'L')))
     }
@@ -342,7 +342,7 @@ impl Translator<'_> {
 
     fn check_cast(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
         let object = self.get(i.a, Bank::Int);
-        let class = self.scope.source.class(i.index).map(facts);
+        let class = self.scope.body.source.class(i.index).map(facts);
         if class.is_some_and(|c| c.depth == Some(0)) {
             // Everything is an `Object`.
             return Ok(());
@@ -377,7 +377,7 @@ impl Translator<'_> {
     fn instance_of(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
         let object = self.get(i.b, Bank::Int);
         let index = self.int(i.index);
-        let Some(class) = self.scope.source.class(i.index).map(facts) else {
+        let Some(class) = self.scope.body.source.class(i.index).map(facts) else {
             let v = self.call_checked(n, helper::INSTANCE_OF, &[index, object]).ok_or(Refused::Damaged)?;
             self.set(n, Bank::Int, v);
             return Ok(());
@@ -456,7 +456,7 @@ impl Translator<'_> {
     }
 
     fn new_object(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
-        let class = self.scope.source.class(i.index).map(facts);
+        let class = self.scope.body.source.class(i.index).map(facts);
         let v = match class {
             Some(c) if c.quick_size != 0 => {
                 let size = self.int(c.quick_size);
@@ -479,7 +479,7 @@ impl Translator<'_> {
         /// Arrays that can lie in the free memory of a thread have fewer elements.
         const SMALL: i64 = 1000;
         let length = self.get(i.b, Bank::Int);
-        let class = self.scope.source.class(i.index).map(facts).filter(|c| c.is_array);
+        let class = self.scope.body.source.class(i.index).map(facts).filter(|c| c.is_array);
         let v = match class {
             None => {
                 let index = self.int(i.index);

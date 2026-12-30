@@ -1,6 +1,6 @@
 //! Makes a class out of its definition: field places, the table of virtual methods and the lists for interfaces.
 
-use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
 
 use bareapk_dex::{ClassDef, MethodDef, access};
 
@@ -225,6 +225,7 @@ pub(crate) fn new_method(shorty: &'static [u8], access: u32, index: u32, hash: u
         hash,
         code_off: 0,
         heat: AtomicU32::new(0),
+        is_overridden: AtomicBool::new(false),
         compiled: AtomicU64::new(0),
         code: AtomicPtr::default(),
     }
@@ -406,6 +407,7 @@ fn link_methods(env: &Env, class: &mut Class) -> Result<Vec<u32>, Thrown> {
                     );
                     return Err(env.throw("java/lang/LinkageError", &text));
                 }
+                old.is_overridden.store(true, Relaxed);
                 table[i as usize] = m;
                 slot = Some(i);
             }
@@ -451,6 +453,7 @@ fn link_methods(env: &Env, class: &mut Class) -> Result<Vec<u32>, Thrown> {
                             if slot as usize == table.len() {
                                 table.push(copy)
                             } else {
+                                table[slot as usize].is_overridden.store(true, Relaxed);
                                 table[slot as usize] = copy
                             }
                             copy
