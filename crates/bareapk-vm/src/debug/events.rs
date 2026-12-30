@@ -25,7 +25,7 @@ pub(super) mod kind {
 /// `SuspendPolicy` of the protocol.
 pub(super) mod policy {
     pub const NONE: u8 = 0;
-    pub const THREAD: u8 = 1;
+    /// The one between them stops only the thread that tells the event.
     pub const ALL: u8 = 2;
 }
 

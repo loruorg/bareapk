@@ -8,6 +8,7 @@
 //! in the DEX file until the next look at [`POLL_MOVED`](crate::thread::POLL_MOVED).
 
 use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicU16, Ordering::*};
 use std::sync::{Mutex, MutexGuard};
 
@@ -92,10 +93,10 @@ impl Env {
         })?;
         let code = method.code().filter(|_| !method.insns().is_null()).ok_or(Fault::InvalidLocation)?;
         let mut all = self.patches();
-        if !all.contains_key(&method.id) {
-            all.insert(method.id, self.copy_code(method, code.insns)?);
-        }
-        let patch = all.get_mut(&method.id).ok_or(Fault::Internal)?;
+        let patch = match all.entry(method.id) {
+            Entry::Occupied(there) => there.into_mut(),
+            Entry::Vacant(place) => place.insert(self.copy_code(method, code.insns)?),
+        };
         let was: Vec<bool> = patch.starts.iter().map(|pc| patch.is_wanted(*pc)).collect();
         change(patch)?;
         let changed = patch.starts.iter().zip(was).filter(|(pc, was)| patch.is_wanted(**pc) != *was);

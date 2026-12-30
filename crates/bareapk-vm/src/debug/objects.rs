@@ -68,7 +68,7 @@ impl Session {
                 if !class.is_subclass_of(declares) || method.is_constructor() {
                     return Err(Fault::InvalidMethodId);
                 }
-                let this = Some(object).filter(|_| !method.is_static());
+                let this = if method.is_static() { None } else { Some(object) };
                 let work = self.read_invoke(env, packet, declares, method, this, data)?;
                 invoke::start(env, thread, work)?;
                 return Ok(Answer::Later);

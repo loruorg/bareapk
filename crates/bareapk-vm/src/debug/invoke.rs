@@ -48,7 +48,7 @@ impl Env {
             self.release_all();
         }
         let result = self.run_invoke(&work);
-        let thrown = result.is_err().then(|| self.exception.replace(Ref::NULL)).unwrap_or_default();
+        let thrown = if result.is_err() { self.exception.replace(Ref::NULL) } else { Ref::NULL };
         if others {
             self.hold_others();
         }
