@@ -1,14 +1,17 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
-//! [--methods FILE.txt] [--timing] [--samples] app.apk`.
+//! [--methods FILE.txt] [--timing] [--samples]
+//! [--wakes TIME] app.apk`.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
 //! `--timing` prints the parts of the start after SECONDS and ends. `--samples` prints which Java code ran in it.
+//! `--wakes TIME` counts after SECONDS how often each thread wakes up in TIME seconds, on Linux.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
 mod samples;
+mod wakes;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -49,7 +52,7 @@ fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
-    let (mut timing, mut samples) = (false, false);
+    let (mut timing, mut samples, mut wakes) = (false, false, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -63,6 +66,7 @@ fn main() -> ExitCode {
             "--methods" => methods = args.next(),
             "--timing" => timing = true,
             "--samples" => samples = true,
+            "--wakes" => wakes = args.next().and_then(|v| v.parse().ok()),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -104,6 +108,11 @@ fn main() -> ExitCode {
                 );
             }
         }
+        std::process::exit(0)
+    }
+    if let Some(time) = wakes {
+        let _ = ended.recv_timeout(Duration::from_secs(seconds));
+        wakes::print(Duration::from_secs(time));
         std::process::exit(0)
     }
     if !commands.is_empty() {
