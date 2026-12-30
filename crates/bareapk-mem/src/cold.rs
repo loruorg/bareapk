@@ -355,7 +355,13 @@ impl Inner {
             let stays = !words::pack(&rooms.pages[..used], &mut self.bytes, used / 8 * 7, &mut rooms.words);
             if stays && used > 0 {
                 self.bytes.truncate(at);
-                self.pieces.push(Piece { start: own.start, pages: own.pages, differences: 0, stays, end: at });
+                self.pieces.push(Piece {
+                    start: own.start,
+                    pages: own.pages,
+                    differences: 0,
+                    stays,
+                    end: at,
+                });
                 continue;
             }
             all += own.pages.count_ones() as usize * page;
@@ -421,9 +427,8 @@ impl Inner {
                 }
                 for (i, contents) in bits(piece.pages).zip(used.chunks_exact(page)) {
                     // SAFETY: the page belongs to the part and is open now.
-                    let to = unsafe {
-                        std::slice::from_raw_parts_mut((piece.start + i * page) as *mut u8, page)
-                    };
+                    let to =
+                        unsafe { std::slice::from_raw_parts_mut((piece.start + i * page) as *mut u8, page) };
                     if piece.differences >> i & 1 != 0 {
                         change_by(to, contents);
                     } else {
@@ -688,8 +693,8 @@ mod tests {
         // SAFETY: nobody changes the file, and nobody else knows the mapping.
         unsafe {
             use std::os::fd::AsRawFd;
-            let (all, flags) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE);
-            let p = libc::mmap(std::ptr::null_mut(), LEN, all, flags, file.as_raw_fd(), 0).cast::<u8>();
+            let (access, flags) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE);
+            let p = libc::mmap(std::ptr::null_mut(), LEN, access, flags, file.as_raw_fd(), 0).cast::<u8>();
             std::ptr::write_bytes(p, 7, 1 << 20);
             let before = sum(p);
             let parts = vec![(p as usize, LEN)];
@@ -710,7 +715,10 @@ mod tests {
             let half = LEN / 2 - 4096;
             let mapped =
                 vec![(p as usize, half, 0), (p as usize + half + 8192, half - 100, half as u64 + 8192)];
-            let less = cold.close(Contents { parts, mapped: &[Mapped { file, parts: mapped }], dead: &[] }).unwrap().1;
+            let less = cold
+                .close(Contents { parts, mapped: &[Mapped { file, parts: mapped }], dead: &[] })
+                .unwrap()
+                .1;
             assert!(less < whole / 4, "{less} and {whole} bytes");
             assert_eq!(on_fault(p as usize), Some(Touch::Closed));
             assert_eq!(sum(p), before);
