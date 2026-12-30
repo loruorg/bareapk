@@ -72,8 +72,8 @@ pub fn make_app_classes(
         }
     }
     let all = vm.classes().clone();
-    let new = |c: &&'static Class| c.id >= plan.start && c.dex().is_some();
-    let made: Vec<&'static Class> = all.iter().filter(new).copied().collect();
+    let made: Vec<&'static Class> =
+        all.into_iter().filter(|c| c.id >= plan.start && c.dex().is_some()).collect();
     made.iter().for_each(|c| env.settle_class(c));
     let is_there = |id: u32| id >= plan.start || id < space.image_end();
     let whole: Vec<&'static Class> = made.iter().filter(|c| names_only(c, is_there)).copied().collect();

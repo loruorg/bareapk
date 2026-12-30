@@ -8,12 +8,8 @@ use std::path::Path;
 
 use bareapk_control::{Failure, FailureKind, SessionOptions};
 use bareapk_os::{HostFolder, Mount, Os, OsConfig};
-<<<<<<< HEAD
 use bareapk_vm::image::app_make::make_app_classes as vm_make_app_classes;
-use bareapk_vm::image::make::{self, Made};
-=======
 use bareapk_vm::image::make::{self, Made, MakeCode};
->>>>>>> wt/vm
 use bareapk_vm::{Options, Registry, StartImages};
 
 use crate::device::Device;
