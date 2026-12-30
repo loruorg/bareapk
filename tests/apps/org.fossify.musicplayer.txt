@@ -23,7 +23,7 @@ song music/two.flac 330 9000 Second song / The Tester / Tones
 > tap id=track_title & text=First song
 > wait_for id=activity_track_title & text=First song
 > wait_for id=activity_track_progress_current & text=00:02
-> rate {"ms":2000}
+> rate {"ms":2000,"least":0}
 > picture player
 > notifications
 < "title":"First song"
