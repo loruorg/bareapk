@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::sync::{Arc, Mutex};
 
 use super::aside::{Aside, forget_starts};
@@ -43,6 +43,8 @@ pub(crate) struct Maker {
     steps_done: Mutex<Vec<&'static str>>,
     pub journal: Journal,
     pub(super) aside: Aside,
+    /// The object that stands for the current thread.
+    thread: AtomicU32,
     /// Nothing on the stack of the maker counts, because it names all objects that it still needs.
     pub ignores_stack: AtomicBool,
     proxies: Mutex<Vec<Proxy>>,
@@ -327,12 +329,19 @@ impl Vm {
 fn run(env: &Env, list: &str, steps: &[Step]) -> Result<(), Thrown> {
     let vm = env.vm();
     vm.peers.set_apart(true);
-    // Code that asks for the current thread gets one that has no name, no group and no place in the image.
+    // Code that asks for the current thread gets one that has no name and no place in the image. The group is that of the main
+    // thread in each session, and channels need the lock.
     let known = vm.known();
     let thread = env.alloc_words(known.thread.object_size).ok_or_else(|| env.throw_no_memory(0))?;
     let thread = Ref::from_offset(thread);
     env.store_at(thread, CLASS_WORD, known.thread.id as i32, Relaxed);
     env.peer.set(thread);
+    vm.maker.iter().for_each(|maker| maker.thread.store(thread.offset(), Relaxed));
+    let object = env.alloc_object(env.find_class_static("java/lang/Object")?)?;
+    env.set_field(thread, "blockerLock", object)?;
+    let group: Ref = env.static_field("java/lang/ThreadGroup", "mainThreadGroup")?;
+    env.store_at(thread, known.thread_group_of, group, Relaxed);
+    env.note_refs(thread);
     let guarded = guard_properties(env)?;
     for name in vm.maker.iter().flat_map(|m| &m.aside.first) {
         // Most of them need a session. The maker notes why.
@@ -695,6 +704,7 @@ fn check(env: &Env) -> Result<(), MakeError> {
         let names = kept.into_iter().collect::<Vec<_>>().join(", ");
         return Err(MakeError::Native(format!("natives keep references to Java objects: {names}")));
     }
+    let own_thread = vm.maker.as_ref().map_or(0, |maker| maker.thread.load(Relaxed));
     let (mut locked, mut threads, mut buffers, mut stale) = (None, 0, 0, None);
     let known = vm.maker.as_ref().map(|m| m.journal.results()).unwrap_or_default();
     let numbers: HashSet<i64> =
@@ -703,7 +713,9 @@ fn check(env: &Env) -> Result<(), MakeError> {
         if vm.word(o + LOCK_WORD) != 0 {
             locked = Some(vm.class_at(o).name());
         }
-        threads += usize::from(vm.class_at(o).is_subclass_of(vm.known().thread));
+        // A thread that nobody has started is an object as all others.
+        let runs = |o| vm.word(o + vm.known().thread_peer) != 0 || o == own_thread;
+        threads += usize::from(vm.class_at(o).is_subclass_of(vm.known().thread) && runs(o));
         buffers += usize::from(is_direct_buffer(vm, o));
         if stale.is_none() {
             stale = host_number(env, o, &numbers).map(|field| (field, o));

@@ -93,7 +93,7 @@ const SOME: &[(&str, &[&str])] = &[
     ("com/android/icu/util/regex/MatcherNative", &["getNativeFinalizer", "groupCountImpl"]),
     (
         "com/android/org/conscrypt/NativeCrypto",
-        &["clinit", "usesBoringSsl_FIPS_mode", "EVP_has_aes_hardware"],
+        &["clinit", "usesBoringSsl_FIPS_mode", "EVP_has_aes_hardware", "get_cipher_names"],
     ),
     ("libcore/math/NativeBN", &["bn2litEndInts"]),
     ("java/util/zip/Adler32", &[]),
