@@ -46,7 +46,7 @@ impl GlyphRun {
     }
 
     /// Pixels that the letters may touch, on the safe side.
-    fn bounds(&self) -> Rect {
+    pub(super) fn bounds(&self) -> Rect {
         let mut all: Option<Rect> = None;
         for g in &self.glyphs {
             let f = &self.fonts[g.font as usize];

@@ -176,6 +176,33 @@ fn effects_see_the_whole_node() {
 }
 
 #[test]
+fn an_effect_looks_the_same_in_each_frame() {
+    let content = |c: Color| {
+        let mut rec = Recorder::new(50, 50);
+        rec.push(Op::Rect(Rect::new(10.0, 10.0, 30.0, 30.0), fill(c)));
+        Some(rec.finish())
+    };
+    let tree = |c: Color| {
+        let blurred = node([10, 10, 60, 60], |_| {});
+        blurred.set_list(content(c));
+        let edge = TileMode::Decal;
+        let blur = ImageFilter::Blur { sigma_x: 4.0, sigma_y: 4.0, edge, input: None };
+        blurred.update(|p| p.effect = Some(Arc::new(blur)));
+        let root = node([0, 0, 100, 100], |rec| rec.push(Op::Node(blurred.clone())));
+        (root, blurred)
+    };
+    let pixels = |root: &Arc<Node>| frame(root).0.read().bytes().to_vec();
+    let (root, blurred) = tree(RED);
+    let first = pixels(&root);
+    assert!((1..4).all(|_| pixels(&root) == first));
+    crate::clear_caches();
+    assert!((1..4).all(|_| pixels(&root) == first));
+    blurred.set_list(content(BLUE));
+    let blue = pixels(&tree(BLUE).0);
+    assert!(first != blue && (1..4).all(|_| pixels(&root) == blue));
+}
+
+#[test]
 fn projected_nodes_lie_on_the_receiver() {
     let ripple = node([-20, -20, 30, 30], |rec| {
         rec.push(Op::Circle(pt(25.0, 25.0), 25.0, fill(BLUE)));
@@ -327,4 +354,136 @@ fn a_dark_theme_changes_light_content() {
     rec.push(Op::Rect(Rect::new(0.0, 0.0, 70.0, 70.0), fill(Color::BLACK)));
     sign.set_list(Some(rec.finish()));
     assert_eq!(look(root.sync_dark(0)), (0xff1b1b1b, 0xff000000, false));
+}
+
+/// Numbers without a pattern.
+struct Dice(u32);
+
+impl Dice {
+    fn roll(&mut self, most: u32) -> u32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.0 >> 16) % most
+    }
+
+    fn place(&mut self) -> f32 {
+        self.roll(440) as f32 * 0.25 - 5.0
+    }
+
+    fn rect(&mut self) -> Rect {
+        let (x, y) = (self.place(), self.place());
+        Rect::new(x, y, x + 2.0 + self.roll(40) as f32, y + 2.0 + self.roll(40) as f32)
+    }
+
+    fn paint(&mut self) -> Arc<Paint> {
+        let color = Color::from_argb(0x4040_4040 | self.roll(0xffff) << 16 | self.roll(0xffff));
+        let paint = match self.roll(4) {
+            0 => Paint::stroke(color, 1.0 + self.roll(7) as f32),
+            _ => Paint::fill(color),
+        };
+        let modes = [BlendMode::SrcOver, BlendMode::SrcOver, BlendMode::Multiply, BlendMode::Clear];
+        Arc::new(paint.with_blend(modes[self.roll(4) as usize]))
+    }
+
+    fn call(&mut self, picture: &Bitmap) -> Op {
+        let layer = |p: LayerPaint| Arc::new(p);
+        match self.roll(16) {
+            0 | 1 => Op::Rect(self.rect(), self.paint()),
+            2 => Op::Circle(pt(self.place(), self.place()), 1.0 + self.roll(20) as f32, self.paint()),
+            3 => Op::Oval(self.rect(), self.paint()),
+            4 => {
+                let mut path = Path::new();
+                path.move_to(pt(self.place(), self.place()));
+                path.line_to(pt(self.place(), self.place())).line_to(pt(self.place(), self.place()));
+                Op::Path(Arc::new(path), self.paint())
+            }
+            5 | 6 => Op::Save,
+            7..=9 => Op::Restore,
+            10 => Op::Concat(Matrix::translate(self.roll(20) as f32 - 10.0, self.roll(9) as f32 * 0.5)),
+            11 => Op::Concat(Matrix::rotate(self.roll(40) as f32)),
+            12 => Op::ClipRect(self.rect().outset(15.0, 15.0), false),
+            13 => {
+                let to = self.rect();
+                let from = Rect::new(0.0, 0.0, 16.0, 16.0);
+                Op::Bitmap { bitmap: picture.clone(), src: from, dst: to, paint: Arc::default() }
+            }
+            14 => Op::SaveLayer(None, layer(LayerPaint { alpha: 0.5, ..LayerPaint::default() })),
+            _ => {
+                let blur =
+                    ImageFilter::Blur { sigma_x: 1.5, sigma_y: 1.5, edge: TileMode::Decal, input: None };
+                let blur = LayerPaint { image_filter: Some(Arc::new(blur)), ..LayerPaint::default() };
+                Op::SaveLayer(Some(self.rect().outset(20.0, 20.0)), layer(blur))
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_recording_damages_what_looks_different() {
+    let picture = Bitmap::new(ImageInfo::rgba(16, 16)).unwrap();
+    picture.erase(GREEN);
+    let info = ImageInfo::rgba(100, 100);
+    let all = IRect::new(0, 0, 100, 100);
+    let mut spared = 0;
+    for seed in 0..40 {
+        let mut dice = Dice(seed * 7919 + 1);
+        let root = Node::new("test");
+        root.update(|p| [p.left, p.top, p.right, p.bottom] = [0, 0, 100, 100]);
+        let shown = Bitmap::new(info).unwrap();
+        let mut calls: Vec<Op> = (0..14).map(|_| dice.call(&picture)).collect();
+        for step in 0..25 {
+            let at = dice.roll(calls.len() as u32) as usize;
+            match dice.roll(6) {
+                0 => calls.insert(at, dice.call(&picture)),
+                1 if calls.len() > 6 => drop(calls.remove(at)),
+                2 => picture.erase(Color::from_argb(0xff00_0000 | dice.roll(0xffff))),
+                // The same once more, which changes nothing.
+                3 => {}
+                _ => calls[at] = dice.call(&picture),
+            }
+            let mut recorder = Recorder::new(100, 100);
+            calls.iter().for_each(|op| recorder.push(op.clone()));
+            root.set_list(Some(recorder.finish()));
+            let damage = root.sync(0).pixels(all);
+            let draw = |to: &Bitmap, part: IRect| {
+                let mut c = Painter::new(&info, part);
+                c.draw_color(Color::WHITE, BlendMode::Src);
+                root.draw(&mut c);
+                c.draw_on(to, part);
+            };
+            if !damage.is_empty() {
+                draw(&shown, damage);
+            }
+            let whole = Bitmap::new(info).unwrap();
+            draw(&whole, all);
+            spared += usize::from(damage != all);
+            let (a, b) = (shown.read(), whole.read());
+            for (i, (a, b)) in a.bytes().iter().zip(b.bytes()).enumerate() {
+                let (x, y) = (i / 4 % 100, i / 400);
+                // A blur adds up in another order for a part.
+                assert!(a.abs_diff(*b) <= 2, "seed {seed}, step {step}, {x},{y}: {a} {b}, damage {damage:?}");
+            }
+        }
+    }
+    assert!(spared > 300, "only {spared} of 1000 frames drew less than all");
+}
+
+#[test]
+fn a_new_number_does_not_damage_the_rest() {
+    let root = node([0, 0, 100, 100], |_| {});
+    let record = |color: Color, moved: f32| {
+        let mut rec = Recorder::new(100, 100);
+        rec.push(Op::Color(Color::WHITE, BlendMode::SrcOver));
+        rec.push(Op::Save);
+        rec.push(Op::Concat(Matrix::translate(moved, 0.0)));
+        rec.push(Op::Rect(Rect::new(10.0, 10.0, 20.0, 20.0), fill(color)));
+        rec.push(Op::Restore);
+        rec.push(Op::Rect(Rect::new(50.0, 50.0, 60.0, 60.0), fill(BLUE)));
+        root.set_list(Some(rec.finish()));
+        root.sync(0).pixels(IRect::new(0, 0, 100, 100))
+    };
+    assert_eq!(record(RED, 0.0), IRect::new(0, 0, 100, 100));
+    assert!(record(RED, 0.0).is_empty());
+    assert_eq!(record(GREEN, 0.0), IRect::new(9, 9, 21, 21));
+    // Where it was and where it is.
+    assert_eq!(record(GREEN, 5.0), IRect::new(9, 9, 26, 21));
 }
