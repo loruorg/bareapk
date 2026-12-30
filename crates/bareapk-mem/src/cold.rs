@@ -64,8 +64,7 @@ unsafe impl Sync for Place {}
 
 impl Place {
     const fn new() -> Place {
-        let inner =
-            Inner { parts: Vec::new(), unchanged: Vec::new(), runs: Vec::new(), bytes: Vec::new() };
+        let inner = Inner { parts: Vec::new(), unchanged: Vec::new(), runs: Vec::new(), bytes: Vec::new() };
         Place { is_taken: AtomicBool::new(false), state: AtomicU32::new(OPEN), inner: UnsafeCell::new(inner) }
     }
 
