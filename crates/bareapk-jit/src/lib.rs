@@ -27,7 +27,7 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bareapk_vm::{Method, Vm};
+use bareapk_vm::Vm;
 
 /// Why a method stays with the interpreter.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -110,14 +110,6 @@ impl Options {
     /// Compiles every method before its first call and every loop at its first round, so all code runs as machine code.
     pub fn eager() -> Options {
         Options { period: 1, threshold: 1, per_unit: 0.0, patience: 1.0, wait: true, ..Options::default() }
-    }
-
-    /// How often a method must be seen before it is compiled.
-    pub(crate) fn threshold(&self, method: &Method, is_young: bool) -> u32 {
-        /// Code that runs for this long is worth any work.
-        const MOST: f32 = 10_000.0;
-        let least = self.threshold as f32 + method.code_units() as f32 * self.per_unit;
-        (least * if is_young { self.patience } else { 1.0 }).min(MOST) as u32
     }
 }
 

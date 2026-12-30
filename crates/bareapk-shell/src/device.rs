@@ -1,0 +1,142 @@
+//! What the commands need from a device.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bareapk_control::{Failure, LogLevel, LogLine, Payload, Reply, Request};
+use bareapk_os::Os;
+
+/// The app of the device, as the package manager knows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct App {
+    /// Package name.
+    pub package: String,
+    /// Name that a person sees.
+    pub label: String,
+    /// `android:versionName`
+    pub version_name: String,
+    /// `android:versionCode`
+    pub version_code: i64,
+    /// Path of the base APK on the device, followed by those of the splits.
+    pub apks: Vec<String>,
+    /// Folder of its data.
+    pub data: String,
+    /// Number of its user.
+    pub uid: u32,
+    /// Lowest API level.
+    pub min_sdk: i32,
+    /// API level for which it was made.
+    pub target_sdk: i32,
+    /// `android:debuggable`
+    pub debuggable: bool,
+    /// Processor type of its machine code.
+    pub abi: Option<String>,
+    /// Milliseconds since 1970.
+    pub installed_at: i64,
+    /// Class that the home screen opens.
+    pub main_activity: Option<String>,
+    /// Class names of its activities.
+    pub activities: Vec<String>,
+    /// Class names of its services.
+    pub services: Vec<String>,
+    /// Class names of its receivers.
+    pub receivers: Vec<String>,
+    /// Class names of its providers, with their authorities.
+    pub providers: Vec<(String, Vec<String>)>,
+    /// Permissions that it asks for, and if it has them.
+    pub permissions: Vec<(String, bool)>,
+}
+
+/// An activity that exists, the highest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityState {
+    /// Full class name.
+    pub class: String,
+    /// `RESUMED`, `PAUSED`, `STOPPED` and so on.
+    pub state: &'static str,
+    /// Its intent as text.
+    pub intent: String,
+}
+
+/// A row of a table: names of columns with values.
+pub type Row = Vec<(String, Option<String>)>;
+
+/// A question for a content provider.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(missing_docs)]
+pub enum Content {
+    Query {
+        uri: String,
+        columns: Vec<String>,
+        selection: Option<String>,
+        order: Option<String>,
+    },
+    /// Values have their type as a letter: `s`, `i`, `l`, `f`, `d`, `b`, `n`.
+    Insert {
+        uri: String,
+        values: Vec<(String, char, String)>,
+    },
+    Update {
+        uri: String,
+        values: Vec<(String, char, String)>,
+        selection: Option<String>,
+    },
+    Delete {
+        uri: String,
+        selection: Option<String>,
+    },
+    Call {
+        uri: String,
+        method: String,
+        argument: Option<String>,
+    },
+    Type {
+        uri: String,
+    },
+    Read {
+        uri: String,
+    },
+}
+
+/// The device around a shell.
+pub trait Device: Send + Sync {
+    /// Its kernel, with files, properties and clocks.
+    fn os(&self) -> &Arc<Os>;
+
+    /// Asks the session, as a controller does.
+    fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure>;
+
+    /// The app that runs.
+    fn app(&self) -> App;
+
+    /// The activities that exist, the highest first.
+    fn activities(&self) -> Vec<ActivityState>;
+
+    /// Class names of the services that run.
+    fn services(&self) -> Vec<String>;
+
+    /// The values of a table of settings: `system`, `secure` or `global`.
+    fn settings(&self, table: &str) -> Vec<(String, String)>;
+
+    /// Sets a value, or removes it.
+    fn set_setting(&self, table: &str, name: &str, value: Option<&str>);
+
+    /// Lines of the log after the one with the number `after`, with their numbers. When there is none, it waits for one, at
+    /// most for `wait`. The first line has the number 1.
+    fn logs(&self, after: u64, wait: Duration) -> Vec<(u64, LogLine)>;
+
+    /// Writes a line to the log.
+    fn log(&self, level: LogLevel, tag: &str, text: &str);
+
+    /// Forgets the log.
+    fn clear_logs(&self);
+
+    /// Charge in percent, and if the battery is being charged.
+    fn battery(&self) -> (u8, bool);
+
+    /// Asks a content provider. The answer has rows for a query. All others give one row with the column `result`.
+    fn content(&self, question: Content) -> Result<Vec<Row>, String>;
+
+    /// Ends the app and deletes its data.
+    fn clear_data(&self) -> Result<(), String>;
+}

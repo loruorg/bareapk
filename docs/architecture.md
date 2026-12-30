@@ -44,6 +44,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-gfx` | 2D drawing, paths, text (fonts, shaping, bidi, line breaks), picture files, display lists | |
 | `bareapk-pdf` | writes display lists as PDF files, draws PDF pages | `gfx` |
 | `bareapk-media` | audio and video containers, decoders, mixing | |
+| `bareapk-shell` | Shell of the device with streams: `sh`, file and text commands, `am`, `pm`, `input`, `dumpsys`, `logcat` and others over a trait `Device` | |
 | `bareapk-sql` | SQL database that reads and writes SQLite 3 files: journals, planner, full-text search, JSON | |
 | `bareapk-os` | the Linux that guests see: descriptors, path mapping, files, pipes, sockets, epoll, shared memory, clocks, `/proc` | |
 | `bareapk-vm` | object model, heap, class linker, interpreter, threads, `java.*` natives | `dex`, `os` |

@@ -97,7 +97,9 @@ pub(super) fn register(reg: &mut Registry) {
         )],
     );
     // No warning about old libraries: those of the app load, or the error is an exception.
-    nothing(reg, "android/app/ActivityThread", &[("nPurgePendingResources", "()V")]);
+    // The first one lets developer tools of a phone look at the native memory of an app that can be debugged.
+    let methods = [("nInitZygoteChildHeapProfiling", "()V"), ("nPurgePendingResources", "()V")];
+    nothing(reg, "android/app/ActivityThread", &methods);
     nothing(reg, "android/app/Activity", &[("getDlWarning", "()Ljava/lang/String;")]);
     nothing(
         reg,

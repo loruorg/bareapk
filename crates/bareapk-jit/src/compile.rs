@@ -1,53 +1,41 @@
-//! One compilation, and what all of a runtime share: stubs, memory for code, settings of Cranelift.
+//! One compilation, and what all of a runtime share: memory for code and the settings of Cranelift.
 
-use std::collections::HashMap;
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use bareapk_vm::compiled::{CodeMemory, MachineCode, Source};
+use bareapk_vm::compiled::{CallSite, CodeMemory, MachineCode, Source};
 use bareapk_vm::{Method, Vm};
 use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
-use cranelift_codegen::{Context, ir::Function};
+use cranelift_codegen::Context;
 use cranelift_frontend::FunctionBuilderContext;
 
 use crate::Refused;
 use crate::plan::Planner;
-use crate::shape::Shape;
 use crate::translate;
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The ways between the two calling conventions, for one shape, as offsets in the memory of the runtime.
-#[derive(Clone, Copy)]
-pub struct Stubs {
-    pub enter: u32,
-    pub leave: u32,
-}
-
-/// Words that machine code uses as its memory, one for each place that remembers something.
-#[derive(Default)]
-struct Cells {
-    pieces: Vec<Box<[AtomicU64]>>,
-    /// Words of the last piece that are taken.
-    used: usize,
-}
-
 /// What all compilations of a runtime have in common.
 pub struct Shared {
     pub isa: OwnedTargetIsa,
-    pub conv: CallConv,
+    /// The convention of functions of the system, which native methods have.
+    pub native_conv: CallConv,
     pub memory: Arc<CodeMemory>,
-    stubs: Mutex<HashMap<Shape, Stubs>>,
-    cells: Mutex<Cells>,
     /// The number of `java.lang.Object`.
     pub object_class: u32,
-    /// The table with a bit for the start of each object.
-    pub starts: usize,
     /// The processor can make a store visible before those in front of it.
     pub weak_stores: bool,
+}
+
+/// The convention between methods, and for functions of the runtime.
+pub const CONV: CallConv = CallConv::SystemV;
+
+/// A function that Cranelift has made.
+pub struct Made<'a> {
+    pub bytes: &'a [u8],
+    pub calls: Vec<CallSite>,
 }
 
 fn failed(e: impl std::fmt::Display) -> Refused {
@@ -55,7 +43,7 @@ fn failed(e: impl std::fmt::Display) -> Refused {
 }
 
 impl Shared {
-    pub fn new(memory: Arc<CodeMemory>, object_class: u32, starts: usize) -> Result<Shared, Refused> {
+    pub fn new(memory: Arc<CodeMemory>, object_class: u32) -> Result<Shared, Refused> {
         let mut flags = settings::builder();
         for (name, value) in [
             ("opt_level", "speed"),
@@ -63,65 +51,43 @@ impl Shared {
             // Windows gives a stack its pages one after the other, so no function may jump over one.
             ("enable_probestack", if cfg!(windows) { "true" } else { "false" }),
             ("probestack_strategy", "inline"),
-            ("unwind_info", if cfg!(windows) { "true" } else { "false" }),
+            ("preserve_frame_pointers", "true"),
+            ("unwind_info", "false"),
         ] {
             flags.set(name, value).map_err(failed)?;
         }
         let isa = cranelift_native::builder().map_err(failed)?;
         let isa = isa.finish(settings::Flags::new(flags)).map_err(failed)?;
         Ok(Shared {
-            conv: CallConv::triple_default(isa.triple()),
+            native_conv: CallConv::triple_default(isa.triple()),
             isa,
             memory,
-            stubs: Mutex::default(),
-            cells: Mutex::default(),
             object_class,
-            starts,
             weak_stores: cfg!(not(target_arch = "x86_64")),
         })
     }
 
-    /// The address of new words that are zero, up to eight of them.
-    pub fn new_cells(&self, count: usize) -> usize {
-        const PIECE: usize = 512;
-        let mut cells = lock(&self.cells);
-        if cells.pieces.is_empty() || PIECE - cells.used < count {
-            cells.pieces.push((0..PIECE).map(|_| AtomicU64::new(0)).collect());
-            cells.used = 0;
-        }
-        let n = cells.used;
-        cells.used += count;
-        cells.pieces.last().map_or(0, |p| std::ptr::from_ref(&p[n]) as usize)
+    /// The offset of new words that are zero, which machine code uses to remember something.
+    pub fn new_cells(&self, count: u32) -> Result<u32, Refused> {
+        self.memory.new_cells(count).map_err(failed)
     }
 
     /// Lets Cranelift turn a function into machine code.
-    fn finish<'c>(&self, context: &'c mut Context) -> Result<&'c [u8], Refused> {
+    fn finish<'c>(&self, context: &'c mut Context) -> Result<Made<'c>, Refused> {
         let made = context.compile(&*self.isa, &mut Default::default()).map_err(|e| failed(format!("{e:?}")))?;
         if !made.buffer.relocs().is_empty() {
             return Err(Refused::Failed("the code names something outside of it".into()));
         }
-        Ok(made.code_buffer())
-    }
-
-    pub fn stubs(&self, shape: &Shape) -> Result<Stubs, Refused> {
-        if let Some(known) = lock(&self.stubs).get(shape) {
-            return Ok(*known);
-        }
-        let mut context = FunctionBuilderContext::new();
-        let make = |make: &mut dyn FnMut(&mut Function)| {
-            let mut c = Context::new();
-            make(&mut c.func);
-            self.memory.add(self.finish(&mut c)?).map_err(failed)
+        // Each call was made with its site as the source position.
+        let places = made.buffer.get_srclocs_sorted();
+        let site = |back: u32| {
+            let n = places.partition_point(|p| p.start < back).checked_sub(1)?;
+            (places[n].end >= back).then(|| places[n].loc.as_abs().bits())
         };
-        let enter = make(&mut |f| translate::stub::enter(self, shape, f, &mut context))?;
-        let leave = make(&mut |f| translate::stub::leave(self, shape, f, &mut context))?;
-        let made = Stubs { enter, leave };
-        Ok(*lock(&self.stubs).entry(shape.clone()).or_insert(made))
-    }
-
-    /// The code that a call goes to if a method of this shape has no code of its own.
-    pub fn leave(&self, shape: &Shape) -> Result<u32, Refused> {
-        self.stubs(shape).map(|s| s.leave)
+        let calls = made.buffer.call_sites();
+        let calls = calls.map(|c| Some(CallSite { back: c.ret_addr, site: site(c.ret_addr)? }));
+        let calls = calls.collect::<Option<_>>().ok_or_else(|| failed("a call has no site"))?;
+        Ok(Made { bytes: made.code_buffer(), calls })
     }
 
     /// Makes the code for a method or loop. The text explains it if somebody asks.
@@ -157,13 +123,11 @@ impl Shared {
         let mut builder = FunctionBuilderContext::new();
         let body = Planner::new(vm).method(source, loop_at)?;
         let inlined = translate::translate(self, body, loop_at, unit.number(vm), &mut context.func, &mut builder)?;
-        let bytes = self.finish(context)?;
+        let Made { bytes, calls } = self.finish(context)?;
+        let code = MachineCode { bytes, inlined: &inlined, calls: &calls };
         match loop_at {
-            None => {
-                let enter = self.stubs(&Shape::of(method))?.enter;
-                vm.install(unit, &MachineCode { bytes, enter, inlined: &inlined })
-            }
-            Some(pc) => vm.install_loop(pc, unit, &MachineCode { bytes, enter: 0, inlined: &inlined }),
+            None => vm.install(unit, &code),
+            Some(pc) => vm.install_loop(pc, unit, &code),
         }
         .map_err(failed)?;
         Ok(bytes.len())

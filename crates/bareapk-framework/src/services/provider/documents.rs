@@ -2,9 +2,7 @@
 //!
 //! The name of a document is `primary:` and its path below `/storage/emulated/0`.
 
-use bareapk_os::abi::{
-    AT_FDCWD, AT_REMOVEDIR, O_CLOEXEC, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
-};
+use bareapk_os::abi::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
 use bareapk_os::{Fd, Os};
 use bareapk_vm::{Env, Ref, Thrown};
 
@@ -102,16 +100,6 @@ pub(crate) fn create(env: &Env, folder: &str, mime: &str, name: &str) -> Result<
         env.throw("java/lang/IllegalStateException", &format!("Failed to make {path}: {}", e.message()))
     })?;
     Ok(path)
-}
-
-fn remove(os: &Os, path: &str) -> bareapk_os::Result<()> {
-    if os.lstat(path).is_ok_and(|s| s.is_dir()) {
-        for name in files::list(os, path) {
-            remove(os, &format!("{path}/{name}"))?;
-        }
-        return os.unlinkat(AT_FDCWD, path, AT_REMOVEDIR);
-    }
-    os.unlinkat(AT_FDCWD, path, 0)
 }
 
 /// Copies a file or a folder with everything in it.
@@ -225,7 +213,7 @@ impl Documents {
                 create(env, &path, &mime, &text("_display_name")?.unwrap_or_default())?
             }
             "deleteDocument" | "removeDocument" => {
-                remove(os, &path).map_err(fail)?;
+                files::remove_all(os, &path).map_err(fail)?;
                 self.notify(env, &path)?;
                 return Ok(Ref::NULL);
             }
@@ -324,7 +312,7 @@ impl Provider for Documents {
 
     fn delete(&self, env: &Env, uri: &Uri, _query: &Query) -> Result<i32, Thrown> {
         let path = self.path(env, uri)?;
-        Ok(i32::from(remove(env.vm().os(), &path).is_ok()))
+        Ok(i32::from(files::remove_all(env.vm().os(), &path).is_ok()))
     }
 
     fn call(&self, env: &Env, method: &str, _argument: Option<String>, extras: Ref) -> Result<Ref, Thrown> {

@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering::*;
 
 use bareapk_dex::Value as DexValue;
 
-use super::{Class, Status, flag};
+use super::{Class, Implements, Status, flag};
 use crate::object::Ref;
 use crate::{Env, Thrown};
 
@@ -62,22 +62,19 @@ impl Env {
 
     fn run_initializer(&self, class: &'static Class) -> Result<(), Thrown> {
         if !class.is_interface() {
-            if let Some(s) = class.superclass {
+            if let Some(s) = class.parent() {
                 self.initialize(s)?;
             }
             // Interfaces are initialized only if they have code that a class can inherit.
-            for i in class.implements.iter().map(|i| i.interface) {
-                let has_code =
-                    |c: &Class| c.methods[c.direct_count as usize..].iter().any(|m| !m.is_abstract());
+            for i in class.rows().iter().map(Implements::interface) {
+                let has_code = |c: &Class| c.virtual_methods().iter().any(|m| !m.is_abstract());
                 if !i.is_initialized() && has_code(i) {
                     self.initialize(i)?;
                 }
             }
         }
         self.set_first_values(class)?;
-        let Some(m) =
-            class.methods[..class.direct_count as usize].iter().find(|m| m.name_bytes() == b"<clinit>")
-        else {
+        let Some(m) = class.direct_methods().iter().find(|m| m.name_bytes() == b"<clinit>") else {
             return Ok(());
         };
         let Err(thrown) = self.invoke_raw(m, &[]) else { return Ok(()) };
@@ -92,11 +89,12 @@ impl Env {
 
     /// Static fields with a constant get it from the DEX file.
     fn set_first_values(&self, class: &'static Class) -> Result<(), Thrown> {
-        let Some(file) = class.dex else { return Ok(()) };
+        let Some(file) = class.file() else { return Ok(()) };
         let bad = |e: bareapk_dex::Error| self.throw("java/lang/ClassFormatError", &e.to_string());
-        let values = file.dex.static_values(&class.def).map_err(bad)?;
+        let def = file.dex.class_def(class.def_index).map_err(bad)?;
+        let values = file.dex.static_values(&def).map_err(bad)?;
         let object = class.object();
-        for (field, value) in class.fields[..class.static_count as usize].iter().zip(values.iter()) {
+        for (field, value) in class.fields()[..class.static_count as usize].iter().zip(values.iter()) {
             let at = field.offset;
             let store = |v: i32| match field.letter {
                 b'Z' | b'B' => self.store_at(object, at, v as i8, Relaxed),
