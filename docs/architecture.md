@@ -163,12 +163,26 @@ arrive in `bareapk-os`.
 
 | Guest ABI | on x86-64 hosts | on arm64 hosts | elsewhere |
 |---|---|---|---|
-| `arm64-v8a` | translated | direct, or translated | interpreted |
-| `x86_64` | direct | not offered | not offered |
-| `armeabi-v7a` | translated | translated | interpreted |
+| `arm64-v8a` | translated | copied | interpreted |
+| `x86_64` (planned) | direct | not offered | not offered |
+| `armeabi-v7a` (planned) | translated | translated | interpreted |
 
 The session offers only the ABIs that it can run, best first. The interpreter for a guest ABI is complete and portable.
-Translation and direct execution must give the same result.
+Translated and copied code must give the same result, and tests compare them with single instructions and random programs.
+
+- A block runs in the interpreter first. After 20 runs it is translated together with the blocks that it jumps to. All
+  threads share the translations.
+- The translator needs an x86-64 processor with AVX2, BMI2, FMA and F16C, which are those from 2013 on. On older ones, and
+  in the emulation of x86-64 on Macs with Apple processors, the interpreter does the work.
+- arm64 hosts run copies of guest code. Only the instructions that cannot run in the host process are changed: system
+  calls, addresses relative to the program counter, and uses of the thread register, `x18` and the stack pointer. The
+  memory of the guest stays as the app has it.
+- Android's own linker and C library are guest code. They know namespaces, symbol versions, packed relocations and
+  thread-local storage exactly as apps expect them, and `dlopen` maps a library out of the APK.
+- `libandroid.so`, `libEGL.so` and other libraries that need more of a phone than the image has are made at the start. They
+  have the names of the originals, and their functions are Rust code or are reported as missing.
+- A guest address is an address of the host process, and a guest thread is a thread of the host. A wrong access becomes a
+  signal for the guest, so crash handlers of apps work.
 
 ## Sessions and control
 

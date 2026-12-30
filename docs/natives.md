@@ -203,3 +203,33 @@ return made-up success without it.
 not have. It answers with `NativeCode::raw`, which gets the method and its raw argument words. `env.set_native` is
 `RegisterNatives`. Raw values have 32 bits for everything but `long` and `double`, and `Ref::offset` and `Ref::from_offset`
 convert references.
+
+`bareapk-native` has the linker for the libraries of apps:
+
+```rust
+let (process, main) = Process::start(os.clone(), &Start::default())?;   // on the main thread of the session
+process.add_libraries(vec![
+    HostLibrary::new("libEGL.so").function("eglGetDisplay", |t| {
+        let native = t.argument(0);
+        t.give(display_for(native));
+        Ok(())
+    }),
+])?;
+vm.set_native_linker(Jni::new(&vm, process, main)?);
+```
+
+- `add_libraries` puts a library of the host in the place of `libandroid.so`, `libEGL.so`, `libGLESv2.so` and the others
+  that apps may link with. Each has all names of the file in the image. A function that nobody has given returns zero, and
+  `process.missing()` lists it with the number of calls.
+- A function takes integers and addresses with `argument(i)`, and floating point numbers with `float_argument(i)` and
+  `double_argument(i)`. Each kind has its own count. The results go to `give` and `give_float`.
+- A guest address is an address of the host. `user::read`, `user::write` and `user::buffer` return an error when the address
+  is wrong. A pointer without that check ends the session when an app passes a bad one.
+- `process.host_function("libEGL.so", "eglSwapBuffers")` is the address for `eglGetProcAddress`. `process.add_function` makes
+  an address for a function without a name.
+- `thread.call(address, &[a, b])` runs a guest function, for example a callback.
+- `os.set_log_sink` gets what the libraries write with `__android_log_print`, and `os.set_crash_log` the report of a crash.
+- `jni.check_calls(true)` ends the session when a library uses a deleted reference or calls Java while an exception waits.
+
+The Java code finds libraries by path: `<app>/lib/arm64` for those that an installer has unpacked, and
+`base.apk!/lib/arm64-v8a` for those that lie uncompressed in the APK. The second kind is mapped from the APK.

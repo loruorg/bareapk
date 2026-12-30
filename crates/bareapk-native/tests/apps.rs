@@ -25,7 +25,10 @@ impl NativeLinker for Linker {
         self.0.find(env, method).or_else(|| {
             let name = method.full_name();
             eprintln!("native method of the platform: {name}");
-            Some(NativeCode::raw(|_, _, _| Ok(0)))
+            // A property that is not set has the value that the caller names.
+            let is_property =
+                name.starts_with("android.os.SystemProperties.native_get(Ljava/lang/String;Ljava");
+            Some(NativeCode::raw(move |_, _, args| Ok(if is_property { args[1].into() } else { 0 })))
         })
     }
 
@@ -51,6 +54,14 @@ fn load(env: &Env, loader: Ref, name: &str) -> Result<(), Thrown> {
     let runtime: Ref = env.call_static("java/lang/Runtime", "getRuntime", "()Ljava/lang/Runtime;", ())?;
     let name = env.new_string(name)?;
     env.call(runtime, "loadLibrary0", "(Ljava/lang/ClassLoader;Ljava/lang/String;)V", (loader, name))
+}
+
+/// True when a library that is missing in the APK is the reason. Then the library does not load on a phone either.
+fn needs_other_app(text: &str, all: &[String]) -> bool {
+    let missing =
+        text.split("library \"lib").nth(1).and_then(|t| t.split(".so\" not found: needed by").next());
+    missing
+        .is_some_and(|m| !text.contains("/system/lib64/") && !m.contains(' ') && !all.iter().any(|n| n == m))
 }
 
 /// Returns one line for each library that did not load.
@@ -85,7 +96,7 @@ fn try_app(apk: &Path) -> Vec<String> {
         )
     })();
     let loader = made.unwrap_or_else(|t| panic!("{app}: {}", env.describe(env.catch(t))));
-    let mut wrong = vec![];
+    let (mut wrong, all) = (vec![], names.clone());
     for name in names {
         let begin = Instant::now();
         let result = load(&env, loader, &name);
@@ -94,6 +105,10 @@ fn try_app(apk: &Path) -> Vec<String> {
             Ok(()) => eprintln!("{app}: lib{name}.so {time:.1?}"),
             Err(t) => {
                 let text = env.describe(env.catch(t));
+                if needs_other_app(&text, &all) {
+                    eprintln!("{app}: lib{name}.so needs a library that the app does not have");
+                    continue;
+                }
                 let text = text.lines().take(6).collect::<Vec<_>>().join("\n    ");
                 wrong.push(format!("{app}: lib{name}.so: {text}"));
             }

@@ -324,6 +324,7 @@ version = "0.1.0"
 name = "bareapk-native"
 version = "0.1.0"
 dependencies = [
+ "bareapk-apk",
  "bareapk-os",
  "bareapk-vm",
  "libc",
