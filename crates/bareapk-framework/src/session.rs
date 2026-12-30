@@ -34,8 +34,6 @@ pub(crate) struct Other {
     pub files: Vec<PathBuf>,
     pub package: String,
     pub label: String,
-    /// It has tests, or a person cannot open it. The shell installs such a package beside the app.
-    pub is_helper: bool,
 }
 
 #[derive(Clone, Debug)]

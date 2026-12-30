@@ -1,4 +1,4 @@
-//! Packages that tools install beside the app of the session: tests, and the packages that help them. Each has a folder in the
+//! Packages that the shell installs beside the app of the session: tests, tools, and other apps. Each has a folder in the
 //! profile. They run in the process of the app, as packages of a phone do that share a user and a process.
 
 use std::path::{Path, PathBuf};

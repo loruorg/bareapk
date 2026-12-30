@@ -11,7 +11,7 @@ Again: turn 2 t1
 > {"request": "shell", "command": "dumpsys activity activities | grep -c Hist; pidof com.bareapk.again | wc -l"}
 < "output":"1\n1\n"
 > {"request": "shell", "command": "pm install /system/framework/framework-res.apk"}
-< "code":1,"output":"Failure [INSTALL_FAILED_INVALID_APK: this device runs only com.bareapk.again.
+< "code":1,"output":"Failure [INSTALL_FAILED_DUPLICATE_PACKAGE: android is the system itself]
 > {"request": "shell", "command": "pm install -r $(pm path com.bareapk.again | cut -d: -f2)"}
 < "code":0,"output":"Success\n"
 Again: process com.bareapk.again

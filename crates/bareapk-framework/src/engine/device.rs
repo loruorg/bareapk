@@ -95,15 +95,8 @@ fn keep(own: &Runtime, apks: &[String]) -> std::io::Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// What the manifest of an APK says about it. Without a name there is the number of the version, or the package.
-struct About {
-    version: String,
-    label: String,
-    /// It is made to run beside an app: it has tests, or a person cannot open it.
-    is_helper: bool,
-}
-
-fn about(base: &Part) -> About {
+/// The name of a version and of its app. Without a name there is a number, or the package.
+fn names_of(base: &Part) -> (String, String) {
     let mut assets = AssetManager::new();
     let own = ApkAssets::from_archive(base.archive.clone(), None, Usage::default());
     let manifest = own.ok().and_then(|own| {
@@ -111,10 +104,8 @@ fn about(base: &Part) -> About {
         Manifest::read(&mut assets, 0).ok()
     });
     let label = manifest.as_ref().and_then(|m| m.application.attributes.text(LABEL));
-    let is_helper =
-        manifest.as_ref().is_some_and(|m| !m.instrumentation.is_empty() || m.main_activity().is_none());
     let version = manifest.and_then(|m| m.version_name).unwrap_or_else(|| base.version_code.to_string());
-    About { version, label: label.unwrap_or_else(|| base.package.clone()), is_helper }
+    (version, label.unwrap_or_else(|| base.package.clone()))
 }
 
 /// Checks another version of the app, or another app, and keeps its files in the profile.
@@ -123,11 +114,9 @@ pub(super) fn prepare(own: &Runtime, apks: &[String], downgrade: bool) -> Result
     let bundle = Bundle::open(&files).map_err(|e| format!("INSTALL_PARSE_FAILED_NOT_APK: {e}"))?;
     let base = bundle.parts.iter().find(|p| p.split.is_none());
     let base = base.ok_or("INSTALL_FAILED_INVALID_APK: the base APK is missing")?;
-    let About { version, label, is_helper } = about(base);
-    // Nothing takes the place of the system.
-    let is_helper = is_helper && base.package != crate::system::PACKAGE;
+    let (version, label) = names_of(base);
     if base.package != own.session.app.package() {
-        return Ok(Prepared::Other(Other { files, package: base.package.clone(), label, is_helper }));
+        return Ok(Prepared::Other(Other { files, package: base.package.clone(), label }));
     }
     check(own, base, downgrade)?;
     Ok(Prepared::Update(Update { files, version }))
@@ -136,6 +125,9 @@ pub(super) fn prepare(own: &Runtime, apks: &[String], downgrade: bool) -> Result
 impl App {
     /// Installs a package beside the app. The app goes on, unless code of an older version of the package has run in it.
     fn install_beside(&self, new: &Other) -> Result<(), String> {
+        if new.package == crate::system::PACKAGE {
+            return Err("INSTALL_FAILED_DUPLICATE_PACKAGE: android is the system itself".into());
+        }
         let own = self.runtime();
         let options = &own.session.options;
         beside::keep(&options.profile, &new.package, &new.files)?;
@@ -220,7 +212,7 @@ impl Device for App {
     fn install(&self, apks: &[String], downgrade: bool) -> Result<(), String> {
         match prepare(&self.runtime(), apks, downgrade)? {
             Prepared::Update(update) => self.update(update.files),
-            Prepared::Other(other) if other.is_helper => {
+            Prepared::Other(other) => {
                 let done = self.install_beside(&other);
                 if let Some(folder) = other.files.first().and_then(|f| f.parent()) {
                     // The package has its own copies now.
@@ -228,11 +220,6 @@ impl Device for App {
                 }
                 done
             }
-            Prepared::Other(other) => Err(format!(
-                "INSTALL_FAILED_INVALID_APK: this device runs only {}. Start {} as an app of its own",
-                self.runtime().session.app.package(),
-                other.package
-            )),
         }
     }
 

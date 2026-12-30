@@ -409,15 +409,15 @@ fn asks_for_apps(env: &Env, intent: Ref) -> Result<bool, Thrown> {
     env.call(intent, "hasCategory", "(Ljava/lang/String;)Z", (env.new_string(LAUNCHER)?,))
 }
 
-/// Runs `each` for the `ActivityInfo` of everything that a home screen can start: activities of the app, then screens of the
-/// system.
+/// Runs `each` for the `ActivityInfo` of everything that a home screen can start: activities of the app and of the packages
+/// beside it, then screens of the system.
 pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
     let session = crate::session::session(env);
-    let is_shown = |c: &&Component| {
-        c.filters.iter().any(|f| f.has_action(MAIN) && f.has_category(LAUNCHER)) && session.app.is_enabled(c)
-    };
-    for component in session.app.manifest.activities.iter().filter(is_shown) {
-        each(info::component(env, &session.app, component, 0)?)?;
+    let is_shown = |c: &Component| c.filters.iter().any(|f| f.has_action(MAIN) && f.has_category(LAUNCHER));
+    for app in session.packages() {
+        for component in app.manifest.activities.iter().filter(|c| is_shown(c) && app.is_enabled(c)) {
+            each(info::component(env, &app, component, 0)?)?;
+        }
     }
     crate::system::launchable(env, each)
 }
