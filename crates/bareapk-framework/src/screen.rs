@@ -302,6 +302,7 @@ impl Screen {
             *buffer = Vec::new();
             session.is_none_or(|session| session.host.rest())
         };
+        *self.composer.lock() = None;
         let layers: Vec<_> = self.layers.lock().iter().filter_map(Weak::upgrade).collect();
         let pictures = layers.iter().filter_map(|l| l.content()?.in_memory());
         pictures.for_each(|picture| picture.pack());

@@ -78,6 +78,8 @@ struct State {
     /// Work of the frames before. The app does not run far ahead of the card.
     fences: Vec<Arc<dyn Fence>>,
     gone: bool,
+    /// Somebody has asked for the target since the last frame was shown, so there may be something in it.
+    touched: bool,
 }
 
 /// Frames that the card may still work on when the app starts the next one.
@@ -94,6 +96,7 @@ impl Surface {
             interval: 1,
             fences: Vec::new(),
             gone: false,
+            touched: false,
         };
         Self { config, place, device, state: Mutex::new(state) }
     }
@@ -125,6 +128,16 @@ impl Surface {
         (own.target, own.front, own.gone) = (None, None, true);
         own.ring.clear();
         own.fences.clear();
+    }
+
+    /// Gives up everything that the next frame does not need. What a window has after a frame is open, also its depth.
+    pub fn rest(&self) {
+        let mut own = self.state.lock();
+        own.ring.clear();
+        own.fences.clear();
+        if matches!(self.place, Place::Window(_)) && !own.touched && !own.preserve {
+            own.target = None;
+        }
     }
 
     fn color(&self, (width, height): (u32, u32), samples: u32) -> Option<Arc<dyn Texture>> {
@@ -241,6 +254,7 @@ impl Surface {
             } else {
                 color.texture.clone()
             };
+            own.touched = false;
             self.device.flush();
             own.fences.push(self.device.fence());
             let waits = if own.fences.len() > AHEAD { Some(own.fences.remove(0)) } else { None };
@@ -313,6 +327,7 @@ impl DefaultFramebuffer for Surface {
         if own.gone {
             return None;
         }
+        own.touched = true;
         if let Some(target) = &own.target {
             return Some(target.clone());
         }

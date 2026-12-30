@@ -464,7 +464,10 @@ pub trait Device: Send + Sync {
     /// Waits for all work.
     fn finish(&self);
     /// The content of a target is not needed any more.
+    /// The app does not need these pictures any more. Their pixels can be anything from now on.
     fn discard(&self, _target: &Target, _colors: u8, _depth: bool, _stencil: bool) {}
+    /// Gives up memory that comes back by itself, because nobody has drawn for some time.
+    fn rest(&self) {}
     /// Texts about commands that the system below has refused. Each of them is a fault of this crate.
     fn take_errors(&self) -> Vec<String> {
         Vec::new()

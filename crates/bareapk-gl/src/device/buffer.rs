@@ -1,34 +1,64 @@
 //! Buffers. Their bytes are in the memory of the processor. A back end with memory of its own keeps a copy.
 
+use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::any::Any;
 use std::ops::Range;
+use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-/// Bytes that start at a multiple of 16, for atomic numbers in them.
-#[derive(Default)]
+/// Bytes that start at a multiple of 16, for atomic numbers in them. Those that nobody has written yet are zero, and cost no
+/// memory when there are many.
 pub struct Pages {
-    blocks: Vec<u128>,
+    at: NonNull<u8>,
     len: usize,
 }
 
+// SAFETY: this owns its bytes, and changes them only through a mutable reference.
+unsafe impl Send for Pages {}
+// SAFETY: as above.
+unsafe impl Sync for Pages {}
+
 impl Pages {
     pub fn new(len: usize) -> Option<Self> {
-        let count = len.div_ceil(16);
-        let mut blocks = Vec::new();
-        blocks.try_reserve_exact(count).ok()?;
-        blocks.resize(count, 0);
-        Some(Self { blocks, len })
+        let layout = Self::layout(len)?;
+        if len == 0 {
+            return Some(Self::default());
+        }
+        // SAFETY: the layout has a size.
+        let at = NonNull::new(unsafe { alloc_zeroed(layout) })?;
+        Some(Self { at, len })
+    }
+
+    fn layout(len: usize) -> Option<Layout> {
+        Layout::from_size_align(len, align_of::<u128>()).ok()
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &bytemuck::cast_slice(&self.blocks)[..self.len]
+        // SAFETY: the memory has as many bytes, and all of them have a value from the start.
+        unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len) }
     }
 
     pub fn bytes_mut(&mut self) -> &mut [u8] {
-        &mut bytemuck::cast_slice_mut(&mut self.blocks)[..self.len]
+        // SAFETY: as above.
+        unsafe { std::slice::from_raw_parts_mut(self.at.as_ptr(), self.len) }
+    }
+}
+
+impl Default for Pages {
+    fn default() -> Self {
+        Self { at: NonNull::<u128>::dangling().cast(), len: 0 }
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        if let Some(layout) = Self::layout(self.len).filter(|l| l.size() > 0) {
+            // SAFETY: the memory was asked for with the same layout.
+            unsafe { dealloc(self.at.as_ptr(), layout) };
+        }
     }
 }
 

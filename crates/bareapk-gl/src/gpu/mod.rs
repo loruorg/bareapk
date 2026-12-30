@@ -277,6 +277,16 @@ impl Device for Arc<Gpu> {
         self.send();
     }
 
+    fn rest(&self) {
+        *self.viewer.lock() = None;
+        let mut work = self.work.lock();
+        if work.encoder.is_none() && work.pass.is_none() {
+            work.stream = work::Stream::default();
+        }
+        // Buffers for data on its way to the card go when the card has it.
+        let _ = self.card.device.poll(wgpu::PollType::Poll);
+    }
+
     fn take_errors(&self) -> Vec<String> {
         std::mem::take(&mut *self.card.errors.lock())
     }

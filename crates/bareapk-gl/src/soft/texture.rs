@@ -1,6 +1,7 @@
 //! Pictures in the memory of the processor.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -26,6 +27,8 @@ pub struct SoftTexture {
     description: Description,
     levels: Vec<Level>,
     pages: RwLock<Pages>,
+    /// The app has said that it does not need the pixels, and nobody has written new ones.
+    given_up: AtomicBool,
 }
 
 /// The largest picture, in bytes. More than this is a fault of the app.
@@ -48,7 +51,7 @@ impl SoftTexture {
             return Err(OutOfMemory);
         }
         let pages = RwLock::new(Pages::new(at).ok_or(OutOfMemory)?);
-        Ok(Self { description, levels, pages })
+        Ok(Self { description, levels, pages, given_up: AtomicBool::new(false) })
     }
 
     pub fn levels(&self) -> &[Level] {
@@ -65,7 +68,22 @@ impl SoftTexture {
     }
 
     pub fn write_pages(&self) -> RwLockWriteGuard<'_, Pages> {
+        self.given_up.store(false, Ordering::Relaxed);
         self.pages.write()
+    }
+
+    pub fn give_up(&self) {
+        self.given_up.store(true, Ordering::Relaxed);
+    }
+
+    /// Frees the memory of pixels that nobody needs. They are zero then.
+    pub fn rest(&self) {
+        let Some(mut pages) = self.pages.try_write() else { return };
+        if self.given_up.load(Ordering::Relaxed)
+            && let Some(new) = Pages::new(pages.bytes().len())
+        {
+            *pages = new;
+        }
     }
 
     /// The places of the rows in a part of a level.
@@ -90,7 +108,7 @@ impl SoftTexture {
         let format = self.description.format;
         let texel = self.texel();
         let is_3d = self.description.kind == Kind::D3;
-        let mut pages = self.pages.write();
+        let mut pages = self.write_pages();
         let bytes = pages.bytes_mut();
         for z in 0..to.depth {
             for y in 0..to.height {
@@ -145,7 +163,7 @@ impl Texture for SoftTexture {
     }
 
     fn write(&self, region: Region, data: &[u8]) {
-        let mut pages = self.pages.write();
+        let mut pages = self.write_pages();
         let bytes = pages.bytes_mut();
         let row = (region.size[0] as usize * self.texel()).max(1);
         for (to, from) in self.rows(&region).zip(data.chunks_exact(row)) {

@@ -93,6 +93,15 @@ impl Egl {
         self.device.lock().clone()
     }
 
+    /// Gives up memory that comes back with the next frame. The owner calls it when the app has shown nothing for some time.
+    pub fn rest(&self) {
+        let surfaces: Vec<_> = self.surfaces.lock().values().cloned().collect();
+        surfaces.iter().for_each(|s| s.rest());
+        if let Some(device) = self.running_device() {
+            device.rest();
+        }
+    }
+
     pub fn images(&self) -> &Arc<Images> {
         &self.images
     }

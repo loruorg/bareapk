@@ -7,6 +7,7 @@ use std::time::Duration;
 use bareapk_mem::Rest;
 use bareapk_vm::Vm;
 
+use crate::gl::Gl;
 use crate::natives::media;
 use crate::natives::os::looper;
 use crate::{natives, screen, session};
@@ -137,6 +138,9 @@ fn give_up(vm: &Arc<Vm>) {
         && let Some(quiet) = screen.quiet.get()
     {
         quiet.look();
+    }
+    if let Some(gl) = vm.known_extension::<Gl>() {
+        gl.egl.rest();
     }
     natives::database::release_memory(vm);
     bareapk_gfx::clear_caches();

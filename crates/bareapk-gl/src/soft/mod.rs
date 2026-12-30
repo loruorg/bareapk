@@ -15,8 +15,8 @@ mod stages;
 mod texture;
 mod vertex;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
@@ -24,11 +24,11 @@ use self::draw::Vertices;
 pub use self::passed::Passed;
 use self::pool::Pool;
 use self::shader::Shader;
-use self::texture::SoftTexture;
+use self::texture::{SoftTexture, own};
 use crate::device::tools::Tools;
 use crate::device::{
-    Blit, Buffer, Clear, Counter, Description, Device, Dispatch, Draw, Fence, Kind, OutOfMemory, Program,
-    Raster, Target, Texture,
+    Attachment, Blit, Buffer, Clear, Counter, Description, Device, Dispatch, Draw, Fence, Kind, OutOfMemory,
+    Program, Raster, Target, Texture,
 };
 use crate::glsl::Stage;
 use crate::glsl::link::Linked;
@@ -45,6 +45,8 @@ pub struct Soft {
     work: Mutex<()>,
     tools: Tools,
     interpret: bool,
+    /// Pictures that somebody can draw into. They are the large ones, and apps give them up.
+    targets: Mutex<Vec<Weak<SoftTexture>>>,
 }
 
 /// How the back end works.
@@ -63,6 +65,7 @@ pub fn open(settings: Settings) -> Soft {
         work: Mutex::new(()),
         tools: Tools::default(),
         interpret: settings.interpret,
+        targets: Mutex::default(),
     }
 }
 
@@ -129,7 +132,13 @@ impl Device for Soft {
     }
 
     fn texture(&self, description: Description) -> Result<Arc<dyn Texture>, OutOfMemory> {
-        Ok(Arc::new(SoftTexture::new(description)?))
+        let made = Arc::new(SoftTexture::new(description)?);
+        if made.description().target {
+            let mut all = self.targets.lock();
+            all.retain(|t| t.strong_count() > 0);
+            all.push(Arc::downgrade(&made));
+        }
+        Ok(made)
     }
 
     fn program(&self, linked: Arc<Linked>) -> Result<Arc<dyn Program>, String> {
@@ -195,4 +204,28 @@ impl Device for Soft {
     fn flush(&self) {}
 
     fn finish(&self) {}
+
+    fn discard(&self, target: &Target, colors: u8, depth: bool, stencil: bool) {
+        let whole = |a: &Attachment| {
+            let own = own(&a.texture)?;
+            (own.description().levels <= 1 && own.description().depth <= 1).then_some(own)
+        };
+        let colors = target.colors.iter().enumerate().filter(|(i, _)| colors >> i & 1 != 0);
+        colors.filter_map(|(_, a)| whole(a.as_ref()?)).for_each(SoftTexture::give_up);
+        // Depth and stencil can share a picture, and it goes only when neither is needed.
+        let is_both = |a: &Attachment| a.texture.description().format.has_stencil();
+        if let Some(a) = target.depth.as_ref().filter(|a| depth && (stencil || !is_both(a))) {
+            whole(a).into_iter().for_each(SoftTexture::give_up);
+        }
+        if let Some(a) =
+            target.stencil.as_ref().filter(|a| stencil && !a.texture.description().format.has_depth())
+        {
+            whole(a).into_iter().for_each(SoftTexture::give_up);
+        }
+    }
+
+    fn rest(&self) {
+        let all: Vec<_> = self.targets.lock().iter().filter_map(Weak::upgrade).collect();
+        all.iter().for_each(|t| t.rest());
+    }
 }
