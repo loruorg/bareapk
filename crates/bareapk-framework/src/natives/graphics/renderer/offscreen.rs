@@ -88,7 +88,7 @@ fn render(
     const NO_FENCE: i32 = -1;
     const CLASS: &str = "android/graphics/HardwareBufferRenderer";
     let descriptor = "(Ljava/util/function/Consumer;II)V";
-    env.call_static::<()>(CLASS, "invokeRenderCallback", descriptor, (consumer, DONE, NO_FENCE))?;
+    env.call_static::<()>(CLASS, "invokeRenderCallback", descriptor, (consumer, NO_FENCE, DONE))?;
     Ok(DONE)
 }
 
