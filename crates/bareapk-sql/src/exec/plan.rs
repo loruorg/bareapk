@@ -21,6 +21,8 @@ pub(crate) struct OutColumn {
     pub affinity: Option<Affinity>,
     pub collation: Option<Collation>,
     pub type_name: Option<String>,
+    /// Which kinds of values are possible: numbers are 1, texts 2 and bytes 4.
+    pub kinds: u8,
 }
 
 pub(crate) struct Query {
@@ -166,7 +168,8 @@ pub(crate) enum KeyValue {
 pub(crate) enum Path {
     /// All rows in the order of their numbers.
     Scan { reverse: bool },
-    Rowid(KeyValue),
+    /// The value says if a list is read backward.
+    Rowid(KeyValue, bool),
     RowidRange { low: Option<Bound>, high: Option<Bound>, reverse: bool },
     Index(Box<IndexPath>),
     /// Rows that one of several paths finds.

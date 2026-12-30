@@ -20,6 +20,8 @@ pub(super) struct Term {
     pub mask: Mask,
     /// The outer join that it belongs to.
     pub join: Option<usize>,
+    /// It comes from an inner join, so it counts before a `RIGHT JOIN` after it.
+    pub is_on: bool,
 }
 
 /// One side of a condition that an index can use.

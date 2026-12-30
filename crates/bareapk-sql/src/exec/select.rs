@@ -267,9 +267,20 @@ fn note(x: &mut Exec<'_>, cache: usize, hits: Vec<usize>) {
     x.frame.caches[cache] = Cache::Rows(all);
 }
 
-/// Sorted rows without doubles. Of equal ones the last stays.
-fn as_set(rows: impl IntoIterator<Item = Vec<Value>>, parts: &Parts) -> std::collections::BTreeMap<Key, ()> {
-    rows.into_iter().map(|values| (Key { values, parts: parts.clone() }, ())).collect()
+/// Sorted rows without doubles. Of equal ones the first stays if there is an order, else the last, as in SQLite.
+fn as_set(
+    rows: impl IntoIterator<Item = Vec<Value>>,
+    parts: &Parts,
+    keeps_first: bool,
+) -> std::collections::BTreeMap<Key, ()> {
+    let mut out = std::collections::BTreeMap::new();
+    for values in rows {
+        let key = Key { values, parts: parts.clone() };
+        if !out.contains_key(&key) || !keeps_first && out.remove(&key).is_some() {
+            out.insert(key, ());
+        }
+    }
+    out
 }
 
 impl CompoundQuery {
@@ -292,6 +303,7 @@ impl CompoundQuery {
         }
         let mut rows = collect(x, &self.first)?;
         let parts = &self.collations;
+        let keeps_first = !self.tail.order.is_empty();
         for (kind, query) in &self.rest {
             let right = collect(x, query)?;
             rows = match kind {
@@ -299,10 +311,10 @@ impl CompoundQuery {
                     rows.extend(right);
                     rows
                 }
-                Compound::Union => as_set(rows.into_iter().chain(right), parts).into_keys().map(|k| k.values).collect(),
+                Compound::Union => as_set(rows.into_iter().chain(right), parts, keeps_first).into_keys().map(|k| k.values).collect(),
                 Compound::Intersect | Compound::Except => {
-                    let (right, keep) = (as_set(right, parts), *kind == Compound::Intersect);
-                    let left = as_set(rows, parts).into_keys();
+                    let (right, keep) = (as_set(right, parts, keeps_first), *kind == Compound::Intersect);
+                    let left = as_set(rows, parts, keeps_first).into_keys();
                     left.filter(|k| right.contains_key(k) == keep).map(|k| k.values).collect()
                 }
             };

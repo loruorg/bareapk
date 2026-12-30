@@ -8,7 +8,6 @@ use super::{Exec, frame};
 use crate::error::{Error, OnConflict, Result, code};
 use crate::func::{Body, Context, Function};
 use crate::key::{Comparison, Parts, ValueSet};
-use crate::number;
 use crate::parse::ast::{Binary, Unary};
 use crate::value::{Affinity, Collation, Value};
 
@@ -260,6 +259,27 @@ impl Ex {
         });
     }
 
+    /// Which kinds of values are possible: numbers are 1, texts 2 and bytes 4.
+    pub fn kinds(&self, affinity: Option<Affinity>) -> u8 {
+        match self {
+            Ex::Const(Value::Null) => 0,
+            Ex::Const(Value::Text(_)) => 2,
+            Ex::Const(Value::Blob(_)) => 4,
+            Ex::Math(Binary::Concat, _) => 6,
+            Ex::Slot(_) | Ex::Scalar(..) | Ex::Cast(..) | Ex::Apply(..) => match affinity {
+                Some(a) if a.is_numeric() => 5,
+                Some(Affinity::Text) => 6,
+                _ => 7,
+            },
+            Ex::Param(_) | Ex::Call(_) | Ex::Coalesce(_) => 7,
+            Ex::Case(case) => {
+                let all = case.whens.iter().map(|(_, then)| then).chain(&case.otherwise);
+                all.fold(0, |kinds, ex| kinds | ex.kinds(None))
+            }
+            _ => 1,
+        }
+    }
+
     /// Whether the value is the result of a JSON function.
     pub fn is_json(&self) -> bool {
         match self {
@@ -342,6 +362,16 @@ pub(crate) fn math(operator: Binary, left: Value, right: Value) -> Result<Value>
         Binary::BitOr => Value::Int(left.to_int() | right.to_int()),
         Binary::Left => Value::Int(shift(left.to_int(), right.to_int())),
         Binary::Right => Value::Int(shift(left.to_int(), right.to_int().saturating_neg())),
+        Binary::Rem => {
+            // The rest of a division is for whole numbers, so of a text only its whole number counts.
+            let (a, b) = (left.to_int(), right.to_int());
+            let is_int = |v: &Value| matches!(v.to_number(), Value::Int(_));
+            match a.checked_rem(b) {
+                _ if b == 0 => Value::Null,
+                rest if is_int(&left) && is_int(&right) => Value::Int(rest.unwrap_or(0)),
+                rest => Value::Real(rest.unwrap_or(0) as f64),
+            }
+        }
         _ => return Ok(arithmetic(operator, &left.to_number(), &right.to_number())),
     })
 }
@@ -363,9 +393,7 @@ fn arithmetic(operator: Binary, left: &Value, right: &Value) -> Value {
             Binary::Sub => a.checked_sub(*b),
             Binary::Mul => a.checked_mul(*b),
             Binary::Div if *b == 0 => return Value::Null,
-            Binary::Div => a.checked_div(*b),
-            _ if *b == 0 => return Value::Null,
-            _ => return Value::Int(a.wrapping_rem(*b)),
+            _ => a.checked_div(*b),
         };
         if let Some(exact) = exact {
             return Value::Int(exact);
@@ -376,12 +404,8 @@ fn arithmetic(operator: Binary, left: &Value, right: &Value) -> Value {
         Binary::Add => Value::from(a + b),
         Binary::Sub => Value::from(a - b),
         Binary::Mul => Value::from(a * b),
-        Binary::Div if b == 0.0 => Value::Null,
-        Binary::Div => Value::from(a / b),
-        _ => {
-            let (a, b) = (number::real_to_int(a), number::real_to_int(b));
-            if b == 0 { Value::Null } else { Value::Real(a.wrapping_rem(b) as f64) }
-        }
+        _ if b == 0.0 => Value::Null,
+        _ => Value::from(a / b),
     }
 }
 

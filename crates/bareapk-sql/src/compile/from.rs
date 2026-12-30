@@ -42,6 +42,8 @@ pub(crate) enum DraftInput {
 pub(crate) struct Tables {
     pub drafts: Vec<Draft>,
     pub conditions: Vec<Ex>,
+    /// Conditions after `ON` and `USING` of inner joins, with the number of the last table before them.
+    pub on: Vec<(Ex, usize)>,
     /// The order of the only table, if that is a query with an order.
     pub order: Vec<(Ex, SortPart)>,
 }
@@ -78,7 +80,8 @@ impl Compiler<'_> {
                     draft.on.append(&mut on);
                 }
             } else {
-                out.conditions.append(&mut on);
+                let last = out.drafts.len().saturating_sub(1);
+                out.on.extend(on.into_iter().map(|ex| (ex, last)));
             }
         }
         Ok(())
@@ -534,6 +537,7 @@ impl Compiler<'_> {
         {
             draft.join = Join::Left;
             draft.on.append(&mut inner.conditions);
+            draft.on.extend(inner.on.drain(..).map(|(ex, _)| ex));
         }
         let mut source = Source { name: alias.to_owned(), ..Source::default() };
         // SQLite lets views of one table have its row numbers.
@@ -550,8 +554,10 @@ impl Compiler<'_> {
             });
         }
         unique_names(&mut source.columns);
+        let first = out.drafts.len();
         out.drafts.append(&mut inner.drafts);
         out.conditions.append(&mut inner.conditions);
+        out.on.extend(inner.on.into_iter().map(|(ex, i)| (ex, i + first)));
         out.order = inner.order;
         Ok(source)
     }

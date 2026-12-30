@@ -1,11 +1,12 @@
 //! Changes names in the texts of definitions.
 
-use crate::parse::token::{Kind, next, quote_name};
+use crate::parse::ast::Statement;
+use crate::parse::token::{Kind, next, quote_name, unquote};
 use crate::parse::{Parser, TableName};
 use crate::schema::same;
 
-/// Puts a new name at some places of a text.
-pub(super) fn replace_at(sql: &str, places: &[usize], new: &str, always: bool) -> String {
+/// Puts a new name at the places of a text where the old one is.
+pub(super) fn replace_at(sql: &str, places: &[usize], (old, new): (&str, &str), always: bool) -> String {
     let mut places = places.to_vec();
     places.sort_unstable();
     places.dedup();
@@ -13,6 +14,9 @@ pub(super) fn replace_at(sql: &str, places: &[usize], new: &str, always: bool) -
     let mut last = 0;
     for place in places {
         let Ok(token) = next(sql, place) else { continue };
+        if token.start < last || !same(&unquote(&sql[token.start..token.end]), old) {
+            continue;
+        }
         out += &sql[last..token.start];
         // SQLite puts names of tables in quotes always, and those of columns only if they were.
         if token.kind == Kind::Word && !always {
@@ -32,6 +36,21 @@ pub(super) fn table_places(sql: &str, name: &str) -> Vec<usize> {
         return Vec::new();
     }
     places(&parser.table_names, name)
+}
+
+/// As [`table_places`], but only what `RENAME TO` has always changed: the name of the table itself, that in `ON`, and with
+/// `keys` those in foreign keys.
+pub(super) fn main_places(sql: &str, name: &str, keys: bool) -> Vec<usize> {
+    let Ok(mut parser) = Parser::new(sql) else { return Vec::new() };
+    let Ok(statement) = parser.whole() else { return Vec::new() };
+    let mut names = std::mem::take(&mut parser.table_names);
+    names.retain(|n| n.is_source);
+    match statement {
+        Statement::CreateTable(_) if keys => {}
+        Statement::CreateView(_) => names.clear(),
+        _ => names.truncate(1),
+    }
+    places(&names, name)
 }
 
 /// The places of column names in lists, such as those of keys.

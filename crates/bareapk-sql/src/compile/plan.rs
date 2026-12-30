@@ -206,15 +206,19 @@ impl Compiler<'_> {
 
     /// Plans the join. Gives true if the rows come as wished.
     pub(super) fn join(&mut self, tables: Tables, used: &[usize], wish: &Wish, plan: &mut Select) -> Result<bool> {
-        let Tables { mut drafts, conditions, .. } = tables;
+        let Tables { mut drafts, conditions, on, .. } = tables;
         if drafts.len() > 64 {
             return Err(Error::sql("at most 64 tables in a join"));
         }
         let has_right = drafts.iter().any(|d| matches!(d.join, Join::Right | Join::Full));
-        let mut all = Vec::with_capacity(conditions.len());
-        for ex in conditions {
+        let mut all = Vec::with_capacity(conditions.len() + on.len());
+        let conditions = conditions.into_iter().map(|ex| (ex, None));
+        for (ex, place) in on.into_iter().map(|(ex, i)| (ex, Some(i))).chain(conditions) {
             let ex = terms::or_to_list(terms::push_not(ex), &mut || self.cache());
             let mut mask = terms::mask(&ex, &drafts);
+            if let (true, Some(place)) = (has_right, place) {
+                mask |= 1 << place;
+            }
             if mask == 0 {
                 if !ex.is_volatile() || drafts.is_empty() {
                     plan.before.push(ex);
@@ -223,7 +227,7 @@ impl Compiler<'_> {
                 // It has another value for each row.
                 mask = Mask::MAX >> (64 - drafts.len());
             }
-            all.push(Term { ex, mask, join: None });
+            all.push(Term { ex, mask, join: None, is_on: place.is_some() });
         }
         plan.before.sort_by(terms::by_cost);
         if !has_right {
@@ -232,7 +236,7 @@ impl Compiler<'_> {
                     // Rows without a partner would not pass, so this is an inner join.
                     draft.join = Join::Inner;
                     for ex in std::mem::take(&mut draft.on) {
-                        all.push(Term { ex, mask: 0, join: None });
+                        all.push(Term { ex, mask: 0, join: None, is_on: false });
                     }
                 }
             }
@@ -246,7 +250,7 @@ impl Compiler<'_> {
             for ex in std::mem::take(&mut drafts[i].on) {
                 let ex = terms::or_to_list(ex, &mut || self.cache());
                 let mask = terms::mask(&ex, &drafts) | 1 << i;
-                all.push(Term { ex, mask, join: Some(i) });
+                all.push(Term { ex, mask, join: Some(i), is_on: false });
             }
         }
         let infos = self.table_infos(&drafts, &all, used, has_right)?;
@@ -335,14 +339,14 @@ impl Compiler<'_> {
             let is_outer = matches!(draft.join, Join::Left | Join::Right | Join::Full);
             let (mut checks, mut filter) = (Vec::new(), Vec::new());
             for (number, term) in terms.iter().enumerate() {
-                let is_ready = term.mask & !seen == 0 && last_right.is_none_or(|r| term.join.is_some() || r <= place);
+                let is_ready = term.mask & !seen == 0 && last_right.is_none_or(|r| term.join.is_some() || term.is_on || r <= place);
                 if !open[number] || !is_ready || term.join.is_some_and(|j| j != *i) {
                     continue;
                 }
                 open[number] = false;
                 // The path of this table can still need the term.
                 let ex = term.ex.clone();
-                if term.join.is_none() && (is_outer || last_right == Some(place)) { filter.push(ex) } else { checks.push(ex) }
+                if term.join.is_none() && (is_outer || last_right == Some(place) && !term.is_on) { filter.push(ex) } else { checks.push(ex) }
             }
             checks.sort_by(terms::by_cost);
             filter.sort_by(terms::by_cost);

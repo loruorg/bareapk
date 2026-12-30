@@ -121,6 +121,8 @@ impl Walk<'_, '_> {
             }
             Json::Object(all) => {
                 for (raw, child) in all {
+                    // The key has a number of its own.
+                    self.next += 1;
                     let key = unescape(raw);
                     let is_plain = key.starts_with(|c: char| c.is_ascii_alphabetic())
                         && key.chars().all(|c| c.is_ascii_alphanumeric());
@@ -140,7 +142,7 @@ impl Walk<'_, '_> {
 fn count(value: &Json) -> i64 {
     match value {
         Json::Array(all) => all.iter().map(|v| 1 + count(v)).sum(),
-        Json::Object(all) => all.iter().map(|(_, v)| 1 + count(v)).sum(),
+        Json::Object(all) => all.iter().map(|(_, v)| 2 + count(v)).sum(),
         _ => 0,
     }
 }

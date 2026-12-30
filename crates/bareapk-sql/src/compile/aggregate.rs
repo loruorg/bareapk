@@ -20,11 +20,11 @@ impl Compiler<'_> {
 
     pub(super) fn aggregate_call(&mut self, call: &Call, allow: Allow) -> Result<Typed> {
         let name = &call.name;
-        let misuse = || Error::sql(format!("misuse of aggregate function {}()", name.to_uppercase()));
+        let misuse = || Error::sql(format!("misuse of aggregate: {}()", call.shown));
         // Without tables of its own columns, an aggregate can belong to a query around this one.
         let owner = self.scopes.len() - 1;
         if matches!(allow, Allow::Nothing | Allow::Inside) {
-            return Err(if allow == Allow::Inside { misuse() } else { Error::sql(format!("misuse of aggregate: {}()", name.to_uppercase())) });
+            return Err(misuse());
         }
         let function = self.core.functions.find(name, call.args.len())?.clone();
         let is_min_max = matches!(function.name.as_str(), "min" | "max");

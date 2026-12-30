@@ -73,6 +73,8 @@ fn main() {
             out.extend(format!("#### {name}\n").bytes());
             let path = if path.is_empty() { String::new() } else { format!("{path}/{i}.db") };
             open_and_run(&path, block, &mut out);
+            std::io::stdout().write_all(&out).expect("standard output is open");
+            out.clear();
         }
     } else {
         open_and_run(&path, &sql, &mut out);

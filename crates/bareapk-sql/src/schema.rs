@@ -44,6 +44,16 @@ impl Column {
         }
     }
 
+    /// The size that SQLite expects from the type.
+    fn width(&self) -> usize {
+        if self.affinity.is_numeric() || self.type_name.is_empty() {
+            return 1;
+        }
+        let digits: String =
+            self.type_name.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+        (digits.parse().unwrap_or(16) / 4 + 1).min(255)
+    }
+
     pub fn is_virtual(&self) -> bool {
         self.generated.as_ref().is_some_and(|(_, stored)| !stored)
     }
@@ -254,6 +264,11 @@ impl Table {
     /// The index that holds the rows of a table without row numbers.
     pub fn primary(&self) -> Option<&Arc<Index>> {
         self.indexes.iter().find(|i| i.origin == Origin::PrimaryKey).filter(|_| self.without_rowid)
+    }
+
+    /// How large a row is, in units that mean something only next to those of an index.
+    pub fn width(&self) -> usize {
+        self.columns.iter().map(Column::width).sum::<usize>() + usize::from(self.rowid_column.is_none())
     }
 
     /// The columns in the order in which a row of the file has them.
@@ -605,6 +620,12 @@ impl Index {
             IndexKey::Column(i) => Some(i),
             IndexKey::Expr(_) => None,
         })
+    }
+
+    /// As [`Table::width`], for an entry.
+    pub fn width(&self, table: &Table) -> usize {
+        let width = |t: &IndexTerm| if let IndexKey::Column(c) = t.key { table.columns[c].width() } else { 1 };
+        self.terms.iter().chain(&self.extra).map(width).sum::<usize>() + usize::from(table.has_rowid())
     }
 
     /// Where the entries have a column, if they do.

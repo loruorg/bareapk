@@ -35,7 +35,7 @@ fn negate(not: bool, expr: Expr) -> Expr {
 }
 
 fn call(name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Call(Box::new(Call { name: name.to_owned(), args, ..Call::default() }))
+    Expr::Call(Box::new(Call { name: name.to_owned(), shown: name.to_owned(), args, ..Call::default() }))
 }
 
 impl Parser<'_> {
@@ -395,7 +395,8 @@ impl Parser<'_> {
     }
 
     fn function(&mut self) -> Result<Expr> {
-        let mut call = Call { name: token::unquote(self.text()).to_ascii_lowercase(), ..Call::default() };
+        let shown = token::unquote(self.text());
+        let mut call = Call { name: shown.to_ascii_lowercase(), shown, ..Call::default() };
         self.advance()?;
         self.expect_sign("(")?;
         if self.eat_sign("*")? {

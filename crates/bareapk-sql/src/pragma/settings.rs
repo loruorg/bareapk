@@ -98,6 +98,7 @@ impl Connection {
                 Vec::new()
             }
             "query_only" => self.flag(value, |c| &mut c.settings.query_only),
+            "legacy_alter_table" => self.flag(value, |c| &mut c.settings.legacy_alter),
             "writable_schema" => self.flag(value, |c| &mut c.settings.writable_schema),
             "count_changes" => self.flag(value, |c| &mut c.settings.count_changes),
             "reverse_unordered_selects" => self.flag(value, |c| &mut c.settings.reverse_unordered),
@@ -202,7 +203,7 @@ impl Connection {
             "journal_size_limit" => one(value.map_or(-1, number)),
             "secure_delete" => one(value.is_some_and(truth)),
             "mmap_size" | "threads" | "soft_heap_limit" | "hard_heap_limit" | "analysis_limit" => one(0_i64),
-            "legacy_alter_table" | "cell_size_check" | "fullfsync" | "checkpoint_fullfsync" | "full_column_names" => {
+            "cell_size_check" | "fullfsync" | "checkpoint_fullfsync" | "full_column_names" => {
                 if value.is_some() { Vec::new() } else { one(0_i64) }
             }
             "automatic_index" | "trusted_schema" | "short_column_names" => {

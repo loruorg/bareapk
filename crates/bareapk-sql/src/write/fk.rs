@@ -268,6 +268,7 @@ fn set_children(
         }
         let columns = link.child_columns.clone();
         deeper(x, |x| update::change_row(x, child, old, row, &columns, None).map(|_| ()))?;
+        x.core.total_changes += 1;
     }
     Ok(())
 }
@@ -377,7 +378,7 @@ pub(crate) fn orphans(
     let links = core.links(db, table);
     let writer = core.writer(db, table)?;
     let mut x = Exec::new(core, &[], Frame::default());
-    for (place, link) in links.up.iter().enumerate() {
+    for (place, link) in links.up.iter().enumerate().rev() {
         let id = (links.up.len() - 1 - place) as i64;
         // Without the parent table each row with a value is wrong.
         let link = match link {

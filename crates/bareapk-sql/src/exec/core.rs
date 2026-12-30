@@ -29,7 +29,7 @@ pub(crate) struct Db {
     is_loaded: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct Settings {
     pub foreign_keys: bool,
     pub defer_foreign_keys: bool,
@@ -40,6 +40,26 @@ pub(crate) struct Settings {
     pub writable_schema: bool,
     pub count_changes: bool,
     pub reverse_unordered: bool,
+    /// `RENAME TO` leaves views and triggers as they are.
+    pub legacy_alter: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            foreign_keys: false,
+            defer_foreign_keys: false,
+            ignore_checks: false,
+            recursive_triggers: false,
+            case_sensitive_like: false,
+            query_only: false,
+            writable_schema: false,
+            count_changes: false,
+            reverse_unordered: false,
+            // Android builds SQLite with this default.
+            legacy_alter: true,
+        }
+    }
 }
 
 /// What a savepoint must also bring back.

@@ -152,10 +152,14 @@ impl Group {
                 }
                 let mut state = self.start()?;
                 self.step(x, &mut state)?;
-                match current.replace((key, state)) {
-                    Some((_, done)) => self.give(x, done, emit),
-                    None => Ok(true),
+                let Some((_, done)) = current.replace((key, state)) else { return Ok(true) };
+                // The tables go on with the values that they have in the slots now.
+                let now: Vec<Value> = self.keep.iter().map(|s| x.frame.slots[*s].clone()).collect();
+                let wanted = self.give(x, done, emit)?;
+                for (slot, value) in self.keep.iter().zip(now) {
+                    x.frame.slots[*slot] = value;
                 }
+                Ok(wanted)
             })?;
             if let (true, Some((_, state))) = (wanted, current) {
                 self.give(x, state, emit)?;

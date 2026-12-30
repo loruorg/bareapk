@@ -23,9 +23,7 @@ impl Core {
     /// Starts to change a database, for the current statement.
     pub fn begin_write(&mut self, db: usize) -> Result<()> {
         let pager = &mut self.dbs[db].pager;
-        if pager.access() != Access::Write {
-            pager.begin_write()?;
-        }
+        pager.begin_write()?;
         if let Some(mark @ None) = self.marks.get_mut(db) {
             *mark = Some(pager.savepoint());
         }

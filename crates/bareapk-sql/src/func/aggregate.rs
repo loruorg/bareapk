@@ -55,9 +55,15 @@ impl Sum {
     }
 
     fn add(&mut self, value: &Value, back: bool) {
-        match value.clone().apply(crate::value::Affinity::Numeric).to_number() {
+        // A text counts as a whole number only if all of it is one.
+        let number = match value {
+            Value::Text(t) => crate::number::parse(t.bytes()).unwrap_or_else(|| Value::Real(value.to_real())),
+            Value::Blob(_) => Value::Real(value.to_real()),
+            other => other.clone(),
+        };
+        match number {
             Value::Null => return,
-            Value::Int(i) if matches!(value, Value::Int(_)) || !matches!(value, Value::Text(_) | Value::Blob(_)) => {
+            Value::Int(i) => {
                 if !self.is_real {
                     let next = if back { self.whole.checked_sub(i) } else { self.whole.checked_add(i) };
                     match next {

@@ -45,7 +45,9 @@ fn choose(context: &Context<'_>, args: &[Value], better: std::cmp::Ordering) -> 
     }
     let mut best = &args[0];
     for value in &args[1..] {
-        if value.compare(best, context.collation) == better {
+        // Of equal values `min` takes the last and `max` the first.
+        let order = value.compare(best, context.collation);
+        if order == better || order.is_eq() && better.is_lt() {
             best = value;
         }
     }
@@ -63,7 +65,7 @@ pub(crate) fn quote(value: &Value) -> String {
             if text.parse() == Ok(*r) {
                 return text;
             }
-            String::from_utf8_lossy(&format("%!0.17g", &[value.clone()])).into_owned()
+            String::from_utf8_lossy(&format("%!.20e", &[value.clone()])).into_owned()
         }
         Value::Text(t) => format!("'{}'", t.text().replace('\'', "''")),
         Value::Blob(b) => format!("X'{}'", hex(b.bytes())),

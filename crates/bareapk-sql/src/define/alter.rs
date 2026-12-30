@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::rename::{column_places, parts, replace_at, table_places};
+use super::rename::{column_places, main_places, parts, replace_at, table_places};
 use super::{RowChange, is_name};
 use crate::compile::{Compiler, Scope};
 use crate::error::{Error, Result};
@@ -63,6 +63,7 @@ impl Core {
                 }
             }
         }
+        let (is_legacy, keys) = (self.settings.legacy_alter, self.settings.foreign_keys);
         let automatic = format!("sqlite_autoindex_{old}_");
         self.change_schema_rows(db, |row| {
             let mut row = row.to_vec();
@@ -80,9 +81,9 @@ impl Core {
             }
             if !row[4].is_null() {
                 let sql = row[4].to_text().text().into_owned();
-                let places = table_places(&sql, &old);
+                let places = if is_legacy { main_places(&sql, &old, keys) } else { table_places(&sql, &old) };
                 if !places.is_empty() {
-                    row[4] = replace_at(&sql, &places, new, true).into();
+                    row[4] = replace_at(&sql, &places, (&old, new), true).into();
                     changed = true;
                 }
             }
@@ -193,7 +194,7 @@ impl Core {
             let Some(sql) = row.sql else { continue };
             let places = self.places_of_column(db, &sql, table, column);
             if !places.is_empty() {
-                changes.push((row.kind, row.name, replace_at(&sql, &places, new, false)));
+                changes.push((row.kind, row.name, replace_at(&sql, &places, (old, new), false)));
             }
         }
         self.change_schema_rows(db, |row| {

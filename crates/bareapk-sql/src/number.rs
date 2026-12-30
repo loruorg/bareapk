@@ -92,50 +92,66 @@ pub(crate) fn general(r: f64, digits: usize, point: bool) -> String {
     out
 }
 
-/// The digits of a positive number without a point, and the exponent of the first one.
-fn decimal(r: f64, digits: usize) -> (String, i32) {
-    let text = format!("{:.*e}", digits.max(1) - 1, r);
+/// The first digits of a positive number, and the exponent of the first one. A half is rounded up. With `count` below 1
+/// all that can be left is the 1 to which the number is rounded.
+fn decimal(r: f64, count: i64) -> (String, i32) {
+    let text = format!("{r:.18e}");
     let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
-    (mantissa.replace('.', ""), exponent.parse().unwrap_or(0))
+    let mut digits = mantissa.replace('.', "").into_bytes();
+    let exponent = exponent.parse().unwrap_or(0);
+    if count >= digits.len() as i64 {
+        return (String::from_utf8_lossy(&digits).into_owned(), exponent);
+    }
+    let place = usize::try_from(count).ok();
+    let rounds_up = place.is_some_and(|p| digits[p] >= b'5');
+    digits.truncate(place.unwrap_or(0));
+    if !rounds_up {
+        return (String::from_utf8_lossy(&digits).into_owned(), exponent);
+    }
+    match digits.iter().rposition(|d| *d != b'9') {
+        Some(i) => {
+            digits[i] += 1;
+            digits[i + 1..].fill(b'0');
+            (String::from_utf8_lossy(&digits).into_owned(), exponent)
+        }
+        // All of them were 9, or there are none.
+        None => (format!("1{}", "0".repeat(digits.len())), exponent + 1),
+    }
 }
 
 /// `%f`, `%e` and `%g` for a number that is not negative. `more` is the sign `!`, and `keep` is `#`.
 pub(crate) fn fixed_or_exponent(r: f64, letter: u8, precision: usize, more: bool, keep: bool) -> String {
-    let most = if more { 20 } else { 16 };
+    // More digits than these say nothing, so zeros stand for them.
+    let most = if more { 19 } else { 16 };
     let is_general = matches!(letter, b'g' | b'G');
     let (mut precision, mut is_exponent) = (precision, matches!(letter, b'e' | b'E'));
     if is_general {
         precision = precision.max(1);
-        let exponent = decimal(r, precision.min(most)).1;
-        is_exponent = r != 0.0 && (exponent < -4 || exponent >= precision as i32);
+        let exponent = if r == 0.0 { 0 } else { decimal(r, most.min(precision as i64)).1 };
+        is_exponent = exponent < -4 || exponent >= precision as i32;
         precision = if is_exponent { precision - 1 } else { (precision as i32 - 1 - exponent).max(0) as usize };
     }
     let mut out;
     let mut end = String::new();
     if is_exponent {
-        let (digits, exponent) = if r == 0.0 { ("0".to_owned(), 0) } else { decimal(r, (precision + 1).min(most)) };
-        out = digits[..1].to_owned();
-        out.push('.');
-        out += &digits[1..];
+        let (digits, exponent) =
+            if r == 0.0 { ("0".to_owned(), 0) } else { decimal(r, most.min(precision as i64 + 1)) };
+        out = format!("{}.{}", &digits[..1], &digits[1..digits.len().min(precision + 1)]);
         out += &"0".repeat((precision + 1).saturating_sub(digits.len()));
         let letter = if letter.is_ascii_uppercase() { 'E' } else { 'e' };
         end = format!("{letter}{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.abs());
     } else {
-        let exponent = if r == 0.0 { 0 } else { decimal(r, most).1 };
-        let needed = i64::from(exponent) + 1 + precision as i64;
-        out = if needed <= most as i64 {
-            format!("{r:.precision$}")
-        } else {
-            // More digits than these say nothing, so zeros stand for them.
-            let (digits, exponent) = decimal(r, most);
-            let mut all = if exponent < 0 { "0".repeat(exponent.unsigned_abs() as usize) + &digits } else { digits };
-            let whole = exponent.max(0) as usize + 1;
-            all += &"0".repeat((whole + precision).saturating_sub(all.len()));
-            format!("{}.{}", &all[..whole], &all[whole..whole + precision])
-        };
-        if !out.contains('.') {
-            out.push('.');
+        let mut digits = String::new();
+        let mut exponent = 0;
+        if r != 0.0 {
+            let first = decimal(r, 19).1;
+            (digits, exponent) = decimal(r, most.min(i64::from(first) + 1 + precision as i64));
         }
+        // Zeros before the first digit and after the last one.
+        let mut all = "0".repeat(if exponent < 0 { exponent.unsigned_abs() as usize } else { 0 }) + &digits;
+        let whole = exponent.max(0) as usize + 1;
+        all += &"0".repeat((whole + precision).saturating_sub(all.len()));
+        out = format!("{}.{}", &all[..whole], &all[whole..whole + precision]);
     }
     if if is_general { !keep } else { more } {
         out.truncate(out.trim_end_matches('0').len());

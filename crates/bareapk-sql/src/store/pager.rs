@@ -361,7 +361,8 @@ impl Pager {
     /// Starts to change. Others can read, and only this connection writes.
     pub fn begin_write(&mut self) -> Result<()> {
         if self.access == Access::Write {
-            return Ok(());
+            // A file that was empty is empty again after its first change was undone.
+            return if self.count == 0 { self.write_first_page() } else { Ok(()) };
         }
         if self.read_only {
             return Err(Error::new(code::READONLY, "attempt to write a readonly database"));

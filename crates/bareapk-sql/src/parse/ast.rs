@@ -72,7 +72,10 @@ pub(crate) enum Expr {
 /// A call of a function.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Call {
+    /// In lower case.
     pub name: String,
+    /// As it is in the text, for messages.
+    pub shown: String,
     pub args: Vec<Expr>,
     /// `count(*)`
     pub star: bool,

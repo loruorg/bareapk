@@ -122,7 +122,7 @@ impl Lines {
 fn path_text(path: &Path, label: &str, table: &Table) -> String {
     match path {
         Path::Scan { .. } | Path::Any(_) => format!("SCAN {label}"),
-        Path::Rowid(_) => format!("SEARCH {label} USING INTEGER PRIMARY KEY (rowid=?)"),
+        Path::Rowid(..) => format!("SEARCH {label} USING INTEGER PRIMARY KEY (rowid=?)"),
         Path::RowidRange { low, high, .. } => {
             let range = [low.as_ref().map(|_| "rowid>?"), high.as_ref().map(|_| "rowid<?")];
             let range: Vec<&str> = range.into_iter().flatten().collect();

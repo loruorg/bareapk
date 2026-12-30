@@ -300,8 +300,12 @@ impl Scan<'_> {
     ) -> Result<bool> {
         let (mut low, mut high, mut backward) = (i64::MIN, i64::MAX, false);
         match path {
-            Path::Rowid(key) => {
-                for value in key_values(x, key, Affinity::Integer)? {
+            Path::Rowid(key, reverse) => {
+                let mut values = key_values(x, key, Affinity::Integer)?;
+                if *reverse {
+                    values.reverse();
+                }
+                for value in values {
                     let Some(rowid) = as_rowid(&value) else { continue };
                     if cursor.seek_row(&mut x.core.dbs[self.db].pager, rowid)? && !self.row(x, cursor, accept, next)? {
                         return Ok(false);

@@ -200,6 +200,10 @@ impl TableInfo {
     pub fn candidates(&self, draft: &Draft, own: usize, terms: &[Term], available: Mask, wishes_order: bool) -> Vec<Candidate> {
         let mut out = Vec::new();
         match &draft.input {
+            // Its rows are kept, because those without a partner come later.
+            _ if matches!(draft.join, crate::parse::ast::Join::Right | crate::parse::ast::Join::Full) => {
+                return vec![self.scan(self.rows)];
+            }
             DraftInput::Table { table, .. } => self.table_ways(table, draft, own, terms, available, wishes_order, &mut out),
             DraftInput::Virtual { table, .. } => self.virtual_ways(table, draft, available, &mut out),
             _ => out.push(self.scan(self.rows)),
@@ -306,11 +310,15 @@ impl TableInfo {
             let covers = *covering;
             candidate.steps.extend(tail);
             candidate.is_unique = true;
-            if !is_search && !is_primary && !covers && !wishes_order && info.filter.is_empty() && draft.hint.is_none() {
+            let (width, table_width) = (info.index.width(table), table.width());
+            let is_smaller = covers && width < table_width;
+            let is_useful = is_search || is_primary || is_smaller || wishes_order || !info.filter.is_empty();
+            if !is_useful && draft.hint.is_none() {
                 continue;
             }
             // An entry is smaller than a row, and to look a row up costs more than to read the next one.
-            let row = if is_primary { 3.0 } else { 1.6 };
+            let part = log(width as f64 * 4.0) / log(table_width as f64 * 4.0);
+            let row = if is_primary { 3.0 } else { ((1.0 + 15.0 * part) / 10.0).exp2() };
             let lookup = if covers { 0.0 } else { 3.1 };
             let partial = if info.filter.is_empty() { 1.0 } else { 0.5 };
             candidate.cost += candidate.rows * (row + lookup) * partial;
@@ -320,7 +328,9 @@ impl TableInfo {
 
     fn rowid_ways(&self, rowid: &Ex, step: &Step, available: Mask, out: &mut Vec<Candidate>) {
         let (mut low, mut high) = (None, None);
-        for (i, constraint) in self.usable(available).filter(|(_, c)| c.target == *rowid) {
+        // `rowid LIKE '1%'` compares texts, whose order is another one.
+        let fits = |c: &Constraint| c.target == *rowid && c.how.affinity != Affinity::Text;
+        for (i, constraint) in self.usable(available).filter(|(_, c)| fits(c)) {
             let done = if constraint.is_exact { vec![constraint.term] } else { Vec::new() };
             let base = Candidate {
                 way: Way::Rowid(i),
@@ -461,7 +471,7 @@ impl TableInfo {
         let mut constraints = Vec::new();
         for (i, ex) in alternative.iter().enumerate() {
             // Other tables are read before, which was checked for the whole term.
-            let term = Term { ex: ex.clone(), mask: 1, join: None };
+            let term = Term { ex: ex.clone(), mask: 1, join: None, is_on: false };
             terms::constraints(i, &term, 0, std::slice::from_ref(draft), &mut constraints);
         }
         let info = TableInfo { constraints, primary_order: self.primary_order.clone(), ..TableInfo::of_rows(self.rows) };
@@ -486,6 +496,9 @@ impl TableInfo {
         let mut offers = Vec::new();
         for (i, constraint) in self.constraints.iter().enumerate() {
             let Ex::Slot(slot) = constraint.target else { continue };
+            if slot == draft.slots.end - 1 && constraint.how.affinity == Affinity::Text {
+                continue;
+            }
             let column = slot - draft.slots.start;
             let kind = match &constraint.kind {
                 ConstraintKind::Equal(KeyValue::One(_)) => OfferKind::Equal,
@@ -534,7 +547,7 @@ impl TableInfo {
         };
         Ok(match way {
             Way::Scan => Path::Scan { reverse },
-            Way::Rowid(i) => Path::Rowid(key(*i)?),
+            Way::Rowid(i) => Path::Rowid(key(*i)?, reverse),
             Way::RowidRange(low, high) => Path::RowidRange { low: bound(low), high: bound(high), reverse },
             Way::Index { index, equal, low, high, covering } => {
                 let info = &self.indexes[*index];

@@ -203,7 +203,7 @@ impl<'t> Parser<'t> {
             ("true", Json::True),
             ("false", Json::False),
             ("NaN", Json::Null),
-            ("Infinity", Json::Real("9.0e+999".to_owned())),
+            ("Infinity", Json::Real("9e999".to_owned())),
         ] {
             if let Some(rest) = self.rest().strip_prefix(word)
                 && !rest.starts_with(|c: char| c.is_alphanumeric())
@@ -266,7 +266,7 @@ impl<'t> Parser<'t> {
         let body = &rest[sign..];
         if body.starts_with("Infinity") {
             self.at += sign + 8;
-            return Some(Json::Real(format!("{minus}9.0e+999")));
+            return Some(Json::Real(format!("{minus}9e999")));
         }
         if let Some(hex) = body.strip_prefix("0x").or(body.strip_prefix("0X")) {
             let len = hex.bytes().take_while(u8::is_ascii_hexdigit).count();
@@ -317,7 +317,7 @@ impl Json {
         Ok(match value {
             Value::Null => Json::Null,
             Value::Int(i) => Json::Int(i.to_string()),
-            Value::Real(r) if r.is_infinite() => Json::Real(if *r > 0.0 { "9.0e+999" } else { "-9.0e+999" }.to_owned()),
+            Value::Real(r) if r.is_infinite() => Json::Real(if *r > 0.0 { "9e999" } else { "-9e999" }.to_owned()),
             Value::Real(r) => Json::Real(number::real_text(*r)),
             Value::Text(t) if is_json => Json::parse(&t.text()).map_err(|_| malformed())?,
             Value::Text(t) => {

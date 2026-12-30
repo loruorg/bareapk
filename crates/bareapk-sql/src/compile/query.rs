@@ -9,7 +9,7 @@ use crate::exec::plan::{Body, CompoundQuery, Group, OrderKey, OutColumn, Query, 
 use crate::key::{SortPart, parts};
 use crate::parse::ast::{self, Compound, Core, Cte, Expr, OrderTerm, ResultColumn};
 use crate::schema::same;
-use crate::value::Value;
+use crate::value::{Affinity, Value};
 
 /// SQLite has the same limit.
 const MAX_COLUMNS: usize = 2000;
@@ -22,6 +22,16 @@ fn compound_name(kind: Compound) -> &'static str {
         Compound::UnionAll => "UNION ALL",
         Compound::Intersect => "INTERSECT",
         Compound::Except => "EXCEPT",
+    }
+}
+
+/// The number of a term that is only a whole number, which then is the place of a result column.
+fn place_of(expr: &Expr) -> Option<i64> {
+    match expr {
+        Expr::Literal(Value::Int(i)) => Some(*i),
+        Expr::Unary(ast::Unary::Minus, inner) => place_of(inner).and_then(i64::checked_neg),
+        Expr::Unary(ast::Unary::Plus, inner) => place_of(inner),
+        _ => None,
     }
 }
 
@@ -84,9 +94,16 @@ impl Compiler<'_> {
             if column.collation.is_none() {
                 column.collation = later().find_map(|c| c.collation.clone());
             }
-            if later().any(|c| c.affinity != column.affinity) {
-                column.affinity = None;
-            }
+            let all: Vec<&OutColumn> = std::iter::once(&first.columns[i]).chain(later()).collect();
+            let typed = all.iter().position(|c| c.affinity.is_some_and(|a| a != Affinity::Blob || c.kinds == 7));
+            let kinds = all.iter().enumerate().filter(|(n, _)| Some(*n) != typed).fold(0, |k, (_, c)| k | c.kinds);
+            column.kinds |= kinds;
+            column.affinity = typed.and_then(|t| all[t].affinity).map(|a| match a {
+                // A column with several kinds of values changes none of them.
+                Affinity::Text if kinds & 1 != 0 => Affinity::Blob,
+                a if a.is_numeric() && kinds & 2 != 0 => Affinity::Blob,
+                a => a,
+            });
         }
         let mut order = Vec::with_capacity(select.order.len());
         for (i, term) in select.order.iter().enumerate() {
@@ -111,9 +128,9 @@ impl Compiler<'_> {
             other => (other, None),
         };
         let cores = std::iter::once(&select.first).chain(select.rest.iter().map(|(_, c)| c));
-        let place = match expr {
-            Expr::Literal(Value::Int(i)) => Some(check_place(*i, number, columns.len(), "ORDER")?),
-            _ => {
+        let place = match place_of(expr) {
+            Some(i) => Some(check_place(i, number, columns.len(), "ORDER")?),
+            None => {
                 let by_name = match expr {
                     Expr::Column { table: None, name, .. } => columns.iter().position(|c| same(&c.name, name)),
                     _ => None,
@@ -214,6 +231,7 @@ impl Compiler<'_> {
             .map(|(i, t)| OutColumn {
                 name: format!("column{}", i + 1),
                 affinity: if rows.len() == 1 { t.affinity } else { None },
+                kinds: rows.iter().fold(0, |k, r| k | r[i].ex.kinds(r[i].affinity)),
                 ..OutColumn::default()
             })
             .collect();
@@ -257,7 +275,7 @@ impl Compiler<'_> {
         let mut order = self.allowing(Allow::Windows, |c| c.order_values(&select.order, &outputs))?;
         let is_grouped = !keys.is_empty() || !self.scope()?.calls.is_empty();
         if core.having.is_some() && !is_grouped {
-            return Err(Error::sql("a GROUP BY clause is required before HAVING"));
+            return Err(Error::sql("HAVING clause on a non-aggregate query"));
         }
         if select.order.is_empty() && !is_grouped && self.scope()?.windows.is_empty() {
             order = std::mem::take(&mut tables.order);
@@ -336,7 +354,12 @@ impl Compiler<'_> {
     ) -> Option<(usize, u32)> {
         let ([level], [call]) = (&plan.levels[..], calls) else { return None };
         let plain = call.function.name == "count" && call.args.is_empty() && call.filter.is_none();
-        let free = level.checks.is_empty() && level.late_checks.is_empty() && level.filter.is_empty() && plan.before.is_empty();
+        let has_columns = plan.outputs.iter().chain(&plan.having).any(|e| {
+            let mut found = false;
+            e.slots(&mut |s| found |= level.slots.contains(&s));
+            found
+        });
+        let free = !has_columns && level.checks.is_empty() && level.late_checks.is_empty() && level.filter.is_empty() && plan.before.is_empty();
         if !plain || !keys.is_empty() || !free || level.matched.is_some() {
             return None;
         }
@@ -390,9 +413,9 @@ impl Compiler<'_> {
     fn group_keys(&mut self, core: &Core, outputs: &Outputs) -> Result<Vec<(Ex, SortPart)>> {
         let mut out = Vec::with_capacity(core.group.len());
         for (i, expr) in core.group.iter().enumerate() {
-            let value = match expr {
-                Expr::Literal(Value::Int(n)) => outputs[check_place(*n, i + 1, outputs.len(), "GROUP")?].1.clone(),
-                other => self.expr(other)?,
+            let value = match place_of(expr) {
+                Some(n) => outputs[check_place(n, i + 1, outputs.len(), "GROUP")?].1.clone(),
+                None => self.expr(expr)?,
             };
             let calls: Vec<usize> = self.scope()?.calls.iter().map(|c| c.slot).collect();
             let mut has_call = false;
@@ -419,10 +442,10 @@ impl Compiler<'_> {
                 }
                 _ => None,
             };
-            let value = match (expr, by_name) {
+            let value = match (place_of(expr), by_name) {
                 (_, Some(value)) => value,
-                (Expr::Literal(Value::Int(n)), _) => outputs[check_place(*n, i + 1, outputs.len(), "ORDER")?].1.clone(),
-                (other, _) => self.expr(other)?,
+                (Some(n), _) => outputs[check_place(n, i + 1, outputs.len(), "ORDER")?].1.clone(),
+                _ => self.expr(expr)?,
             };
             let collation = collation.or(value.collation).unwrap_or_default();
             out.push((value.ex, super::aggregate::sort_part(term, collation)));
@@ -449,7 +472,13 @@ fn aliases(columns: &[ResultColumn], outputs: &Outputs) -> Vec<(String, Typed)> 
 }
 
 fn out_column(name: &str, value: &Typed, type_name: Option<String>) -> OutColumn {
-    OutColumn { name: name.to_owned(), affinity: value.affinity, collation: value.collation.clone(), type_name }
+    OutColumn {
+        name: name.to_owned(),
+        affinity: value.affinity,
+        collation: value.collation.clone(),
+        type_name,
+        kinds: value.ex.kinds(value.affinity),
+    }
 }
 
 fn check_place(n: i64, term: usize, columns: usize, clause: &str) -> Result<usize> {
