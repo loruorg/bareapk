@@ -577,6 +577,7 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-native",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]

@@ -1,6 +1,5 @@
 //! Decides what each call of a method becomes, before any machine code is made.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -9,7 +8,7 @@ use bareapk_vm::compiled::helper::call;
 use bareapk_vm::compiled::{Path, Source, is_exact};
 use bareapk_vm::{Method, Vm};
 
-use crate::Refused;
+use crate::{Map, Refused};
 use crate::facts::Facts;
 use crate::flow::{Flow, is_call};
 use crate::known::Op;
@@ -29,9 +28,9 @@ pub struct Body {
     pub registers: u16,
     /// Those of the arguments, and their letters.
     pub args: Vec<(u16, u8)>,
-    pub calls: HashMap<usize, Call>,
+    pub calls: Map<usize, Call>,
     /// What instructions do with objects whose class is certain.
-    pub known: HashMap<usize, Use>,
+    pub known: Map<usize, Use>,
     /// Loops with a main part whose counter has a limit.
     pub counted: Vec<Counted>,
     /// Nothing is called on the normal way through the method.
@@ -183,7 +182,7 @@ impl<'a> Planner<'a> {
         let result = source.method.shorty()[0];
         let mut facts = Facts::new(source.dex(), &flow, code.registers, result, known, object)?;
         self.chain.push((source.method.number(), 0));
-        let (mut calls, mut known, mut returned) = (HashMap::new(), HashMap::new(), Vec::new());
+        let (mut calls, mut known, mut returned) = (Map::default(), Map::default(), Vec::new());
         let mut start = vec![None; code.registers.into()];
         args.iter().zip(given).for_each(|((r, _), k)| start[usize::from(*r)] = *k);
         let mut walk = Walk::new(&flow, start);

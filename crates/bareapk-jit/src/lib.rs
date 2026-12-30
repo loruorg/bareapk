@@ -34,6 +34,10 @@ use std::time::Duration;
 
 use bareapk_vm::Vm;
 
+/// The keys are numbers of this program, and nobody from outside chooses them.
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
+type Map<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBuildHasher>;
+
 /// Why a method stays with the interpreter.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Refused {
