@@ -14,6 +14,7 @@ public class ReflectMore {
 
     public static void main(String[] args) throws Exception {
         inherited();
+        closed();
         System.out.println(Gen.class.getGenericSuperclass() + " | " + Arrays.toString(Gen.class.getGenericInterfaces()) + " | " + Arrays.toString(Gen.class.getTypeParameters()) + " | " + Arrays.toString(Gen.class.getTypeParameters()[0].getBounds()));
         System.out.println(Gen.class.getField("field").getGenericType() + " " + Gen.class.getField("field").getType() + " " + Gen.class.getField("arr").getGenericType());
         Method m = Arrays.stream(Gen.class.getMethods()).filter(x -> x.getName().equals("m")).findFirst().get(); System.out.println(m.getGenericReturnType() + " " + Arrays.toString(m.getGenericParameterTypes()) + " " + Arrays.toString(m.getGenericExceptionTypes()) + " " + Arrays.toString(m.getExceptionTypes()) + " " + m.isVarArgs() + " " + m.getParameterCount() + " " + m.getTypeParameters()[0].getGenericDeclaration().equals(m));
@@ -28,6 +29,15 @@ public class ReflectMore {
         Object arr = Array.newInstance(int.class, 3); Array.setInt(arr, 1, 7); Array.set(arr, 2, (byte) 8); System.out.println(Array.getLong(arr, 1) + " " + Array.get(arr, 2) + Array.getLength(arr) + " " + Array.newInstance(String.class, 2, 3).getClass().getSimpleName() + " " + arr.getClass().getComponentType() + int[][].class.getName() + " " + int.class.getName() + Integer.TYPE + void.class + " " + Class.forName("java.util.Map$Entry").getSimpleName() + Map.Entry.class.getCanonicalName()); try { Array.setInt(new String[1], 0, 1); } catch (IllegalArgumentException e) { System.out.println("element"); }
         Class<?> a = anon().getClass(), lo = a.getDeclaredField("l").get(anon()).getClass(); System.out.println(a.isAnonymousClass() + "[" + a.getSimpleName() + "] " + lo.isLocalClass() + lo.getSimpleName() + " " + a.getEnclosingMethod().getName() + " " + a.getEnclosingClass().getSimpleName() + " " + Gen.class.isMemberClass() + Gen.class.getDeclaringClass().getSimpleName() + " " + a.getCanonicalName() + " " + Arrays.stream(ReflectMore.class.getDeclaredClasses()).map(Class::getSimpleName).sorted().collect(Collectors.toList())); System.out.println(Number.class.isAssignableFrom(Integer.class) + "" + Integer.class.isInstance(5) + Integer.class.cast(5) + Thread.State.class.isEnum() + Thread.State.class.getEnumConstants().length + List.class.isInterface() + int[].class.isArray() + int.class.isPrimitive() + " " + ArrayList.class.getPackage().getName() + " " + String.class.getSuperclass() + Runnable.class.getSuperclass() + int.class.getSuperclass() + int[].class.getSuperclass() + " " + ReflectMore.class.desiredAssertionStatus() + " " + m.equals(Arrays.stream(Gen.class.getMethods()).filter(x -> x.getName().equals("m")).findFirst().get()) + " " + Fields.class.getMethods().length + " " + Gen.class.asSubclass(List.class).getSimpleName());
     }
+    interface Work { Object run() throws Exception; }
+    static String outcome(Work w) { try { return String.valueOf(w.run() != null); } catch (Exception e) { return e.getClass().getSimpleName(); } }
+
+    /** Private members of a class of the same package stay closed until somebody opens the object that stands for them. */
+    static void closed() throws Exception {
+        Constructor<Locked> open = Locked.class.getDeclaredConstructor(); open.setAccessible(true); Locked l = open.newInstance();
+        System.out.println(outcome(() -> Locked.class.newInstance()) + " " + outcome(() -> Locked.class.getDeclaredConstructor().newInstance()) + " " + outcome(() -> Locked.class.getDeclaredField("f").get(l)) + " " + outcome(() -> Locked.class.getDeclaredField("s").getInt(null)) + " " + outcome(() -> Locked.class.getDeclaredMethod("m").invoke(l)) + " " + outcome(() -> Locked.class.getDeclaredMethod("t").invoke(null)) + " " + outcome(() -> Locked.Open.class.newInstance()) + " " + outcome(() -> Locked.Open.class.getDeclaredConstructor().newInstance()));
+    }
+
     interface Base { int COUNT = 5; void work(); default String say() { return "base"; } }
     interface Middle extends Base { @Override default String say() { return "middle"; } }
     static abstract class Partly implements Middle { }
@@ -45,4 +55,12 @@ public class ReflectMore {
     }
 
     static void set(Field f, Object o, Object v) { try { f.set(o, v); } catch (IllegalAccessException e) { throw new IllegalStateException(e); } }
+}
+
+class Locked {
+    private int f = 3; private static int s = 4;
+    private Locked() { }
+    private Object m() { return this; }
+    private static Object t() { return s; }
+    static class Open { }
 }

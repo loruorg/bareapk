@@ -466,14 +466,21 @@ fn modifiers(flags: u32) -> &'static str {
     }
 }
 
-/// The rules of the language for the method that called reflection.
-fn check_access(env: &Env, owner: &Class, flags: u32, of: &Class) -> Result<(), Thrown> {
+/// The class that asks for something through a native of reflection.
+fn asking(env: &Env) -> Option<&'static Class> {
     // `Constructor.newInstance` is written in Java, and its caller is meant.
     let is_reflection = |m: &Method| m.class().name() == "java.lang.reflect.Constructor";
     let caller = env.caller(1).and_then(|m| if is_reflection(m) { env.caller(2) } else { Some(m) });
-    let Some(caller) = caller.map(Method::class_static) else { return Ok(()) };
+    caller.map(Method::class_static)
+}
+
+/// The rules of the language for the method that called reflection.
+fn check_access(env: &Env, owner: &Class, flags: u32, of: &Class) -> Result<(), Thrown> {
+    let Some(caller) = asking(env) else { return Ok(()) };
+    // Classes of one source file can use the private members of each other in code. Reflection does not know that.
+    let is_private = flags & access::PRIVATE != 0 && !std::ptr::eq(caller, owner);
     // The platform does not look at the class of a public member.
-    if caller.may_use(owner, flags) {
+    if !is_private && caller.may_use(owner, flags) {
         return Ok(());
     }
     let text = format!(
@@ -574,7 +581,7 @@ fn new_instance(env: &Env, this: Ref, args: Ref) -> Result<Ref, Thrown> {
         return Err(env.throw("java/lang/InstantiationException", &text));
     }
     if !env.is_accessible(this)? {
-        let hidden = env.caller(1).is_some_and(|c| !c.class().may_touch(class));
+        let hidden = asking(env).is_some_and(|c| !c.may_touch(class));
         check_access(env, class, if hidden { 0 } else { m.access }, class)?;
     }
     env.initialize(class)?;
