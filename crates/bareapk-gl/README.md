@@ -1,7 +1,7 @@
 # bareapk-gl
 
-EGL 1.5 and OpenGL ES 1.1 to 3.2 for Android apps in BareAPK. It draws with the graphics card of the computer through wgpu
-(Metal, Direct3D 12, Vulkan), or on the processor when there is no card. GLSL ES 1.00 to 3.20 becomes `naga` modules.
+EGL 1.5 and OpenGL ES 1.1 to 3.2 for Android apps in BareAPK. It draws on the processor until an app draws much, and then with
+the graphics card of the computer through wgpu (Metal, Direct3D 12, Vulkan). GLSL ES 1.00 to 3.20 becomes `naga` modules.
 
 ```rust
 use bareapk_gl::egl::{DISPLAY, Egl};

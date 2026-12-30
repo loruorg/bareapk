@@ -178,6 +178,8 @@ impl Device for Auto {
     }
 
     fn finish(&self) {
+        // Apps without a window have no other end of a frame.
+        self.look_for_card();
         self.now().finish();
     }
 
