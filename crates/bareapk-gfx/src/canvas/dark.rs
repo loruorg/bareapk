@@ -253,10 +253,10 @@ mod tests {
         // What fits already stays.
         assert_eq!(Look::Dark.color(Color::BLACK), Color::BLACK);
         assert_eq!(Look::Light.color(Color::WHITE), Color::WHITE);
+        // Alpha stays, and a colour without a light twin takes the nearest one.
         let blue = Look::Light.color(Color::from_argb(0x8000_0080));
-        assert!(
-            blue.b > blue.r && blue.r == blue.r.clamp(0.0, 1.0) && blue.a == Color::from_argb(0x8000_0080).a
-        );
+        assert_eq!(blue.a, Color::from_argb(0x8000_0080).a);
+        assert!(to_lab(blue)[0] > 80.0 && [blue.r, blue.g, blue.b].iter().all(|v| (0.0..=1.0).contains(v)));
     }
 
     #[test]
