@@ -18,5 +18,6 @@ pub(crate) fn busy(vm: &Vm) {
 fn rest() {
     bareapk_gfx::canvas::clear_glyph_cache();
     bareapk_gfx::text::clear_cache();
+    bareapk_gfx::bitmap::pack_bitmaps();
     bareapk_mem::release_files();
 }

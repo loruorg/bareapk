@@ -1,7 +1,7 @@
 //! Pictures in memory.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Weak};
 
 use parking_lot::{ArcRwLockReadGuard, ArcRwLockWriteGuard, Mutex, RawRwLock, RwLock};
 
@@ -59,18 +59,17 @@ impl ImageInfo {
 /// The memory of a bitmap, aligned to 16 bytes.
 #[derive(Debug, Default)]
 pub struct PixelBuf {
-    words: Vec<u128>,
+    /// Empty while the pixels are packed.
+    words: Box<[u128]>,
     len: usize,
+    packed: Option<Box<[u8]>>,
 }
 
 impl PixelBuf {
     /// Zeroed memory, or `None` when there is not enough of it.
     fn new(len: usize) -> Option<PixelBuf> {
-        let count = len.div_ceil(16);
-        let mut words = Vec::new();
-        words.try_reserve_exact(count).ok()?;
-        words.resize(count, 0);
-        Some(PixelBuf { words, len })
+        let words = bytemuck::allocation::try_zeroed_slice_box(len.div_ceil(16)).ok()?;
+        Some(PixelBuf { words, len, packed: None })
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -80,6 +79,58 @@ impl PixelBuf {
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         &mut bytemuck::cast_slice_mut(&mut self.words)[..self.len]
     }
+
+    /// Packs the pixels if that saves half of the memory.
+    fn pack(&mut self) {
+        let mut out = Vec::new();
+        if self.packed.is_none() && bareapk_mem::pack(self.bytes(), &mut out, self.len / 2) {
+            self.packed = Some(out.into());
+            self.words = Box::default();
+        }
+    }
+
+    fn unpack(&mut self) {
+        if let Some(packed) = self.packed.take() {
+            self.words = bytemuck::zeroed_slice_box(self.len.div_ceil(16));
+            let whole = bareapk_mem::unpack(&packed, self.bytes_mut());
+            debug_assert!(whole, "packed pixels come back");
+        }
+    }
+}
+
+/// Bitmaps with at least this many bytes are packed when nobody uses them.
+const WORTH: usize = 16 << 10;
+
+/// The large bitmaps of the process.
+static LARGE: Mutex<Vec<Weak<Memory>>> = Mutex::new(Vec::new());
+
+/// Packs the pixels of all bitmaps and drops their smaller copies. For a time when nothing is drawn. The next use of a bitmap
+/// brings its pixels back.
+pub fn pack_bitmaps() {
+    let all: Vec<Arc<Memory>> = {
+        let mut list = LARGE.lock();
+        list.retain(|m| m.strong_count() > 0);
+        list.iter().filter_map(Weak::upgrade).collect()
+    };
+    for memory in all {
+        *memory.levels.lock() = None;
+        // A lock that is taken means that somebody uses the bitmap.
+        if let Some(mut pixels) = memory.pixels.try_write()
+            && !memory.lent.load(Ordering::SeqCst)
+        {
+            pixels.pack();
+        }
+    }
+}
+
+/// What all clones of a bitmap share.
+#[derive(Debug)]
+struct Memory {
+    pixels: Arc<RwLock<PixelBuf>>,
+    generation: AtomicU32,
+    /// Somebody has the address of the pixels, so they stay where they are.
+    lent: AtomicBool,
+    levels: Mutex<Option<(u32, Arc<Vec<Bitmap>>)>>,
 }
 
 pub type PixelsRead = ArcRwLockReadGuard<RawRwLock, PixelBuf>;
@@ -90,18 +141,11 @@ pub type PixelsWrite = ArcRwLockWriteGuard<RawRwLock, PixelBuf>;
 pub struct Bitmap {
     info: ImageInfo,
     stride: usize,
-    pixels: Arc<RwLock<PixelBuf>>,
-    shared: Arc<Shared>,
+    memory: Arc<Memory>,
     /// `Bitmap.setHasMipMap`.
     pub mipmaps: bool,
     /// How much brighter its parts become on a target with room above white.
     pub gain: Option<Arc<GainMap>>,
-}
-
-#[derive(Debug, Default)]
-struct Shared {
-    generation: AtomicU32,
-    levels: Mutex<Option<(u32, Arc<Vec<Bitmap>>)>>,
 }
 
 /// `Bitmap.createBitmap` refuses more memory than this.
@@ -115,14 +159,21 @@ impl Bitmap {
             return None;
         }
         let pixels = PixelBuf::new(size as usize)?;
-        Some(Bitmap {
-            info,
-            stride: info.stride(),
+        let memory = Arc::new(Memory {
             pixels: Arc::new(RwLock::new(pixels)),
-            shared: Arc::default(),
-            mipmaps: false,
-            gain: None,
-        })
+            generation: AtomicU32::new(0),
+            lent: AtomicBool::new(false),
+            levels: Mutex::default(),
+        });
+        if size as usize >= WORTH {
+            let mut list = LARGE.lock();
+            // The list only grows when most of it is alive.
+            if list.len() == list.capacity() {
+                list.retain(|m| m.strong_count() > 0);
+            }
+            list.push(Arc::downgrade(&memory));
+        }
+        Some(Bitmap { info, stride: info.stride(), memory, mipmaps: false, gain: None })
     }
 
     /// Takes rows without gaps. `None` when there are too few bytes.
@@ -158,40 +209,49 @@ impl Bitmap {
 
     /// The size of the memory, which `reconfigure` does not change.
     pub fn allocation(&self) -> usize {
-        self.pixels.read().len
+        self.memory.pixels.read_recursive().len
     }
 
     /// Two bitmaps over the same memory.
     pub fn shares_pixels(&self, other: &Bitmap) -> bool {
-        Arc::ptr_eq(&self.pixels, &other.pixels)
+        Arc::ptr_eq(&self.memory, &other.memory)
     }
 
     /// Changes with each change of the pixels.
     pub fn generation(&self) -> u32 {
-        self.shared.generation.load(Ordering::Acquire)
+        self.memory.generation.load(Ordering::Acquire)
     }
 
     /// To be called after someone wrote to the memory without [`Bitmap::write`].
     pub fn notify_changed(&self) {
-        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        self.memory.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Locks the pixels for reading. Several readers may hold the lock, also on one thread.
     pub fn read(&self) -> PixelsRead {
-        self.pixels.read_arc_recursive()
+        let pixels = self.memory.pixels.read_arc_recursive();
+        if pixels.packed.is_none() {
+            return pixels;
+        }
+        drop(pixels);
+        let mut pixels = self.memory.pixels.write_arc();
+        pixels.unpack();
+        ArcRwLockWriteGuard::downgrade(pixels)
     }
 
     /// Locks the pixels for writing and counts a change.
     pub fn write(&self) -> PixelsWrite {
-        let w = self.pixels.write_arc();
+        let mut w = self.memory.pixels.write_arc();
+        w.unpack();
         self.notify_changed();
         w
     }
 
     /// The address of the pixels, for guest code that locks them. It stays valid while a clone lives.
     pub fn address(&self) -> *mut u8 {
+        self.memory.lent.store(true, Ordering::SeqCst);
         // The lock is only taken to read the pointer. Guests race with others as on a phone.
-        self.pixels.read_recursive().words.as_ptr() as *mut u8
+        self.read().words.as_ptr() as *mut u8
     }
 
     /// `Bitmap.reconfigure`: another size and format in the same memory. False when it does not fit.
@@ -309,7 +369,7 @@ impl Bitmap {
     /// Halved copies, from the largest to a single pixel.
     pub(crate) fn levels(&self) -> Arc<Vec<Bitmap>> {
         let generation = self.generation();
-        let mut slot = self.shared.levels.lock();
+        let mut slot = self.memory.levels.lock();
         if let Some((g, levels)) = &*slot
             && *g == generation
         {
@@ -406,6 +466,46 @@ pub fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bitmap_rests() {
+        let half = |b: &Bitmap| {
+            b.erase(Color::WHITE);
+            let mut w = b.write();
+            w.bytes_mut()[..40_000].fill(7);
+        };
+        let packed = |b: &Bitmap| b.memory.pixels.read().packed.as_ref().map(|p| p.len());
+        let (plain, lent, used) = (
+            Bitmap::new(ImageInfo::rgba(300, 200)).unwrap(),
+            Bitmap::new(ImageInfo::rgba(300, 200)).unwrap(),
+            Bitmap::new(ImageInfo::rgba(300, 200)).unwrap(),
+        );
+        [&plain, &lent, &used].into_iter().for_each(half);
+        let address = lent.address();
+        let reader = used.read();
+        let before = plain.converted(*plain.info()).unwrap();
+        let generation = plain.generation();
+        // Other tests use the list at the same time, so a bitmap of theirs can hold a lock, but none of these.
+        pack_bitmaps();
+        assert!(packed(&plain).is_some_and(|len| len < 2000), "{:?}", packed(&plain));
+        assert_eq!((packed(&lent), packed(&used)), (None, None));
+        drop(reader);
+        assert_eq!(plain.allocation(), 240_000);
+        assert!(plain.same_as(&before) && packed(&plain).is_none());
+        assert_eq!((lent.address(), plain.generation()), (address, generation));
+        pack_bitmaps();
+        plain.write().bytes_mut()[0] = 1;
+        assert_eq!((plain.read().bytes()[0], plain.read().bytes()[1]), (1, 7));
+        // Noise stays as it is.
+        let noise = Bitmap::new(ImageInfo::rgba(100, 100)).unwrap();
+        let mut seed = 1u32;
+        noise.write().bytes_mut().fill_with(|| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as u8
+        });
+        pack_bitmaps();
+        assert_eq!(packed(&noise), None);
+    }
 
     #[test]
     fn conversion_keeps_colours() {
