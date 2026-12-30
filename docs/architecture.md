@@ -103,8 +103,18 @@ The folder appears under its name only when it is complete. `image.json` has `ve
 ## Memory of the process
 
 A session has one allocator on every system, `bareapk_mem::Allocator`. A thread keeps at most a few free objects, and free
-pages go back to the system after 100 ms. `bareapk_mem::Rest` does work when something was not used for a while. A session
-that rests has no wake-ups. Huge pages are off, because a session has many small areas.
+pages go back to the system after 100 ms. Huge pages are off, because a session has many small areas.
+
+Files that nobody changes are opened as `bareapk_mem::MappedFile`, so that all sessions share them. Compressed code and
+tables of an app are unpacked once into the profile and mapped from there. The program on Linux has a fixed place above
+4 GB, because the correction of its addresses would cost each session 2 MB.
+
+`bareapk_mem::Rest` does work when something was not used for a while. When the screen stands still for 2 seconds, a
+session collects garbage, empties its caches, packs its pictures and takes the pages of files out of its memory
+(`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. A small change such as a cursor that
+blinks does not end the rest. While the app plays sound there is no collection, because apps forget to keep their players.
+
+`bareapk memory APP.apk --code` prints what the memory of an app is used for.
 
 ## Threads
 
@@ -197,8 +207,9 @@ of a controller (`> `) and parts of the reply (`< `).
 ## Drawing
 
 `android.graphics` natives record display lists (`bareapk-gfx`). The render thread of the session rasterizes damaged
-tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. OpenGL ES
-runs on `wgpu`, which uses Metal, Direct3D 12 or Vulkan.
+tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. A window
+has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tiles end one second after the last frame.
+OpenGL ES runs on `wgpu`, which uses Metal, Direct3D 12 or Vulkan.
 
 ## The Linux that guests see
 
@@ -244,7 +255,7 @@ Translated and copied code must give the same result, and tests compare them wit
 `bareapk` as a library starts each session as a child process (`bareapk session`). A crash in guest machine code ends one
 session and nothing else. Control messages (`bareapk-control`) go through the standard input and output of the child, so
 there is no port, no path and no permission to manage, and a session ends when its controller ends. Screens travel through
-a memory-mapped file with a sequence counter.
+a memory-mapped file with a sequence counter. The session writes pixels to it only while somebody looks.
 
 `bareapk-framework` implements the trait `Engine`: it answers requests and calls an `EngineHost` with events and frames.
 The session process connects that to a window, to the control channel, or to both. The Rust API, the C ABI, the language
