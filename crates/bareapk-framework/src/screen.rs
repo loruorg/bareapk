@@ -324,7 +324,7 @@ mod tests {
         let pieces = |all: &[Arc<Layer>]| {
             let mut out = Vec::new();
             collect(all, &window, &mut out);
-            out.iter().map(|p| (p.picture.pixels[0], p.x)).collect::<Vec<_>>()
+            out.iter().map(|p| (p.picture.look()[0], p.x)).collect::<Vec<_>>()
         };
         assert_eq!(pieces(&all), [(3, 6), (5, 11), (1, 1), (4, 7)]);
         below.state.lock().visible = false;

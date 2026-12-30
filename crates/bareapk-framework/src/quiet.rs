@@ -70,18 +70,24 @@ fn collect(vm: &Arc<Vm>) {
         main.post(|env| {
             env.collect_garbage();
             env.vm().trim_heap();
-            bareapk_mem::trim_stack();
+            tidy_thread();
             Ok(())
         });
     }
+}
+
+/// Gives up what the calling thread keeps for itself. No other thread can do that.
+pub(crate) fn tidy_thread() {
+    bareapk_gfx::forget_thread_buffers();
+    bareapk_mem::empty_thread_cache();
+    bareapk_mem::trim_stack();
 }
 
 fn give_up(vm: &Vm) {
     // The host first, because it must not get a picture meanwhile.
     screen::of(vm).rest(session::of(vm).as_deref());
     natives::database::release_memory(vm);
-    bareapk_gfx::canvas::clear_glyph_cache();
-    bareapk_gfx::text::clear_cache();
+    bareapk_gfx::clear_caches();
     bareapk_gfx::bitmap::rest_bitmaps();
     bareapk_mem::release_files();
 }
