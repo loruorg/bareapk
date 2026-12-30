@@ -372,6 +372,10 @@ impl Env {
     /// handle in the low half, the place in the high half. If there is no quick way, the cell gets the number of no object.
     pub(crate) fn learn_variable(&self, handle: Ref, cell: u32) {
         const HOPELESS: u64 = 1;
+        // An image has no references of machine code.
+        if self.vm().makes_start_image() {
+            return;
+        }
         let place = if handle.is_null() { None } else { self.quick_variable(handle) };
         // The slow way throws what there is to throw.
         self.exception.set(Ref::NULL);
