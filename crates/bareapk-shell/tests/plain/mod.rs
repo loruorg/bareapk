@@ -11,12 +11,18 @@ use bareapk_os::{HostFolder, Mount, Os, OsConfig};
 use bareapk_shell::{ActivityState, App, Content, Device, Row};
 use parking_lot::Mutex;
 
+/// The name and the text of a file.
+type File = (String, String);
+
 pub struct Plain {
     os: Arc<Os>,
     settings: Mutex<Vec<(String, String, String)>>,
     log: Mutex<Vec<LogLine>>,
     /// What the commands asked the session for.
     pub asked: Mutex<Vec<Request>>,
+    /// Files of an update by their names, as they came, and if an older version may come.
+    #[allow(dead_code)] // Not each test program installs something.
+    pub installed: Mutex<Vec<(Vec<File>, bool)>>,
 }
 
 impl Plain {
@@ -48,13 +54,19 @@ impl Plain {
             line(LogLevel::Error, "AndroidRuntime", "FATAL EXCEPTION: main", 1_709_210_098_000),
         ];
         let settings = vec![("system".into(), "font_scale".into(), "1.0".into())];
-        Arc::new(Plain { os, settings: Mutex::new(settings), log: Mutex::new(log), asked: Mutex::default() })
+        Arc::new(Plain {
+            os,
+            settings: Mutex::new(settings),
+            log: Mutex::new(log),
+            asked: Mutex::default(),
+            installed: Mutex::default(),
+        })
     }
 }
 
 impl Device for Plain {
-    fn os(&self) -> &Arc<Os> {
-        &self.os
+    fn os(&self) -> Arc<Os> {
+        self.os.clone()
     }
 
     fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {
@@ -158,6 +170,23 @@ impl Device for Plain {
     }
 
     fn clear_data(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn install(&self, files: &[String], downgrade: bool) -> Result<(), String> {
+        let read = |path: &String| {
+            let file = self.os.open(path, 0, 0).unwrap();
+            let mut data = vec![0; 100];
+            let count = self.os.read(file, &mut data).unwrap();
+            self.os.close(file).unwrap();
+            let text = String::from_utf8_lossy(&data[..count]).into_owned();
+            (path.rsplit('/').next().unwrap().to_owned(), text)
+        };
+        let files: Vec<_> = files.iter().map(read).collect();
+        if files.iter().any(|(_, text)| text == "bad") {
+            return Err("INSTALL_PARSE_FAILED_NOT_APK: bad".into());
+        }
+        self.installed.lock().push((files, downgrade));
         Ok(())
     }
 }

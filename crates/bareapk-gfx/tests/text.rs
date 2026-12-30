@@ -108,6 +108,30 @@ fn weights_come_from_the_axes() {
 }
 
 #[test]
+fn a_varied_typeface_shares_fonts_without_the_axis() {
+    let Some(p) = platform() else { return };
+    let base = p.fonts.default_typeface().fonts.clone();
+    assert!(base.with_variations(&[Variation { tag: *b"none", value: 1.0 }]).is_none());
+    let varied = base.with_variations(&[Variation { tag: *b"wght", value: 650.0 }]).unwrap();
+    let (mut shared, mut changed) = (0, 0);
+    for (old, new) in base.families().iter().zip(varied.families()) {
+        let has = |axes: &[Axis]| axes.iter().any(|a| &a.tag == b"wght");
+        if Arc::ptr_eq(old, new) {
+            assert!(!old.fonts().iter().any(|f| has(f.axes())));
+            shared += 1;
+            continue;
+        }
+        changed += 1;
+        for font in new.fonts() {
+            let face = font.face().unwrap();
+            let weight = face.variations().iter().find(|v| &v.tag == b"wght").map(|v| v.value);
+            assert_eq!(weight, has(font.axes()).then_some(650.0), "{face:?}");
+        }
+    }
+    assert!(shared > 0 && changed > 0, "{shared} shared, {changed} changed");
+}
+
+#[test]
 fn each_script_finds_a_font() {
     let Some(p) = platform() else { return };
     let s = p.style(20.0);
