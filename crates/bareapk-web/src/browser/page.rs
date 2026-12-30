@@ -126,6 +126,8 @@ pub(super) struct State {
     pub calls: HashMap<String, Waiting>,
     /// Events wait until the scripts for a new document have run.
     pub is_greeting: bool,
+    /// The document has finished before they had.
+    pub ends_early: bool,
     /// Events that wait for the history, so that the embedder sees both together.
     pub held: Option<VecDeque<Event>>,
     /// Address and gesture of a window that is about to open.

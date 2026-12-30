@@ -103,8 +103,15 @@ impl Core {
 
     /// The document has its scripts, or it is too late for them.
     pub(super) fn greeted(&self, place: &Place) {
-        if std::mem::take(&mut self.state.lock().is_greeting) {
+        let (was_greeting, ends_early) = {
+            let mut state = self.state.lock();
+            (std::mem::take(&mut state.is_greeting), std::mem::take(&mut state.ends_early))
+        };
+        if was_greeting {
             self.ask_history(place, Instant::now() + SWAP);
+        }
+        if ends_early {
+            self.finished(place);
         }
     }
 
@@ -382,6 +389,11 @@ impl Core {
     fn finished(&self, place: &Place) {
         let url = {
             let mut state = self.state.lock();
+            if state.is_greeting {
+                // What the document tells about itself comes before its end.
+                state.ends_early = true;
+                return;
+            }
             state.requests.retain(|_, r| !r.is_main_frame);
             if !std::mem::take(&mut state.is_loading) || state.is_error {
                 return;
