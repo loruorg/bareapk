@@ -231,6 +231,7 @@ fn register_layer(reg: &mut Registry) {
 
 /// Gives a canvas the bitmap of a surface, which still has what was drawn before.
 fn lock_canvas(env: &Env, target: Peer<Target>, canvas: Ref, dirty: Ref) -> Result<i64, Thrown> {
+    env.blocking(|| target.wait_for_buffer(env.vm().os().monotonic_nanos()));
     let (width, height) = target.size();
     let (width, height) = (width.max(0) as u32, height.max(0) as u32);
     let bitmap = {
@@ -272,6 +273,7 @@ fn unlock_canvas(env: &Env, target: Peer<Target>, canvas: Ref) -> Result<(), Thr
         let pixels = bitmap.read().bytes()[..bitmap.byte_count()].to_vec();
         Picture { width: bitmap.width(), height: bitmap.height(), pixels }
     });
+    target.queue_buffer(env.vm().os().monotonic_nanos());
     target.present(picture);
     Ok(())
 }

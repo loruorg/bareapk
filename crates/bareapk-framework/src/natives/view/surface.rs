@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::Duration;
 
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_gfx::geom::IRect;
@@ -40,6 +41,8 @@ pub(crate) struct Layer {
     picture: Mutex<Option<Arc<Sheet>>>,
     /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
     pub by_hand: Mutex<Option<Bitmap>>,
+    /// When the last picture is on the screen, in nanoseconds of the monotonic clock.
+    on_screen: Mutex<i64>,
     /// Runs after each new picture, for a `SurfaceTexture`.
     pub listener: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -97,6 +100,7 @@ impl Layer {
             parent: Mutex::default(),
             picture: Mutex::default(),
             by_hand: Mutex::default(),
+            on_screen: Mutex::default(),
             listener: Mutex::default(),
         };
         let layer = Arc::new(layer);
@@ -123,6 +127,27 @@ impl Target {
     /// Adds a reference, for which [`release`] has to be called once more.
     pub fn keep(&self) {
         *self.extra.0.lock() += 1;
+    }
+
+    /// Waits until a producer that draws by itself gets the next buffer. The screen takes one picture at each of its beats, and
+    /// one more can wait in line. Without this a game that draws as fast as it can takes a whole core.
+    pub fn wait_for_buffer(&self, now: i64) {
+        let ahead = *self.layer.on_screen.lock() - now - self.interval();
+        if ahead > 0 {
+            std::thread::sleep(Duration::from_nanos(ahead as u64));
+        }
+    }
+
+    /// Notes that a producer has drawn a picture, which comes on the screen after those before it.
+    pub fn queue_buffer(&self, now: i64) {
+        let mut on_screen = self.layer.on_screen.lock();
+        *on_screen = now.max(*on_screen + self.interval());
+    }
+
+    /// Nanoseconds between two beats of the screen.
+    fn interval(&self) -> i64 {
+        const SECOND: f64 = 1e9;
+        (SECOND / f64::from(self.session.device.state().display.refresh_rate.clamp(1.0, 1000.0))) as i64
     }
 
     /// Shows a finished picture. The screen keeps it until the next one comes.

@@ -1,8 +1,16 @@
 use std::alloc::{GlobalAlloc, Layout};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::*;
 
 const HEAP: Allocator = Allocator;
+
+/// The heap belongs to the whole process, so a test that counts its pages must be alone.
+static ALONE: Mutex<()> = Mutex::new(());
+
+fn alone() -> MutexGuard<'static, ()> {
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn layout(size: usize, align: usize) -> Layout {
     Layout::from_size_align(size, align).unwrap()
@@ -77,6 +85,7 @@ impl Object {
 #[test]
 fn threads_share_the_heap() {
     const ROUNDS: usize = 30_000;
+    let _alone = alone();
     let (sender, receiver) = std::sync::mpsc::channel::<Object>();
     std::thread::scope(|scope| {
         for seed in 1..=4u64 {
@@ -108,6 +117,7 @@ fn threads_share_the_heap() {
 #[test]
 fn free_pages_go_back() {
     const SIZE: usize = 24 << 20;
+    let _alone = alone();
     // SAFETY: each object is freed once, with its layout.
     unsafe {
         let large = layout(SIZE, 1 << 16);
@@ -116,8 +126,7 @@ fn free_pages_go_back() {
         p.write_bytes(7, SIZE);
         HEAP.dealloc(p, large);
         trim();
-        // Other tests use the same heap, but none of them has as much.
-        assert!(heap_use().free < SIZE, "{:?}", heap_use());
+        assert_eq!(heap_use().free, 0);
         let p = HEAP.alloc_zeroed(large);
         assert!((0..SIZE).step_by(509).all(|i| *p.add(i) == 0));
         HEAP.dealloc(p, large);
@@ -127,6 +136,7 @@ fn free_pages_go_back() {
 #[test]
 fn free_pages_go_back_by_themselves() {
     const SIZE: usize = 40 << 20;
+    let _alone = alone();
     crate::prepare_process();
     let large = layout(SIZE, 16);
     let start = std::time::Instant::now();
@@ -148,6 +158,7 @@ fn free_pages_go_back_by_themselves() {
 
 #[test]
 fn large_objects_grow_in_place() {
+    let _alone = alone();
     // SAFETY: the object is freed once, with its last layout.
     unsafe {
         let mut size = 100 * PAGE;
