@@ -1,0 +1,53 @@
+//! Whole files and folders of the guest.
+
+use bareapk_os::abi::{O_CLOEXEC, O_DIRECTORY};
+use bareapk_os::{Os, Result};
+use bytes::Bytes;
+
+/// The contents of a file by its guest path.
+pub(crate) fn read(os: &Os, path: &str) -> Result<Vec<u8>> {
+    let fd = os.open(path, O_CLOEXEC, 0)?;
+    let mut out = vec![0; os.fstat(fd).map_or(0, |s| s.size as usize).max(4096)];
+    let mut len = 0;
+    let done = loop {
+        if len == out.len() {
+            out.resize(len * 2, 0);
+        }
+        match os.read(fd, &mut out[len..]) {
+            Ok(0) => break Ok(()),
+            Ok(n) => len += n,
+            Err(error) => break Err(error),
+        }
+    };
+    os.close(fd)?;
+    done?;
+    out.truncate(len);
+    Ok(out)
+}
+
+/// The contents of a file, without a copy where the host has it as a file.
+pub(crate) fn map(os: &Os, path: &str) -> Result<Bytes> {
+    if let Some(host) = os.host_path(path)
+        && let Ok(data) = bareapk_apk::map_file(host)
+    {
+        return Ok(data);
+    }
+    read(os, path).map(Bytes::from)
+}
+
+/// The names in a folder. A folder that cannot be read is empty.
+pub(crate) fn list(os: &Os, path: &str) -> Vec<String> {
+    let Ok(fd) = os.open(path, O_CLOEXEC | O_DIRECTORY, 0) else { return Vec::new() };
+    let mut names = Vec::new();
+    let mut more = || {
+        os.next_entries(fd, |entries, _| {
+            names.extend(entries.iter().map(|e| e.name.clone()));
+            entries.len()
+        })
+    };
+    while more().is_ok_and(|n| n > 0) {}
+    // Nothing was written, so closing cannot lose anything.
+    let _ = os.close(fd);
+    names.retain(|n| n != "." && n != "..");
+    names
+}

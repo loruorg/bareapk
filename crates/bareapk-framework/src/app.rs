@@ -1,0 +1,277 @@
+//! The app of a session: its APKs, its description and where a device has its files.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use bareapk_apk::bundle::{Bundle, Device as BundleDevice, Part};
+use bareapk_apk::manifest::{Component, ComponentKind, Manifest};
+use bareapk_apk::native::{self, AbiChoice};
+use bareapk_apk::res::{ApkAssets, AssetManager, Config, Usage};
+use bareapk_apk::sign::{self, Signature};
+use bareapk_control::{Failure, FailureKind};
+use parking_lot::RwLock;
+
+use crate::image::{Image, Library};
+
+/// An APK of the app: its name on the device and its file on the host.
+pub(crate) struct InstalledApk {
+    pub split: Option<String>,
+    /// Guest path.
+    pub path: String,
+    pub file: PathBuf,
+}
+
+pub(crate) struct InstalledApp {
+    pub manifest: Manifest,
+    /// The base first.
+    pub apks: Vec<InstalledApk>,
+    /// Guest folder of the APKs.
+    pub dir: String,
+    /// Processor type of the machine code, when there is some.
+    pub abi: Option<String>,
+    pub signature: Option<Signature>,
+    pub label: String,
+    /// Libraries of the platform that the app names, with those that they need.
+    pub libraries: Vec<Library>,
+    /// Permissions that the app has now.
+    pub granted: RwLock<BTreeSet<String>>,
+    /// Milliseconds since 1970.
+    pub installed_at: i64,
+}
+
+fn refused(error: impl std::fmt::Display) -> Failure {
+    Failure::new(FailureKind::InvalidRequest, format!("the app cannot be installed: {error}"))
+}
+
+/// Text for the folder names that the installer of a device chooses at random. It is always the same for one app.
+fn folder_text(seed: &str) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut state = 0xcbf2_9ce4_8422_2325_u64;
+    let mut next = |salt: u64| {
+        for byte in seed.bytes().chain(salt.to_le_bytes()) {
+            state = (state ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        char::from(LETTERS[(state >> 58) as usize])
+    };
+    let text: String = (0..22).map(&mut next).collect();
+    text + "=="
+}
+
+impl InstalledApp {
+    /// Reads and checks the files of an app, and chooses the parts for this device.
+    pub fn install(
+        files: &[PathBuf],
+        profile: &Path,
+        image: &Image,
+        config: &Config,
+        grant_all: bool,
+    ) -> Result<Self, Failure> {
+        let bundle = Bundle::open(files).map_err(refused)?;
+        let abis: Vec<&str> = image.abis.iter().map(String::as_str).collect();
+        // All languages are installed, so the language can change while the app runs.
+        let device =
+            BundleDevice { abis: &abis, density: config.density, languages: &[], sdk: image.api as i32 };
+        let parts = bundle.choose(&device).map_err(refused)?;
+        let abi = match native::choose_abi(parts.iter().map(|p| &p.archive), &abis) {
+            AbiChoice::Any => None,
+            AbiChoice::Use(abi) => Some(abi),
+            AbiChoice::Nothing(has) => {
+                let text = format!(
+                    "it has machine code for {}, and this device runs {}",
+                    has.join(", "),
+                    abis.join(", ")
+                );
+                return Err(refused(text));
+            }
+        };
+        let mut assets = AssetManager::new();
+        let framework = ApkAssets::open(
+            image.path("framework-res.apk"),
+            None,
+            Usage { system: true, ..Usage::default() },
+        );
+        let mut all = vec![Arc::new(framework.map_err(refused)?)];
+        for part in &parts {
+            let apk = ApkAssets::from_archive(part.archive.clone(), None, Usage::default());
+            all.push(Arc::new(apk.map_err(refused)?));
+        }
+        assets.set_apks(all);
+        assets.set_config(*config);
+        let mut manifest = Manifest::read(&mut assets, 1).map_err(refused)?;
+        for cookie in 2..=parts.len() {
+            manifest.add_split(Manifest::read(&mut assets, cookie as u32).map_err(refused)?);
+        }
+        let label = manifest.application.attributes.text(bareapk_apk::manifest::attr::LABEL);
+        // An APK without a signature runs too: developers try their builds here. It has no certificates then.
+        let signature = sign::signers(&parts[0].archive, image.api).ok();
+
+        let dir = format!(
+            "/data/app/~~{}/{}-{}",
+            folder_text(&manifest.package),
+            manifest.package,
+            folder_text(&format!("{}/{}", manifest.package, manifest.version_code))
+        );
+        let apks = place(&parts, files, profile, &dir)?;
+        let libraries = libraries(&manifest, image)?;
+        let granted = manifest.permissions.iter().map(|p| p.name.clone());
+        let granted = granted.filter(|name| grant_all || !is_dangerous(name)).collect();
+        let installed_at = std::fs::metadata(&files[0]).and_then(|m| m.modified()).ok();
+        let installed_at = installed_at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        Ok(Self {
+            label: label.unwrap_or_else(|| manifest.package.clone()),
+            manifest,
+            apks,
+            dir,
+            abi,
+            signature,
+            libraries,
+            granted: RwLock::new(granted),
+            installed_at: installed_at.map_or(0, |t| t.as_millis() as i64),
+        })
+    }
+
+    pub fn package(&self) -> &str {
+        &self.manifest.package
+    }
+
+    pub fn data_dir(&self) -> String {
+        format!("/data/user/0/{}", self.manifest.package)
+    }
+
+    pub fn component(&self, kind: ComponentKind, name: &str) -> Option<&Component> {
+        let list = match kind {
+            ComponentKind::Activity => &self.manifest.activities,
+            ComponentKind::Service => &self.manifest.services,
+            ComponentKind::Receiver => &self.manifest.receivers,
+            ComponentKind::Provider => &self.manifest.providers,
+        };
+        list.iter().find(|c| c.name == name)
+    }
+
+    pub fn has_permission(&self, name: &str) -> bool {
+        self.granted.read().contains(name)
+    }
+
+    pub fn set_permission(&self, name: String, granted: bool) {
+        let mut all = self.granted.write();
+        if granted {
+            all.insert(name);
+        } else {
+            all.remove(&name);
+        }
+    }
+}
+
+/// Puts parts that lie in an archive into the profile, because the device needs a file for each.
+fn place(parts: &[Part], files: &[PathBuf], profile: &Path, dir: &str) -> Result<Vec<InstalledApk>, Failure> {
+    let own_file =
+        |part: &Part| files.iter().find(|f| f.file_name().is_some_and(|n| n.to_string_lossy() == part.file));
+    let fail = |error: std::io::Error| {
+        Failure::new(
+            FailureKind::Internal,
+            format!("cannot write the APKs of the app to {}: {error}", profile.display()),
+        )
+    };
+    let mut out = Vec::new();
+    for part in parts {
+        let name = part.installed_name();
+        let file = match own_file(part) {
+            Some(file) => file.clone(),
+            None => {
+                let folder = profile.join("app").join(part.version_code.to_string());
+                let file = folder.join(&name);
+                let size = part.archive.data().len() as u64;
+                if !std::fs::metadata(&file).is_ok_and(|m| m.len() == size) {
+                    std::fs::create_dir_all(&folder).map_err(fail)?;
+                    std::fs::write(&file, part.archive.data()).map_err(fail)?;
+                }
+                file
+            }
+        };
+        out.push(InstalledApk { split: part.split.clone(), path: format!("{dir}/{name}"), file });
+    }
+    Ok(out)
+}
+
+fn libraries(manifest: &Manifest, image: &Image) -> Result<Vec<Library>, Failure> {
+    let mut wanted: Vec<(String, bool)> = Vec::new();
+    // The platform removed these classes from its boot path. Apps for older platforms still expect them.
+    if manifest.target_sdk < 28 {
+        wanted.push(("org.apache.http.legacy".into(), false));
+    }
+    if manifest.target_sdk < 30 {
+        wanted.push(("android.test.base".into(), false));
+    }
+    let named = manifest.application.libraries.iter().filter(|l| !l.native);
+    wanted.extend(named.map(|l| (l.name.clone(), l.required)));
+    let mut out: Vec<Library> = Vec::new();
+    while let Some((name, required)) = wanted.pop() {
+        if out.iter().any(|l| l.name == name) {
+            continue;
+        }
+        match image.libraries.iter().find(|l| l.name == name) {
+            Some(library) => {
+                wanted.extend(library.dependencies.iter().map(|d| (d.clone(), false)));
+                out.push(library.clone());
+            }
+            None if required => {
+                return Err(refused(format!("it needs the library {name}, which this device does not have")));
+            }
+            None => {}
+        }
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// Permissions that a user must grant while the app runs.
+pub(crate) fn is_dangerous(name: &str) -> bool {
+    const NAMES: [&str; 41] = [
+        "ACCEPT_HANDOVER",
+        "ACCESS_BACKGROUND_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_MEDIA_LOCATION",
+        "ACTIVITY_RECOGNITION",
+        "ANSWER_PHONE_CALLS",
+        "BLUETOOTH_ADVERTISE",
+        "BLUETOOTH_CONNECT",
+        "BLUETOOTH_SCAN",
+        "BODY_SENSORS",
+        "BODY_SENSORS_BACKGROUND",
+        "CALL_PHONE",
+        "CAMERA",
+        "GET_ACCOUNTS",
+        "NEARBY_WIFI_DEVICES",
+        "POST_NOTIFICATIONS",
+        "PROCESS_OUTGOING_CALLS",
+        "READ_CALENDAR",
+        "READ_CALL_LOG",
+        "READ_CONTACTS",
+        "READ_EXTERNAL_STORAGE",
+        "READ_MEDIA_AUDIO",
+        "READ_MEDIA_IMAGES",
+        "READ_MEDIA_VIDEO",
+        "READ_MEDIA_VISUAL_USER_SELECTED",
+        "READ_PHONE_NUMBERS",
+        "READ_PHONE_STATE",
+        "READ_SMS",
+        "RECEIVE_MMS",
+        "RECEIVE_SMS",
+        "RECEIVE_WAP_PUSH",
+        "RECORD_AUDIO",
+        "SEND_SMS",
+        "USE_SIP",
+        "UWB_RANGING",
+        "WRITE_CALENDAR",
+        "WRITE_CALL_LOG",
+        "WRITE_CONTACTS",
+        "WRITE_EXTERNAL_STORAGE",
+        "ADD_VOICEMAIL",
+    ];
+    let short = name
+        .strip_prefix("android.permission.")
+        .or_else(|| name.strip_prefix("com.android.voicemail.permission."));
+    short.is_some_and(|n| NAMES.contains(&n))
+}

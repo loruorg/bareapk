@@ -1,0 +1,382 @@
+//! `SurfaceControl`, `Surface` and `BLASTBufferQueue`: where the app draws.
+//!
+//! A [`Layer`] is a rectangle on the screen with its last picture. A `SurfaceControl` names one, a `Surface` draws into
+//! one, and a transaction changes several at a time.
+
+use std::sync::Arc;
+
+use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown};
+use parking_lot::Mutex;
+
+use super::super::os::parcel;
+use crate::raw::{Words, nothing};
+use crate::screen::{self, Picture, Screen};
+use crate::session::{Session, session};
+
+const FLAG_HIDDEN: i32 = 1;
+const NO_WINDOW: &str = "the surface was released";
+
+#[derive(Clone, Debug)]
+pub(crate) struct LayerState {
+    pub width: i32,
+    pub height: i32,
+    pub x: f32,
+    pub y: f32,
+    pub z: i32,
+    pub alpha: f32,
+    pub visible: bool,
+    pub frames: u64,
+}
+
+/// A rectangle on the screen.
+pub(crate) struct Layer {
+    id: i32,
+    pub state: Mutex<LayerState>,
+    parent: Mutex<Option<Arc<Layer>>>,
+    picture: Mutex<Option<Arc<Picture>>>,
+}
+
+/// The Rust side of a `SurfaceControl`.
+pub(crate) struct Control(pub Arc<Layer>);
+
+/// The Rust side of a `Surface`. Drawing code gives its pictures to [`Target::present`].
+#[allow(dead_code)] // The natives of the canvas call it.
+pub(crate) struct Target {
+    pub layer: Arc<Layer>,
+    session: Arc<Session>,
+    screen: Arc<Screen>,
+}
+
+/// The Rust side of a `BLASTBufferQueue`.
+#[derive(Default)]
+struct Queue {
+    layer: Mutex<Option<Arc<Layer>>>,
+}
+
+type Change = Box<dyn FnOnce() + Send + Sync>;
+
+/// The Rust side of a `SurfaceControl.Transaction`.
+#[derive(Default)]
+struct Transaction(Mutex<Vec<Change>>);
+
+#[derive(Default)]
+struct Numbers(std::sync::atomic::AtomicI32);
+
+impl Layer {
+    pub fn new(env: &Env, width: i32, height: i32) -> Arc<Self> {
+        let numbers = env.vm().extension::<Numbers>();
+        let id = numbers.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let state = LayerState { width, height, x: 0.0, y: 0.0, z: 0, alpha: 1.0, visible: true, frames: 0 };
+        let layer =
+            Self { id, state: Mutex::new(state), parent: Mutex::default(), picture: Mutex::default() };
+        let layer = Arc::new(layer);
+        screen::of(env.vm()).add_layer(&layer);
+        layer
+    }
+
+    pub fn is_child_of(&self, other: &Arc<Self>) -> bool {
+        self.parent.lock().as_ref().is_some_and(|p| Arc::ptr_eq(p, other))
+    }
+
+    /// The last picture that was drawn into the layer.
+    pub fn picture(&self) -> Option<Arc<Picture>> {
+        self.picture.lock().clone()
+    }
+
+    /// Forgets the picture, as a window does when it is hidden.
+    pub fn clear(&self) {
+        *self.picture.lock() = None;
+    }
+}
+
+impl Target {
+    #[allow(dead_code)] // The natives of the canvas call it.
+    /// Shows a finished picture. The screen keeps it until the next one comes.
+    pub fn present(&self, picture: Arc<Picture>) {
+        self.layer.state.lock().frames += 1;
+        *self.layer.picture.lock() = Some(picture);
+        self.screen.show(&self.session);
+    }
+
+    pub fn size(&self) -> (i32, i32) {
+        let state = self.layer.state.lock();
+        (state.width, state.height)
+    }
+}
+
+#[allow(dead_code)] // The natives of the canvas call it.
+/// The target behind a `Surface` object.
+pub(crate) fn target_of(env: &Env, surface: Ref) -> Result<Peer<Target>, Thrown> {
+    let raw = env.field::<i64>(surface, "mNativeObject")?;
+    Peer::from_raw(env, raw).ok_or_else(|| env.throw_state(NO_WINDOW))
+}
+
+/// Gives a `SurfaceControl` object a layer, as the window service does for a new window.
+pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> Result<(), Thrown> {
+    let peer = Peer::new(env, Control(layer.clone()));
+    let by = env.new_string(by)?;
+    env.call(control, "assignNativeObject", "(JLjava/lang/String;)V", (peer.raw(), by))
+}
+
+fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
+    Peer::new(env, Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()) })
+}
+
+fn create(env: &Env, words: &[u32]) -> u64 {
+    let mut words = Words::new(words);
+    let _session = words.object();
+    let _name = words.object();
+    let (width, height, _format, flags) = (words.int(), words.int(), words.int(), words.int());
+    let parent = words.long();
+    let layer = Layer::new(env, width, height);
+    layer.state.lock().visible = flags & FLAG_HIDDEN == 0;
+    *layer.parent.lock() = Peer::<Control>::from_raw(env, parent).map(|p| p.0.clone());
+    Peer::new(env, Control(layer)).raw() as u64
+}
+
+fn read_control(env: &Env, parcel: Ref) -> Result<i64, Thrown> {
+    let raw = parcel::of_object(env, parcel)?.read_i64();
+    let copy = Peer::<Control>::from_raw(env, raw).map(|c| Peer::new(env, Control(c.0.clone())).raw());
+    Ok(copy.unwrap_or(0))
+}
+
+/// Parcels stay in the process, so the number of the native object is enough. The object must live until it is read.
+fn write_control(env: &Env, control: Peer<Control>, parcel: Ref) -> Result<(), Thrown> {
+    let kept = Peer::new(env, Control(control.0.clone()));
+    parcel::of_object(env, parcel)?.write_i64(kept.raw());
+    Ok(())
+}
+
+impl Transaction {
+    fn change(&self, control: &Control, change: impl FnOnce(&mut LayerState) + Send + Sync + 'static) {
+        let layer = control.0.clone();
+        self.0.lock().push(Box::new(move || change(&mut layer.state.lock())));
+    }
+
+    fn apply(&self) {
+        let changes = std::mem::take(&mut *self.0.lock());
+        changes.into_iter().for_each(|change| change());
+    }
+}
+
+type T = Peer<Transaction>;
+type C = Peer<Control>;
+
+fn register_control(reg: &mut Registry) {
+    const CLASS: &str = "android/view/SurfaceControl";
+    reg.class(CLASS).raw(
+        "nativeCreate",
+        "(Landroid/view/SurfaceSession;Ljava/lang/String;IIIIJLandroid/os/Parcel;)J",
+        NativeCode::raw(|env, _, words| Ok(create(env, words))),
+    );
+    reg.class(CLASS)
+        .method("nativeGetNativeSurfaceControlFinalizer", "()J", |env: &Env| Peer::<Control>::finalizer(env))
+        .method("nativeCopyFromSurfaceControl", "(J)J", |env: &Env, c: C| {
+            Peer::new(env, Control(c.0.clone()))
+        })
+        .method("nativeMirrorSurface", "(J)J", |env: &Env, c: C| Peer::new(env, Control(c.0.clone())))
+        .method("nativeReadFromParcel", "(Landroid/os/Parcel;)J", read_control)
+        .method("nativeWriteToParcel", "(JLandroid/os/Parcel;)V", write_control)
+        .method("nativeDisconnect", "(J)V", |_: &Env, _: C| {})
+        .method("nativeGetHandle", "(J)J", |_: &Env, c: C| Arc::as_ptr(&c.0) as i64)
+        .method("nativeGetLayerId", "(J)I", |_: &Env, c: C| c.0.id)
+        .method("nativeGetTransformHint", "(J)I", |_: &Env, _: C| 0)
+        .method("nativeUpdateDefaultBufferSize", "(JII)V", |_: &Env, c: C, width: i32, height: i32| {
+            let mut state = c.0.state.lock();
+            (state.width, state.height) = (width, height);
+        })
+        .method("nativeCreateTransaction", "()J", |env: &Env| Peer::new(env, Transaction::default()))
+        .method("nativeGetNativeTransactionFinalizer", "()J", |env: &Env| Peer::<Transaction>::finalizer(env))
+        .method("nativeApplyTransaction", "(JZ)V", |_: &Env, t: T, _: bool| t.apply())
+        .method("nativeClearTransaction", "(J)V", |_: &Env, t: T| t.0.lock().clear())
+        .method("nativeMergeTransaction", "(JJ)V", |_: &Env, t: T, other: T| {
+            let more = std::mem::take(&mut *other.0.lock());
+            t.0.lock().extend(more);
+        })
+        .method("nativeGetTransactionId", "(J)J", |_: &Env, t: T| t.raw())
+        .method("nativeSetLayer", "(JJI)V", |_: &Env, t: T, c: C, z: i32| t.change(&c, move |s| s.z = z))
+        .method("nativeSetPosition", "(JJFF)V", |_: &Env, t: T, c: C, x: f32, y: f32| {
+            t.change(&c, move |s| (s.x, s.y) = (x, y));
+        })
+        .method("nativeSetAlpha", "(JJF)V", |_: &Env, t: T, c: C, alpha: f32| {
+            t.change(&c, move |s| s.alpha = alpha);
+        })
+        .method("nativeSetFlags", "(JJII)V", |_: &Env, t: T, c: C, flags: i32, mask: i32| {
+            t.change(&c, move |s| {
+                if mask & FLAG_HIDDEN != 0 {
+                    s.visible = flags & FLAG_HIDDEN == 0;
+                }
+            });
+        })
+        .method(
+            "nativeSetWindowCrop",
+            "(JJIIII)V",
+            |_: &Env, t: T, c: C, l: i32, top: i32, r: i32, b: i32| {
+                t.change(&c, move |s| {
+                    if r > l && b > top {
+                        (s.width, s.height) = (r - l, b - top);
+                    }
+                });
+            },
+        )
+        .method("nativeReparent", "(JJJ)V", |_: &Env, t: T, c: C, parent: Option<C>| {
+            let (layer, parent) = (c.0.clone(), parent.map(|p| p.0.clone()));
+            t.0.lock().push(Box::new(move || *layer.parent.lock() = parent));
+        });
+    // Effects of a compositor that the screen of a session does not have, and tools for tests of the platform.
+    nothing(
+        reg,
+        CLASS,
+        &[
+            ("nativeSetRelativeLayer", "(JJJI)V"),
+            ("nativeSetScale", "(JJFF)V"),
+            ("nativeSetMatrix", "(JJFFFF)V"),
+            ("nativeSetGeometry", "(JJLandroid/graphics/Rect;Landroid/graphics/Rect;J)V"),
+            ("nativeSetCornerRadius", "(JJF)V"),
+            ("nativeSetBackgroundBlurRadius", "(JJI)V"),
+            ("nativeSetBlurRegions", "(JJ[[FI)V"),
+            ("nativeSetShadowRadius", "(JJF)V"),
+            ("nativeSetStretchEffect", "(JJFFFFFFFFFF)V"),
+            ("nativeSetTransparentRegionHint", "(JJLandroid/graphics/Region;)V"),
+            ("nativeSetTrustedOverlay", "(JJZ)V"),
+            ("nativeSetMetadata", "(JJILandroid/os/Parcel;)V"),
+            ("nativeSetFrameRate", "(JJFII)V"),
+            ("nativeSetDefaultFrameRateCompatibility", "(JJI)V"),
+            ("nativeSetFrameRateSelectionPriority", "(JJI)V"),
+            ("nativeSetFrameTimelineVsync", "(JJ)V"),
+            ("nativeSetInputWindowInfo", "(JJLandroid/view/InputWindowHandle;)V"),
+            ("nativeSetFocusedWindow", "(JLandroid/os/IBinder;Ljava/lang/String;I)V"),
+            ("nativeSetColor", "(JJ[F)V"),
+            ("nativeSetColorSpaceAgnostic", "(JJZ)V"),
+            ("nativeSetDataSpace", "(JJI)V"),
+            ("nativeSetDimmingEnabled", "(JJZ)V"),
+            ("nativeSetDropInputMode", "(JJI)V"),
+            ("nativeSetExtendedRangeBrightness", "(JJFF)V"),
+            ("nativeSetCachingHint", "(JJI)V"),
+            ("nativeSetBufferTransform", "(JJI)V"),
+            ("nativeSetDamageRegion", "(JJLandroid/graphics/Region;)V"),
+            ("nativeSetDestinationFrame", "(JJIIII)V"),
+            ("nativeSetFixedTransformHint", "(JJI)V"),
+            ("nativeSetLayerStack", "(JJI)V"),
+            ("nativeSetAnimationTransaction", "(J)V"),
+            ("nativeSetEarlyWakeupStart", "(J)V"),
+            ("nativeSetEarlyWakeupEnd", "(J)V"),
+            ("nativeRemoveCurrentInputFocus", "(JI)V"),
+            ("nativeAddJankDataListener", "(JJ)V"),
+            ("nativeRemoveJankDataListener", "(J)V"),
+            ("nativeSurfaceFlushJankData", "(J)V"),
+            ("nativeUnsetBuffer", "(JJ)V"),
+        ],
+    );
+}
+
+/// Draws by hand into a surface. The picture comes from the bitmap of the canvas, which the graphics natives own.
+fn lock_canvas(env: &Env, _target: Peer<Target>, _canvas: Ref, _dirty: Ref) -> Result<i64, Thrown> {
+    env.vm().note_missing("android.view.Surface.lockCanvas");
+    Err(env.throw("android/view/Surface$OutOfResourcesException", "this surface cannot be drawn by hand yet"))
+}
+
+pub(super) fn register(reg: &mut Registry) {
+    type S = Peer<Target>;
+    register_control(reg);
+    reg.class("android/view/SurfaceSession")
+        .method("nativeCreate", "()J", |env: &Env| Peer::new(env, ()))
+        .method("nativeDestroy", "(J)V", |_: &Env, session: Peer<()>| session.free());
+    reg.class("android/view/Surface")
+        .method("nativeCreateFromSurfaceControl", "(J)J", |env: &Env, c: C| new_target(env, &c.0))
+        .method("nativeGetFromSurfaceControl", "(JJ)J", |env: &Env, old: i64, c: C| {
+            let same = Peer::<Target>::from_raw(env, old).is_some_and(|t| Arc::ptr_eq(&t.layer, &c.0));
+            if same { old } else { new_target(env, &c.0).raw() }
+        })
+        .method("nativeGetFromBlastBufferQueue", "(JJ)J", |env: &Env, old: i64, queue: Peer<Queue>| {
+            let layer = queue.layer.lock().clone();
+            let Some(layer) = layer else { return 0 };
+            let same = Peer::<Target>::from_raw(env, old).is_some_and(|t| Arc::ptr_eq(&t.layer, &layer));
+            if same { old } else { new_target(env, &layer).raw() }
+        })
+        .method("nativeRelease", "(J)V", |_: &Env, target: S| target.free())
+        .method("nativeDestroy", "(J)V", |_: &Env, target: S| target.free())
+        .method("nativeIsValid", "(J)Z", |_: &Env, _: S| true)
+        .method("nativeIsConsumerRunningBehind", "(J)Z", |_: &Env, _: S| false)
+        .method("nativeGetWidth", "(J)I", |_: &Env, target: S| target.size().0)
+        .method("nativeGetHeight", "(J)I", |_: &Env, target: S| target.size().1)
+        .method("nativeGetNextFrameNumber", "(J)J", |_: &Env, target: S| {
+            target.layer.state.lock().frames as i64 + 1
+        })
+        .method("nativeAllocateBuffers", "(J)V", |_: &Env, _: S| {})
+        .method("nativeSetScalingMode", "(JI)I", |_: &Env, _: S, _: i32| 0)
+        .method("nativeForceScopedDisconnect", "(J)I", |_: &Env, _: S| 0)
+        .method("nativeSetSharedBufferModeEnabled", "(JZ)I", |_: &Env, _: S, _: bool| 0)
+        .method("nativeSetAutoRefreshEnabled", "(JZ)I", |_: &Env, _: S, _: bool| 0)
+        .method("nativeSetFrameRate", "(JFII)I", |_: &Env, _: S, _: f32, _: i32, _: i32| 0)
+        .method("nativeLockCanvas", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J", lock_canvas)
+        .method("nativeReadFromParcel", "(JLandroid/os/Parcel;)J", |env: &Env, _: i64, parcel: Ref| {
+            let raw = parcel::of_object(env, parcel)?.read_i64();
+            let copy = Peer::<Target>::from_raw(env, raw).map_or(0, |t| new_target(env, &t.layer).raw());
+            Ok::<i64, Thrown>(copy)
+        })
+        .method("nativeWriteToParcel", "(JLandroid/os/Parcel;)V", |env: &Env, target: S, parcel: Ref| {
+            let kept = new_target(env, &target.layer);
+            parcel::of_object(env, parcel)?.write_i64(kept.raw());
+            Ok::<(), Thrown>(())
+        });
+    register_queue(reg);
+}
+
+fn register_queue(reg: &mut Registry) {
+    type Q = Peer<Queue>;
+    const CLASS: &str = "android/graphics/BLASTBufferQueue";
+    reg.class(CLASS)
+        .method("nativeCreate", "(Ljava/lang/String;Z)J", |env: &Env, _: Option<String>, _: bool| {
+            Peer::new(env, Queue::default())
+        })
+        .method("nativeDestroy", "(J)V", |_: &Env, queue: Q| queue.free())
+        .method(
+            "nativeUpdate",
+            "(JJJJI)V",
+            |_: &Env, queue: Q, control: C, width: i64, height: i64, _: i32| {
+                {
+                    let mut state = control.0.state.lock();
+                    (state.width, state.height) = (width as i32, height as i32);
+                }
+                *queue.layer.lock() = Some(control.0.clone());
+            },
+        )
+        .method("nativeGetSurface", "(JZ)Landroid/view/Surface;", |env: &Env, queue: Q, _: bool| {
+            let layer = queue.layer.lock().clone();
+            let layer = layer.ok_or_else(|| env.throw_state(NO_WINDOW))?;
+            let raw = new_target(env, &layer).raw();
+            env.new_object("android/view/Surface", "(J)V", (raw,))
+        })
+        .method("nativeGetLastAcquiredFrameNum", "(J)J", |_: &Env, queue: Q| {
+            queue.layer.lock().as_ref().map_or(0, |l| l.state.lock().frames as i64)
+        })
+        .method("nativeIsSameSurfaceControl", "(JJ)Z", |_: &Env, queue: Q, control: C| {
+            queue.layer.lock().as_ref().is_some_and(|l| Arc::ptr_eq(l, &control.0))
+        })
+        // A picture is shown at once, so a transaction never has to wait for one.
+        .method(
+            "nativeSyncNextTransaction",
+            "(JLjava/util/function/Consumer;Z)Z",
+            |_: &Env, _: Q, _: Ref, _: bool| false,
+        )
+        .method("nativeMergeWithNextTransaction", "(JJJ)V", |_: &Env, _: Q, t: T, _: i64| t.apply())
+        .method(
+            "nativeGatherPendingTransactions",
+            "(JJ)Landroid/view/SurfaceControl$Transaction;",
+            |env: &Env, _: Q, _: i64| env.new_object("android/view/SurfaceControl$Transaction", "()V", ()),
+        );
+    nothing(
+        reg,
+        CLASS,
+        &[
+            ("nativeStopContinuousSyncTransaction", "(J)V"),
+            ("nativeClearSyncTransaction", "(J)V"),
+            ("nativeApplyPendingTransactions", "(JJ)V"),
+            (
+                "nativeSetTransactionHangCallback",
+                "(JLandroid/graphics/BLASTBufferQueue$TransactionHangCallback;)V",
+            ),
+        ],
+    );
+}

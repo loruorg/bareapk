@@ -1,0 +1,195 @@
+//! Starts a session: the files and properties of the device, the runtime, and the main thread of the app.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{SyncSender, sync_channel};
+
+use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, SessionOptions};
+use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
+use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
+
+use crate::app::InstalledApp;
+use crate::device::Device;
+use crate::image::Image;
+use crate::linker::Linker;
+use crate::session::Session;
+
+/// As the main thread of a device, with room for deep views.
+const MAIN_STACK: usize = 64 << 20;
+const HEAP: usize = 512 << 20;
+
+fn internal(error: impl std::fmt::Display) -> Failure {
+    Failure::new(FailureKind::Internal, error.to_string())
+}
+
+/// `name=value` lines of a property file. Lines with `import` or `#` are left out.
+fn read_properties(path: &Path) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let lines = text.lines().filter(|l| !l.starts_with('#'));
+    lines.filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())).collect()
+}
+
+/// The properties of the platform, and what this device says about itself.
+fn properties(options: &SessionOptions, image: &Image, device: &Device) -> Vec<(String, String)> {
+    let mut out = read_properties(&image.path("etc/build.prop"));
+    let state = device.state();
+    let abis = image.abis.join(",");
+    let zone = options.time_zone.clone().or_else(host_time_zone).unwrap_or_else(|| "UTC".into());
+    let product =
+        |name: &str| out.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
+    let fingerprint = product("ro.system.build.fingerprint");
+    let own = [
+        ("ro.product.brand", "BareAPK"),
+        ("ro.product.manufacturer", "BareAPK"),
+        ("ro.product.model", "BareAPK"),
+        ("ro.product.name", "bareapk"),
+        ("ro.product.device", "bareapk"),
+        ("ro.product.board", "bareapk"),
+        ("ro.board.platform", "bareapk"),
+        ("ro.hardware", "bareapk"),
+        ("ro.bootloader", "unknown"),
+        ("ro.serialno", "unknown"),
+        ("ro.build.fingerprint", &fingerprint),
+        // Developer builds of the platform run slow checks.
+        ("ro.build.type", "user"),
+        ("ro.debuggable", "0"),
+        ("ro.secure", "1"),
+        ("ro.product.cpu.abi", image.abis.first().map_or("", String::as_str)),
+        ("ro.product.cpu.abilist", &abis),
+        ("ro.product.cpu.abilist64", &abis),
+        ("ro.product.cpu.abilist32", ""),
+        ("ro.sf.lcd_density", &state.display.density.to_string()),
+        ("ro.boot.hardware", "bareapk"),
+        ("ro.crypto.state", "encrypted"),
+        ("ro.crypto.type", "file"),
+        ("ro.opengles.version", "196610"),
+        ("ro.zygote", "zygote64"),
+        ("sys.boot_completed", "1"),
+        ("dev.bootcomplete", "1"),
+        ("init.svc.zygote", "running"),
+        ("persist.sys.locale", &state.locale),
+        ("persist.sys.timezone", &zone),
+        ("persist.sys.dalvik.vm.lib.2", "libart.so"),
+        ("dalvik.vm.heapsize", "512m"),
+        ("dalvik.vm.heapgrowthlimit", "512m"),
+    ];
+    for (name, value) in own {
+        out.retain(|(k, _)| k != name);
+        out.push((name.to_owned(), value.to_owned()));
+    }
+    out
+}
+
+/// The time zone of the host, by its name in the database of time zones.
+fn host_time_zone() -> Option<String> {
+    if let Ok(name) = std::env::var("TZ")
+        && name.contains('/')
+    {
+        return Some(name);
+    }
+    let target = std::fs::read_link("/etc/localtime").ok()?;
+    let target = target.to_str()?;
+    target.split_once("zoneinfo/").map(|(_, name)| name.to_owned())
+}
+
+/// The kernel of the session, with the files of the platform and of the app.
+fn kernel(
+    options: &SessionOptions,
+    image: &Image,
+    app: &InstalledApp,
+    device: &Device,
+) -> Result<Arc<Os>, Failure> {
+    let layout = AndroidLayout {
+        image: options.image.clone(),
+        profile: options.profile.clone(),
+        package: app.package().to_owned(),
+        app_dir: app.dir.clone(),
+        apks: app
+            .apks
+            .iter()
+            .map(|a| (a.path.rsplit('/').next().unwrap_or_default().to_owned(), a.file.clone()))
+            .collect(),
+        abi: app.abi.clone().or_else(|| image.abis.first().cloned()).unwrap_or_default(),
+    };
+    let fail = |what: &str, e: bareapk_os::Errno| internal(format!("cannot prepare {what}: {}", e.message()));
+    let mut config = OsConfig::android(&layout).map_err(|e| fail("the files of the session", e))?;
+    config.properties = properties(options, image, device);
+    for library in &app.libraries {
+        // The image has the classes without the JAR around them. The runtime opens both forms.
+        if let [file] = &library.files[..] {
+            config.mounts.push(Mount::host(library.jar.clone(), HostFolder::read_only(image.path(file))));
+        }
+    }
+    if let Some(folder) = &options.shared_folder {
+        let uid = config.identity.uid;
+        config.mounts.push(Mount::host("/storage/emulated/0/Computer", HostFolder::shared(folder, uid)));
+    }
+    Os::new(config).map_err(|e| fail("the session", e))
+}
+
+pub(crate) struct Started {
+    pub session: Arc<Session>,
+    pub vm: Arc<Vm>,
+}
+
+pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Started, Failure> {
+    if options.apks.is_empty() {
+        return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
+    }
+    std::fs::create_dir_all(&options.profile)
+        .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
+    let image = Image::open(&options.image)?;
+    let device = Device::new(&options, image.api);
+    let config = device.state().config(image.api);
+    let app =
+        InstalledApp::install(&options.apks, &options.profile, &image, &config, options.grant_permissions)?;
+    let os = kernel(&options, &image, &app, &device)?;
+    let session = Session::new(options, host, app, device);
+
+    let (tell, told) = sync_channel(1);
+    let own = session.clone();
+    let thread = std::thread::Builder::new().name("main".into()).stack_size(MAIN_STACK);
+    thread
+        .spawn(move || main_thread(&own, os, &tell))
+        .map_err(|e| internal(format!("no main thread: {e}")))?;
+    let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
+    Ok(Started { session, vm })
+}
+
+fn main_thread(session: &Arc<Session>, os: Arc<Os>, tell: &SyncSender<Result<Arc<Vm>, Failure>>) {
+    let mut options = Options::new(session.options.image.clone(), os);
+    options.heap_max = HEAP;
+    let mut registry = Registry::new();
+    bareapk_vm::natives::register(&mut registry);
+    crate::register(&mut registry);
+    let env = match Vm::start(options, registry) {
+        Ok(env) => env,
+        Err(error) => {
+            // The caller waits for this answer, so it is there.
+            let _ = tell.send(Err(internal(error)));
+            return;
+        }
+    };
+    env.vm().set_native_linker(Linker::default());
+    session.attach(env.vm());
+    let _ = tell.send(Ok(env.vm().clone()));
+    let ending = session.clone();
+    env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));
+    session.host.event(Event::Started { package: session.app.package().to_owned() });
+    let reason = match run(&env, session) {
+        // The main looper never ends by itself.
+        Ok(()) => ExitReason::Finished { code: 0 },
+        Err(thrown) => ExitReason::Crashed { trace: env.describe(env.catch(thrown)) },
+    };
+    session.end(reason);
+}
+
+/// What the zygote does for a new app process, then the main method of every app.
+fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
+    env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
+    let runtime =
+        env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
+    env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.app.manifest.target_sdk,))?;
+    let arguments = env.new_string_array::<&str>(&[])?;
+    env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))
+}

@@ -1,0 +1,25 @@
+//! `android.os` and what is below it in `com.android.internal.os`.
+
+mod binder;
+mod clock;
+mod debug;
+mod hooks;
+pub(crate) mod looper;
+mod memory;
+pub(crate) mod parcel;
+mod process;
+mod properties;
+
+use bareapk_vm::Registry;
+
+pub(super) fn register(reg: &mut Registry) {
+    binder::register(reg);
+    clock::register(reg);
+    debug::register(reg);
+    hooks::register(reg);
+    looper::register(reg);
+    memory::register(reg);
+    parcel::register(reg);
+    process::register(reg);
+    properties::register(reg);
+}

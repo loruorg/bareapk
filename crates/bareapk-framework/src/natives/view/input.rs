@@ -1,0 +1,231 @@
+//! `InputChannel` and the receivers at its end: how touches and keys reach a window.
+
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Weak};
+
+use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown};
+use parking_lot::Mutex;
+
+use super::motion::{self, Motion};
+use crate::natives::os::looper::{self, Looper};
+
+/// A key as `KeyEvent` has it.
+#[derive(Clone, Debug)]
+pub(crate) struct Key {
+    /// 0 down, 1 up.
+    pub action: i32,
+    pub code: i32,
+    pub meta: i32,
+    pub repeat: i32,
+    /// Milliseconds of `SystemClock.uptimeMillis`.
+    pub down_time: i64,
+    pub event_time: i64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum InputEvent {
+    Motion(Motion),
+    Key(Key),
+    /// The window gets or loses the focus.
+    Focus(bool),
+}
+
+/// The way of input to one window.
+pub(crate) struct Channel {
+    pub name: String,
+    /// `IBinder` that names the window for input.
+    token: Global,
+    receiver: Mutex<Weak<Receiver>>,
+    /// Events from before the window listened.
+    early: Mutex<Vec<InputEvent>>,
+}
+
+/// The Rust side of an `InputChannel`. Copies share the way.
+pub(crate) struct End(pub Arc<Channel>);
+
+/// The Rust side of an `InputEventReceiver`.
+struct Receiver {
+    looper: Arc<Looper>,
+    /// Weak reference of Java to the receiver.
+    object: Global,
+    next: AtomicI32,
+}
+
+struct Handle {
+    /// The channel has only a weak reference to it.
+    _receiver: Arc<Receiver>,
+    channel: Arc<Channel>,
+}
+
+impl Channel {
+    pub fn new(env: &Env, name: String) -> Result<Arc<Self>, Thrown> {
+        let token = env.new_object("android/os/Binder", "()V", ())?;
+        Ok(Arc::new(Self {
+            name,
+            token: env.global(token),
+            receiver: Mutex::default(),
+            early: Mutex::default(),
+        }))
+    }
+
+    /// Sends an event to the thread of the window.
+    pub fn send(&self, event: InputEvent) {
+        let receiver = self.receiver.lock().upgrade();
+        match receiver {
+            Some(receiver) => receiver.post(event),
+            None => self.early.lock().push(event),
+        }
+    }
+}
+
+impl Receiver {
+    fn post(self: &Arc<Self>, event: InputEvent) {
+        let own = self.clone();
+        self.looper.post(move |env| own.dispatch(env, event));
+    }
+
+    fn dispatch(&self, env: &Env, event: InputEvent) -> Result<(), Thrown> {
+        let receiver: Ref = env.call(self.object.get(env), "get", "()Ljava/lang/Object;", ())?;
+        if receiver.is_null() {
+            return Ok(());
+        }
+        let object = match event {
+            InputEvent::Focus(on) => return env.call(receiver, "onFocusEvent", "(Z)V", (on,)),
+            InputEvent::Motion(event) => motion::object(env, event)?,
+            InputEvent::Key(key) => key_object(env, &key, FROM_SYSTEM)?,
+        };
+        let number = self.next.fetch_add(1, Ordering::Relaxed);
+        env.call(receiver, "dispatchInputEvent", "(ILandroid/view/InputEvent;)V", (number, object))
+    }
+}
+
+/// `InputDevice.SOURCE_KEYBOARD`, and the device number of the virtual keyboard.
+const SOURCE_KEYBOARD: i32 = 0x101;
+const VIRTUAL_KEYBOARD: i32 = -1;
+/// `KeyEvent.FLAG_FROM_SYSTEM`.
+const FROM_SYSTEM: i32 = 0x8;
+
+pub(super) fn key_object(env: &Env, key: &Key, flags: i32) -> Result<Ref, Thrown> {
+    let arguments = (
+        key.down_time,
+        key.event_time,
+        key.action,
+        key.code,
+        key.repeat,
+        key.meta,
+        VIRTUAL_KEYBOARD,
+        0,
+        flags,
+        SOURCE_KEYBOARD,
+    );
+    env.new_object("android/view/KeyEvent", "(JJIIIIIIII)V", arguments)
+}
+
+/// Gives an `InputChannel` object its way.
+pub(crate) fn assign(env: &Env, object: Ref, channel: &Arc<Channel>) -> Result<(), Thrown> {
+    let peer = Peer::new(env, End(channel.clone()));
+    env.call(object, "setNativeInputChannel", "(J)V", (peer.raw(),))
+}
+
+fn open_pair(env: &Env, name: Option<String>) -> Result<Ref, Thrown> {
+    let channel = Channel::new(env, name.unwrap_or_default())?;
+    let ends = [Peer::new(env, End(channel.clone())).raw(), Peer::new(env, End(channel)).raw()];
+    env.new_array_from(&ends)
+}
+
+fn init(env: &Env, object: Ref, channel: Ref, queue: Ref) -> Result<Peer<Handle>, Thrown> {
+    let raw = env.field::<i64>(channel, "mPtr")?;
+    let end = Peer::<End>::from_raw(env, raw)
+        .ok_or_else(|| env.throw_argument("InputChannel is not initialized."))?;
+    let receiver = Arc::new(Receiver {
+        looper: looper::of_queue(env, queue)?,
+        object: env.global(object),
+        next: AtomicI32::new(1),
+    });
+    *end.0.receiver.lock() = Arc::downgrade(&receiver);
+    for event in std::mem::take(&mut *end.0.early.lock()) {
+        receiver.post(event);
+    }
+    Ok(Peer::new(env, Handle { _receiver: receiver, channel: end.0.clone() }))
+}
+
+fn send_key(env: &Env, sender: Peer<Handle>, _number: i32, event: Ref) -> Result<bool, Thrown> {
+    let get = |name: &str| env.field::<i32>(event, name);
+    let key = Key {
+        action: get("mAction")?,
+        code: get("mKeyCode")?,
+        meta: get("mMetaState")?,
+        repeat: get("mRepeatCount")?,
+        down_time: env.call::<i64>(event, "getDownTime", "()J", ())?,
+        event_time: env.call::<i64>(event, "getEventTime", "()J", ())?,
+    };
+    sender.channel.send(InputEvent::Key(key));
+    Ok(true)
+}
+
+fn send_motion(env: &Env, sender: Peer<Handle>, _number: i32, event: Ref) -> Result<bool, Thrown> {
+    sender.channel.send(InputEvent::Motion(motion::of_object(env, event)?));
+    Ok(true)
+}
+
+fn write_channel(env: &Env, _this: Ref, parcel: Ref, raw: i64) -> Result<(), Thrown> {
+    let kept = Peer::<End>::from_raw(env, raw).map_or(0, |end| Peer::new(env, End(end.0.clone())).raw());
+    crate::natives::os::parcel::of_object(env, parcel)?.write_i64(kept);
+    Ok(())
+}
+
+fn read_channel(env: &Env, _this: Ref, parcel: Ref) -> Result<i64, Thrown> {
+    Ok(crate::natives::os::parcel::of_object(env, parcel)?.read_i64())
+}
+
+pub(super) fn register(reg: &mut Registry) {
+    type E = Peer<End>;
+    type H = Peer<Handle>;
+    reg.class("android/view/InputChannel")
+        .method("nativeOpenInputChannelPair", "(Ljava/lang/String;)[J", open_pair)
+        .method("nativeGetFinalizer", "()J", |env: &Env| Peer::<End>::finalizer(env))
+        .method("nativeDispose", "(J)V", |_: &Env, _: Ref, _: E| {})
+        .method("nativeDup", "(J)J", |env: &Env, _: Ref, end: E| Peer::new(env, End(end.0.clone())))
+        .method("nativeGetName", "(J)Ljava/lang/String;", |_: &Env, _: Ref, end: E| end.0.name.clone())
+        .method("nativeGetToken", "(J)Landroid/os/IBinder;", |env: &Env, _: Ref, end: E| end.0.token.get(env))
+        .method("nativeReadFromParcel", "(Landroid/os/Parcel;)J", read_channel)
+        .method("nativeWriteToParcel", "(Landroid/os/Parcel;J)V", write_channel);
+    reg.class("android/view/InputEventReceiver")
+        .method(
+            "nativeInit",
+            "(Ljava/lang/ref/WeakReference;Landroid/view/InputChannel;Landroid/os/MessageQueue;)J",
+            init,
+        )
+        .method("nativeDispose", "(J)V", |_: &Env, handle: H| {
+            *handle.channel.receiver.lock() = Weak::new();
+            handle.free();
+        })
+        // The next event does not wait for the answer to this one.
+        .method("nativeFinishInputEvent", "(JIZ)V", |_: &Env, _: H, _: i32, _: bool| {})
+        .method("nativeReportTimeline", "(JIJJ)V", |_: &Env, _: H, _: i32, _: i64, _: i64| {})
+        .method("nativeConsumeBatchedInputEvents", "(JJ)Z", |_: &Env, _: H, _: i64| false)
+        .method(
+            "nativeDump",
+            "(JLjava/lang/String;)Ljava/lang/String;",
+            |_: &Env, _: H, _: Option<String>| "",
+        );
+    reg.class("android/view/InputEventSender")
+        .method(
+            "nativeInit",
+            "(Ljava/lang/ref/WeakReference;Landroid/view/InputChannel;Landroid/os/MessageQueue;)J",
+            |env: &Env, object: Ref, channel: Ref, queue: Ref| {
+                let raw = env.field::<i64>(channel, "mPtr")?;
+                let end = Peer::<End>::from_raw(env, raw);
+                let end = end.ok_or_else(|| env.throw_argument("InputChannel is not initialized."))?;
+                let looper = looper::of_queue(env, queue)?;
+                let receiver = Receiver { looper, object: env.global(object), next: AtomicI32::new(1) };
+                Ok::<_, Thrown>(Peer::new(
+                    env,
+                    Handle { _receiver: Arc::new(receiver), channel: end.0.clone() },
+                ))
+            },
+        )
+        .method("nativeDispose", "(J)V", |_: &Env, handle: H| handle.free())
+        .method("nativeSendKeyEvent", "(JILandroid/view/KeyEvent;)Z", send_key)
+        .method("nativeSendMotionEvent", "(JILandroid/view/MotionEvent;)Z", send_motion);
+}

@@ -66,6 +66,13 @@ args!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 args!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8);
 args!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9);
 
+/// Arguments of one type, as many as the method has. What is too long for a call does not match the method.
+impl<T: JavaType> Args for &[T] {
+    fn put(&self, words: &mut Words) {
+        self.iter().take(15).for_each(|v| words.push(*v));
+    }
+}
+
 /// What a call from Rust can give back: `()` or a [`JavaType`].
 pub trait Outcome: Sized {
     #[doc(hidden)]
