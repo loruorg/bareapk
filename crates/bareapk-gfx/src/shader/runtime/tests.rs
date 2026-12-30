@@ -13,9 +13,18 @@ fn run(e: &RuntimeEffect, points: &[(f32, f32)]) -> Vec<[f32; 4]> {
         at.x.0[i] = p.0;
         at.y.0[i] = p.1;
     }
-    let mut q = Quad::default();
-    e.eval(&at, points.len(), &mut q);
-    (0..points.len()).map(|i| q.get(i)).collect()
+    let colors = || {
+        let mut q = Quad::default();
+        e.eval(&at, points.len(), &mut q);
+        (0..points.len()).map(|i| q.get(i)).collect::<Vec<_>>()
+    };
+    let slow = colors();
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        e.program.warm.finish(&e.program.code, e.program.bank.len());
+        assert_eq!(slow, colors(), "machine code gives other colours");
+    }
+    slow
 }
 
 /// The value of an expression of the position `p`, as the first four numbers.

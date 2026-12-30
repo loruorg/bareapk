@@ -500,6 +500,9 @@ version = "0.1.0"
 dependencies = [
  "bareapk-mem",
  "bytemuck",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-native",
  "gamut-av1",
  "gif",
  "harfrust",

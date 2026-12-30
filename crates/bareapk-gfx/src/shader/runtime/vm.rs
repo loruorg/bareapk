@@ -2,7 +2,9 @@
 //! of choosing an instruction is shared by all of them.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
+use super::machine::Machine;
 use crate::raster::lanes::{Lanes, N, Quad};
 use crate::raster::math;
 use crate::raster::simd::kernels;
@@ -79,6 +81,8 @@ pub enum Insn {
     SetCounter(u16, u32),
     /// Counts down and jumps back while there is something left.
     Repeat(u16, u32),
+    /// A part that is machine code, see [`super::machine`].
+    Native(u16),
     /// Runs a child: a shader with x, y, a filter with a colour or a blender with two colours. The arguments
     /// and the four results lie in registers next to each other.
     Child {
@@ -109,6 +113,7 @@ impl Insn {
                 | Insn::Repeat(..)
                 | Insn::SetCounter(..)
                 | Insn::Child { .. }
+                | Insn::Native(_)
         )
     }
 }
@@ -122,6 +127,8 @@ pub struct Code {
     /// First register of the arguments of `main`.
     pub input: Slot,
     pub output: Vec<Slot>,
+    /// The parts that [`Insn::Native`] runs.
+    pub machine: Option<Arc<Machine>>,
 }
 
 thread_local! {
@@ -149,6 +156,7 @@ pub fn run(
     out: &mut [&mut Lanes],
     child: &mut RunChild<'_>,
 ) {
+    let machine = code.machine.as_deref();
     let mut regs = FILES.with_borrow_mut(Vec::pop).unwrap_or_default();
     if regs.len() < code.registers {
         regs.resize(code.registers, Lanes::default());
@@ -198,6 +206,11 @@ pub fn run(
                 *c = c.saturating_sub(1);
                 if *c > 0 {
                     at = to as usize;
+                }
+            }
+            Insn::Native(part) => {
+                if let Some(machine) = machine {
+                    machine.run(part, &mut regs, bank);
                 }
             }
             Insn::Child { index, args, to } => {

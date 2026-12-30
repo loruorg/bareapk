@@ -229,6 +229,7 @@ impl Trace<'_> {
                 },
                 Insn::Jump(to) => at = to as usize,
                 Insn::SetCounter(slot, count) => counters[slot as usize] = count,
+                Insn::Native(_) => return None,
                 Insn::Repeat(slot, to) => {
                     let c = &mut counters[slot as usize];
                     *c = c.saturating_sub(1);

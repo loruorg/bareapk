@@ -7,6 +7,8 @@ mod compile;
 mod flow;
 mod fuse;
 mod lex;
+mod live;
+mod machine;
 mod mesh;
 mod samples;
 mod taps;
@@ -22,6 +24,7 @@ use crate::raster::blend::{BlendMode, blend};
 use crate::raster::lanes::{Lanes, N, Quad};
 use ast::Ty;
 pub use compile::Kind;
+use machine::Warm;
 pub(crate) use mesh::PreparedPixels;
 pub use mesh::{Attribute, AttributeKind, MeshProgram, ProgramMesh};
 use samples::Known;
@@ -85,6 +88,7 @@ pub enum ChildKind {
 #[derive(Debug)]
 pub struct Program {
     code: vm::Code,
+    warm: Warm,
     /// Uniforms first (as zeros), then constants.
     bank: Vec<Lanes>,
     uniforms: Vec<Uniform>,
@@ -122,7 +126,13 @@ impl Program {
         }
         let mut bank = vec![Lanes::default(); offset];
         bank.extend(consts.iter().map(|c| Lanes([*c; N])));
-        Ok(Program { code, bank, uniforms, children, uniform_count: offset, kind })
+        let warm = Warm::default();
+        Ok(Program { code, warm, bank, uniforms, children, uniform_count: offset, kind })
+    }
+
+    /// The fastest code that is ready. The program runs for one more block of pixels.
+    pub(crate) fn steps(&self) -> &vm::Code {
+        self.warm.code(&self.code, self.bank.len())
     }
 
     pub fn uniforms(&self) -> &[Uniform] {
@@ -390,7 +400,7 @@ impl PreparedEffect {
             }
         };
         let mut out = [&mut out.r, &mut out.g, &mut out.b, &mut out.a];
-        vm::run(&self.program.code, &self.bank, n, input, &mut out, &mut child);
+        vm::run(self.program.steps(), &self.bank, n, input, &mut out, &mut child);
     }
 }
 
