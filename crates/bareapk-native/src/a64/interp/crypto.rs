@@ -44,6 +44,20 @@ const fn boxes() -> ([u8; 256], [u8; 256]) {
 
 static BOXES: ([u8; 256], [u8; 256]) = boxes();
 
+/// Where each byte comes from: row `i % 4` moves by as many columns, to the left or back.
+const fn rows() -> ([u8; 16], [u8; 16]) {
+    let (mut forward, mut back) = ([0; 16], [0; 16]);
+    let mut i = 0;
+    while i < 16 {
+        forward[i] = ((i + 4 * (i % 4)) % 16) as u8;
+        back[i] = ((i + 16 - 4 * (i % 4)) % 16) as u8;
+        i += 1;
+    }
+    (forward, back)
+}
+
+static ROWS: ([u8; 16], [u8; 16]) = rows();
+
 fn mix(v: u128, factors: [u8; 4]) -> u128 {
     let b = v.to_le_bytes();
     let mut r = [0; 16];
@@ -88,17 +102,9 @@ pub fn execute(cpu: &mut Cpu, op: Crypto, rd: u8, rn: u8, rm: u8) {
     let (d, n, m) = (cpu.v[rd as usize], cpu.v[rn as usize], cpu.v[rm as usize]);
     cpu.v[rd as usize] = match op {
         Crypto::Aese | Crypto::Aesd => {
+            let (table, rows) = if op == Crypto::Aese { (&BOXES.0, &ROWS.0) } else { (&BOXES.1, &ROWS.1) };
             let b = (d ^ n).to_le_bytes();
-            let mut r = [0; 16];
-            for (i, out) in r.iter_mut().enumerate() {
-                // Row `i % 4` moves by as many columns, to the left or back.
-                *out = if op == Crypto::Aese {
-                    BOXES.0[b[(i + 4 * (i % 4)) % 16] as usize]
-                } else {
-                    BOXES.1[b[(i + 16 - 4 * (i % 4)) % 16] as usize]
-                };
-            }
-            u128::from_le_bytes(r)
+            u128::from_le_bytes(rows.map(|from| table[b[from as usize] as usize]))
         }
         Crypto::Aesmc => mix(n, [2, 3, 1, 1]),
         Crypto::Aesimc => mix(n, [14, 11, 13, 9]),
@@ -133,4 +139,30 @@ pub fn execute(cpu: &mut Cpu, op: Crypto, rd: u8, rn: u8, rm: u8) {
             join([r0, r1, r2, a[3].wrapping_add(s(r1)).wrapping_add(c[0])])
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(text: &str) -> u128 {
+        u128::from_str_radix(text, 16).map(u128::swap_bytes).unwrap()
+    }
+
+    /// The first round of the example in the standard for AES, and the way back.
+    #[test]
+    fn a_round_of_aes() {
+        let mut c = Cpu::default();
+        c.v[0] = block("00112233445566778899aabbccddeeff");
+        c.v[1] = block("000102030405060708090a0b0c0d0e0f");
+        execute(&mut c, Crypto::Aese, 0, 1, 0);
+        assert_eq!(c.v[0], block("6353e08c0960e104cd70b751bacad0e7"));
+        execute(&mut c, Crypto::Aesmc, 0, 0, 0);
+        assert_eq!(c.v[0], block("5f72641557f5bc92f7be3b291db9f91a"));
+        execute(&mut c, Crypto::Aesimc, 0, 0, 0);
+        assert_eq!(c.v[0], block("6353e08c0960e104cd70b751bacad0e7"));
+        c.v[2] = 0;
+        execute(&mut c, Crypto::Aesd, 0, 2, 0);
+        assert_eq!(c.v[0], block("00102030405060708090a0b0c0d0e0f0"));
+    }
 }

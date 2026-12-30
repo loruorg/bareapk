@@ -19,16 +19,38 @@ fn plain(addr: u64) -> usize {
     (addr & 0x00ff_ffff_ffff_ffff) as usize
 }
 
+/// Some processors have no instruction for a load that is not aligned, and the compiler takes one for each byte. That is no
+/// atomic access, and a fault names the wrong byte. So the common case has its own path on these.
+const STRICT: bool = !cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
+
+/// # Safety
+/// A fault at the address must have somebody who handles it.
+#[inline(always)]
+unsafe fn read<T: Copy>(at: usize) -> T {
+    let p = at as *const T;
+    // SAFETY: guest memory is host memory. A bad address faults, and the fault goes to the guest.
+    unsafe { if STRICT && p.is_aligned() { p.read_volatile() } else { p.read_unaligned() } }
+}
+
+/// # Safety
+/// As for `read`.
+#[inline(always)]
+unsafe fn write<T: Copy>(at: usize, v: T) {
+    let p = at as *mut T;
+    // SAFETY: as in `read`.
+    unsafe { if STRICT && p.is_aligned() { p.write_volatile(v) } else { p.write_unaligned(v) } }
+}
+
 #[inline(always)]
 fn load(addr: u64, size: u8) -> u64 {
     let at = plain(addr);
-    // SAFETY: guest memory is host memory. A bad address faults, and the fault goes to the guest.
+    // SAFETY: a fault goes to the guest.
     unsafe {
         match size {
-            0 => (at as *const u8).read_volatile() as u64,
-            1 => (at as *const [u8; 2]).cast::<u16>().read_unaligned() as u64,
-            2 => (at as *const u32).read_unaligned() as u64,
-            _ => (at as *const u64).read_unaligned(),
+            0 => read::<u8>(at) as u64,
+            1 => read::<u16>(at) as u64,
+            2 => read::<u32>(at) as u64,
+            _ => read(at),
         }
     }
 }
@@ -39,10 +61,10 @@ fn store(addr: u64, size: u8, value: u64) {
     // SAFETY: as in `load`.
     unsafe {
         match size {
-            0 => (at as *mut u8).write_volatile(value as u8),
-            1 => (at as *mut u16).write_unaligned(value as u16),
-            2 => (at as *mut u32).write_unaligned(value as u32),
-            _ => (at as *mut u64).write_unaligned(value),
+            0 => write(at, value as u8),
+            1 => write(at, value as u16),
+            2 => write(at, value as u32),
+            _ => write(at, value),
         }
     }
 }
@@ -53,7 +75,7 @@ fn load_vector(addr: u64, size: u8) -> u128 {
         return load(addr, size) as u128;
     }
     // SAFETY: as in `load`.
-    unsafe { (plain(addr) as *const u128).read_unaligned() }
+    unsafe { read(plain(addr)) }
 }
 
 #[inline(always)]
@@ -62,7 +84,7 @@ fn store_vector(addr: u64, size: u8, value: u128) {
         return store(addr, size, value as u64);
     }
     // SAFETY: as in `load`.
-    unsafe { (plain(addr) as *mut u128).write_unaligned(value) }
+    unsafe { write(plain(addr), value) }
 }
 
 #[inline(always)]

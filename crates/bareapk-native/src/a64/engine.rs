@@ -105,6 +105,17 @@ pub struct Engine {
     known: Known,
 }
 
+/// A call of a function of the host, if the program is at one. It goes on behind the call.
+fn pass_gate(cpu: &mut Cpu, gates: &Range<u64>) -> Option<Stop> {
+    let inside = cpu.pc.wrapping_sub(gates.start);
+    // The second instruction of a gate goes back to the program. The interpreter comes to it when it has run the first.
+    if !gates.contains(&cpu.pc) || !inside.is_multiple_of(8) {
+        return None;
+    }
+    cpu.pc = cpu.x[30];
+    Some(Stop::Host((inside / 8) as u16))
+}
+
 /// Runs a part of the interpreter that may fault.
 fn guarded<T>(f: impl FnMut() -> T, start: T) -> Result<T, Fault> {
     let (mut f, mut out) = (f, start);
@@ -134,7 +145,11 @@ impl Engine {
             return self.run_translated(cpu, shared, budget, runnable);
         }
         let _ = runnable;
+        let gates = &shared.gates;
         let interpreter = &mut self.interpreter;
+        if let Some(stop) = pass_gate(cpu, gates) {
+            return Ok(stop);
+        }
         guarded(|| interpreter.run(cpu, &shared.changes, budget), Stop::Budget)
     }
 
@@ -155,10 +170,8 @@ impl Engine {
                 attention.store(0, Ordering::Relaxed);
                 return Ok(Stop::Attention);
             }
-            if shared.gates.contains(&cpu.pc) {
-                let number = (cpu.pc - shared.gates.start) / 8;
-                cpu.pc = cpu.x[30];
-                return Ok(Stop::Host(number as u16));
+            if let Some(stop) = pass_gate(cpu, &shared.gates) {
+                return Ok(stop);
             }
             let kind = host::kind(cpu);
             let code = &shared.code[kind];

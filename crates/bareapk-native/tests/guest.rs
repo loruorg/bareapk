@@ -45,7 +45,8 @@ fn a_crash_is_reported_and_ends_the_session() {
     let f = s.main.system_symbol("libc.so", "strlen").unwrap();
     let Err(Exit::Signal { number: 11, report }) = s.main.call(f, &[0x123]) else { panic!() };
     assert!(
-        report.contains("fault addr 0000000000000120") || report.contains("fault addr 0000000000000123"),
+        // It reads 16 bytes at 0x120, which some hosts do in parts.
+        report.contains("fault addr 000000000000012"),
         "{report}"
     );
     assert!(report.contains("/libc.so"), "{report}");
