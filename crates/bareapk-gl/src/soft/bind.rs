@@ -7,12 +7,13 @@ use parking_lot::{RwLockReadGuard, RwLockWriteGuard};
 
 use super::raster::pixel::Surface;
 use super::sample::{Pictures, Sight, View, answerer};
-use super::shader::Shader;
 use super::shader::code::{BUFFERS, FIRST_STORAGE, Lanes};
 use super::shader::frame::{Answer, Frame, Part};
+use super::shader::{Compile, Shader};
 use super::texture::{SoftTexture, own};
 use crate::device::driver::numbers;
-use crate::device::{Attachment, Buffer, Contents, Pages, Range, Rect, Resources, Target, Texture};
+use crate::device::store::Store;
+use crate::device::{Attachment, Buffer, Contents, Pages, Range, Rect, Resources, Target};
 use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK};
 
 /// A lock on a buffer or on a picture.
@@ -20,8 +21,8 @@ use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK};
 enum Lock<'a> {
     Read(RwLockReadGuard<'a, Contents>),
     Write(RwLockWriteGuard<'a, Contents>),
-    ReadPicture(RwLockReadGuard<'a, Pages>),
-    WritePicture(RwLockWriteGuard<'a, Pages>),
+    ReadPicture(RwLockReadGuard<'a, Store>),
+    WritePicture(RwLockWriteGuard<'a, Store>),
 }
 
 /// Everything that a draw uses, each thing locked once.
@@ -83,18 +84,14 @@ impl<'a> Locks<'a> {
     pub fn surface(&mut self, a: &'a Attachment) -> Option<Surface> {
         let texture = own(&a.texture)?;
         let (at, _) = self.picture(texture, true);
-        let level = texture.levels().get(a.level as usize)?;
-        if a.layer >= level.depth {
-            return None;
-        }
-        Some(Surface {
-            // SAFETY: the layer lies in the memory of the picture.
-            at: unsafe { at.add(level.start + level.layer * a.layer as usize) },
-            format: texture.description().format,
-            row: level.row,
-            pixel: texture.texel(),
-            base: a.base,
-        })
+        texture.surface(at, a.level, a.layer, a.base)
+    }
+
+    /// A layer that is only read.
+    pub fn source(&mut self, a: &'a Attachment) -> Option<Surface> {
+        let texture = own(&a.texture)?;
+        let (at, _) = self.picture(texture, false);
+        texture.surface(at, a.level, a.layer, a.base)
     }
 
     /// Bytes of an attribute.
@@ -225,7 +222,7 @@ impl<'a> Bound<'a> {
             pictures.samplers.push(sight);
         }
         // The back end without a compiler also goes without the special instructions, so tests see both ways.
-        let answer = answerer(shaders.iter().all(|s| s.is_compiled()));
+        let answer = answerer(!shaders.iter().any(|s| s.compile == Compile::Never));
         Self { parts, pictures, answer, _copies: copies, _pictures: extra }
     }
 
