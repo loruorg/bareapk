@@ -1,7 +1,7 @@
 //! Decoding to a wanted size, as `ImageDecoder.setTargetSize` and `setCrop` do.
 
 use super::{
-    DecodeOptions, FileFormat, Orientation, Picture, PictureError, PictureInfo, decode_partly, inspect,
+    DecodeOptions, FileFormat, Orientation, Picture, PictureError, PictureInfo, decode_alone, gain, inspect,
     sampled_size,
 };
 use crate::bitmap::{AlphaType, Bitmap, ImageInfo};
@@ -43,6 +43,35 @@ fn best_sample(info: &PictureInfo, wanted: (u32, u32)) -> (u32, (u32, u32)) {
     (sample, sampled_size(info, sample))
 }
 
+/// Scales a bitmap together with its gain map.
+pub fn resize(b: &Bitmap, width: u32, height: u32) -> Option<Bitmap> {
+    let scale = (width as f32 / b.width().max(1) as f32, height as f32 / b.height().max(1) as f32);
+    let sized = |b: &Bitmap, width, height| {
+        let m =
+            Matrix::scale(width as f32 / b.width().max(1) as f32, height as f32 / b.height().max(1) as f32);
+        redraw(b, &m, width, height)
+    };
+    let mut out = sized(b, width, height)?;
+    let size = |v: u32, scale: f32| ((v as f32 * scale).round() as u32).max(1);
+    out.gain = b
+        .gain
+        .as_ref()
+        .and_then(|g| g.with(|map| sized(map, size(map.width(), scale.0), size(map.height(), scale.1))));
+    Some(out)
+}
+
+/// Cuts a part out of a bitmap and out of its gain map.
+pub fn cut(b: &Bitmap, part: IRect) -> Option<Bitmap> {
+    let mut out = b.cropped(part)?;
+    out.gain = b.gain.as_ref().and_then(|g| {
+        g.with(|map| {
+            let (picture, own) = ((b.width(), b.height()), (map.width(), map.height()));
+            map.cropped(gain::part_of_map(&part, picture, own).intersect(&map.info().bounds()))
+        })
+    });
+    Some(out)
+}
+
 /// Draws a bitmap with a matrix into a new one of the same format.
 pub fn redraw(b: &Bitmap, m: &Matrix, width: u32, height: u32) -> Option<Bitmap> {
     let own = *b.info();
@@ -73,6 +102,22 @@ pub fn needs_scaling(info: &PictureInfo, width: u32, height: u32) -> bool {
 pub fn decode_to(bytes: &[u8], target: &Target, options: &DecodeOptions) -> Result<Picture, PictureError> {
     let info = inspect(bytes)?;
     let turn = Orientation::read(bytes);
+    let mut picture = decode_turned(bytes, &info, turn, target, options)?;
+    if info.format == FileFormat::Jpeg {
+        let size = if turn.swaps() { (info.height, info.width) } else { (info.width, info.height) };
+        picture.bitmap.gain = gain::decode_to(bytes, size, turn, target);
+    }
+    Ok(picture)
+}
+
+/// As [`decode_to`], but with a known orientation and without the gain map.
+pub(super) fn decode_turned(
+    bytes: &[u8],
+    info: &PictureInfo,
+    turn: Orientation,
+    target: &Target,
+    options: &DecodeOptions,
+) -> Result<Picture, PictureError> {
     let whole = IRect::new(0, 0, target.width as i32, target.height as i32);
     let part = target.crop.unwrap_or(whole);
     if part.is_empty() || !whole.contains(&part) {
@@ -80,8 +125,8 @@ pub fn decode_to(bytes: &[u8], target: &Target, options: &DecodeOptions) -> Resu
     }
     let swap = |(w, h): (u32, u32)| if turn.swaps() { (h, w) } else { (w, h) };
     let lying = swap((target.width, target.height));
-    let (sample, size) = best_sample(&info, lying);
-    let picture = decode_partly(bytes, &DecodeOptions { sample, region: None, ..options.clone() })?;
+    let (sample, size) = best_sample(info, lying);
+    let picture = decode_alone(bytes, info, &DecodeOptions { sample, region: None, ..options.clone() })?;
     if size == lying && turn.is_upright() && part == whole {
         return Ok(picture);
     }

@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use super::icc;
+use super::{gain, icc};
 use crate::bitmap::{AlphaType, Bitmap, ImageInfo};
 use crate::raster::PixelFormat;
 
@@ -33,10 +33,10 @@ pub fn encode(b: &Bitmap, format: EncodeFormat, out: &mut dyn Write) -> bool {
     let profile = (!i.space.is_srgb()).then(|| icc::write(&i.space));
     match format {
         EncodeFormat::Png => png(b, &straight, deep, profile, out).is_some(),
-        EncodeFormat::Jpeg(q) => {
-            let Some(b) = b.converted(straight) else { return false };
-            jpeg(&b, q, profile, out).is_some()
-        }
+        EncodeFormat::Jpeg(q) => match &b.gain {
+            Some(map) => gain::encode(b, map, |b, segments| jpeg_with(b, q, segments), out).is_some(),
+            None => jpeg_with(b, q, &[]).is_some_and(|file| out.write_all(&file).is_ok()),
+        },
         EncodeFormat::WebpLossless => webp_lossless(b, &straight, profile, out).is_some(),
         EncodeFormat::WebpLossy(q) => webp_lossy(b, &straight, q, profile, out).is_some(),
     }
@@ -214,19 +214,39 @@ fn png(b: &Bitmap, i: &ImageInfo, deep: bool, profile: Option<Vec<u8>>, out: &mu
     w.finish().ok()
 }
 
-fn jpeg(b: &Bitmap, quality: u8, profile: Option<Vec<u8>>, out: &mut dyn Write) -> Option<()> {
+/// Writes a JPEG file with more segments: their numbers and contents. Bitmaps with only alpha become gray.
+fn jpeg_with(b: &Bitmap, quality: u8, segments: &[(u8, Vec<u8>)]) -> Option<Vec<u8>> {
     let (w, h) = (u16::try_from(b.width()).ok()?, u16::try_from(b.height()).ok()?);
+    let mut out = Vec::new();
+    let mut e = jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100));
+    for (number, content) in segments {
+        e.add_app_segment(*number, content.clone()).ok()?;
+    }
+    let i = b.info();
+    if i.format == PixelFormat::Alpha8 {
+        let read = b.read();
+        let rows = read.bytes().chunks(b.stride()).take(b.height() as usize);
+        let gray: Vec<u8> = rows.flat_map(|row| &row[..usize::from(w)]).copied().collect();
+        e.encode(&gray, w, h, jpeg_encoder::ColorType::Luma).ok()?;
+        return Some(out);
+    }
+    let opaque = i.alpha == AlphaType::Opaque;
+    let straight = ImageInfo {
+        format: PixelFormat::Rgba8888,
+        alpha: if opaque { AlphaType::Opaque } else { AlphaType::Unpremultiplied },
+        ..*i
+    };
+    let b = b.converted(straight)?;
     // The file has no alpha. Transparent pixels show their colour on black, as in Android.
     let mut rgb = Vec::with_capacity(b.byte_count() / 4 * 3);
-    let opaque = b.info().alpha == AlphaType::Opaque;
     for p in b.read().bytes().as_chunks::<4>().0 {
         let a = if opaque { 255 } else { p[3] as u32 };
         rgb.extend([p[0], p[1], p[2]].map(|v| crate::raster::blit::mul255(v as u32, a) as u8));
     }
-    let mut e = jpeg_encoder::Encoder::new(out, quality.clamp(1, 100));
     e.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
-    if let Some(p) = profile {
-        e.add_icc_profile(&p).ok()?;
+    if !i.space.is_srgb() {
+        e.add_icc_profile(&icc::write(&i.space)).ok()?;
     }
-    e.encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb).ok()
+    e.encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb).ok()?;
+    Some(out)
 }

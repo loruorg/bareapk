@@ -8,6 +8,7 @@ use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathSink};
 use read_fonts::model::{Blob, Font as Model};
 use read_fonts::types::{GlyphId, Tag};
 
+use super::chars::CharMaps;
 use crate::geom::{Rect, pt};
 use crate::path::Path;
 
@@ -118,6 +119,7 @@ pub struct Face {
     whole_sizes: bool,
     metrics: Metrics,
     color: ColorKind,
+    maps: CharMaps,
 }
 
 impl std::fmt::Debug for Face {
@@ -163,6 +165,7 @@ impl Face {
             whole_sizes,
             metrics,
             color,
+            maps: CharMaps::check(&font),
         }))
     }
 
@@ -227,17 +230,17 @@ impl Face {
     }
 
     pub fn has_char(&self, c: u32) -> bool {
-        self.glyph(c) != 0
+        self.maps.letters && self.glyph(c) != 0
     }
 
     /// True when the font has a form of its own for a character with a variation selector.
     pub fn has_variant(&self, c: u32, selector: u32) -> bool {
-        self.model.charmap().map_unicode_variant(c, selector).is_some()
+        self.maps.variants && self.model.charmap().map_unicode_variant(c, selector).is_some()
     }
 
     /// True when the font knows variation selectors at all.
     pub fn has_variants(&self) -> bool {
-        self.model.charmap().has_unicode_variants()
+        self.maps.variants && self.model.charmap().has_unicode_variants()
     }
 
     /// The advance in units of the font.

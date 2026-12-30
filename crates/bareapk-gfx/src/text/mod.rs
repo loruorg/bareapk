@@ -2,6 +2,7 @@
 
 mod bidi;
 mod breaks;
+mod chars;
 mod color;
 mod cursor;
 mod family;
