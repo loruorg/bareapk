@@ -89,6 +89,12 @@ impl Props {
         (self.main.get(c) & 0x1f) as u8
     }
 
+    /// Names what the 32 characters around this one are like. Those of another block with the same name have the same
+    /// properties, each in its place.
+    pub fn block(&self, c: u32) -> [Option<u16>; 4] {
+        [&self.main, &self.more, &self.case, &self.bidi].map(|trie| trie.block(c))
+    }
+
     /// True if the category is one of the bits in `mask`.
     pub fn is_in(&self, c: u32, mask: u32) -> bool {
         1 << self.category(c) & mask != 0
