@@ -219,7 +219,26 @@ struct Outcome {
     problem: Option<String>,
 }
 
+/// Lets a program that ends with an access violation say where. Unix systems leave a file for a debugger, Windows nothing.
+#[cfg(windows)]
+fn report_faults() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
+    unsafe extern "system" fn report(info: *const EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: the system passes a record that lives as long as this call.
+        let record = unsafe { &*(*info).ExceptionRecord };
+        let place = record.ExceptionInformation[1];
+        eprintln!("fault {:#x} at {:?} for {place:#x}", record.ExceptionCode, record.ExceptionAddress);
+        eprintln!("{}", std::backtrace::Backtrace::force_capture());
+        // The program ends as it would without this function.
+        0
+    }
+    // SAFETY: the function stays as long as the program.
+    unsafe { SetUnhandledExceptionFilter(Some(report)) };
+}
+
 fn run_all(image: &Path, folder: &Path, names: &[String], mode: &Mode) -> Vec<Outcome> {
+    #[cfg(windows)]
+    report_faults();
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Outcome>> = Mutex::default();
     let work = || {
