@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use bareapk_control::{Display, Failure, FailureKind, Network, Orientation, SessionOptions, Theme};
 
-use crate::{App, AppPackage, Result};
+use crate::{App, AppPackage, Result, host};
 
 /// Where BareAPK keeps its platform folders and profiles, and which program runs the sessions.
 #[derive(Clone, Debug)]
@@ -216,6 +216,13 @@ impl AppBuilder {
         self
     }
 
+    /// Changes between light and dark together with the host. This needs a window.
+    #[must_use]
+    pub fn follow_theme(mut self, follow: bool) -> Self {
+        self.options.follow_theme = follow;
+        self
+    }
+
     /// Host folder that the app sees as `/sdcard/Computer`.
     #[must_use]
     pub fn shared_folder(mut self, folder: impl Into<PathBuf>) -> Self {
@@ -236,6 +243,8 @@ impl AppBuilder {
         let mut options = self.options.clone();
         options.image = self.runtime.image()?;
         options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
+        options.locale = options.locale.or_else(host::locale);
+        options.time_zone = options.time_zone.or_else(host::time_zone);
         options.profile = match &self.profile {
             Profile::Folder(folder) => folder.clone(),
             Profile::Named(name) => {

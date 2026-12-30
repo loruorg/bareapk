@@ -197,17 +197,21 @@ impl App {
         let (width, height) = self.saved.size.unwrap_or(usual);
         let size = LogicalSize::new(width, height);
         self.shared.screen.change(|v| v.scale = scale);
+        if let Some(theme) = events.system_theme().filter(|_| self.options.follow_theme) {
+            self.options.theme = theme_of(theme);
+        }
         self.start(size.to_physical(scale), monitor.as_ref());
 
         let theme = match self.options.theme {
-            Theme::Light => winit::window::Theme::Light,
-            Theme::Dark => winit::window::Theme::Dark,
+            _ if self.options.follow_theme => None,
+            Theme::Light => Some(winit::window::Theme::Light),
+            Theme::Dark => Some(winit::window::Theme::Dark),
         };
         let mut attributes = Window::default_attributes()
             .with_title(self.first_title())
             .with_inner_size(size)
             .with_min_inner_size(LogicalSize::new(120.0, 120.0))
-            .with_theme(Some(theme))
+            .with_theme(theme)
             .with_maximized(self.saved.maximized)
             .with_visible(false);
         if let Some((x, y)) = self.saved.place.filter(|at| is_on_a_monitor(events, *at)) {
@@ -490,6 +494,13 @@ impl App {
     }
 }
 
+fn theme_of(theme: winit::window::Theme) -> Theme {
+    match theme {
+        winit::window::Theme::Light => Theme::Light,
+        winit::window::Theme::Dark => Theme::Dark,
+    }
+}
+
 fn cursor(shape: PointerShape) -> CursorIcon {
     use {CursorIcon as C, PointerShape as P};
     match shape {
@@ -583,6 +594,9 @@ impl ApplicationHandler<Note> for App {
             WindowEvent::Occluded(hidden) => {
                 let minimized = self.window.as_ref().and_then(|w| w.is_minimized()).unwrap_or(false);
                 self.set_hidden(hidden && minimized);
+            }
+            WindowEvent::ThemeChanged(theme) if self.options.follow_theme => {
+                self.order(Request::SetTheme { theme: theme_of(theme) });
             }
             WindowEvent::DroppedFile(file) => self.dropped(file),
             WindowEvent::RedrawRequested => self.order(Request::Redraw),

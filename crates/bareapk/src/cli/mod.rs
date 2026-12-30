@@ -106,9 +106,12 @@ struct Run {
     /// Hold the device sideways.
     #[arg(long)]
     landscape: bool,
-    /// Use the dark theme.
-    #[arg(long)]
+    /// Use the dark theme. Without --dark and --light, a window has the theme of this computer.
+    #[arg(long, conflicts_with = "light")]
     dark: bool,
+    /// Use the light theme.
+    #[arg(long)]
+    light: bool,
     /// Language, for example de-DE.
     #[arg(long)]
     locale: Option<String>,
@@ -242,6 +245,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         .host_notifications(run.notifications)
         .orientation(if run.landscape { Orientation::Landscape } else { Orientation::Portrait })
         .theme(if run.dark { Theme::Dark } else { Theme::Light })
+        .follow_theme(!run.dark && !run.light)
         .network(match (run.offline, run.proxy) {
             (true, _) => Network::Off,
             (false, Some(url)) => Network::Proxy { url },

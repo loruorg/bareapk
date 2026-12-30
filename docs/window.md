@@ -15,6 +15,8 @@ window.
 
 With `--size 1080x2400` or `--density 420` the screen keeps that size and the window scales the picture.
 
+The app has the light or dark theme and the language of your system. `--dark`, `--light` and `--locale` choose another one.
+
 BareAPK keeps the place, the size and the zoom of the window for each profile.
 
 ## Mouse, trackpad and touch screen
