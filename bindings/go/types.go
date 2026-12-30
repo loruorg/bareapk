@@ -46,6 +46,8 @@ type Info struct {
 	Paused      bool   `json:"paused"`
 	ABI         string `json:"abi"`
 	APILevel    int    `json:"api_level"`
+	// ADB is the address for "adb connect", if the app was started with a port for it.
+	ADB string `json:"adb"`
 }
 
 // Stats is what an app uses.

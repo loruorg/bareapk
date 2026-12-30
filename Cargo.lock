@@ -365,6 +365,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "axum",
+ "bareapk-adb",
  "bareapk-apk",
  "bareapk-control",
  "bareapk-framework",
@@ -392,6 +393,22 @@ dependencies = [
  "ureq",
  "windows-sys 0.61.2",
  "winit",
+]
+
+[[package]]
+name = "bareapk-adb"
+version = "0.1.0"
+dependencies = [
+ "bareapk-control",
+ "bareapk-os",
+ "bareapk-shell",
+ "base64 0.22.1",
+ "directories",
+ "getrandom 0.4.4",
+ "parking_lot",
+ "rsa",
+ "sha1 0.11.0",
+ "tempfile",
 ]
 
 [[package]]
@@ -579,6 +596,7 @@ dependencies = [
  "parking_lot",
  "polling",
  "socket2",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 

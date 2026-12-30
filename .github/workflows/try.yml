@@ -13,6 +13,10 @@ on:
       command:
         description: Command for bash
         required: true
+      platform:
+        description: Get the Android platform files from Google first
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +35,13 @@ jobs:
         with:
           prefix-key: ci
           shared-key: try-${{ inputs.system }}
+      # The files stay on this machine, which GitHub deletes afterwards. Never put them into a cache or an artifact.
+      - if: inputs.platform
+        run: |
+          cargo build --profile quick -p bareapk
+          target/quick/bareapk --data "$RUNNER_TEMP/bareapk" setup --accept-license
+          echo "BAREAPK_IMAGE=$RUNNER_TEMP/bareapk/platforms/android-34" >> "$GITHUB_ENV"
+        shell: bash
       - run: bash -c "$COMMAND"
         shell: bash
         env:

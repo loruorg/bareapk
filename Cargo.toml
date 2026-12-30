@@ -22,6 +22,7 @@ bareapk-pdf = { path = "crates/bareapk-pdf", version = "0.1.0" }
 bareapk-media = { path = "crates/bareapk-media", version = "0.1.0" }
 bareapk-sql = { path = "crates/bareapk-sql", version = "0.1.0" }
 bareapk-shell = { path = "crates/bareapk-shell", version = "0.1.0" }
+bareapk-adb = { path = "crates/bareapk-adb", version = "0.1.0" }
 bareapk-os = { path = "crates/bareapk-os", version = "0.1.0" }
 bareapk-vm = { path = "crates/bareapk-vm", version = "0.1.0" }
 bareapk-jit = { path = "crates/bareapk-jit", version = "0.1.0" }
