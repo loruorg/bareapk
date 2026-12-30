@@ -1,0 +1,12 @@
+# Questions about pictures of Wikimedia.
+apk org.toolforge.como_682.apk
+sha256 32cee90986fc2a6dfcd37a5d54e00e580a3a823fd13fc0e46e12caf97e1d3d92
+
+> start
+> pixel {"at":"560 690 #3366cc","ms":20000}
+> picture home
+> tap_at {"x":970,"y":75}
+> wait {"ms":1000}
+> tap_at {"x":904,"y":1290}
+> pixel 540 2000 #202122
+> picture dark

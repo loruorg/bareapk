@@ -5,6 +5,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use super::Gpu;
+use super::exit::Held;
 use super::texture::next_number;
 use super::work::{Place, Work};
 use crate::device::Buffer;
@@ -13,7 +14,7 @@ use crate::device::Buffer;
 const SMALL: usize = 256 << 10;
 
 #[derive(Default)]
-pub struct Side(Mutex<Copies>);
+pub struct Side(Held<Mutex<Copies>>);
 
 #[derive(Default)]
 struct Copies {

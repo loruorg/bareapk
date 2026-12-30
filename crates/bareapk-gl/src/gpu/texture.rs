@@ -7,7 +7,8 @@ use std::sync::{Arc, Weak};
 use parking_lot::Mutex;
 
 use super::Gpu;
-use super::{exit, formats};
+use super::exit::{self, Held};
+use super::formats;
 use crate::device::{Channel, Description, Kind, OutOfMemory, Region, Texture};
 use crate::pixels::format::{Class, Format};
 
@@ -51,8 +52,8 @@ pub struct CardTexture {
     me: Weak<CardTexture>,
     pub gpu: Arc<Gpu>,
     pub description: Description,
-    pub texture: wgpu::Texture,
-    views: Mutex<HashMap<Look, View>>,
+    pub texture: Held<wgpu::Texture>,
+    views: Held<Mutex<HashMap<Look, View>>>,
     /// The batch of commands that has used it last.
     pub used: AtomicU64,
 }
@@ -97,12 +98,12 @@ impl CardTexture {
         if super::start::wait_for(scope.pop()).is_some() {
             return Err(OutOfMemory);
         }
-        let (views, used) = (Mutex::default(), AtomicU64::new(0));
+        let (views, used) = (Held::default(), AtomicU64::new(0));
         Ok(Arc::new_cyclic(|me| Self {
             me: me.clone(),
             gpu: gpu.clone(),
             description: d,
-            texture,
+            texture: Held::new(texture),
             views,
             used,
         }))
@@ -122,8 +123,15 @@ impl CardTexture {
             target: true,
             storage: false,
         };
-        let (views, used) = (Mutex::default(), AtomicU64::new(0));
-        Arc::new_cyclic(|me| Self { me: me.clone(), gpu: gpu.clone(), description, texture, views, used })
+        let (views, used) = (Held::default(), AtomicU64::new(0));
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            gpu: gpu.clone(),
+            description,
+            texture: Held::new(texture),
+            views,
+            used,
+        })
     }
 
     /// The picture as the interface has it.

@@ -157,6 +157,11 @@ public final class Steps extends Activity {
         Say.it("file " + new java.io.File(getDataDir(), "shared_prefs/numbers.xml").exists());
         Say.it("permission " + (checkSelfPermission("android.permission.INTERNET")
                 == PackageManager.PERMISSION_GRANTED));
+        try {
+            Say.it("serial " + android.os.Build.getSerial());
+        } catch (SecurityException e) {
+            Say.it(e.getMessage());
+        }
         shared();
     }
 

@@ -55,6 +55,10 @@ impl Stages {
         self.0 |= 1 << stage as u8;
     }
 
+    pub fn join(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
     pub fn has(self, stage: Stage) -> bool {
         self.0 >> stage as u8 & 1 != 0
     }
