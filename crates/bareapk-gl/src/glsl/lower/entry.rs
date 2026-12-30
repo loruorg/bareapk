@@ -50,9 +50,9 @@ pub(super) fn plain_location(location: u32) -> Binding {
 impl<'a> Builder<'a> {
     pub fn build(mut self) -> Lowered<Module> {
         let stage = match self.shader.stage {
+            Stage::Vertex => ShaderStage::Vertex,
             // The shader is a function over memory, as a compute shader is.
             _ if self.staged.is_some() => ShaderStage::Compute,
-            Stage::Vertex => ShaderStage::Vertex,
             Stage::Fragment => ShaderStage::Fragment,
             Stage::Compute => ShaderStage::Compute,
             other => return Err(format!("shaders of the stage {other:?} are not written")),
@@ -68,8 +68,11 @@ impl<'a> Builder<'a> {
             w.store(pointer, value);
         }
         w.statement(Statement::Call { function: main, arguments: Vec::new(), result: None });
-        if w.m.staged.is_none() {
-            w.outputs()?;
+        match (w.m.staged.is_some(), stage) {
+            (false, _) => w.outputs()?,
+            // Every vertex shader has to give a place, and nobody reads this one.
+            (true, ShaderStage::Vertex) => w.no_place()?,
+            _ => {}
         }
         let function = w.finish();
         let workgroup_size = if stage == ShaderStage::Compute { shader.local_size } else { [0; 3] };
@@ -288,6 +291,19 @@ impl Writer<'_, '_> {
             Stage::Fragment => self.colors(&mut out)?,
             _ => {}
         }
+        self.give(out)
+    }
+
+    /// Gives a place that means nothing.
+    fn no_place(&mut self) -> Lowered<()> {
+        let (mut out, four) = (Outputs::default(), Type::vector(Scalar::Float, 4));
+        let place = self.constant(&four, &[0; 4]);
+        self.add_output(&mut out, &four, place, Binding::BuiltIn(BuiltIn::Position { invariant: false }));
+        self.give(out)
+    }
+
+    /// Puts the outputs into a structure and ends the shader.
+    fn give(&mut self, mut out: Outputs) -> Lowered<()> {
         if out.values.is_empty() {
             return Ok(());
         }
