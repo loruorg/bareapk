@@ -1,7 +1,5 @@
 //! System services as Rust types: each method of an interface goes to a Rust function with typed arguments.
 
-use std::borrow::Cow;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::class::synth::{ClassSpec, Dispatch, Invocation};
