@@ -262,13 +262,15 @@ impl Context {
     /// Finds the level that `glTexSubImage...` changes, and checks the box.
     fn part_of_level(
         own: &Content,
+        kind: Kind,
         face: usize,
         level: i32,
         at: [i32; 3],
         size: [i32; 3],
     ) -> Gl<(Region, Internal)> {
         let level = positive(level)?;
-        if level > limits::TEXTURE_SIZE.ilog2() {
+        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { limits::TEXTURE_SIZE };
+        if level > most.ilog2() {
             return fail(gl::INVALID_VALUE);
         }
         let (at, size) = (
@@ -299,7 +301,7 @@ impl Context {
             return fail(gl::INVALID_ENUM);
         }
         check_words(o.format, o.ty, self.version)?;
-        let (region, i) = Self::part_of_level(&texture.content.lock(), face, level, place, size)?;
+        let (region, i) = Self::part_of_level(&texture.content.lock(), shape.kind, face, level, place, size)?;
         if matches!(i.format, Format::Compressed(_)) || !(fits(&i, o) || self.is_loose(&i, o)) {
             return fail(gl::INVALID_OPERATION);
         }
@@ -400,11 +402,17 @@ impl Context {
         if (shape.kind == Kind::D3 && flat) || texture.content.lock().immutable > 0 {
             return fail(gl::INVALID_OPERATION);
         }
-        if a.is_null(at) && self.buffers.unpack.object.is_none() && bytes != 0 {
+        let [width, height, depth] = size.map(|v| v as usize);
+        if positive(bytes)? as usize != format.1.size(width, height) * depth {
             return fail(gl::INVALID_VALUE);
         }
-        let data = self.blocks(a, at, format, shape.kind, size, bytes)?;
-        let new = Level { internal: format.0, size, samples: 1, data: Some(data) };
+        // Without texels the picture is there, and its colors have no meaning.
+        let data = if a.is_null(at) && self.buffers.unpack.object.is_none() {
+            None
+        } else {
+            Some(self.blocks(a, at, format, shape.kind, size, bytes)?)
+        };
+        let new = Level { internal: format.0, size, samples: 1, data };
         self.set_level(&texture, face, level, new);
         Ok(())
     }
@@ -425,7 +433,7 @@ impl Context {
         let format = self.compressed_format(format)?;
         let (region, i, whole) = {
             let own = texture.content.lock();
-            let (region, i) = Self::part_of_level(&own, face, level, place, size)?;
+            let (region, i) = Self::part_of_level(&own, texture.shape().kind, face, level, place, size)?;
             (region, i, own.level(face, region.level).map_or([0; 3], |l| l.size))
         };
         let [width, height, depth] = region.size.map(|v| v as usize);
@@ -625,7 +633,7 @@ impl Context {
         if texture.shape().external {
             return fail(gl::INVALID_ENUM);
         }
-        let (region, i) = Self::part_of_level(&texture.content.lock(), face, level, place, [w, h, 1])?;
+        let (region, i) = Self::part_of_level(&texture.content.lock(), texture.shape().kind, face, level, place, [w, h, 1])?;
         let source = self.read_picture()?;
         if source.internal.format.class() != i.format.class() || matches!(i.format, Format::Compressed(_)) {
             return fail(gl::INVALID_OPERATION);

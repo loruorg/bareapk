@@ -342,7 +342,11 @@ impl Context {
         if name == 0 {
             return self.attach_to(target, place, None);
         }
-        let texture = self.shared.textures.lock().get(name).ok_or(Stop::Error(gl::INVALID_OPERATION))?;
+        let unknown = if layer.is_none() { gl::INVALID_VALUE } else { gl::INVALID_OPERATION };
+        let texture = self.shared.textures.lock().get(name).ok_or(Stop::Error(unknown))?;
+        if texture.target() == gl::TEXTURE_BUFFER {
+            return fail(gl::INVALID_OPERATION);
+        }
         let kind = texture.shape().kind;
         let level = positive(level)?;
         let number = positive(layer.unwrap_or(0))?;

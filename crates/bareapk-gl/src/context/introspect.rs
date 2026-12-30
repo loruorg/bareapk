@@ -5,6 +5,7 @@ use super::{Context, ShaderOrProgram, fail};
 use crate::api::{Gl, Stop};
 use crate::gl;
 use crate::glsl::Stage;
+use crate::glsl::builtin::Variable as Known;
 use crate::glsl::link::{Block, Stages, Uniform};
 use crate::glsl::types::{Dim, Scalar, Shape, Type};
 
@@ -587,20 +588,22 @@ fn ports<'a>(
     let mut out = Vec::new();
     for v in own {
         let mut at = v.layout.location;
-        let mut add = |name: String, ty: &Type| {
-            spread_port(name, ty, (shader.stage, v.layout.patch), &mut at, &mut out)
+        let whole = matches!(v.known, Some(Known::TessLevelOuter | Known::TessLevelInner | Known::BoundingBox));
+        let mut add = |name: String, ty: &Type, own: Option<u32>| {
+            at = own.or(at);
+            spread_port(name, ty, (shader.stage, whole || v.layout.patch), &mut at, &mut out);
         };
         match (&v.block, v.ty.innermost().0) {
             // The program knows the members by the name of the block, and not by that of the variable.
             (Some(block), Type::Struct(s)) => {
                 let prefix = if v.name.is_empty() { String::new() } else { format!("{block}.") };
-                s.members.iter().for_each(|m| add(format!("{prefix}{}", m.name), &m.ty));
+                s.members.iter().for_each(|m| add(format!("{prefix}{}", m.name), &m.ty, m.location));
             }
             // The blocks behind `gl_in` and `gl_out`.
             (None, Type::Struct(s)) if v.known.is_some() => {
-                s.members.iter().for_each(|m| add(format!("{}.{}", s.name, m.name), &m.ty));
+                s.members.iter().for_each(|m| add(format!("{}.{}", s.name, m.name), &m.ty, None));
             }
-            _ => add(v.name.to_string(), &v.ty),
+            _ => add(v.name.to_string(), &v.ty, None),
         }
     }
     out

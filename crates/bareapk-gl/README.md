@@ -26,6 +26,7 @@ What does not work yet:
 - Images whose format differs from that of their texture (`glBindImageTexture` with another format of the same size).
 - Colors of a border other than black, white and nothing, on the card. The processor has all of them.
 - `textureLod` and `textureGrad` with a level above 0 on textures that compare depth.
+- Arrays of textures with several samples (`sampler2DMSArray`), on the card.
 - A framebuffer whose pictures have different sizes.
 - `eglPresentationTimeANDROID` has no effect. Pictures are shown as soon as they are done.
 - On some cards a line of width 1 covers more pixels than OpenGL ES says.

@@ -48,6 +48,8 @@ pub struct Options {
     pub each_sample: bool,
     /// The near end of the depth has a larger number than the far end.
     pub reversed: bool,
+    /// The card has no word for tests before the shader, so it decides itself.
+    pub no_early_tests: bool,
     /// The vertices are done already, and the shader gives them away as they are.
     pub passed: bool,
 }

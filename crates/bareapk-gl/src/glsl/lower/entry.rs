@@ -82,7 +82,8 @@ impl<'a> Builder<'a> {
         self.module.entry_points.push(EntryPoint {
             name: "main".into(),
             stage,
-            early_depth_test: shader.early_tests.then_some(naga::EarlyDepthTest::Force),
+            early_depth_test: (shader.early_tests && !self.options.no_early_tests)
+                .then_some(naga::EarlyDepthTest::Force),
             workgroup_size,
             workgroup_size_overrides: None,
             function,

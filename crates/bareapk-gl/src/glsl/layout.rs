@@ -101,7 +101,7 @@ mod tests {
             float(1),
         ];
         let member =
-            |ty| Member { name: "m".into(), ty, row_major: false, offset: None, precision: Precision::None };
+            |ty| Member { name: "m".into(), ty, row_major: false, offset: None, location: None, precision: Precision::None };
         let s = Struct { name: "S".into(), members: types.into_iter().map(member).collect(), id: 0 };
         let (offsets, whole) = Rules::Std140.offsets(&s, false);
         assert_eq!(offsets, [0, 8, 16, 28, 32, 80, 112, 160]);

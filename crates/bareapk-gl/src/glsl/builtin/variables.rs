@@ -58,6 +58,7 @@ fn block(name: &str, members: &[(&str, Type)]) -> Type {
         ty: ty.clone(),
         row_major: false,
         offset: None,
+        location: None,
         precision: Precision::None,
     });
     Type::Struct(Arc::new(Struct { name: name.into(), members: members.collect(), id: OWN }))

@@ -267,7 +267,8 @@ impl Parser {
                 }
                 let row_major = q.row_major.unwrap_or(row_major);
                 let precision = self.precision_of(&ty, q.precision).unwrap_or_default();
-                out.push(Member { name, ty, row_major, offset: q.layout.offset, precision });
+                let Layout { offset, location, .. } = q.layout;
+                out.push(Member { name, ty, row_major, offset, location, precision });
                 if !self.take(",") {
                     break;
                 }

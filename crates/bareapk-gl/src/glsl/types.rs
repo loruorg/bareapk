@@ -86,6 +86,8 @@ pub struct Member {
     pub row_major: bool,
     /// From `layout(offset = N)`.
     pub offset: Option<u32>,
+    /// From `layout(location = N)`, for members of blocks between two shaders.
+    pub location: Option<u32>,
     pub precision: Precision,
 }
 

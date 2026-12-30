@@ -146,6 +146,13 @@ pub(super) fn link(linked: &mut Linked) -> Result<(), String> {
     for shader in &linked.shaders {
         collect(shader, &mut wholes)?;
     }
+    // A shader that only names a uniform can still say its location.
+    for whole in wholes.iter_mut().filter(|w| w.variable.layout.location.is_none()) {
+        let mut all = linked.shaders.iter().flat_map(|s| &s.variables);
+        let same = |v: &&Variable| v.storage == Storage::Uniform && v.block.is_none();
+        let found = all.find(|v| same(v) && v.name == whole.variable.name && v.layout.location.is_some());
+        whole.variable.layout.location = found.and_then(|v| v.layout.location);
+    }
     let mut taken = vec![];
     // Locations that the text gives come first.
     wholes.sort_by_key(|w| w.variable.layout.location.is_none());

@@ -57,6 +57,7 @@ pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
     // The first variable for each block, the number that it got, and its kind.
     let mut known: Vec<(Variable, u32)> = Vec::new();
     for shader in linked.shaders.clone() {
+        let mut counts = [0, 0];
         for (id, v) in shader.variables.iter().enumerate() {
             // Only a packed block can be left out when nobody reads it.
             let stays = v.used || v.layout.packing != Packing::Packed;
@@ -64,6 +65,7 @@ pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
             if !matches!(v.storage, Storage::Uniform | Storage::Buffer) || v.known.is_some() {
                 continue;
             }
+            counts[usize::from(v.storage == Storage::Buffer)] += v.ty.innermost().1 as usize;
             let mut stages = Stages::default();
             if v.used {
                 stages.add(shader.stage);
@@ -93,10 +95,7 @@ pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
             };
             linked.places.insert((shader.stage, id as u32), Place::Block(first));
         }
-    }
-    for stage in Stage::ALL {
-        let count = |list: &[Block]| list.iter().filter(|b| b.stages.has(stage)).count();
-        if count(&linked.blocks) > limits::UNIFORM_BLOCKS || count(&linked.storage) > limits::STORAGE_BLOCKS {
+        if counts[0] > limits::UNIFORM_BLOCKS || counts[1] > limits::STORAGE_BLOCKS {
             return Err("a shader uses too many blocks".into());
         }
     }
