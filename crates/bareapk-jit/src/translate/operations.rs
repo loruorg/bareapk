@@ -60,6 +60,7 @@ impl Translator<'_> {
                 self.b.ins().load(I32, fixed, at, layout::CLASS_OBJECT)
             }
             Op::CharAt => return self.char_at(n, method, a, args[1], call),
+            Op::AppendChar => return self.append_char(n, method, a, args[1], call),
             Op::IdentityHash => {
                 // The same as `Env::identity_hash`, which gives 0 for null too.
                 let place = ins.ushr_imm_s(a, 3);
@@ -118,6 +119,57 @@ impl Translator<'_> {
             Op::GetAndAdd(_) => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Add, at, values[0])),
             _ => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Xchg, at, values[0])),
         }
+    }
+
+    /// Adds a character to a builder that has one byte for each, if there is room. The native method does all else.
+    fn append_char(
+        &mut self,
+        n: usize,
+        method: &'static Method,
+        builder: Value,
+        character: Value,
+        call: &Call,
+    ) -> Option<Value> {
+        let [value, coder, count] = self.vm.builder_offsets();
+        let at = self.heap(builder);
+        let [of_value, of_coder, of_count] = [value, coder, count].map(|f| self.flags(region::FIELD + f));
+        let (small, room, slow, next) =
+            (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(slow);
+        let result = self.b.append_block_param(next, I32);
+        let array = self.b.ins().load(I32, of_value, at, value as i32);
+        let is_wide = self.b.ins().uload8(I32, of_coder, at, coder as i32);
+        let length = self.b.ins().load(I32, of_count, at, count as i32);
+        // The upper half of a wide character counts like the mark of a wide builder.
+        let high = self.b.ins().ushr_imm_s(character, 8);
+        let high = self.b.ins().bor(high, is_wide);
+        let is_there = self.b.ins().icmp_imm_s(IntCC::NotEqual, array, 0);
+        let fits = self.b.ins().icmp_imm_s(IntCC::Equal, high, 0);
+        let fits = self.b.ins().band(fits, is_there);
+        self.b.ins().brif(fits, small, &[], slow, &[]);
+        self.b.switch_to_block(small);
+        self.b.seal_block(small);
+        let data = self.heap(array);
+        let lengths = self.flags(region::LENGTH);
+        let most = self.b.ins().load(I32, lengths, data, layout::ARRAY_LENGTH as i32);
+        let has_room = self.b.ins().icmp(IntCC::UnsignedLessThan, length, most);
+        self.b.ins().brif(has_room, room, &[], slow, &[]);
+        self.b.switch_to_block(room);
+        self.b.seal_block(room);
+        self.b.seal_block(slow);
+        let index = self.b.ins().uextend(I64, length);
+        let place = self.b.ins().iadd(data, index);
+        let bytes = self.flags(region::ELEMENTS);
+        self.b.ins().istore8(bytes, character, place, layout::array_data(0) as i32);
+        let more = self.b.ins().iadd_imm_s(length, 1);
+        self.b.ins().store(of_count, more, at, count as i32);
+        self.b.ins().jump(next, &[builder.into()]);
+        self.b.switch_to_block(slow);
+        let made = self.call_native(n, method, call, &[builder, character])?;
+        self.b.ins().jump(next, &[made.into()]);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        Some(result)
     }
 
     /// One character of a string, which has 8 or 16 bits for each.

@@ -20,6 +20,8 @@ pub enum Op {
     TrailingZeros,
     ReverseBytes,
     CharAt,
+    /// Adds one character to a string builder.
+    AppendChar,
     GetClass,
     /// `Thread.currentThread`.
     CurrentThread,
@@ -94,7 +96,7 @@ impl Op {
         }
         let name = full.strip_prefix(b"Ljava/lang/")?;
         // Only these classes have such methods, so the names of most methods need no look.
-        if !matches!(name, b"Math;" | b"StrictMath;" | b"Float;" | b"Double;" | b"Integer;" | b"Long;" | b"String;" | b"Object;" | b"System;" | b"Thread;" | b"ref/Reference;")
+        if !matches!(name, b"Math;" | b"StrictMath;" | b"Float;" | b"Double;" | b"Integer;" | b"Long;" | b"String;" | b"Object;" | b"System;" | b"Thread;" | b"ref/Reference;" | b"AbstractStringBuilder;")
             || !class.is_from_platform()
         {
             return None;
@@ -113,6 +115,7 @@ impl Op {
             (b"Integer;" | b"Long;", "numberOfTrailingZeros", _) => Op::TrailingZeros,
             (b"Integer;" | b"Long;", "reverseBytes", _) => Op::ReverseBytes,
             (b"String;", "charAt", "(I)C") => Op::CharAt,
+            (b"AbstractStringBuilder;", "append", "(C)Ljava/lang/AbstractStringBuilder;") => Op::AppendChar,
             (b"Object;", "getClass", "()Ljava/lang/Class;") => Op::GetClass,
             (b"Object;" | b"System;", "identityHashCode", _) => Op::IdentityHash,
             (b"Thread;", "currentThread", _) => Op::CurrentThread,
@@ -123,6 +126,6 @@ impl Op {
 
     /// True if the operation never calls anything on its normal way.
     pub fn is_quiet(self) -> bool {
-        self != Op::CharAt
+        !matches!(self, Op::CharAt | Op::AppendChar)
     }
 }

@@ -370,6 +370,12 @@ impl Vm {
         self.known().referent
     }
 
+    /// Where a `java.lang.AbstractStringBuilder` has its array of bytes, the kind of its characters, and their number.
+    pub fn builder_offsets(&self) -> [u32; 3] {
+        let known = self.known();
+        [known.builder_value, known.builder_coder, known.builder_count]
+    }
+
     /// The number of `java.lang.Object`.
     pub fn object_class(&self) -> u32 {
         self.known().object.id
