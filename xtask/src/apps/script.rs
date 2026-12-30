@@ -37,6 +37,8 @@ pub enum Content {
 pub struct Page {
     pub method: String,
     pub is_secure: bool,
+    /// A WebSocket, which sends each line of the content as a message.
+    pub is_socket: bool,
     pub host: String,
     /// With the question, when the page answers only this one.
     pub path: String,
@@ -54,15 +56,13 @@ impl Page {
         let is_method = |w: &&str| w.bytes().all(|b| b.is_ascii_uppercase());
         let method = words.next_if(is_method).unwrap_or("GET").to_owned();
         let address = words.next()?;
-        let (is_secure, rest) = match address.split_once("://") {
-            Some((scheme, rest)) => (scheme == "https", rest),
-            None => (false, address),
-        };
+        let (scheme, rest) = address.split_once("://").unwrap_or(("http", address));
         let at = rest.find('/')?;
         let host = if at == 0 { HOST } else { &rest[..at] };
         Some(Self {
             method,
-            is_secure,
+            is_secure: matches!(scheme, "https" | "wss"),
+            is_socket: matches!(scheme, "ws" | "wss"),
             host: host.to_owned(),
             path: rest[at..].to_owned(),
             mime_type: words.next().unwrap_or("text/plain").to_owned(),
