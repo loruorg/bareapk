@@ -12,7 +12,7 @@ use crate::api::{Gl, Stop};
 use crate::device::{self, Attachment, Description, Kind, Target};
 use crate::gl;
 use crate::limits;
-use crate::pixels::format::{self, Base, Class, Internal};
+use crate::pixels::format::{self, Base, Class, Format, Internal};
 
 #[derive(Default)]
 pub struct Renderbuffer(pub Mutex<Option<Stored>>);
@@ -460,7 +460,24 @@ impl Context {
         let (width, height, samples, _) = match size {
             Some(size) => size,
             None if self.version >= 31 && own.defaults[0] > 0 && own.defaults[1] > 0 => {
-                (own.defaults[0], own.defaults[1], own.defaults[3].max(1), 1)
+                let [width, height, _, samples, _] = own.defaults;
+                let samples = if samples > 1 { limits::SAMPLES as u32 } else { 1 };
+                // The cards want a picture, so there is one that nobody can read.
+                let description = Description {
+                    kind: Kind::D2,
+                    format: Format::R8,
+                    width,
+                    height,
+                    depth: 1,
+                    levels: 1,
+                    samples,
+                    target: true,
+                    storage: false,
+                };
+                let made = self.device.texture(description).map_err(|_| gl::FRAMEBUFFER_UNSUPPORTED)?;
+                let picture = Attachment { texture: made, level: 0, layer: 0, layers: 1, base: Base::Red };
+                target.colors[0] = Some(picture);
+                (width, height, samples, 1)
             }
             None => return Err(gl::FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT),
         };

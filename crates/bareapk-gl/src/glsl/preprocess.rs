@@ -7,7 +7,7 @@ use super::token::{self, Kind, Token};
 use super::{Failure, Stage};
 
 /// Extensions that a shader can ask for.
-pub const EXTENSIONS: [&str; 22] = [
+pub const EXTENSIONS: [&str; 31] = [
     "GL_OES_standard_derivatives",
     "GL_OES_EGL_image_external",
     "GL_OES_EGL_image_external_essl3",
@@ -30,6 +30,15 @@ pub const EXTENSIONS: [&str; 22] = [
     "GL_EXT_gpu_shader5",
     "GL_EXT_separate_shader_objects",
     "GL_EXT_shader_non_constant_global_initializers",
+    "GL_ANDROID_extension_pack_es31a",
+    "GL_EXT_geometry_shader",
+    "GL_EXT_geometry_point_size",
+    "GL_EXT_tessellation_shader",
+    "GL_EXT_tessellation_point_size",
+    "GL_OES_geometry_shader",
+    "GL_OES_geometry_point_size",
+    "GL_OES_tessellation_shader",
+    "GL_OES_tessellation_point_size",
 ];
 
 #[derive(Clone)]
