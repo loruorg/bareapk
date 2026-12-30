@@ -6,6 +6,7 @@ mod thread;
 mod window;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
 use bareapk_gfx::canvas::{Node, Painter, Renderer, Surface};
@@ -26,6 +27,13 @@ struct WindowPeer(Arc<Window>);
 /// The Rust side of a `HardwareRendererObserver`.
 struct ObserverPeer(Arc<Observer>);
 
+/// What holds for all windows of an app.
+#[derive(Default)]
+struct Settings {
+    /// `HardwareRenderer.setDrawingEnabled` was called with false.
+    paused: AtomicBool,
+}
+
 type W = Peer<WindowPeer>;
 type N = Peer<NodePeer>;
 const CLASS: &str = "android/graphics/HardwareRenderer";
@@ -37,6 +45,9 @@ fn draw_frame(env: &Env, w: W, info: Ref, count: i32) -> Result<i32, Thrown> {
     let numbers = env.array_range::<i64>(info, 0, count)?.to_vec();
     let nanos = numbers.get(VSYNC).copied().filter(|n| *n > 0);
     let nanos = nanos.unwrap_or_else(|| env.vm().os().monotonic_nanos());
+    if env.vm().extension::<Settings>().paused.load(Ordering::Relaxed) {
+        return Ok(window::DROPPED);
+    }
     Ok(w.0.frame(env, nanos, Times::new(env, &numbers)))
 }
 
@@ -187,7 +198,12 @@ fn register_window(reg: &mut Registry) {
             },
         )
         .method("nLoadSystemProperties", "(J)Z", |_: &Env, _: W| false)
-        .method("nIsDrawingEnabled", "()Z", |_: &Env| true)
+        .method("nIsDrawingEnabled", "()Z", |env: &Env| {
+            !env.vm().extension::<Settings>().paused.load(Ordering::Relaxed)
+        })
+        .method("nSetDrawingEnabled", "(Z)V", |env: &Env, on: bool| {
+            env.vm().extension::<Settings>().paused.store(!on, Ordering::Relaxed);
+        })
         .method("isWebViewOverlaysEnabled", "()Z", |_: &Env| false)
         .method("nGetRenderThreadTid", "(J)I", |env: &Env, _: W| env.vm().os().gettid())
         .method("nCreateHardwareBitmap", "(JII)Landroid/graphics/Bitmap;", hardware_bitmap)
@@ -281,7 +297,6 @@ pub(super) fn register(reg: &mut Registry) {
             ("nSetIsolatedProcess", "(Z)V"),
             ("nSetContextPriority", "(I)V"),
             ("nSetDisplayDensityDpi", "(I)V"),
-            ("nSetDrawingEnabled", "(Z)V"),
             ("nSetRtAnimationsEnabled", "(Z)V"),
             ("nSetProcessStatsBuffer", "(I)V"),
             ("nRotateProcessStatsBuffer", "()V"),

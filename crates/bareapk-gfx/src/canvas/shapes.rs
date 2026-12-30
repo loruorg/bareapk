@@ -3,12 +3,12 @@
 use std::sync::Arc;
 
 use super::paint::{Blender, Paint, Style};
-use super::painter::Painter;
+use super::painter::{Painter, Quality};
 use crate::bitmap::{Bitmap, ImageInfo};
 use crate::color::{Color, ColorSpace, Xform};
 use crate::filter::image::Placed;
 use crate::filter::shadow::{self, Falloff};
-use crate::filter::{Light, blur, mask};
+use crate::filter::{Light, mask};
 use crate::geom::{IRect, Matrix, Point, RRect, Rect, ScaleToFit, pt};
 use crate::path::{Cap, FillType, Path, Stroke};
 use crate::raster::BlendMode;
@@ -68,6 +68,9 @@ impl Vertices {
         })
     }
 }
+
+/// A thin line between two rows without smooth edges belongs to the later one. This moves it that way.
+const LATER: f32 = 1.0 / 512.0;
 
 impl Painter {
     pub fn draw_rect(&mut self, r: &Rect, p: &Paint) {
@@ -146,13 +149,17 @@ impl Painter {
             }
             PointMode::Points => {
                 let mut path = Path::new();
-                let mut half = p.stroke.width * 0.5;
+                let (mut half, mut later) = (p.stroke.width * 0.5, 0.0);
                 if half <= 0.0 {
                     let m = *self.matrix();
                     let k = m.max_scale(points.first().copied().unwrap_or_default());
                     half = if k > 0.0 { 0.5 / k } else { 0.5 };
+                    if !p.anti_alias {
+                        later = 2.0 * half * LATER;
+                    }
                 }
                 for q in points {
+                    let q = pt(q.x + later, q.y + later);
                     let r = Rect::new(q.x - half, q.y - half, q.x + half, q.y + half);
                     if p.stroke.cap == Cap::Round {
                         path.add_oval(r, Default::default());
@@ -193,7 +200,7 @@ impl Painter {
             let reach = if p.style == Style::Fill { 0.0 } else { p.stroke.reach() };
             let mut r = self.matrix().map_rect(&path.bounds().outset(reach, reach)).outset(1.0, 1.0);
             if let Some(f) = &p.mask_filter {
-                let pad = blur::reach(f.device_sigma(self.matrix())) as f32;
+                let pad = self.way().reach(f.device_sigma(self.matrix())) as f32;
                 r = r.outset(pad, pad);
             }
             if path.is_finite() && r.is_finite() && !r.round_out().intersects(&self.device_clip()) {
@@ -236,7 +243,11 @@ impl Painter {
             }
             // A hairline has the width of a pixel whatever the matrix is.
             let thin = Stroke { width: 1.0, ..p.stroke };
-            return Some((thin.outline(&path.transformed(&m), 1.0), Matrix::IDENTITY));
+            let mut out = thin.outline(&path.transformed(&m), 1.0);
+            if !p.anti_alias {
+                out.offset(LATER, LATER);
+            }
+            return Some((out, Matrix::IDENTITY));
         } else {
             p.stroke.outline(path, scale)
         };
@@ -267,16 +278,20 @@ impl Painter {
         (out, !hair)
     }
 
+    fn way(&self) -> mask::Way {
+        if self.quality == Quality::Exact { mask::Way::Boxes } else { mask::Way::Smooth }
+    }
+
     fn fill_filtered(&mut self, shape: &Path, m: &Matrix, f: &mask::MaskFilter, p: &Paint) {
         let sigma = f.device_sigma(self.matrix());
         let clip = self.device_clip();
-        let pad = blur::reach(sigma) as i32;
+        let pad = self.way().reach(sigma) as i32;
         // Pixels outside of the clip shine into it.
         let shape = Shape::new(shape, m, clip.outset(pad, pad), p.anti_alias);
         if shape.is_empty() {
             return;
         }
-        let out = mask::apply(f, sigma, &cover(&shape), shape.bounds, self.pool);
+        let out = mask::apply(f, sigma, &cover(&shape), shape.bounds, (self.way(), self.pool));
         self.fill_mask(out, p);
     }
 
@@ -409,12 +424,21 @@ impl Painter {
         let mut p = p.clone();
         // Cells with common edges must not mix with what is below.
         p.anti_alias = false;
+        // And one cell never shows colours of the next one.
+        let own = |src: &Rect| if p.filter_bitmap { b.cropped(src.round_out()) } else { None };
         for y in ys.windows(2) {
             for x in xs.windows(2) {
                 let src = Rect::new(x[0].0, y[0].0, x[1].0, y[1].0);
                 let dst = Rect::new(x[0].1, y[0].1, x[1].1, y[1].1);
-                if !src.is_empty() && !dst.is_empty() {
-                    self.draw_bitmap_rect(b, &src, &dst, &p);
+                if src.is_empty() || dst.is_empty() {
+                    continue;
+                }
+                match own(&src) {
+                    Some(cell) => {
+                        let whole = cell.info().bounds().to_rect();
+                        self.draw_bitmap_rect(&cell, &whole, &dst, &p);
+                    }
+                    None => self.draw_bitmap_rect(b, &src, &dst, &p),
                 }
             }
         }

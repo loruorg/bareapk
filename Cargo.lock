@@ -202,7 +202,10 @@ name = "bareapk"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bareapk-apk",
  "bareapk-control",
+ "bareapk-framework",
+ "bareapk-image",
  "base64 0.22.1",
  "clap",
  "directories",

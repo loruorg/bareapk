@@ -19,6 +19,10 @@ fn png_reader(bytes: &[u8]) -> Result<png::Reader<Cursor<&[u8]>>, PictureError> 
     // Wrong check sums are common in files that other programs show.
     d.ignore_checksums(true);
     d.set_transformations(png::Transformations::EXPAND);
+    let gray = |i: &png::Info<'_>| i.color_type == png::ColorType::Grayscale;
+    if d.read_header_info().is_ok_and(gray) {
+        d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    }
     d.read_info().map_err(|e| broken(FileFormat::Png, e))
 }
 
@@ -76,10 +80,8 @@ pub(super) fn png_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         width: i.width,
         height: i.height,
         has_alpha,
-        deep: i.bit_depth == png::BitDepth::Sixteen,
-        gray: i.color_type == png::ColorType::Grayscale
-            && !has_alpha
-            && i.bit_depth != png::BitDepth::Sixteen,
+        deep: i.bit_depth == png::BitDepth::Sixteen && i.color_type != png::ColorType::Grayscale,
+        gray: i.color_type == png::ColorType::Grayscale && !has_alpha,
         space: png_space(i),
         animated: false,
     })
@@ -96,19 +98,11 @@ pub(super) fn png(bytes: &[u8]) -> Result<Raw, PictureError> {
     buffer.resize(size, 0);
     let (color, depth) = r.output_color_type();
     // Files that end too early show the rows that are there.
-    let mut rows = 0;
-    match r.next_frame(&mut buffer) {
-        Ok(_) => rows = height,
-        Err(e) => {
-            if buffer.iter().any(|b| *b != 0) {
-                rows = 1;
-            }
-            if rows == 0 {
-                return Err(broken(FileFormat::Png, e));
-            }
-        }
+    if let Err(e) = r.next_frame(&mut buffer)
+        && buffer.iter().all(|b| *b == 0)
+    {
+        return Err(broken(FileFormat::Png, e));
     }
-    let _ = rows;
     let has_alpha = matches!(color, png::ColorType::Rgba | png::ColorType::GrayscaleAlpha);
     let pixels = if depth == png::BitDepth::Sixteen {
         let words: Vec<u16> = buffer.as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes(*b)).collect();

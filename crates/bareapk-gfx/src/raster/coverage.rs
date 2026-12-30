@@ -253,8 +253,12 @@ fn cover(sum: f32, even_odd: bool) -> f32 {
     }
 }
 
+/// Added before a coverage is cut to a whole number. Less than a half, so that pixels which are covered by exactly one half
+/// all get the same number, whatever the last bits of the sum are.
+const ROUND: f32 = 0.49;
+
 fn level(sum: f32, even_odd: bool, inverse: bool) -> u8 {
-    let c = (cover(sum, even_odd) * 255.0 + 0.5) as u8;
+    let c = (cover(sum, even_odd) * 255.0 + ROUND) as u8;
     if inverse { 255 - c } else { c }
 }
 
@@ -275,11 +279,11 @@ kernels! {
             let mut wide = [0i32; BLOCK];
             if even_odd {
                 for i in 0..BLOCK {
-                    wide[i] = small_to_int(cover(run[i], true) * 255.0 + 0.5);
+                    wide[i] = small_to_int(cover(run[i], true) * 255.0 + ROUND);
                 }
             } else {
                 for i in 0..BLOCK {
-                    wide[i] = small_to_int(run[i].abs().min(1.0) * 255.0 + 0.5);
+                    wide[i] = small_to_int(run[i].abs().min(1.0) * 255.0 + ROUND);
                 }
             }
             for i in 0..BLOCK {
@@ -320,9 +324,9 @@ mod tests {
     fn a_rectangle_has_exact_edges() {
         let p = Path::from_rect(Rect::new(2.25, 1.5, 6.5, 3.0));
         let c = cover_all(&p, 10, 5, true, 5);
-        let q = |v: f32| (v * 255.0 + 0.5) as u8;
-        assert_eq!(c[10..20], [0, 0, q(0.375), 128, 128, 128, q(0.25), 0, 0, 0]);
-        assert_eq!(c[20..30], [0, 0, q(0.75), 255, 255, 255, 128, 0, 0, 0]);
+        let q = |v: f32| (v * 255.0 + ROUND) as u8;
+        assert_eq!(c[10..20], [0, 0, q(0.375), 127, 127, 127, q(0.25), 0, 0, 0]);
+        assert_eq!(c[20..30], [0, 0, q(0.75), 255, 255, 255, 127, 0, 0, 0]);
         assert!(c[30..].iter().all(|v| *v == 0));
     }
 
@@ -360,7 +364,7 @@ mod tests {
         let p = Path::from_rect(Rect::new(-1e7, -50.0, 1e7, 5.5));
         let c = cover_all(&p, 40, 8, true, 8);
         assert!(c[..40 * 5].iter().all(|v| *v == 255));
-        assert!(c[40 * 5..40 * 6].iter().all(|v| *v == 128));
+        assert!(c[40 * 5..40 * 6].iter().all(|v| *v == 127));
         assert!(c[40 * 6..].iter().all(|v| *v == 0));
     }
 

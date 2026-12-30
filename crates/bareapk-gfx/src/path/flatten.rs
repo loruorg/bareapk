@@ -54,15 +54,6 @@ pub(crate) fn segment(s: &Segment, tolerance: f32, mut f: impl FnMut(Point)) {
     }
 }
 
-/// One contour as a list of points without repeats.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Polyline {
-    pub points: Vec<Point>,
-    pub closed: bool,
-    /// For each point: true when it lies inside of a curve, where the direction changes smoothly.
-    pub smooth: Vec<bool>,
-}
-
 impl Path {
     /// Calls `f` for each line of the filled shape in device space. Open contours are closed.
     pub(crate) fn device_lines(&self, m: &Matrix, tolerance: f32, mut f: impl FnMut(Point, Point)) {

@@ -60,6 +60,9 @@ pub(crate) fn reach(sigma: f32) -> usize {
     if sigma > 0.0 { (sigma * 3.0).ceil() as usize } else { 0 }
 }
 
+/// Below this every weight is computed.
+pub(crate) const SMALL: f32 = 2.0;
+
 /// Above this the picture is made smaller first. The result is the same to the eye.
 const LARGE: f32 = 4.0;
 
@@ -81,7 +84,7 @@ pub(crate) fn blur<const C: usize>(p: &mut Plane<C>, sigma_x: f32, sigma_y: f32,
 fn blur_rows<const C: usize>(p: &mut Plane<C>, sigma: f32, pool: &Pool) {
     let width = p.width;
     let rows = 8;
-    if sigma < 2.0 {
+    if sigma < SMALL {
         let n = reach(sigma);
         let mut kernel: Vec<f32> =
             (0..=n).map(|i| (-((i * i) as f32) / (2.0 * sigma * sigma)).exp()).collect();

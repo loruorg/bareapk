@@ -5,8 +5,8 @@ use std::sync::Arc;
 use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::geom::{IRect, Matrix};
 use bareapk_gfx::picture::{
-    DecodeOptions, Insets, NinePatchFile, PictureError, PictureInfo, decode_with, inspect, redraw,
-    sampled_size,
+    DecodeOptions, FileFormat, Insets, NinePatchFile, PictureError, PictureInfo, decode_with, inspect,
+    redraw, sampled_size,
 };
 use bareapk_gfx::raster::PixelFormat;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
@@ -246,6 +246,9 @@ fn register_factory(reg: &mut Registry) {
             "nativeDecodeStream",
             descriptor!("(Ljava/io/InputStream;[BLandroid/graphics/Rect;"),
             |env: &Env, stream: Ref, storage: Ref, padding: Ref, options: Ref, reuse: B, space: Space| {
+                if stream.is_null() {
+                    return Ok(Ref::NULL);
+                }
                 decode(env, &read_all(env, stream, storage)?, padding, options, reuse, space)
             },
         )
@@ -311,6 +314,10 @@ fn new_regions(env: &Env, bytes: Vec<u8>) -> Result<Ref, Thrown> {
         note(env, &error);
         env.throw_io(&format!("Image format not supported: {error}"))
     })?;
+    use FileFormat::{Avif, Heif, Jpeg, Png, Webp};
+    if !matches!(file.format, Jpeg | Png | Webp | Heif | Avif) {
+        return Err(env.throw_io(&format!("Image format not supported: {}", file.format.mime())));
+    }
     let peer = Peer::new(env, Regions { bytes: bytes.into(), file, whole: Mutex::default() });
     env.new_object("android/graphics/BitmapRegionDecoder", "(J)V", (peer.raw(),))
 }
@@ -367,10 +374,31 @@ fn decode_region(
     };
     o.answer(env, &r.file, made.info())?;
     if let (Some(object), Some(peer)) = (o.reuse.non_null(), reuse) {
-        return Ok(if refill(env, object, &peer, &made)? { object } else { Ref::NULL });
+        return Ok(if cover(env, object, &peer, &made)? { object } else { Ref::NULL });
     }
     let hardware = o.config == Config::Hardware;
     new_object(env, made, NewBitmap { hardware, ..NewBitmap::default() })
+}
+
+/// Puts a part of a picture into the corner of a bitmap that keeps its size.
+fn cover(env: &Env, object: Ref, peer: &BitmapPeer, made: &Bitmap) -> Result<bool, Thrown> {
+    let info = *made.info();
+    let size = {
+        let mut state = peer.0.lock();
+        let Some(own) = &mut state.bitmap else { return Ok(false) };
+        own.set_color_space(info.space);
+        own.set_alpha_type(info.alpha);
+        let row = info.stride().min(own.info().stride());
+        let stride = own.stride();
+        let from = made.read();
+        let mut to = own.write();
+        let rows = from.bytes().chunks(made.stride()).zip(to.bytes_mut().chunks_mut(stride));
+        rows.for_each(|(from, to)| to[..row].copy_from_slice(&from[..row]));
+        (own.width() as i32, own.height() as i32)
+    };
+    let premultiplied = info.alpha != AlphaType::Unpremultiplied;
+    env.call::<()>(object, "reinit", "(IIZ)V", (size.0, size.1, premultiplied))?;
+    Ok(true)
 }
 
 fn register_regions(reg: &mut Registry) {
@@ -387,6 +415,9 @@ fn register_regions(reg: &mut Registry) {
             "nativeNewInstance",
             "(Ljava/io/InputStream;[B)Landroid/graphics/BitmapRegionDecoder;",
             |env: &Env, stream: Ref, storage: Ref| {
+                if stream.is_null() {
+                    return Ok(Ref::NULL);
+                }
                 let bytes = read_all(env, stream, storage)?;
                 new_regions(env, bytes)
             },
