@@ -55,8 +55,10 @@ const LARGEST: usize = 12_000;
 /// Instructions in a method that is inlined at most, and in all of them together.
 const SMALL: usize = 32;
 const TOGETHER: usize = 600;
+/// Units of code that a method can have to be inlined.
+pub const SMALL_UNITS: usize = SMALL * 3;
 /// Methods inside of each other.
-const DEEPEST: usize = 7;
+pub const DEEPEST: usize = 7;
 /// A method can be a part of itself this often.
 const AGAIN: usize = 1;
 
@@ -165,7 +167,7 @@ impl<'a> Planner<'a> {
         }
         let Some(source) = Source::new(method) else { return Ok(plain) };
         let limit = SMALL.min(self.left);
-        if source.code().is_none_or(|c| c.insns.len() > limit * 3) {
+        if source.code().is_none_or(|c| c.insns.len() > SMALL_UNITS.min(limit * 3)) {
             return Ok(plain);
         }
         let before = self.left;

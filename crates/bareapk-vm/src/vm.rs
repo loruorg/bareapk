@@ -13,6 +13,7 @@ use crate::class::dexfile::{Bytes, DexFile};
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
 use crate::class::{Class, mirror};
+use crate::compiled::ahead::Ahead;
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
@@ -216,6 +217,9 @@ pub struct Vm {
     pub(crate) code_memory: Arc<CodeMemory>,
     /// The units of code of this process by the start of their code.
     pub(crate) units: RwLock<BTreeMap<u32, u32>>,
+    pub(crate) ahead: OnceLock<Ahead>,
+    /// How often the units of the file had to look for something.
+    pub(crate) ahead_misses: Mutex<Map<u32, u32>>,
     registry: Registry,
     space: Arc<Space>,
 }
@@ -284,6 +288,8 @@ impl Vm {
             keep: Keep::default(),
             code_memory: Arc::new(CodeMemory::new(space.clone())),
             units: RwLock::default(),
+            ahead: OnceLock::new(),
+            ahead_misses: Mutex::default(),
             registry,
             space,
         });

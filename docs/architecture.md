@@ -125,9 +125,23 @@ volatile ones), because Java programs race.
 Each DEX file has flat tables from its string, type, field and method indexes to resolved entries. They are anonymous
 memory, so pages that nobody uses cost nothing.
 
-Every activation of a method links a small frame record (method, DEX position), also in compiled code. Stack traces,
-exception handlers and class-loader lookups use it. When a method became a part of its caller, one record stands for both,
-and a table of the compiled code tells which methods a position belongs to.
+4. Code of the platform can be made ahead of time, into a file that all sessions map and none of them writes to. It belongs
+   to one computer: its key has the processor, the program and the platform.
+
+Machine code has no addresses. Classes, methods, strings and code have fixed offsets in the memory range of the runtime, and
+functions of the runtime come from a table. So code made ahead of time and code made at run time are the same.
+
+The interpreter and native methods have a record for each activation, in a list. Machine code writes nothing down when it
+calls. Each function keeps a frame pointer, and a table tells the method and position of each return address. Where machine
+code calls Rust code, a bridge leaves a record with the frame pointer. Stack traces, exception handlers and class-loader
+lookups follow both. When a method became a part of its caller, the table tells which methods a position belongs to.
+
+| Offsets in the memory range | Contents |
+|---|---|
+| from `0x0010_0000` | classes, methods, fields |
+| from `0x1000_0000` | objects |
+| from `0xe000_0000` | machine code made ahead of time, then that of the process |
+| from `0xf000_0000` | words in which machine code remembers something |
 
 `bareapk_vm::compiled` has all that a compiler may know about the runtime: offsets, functions for rare cases, and what the
 indexes in DEX code stand for.

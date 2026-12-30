@@ -70,6 +70,64 @@ pub unsafe fn commit_code(p: *mut u8, len: usize) -> io::Result<()> {
     if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+/// Puts the first `len` bytes of a file with code in the place of a part of a reservation. `signature` bytes behind them tell
+/// macOS that the code may run.
+///
+/// # Safety
+/// `p..p + len` consists of whole pages of one reservation, nobody uses it, and nobody changes the file.
+pub unsafe fn map_code(p: *mut u8, len: usize, file: &std::fs::File, signature: usize) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        #[cfg(target_vendor = "apple")]
+        {
+            /// Where the code starts, and where the signature lies in the file.
+            #[repr(C)]
+            struct Place {
+                start: libc::off_t,
+                signature: usize,
+                signature_len: usize,
+            }
+            /// From `sys/fcntl.h`.
+            const F_ADDFILESIGS_RETURN: libc::c_int = 97;
+            let place = Place { start: 0, signature: len, signature_len: signature };
+            // SAFETY: the call reads the structure and nothing else.
+            if unsafe { libc::fcntl(file.as_raw_fd(), F_ADDFILESIGS_RETURN, &raw const place) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        let _ = signature;
+        let (all, flags) = (libc::PROT_READ | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_FIXED);
+        // SAFETY: the caller owns the range.
+        if unsafe { libc::mmap(p.cast(), len, all, flags, file.as_raw_fd(), 0) } != libc::MAP_FAILED {
+            return Ok(());
+        }
+        // Some file systems have no files that run. Then the process gets a copy.
+        #[cfg(target_vendor = "apple")]
+        return Err(io::Error::last_os_error());
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        use std::io::{Read, Seek, SeekFrom};
+        let _ = signature;
+        // SAFETY: the caller owns the range.
+        unsafe { commit_code(p, len)? };
+        let mut from = file;
+        from.seek(SeekFrom::Start(0))?;
+        // SAFETY: the pages were made usable in the line above, and nobody else uses them.
+        from.read_exact(unsafe { std::slice::from_raw_parts_mut(p, len) })?;
+        #[cfg(windows)]
+        // SAFETY: the range is code memory of this process.
+        unsafe {
+            use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+            use windows_sys::Win32::System::Threading::GetCurrentProcess;
+            FlushInstructionCache(GetCurrentProcess(), p.cast(), len);
+        }
+        Ok(())
+    }
+}
+
 /// Puts memory for code in the place of a part of a reservation. False if another thread took the place meanwhile.
 ///
 /// # Safety
