@@ -13,8 +13,8 @@ fn pair(nanos: i64) -> [i64; 2] {
     [nanos.div_euclid(NANOS), nanos.rem_euclid(NANOS)]
 }
 
-fn nanos(at: u64) -> Result<i64> {
-    let [sec, nsec]: [i64; 2] = user::read(at)?;
+fn nanos(t: &Thread, at: u64) -> Result<i64> {
+    let [sec, nsec]: [i64; 2] = t.longs(at)?;
     if sec < 0 || !(0..NANOS).contains(&nsec) {
         return Err(Errno::EINVAL);
     }
@@ -41,11 +41,11 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 } else {
                     (plain_clock(a[0] as i32), a[1] & 1 != 0, a[2], a[3])
                 };
-                match os.clock_nanosleep(clock, absolute, nanos(request)?) {
+                match os.clock_nanosleep(clock, absolute, nanos(t, request)?) {
                     Ok(()) => Ok(0u64.into()),
                     Err((e, rest)) => {
                         if e == Errno::EINTR && !absolute && left != 0 {
-                            user::write(left, pair(rest))?;
+                            t.put_longs(left, pair(rest))?;
                         }
                         Err(e)
                     }
@@ -54,23 +54,23 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             x86_64::TIME => {
                 let now = os.clock_gettime(0)?.div_euclid(NANOS);
                 if a[0] != 0 {
-                    user::write(a[0], now)?;
+                    t.put_longs(a[0], [now])?;
                 }
                 Ok((now as u64).into())
             }
             112 => Err(Errno::EPERM),
             113 => {
                 let now = os.clock_gettime(plain_clock(a[0] as i32))?;
-                ok(user::write(a[1], pair(now)))
+                ok(t.put_longs(a[1], pair(now)))
             }
             114 => {
                 let r = os.clock_getres(plain_clock(a[0] as i32))?;
-                if a[1] == 0 { Ok(0u64.into()) } else { ok(user::write(a[1], pair(r))) }
+                if a[1] == 0 { Ok(0u64.into()) } else { ok(t.put_longs(a[1], pair(r))) }
             }
             169 => {
                 if a[0] != 0 {
                     let now = os.clock_gettime(0)?;
-                    user::write(a[0], [now.div_euclid(NANOS), now.rem_euclid(NANOS) / 1000])?;
+                    t.put_longs(a[0], [now.div_euclid(NANOS), now.rem_euclid(NANOS) / 1000])?;
                 }
                 if a[1] != 0 {
                     user::write(a[1], [0i32; 2])?;
@@ -80,7 +80,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             153 => {
                 let ticks = Duration::from_nanos(os.clock_gettime(2)? as u64).as_millis() as i64 / 10;
                 if a[0] != 0 {
-                    user::write(a[0], [ticks, 0, 0, 0])?;
+                    t.put_longs(a[0], [ticks, 0, 0, 0])?;
                 }
                 Ok(((os.clock_gettime(7)? / (NANOS / 100)) as u64).into())
             }

@@ -1,11 +1,15 @@
 //! Answers the requests of a controller.
 
+mod editor;
+mod host;
 mod idle;
 pub(crate) mod input;
 mod intents;
 mod picture;
 pub(crate) mod shell;
 mod views;
+
+pub(crate) use editor::area as editor_area;
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -22,7 +26,7 @@ use crate::launch::{self, Started};
 use crate::natives::os::looper;
 use crate::screen;
 use crate::services::activity::{self, broadcasts};
-use crate::services::{clipboard, notification};
+use crate::services::{clipboard, location, notification, traffic};
 use crate::session::Session;
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
@@ -39,8 +43,22 @@ pub struct Runtime {
 impl Runtime {
     /// Starts an app, as [`start`](crate::start) does.
     pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Self, Failure> {
-        let Started { session, vm } = launch::start(options, host)?;
+        Self::with_compiler(options, host, bareapk_jit::Options::default())
+    }
+
+    /// The same with other settings of the compiler for Java code.
+    pub fn with_compiler(
+        options: SessionOptions,
+        host: Arc<dyn EngineHost>,
+        compiler: bareapk_jit::Options,
+    ) -> Result<Self, Failure> {
+        let Started { session, vm } = launch::start(options, host, compiler)?;
         Ok(Self { session, vm, fingers: Default::default() })
+    }
+
+    /// The methods that ran often: those of the platform, then those of the app, see [`bareapk_jit::profile`].
+    pub fn noted_methods(&self) -> [String; 2] {
+        bareapk_jit::profile::noted(&self.vm)
     }
 
     /// Runs code on the main thread of the app and waits for its result.
@@ -154,13 +172,40 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::Key { action, code, meta } => {
+                self.focus(true);
                 self.key(action, code, meta)?;
                 Reply::Done
             }
             Request::Text { text } => {
+                self.focus(true);
                 self.text(text)?;
                 Reply::Done
             }
+            Request::Keyboard { down, code, meta, text } => {
+                self.keyboard(down, code, meta, text)?;
+                Reply::Done
+            }
+            Request::Compose { text } => {
+                self.on_main(move |env| editor::compose(env, &text))?;
+                Reply::Done
+            }
+            Request::Hover { at } => {
+                self.hover(at);
+                Reply::Done
+            }
+            Request::Focus { focused } => {
+                self.focus(focused);
+                Reply::Done
+            }
+            Request::Visible { visible } => {
+                self.visible(visible)?;
+                Reply::Done
+            }
+            Request::Redraw => {
+                self.redraw();
+                Reply::Done
+            }
+            Request::Icon { size } => return self.icon(size),
             Request::Screenshot { raw } => return self.screenshot(raw),
             Request::ViewTree => Reply::ViewTree { windows: self.on_main(views::tree)? },
             Request::SetPermission { permission, granted } => {
@@ -175,6 +220,13 @@ impl Engine for Runtime {
                     self.on_main(|env| broadcasts::broadcasts(env).battery_changed(env))?;
                 }
                 self.show_bars();
+                Reply::Done
+            }
+            Request::SetLocation { latitude, longitude, altitude, accuracy } => {
+                let position = location::Position { latitude, longitude, altitude, accuracy };
+                position.check()?;
+                self.session.device.change(|s| s.position = Some(position));
+                self.on_main(location::changed)?;
                 Reply::Done
             }
             Request::WaitForIdle { quiet_ms, timeout_ms } => {
@@ -234,6 +286,8 @@ impl Engine for Runtime {
                 Reply::Shell { code, output }
             }
             Request::Stop => {
+                crate::web::end(&self.vm);
+                traffic::save(&self.vm, &self.session);
                 self.session.end(ExitReason::Stopped);
                 Reply::Done
             }

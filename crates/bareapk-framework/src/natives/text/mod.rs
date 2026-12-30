@@ -32,7 +32,7 @@ pub(crate) struct Shared {
     /// `Typeface.DEFAULT`, once the platform has set it.
     default: RwLock<Option<Arc<Typeface>>>,
     system: OnceLock<Option<Arc<Typeface>>>,
-    rules: OnceLock<BreakRules>,
+    rules: OnceLock<Arc<BreakRules>>,
     host: OnceLock<Arc<HostFonts>>,
     /// Lists that paints got, by their numbers.
     locales: Mutex<HashMap<u32, Arc<LocaleList>>>,
@@ -64,7 +64,17 @@ impl Shared {
     }
 
     fn rules(&self) -> &BreakRules {
-        self.rules.get_or_init(|| BreakRules::open(&self.image))
+        self.shared_rules()
+    }
+
+    fn shared_rules(&self) -> &Arc<BreakRules> {
+        self.rules.get_or_init(|| Arc::new(BreakRules::open(&self.image)))
+    }
+
+    /// Fonts and rules for line ends, for pages that are drawn here. None when the platform has no fonts.
+    pub fn for_pages(&self) -> Option<bareapk_web::small::Platform> {
+        let fonts = Arc::new(self.all_fonts()?);
+        Some(bareapk_web::small::Platform { fonts, rules: self.shared_rules().clone() })
     }
 
     /// Fonts of the computer, for characters that no other font has.

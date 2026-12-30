@@ -1,19 +1,31 @@
-//! The 4 GB of the address space in which guests with 32-bit addresses live.
+//! The 4 GB of the address space in which a guest with 32-bit addresses lives.
 //!
-//! All sessions of a program with such a guest share one window, because it is a part of the address space and not of a
-//! session. Its start is a multiple of its size, so the lower half of an address is the address that the guest sees.
+//! The window starts at a multiple of its size, so the lower half of an address of this program is the address that the guest
+//! sees. When the session has a Java runtime, its range for objects is the window, and then guest code can use arrays where
+//! they lie. The runtime needs the lower and the upper end, and guests get the part between them.
+//!
+//! The window belongs to the program and not to a session: one program has one session with a runtime. Programs without a
+//! runtime share a window.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use crate::errno::Result;
+use parking_lot::Mutex;
 
-pub const SIZE: usize = 1 << 32;
-/// Memory around the window that nobody can touch. An address with a distance never leaves both.
-pub const GUARD: usize = 1 << 20;
-/// Nothing is ever mapped below this address, as on a phone.
-pub const LOWEST: usize = 0x10000;
+use crate::errno::{Errno, Result};
+
+const SIZE: usize = 1 << 32;
+/// Closed memory behind the window. A small distance from its last address does not leave both.
+const GUARD: usize = 1 << 16;
+/// The part for guests, as distances from the start. A runtime that has the range can need more of its lower end.
+const FIRST: usize = 0x4000_0000;
+const LAST: usize = 0xe000_0000;
 
 static BASE: AtomicU64 = AtomicU64::new(0);
+/// Where the part for guests starts now.
+static START: AtomicUsize = AtomicUsize::new(FIRST);
+/// Parts that are in use: start and end, as distances from the start of the window.
+static USED: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
 
 /// The start of the window, or 0 when there is none.
 #[inline(always)]
@@ -21,18 +33,110 @@ pub fn base() -> u64 {
     BASE.load(Ordering::Relaxed)
 }
 
-/// Reserves the window if that has not happened yet.
+/// Reserves a window if there is none.
 pub fn open() -> Result<u64> {
-    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-    let _one = ONE.lock();
+    let _one = USED.lock();
     if base() == 0 {
         BASE.store(super::host::reserve(SIZE, GUARD)? as u64, Ordering::Release);
     }
     Ok(base())
 }
 
+/// Makes a range that somebody else has reserved the window. Guests get the part from `first` on. `EBUSY` when there is a
+/// window already.
+///
+/// # Safety
+/// The range has 4 GB, starts at a multiple of that, and stays until [`leave`]. The part for guests is in no other use.
+pub unsafe fn adopt(start: usize, first: usize) -> Result<()> {
+    let mut used = USED.lock();
+    if base() != 0 {
+        return Err(Errno::EBUSY);
+    }
+    used.clear();
+    START.store(first.clamp(FIRST, LAST), Ordering::Relaxed);
+    BASE.store(start as u64, Ordering::Release);
+    Ok(())
+}
+
+/// Ends the use of a range from [`adopt`]. No guest may live in it any more.
+pub fn leave(start: usize) {
+    let mut used = USED.lock();
+    if base() == start as u64 {
+        used.clear();
+        START.store(FIRST, Ordering::Relaxed);
+        BASE.store(0, Ordering::Release);
+    }
+}
+
 /// True for an address of this program that lies in the window.
 pub fn contains(at: usize) -> bool {
     let b = base();
     b != 0 && at as u64 >> 32 == b >> 32
+}
+
+/// True if all of a range lies in the part for guests.
+pub(super) fn is_for_guests(at: usize, end: usize) -> bool {
+    let part = START.load(Ordering::Relaxed)..=LAST;
+    let inside = |at: usize| part.contains(&at.wrapping_sub(base() as usize));
+    contains(at) && at <= end && inside(at) && inside(end)
+}
+
+/// Finds a free part for guests, as high as possible, and notes it as used. `len` and `page` are multiples of a page.
+pub(super) fn take(len: usize, page: usize) -> Result<usize> {
+    let mut used = USED.lock();
+    let (mut end, first) = (LAST, START.load(Ordering::Relaxed));
+    // From the highest used part to the lowest, with the gap above each.
+    for (&start, &stop) in used.iter().rev() {
+        if stop <= end && end - stop >= len {
+            break;
+        }
+        end = end.min(start);
+    }
+    let at = end.checked_sub(len).map(|s| s & !(page - 1)).filter(|s| *s >= first).ok_or(Errno::ENOMEM)?;
+    used.insert(at, at + len);
+    Ok(base() as usize + at)
+}
+
+/// Notes a part as used, whoever had it.
+pub(super) fn claim(at: usize, len: usize) {
+    let mut used = USED.lock();
+    let start = at - base() as usize;
+    cut(&mut used, start, start + len);
+    used.insert(start, start + len);
+}
+
+pub(super) fn give(at: usize, len: usize) {
+    let start = at - base() as usize;
+    cut(&mut USED.lock(), start, start + len);
+}
+
+/// Takes a range out of the used parts.
+fn cut(used: &mut BTreeMap<usize, usize>, start: usize, end: usize) {
+    let hit: Vec<(usize, usize)> =
+        used.range(..end).rev().take_while(|p| *p.1 > start).map(|(s, e)| (*s, *e)).collect();
+    for (s, e) in hit {
+        used.remove(&s);
+        if s < start {
+            used.insert(s, start);
+        }
+        if e > end {
+            used.insert(end, e);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn used_parts_are_cut_and_joined() {
+        let mut used = BTreeMap::from([(0x1000, 0x3000), (0x5000, 0x9000)]);
+        cut(&mut used, 0x2000, 0x6000);
+        assert_eq!(used, BTreeMap::from([(0x1000, 0x2000), (0x6000, 0x9000)]));
+        cut(&mut used, 0x7000, 0x8000);
+        assert_eq!(used, BTreeMap::from([(0x1000, 0x2000), (0x6000, 0x7000), (0x8000, 0x9000)]));
+        cut(&mut used, 0, 0x10000);
+        assert!(used.is_empty());
+    }
 }

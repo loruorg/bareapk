@@ -1,0 +1,53 @@
+---
+title: Use an app in a window
+description: What the mouse, the keyboard and the window of an app do with bareapk run.
+order: 2
+---
+
+`bareapk run app.apk` opens the app in a window. The app gets the whole inside of it. There is no phone frame, status bar or
+navigation bar.
+
+## Size
+
+The screen of the app has the size of the window, so each pixel of the app is one pixel of your screen. When you change the size
+of the window, the app gets a new layout, as on a tablet with free windows. An app that only works upright or sideways turns the
+window.
+
+With `--size 1080x2400` or `--density 420` the screen keeps that size and the window scales the picture.
+
+BareAPK keeps the place, the size and the zoom of the window for each profile.
+
+## Mouse, trackpad and touch screen
+
+| You do | The app gets |
+|---|---|
+| Press the left button and drag | a finger |
+| Press the right button | Back |
+| Move without a button | the mouse above the views |
+| Turn the wheel or scroll on a trackpad | the wheel of a mouse |
+| Pinch on a trackpad, or turn the wheel with Ctrl | two fingers |
+| Touch a touch screen | up to 10 fingers |
+
+## Keyboard
+
+Text goes to the text field that has the focus, with the layout, the dead keys and the input methods of your system. Everything
+else goes to the app as a key. Esc is Back. On a Mac, Command is Ctrl for the app, so Command+C copies.
+
+The window keeps these keys for itself:
+
+| macOS | Windows and Linux | Action |
+|---|---|---|
+| F11 or Ctrl+Command+F | F11 | Full screen on or off |
+| Command and +, - or 0 | Ctrl and +, - or 0 | Larger, smaller or normal contents |
+| Shift+Command+R | Ctrl+Shift+R | Turn the window |
+| Shift+Command+M | Ctrl+Shift+M | Scale the picture, or let the app follow the window |
+| Command+W | Alt+F4 | Close |
+
+## Clipboard and files
+
+The app and your system have one clipboard. The app sees your text when its window gets the focus.
+
+Drop an APK on the window to open that app too. Other files go to the folder of `--share`, which the app sees as
+`/sdcard/Computer`. Links that the app opens go to your browser.
+
+When you close the window, the app has 3 seconds to save its state.

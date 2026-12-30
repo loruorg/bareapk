@@ -106,6 +106,8 @@ impl Table {
 struct State {
     table: Table,
     host: host::Host,
+    /// The guest has addresses of 32 bits, so all of its memory lies in the window.
+    small: bool,
 }
 
 /// All mappings of a session.
@@ -126,8 +128,8 @@ fn range(addr: usize, len: usize) -> Result<(usize, usize)> {
 }
 
 impl Memory {
-    pub(crate) fn new() -> Memory {
-        Memory { state: Mutex::new(State { table: Table::default(), host: host::Host::new() }) }
+    pub(crate) fn new(small: bool) -> Memory {
+        Memory { state: Mutex::new(State { table: Table::default(), host: host::Host::new(), small }) }
     }
 
     /// Lets guest pages with `PROT_EXEC` run on the host processor.
@@ -190,12 +192,15 @@ impl Memory {
     /// The text of `/proc/self/maps`, or of `smaps`.
     pub(crate) fn maps(&self, long: bool) -> String {
         let mut s = String::new();
-        for a in self.state.lock().table.areas.values() {
+        let state = self.state.lock();
+        // A guest with 32 bits sees its own addresses.
+        let shown = |at: usize| if state.small { (at as u64 - window::base()) as usize } else { at };
+        for a in state.table.areas.values() {
             let bit = |b: i32, c: char| if a.prot & b != 0 { c } else { '-' };
             let head = format!(
                 "{:x}-{:x} {}{}{}{} {:08x} {} {}",
-                a.start,
-                a.end,
+                shown(a.start),
+                shown(a.end),
                 bit(PROT_READ, 'r'),
                 bit(PROT_WRITE, 'w'),
                 bit(PROT_EXEC, 'x'),
@@ -272,7 +277,25 @@ impl Os {
             area.ino = f.object.stat()?.ino;
         }
         let mut state = self.memory.state.lock();
-        let State { table, host } = &mut *state;
+        let State { table, host, small } = &mut *state;
+        let (mut fixed, mut hint, mut end, mut flags) = (fixed, hint, end, flags);
+        if *small {
+            window::open()?;
+            if fixed {
+                if !window::is_for_guests(hint, end) {
+                    return Err(Errno::ENOMEM);
+                }
+                if flags & MAP_FIXED_NOREPLACE == 0 {
+                    window::claim(hint, len);
+                }
+            } else {
+                // A place that is free is a fixed place. Files can be mapped there when both have the same part of a page.
+                let page = host.page_size();
+                let slack = area.offset as usize % page;
+                hint = window::take((len + slack).next_multiple_of(page), page)? + slack;
+                (end, fixed, flags) = (hint + len, true, flags & !MAP_FIXED_NOREPLACE);
+            }
+        }
         if flags & MAP_FIXED_NOREPLACE != 0 && table.overlapping(hint, end).next().is_some() {
             return Err(Errno::EEXIST);
         }
@@ -322,7 +345,7 @@ impl Os {
     pub unsafe fn munmap(&self, addr: usize, len: usize) -> Result<()> {
         let (start, end) = range(addr, len).map_err(|_| Errno::EINVAL)?;
         let mut state = self.memory.state.lock();
-        let State { table, host } = &mut *state;
+        let State { table, host, .. } = &mut *state;
         let gone = table.cut(start, end);
         // Areas that share a page of the host go in one step. In two, the page could belong to another thread already when
         // it is given back for the second time.
@@ -349,7 +372,7 @@ impl Os {
         }
         let (start, end) = range(addr, len)?;
         let mut state = self.memory.state.lock();
-        let State { table, host } = &mut *state;
+        let State { table, host, .. } = &mut *state;
         let old = table.cut(start, end);
         let mut at = start;
         let mut whole = true;
@@ -377,7 +400,7 @@ impl Os {
         }
         let (start, end) = range(addr, len)?;
         let mut state = self.memory.state.lock();
-        let State { table, host } = &mut *state;
+        let State { table, host, .. } = &mut *state;
         let areas: Vec<Area> = table.overlapping(start, end).cloned().collect();
         for a in &areas {
             let (s, e) = (a.start.max(start), a.end.min(end));

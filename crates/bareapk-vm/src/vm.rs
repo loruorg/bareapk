@@ -240,7 +240,7 @@ const PRIMITIVES: &[u8; 9] = b"VZBCSIJFD";
 impl Vm {
     /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
-        let space = Arc::new(Space::new().map_err(StartError::Memory)?);
+        let space = Arc::new(Space::new(options.os.is_small()).map_err(StartError::Memory)?);
         space.tables().set_space(&space);
         let files = open_boot_files(&space, &options.image)?;
         let heap = Heap::new(space.clone(), options.heap_max).map_err(StartError::Memory)?;
@@ -288,7 +288,7 @@ impl Vm {
             early_error: Mutex::default(),
             heap,
             keep: Keep::default(),
-            code_memory: Arc::new(CodeMemory::new(space.clone())),
+            code_memory: Arc::new(CodeMemory::new(space.clone()).map_err(StartError::Memory)?),
             units: RwLock::default(),
             ahead: OnceLock::new(),
             ahead_misses: Mutex::default(),

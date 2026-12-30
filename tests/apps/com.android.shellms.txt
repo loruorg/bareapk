@@ -1,0 +1,39 @@
+# TODO-APPSA
+apk com.android.shellms_6.apk
+sha256 9c6b1469fbf5947d40b63344460c1baf1078749fd44fa13e6471760ed2281980
+
+# The app has only a page with its use. A command starts its service, which sends a message.
+> start
+> wait_for text=Welcome to ShellMS :)
+> wait_for text~=adb shell am startservice
+> picture start
+> rotate landscape
+> wait_for text=Usage with numbers or names
+> rotate portrait
+
+# To a number.
+> shell am startservice -n com.android.shellms/.sendSMS -e contact +491234567890 -e msg "Hello there"
+! "message":"Sent SMS to contact: +491234567890"
+> shell content query --uri content://sms --projection address:body
+< address=+491234567890, body=Hello there
+
+# To a person in the contacts.
+> shell content insert --uri content://com.android.contacts/raw_contacts --bind starred:i:0
+> shell content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:1 --bind mimetype:s:vnd.android.cursor.item/name --bind "data1:s:Anna Lee"
+> shell content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:1 --bind mimetype:s:vnd.android.cursor.item/phone_v2 --bind "data1:s:+49 30 1234567" --bind data2:i:2
+> shell content query --uri content://com.android.contacts/contacts --projection display_name:has_phone_number
+< display_name=Anna Lee, has_phone_number=1
+> shell am startservice -n com.android.shellms/.sendSMS -e contact "Anna Lee" -e msg "Hi Anna" --esn secret
+! "message":"Sent SMS to contact
+> shell content query --uri content://sms --projection address:body
+< body=Hi Anna
+
+# Nobody has this name, so nothing is sent.
+> shell am startservice -n com.android.shellms/.sendSMS -e contact Nobody -e msg Lost
+! No valid mobile number
+> shell content query --uri content://sms --projection body
+~ Lost
+> stop
+> start
+> shell content query --uri content://sms --projection address:body
+< body=Hi Anna

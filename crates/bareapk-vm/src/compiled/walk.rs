@@ -3,7 +3,7 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use super::{Site, Unit};
+use super::{CallSite, Site, Unit};
 use crate::Env;
 use crate::class::Method;
 use crate::interp::frame::{Frame, MACHINE};
@@ -38,8 +38,24 @@ impl Env {
         if !(CODE_START as usize..CODE_END as usize).contains(&offset) {
             return None;
         }
-        let (unit, site) = self.vm().unit_around(offset as u32)?;
-        Some((unit, site, caller))
+        let (unit, call) = self.vm().unit_around(offset as u32)?;
+        Some((unit, call.site, caller))
+    }
+
+    /// Lets a function return to the place where its caller handles exceptions, if the caller is machine code.
+    ///
+    /// # Safety
+    /// `frame` is the frame pointer of a function that returns before anything else happens.
+    pub(super) unsafe fn return_to_landing(&self, frame: *mut [usize; 2]) {
+        // SAFETY: as the caller says.
+        let back = unsafe { &mut (*frame)[1] };
+        let offset = back.wrapping_sub(self.base as usize);
+        if (CODE_START as usize..CODE_END as usize).contains(&offset)
+            && let Some((unit, call)) = self.vm().unit_around(offset as u32)
+            && call.landing != 0
+        {
+            *back = self.at(unit.entry.load(Relaxed) + call.landing) as usize;
+        }
     }
 }
 
@@ -77,8 +93,8 @@ impl Iterator for Activations<'_> {
 }
 
 impl crate::Vm {
-    /// The unit whose code has an address, by its offset, and the site of the call that returns to there.
-    fn unit_around(&self, back: u32) -> Option<(&'static Unit, u32)> {
+    /// The unit whose code has an address, by its offset, and the call that returns to there.
+    fn unit_around(&self, back: u32) -> Option<(&'static Unit, CallSite)> {
         let unit = if back < CODE_RUN {
             self.ahead.get()?.before(back)?
         } else {
@@ -91,6 +107,6 @@ impl crate::Vm {
         }
         let sites = unit.calls(self.space().base());
         let n = sites.binary_search_by_key(&distance, |c| c.back).ok()?;
-        Some((unit, sites[n].site))
+        Some((unit, sites[n]))
     }
 }

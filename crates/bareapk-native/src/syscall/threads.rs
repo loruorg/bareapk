@@ -92,25 +92,32 @@ pub fn leave_robust_list(t: &mut Thread) {
         if word & 0x3fff_ffff == tid {
             user::write(lock, word & WAITERS | OWNER_DIED)?;
             if word & WAITERS != 0 {
-                t.os().futex_wake(lock as usize, 1, u32::MAX)?;
+                t.os().futex_wake(t.host(lock) as usize, 1, u32::MAX)?;
             }
         }
         Ok(())
     };
+    // The distance has a sign.
+    let wide = t.abi().is_wide();
+    let add = |at: u64, by: u64| {
+        if wide { at.wrapping_add(by) } else { (at as u32).wrapping_add(by as u32) as u64 }
+    };
     let walk = || -> Result<()> {
-        let [first, offset, waiting]: [u64; 3] = user::read(head)?;
+        let word = t.abi().word();
+        let part = |i: u64| t.read_address(head + word * i);
+        let (first, offset, waiting) = (part(0)?, part(1)?, part(2)?);
         let mut at = first;
         for _ in 0..2048 {
             if at & !1 == head {
                 break;
             }
-            let next: u64 = user::read(at & !1)?;
+            let next = t.read_address(at & !1)?;
             if at != waiting {
-                release((at & !1).wrapping_add(offset))?;
+                release(add(at & !1, offset))?;
             }
             at = next;
         }
-        if waiting != 0 { release((waiting & !1).wrapping_add(offset)) } else { Ok(()) }
+        if waiting != 0 { release(add(waiting & !1, offset)) } else { Ok(()) }
     };
     // A damaged list ends the walk, as in the kernel.
     let _ = walk();
@@ -118,7 +125,7 @@ pub fn leave_robust_list(t: &mut Thread) {
 
 fn futex(t: &Thread, a: Args) -> Result<Answer> {
     let os = t.os();
-    let addr = a[0] as usize;
+    let addr = t.host(a[0]) as usize;
     let operation = a[1] as i32;
     let (value, value2, bits) = (a[2] as u32, a[3], a[5] as u32);
     let command = operation & !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
@@ -128,7 +135,7 @@ fn futex(t: &Thread, a: Args) -> Result<Answer> {
         if a[3] == 0 {
             return Ok(None);
         }
-        let [sec, nsec]: [i64; 2] = user::read(a[3])?;
+        let [sec, nsec]: [i64; 2] = t.longs(a[3])?;
         if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
             return Err(Errno::EINVAL);
         }
@@ -141,7 +148,7 @@ fn futex(t: &Thread, a: Args) -> Result<Answer> {
         match command {
             FUTEX_WAIT => {
                 check(a[0])?;
-                let deadline = time_limit(a[3])?.and_then(|d| Instant::now().checked_add(d));
+                let deadline = time_limit(t, a[3])?.and_then(|d| Instant::now().checked_add(d));
                 ok(os.futex_wait(addr, value, deadline, u32::MAX))
             }
             FUTEX_WAIT_BITSET => {
@@ -155,7 +162,7 @@ fn futex(t: &Thread, a: Args) -> Result<Answer> {
                 let expected = (command == FUTEX_CMP_REQUEUE).then_some(bits);
                 ok(os.futex_requeue(
                     addr,
-                    a[4] as usize,
+                    t.host(a[4]) as usize,
                     value as i32 as usize,
                     value2 as i32 as usize,
                     expected,
@@ -163,7 +170,7 @@ fn futex(t: &Thread, a: Args) -> Result<Answer> {
             }
             FUTEX_WAKE_OP => {
                 check(a[4])?;
-                ok(os.futex_wake_op(addr, a[4] as usize, value as usize, value2 as usize, bits))
+                ok(os.futex_wake_op(addr, t.host(a[4]) as usize, value as usize, value2 as usize, bits))
             }
             FUTEX_LOCK_PI => {
                 check(a[0])?;
@@ -188,6 +195,35 @@ fn futex(t: &Thread, a: Args) -> Result<Answer> {
 
 fn valid(signal: i32) -> Result<i32> {
     if (0..=64).contains(&signal) { Ok(signal) } else { Err(Errno::EINVAL) }
+}
+
+/// `rt_sigaction`: function, flags, restorer and mask. Returns those from before.
+pub(super) fn set_handler(t: &Thread, signal: i32, new: Option<[u64; 4]>) -> Result<Handler> {
+    let signal = valid(signal)?;
+    if signal == 0 || UNBLOCKABLE >> (signal - 1) & 1 != 0 && new.is_some() {
+        return Err(Errno::EINVAL);
+    }
+    let signals = &t.process().signals;
+    Ok(match new {
+        // The linker's reporter of crashes needs a second process. The report comes from this program, which sees the signal
+        // when no handler of the app takes it.
+        Some([function, ..]) if t.process().is_in_linker(t.host(function)) => signals.get(signal),
+        Some([function, flags, restorer, mask]) => {
+            signals.set(signal, Handler { function, flags, restorer, mask })
+        }
+        None => signals.get(signal),
+    })
+}
+
+/// The end of a handler. `full` tells whether the frame has the details of the signal, as all new ones do.
+pub(super) fn leave_handler(t: &mut Thread, full: bool) -> Result<Answer> {
+    if signal::end_handler(t, full).is_ok() {
+        return Ok(Answer::Done);
+    }
+    t.process().exit(128 + signal::SIGSEGV);
+    let info = Info { signal: signal::SIGSEGV, ..Info::default() };
+    let report = signal::report(t, &info).into();
+    Ok(Answer::Exit(Exit::Signal { number: signal::SIGSEGV, report }))
 }
 
 /// Sends a signal to a thread, or to the process when `tid` is 0.
@@ -237,8 +273,8 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
                 Ok(0u64.into())
             }
             100 => {
-                user::write(a[1], t.robust_list)?;
-                ok(user::write(a[2], 24u64))
+                t.write_address(a[1], t.robust_list)?;
+                ok(t.write_address(a[2], 3 * t.abi().word()))
             }
             124 => {
                 std::thread::yield_now();
@@ -270,11 +306,13 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
                 let sp = t.abi().sp(&t.cpu);
                 let on = old.size != 0 && sp > old.start && sp <= old.start + old.size;
                 if a[0] != 0 {
-                    let [start, flags, size]: [u64; 3] = user::read(a[0])?;
+                    let word = t.abi().word();
+                    let (start, size) = (t.read_address(a[0])?, t.read_address(a[0] + 2 * word)?);
+                    let flags: i32 = user::read(a[0] + word)?;
                     if on {
                         return Err(Errno::EPERM);
                     }
-                    t.alt_stack = match flags as i32 & 3 {
+                    t.alt_stack = match flags & 3 {
                         2 => AltStack::default(),
                         _ if size < 2048 => return Err(Errno::ENOMEM),
                         _ => AltStack { start, size },
@@ -282,7 +320,7 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
                 }
                 if a[1] != 0 {
                     let state = if old.size == 0 { 2 } else { on as u64 };
-                    user::write(a[1], [old.start, state, old.size])?;
+                    t.put_longs(a[1], [old.start as i64, state as i64, old.size as i64])?;
                 }
                 Ok(0u64.into())
             }
@@ -296,21 +334,8 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
                 Err(Errno::EINTR)
             }
             134 => {
-                let signal = valid(i(0))?;
-                if signal == 0 || UNBLOCKABLE >> (signal - 1) & 1 != 0 && a[1] != 0 {
-                    return Err(Errno::EINVAL);
-                }
-                let (signals, new) = (&t.process().signals, a[1]);
-                let new: Option<[u64; 4]> = if new == 0 { None } else { Some(user::read(new)?) };
-                let old = match new {
-                    // The linker's reporter of crashes needs a second process. The report comes from this program, which sees
-                    // the signal when no handler of the app takes it.
-                    Some([function, ..]) if t.process().is_in_linker(function) => signals.get(signal),
-                    Some([function, flags, restorer, mask]) => {
-                        signals.set(signal, Handler { function, flags, restorer, mask })
-                    }
-                    None => signals.get(signal),
-                };
+                let new: Option<[u64; 4]> = if a[1] == 0 { None } else { Some(user::read(a[1])?) };
+                let old = set_handler(t, i(0), new)?;
                 if a[2] != 0 {
                     user::write(a[2], [old.function, old.flags, old.restorer, old.mask])?;
                 }
@@ -335,7 +360,7 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
             136 => ok(user::write(a[0], t.link.pending.load(Ordering::Acquire))),
             137 => {
                 let set: u64 = user::read(a[0])?;
-                let limit = time_limit(a[2])?.and_then(|d| Instant::now().checked_add(d));
+                let limit = time_limit(t, a[2])?.and_then(|d| Instant::now().checked_add(d));
                 loop {
                     if let Some(info) = signal::take(t, !set) {
                         if a[1] != 0 {
@@ -357,15 +382,7 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
                         os.sleep_until(limit.unwrap_or_else(|| Instant::now() + Duration::from_secs(3600)));
                 }
             }
-            139 => match signal::end_handler(t) {
-                Ok(()) => Ok(Answer::Done),
-                Err(_) => {
-                    t.process().exit(128 + signal::SIGSEGV);
-                    let info = Info { signal: signal::SIGSEGV, ..Info::default() };
-                    let report = signal::report(t, &info).into();
-                    Ok(Answer::Exit(Exit::Signal { number: signal::SIGSEGV, report }))
-                }
-            },
+            139 => leave_handler(t, true),
             178 => Ok(t.tid().into()),
             220 => clone(t, a),
             x86_64::FORK => {

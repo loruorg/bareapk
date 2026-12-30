@@ -18,11 +18,16 @@ pub const HEAP_LIMIT: u32 = 0x3c00_0000;
 pub const SESSION_START: u32 = 0x3d00_0000;
 /// DEX files lie between here and [`CODE_START`].
 pub const FILES_START: u32 = 0x4000_0000;
+/// The part for files ends here in sessions with 32-bit guest code, which gets the rest of it.
+const GUESTS_START: u32 = 0x8000_0000;
 /// Machine code that was made ahead of time starts here.
 pub const CODE_START: u32 = 0xe000_0000;
 /// Machine code that this process makes starts here.
-pub const CODE_RUN: u32 = 0xe800_0000;
-pub const CODE_END: u32 = 0xf000_0000;
+pub const CODE_RUN: u32 = 0xe400_0000;
+/// All code lies within 128 MB, which is as far as a call of each processor reaches.
+pub const CODE_END: u32 = 0xe800_0000;
+/// The entry of all methods that have no machine code. It leads to the interpreter.
+pub const LEAVE: u32 = CODE_RUN;
 /// Words that machine code writes: first those of code that was made ahead of time, then those of code of this process.
 pub const CELLS_START: u32 = 0xf000_0000;
 pub const CELLS_RUN: u32 = 0xf080_0000;
@@ -40,6 +45,8 @@ pub struct Space {
     files_next: Mutex<u32>,
     meta_next: Mutex<u32>,
     meta_ready: Mutex<u32>,
+    /// Guest code with addresses of 32 bits lives in the range too.
+    shared: bool,
 }
 
 // SAFETY: the pointer names a reservation that lives as long as the value. Users synchronize its contents.
@@ -48,12 +55,19 @@ unsafe impl Send for Space {}
 unsafe impl Sync for Space {}
 
 impl Space {
-    pub fn new() -> io::Result<Space> {
+    /// `shared` lets guest code with addresses of 32 bits have the part of the range from [`GUESTS_START`] on.
+    pub fn new(shared: bool) -> io::Result<Space> {
         let range = reserve()?;
         let base = range.base();
         // Files go into the part between these two, each to a place of its own.
         range.open(0, FILES_START as usize)?;
-        range.open(CODE_RUN as usize, RESERVED + GUARD - CODE_RUN as usize)?;
+        let rest = if shared { GUESTS_START } else { CODE_START } as usize;
+        range.open(rest, RESERVED + GUARD - rest)?;
+        // SAFETY: the range has the size and the place that the window needs, files stay below the part for guests, and `drop`
+        // ends the use.
+        if shared && let Err(e) = unsafe { bareapk_os::window::adopt(base.addr(), GUESTS_START as usize) } {
+            return Err(io::Error::other(format!("a second runtime for 32-bit code in one program: {e}")));
+        }
         // References between structures in the range are offsets, and become pointers again from this address.
         base.expose_provenance();
         let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
@@ -65,6 +79,7 @@ impl Space {
             files_next: Mutex::new(FILES_START),
             meta_next: Mutex::new(META_START),
             meta_ready: Mutex::new(META_START),
+            shared,
         })
     }
 
@@ -103,8 +118,10 @@ impl Space {
         let mut next = self.files_next.lock().unwrap_or_else(|e| e.into_inner());
         let place = *next;
         let end = (place as usize).checked_add(len.next_multiple_of(sys::PAGE));
-        let Some(end) = end.filter(|e| *e <= CODE_START as usize) else {
-            return Err(io::Error::other("the DEX files of this app need more than 2.5 GB"));
+        let limit = if self.shared { GUESTS_START } else { CODE_START };
+        let Some(end) = end.filter(|e| *e <= limit as usize) else {
+            let size = (limit - FILES_START) >> 20;
+            return Err(io::Error::other(format!("the DEX files of this app need more than {size} MB")));
         };
         *next = end as u32;
         Ok(place)
@@ -175,6 +192,14 @@ impl Space {
         }
         *next = end;
         self.at(start)
+    }
+}
+
+impl Drop for Space {
+    fn drop(&mut self) {
+        if self.shared {
+            bareapk_os::window::leave(self.base.addr());
+        }
     }
 }
 

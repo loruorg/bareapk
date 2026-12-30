@@ -5,11 +5,11 @@ use std::rc::Rc;
 use bareapk_dex::Insn;
 use bareapk_vm::Method;
 use bareapk_vm::compiled::helper::{self, call};
-use bareapk_vm::compiled::layout;
+use bareapk_vm::compiled::{LinkTarget, layout};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, Value, types::*};
 
-use super::{Returns, Scope, Translator, region};
+use super::{Callee, Returns, Scope, Translator, region};
 use crate::Refused;
 use crate::operands::{Bank, signature};
 use crate::plan::{Body, Call, Target};
@@ -42,12 +42,12 @@ impl Translator<'_> {
                 let object = args.first().copied().filter(|_| call.how != call::STATIC);
                 let object = object.unwrap_or(index);
                 let callee = self.call_checked(n, helper::FIND_METHOD, &[index, how, object]);
-                self.call_method(n, callee.ok_or(Refused::Damaged)?, &call.shape, &args)?
+                self.call_method(n, callee.ok_or(Refused::Damaged)?, None, &call.shape, &args)
             }
             Target::Method { method, exact } => {
                 self.start_class_of(n, method);
                 let callee = self.callee(n, method, *exact, args.first().copied())?;
-                self.call_method(n, callee, &call.shape, &args)?
+                self.call_method(n, callee, exact.then_some(*method), &call.shape, &args)
             }
             Target::Native(method) => {
                 self.start_class_of(n, method);
@@ -57,7 +57,7 @@ impl Translator<'_> {
                 Some(v) => Some(v),
                 None => {
                     let callee = self.method(method);
-                    self.call_method(n, callee, &call.shape, &args)?
+                    self.call_method(n, callee, Some(method), &call.shape, &args)
                 }
             },
             Target::Inline { method, exact: true, body } => {
@@ -169,7 +169,7 @@ impl Translator<'_> {
         self.b.switch_to_block(other);
         self.b.seal_block(other);
         let callee = self.heap(has);
-        let v = self.call_method(n, callee, shape, args)?.map(|v| v.into());
+        let v = self.call_method(n, callee, None, shape, args).map(|v| v.into());
         self.b.ins().jump(next, v.as_slice());
         self.b.switch_to_block(next);
         self.b.seal_block(next);
@@ -228,21 +228,31 @@ impl Translator<'_> {
         (call.shape.result != b'V').then(|| self.value_from(raw, Bank::of(call.result)))
     }
 
-    fn call_method(&mut self, n: usize, callee: Value, shape: &Shape, args: &[Value]) -> Result<Option<Value>, Refused> {
+    /// Calls a method by its address. `exact` is the same method if it is known.
+    fn call_method(
+        &mut self,
+        n: usize,
+        callee: Value,
+        exact: Option<&'static Method>,
+        shape: &Shape,
+        args: &[Value],
+    ) -> Option<Value> {
         self.at_site(self.scope.body.flow.insns[n].pc);
         let signature = self.signature(shape.signature(CONV));
         let mut all = vec![self.env, callee];
         all.extend(args);
-        // Other threads give methods their code at any time.
-        let flags = MemFlagsData::trusted().with_volatile(true);
-        let entry = self.b.ins().load(I32, flags, callee, layout::METHOD_ENTRY);
-        let code = self.heap(entry);
-        let bridge = self.helper(helper::LEAVE);
-        let to = self.b.ins().select(entry, code, bridge);
-        let call = self.b.ins().call_indirect(signature, to, &all);
-        let result = self.b.inst_results(call).first().copied();
-        self.check_exception(n);
-        Ok(result)
+        let own = exact.filter(|m| m.number() == self.method && !self.is_loop).map(|_| LinkTarget::Own);
+        let to = match own.or_else(|| self.shared.link_to(exact?)) {
+            Some(target) => Callee::Code(target),
+            None => {
+                // Other threads give methods their code at any time. Until then the entry leads to the interpreter.
+                let flags = MemFlagsData::trusted().with_volatile(true);
+                let entry = self.b.ins().load(I32, flags, callee, layout::METHOD_ENTRY);
+                Callee::Address(self.heap(entry))
+            }
+        };
+        let landing = self.landing(n);
+        self.call_out(to, signature, &all, landing)
     }
 
     /// Runs the static initializer of a class that was not ready when the code was made.
@@ -270,7 +280,7 @@ impl Translator<'_> {
             Some(f) => {
                 let shape = Shape::of(f);
                 let callee = self.method(f);
-                self.call_method(n, callee, &shape, &args[1..])?
+                self.call_method(n, callee, Some(f), &shape, &args[1..])
             }
             None => {
                 let typed: Vec<_> = args.iter().zip(&call.args).map(|(v, (_, l))| (*v, *l)).collect();

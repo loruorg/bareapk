@@ -49,7 +49,7 @@ macro_rules! helpers {
     ($($(#[$doc:meta])* $name:ident = |$env:ident $(, $arg:ident: $t:ty)*| -> $r:ty { $($body:tt)* })*) => {
         /// The places in the table.
         #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
-        enum Number { $($name,)* LEAVE }
+        enum Number { $($name,)* LEAVE, LAND }
 
         $(
             $(#[$doc])*
@@ -61,9 +61,12 @@ macro_rules! helpers {
         )*
 
         /// The place of the address that takes calls of methods without machine code. It has the arguments of the method.
-        pub const LEAVE: usize = Number::LEAVE as usize;
+        pub(crate) const LEAVE: usize = Number::LEAVE as usize;
 
-        pub(crate) static TABLE: [Address; LEAVE + 1] = [
+        /// Lets the current function return to where its caller handles exceptions. The argument is the frame pointer.
+        pub const LAND: Helper = Helper { number: Number::LAND as usize, args: b"J", result: b'V' };
+
+        pub(crate) static TABLE: [Address; Number::LAND as usize + 1] = [
             $({
                 machine_fn! { fn code($env: &Env $(, $arg: $t)*) -> $r { $($body)* } }
                 #[cfg(target_arch = "x86_64")]
@@ -77,6 +80,7 @@ macro_rules! helpers {
                 Address(bridge as *const ())
             },)*
             Address(bridge::leave as *const ()),
+            Address(bridge::land as *const ()),
         ];
     };
 }
@@ -126,8 +130,16 @@ helpers! {
         sys::clear_dead_stack();
     }
 
-    /// Throws `StackOverflowError`.
-    OVERFLOW = |env| -> () { let _ = env.throw_stack_overflow(); }
+    /// For a method that starts with its stack pointer below the guard: lets a collection run, or throws `StackOverflowError`.
+    START = |env| -> () {
+        if env.poll.load(Relaxed) != 0 {
+            env.stop_here();
+            sys::clear_dead_stack();
+        }
+        if !env.has_host_stack() {
+            let _ = env.throw_stack_overflow();
+        }
+    }
 
     /// Looks for a handler of the pending exception at a site. The low half is its number in the list of the instruction, the
     /// high half is the exception, which is not pending any more. Without a handler the low half is `u32::MAX`, and the

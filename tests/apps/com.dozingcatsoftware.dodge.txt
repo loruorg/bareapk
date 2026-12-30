@@ -1,0 +1,51 @@
+# TODO-APPSA
+apk com.dozingcatsoftware.dodge_10.apk
+sha256 a5687d1bad7b2927740a55b7b1df11efc81edcad03f0633ab5c2e5c58b120541
+
+> start
+> wait_for text=Welcome to Dodge!
+> tap text=HELP/ABOUT
+> wait_for text~=Move your blue circle to the green goal zone
+> press_key back
+> tap text=PREFERENCES
+> tap text=Flashing Dots
+> tap text=Show FPS
+> picture preferences
+> press_key back
+
+> tap text=NEW GAME
+> gone id=newGameButton
+> find id=levelText
+< Level: 1
+> find id=livesText
+< Lives: 9
+> picture game
+# The blue circle goes where the finger is. The dots take lives on the way, and the next level begins at the goal.
+> long_press_at {"x":540,"y":2200}
+> wait {"ms":4000}
+> picture moved
+> press_key back
+> wait_for text=Game paused
+> tap text=CONTINUE
+> gone text=Game paused
+> press_key back
+> tap text=END GAME
+> wait_for text=NEW GAME
+
+> tap text=FREE PLAY
+> gone id=newGameButton
+> press_key back
+> tap text=END GAME
+> wait_for text=FREE PLAY
+> rotate landscape
+> wait_for text=NEW GAME
+> picture landscape
+> rotate portrait
+
+> stop
+> start
+> tap text=PREFERENCES
+> find class=CheckBox & checked=true
+> find class=CheckBox
+< "checked":true
+> picture kept

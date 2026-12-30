@@ -3,10 +3,11 @@
 //! A [`Layer`] is a rectangle on the screen with its last picture. A `SurfaceControl` names one, a `Surface` draws into
 //! one, and a transaction changes several at a time.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 
 use bareapk_gfx::bitmap::Bitmap;
+use bareapk_gfx::geom::IRect;
 use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
@@ -35,6 +36,8 @@ pub(crate) struct Layer {
     id: i32,
     pub state: Mutex<LayerState>,
     parent: Mutex<Option<Arc<Layer>>>,
+    /// The layer that `z` counts from, when that is not the parent.
+    beside: Mutex<Option<Weak<Layer>>>,
     picture: Mutex<Option<Arc<Picture>>>,
     /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
     pub by_hand: Mutex<Option<Bitmap>>,
@@ -51,8 +54,8 @@ pub(crate) struct Target {
     pub layer: Arc<Layer>,
     session: Arc<Session>,
     screen: Arc<Screen>,
-    /// How often `nativeRelease` is called for it: once for its `Surface`, and once for each `lockCanvas`.
-    holders: Arc<AtomicU32>,
+    /// How many `nativeRelease` calls are still to come. A locked canvas counts too.
+    holders: Arc<AtomicUsize>,
 }
 
 /// The Rust side of a `BLASTBufferQueue`.
@@ -72,28 +75,64 @@ struct Transaction {
 }
 
 #[derive(Default)]
-struct Numbers(std::sync::atomic::AtomicI32);
+struct Numbers(AtomicI32);
 
 impl Layer {
     pub fn new(env: &Env, width: i32, height: i32) -> Arc<Self> {
         let numbers = env.vm().extension::<Numbers>();
-        let id = numbers.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let state = LayerState { width, height, x: 0.0, y: 0.0, z: 0, alpha: 1.0, visible: true, frames: 0 };
-        let layer = Self {
-            id,
-            state: Mutex::new(state),
-            parent: Mutex::default(),
-            picture: Mutex::default(),
-            by_hand: Mutex::default(),
-            listener: Mutex::default(),
-        };
-        let layer = Arc::new(layer);
+        let id = numbers.0.fetch_add(1, Ordering::Relaxed) + 1;
+        let layer = Arc::new(Self::alone(id, width, height));
         screen::of(env.vm()).add_layer(&layer);
         layer
     }
 
-    pub fn is_child_of(&self, other: &Arc<Self>) -> bool {
-        self.parent.lock().as_ref().is_some_and(|p| Arc::ptr_eq(p, other))
+    /// A layer that no screen knows.
+    fn alone(id: i32, width: i32, height: i32) -> Self {
+        let state = LayerState { width, height, x: 0.0, y: 0.0, z: 0, alpha: 1.0, visible: true, frames: 0 };
+        Self {
+            id,
+            state: Mutex::new(state),
+            parent: Mutex::default(),
+            beside: Mutex::default(),
+            picture: Mutex::default(),
+            by_hand: Mutex::default(),
+            listener: Mutex::default(),
+        }
+    }
+
+    /// A layer with a picture of one pixel, for tests.
+    #[cfg(test)]
+    pub fn sample(id: i32, z: i32, parent: Option<&Arc<Self>>, beside: Option<&Arc<Self>>) -> Arc<Self> {
+        let layer = Self::alone(id, 1, 1);
+        {
+            let mut state = layer.state.lock();
+            (state.x, state.z) = (id as f32, z);
+        }
+        *layer.parent.lock() = parent.cloned();
+        *layer.beside.lock() = beside.map(Arc::downgrade);
+        *layer.picture.lock() = Some(Arc::new(Picture { width: 1, height: 1, pixels: vec![id as u8; 4] }));
+        Arc::new(layer)
+    }
+
+    /// Whether `z` says how this layer lies to `other`.
+    pub fn is_ordered_by(&self, other: &Arc<Self>) -> bool {
+        match self.beside.lock().as_ref().and_then(Weak::upgrade) {
+            Some(beside) => Arc::ptr_eq(&beside, other),
+            None => self.parent.lock().as_ref().is_some_and(|p| Arc::ptr_eq(p, other)),
+        }
+    }
+
+    /// Place on the screen and alpha, or None when this layer or one that it belongs to is hidden.
+    pub fn place(&self) -> Option<(f32, f32, f32)> {
+        let LayerState { x, y, alpha, visible, .. } = *self.state.lock();
+        if !visible {
+            return None;
+        }
+        let parent = self.parent.lock().clone();
+        match parent {
+            Some(parent) => parent.place().map(|(px, py, by)| (px + x, py + y, by * alpha)),
+            None => Some((x, y, alpha)),
+        }
     }
 
     /// The last picture that was drawn into the layer.
@@ -110,17 +149,22 @@ impl Layer {
 impl Target {
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Arc<Picture>) {
+        let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
+        self.present_part(picture, all);
+    }
+
+    /// Shows a picture that differs from the one before only in one part.
+    pub fn present_part(&self, picture: Arc<Picture>, part: IRect) {
         self.layer.state.lock().frames += 1;
-        *self.layer.picture.lock() = Some(picture);
+        *self.layer.picture.lock() = Some(picture.clone());
         let listener = self.layer.listener.lock().clone();
         match listener {
             // The picture is not on the screen by itself.
             Some(listener) => listener(),
-            None => self.screen.show(&self.session),
+            None => self.screen.show_part(&self.session, &picture, part),
         }
     }
 
-    /// One more call of `nativeRelease` will come.
     pub fn hold(&self) {
         self.holders.fetch_add(1, Ordering::Relaxed);
     }
@@ -185,11 +229,16 @@ pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> R
 }
 
 pub(crate) fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
-    let holders = Arc::new(AtomicU32::new(1));
-    Peer::new(
-        env,
-        Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()), holders },
-    )
+    let holders = Arc::new(AtomicUsize::new(1));
+    let target =
+        Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()), holders };
+    Peer::new(env, target)
+}
+
+fn release(_: &Env, target: Peer<Target>) {
+    if target.holders.fetch_sub(1, Ordering::AcqRel) == 1 {
+        target.free();
+    }
 }
 
 fn create(env: &Env, words: &[u32]) -> u64 {
@@ -221,6 +270,14 @@ impl Transaction {
     fn change(&self, control: &Control, change: impl FnOnce(&mut LayerState) + Send + Sync + 'static) {
         let layer = control.0.clone();
         self.changes.lock().push(Box::new(move || change(&mut layer.state.lock())));
+    }
+
+    fn order(&self, control: &Control, beside: Option<Weak<Layer>>, z: i32) {
+        let layer = control.0.clone();
+        self.changes.lock().push(Box::new(move || {
+            layer.state.lock().z = z;
+            *layer.beside.lock() = beside;
+        }));
     }
 
     fn apply(&self, env: &Env) -> Result<(), Thrown> {
@@ -289,7 +346,10 @@ fn register_control(reg: &mut Registry) {
             |env: &Env, t: T, listener: Ref| t.listeners.lock().push(env.global(listener)),
         )
         .method("nativeGetTransactionId", "(J)J", |_: &Env, t: T| t.raw())
-        .method("nativeSetLayer", "(JJI)V", |_: &Env, t: T, c: C, z: i32| t.change(&c, move |s| s.z = z))
+        .method("nativeSetLayer", "(JJI)V", |_: &Env, t: T, c: C, z: i32| t.order(&c, None, z))
+        .method("nativeSetRelativeLayer", "(JJJI)V", |_: &Env, t: T, c: C, beside: C, z: i32| {
+            t.order(&c, Some(Arc::downgrade(&beside.0)), z);
+        })
         .method("nativeSetPosition", "(JJFF)V", |_: &Env, t: T, c: C, x: f32, y: f32| {
             t.change(&c, move |s| (s.x, s.y) = (x, y));
         })
@@ -323,7 +383,6 @@ fn register_control(reg: &mut Registry) {
         reg,
         CLASS,
         &[
-            ("nativeSetRelativeLayer", "(JJJI)V"),
             ("nativeSetScale", "(JJFF)V"),
             ("nativeSetMatrix", "(JJFFFF)V"),
             ("nativeSetGeometry", "(JJLandroid/graphics/Rect;Landroid/graphics/Rect;J)V"),
@@ -390,11 +449,7 @@ pub(super) fn register(reg: &mut Registry) {
             let same = Peer::<Target>::from_raw(env, old).is_some_and(|t| Arc::ptr_eq(&t.layer, &layer));
             if same { old } else { new_target(env, &layer).raw() }
         })
-        .method("nativeRelease", "(J)V", |_: &Env, target: S| {
-            if target.holders.fetch_sub(1, Ordering::AcqRel) == 1 {
-                target.free();
-            }
-        })
+        .method("nativeRelease", "(J)V", release)
         // The object lives until `nativeRelease`, which follows at once.
         .method("nativeDestroy", "(J)V", |_: &Env, _: S| {})
         .method("nativeIsValid", "(J)Z", |_: &Env, _: S| true)

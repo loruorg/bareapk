@@ -7,7 +7,7 @@ mod intents;
 
 use std::sync::Arc;
 
-use bareapk_apk::manifest::ComponentKind;
+use bareapk_apk::manifest::{Component, ComponentKind};
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
@@ -24,7 +24,7 @@ const SIGNATURE_MATCH: i32 = 0;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
 
 /// What the device can do, as `PackageManager.FEATURE_*`.
-const FEATURES: [&str; 18] = [
+const FEATURES: [&str; 19] = [
     "android.hardware.audio.output",
     "android.hardware.faketouch",
     "android.hardware.ram.normal",
@@ -43,9 +43,13 @@ const FEATURES: [&str; 18] = [
     "android.software.input_methods",
     "android.software.print",
     "android.software.verified_boot",
+    "android.software.webview",
 ];
 /// OpenGL ES 3.2.
 const GL_ES: i32 = 0x3_0002;
+
+const MAIN: &str = "android.intent.action.MAIN";
+const LAUNCHER: &str = "android.intent.category.LAUNCHER";
 
 pub(crate) struct Packages {
     session: Arc<Session>,
@@ -69,13 +73,7 @@ impl Packages {
     }
 
     fn application_info(&self, env: &Env, name: String, flags: i64) -> Result<Ref, Thrown> {
-        if self.is_app(&name) {
-            info::application(env, &self.session, flags)
-        } else if name == "android" {
-            platform(env, self.session.device.api)
-        } else {
-            Ok(Ref::NULL)
-        }
+        application(env, &name, flags)
     }
 
     fn component_info(&self, env: &Env, kind: ComponentKind, name: Ref, flags: i64) -> Result<Ref, Thrown> {
@@ -85,7 +83,10 @@ impl Packages {
     }
 
     fn activity_info(&self, env: &Env, name: Ref, flags: i64) -> Result<Ref, Thrown> {
-        self.component_info(env, ComponentKind::Activity, name, flags)
+        match crate::system::activity(env, name)? {
+            Some(screen) => Ok(screen),
+            None => self.component_info(env, ComponentKind::Activity, name, flags),
+        }
     }
 
     fn receiver_info(&self, env: &Env, name: Ref, flags: i64) -> Result<Ref, Thrown> {
@@ -148,6 +149,12 @@ impl Packages {
             && let Some(screen) = system_screen(env, intent)?
         {
             env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (screen,))?;
+        }
+        if kind == ComponentKind::Activity && asks_for_apps(env, intent)? {
+            crate::system::launchable(env, |activity| {
+                let screen = resolve_info(env, activity)?;
+                env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (screen,)).map(drop)
+            })?;
         }
         java::slice(env, list)
     }
@@ -340,6 +347,41 @@ fn resolve_info(env: &Env, info: Ref) -> Result<Ref, Thrown> {
     // `IntentFilter.MATCH_CATEGORY_EMPTY` and `MATCH_ADJUSTMENT_NORMAL`.
     env.set_field(out, "match", 0x0010_8000)?;
     Ok(out)
+}
+
+/// If an intent asks for everything that a home screen can start.
+fn asks_for_apps(env: &Env, intent: Ref) -> Result<bool, Thrown> {
+    let is_open = java::text_field(env, intent, "mPackage")?.is_none_or(|p| p == crate::system::PACKAGE)
+        && env.field::<Ref>(intent, "mComponent")?.is_null();
+    if !is_open || java::text_field(env, intent, "mAction")?.as_deref() != Some(MAIN) {
+        return Ok(false);
+    }
+    env.call(intent, "hasCategory", "(Ljava/lang/String;)Z", (env.new_string(LAUNCHER)?,))
+}
+
+/// Runs `each` for the `ActivityInfo` of everything that a home screen can start: activities of the app, then screens of the
+/// system.
+pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
+    let session = crate::session::session(env);
+    let is_shown = |c: &&Component| {
+        c.filters.iter().any(|f| f.has_action(MAIN) && f.has_category(LAUNCHER)) && session.app.is_enabled(c)
+    };
+    for component in session.app.manifest.activities.iter().filter(is_shown) {
+        each(info::component(env, &session, component, 0)?)?;
+    }
+    crate::system::launchable(env, each)
+}
+
+/// `ApplicationInfo` of a package, or null when the device does not have it.
+pub(crate) fn application(env: &Env, name: &str, flags: i64) -> Result<Ref, Thrown> {
+    let session = crate::session::session(env);
+    if name == session.app.package() {
+        info::application(env, &session, flags)
+    } else if name == crate::system::PACKAGE {
+        platform(env, session.device.api)
+    } else {
+        Ok(Ref::NULL)
+    }
 }
 
 /// `ProviderInfo` of the providers of a process, those that start first in front.
