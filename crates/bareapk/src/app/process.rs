@@ -22,6 +22,8 @@ use crate::Result;
 /// Pixels that the frame file can hold at least, so that a session can get a larger screen later.
 const FRAME_PIXELS: u32 = 1600 * 2560;
 const STDERR_TAIL: usize = 16 << 10;
+/// How long the last event of an app can take after its end.
+const LAST_WORD: Duration = Duration::from_secs(1);
 const STOP_TIME: Duration = Duration::from_secs(5);
 
 type Answer = (Result<Reply>, Payload);
@@ -150,7 +152,15 @@ impl Process {
             return Err(failure);
         }
         let (reply, payload) = answers.recv().map_err(|_| self.end_failure())?;
-        reply.map(|reply| (reply, payload))
+        match reply {
+            Ok(reply) => Ok((reply, payload)),
+            // The engine only knows that the app is gone. The reason comes as the last event.
+            Err(failure) if failure.kind == FailureKind::Ended => {
+                self.wait_within(LAST_WORD);
+                Err(if self.shared.state().closed { self.end_failure() } else { failure })
+            }
+            Err(failure) => Err(failure),
+        }
     }
 
     pub fn subscribe(&self) -> mpsc::Receiver<Event> {
@@ -190,6 +200,11 @@ impl Process {
             .wait_while(state, |state| !state.closed)
             .unwrap_or_else(PoisonError::into_inner);
         state.reason.clone().unwrap_or(ExitReason::Stopped)
+    }
+
+    fn wait_within(&self, time: Duration) {
+        let state = self.shared.state();
+        drop(self.shared.ended.wait_timeout_while(state, time, |state| !state.closed));
     }
 
     pub fn stop(&self) -> Result<()> {

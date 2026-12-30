@@ -230,7 +230,7 @@ impl Engine for TestApp {
                 }
                 "exit" => {
                     self.host.event(Event::Ended(ExitReason::Finished { code: 7 }));
-                    std::process::exit(7);
+                    return Err(Failure::new(FailureKind::Ended, "the app has ended"));
                 }
                 _ => Reply::Shell { code: 0, output: format!("{command}\n") },
             },
