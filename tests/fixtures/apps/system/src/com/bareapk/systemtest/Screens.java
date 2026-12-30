@@ -17,11 +17,13 @@ import android.media.session.MediaController;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.net.Uri;
+import android.net.VpnService;
 import android.os.Bundle;
 import android.os.LocaleList;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.security.KeyChain;
 import android.util.Log;
 import java.io.IOException;
 import java.io.InputStream;
@@ -94,6 +96,12 @@ public class Screens extends Activity {
                 break;
             case "session":
                 session();
+                break;
+            case "keys":
+                KeyChain.choosePrivateKeyAlias(this, alias -> log("alias " + alias), null, null, null, -1, null);
+                break;
+            case "vpn":
+                startActivityForResult(VpnService.prepare(this), 9);
                 break;
             case "language":
                 getSystemService(LocaleManager.class).setApplicationLocales(LocaleList.forLanguageTags("ar"));

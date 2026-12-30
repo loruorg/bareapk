@@ -85,6 +85,16 @@ Screens: metadata Song
 Screens: onPause
 Screens: state 2 5
 Screens: destroyed
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a keys >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; for i in 1 2 3 4 5 6 7 8 9 10; do tap 'OK' >/dev/null && break; sleep 0.3; done"}
+< "code":0
+Screens: alias null
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a vpn >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; for i in 1 2 3 4 5 6 7 8 9 10; do tap 'OK' >/dev/null && break; sleep 0.3; done"}
+< "code":0
+Screens: result 9 0
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a language >/dev/null"}
 < "code":0
 Screens: language ar,en-US 1 ar
