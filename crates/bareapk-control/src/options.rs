@@ -122,6 +122,12 @@ pub struct SessionOptions {
     /// density of the window, so that each pixel of the app is one of the host.
     #[serde(default)]
     pub fixed_screen: bool,
+    /// Take the light or dark theme of the host, now and when it changes. This needs a window.
+    #[serde(default)]
+    pub follow_theme: bool,
+    /// Show the notifications of the app as notifications of the host. This needs a window.
+    #[serde(default)]
+    pub host_notifications: bool,
     /// Draw OpenGL on the processor, also when the computer has a graphics card.
     #[serde(default)]
     pub software_graphics: bool,
@@ -169,6 +175,8 @@ impl SessionOptions {
             activity: None,
             window: false,
             fixed_screen: false,
+            follow_theme: false,
+            host_notifications: false,
             software_graphics: false,
             sound: None,
             microphone: false,

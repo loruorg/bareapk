@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 
 use super::op::{DisplayList, Op};
 use super::stretch::Stretch;
-use super::{Blender, LayerPaint, Painter};
+use super::{Blender, LayerPaint, Painter, dark};
 use crate::animation::{Endings, NodeAnimator};
 use crate::bitmap::{Bitmap, ImageInfo};
 use crate::color::{Color, ColorFilter};
@@ -93,6 +93,7 @@ pub struct Properties {
     pub reveal: Option<(f32, f32, f32)>,
     pub ambient_color: Color,
     pub spot_color: Color,
+    /// Parts of the content can lie on each other, so that alpha needs a layer. Without it each call gets the alpha.
     pub overlapping: bool,
     pub project_backwards: bool,
     pub projection_receiver: bool,
@@ -101,6 +102,10 @@ pub struct Properties {
     pub layer_paint: LayerPaint,
     pub effect: Option<Arc<ImageFilter>>,
     pub stretch: Stretch,
+    /// A dark theme may change the colours of the node and of those in it.
+    pub may_get_dark: bool,
+    /// The node lies behind others.
+    pub background: bool,
 }
 
 impl Default for Properties {
@@ -128,13 +133,15 @@ impl Default for Properties {
             reveal: None,
             ambient_color: Color::BLACK,
             spot_color: Color::BLACK,
-            overlapping: true,
+            overlapping: false,
             project_backwards: false,
             projection_receiver: false,
             layer: LayerType::None,
             layer_paint: LayerPaint::default(),
             effect: None,
             stretch: Stretch::default(),
+            may_get_dark: true,
+            background: false,
         }
     }
 }
@@ -244,6 +251,16 @@ struct Picture {
     dirty: Rect,
 }
 
+/// How a frame goes through the nodes.
+#[derive(Clone, Copy)]
+struct Turn {
+    nanos: i64,
+    /// The frame takes over what the app has changed.
+    take: bool,
+    /// New content gets a dark look.
+    dark: bool,
+}
+
 /// A display list with properties. Nodes form a tree, because lists contain nodes.
 #[derive(Debug)]
 pub struct Node {
@@ -270,6 +287,11 @@ impl Node {
         let mut s = self.state.lock();
         s.changed = true;
         f(&mut s.staged)
+    }
+
+    /// The content that the next frame takes over is behind other nodes. This changes nothing else.
+    pub(super) fn mark_background(&self) {
+        self.state.lock().staged.background = true;
     }
 
     /// Changes what the app reads, but not what frames show. Animators do this with the values that they lead to.
@@ -318,9 +340,9 @@ impl Node {
         s.list_changed = true;
     }
 
-    /// The bytes of the content.
+    /// The bytes of the node and its content.
     pub fn size(&self) -> usize {
-        self.state.lock().staged_list.as_ref().map_or(0, |l| l.size())
+        size_of::<Node>() + self.state.lock().staged_list.as_ref().map_or(0, |l| l.size())
     }
 
     pub fn has_list(&self) -> bool {
@@ -330,27 +352,33 @@ impl Node {
     /// Takes over what the app changed and finds out what has to be drawn again. This is the only moment when the
     /// app must not change nodes. `nanos` is the time of the frame.
     pub fn sync(self: &Arc<Node>, nanos: i64) -> Changes {
-        self.sync_from_root(nanos, true)
+        self.sync_from_root(Turn { nanos, take: true, dark: false })
+    }
+
+    /// Does the same, and gives new content a dark look.
+    pub fn sync_dark(self: &Arc<Node>, nanos: i64) -> Changes {
+        self.sync_from_root(Turn { nanos, take: true, dark: true })
     }
 
     /// Moves animations on without the changes of the app, which can go on with its own work.
     pub fn sync_animations(self: &Arc<Node>, nanos: i64) -> Changes {
-        self.sync_from_root(nanos, false)
+        self.sync_from_root(Turn { nanos, take: false, dark: false })
     }
 
-    fn sync_from_root(self: &Arc<Node>, nanos: i64, take: bool) -> Changes {
+    fn sync_from_root(self: &Arc<Node>, turn: Turn) -> Changes {
         let mut out = Changes::default();
         let mut path = vec![Frame { node: None, matrix: Matrix::IDENTITY, dirty: Rect::EMPTY }];
-        self.sync_in((nanos, take), &mut path, &mut out);
+        self.sync_in(turn, &mut path, &mut out);
         out.damage = path[0].dirty;
         out
     }
 
-    /// `take` is true when the frame takes over what the app has changed.
-    fn sync_in(self: &Arc<Node>, (nanos, take): (i64, bool), path: &mut Vec<Frame>, out: &mut Changes) {
+    fn sync_in(self: &Arc<Node>, turn: Turn, path: &mut Vec<Frame>, out: &mut Changes) {
         const MILLI: i64 = 1_000_000;
         out.nodes += 1;
         let mut s = self.state.lock();
+        let turn = Turn { dark: turn.dark && s.staged.may_get_dark, ..turn };
+        let Turn { nanos, take, dark } = turn;
         if take {
             let new = std::mem::take(&mut s.new_animators);
             s.animators.extend(new);
@@ -395,6 +423,10 @@ impl Node {
             s.list_changed = false;
             let old = around(&s.shown, had_list);
             s.list = s.staged_list.clone();
+            if let Some(list) = s.list.as_deref().filter(|_| dark) {
+                let look = dark::look_of(list, s.staged.background);
+                s.list = Some(Arc::new(dark::recolor(list, look)));
+            }
             dirty = dirty.union(&old).union(&around(&s.shown, s.list.is_some()));
             redraw = true;
         }
@@ -410,7 +442,7 @@ impl Node {
             for (index, m) in &list.nodes {
                 if let Op::Node(child) = &list.ops[*index] {
                     path.push(Frame { node: None, matrix: *m, dirty: Rect::EMPTY });
-                    child.sync_in((nanos, take), path, out);
+                    child.sync_in(turn, path, out);
                     pop(path);
                 }
             }
@@ -517,7 +549,13 @@ impl Node {
             return;
         }
         if p.alpha < 1.0 {
-            // Without overlaps the alpha could go to each call, but the result of a layer is the same.
+            if !p.overlapping {
+                let outer = c.fade;
+                c.fade *= p.alpha;
+                draw_list(c, list, p.outline.path().as_deref());
+                c.fade = outer;
+                return;
+            }
             let bounds = p.clip_to_bounds.then(|| p.bounds());
             c.save_layer(bounds.as_ref(), &LayerPaint { alpha: p.alpha, ..LayerPaint::default() });
             draw_list(c, list, p.outline.path().as_deref());
@@ -553,6 +591,14 @@ impl Node {
         let bounds = p.bounds();
         if let Some(e) = &p.effect {
             let wanted = c.local_clip().round_out();
+            let [dx, dy] = [2, 5].map(|i| c.matrix().0[i]);
+            if c.matrix().is_translate() && dx.fract() == 0.0 && dy.fract() == 0.0 && !p.stretch.is_active() {
+                if let Some((shader, changed)) = c.filtered_shader(&bitmap, e, wanted) {
+                    drawn.shader = Some(Arc::new(shader));
+                    c.draw_rect(&changed.to_rect(), &drawn);
+                }
+                return;
+            }
             if let Some(placed) = c.filtered(&bitmap, e, wanted) {
                 let r = placed.bounds().to_rect();
                 if p.stretch.is_active() {

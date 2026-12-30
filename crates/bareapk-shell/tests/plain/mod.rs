@@ -86,6 +86,7 @@ impl Device for Plain {
                 api_level: 34,
                 adb: None,
                 open_ports: vec![],
+                start_image: false,
             }),
             Request::Screenshot { .. } => {
                 return Ok((Reply::Screenshot { width: 2, height: 1 }, vec![9; 8]));

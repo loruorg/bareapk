@@ -124,7 +124,7 @@ fn words_at<'a>(words: *const u32, count: usize) -> &'a [u32] {
 }
 
 helpers! {
-    /// Lets a collection run. Does not throw.
+    /// Lets a collection run. Does not throw. In a runtime that is over, the next call does.
     STOP = |env| -> () {
         env.stop_here();
         sys::clear_dead_stack();
@@ -134,13 +134,14 @@ helpers! {
     /// or `u32::MAX`. The result is the address of better code for the rest of the activation, or zero. Does not throw.
     COUNTED = |env, loop_at: u32| -> u64 { env.count_is_full(loop_at) }
 
-    /// For a method that starts with its stack pointer below the guard: lets a collection run, or throws `StackOverflowError`.
+    /// For a method that starts with its stack pointer below the guard: lets a collection run, or throws `StackOverflowError`,
+    /// or what ends the threads of a runtime that is over.
     START = |env| -> () {
         if env.poll.load(Relaxed) != 0 {
             env.stop_here();
             sys::clear_dead_stack();
         }
-        if !env.has_host_stack() {
+        if env.exception.get().is_null() && !env.has_host_stack() {
             let _ = env.throw_stack_overflow();
         }
     }
@@ -189,14 +190,14 @@ helpers! {
     /// Enters the monitor of an object, and throws for null.
     ENTER = |env, object: u32| -> () {
         if object == 0 {
-            let _ = env.throw_null("Attempt to do a synchronize operation on a null object");
+            let _ = env.throw_null_lock();
         } else {
             env.monitor_enter(Ref::from_offset(object));
         }
     }
     EXIT = |env, object: u32| -> () {
         if object == 0 {
-            let _ = env.throw_null("Attempt to do a synchronize operation on a null object");
+            let _ = env.throw_null_lock();
         } else {
             // The exception stays pending.
             let _ = env.monitor_exit(Ref::from_offset(object));
@@ -289,6 +290,9 @@ helpers! {
     DYNAMIC = |env, words: *const u32| -> u64 {
         done(env.current_insn().and_then(|i| env.dynamic_of(&i, words_at(words, i.arg_count.into()))))
     }
+
+    /// Notes in a cell where the variable of a `VarHandle` is, for the next calls at the current site. Does not throw.
+    LEARN_VARIABLE = |env, handle: u32, cell: u32| -> () { env.learn_variable(Ref::from_offset(handle), cell) }
 
     /// `a % b`. Does not throw.
     REMAINDER_F = |_env, a: f32, b: f32| -> f32 { a % b }

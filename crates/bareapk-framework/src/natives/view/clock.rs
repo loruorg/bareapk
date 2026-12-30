@@ -1,6 +1,7 @@
 //! `DisplayEventReceiver`: tells an app when to draw its next frame.
 //!
-//! The ticks lie on a grid from the start of the runtime. The thread of the grid sleeps while nobody asks for a tick.
+//! The ticks are the refreshes of the host's screen when the host says them, else they lie on a grid from the start of the
+//! runtime. The thread of the clock sleeps while nobody asks for a tick.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
@@ -11,6 +12,7 @@ use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use crate::natives::os::looper::{self, GuestCall, Looper};
+use crate::session::Session;
 
 const SECOND: f64 = 1e9;
 const PRIMARY_DISPLAY: i64 = 0;
@@ -31,8 +33,12 @@ struct Handle(Arc<Receiver>);
 /// The clock of a runtime.
 struct Clock {
     os: Arc<Os>,
+    /// Knows the screen of the host. A runtime of a test has none.
+    session: Option<Arc<Session>>,
     /// Nanoseconds between two frames.
     interval: AtomicI64,
+    /// The last tick.
+    last: AtomicI64,
     waiting: Mutex<Waiting>,
     asked: Condvar,
 }
@@ -58,11 +64,14 @@ impl Drop for Shared {
 }
 
 impl Clock {
-    fn start(os: Arc<Os>, rate: f32) -> Arc<Self> {
+    fn start(os: Arc<Os>, session: Option<Arc<Session>>) -> Arc<Self> {
+        let rate = session.as_ref().map_or(60.0, |s| s.device.state().display.refresh_rate);
         let interval = SECOND / f64::from(rate.clamp(1.0, 1000.0));
         let clock = Arc::new(Self {
             os,
+            session,
             interval: AtomicI64::new(interval as i64),
+            last: AtomicI64::new(0),
             waiting: Mutex::default(),
             asked: Condvar::new(),
         });
@@ -71,6 +80,20 @@ impl Clock {
         let started = bareapk_mem::spawn("vsync", bareapk_mem::STACK, move || own.run());
         started.expect("the host refuses a thread for the clock of the screen");
         clock
+    }
+
+    /// The time of the next tick.
+    fn next(&self) -> i64 {
+        let now = self.os.monotonic_nanos();
+        let Some(beat) = self.session.as_ref().and_then(|s| s.host.beat()) else {
+            let interval = self.interval.load(Ordering::Relaxed);
+            return (now / interval + 1) * interval;
+        };
+        let interval = beat.interval.as_nanos() as i64;
+        self.interval.store(interval, Ordering::Relaxed);
+        let tick = now + beat.until.as_nanos() as i64;
+        // Small errors of both clocks must not make two ticks from one refresh.
+        if tick - self.last.load(Ordering::Relaxed) < interval / 2 { tick + interval } else { tick }
     }
 
     fn run(&self) {
@@ -85,10 +108,11 @@ impl Clock {
                     return;
                 }
             }
+            let tick = self.next();
+            let wait = tick - self.os.monotonic_nanos();
+            std::thread::sleep(Duration::from_nanos(wait.max(0) as u64));
+            self.last.store(tick, Ordering::Relaxed);
             let interval = self.interval.load(Ordering::Relaxed);
-            let now = self.os.monotonic_nanos();
-            let tick = (now / interval + 1) * interval;
-            std::thread::sleep(Duration::from_nanos((tick - now) as u64));
             frame += 1;
             let (due, calls) = {
                 let mut waiting = self.waiting.lock();
@@ -138,9 +162,13 @@ fn fill(env: &Env, data: Ref, time: i64, interval: i64, frame: i32) -> Result<()
 }
 
 fn clock(vm: &Vm) -> Arc<Clock> {
-    let rate = || crate::session::of(vm).map_or(60.0, |s| s.device.state().display.refresh_rate);
     let os = vm.os().clone();
-    vm.extension_or(|| Shared(Clock::start(os, rate()))).0.clone()
+    vm.extension_or(|| Shared(Clock::start(os, crate::session::of(vm)))).0.clone()
+}
+
+/// The time of the next tick, for code that draws without the app.
+pub(crate) fn next_tick(vm: &Vm) -> i64 {
+    clock(vm).next()
 }
 
 /// If somebody has asked for a tick that has not come yet.
@@ -193,7 +221,8 @@ fn schedule(_: &Env, handle: Peer<Handle>) {
 fn latest(env: &Env, handle: Peer<Handle>) -> Result<Ref, Thrown> {
     let clock = &handle.0.clock;
     let interval = clock.interval.load(Ordering::Relaxed);
-    let time = clock.os.monotonic_nanos() / interval * interval;
+    let last = clock.last.load(Ordering::Relaxed);
+    let time = last + (clock.os.monotonic_nanos() - last) / interval * interval;
     let out = env.new_object("android/view/DisplayEventReceiver$VsyncEventData", "()V", ())?;
     fill(env, out, time, interval, 0)?;
     Ok(out)

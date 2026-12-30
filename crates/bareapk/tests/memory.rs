@@ -12,7 +12,10 @@ struct Session(Child);
 impl Session {
     /// A session whose controller says nothing.
     fn start() -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_bareapk"));
+        let program = env!("CARGO_BIN_EXE_bareapk");
+        // Pages of a new program that are not on the disk yet count as changed.
+        std::fs::File::open(program).and_then(|file| file.sync_all()).expect("the program is on the disk");
+        let mut command = Command::new(program);
         let child = command.arg("session").stdin(Stdio::piped()).stdout(Stdio::null()).spawn();
         std::thread::sleep(Duration::from_millis(500));
         Self(child.expect("the program starts"))
@@ -70,7 +73,7 @@ fn a_waiting_session_is_small() {
     let dirty = number(&session.file("smaps_rollup"), "Private_Dirty:");
     let maps = session.file("maps");
     assert!(dirty > 0 && dirty <= MOST_DIRTY, "{dirty} KB are dirty:\n{}", largest(&session.file("smaps")));
-    for library in ["libwayland", "libasound", "libEGL", "libvulkan"] {
+    for library in ["libwayland", "libX11", "libxcb", "libasound", "libEGL", "libvulkan"] {
         assert!(!maps.contains(library), "{library} is loaded without a window");
     }
 }

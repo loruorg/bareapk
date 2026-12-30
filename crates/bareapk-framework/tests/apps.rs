@@ -3,8 +3,6 @@
 //! Each line of the file is `Tag: text`. Only lines with these tags count. The texts are what a phone logs. A line that
 //! starts with `> ` is a request to the session, as JSON. It is sent when the app has logged the line before it. A line
 //! with `< ` names a part of the reply, in its JSON form.
-//!
-//! Each app has a process of its own. The variable `APP` names one app that runs alone.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -12,12 +10,11 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{EngineHost, Event, FrameView, SessionOptions};
+use bareapk_control::{Engine, EngineHost, Event, FrameView, SessionOptions};
+use bareapk_framework::{App, Settings};
 
 /// Far more than an app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(30);
-/// Processes with an app at the same time.
-const AT_ONCE: usize = 4;
 
 struct Listener(Mutex<Sender<Event>>);
 
@@ -38,7 +35,7 @@ struct Run {
 }
 
 /// Runs an app until it ends, or until it has logged all that is expected and one line more.
-fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
+fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
     let tags: BTreeSet<&str> = expected.iter().filter_map(|l| Some(l.split_once(": ")?.0)).collect();
     let name = apk.file_stem().unwrap().to_string_lossy().into_owned();
     let profile = std::env::temp_dir().join(format!("bareapk-test-app-{name}-{}", std::process::id()));
@@ -49,7 +46,13 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
         ..SessionOptions::new(image, apk, &profile)
     };
     let (tell, told) = channel();
-    let engine = bareapk_framework::start(options, Arc::new(Listener(Mutex::new(tell)))).unwrap();
+    let settings = Settings { start_image, ..Settings::default() };
+    let engine = App::with_settings(options, Arc::new(Listener(Mutex::new(tell))), settings).unwrap();
+    assert_eq!(
+        engine.runtime().has_start_image(),
+        start_image,
+        "the image of this program is in the platform folder"
+    );
     let mut out = Run { lines: Vec::new(), end: "it still ran".into() };
     let start = Instant::now();
     let mut reply = String::new();
@@ -105,85 +108,82 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
     out
 }
 
-/// Runs one app in this process, with a package for each processor type if it has C code. Gives the names of those that fail.
-fn check(image: &Path, target: &Path, folder: &Path) -> Vec<String> {
-    let app = folder.file_name().unwrap().to_string_lossy();
-    let expected = std::fs::read_to_string(folder.join("expected.txt")).unwrap();
-    let expected: Vec<&str> = expected.lines().collect();
-    let has_code = folder.join("jni").is_dir();
-    let kinds: &[&str] = if has_code { &["", "x86_64", "armeabi-v7a"] } else { &[""] };
-    let mut failed = Vec::new();
-    for kind in kinds {
-        let abi = if kind.is_empty() { "arm64-v8a" } else { kind };
-        let name = if kind.is_empty() { app.to_string() } else { format!("{app}-{kind}") };
-        if has_code && !image.join("lib").join(abi).is_dir() {
-            eprintln!("skipped: {name}, because the image has no libraries for {abi}");
-            continue;
-        }
-        let apk = target.join("fixtures/apps").join(format!("{name}.apk"));
-        assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
-        let run = run(image, &apk, &expected);
-        if run.lines == expected {
-            continue;
-        }
-        let at = expected.iter().zip(&run.lines).take_while(|(a, b)| *a == *b).count();
-        eprintln!("{name}: line {} differs", at + 1);
-        eprintln!("  expected {:?}\n  logged   {:?}", expected.get(at), run.lines.get(at));
-        for line in run.lines.iter().skip(at + 1).take(8) {
-            eprintln!("  then     {line:?}");
-        }
-        eprintln!("  end: {}", run.end);
-        failed.push(name);
-    }
-    failed
-}
-
-/// Runs this test again for one app. A process can hold only one runtime with 32-bit code.
-fn check_alone(app: &str) -> bool {
-    let program = std::env::current_exe().unwrap();
-    let test = ["--exact", "apps_log_what_a_phone_logs", "--nocapture"];
-    let done = std::process::Command::new(program).args(test).env("APP", app).output().unwrap();
-    if !done.status.success() {
-        eprintln!("== {app}: {}\n{}", done.status, String::from_utf8_lossy(&done.stderr));
-    }
-    done.status.success()
-}
+/// One test after the other, because each one uses all processors.
+static ONE: Mutex<()> = Mutex::new(());
 
 #[test]
 fn apps_log_what_a_phone_logs() {
+    run_all("apps_log_what_a_phone_logs", false);
+}
+
+#[test]
+fn apps_log_the_same_with_the_start_image() {
+    run_all("apps_log_the_same_with_the_start_image", true);
+}
+
+/// Runs one app with 32-bit code. A process has one window with such addresses, and the first app keeps it.
+fn succeeds_alone(test: &str, app: &str) -> bool {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args([test, "--exact", "--nocapture"]).env("APP", app).env("KIND", SMALL);
+    command.status().unwrap().success()
+}
+
+const SMALL: &str = "armeabi-v7a";
+
+fn run_all(test: &str, start_image: bool) {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return;
     };
+    if start_image {
+        bareapk_framework::make_start_image(&image, None).unwrap();
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
-    let folders = root.join("tests/fixtures/apps");
-    if let Ok(app) = std::env::var("APP") {
-        let failed = check(&image, &target, &folders.join(app));
-        assert!(failed.is_empty(), "failed: {failed:?}");
-        return;
-    }
-    let mut apps: Vec<String> = std::fs::read_dir(&folders)
-        .unwrap()
-        .map(|entry| entry.unwrap())
-        .filter(|entry| entry.path().join("expected.txt").exists())
-        .map(|entry| entry.file_name().into_string().unwrap())
-        .collect();
-    apps.sort();
-    let (left, failed) = (Mutex::new(apps), Mutex::new(Vec::new()));
-    let next = || left.lock().unwrap().pop();
-    let work = || {
-        while let Some(app) = next() {
-            if !check_alone(&app) {
-                failed.lock().unwrap().push(app);
+    // One app in place of all, while somebody works on it.
+    let only = std::env::var("APP").ok();
+    let only_kind = std::env::var("KIND").ok();
+    let mut failed = Vec::new();
+    for entry in std::fs::read_dir(root.join("tests/fixtures/apps")).unwrap() {
+        let folder = entry.unwrap().path();
+        let Ok(expected) = std::fs::read_to_string(folder.join("expected.txt")) else { continue };
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        if only.as_ref().is_some_and(|only| *only != name) {
+            continue;
+        }
+        let expected: Vec<&str> = expected.lines().collect();
+        // An app with C code has a package for each processor type.
+        let kinds: &[&str] = if folder.join("jni").is_dir() { &["", "x86_64", SMALL] } else { &[""] };
+        for kind in kinds.iter().filter(|k| only_kind.as_ref().is_none_or(|only| only == *k)) {
+            let abi = if kind.is_empty() { "arm64-v8a" } else { kind };
+            let name = if kind.is_empty() { name.clone() } else { format!("{name}-{kind}") };
+            if folder.join("jni").is_dir() && !image.join("lib").join(abi).is_dir() {
+                eprintln!("skipped: {name}, because the image has no libraries for {abi}");
+                continue;
             }
+            let apk = target.join("fixtures/apps").join(format!("{name}.apk"));
+            assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
+            if *kind == SMALL && only_kind.is_none() {
+                if !succeeds_alone(test, &folder.file_name().unwrap().to_string_lossy()) {
+                    failed.push(name);
+                }
+                continue;
+            }
+            // The image is for sessions with 64-bit code.
+            let run = run(&image, &apk, &expected, start_image && *kind != SMALL);
+            if run.lines == expected {
+                continue;
+            }
+            let at = expected.iter().zip(&run.lines).take_while(|(a, b)| *a == *b).count();
+            eprintln!("{name}: line {} differs", at + 1);
+            eprintln!("  expected {:?}\n  logged   {:?}", expected.get(at), run.lines.get(at));
+            for line in run.lines.iter().skip(at + 1).take(8) {
+                eprintln!("  then     {line:?}");
+            }
+            eprintln!("  end: {}", run.end);
+            failed.push(name);
         }
-    };
-    std::thread::scope(|scope| {
-        for _ in 0..AT_ONCE {
-            scope.spawn(work);
-        }
-    });
-    let failed = failed.into_inner().unwrap();
+    }
     assert!(failed.is_empty(), "failed: {failed:?}");
 }

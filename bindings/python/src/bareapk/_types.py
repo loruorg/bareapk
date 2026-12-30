@@ -82,6 +82,8 @@ class Info(_Record):
     abi: Optional[str] = None
     adb: Optional[str] = None
     """Address for ``adb connect``, if the app was started with ``adb_port``."""
+    start_image: bool = False
+    """The app began with the start image of the platform, which makes its start faster."""
     open_ports: List[OpenPort] = field(default_factory=list)
     """The servers of the app that others reach now."""
 

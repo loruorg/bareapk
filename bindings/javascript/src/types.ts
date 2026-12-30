@@ -43,6 +43,8 @@ export interface Info {
   apiLevel: number;
   /** Address for `adb connect`, if the app was started with `adbPort`. */
   adb: string | null;
+  /** The app began with the start image of the platform, which makes its start faster. */
+  startImage: boolean;
   /** The servers of the app that others reach now. */
   openPorts: OpenPort[];
 }

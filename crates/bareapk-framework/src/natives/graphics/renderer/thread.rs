@@ -24,6 +24,8 @@ enum Job {
 #[derive(Default)]
 struct Queue {
     started: bool,
+    /// The session is over, and so is the work of the thread.
+    ended: bool,
     frames: VecDeque<Arc<Window>>,
     /// Windows that want a frame at a time in nanoseconds.
     timers: Vec<(i64, Weak<Window>)>,
@@ -42,6 +44,15 @@ pub(super) fn of(env: &Env) -> Arc<RenderThread> {
     let thread = env.vm().extension::<RenderThread>();
     let start = !std::mem::replace(&mut thread.queue.lock().started, true);
     if start {
+        if let Some(session) = crate::session::of(env.vm()) {
+            let own = Arc::downgrade(&thread);
+            session.at_end(move || {
+                if let Some(own) = own.upgrade() {
+                    own.queue.lock().ended = true;
+                    own.wake.notify_all();
+                }
+            });
+        }
         let (own, vm) = (thread.clone(), env.vm().clone());
         let made = bareapk_mem::spawn("RenderThread", bareapk_mem::STACK, move || own.run(&vm));
         // Without the thread nothing is drawn. A host that has no thread left cannot run an app at all.
@@ -77,14 +88,17 @@ impl RenderThread {
         self.queue.lock().timers.retain(|(_, w)| !w.ptr_eq(&own));
     }
 
-    /// Waits for the next job. A thread that waits for long keeps nothing.
-    fn next(&self, os: &Os) -> Job {
+    /// Waits for the next job. None is the end of the session. A thread that waits for long keeps nothing.
+    fn next(&self, os: &Os) -> Option<Job> {
         let mut queue = self.queue.lock();
         let mut is_tidy = false;
         loop {
+            if queue.ended {
+                return None;
+            }
             if let Some(window) = queue.frames.pop_front() {
                 queue.draws = true;
-                return Job::Draw(window);
+                return Some(Job::Draw(window));
             }
             queue.timers.retain(|(_, w)| w.strong_count() > 0);
             let first = queue.timers.iter().enumerate().min_by_key(|(_, (time, _))| *time);
@@ -104,7 +118,7 @@ impl RenderThread {
             }
             if let Some(window) = queue.timers.swap_remove(index).1.upgrade() {
                 queue.draws = true;
-                return Job::Animate(window, time);
+                return Some(Job::Animate(window, time));
             }
         }
     }
@@ -112,8 +126,7 @@ impl RenderThread {
     fn run(&self, vm: &Arc<Vm>) {
         // A runtime that has no place for one more thread is about to end.
         let Ok(env) = vm.attach_java("RenderThread", true) else { return };
-        loop {
-            let job = env.blocking(|| self.next(vm.os()));
+        while let Some(job) = env.blocking(|| self.next(vm.os())) {
             let done = match job {
                 Job::Draw(window) => window.finish_frame(&env),
                 Job::Animate(window, nanos) => window.animate(&env, nanos),

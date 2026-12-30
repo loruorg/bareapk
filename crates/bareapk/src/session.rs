@@ -191,3 +191,59 @@ fn answer<W: Write>(engine: &dyn Engine, host: &ToController<W>, id: u64, body: 
     };
     host.send(&FromSession::Answer { id, body }, &payload);
 }
+
+/// The surroundings of an engine in this process: one function gets the events.
+struct Here<F> {
+    tell: F,
+    ended: AtomicBool,
+    end: mpsc::Sender<ExitReason>,
+}
+
+impl<F: Fn(Event) + Send + Sync> EngineHost for Here<F> {
+    fn event(&self, event: Event) {
+        let reason = if let Event::Ended(reason) = &event { Some(reason.clone()) } else { None };
+        if self.ended.fetch_or(reason.is_some(), Ordering::AcqRel) {
+            return;
+        }
+        (self.tell)(event);
+        if let Some(reason) = reason {
+            let _ = self.end.send(reason);
+        }
+    }
+
+    // The window has the pictures, and without a window nobody wants them.
+    fn present(&self, _: FrameView<'_>) {}
+
+    fn pass(&self) -> bool {
+        true
+    }
+}
+
+/// Runs an app in this process, without a controller, until it ends. The function gets each event.
+///
+/// A session with a window has to run on the main thread. A process can have one session.
+pub fn run_here(
+    options: SessionOptions,
+    start: StartEngine,
+    events: impl Fn(Event) + Send + Sync + 'static,
+) -> Result<ExitReason, Failure> {
+    let (end, ended) = mpsc::channel();
+    let (tell, reason) = mpsc::channel();
+    let host = Arc::new(Here { tell: events, ended: AtomicBool::new(false), end });
+    let run = move |options, host, opened: Opened| {
+        let engine = start(options, host)?;
+        if let Err(failure) = opened(&engine) {
+            let _ = engine.handle(Request::Stop);
+            return Err(failure);
+        }
+        // The engine keeps the other end for as long as it lives.
+        let _ = tell.send(ended.recv().unwrap_or(ExitReason::Stopped));
+        Ok(())
+    };
+    if options.window {
+        window::run(options, host, Box::new(run))?;
+    } else {
+        run(options, host, Box::new(|_| Ok(())))?;
+    }
+    Ok(reason.try_recv().unwrap_or(ExitReason::Stopped))
+}

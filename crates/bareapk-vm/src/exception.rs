@@ -148,7 +148,9 @@ impl Env {
             Ok(v) => Some(v),
             Err(t) => {
                 let e = self.catch(t);
-                eprintln!("ignored: {}", self.describe(e));
+                if !self.is_end(e) {
+                    eprintln!("ignored: {}", self.describe(e));
+                }
                 None
             }
         }

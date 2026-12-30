@@ -19,6 +19,8 @@ pub struct Task {
     name: Mutex<String>,
     parker: Parker,
     interrupted: AtomicBool,
+    /// The kernel has ended, so every call that would wait is interrupted.
+    over: AtomicBool,
     /// Descriptor that a blocking call of this thread uses now, or -1.
     pub(crate) blocked_fd: std::sync::atomic::AtomicI32,
     pub(crate) nice: std::sync::atomic::AtomicI32,
@@ -32,6 +34,7 @@ impl Task {
             name: Mutex::new(name),
             parker: Parker::new(),
             interrupted: AtomicBool::new(false),
+            over: AtomicBool::new(false),
             blocked_fd: std::sync::atomic::AtomicI32::new(-1),
             nice: std::sync::atomic::AtomicI32::new(0),
             started: Instant::now(),
@@ -63,7 +66,13 @@ impl Task {
 
     /// Takes back an interrupt that no call has seen.
     pub fn clear_interrupt(&self) -> bool {
-        self.interrupted.swap(false, Ordering::SeqCst)
+        self.interrupted.swap(false, Ordering::SeqCst) || self.over.load(Ordering::SeqCst)
+    }
+
+    /// Interrupts this call and all that follow.
+    fn end(&self) {
+        self.over.store(true, Ordering::SeqCst);
+        self.parker.unpark();
     }
 
     pub fn is_interrupted(&self) -> bool {
@@ -200,6 +209,7 @@ pub(crate) struct Tasks {
     session: u64,
     next_tid: std::sync::atomic::AtomicI32,
     all: Mutex<Vec<Arc<Task>>>,
+    over: AtomicBool,
 }
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
@@ -211,7 +221,15 @@ impl Tasks {
             session: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
             next_tid: std::sync::atomic::AtomicI32::new(pid),
             all: Mutex::default(),
+            over: AtomicBool::new(false),
         }
+    }
+
+    /// Ends the wait of every thread, and each one that begins later.
+    pub fn end(&self) {
+        let all = self.all.lock();
+        self.over.store(true, Ordering::SeqCst);
+        all.iter().for_each(|task| task.end());
     }
 
     /// The task of the calling thread. It is made when the thread first asks.
@@ -232,7 +250,12 @@ impl Tasks {
         let tid = self.next_tid.fetch_add(1, Ordering::Relaxed);
         let task = Arc::new(Task::new(tid, String::new()));
         task.set_name(name);
-        self.all.lock().push(task.clone());
+        let mut all = self.all.lock();
+        if self.over.load(Ordering::SeqCst) {
+            task.end();
+        }
+        all.push(task.clone());
+        drop(all);
         task
     }
 
