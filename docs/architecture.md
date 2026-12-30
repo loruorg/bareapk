@@ -268,6 +268,13 @@ that the image has libraries for.
 tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. A window
 has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tiles end one second after the last frame.
 
+- An app often records a whole view again for one new number. A frame compares both recordings (`gfx/src/canvas/difference.rs`)
+  and draws only the places of the calls that differ.
+- The screen (`framework/src/screen.rs`) gives the host the picture of a window directly when it hides all others. Otherwise
+  `mix.rs` knows for each row what is opaque or empty, copies or leaves out these parts, and mixes the rest.
+- A `SurfaceControl.Transaction` that belongs to a frame waits for the picture with its number, as in `BLASTBufferQueue`. The
+  screen shows both together, so the hole of a `SurfaceView` moves with its surface.
+
 OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 
 - One front end keeps the whole state, checks every call, and turns GLSL ES into modules of `naga`. It calls a back end
@@ -287,14 +294,16 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.
 - `eglSwapBuffers` waits like every producer (`Target::wait_for_buffer`): one picture is on the screen and one is in line.
 
-A program in AGSL (`gfx/src/shader/runtime`) has four ways to run. Tests compare each one with the interpreter.
+A program in AGSL (`gfx/src/shader/runtime`) has five ways to run. Tests compare each one with the interpreter.
 
 - The interpreter works on 64 pixels at a time and can run every program on every processor.
 - After 4096 blocks of pixels a thread makes machine code with Cranelift for the steps between jumps, loops and children. The
   interpreter still goes from part to part. x86-64 and 64-bit Arm have this.
 - A program that only adds up samples of one picture, as blurs of apps do, is traced once with its uniforms. The result is a
   list of distances and weights, and a loop over rows of the picture does the rest. Pixels near a border have lists of their
-  own. The lists stay until the uniforms change or the session rests.
+  own, and so has each row when a mask changes the blur from row to row. The lists stay until the uniforms change or the
+  session rests.
+- A program that only moves or scales a picture is drawn as that picture.
 - The last program of an image filter gives its colours directly to the frame. A program that reads its input only at its own
   pixel gets it without a picture between them.
 
