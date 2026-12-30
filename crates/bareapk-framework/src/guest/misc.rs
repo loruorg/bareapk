@@ -1,17 +1,17 @@
 //! Small parts of `libandroid`: traces, shared memory, sensors, heat.
 
-use bareapk_native::{Thread, user};
+use bareapk_native::Thread;
 use bareapk_os::abi::MFD_CLOEXEC;
 
 use super::{Answer, FAILED, Guest, Library, text};
 
 const INVALID: u64 = -22i64 as u64;
 
-/// Something to point at for managers without any state.
-static MANAGER: [u64; 2] = [0; 2];
-
-fn manager(_: &Guest, _: &mut Thread) -> Answer {
-    Ok(MANAGER.as_ptr() as u64)
+fn manager(g: &Guest, t: &mut Thread) -> Answer {
+    if let Some(known) = g.manager.get() {
+        return Ok(known.address());
+    }
+    Ok(t.lend(vec![0; 16]).map_or(0, |made| g.manager.get_or_init(|| made).address()))
 }
 
 fn create_memory(_: &Guest, t: &mut Thread) -> Answer {
@@ -41,9 +41,10 @@ fn duplicate_memory(g: &Guest, t: &mut Thread) -> Answer {
 }
 
 /// The list of sensors is empty: a computer has none of those that a phone has.
-fn sensor_list(_: &Guest, t: &mut Thread) -> Answer {
+fn sensor_list(g: &Guest, t: &mut Thread) -> Answer {
     if t.argument(1) != 0 {
-        let _ = user::write(t.argument(1), MANAGER.as_ptr() as u64);
+        let list = manager(g, t)?;
+        let _ = t.write_address(t.argument(1), list);
     }
     Ok(0)
 }

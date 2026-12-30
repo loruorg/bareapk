@@ -1,6 +1,6 @@
 //! `android.os` and what is below it in `com.android.internal.os`.
 
-mod binder;
+pub(crate) mod binder;
 mod clock;
 mod debug;
 mod hooks;

@@ -19,6 +19,8 @@ pub enum Access {
 pub struct Range {
     base: *mut u8,
     len: usize,
+    /// The range is the window of a guest with addresses of 32 bits, and only its ends belong to this value.
+    is_window: bool,
     #[cfg(windows)]
     parts: std::sync::Mutex<windows::Parts>,
 }
@@ -39,13 +41,26 @@ impl Range {
     /// The whole range belongs to the new value, which releases it at its end.
     #[cfg(unix)]
     pub unsafe fn from_reservation(base: *mut u8, len: usize) -> Range {
-        Range { base, len }
+        Range { base, len, is_window: false }
     }
 
     #[cfg(windows)]
     pub fn new(len: usize, align: usize) -> io::Result<Range> {
         let base = windows::placeholder(len, align)?;
-        Ok(Range { base, len, parts: std::sync::Mutex::new(windows::Parts::new(len)) })
+        Ok(Range { base, len, is_window: false, parts: std::sync::Mutex::new(windows::Parts::new(len)) })
+    }
+
+    /// The ends of the window that guests with addresses of 32 bits live in. Their own part starts at `first`.
+    pub fn ends_of_window(first: usize) -> io::Result<Range> {
+        const LEN: usize = 1 << 32;
+        let base = bareapk_os::window::take_ends(first).map_err(|e| io::Error::other(e.to_string()))?;
+        Ok(Range {
+            base: std::ptr::with_exposed_provenance_mut(base as usize),
+            len: LEN,
+            is_window: true,
+            #[cfg(windows)]
+            parts: std::sync::Mutex::new(windows::Parts::new(LEN)),
+        })
     }
 
     pub fn base(&self) -> *mut u8 {
@@ -64,7 +79,9 @@ impl Range {
     pub fn open(&self, at: usize, len: usize) -> io::Result<()> {
         self.check(at, len)?;
         #[cfg(windows)]
-        self.parts.lock().unwrap_or_else(|e| e.into_inner()).memory(self.base, at, len)?;
+        if !self.is_window {
+            self.parts.lock().unwrap_or_else(|e| e.into_inner()).memory(self.base, at, len)?;
+        }
         Ok(())
     }
 
@@ -99,12 +116,37 @@ impl Range {
             if p == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(()) }
         }
         #[cfg(windows)]
-        self.parts.lock().unwrap_or_else(|e| e.into_inner()).view(self.base, at, file, offset, len, access)
+        if self.is_window {
+            // The window is one reservation, and a view needs a placeholder. So the part gets a copy.
+            use std::os::windows::fs::FileExt;
+            // SAFETY: the part lies in the reservation, and the caller says that it is free. After the first call it is memory.
+            let to = unsafe {
+                sys::commit(self.base.add(at), len.next_multiple_of(sys::PAGE))?;
+                std::slice::from_raw_parts_mut(self.base.add(at), len)
+            };
+            let mut done = 0;
+            while done < len {
+                match file.seek_read(&mut to[done..], offset + done as u64)? {
+                    0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    n => done += n,
+                }
+            }
+            Ok(())
+        } else {
+            self.parts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .view(self.base, at, file, offset, len, access)
+        }
     }
 }
 
 impl Drop for Range {
     fn drop(&mut self) {
+        if self.is_window {
+            // SAFETY: the owner of the range is gone, and with it all that lies in its parts.
+            return unsafe { bareapk_os::window::give_ends() };
+        }
         #[cfg(unix)]
         // SAFETY: the reservation belongs to this value, and mappings of files in it go with it.
         unsafe {
@@ -288,6 +330,27 @@ mod tests {
                 assert_eq!((copy.read(), seen[page]), (77, bytes[page]), "a write stays in its own part");
             }
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        drop(file);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_ends_of_a_window_take_files_too() {
+        const FIRST: usize = 0x8000_0000;
+        let path = std::env::temp_dir().join(format!("bareapk-range-window-{}", std::process::id()));
+        std::fs::write(&path, [7; 5000]).unwrap();
+        let file = File::open(&path).unwrap();
+        for _ in 0..2 {
+            let range = Range::ends_of_window(FIRST).unwrap();
+            assert!(Range::ends_of_window(FIRST).is_err(), "one runtime at a time");
+            range.map_file(sys::PAGE, &file, 0, 5000, Access::Copy).unwrap();
+            // SAFETY: the file was mapped there, and the part is new in each round.
+            unsafe {
+                let p = range.base().add(sys::PAGE);
+                assert_eq!((p.read(), p.add(4999).read(), p.add(5000).read()), (7, 7, 0));
+                p.write(1);
+            }
         }
         drop(file);
         std::fs::remove_file(&path).unwrap();

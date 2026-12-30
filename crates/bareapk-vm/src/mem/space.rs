@@ -98,7 +98,7 @@ impl Space {
 
     /// The range with the sections of a start image at their places. Writes to them stay in this process.
     pub fn with_image(shared: bool, image: Option<&ImageFile>) -> io::Result<Space> {
-        let range = reserve()?;
+        let range = if shared { shared_range()? } else { reserve()? };
         let base = range.base();
         let mut sections = image.map_or(Vec::new(), |i| i.head.sections.clone());
         sections.retain(|s| s.length > 0);
@@ -120,11 +120,6 @@ impl Space {
         }
         let rest = if shared { GUESTS_START } else { CODE_START } as usize;
         range.open(rest, RESERVED + GUARD - rest)?;
-        // SAFETY: the range has the size and the place that the window needs, files stay below the part for guests, and `drop`
-        // ends the use.
-        if shared && let Err(e) = unsafe { bareapk_os::window::adopt(base.addr(), GUESTS_START as usize) } {
-            return Err(io::Error::other(format!("a second runtime for 32-bit code in one program: {e}")));
-        }
         let name = |start: u32, end: u32, name| {
             bareapk_mem::name_range(base.wrapping_add(start as usize), (end - start) as usize, name);
         };
@@ -376,14 +371,24 @@ impl Space {
 
 impl Drop for Space {
     fn drop(&mut self) {
-        if self.shared {
-            bareapk_os::window::leave(self.base.addr());
-        }
         for (start, len) in self.mapped.get_mut().unwrap_or_else(|e| e.into_inner()).drain(..) {
             bareapk_mem::forget_file_pages(start as *const u8, len);
         }
         bareapk_mem::forget_range(self.base, RESERVED);
     }
+}
+
+/// The window of a guest with addresses of 32 bits, whose ends are for the runtime.
+fn shared_range() -> io::Result<Range> {
+    let range = Range::ends_of_window(GUESTS_START as usize)
+        .map_err(|e| io::Error::other(format!("a second runtime with 32-bit code: {e}")))?;
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: the part belongs to the runtime, and nobody uses it yet.
+    if !unsafe { sys::replace_with_code(range.base().add(CODE_RUN as usize), (CODE_END - CODE_RUN) as usize) }
+    {
+        return Err(io::Error::other("another thread took the addresses for code"));
+    }
+    Ok(range)
 }
 
 /// The whole range, with a part that can hold code of this process.

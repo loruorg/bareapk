@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{Engine, EngineHost, Event, FrameView, SessionOptions};
-use bareapk_framework::{Runtime, Settings};
+use bareapk_framework::{App, Settings};
 
 /// Far more than an app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -47,8 +47,12 @@ fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
     };
     let (tell, told) = channel();
     let settings = Settings { start_image, ..Settings::default() };
-    let engine = Runtime::with_settings(options, Arc::new(Listener(Mutex::new(tell))), settings).unwrap();
-    assert_eq!(engine.has_start_image(), start_image, "the image of this program is in the platform folder");
+    let engine = App::with_settings(options, Arc::new(Listener(Mutex::new(tell))), settings).unwrap();
+    assert_eq!(
+        engine.runtime().has_start_image(),
+        start_image,
+        "the image of this program is in the platform folder"
+    );
     let mut out = Run { lines: Vec::new(), end: "it still ran".into() };
     let start = Instant::now();
     let mut reply = String::new();
@@ -87,10 +91,12 @@ fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
         if out.lines.last().is_some_and(|line| expected.get(last) != Some(&line.as_str())) {
             // What the app logs next helps to see why.
             while let Ok(event) = told.recv_timeout(Duration::from_millis(300)) {
-                if let Event::Log(line) = event
-                    && tags.contains(line.tag.as_str())
-                {
-                    out.lines.push(format!("{}: {}", line.tag, line.message));
+                match event {
+                    Event::Log(line) if tags.contains(line.tag.as_str()) => {
+                        out.lines.push(format!("{}: {}", line.tag, line.message));
+                    }
+                    Event::Ended(reason) => out.end = format!("{reason:?}"),
+                    _ => {}
                 }
             }
             break;

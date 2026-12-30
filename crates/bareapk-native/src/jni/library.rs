@@ -6,6 +6,7 @@ use bareapk_vm::{Env, Global, Method, Ref};
 use parking_lot::{Condvar, Mutex};
 
 use super::{Jni, VERSION};
+use crate::loan::Loan;
 use crate::process::Process;
 use crate::user;
 
@@ -44,19 +45,13 @@ struct Namespace {
 pub struct Libraries {
     all: Mutex<Vec<Arc<Library>>>,
     namespaces: Mutex<Vec<Namespace>>,
+    /// Folders with libraries of all loaders, for a linker without namespaces.
+    folders: Mutex<String>,
 }
 
-/// Text in guest memory for the time of a call.
-struct Lent(Box<[u8]>);
-
-impl Lent {
-    fn new(text: &str) -> Lent {
-        Lent([text.as_bytes(), &[0]].concat().into())
-    }
-
-    fn at(&self) -> u64 {
-        self.0.as_ptr() as u64
-    }
+/// A text in memory of the guest for the time of a call.
+fn lend(process: &Arc<Process>, text: &str) -> Result<Loan, String> {
+    process.lend_text(text).map_err(|e| format!("no memory for a text: {e}"))
 }
 
 /// Calls a function of the platform's libraries.
@@ -71,7 +66,7 @@ pub(super) fn platform(
     // SAFETY: the pointer is that of the innermost user, who waits for this call.
     let f = unsafe { (*thread).system_symbol(library, name) }.map_err(|e| e.to_string())?;
     let setup = |w: &mut super::Writer<'_>| arguments.iter().for_each(|a| w.integer(*a));
-    super::run(process, env, f, setup, None).map(|r| r.0).map_err(|t| env.describe(env.catch(t)))
+    super::run(process, env, f, setup, None).map(|r| r.first).map_err(|t| env.describe(env.catch(t)))
 }
 
 fn dl_error(process: &Arc<Process>, env: &Env) -> String {
@@ -85,7 +80,8 @@ fn dl_error(process: &Arc<Process>, env: &Env) -> String {
 }
 
 impl Libraries {
-    /// The namespace of a class loader. Libraries of different apps and plug-ins do not see each other.
+    /// The namespace of a class loader. Libraries of different apps and plug-ins do not see each other. The linker for guests
+    /// with 32 bits is from before this rule. There all libraries are in one, and the answer is 0.
     fn namespace(&self, process: &Arc<Process>, env: &Env, loader: Ref) -> Result<u64, String> {
         if let Some(n) = self.namespaces.lock().iter().find(|n| n.loader.get(env) == loader) {
             return Ok(n.address);
@@ -100,16 +96,27 @@ impl Libraries {
                 search = env.string(path).map_err(failed)?;
             }
         }
+        if !process.abi().is_wide() {
+            // The folders of all loaders. The first one wins where two have the same library.
+            let known = self.folders.lock().clone();
+            let all = if known.is_empty() { search } else { format!("{known}:{search}") };
+            let text = lend(process, &all)?;
+            platform(process, env, "libdl.so", "android_update_LD_LIBRARY_PATH", &[text.address()])?;
+            *self.folders.lock() = all;
+            self.namespaces.lock().push(Namespace { loader: Arc::new(env.global(loader)), address: 0 });
+            return Ok(0);
+        }
         let number = self.namespaces.lock().len() + 1;
-        let texts = [format!("clns-{number}"), search, PERMITTED.to_owned(), PUBLIC.to_owned()];
-        let [name, search, permitted, public] = texts.each_ref().map(|t| Lent::new(t));
+        let name = lend(process, &format!("clns-{number}"))?;
+        let search = lend(process, &search)?;
+        let (permitted, public) = (lend(process, PERMITTED)?, lend(process, PUBLIC)?);
         let kind = ISOLATED | if number == 1 { ANONYMOUS } else { 0 };
-        let arguments = [name.at(), 0, search.at(), kind, permitted.at(), 0];
+        let arguments = [name.address(), 0, search.address(), kind, permitted.address(), 0];
         let address = platform(process, env, "libdl_android.so", "android_create_namespace", &arguments)?;
         if address == 0 {
             return Err(dl_error(process, env));
         }
-        let arguments = [address, 0, public.at()];
+        let arguments = [address, 0, public.address()];
         if platform(process, env, "libdl_android.so", "android_link_namespaces", &arguments)? & 1 == 0 {
             return Err(dl_error(process, env));
         }
@@ -156,10 +163,14 @@ impl Libraries {
     /// Opens a library in the namespace of a loader. Returns the answer of `dlopen`.
     fn open_file(&self, process: &Arc<Process>, env: &Env, path: &str, loader: Ref) -> Result<u64, String> {
         let namespace = self.namespace(process, env, loader)?;
-        let path = Lent::new(path);
+        let path = lend(process, path)?;
+        if !process.abi().is_wide() {
+            let handle = platform(process, env, "libdl.so", "dlopen", &[path.address(), RTLD_NOW])?;
+            return if handle == 0 { Err(dl_error(process, env)) } else { Ok(handle) };
+        }
         // `android_dlextinfo`: flags, a reserved range, two descriptors, an offset, the namespace.
         let extra = Box::new([USE_NAMESPACE, 0, 0, u64::MAX, 0, namespace]);
-        let arguments = [path.at(), RTLD_NOW, extra.as_ptr() as u64];
+        let arguments = [path.address(), RTLD_NOW, extra.as_ptr() as u64];
         let handle = platform(process, env, "libdl.so", "android_dlopen_ext", &arguments)?;
         if handle == 0 { Err(dl_error(process, env)) } else { Ok(handle) }
     }
@@ -192,7 +203,7 @@ impl Libraries {
         env.locals().truncate(before);
         // An exception goes on to the caller of `loadLibrary`.
         let version = match result {
-            Ok((x, _)) => x as u32,
+            Ok(r) => r.first as u32,
             Err(t) => return Err(env.describe(env.catch(t))),
         };
         if matches!(version, 0x0001_0002 | 0x0001_0004 | VERSION) {
@@ -224,8 +235,8 @@ impl Libraries {
 }
 
 fn symbol(process: &Arc<Process>, env: &Env, handle: u64, name: &str) -> Result<u64, String> {
-    let name = Lent::new(name);
-    platform(process, env, "libdl.so", "dlsym", &[handle, name.at()])
+    let name = lend(process, name)?;
+    platform(process, env, "libdl.so", "dlsym", &[handle, name.address()])
 }
 
 impl Library {

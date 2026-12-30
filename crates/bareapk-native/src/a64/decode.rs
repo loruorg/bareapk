@@ -252,6 +252,7 @@ fn system(raw: u32) -> Option<Inst> {
             // Hints that are not known are no operation. Pointer authentication and landing pads are among them.
             _ => Inst::Nop,
         }),
+        (0, false) if (op1, crn, crm, op2, rt) == (0, 4, 0, 0, 31) => Some(Inst::Cfinv),
         (0, false) if op1 == 3 && crn == 3 && rt == 31 => Some(match op2 {
             2 => Inst::Clrex,
             4 => Inst::Barrier(Barrier::Dsb),

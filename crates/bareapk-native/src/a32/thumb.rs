@@ -32,6 +32,11 @@ const fn plain(rm: u8) -> Operand {
 pub struct Then(u8);
 
 impl Then {
+    /// From the bits that the processor has in its status register.
+    pub fn new(bits: u8) -> Then {
+        Then(bits)
+    }
+
     /// The condition of the next instruction, and whether it is under an `IT` at all.
     fn next(&mut self) -> (u8, bool) {
         if self.0 & 15 == 0 {
@@ -40,10 +45,6 @@ impl Then {
         let cond = self.0 >> 4;
         self.0 = if self.0 & 7 == 0 { 0 } else { self.0 & 0xe0 | self.0 << 1 & 0x1f };
         (cond, true)
-    }
-
-    pub fn is_over(self) -> bool {
-        self.0 & 15 == 0
     }
 }
 
@@ -54,19 +55,20 @@ pub const fn is_long(first: u16) -> bool {
 
 /// The instruction at `pc`, whose lowest bit is set. The second half word counts only for one with 32 bits.
 pub fn decode(first: u16, second: u16, pc: u32, then: &mut Then) -> Line {
+    let before = then.0;
     let (cond, inside) = then.next();
     if !is_long(first) {
         let raw = first as u32;
         if raw & 0xff00 == 0xbf00 && raw & 15 != 0 {
             *then = Then(raw as u8);
-            return Line { pc, len: 2, cond: 14, op: Op::Nop };
+            return Line { pc, len: 2, cond: 14, then: (0, then.0), op: Op::Nop };
         }
         let (own, op) = short(raw, pc, !inside);
-        return Line { pc, len: 2, cond: own.unwrap_or(cond), op };
+        return Line { pc, len: 2, cond: own.unwrap_or(cond), then: (before, then.0), op };
     }
     let raw = (first as u32) << 16 | second as u32;
     let (own, op) = long(raw, pc);
-    Line { pc, len: 4, cond: own.unwrap_or(cond), op }
+    Line { pc, len: 4, cond: own.unwrap_or(cond), then: (before, then.0), op }
 }
 
 /// `s` is true when the operations of 16 bits set the flags. A branch has a condition of its own.
@@ -613,7 +615,7 @@ mod tests {
             assert_eq!(l.cond, want);
             assert!(matches!(l.op, Op::Data { s: false, .. }));
         }
-        assert!(then.is_over());
+        assert_eq!(then, Then(0));
         assert_eq!(decode(0x2001, 0, 1, &mut then).cond, 14);
     }
 }

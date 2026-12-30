@@ -43,6 +43,21 @@ impl FontSource {
         (*self.bytes).as_ref()
     }
 
+    /// The axes of the font with this number. It reads only one small table.
+    pub fn axes(&self, index: u32) -> Vec<Axis> {
+        let font = read_fonts::FontRef::from_index(self.bytes(), index);
+        let table = font.and_then(|f| f.fvar());
+        let axes = table.as_ref().map_or(&[][..], |t| t.axes().unwrap_or_default());
+        axes.iter()
+            .map(|a| Axis {
+                tag: a.axis_tag().to_be_bytes(),
+                min: a.min_value().to_f32(),
+                default: a.default_value().to_f32(),
+                max: a.max_value().to_f32(),
+            })
+            .collect()
+    }
+
     /// The same bytes for somebody who keeps them.
     pub fn shared(&self) -> Arc<dyn AsRef<[u8]> + Send + Sync> {
         self.bytes.clone()
@@ -205,16 +220,7 @@ impl Face {
     }
 
     pub fn axes(&self) -> Vec<Axis> {
-        self.model
-            .axes()
-            .iter()
-            .map(|a| Axis {
-                tag: a.tag().to_be_bytes(),
-                min: a.min_value(),
-                default: a.default_value(),
-                max: a.max_value(),
-            })
-            .collect()
+        self.source.axes(self.index)
     }
 
     /// For one em.

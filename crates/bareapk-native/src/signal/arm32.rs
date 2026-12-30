@@ -4,6 +4,7 @@ use bareapk_os::{Errno, Result};
 
 use super::{Handler, Info, SA_RESTORER, SA_SIGINFO, UNBLOCKABLE};
 use crate::a32::expand::reg;
+use crate::a32::op::key;
 use crate::cpu::Cpu;
 use crate::thread::Thread;
 use crate::user;
@@ -28,7 +29,10 @@ const T32: u32 = 1 << 5;
 fn status(c: &Cpu) -> u32 {
     let ge = (0..4).fold(0, |m, i| m | (c.x[reg::GE as usize] as u32 >> (8 * i) & 1) << i);
     let large = (c.x[reg::Q as usize] != 0) as u32;
-    c.nzcv & 0xf000_0000 | large << 27 | ge << 16 | 0x10 | if c.pc & 1 != 0 { T32 } else { 0 }
+    // What an `IT` has left lies in two parts.
+    let then = (c.pc >> 32) as u32 & 0xff;
+    let then = (then & 3) << 25 | (then >> 2) << 10;
+    c.nzcv & 0xf000_0000 | large << 27 | then | ge << 16 | 0x10 | if c.pc & 1 != 0 { T32 } else { 0 }
 }
 
 pub fn push(thread: &mut Thread, info: &Info, handler: &Handler) -> Result<()> {
@@ -96,7 +100,9 @@ pub fn pop(thread: &mut Thread, full: bool) -> Result<()> {
         *x = word(REGISTERS + 4 * i) as u64;
     }
     let flags = word(FLAGS);
-    c.pc = (word(REGISTERS + 60) & !1 | (flags & T32 != 0) as u32) as u64;
+    let then = flags >> 25 & 3 | (flags >> 10 & 0x3f) << 2;
+    let pc = word(REGISTERS + 60);
+    c.pc = if flags & T32 != 0 { key(pc | 1, then as u8) } else { key(pc & !3, 0) };
     c.nzcv = flags & 0xf000_0000;
     c.x[reg::Q as usize] = (flags >> 27 & 1) as u64;
     let ge = (0..4).fold(0u32, |m, i| m | ((flags >> (16 + i) & 1) * 0xff) << (8 * i));

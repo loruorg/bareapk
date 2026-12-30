@@ -8,7 +8,7 @@ use bareapk_control::{Engine, EngineHost, Failure, FailureKind, Payload, Reply, 
 
 /// An app that `adb` can reach.
 struct WithAdb {
-    app: Arc<bareapk_framework::Runtime>,
+    app: Arc<dyn Engine>,
     server: Server,
 }
 
@@ -25,8 +25,8 @@ impl Engine for WithAdb {
 /// Starts an app, and the `adb` server when the options name a port for it.
 pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure> {
     let (port, platform) = (options.adb_port, options.image.clone());
-    let app = Arc::new(bareapk_framework::Runtime::start(options, host)?);
-    if !app.has_start_image() {
+    let app = Arc::new(bareapk_framework::App::start(options, host)?);
+    if !app.runtime().has_start_image() {
         crate::prepare::make_later(platform);
     }
     let Some(port) = port else { return Ok(app) };
