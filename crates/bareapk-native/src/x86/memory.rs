@@ -107,10 +107,29 @@ pub fn write(c: &mut Cpu, p: Place, size: u8, v: u64) {
     }
 }
 
+/// Runs `f`, which reads and writes `len` bytes at `at`, as one step for all threads that come here. The host has no single
+/// step for such an address.
+pub fn alone<T>(at: u64, len: usize, f: impl FnOnce() -> T) -> T {
+    static ONE: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+    // Nobody leaves `f` with the lock: without it, the first access of `f` faults.
+    let _one = bareapk_os::fault::probe(at as usize, len, true).ok().map(|()| ONE.lock());
+    f()
+}
+
 /// Changes an operand and returns what was there. With `lock`, other threads see one step.
 pub fn change(c: &mut Cpu, p: Place, size: u8, lock: bool, f: impl Fn(u64) -> u64) -> u64 {
     let at = match p {
         Place::Memory(at) if lock && at % (1 << size) == 0 => at as usize,
+        Place::Memory(at) if lock => {
+            return alone(at, 1 << size, || {
+                // SAFETY: a fault is one of the guest, and whoever runs guest code guards against it.
+                unsafe {
+                    let old = load(at, size);
+                    store(at, size, f(old));
+                    old
+                }
+            });
+        }
         _ => {
             let old = read(c, p, size);
             write(c, p, size, f(old));

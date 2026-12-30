@@ -119,6 +119,10 @@ struct Run {
     /// Time zone, for example Europe/Berlin.
     #[arg(long, value_name = "ZONE")]
     time_zone: Option<String>,
+    /// Say that you have read Google's licence and accept it. When the app needs the libraries for another processor type,
+    /// BareAPK then gets them without a question.
+    #[arg(long)]
+    accept_license: bool,
     /// Give the app no network.
     #[arg(long, conflicts_with = "proxy")]
     offline: bool,
@@ -137,6 +141,9 @@ struct Run {
     /// Play no sound.
     #[arg(long)]
     mute: bool,
+    /// Let the app hear the microphone of this computer. Without it the app records silence.
+    #[arg(long)]
+    microphone: bool,
     /// Folder of this computer that the app sees as /sdcard/Computer.
     #[arg(long, value_name = "FOLDER")]
     share: Option<PathBuf>,
@@ -253,7 +260,8 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             (false, Some(url)) => Network::Proxy { url },
             (false, None) => Network::Host,
         })
-        .window(!run.headless);
+        .window(!run.headless)
+        .microphone(run.microphone);
     for split in run.splits {
         app = app.split(split);
     }
@@ -275,7 +283,15 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     if let Some(port) = run.adb {
         app = app.adb(port);
     }
-    let app = app.start()?;
+    let app = match app.start() {
+        // The user can get the libraries for the processor type of the app at once.
+        Err(failure) if setup::can_add(&failure, run.accept_license) => {
+            eprintln!("{failure}.");
+            setup::add(runtime, &failure, run.accept_license)?;
+            app.start()?
+        }
+        other => other?,
+    };
     if let Some(address) = app.info()?.adb {
         eprintln!("adb connect {address}");
     }

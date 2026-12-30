@@ -1,7 +1,7 @@
 //! Guest threads. Each one is a thread of the host that runs guest code.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use bareapk_os::abi::PROT_EXEC;
 use bareapk_os::{Errno, Os, Task};
@@ -35,8 +35,8 @@ pub struct ThreadLink {
     /// Signals for this thread that were not delivered yet, bit `n - 1` for signal `n`.
     pub(crate) pending: AtomicU64,
     pub(crate) queued: Mutex<Vec<Info>>,
-    /// The flag in the registers of the thread that makes it leave guest code. Null when the thread is gone.
-    attention: AtomicPtr<u32>,
+    /// The registers of the thread, which have a flag that makes it leave guest code. Null when the thread is gone.
+    cpu: AtomicPtr<Cpu>,
     /// The thread of the host, while it runs guest code that does not look at the flag by itself.
     runner: crate::engine::Runner,
 }
@@ -50,10 +50,10 @@ impl ThreadLink {
 
     /// Makes the thread leave guest code for a moment, and does not wake it when it waits.
     pub(crate) fn look_up(&self) {
-        let p = self.attention.load(Ordering::Acquire);
+        let p = self.cpu.load(Ordering::Acquire);
         if !p.is_null() {
             // SAFETY: `Thread::drop` clears the pointer while it holds the list of threads, through which every caller goes.
-            unsafe { AtomicU32::from_ptr(p) }.store(1, Ordering::SeqCst);
+            unsafe { crate::cpu::call_back(p) };
             self.runner.stop();
         }
     }
@@ -95,7 +95,7 @@ impl Thread {
         let link = Arc::new(ThreadLink {
             pending: AtomicU64::new(0),
             queued: Mutex::default(),
-            attention: AtomicPtr::new(&raw mut cpu.attention),
+            cpu: AtomicPtr::new(&raw mut *cpu),
             runner: Default::default(),
             task,
         });
@@ -342,7 +342,7 @@ impl Thread {
 impl Drop for Thread {
     fn drop(&mut self) {
         let mut threads = self.process.threads.lock();
-        self.link.attention.store(std::ptr::null_mut(), Ordering::Release);
+        self.link.cpu.store(std::ptr::null_mut(), Ordering::Release);
         threads.remove(&self.link.task.tid());
     }
 }

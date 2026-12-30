@@ -5,7 +5,9 @@
 use super::decode::{Inst, Map, Prefix, Rm};
 use super::expand::{RAX, RBX, RCX, RDX, RSP};
 use super::flags::{ALL, C, O, P, S, Z, distance, is_even};
-use super::memory::{Place, address, change, load, mask, operand, read, register, store, vector, write};
+use super::memory::{
+    Place, address, alone, change, load, mask, operand, read, register, store, vector, write,
+};
 use super::older;
 use super::state::{self, flags, set_flags};
 use super::texts;
@@ -147,6 +149,12 @@ fn one_byte(c: &mut Cpu, i: &Inst) -> Option<Stop> {
             let (op, b, rm) = (i.group(), i.imm as u64, operand(c, i, size));
             let a = change(c, rm, size, i.lock, |a| compute(op, size, a, b, carry).0);
             set_flags(c, compute(op, size, a, b, carry).1);
+        }
+        0x86 | 0x87 => {
+            let (rm, r) = (operand(c, i, size), register(i, size, i.reg));
+            let new = read(c, r, size);
+            let v = change(c, rm, size, true, |_| new);
+            write(c, r, size, v);
         }
         // Waiting for the older unit.
         0x9b => {}
@@ -326,6 +334,24 @@ fn two_bytes(c: &mut Cpu, i: &Inst) -> Option<Stop> {
             let over = sign(r ^ v, size);
             set_flags(c, flags_of(r, size) | bit(carry, C) | bit(over, O));
         }
+        0xb0 | 0xb1 => {
+            let size = if i.code == 0xb0 { 0 } else { size };
+            let (rm, new) = (operand(c, i, size), read(c, register(i, size, i.reg), size));
+            let wanted = c.x[RAX as usize] & mask(size);
+            let v = change(c, rm, size, true, |v| if v == wanted { new } else { v });
+            if v != wanted {
+                write(c, Place::Reg(RAX), size, v);
+            }
+            set_flags(c, compute(7, size, wanted, v, false).1);
+        }
+        0xc0 | 0xc1 => {
+            let size = if i.code == 0xc0 { 0 } else { size };
+            let (rm, from) = (operand(c, i, size), register(i, size, i.reg));
+            let b = read(c, from, size);
+            let a = change(c, rm, size, true, |a| a.wrapping_add(b));
+            write(c, from, size, a);
+            set_flags(c, compute(0, size, a, b, false).1);
+        }
         0xc7 => return exchange_pair(c, i),
         0xae => return state_group(c, i),
         // Bytes of a vector whose mask has the highest bit.
@@ -350,25 +376,20 @@ fn exchange_pair(c: &mut Cpu, i: &Inst) -> Option<Stop> {
     let size = if i.wide { 3 } else { 2 };
     let [a, d, b, h] = [RAX, RDX, RBX, RCX].map(|r| c.x[r as usize] & mask(size));
     let step = 1 << size;
-    if !at.is_multiple_of(2 * step) {
+    // Only the long one must have a good address.
+    if i.wide && !at.is_multiple_of(2 * step) {
         return Some(Stop::Undefined);
     }
-    // One lock for all of these, because no type of the standard library has 16 bytes.
-    static ONE: parking_lot::Mutex<()> = parking_lot::const_mutex(());
-    // SAFETY: a fault is one of the guest. The first access comes before the lock, so nobody leaves with it.
-    let (low, high) = unsafe { (load(at, size), load(at + step, size)) };
-    let is_same = {
-        let _one = ONE.lock();
-        // SAFETY: the memory was there a moment ago.
-        unsafe {
-            let same = (load(at, size), load(at + step, size)) == (a, d);
-            if same {
-                store(at, size, b);
-                store(at + step, size, h);
-            }
-            same
+    // SAFETY: a fault is one of the guest, and whoever runs guest code guards against it.
+    let (low, high, is_same) = alone(at, 2 * step as usize, || unsafe {
+        let (low, high) = (load(at, size), load(at + step, size));
+        let is_same = (low, high) == (a, d);
+        if is_same {
+            store(at, size, b);
+            store(at + step, size, h);
         }
-    };
+        (low, high, is_same)
+    });
     if !is_same {
         write(c, Place::Reg(RAX), size, low);
         write(c, Place::Reg(RDX), size, high);

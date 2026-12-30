@@ -1,5 +1,7 @@
 //! Machine code of x86-64: the instructions that the translator uses.
 
+use super::super::cache::{Near, Places};
+
 /// General registers by their numbers in instructions.
 pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;
@@ -107,6 +109,11 @@ pub struct Asm {
     pub code: Vec<u8>,
     /// Address where the first byte will lie.
     pub base: u64,
+    /// The start of the code memory, where the constants lie.
+    head: u64,
+    /// The address of the library that the code belongs to, and the place near the code that has it.
+    pub library: Option<(u64, u64)>,
+    pub places: Places,
     /// The processor has no AVX: vector instructions have two operands, and what newer ones do in one step takes more.
     pub old: bool,
     labels: Vec<Option<u32>>,
@@ -117,8 +124,9 @@ pub struct Asm {
 pub const SPARE: u8 = 15;
 
 impl Asm {
-    pub fn new(base: u64, old: bool) -> Asm {
-        Asm { code: Vec::with_capacity(4096), base, old, labels: vec![], fixes: vec![] }
+    pub fn new(base: u64, head: u64, old: bool) -> Asm {
+        let code = Vec::with_capacity(4096);
+        Asm { code, base, head, library: None, places: Places::default(), old, labels: vec![], fixes: vec![] }
     }
 
     pub fn here(&self) -> u64 {
@@ -152,6 +160,16 @@ impl Asm {
         }
     }
 
+    /// The distance to something at the start of the code memory, when `after` bytes of the instruction follow.
+    fn distance(&mut self, to: u64, after: u32) {
+        let next = self.here() + 4 + after as u64;
+        let distance = to.wrapping_sub(next) as i64;
+        debug_assert!(i32::try_from(distance).is_ok());
+        let near = Near { at: self.code.len() as u32, to: (to - self.head) as u16, after: after as u16 };
+        self.places.near.push(near);
+        self.dword(distance as u32);
+    }
+
     /// ModRM, SIB and distance. `after` is the number of bytes of constants that follow.
     fn modrm(&mut self, reg: u8, rm: Rm, after: u32) {
         let r = (reg & 7) << 3;
@@ -159,10 +177,7 @@ impl Asm {
             Rm::Reg(b) => self.byte(0xc0 | r | (b & 7)),
             Rm::Near(to) => {
                 self.byte(r | 5);
-                let next = self.here() + 4 + after as u64;
-                let distance = to.wrapping_sub(next) as i64;
-                debug_assert!(i32::try_from(distance).is_ok());
-                self.dword(distance as u32);
+                self.distance(to, after);
             }
             Rm::Mem(base, index, d) => {
                 let sib = index.is_some() || base & 7 == 4;
@@ -252,6 +267,22 @@ impl Asm {
         self.byte(0xb8 | to & 7);
         self.code.extend_from_slice(&[0; 8]);
         self.code.len() - 8
+    }
+
+    /// Loads an address of the guest. One near the library of the code counts from its start.
+    pub fn mov_guest(&mut self, to: u8, v: u64) {
+        let from = self.library.and_then(|(at, slot)| {
+            let distance = i32::try_from(v.wrapping_sub(at) as i64).ok()?;
+            Some((slot, distance))
+        });
+        let Some((slot, distance)) = from else {
+            self.places.is_bound = true;
+            return self.mov_imm(to, v);
+        };
+        self.mov(true, to, Rm::Near(slot));
+        if distance != 0 {
+            self.lea(true, to, Rm::Mem(to, None, distance));
+        }
     }
 
     pub fn mov_imm(&mut self, to: u8, v: u64) {
@@ -445,6 +476,11 @@ impl Asm {
         self.byte(by);
     }
 
+    /// `to = from & !mask`, with the flags of the result.
+    pub fn andn(&mut self, w: bool, to: u8, mask: u8, from: Rm) {
+        self.vex(Pp::None, 2, w, false, 0xf2, to, mask, from, 0);
+    }
+
     /// Collects the bits of `from` that `mask` has, or puts the lowest bits of `from` to the places in `mask`. Neither touches
     /// the flags.
     pub fn bits(&mut self, collect: bool, to: u8, from: u8, mask: u8) {
@@ -559,6 +595,12 @@ impl Asm {
         self.byte(0xe9);
         let next = self.here() + 4;
         self.dword(to.wrapping_sub(next) as u32);
+    }
+
+    /// Jumps to something at the start of the code memory.
+    pub fn jmp_near(&mut self, to: u64) {
+        self.byte(0xe9);
+        self.distance(to, 0);
     }
 
     pub fn jmp_rm(&mut self, to: Rm) {

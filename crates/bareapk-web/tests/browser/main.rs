@@ -1,237 +1,14 @@
 //! Pages in the browser of this computer. Without one, each test says so and ends.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+mod book;
+mod servers;
+
+use std::sync::Arc;
+use std::sync::mpsc::sync_channel;
 use std::time::{Duration, Instant};
 
-use bareapk_web::browser::{Host, Options};
-use bareapk_web::cookies::Jar;
 use bareapk_web::page::*;
-
-/// Far more than a page needs, also when the browser of a small computer starts for the first time.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// One test after the other. A browser for each of them at the same time is too much for a small computer.
-static TURN: Mutex<()> = Mutex::new(());
-
-/// An embedder that writes down what it hears and answers from tables.
-#[derive(Default)]
-struct Book {
-    lines: Mutex<Vec<String>>,
-    files: Mutex<HashMap<String, Response>>,
-    /// Addresses that the embedder takes over.
-    taken: Mutex<Vec<String>>,
-    tell: Mutex<Option<Sender<()>>>,
-    window: Mutex<Option<Arc<dyn Page>>>,
-}
-
-impl Book {
-    fn write(&self, line: String) {
-        self.lines.lock().unwrap().push(line);
-        if let Some(tell) = &*self.tell.lock().unwrap() {
-            let _ = tell.send(());
-        }
-    }
-
-    fn file(&self, url: &str, mime: &str, body: &str) {
-        let response = Response {
-            status: 200,
-            reason: "OK".into(),
-            mime: Some(mime.into()),
-            encoding: Some("utf-8".into()),
-            body: body.into(),
-            ..Response::default()
-        };
-        self.files.lock().unwrap().insert(url.into(), response);
-    }
-}
-
-impl Client for Book {
-    fn redraw(&self) {}
-
-    fn event(&self, event: Event) {
-        self.write(match event {
-            Event::Started { url } => format!("started {url}"),
-            Event::Visited { url, is_reload } => format!("visited {url} {is_reload}"),
-            Event::Visible { url } => format!("visible {url}"),
-            Event::Finished { url } => format!("finished {url}"),
-            Event::Title(title) => format!("title {title}"),
-            Event::Resource { url } => format!("resource {url}"),
-            Event::Error { request, error, text } => format!("error {} {error:?} {text}", request.url),
-            Event::HttpError { request, response } => format!("http {} {}", response.status, request.url),
-            Event::Console { level, text, line, .. } => format!("console {level:?} {text} {line}"),
-            Event::Scrolled { x, y } => format!("scrolled {x} {y}"),
-            Event::Download { url, disposition, mime, length } => {
-                format!("download {url} {disposition} {mime} {length}")
-            }
-            Event::Found { current, count, .. } => format!("found {current} {count}"),
-            Event::Editing(Some(e)) => format!("editing {:?} {:?} {}", e.text, e.selection, e.kind),
-            Event::Editing(None) => "editing ended".into(),
-            Event::History { entries, current } => {
-                let urls: Vec<_> = entries.iter().map(|e| e.url.as_str()).collect();
-                format!("history {current} {}", urls.join(" "))
-            }
-            Event::Note(text) => format!("note {text}"),
-            Event::Gone { crashed } => format!("gone {crashed}"),
-            Event::Closed => "closed".into(),
-            Event::Fullscreen(on) => format!("fullscreen {on}"),
-            Event::Progress(_) | Event::Scale(_) | Event::ContentSize { .. } => return,
-            Event::Icon(_) | Event::TouchIcon { .. } => return,
-        });
-    }
-
-    fn ask(&self, question: Question) {
-        match question {
-            Question::Dialog { kind, text, default, reply, .. } => {
-                self.write(format!("dialog {kind:?} {text} {default}"));
-                reply(Some("typed".into()));
-            }
-            Question::Login { host, realm, is_first, reply } => {
-                self.write(format!("login {host} {realm} {is_first}"));
-                reply(is_first.then(|| ("me".into(), "word".into())));
-            }
-            Question::Position { origin, reply } => {
-                self.write(format!("position {origin}"));
-                reply(Some((52.5, 13.25, 10.0)));
-            }
-            Question::Window { url, has_gesture, reply, .. } => {
-                self.write(format!("window {url} {has_gesture}"));
-                reply(self.window.lock().unwrap().take());
-            }
-            Question::Files { accept, is_multiple, reply, .. } => {
-                self.write(format!("files {accept:?} {is_multiple}"));
-                reply(Some(vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")]));
-            }
-            _ => self.write("another question".into()),
-        }
-    }
-
-    fn takes_over(&self, request: Request, reply: Reply<bool>) {
-        let is_taken = self.taken.lock().unwrap().iter().any(|t| request.url.starts_with(t.as_str()));
-        self.write(format!("asks {} redirect={} taken={is_taken}", request.url, request.is_redirect));
-        reply(is_taken);
-    }
-
-    fn load(&self, request: Request, reply: Reply<Decision>) {
-        let answer = self.files.lock().unwrap().get(&request.url).cloned();
-        if let Some(header) = request.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("x-own")) {
-            self.write(format!("header {}", header.1));
-        }
-        reply(answer.map_or(Decision::Fail(LoadError::NameNotResolved), Decision::Respond));
-    }
-
-    fn call(&self, call: ObjectCall, reply: Reply<Result<ScriptValue, String>>) {
-        self.write(format!("call {} {} {:?} {}", call.object, call.method, call.arguments, call.origin));
-        reply(match call.method.as_str() {
-            "fail" => Err("no good".into()),
-            "child" => Ok(ScriptValue::Object { id: 9, methods: vec!["name".into()] }),
-            "name" => Ok(ScriptValue::Text("child nine".into())),
-            _ => Ok(ScriptValue::Number(call.arguments.len() as f64 + 0.5)),
-        });
-    }
-
-    fn message(&self, port: u64, message: Message) {
-        self.write(format!(
-            "message {port} {:?} {}",
-            message.text.unwrap_or_default(),
-            message.is_main_frame
-        ));
-    }
-}
-
-struct Session {
-    book: Arc<Book>,
-    page: Arc<dyn Page>,
-    host: Arc<Host>,
-    told: Receiver<()>,
-    seen: usize,
-    _folder: tempfile::TempDir,
-    _turn: MutexGuard<'static, ()>,
-}
-
-/// A page of 400 x 600 pixels at twice the density of a page.
-fn open(change: impl FnOnce(&mut Settings)) -> Option<Session> {
-    // A test that failed says nothing about the next one.
-    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let folder = tempfile::tempdir().unwrap();
-    let options = Options { folder: folder.path().join("browser"), density: 2.0, ..Options::default() };
-    let host = Host::new(options, Arc::new(Jar::open(None)));
-    if host.program().is_none() {
-        eprintln!("skipped: this computer has no browser");
-        return None;
-    }
-    let book = Arc::new(Book::default());
-    let (tell, told) = channel();
-    *book.tell.lock().unwrap() = Some(tell);
-    let page = host.open(book.clone());
-    page.set_size(Size { width: 800, height: 1200, density: 2.0 });
-    let mut settings = Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() };
-    change(&mut settings);
-    page.set_settings(settings);
-    Some(Session { book, page, host, told, seen: 0, _folder: folder, _turn: turn })
-}
-
-impl Session {
-    /// Waits for a line that begins so, after those that were seen before.
-    fn wait(&mut self, start: &str) -> String {
-        let end = Instant::now() + PATIENCE;
-        loop {
-            {
-                let lines = self.book.lines.lock().unwrap();
-                if let Some(at) = lines[self.seen..].iter().position(|l| l.starts_with(start)) {
-                    self.seen += at + 1;
-                    return lines[self.seen - 1].clone();
-                }
-            }
-            let left = end.saturating_duration_since(Instant::now());
-            if self.told.recv_timeout(left).is_err() {
-                panic!("no line {start:?}. There is: {:#?}", self.book.lines.lock().unwrap());
-            }
-        }
-    }
-
-    fn show(&mut self, html: &str) {
-        self.seen = self.book.lines.lock().unwrap().len();
-        self.page.load(Load::Data {
-            body: html.into(),
-            mime: "text/html".into(),
-            base: Some("https://own.test/dir/page.html".into()),
-            history: Some("https://own.test/shown".into()),
-        });
-        let start = self.seen;
-        self.wait("finished https://own.test/dir/page.html");
-        // What came while the page was loaded can be waited for after this.
-        self.seen = start;
-    }
-
-    fn evaluate(&self, script: &str) -> String {
-        let (tell, told) = sync_channel(1);
-        self.page.evaluate(script.into(), Some(Box::new(move |r| drop(tell.send(r)))));
-        told.recv_timeout(PATIENCE).expect("the script has a result")
-    }
-
-    fn tap(&self, x: f32, y: f32) {
-        let finger = Finger { id: 0, x, y, pressure: 1.0 };
-        self.page.input(Input::Touch { action: TouchAction::Down, fingers: vec![finger] });
-        self.page.input(Input::Touch { action: TouchAction::Up, fingers: vec![] });
-    }
-
-    /// Waits until a script gives a result.
-    fn until(&self, script: &str, wanted: &str) {
-        let end = Instant::now() + PATIENCE;
-        let mut now = String::new();
-        while Instant::now() < end {
-            now = self.evaluate(script);
-            if now == wanted {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        panic!("{script} is {now}, not {wanted}");
-    }
-}
+use book::{Book, PATIENCE, open};
 
 #[test]
 fn a_document_from_memory_has_its_base() {
@@ -366,6 +143,24 @@ fn a_person_uses_a_page() {
 }
 
 #[test]
+fn no_tap_is_lost() {
+    for wide in [true, false] {
+        let Some(mut s) = open(|s| s.wide_viewport = wide) else { return };
+        s.show(
+            "<style>*{margin:0}</style><input id=i style='display:block;width:200px;height:60px'>\
+             <button id=b style='width:200px;height:60px' onclick='count++'>press</button><script>count = 0</script>",
+        );
+        for n in 1..=15 {
+            s.tap(100.0, 60.0);
+            s.until("document.activeElement.id", "\"i\"");
+            s.page.input(Input::Text("ë".into()));
+            s.tap(100.0, 180.0);
+            s.until("[count, i.value.length]", &format!("[{n},{n}]"));
+        }
+    }
+}
+
+#[test]
 fn pictures_come() {
     let Some(mut s) = open(|_| {}) else { return };
     s.show("<style>*{margin:0}</style><body style='background:rgb(10,200,30)'><p style='height:2000px'>");
@@ -417,7 +212,11 @@ fn a_page_asks_for_things() {
     s.wait("files [\"image/*\", \".pdf\"] false");
     s.until("f.files[0] && f.files[0].name", "\"Cargo.toml\"");
     let book = Arc::new(Book::default());
-    book.file("https://own.test/new", "text/html", "<script>opener.child = document.URL</script>");
+    book.file(
+        "https://own.test/new",
+        "text/html",
+        "<title>New</title><script>opener.child = document.URL</script>",
+    );
     let other = s.host.open(book.clone());
     other.set_size(Size { width: 800, height: 1200, density: 2.0 });
     other.set_settings(Settings { runs_scripts: true, ..Settings::default() });
@@ -425,6 +224,17 @@ fn a_page_asks_for_things() {
     s.evaluate("open('https://own.test/new')");
     s.wait("window https://own.test/new true");
     s.until("window.child", "\"https://own.test/new\"");
+    // The empty document with which a window begins is no page for the embedder.
+    let end = Instant::now() + PATIENCE;
+    let ends = loop {
+        let lines = book.lines.lock().unwrap().clone();
+        if let Some(at) = lines.iter().position(|l| l.starts_with("finished")) {
+            break lines[..=at].to_vec();
+        }
+        assert!(Instant::now() < end, "{lines:#?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(ends.last().unwrap(), "finished https://own.test/new", "{ends:#?}");
     other.close();
 }
 
@@ -445,4 +255,146 @@ fn the_browser_keeps_no_secret_from_the_jar() {
     assert_eq!(s.evaluate("document.cookie"), "\"after=2; before=1\"");
     s.host.read_cookies();
     assert_eq!(s.host.cookies().get("https://own.test/dir/").as_deref(), Some("after=2; before=1"));
+}
+
+#[test]
+fn settings_change_the_page() {
+    let Some(mut s) = open(|s| s.wide_viewport = false) else { return };
+    s.show("<!doctype html><meta name=viewport content='width=device-width'><p id=p style='font-size:16px'>text</p>");
+    let height = "Math.round(p.getBoundingClientRect().height * 10) / 10";
+    let before: f64 = s.evaluate(height).parse().unwrap();
+    let mut settings = Settings { runs_scripts: true, text_zoom: 200, is_dark: true, ..Settings::default() };
+    settings.user_agent =
+        Some("Mozilla/5.0 (Linux; Android 14; Test Build/1; wv) Chrome/120.0.0.0 Mobile".into());
+    s.page.set_settings(settings);
+    s.until("matchMedia('(prefers-color-scheme: dark)').matches", "true");
+    assert_eq!(
+        s.evaluate("[navigator.userAgentData.platform, navigator.userAgentData.mobile]"),
+        "[\"Android\",true]"
+    );
+    assert!(s.evaluate("navigator.userAgent").contains("Test Build/1; wv"));
+    let end = Instant::now() + PATIENCE;
+    while s.evaluate(height).parse::<f64>().unwrap() < before * 1.8 {
+        assert!(Instant::now() < end, "the letters stay {before} high");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The next page has large letters too, and it is still as wide as the view, whatever it wants.
+    s.show("<!doctype html><meta name=viewport content='width=1200'><p id=p style='font-size:16px'>text</p>");
+    s.until("innerWidth", "400");
+    assert!(s.evaluate(height).parse::<f64>().unwrap() >= before * 1.8);
+}
+
+#[test]
+fn a_finger_that_rests_selects_a_word() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<body style='margin:0;font:20px/40px sans-serif'><p style='margin:0'>Wonderful morning</p>\
+         <a href='#there'>A link</a><div id=game style='height:100px'>game</div>\
+         <script>game.addEventListener('touchstart', e => e.preventDefault(), { passive: false })</script>",
+    );
+    let ask = |ask: &dyn Fn(Reply<bool>)| {
+        let (tell, told) = sync_channel(1);
+        ask(Box::new(move |is_so| tell.send(is_so).unwrap()));
+        told.recv_timeout(PATIENCE).unwrap()
+    };
+    assert!(!ask(&|r| s.page.select_at(40.0, 120.0, r)), "a link is no word to select");
+    assert!(!ask(&|r| s.page.select_at(700.0, 1000.0, r)), "there is nothing");
+    assert!(ask(&|r| s.page.select_at(40.0, 40.0, r)));
+    assert_eq!(s.wait("selected"), "selected \"Wonderful\"");
+    s.page.select_to(700.0, 40.0);
+    assert_eq!(s.wait("selected"), "selected \"Wonderful morning\"");
+    s.page.clear_selection();
+    assert_eq!(s.wait("selected"), "selected \"\"");
+    s.page.select_all();
+    assert!(s.wait("selected").contains("morning"));
+
+    let finger = |y: f32| Input::Touch {
+        action: TouchAction::Down,
+        fingers: vec![Finger { id: 0, x: 40.0, y, pressure: 1.0 }],
+    };
+    let up = || Input::Touch { action: TouchAction::Up, fingers: vec![] };
+    s.page.input(finger(200.0));
+    let end = Instant::now() + PATIENCE;
+    while ask(&|r| s.page.is_touch_free(r)) {
+        assert!(Instant::now() < end, "the page has taken the touch");
+    }
+    s.page.input(up());
+    s.page.input(finger(40.0));
+    while !ask(&|r| s.page.is_touch_free(r)) {
+        assert!(Instant::now() < end, "the page has not taken this touch");
+    }
+    s.page.input(up());
+}
+
+#[test]
+fn a_page_becomes_a_file() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<h1>For paper</h1>");
+    let (tell, told) = sync_channel(1);
+    s.page.print((8.27, 11.69), Box::new(move |file| drop(tell.send(file))));
+    let file = told.recv_timeout(PATIENCE).unwrap().expect("a PDF file");
+    assert!(file.starts_with(b"%PDF-"), "{:?}", String::from_utf8_lossy(&file[..file.len().min(20)]));
+}
+
+#[test]
+fn storage_must_be_turned_on() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<p>Nothing is kept</p>");
+    assert_eq!(s.evaluate("[localStorage, sessionStorage]"), "[null,null]");
+    s.page.set_settings(Settings { runs_scripts: true, has_storage: true, ..Settings::default() });
+    s.show("<script>localStorage.setItem('name', 'kept')</script>");
+    assert_eq!(s.evaluate("localStorage.getItem('name')"), "\"kept\"");
+}
+
+#[test]
+fn files_read_only_what_they_may() {
+    let Some(mut s) = open(|_| {}) else { return };
+    let page = "file:///android_asset/index.html";
+    s.book.file(page, "text/html", "<title>from a file</title>");
+    s.book.file("file:///android_asset/words.json", "application/json", "[1, 2]");
+    s.book.file("https://own.test/far.json", "application/json", "[3]");
+    // The old way to load data, which apps with files use.
+    let read = |url: &str| {
+        format!(
+            "(() => {{ const r = new XMLHttpRequest(); r.open('GET', '{url}', false); r.setRequestHeader('X-Mine', '1');\
+             try {{ r.send(); return r.responseText }} catch (e) {{ return e.name }} }})()"
+        )
+    };
+    let (near, far) = (read("words.json"), read("https://own.test/far.json"));
+    let load = || s.page.load(Load::Url { url: page.into(), headers: Vec::new() });
+    let may = |files, everything| Settings {
+        runs_scripts: true,
+        file_access_from_files: files,
+        universal_access_from_files: everything,
+        ..Settings::default()
+    };
+    load();
+    for (files, everything, first, second) in [
+        (false, false, "\"NetworkError\"", "\"NetworkError\""),
+        (true, false, "\"[1, 2]\"", "\"NetworkError\""),
+        (true, true, "\"[1, 2]\"", "\"[3]\""),
+    ] {
+        s.page.set_settings(may(files, everything));
+        s.until("document.title", "\"from a file\"");
+        s.until(&near, first);
+        s.until(&far, second);
+    }
+    s.wait("finished");
+}
+
+#[test]
+fn a_page_begins_at_its_scale() {
+    let wide = |s: &Settings| Settings { wide_viewport: true, ..s.clone() };
+    let Some(mut s) = open(|_| {}) else { return };
+    let base = Settings { runs_scripts: true, ..Settings::default() };
+    let plain = "<body style='margin:0'><p>No word about its width</p>";
+    s.show(plain);
+    assert_eq!(s.evaluate("innerWidth"), "980");
+    s.until("visualViewport.scale", "1");
+    s.page.set_settings(Settings { overview: true, ..wide(&base) });
+    s.show(plain);
+    s.until("Math.round(visualViewport.scale * 980)", "400");
+    s.page.set_settings(Settings { initial_scale: 300, ..wide(&base) });
+    s.show("<meta name=viewport content='width=device-width'><p>As large as the app wants</p>");
+    s.until("visualViewport.scale", "1.5");
 }

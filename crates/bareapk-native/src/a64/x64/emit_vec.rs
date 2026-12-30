@@ -33,6 +33,12 @@ impl Emit<'_> {
                 }
                 self.v3(op, q && !scalar, size, rd, rn, rm)
             }
+            Inst::V3Fp { op, q: true, scalar: false, double, rd, rn, rm }
+                if self.is_direct(op, rd, &[rn, rm]) =>
+            {
+                let m = self.vplace(rm);
+                self.v3fp_direct(op, double, rd, rn, m)
+            }
             Inst::V3Fp { op, q, scalar, double, rd, rn, rm } => {
                 let n = self.vvalue(rn, 0);
                 let m = self.vvalue(rm, 1);
@@ -77,6 +83,9 @@ impl Emit<'_> {
                         return false;
                     }
                     self.broadcast(size, 1, rm, lane);
+                    if q && !scalar && self.is_direct(f, rd, &[rn]) {
+                        return self.v3fp_direct(f, double, rd, rn, Rm::Reg(1));
+                    }
                     let n = self.vvalue(rn, 0);
                     self.a.vmov(0, n);
                     self.v3fp(f, q, scalar, double, rd)
@@ -214,10 +223,13 @@ impl Emit<'_> {
 
     /// Stores a result, with a zero upper half for the 64-bit form.
     pub(super) fn finish(&mut self, q: bool, rd: u8, from: u8) -> bool {
-        if !q {
-            self.a.vlow64(from, from);
+        if q {
+            self.vput(rd, from);
+        } else {
+            let d = self.vtarget(rd, from);
+            self.a.vlow64(d, from);
+            self.vput(rd, d);
         }
-        self.vput(rd, from);
         true
     }
 
@@ -254,6 +266,8 @@ impl Emit<'_> {
     fn v3(&mut self, op: V3, q: bool, size: u8, rd: u8, rn: u8, rm: u8) -> bool {
         let s = size as usize;
         let n = self.vvalue(rn, 0);
+        // The result of one instruction goes to its place at once.
+        let d = if q { self.vtarget(rd, 0) } else { 0 };
         // Bitwise operations.
         match op {
             V3::And | V3::Orr | V3::Eor => {
@@ -262,13 +276,13 @@ impl Emit<'_> {
                     V3::Orr => 0xeb,
                     _ => 0xef,
                 };
-                self.a.vi(code, 0, n, self.vplace(rm));
-                return self.finish(q, rd, 0);
+                self.a.vi(code, d, n, self.vplace(rm));
+                return self.finish(q, rd, d);
             }
             V3::Bic => {
                 let m = self.vvalue(rm, 1);
-                self.a.vi(0xdf, 0, m, Rm::Reg(n));
-                return self.finish(q, rd, 0);
+                self.a.vi(0xdf, d, m, Rm::Reg(n));
+                return self.finish(q, rd, d);
             }
             V3::Orn => {
                 self.a.vones(2);
@@ -294,8 +308,8 @@ impl Emit<'_> {
         if let Some((map, codes)) = plain(op)
             && codes[s] != 0
         {
-            self.a.vex(Pp::P66, map, false, false, codes[s], 0, n, self.vplace(rm), 0);
-            return self.finish(q, rd, 0);
+            self.a.vex(Pp::P66, map, false, false, codes[s], d, n, self.vplace(rm), 0);
+            return self.finish(q, rd, d);
         }
         let m = self.vvalue(rm, 1);
         let c = self.consts;
