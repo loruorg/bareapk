@@ -272,6 +272,27 @@ fn pictures_come() {
     assert_eq!(color, 0xff0a_c81e);
 }
 
+/// Apps let the words of a page come first, and allow its pictures when it has finished.
+#[test]
+fn pictures_come_when_they_may() {
+    let Some(mut s) = open(|s| s.loads_images = false) else { return };
+    let picture = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>";
+    s.book.file("https://own.test/dir/one.svg", "image/svg+xml", picture);
+    s.book.file("https://own.test/dir/two.svg", "image/svg+xml", picture);
+    s.show(
+        "<style>div { height: 9px; background: url(two.svg) }</style><img id=i src=one.svg><div id=d></div>",
+    );
+    assert_eq!(s.evaluate("[i.naturalWidth, d.style.backgroundImage]"), "[0,\"\"]");
+    s.page.set_settings(Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() });
+    s.until("i.naturalWidth", "9");
+    s.until(
+        "performance.getEntriesByName(new URL('two.svg', document.baseURI)).at(-1)?.responseEnd > 0",
+        "true",
+    );
+    let lines = s.book.lines.lock().unwrap().clone();
+    assert!(!lines.iter().any(|l| l.starts_with("error")), "{lines:#?}");
+}
+
 #[test]
 fn messages_go_both_ways() {
     let Some(mut s) = open(|_| {}) else { return };

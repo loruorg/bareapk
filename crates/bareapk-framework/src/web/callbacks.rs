@@ -96,6 +96,7 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
                 known.wanted = None;
                 (known.is_loading, known.progress) = (true, known.progress.min(99));
             }
+            view.set(env, Slot::Icon, Ref::NULL)?;
             let parameters = format!("{TEXT}Landroid/graphics/Bitmap;");
             tell(env, view, Slot::Client, "onPageStarted", &parameters, |v| {
                 Ok(vec![v, text(&url)?, Ref::NULL])
@@ -152,6 +153,7 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
         }
         Event::Icon(file) => {
             let bitmap = requests::bitmap(env, &file)?;
+            view.set(env, Slot::Icon, bitmap)?;
             tell(env, view, Slot::ChromeClient, "onReceivedIcon", "Landroid/graphics/Bitmap;", |v| {
                 Ok(vec![v, bitmap])
             })

@@ -124,7 +124,8 @@ impl Switch {
             _ => return self.failed(&address, LoadError::Unknown, "net::ERR_FAILED"),
         };
         let mut notes = Vec::new();
-        let source = Source::read(&html, &address, &settings, &mut |part| {
+        let mut lacks_pictures = false;
+        let mut source = Source::read(&html, &address, &settings, &mut |part| {
             let address = match &part {
                 Part::Sheet(address) | Part::Picture(address) => address,
             };
@@ -140,11 +141,13 @@ impl Switch {
                 Some("http" | "https")
                     if matches!(part, Part::Picture(_)) && settings.blocks_network_images =>
                 {
+                    lacks_pictures = true;
                     Ok(None)
                 }
                 _ => Err("parts of the page come from the network".into()),
             }
         });
+        source.lacks_pictures |= lacks_pictures;
         // Without a size the page is laid out for a phone, which is enough to see whether the engine can do it.
         let guess = Size { width: 1080, height: 1920, density: size.density.max(2.0) };
         let size = if size.width > 0 { size } else { guess };
@@ -254,7 +257,10 @@ impl Switch {
         }
         let drawn = source.draw(&platform, size, &settings, &words);
         let height = drawn.height.ceil() as i32;
-        let doubts = drawn.doubts.clone();
+        let mut doubts = drawn.doubts.clone();
+        if source.lacks_pictures && settings.loads_images && !settings.blocks_network_images {
+            doubts.push("its pictures may come now".into());
+        }
         {
             let mut state = self.state.lock();
             let Some(now) = &mut state.now else { return };

@@ -47,6 +47,8 @@ pub(super) enum Slot {
     Nodes,
     /// The `ActionMode` for selected words.
     Bar,
+    /// The picture of the page for lists and tabs.
+    Icon,
     /// The `TextClassifier` of the app.
     Classifier,
     Count,
@@ -586,7 +588,7 @@ fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
         let address = || known.entries.get(known.current).map(|e| e.url.clone());
         Some(known.title.clone().or_else(address).unwrap_or_default())
     })
-    .method("getFavicon", |_: &V, _: &Env| Ref::NULL)
+    .method("getFavicon", |view: &V, env: &Env| view.get(env, Slot::Icon))
     .method("getTouchIconUrl", |view: &V, _: &Env| view.known.lock().touch_icon.clone())
     .method("getProgress", |view: &V, _: &Env| {
         let known = view.known.lock();

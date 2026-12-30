@@ -30,6 +30,7 @@ pub struct Book {
     pub has_network: AtomicBool,
     /// Certificates that nobody knows are good enough.
     pub has_trust: AtomicBool,
+    has_refused: AtomicBool,
 }
 
 impl Book {
@@ -118,6 +119,12 @@ impl Client for Book {
                 self.write(format!("certificate {url} {problem:?} {}", der.len()));
                 reply(self.has_trust.load(Relaxed));
             }
+            // The first time no, and then yes.
+            Question::Resubmit { reply } => {
+                let is_sent = self.has_refused.swap(true, Relaxed);
+                self.write(format!("resubmit {is_sent}"));
+                reply(is_sent);
+            }
             _ => self.write("another question".into()),
         }
     }
@@ -179,7 +186,8 @@ pub fn open(change: impl FnOnce(&mut Settings)) -> Option<Session> {
     // A test that failed says nothing about the next one.
     let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let folder = tempfile::tempdir().unwrap();
-    let options = Options { folder: folder.path().join("browser"), density: 2.0, ..Options::default() };
+    let app = Some("com.test.app".into());
+    let options = Options { folder: folder.path().join("browser"), density: 2.0, app, ..Options::default() };
     let host = Host::new(options, Arc::new(Jar::open(None)));
     if host.program().is_none() {
         eprintln!("skipped: this computer has no browser");

@@ -622,6 +622,20 @@
       if (field && !field.isContentEditable) field.select(); else document.execCommand("selectAll");
     },
     clearSelection: () => getSelection().empty(),
+    loadPictures: (urls) => {
+      const wanted = new Set(urls);
+      for (const element of document.querySelectorAll("*")) {
+        if (["img", "input"].includes(element.localName)) {
+          // The same address again makes the browser forget the failure.
+          if (wanted.has(element.currentSrc || element.src)) element.setAttribute("src", element.getAttribute("src"));
+          continue;
+        }
+        const behind = getComputedStyle(element).backgroundImage;
+        if (!behind.includes("url(")) continue;
+        const all = Array.from(behind.matchAll(/url\("(.*?)"\)/g), (found) => found[1]);
+        if (all.some((url) => wanted.has(url))) element.style.backgroundImage = behind;
+      }
+    },
     usesKey: () => {
       const event = lastKey;
       lastKey = null;

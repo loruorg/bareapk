@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::cdp::read;
 use super::page::{Core, Document, Own, Place, can_navigate};
-use crate::page::{Decision, Event, Headers, LoadError, Request, Response};
+use crate::page::{Decision, Event, Headers, LoadError, Request, Response, Settings};
 use crate::url::{decode_percent, scheme};
 
 /// What Chromium calls an error of the network, and what it is for the embedder.
@@ -112,6 +112,14 @@ fn headers_of(map: &serde_json::Map<String, Value>) -> Headers {
 /// The browser asks for this file by itself, which a phone does not.
 fn is_own_icon(url: &str) -> bool {
     url.ends_with("/favicon.ico")
+}
+
+const REQUESTED_WITH: &str = "X-Requested-With";
+
+/// Whether the embedder does not want a picture now.
+pub(super) fn keeps_back(settings: &Settings, url: &str) -> bool {
+    let is_network = || matches!(scheme(url).as_deref(), Some("http" | "https"));
+    !settings.loads_images || settings.blocks_network_images && is_network()
 }
 
 /// Whether the browser shows a type itself.
@@ -325,17 +333,24 @@ impl Core {
             request.headers.retain(|(n, _)| !extra.iter().any(|(e, _)| e.eq_ignore_ascii_case(n)));
             request.headers.extend(extra.iter().cloned());
         }
-        let settings = {
-            let state = self.state.lock();
-            (state.settings.blocks_network, state.settings.blocks_network_images, state.settings.loads_images)
-        };
         let is_picture = request.headers.iter().any(|(n, v)| n == "Accept" && v.starts_with("image/"));
         let kind = scheme(&request.url).unwrap_or_default();
         let is_network = matches!(kind.as_str(), "http" | "https" | "ws" | "wss");
-        let (blocks_network, blocks_pictures, loads_pictures) = settings;
-        if is_picture && !request.is_document && (!loads_pictures || blocks_pictures && is_network) {
-            return fail(&place, &id, LoadError::Blocked);
-        }
+        let blocks_network = {
+            let mut state = self.state.lock();
+            if is_picture && !request.is_document && keeps_back(&state.settings, &request.url) {
+                /// More than one document has. Those of old documents do no harm.
+                const MOST: usize = 4096;
+                if state.kept_back.len() >= MOST {
+                    state.kept_back.clear();
+                }
+                state.kept_back.insert(request.url);
+                drop(state);
+                return fail(&place, &id, LoadError::Blocked);
+            }
+            state.settings.blocks_network
+        };
+        let app = if is_network && request.is_document { self.host.app() } else { None };
         let me = self.me.clone();
         let is_refused = is_network && self.host.is_refused(&request.url);
         let (url, headers) = (request.url.clone(), request.headers.clone());
@@ -375,7 +390,15 @@ impl Core {
                     me.emit(Event::Resource { url });
                 }
                 let mut params = json!({ "requestId": id });
-                if !extra.is_empty() {
+                let mut headers = headers;
+                let mut is_changed = !extra.is_empty();
+                if let Some(app) = app
+                    && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(REQUESTED_WITH))
+                {
+                    headers.push((REQUESTED_WITH.into(), app));
+                    is_changed = true;
+                }
+                if is_changed {
                     params["headers"] = header_list(&headers);
                 }
                 if let Source::Post(body) = source {
@@ -516,7 +539,9 @@ impl Core {
     pub(super) fn failed(&self, value: &Value) {
         let id = value["requestId"].as_str().unwrap_or_default();
         let Some(request) = self.state.lock().requests.remove(id) else { return };
-        if is_own_icon(&request.url) && !request.is_document {
+        if !request.is_document
+            && (is_own_icon(&request.url) || self.state.lock().kept_back.contains(&request.url))
+        {
             return;
         }
         let text = self.words_for(&request.url, value["errorText"].as_str().unwrap_or("net::ERR_FAILED"));

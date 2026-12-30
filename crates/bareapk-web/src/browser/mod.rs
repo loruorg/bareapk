@@ -66,6 +66,8 @@ pub struct Options {
     pub fonts: Option<PathBuf>,
     /// Public keys, as `SubjectPublicKeyInfo`, of authorities that the pages trust beside those of the browser.
     pub authorities: Vec<Vec<u8>>,
+    /// Name of the app for servers, in the header `X-Requested-With` of each request for a document.
+    pub app: Option<String>,
     /// A browser in place of the one that is found.
     pub program: Option<PathBuf>,
 }
@@ -204,6 +206,10 @@ impl Host {
         let pages: Vec<_> =
             self.link().map(|link| link.pages.lock().values().cloned().collect()).unwrap_or_default();
         pages.iter().filter_map(Weak::upgrade).for_each(|page| page.network_changed());
+    }
+
+    fn app(&self) -> Option<String> {
+        self.options.lock().app.clone()
     }
 
     fn is_offline(&self) -> bool {

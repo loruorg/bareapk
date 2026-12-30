@@ -113,9 +113,15 @@ fn forms_redirects_and_downloads() {
         match path {
             "/form" => page(&format!("<title>{} {body}</title>", line.split(' ').next().unwrap_or_default())),
             "/headers" => {
-                page(&format!("<title>{}</title>", if head.contains("X-Own: yes") { "own" } else { "none" }))
+                let app = head.contains("X-Requested-With: com.test.app");
+                page(&format!("<title>{} {app}</title>", head.contains("X-Own: yes")))
             }
             "/away" => http("302 Found", "Location: /form\r\n", ""),
+            "/offer" => http(
+                "200 OK",
+                "X-Auto-Login: realm=com.test&account=a%40b.c&args=x\r\nContent-Type: text/html\r\n",
+                "",
+            ),
             "/app" => http("302 Found", "Location: myapp://code?x=1\r\n", ""),
             "/file" => http(
                 "200 OK",
@@ -128,8 +134,15 @@ fn forms_redirects_and_downloads() {
     let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
     s.page.load(Load::Post { url: url("/form"), body: b"a=1&b=2".to_vec() });
     s.wait("title POST a=1&b=2");
+    s.page.reload();
+    s.wait("resubmit false");
+    s.page.reload();
+    s.wait("resubmit true");
+    s.wait("title POST a=1&b=2");
+    s.page.load(Load::Url { url: url("/offer"), headers: Vec::new() });
+    s.wait("offer com.test Some(\"a@b.c\") x");
     s.page.load(Load::Url { url: url("/headers"), headers: vec![("X-Own".into(), "yes".into())] });
-    s.wait("title own");
+    s.wait("title true true");
     s.page.load(Load::Url { url: url("/away"), headers: Vec::new() });
     s.wait(&format!("asks {} redirect=true taken=false", url("/form")));
     s.wait("title GET");

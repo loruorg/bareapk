@@ -117,6 +117,8 @@ pub(super) struct State {
     pub is_loading: bool,
     /// Addresses that were refused here, and the name of the error.
     pub refused: HashMap<String, &'static str>,
+    /// Pictures that the settings did not allow.
+    pub kept_back: HashSet<String>,
     /// Addresses for which the proxy wanted to know who asks.
     pub asked_by_proxy: HashSet<String>,
     /// Address of a document that is on its way.

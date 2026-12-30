@@ -100,6 +100,7 @@ impl Web {
             is_offline,
             fonts: Some(session.options.image.join("fonts")),
             authorities: trust::authorities(env, &session.options.image),
+            app: Some(session.app.manifest.package.clone()),
             program: None,
             folder: folder.join("browser"),
         };

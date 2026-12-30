@@ -6,11 +6,23 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::super::{events, values};
-use super::{Core, Document, Own, Place};
+use super::super::{events, requests, values};
+use super::{Core, Document, Own, Place, State};
 use crate::page::*;
 
 impl Core {
+    /// Loads the pictures that the settings allow only now. Apps let the words of a page come first in this way.
+    fn load_kept_back(&self) {
+        let urls: Vec<String> = {
+            let mut state = self.state.lock();
+            let State { settings, kept_back, .. } = &mut *state;
+            kept_back.extract_if(|url| !requests::keeps_back(settings, url)).collect()
+        };
+        if !urls.is_empty() {
+            self.ask_agent(format!("bareapk.loadPictures({})", json!(urls)), |_| {});
+        }
+    }
+
     fn load_again(&self) {
         let place = {
             let mut state = self.state.lock();
@@ -111,6 +123,7 @@ impl Page for Core {
                 me.apply_settings(place);
                 me.apply_size(place);
                 me.install_scripts(place);
+                me.load_kept_back();
             });
         }
     }
