@@ -357,6 +357,7 @@ impl Vm {
         drop(stopped);
         self.threads.all().iter().for_each(|t| t.end());
         self.monitors.end();
+        self.tasks.stop();
         Ok(())
     }
 
