@@ -133,7 +133,7 @@ At the end of a rest the runtime sleeps on Linux (`Vm::sleep`). All threads stan
 collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed, and the parts are closed
 (`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed. The world stays stopped, so the first thread that wants to run managed code brings all pages back before
 it goes on. The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it
-sleeps again after 0.25, 1, 4, 16 and then every 64 seconds. After a sleep of 5 seconds the first of these times comes again.
+sleeps again after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first of these times comes again.
 The thread of Java that watches finalizers does not wake it. Two rules make it safe:
 
 - Code in `Env::blocking` does not use memory of the runtime. If it does, the fault brings the pages back, and the test

@@ -25,9 +25,9 @@ const DAEMONS: Duration = Duration::from_millis(300);
 const FILES: Duration = Duration::from_secs(3);
 /// The first sleep comes this long after the rest.
 const FIRST_NAP: Duration = Duration::from_secs(1);
-/// A runtime that wakes up sleeps again after this time, and after four times as long each further time, up to a minute.
+/// A runtime that wakes up sleeps again after this time, and after twice as long each further time, up to a minute.
 const NAP: Duration = Duration::from_millis(250);
-const LAST_NAP: u32 = 4;
+const LAST_NAP: u32 = 8;
 /// To pack and unpack the memory takes about 50 ms. A sleep of this length is worth it.
 const LONG_NAP: Duration = Duration::from_secs(5);
 
@@ -55,7 +55,7 @@ impl Naps {
         if slept >= LONG_NAP {
             self.0.store(0, Relaxed);
         }
-        NAP * (1 << (2 * self.0.fetch_add(1, Relaxed).min(LAST_NAP)))
+        NAP * (1 << self.0.fetch_add(1, Relaxed).min(LAST_NAP))
     }
 }
 
@@ -240,10 +240,10 @@ mod tests {
     fn sleep_in_vain_gets_rare() {
         let naps = Naps::default();
         let short = Duration::from_millis(300);
-        for quarters in [1, 4, 16, 64, 256, 256] {
+        for quarters in [1, 2, 4, 8, 16, 32, 64, 128, 256, 256] {
             assert_eq!(naps.next(short), NAP * quarters);
         }
-        assert_eq!([naps.next(LONG_NAP), naps.next(short)], [NAP, NAP * 4]);
+        assert_eq!([naps.next(LONG_NAP), naps.next(short)], [NAP, NAP * 2]);
     }
 
     #[test]
