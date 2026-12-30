@@ -2,6 +2,8 @@
 
 use serde_json::{Value, json};
 
+use super::make;
+
 /// What one app has to do.
 #[derive(Debug, Default, PartialEq)]
 pub struct Script {
@@ -17,10 +19,17 @@ pub struct Script {
     pub steps: Vec<Step>,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct File {
     pub name: String,
-    pub content: String,
+    pub content: Content,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Content {
+    /// It can have the address of the web server in it.
+    Text(String),
+    Bytes(Vec<u8>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -92,7 +101,10 @@ impl Script {
             if let Some(more) = line.strip_prefix('|') {
                 let more = more.strip_prefix(' ').unwrap_or(more);
                 let content = match block {
-                    Some(Block::File) => out.files.last_mut().map(|f| &mut f.content),
+                    Some(Block::File) => out.files.last_mut().and_then(|f| match &mut f.content {
+                        Content::Text(text) => Some(text),
+                        Content::Bytes(_) => None,
+                    }),
                     Some(Block::Page) => out.pages.last_mut().map(|p| &mut p.content),
                     None => None,
                 };
@@ -123,8 +135,19 @@ impl Script {
                     continue;
                 }
                 "file" => {
-                    out.files.push(File { name: rest.into(), content: String::new() });
+                    out.files.push(File { name: rest.into(), content: Content::Text(String::new()) });
                     block = Some(Block::File);
+                    continue;
+                }
+                "tone" | "image" => {
+                    let wrong = || fail(format!("`{word}` needs a name and two numbers"));
+                    let parts: Vec<&str> = rest.rsplitn(3, ' ').collect();
+                    let [second, first, name] = parts[..] else { return Err(wrong()) };
+                    let number = |text: &str| text.parse::<u32>().map_err(|_| wrong());
+                    let (first, second) = (number(first)?, number(second)?);
+                    let content =
+                        if word == "tone" { make::tone(first, second) } else { make::image(first, second)? };
+                    out.files.push(File { name: name.into(), content: Content::Bytes(content) });
                     continue;
                 }
                 "serve" => {
@@ -175,12 +198,13 @@ mod tests {
     #[test]
     fn reads_all_kinds_of_lines() {
         let s = script(
-            "allow java.io.IOException\nfile a.txt\n| one\n|\n| two\nserve /x text/html\n| <p>\n\
+            "allow java.io.IOException\nfile a.txt\n| one\n|\n| two\ntone my tone.wav 440 10\nserve /x text/html\n| <p>\n\
              > start {\"dark\":true}\n> tap text=A & class=Button\n< \"checked\":true\n~ no\n! \"text\":\"Saved\"\n> set_theme dark\n",
         )
         .unwrap();
         assert_eq!((s.apk.as_str(), s.allowed.len()), ("a.apk", 1));
-        assert_eq!(s.files, [File { name: "a.txt".into(), content: "one\n\ntwo\n".into() }]);
+        assert_eq!(s.files[0], File { name: "a.txt".into(), content: Content::Text("one\n\ntwo\n".into()) });
+        assert!(s.files[1].name == "my tone.wav" && matches!(s.files[1].content, Content::Bytes(_)));
         assert_eq!((s.pages[0].mime_type.as_str(), s.pages[0].content.as_str()), ("text/html", "<p>\n"));
         let request = |name: &str, arguments| What::Do { name: name.into(), arguments };
         let steps: Vec<&What> = s.steps.iter().map(|s| &s.what).collect();
@@ -190,7 +214,7 @@ mod tests {
         assert_eq!(*steps[3], What::Answer { part: "no".into(), present: false });
         assert_eq!(*steps[4], What::Event { part: "\"text\":\"Saved\"".into() });
         assert_eq!(*steps[5], request("set_theme", json!({ "dark": true })));
-        assert_eq!(s.steps[0].line, 11);
+        assert_eq!(s.steps[0].line, 12);
     }
 
     #[test]

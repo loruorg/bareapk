@@ -115,7 +115,7 @@ pub(super) fn read(env: &Env, array: Ref) -> Result<Vec<Parameter>, Thrown> {
     for parameter in env.elements::<Ref>(array)?.iter() {
         let value: Ref = env.field(parameter, "value")?;
         let (member, boxed): (i32, Ref) = (env.field(value, "_tag")?, env.field(value, "_value")?);
-        let value = match env.class_of(boxed).name() {
+        let value = match env.class_of(boxed).name().as_ref() {
             "java.lang.Boolean" => Value::Bool(env.call(boxed, "booleanValue", "()Z", ())?),
             "java.lang.Integer" => Value::Int(env.call(boxed, "intValue", "()I", ())?),
             "java.lang.Long" => Value::Long(env.call(boxed, "longValue", "()J", ())?),

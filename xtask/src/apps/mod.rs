@@ -3,6 +3,7 @@
 //! The folder has the APKs that the scripts name. Logs and pictures go to `target/apps`.
 
 mod driver;
+mod make;
 mod player;
 mod report;
 mod script;
@@ -21,7 +22,7 @@ use sha2::{Digest, Sha256};
 use self::driver::Driver;
 use self::player::{Places, Player};
 use self::report::{Limits, Row, Use};
-use self::script::Script;
+use self::script::{Content, Script};
 use self::server::Server;
 
 /// When the memory and the processor time of a still app are read, in milliseconds after its start.
@@ -101,16 +102,22 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         Some(program) => std::path::absolute(program).map_err(|e| e.to_string())?,
         None => build(root, &target)?,
     };
+    if !program.is_file() {
+        return Err(format!("there is no program {}", program.display()));
+    }
     let out = target.join("apps");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let work = Work { options: &options, program: &program, out: &out };
-    let mut rows = in_parallel(options.jobs, &scripts, |(name, script)| work.app(name, script));
+    let mut rows = in_parallel(options.jobs, &scripts, |(name, script)| {
+        let row = work.app(name, script);
+        println!("{} {name}", if row.failure.is_some() { "FAILED" } else { "passed" });
+        row
+    });
     // Alone, so that the other apps do not make the first picture late.
-    for (row, (name, script)) in rows.iter_mut().zip(&scripts) {
-        if !options.only_scripts {
+    if !options.only_scripts {
+        for (row, (name, script)) in rows.iter_mut().zip(&scripts) {
             row.first_ms = work.first_picture(name, script);
         }
-        println!("{}", row.line(&options.limits));
     }
     let text = report::summary(&rows, &options.limits);
     std::fs::write(out.join("summary.txt"), &text).map_err(|e| format!("summary.txt: {e}"))?;
@@ -224,8 +231,12 @@ impl Work<'_> {
         for file in &script.files {
             let path = shared.join(&file.name);
             let parent = path.parent().unwrap_or(&shared);
+            let content = match &file.content {
+                Content::Text(text) => fill(text, server.address).into_bytes(),
+                Content::Bytes(bytes) => bytes.clone(),
+            };
             std::fs::create_dir_all(parent)
-                .and_then(|()| std::fs::write(&path, fill(&file.content, server.address)))
+                .and_then(|()| std::fs::write(&path, content))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         let places =

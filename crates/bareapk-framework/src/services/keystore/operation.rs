@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, Ref, Thrown, Value as Raw, Weak};
+use bareapk_vm::{Env, Global, Ref, Thrown, Value as Raw};
 use parking_lot::Mutex;
 
 use super::keys::{self, AES, CURVE_25519, EC, Entry, HMAC, RSA, TRIPLE_DES};
 use super::parameters::{Parameter, Parameters, tag};
 use super::{bytes, code, new_bytes, refuse};
+use crate::callback::callback;
 
 /// Numbers of `KeyPurpose`.
 const ENCRYPT: i32 = 0;
@@ -321,63 +322,33 @@ fn agree(env: &Env, agreement: Ref, factory: &str, public: Ref) -> Result<Ref, T
     work().map_err(|t| failure(env, t))
 }
 
-type Running = Arc<Mutex<Vec<(Weak, Arc<Work>)>>>;
-
-/// All operations that have begun and not ended.
-pub(super) struct Operations {
-    class: Global,
-    running: Running,
-}
-
-impl Operations {
-    /// Makes the class of the operations. Every operation is an object of it.
-    pub fn new(env: &Env) -> Result<Self, Thrown> {
-        const INTERFACE: &str = "android/system/keystore2/IKeystoreOperation";
-        let running = Running::default();
-        let own = running.clone();
-        let spec = bareapk_vm::ClassSpec {
-            name: "com/bareapk/service/keystore_operation",
-            superclass: "android/os/Binder",
-            interfaces: &[INTERFACE],
-        };
-        let class = env.make_class(
-            &spec,
-            Arc::new(move |env: &Env, call: &bareapk_vm::Invocation<'_>| {
-                let name = call.method().name();
-                if name == "asBinder" {
-                    return Ok(Raw::Ref(call.this()));
-                }
-                let find = || {
-                    own.lock().iter().find(|(o, _)| o.get(env) == Some(call.this())).map(|(_, w)| w.clone())
-                };
-                let work = find()
-                    .ok_or_else(|| refuse(env, code::INVALID_OPERATION_HANDLE, "the operation has ended"))?;
-                let argument = |n: usize| call.get::<Ref>(env, n);
-                let ends = |result| {
-                    own.lock().retain(|(_, w)| !Arc::ptr_eq(w, &work));
-                    result
-                };
-                match name {
-                    "updateAad" => work.update_aad(env, argument(0)?).map(|()| Raw::Void),
-                    "update" => work.update(env, argument(0)?).map(Raw::Ref),
-                    "finish" => ends(work.finish(env, argument(0)?, argument(1)?)).map(Raw::Ref),
-                    "abort" => Ok(ends(Raw::Void)),
-                    _ => {
-                        env.vm().note_missing(&call.method().full_name());
-                        Ok(Raw::zero(call.method().shorty()[0]))
-                    }
-                }
-            }),
-        )?;
-        Ok(Self { class: env.global(class.object()), running })
-    }
-
-    pub fn add(&self, env: &Env, started: Started) -> Result<Ref, Thrown> {
-        let object: Ref = env.call(self.class.get(env), "newInstance", "()Ljava/lang/Object;", ())?;
-        let mut running = self.running.lock();
-        // Apps leave operations open. Their objects die, and nobody can ask for them any more.
-        running.retain(|(object, _)| object.get(env).is_some());
-        running.push((env.weak(object), Arc::new(started.work)));
-        Ok(object)
-    }
+/// The object that the app drives the operation with. The operation lives as long as this object.
+pub(super) fn object(env: &Env, started: Started) -> Result<Ref, Thrown> {
+    let work = Mutex::new(Some(Arc::new(started.work)));
+    callback(env, "android/system/keystore2/IKeystoreOperation", move |env, call| {
+        let name = call.method().name();
+        if name == "asBinder" {
+            // Only a call to another process has a binder that somebody could ask for.
+            return Ok(Raw::Ref(Ref::NULL));
+        }
+        let ended = || refuse(env, code::INVALID_OPERATION_HANDLE, "the operation has ended");
+        let current = work.lock().clone().ok_or_else(ended)?;
+        let argument = |n: usize| call.get::<Ref>(env, n);
+        match name.as_ref() {
+            "updateAad" => current.update_aad(env, argument(0)?).map(|()| Raw::Void),
+            "update" => current.update(env, argument(0)?).map(Raw::Ref),
+            "finish" => {
+                *work.lock() = None;
+                current.finish(env, argument(0)?, argument(1)?).map(Raw::Ref)
+            }
+            "abort" => {
+                *work.lock() = None;
+                Ok(Raw::Void)
+            }
+            _ => {
+                env.vm().note_missing(&call.method().full_name());
+                Ok(Raw::zero(call.method().shorty()[0]))
+            }
+        }
+    })
 }

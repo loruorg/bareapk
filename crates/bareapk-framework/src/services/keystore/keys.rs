@@ -38,8 +38,9 @@ pub(super) struct Entry {
     pub certificate: Option<Vec<u8>>,
     pub chain: Option<Vec<u8>>,
     pub changed_ms: i64,
+    /// How often it was used, when there is a limit.
     #[serde(default)]
-    uses: i32,
+    pub uses: i32,
 }
 
 #[derive(Default, Serialize, Deserialize)]

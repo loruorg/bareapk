@@ -57,7 +57,8 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
         "telephony.registry" => {
             service.method("listenWithEventList", no).method("addOnSubscriptionsChangedListener", no)
         }
-        "deviceidle" => service.method("isPowerSaveWhitelistApp", never),
+        // No app is stopped here to save power.
+        "deviceidle" => service.method("isPowerSaveWhitelistApp", |_: &(), _: &Env| true),
         // This device cannot vibrate.
         "vibrator_manager" => service
             .method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0))

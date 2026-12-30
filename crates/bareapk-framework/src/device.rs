@@ -5,6 +5,8 @@ use bareapk_control::{Display, Orientation, SessionOptions, Theme};
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::RwLock;
 
+use crate::services::location::Position;
+
 /// Numbers of `android.content.res.Configuration`.
 mod value {
     pub const ORIENTATION_PORTRAIT: i32 = 1;
@@ -43,6 +45,8 @@ pub(crate) struct State {
     pub app_locales: String,
     pub battery_percent: u8,
     pub charging: bool,
+    /// Where the device is, once a controller has said it.
+    pub position: Option<Position>,
     /// Counts changes, for `Configuration.seq`.
     pub sequence: i32,
 }
@@ -204,6 +208,7 @@ impl Device {
             app_locales: String::new(),
             battery_percent: 100,
             charging: true,
+            position: None,
             sequence: 1,
         };
         Self { state: RwLock::new(state), api }
@@ -310,6 +315,7 @@ mod tests {
             app_locales: String::new(),
             battery_percent: 100,
             charging: true,
+            position: None,
             sequence: 1,
         }
     }

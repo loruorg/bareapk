@@ -172,7 +172,6 @@ impl Store {
 /// Makes keys and starts operations.
 struct Level {
     keys: Arc<Keys>,
-    operations: operation::Operations,
 }
 
 impl Level {
@@ -213,7 +212,7 @@ impl Level {
             env.set_field(all, "keyParameter", parameters::to_java(env, &[nonce])?)?;
             env.set_field(out, "parameters", all)?;
         }
-        env.set_field(out, "iOperation", self.operations.add(env, started)?)?;
+        env.set_field(out, "iOperation", operation::object(env, started)?)?;
         Ok(out)
     }
 }
@@ -222,7 +221,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let keys = Arc::new(Keys::open(&context.session.options.profile).map_err(|e| env.throw_state(&e))?);
     let name = format!("{KEYSTORE}IKeystoreSecurityLevel");
     let level = Context { class: "com/bareapk/service/keystore_level", interface: &name, ..*context }
-        .service(Level { keys: keys.clone(), operations: operation::Operations::new(env)? })
+        .service(Level { keys: keys.clone() })
         .method("generateKey", Level::generate)
         .method("importKey", Level::import)
         .method("createOperation", Level::begin)

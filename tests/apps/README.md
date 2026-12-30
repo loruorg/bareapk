@@ -23,8 +23,12 @@ file notes/one.txt
 | First line
 serve /feed.xml application/xml
 | <link>{server}/one</link>
+tone music/a.wav 440 2000
+image photo.png 640 480
 allow java.net.UnknownHostException
 ```
+
+`tone` makes a sound with a frequency and a length in milliseconds, `image` a picture with a width and a height.
 
 The steps:
 
