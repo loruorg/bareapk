@@ -1,5 +1,8 @@
 //! A page in the browser: its size, its settings and the scripts that every document gets.
 
+use std::sync::Weak;
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 
 use super::page::{Core, Place, WORLD};
@@ -64,16 +67,17 @@ impl Core {
 
     /// The first page of a new window that is of the same origin as its opener gets the worlds of the empty document before
     /// it, and the browser runs no scripts for it. In all other cases the worlds of the old document have gone by now.
-    /// `then` follows when the document can tell about itself.
-    pub(super) fn greet_document(&self, place: &Place, then: impl FnOnce(&Core, &Place) + Send + 'static) {
-        let world = {
-            let state = self.state.lock();
-            state.agent.map(|agent| {
-                let scripts = state.scripts.values().map(|(s, origins)| for_origins(s, origins));
-                (agent, state.main, zoom_script(&state.settings), scripts.collect::<Vec<_>>())
-            })
+    /// No event is told before the document can tell about itself.
+    pub(super) fn greet_document(&self, place: &Place) {
+        /// A page that does nothing but count would keep the embedder waiting.
+        const LONGEST: Duration = Duration::from_secs(2);
+        let (world, main, zoom, scripts) = {
+            let mut state = self.state.lock();
+            state.is_greeting = true;
+            let scripts = state.scripts.values().map(|(s, origins)| for_origins(s, origins));
+            (state.agent, state.main, zoom_script(&state.settings), scripts.collect::<Vec<_>>())
         };
-        let Some((agent, main, zoom, scripts)) = world else { return then(self, place) };
+        let Some(world) = world else { return self.greeted(place) };
         let run =
             |script: &str, world: i64| json!({ "expression": script, "contextId": world, "silent": true });
         for script in scripts {
@@ -81,12 +85,16 @@ impl Core {
                 place.send("Runtime.evaluate", run(&script, main));
             }
         }
-        let (me, next) = (self.me.clone(), place.clone());
-        place.ask("Runtime.evaluate", run(&format!("{AGENT};{zoom}"), agent), move |_| {
-            if let Some(me) = me.upgrade() {
-                then(&me, &next);
+        let greeted = |me: Weak<Core>, place: Place| {
+            move || {
+                if let Some(me) = me.upgrade() {
+                    me.greeted(&place);
+                }
             }
-        });
+        };
+        let done = greeted(self.me.clone(), place.clone());
+        place.ask("Runtime.evaluate", run(&format!("{AGENT};{zoom}"), world), move |_| done());
+        self.host.later.run_at(Instant::now() + LONGEST, greeted(self.me.clone(), place.clone()));
     }
 
     /// Registers the scripts that run before those of each new document.

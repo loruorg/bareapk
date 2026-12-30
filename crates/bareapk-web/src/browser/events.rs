@@ -101,6 +101,13 @@ impl Core {
         self.state.lock().held.get_or_insert_with(VecDeque::new).extend(first);
     }
 
+    /// The document has its scripts, or it is too late for them.
+    pub(super) fn greeted(&self, place: &Place) {
+        if std::mem::take(&mut self.state.lock().is_greeting) {
+            self.ask_history(place, Instant::now() + SWAP);
+        }
+    }
+
     fn ask_history(&self, place: &Place, end: Instant) {
         let (me, next) = (self.me.clone(), place.clone());
         place.ask("Page.getNavigationHistory", json!({}), move |outcome| {
@@ -122,6 +129,10 @@ impl Core {
             loop {
                 let next = {
                     let mut state = me.state.lock();
+                    if state.is_greeting {
+                        // The history is asked again when the document can tell about itself.
+                        return;
+                    }
                     let next = state.held.as_mut().and_then(VecDeque::pop_front);
                     if next.is_none() {
                         state.held = None;
@@ -335,14 +346,15 @@ impl Core {
         url += frame["urlFragment"].as_str().unwrap_or_default();
         let (then, why) = {
             let mut state = self.state.lock();
-            let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
-            state.own = None;
-            let is_wanted = state.pending.take().is_some();
-            state.asked_by_proxy.clear();
-            state.refused.clear();
-            if url == "about:blank" && state.first_entry.is_none() && state.entries.is_empty() && !is_wanted {
+            // The empty document with which each window begins. It can come late, when the embedder wants another one already.
+            if url == "about:blank" && state.entries.is_empty() && state.pending.as_deref() != Some(&*url) {
                 return;
             }
+            let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
+            state.own = None;
+            state.pending = None;
+            state.asked_by_proxy.clear();
+            state.refused.clear();
             // A document from memory without an address of its own.
             if state.arriving.is_some() && url.starts_with("data:") {
                 url = "about:blank".into();
@@ -360,7 +372,7 @@ impl Core {
             (then, state.is_error.then(|| std::mem::take(&mut state.error)))
         };
         self.hold(then);
-        self.greet_document(place, |me, place| me.ask_history(place, Instant::now() + SWAP));
+        self.greet_document(place);
         if let Some(why) = why {
             let html = error_page(&url, &why);
             let params = json!({ "frameId": place.target, "html": html });
