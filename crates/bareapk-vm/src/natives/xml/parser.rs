@@ -186,7 +186,7 @@ impl<'a> Cursor<'a> {
 }
 
 /// The character of `&#38;` or `&#x26;`, without its frame.
-fn numbered(text: &str) -> Result<char, Error> {
+pub(super) fn numbered(text: &str) -> Result<char, Error> {
     let value = match text.strip_prefix('x') {
         Some(hex) => u32::from_str_radix(hex, 16),
         None => text.parse(),

@@ -2,9 +2,11 @@
 
 use std::cell::Cell;
 
+use crate::Env;
 use crate::class::dexfile::Tables;
 use crate::class::{Class, Method};
 use crate::compiled::Site;
+use crate::mem::sys;
 use crate::object::Ref;
 
 /// `run` returns to Rust code when this activation ends.
@@ -75,4 +77,21 @@ impl Frame {
     pub fn regs(this: *mut Frame) -> *mut u32 {
         this.cast::<u32>().wrapping_add(HEADER)
     }
+}
+
+/// Runs the activation `entry` until it returns or throws. The result is raw, and an exception stays pending.
+pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
+    let mut out = 0;
+    // The registers of the callers can hold references. The loop's own part of the stack starts below their copies.
+    sys::with_registers(&mut |high| out = run_loop(env, entry, high));
+    out
+}
+
+#[inline(never)]
+fn run_loop(env: &Env, entry: *mut Frame, high: usize) -> u64 {
+    let region = Region { low: sys::stack_pointer(), high, outer: env.region.get() };
+    env.region.set(&region);
+    let out = super::interpret(env, entry);
+    env.region.set(region.outer);
+    out
 }

@@ -1,6 +1,6 @@
 //! Characters and pieces of text of XML documents.
 
-use super::parser::{Error, INVALID};
+use super::parser::{Error, INVALID, numbered};
 
 pub(super) fn is_name_start(c: char) -> bool {
     c.is_ascii_alphabetic() || matches!(c, '_' | ':') || c as u32 >= 0xc0 && !matches!(c, '\u{d7}' | '\u{f7}')

@@ -18,30 +18,14 @@ use crate::class::resolve::Call;
 use crate::class::{Class, Kind, Method, VTABLE, flag};
 use crate::mem::sys;
 use crate::object::{ARRAY_LENGTH, Ref};
-use frame::{CALLED, ENTRY, Frame, HEADER, Region};
+pub(crate) use frame::run;
+use frame::{CALLED, ENTRY, Frame, HEADER};
 use switch::{compare, packed_switch, sparse_switch};
 use unwind::unwind;
 
-/// Runs the activation `entry` until it returns or throws. The result is raw, and an exception stays pending.
-pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
-    let mut out = 0;
-    // The registers of the callers can hold references. The loop's own part of the stack starts below their copies.
-    sys::with_registers(&mut |high| out = run_loop(env, entry, high));
-    out
-}
-
-#[inline(never)]
-fn run_loop(env: &Env, entry: *mut Frame, high: usize) -> u64 {
-    let region = Region { low: sys::stack_pointer(), high, outer: env.region.get() };
-    env.region.set(&region);
-    let out = interpret(env, entry);
-    env.region.set(region.outer);
-    out
-}
-
 /// Part of `run_loop`, so its variables are in the region that the collector leaves out.
 #[inline(always)]
-fn interpret(env: &Env, entry: *mut Frame) -> u64 {
+pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
     let base = env.base;
     let mut frame = entry;
     let mut regs: *mut u32 = Frame::regs(frame);
