@@ -1,0 +1,103 @@
+# A widget with pictures from a Nextcloud. The server of this script has one folder with two pictures. The app has no start activity: the home screen of the system shows its widget.
+apk io.github.an_dr_eas_k.ncphotowidget_5.apk
+sha256 9a8936c62471d2a4277acbbdacbf1da573afda6402d304ab81121df7e6bb01e3
+serve POST https://cloud.example/index.php/login/v2 application/json
+| {"poll":{"token":"t1","endpoint":"https://cloud.example/login/v2/poll"},"login":"https://cloud.example/login/v2/flow/a1"}
+serve POST https://cloud.example/login/v2/poll application/json
+| {"server":"https://cloud.example","loginName":"anna","appPassword":"secret"}
+serve PROPFIND https://cloud.example/remote.php/dav/files/anna application/xml 207
+| <?xml version="1.0"?>
+| <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
+| <d:response><d:href>/remote.php/dav/files/anna/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><oc:fileid>1</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+| <d:response><d:href>/remote.php/dav/files/anna/Photos/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><oc:fileid>2</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+| </d:multistatus>
+serve PROPFIND https://cloud.example/remote.php/dav/files/anna/Photos application/xml 207
+| <?xml version="1.0"?>
+| <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
+| <d:response><d:href>/remote.php/dav/files/anna/Photos/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><oc:fileid>2</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+| <d:response><d:href>/remote.php/dav/files/anna/Photos/one.png</d:href><d:propstat><d:prop><oc:fileid>101</oc:fileid><d:getcontenttype>image/png</d:getcontenttype><d:resourcetype/><d:getlastmodified>Wed, 01 Jan 2020 10:00:00 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+| <d:response><d:href>/remote.php/dav/files/anna/Photos/two.png</d:href><d:propstat><d:prop><oc:fileid>102</oc:fileid><d:getcontenttype>image/png</d:getcontenttype><d:resourcetype/><d:getlastmodified>Thu, 02 Jan 2020 10:00:00 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+| </d:multistatus>
+serve SEARCH https://cloud.example/remote.php/dav/ application/xml 207
+| <?xml version="1.0"?>
+| <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
+| <d:response><d:href>/remote.php/dav/files/anna/Photos/one.png</d:href><d:propstat><d:prop><oc:fileid>101</oc:fileid><d:getcontenttype>image/png</d:getcontenttype><d:resourcetype/><d:getlastmodified>Wed, 01 Jan 2020 10:00:00 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+| <d:response><d:href>/remote.php/dav/files/anna/Photos/two.png</d:href><d:propstat><d:prop><oc:fileid>102</oc:fileid><d:getcontenttype>image/png</d:getcontenttype><d:resourcetype/><d:getlastmodified>Thu, 02 Jan 2020 10:00:00 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+| </d:multistatus>
+serve PROPFIND https://cloud.example/remote.php/dav/systemtags/ application/xml 207
+| <?xml version="1.0"?>
+| <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"></d:multistatus>
+serve https://cloud.example/index.php/core/preview image/png
+|~ image 64 64
+
+> start
+> wait_for text=Widgets
+> tap text~=ADD NEXTCLOUD
+> wait_for text=Not logged in
+> scroll_to id=rowAccount
+> tap id=rowAccount
+> type_text {"selector":"class=EditText","text":"cloud.example"}
+> tap text=Log in
+> wait {"ms":4000}
+> picture login
+> scroll_to id=rowFolders
+> tap id=rowFolders
+> wait {"ms":2000}
+> tap id=check
+> tap text=Done
+> wait_for text=/Photos
+> scroll_to id=save
+> tap text=Refresh list
+> wait_for text~=Last sync
+> picture list
+> tap id=rowInterval
+> wait_for_idle
+> picture interval
+> press_key back
+> tap id=rowStyle
+> wait_for_idle
+> picture style
+> press_key back
+> tap id=rowFilter
+> wait_for_idle
+> picture filter
+> press_key back
+> scroll_to id=rowTimeSpan
+> tap id=rowTimeSpan
+> wait_for_idle
+> picture span
+> press_key back
+> scroll_to id=save
+> tap text=Save and apply
+> wait_for text=Widgets
+> wait_for_idle
+> gone id=message
+> picture widget
+> tap id=zone_right
+> wait_for_idle
+> picture next
+> tap id=zone_bottom
+> wait_for_idle
+> picture bottom
+> requests
+< /index.php/core/preview
+
+> rotate landscape
+> wait_for text=Widgets
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Widgets
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Widgets
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Widgets
+> picture large
+
+> stop
+> start
+> wait_for id=zone_right
+> gone id=message

@@ -1,0 +1,79 @@
+# Shows the time, the date and events on a dark screen.
+apk io.github.domi04151309.alwayson_3100.apk
+sha256 3c252fc8293ea9dc6df1f7f07263983f57e64dbac648ac18c1f9e3eb984c5aee
+
+> start
+> wait_for text=Display over other apps
+> tap text=Continue
+> wait_for text=Read phone state
+> tap text=Continue
+> wait_for text=Watch face
+> picture main
+> tap text=Watch face
+> wait_for text=Display the time
+> picture look
+> press_key back
+> tap text=Permissions
+> wait_for_idle
+> picture permissions
+> tap text=Notification access
+> wait_for text=Notification access
+> tap class=Switch
+> press_key back
+> press_key back
+> wait_for text=Always on display
+> tap text=Always on display
+
+# An event in the calendar of the phone.
+> press_key home
+> wait_for text=Notification access
+> picture home
+> tap text=CALENDAR
+> tap text=ADD EVENT
+> type_text {"selector":"text=Title","text":"Lunch"}
+> picture event
+> tap text=SAVE
+> wait_for text~=Lunch
+> picture calendar
+
+# The screen goes off, and the app shows its own display.
+> press_key back
+> wait_for text=Notification access
+> tap text=AlwaysOn
+> wait_for text=Always on display
+> press_key power
+> wait {"ms":3000}
+> picture off
+> info
+> notifications
+> press_key power
+> wait_for_idle
+> picture woken
+> press_key home
+> wait_for text=Notification access
+> tap text=AlwaysOn
+> wait_for text=Watch face
+> tap text=About
+> wait_for_idle
+> picture about
+> press_key back
+> wait_for text=Watch face
+
+> rotate landscape
+> wait_for text=Watch face
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Watch face
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Watch face
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Watch face
+> picture large
+
+> stop
+> start
+> wait_for text=Watch face

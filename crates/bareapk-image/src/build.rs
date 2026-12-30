@@ -40,11 +40,13 @@ pub fn build(packages: &[PackageFile], target: &Path, options: &Options, progres
         }
         let info = Info {
             version: crate::FORMAT,
+            rules: crate::RULES,
             api,
             release: property("ro.build.version.release"),
             security_patch: property("ro.build.version.security_patch"),
             abis: vec![package.abi],
             packages: vec![source(&package, package.abi, first)],
+            parts: BTreeSet::new(),
         };
         (info, api)
     };
@@ -54,7 +56,7 @@ pub fn build(packages: &[PackageFile], target: &Path, options: &Options, progres
         info.abis.push(package.abi);
         info.packages.push(source(&package, package.abi, file));
     }
-    let (files, bytes) = writer.finish(&info, options.replace)?;
+    let (files, bytes) = writer.finish(&mut info, options.replace)?;
     report(progress, Event::Finished { files, bytes })?;
     Ok(info)
 }
@@ -63,6 +65,10 @@ pub fn build(packages: &[PackageFile], target: &Path, options: &Options, progres
 /// package has them.
 pub fn add_abi(package: &PackageFile, abi: Abi, folder: &Path, progress: Progress) -> Result<Info> {
     let mut info = Info::read(folder)?;
+    if info.rules < crate::RULES {
+        let detail = format!("{} is from an older program. Make it again first", folder.display());
+        return Err(Error::unsupported("image folder", detail));
+    }
     let open = package.open()?;
     let mut writer = Writer::new(folder)?;
     add_libraries(&open, abi, &mut writer, info.api, progress)?;
@@ -72,7 +78,7 @@ pub fn add_abi(package: &PackageFile, abi: Abi, folder: &Path, progress: Progres
     info.packages.retain(|p| p.abi != abi);
     info.packages.push(source(&open, abi, package));
     let stamps = read_json(&folder.join("files.json"))?;
-    writer.merge(&format!("lib/{abi}"), &info, stamps)?;
+    writer.merge(&format!("lib/{abi}"), &mut info, stamps)?;
     Ok(info)
 }
 
