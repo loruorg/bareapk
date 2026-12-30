@@ -49,8 +49,10 @@ pub(super) fn register(reg: &mut Registry) {
             "newStringFromChars",
             "(II[C)Ljava/lang/String;",
             |env: &Env, start: i32, len: i32, chars: Ref| {
-                let part = env.array_range::<u16>(chars, start, len)?.to_vec();
-                env.new_string_utf16(&part)
+                let part = env.array_range::<u16>(chars, start, len)?;
+                // SAFETY: nearly all callers have the array alone. If another thread writes to it, the string has old or new
+                // characters, as on a phone, and never more of them than it has room for.
+                env.new_string_utf16(unsafe { part.as_slice() })
             },
         )
         .method("newStringFromString", "(Ljava/lang/String;)Ljava/lang/String;", |env: &Env, s: Ref| {
@@ -103,11 +105,25 @@ fn compare(env: &Env, a: Ref, b: Ref) -> Result<i32, Thrown> {
         return Err(env.throw_null("rhs == null"));
     }
     let (a, b) = (env.text(a), env.text(b));
-    let differ = a.units().zip(b.units()).find(|(x, y)| x != y);
+    let differ = match (a, b) {
+        (Text::Narrow(x), Text::Narrow(y)) => difference(x, y),
+        (Text::Wide(x), Text::Wide(y)) => difference(x, y),
+        _ => a.units().zip(b.units()).position(|(x, y)| x != y),
+    };
     Ok(match differ {
-        Some((x, y)) => i32::from(x) - i32::from(y),
+        Some(at) => i32::from(a.unit(at)) - i32::from(b.unit(at)),
         None => a.len() as i32 - b.len() as i32,
     })
+}
+
+/// The first place where two texts have different units, up to the end of the shorter one.
+fn difference<T: PartialEq>(a: &[T], b: &[T]) -> Option<usize> {
+    const PART: usize = 16;
+    let len = a.len().min(b.len());
+    let (a, b) = (&a[..len], &b[..len]);
+    let equal = a.chunks(PART).zip(b.chunks(PART)).take_while(|(x, y)| x == y).count() * PART;
+    let rest = a.get(equal..)?.iter().zip(b.get(equal..)?);
+    rest.enumerate().find(|(_, (x, y))| x != y).map(|(at, _)| equal + at)
 }
 
 fn is_wide(t: &Text<'_>) -> bool {
@@ -154,7 +170,14 @@ fn repeat(env: &Env, s: Ref, n: i32) -> Result<Ref, Thrown> {
 }
 
 fn replace(env: &Env, s: Ref, old: u16, new: u16) -> Result<Ref, Thrown> {
-    let units: Vec<u16> = env.text(s).units().map(|u| if u == old { new } else { u }).collect();
+    let text = env.text(s);
+    // The caller has found the old one in the string.
+    if let (Text::Narrow(t), Ok(old), Ok(new @ 1..0x80)) = (text, u8::try_from(old), u8::try_from(new)) {
+        return env.string_with(t.len(), false, |narrow, _| {
+            narrow.iter_mut().zip(t).for_each(|(to, c)| *to = if *c == old { new } else { *c });
+        });
+    }
+    let units: Vec<u16> = text.units().map(|u| if u == old { new } else { u }).collect();
     env.new_string_utf16(&units)
 }
 

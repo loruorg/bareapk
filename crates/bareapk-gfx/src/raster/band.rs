@@ -75,6 +75,11 @@ thread_local! {
     static WORKER: RefCell<Worker> = RefCell::default();
 }
 
+/// Frees the buffers of the calling thread.
+pub(crate) fn forget_buffers() {
+    WORKER.with_borrow_mut(|w| *w = Worker::default());
+}
+
 enum Memory<'a> {
     Borrowed(&'a mut [u8]),
     Owned(Vec<u8>),

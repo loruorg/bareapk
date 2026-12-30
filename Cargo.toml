@@ -37,13 +37,13 @@ aead = "0.6"
 aes = "0.9"
 aes-gcm = "0.11"
 aes-gcm-siv = "0.12"
-arboard = { version = "3.7", default-features = false }
 amr-nb = "0.2.5"
 amr-wb = "0.4.4"
 av1oxide = { version = "0.6.2", default-features = false, features = ["std"] }
+arboard = { version = "3.7", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.22"
-bytemuck = "1.24"
+bytemuck = { version = "1.24", features = ["extern_crate_alloc"] }
 bytes = "1.10"
 chacha20 = { version = "0.10", features = ["cipher"] }
 chacha20poly1305 = "0.11"
@@ -107,6 +107,7 @@ rusty_aac = "2.3.1"
 rusty_flac = "0.7.1"
 rusty_h264-common = "1.0.0"
 rusty_h264-decoder = "1.0.0"
+rusty_h264-encoder = "1.0.0"
 rusty_h265 = "1.0.0"
 rusty_mp3 = "1.8.1"
 rusty_vorbis = "0.6.0"

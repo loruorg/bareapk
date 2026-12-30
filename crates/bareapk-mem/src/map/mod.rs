@@ -38,6 +38,9 @@ struct Named {
     name: &'static str,
 }
 
+/// The allocator cannot give itself a name, because the list of names needs memory.
+const HEAP: &str = "allocator";
+
 static NAMES: Mutex<Vec<Named>> = Mutex::new(Vec::new());
 
 /// Gives a range of addresses a name for [`parts`]. A later name for the same place wins.
@@ -57,8 +60,11 @@ pub fn forget_range(start: *const u8, len: usize) {
 /// The memory of this process by purpose, the most dirty first.
 pub fn parts() -> Vec<Part> {
     let mappings = host::mappings();
-    let names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    let (start, end) = crate::heap::range();
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
     let program = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    names.retain(|n| n.name != HEAP);
+    names.push(Named { start, end, name: HEAP });
     // Windows names the disk of a mapped file in another way, so only the rest is compared.
     let program = if cfg!(windows) { program.split_once(':').map_or("", |p| p.1) } else { &program };
     let mut all: HashMap<String, Part> = HashMap::new();

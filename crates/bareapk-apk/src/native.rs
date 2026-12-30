@@ -7,7 +7,7 @@ use crate::zip::{Archive, Entry};
 #[derive(Clone, Copy, Debug)]
 pub struct NativeLibrary<'a> {
     pub name: &'a str,
-    pub entry: &'a Entry,
+    pub entry: Entry,
 }
 
 /// The parts of `lib/<abi>/<name>`, if the platform would install the file.
@@ -21,17 +21,17 @@ fn parts(name: &[u8]) -> Option<(&str, &str)> {
 
 /// The libraries for one processor type, in the order of the APK.
 pub fn libraries<'a>(archive: &'a Archive, abi: &str) -> Vec<NativeLibrary<'a>> {
-    let one = |entry| {
-        let (of, name) = parts(archive.name_bytes(entry))?;
+    let one = |entry: Entry| {
+        let (of, name) = parts(archive.name_bytes(&entry))?;
         (of == abi).then_some(NativeLibrary { name, entry })
     };
-    archive.entries().iter().filter_map(one).collect()
+    archive.entries().filter_map(one).collect()
 }
 
 /// The processor types for which an APK has libraries.
 pub fn abis(archive: &Archive) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for (abi, _) in archive.entries().iter().filter_map(|e| parts(archive.name_bytes(e))) {
+    for (abi, _) in archive.entries().filter_map(|e| parts(archive.name_bytes(&e))) {
         if !out.iter().any(|known| known == abi) {
             out.push(abi.to_owned());
         }
@@ -68,6 +68,6 @@ pub fn choose_abi<'a>(archives: impl IntoIterator<Item = &'a Archive>, device: &
 impl NativeLibrary<'_> {
     /// Whether the library can run from the APK without a copy: stored, and on a page of `page` bytes.
     pub fn is_mappable(&self, archive: &Archive, page: u64) -> Result<bool> {
-        archive.is_mappable(self.entry, page)
+        archive.is_mappable(&self.entry, page)
     }
 }

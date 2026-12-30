@@ -142,6 +142,7 @@ fn set_geometry(g: &Guest, t: &mut Thread) -> Answer {
 
 fn lock(g: &Guest, t: &mut Thread) -> Answer {
     let Some(window) = g.windows.get(t.argument(0)) else { return Ok(INVALID) };
+    window.target.wait_for_buffer(t.os().monotonic_nanos());
     let (width, height) = window.size();
     let mut state = window.state.lock();
     if state.locked.is_some() || width <= 0 || height <= 0 {
@@ -186,6 +187,7 @@ fn unlock(g: &Guest, t: &mut Thread) -> Answer {
         let pixels = state.pixels.as_ref().and_then(|p| p.read().ok()).unwrap_or_default();
         to_picture(pixels, width, height, state.format)
     };
+    window.target.queue_buffer(t.os().monotonic_nanos());
     window.present(picture);
     Ok(0)
 }

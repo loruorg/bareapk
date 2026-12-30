@@ -2,6 +2,9 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use bareapk_os::abi::*;
 use bareapk_os::{Errno, Os, Time};
 use common::{APP, session};
@@ -304,6 +307,26 @@ fn proc_and_dev() {
 }
 
 #[test]
+fn processors_have_files() {
+    let s = session();
+    let (cpu, last) = ("/sys/devices/system/cpu", s.cpu_count() - 1);
+    let all = names(&s, cpu);
+    for name in ["cpu0", &format!("cpu{last}"), "possible", "present", "online", "kernel_max"] {
+        assert_eq!(all.iter().filter(|n| *n == name).count(), 1, "{name} in {all:?}");
+    }
+    let mut own = names(&s, &format!("{cpu}/cpu{last}"));
+    own.retain(|n| !n.starts_with('.'));
+    own.sort();
+    assert_eq!(own, ["cpufreq", "online", "topology"]);
+    assert_eq!(get(&s, &format!("{cpu}/cpu{last}/topology/core_id")).unwrap(), format!("{last}\n"));
+    assert_eq!(get(&s, &format!("{cpu}/cpu0/topology/core_siblings_list")).unwrap(), format!("0-{last}\n"));
+    assert_eq!(get(&s, &format!("{cpu}/cpu0/cpufreq/cpuinfo_max_freq")).unwrap(), "2800000\n");
+    for wrong in [format!("cpu{}", last + 1), "cpu00".into(), "cpu0/none".into(), "cpufreq".into()] {
+        assert_eq!(get(&s, &format!("{cpu}/{wrong}")), Err(Errno::ENOENT), "{wrong}");
+    }
+}
+
+#[test]
 fn descriptors() {
     let s = session();
     let f = format!("{APP}/d");
@@ -408,6 +431,27 @@ fn a_file_in_memory_covers_one_of_a_mount() {
     let all = names(&s, "/system/etc");
     assert_eq!(all.iter().filter(|n| *n == "fixed.txt").count(), 1);
     assert!(all.contains(&"new".to_owned()));
+}
+
+#[test]
+fn a_late_file_is_made_when_somebody_wants_it() {
+    let s = session();
+    let made = Arc::new(AtomicU32::new(0));
+    let count = made.clone();
+    let make = move || {
+        count.fetch_add(1, Ordering::Relaxed);
+        b"late".to_vec()
+    };
+    s.add_late_file("/system/etc/fixed.txt", make, 0o644).unwrap();
+    s.add_late_file("/system/etc/never", || unreachable!("nobody opens it"), 0o644).unwrap();
+    assert_eq!(made.load(Ordering::Relaxed), 0);
+    std::thread::scope(|t| {
+        for _ in 0..4 {
+            t.spawn(|| assert_eq!(get(&s, "/system/etc/fixed.txt").unwrap(), "late"));
+        }
+    });
+    assert_eq!(s.stat("/system/etc/fixed.txt").unwrap().size, 4);
+    assert_eq!(made.load(Ordering::Relaxed), 1);
 }
 
 #[test]

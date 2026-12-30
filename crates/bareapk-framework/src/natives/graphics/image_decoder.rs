@@ -176,6 +176,11 @@ fn decode(
         env.call::<()>(object, "onPartialImage", "(ILjava/lang/Throwable;)V", (error, cause))?;
     }
     let mut bitmap = picture.bitmap;
+    if !processed {
+        let bytes = d.bytes.clone();
+        let again = move || Some(decode_to(&bytes, &target, &options).ok()?.bitmap);
+        super::decode::keep_origin(&bitmap, &d.bytes, again);
+    }
     let (mut nine_patch, mut insets) = (None, None);
     if processed {
         match post_process(env, object, CanvasPeer::on_bitmap(&bitmap))? {

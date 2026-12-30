@@ -180,7 +180,11 @@ fn code_memory(size: usize) -> Option<*mut u8> {
     let p = unsafe {
         libc::mmap(std::ptr::null_mut(), size, all, libc::MAP_PRIVATE | libc::MAP_ANON | extra, -1, 0)
     };
-    (p != libc::MAP_FAILED).then_some(p.cast())
+    if p == libc::MAP_FAILED {
+        return None;
+    }
+    bareapk_mem::name_range(p.cast(), size, "machine code of app libraries");
+    Some(p.cast())
 }
 
 #[cfg(windows)]
@@ -188,6 +192,7 @@ fn code_memory(size: usize) -> Option<*mut u8> {
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
     // SAFETY: a new mapping changes nothing that exists.
     let p = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
+    bareapk_mem::name_range(p.cast(), size, "machine code of app libraries");
     (!p.is_null()).then_some(p.cast())
 }
 

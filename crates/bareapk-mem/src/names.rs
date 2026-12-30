@@ -18,7 +18,7 @@ const DEPTH: usize = 6;
 /// Code that has memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Site {
-    /// Functions outside of the standard library, the one that asked first.
+    /// Functions outside of the standard library with their places in the source, the one that asked first.
     pub functions: Vec<String>,
     pub bytes: u64,
     /// Notes behind the number of bytes. Few of them make it rough.
@@ -119,27 +119,49 @@ pub fn sites() -> Vec<Site> {
     .unwrap_or_default()
 }
 
-/// The functions of a printed call chain that say who wanted memory.
+/// The functions of a printed call chain that say who wanted memory, with their places in the source when they are known.
 fn functions(trace: &str) -> Vec<String> {
-    const COMMON: [&str; 9] =
-        ["std::", "core::", "alloc::", "hashbrown::", "bareapk_mem::", "__", "_R", "rust_", "FnOnce"];
     let mut out: Vec<String> = Vec::new();
-    for line in trace.lines() {
+    let mut lines = trace.lines().peekable();
+    while let Some(line) = lines.next() {
         // Each frame has a line with a number and the name of the function, then one with the place.
         let Some((number, name)) = line.split_once(": ") else { continue };
         if number.trim().parse::<u32>().is_err() {
             continue;
         }
-        let name = name.trim().trim_start_matches(['<', '&', '*']);
-        if COMMON.iter().any(|c| name.starts_with(c)) || out.last().is_some_and(|l| l == name) {
-            continue;
+        let place = lines.next_if(|l| l.trim_start().starts_with("at ")).map(|l| l.trim_start()[3..].trim());
+        let Some(text) = describe(name.trim(), place) else { continue };
+        if out.last() != Some(&text) {
+            out.push(text);
         }
-        out.push(name.to_owned());
         if out.len() == DEPTH {
             break;
         }
     }
     out
+}
+
+/// The name of a frame, or None for code that all programs share.
+fn describe(name: &str, place: Option<&str>) -> Option<String> {
+    const COMMON: [&str; 6] = ["std::", "core::", "alloc::", "hashbrown::", "bareapk_mem::", "__"];
+    const SHARED: [&str; 5] =
+        ["/rustc/", "/rustlib/", "/hashbrown-", "bareapk-mem/src/", "bareapk-mem\\src\\"];
+    let plain = name.trim_start_matches(['<', '&', '*']);
+    if COMMON.iter().any(|c| plain.starts_with(c)) {
+        return None;
+    }
+    let Some(place) = place else { return Some(plain.to_owned()) };
+    if SHARED.iter().any(|s| place.contains(s)) {
+        return None;
+    }
+    // `path:line:column`. The path starts at the crate, which has its name in front of `src`.
+    let place = place.rsplit_once(':').map_or(place, |p| p.0).replace('\\', "/");
+    let short = match place.rfind("/src/").and_then(|at| place[..at].rfind('/')) {
+        Some(at) => &place[at + 1..],
+        None => &place,
+    };
+    let function = plain.rsplit("::").find(|part| !part.starts_with('{')).unwrap_or(plain);
+    Some(format!("{function} ({})", short.replace("/src/", "/")))
 }
 
 #[cfg(test)]
@@ -149,8 +171,15 @@ mod tests {
     #[test]
     fn a_call_chain_becomes_names() {
         let text = "   0: bareapk_mem::names::add\n             at ./a.rs:1:2\n   1: <alloc::vec::Vec<T> as Clone>::clone\n   \
-                    2: bareapk_gfx::text::font::Font::open\n             at ./b.rs:3:4\n   3: bareapk_gfx::text::font::Font::open\n   \
-                    4: <bareapk_vm::Vm>::start\n";
-        assert_eq!(functions(text), ["bareapk_gfx::text::font::Font::open", "bareapk_vm::Vm>::start"]);
+                    2: grow\n             at /rustc/abc/library/alloc/src/raw_vec.rs:1:2\n   \
+                    3: {closure#2}\n             at ./crates/bareapk-mem/src/names.rs:100:9\n   \
+                    4: open\n             at ./crates/bareapk-gfx/src/text/font.rs:30:4\n   5: <bareapk_vm::Vm>::start\n   \
+                    6: read::{closure#1}\n             at /home/a/.cargo/registry/src/index-1/png-0.18.0/src/decoder/mod.rs:7:8\n";
+        let expected = [
+            "open (bareapk-gfx/text/font.rs:30)",
+            "bareapk_vm::Vm>::start",
+            "read (png-0.18.0/decoder/mod.rs:7)",
+        ];
+        assert_eq!(functions(text), expected);
     }
 }

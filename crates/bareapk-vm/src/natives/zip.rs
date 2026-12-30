@@ -1,6 +1,9 @@
 //! ZIP archives, for DEX files inside of APKs and for `java.util.zip.ZipFile`.
 
 use std::borrow::Cow;
+use std::hash::{BuildHasher, BuildHasherDefault};
+
+use crate::hash::NameHasher;
 
 /// Why an archive cannot be read. The texts are those that Android has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,11 +27,12 @@ impl std::fmt::Display for ZipError {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Entry {
-    pub name: Vec<u8>,
-    pub extra: Vec<u8>,
-    pub comment: Vec<u8>,
+/// An entry with borrowed texts.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Entry<'a> {
+    pub name: &'a [u8],
+    pub extra: &'a [u8],
+    pub comment: &'a [u8],
     pub flags: u16,
     pub method: u16,
     /// DOS time and date.
@@ -39,11 +43,17 @@ pub(crate) struct Entry {
     pub header: u64,
 }
 
-/// The list at the end of an archive. The bytes of the archive stay with the caller.
+/// Where the entries of an archive are. The bytes of the archive stay with the caller, and an entry is read from them when
+/// somebody asks for it, because an archive can have many thousands.
 #[derive(Default)]
 pub(crate) struct Directory {
-    pub entries: Vec<Entry>,
-    pub comment: Vec<u8>,
+    /// Start of the list at the end of the archive.
+    start: usize,
+    /// Places in the list.
+    places: Vec<u32>,
+    /// Open addressing table with numbers of entries plus one. 0 is free.
+    slots: Vec<u32>,
+    comment: std::ops::Range<usize>,
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<u16> {
@@ -75,48 +85,100 @@ impl Directory {
                     at = u64_at(data, record + 48)?;
                 }
             }
-            let mut at = usize::try_from(at).ok()?;
-            let mut entries = Vec::with_capacity((count as usize).min(data.len() / 46));
+            let start = usize::try_from(at).ok()?;
+            let (mut at, mut places) = (start, Vec::with_capacity((count as usize).min(data.len() / HEADER)));
             for _ in 0..count {
-                let h = data.get(at..).filter(|h| h.starts_with(b"PK\x01\x02"))?;
-                let sizes = [u16_at(h, 28)?, u16_at(h, 30)?, u16_at(h, 32)?].map(usize::from);
-                let mut from = 46;
-                let mut part = |n: usize| {
-                    let p = h.get(from..from + n)?.to_vec();
-                    from += n;
-                    Some(p)
-                };
-                let (name, extra, comment) = (part(sizes[0])?, part(sizes[1])?, part(sizes[2])?);
-                let mut e = Entry {
-                    flags: u16_at(h, 8)?,
-                    method: u16_at(h, 10)?,
-                    time: u32_at(h, 12)?,
-                    crc: u32_at(h, 16)?,
-                    compressed: u32_at(h, 20)?.into(),
-                    size: u32_at(h, 24)?.into(),
-                    header: u32_at(h, 42)?.into(),
-                    name,
-                    extra,
-                    comment,
-                };
-                e.widen();
-                at += from;
-                entries.push(e);
+                places.push(u32::try_from(at - start).ok()?);
+                at += Entry::read(data, at)?.1;
             }
-            Some(entries)
+            Some((start, places))
         };
-        let entries = read().ok_or(ZipError::Directory)?;
-        Ok(Directory { entries, comment: data[end + 22..].to_vec() })
+        let (start, places) = read().ok_or(ZipError::Directory)?;
+        let slots = vec![0; (places.len() * 4 / 3 + 1).next_power_of_two()];
+        let mut directory = Directory { start, places, slots, comment: end + 22..data.len() };
+        for i in 0..directory.places.len() {
+            let slot = directory.slot(data, directory.entry(data, i).map_or(&[], |e| e.name));
+            // Of two entries with one name, the first counts.
+            if directory.slots[slot] == 0 {
+                directory.slots[slot] = i as u32 + 1;
+            }
+        }
+        Ok(directory)
     }
 
-    pub fn find(&self, name: &[u8]) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.name == name)
+    pub fn len(&self) -> usize {
+        self.places.len()
+    }
+
+    /// The text at the end of the archive.
+    pub fn comment<'a>(&self, data: &'a [u8]) -> &'a [u8] {
+        data.get(self.comment.clone()).unwrap_or_default()
+    }
+
+    /// The entry with a number. `data` is the archive that the directory was read from.
+    pub fn entry<'a>(&self, data: &'a [u8], number: usize) -> Option<Entry<'a>> {
+        Entry::read(data, self.start + *self.places.get(number)? as usize).map(|e| e.0)
+    }
+
+    pub fn entries<'a>(&self, data: &'a [u8]) -> impl Iterator<Item = Entry<'a>> {
+        (0..self.len()).filter_map(move |i| self.entry(data, i))
+    }
+
+    /// The slot of a name, or the free one where it belongs. The table is never full.
+    fn slot(&self, data: &[u8], name: &[u8]) -> usize {
+        let mask = self.slots.len() - 1;
+        let mut slot = BuildHasherDefault::<NameHasher>::default().hash_one(name) as usize & mask;
+        while self.slots[slot] != 0
+            && self.entry(data, self.slots[slot] as usize - 1).is_some_and(|e| e.name != name)
+        {
+            slot = (slot + 1) & mask;
+        }
+        slot
+    }
+
+    /// The number of the entry with a name.
+    pub fn find(&self, data: &[u8], name: &[u8]) -> Option<usize> {
+        // A directory that was never read has no table.
+        if self.slots.is_empty() {
+            return None;
+        }
+        (self.slots[self.slot(data, name)] as usize).checked_sub(1)
     }
 }
 
-impl Entry {
+/// Bytes of an entry of the list without its texts.
+const HEADER: usize = 46;
+
+impl<'a> Entry<'a> {
+    /// The entry at a place of the archive, and how many bytes it takes there.
+    fn read(data: &'a [u8], at: usize) -> Option<(Self, usize)> {
+        let h = data.get(at..).filter(|h| h.starts_with(b"PK\x01\x02"))?;
+        let sizes = [u16_at(h, 28)?, u16_at(h, 30)?, u16_at(h, 32)?].map(usize::from);
+        let mut from = HEADER;
+        let mut part = |n: usize| {
+            let p = h.get(from..from + n)?;
+            from += n;
+            Some(p)
+        };
+        let (name, extra, comment) = (part(sizes[0])?, part(sizes[1])?, part(sizes[2])?);
+        let mut e = Entry {
+            flags: u16_at(h, 8)?,
+            method: u16_at(h, 10)?,
+            time: u32_at(h, 12)?,
+            crc: u32_at(h, 16)?,
+            compressed: u32_at(h, 20)?.into(),
+            size: u32_at(h, 24)?.into(),
+            header: u32_at(h, 42)?.into(),
+            name,
+            extra,
+            comment,
+        };
+        e.widen();
+        Some((e, from))
+    }
+
     /// The bytes of the entry as they are in the file.
-    pub fn stored<'a>(&self, archive: &'a [u8]) -> Result<&'a [u8], ZipError> {
+    pub fn stored<'b>(&self, archive: &'b [u8]) -> Result<&'b [u8], ZipError> {
         let read = || {
             let h =
                 archive.get(usize::try_from(self.header).ok()?..).filter(|h| h.starts_with(b"PK\x03\x04"))?;
@@ -127,7 +189,7 @@ impl Entry {
     }
 
     /// The contents of the entry.
-    pub fn read<'a>(&self, archive: &'a [u8]) -> Result<Cow<'a, [u8]>, ZipError> {
+    pub fn contents<'b>(&self, archive: &'b [u8]) -> Result<Cow<'b, [u8]>, ZipError> {
         let stored = self.stored(archive)?;
         match self.method {
             0 => Ok(Cow::Borrowed(stored)),
@@ -145,7 +207,7 @@ impl Entry {
 
     /// Takes large numbers from the extra field, where the header has the largest 32-bit number.
     fn widen(&mut self) {
-        let mut rest = &self.extra[..];
+        let mut rest = self.extra;
         while let (Some(id), Some(len)) = (u16_at(rest, 0), u16_at(rest, 2)) {
             let Some(body) = rest.get(4..4 + usize::from(len)) else { return };
             if id == 1 {
