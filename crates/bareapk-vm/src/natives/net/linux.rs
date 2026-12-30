@@ -4,7 +4,7 @@ use std::net::IpAddr;
 
 use bareapk_os::Errno;
 use bareapk_os::abi::*;
-use bareapk_os::net::{Interface, SockAddr};
+use bareapk_os::net::{Interface, SockAddr, name_of};
 
 use super::{fill, from_java, to_java, with_port};
 use crate::object::Ref;
@@ -200,9 +200,15 @@ fn names(reg: &mut Registry) {
             "getnameinfo",
             "(Ljava/net/InetAddress;I)Ljava/lang/String;",
             |env: &Env, _: Ref, address: Ref, flags: i32| {
+                const NI_NUMERICHOST: i32 = 2;
                 const NI_NAMEREQD: i32 = 8;
                 let (ip, scope) = env.inet_address(address)?;
-                // The session has no reverse look-up, so a name is not known and the number is the answer.
+                if flags & NI_NUMERICHOST == 0
+                    && let Some(name) = name_of(ip)
+                {
+                    return Ok(name.to_owned());
+                }
+                // The session asks no server for a name, so the number is the answer.
                 if flags & NI_NAMEREQD != 0 {
                     return Err(throw_gai(env, "getnameinfo", EAI_NONAME));
                 }

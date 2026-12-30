@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use parking_lot::{Mutex, RwLock};
@@ -100,6 +100,18 @@ impl PolicyState {
     }
 }
 
+/// The name that the `hosts` file of a phone has for `::1`.
+const LOOPBACK_6: &str = "ip6-localhost";
+
+/// The name of an address, from the two lines of the `hosts` file of a phone. A session asks no server for a name.
+pub fn name_of(ip: IpAddr) -> Option<&'static str> {
+    match ip {
+        IpAddr::V4(Ipv4Addr::LOCALHOST) => Some("localhost"),
+        IpAddr::V6(Ipv6Addr::LOCALHOST) => Some(LOOPBACK_6),
+        _ => None,
+    }
+}
+
 impl Os {
     pub fn network_policy(&self) -> NetworkPolicy {
         self.net.policy.policy.read().clone()
@@ -129,7 +141,10 @@ impl Os {
             return Err(Lookup::NoName);
         }
         if name == "localhost" || name.ends_with(".localhost") {
-            return some(vec![Ipv4Addr::LOCALHOST.into(), std::net::Ipv6Addr::LOCALHOST.into()]);
+            return some(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]);
+        }
+        if name == LOOPBACK_6 {
+            return some(vec![Ipv6Addr::LOCALHOST.into()]);
         }
         match self.network_policy() {
             NetworkPolicy::Off => Err(Lookup::NoData),

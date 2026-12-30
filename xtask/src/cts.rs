@@ -72,7 +72,7 @@ fn test(folder: &Path, jobs: usize, only: &str) -> Result<()> {
         let start = |arguments: &[&str]| {
             let mut command = Command::new(&program);
             // Some tests connect to public servers, and a suite that runs often must not.
-            command.arg("--offline").arg("--image").arg(&image).arg("-Djava.io.tmpdir=/tmp");
+            command.arg("--offline").arg("--image").arg(&image).args(["-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp"]);
             command.arg(path.join(if cfg!(windows) { ";" } else { ":" })).arg("CoreTests").args(arguments);
             command
         };

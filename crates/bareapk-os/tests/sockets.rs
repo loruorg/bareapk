@@ -3,14 +3,14 @@
 mod common;
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bareapk_os::abi::*;
 use bareapk_os::{
     Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, OpenPorts, Os, PollFd, Proxy, ProxyKind, SockAddr,
-    UnixAddr,
+    UnixAddr, name_of,
 };
 use common::{APP, session};
 
@@ -264,6 +264,11 @@ fn tcp_through_the_host() {
     let c = s.socket(AF_INET6, SOCK_STREAM, 0).unwrap();
     assert_eq!(s.connect(c, &SockAddr::Inet(at)), Err(Errno::ENETUNREACH));
     assert_eq!(s.resolve("example.org", AF_UNSPEC), Err(Lookup::NoData));
+    assert_eq!(s.resolve("localhost", AF_INET).unwrap(), [Ipv4Addr::LOCALHOST]);
+    assert_eq!(s.resolve("ip6-localhost", AF_UNSPEC).unwrap(), [Ipv6Addr::LOCALHOST]);
+    assert_eq!(name_of(Ipv4Addr::LOCALHOST.into()), Some("localhost"));
+    assert_eq!(name_of(Ipv6Addr::LOCALHOST.into()), Some("ip6-localhost"));
+    assert_eq!(name_of([192, 0, 2, 1].into()), None);
     assert_eq!(s.interfaces().len(), 1);
 }
 

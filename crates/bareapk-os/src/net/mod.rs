@@ -28,7 +28,7 @@ use crate::file::{FileObject, OpenFile, next_inode};
 pub use address::{SockAddr, UnixAddr};
 pub use door::{OpenPort, OpenPorts, PortSink};
 pub use interfaces::Interface;
-pub use policy::{Lookup, NetworkPolicy, Proxy, ProxyKind};
+pub use policy::{Lookup, NetworkPolicy, Proxy, ProxyKind, name_of};
 pub use system::{LogLine, LogSink};
 pub use traffic::Traffic;
 
