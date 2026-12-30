@@ -96,6 +96,11 @@ impl ActivityManager {
         env.set_field(data, "compatInfo", env.static_field::<Ref>(compat, "DEFAULT_COMPATIBILITY_INFO")?)?;
         java::set_text(env, data, "buildSerial", Some("unknown"))?;
         let changes = compat::disabled(&self.session);
+        if changes.is_empty() {
+            // Then an app for an old platform meets the rules of new ones.
+            let old = "etc/compatconfig in the platform folder. Make the folder again with `bareapk setup`";
+            env.vm().note_missing(old);
+        }
         env.set_field(data, "disabledCompatChanges", env.new_array_from(&changes)?)?;
         let os = env.vm().os();
         let millis = |clock| os.clock_gettime(clock).unwrap_or_default() / 1_000_000;
