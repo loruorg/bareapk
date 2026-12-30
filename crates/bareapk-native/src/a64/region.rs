@@ -27,6 +27,8 @@ pub struct Region {
     /// In the order of their addresses.
     pub blocks: Vec<Block>,
     pub code: Vec<Inst>,
+    /// The instructions as the program has them.
+    pub raw: Vec<u32>,
     /// The address of each instruction.
     pub pcs: Vec<u64>,
     pub uses: Vec<Uses>,
@@ -55,7 +57,7 @@ pub fn successors(inst: &Inst, pc: u64) -> (Option<u64>, Option<u64>) {
     }
 }
 
-fn read(pc: u64, tagging: [u64; 2]) -> Inst {
+fn read(pc: u64, tagging: [u64; 2]) -> (u32, Inst) {
     // SAFETY: the address of guest code that is about to run. A fault in here goes to the guest, as in the interpreter.
     // Only vectors are owned, which leak at worst.
     unsafe { decode_at(pc, tagging) }
@@ -69,7 +71,7 @@ fn flags_dead_at(pc: u64, tagging: [u64; 2]) -> bool {
         if at & 0xfff == 0 && at != pc {
             return false;
         }
-        let i = read(at, tagging);
+        let (_, i) = read(at, tagging);
         let u = Uses::of(&i);
         if u.reads_flags {
             return false;
@@ -110,7 +112,7 @@ impl Region {
     pub fn build(entry: u64, tagging: [u64; 2], runnable: impl Fn(u64) -> bool) -> Region {
         // Addresses where blocks begin, and the instructions that were read.
         let mut starts = vec![entry];
-        let mut code = std::collections::BTreeMap::<u64, Inst>::new();
+        let mut code = std::collections::BTreeMap::<u64, (u32, Inst)>::new();
         let mut next = 0;
         while next < starts.len() {
             let mut pc = starts[next];
@@ -122,8 +124,8 @@ impl Region {
                 if (pc & 0xfff == 0 || code.is_empty()) && !runnable(pc) {
                     break;
                 }
-                let i = read(pc, tagging);
-                code.insert(pc, i);
+                let (raw, i) = read(pc, tagging);
+                code.insert(pc, (raw, i));
                 let (jump, on) = successors(&i, pc);
                 if let Some(to) = jump
                     && starts.len() < MOST_BLOCKS
@@ -147,13 +149,14 @@ impl Region {
         let mut r = Region {
             blocks: vec![],
             code: vec![],
+            raw: vec![],
             pcs: vec![],
             uses: vec![],
             flags_live: vec![],
             entry,
             tagging,
         };
-        for (&pc, &i) in &code {
+        for (&pc, &(raw, i)) in &code {
             let fresh = match r.blocks.last() {
                 None => true,
                 Some(b) => {
@@ -168,9 +171,9 @@ impl Region {
             }
             r.code.push(i);
             r.pcs.push(pc);
+            r.raw.push(raw);
             r.uses.push(Uses::of(&i));
         }
-        r.delay_flags();
         r.find_loops();
         r.find_flags();
         r
@@ -205,7 +208,7 @@ impl Region {
 
     /// Moves each instruction that sets the flags behind the instructions that do not care, so that the flags of the host
     /// processor still have the result when somebody reads it.
-    fn delay_flags(&mut self) {
+    pub fn delay_flags(&mut self) {
         for b in &self.blocks {
             let end = b.first + b.len;
             for i in (b.first..end).rev() {
@@ -223,9 +226,11 @@ impl Region {
                 let to = (i + 1..end).take_while(apart).count();
                 self.code[i..=i + to].rotate_left(1);
                 self.pcs[i..=i + to].rotate_left(1);
+                self.raw[i..=i + to].rotate_left(1);
                 self.uses[i..=i + to].rotate_left(1);
             }
         }
+        self.find_flags();
     }
 
     fn find_loops(&mut self) {

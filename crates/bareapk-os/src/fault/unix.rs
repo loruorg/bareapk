@@ -56,6 +56,13 @@ impl Context<'_> {
         }
     }
 
+    /// The status word of the vector unit.
+    pub fn vector_status(&self) -> u32 {
+        let v = self.vectors();
+        // SAFETY: the record has the status and the control word in the 8 bytes before the registers.
+        if v.is_null() { 0 } else { unsafe { v.cast::<u32>().sub(2).read() } }
+    }
+
     pub fn set_argument(&mut self, v: u64) {
         self.set_register(0, v);
     }
@@ -111,6 +118,12 @@ impl Context<'_> {
     pub fn vectors(&self) -> *const u128 {
         // SAFETY: as in `state`.
         unsafe { (&raw const (*self.raw.uc_mcontext).__ns.__v).cast() }
+    }
+
+    /// The status word of the vector unit.
+    pub fn vector_status(&self) -> u32 {
+        // SAFETY: as in `state`.
+        unsafe { (*self.raw.uc_mcontext).__ns.__fpsr }
     }
 
     pub fn set_argument(&mut self, v: u64) {

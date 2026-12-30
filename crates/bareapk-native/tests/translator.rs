@@ -1,6 +1,6 @@
 //! The translator against the interpreter: single instructions and random programs.
 
-#![cfg(target_arch = "x86_64")]
+#![cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 
 mod common;
 
@@ -16,10 +16,10 @@ const END: u32 = 0xd420_00e0;
 /// Offsets reach 64 KB forward, and the base moves by up to 1 KB with each instruction.
 const BUFFER: usize = 1 << 18;
 
-/// Flags whose moment differs between the two: inexact and underflow at the border, and denormal operands.
-const LENIENT: u32 = 0x10 | 0x08 | 0x80;
-/// "Invalid" after a comparison with a quiet NaN is missing in translated code.
-const INVALID: u32 = 1;
+/// Flags whose moment differs on x86-64: inexact and underflow at the border, and denormal operands.
+const LENIENT: u32 = if cfg!(target_arch = "aarch64") { 0 } else { 0x10 | 0x08 | 0x80 };
+/// "Invalid" after a comparison with a quiet NaN is missing there.
+const INVALID: u32 = if cfg!(target_arch = "aarch64") { 0 } else { 1 };
 
 fn compares(i: &Inst) -> bool {
     match i {
@@ -72,26 +72,6 @@ fn translate(shared: &Shared, engine: &mut Engine, c: &mut Cpu) {
     }
 }
 
-/// Writes the machine code of one instruction to a file: `RAW=2eb7d7e1 FILE=/tmp/x cargo test dump -- --ignored`.
-#[test]
-#[ignore = "a tool"]
-fn dump() {
-    use bareapk_native::a64::region::Region;
-    use bareapk_native::a64::x64::{Consts, Runtime, translate};
-    let raw = u32::from_str_radix(&std::env::var("RAW").unwrap(), 16).unwrap();
-    let mut code = Code::new();
-    let pc = code.put(0, &[raw]);
-    let r = Region::build(pc, [0; 2], |_| true);
-    let mut room = vec![0u8; 8192];
-    // SAFETY: the room is larger than the constants.
-    let (consts, _) = unsafe { Consts::write(room.as_mut_ptr()) };
-    let default_nan = std::env::var_os("DN").is_some();
-    let base = room.as_ptr() as u64 + 4096;
-    let t =
-        translate(&r, base, Runtime { no_registers: false, default_nan, leave: base, helper: base }, &consts);
-    std::fs::write(std::env::var("FILE").unwrap(), t.code).unwrap();
-}
-
 /// Both lanes are a NaN: which one comes out of a fused operation with several is not fixed between the engines.
 fn same_nans(a: u128, b: u128, double: bool) -> bool {
     let (size, lanes) = if double { (64, 2) } else { (32, 4) };
@@ -126,7 +106,7 @@ fn singles_with(group: Group, count: usize, no_registers: bool) {
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x9876_5432_1234_5671);
     let mut r = Random(seed ^ (group as u64) << 8);
     let (shared, mut engine) = (Shared::new(no_registers), Engine::default());
-    if !shared.code.is_on() {
+    if !shared.translates() {
         eprintln!("SKIPPED: this processor cannot run translated code");
         return;
     }
@@ -303,7 +283,7 @@ fn random_programs() {
     let count: usize = std::env::var("PROGRAMS").ok().and_then(|s| s.parse().ok()).unwrap_or(6000);
     let mut r = Random(seed);
     let (shared, mut engine) = (Shared::default(), Engine::default());
-    if !shared.code.is_on() {
+    if !shared.translates() {
         eprintln!("SKIPPED: this processor cannot run translated code");
         return;
     }

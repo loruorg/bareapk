@@ -1,0 +1,316 @@
+//! The translations of a process: memory for code, the way from guest addresses to it, and what a fault in it means.
+//!
+//! The parts that depend on the processor are in the module of the host, `x64` or `arm`.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use bareapk_os::fault::{Action, Context, Fault, add_handler};
+use parking_lot::{Mutex, RwLock};
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) use super::arm::run as host;
+use super::cpu::Cpu;
+use super::region::Region;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use super::x64::run as host;
+
+/// Size of one piece of code memory. Jumps inside of it reach every place.
+const ARENA: usize = 64 << 20;
+/// Room for one region at least.
+const LARGEST: usize = 256 << 10;
+/// Entries in the table of jump targets of a thread.
+pub const TARGETS: usize = 4096;
+
+/// Why translated code comes back to the runtime.
+pub mod reason {
+    /// Go on at `pc`.
+    pub const LOOKUP: u32 = 0;
+    /// The interpreter must run the instruction at `pc`.
+    pub const INTERPRET: u32 = 1;
+    /// Somebody wants the attention of the thread.
+    pub const ATTENTION: u32 = 2;
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    /// Leaves the registers of the guest in memory where the host allows both. That is slow, and tests every form of
+    /// operand.
+    pub no_registers: bool,
+    /// Every NaN that comes out must be the default one, as FPCR says.
+    pub default_nan: bool,
+}
+
+/// One entry in the table of a thread.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Target {
+    pub pc: u64,
+    pub entry: u64,
+}
+
+pub const EMPTY: Target = Target { pc: u64::MAX, entry: 0 };
+
+/// Translated code finds the place of an address with two instructions, because the table begins at a multiple of its size.
+#[repr(C, align(65536))]
+pub struct Targets([Target; TARGETS]);
+
+impl Targets {
+    pub fn new() -> Box<Targets> {
+        let mut b = Box::<Targets>::new_uninit();
+        let first = b.as_mut_ptr().cast::<Target>();
+        // SAFETY: the box has room for this many entries, and all of them are written.
+        unsafe {
+            for i in 0..TARGETS {
+                first.add(i).write(EMPTY);
+            }
+            b.assume_init()
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.0.fill(EMPTY);
+    }
+
+    /// The place of a guest address.
+    pub fn at(&mut self, pc: u64) -> &mut Target {
+        &mut self.0[(pc >> 2) as usize % TARGETS]
+    }
+}
+
+/// What a host makes from a region.
+pub struct Translation {
+    pub code: Vec<u8>,
+    /// Jumps to other regions: where they are, and the guest address they go to.
+    pub links: Vec<(u64, u64)>,
+    /// Guest addresses where other code may enter, and how far into the code that is.
+    pub entries: Vec<(u64, u32)>,
+    pub recovery: host::Recovery,
+}
+
+/// A translated region and what a fault in it needs to know.
+struct Installed {
+    region: Box<Region>,
+    range: Range<u64>,
+    entries: Vec<(u64, u32)>,
+    recovery: host::Recovery,
+}
+
+struct Arena {
+    base: *mut u8,
+    used: usize,
+    runtime: host::Runtime,
+}
+
+#[derive(Default)]
+struct State {
+    arenas: Vec<Arena>,
+    /// By the address of their code.
+    regions: BTreeMap<u64, Installed>,
+    /// Jumps that lead to a guest address, connected or not.
+    links: HashMap<u64, Vec<u64>>,
+}
+
+/// The translations of a process. All threads share them.
+pub struct Code {
+    state: Mutex<State>,
+    entries: RwLock<HashMap<u64, u64>>,
+    /// Changes when translations have become invalid.
+    generation: AtomicU32,
+    off: AtomicBool,
+    options: Options,
+}
+
+// SAFETY: the pointers lead to code memory that lives as long as the process. Writes happen under the lock.
+unsafe impl Send for Code {}
+// SAFETY: as above.
+unsafe impl Sync for Code {}
+
+thread_local! {
+    /// The state of the guest whose translated code runs in this thread, and the code.
+    static RUNNING: Cell<(*mut Cpu, *const Code)> = const { Cell::new((std::ptr::null_mut(), std::ptr::null())) };
+    /// The last fault came from translated code.
+    static CAME_FROM_CODE: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(unix)]
+fn code_memory(size: usize) -> Option<*mut u8> {
+    #[cfg(target_vendor = "apple")]
+    let extra = libc::MAP_JIT;
+    #[cfg(not(target_vendor = "apple"))]
+    let extra = libc::MAP_NORESERVE;
+    let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+    // SAFETY: a new mapping changes nothing that exists.
+    let p = unsafe {
+        libc::mmap(std::ptr::null_mut(), size, all, libc::MAP_PRIVATE | libc::MAP_ANON | extra, -1, 0)
+    };
+    (p != libc::MAP_FAILED).then_some(p.cast())
+}
+
+#[cfg(windows)]
+fn code_memory(size: usize) -> Option<*mut u8> {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
+    // SAFETY: a new mapping changes nothing that exists.
+    let p = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
+    (!p.is_null()).then_some(p.cast())
+}
+
+impl Code {
+    pub fn new(options: Options) -> Code {
+        let able = host::able();
+        if able {
+            add_handler(on_fault);
+        }
+        Code {
+            state: Mutex::default(),
+            entries: RwLock::default(),
+            generation: AtomicU32::new(0),
+            off: AtomicBool::new(!able),
+            options,
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        !self.off.load(Ordering::Relaxed)
+    }
+
+    pub fn turn_off(&self) {
+        self.off.store(true, Ordering::Relaxed);
+    }
+
+    pub fn generation(&self) -> u32 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub fn find(&self, pc: u64) -> Option<u64> {
+        self.entries.read().get(&pc).copied()
+    }
+
+    fn arena<'a>(&self, state: &'a mut State) -> Option<&'a mut Arena> {
+        if state.arenas.last().is_none_or(|a| a.used + LARGEST > ARENA) {
+            let base = code_memory(ARENA)?;
+            let (runtime, first) = host::Runtime::new(base as u64, self.options);
+            host::write(base, &first);
+            state.arenas.push(Arena { base, used: first.len().next_multiple_of(64), runtime });
+        }
+        state.arenas.last_mut()
+    }
+
+    /// Translates the code at `pc`. `None` when the system gives no memory for code.
+    pub fn translate(&self, pc: u64, tagging: [u64; 2], runnable: impl Fn(u64) -> bool) -> Option<u64> {
+        let mut region = Box::new(Region::build(pc, tagging, runnable));
+        if region.code.is_empty() {
+            return None;
+        }
+        let mut state = self.state.lock();
+        if let Some(e) = self.find(pc) {
+            return Some(e);
+        }
+        let Some(arena) = self.arena(&mut state) else {
+            self.turn_off();
+            return None;
+        };
+        let start = arena.base as u64 + arena.used as u64;
+        let t = host::translate(&mut region, start, &arena.runtime);
+        if arena.used + t.code.len() > ARENA {
+            return None;
+        }
+        host::write(start as usize as *mut u8, &t.code);
+        arena.used = (arena.used + t.code.len()).next_multiple_of(32);
+        let range = start..start + t.code.len() as u64;
+        let mut entries = self.entries.write();
+        for &(pc, at) in &t.entries {
+            let entry = start + at as u64;
+            // Another region may have this address already.
+            if *entries.entry(pc).or_insert(entry) == entry {
+                for site in state.links.get(&pc).into_iter().flatten() {
+                    host::connect(*site, entry);
+                }
+            }
+        }
+        for (site, to) in t.links {
+            state.links.entry(to).or_default().push(site);
+            if let Some(entry) = entries.get(&to) {
+                host::connect(site, *entry);
+            }
+        }
+        let entry = entries.get(&pc).copied();
+        state.regions.insert(start, Installed { region, range, entries: t.entries, recovery: t.recovery });
+        entry
+    }
+
+    /// The guest code in a range is no longer what it was. True when there was a translation of it.
+    pub fn invalidate(&self, range: Range<u64>) -> bool {
+        let mut state = self.state.lock();
+        let hit = |i: &Installed| i.region.blocks.iter().any(|b| b.pc < range.end && range.start < b.end());
+        let gone: Vec<u64> = state.regions.iter().filter(|(_, i)| hit(i)).map(|(k, _)| *k).collect();
+        if gone.is_empty() {
+            return false;
+        }
+        let mut entries = self.entries.write();
+        for start in gone {
+            // Its code stays where it is, because a thread may still run it. No way leads into it any more.
+            let Some(i) = state.regions.get(&start) else { continue };
+            let (own, all) = (i.range.clone(), i.entries.clone());
+            for sites in state.links.values_mut() {
+                sites.retain(|s| !own.contains(s));
+            }
+            for (pc, at) in all {
+                if entries.get(&pc) == Some(&(start + at as u64)) {
+                    entries.remove(&pc);
+                    for site in state.links.get(&pc).into_iter().flatten() {
+                        host::disconnect(*site);
+                    }
+                }
+            }
+        }
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        true
+    }
+
+    /// Runs the translation at `entry`. Returns the reason why it stopped.
+    pub fn enter(&self, cpu: &mut Cpu, entry: u64, targets: &Targets) -> u32 {
+        cpu.targets = (&raw const *targets) as u64;
+        let before = RUNNING.replace((cpu, self));
+        let why = host::enter(cpu, entry);
+        RUNNING.set(before);
+        why
+    }
+
+    /// True when the last fault of this thread was in translated code. The registers of the guest are right then, and the
+    /// interpreter can repeat the instruction.
+    pub fn take_fault(&self) -> bool {
+        RUNNING.set((std::ptr::null_mut(), std::ptr::null()));
+        CAME_FROM_CODE.replace(false)
+    }
+}
+
+/// Puts the registers of the guest back into the state when a fault stops translated code.
+fn on_fault(context: &mut Context<'_>, fault: &Fault) -> Action {
+    let (cpu, code) = RUNNING.get();
+    if cpu.is_null() || code.is_null() {
+        return Action::Pass;
+    }
+    // SAFETY: `enter` has set both for this thread and is still running.
+    let (cpu, code) = unsafe { (&mut *cpu, &*code) };
+    let pc = fault.pc as u64;
+    // Translated code holds no lock. Other threads hold this one for a short time only.
+    let state = code.state.lock();
+    let Some((start, i)) = state.regions.range(..=pc).next_back().filter(|(_, i)| i.range.contains(&pc))
+    else {
+        // In the interpreter, called from translated code: the state is in memory already.
+        drop(state);
+        if CAME_FROM_CODE.get() {
+            return Action::Pass;
+        }
+        host::fault_in_helper(cpu);
+        return Action::Unwind;
+    };
+    if !host::recover(context, &i.recovery, &i.region, (pc - start) as u32, cpu) {
+        return Action::Pass;
+    }
+    CAME_FROM_CODE.set(true);
+    Action::Unwind
+}

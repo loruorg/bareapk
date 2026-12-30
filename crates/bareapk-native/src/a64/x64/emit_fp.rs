@@ -158,7 +158,7 @@ impl Emit<'_> {
     /// With the default NaN as the only result, looks for a NaN in XMM0 and lets the interpreter do the work then. The caller
     /// binds the label after it has stored the result.
     pub(super) fn check_nan(&mut self, double: bool) -> Option<Label> {
-        if !self.runtime.default_nan {
+        if !self.runtime.options.default_nan {
             return None;
         }
         let back = self.a.label();
@@ -190,7 +190,7 @@ impl Emit<'_> {
 
     /// Clears what is above a scalar result, if the operand that gave the upper part was not clean.
     fn finish_scalar(&mut self, double: bool, upper: Upper, rd: u8, from: u8) {
-        if self.runtime.default_nan && from == 0 {
+        if self.runtime.options.default_nan && from == 0 {
             if double {
                 self.a.vlow64(0, 0)
             } else {
@@ -264,7 +264,7 @@ impl Emit<'_> {
                     self.a.vex(Pp::P66, 3, false, false, 0x1d, 0, 0, Rm::Reg(0), 1);
                     self.a.code.push(4);
                     self.a.vlow32(0, 0);
-                    if self.runtime.default_nan {
+                    if self.runtime.options.default_nan {
                         return false;
                     }
                     self.vput(rd, 0);
@@ -336,7 +336,7 @@ impl Emit<'_> {
         let m = self.vplace(rm);
         let upper = self.upper[rn as usize];
         let enough = if double { Upper::Clean64 } else { Upper::Clean32 };
-        if upper >= enough && op != Fp2::Nmul && !self.runtime.default_nan {
+        if upper >= enough && op != Fp2::Nmul && !self.runtime.options.default_nan {
             let d = self.vtarget(rd, 0);
             self.a.vfp(code, double, true, d, n, m);
             self.vput(rd, d);

@@ -118,6 +118,11 @@ impl Context<'_> {
         (&raw const self.raw.V).cast()
     }
 
+    /// The status word of the vector unit.
+    pub fn vector_status(&self) -> u32 {
+        self.raw.Fpsr
+    }
+
     pub fn set_argument(&mut self, v: u64) {
         self.set_register(0, v);
     }

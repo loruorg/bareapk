@@ -12,35 +12,28 @@ macro_rules! consts {
         }
 
         impl Consts {
-            /// Writes the constants to `at`. Returns their size.
-            ///
-            /// # Safety
-            /// 4 KB at `at` must be writable.
-            pub unsafe fn write(at: *mut u8) -> (Consts, usize) {
-                let mut c = Consts::default();
-                let mut n = 0;
+            /// The constants for the address `at`, and their bytes.
+            pub fn new(at: u64) -> (Consts, Vec<u8>) {
+                let (mut c, mut bytes) = (Consts::default(), vec![]);
                 $(
                     let v: [u8; 16] = $value;
-                    // SAFETY: all of them together are shorter than the 4 KB that the caller promises.
-                    unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), at.add(n), 16) };
-                    c.$name = at as u64 + n as u64;
-                    n += 16;
+                    c.$name = at + bytes.len() as u64;
+                    bytes.extend(v);
                 )*
-                c.fp_flags = at as u64 + n as u64;
+                c.fp_flags = at + bytes.len() as u64;
                 for i in 0..256usize {
                     let (zero, parity, carry) = (i >> 6 & 1 != 0, i >> 2 & 1 != 0, i & 1 != 0);
                     // Unordered: C and V. Equal: Z and C. Less: N. Greater: C.
-                    let (n_, z, c_, v) = match (parity, zero, carry) {
+                    let (n, z, c, v) = match (parity, zero, carry) {
                         (true, ..) => (false, false, true, true),
                         (_, true, _) => (false, true, true, false),
                         (.., true) => (true, false, false, false),
                         _ => (false, false, true, false),
                     };
-                    let word = (n_ as u16) << 15 | (z as u16) << 14 | (c_ as u16) << 8 | v as u16;
-                    // SAFETY: as above.
-                    unsafe { at.add(n + 2 * i).cast::<u16>().write_unaligned(word) };
+                    let word = (n as u16) << 15 | (z as u16) << 14 | (c as u16) << 8 | v as u16;
+                    bytes.extend(word.to_le_bytes());
                 }
-                (c, n + 512)
+                (c, bytes)
             }
         }
     };

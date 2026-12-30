@@ -1,25 +1,23 @@
 //! Runs guest code of one thread: interpreted at first, translated when it runs often.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_os::fault::{self, Fault};
 
-#[cfg(target_arch = "x86_64")]
-use super::cpu::FPCR_DN;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+use super::code::{Code, Options, Target, Targets, host, reason};
 use super::cpu::{Cpu, Stop};
 use super::interp::Interpreter;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use super::interp::{Flow, step};
 
 /// What all threads of a process share.
 pub struct Shared {
     /// Counts changes of code that was there before.
     changes: AtomicU32,
-    #[cfg(target_arch = "x86_64")]
-    pub code: super::x64::run::Code,
-    /// For threads that want the default NaN as the only result.
-    #[cfg(target_arch = "x86_64")]
-    default_nan: super::x64::run::Code,
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    code: [Code; host::KINDS],
 }
 
 impl Default for Shared {
@@ -34,72 +32,69 @@ impl Shared {
         let _ = no_registers;
         Shared {
             changes: AtomicU32::new(0),
-            #[cfg(target_arch = "x86_64")]
-            code: super::x64::run::Code::new(false, no_registers),
-            #[cfg(target_arch = "x86_64")]
-            default_nan: super::x64::run::Code::new(true, no_registers),
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            code: std::array::from_fn(|kind| Code::new(Options { no_registers, default_nan: kind != 0 })),
         }
     }
-}
 
-impl Shared {
     /// Guest code in a range has changed or is gone.
-    pub fn invalidate(&self, range: std::ops::Range<u64>) {
+    pub fn invalidate(&self, range: Range<u64>) {
         self.changes.fetch_add(1, Ordering::AcqRel);
-        #[cfg(target_arch = "x86_64")]
-        {
-            self.default_nan.invalidate(range.clone());
-            self.code.invalidate(range);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        for code in &self.code {
+            code.invalidate(range.clone());
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let _ = range;
     }
 
     /// Never translates from now on. For tests, and for the comparison of engines.
     pub fn interpret_only(&self) {
-        #[cfg(target_arch = "x86_64")]
-        {
-            self.default_nan.turn_off();
-            self.code.turn_off();
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        for code in &self.code {
+            code.turn_off();
         }
+    }
+
+    /// True when code that runs often is translated.
+    pub fn translates(&self) -> bool {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        return self.code[0].is_on();
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        false
     }
 }
 
 /// Runs of a block before it is translated.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const HOT: u8 = 20;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const COUNTERS: usize = 1 << 13;
 
-/// The part of the engine that belongs to one thread.
-pub struct Engine {
-    interpreter: Interpreter,
-    #[cfg(target_arch = "x86_64")]
-    targets: super::x64::run::Targets,
-    #[cfg(target_arch = "x86_64")]
+/// What a thread knows about translations.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+struct Known {
+    targets: Box<Targets>,
     generation: u32,
-    /// The table has translations for the default NaN.
-    #[cfg(target_arch = "x86_64")]
-    default_nan: bool,
+    /// The table has translations of this kind.
+    kind: usize,
     /// How often blocks have run, by their address.
-    #[cfg(target_arch = "x86_64")]
     counters: Vec<u8>,
 }
 
-impl Default for Engine {
-    fn default() -> Engine {
-        Engine {
-            interpreter: Interpreter::default(),
-            #[cfg(target_arch = "x86_64")]
-            targets: super::x64::run::new_targets(),
-            #[cfg(target_arch = "x86_64")]
-            generation: 0,
-            #[cfg(target_arch = "x86_64")]
-            default_nan: false,
-            #[cfg(target_arch = "x86_64")]
-            counters: vec![0; COUNTERS],
-        }
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+impl Default for Known {
+    fn default() -> Known {
+        Known { targets: Targets::new(), generation: 0, kind: 0, counters: vec![0; COUNTERS] }
     }
+}
+
+/// The part of the engine that belongs to one thread.
+#[derive(Default)]
+pub struct Engine {
+    interpreter: Interpreter,
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    known: Known,
 }
 
 /// Runs a part of the interpreter that may fault.
@@ -112,10 +107,9 @@ fn guarded<T>(f: impl FnMut() -> T, start: T) -> Result<T, Fault> {
 
 impl Engine {
     /// Translates the code at `pc` at once, without waiting until it has run often. For tests.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub fn heat(&mut self, shared: &Shared, cpu: &Cpu, pc: u64) {
-        let code = if cpu.fpcr & FPCR_DN != 0 { &shared.default_nan } else { &shared.code };
-        code.translate(pc, cpu.tagging, |_| true);
+        shared.code[host::kind(cpu)].translate(pc, cpu.tagging, |_| true);
     }
 
     /// Runs until something stops the processor, or until about `budget` blocks were interpreted. `runnable` tells whether an
@@ -127,8 +121,8 @@ impl Engine {
         budget: u64,
         runnable: &dyn Fn(u64) -> bool,
     ) -> Result<Stop, Fault> {
-        #[cfg(target_arch = "x86_64")]
-        if shared.code.is_on() {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if shared.translates() {
             return self.run_translated(cpu, shared, budget, runnable);
         }
         let _ = runnable;
@@ -136,7 +130,7 @@ impl Engine {
         guarded(|| interpreter.run(cpu, &shared.changes, budget), Stop::Budget)
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn run_translated(
         &mut self,
         cpu: &mut Cpu,
@@ -144,8 +138,6 @@ impl Engine {
         budget: u64,
         runnable: &dyn Fn(u64) -> bool,
     ) -> Result<Stop, Fault> {
-        use super::x64::reason;
-        use super::x64::run::{EMPTY, Target, slot};
         let mut left = budget;
         while left > 0 {
             left -= 1;
@@ -155,20 +147,20 @@ impl Engine {
                 attention.store(0, Ordering::Relaxed);
                 return Ok(Stop::Attention);
             }
-            // Only the interpreter changes FPCR, so the kind of code cannot change inside of a translation.
-            let default_nan = cpu.fpcr & FPCR_DN != 0;
-            let code = if default_nan { &shared.default_nan } else { &shared.code };
+            let kind = host::kind(cpu);
+            let code = &shared.code[kind];
+            let known = &mut self.known;
             let now = code.generation();
-            if now != self.generation || default_nan != self.default_nan {
-                (self.generation, self.default_nan) = (now, default_nan);
-                self.targets.fill(EMPTY);
+            if now != known.generation || kind != known.kind {
+                (known.generation, known.kind) = (now, kind);
+                known.targets.clear();
             }
             let pc = cpu.pc;
-            let t = &mut self.targets[slot(pc)];
-            if t.pc != pc {
+            let mut target = *known.targets.at(pc);
+            if target.pc != pc {
                 let mut entry = code.find(pc);
                 if entry.is_none() {
-                    let c = &mut self.counters[(pc >> 2) as usize % COUNTERS];
+                    let c = &mut known.counters[(pc >> 2) as usize % COUNTERS];
                     *c = c.saturating_add(1);
                     if *c >= HOT {
                         *c = 0;
@@ -184,10 +176,10 @@ impl Engine {
                         other => return Ok(other),
                     }
                 };
-                *t = Target { pc, entry };
+                target = Target { pc, entry };
+                *known.targets.at(pc) = target;
             }
-            let (entry, targets) = (t.entry, &self.targets);
-            let why = match guarded(|| code.enter(cpu, entry, targets), reason::LOOKUP) {
+            let why = match guarded(|| code.enter(cpu, target.entry, &known.targets), reason::LOOKUP) {
                 Ok(why) => why,
                 Err(f) => {
                     if !code.take_fault() {
@@ -198,15 +190,10 @@ impl Engine {
                     reason::INTERPRET
                 }
             };
-            match why {
-                reason::INTERPRET => {
-                    if let Flow::Stop(s) = guarded(|| step(cpu), Flow::Next)? {
-                        return Ok(s);
-                    }
-                }
-                reason::ATTENTION => {}
-                // The jump gets its connection when the target is translated.
-                _ => {}
+            if why == reason::INTERPRET
+                && let Flow::Stop(s) = guarded(|| step(cpu), Flow::Next)?
+            {
+                return Ok(s);
             }
         }
         Ok(Stop::Budget)

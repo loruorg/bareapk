@@ -24,8 +24,6 @@ pub struct Cpu {
     pub v: [u128; 32],
     /// Control words of the host's vector unit: for the guest, and for the code around it.
     pub(crate) control: [u32; 2],
-    /// Where translated code asks the runtime to connect a jump.
-    pub(crate) link_site: u64,
     /// The table of this thread with the translations of jump targets.
     pub(crate) targets: u64,
     /// Code whose allocator tags its addresses, see [`super::decode::decode_at`]. Start and end.

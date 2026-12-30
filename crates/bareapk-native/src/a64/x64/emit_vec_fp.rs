@@ -103,7 +103,7 @@ impl Emit<'_> {
     pub(super) fn v2fp(&mut self, op: V2Fp, q: bool, scalar: bool, double: bool, rd: u8, rn: u8) -> bool {
         let c = self.consts;
         let narrows = matches!(op, V2Fp::Cvtn | V2Fp::Cvtl | V2Fp::Cvtxn);
-        if narrows && self.runtime.default_nan {
+        if narrows && self.runtime.options.default_nan {
             return false;
         }
         if scalar && !matches!(op, V2Fp::FromInt { unsigned: false }) {

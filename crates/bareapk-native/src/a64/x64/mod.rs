@@ -11,8 +11,7 @@ mod emit_mem;
 mod emit_shape;
 mod emit_vec;
 mod emit_vec_fp;
-#[cfg(target_arch = "x86_64")]
-pub mod run;
+pub(crate) mod run;
 
 pub use consts::Consts;
-pub use emit::{Kind, Place, Runtime, TARGETS, Translation, reason, translate};
+pub use emit::{Kind, Place};

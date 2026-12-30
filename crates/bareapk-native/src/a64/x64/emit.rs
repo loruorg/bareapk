@@ -6,11 +6,13 @@
 
 use std::mem::offset_of;
 
+use super::super::code::{Options, TARGETS, Translation, reason};
 use super::super::cpu::Cpu;
 use super::super::inst::*;
 use super::super::region::{Region, best, successors};
 use super::asm::*;
 use super::consts::Consts;
+use super::run::Recovery;
 
 /// RBP points this far into the state, so that the general registers need one byte for their distance.
 pub const BIAS: i32 = 128;
@@ -24,28 +26,15 @@ const GENERAL: [u8; 11] = [RBX, RSI, RDI, 12, 13, 14, 15, 8, 9, 10, 11];
 const KEPT: usize = if cfg!(windows) { 7 } else { 5 };
 const VECTOR: [u8; 13] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
-/// Entries in the table of jump targets of a thread.
-pub const TARGETS: usize = 4096;
-
-/// Why translated code comes back to the runtime.
-pub mod reason {
-    /// Go on at `pc`.
-    pub const LOOKUP: u32 = 0;
-    /// The same, and the jump at `link_site` can be connected with it.
-    pub const LINK: u32 = 1;
-    /// The interpreter must run the instruction at `pc`.
-    pub const INTERPRET: u32 = 2;
-    /// Somebody wants the attention of the thread.
-    pub const ATTENTION: u32 = 3;
-}
+/// A way out of a region: go on at an address.
+const LINK: u32 = 1 << 16;
+/// The registers of the host have nothing yet that belongs to the guest.
+const EMPTY: u32 = 1 << 17;
 
 /// Addresses that translated code uses.
 #[derive(Clone, Copy)]
 pub struct Runtime {
-    /// Leaves all guest registers in memory. That is slow, and tests every form of operand.
-    pub no_registers: bool,
-    /// Every NaN that comes out must be the default one, as FPCR says.
-    pub default_nan: bool,
+    pub options: Options,
     /// Leaves translated code with the reason in EAX.
     pub leave: u64,
     /// `extern "C" fn(*mut Cpu, *const Inst) -> u32`: runs one instruction. Not zero when it did not work.
@@ -133,17 +122,6 @@ pub struct Place {
     pub flags: Option<Kind>,
 }
 
-/// The result of a translation.
-pub struct Translation {
-    pub code: Vec<u8>,
-    pub places: Vec<Place>,
-    pub links: Vec<(u64, u64)>,
-    pub general: [Option<u8>; 32],
-    pub vector: [Option<u8>; 32],
-    pub dirty: u32,
-    pub dirty_v: u32,
-}
-
 macro_rules! field {
     ($name:ident) => {
         Rm::Mem(RBP, None, offset_of!(Cpu, $name) as i32 - BIAS)
@@ -173,7 +151,7 @@ pub fn translate(region: &Region, base: u64, runtime: Runtime, consts: &Consts) 
         places: vec![],
         links: vec![],
     };
-    let count = |most: usize| if runtime.no_registers { 0 } else { most };
+    let count = |most: usize| if runtime.options.no_registers { 0 } else { most };
     for (g, h) in best(&general_weights, count(GENERAL.len())).iter().zip(GENERAL) {
         e.general[*g as usize] = Some(h);
     }
@@ -188,12 +166,15 @@ pub fn translate(region: &Region, base: u64, runtime: Runtime, consts: &Consts) 
     e.run();
     Translation {
         code: e.a.code,
-        places: e.places,
         links: e.links,
-        general: e.general,
-        vector: e.vector,
-        dirty: e.dirty,
-        dirty_v: e.dirty_v,
+        entries: vec![(region.entry, 0)],
+        recovery: Recovery {
+            places: e.places,
+            general: e.general,
+            vector: e.vector,
+            dirty: e.dirty,
+            dirty_v: e.dirty_v,
+        },
     }
 }
 
@@ -294,11 +275,14 @@ impl Emit<'_> {
             Inst::B { .. } | Inst::BCond { .. } | Inst::Select { .. } | Inst::FpSelect { .. } => true,
             Inst::Fp1 { op: Fp1::Mov | Fp1::Abs | Fp1::Neg, .. } => true,
             // The look for a NaN uses the flags.
-            Inst::Fp2 { op: Fp2::Add | Fp2::Sub | Fp2::Mul | Fp2::Div, .. } => !self.runtime.default_nan,
-            Inst::Fp3 { .. } => !self.runtime.default_nan,
+            Inst::Fp2 { op: Fp2::Add | Fp2::Sub | Fp2::Mul | Fp2::Div, .. } => {
+                !self.runtime.options.default_nan
+            }
+            Inst::Fp3 { .. } => !self.runtime.options.default_nan,
             Inst::V3Fp { op, .. } => {
                 use V3Fp::*;
-                matches!(op, Add | Sub | Mul | Mla | Mls | CmEq | CmGe | CmGt) && !self.runtime.default_nan
+                matches!(op, Add | Sub | Mul | Mla | Mls | CmEq | CmGe | CmGt)
+                    && !self.runtime.options.default_nan
             }
             Inst::FmovToInt { .. } | Inst::FmovFromInt { .. } => true,
             _ => false,
@@ -566,7 +550,7 @@ impl Emit<'_> {
     pub(super) fn target(&mut self, pc: u64) -> Label {
         match self.region.block_at(pc) {
             Some(k) => self.blocks[k],
-            None => self.exit(pc, reason::LINK),
+            None => self.exit(pc, LINK),
         }
     }
 
@@ -672,7 +656,7 @@ impl Emit<'_> {
                 self.store_all(self.dirty, self.dirty_v);
             }
             let what = x.what & !EMPTY;
-            if what == reason::LINK {
+            if what == LINK {
                 let after = self.a.here();
                 // At first the jump goes to the code behind it, which asks for the connection.
                 let site = self.a.jmp_patchable(after);
@@ -681,12 +665,10 @@ impl Emit<'_> {
                 self.a.code[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
                 debug_assert_eq!(next, site + 4);
                 self.links.push((site, x.pc));
-                self.a.lea(true, RAX, Rm::Near(site));
-                self.a.store(3, field!(link_site), RAX);
             }
             self.a.mov_imm(RAX, x.pc);
             self.a.store(3, field!(pc), RAX);
-            self.a.mov_imm(RAX, what as u64);
+            self.a.mov_imm(RAX, if what == LINK { reason::LOOKUP } else { what } as u64);
             self.a.jmp_to(self.runtime.leave);
         }
     }
@@ -732,9 +714,6 @@ impl Emit<'_> {
         }
     }
 }
-
-/// Marks a way out before the registers are loaded.
-const EMPTY: u32 = 1 << 8;
 
 fn control(which: i32) -> Rm {
     Rm::Mem(RBP, None, offset_of!(Cpu, control) as i32 + 4 * which - BIAS)

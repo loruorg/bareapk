@@ -191,7 +191,7 @@ pub fn execute(cpu: &mut Cpu, inst: &Inst) -> Flow {
 /// Runs the instruction at `cpu.pc`.
 pub fn step(cpu: &mut Cpu) -> Flow {
     // SAFETY: the address of guest code. If nothing is there, the guest faults as on its own processor.
-    let inst = unsafe { decode_at(cpu.pc, cpu.tagging) };
+    let (_, inst) = unsafe { decode_at(cpu.pc, cpu.tagging) };
     let flow = execute(cpu, &inst);
     if flow == Flow::Next {
         cpu.pc = cpu.pc.wrapping_add(4);
@@ -236,7 +236,7 @@ fn decode_block(pc: u64, tagging: [u64; 2]) -> Box<[Inst]> {
     let mut at = pc;
     loop {
         // SAFETY: the address of guest code, as in `step`. Nothing is owned across the read but `all`, which leaks at worst.
-        let inst = unsafe { decode_at(at, tagging) };
+        let (_, inst) = unsafe { decode_at(at, tagging) };
         all.push(inst);
         at += 4;
         if inst.ends_block() || at & 0xfff == 0 || all.len() == LONGEST {

@@ -95,10 +95,10 @@ pub(super) fn fp_immediate(imm8: u32, ty: u8) -> u64 {
 /// # Safety
 /// A fault on this address must have somebody who handles it.
 #[inline]
-pub unsafe fn decode_at(pc: u64, tagging: [u64; 2]) -> Inst {
+pub unsafe fn decode_at(pc: u64, tagging: [u64; 2]) -> (u32, Inst) {
     // SAFETY: the caller takes care of faults.
     let raw = unsafe { (pc as usize as *const u32).read_unaligned() };
-    match decode(raw) {
+    let inst = match decode(raw) {
         Inst::LogicImm { sf: true, op: Logic::Orr, rd, rn, imm: TAG }
             if (tagging[0]..tagging[1]).contains(&pc) =>
         {
@@ -114,7 +114,8 @@ pub unsafe fn decode_at(pc: u64, tagging: [u64; 2]) -> Inst {
             }
         }
         i => i,
-    }
+    };
+    (raw, inst)
 }
 
 const TAG: u64 = 2 << 56;
