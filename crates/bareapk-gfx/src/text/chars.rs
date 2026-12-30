@@ -1,6 +1,8 @@
 //! Which character maps of a font can be trusted. The platform does not use maps whose ranges are out of order, so text
 //! comes from another font then.
 
+use std::collections::HashMap;
+
 use read_fonts::TableProvider;
 use read_fonts::tables::cmap::{Cmap14, CmapSubtable};
 
@@ -43,6 +45,26 @@ impl CharMaps {
         });
         CharMaps { letters: wide.or_else(narrow).unwrap_or(true), variants }
     }
+}
+
+/// A character for each glyph.
+pub(super) fn characters(font: &read_fonts::FontRef) -> HashMap<u32, char> {
+    let mut out = HashMap::new();
+    let mut add = |c: u32, glyph: u32| {
+        if let Some(c) = char::from_u32(c).filter(|_| glyph != 0) {
+            // The first character is the plain one. Later ones that share its glyph are rare forms.
+            out.entry(glyph).or_insert(c);
+        }
+    };
+    let Ok(cmap) = font.cmap() else { return out };
+    for record in cmap.encoding_records() {
+        match record.subtable(cmap.offset_data()) {
+            Ok(CmapSubtable::Format4(t)) => t.iter().for_each(|(c, g)| add(c, g.to_u32())),
+            Ok(CmapSubtable::Format12(t)) => t.iter().for_each(|(c, g)| add(c, g.to_u32())),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// First and last character of each range.
