@@ -208,6 +208,16 @@ impl App {
         ask!(self, Request::Notifications, Reply::Notifications { items } => items)
     }
 
+    /// Taps a notification, or the button of it that has this label.
+    pub fn tap_notification(&self, id: i32, tag: Option<String>, action: Option<String>) -> Result<()> {
+        self.order(Request::TapNotification { id, tag, action })
+    }
+
+    /// Removes a notification, as a person does who swipes it away.
+    pub fn dismiss_notification(&self, id: i32, tag: Option<String>) -> Result<()> {
+        self.order(Request::DismissNotification { id, tag })
+    }
+
     /// Text on the clipboard of the device.
     pub fn clipboard(&self) -> Result<Option<String>> {
         ask!(self, Request::GetClipboard, Reply::Clipboard { text } => text)

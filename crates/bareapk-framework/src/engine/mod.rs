@@ -1,7 +1,7 @@
 //! Answers the requests of a controller.
 
 mod idle;
-mod input;
+pub(crate) mod input;
 mod intents;
 mod picture;
 mod views;
@@ -72,6 +72,22 @@ impl Runtime {
     /// calls.
     pub fn missing(&self) -> Vec<(String, u64)> {
         [self.vm.missing(), self.session.missing_native()].concat()
+    }
+
+    fn tap_notification(&self, id: i32, tag: Option<String>, action: Option<String>) -> Result<(), Failure> {
+        let found = self.on_main(move |env| {
+            let tag = tag.as_deref();
+            let button = match action {
+                Some(label) => match notification::find_action(env, id, tag, &label)? {
+                    Some(at) => Some(at),
+                    None => return Ok(false),
+                },
+                None => None,
+            };
+            notification::act(env, id, tag, button)
+        })?;
+        let text = "there is no notification with this number, or it has no such button";
+        found.then_some(()).ok_or_else(|| Failure::new(FailureKind::InvalidRequest, text))
     }
 
     /// Something that the bars of the system show is another one now.
@@ -189,6 +205,17 @@ impl Engine for Runtime {
                     None => Vec::new(),
                 },
             },
+            Request::TapNotification { id, tag, action } => {
+                self.tap_notification(id, tag, action)?;
+                Reply::Done
+            }
+            Request::DismissNotification { id, tag } => {
+                if !self.on_main(move |env| notification::dismiss(env, id, tag.as_deref()))? {
+                    let text = "there is no such notification, or it stays until the app removes it";
+                    return Err(Failure::new(FailureKind::InvalidRequest, text));
+                }
+                Reply::Done
+            }
             Request::Send(intent) => {
                 self.send(intent)?;
                 Reply::Done

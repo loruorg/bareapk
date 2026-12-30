@@ -29,6 +29,8 @@ const FLAG_NOT_FOCUSABLE: i32 = 0x8;
 const FLAG_NOT_TOUCHABLE: i32 = 0x10;
 const FLAG_NOT_TOUCH_MODAL: i32 = 0x20;
 const FLAG_WATCH_OUTSIDE_TOUCH: i32 = 0x4_0000;
+/// `TYPE_BASE_APPLICATION`: the window of an activity itself.
+const BASE: i32 = 1;
 /// `FIRST_SUB_WINDOW` and `FIRST_SYSTEM_WINDOW`.
 const FIRST_PANEL: i32 = 1000;
 const FIRST_SYSTEM: i32 = 2000;
@@ -142,6 +144,27 @@ fn fill_insets(env: &Env, state: &State, types: i32, out: Ref) -> Result<(), Thr
     Ok(())
 }
 
+/// Where a new window goes in the list, whose first entry is the lowest. Each window there has its kind and whether it
+/// belongs to the same activity as the new one.
+fn place_in_list(list: &[(i32, bool)], kind: i32) -> usize {
+    let last = list.iter().rposition(|(_, own)| *own);
+    match kind {
+        FIRST_SYSTEM.. => list.len(),
+        // A panel is directly above its window and the panels that came before it.
+        FIRST_PANEL.. => last.map_or(list.len(), |n| n + 1),
+        // The window of an activity is below its dialogs, also when they came first.
+        BASE => match list.iter().position(|(_, own)| *own) {
+            Some(first) => first,
+            None => below_system(list),
+        },
+        _ => last.map_or_else(|| below_system(list), |n| n + 1),
+    }
+}
+
+fn below_system(list: &[(i32, bool)]) -> usize {
+    list.iter().position(|(kind, _)| *kind >= FIRST_SYSTEM).unwrap_or(list.len())
+}
+
 /// Gives a layer the place of its window. A window with a shadow has more pixels on each side, which it names in its
 /// parameters. True when the size is another one.
 fn place(
@@ -214,12 +237,8 @@ impl Windows {
         };
         let mut list = self.list.lock();
         let belongs = |w: &Window| w.object.get(env) == token || w.token.get(env) == token;
-        let at = match new.kind {
-            FIRST_SYSTEM.. => list.len(),
-            // A panel is directly above its window and the panels that came before it.
-            FIRST_PANEL.. => list.iter().rposition(belongs).map_or(list.len(), |n| n + 1),
-            _ => list.iter().position(|w| w.kind >= FIRST_SYSTEM).unwrap_or(list.len()),
-        };
+        let known: Vec<(i32, bool)> = list.iter().map(|w| (w.kind, belongs(w))).collect();
+        let at = place_in_list(&known, new.kind);
         list.insert(at, new);
         Ok(ADDED)
     }
@@ -652,4 +671,27 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getDockedStackSide", |_: &M, _: &Env| -1)
         .method("getWindowingMode", |_: &M, _: &Env| WINDOWING_FULLSCREEN)
         .build(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place_in_list;
+
+    #[test]
+    fn windows_have_an_order() {
+        const DIALOG: i32 = 2;
+        const PANEL: i32 = 1000;
+        const TOAST: i32 = 2005;
+        // Another activity with a dialog, then a dialog of this one that came before its activity, then a toast.
+        let list = [(1, false), (DIALOG, false), (DIALOG, true), (TOAST, false)];
+        assert_eq!(
+            [place_in_list(&list, 1), place_in_list(&list, DIALOG), place_in_list(&list, PANEL)],
+            [2, 3, 3]
+        );
+        let others = [(1, false), (TOAST, false)];
+        assert_eq!(
+            [place_in_list(&others, 1), place_in_list(&others, TOAST), place_in_list(&[], 1)],
+            [1, 2, 0]
+        );
+    }
 }
