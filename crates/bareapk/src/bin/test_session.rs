@@ -164,6 +164,7 @@ impl Engine for TestApp {
                     paused: state.paused,
                     abi: None,
                     api_level: 34,
+                    adb: None,
                 })
             }
             Request::Stats => Reply::Stats(Stats {
