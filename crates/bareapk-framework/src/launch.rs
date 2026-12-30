@@ -6,9 +6,10 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, SessionOptions};
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
-use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Options, Registry, Thrown, Value, Vm};
 
 use crate::app::InstalledApp;
+use crate::callback::callback;
 use crate::device::Device;
 use crate::image::Image;
 use crate::session::Session;
@@ -212,6 +213,13 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.app.manifest.target_sdk,))?;
+    // The full table of file types. Without it the core library knows only six of them.
+    let types = callback(env, "java/util/function/Supplier", |env, _| {
+        const MAP: &str = "()Llibcore/content/type/MimeMap;";
+        env.call_static("android/content/type/DefaultMimeMapFactory", "create", MAP, ()).map(Value::Ref)
+    })?;
+    let descriptor = "(Ljava/util/function/Supplier;)V";
+    env.call_static::<()>("libcore/content/type/MimeMap", "setDefaultSupplier", descriptor, (types,))?;
     env.call_static::<()>("android/security/keystore2/AndroidKeyStoreProvider", "install", "()V", ())?;
     let arguments = env.new_string_array::<&str>(&[])?;
     env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))

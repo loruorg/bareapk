@@ -110,14 +110,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("isHardwareDetectedDeprecated", never)
             .method("hasEnrolledFingerprints", never)
             .method("hasEnrolledFingerprintsDeprecated", never),
-        "device_policy" => service
-            .method("isAdminActive", never)
-            .method("getActiveAdmins", nothing)
-            .method("isDeviceProvisioned", |_: &(), _: &Env| true)
-            .method("getDeviceOwnerComponent", nothing)
-            .method("getProfileOwnerAsUser", nothing)
-            .method("getCameraDisabled", never)
-            .method("getStorageEncryptionStatus", |_: &(), _: &Env| 5),
         "wallpaper" => service
             .method("isWallpaperSupported", never)
             .method("isSetWallpaperAllowed", never)

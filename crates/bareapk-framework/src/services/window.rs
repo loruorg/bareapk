@@ -4,11 +4,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_control::Event;
-use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
 use crate::bars::Look;
+use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
 use crate::java;
 use crate::natives::view::input::{self, Channel, InputEvent};
@@ -555,6 +556,27 @@ impl Windows {
     }
 }
 
+/// `IWindowId`, by which views know if they are in the same window. Its binder is that of the window.
+fn window_id(_: &Arc<Windows>, env: &Env, window: Ref) -> Result<Ref, Thrown> {
+    if window.is_null() {
+        return Ok(Ref::NULL);
+    }
+    let own = env.global(window);
+    callback(env, "android/view/IWindowId", move |env, call| {
+        let own = own.get(env);
+        Ok(match call.method().name().as_ref() {
+            "asBinder" => Value::Ref(own),
+            "isFocused" => {
+                Value::Boolean(windows(env).list.lock().iter().any(|w| w.focused && w.object.get(env) == own))
+            }
+            _ => {
+                env.vm().note_missing(&call.method().full_name());
+                Value::zero(call.method().shorty()[0])
+            }
+        })
+    })
+}
+
 /// Lets `WindowLayout` of the platform compute where a window goes.
 fn compute_frames(
     env: &Env,
@@ -633,6 +655,7 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
             .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
                 w.show_bars(env, window, types)
             })
+            .method("getWindowId", window_id)
             .method("cancelDraw", |_: &W, _: &Env, _: Ref| false)
             .method("outOfMemory", |_: &W, _: &Env, _: Ref| false)
             .method("performHapticFeedback", |_: &W, _: &Env| false)
@@ -710,6 +733,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
         .method("isKeyguardSecure", |_: &M, _: &Env| false)
         .method("isInTouchMode", |_: &M, _: &Env| true)
+        // A finger is the only pointer, so the mode never changes.
+        .method("setInTouchMode", |_: &M, _: &Env| {})
+        .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
+        .method("getImeDisplayId", |_: &M, _: &Env| 0)
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
         .method("getDockedStackSide", |_: &M, _: &Env| -1)

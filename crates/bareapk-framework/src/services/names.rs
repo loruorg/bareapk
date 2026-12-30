@@ -40,7 +40,7 @@ pub(super) const TABLE: &[Entry] = &[
     plain("country_detector", "android/location/ICountryDetector"),
     plain("credential", "android/credentials/ICredentialManager"),
     plain("device_identifiers", "android/os/IDeviceIdentifiersPolicyService"),
-    plain("device_policy", "android/app/admin/IDevicePolicyManager"),
+    made("device_policy", "android/app/admin/IDevicePolicyManager", super::admin::make),
     plain("device_state", "android/hardware/devicestate/IDeviceStateManager"),
     plain("deviceidle", "android/os/IDeviceIdleController"),
     made("display", "android/hardware/display/IDisplayManager", super::display::make),

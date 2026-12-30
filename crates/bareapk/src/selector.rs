@@ -4,10 +4,12 @@ use bareapk_control::{Failure, FailureKind, ViewNode};
 ///
 /// Fields are `text`, `desc`, `hint`, `id` and `class`. `=` compares the whole value, `~=` looks for a part of it and
 /// ignores case. An `id` can leave out the package, a `class` can leave out the Java package. Parts are joined with `&`.
-/// Text without a field matches the text or the description.
+/// Text without a field matches the text or the description. A part `nth=2` takes the second view that fits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selector {
     parts: Vec<Part>,
+    /// Only the view with this number, from 1.
+    nth: Option<usize>,
     source: String,
 }
 
@@ -32,8 +34,22 @@ impl std::str::FromStr for Selector {
     type Err = Failure;
 
     fn from_str(source: &str) -> Result<Self, Failure> {
-        let parts = source.split(" & ").map(part).collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { parts, source: source.to_owned() })
+        let mut nth = None;
+        let mut parts = Vec::new();
+        for text in source.split(" & ") {
+            match text.trim().strip_prefix("nth=") {
+                Some(number) => {
+                    let bad = "`nth` needs a number from 1, for example `class=Button & nth=2`";
+                    let number = number.trim().parse().ok().filter(|n| *n > 0);
+                    nth = Some(number.ok_or_else(|| Failure::new(FailureKind::InvalidRequest, bad))?);
+                }
+                None => parts.push(part(text)?),
+            }
+        }
+        if parts.is_empty() {
+            return Err(Failure::new(FailureKind::InvalidRequest, "`nth` stands beside another part"));
+        }
+        Ok(Self { parts, nth, source: source.to_owned() })
     }
 }
 
@@ -62,22 +78,22 @@ fn part(source: &str) -> Result<Part, Failure> {
 }
 
 impl Selector {
-    /// Whether a view fits.
+    /// Whether a view fits, without its number.
     pub fn matches(&self, node: &ViewNode) -> bool {
         self.parts.iter().all(|part| part.matches(node))
     }
 
     /// The first fitting view that can be seen, the top window first.
     pub fn find<'a>(&self, windows: &'a [ViewNode]) -> Option<&'a ViewNode> {
-        windows
-            .iter()
-            .rev()
-            .flat_map(ViewNode::iter)
-            .find(|node| !node.bounds.is_empty() && self.matches(node))
+        let nodes = windows.iter().rev().flat_map(ViewNode::iter);
+        nodes.filter(|node| !node.bounds.is_empty() && self.matches(node)).nth(self.nth.map_or(0, |n| n - 1))
     }
 
     /// All fitting views that can be seen, the top window first.
     pub fn find_all<'a>(&self, windows: &'a [ViewNode]) -> Vec<&'a ViewNode> {
+        if self.nth.is_some() {
+            return self.find(windows).into_iter().collect();
+        }
         let nodes = windows.iter().rev().flat_map(ViewNode::iter);
         nodes.filter(|node| !node.bounds.is_empty() && self.matches(node)).collect()
     }
@@ -160,6 +176,13 @@ mod tests {
         let selector: Selector = "id=save".parse().unwrap();
         assert!(selector.find(std::slice::from_ref(&hidden)).is_none());
         let root = ViewNode { children: vec![hidden, node()], ..ViewNode::default() };
-        assert_eq!(selector.find(&[root]), Some(&node()));
+        assert_eq!(selector.find(std::slice::from_ref(&root)), Some(&node()));
+        let other = ViewNode { text: Some("Other".into()), ..node() };
+        let root = ViewNode { children: vec![node(), other.clone()], ..ViewNode::default() };
+        let windows = [root];
+        let second: Selector = "id=save & nth=2".parse().unwrap();
+        assert_eq!((second.find(&windows), second.find_all(&windows)), (Some(&other), vec![&other]));
+        assert!("id=save & nth=3".parse::<Selector>().unwrap().find(&windows).is_none());
+        assert!("nth=2".parse::<Selector>().is_err() && "id=save & nth=0".parse::<Selector>().is_err());
     }
 }

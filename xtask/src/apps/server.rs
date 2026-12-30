@@ -6,7 +6,9 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use sha1::{Digest, Sha1};
 
 use super::authority::Authority;
 use super::script::Page;
@@ -100,16 +102,17 @@ impl World {
             if stream.read_line(&mut first)? == 0 {
                 return Ok(());
             }
-            let mut length = 0;
+            let (mut length, mut socket_key) = (0, None);
             loop {
                 let mut line = String::new();
                 if stream.read_line(&mut line)? == 0 || line.trim().is_empty() {
                     break;
                 }
-                if let Some((name, value)) = line.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    length = value.trim().parse().unwrap_or(0);
+                let (name, value) = line.split_once(':').unwrap_or_default();
+                match name.to_ascii_lowercase().as_str() {
+                    "content-length" => length = value.trim().parse().unwrap_or(0),
+                    "sec-websocket-key" => socket_key = Some(value.trim().to_owned()),
+                    _ => {}
                 }
             }
             let mut body = vec![0; length];
@@ -118,20 +121,28 @@ impl World {
             let (method, path) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
             let entry = format!("{method} {scheme}://{host}{path} {}", String::from_utf8_lossy(&body));
             self.requests.lock().unwrap_or_else(PoisonError::into_inner).push(entry.trim_end().to_owned());
+            if let Some(key) = socket_key
+                && let Some(page) = self.page(host, method, path).filter(|p| p.is_socket)
+            {
+                return talk(stream, &key, &page.content);
+            }
             let answer = self.answer(host, method, path);
             stream.get_mut().write_all(&answer)?;
             stream.get_mut().flush()?;
         }
     }
 
-    fn answer(&self, host: &str, method: &str, path: &str) -> Vec<u8> {
+    fn page(&self, host: &str, method: &str, path: &str) -> Option<&Page> {
         // `HEAD` asks for the page that `GET` would give.
         let wanted = if method == "HEAD" { "GET" } else { method };
         let own = || self.pages.iter().filter(|p| p.host == host && p.method == wanted);
         // A page with a question mark in its path wants exactly this question.
         let plain = path.split('?').next().unwrap_or_default();
-        let page = own().find(|p| p.path == path).or_else(|| own().find(|p| p.path == plain));
-        let Some(page) = page else {
+        own().find(|p| p.path == path).or_else(|| own().find(|p| p.path == plain))
+    }
+
+    fn answer(&self, host: &str, method: &str, path: &str) -> Vec<u8> {
+        let Some(page) = self.page(host, method, path) else {
             return b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec();
         };
         let mut out = format!(
@@ -147,6 +158,34 @@ impl World {
         }
         out.into_bytes()
     }
+}
+
+/// Opens a WebSocket, sends the messages, and stays until the app closes it.
+fn talk(mut stream: BufReader<impl Read + Write>, key: &str, messages: &str) -> std::io::Result<()> {
+    // Number that the protocol adds to each key.
+    const ADDED: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    /// First byte of a message with text that is complete.
+    const TEXT: u8 = 0x81;
+    let accept = STANDARD.encode(Sha1::digest(format!("{key}{ADDED}")));
+    let output = stream.get_mut();
+    write!(
+        output,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    )?;
+    for message in messages.lines() {
+        output.write_all(&[TEXT])?;
+        match u8::try_from(message.len()).ok().filter(|n| *n < 126) {
+            Some(short) => output.write_all(&[short])?,
+            None => {
+                output.write_all(&[126])?;
+                output.write_all(&u16::try_from(message.len()).unwrap_or(u16::MAX).to_be_bytes())?;
+            }
+        }
+        output.write_all(message.as_bytes())?;
+    }
+    output.flush()?;
+    // What the app says has no meaning here.
+    std::io::copy(&mut stream, &mut std::io::sink()).map(drop)
 }
 
 #[cfg(test)]
@@ -167,7 +206,8 @@ mod tests {
 
     #[test]
     fn plays_its_servers_and_keeps_requests() {
-        let pages = vec![page("GET", HOST, "/a", "one"), page("POST", HOST, "/a", "two")];
+        let talk = Page { is_socket: true, ..page("GET", HOST, "/talk", "") };
+        let pages = vec![page("GET", HOST, "/a", "one"), page("POST", HOST, "/a", "two"), talk];
         let server = Server::start(pages, &Authority::new().unwrap()).unwrap();
         let ask = |host: &str, request: &str| {
             let mut client = TcpStream::connect(server.address).unwrap();
@@ -184,6 +224,10 @@ mod tests {
         assert!(out.starts_with("HTTP/1.1 200 OK\nHTTP/1.1 200 Page\r\nContent-Type: text/html"), "{out}");
         assert!(out.contains("\r\n\r\none") && out.ends_with("\r\n\r\ntwo"), "{out}");
         assert!(ask("moon.example", "").starts_with("HTTP/1.1 502"));
-        assert_eq!(server.requests(), ["GET http://server.test/a?b=1", "POST http://server.test/a hi"]);
+        // The example of RFC 6455.
+        let key = "GET /talk HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+        let out = ask(HOST, key);
+        assert!(out.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"), "{out}");
+        assert_eq!(server.requests()[..2], ["GET http://server.test/a?b=1", "POST http://server.test/a hi"]);
     }
 }

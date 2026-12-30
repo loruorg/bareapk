@@ -1,6 +1,7 @@
 //! Screens that belong to the system of a phone and not to an app: the file picker, sharing, settings and the question for
 //! a permission. They are activities of the package `android` in the process of the app, and their code is here.
 
+mod admin;
 mod files;
 mod home;
 pub(crate) mod permissions;
@@ -39,7 +40,7 @@ struct More {
 const DIALOG: &str = "Theme_Translucent_NoTitleBar";
 const FULL: &str = "Theme_DeviceDefault_DayNight";
 
-static SCREENS: [Screen; 5] = [
+static SCREENS: [Screen; 6] = [
     Screen { class: "com/bareapk/system/Files", label: "Files", theme: FULL, open: files::open, more: None },
     Screen {
         class: "com/bareapk/system/Share",
@@ -69,6 +70,13 @@ static SCREENS: [Screen; 5] = [
         open: home::open,
         more: Some(More { resume: home::resume, pause: home::pause, result: home::result }),
     },
+    Screen {
+        class: "com/bareapk/system/Admin",
+        label: "Administrator",
+        theme: DIALOG,
+        open: admin::open,
+        more: None,
+    },
 ];
 
 /// The package of the screens.
@@ -92,6 +100,7 @@ fn screen_for(action: &str, scheme: Option<&str>) -> Option<&'static Screen> {
             return matches!(scheme, Some("content" | "file")).then(|| &SCREENS[1]);
         }
         ASK => 3,
+        admin::ACTION => 5,
         _ if settings::has(action) => 2,
         _ => return None,
     };
