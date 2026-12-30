@@ -233,6 +233,11 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   packages, from folder names, or from the last start (`web/browser.version`), never from a start of the program.
 - A finger that rests is first a long click of the view. If the app does not use it, the word below is selected, and the
   bar of the platform (`ActionMode`) offers to copy and share it. A page that handles the touch itself gets all of it.
+- Ports of `localhost` are inside of the session, so the browser of the host cannot see them. Its resolver sends these names
+  to a port that `framework/src/web/ports.rs` has open on the host's loopback. That relay reads the `Host` line and connects
+  to the port in the session. It refuses every request for another host.
+- Requests of service workers have no page. They come through a function of the host (`Host::set_service_load`), and
+  `ServiceWorkerClient` answers them.
 - Without a browser, the small engine shows every page as well as it can and says so in the log.
 
 `crates/bareapk-web/tests/compare.rs` compares the places of all elements in both engines. It runs on Linux, where a browser

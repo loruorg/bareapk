@@ -460,10 +460,6 @@ fn destroy(view: &V, env: &Env) -> Result<(), Thrown> {
 }
 
 /// Tells an app about something that this engine does not do, once for each method in the list of missing ones.
-fn unknown(env: &Env, name: &str) {
-    env.vm().note_missing(&format!("android.webkit.WebView.{name}"));
-}
-
 fn archive(view: &V, env: &Env, name: Option<String>, is_folder: bool, callback: Ref) {
     let Some(name) = name else { return };
     let callback = (!callback.is_null()).then(|| env.global(callback));
@@ -660,10 +656,21 @@ fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
         true
     })
     .method("invokeZoomPicker", |_: &V, _: &Env| {})
-    .method("getZoomControls", |_: &V, env: &Env| {
-        unknown(env, "getZoomControls");
-        Ref::NULL
+    // Only very old apps ask for it, and they do not check whether it is there.
+    .method("getZoomControls", |view: &V, env: &Env| {
+        let Some(object) = view.java(env).filter(|_| view.values().can_zoom) else { return Ok(Ref::NULL) };
+        let context: Ref = env.call(object, "getContext", "()Landroid/content/Context;", ())?;
+        env.new_object("android/view/View", "(Landroid/content/Context;)V", (context,))
     })
+    .method("savePassword", |_: &V, _: &Env, _: Ref, _: Ref, _: Ref| {})
+    .method("savePicture", |_: &V, _: &Env, _: Ref, _: Ref| false)
+    .method("restorePicture", |_: &V, _: &Env, _: Ref, _: Ref| false)
+    .method("setHorizontalScrollbarOverlay", |_: &V, _: &Env, _: bool| {})
+    .method("setVerticalScrollbarOverlay", |_: &V, _: &Env, _: bool| {})
+    .method("overlayHorizontalScrollbar", |_: &V, _: &Env| true)
+    .method("overlayVerticalScrollbar", |_: &V, _: &Env| true)
+    .method("dumpViewHierarchyWithProperties", |_: &V, _: &Env, _: Ref, _: i32| {})
+    .method("findHierarchyView", |_: &V, _: &Env, _: Ref, _: i32| Ref::NULL)
     .method("capturePicture", |view: &V, env: &Env| delegate::capture(view, env))
     .method("createPrintDocumentAdapter", super::printing::adapter)
 }

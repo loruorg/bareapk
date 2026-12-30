@@ -25,6 +25,11 @@ files are in the profile of the app, in the folder `web`. When you delete the pr
 Pages use the network settings of the app. With `--proxy` they go through the proxy, and without a network they load nothing.
 An app without the `INTERNET` permission gets no page from the network.
 
+## Servers of an app
+
+Some apps serve their pages from a server of their own on `localhost`. The port exists only inside of the app, and its pages
+reach it.
+
 ## Without a browser
 
 BareAPK shows each page as well as it can, but scripts do not run. The log says so:

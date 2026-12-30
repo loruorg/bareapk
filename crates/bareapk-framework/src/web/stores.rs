@@ -218,11 +218,29 @@ pub(super) fn positions(env: &Env) -> Result<Ref, Thrown> {
     })
 }
 
+/// `WebIconDatabase`, which has kept nothing since long ago.
+pub(super) fn icons(env: &Env) -> Result<Ref, Thrown> {
+    const CLASS: &str = "com/bareapk/web/IconDatabase";
+    single(env, CLASS, || {
+        Kind::new(CLASS, "android/webkit/WebIconDatabase", &[])
+            .method("open", |_: &W, _: &Env, _: Ref| {})
+            .method("close", |_: &W, _: &Env| {})
+            .method("removeAllIcons", |_: &W, _: &Env| {})
+            .method("requestIconForPageUrl", |_: &W, _: &Env, _: Ref, _: Ref| {})
+            .method("bulkRequestIconForPageUrl", |_: &W, _: &Env, _: Ref, _: Ref, _: Ref| {})
+            .method("retainIconForPageUrl", |_: &W, _: &Env, _: Ref| {})
+            .method("releaseIconForPageUrl", |_: &W, _: &Env, _: Ref| {})
+    })
+}
+
 pub(super) fn tracing(env: &Env) -> Result<Ref, Thrown> {
     const CLASS: &str = "com/bareapk/web/TracingController";
     single(env, CLASS, || {
         Kind::new(CLASS, "android/webkit/TracingController", &[])
             .method("isTracing", |_: &W, _: &Env| false)
+            .method("start", |_: &W, env: &Env, _: Ref| {
+                env.vm().note_missing("android.webkit.TracingController.start");
+            })
             .method("stop", |_: &W, _: &Env, _: Ref, _: Ref| false)
     })
 }

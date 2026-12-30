@@ -50,6 +50,7 @@ fn kind() -> Kind<Arc<Web>> {
         .method("getCookieManager", |_: &W, env: &Env| super::stores::cookie_manager(env))
         .method("getWebStorage", |_: &W, env: &Env| super::stores::storage(env))
         .method("getWebViewDatabase", |_: &W, env: &Env, _: Ref| super::stores::database(env))
+        .method("getWebIconDatabase", |_: &W, env: &Env| super::stores::icons(env))
         .method("getGeolocationPermissions", |_: &W, env: &Env| super::stores::positions(env))
         .method("getServiceWorkerController", |_: &W, env: &Env| super::background::service_workers(env))
         .method("getTracingController", |_: &W, env: &Env| super::stores::tracing(env))
