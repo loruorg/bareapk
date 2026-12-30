@@ -57,7 +57,7 @@ impl<'a> Names<'a> {
     }
 
     fn is_started(&self, class: &Class) -> bool {
-        if self.is_kept { self.vm.is_started_in_image(class) } else { class.is_initialized() }
+        if self.is_kept { self.vm.is_started_in_image(class) } else { facts(class).ready }
     }
 
     pub fn class(&self, source: &Source, index: u32) -> Option<&'static Class> {
