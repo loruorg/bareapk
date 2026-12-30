@@ -94,7 +94,8 @@ fn a_short_run_leaves_a_start_image() {
 #[test]
 fn an_app_leaves_an_image_for_its_next_start() {
     let folder = tempfile::tempdir().unwrap();
-    let Some((runtime, apk)) = prepare("hello", folder.path()) else { return };
+    // It runs enough code for that. A smaller one is as fast without an image.
+    let Some((runtime, apk)) = prepare("views", folder.path()) else { return };
     bareapk::prepare::after_setup(runtime.program(), &folder.path().join("platform")).unwrap();
     let first = start(&runtime, &apk);
     let info = first.info().unwrap();
