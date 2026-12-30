@@ -1,7 +1,8 @@
 //! `android.os.SystemProperties`.
 
-use bareapk_vm::{Env, Registry, Thrown};
+use bareapk_vm::{Env, Ref, Registry, Thrown};
 use parking_lot::Mutex;
+use sha1::{Digest, Sha1};
 
 /// Names behind the handles that Java code keeps. A handle is the place in the list, from 1.
 #[derive(Default)]
@@ -102,6 +103,21 @@ fn set(env: &Env, name: String, value: Option<String>) -> Result<(), Thrown> {
 /// The properties of a session change only through the session itself, which tells the app in other ways.
 fn nothing(_: &Env) {}
 
+/// A digest of properties and their values. The Java code would load all providers of cryptography for it, at each start.
+fn digest_of(env: &Env, keys: Ref) -> Result<String, Thrown> {
+    let mut names = Vec::new();
+    for key in env.elements::<Ref>(keys)?.iter() {
+        names.push(env.string(key)?);
+    }
+    names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    let mut digest = Sha1::new();
+    for name in names {
+        let value = env.vm().os().property(&name).unwrap_or_default();
+        digest.update(format!("{name}={value}\n"));
+    }
+    Ok(digest.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 pub(super) fn register(reg: &mut Registry) {
     reg.class("android/os/SystemProperties")
         .method("native_find", "(Ljava/lang/String;)J", find)
@@ -115,7 +131,8 @@ pub(super) fn register(reg: &mut Registry) {
         .method("native_get_boolean", "(JZ)Z", get_boolean_handle)
         .method("native_set", "(Ljava/lang/String;Ljava/lang/String;)V", set)
         .method("native_add_change_callback", "()V", nothing)
-        .method("native_report_sysprop_change", "()V", nothing);
+        .method("native_report_sysprop_change", "()V", nothing)
+        .replace("digestOf", "([Ljava/lang/String;)Ljava/lang/String;", digest_of);
 }
 
 #[cfg(test)]

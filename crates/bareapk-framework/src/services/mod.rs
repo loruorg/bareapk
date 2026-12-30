@@ -5,6 +5,7 @@
 
 pub(crate) mod activity;
 mod assist;
+pub(crate) mod clipboard;
 mod display;
 mod input;
 mod names;

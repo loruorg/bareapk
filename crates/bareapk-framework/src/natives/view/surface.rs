@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
-use bareapk_control::FrameView;
 use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
 use super::super::os::parcel;
 use crate::raw::{Words, nothing};
+use crate::screen::{self, Picture, Screen};
 use crate::session::{Session, session};
 
 const FLAG_HIDDEN: i32 = 1;
@@ -30,19 +30,21 @@ pub(crate) struct LayerState {
 
 /// A rectangle on the screen.
 pub(crate) struct Layer {
-    pub name: String,
     id: i32,
     pub state: Mutex<LayerState>,
     parent: Mutex<Option<Arc<Layer>>>,
+    picture: Mutex<Option<Arc<Picture>>>,
 }
 
 /// The Rust side of a `SurfaceControl`.
 pub(crate) struct Control(pub Arc<Layer>);
 
 /// The Rust side of a `Surface`. Drawing code gives its pictures to [`Target::present`].
+#[allow(dead_code)] // The natives of the canvas call it.
 pub(crate) struct Target {
     pub layer: Arc<Layer>,
     session: Arc<Session>,
+    screen: Arc<Screen>,
 }
 
 /// The Rust side of a `BLASTBufferQueue`.
@@ -61,19 +63,39 @@ struct Transaction(Mutex<Vec<Change>>);
 struct Numbers(std::sync::atomic::AtomicI32);
 
 impl Layer {
-    pub fn new(env: &Env, name: String, width: i32, height: i32) -> Arc<Self> {
+    pub fn new(env: &Env, width: i32, height: i32) -> Arc<Self> {
         let numbers = env.vm().extension::<Numbers>();
         let id = numbers.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let state = LayerState { width, height, x: 0.0, y: 0.0, z: 0, alpha: 1.0, visible: true, frames: 0 };
-        Arc::new(Self { name, id, state: Mutex::new(state), parent: Mutex::default() })
+        let layer =
+            Self { id, state: Mutex::new(state), parent: Mutex::default(), picture: Mutex::default() };
+        let layer = Arc::new(layer);
+        screen::of(env.vm()).add_layer(&layer);
+        layer
+    }
+
+    pub fn is_child_of(&self, other: &Arc<Self>) -> bool {
+        self.parent.lock().as_ref().is_some_and(|p| Arc::ptr_eq(p, other))
+    }
+
+    /// The last picture that was drawn into the layer.
+    pub fn picture(&self) -> Option<Arc<Picture>> {
+        self.picture.lock().clone()
+    }
+
+    /// Forgets the picture, as a window does when it is hidden.
+    pub fn clear(&self) {
+        *self.picture.lock() = None;
     }
 }
 
 impl Target {
-    /// Shows a finished picture.
-    pub fn present(&self, frame: FrameView<'_>) {
+    #[allow(dead_code)] // The natives of the canvas call it.
+    /// Shows a finished picture. The screen keeps it until the next one comes.
+    pub fn present(&self, picture: Arc<Picture>) {
         self.layer.state.lock().frames += 1;
-        self.session.host.present(frame);
+        *self.layer.picture.lock() = Some(picture);
+        self.screen.show(&self.session);
     }
 
     pub fn size(&self) -> (i32, i32) {
@@ -82,6 +104,7 @@ impl Target {
     }
 }
 
+#[allow(dead_code)] // The natives of the canvas call it.
 /// The target behind a `Surface` object.
 pub(crate) fn target_of(env: &Env, surface: Ref) -> Result<Peer<Target>, Thrown> {
     let raw = env.field::<i64>(surface, "mNativeObject")?;
@@ -96,19 +119,19 @@ pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> R
 }
 
 fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
-    Peer::new(env, Target { layer: layer.clone(), session: session(env) })
+    Peer::new(env, Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()) })
 }
 
-fn create(env: &Env, words: &[u32]) -> Result<u64, Thrown> {
+fn create(env: &Env, words: &[u32]) -> u64 {
     let mut words = Words::new(words);
     let _session = words.object();
-    let name = words.object().non_null().map(|n| env.string(n)).transpose()?.unwrap_or_default();
+    let _name = words.object();
     let (width, height, _format, flags) = (words.int(), words.int(), words.int(), words.int());
     let parent = words.long();
-    let layer = Layer::new(env, name, width, height);
+    let layer = Layer::new(env, width, height);
     layer.state.lock().visible = flags & FLAG_HIDDEN == 0;
     *layer.parent.lock() = Peer::<Control>::from_raw(env, parent).map(|p| p.0.clone());
-    Ok(Peer::new(env, Control(layer)).raw() as u64)
+    Peer::new(env, Control(layer)).raw() as u64
 }
 
 fn read_control(env: &Env, parcel: Ref) -> Result<i64, Thrown> {
@@ -144,7 +167,7 @@ fn register_control(reg: &mut Registry) {
     reg.class(CLASS).raw(
         "nativeCreate",
         "(Landroid/view/SurfaceSession;Ljava/lang/String;IIIIJLandroid/os/Parcel;)J",
-        NativeCode::raw(|env, _, words| create(env, words)),
+        NativeCode::raw(|env, _, words| Ok(create(env, words))),
     );
     reg.class(CLASS)
         .method("nativeGetNativeSurfaceControlFinalizer", "()J", |env: &Env| Peer::<Control>::finalizer(env))

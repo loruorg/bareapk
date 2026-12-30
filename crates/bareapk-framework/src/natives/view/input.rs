@@ -52,7 +52,8 @@ struct Receiver {
 }
 
 struct Handle {
-    receiver: Arc<Receiver>,
+    /// The channel has only a weak reference to it.
+    _receiver: Arc<Receiver>,
     channel: Arc<Channel>,
 }
 
@@ -91,7 +92,7 @@ impl Receiver {
         let object = match event {
             InputEvent::Focus(on) => return env.call(receiver, "onFocusEvent", "(Z)V", (on,)),
             InputEvent::Motion(event) => motion::object(env, event)?,
-            InputEvent::Key(key) => key_object(env, &key)?,
+            InputEvent::Key(key) => key_object(env, &key, FROM_SYSTEM)?,
         };
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         env.call(receiver, "dispatchInputEvent", "(ILandroid/view/InputEvent;)V", (number, object))
@@ -101,9 +102,10 @@ impl Receiver {
 /// `InputDevice.SOURCE_KEYBOARD`, and the device number of the virtual keyboard.
 const SOURCE_KEYBOARD: i32 = 0x101;
 const VIRTUAL_KEYBOARD: i32 = -1;
+/// `KeyEvent.FLAG_FROM_SYSTEM`.
+const FROM_SYSTEM: i32 = 0x8;
 
-fn key_object(env: &Env, key: &Key) -> Result<Ref, Thrown> {
-    // `FLAG_FROM_SYSTEM`.
+pub(super) fn key_object(env: &Env, key: &Key, flags: i32) -> Result<Ref, Thrown> {
     let arguments = (
         key.down_time,
         key.event_time,
@@ -113,7 +115,7 @@ fn key_object(env: &Env, key: &Key) -> Result<Ref, Thrown> {
         key.meta,
         VIRTUAL_KEYBOARD,
         0,
-        0x8,
+        flags,
         SOURCE_KEYBOARD,
     );
     env.new_object("android/view/KeyEvent", "(JJIIIIIIII)V", arguments)
@@ -144,7 +146,7 @@ fn init(env: &Env, object: Ref, channel: Ref, queue: Ref) -> Result<Peer<Handle>
     for event in std::mem::take(&mut *end.0.early.lock()) {
         receiver.post(event);
     }
-    Ok(Peer::new(env, Handle { receiver, channel: end.0.clone() }))
+    Ok(Peer::new(env, Handle { _receiver: receiver, channel: end.0.clone() }))
 }
 
 fn send_key(env: &Env, sender: Peer<Handle>, _number: i32, event: Ref) -> Result<bool, Thrown> {
@@ -219,7 +221,7 @@ pub(super) fn register(reg: &mut Registry) {
                 let receiver = Receiver { looper, object: env.global(object), next: AtomicI32::new(1) };
                 Ok::<_, Thrown>(Peer::new(
                     env,
-                    Handle { receiver: Arc::new(receiver), channel: end.0.clone() },
+                    Handle { _receiver: Arc::new(receiver), channel: end.0.clone() },
                 ))
             },
         )

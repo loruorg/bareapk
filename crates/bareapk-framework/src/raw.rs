@@ -33,6 +33,7 @@ impl<'a> Words<'a> {
         Ref::from_offset(self.word())
     }
 
+    #[allow(dead_code)] // The natives of the canvas call it.
     pub fn peer<T: Send + Sync + 'static>(&mut self, env: &Env) -> Result<Peer<T>, Thrown> {
         let raw = self.long();
         Peer::from_raw(env, raw).ok_or_else(|| env.throw_state("a native object was freed"))

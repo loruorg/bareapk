@@ -11,6 +11,7 @@ use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
 use crate::app::InstalledApp;
 use crate::device::Device;
 use crate::image::Image;
+use crate::linker::Linker;
 use crate::session::Session;
 
 /// As the main thread of a device, with room for deep views.
@@ -169,6 +170,7 @@ fn main_thread(session: &Arc<Session>, os: Arc<Os>, tell: &SyncSender<Result<Arc
             return;
         }
     };
+    env.vm().set_native_linker(Linker::default());
     session.attach(env.vm());
     let _ = tell.send(Ok(env.vm().clone()));
     let ending = session.clone();

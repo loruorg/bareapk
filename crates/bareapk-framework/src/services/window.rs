@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, Ref, Service, Thrown};
+use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
 use crate::device::{State, new_rect};
+use crate::java;
 use crate::natives::view::input::{self, Channel, InputEvent};
 use crate::natives::view::surface::{self, Layer};
+use crate::screen::{self, Shown};
 use crate::session::Session;
 
 const SESSION: &str = "android/view/IWindowSession";
@@ -19,7 +21,15 @@ const FIRST_TIME: i32 = 0x1;
 const SURFACE_CHANGED: i32 = 0x2;
 
 const VISIBLE: i32 = 0;
+/// `WindowManager.LayoutParams.FLAG_*`.
+const FLAG_DIM_BEHIND: i32 = 0x2;
 const FLAG_NOT_FOCUSABLE: i32 = 0x8;
+const FLAG_NOT_TOUCHABLE: i32 = 0x10;
+const FLAG_NOT_TOUCH_MODAL: i32 = 0x20;
+const FLAG_WATCH_OUTSIDE_TOUCH: i32 = 0x4_0000;
+/// `FIRST_SUB_WINDOW` and `FIRST_SYSTEM_WINDOW`.
+const FIRST_PANEL: i32 = 1000;
+const FIRST_SYSTEM: i32 = 2000;
 /// `WindowInsets.Type`.
 const STATUS_BARS: i32 = 1;
 const NAVIGATION_BARS: i32 = 2;
@@ -28,13 +38,29 @@ const WINDOWING_FULLSCREEN: i32 = 1;
 struct Window {
     /// `IWindow`.
     object: Global,
+    /// What the window belongs to: its activity, or for a panel the `IWindow` below it.
+    token: Global,
     layer: Arc<Layer>,
     channel: Option<Arc<Channel>>,
+    /// `WindowManager.LayoutParams.type`.
+    kind: i32,
     flags: i32,
+    dim: f32,
+    /// Left, top, right and bottom on the screen.
+    frame: Frame,
     visible: bool,
     focused: bool,
     requested_types: i32,
     has_surface: bool,
+}
+
+type Frame = (i32, i32, i32, i32);
+
+/// A window that gets a touch, and where it is.
+pub(crate) struct Touched {
+    pub channel: Arc<Channel>,
+    pub left: i32,
+    pub top: i32,
 }
 
 #[derive(Default)]
@@ -50,6 +76,11 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
     let slot = env.vm().extension::<Slot>();
     let make = || Arc::new(Windows { session: crate::session::session(env), list: Mutex::default() });
     slot.0.get_or_init(make).clone()
+}
+
+/// The windows, once the window service exists.
+pub(crate) fn windows_of(vm: &Vm) -> Option<Arc<Windows>> {
+    vm.extension::<Slot>().0.get().cloned()
 }
 
 /// The bars of the system and the size of the screen, as `InsetsState` has them.
@@ -87,15 +118,13 @@ impl Windows {
         attached: Ref,
         scale: Ref,
     ) -> Result<i32, Thrown> {
-        let title: Ref = env.call(params, "getTitle", "()Ljava/lang/CharSequence;", ())?;
-        let title: Ref = env.call(title, "toString", "()Ljava/lang/String;", ())?;
-        let title = env.string(title)?;
         let state = self.session.device.state();
         fill_insets(env, &state, insets)?;
         let way = if channel.is_null() {
             None
         } else {
-            let way = Channel::new(env, title.clone())?;
+            let title: Ref = env.call(params, "getTitle", "()Ljava/lang/CharSequence;", ())?;
+            let way = Channel::new(env, java::string(env, title)?.unwrap_or_default())?;
             input::assign(env, channel, &way)?;
             Some(way)
         };
@@ -107,17 +136,30 @@ impl Windows {
             env.elements::<f32>(scale)?.write(0, &[1.0]);
         }
         let (width, height) = state.size();
+        let token: Ref = env.field(params, "token")?;
         let new = Window {
             object: env.global(window),
-            layer: Layer::new(env, title, width, height),
+            token: env.global(token),
+            layer: Layer::new(env, width, height),
             channel: way,
+            kind: env.field(params, "type")?,
             flags: env.field(params, "flags")?,
+            dim: env.field(params, "dimAmount")?,
+            frame: (0, 0, width, height),
             visible: false,
             focused: false,
             requested_types,
             has_surface: false,
         };
-        self.list.lock().push(new);
+        let mut list = self.list.lock();
+        let belongs = |w: &Window| w.object.get(env) == token || w.token.get(env) == token;
+        let at = match new.kind {
+            FIRST_SYSTEM.. => list.len(),
+            // A panel is directly above its window and the panels that came before it.
+            FIRST_PANEL.. => list.iter().rposition(belongs).map_or(list.len(), |n| n + 1),
+            _ => list.iter().position(|w| w.kind >= FIRST_SYSTEM).unwrap_or(list.len()),
+        };
+        list.insert(at, new);
         Ok(ADDED)
     }
 
@@ -152,10 +194,14 @@ impl Windows {
         _controls: Ref,
         _extra: Ref,
     ) -> Result<i32, Thrown> {
-        let new_flags: Option<i32> = if params.is_null() { None } else { Some(env.field(params, "flags")?) };
+        let look: Option<(i32, f32)> = if params.is_null() {
+            None
+        } else {
+            Some((env.field(params, "flags")?, env.field(params, "dimAmount")?))
+        };
         let visible = visibility == VISIBLE;
         let (layer, first, types) = self.with(env, window, |w| {
-            w.flags = new_flags.unwrap_or(w.flags);
+            (w.flags, w.dim) = look.unwrap_or((w.flags, w.dim));
             w.visible = visible;
             let first = visible && !w.has_surface;
             w.has_surface = visible;
@@ -171,8 +217,11 @@ impl Windows {
         }
         let mut result = 0;
         if !params.is_null() {
-            let size = compute_frames(env, &state, params, insets, (width, height), types, frames)?;
+            let frame = compute_frames(env, &state, params, insets, (width, height), types, frames)?;
+            self.with(env, window, |w| w.frame = frame)?;
+            let size = (frame.2 - frame.0, frame.3 - frame.1);
             let mut layer = layer.state.lock();
+            (layer.x, layer.y) = (frame.0 as f32, frame.1 as f32);
             if (layer.width, layer.height) != size {
                 (layer.width, layer.height) = size;
                 result |= SURFACE_CHANGED;
@@ -183,11 +232,25 @@ impl Windows {
                 result |= FIRST_TIME | SURFACE_CHANGED;
             }
             surface::assign(env, control, &layer, "WindowManager.relayout")?;
-        } else if !control.is_null() {
-            env.call::<()>(control, "release", "()V", ())?;
+        } else {
+            layer.clear();
+            if !control.is_null() {
+                env.call::<()>(control, "release", "()V", ())?;
+            }
         }
-        self.update_focus();
+        self.changed(env);
         Ok(result)
+    }
+
+    /// The screen and the focus follow each change of the list.
+    fn changed(&self, env: &Env) {
+        self.update_focus();
+        let show = |w: &Window| {
+            let dim = if w.flags & FLAG_DIM_BEHIND != 0 { w.dim } else { 0.0 };
+            Shown { layer: w.layer.clone(), dim }
+        };
+        let shown = self.list.lock().iter().filter(|w| w.visible).map(show).collect();
+        screen::of(env.vm()).set_windows(&self.session, shown);
     }
 
     /// The highest visible window that wants keys has the focus.
@@ -208,7 +271,29 @@ impl Windows {
 
     fn remove(&self, env: &Env, window: Ref) {
         self.list.lock().retain(|w| w.object.get(env) != window);
-        self.update_focus();
+        self.changed(env);
+    }
+
+    /// The window that a finger at this place touches, and those that want to know of touches outside of them.
+    pub fn touched(&self, x: f32, y: f32) -> (Option<Touched>, Vec<Touched>) {
+        let mut outside = Vec::new();
+        for window in self.list.lock().iter().rev().filter(|w| w.visible) {
+            let Some(channel) = window.channel.clone().filter(|_| window.flags & FLAG_NOT_TOUCHABLE == 0)
+            else {
+                continue;
+            };
+            let (left, top, right, bottom) = window.frame;
+            let inside = x >= left as f32 && y >= top as f32 && x < right as f32 && y < bottom as f32;
+            let found = Touched { channel, left, top };
+            // A window that takes keys takes all touches too, unless it says otherwise.
+            if inside || window.flags & (FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL) == 0 {
+                return (Some(found), outside);
+            }
+            if window.flags & FLAG_WATCH_OUTSIDE_TOUCH != 0 {
+                outside.push(found);
+            }
+        }
+        (None, outside)
     }
 
     /// The channel of the window that has the focus.
@@ -217,7 +302,7 @@ impl Windows {
     }
 }
 
-/// Lets `WindowLayout` of the platform compute where a window goes. Gives the size of the window.
+/// Lets `WindowLayout` of the platform compute where a window goes.
 fn compute_frames(
     env: &Env,
     state: &State,
@@ -226,7 +311,7 @@ fn compute_frames(
     size: (i32, i32),
     types: i32,
     frames: Ref,
-) -> Result<(i32, i32), Thrown> {
+) -> Result<Frame, Thrown> {
     let (width, height) = state.size();
     let safe = env.new_object("android/graphics/Rect", "()V", ())?;
     env.call::<()>(insets, "getDisplayCutoutSafe", "(Landroid/graphics/Rect;)V", (safe,))?;
@@ -239,7 +324,7 @@ fn compute_frames(
     env.call::<()>(layout, "computeFrames", text, arguments)?;
     let frame: Ref = env.field(frames, "frame")?;
     let edge = |name: &str| env.field::<i32>(frame, name);
-    Ok((edge("right")? - edge("left")?, edge("bottom")? - edge("top")?))
+    Ok((edge("left")?, edge("top")?, edge("right")?, edge("bottom")?))
 }
 
 fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {

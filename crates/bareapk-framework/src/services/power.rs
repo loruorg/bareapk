@@ -50,3 +50,32 @@ pub(super) fn ui_mode(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("addCallback", |_: &S, _: &Env| {})
         .build(env)
 }
+
+/// `BatteryManager.BATTERY_PROPERTY_*`: capacity in percent and the state. The others are for makers of phones.
+const CAPACITY: i32 = 4;
+const STATUS: i32 = 6;
+/// `BatteryManager.BATTERY_STATUS_*`.
+const CHARGING: i64 = 2;
+const DISCHARGING: i64 = 3;
+const FULL: i64 = 5;
+
+pub(super) fn battery(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    type S = Arc<Session>;
+    let property = |s: &S, env: &Env, id: i32, out: Ref| -> Result<i32, Thrown> {
+        let state = s.device.state();
+        let value = match (id, state.charging) {
+            (CAPACITY, _) => state.battery_percent.into(),
+            (STATUS, true) if state.battery_percent == 100 => FULL,
+            (STATUS, true) => CHARGING,
+            (STATUS, false) => DISCHARGING,
+            // The caller gives its app the value for "not supported".
+            _ => return Ok(-1),
+        };
+        env.call::<()>(out, "setLong", "(J)V", (value,))?;
+        Ok(0)
+    };
+    Service::new(context.class, "android/os/Binder", &[context.interface], context.session.clone())
+        .method("getProperty", property)
+        .method("scheduleUpdate", |_: &S, _: &Env| {})
+        .build(env)
+}

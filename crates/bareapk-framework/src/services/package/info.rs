@@ -13,7 +13,6 @@ pub(crate) mod get {
     pub const RECEIVERS: i64 = 0x2;
     pub const SERVICES: i64 = 0x4;
     pub const PROVIDERS: i64 = 0x8;
-    pub const INSTRUMENTATION: i64 = 0x10;
     pub const RESOLVED_FILTER: i64 = 0x40;
     pub const META_DATA: i64 = 0x80;
     pub const GIDS: i64 = 0x100;

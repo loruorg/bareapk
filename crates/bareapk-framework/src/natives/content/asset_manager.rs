@@ -1,7 +1,5 @@
 //! `AssetManager`: values, bags, names and configurations.
 
-use std::sync::Arc;
-
 use bareapk_apk::res::{AssetManager, Config, Cookie, Selected, Value, kind};
 use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
@@ -282,11 +280,9 @@ pub(super) fn register(reg: &mut Registry) {
     );
 }
 
+#[allow(dead_code)] // The natives of the fonts call it.
 /// The assets behind an `AssetManager` object.
-pub(crate) fn of_object(env: &Env, assets: Ref) -> Result<Arc<Peer<Assets>>, Thrown> {
+pub(crate) fn of_object(env: &Env, assets: Ref) -> Result<Peer<Assets>, Thrown> {
     let raw = env.field::<i64>(assets, "mObject")?;
-    match Peer::from_raw(env, raw) {
-        Some(peer) => Ok(Arc::new(peer)),
-        None => Err(env.throw_state("the AssetManager was destroyed")),
-    }
+    Peer::from_raw(env, raw).ok_or_else(|| env.throw_state("the AssetManager was destroyed"))
 }

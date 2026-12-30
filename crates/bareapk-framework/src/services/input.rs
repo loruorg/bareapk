@@ -3,13 +3,18 @@
 use bareapk_vm::{Env, Ref, Service, Thrown};
 
 use super::Context;
+use crate::natives::view::keys;
 
 const TOUCH_SCREEN: i32 = 1;
+/// `KeyCharacterMap.VIRTUAL_KEYBOARD`.
+const KEYBOARD: i32 = -1;
+/// `InputDevice.SOURCE_KEYBOARD`.
+const SOURCE_KEYBOARD: i32 = 0x101;
 /// `InputDevice.SOURCE_TOUCHSCREEN`.
 const SOURCE_TOUCH: i32 = 0x1002;
 
 fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, Thrown> {
-    if id != TOUCH_SCREEN {
+    if id != TOUCH_SCREEN && id != KEYBOARD {
         return Ok(Ref::NULL);
     }
     const BUILDER: &str = "Landroid/view/InputDevice$Builder;";
@@ -20,6 +25,21 @@ fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, 
         env.call::<Ref>(builder, name, &format!("(Ljava/lang/String;){BUILDER}"), (value,))
     };
     int("setId", id)?;
+    if id == KEYBOARD {
+        int("setSources", SOURCE_KEYBOARD)?;
+        // `KEYBOARD_TYPE_ALPHABETIC`.
+        int("setKeyboardType", 2)?;
+        text("setName", "Virtual")?;
+        text("setDescriptor", "bareapk-virtual-keyboard")?;
+        let map = keys::object(env, keys::virtual_map(env))?;
+        env.call::<Ref>(
+            builder,
+            "setKeyCharacterMap",
+            &format!("(Landroid/view/KeyCharacterMap;){BUILDER}"),
+            (map,),
+        )?;
+        return env.call(builder, "build", "()Landroid/view/InputDevice;", ());
+    }
     int("setSources", SOURCE_TOUCH)?;
     // `KEYBOARD_TYPE_NONE`.
     int("setKeyboardType", 0)?;
@@ -36,9 +56,9 @@ fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let session = context.session.clone();
     Service::new(context.class, "android/os/Binder", &[context.interface], ())
-        .method("getInputDeviceIds", |_: &(), env: &Env| env.new_array_from(&[TOUCH_SCREEN]))
+        .method("getInputDeviceIds", |_: &(), env: &Env| env.new_array_from(&[KEYBOARD, TOUCH_SCREEN]))
         .method("getInputDevice", move |_: &(), env: &Env, id: i32| device(env, &session, id))
-        .method("isInputDeviceEnabled", |_: &(), _: &Env, id: i32| id == TOUCH_SCREEN)
+        .method("isInputDeviceEnabled", |_: &(), _: &Env, _id: i32| true)
         .method("registerInputDevicesChangedListener", |_: &(), _: &Env| {})
         .method("getVelocityTrackerStrategy", |_: &(), _: &Env| Ref::NULL)
         .method("isInTabletMode", |_: &(), _: &Env| -1)
