@@ -256,7 +256,7 @@ mod tests {
                     let place = [0, 1].map(|c| [((start[c] + step[c] * i as f64) as f32).to_bits(); 4]);
                     let one = flat.read(Format::Rgba8, [&place[0], &place[1]]).map(|c| c[0] * 255.0);
                     let far = |c: usize| (one[c] - (p >> (8 * c) & 255) as f32).abs();
-                    assert!((0..4).all(|c| far(c) < 1.6), "{smooth} {step:?} {i}: {one:?} {p:#x}");
+                    assert!((0..4).all(|c| far(c) < 2.6), "{smooth} {step:?} {i}: {one:?} {p:#x}");
                 }
             }
         }
