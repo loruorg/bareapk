@@ -254,8 +254,8 @@ same result, and tests compare them with single instructions and random programs
   memory of the guest stays as the app has it.
 - Android's own linker and C library are guest code. They know namespaces, symbol versions, packed relocations and
   thread-local storage exactly as apps expect them, and `dlopen` maps a library out of the APK.
-- `libandroid.so`, `libEGL.so` and other libraries that need more of a phone than the image has are made at the start. They
-  have the names of the originals, and their functions are Rust code or are reported as missing.
+- `libandroid.so`, `libEGL.so` and other libraries that need more of a phone than the image has are made when a program opens
+  them. They have the names of the originals, and their functions are Rust code or are reported as missing.
 - A guest address is an address of the host process, and a guest thread is a thread of the host. A wrong access becomes a
   signal for the guest, so crash handlers of apps work.
 
