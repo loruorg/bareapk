@@ -313,6 +313,14 @@ impl Pager {
         Ok(())
     }
 
+    /// Drops the pages that can be read from the file again. Gives their bytes.
+    pub fn release_memory(&mut self) -> usize {
+        let pages = self.young.len() + self.old.len();
+        self.young = PageMap::default();
+        self.old = PageMap::default();
+        pages * self.page_size
+    }
+
     /// Drops the clean pages, because the file has other content now.
     fn forget(&mut self) {
         self.young.clear();

@@ -62,6 +62,10 @@ fn load(env: &Env, format: i32, path: String, flags: i32, provider: Ref) -> Resu
         };
         return finish(env, ApkAssets::from_folder(&folder, Some(path.clone()), usage(flags)), path);
     }
+    if let Some(file) = os.host_path(&path).filter(|file| format == FORMAT_APK && file.is_file()) {
+        let opened = env.blocking(|| ApkAssets::open(file, Some(path.clone()), usage(flags)));
+        return finish(env, opened, path);
+    }
     let data = env.blocking(|| files::map(os, &path));
     let data =
         data.map_err(|e| env.throw_io(&format!("Failed to load asset path {path}: {}", e.message())))?;

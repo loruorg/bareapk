@@ -5,7 +5,6 @@ use std::sync::Arc;
 use bareapk_os::{Fd, Os, abi::*};
 
 use super::zip::{Directory, Entry, ZipError};
-use crate::hash::Map;
 use crate::object::Ref;
 use crate::{Env, Peer, Registry, Thrown};
 
@@ -16,28 +15,18 @@ struct Zip {
     at: usize,
     len: usize,
     directory: Directory,
-    by_name: Map<Vec<u8>, usize>,
 }
 
 impl Zip {
     fn open(os: &Arc<Os>, path: &str) -> Result<Zip, Result<bareapk_os::Errno, ZipError>> {
         let fd = os.open(path, O_RDONLY | O_CLOEXEC, 0).map_err(Ok)?;
-        let mut zip = Zip {
-            os: os.clone(),
-            fd,
-            at: 0,
-            len: 0,
-            directory: Directory::default(),
-            by_name: Map::default(),
-        };
+        let mut zip = Zip { os: os.clone(), fd, at: 0, len: 0, directory: Directory::default() };
         zip.len = os.fstat(fd).map_err(Ok)?.size as usize;
         if zip.len > 0 {
             // SAFETY: the system chooses the address, so nothing is replaced.
             zip.at = unsafe { os.mmap(0, zip.len, PROT_READ, MAP_PRIVATE, fd, 0) }.map_err(Ok)?;
         }
         zip.directory = Directory::read(zip.data()).map_err(Err)?;
-        let names = zip.directory.entries.iter().enumerate();
-        zip.by_name = names.rev().map(|(i, e)| (e.name.clone(), i)).collect();
         Ok(zip)
     }
 
@@ -67,8 +56,9 @@ struct Held {
 }
 
 impl Held {
-    fn entry(&self) -> &Entry {
-        &self.zip.directory.entries[self.index]
+    fn entry(&self) -> Entry<'_> {
+        // The number was in the list when this was made, and the list does not change.
+        self.zip.directory.entry(self.zip.data(), self.index).unwrap_or_default()
     }
 }
 
@@ -95,24 +85,24 @@ pub(super) fn register(reg: &mut Registry) {
         },
     )
     .method("close", "(J)V", |_: &Env, zip: Open| zip.free())
-    .method("getTotal", "(J)I", |_: &Env, zip: Open| zip.directory.entries.len() as i32)
+    .method("getTotal", "(J)I", |_: &Env, zip: Open| zip.directory.len() as i32)
     // Files that start with an archive have the first entry at their start.
     .method("startsWithLOC", "(J)Z", |_: &Env, zip: Open| zip.data().starts_with(b"PK\x03\x04"))
-    .method("getCommentBytes", "(J)[B", |env: &Env, zip: Open| array(env, &zip.directory.comment))
+    .method("getCommentBytes", "(J)[B", |env: &Env, zip: Open| array(env, zip.directory.comment(zip.data())))
     .method("getFileDescriptor", "(J)I", |_: &Env, zip: Open| zip.fd)
     .method("getZipMessage", "(J)Ljava/lang/String;", |_: &Env, _: i64| Ref::NULL)
     .method("getEntry", "(J[BZ)J", |env: &Env, zip: Open, name: Ref, add_slash: bool| {
         let mut name: Vec<u8> = env.read_array::<i8>(name)?.into_iter().map(|b| b as u8).collect();
-        let mut found = zip.by_name.get(&name).copied();
+        let mut found = zip.directory.find(zip.data(), &name);
         if found.is_none() && add_slash && name.last() != Some(&b'/') {
             name.push(b'/');
-            found = zip.by_name.get(&name).copied();
+            found = zip.directory.find(zip.data(), &name);
         }
         Ok::<_, Thrown>(found.map_or(0, |index| Peer::new(env, Held { zip: (*zip).clone(), index }).raw()))
     })
     .method("getNextEntry", "(JI)J", |env: &Env, zip: Open, index: i32| {
         let index = index as usize;
-        if index >= zip.directory.entries.len() {
+        if index >= zip.directory.len() {
             return 0;
         }
         Peer::new(env, Held { zip: (*zip).clone(), index }).raw()
@@ -128,7 +118,7 @@ pub(super) fn register(reg: &mut Registry) {
     .method("getEntryFlag", "(J)I", |_: &Env, e: Peer<Held>| i32::from(e.entry().flags))
     .method("getEntryBytes", "(JI)[B", |env: &Env, e: Peer<Held>, what: i32| {
         let e = e.entry();
-        array(env, [&e.name, &e.extra, &e.comment].get(what as usize).map_or(&[], |b| &b[..]))
+        array(env, [e.name, e.extra, e.comment].get(what as usize).copied().unwrap_or_default())
     })
     .method(
         "read",
@@ -152,14 +142,10 @@ pub(super) fn register(reg: &mut Registry) {
         |env: &Env, this: Ref| {
             let raw: i64 = env.field(this, "jzfile")?;
             let Some(zip) = Open::from_raw(env, raw) else { return Ok(Ref::NULL) };
-            let is_meta = |e: &&Entry| e.name.get(..9).is_some_and(|n| n.eq_ignore_ascii_case(b"META-INF/"));
-            let names: Vec<String> = zip
-                .directory
-                .entries
-                .iter()
-                .filter(is_meta)
-                .map(|e| String::from_utf8_lossy(&e.name).into_owned())
-                .collect();
+            let is_meta =
+                |e: &Entry<'_>| e.name.get(..9).is_some_and(|n| n.eq_ignore_ascii_case(b"META-INF/"));
+            let meta = zip.directory.entries(zip.data()).filter(is_meta);
+            let names: Vec<String> = meta.map(|e| String::from_utf8_lossy(e.name).into_owned()).collect();
             if names.is_empty() { Ok(Ref::NULL) } else { env.new_string_array(&names) }
         },
     );

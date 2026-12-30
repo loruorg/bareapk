@@ -128,7 +128,7 @@ fn check_sample(zip: &Archive) {
     assert_eq!(zip.read_name("d").unwrap(), &b"with 64-bit sizes"[..]);
     assert!(zip.read_name("dir").unwrap_err().is_not_found());
     for entry in zip.entries() {
-        zip.read_checked(entry).unwrap();
+        zip.read_checked(&entry).unwrap();
     }
 }
 
@@ -193,7 +193,7 @@ fn damaged_data_gives_errors_only() {
 fn read_all(data: Vec<u8>) {
     if let Ok(zip) = Archive::new(data.into()) {
         for entry in zip.entries() {
-            let _ = zip.read_checked(entry);
+            let _ = zip.read_checked(&entry);
         }
     }
 }

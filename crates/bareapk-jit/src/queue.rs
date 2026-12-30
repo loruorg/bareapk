@@ -150,8 +150,7 @@ impl Work {
         }
         let work = self.clone();
         state.threads += 1;
-        let thread = std::thread::Builder::new().name("compiler".into()).stack_size(STACK);
-        if thread.spawn(move || work.run()).is_err() {
+        if bareapk_mem::spawn("compiler", STACK, move || work.run()).is_err() {
             state.threads -= 1;
         }
         // Without a thread, the interpreter runs all code.

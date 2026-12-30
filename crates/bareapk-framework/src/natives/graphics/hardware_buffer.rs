@@ -1,7 +1,5 @@
 //! `HardwareBuffer`: pixels that several programs and chips share on a phone. Here they are plain memory.
 
-use std::sync::Arc;
-
 use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::color::ColorSpace;
 use bareapk_gfx::raster::PixelFormat;
@@ -186,7 +184,7 @@ fn show(env: &Env, target: Peer<Target>, buffer: Ref, _space: i32) -> Result<i32
     let picture = env.blocking(|| {
         let shown = bitmap.converted(info)?;
         let pixels = shown.read().bytes()[..shown.byte_count()].to_vec();
-        Some(Arc::new(Picture { width: info.width, height: info.height, pixels }))
+        Some(Picture { width: info.width, height: info.height, pixels })
     });
     target.present(picture.ok_or_else(|| no_memory(env, info.width, info.height))?);
     Ok(0)
@@ -221,7 +219,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nGetFormat", "(J)I", |_: &Env, b: H| b.format)
         .method("nGetLayers", "(J)I", |_: &Env, b: H| b.layers)
         .method("nGetUsage", "(J)J", |_: &Env, b: H| b.usage)
-        .method("nGetId", "(J)J", |_: &Env, b: H| b.bitmap.address() as i64)
+        .method("nGetId", "(J)J", |_: &Env, b: H| b.bitmap.id() as i64)
         .method("nEstimateSize", "(J)J", |_: &Env, b: H| b.bitmap.allocation() as i64)
         .method("nWriteHardwareBufferToParcel", "(JLandroid/os/Parcel;)V", write_parcel)
         .method("nReadHardwareBufferFromParcel", "(Landroid/os/Parcel;)J", read_parcel);
