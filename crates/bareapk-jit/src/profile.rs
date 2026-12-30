@@ -50,7 +50,9 @@ pub fn read(env: &Env, loader: Ref, list: &str) -> Listed {
         let (name, descriptor) = text.split_at(text.find('(')?);
         env.vm().bytecode_of(class?, name, descriptor)
     };
-    let (mut class, mut method, mut seen) = (None, None, Feedback::new());
+    let mut class: Option<&'static Class> = None;
+    let mut method: Option<&'static Method> = None;
+    let mut seen = Feedback::new();
     let mut keep = |method: Option<&'static Method>, seen: &mut Feedback| {
         if let Some(m) = method {
             found.methods.push(m);
