@@ -61,7 +61,7 @@ impl Link {
         for (_, stream) in streams {
             stream.on_close();
         }
-        link.reverse.clear(link.shared.device.os());
+        link.reverse.clear(&link.shared.device.os());
         result
     }
 

@@ -130,6 +130,10 @@ helpers! {
         sys::clear_dead_stack();
     }
 
+    /// The count of the code is full, see [`feedback`](super::feedback). The argument is the position of the loop that counted,
+    /// or `u32::MAX`. The result is the address of better code for the rest of the activation, or zero. Does not throw.
+    COUNTED = |env, loop_at: u32| -> u64 { env.count_is_full(loop_at) }
+
     /// For a method that starts with its stack pointer below the guard: lets a collection run, or throws `StackOverflowError`.
     START = |env| -> () {
         if env.poll.load(Relaxed) != 0 {
@@ -215,6 +219,18 @@ helpers! {
             return 0;
         }
         done(env.instance_of(index, object)).into()
+    }
+
+    /// The same two for a class that is known. They never run Java code.
+    CAST = |env, class: u32, object: u32| -> u32 {
+        let (is, wanted) = (env.class_of_static(Ref::from_offset(object)), env.class_by_id(class));
+        if !is.is_subclass_of(wanted) {
+            let _ = env.throw_cast(is, wanted);
+        }
+        is.id
+    }
+    IS_INSTANCE = |env, class: u32, object: u32| -> u32 {
+        env.class_of_static(Ref::from_offset(object)).is_subclass_of(env.class_by_id(class)).into()
     }
 
     /// `new` for the type of an index.

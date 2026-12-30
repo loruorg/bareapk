@@ -50,6 +50,11 @@ pub(crate) fn states(vm: &Vm) -> Vec<(String, &'static str)> {
     vm.extension::<Slot>().0.get().map(|s| s.states()).unwrap_or_default()
 }
 
+/// The process that a phone would start after the present one has ended: that of the highest activity of another process.
+pub(crate) fn next_process(vm: &Vm) -> Option<crate::launch::Waiting> {
+    vm.extension::<Slot>().0.get()?.next_process()
+}
+
 struct ActivityManager {
     session: Arc<Session>,
     stack: Arc<Stack>,
@@ -70,8 +75,7 @@ impl ActivityManager {
     }
 
     fn fill_bind_data(&self, env: &Env, data: Ref) -> Result<(), Thrown> {
-        let app = &self.session.app;
-        let process = &app.manifest.application.process;
+        let process = &self.session.process;
         java::set_text(env, data, "processName", Some(process))?;
         env.set_field(data, "appInfo", info::application(env, &self.session, 0)?)?;
         // As the platform asks for them: with everything that the app may read about its providers.
@@ -251,7 +255,7 @@ impl ActivityManager {
         env.set_field(out, "pid", env.vm().os().getpid())?;
         env.set_field(out, "uid", env.vm().os().getuid() as i32)?;
         env.set_field(out, "importance", IMPORTANCE_FOREGROUND)?;
-        java::set_text(env, out, "processName", Some(&self.session.app.manifest.application.process))
+        java::set_text(env, out, "processName", Some(&self.session.process))
     }
 
     fn processes(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -311,9 +315,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isUserAMonkey", |_: &M, _: &Env| false)
         .method("getProcessesInErrorState", |_: &M, _: &Env| Ref::NULL)
         .method("getHistoricalProcessExitReasons", M::empty_slice)
-        .method("getServices", |m: &M, env: &Env| {
-            services(env).infos(env, &m.session.app.manifest.application.process)
-        })
+        .method("getServices", |m: &M, env: &Env| services(env).infos(env, &m.session.process))
         .method("broadcastIntentWithFeature", M::send_broadcast)
         .method("registerReceiverWithFeature", M::register_receiver)
         .method("unregisterReceiver", |_: &M, env: &Env, receiver: Ref| {

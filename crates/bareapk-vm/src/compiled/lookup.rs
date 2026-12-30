@@ -234,6 +234,11 @@ impl Env {
 }
 
 impl Class {
+    /// The number of the class, which is its offset in the memory of the runtime.
+    pub fn number(&self) -> u32 {
+        self.id
+    }
+
     /// True for classes of the platform, whose methods do what their documentation says.
     pub fn is_from_platform(&self) -> bool {
         self.loader().is_boot()
@@ -265,6 +270,11 @@ impl Method {
     /// The same without the mark that somebody has asked for code.
     pub fn times_noted(&self) -> u32 {
         self.heat() & !super::ASKED
+    }
+
+    /// Lets the interpreter count from the start again.
+    pub(super) fn forget_heat(&self) {
+        self.heat.store(0, Relaxed);
     }
 
     /// The offset of its machine code, if it has any.

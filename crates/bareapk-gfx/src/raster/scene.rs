@@ -128,6 +128,14 @@ impl Scene {
         }
     }
 
+    /// The part outside of which no step paints.
+    pub fn painted(&self) -> IRect {
+        self.items.iter().fold(IRect::EMPTY, |all, item| match item {
+            Item::Draw { bounds, .. } | Item::Pop { bounds, .. } => all.union(bounds),
+            Item::Push { .. } | Item::Aside(_) | Item::Back => all,
+        })
+    }
+
     /// Pixels that all steps together may touch, to decide how many threads are worth it.
     pub fn work(&self) -> u64 {
         self.items

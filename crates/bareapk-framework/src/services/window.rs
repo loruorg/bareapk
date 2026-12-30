@@ -76,6 +76,8 @@ struct Window {
     in_front: bool,
     requested_types: i32,
     has_surface: bool,
+    /// `IWindowId`, once the app has asked for it.
+    id: Option<Arc<Global>>,
 }
 
 /// What the parameters of a window say about its look.
@@ -201,6 +203,11 @@ fn place(
 }
 
 impl Windows {
+    /// The place of an `IWindow` above the lowest one. None for a window that is not on the screen.
+    pub fn place_of(&self, env: &Env, window: Ref) -> Option<usize> {
+        self.list.lock().iter().position(|w| w.object.get(env) == window)
+    }
+
     #[allow(clippy::too_many_arguments)] // The interface has them.
     fn add(
         &self,
@@ -252,6 +259,7 @@ impl Windows {
             in_front: false,
             requested_types,
             has_surface: false,
+            id: None,
         };
         let mut list = self.list.lock();
         if let Some(parent) = list.iter().find(|w| w.object.get(env) == token) {
@@ -491,45 +499,46 @@ impl Windows {
         self.changed(env);
     }
 
-    /// How high a window lies, if a person can see it: a window without transparent parts that fills the screen hides all
-    /// below it. `window` is its `IWindow`.
-    pub fn height(&self, env: &Env, window: Ref) -> Result<Option<usize>, Thrown> {
+    /// `IWindowId`, by which the app tells windows apart.
+    fn id_of(self: &Arc<Self>, env: &Env, window: Ref) -> Result<Ref, Thrown> {
+        if let Some(known) = self.with(env, window, |w| w.id.clone())? {
+            return Ok(known.get(env));
+        }
+        let token = env.global(env.new_object("android/os/Binder", "()V", ())?);
+        let (own, about) = (self.clone(), env.global(window));
+        let id = callback(env, "android/view/IWindowId", move |env, call| {
+            let is_focused =
+                || own.list.lock().iter().any(|w| w.focused && w.object.get(env) == about.get(env));
+            Ok(match &*call.method().name() {
+                "isFocused" => Value::Boolean(is_focused()),
+                "asBinder" => Value::Ref(token.get(env)),
+                other => {
+                    env.vm().note_missing(&format!("IWindowId.{other}"));
+                    Value::Void
+                }
+            })
+        })?;
+        let kept = Arc::new(env.global(id));
+        self.with(env, window, |w| w.id = Some(kept))?;
+        Ok(id)
+    }
+
+    /// If a person can see a window, which is an `IWindow`: a window without transparent parts that fills the screen hides
+    /// all below it.
+    pub fn is_seen(&self, env: &Env, window: Ref) -> Result<bool, Thrown> {
         let (width, height) = self.session.device.state().size();
         let list = self.list.lock();
-        let mut found = None;
-        for (at, w) in list.iter().enumerate().filter(|(_, w)| w.visible) {
+        let mut found = false;
+        for w in list.iter().filter(|w| w.visible) {
             let (left, top, right, bottom) = w.frame;
             let fills = left <= 0 && top <= 0 && right >= width && bottom >= height;
             if fills && OPAQUE.contains(&env.field::<i32>(w.params.get(env), "format")?) {
-                found = None;
+                found = false;
             }
-            if w.object.get(env) == window {
-                found = Some(at);
-            }
+            found |= w.object.get(env) == window;
         }
         Ok(found)
     }
-}
-
-/// `IWindowId`, by which views know if they are in the same window. Its binder is that of the window.
-fn window_id(_: &Arc<Windows>, env: &Env, window: Ref) -> Result<Ref, Thrown> {
-    if window.is_null() {
-        return Ok(Ref::NULL);
-    }
-    let own = env.global(window);
-    callback(env, "android/view/IWindowId", move |env, call| {
-        let own = own.get(env);
-        Ok(match call.method().name().as_ref() {
-            "asBinder" => Value::Ref(own),
-            "isFocused" => {
-                Value::Boolean(windows(env).list.lock().iter().any(|w| w.focused && w.object.get(env) == own))
-            }
-            _ => {
-                env.vm().note_missing(&call.method().full_name());
-                Value::zero(call.method().shorty()[0])
-            }
-        })
-    })
 }
 
 /// Lets `WindowLayout` of the platform compute where a window goes.
@@ -610,7 +619,7 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
             .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
                 w.show_bars(env, window, types)
             })
-            .method("getWindowId", window_id)
+            .method("getWindowId", |w: &W, env: &Env, window: Ref| w.id_of(env, window))
             .method("cancelDraw", |_: &W, _: &Env, _: Ref| false)
             .method("outOfMemory", |_: &W, _: &Env, _: Ref| false)
             .method("performHapticFeedback", |_: &W, _: &Env| false)
@@ -688,8 +697,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
         .method("isKeyguardSecure", |_: &M, _: &Env| false)
         .method("isInTouchMode", |_: &M, _: &Env| true)
-        // A finger is the only pointer, so the mode never changes.
+        // Only the system and tests of a device can change it.
         .method("setInTouchMode", |_: &M, _: &Env| {})
+        .method("setInTouchModeOnAllDisplays", |_: &M, _: &Env| {})
         .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
         .method("getImeDisplayId", |_: &M, _: &Env| 0)
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)

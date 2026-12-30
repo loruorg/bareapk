@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use bareapk_native::{Exit, Thread, user};
+use bareapk_native::{Argument, Exit, Thread, user};
 
 use super::{Answer, FAILED, Guest, Library};
 use crate::natives::os::looper::{GuestCall, GuestWatch, Looper, Work};
@@ -35,7 +35,7 @@ fn write_out(t: &Thread, fd: i32, events: i32, data: u64) {
         let _ = user::write(at, v);
     }
     if t.argument(3) != 0 {
-        let _ = user::write(t.argument(3), data);
+        let _ = t.write_address(t.argument(3), data);
     }
 }
 
@@ -111,12 +111,13 @@ fn prepare(g: &Guest, _: &mut Thread) -> Answer {
 struct Own {
     guest: Weak<Guest>,
     looper: Arc<Looper>,
+    name: u64,
 }
 
 impl Drop for Own {
     fn drop(&mut self) {
         if let Some(guest) = self.guest.upgrade() {
-            guest.loopers.release(Arc::as_ptr(&self.looper).cast::<()>() as u64);
+            guest.loopers.release(self.name);
         }
     }
 }
@@ -127,14 +128,14 @@ thread_local! {
 
 /// The name of the looper of the calling thread.
 fn name(g: &Guest, looper: Arc<Looper>) -> u64 {
-    let name = Arc::as_ptr(&looper).cast::<()>() as u64;
-    OWN.with_borrow_mut(|own| {
-        if !own.as_ref().is_some_and(|o| Arc::ptr_eq(&o.looper, &looper)) {
-            g.loopers.lend(looper.clone());
-            *own = Some(Own { guest: g.me.clone(), looper });
+    OWN.with_borrow_mut(|own| match own {
+        Some(own) if Arc::ptr_eq(&own.looper, &looper) => own.name,
+        _ => {
+            let name = g.loopers.lend(looper.clone());
+            *own = Some(Own { guest: g.me.clone(), looper, name });
+            name
         }
-    });
-    name
+    })
 }
 
 fn add(g: &Guest, t: &mut Thread) -> Answer {
@@ -164,20 +165,38 @@ fn instance(g: &Guest, _: &mut Thread) -> Answer {
     Ok(of_thread(g).map_or(0, |l| name(g, l)))
 }
 
-fn post_frame(g: &Guest, t: &mut Thread, delay_ms: u64, vsync: bool) -> Answer {
+/// What the function of a frame gets as its first argument.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    /// The time as a `long`.
+    Time,
+    /// The time as an `int64_t`.
+    LongTime,
+    /// The address of a record that the functions below read.
+    Record,
+}
+
+fn post_frame(g: &Guest, t: &mut Thread, delay_ms: u64, kind: Frame) -> Answer {
     let (Some(looper), Some(vm)) = (g.loopers.get(t.argument(0)), g.vm()) else { return Ok(0) };
-    let (function, data) = (t.argument(1), t.argument(2));
+    let (function, data) = (t.argument(1), t.argument(2).into());
+    let record = if kind == Frame::Record { t.lend(vec![0; RECORD]).ok() } else { None };
     clock::call_at_frame(&vm, delay_ms, looper, move |time, interval, frame| {
-        if !vsync {
-            return GuestCall { function, arguments: vec![time as u64, data], after: None };
-        }
-        // The functions below read this record.
-        let record = Box::new([time, interval, i64::from(frame)]);
-        let at = record.as_ptr() as u64;
-        GuestCall { function, arguments: vec![at, data], after: Some(Box::new(move || drop(record))) }
+        let first = match (&record, kind) {
+            (Some(record), _) => {
+                // The memory is there as long as the loan is.
+                let _ = user::write(record.address(), [time, interval, i64::from(frame)]);
+                Argument::Word(record.address())
+            }
+            (None, Frame::LongTime) => Argument::Long(time as u64),
+            (None, _) => Argument::Word(time as u64),
+        };
+        GuestCall { function, arguments: vec![first, data], after: Some(Box::new(move || drop(record))) }
     });
     Ok(0)
 }
+
+/// Bytes of a record: the time, the length of a frame and its number.
+const RECORD: usize = 24;
 
 fn record(t: &Thread) -> [i64; 3] {
     user::read(t.argument(0)).unwrap_or_default()
@@ -208,25 +227,29 @@ pub(super) fn register(library: Library) -> Library {
         ("ALooper_addFd", add),
         ("ALooper_removeFd", remove),
         ("AChoreographer_getInstance", instance),
-        ("AChoreographer_postFrameCallback", |g, t| post_frame(g, t, 0, false)),
-        ("AChoreographer_postFrameCallback64", |g, t| post_frame(g, t, 0, false)),
+        ("AChoreographer_postFrameCallback", |g, t| post_frame(g, t, 0, Frame::Time)),
+        ("AChoreographer_postFrameCallback64", |g, t| post_frame(g, t, 0, Frame::LongTime)),
         ("AChoreographer_postFrameCallbackDelayed", |g, t| {
             let delay = t.argument(3);
-            post_frame(g, t, delay, false)
+            post_frame(g, t, delay, Frame::Time)
         }),
         ("AChoreographer_postFrameCallbackDelayed64", |g, t| {
             let delay = t.argument(3) as u32;
-            post_frame(g, t, delay.into(), false)
+            post_frame(g, t, delay.into(), Frame::LongTime)
         }),
-        ("AChoreographer_postVsyncCallback", |g, t| post_frame(g, t, 0, true)),
+        ("AChoreographer_postVsyncCallback", |g, t| post_frame(g, t, 0, Frame::Record)),
         ("AChoreographer_registerRefreshRateCallback", |g, t| {
             // The rate never changes, and the first call tells it.
             let session = g.vm().and_then(|vm| crate::session::of(&vm));
             let rate = session.map_or(60.0, |s| s.device.state().display.refresh_rate);
             let period = (1e9 / f64::from(rate)) as u64;
-            let (function, data) = (t.argument(1), t.argument(2));
+            let (function, data) = (t.argument(1), t.argument(2).into());
             if let Some(looper) = g.loopers.get(t.argument(0)) {
-                looper.post_call(GuestCall { function, arguments: vec![period, data], after: None });
+                looper.post_call(GuestCall {
+                    function,
+                    arguments: vec![Argument::Long(period), data],
+                    after: None,
+                });
             }
             Ok(0)
         }),

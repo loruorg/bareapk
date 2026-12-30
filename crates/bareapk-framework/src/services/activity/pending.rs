@@ -56,6 +56,20 @@ pub(crate) fn senders(env: &Env) -> Arc<Senders> {
     env.vm().extension::<Slot>().0.get_or_init(Arc::default).clone()
 }
 
+/// How a pending intent is sent.
+pub(crate) struct Sending {
+    pub code: i32,
+    /// An intent that adds to the one of the maker.
+    pub extra: Ref,
+    pub mime: Option<String>,
+    /// `IIntentReceiver` that hears when it is done, or null.
+    pub finished: Ref,
+    /// Which flags of the intent change, and their values.
+    pub flags: (i32, i32),
+    /// Who gets the result of an activity.
+    pub options: StartOptions,
+}
+
 /// What a caller asks for in `getIntentSender`.
 pub(crate) struct Wanted {
     pub kind: i32,
@@ -163,11 +177,18 @@ impl Senders {
         mime: Option<String>,
         finished: Ref,
     ) -> Result<i32, Thrown> {
+        let options = StartOptions { request_code: -1, ..Default::default() };
+        self.send_for(env, object, Sending { code, extra, mime, finished, flags: (0, 0), options })
+    }
+
+    /// Sends one and gives the result of `startActivity`, if it starts an activity.
+    pub fn send_for(&self, env: &Env, object: Ref, sending: Sending) -> Result<i32, Thrown> {
+        let Sending { code, extra, mime, finished, flags: (mask, values), options } = sending;
         let Some(sender) = self.find(env, object) else { return Ok(CANCELED) };
         if sender.flags & ONE_SHOT != 0 {
             self.cancel(env, object);
         }
-        let mut last = Ref::NULL;
+        let (mut last, mut result) = (Ref::NULL, 0);
         for (n, intent) in sender.intents.iter().enumerate() {
             let text = "(Landroid/content/Intent;)V";
             let intent = env.new_object("android/content/Intent", text, (intent.get(env),))?;
@@ -176,9 +197,18 @@ impl Senders {
                 let text = "(Landroid/content/Intent;I)I";
                 env.call::<i32>(intent, "fillIn", text, (extra, sender.flags & 0xff))?;
             }
+            if is_last && mask != 0 && sender.flags & IMMUTABLE == 0 {
+                let flags = env.field::<i32>(intent, "mFlags")? & !mask | values & mask;
+                env.set_field(intent, "mFlags", flags)?;
+            }
             let own = sender.types.get(n).cloned().flatten();
             let mime = mime.clone().filter(|_| is_last).or(own);
-            self.send_one(env, &sender, intent, mime, code)?;
+            let options = if is_last {
+                options.clone()
+            } else {
+                StartOptions { request_code: -1, ..Default::default() }
+            };
+            result = self.send_one(env, &sender, intent, mime, code, options)?;
             last = intent;
         }
         if !finished.is_null() {
@@ -186,7 +216,7 @@ impl Senders {
             let arguments = (last, code, Ref::NULL, Ref::NULL, false, false, 0);
             env.call::<()>(finished, "performReceive", text, arguments)?;
         }
-        Ok(0)
+        Ok(result)
     }
 
     fn send_one(
@@ -196,21 +226,19 @@ impl Senders {
         intent: Ref,
         mime: Option<String>,
         code: i32,
-    ) -> Result<(), Thrown> {
+        options: StartOptions,
+    ) -> Result<i32, Thrown> {
         match sender.kind {
             BROADCAST => {
                 let outcome = Outcome { code, ..Outcome::default() };
                 broadcasts(env).send(env, intent, Options { mime, outcome, ..Options::default() })?;
             }
             ACTIVITY => {
-                let text = "(I)Landroid/content/Intent;";
-                env.call::<Ref>(intent, "addFlags", text, (NEW_TASK,))?;
-                super::tasks::open(
-                    env,
-                    intent,
-                    mime,
-                    StartOptions { request_code: -1, ..Default::default() },
-                )?;
+                if options.result_to.is_null() {
+                    let text = "(I)Landroid/content/Intent;";
+                    env.call::<Ref>(intent, "addFlags", text, (NEW_TASK,))?;
+                }
+                return super::tasks::open(env, intent, mime, options);
             }
             ACTIVITY_RESULT => {
                 let stack = super::stack(env);
@@ -228,7 +256,7 @@ impl Senders {
             }
             _ => {}
         }
-        Ok(())
+        Ok(0)
     }
 
     /// The kind of a sender, or 0.
