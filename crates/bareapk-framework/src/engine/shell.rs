@@ -64,7 +64,8 @@ pub(super) fn run_command(shell: &Shell, command: &str) -> (i32, String) {
 pub(crate) fn of_app(vm: &Arc<Vm>) -> Option<Shell> {
     let session = crate::session::of(vm)?;
     let user = User::app(vm.os().getuid());
-    let runtime = Runtime { session, vm: vm.clone(), fingers: Arc::default(), frozen: Arc::default() };
+    let vm = vm.clone();
+    let runtime = Runtime { session, vm, keeper: None, fingers: Arc::default(), frozen: Arc::default() };
     Some(Shell::new(Arc::new(runtime), user))
 }
 

@@ -46,7 +46,7 @@ const PAUSED: &str = "the app is paused. Send `resume` first";
 pub struct Runtime {
     session: Arc<Session>,
     vm: Arc<Vm>,
-    /// None on processors that the compiler does not know.
+    /// None on processors that the compiler does not know, and in copies that only run commands.
     keeper: Option<bareapk_jit::Keeper>,
     fingers: Arc<input::Fingers>,
     /// Holds the threads of the app while it is paused.
