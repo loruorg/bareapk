@@ -375,7 +375,7 @@ pub(crate) fn finish(env: &Env, mut draft: Draft, methods: Vec<Method>) -> Resul
     if !(draft.loader.is_boot() && matches!(draft.descriptor, b"Ljava/lang/String;" | b"Ljava/lang/Class;")) {
         draft.object_size = draft.fields_end.next_multiple_of(8);
     }
-    let methods: &'static [Method] = vm.keep_all(methods);
+    let methods: &'static [Method] = vm.space().keep_counted(methods);
     for m in methods {
         // SAFETY: nobody else has seen the methods yet, and `id` is only written here.
         unsafe { (&raw const m.id).cast_mut().write(vm.space().offset_of(m)) };

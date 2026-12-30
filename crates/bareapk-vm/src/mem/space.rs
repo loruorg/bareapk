@@ -53,6 +53,8 @@ const RESERVED: usize = 1 << 32;
 /// Class data becomes usable in such steps, so that the counters for one fill whole pages.
 const META_STEP: u32 = 1 << 20;
 const _: () = assert!((META_STEP / METHOD_SIZE * 4).is_multiple_of(sys::PAGE as u32));
+/// Bytes of the number in front of the methods of a class.
+pub const COUNT_SIZE: usize = 8;
 /// Room behind the range for the last field of the last object.
 const GUARD: usize = sys::PAGE;
 
@@ -306,6 +308,23 @@ impl Space {
         let p = self.alloc_meta(size_of::<T>() * values.len()).cast::<T>();
         // SAFETY: the memory is new, aligned to 8 and large enough. The values have nothing to drop.
         unsafe {
+            std::ptr::copy_nonoverlapping(values.as_ptr(), p, values.len());
+            std::slice::from_raw_parts(p, values.len())
+        }
+    }
+
+    /// The same with the number of the values in the first of the eight bytes in front of them. Some apps read the methods of
+    /// a class in this form.
+    pub fn keep_counted<T: Send + Sync + 'static>(&self, values: Vec<T>) -> &'static [T] {
+        if values.is_empty() {
+            return &[];
+        }
+        const { assert!(align_of::<T>() <= 8 && !std::mem::needs_drop::<T>()) };
+        let count = self.alloc_meta(COUNT_SIZE + size_of::<T>() * values.len());
+        // SAFETY: the memory is new, aligned to 8 and large enough. The values have nothing to drop.
+        unsafe {
+            count.cast::<u32>().write(values.len() as u32);
+            let p = count.add(COUNT_SIZE).cast::<T>();
             std::ptr::copy_nonoverlapping(values.as_ptr(), p, values.len());
             std::slice::from_raw_parts(p, values.len())
         }

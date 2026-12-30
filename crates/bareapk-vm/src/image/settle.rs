@@ -7,6 +7,7 @@ use bareapk_dex::{IndexKind, Insn, Payload};
 
 use crate::class::resolve::Call;
 use crate::class::{Class, Kind, Method, mflag};
+use crate::object::Ref;
 use crate::{Env, Thrown};
 
 impl Env {
@@ -30,6 +31,24 @@ impl Env {
             for m in class.methods().iter().filter(|m| m.kind() == Kind::Bytecode as u8) {
                 self.settle_code(class, m);
             }
+        }
+    }
+
+    /// Asks for what objects remember after the first question: the names of classes and the hashes of strings. Else the first
+    /// question in a session would write to a page of the image.
+    pub(crate) fn settle_objects(&self) {
+        let classes = self.vm().classes().clone();
+        for class in &classes {
+            self.forget(self.call::<Ref>(class.object(), "getName", "()Ljava/lang/String;", ()));
+        }
+        let mut strings = Vec::new();
+        self.vm().heap().each_object(|o| {
+            if self.vm().class_at(o).is_string() {
+                strings.push(o);
+            }
+        });
+        for s in strings {
+            self.string_hash(Ref::from_offset(s));
         }
     }
 

@@ -384,6 +384,7 @@ fn write(
     let memory = |e| MakeError::Start(StartError::Memory(e));
     env.settle_classes();
     let code = code.map(|make| add_code(env, &key::code_in(folder, key), key, make)).transpose()?.flatten();
+    env.settle_objects();
     let maker = vm.maker.as_ref().expect("this runtime makes an image");
     let (journal, proxies) = (&maker.journal, maker.proxies());
     let named = env.ref_vec();
