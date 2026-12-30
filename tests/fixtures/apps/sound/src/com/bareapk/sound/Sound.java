@@ -26,6 +26,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Surface;
 import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -171,11 +172,12 @@ public class Sound extends Activity {
         r.setVideoSize(64, 48);
         r.setOutputFile(f.getPath());
         r.prepare();
+        Surface surface = r.getSurface();
         r.start();
         for (int n = 0; n < 6; n++) {
-            Canvas canvas = r.getSurface().lockCanvas(null);
+            Canvas canvas = surface.lockCanvas(null);
             canvas.drawColor(Color.BLUE);
-            r.getSurface().unlockCanvasAndPost(canvas);
+            surface.unlockCanvasAndPost(canvas);
             Thread.sleep(60);
             if (n == 2) {
                 r.pause();
