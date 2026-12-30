@@ -242,6 +242,21 @@ impl Windows {
         Ok(result)
     }
 
+    /// The window has computed its place by itself, and only tells about its new look.
+    fn relayout_later(&self, env: &Env, window: Ref, params: Ref, visibility: i32) -> Result<(), Thrown> {
+        let look: Option<(i32, f32)> = if params.is_null() {
+            None
+        } else {
+            Some((env.field(params, "flags")?, env.field(params, "dimAmount")?))
+        };
+        self.with(env, window, |w| {
+            (w.flags, w.dim) = look.unwrap_or((w.flags, w.dim));
+            w.visible = visibility == VISIBLE;
+        })?;
+        self.changed(env);
+        Ok(())
+    }
+
     /// The screen and the focus follow each change of the list.
     fn changed(&self, env: &Env) {
         self.update_focus();
@@ -366,6 +381,12 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
                  m: Ref,
                  n: Ref| { w.relayout(env, a, b, c, d, e, f, g, h, i, j, k, l, m, n) },
             )
+            .method(
+                "relayoutAsync",
+                |w: &W, env: &Env, window: Ref, params: Ref, _: i32, _: i32, visibility: i32| {
+                    w.relayout_later(env, window, params, visibility)
+                },
+            )
             .method("remove", |w: &W, env: &Env, window: Ref| w.remove(env, window))
             .method("finishDrawing", |_: &W, env: &Env, _window: Ref, transaction: Ref| {
                 // Changes that the window wanted to come together with its picture.
@@ -445,6 +466,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerProposedRotationListener", |m: &M, _: &Env| m.state().rotation())
         .method("attachWindowContextToDisplayArea", M::configuration)
         .method("attachToDisplayContent", M::configuration)
+        .method("useBLAST", |_: &M, _: &Env| true)
         .method("hasNavigationBar", |_: &M, _: &Env| true)
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
         .method("isKeyguardSecure", |_: &M, _: &Env| false)

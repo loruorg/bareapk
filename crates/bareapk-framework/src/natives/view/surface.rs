@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use bareapk_gfx::bitmap::Bitmap;
-use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown};
+use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
 use super::super::os::parcel;
@@ -62,7 +62,11 @@ type Change = Box<dyn FnOnce() + Send + Sync>;
 
 /// The Rust side of a `SurfaceControl.Transaction`.
 #[derive(Default)]
-struct Transaction(Mutex<Vec<Change>>);
+struct Transaction {
+    changes: Mutex<Vec<Change>>,
+    /// `TransactionCommittedListener` objects that hear when it is done.
+    listeners: Mutex<Vec<Global>>,
+}
 
 #[derive(Default)]
 struct Numbers(std::sync::atomic::AtomicI32);
@@ -164,13 +168,29 @@ fn write_control(env: &Env, control: Peer<Control>, parcel: Ref) -> Result<(), T
 impl Transaction {
     fn change(&self, control: &Control, change: impl FnOnce(&mut LayerState) + Send + Sync + 'static) {
         let layer = control.0.clone();
-        self.0.lock().push(Box::new(move || change(&mut layer.state.lock())));
+        self.changes.lock().push(Box::new(move || change(&mut layer.state.lock())));
     }
 
-    fn apply(&self) {
-        let changes = std::mem::take(&mut *self.0.lock());
+    fn apply(&self, env: &Env) -> Result<(), Thrown> {
+        let changes = std::mem::take(&mut *self.changes.lock());
         changes.into_iter().for_each(|change| change());
+        let listeners = std::mem::take(&mut *self.listeners.lock());
+        listeners.iter().try_for_each(|l| env.call(l.get(env), "onTransactionCommitted", "()V", ()))
     }
+
+    fn take_from(&self, other: &Self) {
+        let changes = std::mem::take(&mut *other.changes.lock());
+        self.changes.lock().extend(changes);
+        let listeners = std::mem::take(&mut *other.listeners.lock());
+        self.listeners.lock().extend(listeners);
+    }
+}
+
+fn write_transaction(env: &Env, from: Peer<Transaction>, parcel: Ref) -> Result<(), Thrown> {
+    let kept = Peer::new(env, Transaction::default());
+    kept.take_from(&from);
+    parcel::of_object(env, parcel)?.write_i64(kept.raw());
+    Ok(())
 }
 
 type T = Peer<Transaction>;
@@ -201,12 +221,21 @@ fn register_control(reg: &mut Registry) {
         })
         .method("nativeCreateTransaction", "()J", |env: &Env| Peer::new(env, Transaction::default()))
         .method("nativeGetNativeTransactionFinalizer", "()J", |env: &Env| Peer::<Transaction>::finalizer(env))
-        .method("nativeApplyTransaction", "(JZ)V", |_: &Env, t: T, _: bool| t.apply())
-        .method("nativeClearTransaction", "(J)V", |_: &Env, t: T| t.0.lock().clear())
-        .method("nativeMergeTransaction", "(JJ)V", |_: &Env, t: T, other: T| {
-            let more = std::mem::take(&mut *other.0.lock());
-            t.0.lock().extend(more);
+        .method("nativeApplyTransaction", "(JZ)V", |env: &Env, t: T, _: bool| t.apply(env))
+        .method("nativeClearTransaction", "(J)V", |_: &Env, t: T| {
+            t.changes.lock().clear();
+            t.listeners.lock().clear();
         })
+        .method("nativeMergeTransaction", "(JJ)V", |_: &Env, t: T, other: T| t.take_from(&other))
+        .method("nativeWriteTransactionToParcel", "(JLandroid/os/Parcel;)V", write_transaction)
+        .method("nativeReadTransactionFromParcel", "(Landroid/os/Parcel;)J", |env: &Env, parcel: Ref| {
+            Ok::<i64, Thrown>(parcel::of_object(env, parcel)?.read_i64())
+        })
+        .method(
+            "nativeAddTransactionCommittedListener",
+            "(JLandroid/view/SurfaceControl$TransactionCommittedListener;)V",
+            |env: &Env, t: T, listener: Ref| t.listeners.lock().push(env.global(listener)),
+        )
         .method("nativeGetTransactionId", "(J)J", |_: &Env, t: T| t.raw())
         .method("nativeSetLayer", "(JJI)V", |_: &Env, t: T, c: C, z: i32| t.change(&c, move |s| s.z = z))
         .method("nativeSetPosition", "(JJFF)V", |_: &Env, t: T, c: C, x: f32, y: f32| {
@@ -235,7 +264,7 @@ fn register_control(reg: &mut Registry) {
         )
         .method("nativeReparent", "(JJJ)V", |_: &Env, t: T, c: C, parent: Option<C>| {
             let (layer, parent) = (c.0.clone(), parent.map(|p| p.0.clone()));
-            t.0.lock().push(Box::new(move || *layer.parent.lock() = parent));
+            t.changes.lock().push(Box::new(move || *layer.parent.lock() = parent));
         });
     // Effects of a compositor that the screen of a session does not have, and tools for tests of the platform.
     nothing(
@@ -280,6 +309,13 @@ fn register_control(reg: &mut Registry) {
             ("nativeRemoveJankDataListener", "(J)V"),
             ("nativeSurfaceFlushJankData", "(J)V"),
             ("nativeUnsetBuffer", "(JJ)V"),
+            ("nativeSetTransformHint", "(JI)V"),
+            ("nativeSanitize", "(JII)V"),
+            ("nativeSetColorTransform", "(JJ[F[F)V"),
+            ("nativeAddWindowInfosReportedListener", "(JLjava/lang/Runnable;)V"),
+            ("nativeGetOverlaySupport", "()Landroid/hardware/OverlayProperties;"),
+            ("nativeGetGPUContextPriority", "()I"),
+            ("nativeGetProtectedContentSupport", "()Z"),
         ],
     );
 }
@@ -367,7 +403,7 @@ fn register_queue(reg: &mut Registry) {
             "(JLjava/util/function/Consumer;Z)Z",
             |_: &Env, _: Q, _: Ref, _: bool| false,
         )
-        .method("nativeMergeWithNextTransaction", "(JJJ)V", |_: &Env, _: Q, t: T, _: i64| t.apply())
+        .method("nativeMergeWithNextTransaction", "(JJJ)V", |env: &Env, _: Q, t: T, _: i64| t.apply(env))
         .method(
             "nativeGatherPendingTransactions",
             "(JJ)Landroid/view/SurfaceControl$Transaction;",

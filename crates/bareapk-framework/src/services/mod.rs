@@ -4,6 +4,7 @@
 //! nothing, and each call is counted as missing.
 
 pub(crate) mod activity;
+mod alarm;
 mod assist;
 pub(crate) mod clipboard;
 mod display;
@@ -71,9 +72,24 @@ fn make(env: &Env, entry: &Entry) -> Result<Ref, Thrown> {
     let context = Context { session: &session, class: &class, interface: entry.interface };
     let made = match entry.make {
         Some(make) => make(env, &context)?,
-        None => Service::new(&class, "android/os/Binder", &[entry.interface], ()).build(env)?,
+        None => {
+            quiet(entry.name, Service::new(&class, "android/os/Binder", &[entry.interface], ())).build(env)?
+        }
     };
     publish(env, made, entry.interface)
+}
+
+/// Reports to services that have nothing to do with them on this device. All other calls of a service without Rust code are
+/// counted as missing.
+fn quiet(name: &str, service: Service<()>) -> Service<()> {
+    fn no(_: &(), _: &Env) {}
+    match name {
+        "voiceinteraction" => service.method("notifyActivityEventChanged", no),
+        "network_management" => service.method("setUidCleartextNetworkPolicy", no),
+        "content_capture" => service.method("registerContentCaptureOptionsCallback", no),
+        "game" => service.method("isAngleEnabled", |_: &(), _: &Env| false),
+        _ => service,
+    }
 }
 
 /// The names of all services.

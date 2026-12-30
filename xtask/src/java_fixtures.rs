@@ -9,20 +9,22 @@ use std::process::{Command, Output};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 /// Options for the JVM, so that both sides have the same surroundings.
 const JVM_OPTIONS: [&str; 5] =
     ["-Duser.language=en", "-Duser.country=US", "-Duser.timezone=UTC", "-Dfile.encoding=UTF-8", "-Xss2m"];
 
-struct Tools {
-    java: PathBuf,
-    d8: PathBuf,
-    platform: PathBuf,
+pub(crate) struct Tools {
+    pub java: PathBuf,
+    /// The newest `build-tools`.
+    pub android: PathBuf,
+    pub d8: PathBuf,
+    pub platform: PathBuf,
 }
 
 impl Tools {
-    fn find() -> Result<Tools> {
+    pub fn find() -> Result<Tools> {
         let folder = |name: &str, what: &str| {
             std::env::var_os(name)
                 .map(PathBuf::from)
@@ -37,11 +39,12 @@ impl Tools {
             java: folder("JAVA_HOME", "a JDK")?.join("bin"),
             d8: tools.join("lib/d8.jar"),
             platform: sdk.join("platforms/android-34/android.jar"),
+            android: tools,
         })
     }
 }
 
-fn execute(command: &mut Command) -> Result<Output> {
+pub(crate) fn execute(command: &mut Command) -> Result<Output> {
     let out = command.output().map_err(|e| format!("cannot run {}: {e}", command.get_program().display()))?;
     if !out.status.success() {
         let text = String::from_utf8_lossy(&out.stderr);
@@ -92,7 +95,7 @@ fn build(names: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn class_files(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
+pub(crate) fn class_files(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for e in std::fs::read_dir(folder)? {
         let path = e?.path();
         if path.is_dir() {

@@ -30,7 +30,8 @@ pub(crate) fn code(env: &Env, method: &Method) -> Option<NativeCode> {
         return Some(NativeCode::raw(|env, _, _| Ok(Peer::new(env, Recorded).raw() as u64)));
     }
     if !name.starts_with("nDraw") {
-        return Some(NativeCode::raw(|_, _, _| Ok(0)));
+        let answer = plain_answer(&name, shorty[0]);
+        return Some(NativeCode::raw(move |_, _, _| Ok(answer)));
     }
     let class = class.rsplit('.').next().unwrap_or_default().to_owned();
     Some(NativeCode::raw(move |env, _, words| {
@@ -41,6 +42,19 @@ pub(crate) fn code(env: &Env, method: &Method) -> Option<NativeCode> {
         session(env).log.write(env.vm().os().gettid() as u32, LogLevel::Debug, "Drawing".into(), text);
         Ok(0)
     }))
+}
+
+/// What an object that nobody has changed says: it is whole and in its place.
+fn plain_answer(name: &str, kind: u8) -> u64 {
+    let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    match kind {
+        b'F' if has(&["Scale", "Alpha"]) => 1.0f32.to_bits().into(),
+        // States of a canvas count from 1.
+        b'I' if has(&["Save"]) => 1,
+        // Changes are said to change something, and properties to be there.
+        b'Z' if has(&["Set", "Get", "Identity"]) => 1,
+        _ => 0,
+    }
 }
 
 fn show(words: &mut Words, kind: u8) -> String {

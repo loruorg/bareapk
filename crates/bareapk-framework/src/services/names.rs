@@ -15,7 +15,7 @@ pub(super) const TABLE: &[Entry] = &[
     plain("account", "android/accounts/IAccountManager"),
     made("activity", "android/app/IActivityManager", super::activity::make),
     made("activity_task", "android/app/IActivityTaskManager", super::activity::tasks::make),
-    plain("alarm", "android/app/IAlarmManager"),
+    made("alarm", "android/app/IAlarmManager", super::alarm::make),
     plain("app_hibernation", "android/apphibernation/IAppHibernationService"),
     plain("app_prediction", "android/app/prediction/IPredictionManager"),
     made("appops", "com/android/internal/app/IAppOpsService", super::policy::app_ops),

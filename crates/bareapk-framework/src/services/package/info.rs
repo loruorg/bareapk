@@ -282,6 +282,13 @@ pub(crate) fn affinity(package: &str, a: &Attributes, default: &str) -> Option<S
     }
 }
 
+/// The `ComponentName` of a `ComponentInfo`.
+pub(crate) fn name_of(env: &Env, info: Ref) -> Result<Ref, Thrown> {
+    let (package, class): (Ref, Ref) = (env.field(info, "packageName")?, env.field(info, "name")?);
+    let text = "(Ljava/lang/String;Ljava/lang/String;)V";
+    env.new_object("android/content/ComponentName", text, (package, class))
+}
+
 /// `ActivityInfo` for activities and receivers, `ServiceInfo` or `ProviderInfo`.
 pub(crate) fn component(env: &Env, session: &Session, c: &Component, flags: i64) -> Result<Ref, Thrown> {
     let m = &session.app.manifest;

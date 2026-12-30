@@ -1,0 +1,369 @@
+//! Services of the app: started ones, bound ones, and those that are both.
+
+use std::sync::{Arc, OnceLock};
+
+use bareapk_vm::{Env, Global, Ref, Thrown};
+use parking_lot::Mutex;
+
+use super::stack::Stack;
+use crate::java;
+use crate::services::package::info;
+
+/// `Context.BIND_AUTO_CREATE`.
+const BIND_AUTO_CREATE: i64 = 1;
+const STATE_TOP: i32 = 2;
+
+struct Connection {
+    /// `IServiceConnection`.
+    object: Arc<Global>,
+    flags: i64,
+}
+
+/// All connections with equal intents. They share what `onBind` gave.
+struct Binding {
+    intent: Arc<Global>,
+    connections: Vec<Connection>,
+    asked: bool,
+    /// `onBind` or `onRebind` was called, and `onUnbind` was not called after it.
+    bound: bool,
+    /// The answer of `onBind`, which can be a null reference.
+    binder: Option<Arc<Global>>,
+    /// `onUnbind` wants to hear of the next connection through `onRebind`.
+    rebind: bool,
+}
+
+struct Running {
+    class: String,
+    token: Arc<Global>,
+    /// `ComponentName`.
+    name: Arc<Global>,
+    started: bool,
+    last_start: i32,
+    foreground: bool,
+    bindings: Vec<Binding>,
+}
+
+impl Running {
+    /// If a connection keeps the service alive.
+    fn is_held(&self) -> bool {
+        self.bindings.iter().flat_map(|b| &b.connections).any(|c| c.flags & BIND_AUTO_CREATE != 0)
+    }
+}
+
+pub(crate) struct Services {
+    stack: Arc<Stack>,
+    list: Mutex<Vec<Running>>,
+}
+
+#[derive(Default)]
+struct Slot(OnceLock<Arc<Services>>);
+
+pub(crate) fn services(env: &Env) -> Arc<Services> {
+    let make = || Arc::new(Services { stack: super::stack(env), list: Mutex::default() });
+    env.vm().extension::<Slot>().0.get_or_init(make).clone()
+}
+
+impl Services {
+    /// `ServiceInfo` for an intent, or null.
+    fn resolve(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Ref, Thrown> {
+        let packages = crate::services::find(env, "package")?;
+        let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
+        let mime = java::text(env, mime)?;
+        let found: Ref =
+            env.call(packages, "resolveService", text, (intent, mime, info::get::META_DATA, 0))?;
+        if found.is_null() { Ok(Ref::NULL) } else { env.field(found, "serviceInfo") }
+    }
+
+    fn with<R>(&self, class: &str, run: impl FnOnce(&mut Running) -> R) -> Option<R> {
+        self.list.lock().iter_mut().find(|s| s.class == class).map(run)
+    }
+
+    fn class_of_token(&self, env: &Env, token: Ref) -> Option<String> {
+        self.list.lock().iter().find(|s| s.token.get(env) == token).map(|s| s.class.clone())
+    }
+
+    /// Makes the service unless it is there. Gives its class and its `ComponentName`.
+    fn create(&self, env: &Env, info: Ref) -> Result<(String, Ref), Thrown> {
+        let class = java::text_field(env, info, "name")?.unwrap_or_default();
+        if let Some(name) = self.with(&class, |s| s.name.clone()) {
+            return Ok((class, name.get(env)));
+        }
+        let token = env.new_object("android/os/Binder", "()V", ())?;
+        let name = info::name_of(env, info)?;
+        self.list.lock().push(Running {
+            class: class.clone(),
+            token: Arc::new(env.global(token)),
+            name: Arc::new(env.global(name)),
+            started: false,
+            last_start: 0,
+            foreground: false,
+            bindings: Vec::new(),
+        });
+        let compat = "android/content/res/CompatibilityInfo";
+        let compat = env.static_field::<Ref>(compat, "DEFAULT_COMPATIBILITY_INFO")?;
+        let text =
+            "(Landroid/os/IBinder;Landroid/content/pm/ServiceInfo;Landroid/content/res/CompatibilityInfo;I)V";
+        let thread = self.stack.thread(env);
+        env.call::<()>(thread, "scheduleCreateService", text, (token, info, compat, STATE_TOP))?;
+        Ok((class, name))
+    }
+
+    /// `startService`: gives the name of the service, or null if the app has none for the intent.
+    pub fn start(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Ref, Thrown> {
+        let info = self.resolve(env, intent, mime)?;
+        if info.is_null() {
+            return Ok(Ref::NULL);
+        }
+        let (class, name) = self.create(env, info)?;
+        let step = self.with(&class, |s| {
+            s.started = true;
+            s.last_start += 1;
+            (s.token.clone(), s.last_start)
+        });
+        let Some((token, number)) = step else { return Ok(Ref::NULL) };
+        let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
+        let start = "(ZIILandroid/content/Intent;)V";
+        let start = env.new_object("android/app/ServiceStartArgs", start, (false, number, 0, copy))?;
+        let starts = java::list(env, [start], Ok)?;
+        let starts = java::slice(env, starts)?;
+        let text = "(Landroid/os/IBinder;Landroid/content/pm/ParceledListSlice;)V";
+        let thread = self.stack.thread(env);
+        env.call::<()>(thread, "scheduleServiceArgs", text, (token.get(env), starts))?;
+        self.bind_waiting(env, &class)?;
+        Ok(name)
+    }
+
+    /// `stopService`: 1 if the service ran.
+    pub fn stop(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<i32, Thrown> {
+        let info = self.resolve(env, intent, mime)?;
+        if info.is_null() {
+            return Ok(0);
+        }
+        let class = java::text_field(env, info, "name")?.unwrap_or_default();
+        let known = self.with(&class, |s| s.started = false).is_some();
+        self.end_if_unused(env, &class)?;
+        Ok(known.into())
+    }
+
+    /// `stopSelf`. With a number, only if no later start came.
+    pub fn stop_self(&self, env: &Env, token: Ref, number: i32) -> Result<bool, Thrown> {
+        let Some(class) = self.class_of_token(env, token) else { return Ok(false) };
+        let stops = self.with(&class, |s| {
+            let last = number < 0 || number == s.last_start;
+            s.started &= !last;
+            last
+        });
+        self.end_if_unused(env, &class)?;
+        Ok(stops == Some(true))
+    }
+
+    fn end_if_unused(&self, env: &Env, class: &str) -> Result<(), Thrown> {
+        let gone = {
+            let mut list = self.list.lock();
+            let at = list.iter().position(|s| s.class == class && !s.started && !s.is_held());
+            at.map(|at| list.remove(at))
+        };
+        let Some(gone) = gone else { return Ok(()) };
+        let thread = self.stack.thread(env);
+        for binding in gone.bindings.iter().filter(|b| b.bound) {
+            let text = "(Landroid/os/IBinder;Landroid/content/Intent;)V";
+            let arguments = (gone.token.get(env), binding.intent.get(env));
+            env.call::<()>(thread, "scheduleUnbindService", text, arguments)?;
+            for connection in &binding.connections {
+                self.tell(env, &connection.object, &gone.name, None, true)?;
+            }
+        }
+        env.call(thread, "scheduleStopService", "(Landroid/os/IBinder;)V", (gone.token.get(env),))
+    }
+
+    fn tell(
+        &self,
+        env: &Env,
+        connection: &Global,
+        name: &Global,
+        binder: Option<&Global>,
+        dead: bool,
+    ) -> Result<(), Thrown> {
+        let binder = binder.map_or(Ref::NULL, |b| b.get(env));
+        let text = "(Landroid/content/ComponentName;Landroid/os/IBinder;Z)V";
+        env.call(connection.get(env), "connected", text, (name.get(env), binder, dead))
+    }
+
+    /// The position of the binding with an equal intent.
+    fn binding(&self, env: &Env, class: &str, intent: Ref) -> Result<Option<usize>, Thrown> {
+        let known: Vec<_> =
+            self.with(class, |s| s.bindings.iter().map(|b| b.intent.clone()).collect()).unwrap_or_default();
+        for (at, other) in known.iter().enumerate() {
+            let text = "(Landroid/content/Intent;)Z";
+            if env.call(other.get(env), "filterEquals", text, (intent,))? {
+                return Ok(Some(at));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `bindService`: 0 if the app has no such service.
+    pub fn bind(
+        &self,
+        env: &Env,
+        intent: Ref,
+        mime: Option<&str>,
+        connection: Ref,
+        flags: i64,
+    ) -> Result<i32, Thrown> {
+        let info = self.resolve(env, intent, mime)?;
+        if info.is_null() {
+            return Ok(0);
+        }
+        let class = java::text_field(env, info, "name")?.unwrap_or_default();
+        if flags & BIND_AUTO_CREATE != 0 {
+            self.create(env, info)?;
+        } else if self.with(&class, |_| ()).is_none() {
+            // The service is not made for this connection, and the caller is told that all is well.
+            return Ok(1);
+        }
+        let at = self.binding(env, &class, intent)?;
+        let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
+        let (copy, object) = (Arc::new(env.global(copy)), Arc::new(env.global(connection)));
+        let ready = self.with(&class, |s| {
+            let at = at.unwrap_or_else(|| {
+                s.bindings.push(Binding {
+                    intent: copy,
+                    connections: Vec::new(),
+                    asked: false,
+                    bound: false,
+                    binder: None,
+                    rebind: false,
+                });
+                s.bindings.len() - 1
+            });
+            let binding = &mut s.bindings[at];
+            binding.connections.push(Connection { object: object.clone(), flags });
+            let again = binding.rebind && binding.connections.len() == 1;
+            binding.bound |= again;
+            binding.rebind = false;
+            (binding.binder.clone(), s.name.clone(), again.then(|| (s.token.clone(), binding.intent.clone())))
+        });
+        if let Some((binder, name, again)) = ready {
+            if let Some(binder) = binder {
+                self.tell(env, &object, &name, Some(&binder), false)?;
+            }
+            if let Some((token, intent)) = again {
+                self.ask(env, &token, &intent, true)?;
+            }
+        }
+        self.bind_waiting(env, &class)?;
+        Ok(1)
+    }
+
+    fn ask(&self, env: &Env, token: &Global, intent: &Global, rebind: bool) -> Result<(), Thrown> {
+        let text = "(Landroid/os/IBinder;Landroid/content/Intent;ZIJ)V";
+        let arguments = (token.get(env), intent.get(env), rebind, STATE_TOP, 0i64);
+        env.call(self.stack.thread(env), "scheduleBindService", text, arguments)
+    }
+
+    /// Calls `onBind` for bindings that did not have it yet.
+    fn bind_waiting(&self, env: &Env, class: &str) -> Result<(), Thrown> {
+        let waiting = self.with(class, |s| {
+            let token = s.token.clone();
+            let new = s.bindings.iter_mut().filter(|b| !b.asked && !b.connections.is_empty());
+            new.map(|b| {
+                (b.asked, b.bound) = (true, true);
+                (token.clone(), b.intent.clone())
+            })
+            .collect::<Vec<_>>()
+        });
+        waiting.unwrap_or_default().iter().try_for_each(|(token, intent)| self.ask(env, token, intent, false))
+    }
+
+    /// `onBind` has answered.
+    pub fn publish(&self, env: &Env, token: Ref, intent: Ref, binder: Ref) -> Result<(), Thrown> {
+        let Some(class) = self.class_of_token(env, token) else { return Ok(()) };
+        let Some(at) = self.binding(env, &class, intent)? else { return Ok(()) };
+        let binder = Arc::new(env.global(binder));
+        let told = self.with(&class, |s| {
+            let binding = s.bindings.get_mut(at)?;
+            if binding.binder.is_some() {
+                return None;
+            }
+            binding.binder = Some(binder.clone());
+            let all: Vec<_> = binding.connections.iter().map(|c| c.object.clone()).collect();
+            Some((s.name.clone(), all))
+        });
+        let Some((name, all)) = told.flatten() else { return Ok(()) };
+        all.iter().try_for_each(|connection| self.tell(env, connection, &name, Some(&binder), false))
+    }
+
+    pub fn unbind(&self, env: &Env, connection: Ref) -> Result<bool, Thrown> {
+        let (mut classes, mut left) = (Vec::new(), Vec::new());
+        for s in self.list.lock().iter_mut() {
+            for b in &mut s.bindings {
+                let before = b.connections.len();
+                b.connections.retain(|c| c.object.get(env) != connection);
+                if b.connections.len() == before {
+                    continue;
+                }
+                classes.push(s.class.clone());
+                if b.connections.is_empty() && std::mem::take(&mut b.bound) {
+                    left.push((s.token.clone(), b.intent.clone()));
+                }
+            }
+        }
+        for (token, intent) in left {
+            let text = "(Landroid/os/IBinder;Landroid/content/Intent;)V";
+            let thread = self.stack.thread(env);
+            env.call::<()>(thread, "scheduleUnbindService", text, (token.get(env), intent.get(env)))?;
+        }
+        for class in &classes {
+            self.end_if_unused(env, class)?;
+        }
+        Ok(!classes.is_empty())
+    }
+
+    /// `onUnbind` has answered, and says if it wants `onRebind`.
+    pub fn unbound(&self, env: &Env, token: Ref, intent: Ref, rebind: bool) -> Result<(), Thrown> {
+        let Some(class) = self.class_of_token(env, token) else { return Ok(()) };
+        if let Some(at) = self.binding(env, &class, intent)? {
+            self.with(&class, |s| {
+                if let Some(b) = s.bindings.get_mut(at) {
+                    b.rebind = rebind;
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// `peekService`: the binder of a service that is bound already, or null.
+    pub fn peek(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Ref, Thrown> {
+        let info = self.resolve(env, intent, mime)?;
+        if info.is_null() {
+            return Ok(Ref::NULL);
+        }
+        let class = java::text_field(env, info, "name")?.unwrap_or_default();
+        let Some(at) = self.binding(env, &class, intent)? else { return Ok(Ref::NULL) };
+        let binder = self.with(&class, |s| s.bindings.get(at).and_then(|b| b.binder.clone())).flatten();
+        Ok(binder.map_or(Ref::NULL, |b| b.get(env)))
+    }
+
+    pub fn set_foreground(&self, env: &Env, token: Ref, on: bool) {
+        if let Some(class) = self.class_of_token(env, token) {
+            self.with(&class, |s| s.foreground = on);
+        }
+    }
+
+    /// `ActivityManager.RunningServiceInfo` for each service.
+    pub fn infos(&self, env: &Env, process: &str) -> Result<Ref, Thrown> {
+        let all: Vec<_> =
+            self.list.lock().iter().map(|s| (s.name.clone(), s.started, s.foreground)).collect();
+        java::list(env, all, |(name, started, foreground)| {
+            let out = env.new_object("android/app/ActivityManager$RunningServiceInfo", "()V", ())?;
+            env.set_field(out, "service", name.get(env))?;
+            env.set_field(out, "pid", env.vm().os().getpid())?;
+            env.set_field(out, "uid", env.vm().os().getuid() as i32)?;
+            java::set_text(env, out, "process", Some(process))?;
+            env.set_field(out, "started", started)?;
+            env.set_field(out, "foreground", foreground)?;
+            Ok(out)
+        })
+    }
+}

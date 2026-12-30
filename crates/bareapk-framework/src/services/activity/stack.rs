@@ -115,7 +115,8 @@ impl<'a> Item<'a> {
 
     /// Sets a field. A version that does not have it needs no value.
     fn set<T: bareapk_vm::JavaType>(self, name: &str, value: T) -> Self {
-        self.env.ignore(self.env.set_field(self.object, name, value));
+        // A failure inside of the class library is the same for the caller as a missing field.
+        self.env.ignore(java::set_known(self.env, self.object, name, value));
         self
     }
 }
@@ -416,6 +417,33 @@ impl Stack {
         self.tell_visible(id);
         let resume = self.resume_item(env)?;
         self.send(env, id, &items, Some(resume))
+    }
+
+    /// Gives an activity a result that no other activity made.
+    pub fn add_result(
+        &self,
+        env: &Env,
+        token: Ref,
+        who: Option<String>,
+        request: i32,
+        code: i32,
+        data: Ref,
+    ) -> Result<(), Thrown> {
+        let Some(id) = self.find(env, token) else { return Ok(()) };
+        let data = data.non_null().map(|d| env.global(d));
+        let to = ResultTo { id, who, code: request };
+        let shown = self.with(id, |r| {
+            r.results.push(Outcome { to, code, data });
+            r.state == State::Resumed
+        });
+        // Others get it when they come to the front.
+        if shown == Some(true)
+            && let Some(results) = self.results(env, id)?
+        {
+            let item = Item::new(env, "ActivityResultItem")?.set("mResultInfoList", results).object;
+            self.send(env, id, &[item], None)?;
+        }
+        Ok(())
     }
 
     fn tell_visible(&self, id: u64) {
