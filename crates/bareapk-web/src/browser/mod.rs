@@ -439,7 +439,11 @@ impl Host {
             }
         });
         made.map_err(|e| format!("cannot read from the browser: {e}"))?;
-        let version = link.connection.call_within(FIRST_START, None, "Browser.getVersion", json!({}))?;
+        let version = link.connection.call_within(FIRST_START, None, "Browser.getVersion", json!({}));
+        let version = version.inspect_err(|_| {
+            link.connection.close();
+            link.reap();
+        })?;
         let product = version["product"].as_str().unwrap_or_default();
         let version = product.rsplit('/').next().unwrap_or_default().to_owned();
         self.keep_version(&version);
@@ -602,7 +606,7 @@ impl Link {
     /// The session of a page, which the browser announces after it made the page.
     pub fn session_of(&self, target: &str) -> Option<String> {
         let mut sessions = self.sessions.lock();
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + cdp::PATIENCE;
         loop {
             if let Some(session) = sessions.remove(target) {
                 return Some(session);

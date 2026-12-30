@@ -172,7 +172,15 @@ impl Core {
         let me = self.me.clone();
         self.host.run(move |host| {
             let Some(me) = me.upgrade().filter(|me| !me.is_closed()) else { return };
-            match me.enter(host) {
+            let place = me.enter(host).or_else(|text| {
+                // Without memory a browser can end before it has begun.
+                if host.link().is_some() {
+                    return Err(text);
+                }
+                me.client.event(Event::Note(format!("{text}, so it starts again")));
+                me.enter(host)
+            });
+            match place {
                 Ok(place) => work(&me, &place),
                 Err(text) => {
                     me.client.event(Event::Note(text));

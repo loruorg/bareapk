@@ -256,6 +256,22 @@ impl Session {
         self.page.input(Input::Touch { action: TouchAction::Up, fingers: vec![] });
     }
 
+    /// Waits until the picture of the page has a colour at a place.
+    pub fn until_colour(&self, x: u32, y: u32, wanted: u32) {
+        let end = Instant::now() + PATIENCE;
+        let mut last = None;
+        while Instant::now() < end {
+            if let Picture::Pixels { bitmap, .. } = self.page.picture() {
+                last = bitmap.pixel(x, y).map(|color| (color.to_argb(), bitmap.width(), bitmap.height()));
+                if last == Some((wanted, 800, 1200)) {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the picture has {last:x?} and not {wanted:x}");
+    }
+
     /// Waits until a script gives a result.
     pub fn until(&self, script: &str, wanted: &str) {
         let end = Instant::now() + PATIENCE;

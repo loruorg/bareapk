@@ -308,19 +308,7 @@ fn calls_after_a_tap_have_their_answers() {
 fn pictures_come() {
     let Some(mut s) = open(|_| {}) else { return };
     s.show("<style>*{margin:0}</style><body style='background:rgb(10,200,30)'><p style='height:2000px'>");
-    let end = Instant::now() + PATIENCE;
-    let color = loop {
-        if let Picture::Pixels { bitmap, .. } = s.page.picture()
-            && let Some(color) = bitmap.pixel(400, 600)
-            && color.to_argb() != 0xffff_ffff
-        {
-            assert_eq!((bitmap.width(), bitmap.height()), (800, 1200));
-            break color.to_argb();
-        }
-        assert!(Instant::now() < end, "no picture came");
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert_eq!(color, 0xff0a_c81e);
+    s.until_colour(400, 600, 0xff0a_c81e);
 }
 
 /// Apps let the words of a page come first, and allow its pictures when it has finished.

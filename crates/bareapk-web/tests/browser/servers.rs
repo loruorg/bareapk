@@ -156,6 +156,36 @@ fn forms_redirects_and_downloads() {
     s.wait("title Nothing");
 }
 
+/// On a computer without free memory, a browser can take long or end at once.
+#[cfg(unix)]
+#[test]
+fn a_bad_start_loses_no_order() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(program) = bareapk_web::browser::find() else { return };
+    let folder = tempfile::tempdir().unwrap();
+    let script = folder.path().join("browser");
+    let text = format!(
+        "#!/bin/sh\nif [ ! -e \"$0.tried\" ]; then touch \"$0.tried\"; exit 1; fi\nsleep 5\nexec '{}' \"$@\"\n",
+        program.path.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let Some(mut s) = open_with(|o| o.program = Some(script), |_| {}) else { return };
+    s.book.has_network.store(true, Relaxed);
+    let page = "<title>here</title><body style='background:rgb(10,200,30)'><script>onclick = () => n++; n = App.add()</script>";
+    let port = serve(|_, _, _| http("200 OK", "Content-Type: text/html\r\n", page));
+    s.page.add_object("App".into(), 7, vec!["add".into()]);
+    s.page.load(Load::Url { url: format!("http://127.0.0.1:{port}/one"), headers: Vec::new() });
+    s.page.load(Load::Url { url: format!("http://127.0.0.1:{port}/two"), headers: Vec::new() });
+    s.wait("note the browser has ended, so it starts again");
+    s.wait(&format!("started http://127.0.0.1:{port}/two"));
+    s.wait("title here");
+    s.wait(&format!("finished http://127.0.0.1:{port}/two"));
+    s.tap(400.0, 300.0);
+    s.until("n", "1.5");
+    s.until_colour(400, 600, 0xff0a_c81e);
+}
+
 /// Servers of an app are there in a plane too.
 #[test]
 fn the_device_itself_needs_no_network() {
