@@ -78,7 +78,7 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("getInnerClassName", "()Ljava/lang/String;", |env: &Env, this: Ref| {
             let class = env.class_static(this);
-            match (system_value(class, b"Ldalvik/annotation/InnerClass;", "name"), class.dex) {
+            match (system_value(class, b"Ldalvik/annotation/InnerClass;", "name"), class.file()) {
                 (Some(DexValue::String(i)), Some(file)) => env.resolve_string(file, i),
                 _ => Ok(Ref::NULL),
             }
@@ -199,22 +199,26 @@ fn dex(class: &Class) -> Option<&'static Dex<'static>> {
 // A damaged annotation is treated like none, as on a phone.
 
 fn class_set(class: &Class) -> Set {
-    dex(class).and_then(|d| d.annotations(&class.def).ok()?.class().ok()).unwrap_or_default()
+    dex(class).and_then(|d| d.annotations(&class.def()?).ok()?.class().ok()).unwrap_or_default()
 }
 
 fn field_set(f: &Field) -> Set {
-    dex(f.class()).and_then(|d| d.annotations(&f.class().def).ok()?.field(f.index).ok()).unwrap_or_default()
+    dex(f.class())
+        .and_then(|d| d.annotations(&f.class().def()?).ok()?.field(f.index).ok())
+        .unwrap_or_default()
 }
 
 fn method_set(m: &'static Method) -> Set {
     let m = proxy_origin(m).unwrap_or(m);
-    dex(m.class()).and_then(|d| d.annotations(&m.class().def).ok()?.method(m.index).ok()).unwrap_or_default()
+    dex(m.class())
+        .and_then(|d| d.annotations(&m.class().def()?).ok()?.method(m.index).ok())
+        .unwrap_or_default()
 }
 
 fn parameter_sets(m: &'static Method) -> Vec<Set> {
     let m = proxy_origin(m).unwrap_or(m);
     dex(m.class())
-        .and_then(|d| d.annotations(&m.class().def).ok()?.parameters(m.index).ok())
+        .and_then(|d| d.annotations(&m.class().def()?).ok()?.parameters(m.index).ok())
         .unwrap_or_default()
 }
 
@@ -276,7 +280,7 @@ fn enclosing_method(env: &Env, class: &'static Class) -> Result<Option<&'static 
 
 fn exceptions(env: &Env, this: Ref) -> Result<Ref, Thrown> {
     let m = env.method_of_object(this);
-    if let Some(a) = m.class().attached.get().and_then(|a| a.throws.get())
+    if let Some(a) = m.class().attached().and_then(|a| a.throws.get())
         && let Some(i) = (m.index as usize).checked_sub(1)
     {
         return Ok(env.elements::<Ref>(a.get(env))?.get(i));
@@ -293,7 +297,7 @@ fn exceptions(env: &Env, this: Ref) -> Result<Ref, Thrown> {
 fn signature(env: &Env, class: &'static Class, set: Set) -> Result<Ref, Thrown> {
     let array = find(set, dex(class), b"Ldalvik/annotation/Signature;")
         .and_then(|a| element(dex(class)?, &a.value, "value"));
-    let (Some(DexValue::Array(array)), Some(file)) = (array, class.dex) else { return Ok(Ref::NULL) };
+    let (Some(DexValue::Array(array)), Some(file)) = (array, class.file()) else { return Ok(Ref::NULL) };
     let list = env.ref_vec();
     for v in array.iter().flatten() {
         if let DexValue::String(i) = v {
@@ -306,7 +310,7 @@ fn signature(env: &Env, class: &'static Class, set: Set) -> Result<Ref, Thrown> 
 fn parameters(env: &Env, this: Ref) -> Result<Ref, Thrown> {
     let m = env.method_of_object(this);
     let class = m.class_static();
-    let (Some(d), Some(file)) = (dex(class), class.dex) else { return Ok(Ref::NULL) };
+    let (Some(d), Some(file)) = (dex(class), class.file()) else { return Ok(Ref::NULL) };
     let Some(a) = find(method_set(m), Some(d), b"Ldalvik/annotation/MethodParameters;") else {
         return Ok(Ref::NULL);
     };
@@ -340,7 +344,7 @@ fn present(env: &Env, class: &Class, set: Set, of: Ref) -> Result<bool, Thrown> 
     if of.is_null() {
         return Err(env.throw_null("annotationClass == null"));
     }
-    let found = find(set, dex(class), env.class_static(of).descriptor);
+    let found = find(set, dex(class), env.class_static(of).desc());
     Ok(found.is_some_and(|a| a.visibility == Visibility::Runtime))
 }
 
@@ -349,7 +353,7 @@ fn one(env: &Env, class: &'static Class, set: Set, of: Ref) -> Result<Ref, Throw
         return Err(env.throw_null("annotationClass == null"));
     }
     let wanted = env.class_static(of);
-    let found = find(set, dex(class), wanted.descriptor).filter(|a| a.visibility == Visibility::Runtime);
+    let found = find(set, dex(class), wanted.desc()).filter(|a| a.visibility == Visibility::Runtime);
     found.map_or(Ok(Ref::NULL), |a| create(env, class, &a.value))
 }
 
@@ -380,7 +384,7 @@ fn create(env: &Env, class: &'static Class, a: &EncodedAnnotation<'static>) -> R
         let name = d.string(name).map_err(|e| env.throw("java/lang/ClassFormatError", &e.to_string()))?;
         // Elements that the annotation no longer has are left out.
         let Some(method) =
-            ty.methods.iter().find(|m| m.name_bytes() == name.as_bytes() && m.shorty.len() == 1)
+            ty.methods().iter().find(|m| m.name_bytes() == name.as_bytes() && m.shorty.len() == 1)
         else {
             continue;
         };
@@ -407,7 +411,7 @@ fn value(
     v: DexValue<'static>,
     want: Option<&'static Class>,
 ) -> Result<Value, Thrown> {
-    let file = class.dex.expect("annotations come from a DEX file");
+    let file = class.file().expect("annotations come from a DEX file");
     Ok(match v {
         DexValue::Byte(v) => Value::Byte(v),
         DexValue::Short(v) => Value::Short(v),
@@ -456,7 +460,7 @@ fn array(
     let shift = crate::object::shift_of(of.letter);
     for (i, v) in a.iter().enumerate() {
         let v = v.map_err(|e| env.throw("java/lang/ClassFormatError", &e.to_string()))?;
-        let v = value(env, class, v, of.component)?;
+        let v = value(env, class, v, of.element())?;
         if v.letter() != of.letter {
             let text = format!("an element of {} is a {}", of.name(), v.letter() as char);
             return Err(env.throw("java/lang/annotation/AnnotationFormatError", &text));

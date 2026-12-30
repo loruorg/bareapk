@@ -81,7 +81,7 @@ impl Env {
 
     /// Finds a class as the code of `from` does it. None stands for the platform.
     pub fn find_class_like(&self, from: Option<&Class>, name: &str) -> Result<&Class, Thrown> {
-        let loader = from.map_or_else(|| self.vm().boot_loader(), |c| self.keep_class(c).loader);
+        let loader = from.map_or_else(|| self.vm().boot_loader(), |c| self.keep_class(c).loader());
         let descriptor = crate::class::loader::descriptor_of(name);
         match self.load(loader, &descriptor)? {
             Some(c) => Ok(c),
@@ -91,7 +91,7 @@ impl Env {
 
     /// The `java.lang.ClassLoader` of a class, or null for the platform.
     pub fn loader_of(&self, class: &Class) -> Ref {
-        self.keep_class(class).loader.object(self)
+        self.keep_class(class).loader().object(self)
     }
 
     /// The class whose code runs now, from the youngest activation of this thread.
@@ -198,7 +198,7 @@ impl Env {
     pub fn store_element(&self, array: Ref, index: i32, value: Ref) -> Result<(), Thrown> {
         let all = self.array_range::<Ref>(array, index, 1)?;
         let class = self.class_of_static(array);
-        if let (Some(v), Some(want)) = (value.non_null(), class.component)
+        if let (Some(v), Some(want)) = (value.non_null(), class.element())
             && !self.class_of_static(v).is_subclass_of(want)
         {
             let text = format!("{} cannot be stored in an array of {}", self.class_of(v).name(), want.name());
@@ -214,7 +214,7 @@ impl Env {
             return Ok(true);
         }
         let holder = crate::class::resolve::field_class(self.keep_field(f));
-        let want = self.load(holder.loader, f.descriptor())?;
+        let want = self.load(holder.loader(), f.descriptor())?;
         Ok(want.is_none_or(|w| self.class_of_static(value).is_subclass_of(w)))
     }
 

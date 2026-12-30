@@ -60,6 +60,8 @@ pub struct DexFile {
     pub(crate) dex: Dex<'static>,
     /// The path that apps see.
     pub(crate) location: String,
+    /// The number in the session, from 1. Zero until the runtime has the file.
+    number: AtomicU32,
     tables: *mut Tables,
     strings: Box<[AtomicU32]>,
     /// The class of each type index plus one, or zero.
@@ -94,6 +96,7 @@ impl DexFile {
             files.push(DexFile {
                 dex,
                 location: location.to_string(),
+                number: AtomicU32::new(0),
                 tables,
                 strings,
                 class_defs: OnceLock::new(),
@@ -101,6 +104,14 @@ impl DexFile {
             });
         }
         Ok(files)
+    }
+
+    pub(crate) fn number(&self) -> u32 {
+        self.number.load(Relaxed)
+    }
+
+    pub(crate) fn set_number(&self, number: u32) {
+        self.number.store(number, Relaxed);
     }
 
     #[inline(always)]

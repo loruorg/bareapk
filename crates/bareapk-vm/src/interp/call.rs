@@ -60,7 +60,7 @@ impl Env {
         let verify = |e: bareapk_dex::Error| {
             self.throw("java/lang/VerifyError", &format!("Verifier rejected {}: {e}", pretty(m)))
         };
-        let Some(file) = m.class().dex else {
+        let Some(file) = m.class().file() else {
             return Err(self.throw("java/lang/InternalError", &format!("{} has no code", m.full_name())));
         };
         let code = file.dex.code(m.code_off).map_err(verify)?;

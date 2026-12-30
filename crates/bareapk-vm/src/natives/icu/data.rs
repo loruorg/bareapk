@@ -66,7 +66,9 @@ pub(crate) struct Package {
 impl Package {
     pub fn open(folder: &Path) -> std::io::Result<Package> {
         let damaged = || std::io::Error::other("the ICU data file is damaged");
-        let is_data = |p: &Path| p.extension().is_some_and(|e| e == "dat");
+        // A Mac puts `._name` beside each file that it copies to a disk of another system.
+        let is_copy = |p: &Path| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"._"));
+        let is_data = |p: &Path| p.extension().is_some_and(|e| e == "dat") && !is_copy(p);
         let path = std::fs::read_dir(folder)?
             .filter_map(|e| Some(e.ok()?.path()))
             .find(|p| is_data(p))

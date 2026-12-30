@@ -65,7 +65,7 @@ pub const CLASS_READY: i64 = crate::class::Status::Initialized as i64;
 pub const CLASS_OBJECT: i32 = offset_of!(Class, mirror) as i32;
 /// The numbers of its superclasses by their depth, 32 bits each.
 pub const CLASS_SUPERS: i32 = offset_of!(Class, display) as i32;
-/// The address of the class of the elements.
+/// 32 bits: the number of the class of the elements.
 pub const CLASS_COMPONENT: i32 = offset_of!(Class, component) as i32;
 /// The offsets of the methods in the table, 32 bits each.
 pub const CLASS_TABLE: i32 = VTABLE as i32;

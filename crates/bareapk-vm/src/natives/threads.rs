@@ -59,7 +59,7 @@ pub(super) fn register(reg: &mut Registry) {
             env.caller(3).map(|m| m.class_static().object())
         })
         .method("getClosestUserClassLoader", "()Ljava/lang/ClassLoader;", |env: &Env| {
-            env.frames().map(|f| f.0.class_static().loader).find(|l| !l.is_boot()).map(|l| l.object(env))
+            env.frames().map(|f| f.0.class_static().loader()).find(|l| !l.is_boot()).map(|l| l.object(env))
         });
     reg.class("java/lang/ref/Reference")
         .method("getReferent", "()Ljava/lang/Object;", |env: &Env, this: Ref| referent(env, this))
@@ -196,7 +196,7 @@ impl Env {
     }
 
     fn loader_of_caller(&self, skip: usize) -> Ref {
-        self.caller(skip).map_or(Ref::NULL, |m| m.class_static().loader.object(self))
+        self.caller(skip).map_or(Ref::NULL, |m| m.class_static().loader().object(self))
     }
 }
 
