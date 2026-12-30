@@ -5,6 +5,7 @@ mod amr;
 mod ebml;
 mod flac;
 mod id3;
+mod midi;
 mod mkv;
 mod mp3;
 mod mp4;
@@ -140,6 +141,9 @@ pub fn open(source: Arc<dyn Source>) -> Result<Box<dyn Container>> {
     }
     if head.starts_with(b"#!AMR") {
         return Ok(Box::new(amr::File::open(r)?));
+    }
+    if midi::is_here(&head) {
+        return Ok(Box::new(midi::File::open(r)?));
     }
     if aac::is_here(&head) {
         return Ok(Box::new(aac::File::open(r, start)?));

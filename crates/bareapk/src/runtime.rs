@@ -193,6 +193,14 @@ impl AppBuilder {
         self
     }
 
+    /// Plays the sound of the app on the host, or keeps it silent. Without this, an app in a window has sound and a headless one
+    /// has none. The time of a sound runs in both cases.
+    #[must_use]
+    pub fn sound(mut self, sound: bool) -> Self {
+        self.options.sound = Some(sound);
+        self
+    }
+
     /// Keeps the size and density of the screen in a window and scales the picture. Without this the screen follows the
     /// window, so that each pixel of the app is one of the host.
     #[must_use]
