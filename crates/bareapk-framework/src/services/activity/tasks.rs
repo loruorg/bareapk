@@ -277,6 +277,10 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             })
             .method("isImmersive", |_: &C, _: &Env, _: Ref| false)
             .method("moveActivityTaskToBack", |_: &C, _: &Env, _: Ref| true)
+            // Without a lock screen a device answers that there is nothing to leave.
+            .method("dismissKeyguard", |_: &C, env: &Env, _: Ref, callback: Ref| {
+                if callback.is_null() { Ok(()) } else { env.call(callback, "onDismissError", "()V", ()) }
+            })
             // These change nothing on a device with one app and without a list of recent tasks.
             .method("setTaskDescription", |_: &C, _: &Env, _: Ref| {})
             .method("reportSizeConfigurations", |_: &C, _: &Env, _: Ref| {})

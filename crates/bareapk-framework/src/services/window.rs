@@ -672,6 +672,8 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
 struct Manager {
     windows: Arc<Windows>,
     session: Mutex<Option<Arc<Global>>>,
+    /// The app has switched the lock screen off.
+    unlocked: AtomicBool,
 }
 
 impl Manager {
@@ -704,11 +706,30 @@ impl Manager {
     fn configuration(&self, env: &Env) -> Result<Ref, Thrown> {
         self.windows.session.device.configuration(env)
     }
+
+    /// The device has no lock screen, so this only changes the answer of [`Self::exit_keyguard`].
+    fn set_keyguard(&self, env: &Env, off: bool) -> Result<(), Thrown> {
+        if !self.windows.session.app.has_permission("android.permission.DISABLE_KEYGUARD") {
+            return Err(env.throw("java/lang/SecurityException", "Requires DISABLE_KEYGUARD permission"));
+        }
+        self.unlocked.store(off, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Only an app that has switched the lock screen off may leave it for good.
+    fn exit_keyguard(&self, env: &Env, callback: Ref) -> Result<(), Thrown> {
+        let was_off = self.unlocked.swap(false, Ordering::Relaxed);
+        if callback.is_null() {
+            Ok(())
+        } else {
+            env.call(callback, "onKeyguardExitResult", "(Z)V", (was_off,))
+        }
+    }
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = Manager;
-    let value = M { windows: windows(env), session: Mutex::default() };
+    let value = M { windows: windows(env), session: Mutex::default(), unlocked: AtomicBool::new(false) };
     let density = |m: &M, _: &Env| m.state().display.density as i32;
     context
         .service(value)
@@ -731,6 +752,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("hasNavigationBar", |_: &M, _: &Env| true)
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
         .method("isKeyguardSecure", |_: &M, _: &Env| false)
+        .method("disableKeyguard", |m: &M, env: &Env| m.set_keyguard(env, true))
+        .method("reenableKeyguard", |m: &M, env: &Env| m.set_keyguard(env, false))
+        .method("exitKeyguardSecurely", M::exit_keyguard)
+        // It never locks, so there is nothing to tell.
+        .method("addKeyguardLockedStateListener", |_: &M, _: &Env| {})
+        .method("removeKeyguardLockedStateListener", |_: &M, _: &Env| {})
         .method("isInTouchMode", |_: &M, _: &Env| true)
         // Only the system and tests of a device can change it.
         .method("setInTouchMode", |_: &M, _: &Env| {})
