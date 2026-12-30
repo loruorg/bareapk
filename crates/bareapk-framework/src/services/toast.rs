@@ -74,7 +74,9 @@ pub(super) fn show_view(env: &Env, token: Ref, object: Ref, duration: i32) -> Re
 
 /// The texts of a view and of all in it.
 fn texts(env: &Env, view: Ref, out: &mut Vec<String>) -> Result<(), Thrown> {
-    let is = |class: &str| Ok(!view.is_null() && env.class_of(view).is_subclass_of(env.find_class(class)?));
+    let is = |class: &str| -> Result<bool, Thrown> {
+        Ok(!view.is_null() && env.class_of(view).is_subclass_of(env.find_class(class)?))
+    };
     if is("android/widget/TextView")? {
         let text = env.call(view, "getText", "()Ljava/lang/CharSequence;", ())?;
         out.extend(java::string(env, text)?);
