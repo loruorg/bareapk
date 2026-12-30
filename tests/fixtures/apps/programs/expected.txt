@@ -11,11 +11,14 @@ Programs: event 256 a
 Programs: event 8 a
 Programs: event 512 a
 Programs: network online true
+Programs: network asked, login page false
 > {"request": "set_network", "network": {"mode": "off"}}
 Programs: network lost false
+Programs: network asked, lost
 > {"request": "shell", "command": "svc wifi enable; echo $?"}
 < "code":0,"output":"0\n"
 Programs: network online true
+Programs: network asked, login page false
 > {"request": "shell", "command": "id -u; pm list packages -3; dumpsys activity activities | grep -c Resumed"}
 < "code":0,"output":"2000\npackage:com.bareapk.programs\n2\n"
 > {"request": "shell", "command": "settings put system a 'b c'; am start -n com.bareapk.programs/.Programs -a X --ei n 7 -f 0x20000000"}
