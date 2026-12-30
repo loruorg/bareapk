@@ -32,6 +32,7 @@ impl Code {
         if !is_kept(self.options.guest) || self.options.default_nan || !self.is_on() {
             return;
         }
+        let first = self.pc_of(range.start);
         let slot = {
             let mut state = self.state.lock();
             // A place is never used again, because code of a library that is gone can still run.
@@ -39,21 +40,26 @@ impl Code {
             if slot == MOST_LIBRARIES || self.arena(&mut state).is_none() {
                 return;
             }
-            state.slots.push(range.start);
-            state.arenas.iter().for_each(|a| write_slot(a.base, slot, range.start));
+            state.slots.push(first);
+            state.arenas.iter().for_each(|a| write_slot(a.base, slot, first));
             slot
         };
-        let mut library = Library::new(range.clone(), slot, folder, key);
+        let mut library = Library::new(range.clone(), first, slot, folder, key);
         library.open(|file, head| {
             let (code, tables) = self.map(file, head)?;
             let (_, first) = host::Runtime::new(code as u64, self.options);
             host::write(code, &first);
-            write_slot(code, 0, range.start);
+            write_slot(code, 0, first);
             Some((code as u64, tables))
         });
         let mut all = self.libraries.write();
         all.retain(|l| l.range.end <= range.start || range.end <= l.range.start);
         all.push(library);
+    }
+
+    /// A place in this program as the program counter of the guest has it.
+    fn pc_of(&self, place: u64) -> u64 {
+        if self.options.guest.is_wide() { place } else { place as u32 as u64 }
     }
 
     /// The library that has all of a region, if its translations are kept: its address, and the number of its place.
@@ -66,7 +72,7 @@ impl Code {
         let inside = |l: &&Library| {
             region.blocks.iter().all(|b| l.range.start <= b.bytes.start && b.bytes.end <= l.range.end)
         };
-        all.iter().find(inside).map(|l| (l.range.start, l.slot))
+        all.iter().find(inside).map(|l| (l.first, l.slot))
     }
 
     pub(super) fn find_kept(&self, pc: u64) -> Option<u64> {
@@ -90,7 +96,7 @@ impl Code {
         if t.places.is_bound {
             return None;
         }
-        self.libraries.write().iter_mut().find(|l| l.range.start == library)?.fresh += 1;
+        self.libraries.write().iter_mut().find(|l| l.first == library)?.fresh += 1;
         self.wake_writer();
         let links = t.links.iter().map(|(site, to)| ((site - start) as u32, *to)).collect();
         Some(Box::new((t.places.clone(), links)))
@@ -124,7 +130,7 @@ impl Code {
     /// Forgets the translation of one guest address, in files too, because the host does something else there from now on.
     pub fn replace(&self, pc: u64) {
         // The last bit of an address can name the instruction set.
-        let both = [pc, pc | 1];
+        let both = [self.pc_of(pc), self.pc_of(pc) | 1];
         self.libraries.write().iter_mut().for_each(|l| both.iter().for_each(|pc| l.hide(*pc)));
         self.remove(pc..pc + 1);
         let state = self.state.lock();
@@ -162,7 +168,7 @@ impl Code {
             .read()
             .iter()
             .filter(|l| l.fresh > 0)
-            .map(|l| (l.range.clone(), l.plan()))
+            .map(|l| (l.first..l.first + (l.range.end - l.range.start), l.plan()))
             .collect();
         let mut result = Ok(());
         for (range, plan) in plans {
@@ -176,7 +182,7 @@ impl Code {
                         i.kept = None;
                     }
                 }
-                if let Some(l) = self.libraries.write().iter_mut().find(|l| l.range == range) {
+                if let Some(l) = self.libraries.write().iter_mut().find(|l| l.first == range.start) {
                     l.fresh = l.fresh.saturating_sub(count);
                 }
             }
@@ -185,7 +191,7 @@ impl Code {
         result
     }
 
-    /// The regions of this session for a library.
+    /// The regions of this session for a library, whose addresses are as the program counter has them.
     fn pieces(&self, range: &Range<u64>) -> (Vec<u64>, Vec<Piece>) {
         let state = self.state.lock();
         let offset = |pc: u64| (pc - range.start) as u32;
@@ -233,7 +239,7 @@ impl Code {
             return false;
         };
         let mut words = state.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b));
-        let Some(region) = Region::from_words(&mut words, l.range.start) else { return false };
+        let Some(region) = Region::from_words(&mut words, l.first) else { return false };
         let Some(recovery) = host::Recovery::from_words(&mut words) else { return false };
         if recovery.places.iter().any(|p| p.index as usize >= region.pcs.len()) {
             return false;

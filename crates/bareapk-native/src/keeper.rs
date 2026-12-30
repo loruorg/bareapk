@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 
-use bareapk_os::Stat;
+use bareapk_os::{Stat, window};
 use sha2::{Digest, Sha256};
 
 use crate::engine::Shared;
@@ -48,8 +48,8 @@ impl Keeper {
             key.update(n.to_le_bytes());
         }
         key.update([is_c_library as u8]);
-        if bareapk_os::window::contains(range.start as usize) {
-            // Code of 32 bits has addresses as numbers.
+        if window::contains(range.start as usize) || range.start >> 32 == 0 {
+            // The code has small addresses as numbers.
             key.update((range.start as u32).to_le_bytes());
         }
         for k in 0..SAMPLES {

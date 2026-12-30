@@ -60,6 +60,8 @@ impl Mapped {
 /// A part of the memory of the guest with the code of a library.
 pub struct Library {
     pub range: Range<u64>,
+    /// The first address, as the program counter has it.
+    pub first: u64,
     /// The number of the place at the start of the code memory that has the address of this library.
     pub slot: usize,
     path: PathBuf,
@@ -71,9 +73,9 @@ pub struct Library {
 
 impl Library {
     /// `folder` has the files, and `key` names the library and everything that its translations depend on.
-    pub fn new(range: Range<u64>, slot: usize, folder: &Path, key: [u8; 32]) -> Library {
+    pub fn new(range: Range<u64>, first: u64, slot: usize, folder: &Path, key: [u8; 32]) -> Library {
         let name: String = key[..16].iter().map(|b| format!("{b:02x}")).collect();
-        Library { range, slot, path: folder.join(name + ".code"), key, mapped: None, fresh: 0 }
+        Library { range, first, slot, path: folder.join(name + ".code"), key, mapped: None, fresh: 0 }
     }
 
     /// Takes the code out of the file, if there is one that fits. `map` gives the address of the code and the tables in
@@ -93,7 +95,7 @@ impl Library {
     }
 
     fn offset(&self, pc: u64) -> Option<u32> {
-        self.range.contains(&pc).then(|| (pc - self.range.start) as u32)
+        pc.checked_sub(self.first).filter(|d| *d < self.range.end - self.range.start).map(|d| d as u32)
     }
 
     /// The translation of a guest address.
@@ -105,7 +107,7 @@ impl Library {
 
     /// The guest addresses with a translation in the file.
     pub fn entries(&self) -> impl Iterator<Item = u64> + '_ {
-        self.mapped.iter().flat_map(|m| m.tables().units()).map(|u| self.range.start + u.entry as u64)
+        self.mapped.iter().flat_map(|m| m.tables().units()).map(|u| self.first + u.entry as u64)
     }
 
     /// Places of jumps in the code of the file that go to a guest address.
