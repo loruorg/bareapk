@@ -22,7 +22,7 @@ mod pixels;
 mod places;
 mod recording;
 mod region;
-mod renderer;
+pub(crate) mod renderer;
 mod shader;
 pub(crate) mod streams;
 pub(crate) mod texture;

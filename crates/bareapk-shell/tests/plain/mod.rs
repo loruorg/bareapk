@@ -86,6 +86,7 @@ impl Device for Plain {
                 abi: Some("arm64-v8a".into()),
                 api_level: 34,
                 adb: None,
+                open_ports: vec![],
                 start_image: false,
                 app_image: false,
             }),
