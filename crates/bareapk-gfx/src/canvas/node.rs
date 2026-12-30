@@ -484,6 +484,7 @@ impl Node {
                 }
             }
         }
+        out.touched |= moves || replaced.is_some() || lives;
         let clip = if shown.clip_to_bounds { shown.bounds() } else { HUGE };
         let extent = match &list {
             None => Extent::default(),
@@ -687,6 +688,8 @@ impl Node {
 pub struct Changes {
     /// In the space of the parent of the root. Empty when nothing changed.
     pub damage: Rect,
+    /// The app or an animation has changed something, also when it looks the same as before.
+    pub touched: bool,
     /// Something wants another frame soon.
     pub animates: bool,
     /// Animations that are over. Call them after the frame.

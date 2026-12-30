@@ -243,6 +243,11 @@ impl Target {
         self.layer.taker.lock().clone()
     }
 
+    /// Whether somebody else than the screen gets the pictures.
+    pub fn is_off_screen(&self) -> bool {
+        self.layer.taker.lock().is_some() || self.layer.listener.lock().is_some()
+    }
+
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Picture) {
         let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);

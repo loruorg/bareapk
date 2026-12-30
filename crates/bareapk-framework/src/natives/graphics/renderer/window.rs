@@ -44,6 +44,8 @@ pub(super) struct State {
     pub dark: bool,
     /// The next frame draws everything.
     pub force: bool,
+    /// The surface keeps nothing from one frame to the next, as for `lockHardwareCanvas`. Each frame draws everything.
+    discards: bool,
     /// Nodes below and above the content.
     pub behind: Vec<Arc<Node>>,
     pub front: Vec<Arc<Node>>,
@@ -81,6 +83,7 @@ impl Window {
             stopped: false,
             dark: false,
             force: true,
+            discards: false,
             behind: Vec::new(),
             front: Vec::new(),
             calls: Calls::default(),
@@ -132,10 +135,11 @@ impl Window {
         }
     }
 
-    pub fn set_target(&self, env: &Env, target: Option<Arc<Target>>) {
+    pub fn set_target(&self, env: &Env, target: Option<Arc<Target>>, discards: bool) {
         self.wait(env);
         self.change(|s| {
             s.target = target;
+            s.discards = discards;
             s.force = true;
         });
         self.forget_picture();
@@ -160,6 +164,7 @@ impl Window {
             };
             all.damage = all.damage.union(&changes.damage);
             all.animates |= changes.animates;
+            all.touched |= changes.touched;
             all.endings.0.extend(changes.endings.0);
             all.places.extend(changes.places);
         }
@@ -203,7 +208,10 @@ impl Window {
         let (width, height) = target.size();
         let all = IRect::new(0, 0, width, height);
         let resized = self.buffers.lock().size() != Some((width.max(0) as u32, height.max(0) as u32));
-        if std::mem::take(&mut state.force) || resized { all } else { changes.pixels(all) }
+        // Whoever waits for pictures, such as an encoder, gets one for each change, also for one that nobody can see.
+        let is_awaited = changes.touched && target.is_off_screen();
+        let is_whole = std::mem::take(&mut state.force) || resized || state.discards || is_awaited;
+        if is_whole { all } else { changes.pixels(all) }
     }
 
     /// The part of the drawing thread for a frame that the main thread has prepared.
