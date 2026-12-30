@@ -40,6 +40,20 @@ const FUNCTIONS: usize = 1 << 16;
 const PROGRAM: &str = "/system/bin/app_process64";
 const LINKER: &str = "/system/bin/linker64";
 const MAIN_STACK: usize = 8 << 20;
+const STACK_GUARD: usize = 1 << 20;
+
+/// Search paths of the linker. A phone makes this file when it starts, from the modules that it has. Here all libraries of the
+/// platform are in one namespace, and those of the app get their own when they are loaded.
+const LINKER_CONFIG: &str = "\
+dir.system = /system/bin/
+dir.system = /data
+[system]
+namespace.default.isolated = false
+namespace.default.visible = true
+namespace.default.search.paths = /system/${LIB}
+namespace.default.search.paths += /apex/com.android.i18n/${LIB}
+namespace.default.search.paths += /vendor/${LIB}
+";
 
 /// `HWCAP` bits: what the guest processor can do.
 pub(crate) const HWCAP: u64 = 1 // fp
@@ -132,12 +146,44 @@ pub struct Start {
     pub environment: Vec<(String, String)>,
     /// Libraries that the program needs beside the C library.
     pub needed: Vec<String>,
+    /// Arguments of [`Process::execute`], without the name of the program.
+    pub arguments: Vec<String>,
 }
 
 impl Process {
     /// Starts the guest side. The calling thread becomes its main thread.
     pub fn start(os: Arc<Os>, start: &Start) -> Result<(Arc<Process>, Thread), NativeError> {
+        let process = Process::new(os)?;
+        let mut program = Builder::new(EM_AARCH64);
+        program.interpreter = Some(LINKER.to_owned());
+        program.needed = ["libc.so", "libdl.so"].map(str::to_owned).to_vec();
+        program.needed.extend(start.needed.iter().cloned());
+        program.code = [hlt(gate::START), RET].concat();
+        process.os.add_file(PROGRAM, program.build(), 0o755)?;
+        let cpu = process.load_program(PROGRAM, start)?;
+        let task = process.os.task();
+        let mut main = Thread::new(process.clone(), task, cpu);
+        match main.run() {
+            Exit::Gate(gate::START) => {}
+            other => return Err(NativeError::Ended(other)),
+        }
+        let maker = main.make_thread(process.os.new_thread("maker"))?;
+        *process.maker.lock() = Some(maker);
+        Ok((process, main))
+    }
+
+    /// Runs a guest program from its start to its end, as `execve` does. `path` is a guest path.
+    pub fn execute(os: Arc<Os>, path: &str, start: &Start) -> Result<(Arc<Process>, Exit), NativeError> {
+        let process = Process::new(os)?;
+        let cpu = process.load_program(path, start)?;
+        let mut main = Thread::new(process.clone(), process.os.task(), cpu);
+        let exit = main.run();
+        Ok((process, exit))
+    }
+
+    fn new(os: Arc<Os>) -> Result<Arc<Process>, NativeError> {
         fault::install();
+        os.become_main_thread();
         let size = FUNCTIONS * 8;
         // SAFETY: a new mapping, which lives as long as the session.
         let stubs =
@@ -163,16 +209,8 @@ impl Process {
             process.write_stub(n)?;
         }
         process.describe_processor()?;
-        let cpu = process.load_program(start)?;
-        let task = process.os.task();
-        let mut main = Thread::new(process.clone(), task, cpu);
-        match main.run() {
-            Exit::Gate(gate::START) => {}
-            other => return Err(NativeError::Ended(other)),
-        }
-        let maker = main.make_thread(process.os.new_thread("maker"))?;
-        *process.maker.lock() = Some(maker);
-        Ok((process, main))
+        process.os.add_file("/linkerconfig/ld.config.txt", LINKER_CONFIG.into(), 0o644)?;
+        Ok(process)
     }
 
     pub fn os(&self) -> &Arc<Os> {
@@ -249,21 +287,24 @@ impl Process {
     }
 
     /// Loads the program and the linker, and builds the first stack.
-    fn load_program(&self, start: &Start) -> Result<Cpu, NativeError> {
+    fn load_program(&self, path: &str, start: &Start) -> Result<Cpu, NativeError> {
         let os = &self.os;
-        let mut program = Builder::new(EM_AARCH64);
-        program.interpreter = Some(LINKER.to_owned());
-        program.needed = ["libc.so", "libdl.so"].map(str::to_owned).to_vec();
-        program.needed.extend(start.needed.iter().cloned());
-        program.code = [hlt(gate::START), RET].concat();
-        os.add_file(PROGRAM, program.build(), 0o755)?;
+        let (base, h, interpreter) = self.map(path)?;
+        // A static program begins at once.
+        let (linker, entry) = match interpreter {
+            Some(i) => {
+                let (linker, h, _) = self.map(&i)?;
+                (linker, linker + h.entry)
+            }
+            None => (0, base - h.span().map_or(0, |s| s.0) + h.entry),
+        };
 
-        let (base, h, interpreter) = self.map(PROGRAM)?;
-        let (linker, linker_header, _) = self.map(&interpreter.unwrap_or_else(|| LINKER.to_owned()))?;
-
-        // SAFETY: a new mapping.
+        // SAFETY: a new mapping, whose lower part stays closed, so that a stack that grows too far does not reach others.
         let stack = unsafe {
-            os.mmap(0, MAIN_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0)?
+            let anon = MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK;
+            let guard = os.mmap(0, STACK_GUARD + MAIN_STACK, 0, anon, -1, 0)?;
+            os.mprotect(guard + STACK_GUARD, MAIN_STACK, PROT_READ | PROT_WRITE)?;
+            guard + STACK_GUARD
         };
         os.memory().set_name(stack, MAIN_STACK, "[stack]");
         let mut top = (stack + MAIN_STACK) as u64 - 4096;
@@ -272,7 +313,11 @@ impl Process {
             user::write_bytes(top, b).map(|()| top)
         };
         let mut text = |s: &str| push(&[s.as_bytes(), &[0]].concat());
-        let name = text(PROGRAM)?;
+        let name = text(path)?;
+        let mut arguments = vec![name];
+        for a in &start.arguments {
+            arguments.push(text(a)?);
+        }
         let platform = text("aarch64")?;
         let mut variables = vec![];
         for (k, v) in os.environment().iter().chain(&start.environment) {
@@ -289,7 +334,7 @@ impl Process {
             (6, 4096),
             (7, linker),
             (8, 0),
-            (9, base + h.entry),
+            (9, base - h.span().map_or(0, |s| s.0) + h.entry),
             (11, id.uid as u64),
             (12, id.uid as u64),
             (13, id.gid as u64),
@@ -302,7 +347,9 @@ impl Process {
             (31, name),
             (0, 0),
         ];
-        let mut words = vec![1, name, 0];
+        let mut words = vec![arguments.len() as u64];
+        words.extend(&arguments);
+        words.push(0);
         words.extend(&variables);
         words.push(0);
         let auxv: Vec<u64> = auxv.iter().flat_map(|(k, v)| [*k, *v]).collect();
@@ -313,7 +360,6 @@ impl Process {
         user::write_bytes(sp, &bytes)?;
         os.set_start_stack(sp);
 
-        let entry = linker + linker_header.entry;
         Ok(Cpu { sp, pc: entry, ..Cpu::default() })
     }
 

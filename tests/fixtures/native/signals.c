@@ -1,0 +1,150 @@
+// Signals: handlers, masks, other stacks, faults that a program survives, jumps out of handlers.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+static sigjmp_buf back;
+static volatile sig_atomic_t seen, on_other_stack;
+static char other_stack[65536];
+static void *volatile fault_address;
+
+static void jump(int s, siginfo_t *info, void *c) {
+    (void)c;
+    fault_address = info->si_addr;
+    int here;
+    on_other_stack = (char *)&here > other_stack && (char *)&here < other_stack + sizeof other_stack;
+    seen = s;
+    siglongjmp(back, 1);
+}
+
+// Skips the instruction that has faulted and gives it a result.
+static void repair(int s, siginfo_t *info, void *context) {
+    (void)info;
+    ucontext_t *c = context;
+    c->uc_mcontext.regs[0] = 4711;
+    c->uc_mcontext.pc += 4;
+    seen = s;
+}
+
+static void note(int s) { seen = seen * 100 + s; }
+
+__attribute__((noinline)) static long read_bad(long *p) {
+    register long r asm("x0") = (long)p;
+    asm volatile("ldr x0, [x0]" : "+r"(r));
+    return r;
+}
+
+static void *sleeper(void *arg) {
+    sigset_t *set = arg;
+    int s;
+    sigwait(set, &s);
+    return (void *)(long)s;
+}
+
+static int deep(int n) {
+    volatile char room[4096];
+    room[0] = (char)n;
+    return deep(n + 1) + room[0];
+}
+
+int main(void) {
+    jmp_buf plain;
+    volatile int count = 0;
+    int r = setjmp(plain);
+    if (r < 3) {
+        count += 10;
+        longjmp(plain, r + 1);
+    }
+    printf("setjmp %d %d\n", r, count);
+
+    stack_t st = {.ss_sp = other_stack, .ss_size = sizeof other_stack};
+    sigaltstack(&st, NULL);
+    struct sigaction a;
+    memset(&a, 0, sizeof a);
+    a.sa_sigaction = jump;
+    a.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(SIGSEGV, &a, NULL);
+    sigaction(SIGBUS, &a, NULL);
+    sigaction(SIGILL, &a, NULL);
+    sigaction(SIGTRAP, &a, NULL);
+    for (int i = 0; i < 3; i++) {
+        if (!sigsetjmp(back, 1)) read_bad((long *)(uintptr_t)(0x1000 * (i + 1)));
+        printf("fault %d at %p other stack %d\n", (int)seen, fault_address, (int)on_other_stack);
+    }
+    char *page = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (!sigsetjmp(back, 1)) page[5] = 1;
+    printf("write %d %d\n", (int)seen, (int)((char *)fault_address - page));
+    if (!sigsetjmp(back, 1)) asm volatile(".inst 0x00000000");
+    printf("illegal %d\n", (int)seen);
+    if (!sigsetjmp(back, 1)) __builtin_debugtrap();
+    printf("trap %d\n", (int)seen);
+    if (!sigsetjmp(back, 1)) printf("%d", deep(0));
+    printf("overflow %d other stack %d\n", (int)seen, (int)on_other_stack);
+
+    a.sa_sigaction = repair;
+    a.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &a, NULL);
+    printf("repaired %ld\n", read_bad((long *)16));
+
+    signal(SIGUSR1, note);
+    signal(SIGUSR2, note);
+    seen = 0;
+    sigset_t set, old;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &set, &old);
+    raise(SIGUSR1);
+    raise(SIGUSR2);
+    printf("blocked %d ", (int)seen);
+    sigset_t pending;
+    sigpending(&pending);
+    printf("%d ", sigismember(&pending, SIGUSR1));
+    sigprocmask(SIG_SETMASK, &old, NULL);
+    printf("%d\n", (int)seen);
+    signal(SIGUSR1, SIG_IGN);
+    kill(getpid(), SIGUSR1);
+    printf("ignored %d\n", (int)seen);
+
+    pthread_t t;
+    sigaddset(&set, SIGRTMIN + 3);
+    pthread_sigmask(SIG_BLOCK, &set, NULL);
+    pthread_create(&t, NULL, sleeper, &set);
+    usleep(2000);
+    pthread_kill(t, SIGRTMIN + 3);
+    void *got;
+    pthread_join(t, &got);
+    printf("sigwait %d\n", (long)got == SIGRTMIN + 3);
+
+    // A handler ends a call that waits.
+    memset(&a, 0, sizeof a);
+    a.sa_handler = note;
+    sigaction(SIGALRM, &a, NULL);
+    int p[2];
+    char b;
+    if (pipe(p)) return 1;
+    pthread_t self = pthread_self();
+    extern void *poke(void *);
+    pthread_create(&t, NULL, poke, &self);
+    seen = 0;
+    ssize_t n = read(p[0], &b, 1);
+    printf("read %zd %s %d\n", n, strerror(errno), (int)seen);
+    pthread_join(t, NULL);
+    fflush(stdout);
+    signal(SIGABRT, SIG_DFL);
+    abort();
+}
+
+void *poke(void *arg) {
+    usleep(5000);
+    pthread_kill(*(pthread_t *)arg, SIGALRM);
+    return NULL;
+}

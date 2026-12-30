@@ -28,7 +28,7 @@ struct Ashmem {
 }
 
 /// A file of the host that nobody can see and that is gone when the last handle is closed.
-fn hidden_file(os: &Os) -> Result<File> {
+pub(crate) fn hidden_file(os: &Os) -> Result<File> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use std::os::fd::FromRawFd;
@@ -161,7 +161,7 @@ impl FileObject for SharedMemory {
         Ok(())
     }
 
-    fn map_source(&self) -> Result<MapSource<'_>> {
+    fn map_source(&self, _os: &Os, _shared: bool) -> Result<MapSource<'_>> {
         Ok(MapSource::Host(&self.file))
     }
 
