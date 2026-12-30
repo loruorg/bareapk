@@ -11,7 +11,7 @@ use bareapk_gl::soft::{Settings, open};
 use common::{App, RED, card};
 
 fn processor() -> Arc<dyn Device> {
-    Arc::new(open(Settings { threads: Some(1), interpret: false }))
+    Arc::new(open(Settings { threads: Some(1), ..Settings::default() }))
 }
 
 /// Draws nothing but costs time.

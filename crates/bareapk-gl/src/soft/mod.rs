@@ -25,6 +25,7 @@ use parking_lot::Mutex;
 use self::draw::Vertices;
 pub use self::passed::Passed;
 use self::pool::Pool;
+pub use self::shader::Compile;
 use self::shader::Shader;
 pub use self::texture::moved as moved_texture;
 use self::texture::{SoftTexture, own};
@@ -47,7 +48,7 @@ pub struct Soft {
     /// Held by each draw, so that two contexts never wait for the pictures of each other.
     work: Mutex<()>,
     tools: Tools,
-    interpret: bool,
+    compile: Compile,
     pictures: Mutex<Pictures>,
     /// Nanoseconds that callers have spent here.
     spent: AtomicU64,
@@ -85,8 +86,7 @@ impl Drop for Clock<'_> {
 pub struct Settings {
     /// None for as many as the processor has.
     pub threads: Option<usize>,
-    /// Shaders are not compiled. This is for processors without a compiler, and for tests.
-    pub interpret: bool,
+    pub compile: Compile,
 }
 
 pub fn open(settings: Settings) -> Soft {
@@ -95,7 +95,7 @@ pub fn open(settings: Settings) -> Soft {
         pool: Pool::new(settings.threads.unwrap_or(all).clamp(1, MOST_THREADS)),
         work: Mutex::new(()),
         tools: Tools::default(),
-        interpret: settings.interpret,
+        compile: settings.compile,
         pictures: Mutex::default(),
         spent: AtomicU64::new(0),
     }
@@ -133,7 +133,7 @@ impl Soft {
 
 struct SoftProgram {
     linked: Arc<Linked>,
-    interpret: bool,
+    compile: Compile,
     /// They are made by the first draw, because apps link many programs that they never use.
     shaders: OnceLock<Result<Shaders, String>>,
     /// The same program in another back end.
@@ -156,10 +156,10 @@ impl SoftProgram {
         let make = |stage| {
             linked
                 .shader(stage)
-                .map(|_| Shader::new(&lower(linked, stage, &Options::default())?, self.interpret))
+                .map(|_| Shader::new(&lower(linked, stage, &Options::default())?, self.compile))
                 .transpose()
         };
-        let vertices = linked.shader(Stage::Vertex).map(|_| Vertices::new(linked, self.interpret));
+        let vertices = linked.shader(Stage::Vertex).map(|_| Vertices::new(linked, self.compile));
         let (vertices, fragment) = (vertices.transpose()?, make(Stage::Fragment)?);
         let made = Shaders { vertices, fragment, compute: make(Stage::Compute)? };
         linked.forget_code();
@@ -232,7 +232,7 @@ pub struct Captures(Vertices);
 
 impl Captures {
     pub fn new(linked: &Linked) -> Result<Self, String> {
-        Ok(Self(Vertices::new(linked, false)?))
+        Ok(Self(Vertices::new(linked, Compile::WhenWorth)?))
     }
 
     /// Does what a draw says about its capture, and nothing else. The bytes of its buffers have to be up to date.
@@ -270,7 +270,7 @@ impl Device for Soft {
 
     fn program(&self, linked: Arc<Linked>) -> Result<Arc<dyn Program>, String> {
         let (shaders, moved) = (OnceLock::new(), OnceLock::new());
-        Ok(Arc::new(SoftProgram { linked, interpret: self.interpret, shaders, moved }))
+        Ok(Arc::new(SoftProgram { linked, compile: self.compile, shaders, moved }))
     }
 
     fn clear(&self, target: &Target, clear: &Clear) {

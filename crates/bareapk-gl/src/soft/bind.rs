@@ -7,9 +7,9 @@ use parking_lot::{RwLockReadGuard, RwLockWriteGuard};
 
 use super::raster::pixel::Surface;
 use super::sample::{Pictures, Sight, View, answerer};
-use super::shader::Shader;
 use super::shader::code::{BUFFERS, FIRST_STORAGE, Lanes};
 use super::shader::frame::{Answer, Frame, Part};
+use super::shader::{Compile, Shader};
 use super::texture::{SoftTexture, own};
 use crate::device::driver::numbers;
 use crate::device::{Attachment, Buffer, Contents, Pages, Range, Rect, Resources, Target};
@@ -221,7 +221,7 @@ impl<'a> Bound<'a> {
             pictures.samplers.push(sight);
         }
         // The back end without a compiler also goes without the special instructions, so tests see both ways.
-        let answer = answerer(shaders.iter().all(|s| s.is_compiled()));
+        let answer = answerer(!shaders.iter().any(|s| s.compile == Compile::Never));
         Self { parts, pictures, answer, _copies: copies, _pictures: extra }
     }
 

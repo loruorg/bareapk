@@ -9,7 +9,7 @@ use bareapk_gl::context::{Context, DefaultFramebuffer, Shared};
 use bareapk_gl::device::{Attachment, Description, Device, Kind, Target, next_target_number};
 use bareapk_gl::format::{Base, Format};
 use bareapk_gl::gpu::Gpu;
-use bareapk_gl::soft::Settings;
+use bareapk_gl::soft::{Compile, Settings};
 
 /// All memory of the test.
 struct Everything;
@@ -260,7 +260,7 @@ impl App {
 
     /// An app whose device changes in the middle of its work.
     fn moving(to: Arc<dyn Device>, version: u32, after: u32) -> Self {
-        let soft = bareapk_gl::soft::open(Settings { threads: Some(1), interpret: false });
+        let soft = bareapk_gl::soft::open(Settings { threads: Some(1), compile: Compile::WhenWorth });
         let device = Arc::new(Auto::new(soft, WORK, Arc::new(move || Some(to.clone()))));
         let mut app = Self::new(device.clone(), version, 64, 48);
         app.name = format!("{}, moved", app.name);
@@ -395,15 +395,15 @@ impl Drop for Report<'_> {
 /// Runs a scene on every back end of this computer.
 pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
     watch();
-    for (interpret, threads) in [(false, 4), (true, 1)] {
-        let soft = bareapk_gl::soft::open(Settings { threads: Some(threads), interpret });
+    for (compile, threads) in [(Compile::Always, 4), (Compile::Never, 1)] {
+        let soft = bareapk_gl::soft::open(Settings { threads: Some(threads), compile });
         let mut app = App::new(Arc::new(soft), version, 64, 48);
-        eprintln!("on {}, interpreted: {interpret}", app.name);
+        eprintln!("on {}, shaders are compiled: {compile:?}", app.name);
         scene(&mut app);
         app.check();
     }
     for after in [0, 1] {
-        let to = bareapk_gl::soft::open(Settings { threads: Some(1), interpret: false });
+        let to = bareapk_gl::soft::open(Settings { threads: Some(1), compile: Compile::WhenWorth });
         let mut app = App::moving(Arc::new(to), version, after);
         eprintln!("on {} after {after} calls", app.name);
         scene(&mut app);

@@ -12,7 +12,7 @@ use super::raster::{
 use super::rows::Rows;
 use super::sample::has_wide;
 use super::shader::code::{Lanes, TRUE, input, output};
-use super::shader::{Machine, Shader};
+use super::shader::{Compile, Machine, Shader};
 use super::stages::{Made, Stages};
 use super::vertex::{self, Capture, Fed, HEAD, Listed, Varying};
 use crate::device::driver::MOST_POINT;
@@ -36,12 +36,12 @@ pub enum Vertices {
 }
 
 impl Vertices {
-    pub fn new(linked: &Linked, interpret: bool) -> Result<Self, String> {
-        if let Some(stages) = Stages::new(linked, interpret)? {
+    pub fn new(linked: &Linked, compile: Compile) -> Result<Self, String> {
+        if let Some(stages) = Stages::new(linked, compile)? {
             return Ok(Self::Stages(Box::new(stages)));
         }
         let module = lower(linked, Stage::Vertex, &Options::default())?;
-        Ok(Self::Shader(Box::new(Shader::new(&module, interpret)?)))
+        Ok(Self::Shader(Box::new(Shader::new(&module, compile)?)))
     }
 
     /// The shader that reads the attributes.
@@ -131,7 +131,7 @@ pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> R
             planes: Vec::new(),
             counts,
             passed: &passed,
-            wide: has_wide() && all.iter().all(|s| s.is_compiled()),
+            wide: has_wide() && !all.iter().any(|s| s.compile == Compile::Never),
         };
         let mut captured_before = 0;
         for instance in 0..d.instances {
@@ -304,6 +304,11 @@ impl Scene<'_> {
             let most = self.shapes.iter().map(|s| s.bounds.y + s.bounds.height).max().unwrap_or(0);
             let most = most.min(area.y + area.height);
             let used = Rect::new(area.x, least, area.width, most - least);
+            if let Some(shader) = self.shader {
+                let rows = self.rows().is_some();
+                let shaded = self.shapes.iter().filter(|s| !rows || !Rows::is_flat(s));
+                shader.expect(shaded.map(pixels).sum::<i64>() as u64 / 4);
+            }
             if count < LARGE || self.pool.threads() == 1 {
                 self.band(&used);
             } else {
@@ -353,8 +358,9 @@ impl Scene<'_> {
             painter.start(shape);
             cover(shape, area, samples, |x, y, c| painter.pixels(shape, x, y, c));
         }
-        if let Some(painter) = painter.filter(|_| self.counts) {
+        if let Some(painter) = painter {
             self.passed.fetch_add(painter.passed, Ordering::Relaxed);
+            self.shader.into_iter().for_each(|s| s.count(&painter.machine));
         }
     }
 
@@ -410,14 +416,13 @@ impl<'a> Painter<'a> {
         if let Some(s) = scene.shader {
             let c = &s.code;
             read = scene.varyings.iter().copied().enumerate().filter(|(_, v)| c.inputs.has(v.at)).collect();
-            memory = s.memory();
             let decides = c.discards
                 || own_depth
                 || c.outputs.has(output::COVERAGE)
                 || scene.d.raster.alpha_to_coverage
                 || s.acts;
             early = c.early_tests || !decides;
-            s.prepare(&mut machine);
+            memory = s.prepare(&mut machine);
         }
         let reads = [input::POSITION, input::POINT, input::COVERAGE].map(|first| {
             let count = if first == input::POSITION { 4 } else { 2 };

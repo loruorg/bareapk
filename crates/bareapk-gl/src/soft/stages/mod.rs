@@ -13,7 +13,7 @@ use super::bind::Bound;
 use super::pool::Pool;
 use super::shader::code::{FIRST_BETWEEN, Lanes, TRUE, input, output};
 use super::shader::frame::Part;
-use super::shader::{Machine, Shader};
+use super::shader::{Compile, Machine, Shader};
 use super::vertex::{Fed, HEAD, Varying};
 use crate::device::vertices::groups;
 use crate::device::{Draw, Topology};
@@ -111,6 +111,7 @@ fn run(
     group: usize,
     more: &(dyn Fn(&mut [Lanes; input::COUNT], [usize; 4]) + Sync),
 ) {
+    shader.expect(runs.len() as u64 / 4);
     let mut parts = Parts(bound.parts.clone());
     let first = FIRST_BETWEEN as usize;
     parts.0[first + lower::GIVEN as usize] = part(buffers.given.as_ptr(), buffers.given.len());
@@ -135,8 +136,8 @@ fn run(
                 inputs[input::LIVE as usize] = [0, 1, 2, 3].map(|i| if i < runs.len() { TRUE } else { 0 });
                 more(&mut inputs, [0, 1, 2, 3].map(|i| start + four * 4 + of(i)));
                 let mut machine = Machine::default();
-                shader.prepare(&mut machine);
-                Four { inputs, memory: vec![[0; 4]; shader.memory()], machine }
+                let memory = vec![[0; 4]; shader.prepare(&mut machine)];
+                Four { inputs, memory, machine }
             })
             .collect();
         let mut outputs = Box::new([[0; 4]; output::COUNT]);
@@ -153,6 +154,7 @@ fn run(
             }
             from = next;
             if from == 0 {
+                all.iter().for_each(|f| shader.count(&f.machine));
                 return;
             }
         }
@@ -168,13 +170,13 @@ fn no_more(_: &mut [Lanes; input::COUNT], _: [usize; 4]) {}
 
 impl Stages {
     /// None for a program without such stages.
-    pub fn new(linked: &Linked, interpret: bool) -> Result<Option<Self>, String> {
+    pub fn new(linked: &Linked, compile: Compile) -> Result<Option<Self>, String> {
         if !lower::has_middle(linked) {
             return Ok(None);
         }
         let make = |stage| {
             let options = Options::default();
-            linked.shader(stage).map(|_| Shader::new(&lower(linked, stage, &options)?, interpret)).transpose()
+            linked.shader(stage).map(|_| Shader::new(&lower(linked, stage, &options)?, compile)).transpose()
         };
         let layout = |stage| linked.shader(stage).map(|s| Between::new(s)).unwrap_or_default();
         let last = linked.last_vertex_stage().and_then(|s| linked.shader(s)).ok_or("no vertices")?;

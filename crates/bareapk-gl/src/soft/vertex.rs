@@ -180,6 +180,7 @@ pub fn shade(
     numbers: &[u32],
     instance: u32,
 ) -> Vec<f32> {
+    shader.expect(numbers.len() as u64 / 4);
     let stride = HEAD + varyings.len();
     let mut out = vec![0.0f32; stride * numbers.len()];
     let to = Shared(out.as_mut_ptr());
@@ -217,9 +218,8 @@ fn shade_some(
     let stride = HEAD + varyings.len();
     let mut inputs = [[0; 4]; input::COUNT];
     let mut outputs = [[0; 4]; output::COUNT];
-    let mut memory: Vec<Lanes> = vec![[0; 4]; shader.memory()];
     let mut machine = Machine::default();
-    shader.prepare(&mut machine);
+    let mut memory: Vec<Lanes> = vec![[0; 4]; shader.prepare(&mut machine)];
     let frame = bound.frame(shader, inputs.as_ptr(), outputs.as_mut_ptr(), memory.as_mut_ptr());
     let inputs = &raw mut inputs;
     for (four, to) in numbers.chunks(4).zip(to.chunks_mut(4 * stride)) {
@@ -247,6 +247,7 @@ fn shade_some(
             }
         }
     }
+    shader.count(&machine);
 }
 
 /// Bytes that go to a buffer of the app when the draw is done.
