@@ -139,7 +139,7 @@ impl Class {
     }
 
     pub(crate) fn find_field(&'static self, name: &str, letter: Option<u8>) -> Option<&'static Field> {
-        self.find_field_by(&|f| letter.is_none_or(|l| l == f.letter) && f.name() == name)
+        self.find_field_by(&|f| letter.is_none_or(|l| l == f.letter()) && f.name() == name)
     }
 
     /// The order of the language: the class, its interfaces, then its superclass.

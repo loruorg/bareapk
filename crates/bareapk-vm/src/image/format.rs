@@ -52,19 +52,20 @@ pub enum Kind {
     Classes = 2,
     /// What the indexes in the DEX files stand for.
     Resolved = 3,
+    /// Small objects.
     Heap = 4,
-    /// A bit for each object of the heap section. Its place counts in the table of these bits.
-    Starts = 5,
-    /// Hash tables from names to classes.
-    Names = 6,
-    /// The hash table of interned strings.
-    Strings = 7,
+    /// Objects that have pages of their own.
+    Large = 5,
+    /// A bit for each object of the heap section.
+    Starts = 6,
+    /// Hash tables for the names of classes and for strings.
+    Names = 7,
 }
 
 impl Kind {
     fn of(n: u32) -> Option<Kind> {
         use Kind::*;
-        [Roots, Classes, Resolved, Heap, Starts, Names, Strings].into_iter().find(|k| *k as u32 == n)
+        [Roots, Classes, Resolved, Heap, Large, Starts, Names].into_iter().find(|k| *k as u32 == n)
     }
 }
 
@@ -175,10 +176,8 @@ fn read_head(b: &[u8; HEAD], key: &Key, file_length: u64) -> Result<Head, Refuse
         if !aligned || !in_file || s.place.checked_add(s.length).is_none() {
             return Err(Refused::Damaged("the place of a section"));
         }
-        // Bits of object starts have a table of their own, so their place says nothing about the others.
-        let together = |a: &Section, b: &Section| (a.kind == Kind::Starts) == (b.kind == Kind::Starts);
         let apart = |a: &Section, b: &Section| a.place + a.length <= b.place || b.place + b.length <= a.place;
-        if sections.iter().any(|o| o.kind == s.kind || together(o, &s) && !apart(o, &s)) {
+        if sections.iter().any(|o| o.kind == s.kind || !apart(o, &s)) {
             return Err(Refused::Damaged("two sections in one place"));
         }
         sections.push(s);
@@ -327,7 +326,7 @@ mod tests {
         let parts: [Part<'_>; 3] = [
             (Kind::Classes, 0x10_0000, &classes),
             (Kind::Heap, 0x1000_0000, &heap),
-            (Kind::Starts, 0, &[3; 8]),
+            (Kind::Starts, 0x2000_0000, &[3; 8]),
         ];
         write(path, &KEY, Some(code), &parts).unwrap();
     }
@@ -342,7 +341,7 @@ mod tests {
         assert_eq!(image.head.code, Some(Code { digest: [9; 32], length: 12 }));
         let heap = image.head.section(Kind::Heap).unwrap();
         assert_eq!((heap.place, heap.length, heap.offset), (0x1000_0000, 5, 0x3_0000));
-        assert!(image.head.section(Kind::Strings).is_none());
+        assert!(image.head.section(Kind::Names).is_none());
         assert!(matches!(open(&path, &[8; 32]), Err(Refused::Old)));
         assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1, "no other file stays");
     }

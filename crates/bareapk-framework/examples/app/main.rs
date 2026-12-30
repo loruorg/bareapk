@@ -1,11 +1,17 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
-//! [--methods FILE.txt] [--shared DIR] [--software] [--profile DIR] [--request JSON] app.apk`.
+//! [--methods FILE.txt] [--shared DIR] [--software] [--profile DIR] [--request JSON]
+//! [--offline] app.apk`.
+//!
+//! `--classes FILE` writes the names of the platform's classes that the app used. `--make-image` makes the start image of the
+//! platform folder, from the built-in list or from the list in the file that follows. `--survey` lists the natives that keep
+//! classes of such a list out of the image, and `--no-image` starts without it.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
 //! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card. `--request` sends a request to
 //! the session after its start, and can be there several times.
+//! `--offline` starts without a network. Whoever runs an app again and again uses it, for the sake of the servers.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
@@ -19,7 +25,7 @@ use std::time::{Duration, Instant};
 use bareapk_control::{
     Engine, EngineHost, Event, ExitReason, FrameView, Network, Orientation, Reply, Request, SessionOptions,
 };
-use bareapk_framework::App;
+use bareapk_framework::{App, Settings};
 
 struct Terminal {
     start: Instant,
@@ -49,8 +55,9 @@ fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
+    let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
-    let mut network = Network::Host;
+    let mut network = Network::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -62,6 +69,10 @@ fn main() -> ExitCode {
             "--keep" => keep = true,
             "--shell" => commands.extend(args.next()),
             "--methods" => methods = args.next(),
+            "--classes" => classes = args.next(),
+            "--make-image" => make = true,
+            "--survey" => survey = true,
+            "--no-image" => use_image = false,
             "--shared" => shared = args.next().map(std::path::PathBuf::from),
             "--request" => requests.extend(args.next()),
             "--software" => software = true,
@@ -69,6 +80,17 @@ fn main() -> ExitCode {
             "--profile" => folder = args.next().map(std::path::PathBuf::from),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
+    }
+    if survey {
+        let list = apks.first().map(|file| std::fs::read_to_string(file).expect("the list can be read"));
+        match bareapk_framework::survey_start_image(image.as_ref(), list.as_deref()) {
+            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+            Err(error) => eprintln!("error: {error}"),
+        }
+        return ExitCode::SUCCESS;
+    }
+    if make {
+        return make_image(image.as_ref(), apks.first().map(|p| p.as_path()));
     }
     let Some(first) = apks.first().cloned().filter(|_| !image.is_empty()) else {
         eprintln!("usage: app --image DIR [--seconds N] [--missing] app.apk...");
@@ -89,9 +111,13 @@ fn main() -> ExitCode {
     };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
-    let compiler =
-        if methods.is_some() { bareapk_jit::Options::count() } else { bareapk_jit::Options::default() };
-    let engine = match App::with_compiler(options, host, compiler) {
+    // The image has methods that are compiled, and classes that this app does not use.
+    let mut settings =
+        Settings { start_image: use_image && methods.is_none() && classes.is_none(), ..Settings::default() };
+    if methods.is_some() {
+        settings.compiler = bareapk_jit::Options::count();
+    }
+    let engine = match App::with_settings(options, host, settings) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!("error: {error}");
@@ -136,6 +162,10 @@ fn main() -> ExitCode {
             engine.handle(Request::Screenshot { raw: false }).map(|(_, png)| std::fs::write(&file, png));
         println!("picture {file}: {saved:?}");
     }
+    if let Some(file) = classes {
+        let saved = std::fs::write(&file, engine.runtime().used_classes());
+        println!("classes {file}: {saved:?}");
+    }
     if missing {
         for (name, count) in engine.runtime().missing() {
             println!("missing: {name} ({count})");
@@ -147,6 +177,34 @@ fn main() -> ExitCode {
     }
     // Threads of the app end with the process.
     std::process::exit(0)
+}
+
+/// Makes the start image and prints which classes start later, and why.
+fn make_image(platform: &std::path::Path, list: Option<&std::path::Path>) -> ExitCode {
+    let list = list.map(|file| std::fs::read_to_string(file).expect("the list can be read"));
+    let start = Instant::now();
+    match bareapk_framework::make_start_image(platform, list.as_deref()) {
+        Ok(None) => {
+            println!("the image is there already");
+            ExitCode::SUCCESS
+        }
+        Ok(Some(made)) => {
+            for (class, why) in &made.refused {
+                println!("{class}: {why}");
+            }
+            println!("{} classes, {} started, {} not", made.classes, made.started, made.refused.len());
+            println!(
+                "classes {}, tables {}, heap {} bytes",
+                made.class_bytes, made.table_bytes, made.heap_bytes
+            );
+            println!("made {} in {:?}", made.file.display(), start.elapsed());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Takes steps through the app. Gives true if it has ended.

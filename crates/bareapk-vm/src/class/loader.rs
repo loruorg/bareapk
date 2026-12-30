@@ -3,9 +3,11 @@
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 
 use super::dexfile::DexFile;
-use super::{Class, link};
-use crate::hash::Map;
+use super::{Class, at, link};
+use crate::hash::{self, Map};
+use crate::image::table::{self, Row};
 use crate::mem::handles::Global;
+use crate::mem::space::Space;
 use crate::{Env, Ref, Thrown};
 
 /// The runtime's side of a `java.lang.ClassLoader`. The boot loader has no Java object.
@@ -13,6 +15,8 @@ pub struct Loader {
     pub(crate) id: u32,
     pub(crate) object: Option<Global>,
     classes: RwLock<Map<&'static [u8], &'static Class>>,
+    /// Classes of the start image by the hash of their descriptor.
+    pub(crate) ahead: OnceLock<&'static [Row]>,
     /// Classes that a thread defines right now.
     busy: Mutex<Map<Vec<u8>, u32>>,
     done: Condvar,
@@ -22,30 +26,48 @@ pub struct Loader {
 
 pub(crate) struct BootPath {
     pub files: Vec<&'static DexFile>,
-    /// Where each class is. Made in the background, because it takes longer than what a small program needs.
-    pub index: OnceLock<Map<&'static [u8], (u16, u16)>>,
+    /// Where each class is, by the hash of its descriptor: the number of the file, from 1, in the upper half and the row in
+    /// its class table. A start image has it. Else it is made in the background, because it takes longer than what a small
+    /// program needs.
+    pub index: OnceLock<&'static [Row]>,
 }
 
 impl BootPath {
     pub fn find(&self, descriptor: &[u8]) -> Option<(&'static DexFile, u32)> {
         if let Some(index) = self.index.get() {
-            let (file, def) = *index.get(descriptor)?;
-            return Some((self.files[usize::from(file)], def.into()));
+            let place = |v: u32| Some((*self.files.get((v >> 16) as usize - 1)?, v & 0xffff));
+            let found = table::find(index, hash_of(descriptor), |v| {
+                place(v).and_then(|(file, def)| name_of(file, def)).is_some_and(|n| n == descriptor)
+            });
+            return found.and_then(place);
         }
         self.files.iter().find_map(|f| Some((*f, f.find_class(descriptor)?)))
     }
 
-    pub fn build_index(&self) {
-        let mut index = Map::default();
+    pub fn build_index(&self, space: &Space) -> std::io::Result<()> {
+        let mut rows = Vec::new();
         for (i, file) in self.files.iter().enumerate() {
-            for def in 0..file.dex.class_count() {
-                if let Ok(name) = file.dex.class_def_type(def).and_then(|t| file.dex.type_name(t)) {
-                    index.entry(name.as_bytes()).or_insert((i as u16, def as u16));
+            for def in 0..file.dex.class_count().min(0xffff) {
+                if let Some(name) = name_of(file, def) {
+                    rows.push((hash_of(name), (i as u32 + 1) << 16 | def));
                 }
             }
         }
-        let _ = self.index.set(index);
+        // The first file with a class counts, and the table finds it first.
+        let _ = self.index.set(table::make(space, rows.into_iter())?);
+        Ok(())
     }
+}
+
+/// The descriptor of a row in the class table of a file.
+fn name_of(file: &DexFile, def: u32) -> Option<&'static [u8]> {
+    let name = file.dex.class_def_type(def).and_then(|t| file.dex.type_name(t));
+    name.ok().map(|n| n.as_bytes())
+}
+
+/// The hash of a descriptor in the tables of a start image.
+pub(crate) fn hash_of(descriptor: &[u8]) -> u32 {
+    hash::add(hash::START, descriptor)
 }
 
 impl Loader {
@@ -54,6 +76,7 @@ impl Loader {
             id,
             object,
             classes: RwLock::default(),
+            ahead: OnceLock::new(),
             busy: Mutex::default(),
             done: Condvar::new(),
             path: OnceLock::new(),
@@ -66,6 +89,12 @@ impl Loader {
 
     /// A class that this loader has defined or was asked for before.
     pub(crate) fn known(&self, descriptor: &[u8]) -> Option<&'static Class> {
+        if let Some(rows) = self.ahead.get() {
+            let class = |id| at::near::<Class>(rows, id);
+            if let Some(id) = table::find(rows, hash_of(descriptor), |id| class(id).desc() == descriptor) {
+                return Some(class(id));
+            }
+        }
         self.classes.read().unwrap_or_else(|e| e.into_inner()).get(descriptor).copied()
     }
 

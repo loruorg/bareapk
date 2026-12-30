@@ -3,7 +3,7 @@
 use std::any::type_name;
 
 use crate::class::{Class, Method, dotted};
-use crate::hash::Map;
+use crate::hash::{self, Map};
 use crate::object::{JavaType, Ref};
 use crate::{Env, Thrown};
 
@@ -13,9 +13,14 @@ type Call = unsafe extern "C" fn(*const (), &Env, &Method, *const u32) -> u64;
 pub struct NativeCode {
     call: Call,
     data: *const (),
+    /// There are some thousand of these in each session, and most are never called. So what is rarely asked for is code.
+    facts: fn() -> Facts,
+}
+
+struct Facts {
     drop: unsafe fn(*const ()),
     /// Letters of the return type and the arguments. None if the code takes any arguments.
-    shape: Option<(u8, Vec<u8>)>,
+    shape: Option<(u8, &'static [u8])>,
     name: &'static str,
 }
 
@@ -27,7 +32,7 @@ unsafe impl Sync for NativeCode {}
 impl Drop for NativeCode {
     fn drop(&mut self) {
         // SAFETY: `data` was made for `drop` by the constructor and is dropped once.
-        unsafe { (self.drop)(self.data) }
+        unsafe { ((self.facts)().drop)(self.data) }
     }
 }
 
@@ -51,16 +56,8 @@ impl NativeCode {
                 unsafe { (&*data.cast::<F>(), std::slice::from_raw_parts(args, method.ins.into())) };
             f(env, method, args).unwrap_or(0)
         }
-        NativeCode::new(f, call::<F>, None)
-    }
-
-    fn new<F>(f: F, call: Call, shape: Option<(u8, Vec<u8>)>) -> NativeCode {
-        unsafe fn drop_box<F>(data: *const ()) {
-            // SAFETY: `data` came from `Box::into_raw` with this type.
-            drop(unsafe { Box::from_raw(data.cast_mut().cast::<F>()) });
-        }
         let data = Box::into_raw(Box::new(f)).cast_const().cast();
-        NativeCode { call, data, drop: drop_box::<F>, shape, name: type_name::<F>() }
+        NativeCode { call: call::<F>, data, facts: facts::<F, Any> }
     }
 
     /// # Safety
@@ -73,25 +70,46 @@ impl NativeCode {
 
     /// Compares the types of the Rust function with those of the method.
     pub(crate) fn check(&self, method: &Method) -> Result<(), String> {
-        let Some((ret, args)) = &self.shape else { return Ok(()) };
+        let Facts { shape: Some((ret, args)), name, .. } = (self.facts)() else { return Ok(()) };
         let mut want: Vec<u8> = method.shorty()[1..].to_vec();
         if !method.is_static() {
             want.insert(0, b'L');
         }
         // A function without a result fits a method that returns nothing, and the other way round it does not.
-        if *args == want && *ret == method.shorty()[0] {
+        if args == want && ret == method.shorty()[0] {
             return Ok(());
         }
         Err(format!(
             "the Rust function `{}` has the types {}({}), but {} has {}({})",
-            self.name,
-            *ret as char,
+            name,
+            ret as char,
             String::from_utf8_lossy(args),
             method.full_name(),
             method.shorty()[0] as char,
             String::from_utf8_lossy(&want)
         ))
     }
+}
+
+/// The letters of a function's types.
+trait Shape {
+    const LETTERS: Option<(u8, &'static [u8])>;
+}
+
+/// The shape of code that takes any arguments.
+struct Any;
+
+impl Shape for Any {
+    const LETTERS: Option<(u8, &'static [u8])> = None;
+}
+
+/// `F` is what `data` points to.
+fn facts<F, S: Shape>() -> Facts {
+    unsafe fn drop_box<F>(data: *const ()) {
+        // SAFETY: `data` came from `Box::into_raw` with this type.
+        drop(unsafe { Box::from_raw(data.cast_mut().cast::<F>()) });
+    }
+    Facts { drop: drop_box::<F>, shape: S::LETTERS, name: type_name::<F>() }
 }
 
 /// A type that a native function can take.
@@ -200,6 +218,10 @@ pub trait IntoNative<Types> {
 
 macro_rules! into_native {
     ($($a:ident)*) => {
+        impl<R: Ret, $($a: Arg,)*> Shape for fn($($a,)*) -> R {
+            const LETTERS: Option<(u8, &'static [u8])> = Some((R::LETTER, &[$($a::LETTER,)*]));
+        }
+
         impl<F, R, $($a,)*> IntoNative<fn($($a,)*) -> R> for F
         where
             F: Fn(&Env, $($a,)*) -> R + Send + Sync + 'static,
@@ -228,7 +250,8 @@ macro_rules! into_native {
                     )*
                     f(env, $($a,)*).into_raw(env).unwrap_or(0)
                 }
-                NativeCode::new(self, call::<F, R, $($a,)*>, Some((R::LETTER, vec![$($a::LETTER,)*])))
+                let data = Box::into_raw(Box::new(self)).cast_const().cast();
+                NativeCode { call: call::<F, R, $($a,)*>, data, facts: facts::<F, fn($($a,)*) -> R> }
             }
         }
     };
@@ -252,7 +275,57 @@ into_native!(A B C D E G H I J K L M N O);
 pub(crate) struct Entry {
     pub name: &'static str,
     pub descriptor: &'static str,
-    pub code: &'static NativeCode,
+    code: NativeCode,
+    pub ahead: Ahead,
+}
+
+/// What a native may do while a start image is made.
+#[derive(Clone, Copy)]
+pub(crate) enum Ahead {
+    /// It stops the static initializer that calls it.
+    No,
+    /// See [`ClassNatives::ahead`].
+    Runs,
+    /// See [`ClassNatives::ahead_again`].
+    RunsAgain,
+    /// See [`ClassNatives::ahead_if`].
+    RunsIf(Needs),
+}
+
+/// Says what a call with these raw arguments needs of a session. None if it is the same in all.
+pub type Needs = fn(&Env, &[u32]) -> Option<String>;
+
+impl Env {
+    /// The text of a raw argument, for [`Needs`]. None if it is no string.
+    pub fn text_of_argument(&self, args: &[u32], at: usize) -> Option<String> {
+        let word = args.get(at).copied().filter(|w| self.vm().heap().is_object(*w))?;
+        let object = Ref::from_offset(word);
+        self.class_of(object).is_string().then(|| self.text(object).to_string())
+    }
+}
+
+impl Ahead {
+    fn number(self) -> u64 {
+        match self {
+            Ahead::No => 0,
+            Ahead::Runs => 1,
+            Ahead::RunsAgain => 2,
+            Ahead::RunsIf(_) => 3,
+        }
+    }
+}
+
+impl Entry {
+    /// The code. The runtime has its registry as long as anything can call natives, and the lists do not change any more.
+    pub fn code(&self) -> &'static NativeCode {
+        // SAFETY: see above.
+        unsafe { &*std::ptr::from_ref(&self.code) }
+    }
+
+    pub fn is_for(&self, m: &Method) -> bool {
+        let types = || hash::add(hash::START, self.descriptor.as_bytes());
+        self.name.as_bytes() == m.name_bytes() && m.hash == hash::method(self.name.as_bytes(), types())
+    }
 }
 
 /// All native methods of a runtime. Each crate with natives adds its own before the runtime starts.
@@ -293,6 +366,28 @@ impl Registry {
         self.classes.get(descriptor).map(Vec::as_slice)
     }
 
+    /// The entry for a method of the boot class path.
+    pub(crate) fn entry_of(&self, m: &Method) -> Option<&Entry> {
+        if !m.class().loader().is_boot() {
+            return None;
+        }
+        self.find(m.class().desc())?.iter().rev().find(|e| e.is_for(m))
+    }
+
+    /// A number that changes with the names of the natives and their marks, but not with their order.
+    pub(crate) fn digest(&self) -> u64 {
+        let mut sum = 0u64;
+        for (class, entries) in &self.classes {
+            let class = hash::add(hash::START, class);
+            for e in entries {
+                let name = hash::add(hash::add(class, e.name.as_bytes()), e.descriptor.as_bytes());
+                let one = u64::from(name) << 2 | e.ahead.number();
+                sum = sum.wrapping_add(one.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            }
+        }
+        sum
+    }
+
     /// Compares every entry with the classes of the platform. Returns one line for each entry that has no method, or
     /// whose types differ. Tests of a crate with natives call this, so a typing error shows at once.
     pub fn check(env: &Env) -> Vec<String> {
@@ -314,7 +409,7 @@ impl Registry {
                     None => {
                         wrong.push(format!("{}.{}{}: no such method", class.name(), e.name, e.descriptor))
                     }
-                    Some(m) => wrong.extend(e.code.check(m).err()),
+                    Some(m) => wrong.extend(e.code().check(m).err()),
                 }
             }
         }
@@ -324,31 +419,15 @@ impl Registry {
 
     /// Native methods of `class` that nobody has written.
     pub fn missing(class: &Class) -> Vec<String> {
-        let missing =
-            |m: &&Method| m.is_native() && m.native.load(std::sync::atomic::Ordering::Relaxed).is_null();
+        let missing = |m: &&Method| m.is_native() && m.native().is_none();
         class.declared_methods().iter().filter(missing).map(Method::full_name).collect()
     }
 }
 
-impl Drop for Registry {
-    fn drop(&mut self) {
-        for e in self.classes.values().flatten() {
-            // SAFETY: the entry owns the leaked box, and the runtime that used it is gone.
-            drop(unsafe { Box::from_raw(std::ptr::from_ref(e.code).cast_mut()) });
-        }
-    }
-}
-
 impl ClassNatives<'_> {
+    /// Later entries count, so nobody looks here for an earlier one with the same name.
     fn add(&mut self, name: &'static str, descriptor: &'static str, code: NativeCode) -> &mut Self {
-        let code = Box::leak(Box::new(code));
-        if let Some(old) = self.entries.iter_mut().find(|e| e.name == name && e.descriptor == descriptor) {
-            let before = std::mem::replace(old, Entry { name, descriptor, code });
-            // SAFETY: the entry owned the leaked box, and the runtime has not started.
-            drop(unsafe { Box::from_raw(std::ptr::from_ref(before.code).cast_mut()) });
-        } else {
-            self.entries.push(Entry { name, descriptor, code });
-        }
+        self.entries.push(Entry { name, descriptor, code, ahead: Ahead::No });
         self
     }
 
@@ -372,6 +451,44 @@ impl ClassNatives<'_> {
         f: impl IntoNative<T>,
     ) -> &mut Self {
         self.add(name, descriptor, f.into_native())
+    }
+
+    /// Says that these natives, which were added before, may run while a start image is made. Their results stay in the image,
+    /// so this is only for natives that give the same answer in each session, change nothing outside of the Java heap, and
+    /// keep nothing. Without names it is true for all that the class has so far.
+    ///
+    /// # Panics
+    /// If the class has no native with one of the names. That is a typing error.
+    pub fn ahead(&mut self, names: &[&str]) -> &mut Self {
+        self.mark(names, Ahead::Runs)
+    }
+
+    /// The same for natives that make an object of the host and return its number, or change such an object. Each session does
+    /// the calls of the maker again, in the same order and before anything else, and must get the same results. So they need
+    /// nothing that a session adds after its start.
+    ///
+    /// # Panics
+    /// As [`ahead`](Self::ahead).
+    pub fn ahead_again(&mut self, names: &[&str]) -> &mut Self {
+        self.mark(names, Ahead::RunsAgain)
+    }
+
+    /// The same for natives that may run with some arguments only. `needs` looks at the raw arguments, `this` first.
+    ///
+    /// # Panics
+    /// As [`ahead`](Self::ahead).
+    pub fn ahead_if(&mut self, names: &[&str], needs: Needs) -> &mut Self {
+        self.mark(names, Ahead::RunsIf(needs))
+    }
+
+    fn mark(&mut self, names: &[&str], ahead: Ahead) -> &mut Self {
+        for name in names {
+            assert!(self.entries.iter().any(|e| e.name == *name), "no native method {name} was added before");
+        }
+        for e in self.entries.iter_mut().filter(|e| names.is_empty() || names.contains(&e.name)) {
+            e.ahead = ahead;
+        }
+        self
     }
 
     /// Adds code that takes the raw arguments, for methods whose types [`IntoNative`] cannot say.
