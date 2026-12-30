@@ -3,6 +3,10 @@
 //! Each APK of a folder is used for some steps while the interpreter counts what runs. Each app has the same weight. The
 //! list has the methods in which nearly all of the time goes, first those that nearly all apps use. The counts of each app
 //! stay in `target/profile`. When the folder is that one, no app runs again.
+//!
+//! A second run of each app, with the compiler, writes what calls have seen into a file with the end `.notes`. A call for which
+//! nearly all apps have the same one or two classes gets a line with them, so that the code made ahead reaches their methods
+//! directly.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -21,8 +25,16 @@ const COVERED: f64 = 0.97;
 /// Groups of the list: methods that at least this part of the apps use.
 const GROUPS: [f64; 3] = [0.8, 0.3, 0.0];
 
+/// Classes that a line about a call names at most. More tests cost more than the calls that they save.
+const FEW: usize = 2;
+/// A class counts for a call if at least this many apps have it there, and this part of those that make the call.
+const APPS: usize = 2;
+const PART: f64 = 0.1;
+
 /// A class and a method with its types.
 type Name = (String, String);
+/// For each method the calls, as the notes write them, with their classes.
+type Calls = BTreeMap<Name, Vec<(String, Vec<String>)>>;
 
 /// What is known about a method from all apps.
 #[derive(Default)]
@@ -48,24 +60,32 @@ fn profile(folder: &Path, jobs: usize) -> Result<()> {
     let is = |p: &PathBuf, kinds: &[&str]| p.extension().is_some_and(|e| kinds.iter().any(|k| e == *k));
     let counts = files.iter().filter(|p| is(p, &["txt"]));
     let mut lists = counts.map(|p| Ok(read(&std::fs::read_to_string(p)?))).collect::<Result<Vec<_>>>()?;
+    let notes = files.iter().filter(|p| is(p, &["notes"]));
+    let mut notes = notes.map(|p| Ok(calls(&std::fs::read_to_string(p)?))).collect::<Result<Vec<_>>>()?;
     files.retain(|p| is(p, &["apk", "apks", "xapk", "apkm"]));
     if !files.is_empty() {
-        lists.extend(count(root, &files, jobs)?);
+        let (counted, noted) = count(root, &files, jobs)?;
+        lists.extend(counted);
+        notes.extend(noted);
     }
     lists.retain(|l| !l.is_empty());
     if lists.is_empty() {
         return Err("no app ran".into());
     }
     let path = root.join("crates/bareapk-jit/src/platform.txt");
-    let text = choose(&lists);
+    let text = choose(&lists, &seen(&notes));
     std::fs::write(&path, &text)?;
-    let methods = text.lines().filter(|l| l.starts_with(' ')).count();
-    println!("{}: {methods} methods from {} apps", path.display(), lists.len());
+    let start = |s: &str| text.lines().filter(|l| l.starts_with(s)).count();
+    let calls = start("  ");
+    println!("{}: {} methods, {calls} calls from {} apps", path.display(), start(" ") - calls, lists.len());
     Ok(())
 }
 
-/// Uses each app and counts what runs.
-fn count(root: &Path, apks: &[PathBuf], jobs: usize) -> Result<Vec<Vec<(Name, u32)>>> {
+/// The counts and the notes of each app.
+type Counted = (Vec<Vec<(Name, u32)>>, Vec<Calls>);
+
+/// Uses each app and counts what runs, and then what the calls see.
+fn count(root: &Path, apks: &[PathBuf], jobs: usize) -> Result<Counted> {
     let image =
         std::env::var_os("BAREAPK_IMAGE").ok_or("BAREAPK_IMAGE is not set. It names a platform folder")?;
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
@@ -76,24 +96,28 @@ fn count(root: &Path, apks: &[PathBuf], jobs: usize) -> Result<Vec<Vec<(Name, u3
         return Err("the runtime does not build".into());
     }
     let program = target.join("quick/examples").join(format!("app{}", std::env::consts::EXE_SUFFIX));
-    let (next, lists) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let (next, lists, notes) = (AtomicUsize::new(0), Mutex::new(Vec::new()), Mutex::new(Vec::new()));
     std::thread::scope(|s| {
         for _ in 0..jobs {
             s.spawn(|| {
                 while let Some(apk) = apks.get(next.fetch_add(1, Relaxed)) {
                     let name = apk.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                    let file = out.join(format!("{name}.txt"));
-                    // A list of an earlier run would hide that the app does not start any more.
-                    let _ = std::fs::remove_file(&file);
-                    let mut command = Command::new(&program);
-                    command.envs([("TMPDIR", &out), ("TMP", &out), ("TEMP", &out)]);
-                    command.args(["--seconds", REST, "--use", STEPS, "--image"]).arg(&image);
-                    let done = command.arg("--methods").arg(&file).arg(apk).output();
-                    match done.and_then(|_| std::fs::read_to_string(&file)) {
-                        Ok(list) => {
-                            let uses = read(&list);
-                            println!("{name}: {} methods", uses.len());
+                    let run = |option: &str, end: &str| {
+                        let file = out.join(format!("{name}.{end}"));
+                        // A list of an earlier run would hide that the app does not start any more.
+                        let _ = std::fs::remove_file(&file);
+                        let mut command = Command::new(&program);
+                        command.envs([("TMPDIR", &out), ("TMP", &out), ("TEMP", &out)]);
+                        command.args(["--seconds", REST, "--use", STEPS, "--image"]).arg(&image);
+                        let done = command.arg(option).arg(&file).arg(apk).output();
+                        done.and_then(|_| std::fs::read_to_string(&file))
+                    };
+                    match run("--methods", "txt").and_then(|list| Ok((list, run("--notes", "notes")?))) {
+                        Ok((list, seen)) => {
+                            let (uses, seen) = (read(&list), calls(&seen));
+                            println!("{name}: {} methods, {} with notes", uses.len(), seen.len());
                             lists.lock().unwrap_or_else(|e| e.into_inner()).push(uses);
+                            notes.lock().unwrap_or_else(|e| e.into_inner()).push(seen);
                         }
                         Err(e) => println!("{name}: {e}"),
                     }
@@ -101,7 +125,52 @@ fn count(root: &Path, apks: &[PathBuf], jobs: usize) -> Result<Vec<Vec<(Name, u3
             });
         }
     });
-    Ok(lists.into_inner().unwrap_or_else(|e| e.into_inner()))
+    let all = lists.into_inner().unwrap_or_else(|e| e.into_inner());
+    Ok((all, notes.into_inner().unwrap_or_else(|e| e.into_inner())))
+}
+
+/// The calls of notes, see `bareapk_jit::profile`.
+fn calls(notes: &str) -> Calls {
+    let (mut class, mut method) = ("", None);
+    let mut out = Calls::new();
+    for line in notes.lines() {
+        if let Some((call, classes)) = line.strip_prefix("  ").and_then(|l| l.split_once(" = ")) {
+            let name = (class.to_owned(), method.unwrap_or("").to_owned());
+            let classes = classes.split(' ').map(str::to_owned).collect();
+            out.entry(name).or_default().push((call.to_owned(), classes));
+        } else if let Some(name) = line.strip_prefix(' ') {
+            method = Some(name);
+        } else {
+            class = line;
+        }
+    }
+    out
+}
+
+/// The calls for which most apps have the same few classes.
+fn seen(notes: &[Calls]) -> Calls {
+    // How many apps make a call, and how many of them have each class there.
+    let mut all: BTreeMap<(&Name, &str), (usize, BTreeMap<&str, usize>)> = BTreeMap::new();
+    for (name, calls) in notes.iter().flatten() {
+        for (call, classes) in calls {
+            let (apps, counts) = all.entry((name, call)).or_default();
+            *apps += 1;
+            classes.iter().for_each(|c| *counts.entry(c).or_default() += 1);
+        }
+    }
+    let mut out = Calls::new();
+    for ((name, call), (apps, counts)) in all {
+        // Classes that only one app has are mostly its own.
+        let is_common = |n: usize| n >= APPS && n as f64 >= apps as f64 * PART;
+        let mut common: Vec<(&str, usize)> = counts.into_iter().filter(|(_, n)| is_common(*n)).collect();
+        // The first test is the one that is true most of the time.
+        common.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        if (1..=FEW).contains(&common.len()) {
+            let classes = common.into_iter().map(|(c, _)| c.to_owned()).collect();
+            out.entry(name.clone()).or_default().push((call.to_owned(), classes));
+        }
+    }
+    out
 }
 
 /// The methods of a list with their counts.
@@ -119,7 +188,7 @@ fn read(list: &str) -> Vec<(Name, u32)> {
     out
 }
 
-fn choose(lists: &[Vec<(Name, u32)>]) -> String {
+fn choose(lists: &[Vec<(Name, u32)>], seen: &Calls) -> String {
     let mut all: BTreeMap<&Name, Use> = BTreeMap::new();
     for list in lists {
         let sum: f64 = list.iter().map(|(_, n)| f64::from(*n)).sum();
@@ -154,6 +223,9 @@ fn choose(lists: &[Vec<(Name, u32)>]) -> String {
                 out += &format!("{class}\n");
             }
             out += &format!(" {}\n", name.1);
+            for (call, classes) in seen.get(name).into_iter().flatten() {
+                out += &format!("  {call} = {}\n", classes.join(" "));
+            }
         }
         above = least;
     }
@@ -168,13 +240,16 @@ mod tests {
     fn hot_methods_of_most_apps_come_first() {
         let one = read("La/B;\n 90 both()V\n 9 <clinit>()V\n 1 rare()V\nLa/C;\n 100 mine(I)V\n");
         assert_eq!(one[0], (("La/B;".to_owned(), "both()V".to_owned()), 90));
-        let text = choose(&[
-            one,
-            read("La/B;\n 100 both()V\n"),
-            read("La/B;\n 1 both()V\n"),
-            read("La/B;\n 7 both()V\n"),
-        ]);
+        let lists =
+            [one, read("La/B;\n 100 both()V\n"), read("La/B;\n 1 both()V\n"), read("La/B;\n 7 both()V\n")];
+        let notes = [
+            "La/B;\n both()V\n  4 = Lx/Y;\n  9 La/C;->mine(I)V@2 = Lx/Y; Lx/Z;\nLa/C;\n gone()V\n  1 = Lx/Y;\n",
+            "La/B;\n both()V\n  4 = Lx/Y; Lown/One;\n  9 La/C;->mine(I)V@2 = Lx/Z; Lx/Y;\n",
+            "La/B;\n both()V\n  4 = Lx/Y;\n  9 La/C;->mine(I)V@2 = Lx/Z;\n  30 = Lx/Q;\n",
+        ];
+        let text = choose(&lists, &seen(&notes.map(calls)));
         let lines: Vec<&str> = text.lines().skip(1).collect();
-        assert_eq!(lines, ["La/B;", " both()V", "La/C;", " mine(I)V"]);
+        let calls = ["  4 = Lx/Y;", "  9 La/C;->mine(I)V@2 = Lx/Z; Lx/Y;"];
+        assert_eq!(lines, ["La/B;", " both()V", calls[0], calls[1], "La/C;", " mine(I)V"]);
     }
 }
