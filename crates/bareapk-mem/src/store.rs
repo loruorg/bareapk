@@ -60,7 +60,7 @@ fn in_folder<E>(
         return Ok(Unpacked::File(file));
     }
     let bytes = unpack()?;
-    // Another session can do the same at this moment.
+    // Another session or thread can do the same at this moment. The second one of a process keeps the bytes in memory.
     let prefix = format!("{plain}-{sum:08x}-");
     let partial = folder.join(format!("{prefix}{}{PARTIAL}", std::process::id()));
     let write = || {
@@ -72,7 +72,7 @@ fn in_folder<E>(
                 let _ = std::fs::remove_file(old.path());
             }
         }
-        let mut file = File::create(&partial)?;
+        let mut file = File::create_new(&partial)?;
         file.write_all(&bytes)?;
         Ok::<_, std::io::Error>((MappedFile::open(&partial)?, file))
     };
