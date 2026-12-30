@@ -1,39 +1,41 @@
-//! Which components of the app an intent reaches. The comparison itself is `IntentFilter.match` of the platform.
+//! Which components of the packages an intent reaches. The comparison itself is `IntentFilter.match` of the platform.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use bareapk_apk::manifest::{Component, ComponentKind, IntentFilter, Match, attr};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 
 use super::component_name;
 use super::info::{self, get};
+use crate::app::InstalledApp;
 use crate::java;
-use crate::session::Session;
 
 const CATEGORY_DEFAULT: &str = "android.intent.category.DEFAULT";
 
-/// `IntentFilter` objects for the manifest, made when they are first needed.
+/// The filters of a manifest, with the objects that Java code gets of them.
 #[derive(Default)]
-pub(super) struct Intents(OnceLock<Vec<Filter>>);
+pub(crate) struct Filters(OnceLock<Vec<Filter>>);
 
 struct Filter {
     kind: ComponentKind,
     /// Position of the component in its list, and of the filter in the component.
     component: usize,
     index: usize,
-    object: Global,
+    /// `IntentFilter`, once an intent came that it could fit.
+    object: OnceLock<Global>,
 }
 
 /// A component that fits an intent.
 pub(super) struct Found<'a> {
+    app: &'a InstalledApp,
     component: &'a Component,
     /// The filter that fits, or none for an intent that names the component.
     filter: Option<(&'a IntentFilter, Ref)>,
     quality: i32,
 }
 
-fn list(session: &Session, kind: ComponentKind) -> &[Component] {
-    let m = &session.app.manifest;
+fn list(app: &InstalledApp, kind: ComponentKind) -> &[Component] {
+    let m = &app.manifest;
     match kind {
         ComponentKind::Activity => &m.activities,
         ComponentKind::Service => &m.services,
@@ -110,77 +112,124 @@ fn quality(env: &Env, filter: Ref, intent: Ref, mime: Ref) -> Result<i32, Thrown
     env.call(filter, "match", text, (action, mime, scheme, data, categories, Ref::NULL))
 }
 
-impl Intents {
-    fn filters(&self, env: &Env, session: &Session) -> Result<&[Filter], Thrown> {
-        if let Some(filters) = self.0.get() {
-            return Ok(filters);
-        }
-        let mut made = Vec::new();
-        for kind in [
+/// If a filter has the action and the categories of an intent. Most filters do not, and need no object then.
+fn can_fit(filter: &IntentFilter, action: Option<&str>, categories: &[String]) -> bool {
+    action.is_none_or(|a| filter.has_action(a)) && categories.iter().all(|c| filter.has_category(c))
+}
+
+/// The categories of an intent.
+fn categories(env: &Env, intent: Ref) -> Result<Vec<String>, Thrown> {
+    let set: Ref = env.field(intent, "mCategories")?;
+    if set.is_null() {
+        return Ok(Vec::new());
+    }
+    let array: Ref = env.call(set, "toArray", "()[Ljava/lang/Object;", ())?;
+    env.elements::<Ref>(array)?.iter().map(|c| Ok(java::string(env, c)?.unwrap_or_default())).collect()
+}
+
+impl Filters {
+    fn of(app: &InstalledApp) -> &[Filter] {
+        const KINDS: [ComponentKind; 4] = [
             ComponentKind::Activity,
             ComponentKind::Service,
             ComponentKind::Receiver,
             ComponentKind::Provider,
-        ] {
-            for (component, c) in list(session, kind).iter().enumerate() {
-                for (index, filter) in c.filters.iter().enumerate() {
-                    let object = env.global(filter_object(env, filter)?);
-                    made.push(Filter { kind, component, index, object });
+        ];
+        app.filters.0.get_or_init(|| {
+            let mut made = Vec::new();
+            for kind in KINDS {
+                for (component, c) in list(app, kind).iter().enumerate() {
+                    let filters = 0..c.filters.len();
+                    made.extend(filters.map(|index| Filter {
+                        kind,
+                        component,
+                        index,
+                        object: OnceLock::new(),
+                    }));
                 }
             }
-        }
-        // Two threads can make the list at the same time. Both lists are equal.
-        Ok(self.0.get_or_init(|| made))
+            made
+        })
     }
+}
 
-    /// The components that fit, best first.
-    pub fn query<'a>(
-        &self,
-        env: &Env,
-        session: &'a Session,
-        kind: ComponentKind,
-        intent: Ref,
-        mime: Option<&str>,
-        flags: i64,
-    ) -> Result<Vec<Found<'a>>, Thrown> {
-        let selector: Ref = env.field(intent, "mSelector")?;
-        let named: Ref = env.field(intent, "mComponent")?;
-        let intent = if named.is_null() { selector.non_null().unwrap_or(intent) } else { intent };
-        let visible = |c: &Component| session.app.is_enabled(c) || flags & get::DISABLED != 0;
-        if let Some((package, class)) = component_name(env, env.field(intent, "mComponent")?)? {
-            let own = package == session.app.package();
-            let found = list(session, kind).iter().find(|c| own && c.name == class && visible(c));
-            return Ok(found
-                .map(|component| Found { component, filter: None, quality: 0 })
-                .into_iter()
-                .collect());
-        }
-        if java::text_field(env, intent, "mPackage")?.is_some_and(|p| p != session.app.package()) {
-            return Ok(Vec::new());
-        }
-        let own_type: Ref = env.field(intent, "mType")?;
-        let mime = match mime {
-            Some(mime) => env.new_string(mime)?,
-            None => own_type,
-        };
-        let mut found: Vec<Found> = Vec::new();
-        for filter in self.filters(env, session)?.iter().filter(|f| f.kind == kind) {
-            let component = &list(session, kind)[filter.component];
-            let description = &component.filters[filter.index];
-            let no_default = flags & get::DEFAULT_ONLY != 0 && !description.has_category(CATEGORY_DEFAULT);
-            if !visible(component) || (kind == ComponentKind::Activity && no_default) {
-                continue;
-            }
-            let object = filter.object.get(env);
-            let quality = quality(env, object, intent, mime)?;
-            // Another filter of the same component may fit too, but a component counts once.
-            if quality >= 0 && !found.iter().any(|f| std::ptr::eq(f.component, component)) {
-                found.push(Found { component, filter: Some((description, object)), quality });
-            }
-        }
-        found.sort_by_key(|f| std::cmp::Reverse((f.filter.map_or(0, |(d, _)| d.priority), f.quality)));
-        Ok(found)
+/// The components of all packages that fit, best first.
+pub(super) fn query<'a>(
+    env: &Env,
+    packages: &'a [Arc<InstalledApp>],
+    kind: ComponentKind,
+    intent: Ref,
+    mime: Option<&str>,
+    flags: i64,
+) -> Result<Vec<Found<'a>>, Thrown> {
+    let mut all = Vec::new();
+    for app in packages {
+        all.extend(query_in(env, app, kind, intent, mime, flags)?);
     }
+    sort(&mut all);
+    Ok(all)
+}
+
+fn query_in<'a>(
+    env: &Env,
+    app: &'a InstalledApp,
+    kind: ComponentKind,
+    intent: Ref,
+    mime: Option<&str>,
+    flags: i64,
+) -> Result<Vec<Found<'a>>, Thrown> {
+    let selector: Ref = env.field(intent, "mSelector")?;
+    let named: Ref = env.field(intent, "mComponent")?;
+    let intent = if named.is_null() { selector.non_null().unwrap_or(intent) } else { intent };
+    let visible = |c: &Component| app.is_enabled(c) || flags & get::DISABLED != 0;
+    if let Some((package, class)) = component_name(env, env.field(intent, "mComponent")?)? {
+        let own = package == app.package();
+        let found = list(app, kind).iter().find(|c| own && c.name == class && visible(c));
+        return Ok(found
+            .map(|component| Found { app, component, filter: None, quality: 0 })
+            .into_iter()
+            .collect());
+    }
+    if java::text_field(env, intent, "mPackage")?.is_some_and(|p| p != app.package()) {
+        return Ok(Vec::new());
+    }
+    let own_type: Ref = env.field(intent, "mType")?;
+    let mime = match mime {
+        Some(mime) => env.new_string(mime)?,
+        None => own_type,
+    };
+    let (action, wanted) = (java::text_field(env, intent, "mAction")?, categories(env, intent)?);
+    let mut found: Vec<Found> = Vec::new();
+    for filter in Filters::of(app).iter().filter(|f| f.kind == kind) {
+        let component = &list(app, kind)[filter.component];
+        let description = &component.filters[filter.index];
+        let no_default = flags & get::DEFAULT_ONLY != 0 && !description.has_category(CATEGORY_DEFAULT);
+        if !can_fit(description, action.as_deref(), &wanted)
+            || !visible(component)
+            || (kind == ComponentKind::Activity && no_default)
+        {
+            continue;
+        }
+        let object = match filter.object.get() {
+            Some(known) => known.get(env),
+            None => {
+                // Two threads can make it at the same time. Both objects are equal.
+                let made = env.global(filter_object(env, description)?);
+                filter.object.get_or_init(|| made).get(env)
+            }
+        };
+        let quality = quality(env, object, intent, mime)?;
+        // Another filter of the same component may fit too, but a component counts once.
+        if quality >= 0 && !found.iter().any(|f| std::ptr::eq(f.component, component)) {
+            found.push(Found { app, component, filter: Some((description, object)), quality });
+        }
+    }
+    Ok(found)
+}
+
+/// Puts the best one first.
+fn sort(found: &mut [Found<'_>]) {
+    found.sort_by_key(|f| std::cmp::Reverse((f.filter.map_or(0, |(d, _)| d.priority), f.quality)));
 }
 
 impl Found<'_> {
@@ -190,7 +239,7 @@ impl Found<'_> {
         rank(self) == rank(other)
     }
 
-    pub fn resolve_info(&self, env: &Env, session: &Session, flags: i64) -> Result<Ref, Thrown> {
+    pub fn resolve_info(&self, env: &Env, flags: i64) -> Result<Ref, Thrown> {
         let c = self.component;
         let out = env.new_object("android/content/pm/ResolveInfo", "()V", ())?;
         let field = match c.kind {
@@ -198,7 +247,7 @@ impl Found<'_> {
             ComponentKind::Service => "serviceInfo",
             ComponentKind::Provider => "providerInfo",
         };
-        env.set_field(out, field, info::component(env, session, c, flags)?)?;
+        env.set_field(out, field, info::component(env, self.app, c, flags)?)?;
         env.set_field(out, "match", self.quality)?;
         if let Some((filter, object)) = self.filter {
             env.set_field(out, "priority", filter.priority)?;

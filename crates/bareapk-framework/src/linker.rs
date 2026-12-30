@@ -34,15 +34,18 @@ impl NativeLinker for Linker {
 
 /// Connects the machine code of the app with the session.
 pub(crate) fn connect(vm: &Arc<Vm>, session: &Arc<Session>) {
-    let log = session.clone();
+    // The session holds the kernel, so the kernel must not hold the session.
+    let log = session.log.clone();
     vm.os().set_log_sink(Box::new(move |line| {
         let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
-        log.log.write(line.tid.into(), log_level(line.priority.into()), text(line.tag), text(line.text));
+        log.write(line.tid.into(), log_level(line.priority.into()), text(line.tag), text(line.text));
     }));
-    let crash = session.clone();
+    let crash = Arc::downgrade(session);
     vm.os().set_crash_log(Box::new(move |_, report| {
-        crash.log.write(0, LogLevel::Fatal, "DEBUG".to_owned(), report.to_owned());
-        crash.end(ExitReason::Crashed { trace: report.to_owned() });
+        if let Some(session) = crash.upgrade() {
+            session.log.write(0, LogLevel::Fatal, "DEBUG".to_owned(), report.to_owned());
+            session.end(ExitReason::Crashed { trace: report.to_owned() });
+        }
     }));
     let runtime = Arc::downgrade(vm);
     let libraries = move || runtime.upgrade().map(|vm| crate::guest::libraries(&vm)).unwrap_or_default();

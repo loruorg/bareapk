@@ -107,6 +107,7 @@ fn output(output: Output) -> &'static str {
         Output::View => "View",
         Output::Views => "[]View",
         Output::Notifications => "[]Notification",
+        Output::Shortcuts => "[]Shortcut",
         Output::LogLines => "[]LogLine",
         Output::Clipboard => "string",
         Output::Shell => "ShellResult",

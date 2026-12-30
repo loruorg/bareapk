@@ -107,7 +107,7 @@ impl PixelBuf {
         }
         let mut out = Vec::new();
         let most = self.len / if origin.is_some() { 16 } else { 2 };
-        self.resting = if bareapk_mem::pack(self.bytes(), &mut out, most) {
+        self.resting = if bareapk_mem::pack_words(self.bytes(), &mut out, most) {
             Some(Resting::Packed(out.into()))
         } else {
             origin.map(Resting::Origin)
@@ -121,7 +121,7 @@ impl PixelBuf {
         let Some(resting) = self.resting.take() else { return };
         self.words = bytemuck::zeroed_slice_box(self.len.div_ceil(16));
         let whole = match resting {
-            Resting::Packed(packed) => bareapk_mem::unpack(&packed, self.bytes_mut()),
+            Resting::Packed(packed) => bareapk_mem::unpack_words(&packed, self.bytes_mut()),
             Resting::Origin(origin) => origin().is_some_and(|made| {
                 let (made, own) = (made.read(), self.bytes_mut());
                 let same = made.bytes().len() == own.len();
@@ -237,6 +237,19 @@ impl Bitmap {
             return None;
         }
         Some(Bitmap::in_memory(info, PixelBuf::new(size as usize)?, false))
+    }
+
+    /// A bitmap whose pixels are made when somebody needs them. `make` gives them in exactly this form.
+    pub(crate) fn later(
+        info: ImageInfo,
+        make: impl Fn() -> Option<Bitmap> + Send + Sync + 'static,
+    ) -> Option<Bitmap> {
+        let size = info.stride() as u64 * info.height as u64;
+        if size > MAX_BYTES {
+            return None;
+        }
+        let resting = Some(Resting::Origin(Arc::new(make)));
+        Some(Bitmap::in_memory(info, PixelBuf { words: Box::default(), len: size as usize, resting }, false))
     }
 
     /// A bitmap whose pixels have any colours, for a picture that is soon gone.

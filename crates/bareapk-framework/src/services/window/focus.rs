@@ -16,6 +16,7 @@ use crate::natives::view::input::{Channel, InputEvent, Key};
 const PATIENCE: Duration = Duration::from_secs(5);
 
 /// A window that gets a touch, and where it is.
+#[derive(Clone)]
 pub(crate) struct Touched {
     pub channel: Arc<Channel>,
     pub left: i32,
@@ -40,6 +41,8 @@ impl Front {
 impl Windows {
     /// An activity comes to the front. Keys are for its windows from now on, also when none is there yet.
     pub fn set_front(&self, env: &Env, token: Ref) {
+        // Tests go on after the last activity, and then open another one.
+        self.left.store(false, Ordering::Relaxed);
         {
             let mut list = self.list.lock();
             self.front.lock().token = Some(env.global(token));
@@ -59,6 +62,20 @@ impl Windows {
     pub fn leave(&self) {
         self.left.store(true, Ordering::Relaxed);
         self.update_focus();
+    }
+
+    /// If the user works with touches and not with keys.
+    pub fn is_touched(&self) -> bool {
+        !self.by_keys.load(Ordering::Relaxed)
+    }
+
+    /// Changes between touches and keys, for all windows together. A window that comes later asks for it.
+    pub fn set_touched(&self, on: bool) {
+        if self.by_keys.swap(!on, Ordering::Relaxed) == on {
+            let list = self.list.lock();
+            let channels = list.iter().filter_map(|w| w.channel.as_ref());
+            channels.for_each(|c| c.send(InputEvent::TouchMode(on)));
+        }
     }
 
     fn is_unseen(&self) -> bool {
@@ -88,6 +105,11 @@ impl Windows {
                 channel.send(InputEvent::Key(key));
             }
         }
+    }
+
+    /// The way to the window with the focus.
+    pub fn focused(&self) -> Option<Arc<Channel>> {
+        self.list.lock().iter().find(|w| w.focused).and_then(|w| w.channel.clone())
     }
 
     /// Sends a key to the window with the focus. False if there is none, and none will come.
