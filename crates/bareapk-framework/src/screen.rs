@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 
 use crate::natives::view::surface::{Layer, LayerState};
 use crate::session::Session;
+use crate::sheet::Sheet;
 
 /// Premultiplied RGBA, rows from the top without gaps.
 pub(crate) struct Picture {
@@ -42,7 +43,7 @@ pub(crate) struct Screen {
 
 /// One picture and its place.
 struct Piece {
-    picture: Arc<Picture>,
+    picture: Arc<Sheet>,
     x: i32,
     y: i32,
     alpha: f32,
@@ -87,7 +88,7 @@ impl Screen {
     }
 
     /// Gives the host the present picture after a part of one layer has changed.
-    pub fn show_part(&self, session: &Session, new: &Arc<Picture>, part: IRect) {
+    pub fn show_part(&self, session: &Session, new: &Arc<Sheet>, part: IRect) {
         self.give(session, Some((new, part)));
     }
 
@@ -96,7 +97,7 @@ impl Screen {
         self.compose(session, None, |_| {});
     }
 
-    fn give(&self, session: &Session, change: Option<(&Arc<Picture>, IRect)>) {
+    fn give(&self, session: &Session, change: Option<(&Arc<Sheet>, IRect)>) {
         self.compose(session, change, |session| {
             let before = self.frames.fetch_add(1, Ordering::Relaxed);
             *self.last_change.lock() = Some(Instant::now());
@@ -108,12 +109,7 @@ impl Screen {
     }
 
     /// Puts the pictures together where they have changed, and presents the result.
-    fn compose(
-        &self,
-        session: &Session,
-        change: Option<(&Arc<Picture>, IRect)>,
-        count: impl FnOnce(&Session),
-    ) {
+    fn compose(&self, session: &Session, change: Option<(&Arc<Sheet>, IRect)>, count: impl FnOnce(&Session)) {
         let (width, height) = size(session);
         let all = IRect::new(0, 0, width as i32, height as i32);
         let mut buffer = self.buffer.lock();
@@ -128,18 +124,20 @@ impl Screen {
             }
             None => all,
         };
+        let look;
         let (pixels, part) = match &pieces[..] {
             [] => return,
             [one] if one.covers(width, height) && one.alpha >= 1.0 => {
                 *buffer = Vec::new();
-                (&one.picture.pixels, part)
+                look = one.picture.look();
+                (&*look, part)
             }
             many => {
                 // The rest of an old mixture is right only when it has the same size.
                 let old = buffer.len() == width as usize * height as usize * 4;
                 let part = if old { part } else { all };
                 blend_all(&mut buffer, width, height, many, part);
-                (&*buffer, part)
+                (&buffer[..], part)
             }
         };
         count(session);
@@ -159,6 +157,21 @@ impl Screen {
         let all = IRect::new(0, 0, width as i32, height as i32);
         blend_all(&mut pixels, width, height, &pieces, all);
         Some(Picture { width, height, pixels })
+    }
+
+    /// Makes the pictures small until somebody draws again.
+    pub fn rest(&self, session: Option<&Session>) {
+        {
+            // The lock keeps new pictures away from the host meanwhile.
+            let mut buffer = self.buffer.lock();
+            // The next frame of several windows is put together from all of them.
+            *buffer = Vec::new();
+            if let Some(session) = session {
+                session.host.rest();
+            }
+        }
+        let layers: Vec<_> = self.layers.lock().iter().filter_map(Weak::upgrade).collect();
+        layers.iter().filter_map(|l| l.picture()).for_each(|picture| picture.pack());
     }
 
     fn pieces(&self) -> Vec<Piece> {
@@ -240,13 +253,14 @@ fn blend(to: &mut [u8], width: i32, piece: &Piece, part: IRect) {
     if right <= left || bottom <= top {
         return;
     }
+    let pixels = from.look();
     let alpha = (piece.alpha.clamp(0.0, 1.0) * 256.0).round() as u32;
     let len = (right - left) as usize * 4;
     for y in top..bottom {
         let source = ((y - piece.y) as usize * from.width as usize + (left - piece.x) as usize) * 4;
         let target = (y as usize * width as usize + left as usize) * 4;
         let (Some(source), Some(target)) =
-            (from.pixels.get(source..source + len), to.get_mut(target..target + len))
+            (pixels.get(source..source + len), to.get_mut(target..target + len))
         else {
             return;
         };
@@ -267,7 +281,7 @@ mod tests {
 
     fn piece(width: u32, color: [u8; 4], at: (i32, i32), alpha: f32, dim: f32) -> Piece {
         let pixels = color.repeat((width * width) as usize);
-        let picture = Arc::new(Picture { width, height: width, pixels });
+        let picture = crate::sheet::finished(Picture { width, height: width, pixels });
         Piece { picture, x: at.0, y: at.1, alpha, dim }
     }
 

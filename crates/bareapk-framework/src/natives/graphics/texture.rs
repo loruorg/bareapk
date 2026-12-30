@@ -136,7 +136,7 @@ impl LayerState {
             return Some(bitmap.clone());
         }
         let picture = source.picture()?;
-        let bitmap = Bitmap::from_bytes(ImageInfo::rgba(picture.width, picture.height), &picture.pixels)?;
+        let bitmap = Bitmap::from_bytes(ImageInfo::rgba(picture.width, picture.height), &picture.look())?;
         self.bitmap = Some((number, bitmap.clone()));
         Some(bitmap)
     }
@@ -270,7 +270,7 @@ fn unlock_canvas(env: &Env, target: Peer<Target>, canvas: Ref) -> Result<(), Thr
     let bitmap = bitmap.ok_or_else(|| env.throw_state("the surface was not locked"))?;
     let picture = env.blocking(|| {
         let pixels = bitmap.read().bytes()[..bitmap.byte_count()].to_vec();
-        Arc::new(Picture { width: bitmap.width(), height: bitmap.height(), pixels })
+        Picture { width: bitmap.width(), height: bitmap.height(), pixels }
     });
     target.present(picture);
     Ok(())

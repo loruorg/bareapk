@@ -186,7 +186,7 @@ fn show(env: &Env, target: Peer<Target>, buffer: Ref, _space: i32) -> Result<i32
     let picture = env.blocking(|| {
         let shown = bitmap.converted(info)?;
         let pixels = shown.read().bytes()[..shown.byte_count()].to_vec();
-        Some(Arc::new(Picture { width: info.width, height: info.height, pixels }))
+        Some(Picture { width: info.width, height: info.height, pixels })
     });
     target.present(picture.ok_or_else(|| no_memory(env, info.width, info.height))?);
     Ok(0)

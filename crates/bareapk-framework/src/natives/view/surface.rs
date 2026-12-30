@@ -15,6 +15,7 @@ use super::super::os::parcel;
 use crate::raw::{Words, nothing};
 use crate::screen::{self, Picture, Screen};
 use crate::session::{Session, session};
+use crate::sheet::{self, Sheet};
 
 const FLAG_HIDDEN: i32 = 1;
 const NO_WINDOW: &str = "the surface was released";
@@ -36,7 +37,7 @@ pub(crate) struct Layer {
     id: i32,
     pub state: Mutex<LayerState>,
     parent: Mutex<Option<Arc<Layer>>>,
-    picture: Mutex<Option<Arc<Picture>>>,
+    picture: Mutex<Option<Arc<Sheet>>>,
     /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
     pub by_hand: Mutex<Option<Bitmap>>,
     /// Runs after each new picture, for a `SurfaceTexture`.
@@ -98,7 +99,7 @@ impl Layer {
     }
 
     /// The last picture that was drawn into the layer.
-    pub fn picture(&self) -> Option<Arc<Picture>> {
+    pub fn picture(&self) -> Option<Arc<Sheet>> {
         self.picture.lock().clone()
     }
 
@@ -115,13 +116,13 @@ impl Target {
     }
 
     /// Shows a finished picture. The screen keeps it until the next one comes.
-    pub fn present(&self, picture: Arc<Picture>) {
+    pub fn present(&self, picture: Picture) {
         let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
-        self.present_part(picture, all);
+        self.present_part(sheet::finished(picture), all);
     }
 
     /// Shows a picture that differs from the one before only in one part.
-    pub fn present_part(&self, picture: Arc<Picture>, part: IRect) {
+    pub fn present_part(&self, picture: Arc<Sheet>, part: IRect) {
         self.layer.state.lock().frames += 1;
         *self.layer.picture.lock() = Some(picture.clone());
         let listener = self.layer.listener.lock().clone();
@@ -140,7 +141,7 @@ impl Target {
         } else {
             scale(&picture, width.max(1) as u32, height.max(1) as u32)
         };
-        self.present(Arc::new(picture));
+        self.present(picture);
     }
 
     pub fn size(&self) -> (i32, i32) {

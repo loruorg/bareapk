@@ -13,4 +13,7 @@ pub trait EngineHost: Send + Sync {
 
     /// A new picture is ready. The view is valid only during the call.
     fn present(&self, frame: FrameView<'_>);
+
+    /// The screen stands still for some time. Memory for pictures can go.
+    fn rest(&self) {}
 }

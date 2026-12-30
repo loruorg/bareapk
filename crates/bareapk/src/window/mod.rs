@@ -71,6 +71,10 @@ impl EngineHost for Host {
         }
         self.next.present(frame);
     }
+
+    fn rest(&self) {
+        self.next.rest();
+    }
 }
 
 /// Opens a window and runs a session in it. The calling thread has to be the main thread of the process.

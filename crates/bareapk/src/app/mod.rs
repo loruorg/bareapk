@@ -115,7 +115,8 @@ impl App {
         }
     }
 
-    /// The last picture that the app drew, without a question to the app. It is fast enough for a live view.
+    /// The last picture that the app drew. Only the first call after some time asks the app for it, so this is fast enough for a
+    /// live view.
     pub fn frame(&self) -> Option<Frame> {
         self.process.frame()
     }
