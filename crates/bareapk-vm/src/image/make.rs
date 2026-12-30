@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::*;
+use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::{Arc, Mutex};
 
 use super::format::{self, Key, Kind, Refused};
@@ -35,6 +35,8 @@ pub(crate) struct Maker {
     /// The classes whose static initializers run now, the oldest first.
     running: Mutex<Vec<&'static Class>>,
     pub journal: Journal,
+    /// Nothing on the stack of the maker counts, because it names all objects that it still needs.
+    pub ignores_stack: AtomicBool,
     proxies: Mutex<Vec<Proxy>>,
     /// Natives without a mark with the classes that call them, if this only looks for such calls.
     survey: Option<Mutex<BTreeMap<String, BTreeSet<String>>>>,
@@ -220,8 +222,6 @@ pub fn make(
             return Err(MakeError::Native(format!("{text}\n{}", why.join("\n"))));
         }
         if refused.len() == before {
-            // What the initializers left on the stack would keep objects alive.
-            sys::clear_dead_stack();
             let made = write(&env, tables, folder, &key, code, &refused)?;
             remove_old(folder);
             return Ok(Some(made));
@@ -302,9 +302,7 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
     Ok(())
 }
 
-/// Lets go of everything that belongs to this runtime, and frees what is dead then. It has a frame of its own, because old
-/// places in a frame that is still in use would keep objects alive.
-#[inline(never)]
+/// Lets go of everything that belongs to this runtime, and frees what is dead then.
 fn let_go(env: &Env) -> Result<(), MakeError> {
     let failed = |thrown| MakeError::Native(env.describe(env.catch(thrown)));
     let vm = env.vm();
@@ -312,22 +310,18 @@ fn let_go(env: &Env) -> Result<(), MakeError> {
     vm.dynamic.lock().unwrap_or_else(|e| e.into_inner()).clear();
     run_finalizers(env).map_err(failed)?;
     env.peer.set(Ref::NULL);
-    // An old place on the stack can still name the thread.
-    sys::clear_dead_stack();
     // References that this clears wait in the image for the thread of a session.
-    vm.collect(env, true, None);
+    collect_exactly(env);
     Ok(())
 }
 
 /// Does what the threads for finalizers and cleaners do in a session. Objects that wait for them would stay in the image.
-#[inline(never)]
 fn run_finalizers(env: &Env) -> Result<(), Thrown> {
     /// What a finalizer lets go can have one too.
     const ROUNDS: usize = 8;
     let vm = env.vm();
     for _ in 0..ROUNDS {
-        sys::clear_dead_stack();
-        vm.collect(env, true, None);
+        collect_exactly(env);
         let pending = Ref::from_offset(vm.pending.swap(0, Relaxed));
         if pending.is_null() {
             return Ok(());
@@ -340,8 +334,16 @@ fn run_finalizers(env: &Env) -> Result<(), Thrown> {
     Ok(())
 }
 
+/// Collects garbage without a look at the stack. An old place there could keep an object, and each maker has others.
+fn collect_exactly(env: &Env) {
+    let vm = env.vm();
+    let ignores = |on| vm.maker.iter().for_each(|m| m.ignores_stack.store(on, Relaxed));
+    ignores(true);
+    vm.collect(env, true, None);
+    ignores(false);
+}
+
 /// Runs one finalizer. False if none waits.
-#[inline(never)]
 fn finalize_next(env: &Env) -> Result<bool, Thrown> {
     let finalizer = "java/lang/ref/FinalizerReference";
     let queue: Ref = env.static_field(finalizer, "queue")?;

@@ -118,8 +118,9 @@ impl Space {
         if free < FILES_START {
             range.open(free as usize, (FILES_START - free) as usize)?;
         }
-        let rest = if shared { GUESTS_START } else { CODE_START } as usize;
-        range.open(rest, RESERVED + GUARD - rest)?;
+        // The window of a guest has closed memory behind it already.
+        let (rest, end) = if shared { (GUESTS_START, RESERVED) } else { (CODE_START, RESERVED + GUARD) };
+        range.open(rest as usize, end - rest as usize)?;
         let name = |start: u32, end: u32, name| {
             bareapk_mem::name_range(base.wrapping_add(start as usize), (end - start) as usize, name);
         };

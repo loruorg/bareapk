@@ -390,7 +390,9 @@ impl Vm {
         if let Some(maker) = &self.maker {
             maker.objects(self).into_iter().for_each(|o| m.mark(o));
         }
-        m.scan_thread(env);
+        if !self.maker.as_ref().is_some_and(|m| m.ignores_stack.load(Relaxed)) {
+            m.scan_thread(env);
+        }
         others.iter().for_each(|t| m.scan_thread(t));
         if let Some(seen) = m.code.take() {
             self.free_code(&seen);
