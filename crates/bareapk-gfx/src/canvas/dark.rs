@@ -78,7 +78,7 @@ impl Look {
             return shader.clone();
         }
         let colors: Vec<Color> = g.colors().iter().map(|c| self.color(*c)).collect();
-        match Gradient::new(g.kind().clone(), &colors, g.stops(), *g.space(), g.tile()) {
+        match Gradient::new(*g.kind(), &colors, g.stops(), *g.space(), g.tile()) {
             Some(new) => Arc::new(Shader::Gradient(Arc::new(new), *local)),
             None => shader.clone(),
         }
