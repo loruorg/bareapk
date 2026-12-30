@@ -7,6 +7,7 @@
 //! [`Thread::write_address`], and a function with an argument of 64 bits reads all of them in their order from
 //! [`Thread::arguments`].
 
+mod absent;
 mod activity;
 mod assets;
 mod buffer;
@@ -38,6 +39,18 @@ struct Slot(OnceLock<Arc<Guest>>);
 /// The tables of a runtime, once a library of the app was loaded.
 pub(crate) fn of(vm: &Vm) -> Option<Arc<Guest>> {
     vm.extension::<Slot>().0.get().cloned()
+}
+
+/// Ends the threads that call functions of the app, after its process has ended. They wait for news from objects of the host,
+/// not for the process, and each one keeps the process.
+pub(crate) fn end(vm: &Vm) {
+    let Some(guest) = of(vm) else { return };
+    guest.codecs.take_all().iter().for_each(|c| c.close());
+    guest.readers.take_all().iter().for_each(|r| r.close());
+    guest.audio_streams.take_all().iter().for_each(|s| s.close());
+    guest.opensl.close();
+    // The threads that read files of the app end with the files.
+    drop((guest.extractors.take_all(), guest.sources.take_all()));
 }
 
 /// Natives of platform classes that only exist for guest code.
@@ -107,6 +120,12 @@ impl Library {
         all.iter().fold(self, |library, (name, f)| library.function(name, *f))
     }
 
+    /// Functions without code. A call is reported. `start` stands before each name.
+    fn names(mut self, start: &str, names: &[&str]) -> Self {
+        self.library = self.library.names(names.iter().map(|name| format!("{start}{name}")));
+        self
+    }
+
     /// A variable that points at these bytes.
     fn pointer(mut self, name: &str, bytes: &[u8]) -> Self {
         self.library = self.library.pointer(name, bytes);
@@ -173,7 +192,22 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let objects = sound::opensl::register(library("libOpenSLES.so"));
     let media = media::register(library("libmediandk.so"));
     let camera = camera::register(library("libcamera2ndk.so"));
-    let all = [android, native_window, graphics, vulkan, streams, objects, media, camera];
+    let all = [
+        android,
+        native_window,
+        graphics,
+        vulkan,
+        streams,
+        objects,
+        media,
+        camera,
+        absent::midi(library("libamidi.so")),
+        absent::neural(library("libneuralnetworks.so")),
+        absent::binder(library("libbinder_ndk.so")),
+        absent::fences(library("libsync.so")),
+        absent::helper(library("libnativehelper.so")),
+        absent::objects(library("libOpenMAXAL.so")),
+    ];
     let egl = HostLibrary::new("libEGL.so").rest(crate::gl::egl_function(vm));
     let gl = ["libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so"];
     let gl = gl.map(|name| HostLibrary::new(name).rest(crate::gl::gl_function(vm)));

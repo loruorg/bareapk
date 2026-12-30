@@ -11,8 +11,9 @@ use bareapk_vm::{Class, Env, Method, Vm};
 use cranelift_codegen::Context;
 
 use crate::Refused;
-use crate::compile::{Cells, Shared, Translated, lock};
-use crate::plan::Feedback;
+use crate::compile::{Cells, Quality, Shared, Translated, lock};
+use crate::plan::Extent;
+use crate::profile::{self, Feedback, FindClass};
 
 /// Cranelift walks through large methods by recursion.
 const STACK: usize = 16 << 20;
@@ -32,7 +33,7 @@ pub struct Made {
 
 /// What code depends on besides the runtime and the platform: the processor and the settings of the compiler.
 pub fn target() -> Result<String, Refused> {
-    let isa = crate::compile::isa()?;
+    let isa = crate::compile::isa(Quality::Best)?;
     let flags = isa.isa_flags().into_iter().map(|f| f.to_string());
     Ok(format!("{} {} {}", isa.triple(), isa.flags(), flags.collect::<Vec<_>>().join(" ")))
 }
@@ -40,11 +41,15 @@ pub fn target() -> Result<String, Refused> {
 /// Looks up everything that methods name, so that their code finds it at its place. That links classes and makes strings, so
 /// it comes before the maker of a start image writes down where things are. No static initializer runs.
 pub fn prepare(env: &Env, methods: &[&'static Method]) {
+    prepare_for(env, methods, Extent::Usual);
+}
+
+fn prepare_for(env: &Env, methods: &[&'static Method], extent: Extent) {
     let mut seen: HashSet<u32> = methods.iter().map(|m| m.number()).collect();
     let mut now = methods.to_vec();
     // Methods that become a part of others count too, and those inside of them.
     for _ in 0..crate::plan::DEEPEST {
-        let small = |m: &&'static Method| m.code_units() <= crate::plan::SMALL_UNITS;
+        let small = |m: &&'static Method| m.code_units() <= extent.units();
         let found: Vec<_> = now.iter().flat_map(|m| env.resolve_all(m)).filter(small).collect();
         now = found.into_iter().filter(|m| seen.insert(m.number())).collect();
     }
@@ -63,8 +68,23 @@ pub fn make(
     make_with(env, part, methods, HashMap::new(), threads, path, key)
 }
 
-/// The same with what earlier code of the methods has seen.
-pub(crate) fn make_with(
+/// Makes the file of an app, for [`Part::App`], out of the [notes](crate::Keeper::notes) of a session. `find` gives the classes
+/// of the app, which are where all sessions will have them. One thread does the work, because the user can do
+/// something else meanwhile.
+pub fn make_kept(
+    env: &Env,
+    find: FindClass<'_>,
+    notes: &str,
+    path: &Path,
+    key: &[u8; 32],
+) -> Result<Made, Refused> {
+    let listed = profile::read(env, find, notes);
+    prepare_for(env, &listed.methods, Extent::Much);
+    make_with(env, Part::App, &listed.methods, listed.seen, 1, path, key)
+}
+
+/// The same as [`make`] with what earlier code of the methods has seen.
+fn make_with(
     env: &Env,
     part: Part,
     methods: &[&'static Method],
@@ -76,7 +96,7 @@ pub(crate) fn make_with(
     let start = Instant::now();
     let failed = |e: &dyn std::fmt::Display| Refused::Failed(e.to_string());
     let cells = Cells::Ahead(part, AtomicU32::new(0), methods.iter().map(|m| m.number()).collect());
-    let shared = Shared::new(env.vm(), cells, crate::Options::default().rounds)?.with_seen(seen);
+    let shared = Shared::new(env.vm(), cells, crate::Options::default().rounds, false)?.with_seen(seen);
     let seen = shared.all_seen();
     // In an order that is the same in each run.
     let noted = |m: &Method| {
@@ -107,12 +127,13 @@ pub(crate) fn make_with(
                 probes: Vec::new(),
                 counter: 0,
                 seen: Vec::new(),
+                names: Vec::new(),
             };
             let (piece, refused) = match made {
                 Ok(Ok(m)) => {
-                    let Translated { bytes, inlined, calls, links, probes, counter } = m;
+                    let Translated { bytes, inlined, calls, links, probes, counter, names } = m;
                     let seen = noted(method);
-                    (Piece { method, bytes, inlined, calls, links, probes, counter, seen }, None)
+                    (Piece { method, bytes, inlined, calls, links, probes, counter, seen, names }, None)
                 }
                 Ok(Err(e)) => (empty(), Some(e)),
                 Err(_) => (empty(), Some(Refused::Failed("the compiler panicked".into()))),

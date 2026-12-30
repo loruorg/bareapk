@@ -110,6 +110,10 @@ fn check(vm: &Arc<Vm>) {
         && let Some(main) = looper::main(vm)
     {
         main.post(|env| {
+            // The app may have started a sound before this had its turn.
+            if media::is_playing(env.vm()) {
+                return Ok(());
+            }
             env.collect_garbage();
             env.vm().trim_heap();
             tidy_thread();

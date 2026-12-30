@@ -17,8 +17,8 @@ const UNUSED: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 /// The part of a file that a session needs all the time.
 pub enum Bytes {
     Own(Vec<u8>),
-    /// Pages of the file, which stay as long as the process.
-    #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "only Linux maps the files"))]
+    /// Pages of the file, which stay as long as the process. Windows gets a copy.
+    #[cfg_attr(windows, allow(dead_code))]
     Shared(&'static [u8]),
 }
 

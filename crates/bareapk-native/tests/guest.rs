@@ -102,3 +102,14 @@ fn names(abi: Abi) {
     }
     assert_eq!(s.process.missing(), vec![]);
 }
+
+#[test]
+fn a_loan_does_not_keep_its_process() {
+    for abi in Abi::ALL {
+        let Some(s) = session::start(vec![], &Start { abi, ..Start::default() }) else { continue };
+        let holders = Arc::strong_count(&s.process);
+        let loan = s.process.lend(vec![1, 2, 3]).unwrap();
+        assert_eq!(loan.read().unwrap(), [1, 2, 3]);
+        assert_eq!(Arc::strong_count(&s.process), holders, "{abi:?}");
+    }
+}
