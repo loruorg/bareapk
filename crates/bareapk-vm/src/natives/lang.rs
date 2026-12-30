@@ -225,6 +225,10 @@ pub(super) fn arraycopy(
     let place = |array: Ref, i: i32| env.at(array.offset() + array_data(shift) + ((i as u32) << shift));
     let (p, q, n) = (place(from, start), place(to, at), count as usize);
     let checked = a.letter == b'L' && !fits(a, b);
+    if a.letter == b'L' {
+        // As for each store of a reference: whoever finds one must see the object behind it complete.
+        std::sync::atomic::fence(Release);
+    }
     if checked {
         for i in 0..count {
             let v: Ref = env.load_at(from, array_data(2) + (start + i) as u32 * 4, Relaxed);
