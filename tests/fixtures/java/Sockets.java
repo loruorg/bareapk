@@ -9,7 +9,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** TCP and UDP over loopback: streams, channels, selectors, and an HTTP client. */
 public class Sockets {
-    static final InetAddress HERE = InetAddress.getLoopbackAddress();
+    /** By its name, because Android gives {@code ::1} as the loopback address, and that has another name. */
+    static final InetAddress HERE = here();
+
+    static InetAddress here() {
+        try {
+            return InetAddress.getByName("localhost");
+        } catch (UnknownHostException e) {
+            throw new AssertionError(e);
+        }
+    }
+
 
     static void streams() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 5, HERE)) {

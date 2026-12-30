@@ -157,7 +157,7 @@ public class Tls {
         talk("not trusted", ecServer, stranger, null, false, s -> echo(s, 10));
         talk("no key", ecServer, client, "TLSv1.2", true, s -> echo(s, 10));
 
-        try (SSLServerSocket listen = (SSLServerSocket) rsaServer.getServerSocketFactory().createServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+        try (SSLServerSocket listen = (SSLServerSocket) rsaServer.getServerSocketFactory().createServerSocket(0, 5, InetAddress.getByName("localhost"))) {
             Thread t = new Thread(() -> {
                 for (int i = 0; i < 2; i++) {
                     try (Socket s = listen.accept()) {
