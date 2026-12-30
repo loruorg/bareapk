@@ -763,11 +763,7 @@ impl Translator<'_> {
         let mut limit: Option<Value> = None;
         for (n, end) in counting {
             // Numbers at a fixed distance from the counter have the same limit, moved by that.
-            let distance = if Some(n) == start {
-                Some(0)
-            } else {
-                proof::sum_with_constant(self.b.func, n).filter(|(base, _)| Some(*base) == start).map(|(_, c)| c)
-            };
+            let distance = start.and_then(|start| proof::distance(self.b.func, start, n));
             let Some(distance) = distance.filter(|d| d.abs() < 1 << 16) else { continue };
             let end = if distance == 0 { end } else { self.b.ins().iadd_imm_s(end, -distance) };
             limit = Some(match limit {
@@ -778,8 +774,18 @@ impl Translator<'_> {
                 }
             });
         }
-        // Without any, the original loop does all rounds.
-        let limit = limit.unwrap_or_else(|| self.b.ins().iconst(I32, i64::from(i32::MIN)));
+        let least = i64::from(i32::MIN);
+        let limit = match (limit, i64::from(self.scope.body.counted[number].ahead)) {
+            (Some(limit), 0) => limit,
+            (Some(limit), ahead) => {
+                // The last of the rounds behind each other keeps the limit too.
+                let fits = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, limit, least + ahead);
+                let (lower, least) = (self.b.ins().iadd_imm_s(limit, -ahead), self.b.ins().iconst(I32, least));
+                self.b.ins().select(fits, lower, least)
+            }
+            // Without any, the original loop does all rounds.
+            (None, _) => self.b.ins().iconst(I32, least),
+        };
         let variable = self.b.declare_var(I32);
         self.b.def_var(variable, limit);
         self.scope.counting[number].limit = Some(variable);

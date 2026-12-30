@@ -5,7 +5,10 @@
 //! is below all lengths and limits that the first round has compared it with, so it needs no such check. The original loop
 //! comes last. It does what is left, and throws what there is to throw.
 //!
-//! All three are complete copies. So it does not matter for the result which of them runs a round.
+//! A small loop has several rounds behind each other in the part that runs most, so that there are fewer jumps and looks for
+//! a collection that waits. The limit of a main part then is one that the last of these rounds still keeps.
+//!
+//! All are complete copies. So it does not matter for the result which of them runs a round.
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,6 +21,9 @@ const LARGEST: usize = 70;
 const MOST: usize = 12;
 /// The largest step of a counter.
 const STEP: i32 = 64;
+/// Rounds behind each other at most, and the instructions that they have together.
+const ROUNDS: usize = 4;
+const UNROLLED: usize = 60;
 
 /// A loop with a main part.
 pub struct Counted {
@@ -27,6 +33,8 @@ pub struct Counted {
     pub head: usize,
     /// Instructions of the first round that compare the counter, or a number near it, with a length or a limit.
     pub uses: HashSet<usize>,
+    /// How far the counter gets in the rounds of the main part before the last one.
+    pub ahead: i32,
 }
 
 struct Loop {
@@ -94,8 +102,7 @@ fn innermost(body: &Body, up: &[usize]) -> Vec<Loop> {
             }
         }
     }
-    let mut loops: Vec<Loop> = Vec::new();
-    for (head, ends) in ends {
+    let make = |head: usize, ends: Vec<usize>| {
         let mut blocks = vec![head];
         let mut work: Vec<usize> = ends.iter().copied().filter(|e| *e != head).collect();
         while let Some(b) = work.pop() {
@@ -104,10 +111,20 @@ fn innermost(body: &Body, up: &[usize]) -> Vec<Loop> {
                 work.extend(&before[b]);
             }
         }
-        loops.push(Loop { head, blocks, ends });
+        Loop { head, blocks, ends }
+    };
+    let is_inner = |l: &Loop| l.blocks[1..].iter().all(|b| !ends.contains_key(b));
+    let mut loops: Vec<Loop> = Vec::new();
+    for (head, all) in &ends {
+        let whole = make(*head, all.clone());
+        if is_inner(&whole) {
+            loops.push(whole);
+            continue;
+        }
+        // An outer loop can have the same head. For the inner one its end is a way in, like all others.
+        let parts = all.iter().map(|end| make(*head, vec![*end])).filter(|l| is_inner(l));
+        loops.extend(parts.min_by_key(|l| (l.blocks.len(), l.ends[0])));
     }
-    let heads: HashSet<usize> = loops.iter().map(|l| l.head).collect();
-    loops.retain(|l| l.blocks[1..].iter().all(|b| !heads.contains(b)));
     // The order of a map is not the same in each run, and the code should be.
     loops.sort_by_key(|l| l.head);
     loops
@@ -143,8 +160,15 @@ fn is_worth(body: &Body, l: &Loop) -> bool {
     is_quiet && reads && handlers.all(|h| !l.blocks.contains(h))
 }
 
+/// What a main part needs: the counter, its step, and the instructions that compare it.
+struct Main {
+    counter: u16,
+    step: i32,
+    uses: HashSet<usize>,
+}
+
 /// The counter of a loop, if one register counts up by a constant in each round.
-fn counted(body: &Body, l: &Loop, up: &[usize]) -> Option<(u16, HashSet<usize>)> {
+fn counted(body: &Body, l: &Loop, up: &[usize]) -> Option<Main> {
     let flow = &body.flow;
     // Blocks that each round goes through.
     let always: Vec<usize> =
@@ -159,9 +183,9 @@ fn counted(body: &Body, l: &Loop, up: &[usize]) -> Option<(u16, HashSet<usize>)>
     let mut found = all().filter_map(|n| {
         let i = &flow.insns[n].insn;
         let counts = matches!(i.code, 0xd0 | 0xd8) && i.a == i.b && (1..=STEP).contains(&(i.literal as i32));
-        (counts && written.get(&i.a) == Some(&1)).then_some(i.a)
+        (counts && written.get(&i.a) == Some(&1)).then_some((i.a, i.literal as i32))
     });
-    let counter = found.next()?;
+    let (counter, step) = found.next()?;
     let uses: HashSet<usize> = all()
         .filter(|n| {
             let i = &flow.insns[*n].insn;
@@ -170,7 +194,7 @@ fn counted(body: &Body, l: &Loop, up: &[usize]) -> Option<(u16, HashSet<usize>)>
         })
         .collect();
     let has_access = uses.iter().any(|n| flow.insns[*n].insn.code >= 0x44);
-    has_access.then_some((counter, uses))
+    has_access.then_some(Main { counter, step, uses })
 }
 
 /// Appends a copy of the blocks of a loop. Jumps back to the head go to `again`. The result has the new place of each block
@@ -206,21 +230,45 @@ fn append(body: &mut Body, l: &Loop, again: Option<usize>) -> (HashMap<usize, us
     (places, insns)
 }
 
-fn copy_one(body: &mut Body, l: &Loop, counted: Option<(u16, HashSet<usize>)>) {
+/// Appends the rounds of a loop behind each other. After the last one the code goes to `again`.
+fn append_rounds(body: &mut Body, l: &Loop, rounds: usize, again: usize) {
+    for n in 1..=rounds {
+        let next = body.flow.blocks.len() + l.blocks.len();
+        append(body, l, Some(if n == rounds { again } else { next }));
+    }
+}
+
+/// Instructions of a loop, with those of methods that are a part of it.
+fn size(body: &Body, l: &Loop) -> usize {
+    let one = |n| match body.calls.get(&n).map(|c| &c.target) {
+        Some(Target::Inline { body, .. }) => body.flow.insns.len(),
+        _ => 1,
+    };
+    l.blocks.iter().flat_map(|b| body.flow.blocks[*b].insns.clone()).map(one).sum()
+}
+
+fn copy_one(body: &mut Body, l: &Loop, counted: Option<Main>) {
+    let rounds = (UNROLLED / size(body, l).max(1)).clamp(1, ROUNDS);
     let old = body.flow.blocks.len();
     // The first round comes first, then the two blocks in front of the main part, then that.
     let (limit, guard) = (old + l.blocks.len(), old + l.blocks.len() + 1);
     let (first, insns) = append(body, l, Some(if counted.is_some() { limit } else { l.head }));
     let head = first[&l.head];
-    if let Some((counter, uses)) = counted {
+    if let Some(Main { counter, step, uses }) = counted {
         let number = body.counted.len();
         let uses = uses.iter().map(|n| insns[n]).collect();
-        body.counted.push(Counted { counter, head, uses });
+        body.counted.push(Counted { counter, head, uses, ahead: step * (rounds as i32 - 1) });
         let made = |next, kind| Block { insns: 0..0, next, is_loop: false, is_cold: false, kind };
         body.flow.blocks.push(made(vec![guard], Kind::Limit(number)));
         body.flow.blocks.push(made(vec![guard + 1, l.head], Kind::Guard(number)));
-        append(body, l, Some(guard));
+        append_rounds(body, l, rounds, guard);
         body.flow.blocks[guard + 1].is_loop = true;
+    } else if rounds > 1 {
+        let second = body.flow.blocks.len();
+        append_rounds(body, l, rounds - 1, l.head);
+        for b in &l.ends {
+            body.flow.blocks[*b].next.iter_mut().filter(|to| **to == l.head).for_each(|to| *to = second);
+        }
     }
     // Everybody else enters the loop by its first round.
     for b in (0..old).filter(|b| !l.blocks.contains(b)) {

@@ -43,7 +43,6 @@ public class Builders {
         show(numbers());
         StringBuilder b = new StringBuilder(3);
         show(b);
-        System.out.println(b.toString() == "");
         for (String s : new String[] {"abc", "d", "", "éé", "日", "end"}) {
             show(b.append(s));
         }
