@@ -77,8 +77,13 @@ unsafe impl Sync for Place {}
 
 impl Place {
     const fn new() -> Place {
-        let (runs, bytes, room) = (Vec::new(), Vec::new(), Vec::new());
-        let inner = Inner { parts: Vec::new(), unchanged: Vec::new(), runs, bytes, room };
+        let inner = Inner {
+            parts: Vec::new(),
+            unchanged: Vec::new(),
+            runs: Vec::new(),
+            bytes: Vec::new(),
+            room: Vec::new(),
+        };
         Place { is_taken: AtomicBool::new(false), state: AtomicU32::new(OPEN), inner: UnsafeCell::new(inner) }
     }
 
@@ -552,7 +557,8 @@ mod tests {
             assert_eq!(sum(p), before);
             // The file is mapped in two parts with two pages between them, and the last page is not whole.
             let half = LEN / 2 - 4096;
-            let mapped = vec![(p as usize, half, 0), (p as usize + half + 8192, half - 100, half as u64 + 8192)];
+            let mapped =
+                vec![(p as usize, half, 0), (p as usize + half + 8192, half - 100, half as u64 + 8192)];
             let less = cold.close(parts, &[Mapped { file, parts: mapped }]).unwrap().1;
             assert!(less < whole / 4, "{less} and {whole} bytes");
             assert_eq!(on_fault(p as usize), Some(Touch::Closed));

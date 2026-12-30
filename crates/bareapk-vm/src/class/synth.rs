@@ -235,7 +235,9 @@ fn finish_parts(
             access::PUBLIC | access::STATIC
         } else {
             let keep = access::PUBLIC | access::PROTECTED | access::VARARGS;
-            let Member::Of(origin) = m else { return Err(env.throw("java/lang/InternalError", "a method of nobody")) };
+            let Member::Of(origin) = m else {
+                return Err(env.throw("java/lang/InternalError", "a method of nobody"));
+            };
             origin.access & keep | access::FINAL
         };
         let descriptor = hash::add(hash::START, m.descriptor().as_bytes());
@@ -378,7 +380,9 @@ impl Env {
 fn dispatched(dispatch: Arc<dyn Dispatch>) -> NativeCode {
     NativeCode::raw(move |env, me, args| {
         let Some(m) = origin(me) else {
-            return Err(env.throw("java/lang/InternalError", &format!("{} stands for no method", me.full_name())));
+            return Err(
+                env.throw("java/lang/InternalError", &format!("{} stands for no method", me.full_name()))
+            );
         };
         let call = Invocation { this: Ref::from_offset(args[0]), method: m, args: &args[1..] };
         let value = dispatch.call(env, &call)?;

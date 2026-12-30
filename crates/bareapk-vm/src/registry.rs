@@ -586,7 +586,10 @@ mod tests {
         let make = |classes: &[&str]| {
             let mut registry = Registry::new();
             for class in classes {
-                registry.class(class).method("one", "()I", |_: &Env| 1i32).method("two", "()I", |_: &Env| 2i32);
+                registry
+                    .class(class)
+                    .method("one", "()I", |_: &Env| 1i32)
+                    .method("two", "()I", |_: &Env| 2i32);
             }
             // The list of a class can go on.
             registry.class("b/B").method("one", "()I", |_: &Env| 3i32);
@@ -608,6 +611,10 @@ mod tests {
         let many: Vec<String> = (0..500).map(|n| format!("p/C{n}")).collect();
         let (start, len) = make(&many.iter().map(String::as_str).collect::<Vec<_>>()).pages().unwrap();
         let page = bareapk_mem::page_size();
-        assert!(start.is_multiple_of(page) && len.is_multiple_of(page) && len > 1000 * size_of::<Entry>() - 2 * page);
+        assert!(
+            start.is_multiple_of(page)
+                && len.is_multiple_of(page)
+                && len > 1000 * size_of::<Entry>() - 2 * page
+        );
     }
 }
