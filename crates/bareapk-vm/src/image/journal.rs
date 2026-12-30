@@ -4,6 +4,7 @@
 //! each call that makes or changes one, and a session does the same calls in the same order before anything else. Because
 //! nothing has made objects before, they get the same numbers.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::*;
 
@@ -31,6 +32,11 @@ impl Journal {
         let is_buffer = |a: u32| vm.heap().is_object(a) && is_direct_buffer(vm, a);
         let args = args.iter().map(|a| if is_buffer(*a) { 0 } else { *a }).collect();
         self.0.lock().unwrap_or_else(|e| e.into_inner()).push((method, args, result));
+    }
+
+    /// The results of all calls. Those that are numbers of host objects are right in a session too.
+    pub fn results(&self) -> HashSet<u64> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|c| c.2).collect()
     }
 
     /// The arguments that name objects. The image must have those.

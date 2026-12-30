@@ -3,6 +3,9 @@
 use crate::object::Ref;
 use crate::{Env, Registry};
 
+// Some natives here open files or make objects of the host. Only the maker can use those, and it looks for numbers of them in
+// the image before it writes it.
+
 /// Classes whose natives work on Java objects only and depend on nothing else.
 const ALL: &[&str] = &[
     "java/lang/Character",
@@ -25,6 +28,8 @@ const ALL: &[&str] = &[
     "java/lang/reflect/Field",
     "java/lang/reflect/Method",
     "java/lang/reflect/Parameter",
+    // Each session connects the code of the proxy classes in the image again.
+    "java/lang/reflect/Proxy",
     "java/io/ObjectStreamClass",
     "java/util/concurrent/atomic/AtomicLong",
     "com/android/icu/util/CaseMapperNative",
@@ -78,10 +83,7 @@ const SOME: &[(&str, &[&str])] = &[
             "getUnicodeVersion",
         ],
     ),
-    (
-        "com/android/icu/charset/NativeConverter",
-        &["charsetForName", "contains", "getAvailableCharsetNames", "getNativeFinalizer"],
-    ),
+    ("com/android/icu/charset/NativeConverter", &[]),
     ("com/android/icu/text/TimeZoneNamesNative", &["fillZoneStringsNative"]),
     ("com/android/icu/util/regex/PatternNative", &["getMatchedGroupIndexImpl", "getNativeFinalizer"]),
     ("com/android/icu/util/regex/MatcherNative", &["getNativeFinalizer", "groupCountImpl"]),
@@ -90,6 +92,11 @@ const SOME: &[(&str, &[&str])] = &[
         &["clinit", "usesBoringSsl_FIPS_mode", "EVP_has_aes_hardware"],
     ),
     ("libcore/math/NativeBN", &["bn2litEndInts"]),
+    ("java/util/zip/Adler32", &[]),
+    ("java/util/zip/CRC32", &[]),
+    ("java/util/zip/Inflater", &[]),
+    ("java/util/zip/ZipFile", &[]),
+    ("java/util/jar/JarFile", &[]),
     ("dalvik/system/VMStack", &["getCallingClassLoader", "getClosestUserClassLoader", "getStackClass2"]),
     (
         "dalvik/system/VMRuntime",
@@ -160,6 +167,7 @@ pub(super) fn register(reg: &mut Registry) {
     for class in ALL {
         reg.class(class).ahead(&[]);
     }
+    // No names stand for all natives of the class.
     for (class, names) in SOME {
         reg.class(class).ahead(names);
     }
@@ -173,7 +181,7 @@ pub(super) fn register(reg: &mut Registry) {
     reg.class("jdk/internal/misc/Unsafe").ahead(UNSAFE).ahead(&objects).ahead(&swaps);
     // Descriptors come from `open`, so the others work on files of the platform too.
     reg.class("libcore/io/Linux")
-        .ahead(&["close", "fstat", "lseek", "preadBytes", "readBytes"])
+        .ahead(&["close", "fstat", "lseek", "preadBytes", "readBytes", "android_fdsan_exchange_owner_tag"])
         .ahead_if(&["access", "lstat", "open", "readlink", "realpath", "stat"], |env, args| {
             of_session(env, args, 1)
         });
@@ -188,11 +196,17 @@ pub(super) fn register(reg: &mut Registry) {
         .ahead_if(&["specialProperties"], |env, _| env.needs_other_start("the properties"));
     reg.class("dalvik/system/VMRuntime")
         .ahead_if(&["classPath", "properties"], |env, _| env.needs_other_start("the properties"));
+    // The libraries of the platform are in this program.
+    reg.class("java/lang/Runtime").ahead_if(&["nativeLoad"], |_, args| {
+        (args.get(1) != Some(&0)).then(|| "the loader of an app".into())
+    });
     // An image cannot keep a mapping, and the maker makes sure that none stays.
     reg.class("sun/nio/ch/FileChannelImpl").ahead(&["initIDs", "map0", "position0", "unmap0"]);
     reg.class("sun/nio/ch/FileDispatcherImpl").ahead(&["close0", "pread0", "read0", "size0"]);
-    reg.class("java/io/UnixFileSystem")
-        .ahead_if(&["canonicalize0", "getBooleanAttributes0", "list0"], |env, args| of_session(env, args, 1));
+    reg.class("java/io/UnixFileSystem").ahead_if(
+        &["canonicalize0", "getBooleanAttributes0", "getLastModifiedTime0", "list0"],
+        |env, args| of_session(env, args, 1),
+    );
 }
 
 /// The path in an argument, if it is not a file of the platform. Those are the same for each session with one image.

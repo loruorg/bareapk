@@ -394,6 +394,13 @@ impl Class {
         self.attached.get().and_then(|a| unsafe { a.load(Acquire).as_ref() })
     }
 
+    /// Changes what is attached. The class has had something before, which the maker of a start image attached.
+    pub(crate) fn attach(&self, there: &'static synth::Attached) {
+        if let Some(word) = self.attached.get() {
+            word.store(std::ptr::from_ref(there).cast_mut(), Release);
+        }
+    }
+
     /// Access flags as the DEX file has them, see [`bareapk_dex::access`].
     pub fn access_flags(&self) -> u32 {
         self.access

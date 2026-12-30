@@ -5,7 +5,7 @@
 //! nothing of it may stay. So the work starts again without that class and without all that needed it, until a round has no
 //! such call.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::*;
 use std::sync::{Arc, Mutex};
@@ -14,13 +14,14 @@ use super::format::{self, Key, Kind, Refused};
 use super::journal::{Journal, is_direct_buffer};
 use super::key;
 use super::roots::Roots;
-use super::{AGAIN, table};
+use super::{AGAIN, STARTED_FOR_OTHERS, table};
 use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
-use crate::class::{Class, Method, dotted, mutf8_str};
+use crate::class::{Class, Method, Status, dotted, flag, mutf8_str};
 use crate::compiled::ahead::Digest32;
 use crate::mem::space::{HEAP_LIMIT, HEAP_START, META_START, STARTS_START};
 use crate::mem::sys;
+use crate::natives::proxy::Proxy;
 use crate::object::{CLASS_WORD, LOCK_WORD, Ref};
 use crate::registry::{NativeCode, Registry};
 use crate::vm::{Memory, Options, StartError, StartImages};
@@ -34,6 +35,7 @@ pub(crate) struct Maker {
     /// The classes whose static initializers run now, the oldest first.
     running: Mutex<Vec<&'static Class>>,
     pub journal: Journal,
+    proxies: Mutex<Vec<Proxy>>,
     /// Natives without a mark with the classes that call them, if this only looks for such calls.
     survey: Option<Mutex<BTreeMap<String, BTreeSet<String>>>>,
 }
@@ -55,6 +57,14 @@ impl Maker {
         }
         self.running.lock().unwrap_or_else(|e| e.into_inner()).push(class);
         Ok(())
+    }
+
+    pub fn note_proxy(&self, proxy: Proxy) {
+        self.proxies.lock().unwrap_or_else(|e| e.into_inner()).push(proxy);
+    }
+
+    fn proxies(&self) -> Vec<Proxy> {
+        self.proxies.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// True if natives without a mark run too, and [`note_call`](Self::note_call) wants to know them.
@@ -271,6 +281,9 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
             env.catch(t);
         }
     }
+    for name in STARTED_FOR_OTHERS {
+        forget_start(env, env.find_class_static(name)?);
+    }
     for m in guarded {
         m.native.store(0, Relaxed);
         m.kind.store(crate::class::Kind::Slow as u8, Release);
@@ -281,9 +294,21 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
     Ok(())
 }
 
+/// Lets a class be as if it had never started.
+fn forget_start(env: &Env, class: &'static Class) {
+    let (vm, object) = (env.vm(), class.object().offset());
+    for at in (vm.static_base()..class.mirror_size).step_by(4) {
+        vm.set_word(object + at, 0);
+    }
+    class.quick_size.store(0, Relaxed);
+    class.status.store(Status::Linked as u8, Release);
+    let files = (1..).map_while(|n| vm.dex_file(n));
+    files.for_each(|f| f.tables().forget_statics(class));
+}
+
 /// True for a system property that differs between sessions.
 pub(crate) fn is_of_session(property: &str) -> bool {
-    const NAMES: &[&str] = &["java.io.tmpdir", "java.class.path", "java.library.path", "os.arch"];
+    const NAMES: &[&str] = &["java.io.tmpdir", "java.class.path", "os.arch"];
     const STARTS: &[&str] = &[
         "user.language",
         "user.locale",
@@ -359,8 +384,10 @@ fn write(
     let memory = |e| MakeError::Start(StartError::Memory(e));
     env.settle_classes();
     let code = code.map(|make| add_code(env, &key::code_in(folder, key), key, make)).transpose()?.flatten();
-    let journal = &vm.maker.as_ref().expect("this runtime makes an image").journal;
+    let maker = vm.maker.as_ref().expect("this runtime makes an image");
+    let (journal, proxies) = (&maker.journal, maker.proxies());
     let named = env.ref_vec();
+    proxies.iter().for_each(|p| [p.methods, p.throws].into_iter().for_each(|r| named.push(r)));
     journal.objects(vm).into_iter().for_each(|o| named.push(Ref::from_offset(o)));
     // The thread of the maker must not stay because an old place on the stack still names it.
     sys::clear_dead_stack();
@@ -397,6 +424,7 @@ fn write(
         starts,
         files_end: space.files_end(),
         calls: Many::of(journal.keep(vm)),
+        proxies: Many::of(space.keep_all(proxies)),
         natives: space.natives(),
     };
     // SAFETY: the memory is new, large enough and aligned to a page.
@@ -456,26 +484,73 @@ fn remove_old(folder: &Path) {
     }
 }
 
+/// The field of an object that names something of this process: one of `numbers`, or a file.
+fn host_number(env: &Env, object: u32, numbers: &HashSet<i64>) -> Option<String> {
+    let vm = env.vm();
+    let class = vm.class_at(object);
+    // The static fields of a class lie in its object.
+    let (mut up, is_static) = if class.flags & flag::CLASS != 0 {
+        (Some(vm.class_of_mirror(object)), true)
+    } else {
+        (Some(class), false)
+    };
+    while let Some(c) = up {
+        let (statics, others) = c.fields().split_at(c.static_count as usize);
+        for f in if is_static { statics } else { others } {
+            let found = match f.letter() {
+                b'J' => {
+                    let (low, high) = (vm.word(object + f.offset()), vm.word(object + f.offset() + 4));
+                    numbers.contains(&((u64::from(high) << 32 | u64::from(low)) as i64))
+                }
+                // The first three are the standard streams.
+                b'I' if c.desc() == b"Ljava/io/FileDescriptor;" => {
+                    !is_static && f.name() == "descriptor" && vm.word(object + f.offset()) as i32 > 2
+                }
+                _ => false,
+            };
+            if found {
+                return Some(format!("{f:?}"));
+            }
+        }
+        up = if is_static { None } else { c.parent() };
+    }
+    None
+}
+
 /// Looks for what other sessions could not use.
 fn check(env: &Env) -> Result<(), MakeError> {
     let vm = env.vm();
     let mut kept = 0;
     vm.globals.update(|r| {
-        // Long literals have one too, and in the image they stay without it.
-        kept += usize::from(!vm.class_at(r.offset()).is_string());
+        // Long literals have one too, and in the image they stay without it. A session makes those of proxies again.
+        let class = vm.class_at(r.offset());
+        let of_proxy = class.is_array() || class.id == vm.known().method.id;
+        kept += usize::from(!class.is_string() && !of_proxy);
         r
     });
     if kept > 0 {
         return Err(MakeError::Native(format!("natives keep {kept} references to Java objects")));
     }
-    let (mut locked, mut threads, mut buffers) = (None, 0, 0);
+    let (mut locked, mut threads, mut buffers, mut stale) = (None, 0, 0, None);
+    let known = vm.maker.as_ref().map(|m| m.journal.results()).unwrap_or_default();
+    let numbers: HashSet<i64> =
+        vm.peers.alive().into_iter().filter(|raw| !known.contains(&(*raw as u64))).collect();
     vm.heap().each_object(|o| {
         if vm.word(o + LOCK_WORD) != 0 {
             locked = Some(vm.class_at(o).name());
         }
         threads += usize::from(vm.class_at(o).is_subclass_of(vm.known().thread));
         buffers += usize::from(is_direct_buffer(vm, o));
+        if stale.is_none() {
+            stale = host_number(env, o, &numbers);
+        }
     });
+    if let Some(place) = stale {
+        let text = format!(
+            "{place} has the number of a host object or of an open file that a session does not have"
+        );
+        return Err(MakeError::Native(text));
+    }
     if let Some(name) = locked {
         return Err(MakeError::Native(format!("a static initializer has left a {name} locked")));
     }

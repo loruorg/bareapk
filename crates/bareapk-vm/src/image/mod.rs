@@ -9,6 +9,10 @@
 /// properties and the standard streams. All other classes of the image have seen only what is the same in each session.
 pub(crate) const AGAIN: &[&str] = &["java/lang/System"];
 
+/// Classes that start while an image is made, because others need them then, and that have not started in the image. They keep
+/// files open.
+const STARTED_FOR_OTHERS: &[&str] = &["java/lang/VMClassLoader"];
+
 pub mod format;
 pub(crate) mod journal;
 mod key;

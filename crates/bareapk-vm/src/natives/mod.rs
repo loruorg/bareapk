@@ -16,7 +16,7 @@ mod nio;
 mod paths;
 mod posix;
 mod process;
-mod proxy;
+pub(crate) mod proxy;
 pub(crate) mod reflect;
 mod regex;
 mod runtime;

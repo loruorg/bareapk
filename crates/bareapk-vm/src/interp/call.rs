@@ -48,6 +48,7 @@ impl Env {
         }
         if let Some(maker) = &self.vm().maker
             && (m.is_native() || m.native().is_some())
+            && m.class().flags & flag::PROXY == 0
         {
             match self.vm().registry().entry_of(m).map_or(Ahead::No, |e| e.ahead) {
                 Ahead::No if maker.surveys() && self.vm().registry().entry_of(m).is_some() => {

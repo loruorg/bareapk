@@ -3,8 +3,7 @@
 //!
 //! The range starts at a multiple of 4 GB. A reference that lies in it finds the start from its own address, and that is
 //! also the condition: [`At::get`] and [`Many::get`] are only for values that are in the range already. The linker writes
-//! a structure to its place in one step and reads it only there, and the types have no `Clone`, so a value does not get out
-//! again by accident.
+//! a structure to its place in one step and reads it only there.
 
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
@@ -104,6 +103,15 @@ impl<T> At<T> {
         (self.0 != 0).then(|| unsafe { &*address::<T, _>(self, self.0) })
     }
 }
+
+impl<T> Clone for At<T> {
+    /// Only for values that go to a place in the range.
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for At<T> {}
 
 /// The same for a reference that is made later, once.
 #[repr(transparent)]

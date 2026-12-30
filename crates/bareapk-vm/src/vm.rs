@@ -374,6 +374,11 @@ impl Vm {
         self.heap.used()
     }
 
+    /// True while a start image is made. Then nothing of a session is there.
+    pub fn makes_start_image(&self) -> bool {
+        self.maker.is_some()
+    }
+
     /// True if this runtime uses a start image.
     pub fn has_start_image(&self) -> bool {
         self.has_image
@@ -457,6 +462,7 @@ impl Vm {
         let _ = self.known.set(Known::load(env)?);
         self.pending.store(roots.pending, Relaxed);
         self.fill_natives(roots.natives);
+        roots.proxies.get().iter().try_for_each(|p| env.connect_proxy(p))?;
         env.repeat_calls(roots.calls.get()).map_err(|text| env.throw("java/lang/InternalError", &text))
     }
 

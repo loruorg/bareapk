@@ -75,8 +75,9 @@ const SOME: &[(&str, &[&str])] = &[
     ),
     ("android/hardware/SyncFence", &["nGetDestructor"]),
     ("android/os/Binder", &["getNativeFinalizer"]),
+    ("android/os/SystemProperties", &["digestOf"]),
     // No session sets a property for the level of a tag.
-    ("android/util/Log", &["isLoggable", "logger_entry_max_payload_native"]),
+    ("android/util/Log", &["isLoggable", "logger_entry_max_payload_native", "println_native"]),
     ("android/view/DisplayEventReceiver", &["nativeGetDisplayEventReceiverFinalizer"]),
     ("android/view/InputChannel", &["nativeGetFinalizer"]),
     (

@@ -147,6 +147,15 @@ impl Tables {
         })
     }
 
+    /// Forgets the places of the static fields of a class, so that code asks for them again and starts the class.
+    pub fn forget_statics(&self, class: &Class) {
+        for entry in (0..self.fields).filter_map(|i| self.field(i)) {
+            if entry.fixed() != 0 && entry.field().is_some_and(|f| f.class() == class) {
+                entry.set_place(0);
+            }
+        }
+    }
+
     pub fn method(&self, index: u32) -> Option<&'static Later<Method>> {
         // SAFETY: the index is in the table.
         (index < self.methods).then(|| unsafe { self.method_unchecked(index) })

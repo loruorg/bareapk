@@ -2,6 +2,7 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
+use crate::class::at::At;
 use crate::class::synth::{self, Member};
 use crate::class::{Class, Method, flag, link};
 use crate::object::{Ref, Value};
@@ -34,6 +35,19 @@ fn generate(
     let Some(init) = known.proxy.find_own_method("<init>", "(Ljava/lang/reflect/InvocationHandler;)V") else {
         return Err(env.throw("java/lang/NoSuchMethodError", "constructor of java.lang.reflect.Proxy"));
     };
+    let (members, codes) = parts(env, init, methods)?;
+    let class = synth::finish(env, class, members, codes, 1, Vec::new())?;
+    if let Some(a) = class.attached() {
+        let _ = a.throws.set(env.global(throws));
+    }
+    if let Some(maker) = &env.vm().maker {
+        maker.note_proxy(Proxy { class: At::of(Some(class)), methods, throws });
+    }
+    Ok(loader.note(class).object())
+}
+
+/// The constructor, and a method for each `java.lang.reflect.Method` in an array.
+fn parts(env: &Env, init: &'static Method, methods: Ref) -> Result<(Vec<Member>, Vec<NativeCode>), Thrown> {
     let mut members = vec![Member { origin: None, ..Member::of(init) }];
     let mut codes = vec![NativeCode::raw(move |env, _, args| env.invoke_raw(init, args))];
     for (i, m) in env.elements::<Ref>(methods)?.iter().enumerate() {
@@ -43,11 +57,38 @@ fn generate(
         let object = env.global(m);
         codes.push(NativeCode::raw(move |env, me, args| call(env, me, origin, object.get(env), i, args)));
     }
-    let class = synth::finish(env, class, members, codes, 1, Vec::new())?;
-    if let Some(a) = class.attached() {
-        let _ = a.throws.set(env.global(throws));
+    Ok((members, codes))
+}
+
+/// A proxy class in a start image, with the arrays that it was made from.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Proxy {
+    pub class: At<Class>,
+    pub methods: Ref,
+    pub throws: Ref,
+}
+
+impl Env {
+    /// Gives a proxy class of a start image its Rust code, which an image cannot have.
+    pub(crate) fn connect_proxy(&self, proxy: &'static Proxy) -> Result<(), Thrown> {
+        let Some(class) = proxy.class.get() else { return Ok(()) };
+        let Some(init) = class.parent().and_then(|p| p.direct_methods().iter().find(|m| is_proxy_init(m)))
+        else {
+            return Err(self.throw("java/lang/NoSuchMethodError", "constructor of java.lang.reflect.Proxy"));
+        };
+        let (members, codes) = parts(self, init, proxy.methods)?;
+        for (method, code) in class.methods().iter().zip(codes) {
+            self.vm().space().set_native(method.native.load(Relaxed), self.vm().keep(code));
+        }
+        let throws = std::sync::OnceLock::from(self.global(proxy.throws));
+        class.attach(self.vm().keep(synth::Attached { members, fields: Vec::new(), throws }));
+        Ok(())
     }
-    Ok(loader.note(class).object())
+}
+
+fn is_proxy_init(m: &Method) -> bool {
+    m.name_bytes() == b"<init>" && m.descriptor() == "(Ljava/lang/reflect/InvocationHandler;)V"
 }
 
 fn call(

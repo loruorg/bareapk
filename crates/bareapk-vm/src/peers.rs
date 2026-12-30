@@ -125,6 +125,16 @@ impl Peers {
         }
     }
 
+    /// The numbers of all values that are alive.
+    pub fn alive(&self) -> Vec<i64> {
+        let count = self.free.lock().unwrap_or_else(|e| e.into_inner()).1;
+        let raw = |index: u32| {
+            let state = self.entry(index)?.state.load(Acquire);
+            (state & DEAD == 0).then(|| (state >> 32 << 32 | u64::from(index + 1) << 4) as i64)
+        };
+        (0..count).filter_map(raw).collect()
+    }
+
     fn free(&self, raw: i64) -> bool {
         let Some((e, _)) = self.pin(raw) else { return false };
         let first = e.state.fetch_or(DEAD, AcqRel) & DEAD == 0;

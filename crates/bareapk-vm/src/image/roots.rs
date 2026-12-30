@@ -4,6 +4,7 @@ use crate::class::Class;
 use crate::class::at::{At, Many};
 use crate::image::journal::Call;
 use crate::image::table::Row;
+use crate::natives::proxy::Proxy;
 
 /// What a session needs before it can use the classes of an image. All references count from the start of the range.
 #[repr(C)]
@@ -33,6 +34,7 @@ pub(crate) struct Roots {
     pub files_end: u32,
     /// Calls that each session does again, because they make objects of the host.
     pub calls: Many<Call>,
+    pub proxies: Many<Proxy>,
     /// How many words lead to native code. Methods of the image name them.
     pub natives: u32,
 }
