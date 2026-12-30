@@ -1,6 +1,7 @@
 //! Native methods of the core libraries.
 
 mod annotations;
+mod arrays;
 mod bn;
 mod builder;
 mod compress;
@@ -41,6 +42,7 @@ pub fn register(reg: &mut Registry) {
     threads::register(reg);
     reflect::register(reg);
     annotations::register(reg);
+    arrays::register(reg);
     proxy::register(reg);
     runtime::register(reg);
     unsafe_::register(reg);
