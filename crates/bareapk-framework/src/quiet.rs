@@ -177,8 +177,10 @@ fn give_up(vm: &Arc<Vm>) {
     bareapk_gfx::clear_caches();
     bareapk_gfx::bitmap::rest_bitmaps();
     bareapk_mem::release_pages();
-    // Last, because the work above can need the runtime.
-    sleep(vm);
+    if let Some(quiet) = screen.quiet.get() {
+        // The daemons of Java have work after a collection. They would wake the runtime at once.
+        quiet.nap.used();
+    }
 }
 
 /// Lets the runtime sleep. A thread that wakes it often does nothing that somebody sees, and then it sleeps again.
