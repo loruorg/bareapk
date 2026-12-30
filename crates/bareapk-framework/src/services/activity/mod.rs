@@ -312,6 +312,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("checkPermission", M::check_permission)
         // All addresses that an app can name are its own or were chosen by a person.
         .method("checkUriPermission", |_: &M, _: &Env| GRANTED)
+        .method("grantUriPermission", |_: &M, _: &Env| {})
+        .method("revokeUriPermission", |_: &M, _: &Env| {})
         .method("handleApplicationCrash", M::crash)
         .method("handleApplicationWtf", |_: &M, _: &Env| false)
         .method("getMyMemoryState", M::memory_state)
