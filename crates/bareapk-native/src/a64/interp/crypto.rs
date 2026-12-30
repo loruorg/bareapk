@@ -44,6 +44,11 @@ const fn boxes() -> ([u8; 256], [u8; 256]) {
 
 static BOXES: ([u8; 256], [u8; 256]) = boxes();
 
+/// The other byte that the cipher puts in the place of one.
+pub(crate) fn substitute(b: u8) -> u8 {
+    BOXES.0[b as usize]
+}
+
 /// Where each byte comes from: row `i % 4` moves by as many columns, to the left or back.
 const fn rows() -> ([u8; 16], [u8; 16]) {
     let (mut forward, mut back) = ([0; 16], [0; 16]);

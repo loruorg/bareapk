@@ -251,6 +251,12 @@ machine code pays nothing.
 - `HostLibrary::pointer(name, bytes)` adds a variable that points at some bytes, such as an identifier.
 - `Objects<T>` gives guest code names for Rust values. A name looks like an address, but it is only looked up, so a wrong one
   finds nothing. `lend` counts the names that guest code has to give back with `release`.
+- A guest can have addresses of 32 bits. It cannot reach memory of the session then, so everything that it gets an address
+  of comes from `thread.lend(bytes)` or `process.lend(bytes)`. The memory stays until the `Loan` is dropped. Addresses in
+  structures are written with `thread.write_address`, which knows their size.
+- A function with an argument of 64 bits or with a floating point number between others reads all of them in their order
+  from `thread.arguments()`, with `integer`, `long`, `float` and `double`. With 32-bit registers, such an argument takes
+  two, and `argument(i)` would count wrong.
 - `thread.java(|java| ...)` runs a closure with the `Env` of the thread. It returns `None` when the thread is not attached.
 - `os.set_log_sink` gets what the libraries write with `__android_log_print`, and `os.set_crash_log` the report of a crash.
 - `jni.check_calls(true)` ends the session when a library uses a deleted reference or calls Java while an exception waits.

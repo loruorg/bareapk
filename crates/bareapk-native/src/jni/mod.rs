@@ -19,9 +19,10 @@ use bareapk_os::Os;
 use bareapk_vm::{Attached, Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
-use crate::abi::Abi;
+use crate::abi::{Abi, Argument};
 use crate::cpu::Cpu;
 use crate::hostlib::HostLibrary;
+use crate::loan::Loan;
 use crate::process::{NativeError, Process, Start, gate};
 use crate::thread::{Exit, Thread};
 use crate::user;
@@ -37,7 +38,7 @@ pub(crate) struct Runtime {
     vm: Weak<Vm>,
     refs: refs::Table,
     /// Copies of texts that guest code has until it gives them back.
-    copies: Mutex<HashMap<u64, Box<[u8]>>>,
+    copies: Mutex<HashMap<u64, Loan>>,
     /// The `JNIEnv *` of all threads, and the `JavaVM *`.
     env: OnceLock<u64>,
     java_vm: OnceLock<u64>,
@@ -119,6 +120,12 @@ impl<'a> Call<'a> {
         unsafe { (*self.thread).argument(i) }
     }
 
+    /// A number of 64 bits behind `first` arguments that are addresses.
+    fn long(&self, first: usize) -> Result<u64, Trouble> {
+        let v = crate::abi::Reader::direct(self.abi(), self.cpu(), first).long();
+        v.map_err(|at| call::Bad::Memory(at).into())
+    }
+
     /// The value of the kind that `letter` names, behind three arguments that are addresses.
     fn value(&self, letter: u8) -> Result<u64, Trouble> {
         let mut from = crate::abi::Reader::direct(self.abi(), self.cpu(), 3);
@@ -162,7 +169,7 @@ impl<'a> Call<'a> {
 
     /// A text of the guest that ends in zero.
     fn text(&self, at: u64) -> Result<Vec<u8>, Trouble> {
-        bareapk_os::fault::copy_text(at as usize, 1 << 30)
+        bareapk_os::fault::copy_text(user::host(at) as usize, 1 << 30)
             .map_err(|_| Trouble::Fatal(format!("text at the invalid address {at:#x}")))
     }
 
@@ -308,21 +315,21 @@ impl Jni {
 
     /// Calls a guest function on the calling thread, for example a callback that a library has left. `arguments` can have
     /// references from `java`.
-    pub fn call(
+    pub fn call<A: Into<Argument>>(
         &self,
         env: &Env,
         function: u64,
-        arguments: impl FnOnce(Java<'_>) -> Vec<u64>,
+        arguments: impl FnOnce(Java<'_>) -> Vec<A>,
     ) -> Result<u64, Thrown> {
         let Some(process) = self.process() else {
             return Err(env.throw("java/lang/IllegalStateException", "no machine code runs"));
         };
         let before = env.locals().len();
         let arguments = arguments(Java { env, rt: &self.rt });
-        let setup = |w: &mut Writer<'_>| arguments.iter().for_each(|a| w.integer(*a));
+        let setup = |w: &mut Writer<'_>| arguments.into_iter().for_each(|a| w.put(a.into()));
         let result = run(process, env, function, setup, None);
         env.locals().truncate(before);
-        result.map(|r| r.0)
+        result.map(|r| r.first)
     }
 
     /// The address of a function in a library of the app, which is loaded for the classes of a loader if it is not there yet.
@@ -380,11 +387,13 @@ fn code(process: Arc<Process>, rt: Arc<Runtime>, method: &Method, function: u64)
             call::pass(env, w, &shorty[1..], words);
         };
         let r = run(&process, env, function, setup, None);
-        let result = r.map(|(x, v)| match shorty[0] {
-            b'L' => rt.refs.get(env, x).map(|r| r.offset() as u64).ok_or(x),
-            b'F' if wide => Ok(v as u32 as u64),
-            b'D' if wide => Ok(v),
-            letter => Ok(call::normalize(letter, x)),
+        let result = r.map(|r| match shorty[0] {
+            b'L' => rt.refs.get(env, r.first).map(|o| o.offset() as u64).ok_or(r.first),
+            b'F' if wide => Ok(r.vector as u32 as u64),
+            b'D' if wide => Ok(r.vector),
+            // With 32 bits, a long result has two registers.
+            b'J' | b'D' if !wide => Ok(r.first | r.second << 32),
+            letter => Ok(call::normalize(letter, r.first)),
         });
         env.locals().truncate(before);
         match result {
@@ -398,13 +407,20 @@ fn code(process: Arc<Process>, rt: Arc<Runtime>, method: &Method, function: u64)
     })
 }
 
+/// The registers in which a function leaves its result.
+struct Returned {
+    first: u64,
+    second: u64,
+    vector: u64,
+}
+
 fn run(
     process: &Arc<Process>,
     env: &Env,
     function: u64,
     setup: impl FnOnce(&mut Writer<'_>),
     loader: Option<Arc<bareapk_vm::Global>>,
-) -> Result<(u64, u64), Thrown> {
+) -> Result<Returned, Thrown> {
     let floor = env.locals().len();
     let p = match guest_thread(process) {
         Ok(p) => p,
@@ -429,9 +445,7 @@ fn run(
     let exit = env.blocking(|| t.run());
     let inner = std::mem::replace(&mut t.jni, outer);
     drop(inner);
-    // With 32 bits, a long result has two registers.
-    let first = if abi.is_wide() { t.cpu.x[0] } else { t.cpu.x[0] | t.cpu.x[1] << 32 };
-    let result = (first, t.cpu.v[0] as u64);
+    let result = Returned { first: t.cpu.x[0], second: t.cpu.x[1], vector: t.cpu.v[0] as u64 };
     t.cpu.pc = pc;
     abi.set_sp(&mut t.cpu, sp);
     abi.around_call().into_iter().zip(saved).for_each(|(r, v)| t.cpu.x[r] = v);
@@ -499,6 +513,7 @@ fn enter(rt: &Arc<Runtime>, t: &mut Thread, index: usize, f: &table::Function) -
     });
     CURRENT.set(before);
     match result {
+        Ok(v) if !t.abi().is_wide() => t.cpu.x[0] = v & 0xffff_ffff,
         Ok(v) => t.cpu.x[0] = v,
         Err(Trouble::Thrown) => t.cpu.x[0] = 0,
         Err(Trouble::Fatal(text)) => return fatal(t, &text),
@@ -560,7 +575,7 @@ fn invocation(rt: &Runtime, t: &mut Thread, index: usize) -> Result<(), Exit> {
         // A process has one runtime, which ends with it.
         _ => Err(ERROR),
     };
-    t.cpu.x[0] = result.map_or_else(|e| e as u64, |()| 0);
+    t.give(result.map_or_else(|e| e as u64, |()| 0));
     Ok(())
 }
 

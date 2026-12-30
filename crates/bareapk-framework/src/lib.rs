@@ -30,6 +30,7 @@ use std::sync::Arc;
 use bareapk_control::{Engine, EngineHost, Failure, SessionOptions};
 use bareapk_vm::Registry;
 
+pub use engine::again::App;
 pub use engine::{Runtime, Settings};
 pub use start::{make_app_classes, make_start_image, survey_start_image};
 
@@ -45,5 +46,5 @@ pub fn register(reg: &mut Registry) {
 /// Starts an app. The call returns when its runtime exists and its main thread runs. `host` gets everything that happens
 /// from then on.
 pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure> {
-    Ok(Arc::new(Runtime::start(options, host)?))
+    Ok(Arc::new(App::start(options, host)?))
 }

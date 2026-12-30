@@ -101,7 +101,7 @@ pub enum Content {
 /// The device around a shell.
 pub trait Device: Send + Sync {
     /// Its kernel, with files, properties and clocks.
-    fn os(&self) -> &Arc<Os>;
+    fn os(&self) -> Arc<Os>;
 
     /// Asks the session, as a controller does.
     fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure>;
@@ -147,4 +147,11 @@ pub trait Device: Send + Sync {
 
     /// Ends the app and deletes its data.
     fn clear_data(&self) -> Result<(), String>;
+
+    /// Puts another version in the place of the app, which starts again with its data. `files` are paths on the device.
+    /// An error has the form of the package manager, for example `INSTALL_FAILED_INVALID_APK: the reason`.
+    fn install(&self, files: &[String], downgrade: bool) -> Result<(), String> {
+        let _ = (files, downgrade);
+        Err("INSTALL_FAILED_INTERNAL_ERROR: an app cannot install others here".into())
+    }
 }

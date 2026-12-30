@@ -66,11 +66,12 @@ pub fn string_utf_length(c: &mut Call<'_>) -> Answer {
 }
 
 /// Lends bytes to the guest until it gives them back.
-fn lend(c: &mut Call<'_>, bytes: Vec<u8>) -> u64 {
-    let b = bytes.into_boxed_slice();
-    let at = b.as_ptr() as u64;
-    c.rt.copies.lock().insert(at, b);
-    at
+fn lend(c: &mut Call<'_>, bytes: Vec<u8>) -> Answer {
+    let loan = c.t().process().clone().lend(bytes);
+    let loan = loan.map_err(|e| Trouble::Fatal(format!("no memory for a copy of a text: {e}")))?;
+    let at = loan.address();
+    c.rt.copies.lock().insert(at, loan);
+    Ok(at)
 }
 
 fn tell_copy(c: &Call<'_>, copy: bool) -> Result<(), Trouble> {
@@ -91,7 +92,7 @@ pub fn string_utf_chars(c: &mut Call<'_>) -> Answer {
     };
     bytes.push(0);
     tell_copy(c, true)?;
-    Ok(lend(c, bytes))
+    lend(c, bytes)
 }
 
 pub fn string_chars(c: &mut Call<'_>) -> Answer {
@@ -99,7 +100,7 @@ pub fn string_chars(c: &mut Call<'_>) -> Answer {
     let mut bytes = Vec::with_capacity(2 * t.len() + 2);
     bytes.extend(t.units().chain([0]).flat_map(u16::to_le_bytes));
     tell_copy(c, true)?;
-    Ok(lend(c, bytes))
+    lend(c, bytes)
 }
 
 /// Objects do not move, so wide text needs no copy.
@@ -115,7 +116,8 @@ pub fn string_critical(c: &mut Call<'_>) -> Answer {
 
 /// Gives back what one of the functions above has lent. An address in the heap was no copy.
 pub fn release_chars(c: &mut Call<'_>) -> Answer {
-    c.rt.copies.lock().remove(&c.arg(2));
+    let loan = c.rt.copies.lock().remove(&user::host(c.arg(2)));
+    drop(loan);
     Ok(0)
 }
 
@@ -216,7 +218,7 @@ pub fn array_region(c: &mut Call<'_>, store: bool) -> Answer {
     // SAFETY: the range was checked, and an array stays where it is. Other threads can write to it, as in Java.
     let elements = unsafe { std::slice::from_raw_parts_mut(data.add(from), n) };
     let copied = if store {
-        bareapk_os::fault::copy_from(at as usize, elements)
+        bareapk_os::fault::copy_from(user::host(at) as usize, elements)
     } else {
         user::write_bytes(at, elements)
     };
@@ -227,7 +229,9 @@ pub fn array_region(c: &mut Call<'_>, store: bool) -> Answer {
 // Buffers.
 
 pub fn new_direct_buffer(c: &mut Call<'_>) -> Answer {
-    let (at, capacity) = (c.arg(1) as i64, c.arg(2) as i64);
+    // Java code uses the address too, so it is one of this program.
+    let at = if c.arg(1) == 0 { 0 } else { user::host(c.arg(1)) as i64 };
+    let capacity = c.long(2)? as i64;
     let Some(capacity) = i32::try_from(capacity).ok().filter(|n| *n >= 0) else {
         let text = format!("the capacity {capacity} does not fit into a buffer");
         return Err(c.env.throw("java/lang/IllegalArgumentException", &text).into());
@@ -252,7 +256,10 @@ pub fn direct_buffer_address(c: &mut Call<'_>) -> Answer {
 
 pub fn direct_buffer_capacity(c: &mut Call<'_>) -> Answer {
     match buffer(c)? {
-        Some(b) => Ok(c.env.field::<i32>(b, "capacity")? as i64 as u64),
-        None => Ok(-1i64 as u64),
+        Some(b) => {
+            let n = c.env.field::<i32>(b, "capacity")?;
+            c.give(b'J', n as u64)
+        }
+        None => c.give(b'J', -1i64 as u64),
     }
 }

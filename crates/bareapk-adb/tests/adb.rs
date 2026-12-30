@@ -231,9 +231,13 @@ fn a_foreign_key_stays_outside() {
 
 #[test]
 fn a_dropped_server_is_gone() {
-    let Some((client, server, _)) = start() else { return };
-    let address = server.address();
-    drop(server);
-    assert!(TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err());
-    assert!(!client.run(&["shell", "id"]).status.success());
+    // Another program of the computer can take a port at once when it is free. It does not do so three times.
+    let is_gone = (0..3).any(|_| {
+        let Some((client, server, _)) = start() else { return true };
+        let address = server.address();
+        drop(server);
+        TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err()
+            && !client.run(&["shell", "id"]).status.success()
+    });
+    assert!(is_gone);
 }

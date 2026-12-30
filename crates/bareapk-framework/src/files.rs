@@ -1,26 +1,30 @@
 //! Whole files and folders of the guest.
 
 use bareapk_os::abi::{AT_FDCWD, AT_REMOVEDIR, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_TRUNC, O_WRONLY};
-use bareapk_os::{Os, Result};
+use bareapk_os::{Fd, Os, Result};
 use bytes::Bytes;
 
 /// The contents of a file by its guest path.
 pub(crate) fn read(os: &Os, path: &str) -> Result<Vec<u8>> {
     let fd = os.open(path, O_CLOEXEC, 0)?;
+    let done = read_open(os, fd);
+    os.close(fd)?;
+    done
+}
+
+/// What is left of an open file, which stays open.
+pub(crate) fn read_open(os: &Os, fd: Fd) -> Result<Vec<u8>> {
     let mut out = vec![0; os.fstat(fd).map_or(0, |s| s.size as usize).max(4096)];
     let mut len = 0;
-    let done = loop {
+    loop {
         if len == out.len() {
             out.resize(len * 2, 0);
         }
-        match os.read(fd, &mut out[len..]) {
-            Ok(0) => break Ok(()),
-            Ok(n) => len += n,
-            Err(error) => break Err(error),
+        match os.read(fd, &mut out[len..])? {
+            0 => break,
+            n => len += n,
         }
-    };
-    os.close(fd)?;
-    done?;
+    }
     out.truncate(len);
     Ok(out)
 }

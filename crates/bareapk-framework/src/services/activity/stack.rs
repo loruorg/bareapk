@@ -7,12 +7,14 @@ mod changes;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
 
 use bareapk_control::{Event, ExitReason};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use crate::java;
+use crate::launch::Waiting;
 use crate::natives::os::looper;
 use crate::services::package::info;
 use crate::services::window;
@@ -65,6 +67,10 @@ struct Outcome {
 
 struct Record {
     id: u64,
+    /// `android:process`. All run in one, so it matters only when that ends.
+    process: String,
+    /// The intent for a new process, if this is not the one of the activity.
+    parcel: Option<Vec<u8>>,
     token: Arc<Global>,
     class: String,
     intent: Arc<Global>,
@@ -98,12 +104,14 @@ pub(crate) struct Stack {
     thread: Mutex<Option<Arc<Global>>>,
     /// `IActivityClientController`.
     controller: Mutex<Option<Arc<Global>>>,
+    /// The end of the session: activities that have not stopped yet, and who waits for them.
+    closing: Mutex<Option<(Vec<u64>, SyncSender<()>)>>,
     /// Nobody sees the screen, so no activity is resumed.
     unseen: AtomicBool,
 }
 
 /// Everything that a start needs beside the intent.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct StartOptions {
     pub result_to: Ref,
     pub result_who: Option<String>,
@@ -130,13 +138,57 @@ impl<'a> Item<'a> {
     }
 }
 
+/// If the theme of an activity lets what lies below shine through, as a dialog does.
+fn is_translucent(env: &Env, info: Ref) -> Result<bool, Thrown> {
+    let theme: i32 = env.call(info, "getThemeResource", "()I", ())?;
+    let types = "()Landroid/app/Application;";
+    let app: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
+    if theme == 0 || app.is_null() {
+        return Ok(false);
+    }
+    let resources: Ref = env.call(app, "getResources", "()Landroid/content/res/Resources;", ())?;
+    let types = "()Landroid/content/res/Resources$Theme;";
+    let style: Ref = env.call(resources, "newTheme", types, ())?;
+    env.call::<()>(style, "applyStyle", "(IZ)V", (theme, true))?;
+    let value = env.new_object("android/util/TypedValue", "()V", ())?;
+    for name in ["windowIsTranslucent", "windowIsFloating"] {
+        let attribute = crate::system::resource(env, "attr", name)?;
+        let types = "(ILandroid/util/TypedValue;Z)Z";
+        if env.call::<bool>(style, "resolveAttribute", types, (attribute, value, true))?
+            && env.field::<i32>(value, "data")? != 0
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// An intent as the bytes of a `Parcel`. One with open files or binders cannot leave its process and loses its extras.
+fn to_bytes(env: &Env, intent: Ref) -> Result<Vec<u8>, Thrown> {
+    java::to_parcel(env, intent).or_else(|thrown| {
+        env.catch(thrown);
+        let plain = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
+        env.set_field(plain, "mExtras", Ref::NULL)?;
+        java::to_parcel(env, plain)
+    })
+}
+
 impl Stack {
+    /// The process that follows this one, if an activity waits for it.
+    pub fn next_process(&self) -> Option<Waiting> {
+        let records = self.records.lock();
+        let waits = |r: &&Record| !r.finishing && r.parcel.is_some();
+        let next = records.list.iter().rev().find(waits)?;
+        Some(Waiting { process: next.process.clone(), intent: next.parcel.clone()? })
+    }
+
     pub fn new(session: Arc<Session>) -> Self {
         Self {
             session,
             records: Mutex::default(),
             thread: Mutex::default(),
             controller: Mutex::default(),
+            closing: Mutex::default(),
             unseen: AtomicBool::new(false),
         }
     }
@@ -299,6 +351,7 @@ impl Stack {
         flags: i32,
         result_to: Option<ResultTo>,
     ) -> Result<(), Thrown> {
+        let process = java::text_field(env, info, "processName")?.unwrap_or_default();
         let token = env.new_object("android/os/Binder", "()V", ())?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         // Who answers the intent is decided here, and the app must not decide again.
@@ -306,8 +359,13 @@ impl Stack {
         env.call::<Ref>(copy, "setComponent", types, (info::name_of(env, info)?,))?;
         let orientation = env.field(info, "screenOrientation")?;
         let info_flags: i32 = env.field(info, "flags")?;
+        // An activity of the system runs in every process.
+        let is_other = process != self.session.process && process != crate::system::PACKAGE;
+        let parcel = if is_other { Some(to_bytes(env, copy)?) } else { None };
         let record = Record {
             id: 0,
+            process,
+            parcel,
             token: Arc::new(env.global(token)),
             class,
             intent: Arc::new(env.global(copy)),
@@ -315,7 +373,7 @@ impl Stack {
             no_history: flags & FLAG_NO_HISTORY != 0 || info_flags & 0x80 != 0,
             state: State::Waiting,
             finishing: false,
-            translucent: false,
+            translucent: is_translucent(env, info)?,
             result_to,
             orientation,
             results: Vec::new(),
@@ -339,6 +397,9 @@ impl Stack {
 
     /// Brings the activities into the state that their order asks for: the top one resumed, all others paused.
     fn settle(&self, env: &Env) -> Result<(), Thrown> {
+        if self.closing.lock().is_some() {
+            return Ok(());
+        }
         let (top, resumed) = {
             let records = self.records.lock();
             let top = records.list.iter().rev().find(|r| !r.finishing).map(|r| (r.id, r.state));
@@ -584,7 +645,35 @@ impl Stack {
         let saved = saved.non_null().map(|s| env.global(s));
         if let Some(id) = self.find(env, token) {
             self.with(id, |r| r.saved = saved);
+            let mut closing = self.closing.lock();
+            if let Some((waiting, tell)) = &mut *closing {
+                waiting.retain(|w| *w != id);
+                if waiting.is_empty() {
+                    // Whoever waited may have given up.
+                    let _ = tell.try_send(());
+                }
+            }
         }
+    }
+
+    /// Stops all activities because the session ends, and tells `done` when they have saved their state. The platform waits
+    /// in `onStop` for settings that are still to be written.
+    pub fn close(&self, env: &Env, done: SyncSender<()>) -> Result<(), Thrown> {
+        let open: Vec<u64> = {
+            let records = self.records.lock();
+            let is_open = |r: &&Record| matches!(r.state, State::Resumed | State::Pausing | State::Paused);
+            records.list.iter().filter(is_open).map(|r| r.id).collect()
+        };
+        if open.is_empty() {
+            let _ = done.try_send(());
+        }
+        *self.closing.lock() = Some((open.clone(), done));
+        for id in open {
+            // The app goes through the states in between by itself.
+            let item = Item::new(env, "StopActivityItem")?;
+            self.send(env, id, &[], Some(item.object))?;
+        }
+        Ok(())
     }
 
     fn destroy(&self, env: &Env, id: u64) -> Result<(), Thrown> {
@@ -706,6 +795,20 @@ impl Stack {
     pub fn open_main(&self, env: &Env) -> Result<(), Thrown> {
         use bareapk_apk::manifest::ComponentKind::Activity;
         let app = &self.session.app;
+        if self.session.is_update {
+            let broadcasts = super::broadcasts::broadcasts(env);
+            broadcasts.send_system(env, "android.intent.action.MY_PACKAGE_REPLACED", |_| Ok(()))?;
+        }
+        if let Some(waiting) = self.session.waiting.lock().take() {
+            let intent = java::from_parcel(env, "android/content/Intent", &waiting.intent)?;
+            let class =
+                java::text_field(env, env.field(intent, "mComponent")?, "mClass")?.unwrap_or_default();
+            if let Some(component) = app.component(Activity, &class) {
+                let info = info::component(env, &self.session, component, 0)?;
+                let options = StartOptions { request_code: -1, ..StartOptions::default() };
+                return self.start(env, intent, info, options).map(|_| ());
+            }
+        }
         let named = self.session.options.activity.as_ref().map(|name| app.full_name(name));
         let component = match &named {
             Some(name) => app.component(Activity, name),

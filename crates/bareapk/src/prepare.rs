@@ -54,7 +54,7 @@ fn command(program: &Path, platform: &Path) -> Command {
 
 /// Lets another process make what the app has started without, a little later: the start image for the next app, or the linked
 /// classes for the next start of this one.
-pub(crate) fn make_later(platform: PathBuf, app: &Arc<bareapk_framework::Runtime>) {
+pub(crate) fn make_later(platform: PathBuf, app: &Arc<bareapk_framework::App>) {
     // The app can end before.
     let app = Arc::downgrade(app);
     let work = move || {
@@ -69,10 +69,10 @@ pub(crate) fn make_later(platform: PathBuf, app: &Arc<bareapk_framework::Runtime
     }
 }
 
-fn make(platform: &Path, app: &Weak<bareapk_framework::Runtime>) -> std::result::Result<(), String> {
+fn make(platform: &Path, app: &Weak<bareapk_framework::App>) -> std::result::Result<(), String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut command = command(&program, platform);
-    let Some(app) = app.upgrade() else { return Ok(()) };
+    let Some(app) = app.upgrade().map(|app| app.runtime()) else { return Ok(()) };
     if app.has_start_image() {
         let Some((plan, to)) = app.plan_app_classes() else { return Ok(()) };
         let file = to.with_extension("plan");

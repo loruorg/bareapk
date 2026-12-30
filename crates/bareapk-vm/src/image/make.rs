@@ -302,10 +302,23 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
         m.native.store(0, Relaxed);
         m.kind.store(crate::class::Kind::Slow as u8, Release);
     }
-    run_finalizers(env)?;
-    // The thread and the answers for method handles belong to this runtime.
-    env.peer.set(Ref::NULL);
+    Ok(())
+}
+
+/// Lets go of everything that belongs to this runtime, and frees what is dead then.
+fn let_go(env: &Env) -> Result<(), MakeError> {
+    let failed = |thrown| MakeError::Native(env.describe(env.catch(thrown)));
+    let vm = env.vm();
+    // Answers for method handles.
     vm.dynamic.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    run_finalizers(env).map_err(failed)?;
+    env.peer.set(Ref::NULL);
+    // An old place on the stack can still name the thread.
+    sys::clear_dead_stack();
+    vm.collect(env, true, None);
+    if vm.pending.load(Relaxed) != 0 {
+        return Err(MakeError::Native("objects still wait for their finalizers".into()));
+    }
     Ok(())
 }
 
@@ -437,9 +450,7 @@ fn write(
     env.settle_objects();
     let maker = vm.maker.as_ref().expect("this runtime makes an image");
     let (journal, proxies) = (&maker.journal, maker.proxies());
-    // The thread of the maker must not stay because an old place on the stack still names it.
-    sys::clear_dead_stack();
-    vm.collect(env, true, None);
+    let_go(env)?;
     vm.heap().clear_free(|o| crate::mem::collect::object_size(vm, o));
     check(env)?;
 

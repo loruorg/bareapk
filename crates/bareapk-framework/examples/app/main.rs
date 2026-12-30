@@ -1,5 +1,5 @@
 //! Runs an app without a window and prints its log:
-//! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep]
+//! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
 //! [--methods FILE.txt] app.apk`.
 //!
 //! `--classes FILE` writes the names of the platform's classes that the app used. `--make-image` makes the start image of the
@@ -9,6 +9,7 @@
 //! `--link` links the classes that the app has used for the next run with `--keep`.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
+//! `--shell` runs a command line of the device after a second, and can be there more than once.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
@@ -20,9 +21,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Request, SessionOptions,
+    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Reply, Request, SessionOptions,
 };
-use bareapk_framework::{Runtime, Settings};
+use bareapk_framework::{App, Settings};
 
 struct Terminal {
     start: Instant,
@@ -51,7 +52,7 @@ impl EngineHost for Terminal {
 fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
-    let (mut steps, mut keep, mut methods) = (0, false, None);
+    let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
     let mut link = false;
     let mut args = std::env::args().skip(1);
@@ -63,6 +64,7 @@ fn main() -> ExitCode {
             "--picture" => picture = args.next(),
             "--use" => steps = args.next().and_then(|v| v.parse().ok()).unwrap_or(steps),
             "--keep" => keep = true,
+            "--shell" => commands.extend(args.next()),
             "--methods" => methods = args.next(),
             "--classes" => classes = args.next(),
             "--make-image" => make = true,
@@ -101,13 +103,22 @@ fn main() -> ExitCode {
     if methods.is_some() {
         settings.compiler = bareapk_jit::Options::count();
     }
-    let engine = match Runtime::with_settings(options, host, settings) {
+    let engine = match App::with_settings(options, host, settings) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!("error: {error}");
             return ExitCode::FAILURE;
         }
     };
+    if !commands.is_empty() {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    for command in commands {
+        match engine.handle(Request::Shell { command: command.clone() }) {
+            Ok((Reply::Shell { code, output }, _)) => println!("$ {command}\n{output}exit code {code}"),
+            other => println!("$ {command}: {other:?}"),
+        }
+    }
     let mut is_over = false;
     if steps > 0 {
         is_over = use_app(&engine, &ended, steps, picture.as_deref());
@@ -125,12 +136,12 @@ fn main() -> ExitCode {
         println!("classes {file}: {saved:?}");
     }
     if missing {
-        for (name, count) in engine.missing() {
+        for (name, count) in engine.runtime().missing() {
             println!("missing: {name} ({count})");
         }
     }
     if let Some(file) = methods {
-        let [platform, _] = engine.noted_methods();
+        let [platform, _] = engine.runtime().noted_methods();
         println!("methods {file}: {:?}", std::fs::write(&file, platform));
     }
     println!("classes of an earlier session: {}", engine.app_classes_used());
@@ -174,7 +185,7 @@ fn make_image(platform: &std::path::Path, list: Option<&std::path::Path>) -> Exi
 }
 
 /// Takes steps through the app. Gives true if it has ended.
-fn use_app(engine: &Runtime, ended: &Receiver<ExitReason>, steps: usize, picture: Option<&str>) -> bool {
+fn use_app(engine: &App, ended: &Receiver<ExitReason>, steps: usize, picture: Option<&str>) -> bool {
     let mut explorer = explore::Explorer::new(engine, picture.map(std::path::Path::new));
     let is_over = |millis: u64| ended.recv_timeout(Duration::from_millis(millis)).is_ok();
     explorer.wait(700, 15_000);

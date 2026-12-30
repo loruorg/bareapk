@@ -109,6 +109,12 @@ fn java_and_x86_64_code_call_each_other() {
 }
 
 #[test]
+fn java_and_arm32_code_call_each_other() {
+    // Once, because only one runtime at a time can have 32-bit code, and the threads of the first one end late.
+    compare(Abi::Arm32, true);
+}
+
+#[test]
 fn a_correct_library_passes_all_checks() {
     compare(Abi::Arm64, true);
 }

@@ -6,91 +6,99 @@ use std::ops::Range;
 use bareapk_os::Os;
 use bareapk_os::fault::Fault;
 
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::Ordering;
-
-use crate::a32::interp::Interpreter as Arm32;
-use crate::a64::engine::{self as a64, guarded};
+use crate::a64::engine as a64;
 use crate::abi::Abi;
 use crate::cpu::{Cpu, Stop};
+use crate::functions::Function;
+use crate::process::Start;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 use crate::process::gate;
+use crate::user;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 use crate::x86::direct;
 
-/// True when this host can run guests of a processor type.
-pub fn runs(abi: Abi) -> bool {
-    match abi {
-        Abi::Arm64 | Abi::Arm32 => true,
-        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        Abi::X86_64 => direct::is_able(),
-        #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-        Abi::X86_64 => false,
-    }
-}
-
-/// The processor types that this host can run, best first: direct or copied code, then translated code.
-pub fn offered() -> Vec<Abi> {
-    let order = if cfg!(target_arch = "x86_64") {
+/// The processor types that this host can run, best first: direct or copied code, then translated code. Every host runs all of
+/// them.
+pub fn offered() -> [Abi; 3] {
+    if crate::x86::is_direct() {
         [Abi::X86_64, Abi::Arm64, Abi::Arm32]
     } else {
         [Abi::Arm64, Abi::Arm32, Abi::X86_64]
-    };
-    order.into_iter().filter(|abi| runs(*abi)).collect()
+    }
 }
 
 /// What all threads of a process share.
 pub struct Shared {
     abi: Abi,
-    gates: Range<u64>,
+    /// The processor of the host runs the code where it lies.
+    is_direct: bool,
     a64: a64::Shared,
-    /// Counts changes of code that was there before.
-    changes: AtomicU32,
 }
 
 impl Shared {
     /// Calls of addresses in `gates` stop with [`Stop::Host`]. The program goes on behind the call.
-    pub fn new(abi: Abi, gates: Range<u64>) -> Shared {
-        Shared { abi, a64: a64::Shared::with_gates(gates.clone()), gates, changes: AtomicU32::new(0) }
+    pub fn new(abi: Abi, gates: Range<u64>, start: &Start) -> Shared {
+        let is_forced = start.interpret_only || start.translate_all;
+        let is_direct = abi == Abi::X86_64 && !is_forced && crate::x86::is_direct();
+        Shared { abi, is_direct, a64: a64::Shared::new(gates, abi, a64::How::Best) }
     }
 
     /// Prepares the memory of the session for the way in which its code runs.
     pub fn prepare(&self, os: &Os) {
-        if self.abi == Abi::X86_64 {
+        if self.is_direct {
             os.memory().set_native_code(true);
         }
     }
 
     /// Where direct code goes to reach a function of the host, whose number is in `r11`.
     pub fn way_out(&self) -> Option<u64> {
-        match self.abi {
-            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-            Abi::X86_64 => Some(direct::way_out()),
-            _ => None,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        if self.is_direct {
+            return Some(direct::way_out());
         }
+        None
     }
 
     /// Guest code in a range has changed or is gone.
     pub fn invalidate(&self, range: Range<u64>) {
-        match self.abi {
-            Abi::Arm64 => self.a64.invalidate(range),
-            Abi::Arm32 => {
-                self.changes.fetch_add(1, Ordering::AcqRel);
-            }
-            Abi::X86_64 => {}
+        if !self.is_direct {
+            self.a64.invalidate(range);
         }
+    }
+
+    /// Notes where the code of the C library is.
+    pub fn watch_library(&self, range: Range<u64>) {
+        if !self.is_direct {
+            self.a64.functions.watch(range);
+        }
+    }
+
+    /// True when this thread must look for the functions that the host runs itself, and call [`host`](Self::host) for each.
+    pub fn takes_search(&self) -> bool {
+        self.a64.functions.takes_search()
+    }
+
+    /// The host runs the function at an address from now on.
+    pub fn host(&self, at: u64, f: Function) {
+        self.a64.functions.put(at, f);
+        let place = if self.abi.is_wide() { at } else { user::host(at & !1) };
+        self.a64.invalidate(place..place + 1);
     }
 
     /// Never translates from now on. For tests, and for the comparison of engines.
     pub fn interpret_only(&self) {
         self.a64.interpret_only();
     }
+
+    /// Translates everything before it runs. For tests.
+    pub fn translate_all(&self) {
+        self.a64.translate_all();
+    }
 }
 
 /// The part of the engine that belongs to one thread.
 pub enum Engine {
     Translated(Box<a64::Engine>),
-    Arm32(Box<Arm32>),
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     Direct(direct::Engine),
 }
@@ -116,13 +124,13 @@ impl Runner {
 }
 
 impl Engine {
-    pub fn new(abi: Abi) -> Engine {
-        match abi {
-            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-            Abi::X86_64 => Engine::Direct(direct::Engine::new()),
-            Abi::Arm32 => Engine::Arm32(Box::default()),
-            _ => Engine::Translated(Box::default()),
+    pub fn new(shared: &Shared) -> Engine {
+        let _ = shared;
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        if shared.is_direct {
+            return Engine::Direct(direct::Engine::new());
         }
+        Engine::Translated(Box::default())
     }
 
     /// Runs until something stops the processor, or until about `budget` blocks were interpreted. `runnable` tells whether an
@@ -138,12 +146,11 @@ impl Engine {
         let _ = runner;
         match self {
             Engine::Translated(e) => e.run(cpu, &shared.a64, budget, runnable),
-            Engine::Arm32(e) => guarded(|| e.run(cpu, &shared.changes, &shared.gates, budget), Stop::Budget),
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             Engine::Direct(e) => {
                 let me = bareapk_os::fault::redirect::thread();
-                if runner.thread.load(Ordering::Relaxed) != me {
-                    runner.thread.store(me, Ordering::SeqCst);
+                if runner.thread.load(std::sync::atomic::Ordering::Relaxed) != me {
+                    runner.thread.store(me, std::sync::atomic::Ordering::SeqCst);
                 }
                 let stop = e.run(cpu)?;
                 // Nobody has called the first two: a function returns to one, and the linker jumps to the other.
@@ -155,13 +162,13 @@ impl Engine {
         }
     }
 
-    /// The state of the floating point and vector units of an x86 guest, as `XSAVE` stores it.
-    pub fn extended(&mut self, cpu: &Cpu) -> Option<&mut [u8]> {
-        let _ = cpu;
+    /// The state of the floating point and vector units of an x86 guest, as `XSAVE` stores it. Changes count when the guest
+    /// goes on.
+    pub fn extended(&mut self, cpu: &Cpu) -> &mut [u8] {
         match self {
-            Engine::Translated(_) | Engine::Arm32(_) => None,
+            Engine::Translated(e) => e.extended(cpu),
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-            Engine::Direct(e) => Some(e.extended(cpu)),
+            Engine::Direct(e) => e.extended(cpu),
         }
     }
 }

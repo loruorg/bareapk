@@ -4,18 +4,18 @@
 //! sees. When the session has a Java runtime, its range for objects is the window, and then guest code can use arrays where
 //! they lie. The runtime needs the lower and the upper end, and guests get the part between them.
 //!
-//! The window belongs to the program and not to a session: one program has one session with a runtime. Programs without a
-//! runtime share a window.
+//! The window belongs to the program and not to a session. Sessions without a runtime share it, and only one runtime at a time
+//! can have its ends.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use parking_lot::Mutex;
 
 use crate::errno::{Errno, Result};
 
 const SIZE: usize = 1 << 32;
-/// Closed memory behind the window. A small distance from its last address does not leave both.
+/// Closed memory before and behind the window. A small distance from an address in it stays in the three.
 const GUARD: usize = 1 << 16;
 /// The part for guests, as distances from the start. A runtime that has the range can need more of its lower end.
 const FIRST: usize = 0x4000_0000;
@@ -24,6 +24,8 @@ const LAST: usize = 0xe000_0000;
 static BASE: AtomicU64 = AtomicU64::new(0);
 /// Where the part for guests starts now.
 static START: AtomicUsize = AtomicUsize::new(FIRST);
+/// A Java runtime has the parts at both ends.
+static RUNTIME: AtomicBool = AtomicBool::new(false);
 /// Parts that are in use: start and end, as distances from the start of the window.
 static USED: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
 
@@ -42,30 +44,30 @@ pub fn open() -> Result<u64> {
     Ok(base())
 }
 
-/// Makes a range that somebody else has reserved the window. Guests get the part from `first` on. `EBUSY` when there is a
-/// window already.
-///
-/// # Safety
-/// The range has 4 GB, starts at a multiple of that, and stays until [`leave`]. The part for guests is in no other use.
-pub unsafe fn adopt(start: usize, first: usize) -> Result<()> {
-    let mut used = USED.lock();
-    if base() != 0 {
+/// Gives a Java runtime the parts of the window below and above the one for guests, which starts at the distance `first` or
+/// later from now on. Returns the start of the window. `EBUSY` when another runtime has the ends, or when a guest without a
+/// runtime lives there.
+pub fn take_ends(first: usize) -> Result<u64> {
+    let base = open()?;
+    let used = USED.lock();
+    if used.keys().next().is_some_and(|start| *start < first) || RUNTIME.swap(true, Ordering::AcqRel) {
         return Err(Errno::EBUSY);
     }
-    used.clear();
     START.store(first.clamp(FIRST, LAST), Ordering::Relaxed);
-    BASE.store(start as u64, Ordering::Release);
-    Ok(())
+    Ok(base)
 }
 
-/// Ends the use of a range from [`adopt`]. No guest may live in it any more.
-pub fn leave(start: usize) {
-    let mut used = USED.lock();
-    if base() == start as u64 {
-        used.clear();
-        START.store(FIRST, Ordering::Relaxed);
-        BASE.store(0, Ordering::Release);
+/// Ends the use of both parts. They are closed again, and their contents are gone.
+///
+/// # Safety
+/// Nobody uses them any more.
+pub unsafe fn give_ends() {
+    let base = base() as usize;
+    for (from, to) in [(0, START.swap(FIRST, Ordering::Relaxed)), (LAST, SIZE)] {
+        // SAFETY: the range lies in the window, and the caller promises that it is in no use.
+        unsafe { super::host::close(base + from, to - from) };
     }
+    RUNTIME.store(false, Ordering::Release);
 }
 
 /// True for an address of this program that lies in the window.
