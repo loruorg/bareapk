@@ -326,7 +326,9 @@ impl Vm {
             let cells = (head.cells as usize * 8).next_multiple_of(sys::PAGE);
             // SAFETY: this part of the range is for this file and its cells, and nobody uses it before `ahead` is set.
             let work = || unsafe {
-                sys::map_code(to, head.contents, &file, head.name.length as usize - head.contents)?;
+                if sys::map_code(to, head.contents, &file, head.name.length as usize - head.contents)? {
+                    self.space().note_mapped(to, head.contents);
+                }
                 if cells > 0 { sys::commit(self.space().at(part.cells().start), cells) } else { Ok(()) }
             };
             if let Err(e) = work() {

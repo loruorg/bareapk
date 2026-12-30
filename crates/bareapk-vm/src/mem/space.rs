@@ -271,12 +271,15 @@ impl Space {
         let skip = (offset % sys::PAGE as u64) as usize;
         let place = self.file_place(skip + len)?;
         self.range.map_file(place as usize, file, offset - skip as u64, skip + len, Access::Read)?;
-        let start = self.at(place).cast_const();
-        // Their pages can leave the session while it rests.
-        bareapk_mem::note_file_pages(start, skip + len);
-        self.mapped.lock().unwrap_or_else(|e| e.into_inner()).push((start.addr(), skip + len));
+        self.note_mapped(self.at(place), skip + len);
         // SAFETY: the mapping has this many bytes behind its start, and stays as long as the runtime.
         Ok(unsafe { std::slice::from_raw_parts(self.at(place).add(skip), len) })
+    }
+
+    /// Notes pages of a file that nobody writes to. They can leave the session while it rests.
+    pub fn note_mapped(&self, start: *const u8, len: usize) {
+        bareapk_mem::note_file_pages(start, len);
+        self.mapped.lock().unwrap_or_else(|e| e.into_inner()).push((start.addr(), len));
     }
 
     /// Memory of its own for bytes that no file has as they are. `fill` writes them.
