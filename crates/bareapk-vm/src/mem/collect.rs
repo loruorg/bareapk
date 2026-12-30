@@ -102,6 +102,9 @@ impl Vm {
             r
         });
         m.mark(self.pending.load(Relaxed));
+        if let Some(maker) = &self.maker {
+            maker.objects(self).into_iter().for_each(|o| m.mark(o));
+        }
         m.scan_thread(env);
         others.iter().for_each(|t| m.scan_thread(t));
     }

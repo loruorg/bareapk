@@ -69,6 +69,14 @@ impl Maker {
         self.proxies.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// The objects that a session needs to do the noted calls again and to connect the proxies. Nothing else may name them, so
+    /// the collector asks for them here.
+    pub fn objects(&self, vm: &Vm) -> Vec<u32> {
+        let mut all = self.journal.objects(vm);
+        all.extend(self.proxies().iter().flat_map(|p| [p.methods.offset(), p.throws.offset()]));
+        all
+    }
+
     /// True if natives without a mark run too, and [`note_call`](Self::note_call) wants to know them.
     pub fn surveys(&self) -> bool {
         self.survey.is_some()
@@ -217,6 +225,8 @@ pub fn make(
             return Err(MakeError::Native(format!("{text}\n{}", why.join("\n"))));
         }
         if refused.len() == before {
+            // What the initializers left on the stack would keep objects alive.
+            sys::clear_dead_stack();
             let made = write(&env, tables, folder, &key, code, &refused)?;
             remove_old(folder, "image");
             return Ok(Some(made));
@@ -429,9 +439,6 @@ fn write(
     env.settle_objects();
     let maker = vm.maker.as_ref().expect("this runtime makes an image");
     let (journal, proxies) = (&maker.journal, maker.proxies());
-    let named = env.ref_vec();
-    proxies.iter().for_each(|p| [p.methods, p.throws].into_iter().for_each(|r| named.push(r)));
-    journal.objects(vm).into_iter().for_each(|o| named.push(Ref::from_offset(o)));
     // The thread of the maker must not stay because an old place on the stack still names it.
     sys::clear_dead_stack();
     vm.collect(env, Extent::WithSoft, None);
@@ -472,6 +479,7 @@ fn write(
     };
     // SAFETY: the memory is new, large enough and aligned to a page.
     unsafe { place.write(roots) };
+    classes.iter().for_each(|c| c.detach());
     let at = space.offset_of(place);
     let parts = [
         (Kind::Roots, at, at + size_of::<Roots>() as u32),
