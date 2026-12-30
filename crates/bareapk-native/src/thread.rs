@@ -3,11 +3,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
-use bareapk_os::{Errno, Os, Task, fault};
+use bareapk_os::abi::PROT_EXEC;
+use bareapk_os::{Errno, Os, Task};
 use parking_lot::Mutex;
 
 use crate::a64::cpu::{Cpu, Stop};
-use crate::a64::interp::Interpreter;
+use crate::a64::engine::Engine;
 use crate::a64::interp::memory::MISALIGNED_ATOMIC;
 use crate::elf::Symbol;
 use crate::process::{HWCAP, NativeError, Process, gate};
@@ -52,7 +53,7 @@ impl ThreadLink {
 /// The guest context of a thread of the host.
 pub struct Thread {
     pub cpu: Box<Cpu>,
-    interpreter: Interpreter,
+    engine: Engine,
     process: Arc<Process>,
     pub(crate) link: Arc<ThreadLink>,
     pub(crate) sigmask: u64,
@@ -72,7 +73,7 @@ pub(crate) struct Adoption {
     pub made: Option<Box<Thread>>,
 }
 
-// SAFETY: the raw pointers in the interpreter lead to its own boxes, which move with it. One thread at a time has the value.
+// SAFETY: the raw pointers in the engine lead to its own boxes, which move with it. One thread at a time has the value.
 unsafe impl Send for Thread {}
 
 /// Blocks between two looks at the end of the process.
@@ -80,7 +81,7 @@ const BUDGET: u64 = 1 << 20;
 
 impl Thread {
     pub(crate) fn new(process: Arc<Process>, task: Arc<Task>, cpu: Cpu) -> Thread {
-        let mut cpu = Box::new(cpu);
+        let mut cpu = Box::new(Cpu { tagging: process.tagging(), ..cpu });
         let link = Arc::new(ThreadLink {
             pending: AtomicU64::new(0),
             queued: Mutex::default(),
@@ -90,7 +91,7 @@ impl Thread {
         process.threads.lock().insert(link.task.tid(), link.clone());
         Thread {
             cpu,
-            interpreter: Interpreter::default(),
+            engine: Engine::default(),
             process,
             link,
             sigmask: 0,
@@ -123,18 +124,20 @@ impl Thread {
             if let Err(e) = signal::deliver(self) {
                 return e;
             }
-            let mut stop = Stop::Budget;
-            let (cpu, interpreter, process) = (&mut *self.cpu, &mut self.interpreter, &*self.process);
-            // SAFETY: the interpreter owns nothing across an access to guest memory.
-            let r = unsafe { fault::guard(|| stop = interpreter.run(cpu, &process.code_changes, BUDGET)) };
-            if let Err(f) = r {
-                if let Err(e) = signal::fault(self, &f) {
-                    return e;
+            let process = &*self.process;
+            let runnable = |pc: u64| process.os().memory().any(pc as usize, 1, PROT_EXEC);
+            let stop = match self.engine.run(&mut self.cpu, &process.engine, BUDGET, &runnable) {
+                Ok(s) => s,
+                Err(f) => {
+                    if let Err(e) = signal::fault(self, &f) {
+                        return e;
+                    }
+                    continue;
                 }
-                continue;
-            }
+            };
             match stop {
                 Stop::Budget | Stop::Attention => {}
+                Stop::Changed(at) => self.process.engine.invalidate(at..at + 64),
                 Stop::Service => {
                     if let Some(e) = syscall::enter(self) {
                         return e;

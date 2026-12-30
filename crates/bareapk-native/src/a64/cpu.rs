@@ -12,7 +12,8 @@ pub struct Cpu {
     pub nzcv: u32,
     pub fpcr: u32,
     pub fpsr: u32,
-    pub(crate) pad: u32,
+    /// The condition flags while translated code runs, in the form of the host.
+    pub(crate) host_flags: u32,
     pub tpidr: u64,
     /// The address, value and size of the last `LDXR`. Size 0: none.
     pub exclusive_addr: u64,
@@ -21,6 +22,12 @@ pub struct Cpu {
     /// Another thread wants this one to leave translated code.
     pub attention: u32,
     pub v: [u128; 32],
+    /// Control words of the host's vector unit: for the guest, and for the code around it.
+    pub(crate) control: [u32; 2],
+    /// The table of this thread with the translations of jump targets.
+    pub(crate) targets: u64,
+    /// Code whose allocator tags its addresses, see [`super::decode::decode_at`]. Start and end.
+    pub(crate) tagging: [u64; 2],
 }
 
 pub const N: u32 = 1 << 31;
@@ -111,4 +118,6 @@ pub enum Stop {
     Budget,
     /// Somebody set `attention`.
     Attention,
+    /// `IC IVAU`: the instructions in the 64 bytes at this address have changed.
+    Changed(u64),
 }

@@ -439,7 +439,11 @@ pub fn execute(cpu: &mut Cpu, inst: &Inst) -> Flow {
                 store(at + 8 * i, 3, 0);
             }
         }
-        // The thread looks for changed code at the next block.
+        Inst::Cache { op: Cache::Instructions, rt } => {
+            let line = cpu.get(rt) & !63;
+            cpu.pc = cpu.pc.wrapping_add(4);
+            return Flow::Stop(Stop::Changed(line));
+        }
         Inst::Cache { .. } => {}
         ref other => unreachable!("{other:?} does not touch memory"),
     }

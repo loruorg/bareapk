@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bareapk_os::abi::*;
@@ -15,6 +15,7 @@ use bareapk_os::{Errno, Os, fault};
 use parking_lot::{Mutex, RwLock};
 
 use crate::a64::cpu::Cpu;
+use crate::a64::engine::Shared;
 use crate::elf::{Builder, EM_AARCH64, Header, Loaded, Symbol};
 use crate::signal::Signals;
 use crate::thread::{Exit, Thread, ThreadLink};
@@ -119,8 +120,9 @@ pub type OnExit = Box<dyn Fn(i32) + Send + Sync>;
 
 pub struct Process {
     os: Arc<Os>,
-    /// Counts changes of code that was there before. Threads drop what they made from old code.
-    pub(crate) code_changes: AtomicU32,
+    pub(crate) engine: Shared,
+    /// The code of the C library, whose allocator tags addresses. Start and end.
+    tagging: RwLock<[u64; 2]>,
     functions: Box<[OnceLock<HostFunction>]>,
     next_function: AtomicU16,
     /// Start of the stubs, one of 8 bytes for each number of `HLT`.
@@ -191,7 +193,8 @@ impl Process {
         os.memory().set_name(stubs as usize, size, "[anon:host functions]");
         let process = Arc::new(Process {
             signals: Signals::default(),
-            code_changes: AtomicU32::new(0),
+            engine: Shared::default(),
+            tagging: RwLock::default(),
             functions: (0..FUNCTIONS).map(|_| OnceLock::new()).collect(),
             next_function: AtomicU16::new(gate::FIRST),
             stubs,
@@ -466,10 +469,27 @@ impl Process {
     }
 
     /// Notes a change of the memory map. Code from before must not run again when its place got other contents.
-    pub(crate) fn mapped(&self, _at: u64, _len: u64, prot: i32, had_code: bool) {
-        if had_code || prot & PROT_EXEC != 0 {
-            self.code_changes.fetch_add(1, Ordering::AcqRel);
+    pub(crate) fn mapped(&self, at: u64, len: u64, had_code: bool) {
+        if had_code {
+            self.engine.invalidate(at..at.saturating_add(len));
         }
+    }
+
+    /// Notes where the code of the C library is.
+    pub(crate) fn loaded(&self, path: &str, at: u64, len: u64) {
+        let platform = path.starts_with("/system/") || path.starts_with("/apex/");
+        if cfg!(target_arch = "x86_64") && platform && path.ends_with("/libc.so") {
+            *self.tagging.write() = [at, at + len];
+        }
+    }
+
+    pub(crate) fn tagging(&self) -> [u64; 2] {
+        *self.tagging.read()
+    }
+
+    /// Runs all guest code in the interpreter from now on.
+    pub fn interpret_only(&self) {
+        self.engine.interpret_only();
     }
 
     /// Number of system calls that guest code has made.

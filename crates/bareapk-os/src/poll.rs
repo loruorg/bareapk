@@ -39,6 +39,7 @@ fn deadline(timeout: Option<Duration>) -> Option<Instant> {
 impl Os {
     /// `poll`. `None` waits for ever. Returns the number of entries with an answer.
     pub fn poll(&self, fds: &mut [PollFd], timeout: Option<Duration>) -> Result<usize> {
+        let numbers: Vec<Fd> = fds.iter().map(|p| p.fd).collect();
         let files: Vec<Option<Result<Arc<OpenFile>>>> =
             fds.iter().map(|p| (p.fd >= 0).then(|| self.file(p.fd))).collect();
         let mut look = |arm: bool| {
@@ -67,10 +68,14 @@ impl Os {
         }
         let queues: Vec<&WaitQueue> =
             files.iter().flatten().flatten().filter_map(|f| f.object.queue()).collect();
-        let result = wait_for(&self.task(), &queues, deadline(timeout), || match look(true) {
-            (0, next) => Attempt::Again(next),
-            (n, _) => Attempt::Done(Ok(n)),
-        });
+        let mut wait = || {
+            wait_for(&self.task(), &queues, deadline(timeout), || match look(true) {
+                (0, next) => Attempt::Again(next),
+                (n, _) => Attempt::Done(Ok(n)),
+            })
+        };
+        // Whoever closes the only descriptor can end the call.
+        let result = if let [fd] = numbers[..] { self.blocked(fd, wait) } else { wait() };
         if result == Err(Errno::ETIMEDOUT) { Ok(0) } else { result }
     }
 
