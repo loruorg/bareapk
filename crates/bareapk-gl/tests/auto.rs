@@ -72,7 +72,7 @@ fn draws_until_the_program_ends() {
     let (send, start) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut app = App::new(Arc::new(gpu), 30, 64, 64);
-        let vertex = "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID & 1, gl_VertexID >> 1, 0, 1) * 4.0 - 1.0; }";
+        let vertex = "#version 300 es\nvoid main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0, 1); }";
         let fragment = "#version 300 es\nprecision mediump float; uniform sampler2D map; out vec4 color;\n\
             void main() { color = vec4(texture(map, vec2(0.5)).r, 0, 0, 1); }";
         app.program(vertex, fragment);
