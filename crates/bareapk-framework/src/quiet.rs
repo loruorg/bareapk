@@ -153,16 +153,6 @@ fn give_up(vm: &Arc<Vm>) {
     bareapk_gfx::clear_caches();
     bareapk_gfx::bitmap::rest_bitmaps();
     bareapk_mem::release_files();
-    // Last, because the work above can need the runtime.
-    let own = Arc::downgrade(vm);
-    vm.sleep(move || {
-        // An app that wakes up without a picture can sleep again, too.
-        if let Some(vm) = own.upgrade()
-            && let Some(quiet) = screen::of(&vm).quiet.get()
-        {
-            quiet.check.used_a_little(quiet.frames.delay());
-        }
-    });
 }
 
 #[cfg(test)]

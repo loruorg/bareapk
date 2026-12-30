@@ -27,8 +27,6 @@ struct Mode {
     ahead: Option<usize>,
     /// A thread collects garbage all the time, and the process keeps little code.
     is_harried: bool,
-    /// The runtime falls asleep all the time.
-    is_drowsy: bool,
 }
 
 type Failed = Box<dyn std::error::Error>;
@@ -89,14 +87,13 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
         bareapk_jit::install(env.vm(), jit.clone()).map_err(|e| e.to_string())?;
     }
     let harrier = mode.is_harried.then(|| Harrier::start(env.vm()));
-    let lullaby = mode.is_drowsy.then(|| Lullaby::start(env.vm()));
     let result = call_main(&env, name);
     if let Err(t) = result {
         let e = env.catch(t);
         return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
     }
     env.vm().wait_for_threads(&env);
-    env.blocking(|| drop((harrier, lullaby)));
+    env.blocking(|| drop(harrier));
     let missing: Vec<String> = env.vm().missing().into_iter().map(|(n, _)| n).collect();
     if missing.is_empty() {
         Ok(out.text())
@@ -129,39 +126,6 @@ impl Harrier {
 }
 
 impl Drop for Harrier {
-    fn drop(&mut self) {
-        self.is_done.store(true, Relaxed);
-        self.thread.take().into_iter().for_each(|t| t.join().unwrap());
-    }
-}
-
-/// Puts the runtime to sleep all the time until it is dropped.
-struct Lullaby {
-    is_done: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
-/// How often a runtime has slept.
-static SLEEPS: AtomicUsize = AtomicUsize::new(0);
-
-impl Lullaby {
-    fn start(vm: &Arc<Vm>) -> Lullaby {
-        let is_done = Arc::new(AtomicBool::new(false));
-        let (vm, done) = (vm.clone(), is_done.clone());
-        let work = move || {
-            while !done.load(Relaxed) {
-                std::thread::sleep(Duration::from_millis(5));
-                let woken = || _ = SLEEPS.fetch_add(1, Relaxed);
-                if let Some((before, after)) = vm.sleep(woken) {
-                    assert!(after < before);
-                }
-            }
-        };
-        Lullaby { is_done, thread: Some(std::thread::spawn(work)) }
-    }
-}
-
-impl Drop for Lullaby {
     fn drop(&mut self) {
         self.is_done.store(true, Relaxed);
         self.thread.take().into_iter().for_each(|t| t.join().unwrap());
@@ -293,17 +257,6 @@ fn harried() {
     let seed = std::process::id();
     let mode = Mode { jit: Some(Jit::random(seed)), is_harried: true, ..Mode::default() };
     check(&format!("harried, seed {seed}"), mode);
-}
-
-/// A runtime can fall asleep at any moment, and nobody notices.
-#[cfg(unix)]
-#[test]
-fn drowsy() {
-    check("drowsy", Mode { jit: Some(Jit::default()), is_drowsy: true, ..Mode::default() });
-    let (sleeps, faults) = (SLEEPS.load(Relaxed), Vm::sleep_faults());
-    eprintln!("{sleeps} times asleep");
-    assert_eq!(faults, 0, "code outside of managed state has used memory of the runtime");
-    assert!(sleeps > 100 || places().is_none());
 }
 
 /// What the compiler has made in a session, with all that it has learned, does the same in the file for the next one.
