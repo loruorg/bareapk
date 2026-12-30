@@ -28,6 +28,8 @@ pub struct Cpu {
     pub(crate) link_site: u64,
     /// The table of this thread with the translations of jump targets.
     pub(crate) targets: u64,
+    /// Code whose allocator tags its addresses, see [`super::decode::decode_at`]. Start and end.
+    pub(crate) tagging: [u64; 2],
 }
 
 pub const N: u32 = 1 << 31;

@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::cpu::{Cpu, FPCR_MASK, FPSR_MASK, N, Stop, V};
-use super::decode::decode;
+use super::decode::decode_at;
 use super::inst::*;
 
 /// What comes after an instruction.
@@ -191,8 +191,8 @@ pub fn execute(cpu: &mut Cpu, inst: &Inst) -> Flow {
 /// Runs the instruction at `cpu.pc`.
 pub fn step(cpu: &mut Cpu) -> Flow {
     // SAFETY: the address of guest code. If nothing is there, the guest faults as on its own processor.
-    let raw = unsafe { (cpu.pc as usize as *const u32).read_unaligned() };
-    let flow = execute(cpu, &decode(raw));
+    let inst = unsafe { decode_at(cpu.pc, cpu.tagging) };
+    let flow = execute(cpu, &inst);
     if flow == Flow::Next {
         cpu.pc = cpu.pc.wrapping_add(4);
     }
@@ -231,12 +231,12 @@ impl std::hash::Hasher for AddressHasher {
 const RECENT: usize = 4096;
 const LONGEST: usize = 256;
 
-fn decode_block(pc: u64) -> Box<[Inst]> {
+fn decode_block(pc: u64, tagging: [u64; 2]) -> Box<[Inst]> {
     let mut all = Vec::with_capacity(16);
     let mut at = pc;
     loop {
         // SAFETY: the address of guest code, as in `step`. Nothing is owned across the read but `all`, which leaks at worst.
-        let inst = decode(unsafe { (at as usize as *const u32).read_unaligned() });
+        let inst = unsafe { decode_at(at, tagging) };
         all.push(inst);
         at += 4;
         if inst.ends_block() || at & 0xfff == 0 || all.len() == LONGEST {
@@ -267,7 +267,7 @@ impl Interpreter {
             let pc = cpu.pc;
             let slot = (pc >> 2) as usize % RECENT;
             if self.recent[slot].0 != pc {
-                let block = self.blocks.entry(pc).or_insert_with(|| decode_block(pc));
+                let block = self.blocks.entry(pc).or_insert_with(|| decode_block(pc, cpu.tagging));
                 self.recent[slot] = (pc, &**block);
             }
             // SAFETY: blocks live in boxes that only `clear` above frees, and that empties `recent` too.

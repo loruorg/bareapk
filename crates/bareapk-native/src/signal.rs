@@ -269,7 +269,7 @@ pub fn end_handler(thread: &mut Thread) -> Result<()> {
     let b = user::read_bytes(frame, FRAME as usize)?;
     let word = |at: u64| u64::from_le_bytes(b[at as usize..at as usize + 8].try_into().unwrap_or([0; 8]));
     let attention = thread.cpu.attention;
-    let mut c = Cpu { tpidr: thread.cpu.tpidr, attention, ..Cpu::default() };
+    let mut c = Cpu { tpidr: thread.cpu.tpidr, tagging: thread.cpu.tagging, attention, ..Cpu::default() };
     for (i, x) in c.x[..31].iter_mut().enumerate() {
         *x = word(MACHINE + 8 + 8 * i as u64);
     }

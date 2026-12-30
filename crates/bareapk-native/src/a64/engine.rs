@@ -115,7 +115,7 @@ impl Engine {
     #[cfg(target_arch = "x86_64")]
     pub fn heat(&mut self, shared: &Shared, cpu: &Cpu, pc: u64) {
         let code = if cpu.fpcr & FPCR_DN != 0 { &shared.default_nan } else { &shared.code };
-        code.translate(pc, |_| true);
+        code.translate(pc, cpu.tagging, |_| true);
     }
 
     /// Runs until something stops the processor, or until about `budget` blocks were interpreted. `runnable` tells whether an
@@ -173,7 +173,8 @@ impl Engine {
                     if *c >= HOT {
                         *c = 0;
                         // A fault while the code is read is one of the guest: it has jumped to nowhere.
-                        entry = guarded(|| code.translate(pc, runnable), None)?;
+                        let tagging = cpu.tagging;
+                        entry = guarded(|| code.translate(pc, tagging, runnable), None)?;
                     }
                 }
                 let Some(entry) = entry else {

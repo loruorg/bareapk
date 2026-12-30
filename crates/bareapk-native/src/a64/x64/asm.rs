@@ -83,7 +83,6 @@ pub enum Alu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Sh {
-    Rol = 0,
     Ror = 1,
     Shl = 4,
     Shr = 5,
@@ -290,11 +289,6 @@ impl Asm {
 
     pub fn alu(&mut self, w: bool, op: Alu, to: u8, from: Rm) {
         self.op(0, w, &[(op as u8) << 3 | 3], to, from, 0, false);
-    }
-
-    /// With the memory as the target.
-    pub fn alu_store(&mut self, w: bool, op: Alu, to: Rm, from: u8) {
-        self.op(0, w, &[(op as u8) << 3 | 1], from, to, 0, false);
     }
 
     pub fn alu_imm(&mut self, w: bool, op: Alu, to: Rm, v: i32) {
@@ -513,12 +507,6 @@ impl Asm {
 
     pub fn call_rm(&mut self, to: Rm) {
         self.op(0, false, &[0xff], 2, to, 0, false);
-    }
-
-    pub fn call_to(&mut self, to: u64) {
-        self.byte(0xe8);
-        let next = self.here() + 4;
-        self.dword(to.wrapping_sub(next) as u32);
     }
 
     pub fn pause(&mut self) {

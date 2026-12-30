@@ -213,7 +213,7 @@ impl Emit<'_> {
     }
 
     /// Stores a result, with a zero upper half for the 64-bit form.
-    fn finish(&mut self, q: bool, rd: u8, from: u8) -> bool {
+    pub(super) fn finish(&mut self, q: bool, rd: u8, from: u8) -> bool {
         if !q {
             self.a.vlow64(from, from);
         }
@@ -222,7 +222,7 @@ impl Emit<'_> {
     }
 
     /// Fills `to` with one lane of a register.
-    fn broadcast(&mut self, size: u8, to: u8, r: u8, lane: u8) {
+    pub(super) fn broadcast(&mut self, size: u8, to: u8, r: u8, lane: u8) {
         let v = self.vvalue(r, to);
         match size {
             3 => self.a.vpshuf(Pp::P66, to, Rm::Reg(v), if lane == 0 { 0x44 } else { 0xee }),
@@ -239,7 +239,7 @@ impl Emit<'_> {
     }
 
     /// Adds XMM0 to the target for the forms that do so.
-    fn accumulate(&mut self, op: V3, size: u8, rd: u8) {
+    pub(super) fn accumulate(&mut self, op: V3, size: u8, rd: u8) {
         let d = self.vplace(rd);
         match op {
             V3::Mla | V3::Saba | V3::Uaba => self.a.vi([0xfc, 0xfd, 0xfe, 0xd4][size as usize], 0, 0, d),
@@ -435,105 +435,10 @@ impl Emit<'_> {
     }
 
     /// Adds neighbouring bytes and keeps the low byte of each sum in a word.
-    fn pair_bytes(&mut self, to: u8, from: u8) {
+    pub(super) fn pair_bytes(&mut self, to: u8, from: u8) {
         self.a.vshift_imm(0x71, 2, to, from, 8);
         self.a.vi(0xfc, to, to, Rm::Reg(from));
         self.a.vi(0xdb, to, to, Rm::Near(self.consts.low_bytes));
-    }
-
-    /// Floating point on XMM0 and XMM1.
-    fn v3fp(&mut self, op: V3Fp, q: bool, scalar: bool, double: bool, rd: u8) -> bool {
-        if !q && !scalar {
-            // Whatever is in the upper halves must not raise a fault.
-            self.a.vlow64(0, 0);
-            self.a.vlow64(1, 1);
-        }
-        let c = self.consts;
-        let compare = |e: &mut Emit<'_>, swap: bool, kind: u8| {
-            let (x, y) = if swap { (1, 0) } else { (0, 1) };
-            e.a.vfp_imm(0xc2, double, scalar, 0, x, Rm::Reg(y), kind);
-        };
-        match op {
-            V3Fp::Add => self.a.vfp(0x58, double, scalar, 0, 0, Rm::Reg(1)),
-            V3Fp::Sub => self.a.vfp(0x5c, double, scalar, 0, 0, Rm::Reg(1)),
-            V3Fp::Mul => self.a.vfp(0x59, double, scalar, 0, 0, Rm::Reg(1)),
-            // Zero divided by zero in the unused half would be a fault.
-            V3Fp::Div if q => self.a.vfp(0x5e, double, false, 0, 0, Rm::Reg(1)),
-            V3Fp::Mla | V3Fp::Mls => {
-                let d = self.vvalue(rd, 2);
-                self.a.vmov(2, d);
-                if !q {
-                    self.a.vlow64(2, 2);
-                }
-                let code = match (op == V3Fp::Mla, scalar) {
-                    (true, false) => 0xb8,
-                    (true, true) => 0xb9,
-                    (false, false) => 0xbc,
-                    (false, true) => 0xbd,
-                };
-                self.a.vex(Pp::P66, 2, double, false, code, 2, 0, Rm::Reg(1), 0);
-                self.a.vmov(0, 2);
-            }
-            // The kinds without a fault for a quiet NaN: equal, and greater and "at least" with the operands exchanged.
-            V3Fp::CmEq => compare(self, false, 0),
-            V3Fp::CmGe => compare(self, true, 18),
-            V3Fp::CmGt => compare(self, true, 17),
-            V3Fp::AcGe | V3Fp::AcGt => {
-                let abs = Rm::Near(if double { c.abs_d } else { c.abs_s });
-                self.a.vi(0xdb, 0, 0, abs);
-                self.a.vi(0xdb, 1, 1, abs);
-                compare(self, true, if op == V3Fp::AcGe { 18 } else { 17 });
-            }
-            V3Fp::Abd => {
-                self.a.vfp(0x5c, double, scalar, 0, 0, Rm::Reg(1));
-                self.a.vi(0xdb, 0, 0, Rm::Near(if double { c.abs_d } else { c.abs_s }));
-            }
-            V3Fp::Max | V3Fp::Min | V3Fp::MaxNm | V3Fp::MinNm => {
-                // Lanes with a NaN or with equal numbers, which may be two zeros, are rare.
-                let back = self.a.label();
-                let slow = self.slow(back);
-                // Bits where the lanes are equal or not comparable: 8 is "equal, or unordered".
-                self.a.vfp_imm(0xc2, double, false, 2, 0, Rm::Reg(1), 8);
-                self.a.vi38(0x17, 2, 0, Rm::Reg(2));
-                let max = matches!(op, V3Fp::Max | V3Fp::MaxNm);
-                if q {
-                    let common = self.a.label();
-                    self.a.jcc(Cc::E, common);
-                    // Equal numbers that are not zero have equal bits, and then every choice is right.
-                    self.a.vi(0xef, 2, 0, Rm::Reg(1));
-                    self.a.vi38(0x17, 2, 0, Rm::Reg(2));
-                    self.a.jcc(Cc::Ne, slow);
-                    self.a.bind(common);
-                } else {
-                    // The unused halves are equal, so the test says nothing for them.
-                    self.a.jmp(slow);
-                    self.a.bind(back);
-                    return true;
-                }
-                self.a.vfp(if max { 0x5f } else { 0x5d }, double, false, 0, 0, Rm::Reg(1));
-                self.vput(rd, 0);
-                self.a.bind(back);
-                return true;
-            }
-            V3Fp::Addp if q => {
-                self.a.vex(if double { Pp::P66 } else { Pp::F2 }, 1, false, false, 0x7c, 0, 0, Rm::Reg(1), 0);
-            }
-            _ => return false,
-        }
-        if scalar {
-            if double {
-                self.a.vlow64(0, 0);
-            } else {
-                self.a.vlow32(0, 0);
-            }
-        }
-        let compares = matches!(op, V3Fp::CmEq | V3Fp::CmGe | V3Fp::CmGt | V3Fp::AcGe | V3Fp::AcGt);
-        let back = if compares { None } else { self.check_nan(double) };
-        self.finish(q || scalar, rd, 0);
-        if let Some(l) = back {
-            self.a.bind(l);
-        }
-        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -733,7 +638,7 @@ impl Emit<'_> {
     }
 
     /// The even lanes of `from` in the low half of `to`, and zeros above.
-    fn narrow(&mut self, size: u8, to: u8, from: u8) {
+    pub(super) fn narrow(&mut self, size: u8, to: u8, from: u8) {
         let c = self.consts;
         match size {
             0 => self.a.vi38(0x00, to, from, Rm::Near(c.even_b)),
@@ -744,344 +649,12 @@ impl Emit<'_> {
     }
 
     /// XMM0 has a result of 64 bits. It becomes the lower half with zeros above, or the upper half beside the old lower one.
-    fn finish_narrow(&mut self, q: bool, rd: u8) -> bool {
+    pub(super) fn finish_narrow(&mut self, q: bool, rd: u8) -> bool {
         if q {
             let old = self.vvalue(rd, 1);
             self.a.vi(0x6c, 0, old, Rm::Reg(0));
         }
         self.vput(rd, 0);
         true
-    }
-
-    fn v2fp(&mut self, op: V2Fp, q: bool, scalar: bool, double: bool, rd: u8, rn: u8) -> bool {
-        let c = self.consts;
-        let narrows = matches!(op, V2Fp::Cvtn | V2Fp::Cvtl | V2Fp::Cvtxn);
-        if narrows && self.runtime.default_nan {
-            return false;
-        }
-        if scalar && !matches!(op, V2Fp::FromInt { unsigned: false }) {
-            return false;
-        }
-        let n = self.vvalue(rn, 0);
-        self.a.vmov(0, n);
-        if !q && !narrows {
-            self.a.vlow64(0, 0);
-        }
-        let round = if double { 0x09 } else { 0x08 };
-        let compare = |e: &mut Emit<'_>, a: u8, b: u8, kind: u8| {
-            e.a.vfp_imm(0xc2, double, false, 0, a, Rm::Reg(b), kind);
-        };
-        match op {
-            V2Fp::Abs => self.a.vi(0xdb, 0, 0, Rm::Near(if double { c.abs_d } else { c.abs_s })),
-            V2Fp::Neg => self.a.vi(0xef, 0, 0, Rm::Near(if double { c.sign_d } else { c.sign_s })),
-            V2Fp::Sqrt => self.a.vfp(0x51, double, false, 0, 0, Rm::Reg(0)),
-            V2Fp::Rint(r) => match self.vector_rounding(r) {
-                Some(mode) => self.a.vi3a(round, 0, 0, Rm::Reg(0), mode),
-                None => {
-                    self.round_away(double, false, 0);
-                }
-            },
-            V2Fp::RintCurrent { exact } => self.a.vi3a(round, 0, 0, Rm::Reg(0), if exact { 4 } else { 12 }),
-            V2Fp::CmEq0 | V2Fp::CmGt0 | V2Fp::CmGe0 | V2Fp::CmLt0 | V2Fp::CmLe0 => {
-                self.a.vzero(1);
-                match op {
-                    V2Fp::CmEq0 => compare(self, 0, 1, 0),
-                    V2Fp::CmGt0 => compare(self, 1, 0, 17),
-                    V2Fp::CmGe0 => compare(self, 1, 0, 18),
-                    V2Fp::CmLt0 => compare(self, 0, 1, 17),
-                    _ => compare(self, 0, 1, 18),
-                }
-            }
-            V2Fp::FromInt { unsigned: false } if !double => {
-                self.a.vex(Pp::None, 1, false, false, 0x5b, 0, 0, Rm::Reg(0), 0)
-            }
-            V2Fp::ToInt { round: r, unsigned: false } if !double => {
-                // Numbers out of range go to the interpreter, which saturates them.
-                let back = self.a.label();
-                let slow = self.slow(back);
-                self.a.vi(0xdb, 1, 0, Rm::Near(c.abs_s));
-                // "Not below", which is also true for a NaN.
-                self.a.vfp_imm(0xc2, false, false, 1, 1, Rm::Near(c.two31_s), 21);
-                self.a.vi38(0x17, 1, 0, Rm::Reg(1));
-                self.a.jcc(Cc::Ne, slow);
-                match self.vector_rounding(r) {
-                    Some(11) => {}
-                    Some(mode) => self.a.vi3a(0x08, 0, 0, Rm::Reg(0), mode),
-                    None => {
-                        self.round_away(false, false, 0);
-                    }
-                }
-                self.a.vex(Pp::F3, 1, false, false, 0x5b, 0, 0, Rm::Reg(0), 0);
-                self.finish(q, rd, 0);
-                self.a.bind(back);
-                return true;
-            }
-            V2Fp::Cvtl if double => {
-                if q {
-                    self.a.vpshuf(Pp::P66, 0, Rm::Reg(0), 0xee);
-                }
-                self.a.vfp(0x5a, false, false, 0, 0, Rm::Reg(0));
-                self.vput(rd, 0);
-                return true;
-            }
-            V2Fp::Cvtl => {
-                if q {
-                    self.a.vpshuf(Pp::P66, 0, Rm::Reg(0), 0xee);
-                }
-                self.a.vi38(0x13, 0, 0, Rm::Reg(0));
-                self.vput(rd, 0);
-                return true;
-            }
-            V2Fp::Cvtn if double => {
-                self.a.vfp(0x5a, true, false, 0, 0, Rm::Reg(0));
-                return self.finish_narrow(q, rd);
-            }
-            _ => return false,
-        }
-        if scalar {
-            self.a.vlow32(0, 0);
-            self.vput(rd, 0);
-            return true;
-        }
-        let back = match op {
-            V2Fp::Sqrt | V2Fp::Rint(_) | V2Fp::RintCurrent { .. } => self.check_nan(double),
-            _ => None,
-        };
-        self.finish(q, rd, 0);
-        if let Some(l) = back {
-            self.a.bind(l);
-        }
-        true
-    }
-
-    fn across(&mut self, op: Across, q: bool, size: u8, rd: u8, rn: u8) -> bool {
-        let n = self.vvalue(rn, 0);
-        match op {
-            Across::Addv | Across::Uaddlv if size == 0 => {
-                // Sums of eight bytes, and both of them together.
-                if q {
-                    self.a.vzero(1);
-                    self.a.vi(0xf6, 0, n, Rm::Reg(1));
-                    self.a.vpshuf(Pp::P66, 1, Rm::Reg(0), 0xee);
-                    self.a.vi(0xd4, 0, 0, Rm::Reg(1));
-                } else {
-                    self.a.vlow64(0, n);
-                    self.a.vzero(1);
-                    self.a.vi(0xf6, 0, 0, Rm::Reg(1));
-                }
-                self.a.vmov_to(false, Rm::Reg(RAX), 0);
-                if op == Across::Addv {
-                    self.a.movzx(0, RAX, Rm::Reg(RAX));
-                }
-                self.a.vmov_from(false, 0, Rm::Reg(RAX));
-            }
-            Across::Addv if size == 2 => {
-                self.a.vpshuf(Pp::P66, 1, Rm::Reg(n), 0xee);
-                self.a.vi(0xfe, 0, n, Rm::Reg(1));
-                self.a.vpshuf(Pp::P66, 1, Rm::Reg(0), 0x55);
-                self.a.vi(0xfe, 0, 0, Rm::Reg(1));
-                self.a.vlow32(0, 0);
-            }
-            Across::Umaxv | Across::Uminv | Across::Smaxv | Across::Sminv => {
-                let code: (u8, u8) = match (op, size) {
-                    (Across::Umaxv, 0) => (1, 0xde),
-                    (Across::Umaxv, 1) => (2, 0x3e),
-                    (Across::Umaxv, _) => (2, 0x3f),
-                    (Across::Uminv, 0) => (1, 0xda),
-                    (Across::Uminv, 1) => (2, 0x3a),
-                    (Across::Uminv, _) => (2, 0x3b),
-                    (Across::Smaxv, 0) => (2, 0x3c),
-                    (Across::Smaxv, 1) => (1, 0xee),
-                    (Across::Smaxv, _) => (2, 0x3d),
-                    (_, 0) => (2, 0x38),
-                    (_, 1) => (1, 0xea),
-                    _ => (2, 0x39),
-                };
-                let step = |e: &mut Emit<'_>, a: u8| {
-                    e.a.vex(Pp::P66, code.0, false, false, code.1, 0, a, Rm::Reg(1), 0);
-                };
-                if q {
-                    self.a.vpshuf(Pp::P66, 1, Rm::Reg(n), 0xee);
-                    step(self, n);
-                } else {
-                    self.a.vmov(0, n);
-                }
-                self.a.vpshuf(Pp::P66, 1, Rm::Reg(0), 0x55);
-                step(self, 0);
-                if size < 2 {
-                    self.a.vshift_imm(0x72, 2, 1, 0, 16);
-                    step(self, 0);
-                }
-                if size == 0 {
-                    self.a.vshift_imm(0x71, 2, 1, 0, 8);
-                    step(self, 0);
-                }
-                self.extract(size, Rm::Reg(RAX), 0, 0);
-                self.a.vmov_from(false, 0, Rm::Reg(RAX));
-            }
-            _ => return false,
-        }
-        self.vput(rd, 0);
-        true
-    }
-
-    fn shift(&mut self, op: VShift, q: bool, size: u8, rd: u8, rn: u8, by: u8) -> bool {
-        use VShift::*;
-        let s = size as usize;
-        let c = self.consts;
-        let n = self.vvalue(rn, 0);
-        let whole = 8u8 << size;
-        let group = [0x71, 0x71, 0x72, 0x73][s];
-        match op {
-            Shl => {
-                self.a.vshift_imm(group, 6, 0, n, by);
-                if size == 0 {
-                    // The bits that have come from the byte below.
-                    self.mask_bytes(0xff << by);
-                }
-            }
-            Ushr | Usra if by < whole => {
-                self.a.vshift_imm(group, 2, 0, n, by);
-                if size == 0 {
-                    self.mask_bytes(0xff >> by);
-                }
-                if op == Usra {
-                    self.a.vi([0xfc, 0xfd, 0xfe, 0xd4][s], 0, 0, self.vplace(rd));
-                }
-            }
-            Sshr | Ssra => {
-                let by = by.min(whole - 1);
-                match size {
-                    1 | 2 => self.a.vshift_imm(group, 4, 0, n, by),
-                    3 => {
-                        // The sign fills what a plain shift leaves empty: (x ^ s) - s with s at the new place of the sign.
-                        self.a.vshift_imm(0x73, 2, 0, n, by);
-                        self.a.vload(4, 1, Rm::Near(c.sign_d));
-                        self.a.vshift_imm(0x73, 2, 1, 1, by);
-                        self.a.vi(0xef, 0, 0, Rm::Reg(1));
-                        self.a.vi(0xfb, 0, 0, Rm::Reg(1));
-                    }
-                    _ => {
-                        self.a.vshift_imm(0x71, 2, 0, n, by);
-                        self.mask_bytes(0xff >> by);
-                        self.a.mov_imm(RAX, 0x0101_0101 * (0x80u64 >> by));
-                        self.a.vmov_from(false, 1, Rm::Reg(RAX));
-                        self.a.vi38(0x58, 1, 0, Rm::Reg(1));
-                        self.a.vi(0xef, 0, 0, Rm::Reg(1));
-                        self.a.vi(0xf8, 0, 0, Rm::Reg(1));
-                    }
-                }
-                if op == Ssra {
-                    self.a.vi([0xfc, 0xfd, 0xfe, 0xd4][s], 0, 0, self.vplace(rd));
-                }
-            }
-            Sshll | Ushll => {
-                let mut v = n;
-                if q {
-                    self.a.vpshuf(Pp::P66, 0, Rm::Reg(n), 0xee);
-                    v = 0;
-                }
-                let code = if op == Sshll { 0x20 } else { 0x30 };
-                self.a.vi38(code + [0u8, 3, 5][s], 0, 0, Rm::Reg(v));
-                if by != 0 {
-                    self.a.vshift_imm([0x71, 0x72, 0x73][s], 6, 0, 0, by);
-                }
-                self.vput(rd, 0);
-                return true;
-            }
-            Shrn => {
-                self.a.vshift_imm([0x71, 0x72, 0x73][s], 2, 0, n, by);
-                self.narrow(size, 0, 0);
-                return self.finish_narrow(q, rd);
-            }
-            _ => return false,
-        }
-        self.finish(q, rd, 0)
-    }
-
-    /// Clears bits in every byte of XMM0.
-    fn mask_bytes(&mut self, mask: u32) {
-        self.a.mov_imm(RAX, 0x0101_0101 * (mask as u64 & 0xff));
-        self.a.vmov_from(false, 1, Rm::Reg(RAX));
-        self.a.vi38(0x58, 1, 0, Rm::Reg(1));
-        self.a.vi(0xdb, 0, 0, Rm::Reg(1));
-    }
-
-    fn permute(&mut self, op: Permute, q: bool, size: u8, rd: u8, rn: u8, rm: u8) -> bool {
-        let c = self.consts;
-        let s = size as usize;
-        let n = self.vvalue(rn, 0);
-        let m = self.vvalue(rm, 1);
-        match op {
-            Permute::Zip1 | Permute::Zip2 => {
-                if !q && op == Permute::Zip2 {
-                    // The upper half of the 64 bits: interleave all and take the second half.
-                    self.a.vi([0x60, 0x61, 0x62, 0x6c][s], 0, n, Rm::Reg(m));
-                    self.a.vpshuf(Pp::P66, 0, Rm::Reg(0), 0xee);
-                } else {
-                    let code =
-                        if op == Permute::Zip1 { [0x60, 0x61, 0x62, 0x6c] } else { [0x68, 0x69, 0x6a, 0x6d] };
-                    self.a.vi(code[s], 0, n, Rm::Reg(m));
-                }
-            }
-            Permute::Uzp1 | Permute::Uzp2 => {
-                let second = op == Permute::Uzp2;
-                match size {
-                    3 => self.a.vi(if second { 0x6d } else { 0x6c }, 0, n, Rm::Reg(m)),
-                    2 if q => {
-                        self.a.vex(Pp::None, 1, false, false, 0xc6, 0, n, Rm::Reg(m), 1);
-                        self.a.code.push(if second { 0xdd } else { 0x88 });
-                    }
-                    _ => {
-                        if !q {
-                            // Both halves side by side are one register of the full width.
-                            self.a.vi(0x6c, 0, n, Rm::Reg(m));
-                            if size == 2 {
-                                self.a.vpshuf(Pp::P66, 0, Rm::Reg(0), if second { 0x0d } else { 0x08 });
-                            } else {
-                                let t = match (size, second) {
-                                    (0, false) => c.even_b,
-                                    (0, true) => c.odd_b,
-                                    (_, false) => c.even_h,
-                                    _ => c.odd_h,
-                                };
-                                self.a.vi38(0x00, 0, 0, Rm::Near(t));
-                            }
-                        } else {
-                            let t = match (size, second) {
-                                (0, false) => c.even_b,
-                                (0, true) => c.odd_b,
-                                (_, false) => c.even_h,
-                                _ => c.odd_h,
-                            };
-                            self.a.vi38(0x00, 0, n, Rm::Near(t));
-                            self.a.vi38(0x00, 1, m, Rm::Near(t));
-                            self.a.vi(0x6c, 0, 0, Rm::Reg(1));
-                        }
-                    }
-                }
-            }
-            Permute::Trn1 | Permute::Trn2 => {
-                let second = op == Permute::Trn2;
-                match size {
-                    3 => self.a.vi(if second { 0x6d } else { 0x6c }, 0, n, Rm::Reg(m)),
-                    _ => {
-                        // Lanes in pairs: the first of a pair from one register, the second from the other.
-                        let (group, by) = [(0x71, 8), (0x72, 16), (0x73, 32)][s];
-                        if second {
-                            self.a.vshift_imm(group, 2, 0, n, by);
-                            self.a.vshift_imm(group, 2, 2, m, by);
-                            self.a.vshift_imm(group, 6, 2, 2, by);
-                        } else {
-                            self.a.vshift_imm(group, 6, 0, n, by);
-                            self.a.vshift_imm(group, 2, 0, 0, by);
-                            self.a.vshift_imm(group, 6, 2, m, by);
-                        }
-                        self.a.vi(0xeb, 0, 0, Rm::Reg(2));
-                    }
-                }
-            }
-        }
-        self.finish(q, rd, 0)
     }
 }

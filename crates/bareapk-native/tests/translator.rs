@@ -81,7 +81,7 @@ fn dump() {
     let raw = u32::from_str_radix(&std::env::var("RAW").unwrap(), 16).unwrap();
     let mut code = Code::new();
     let pc = code.put(0, &[raw]);
-    let r = Region::build(pc, |_| true);
+    let r = Region::build(pc, [0; 2], |_| true);
     let mut room = vec![0u8; 8192];
     // SAFETY: the room is larger than the constants.
     let (consts, _) = unsafe { Consts::write(room.as_mut_ptr()) };
@@ -149,7 +149,7 @@ fn singles_with(group: Group, count: usize, no_registers: bool) {
             a.pc = pc;
             if group == Group::Memory {
                 let mut fill = Random(r.next() | 1);
-                for b in buffer.chunks_exact_mut(8) {
+                for b in buffer.as_chunks_mut::<8>().0 {
                     b.copy_from_slice(&fill.integer().to_le_bytes());
                 }
                 aim(&mut r, &mut a, &inst, start);
@@ -327,7 +327,7 @@ fn random_programs() {
         a.x[INDEX as usize] = 8 * r.below(8);
         a.x[COUNTER as usize] = 1 + r.below(5);
         let mut fill = Random(r.next() | 1);
-        for b in buffer.chunks_exact_mut(8) {
+        for b in buffer.as_chunks_mut::<8>().0 {
             b.copy_from_slice(&fill.next().to_le_bytes());
         }
         let before = a.clone();

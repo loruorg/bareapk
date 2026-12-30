@@ -81,7 +81,7 @@ const BUDGET: u64 = 1 << 20;
 
 impl Thread {
     pub(crate) fn new(process: Arc<Process>, task: Arc<Task>, cpu: Cpu) -> Thread {
-        let mut cpu = Box::new(cpu);
+        let mut cpu = Box::new(Cpu { tagging: process.tagging(), ..cpu });
         let link = Arc::new(ThreadLink {
             pending: AtomicU64::new(0),
             queued: Mutex::default(),

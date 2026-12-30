@@ -12,7 +12,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
     let process = t.process().clone();
     let os = process.os();
     let (at, len) = (a[0] as usize, a[1] as usize);
-    let run = || -> Result<Answer> {
+    let mut run = || -> Result<Answer> {
         // SAFETY: the guest names its own memory. When it takes away something that it still uses, it faults as on a phone.
         // Memory of the host is not in the table of areas, and only a mapping at a fixed address could hit it.
         unsafe {
@@ -25,6 +25,10 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                     let had_code = fixed && process.code_in(a[0], a[1]);
                     let r = os.mmap(at, len, prot, flags, a[4] as i32, a[5] as i64)?;
                     process.mapped(r as u64, a[1], had_code);
+                    if prot & PROT_EXEC != 0 && flags & MAP_ANONYMOUS == 0 {
+                        process.loaded(&os.file(a[4] as i32)?.path(), r as u64, a[1]);
+                        t.cpu.tagging = process.tagging();
+                    }
                     Ok(r.into())
                 }
                 215 => {

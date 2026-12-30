@@ -121,6 +121,8 @@ pub type OnExit = Box<dyn Fn(i32) + Send + Sync>;
 pub struct Process {
     os: Arc<Os>,
     pub(crate) engine: Shared,
+    /// The code of the C library, whose allocator tags addresses. Start and end.
+    tagging: RwLock<[u64; 2]>,
     functions: Box<[OnceLock<HostFunction>]>,
     next_function: AtomicU16,
     /// Start of the stubs, one of 8 bytes for each number of `HLT`.
@@ -192,6 +194,7 @@ impl Process {
         let process = Arc::new(Process {
             signals: Signals::default(),
             engine: Shared::default(),
+            tagging: RwLock::default(),
             functions: (0..FUNCTIONS).map(|_| OnceLock::new()).collect(),
             next_function: AtomicU16::new(gate::FIRST),
             stubs,
@@ -470,6 +473,18 @@ impl Process {
         if had_code {
             self.engine.invalidate(at..at.saturating_add(len));
         }
+    }
+
+    /// Notes where the code of the C library is.
+    pub(crate) fn loaded(&self, path: &str, at: u64, len: u64) {
+        let platform = path.starts_with("/system/") || path.starts_with("/apex/");
+        if cfg!(target_arch = "x86_64") && platform && path.ends_with("/libc.so") {
+            *self.tagging.write() = [at, at + len];
+        }
+    }
+
+    pub(crate) fn tagging(&self) -> [u64; 2] {
+        *self.tagging.read()
     }
 
     /// Runs all guest code in the interpreter from now on.

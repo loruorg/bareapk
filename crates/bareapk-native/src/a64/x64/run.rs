@@ -182,8 +182,8 @@ impl Code {
     }
 
     /// Translates the code at `pc`. `None` when the system gives no memory for code.
-    pub fn translate(&self, pc: u64, runnable: impl Fn(u64) -> bool) -> Option<u64> {
-        let region = Box::new(Region::build(pc, runnable));
+    pub fn translate(&self, pc: u64, tagging: [u64; 2], runnable: impl Fn(u64) -> bool) -> Option<u64> {
+        let region = Box::new(Region::build(pc, tagging, runnable));
         if region.code.is_empty() {
             return None;
         }
@@ -363,9 +363,7 @@ fn on_fault(context: &mut Context<'_>, fault: &Fault) -> Action {
     // Code for rare cases lies behind the rest, so the places are in order in each of both parts.
     let place = i.places.iter().filter(|p| p.at <= at).max_by_key(|p| p.at);
     let Some(&Place { index, flags, .. }) = place else { return Action::Pass };
-    let block = i.region.blocks.iter().find(|b| (b.first..b.first + b.len).contains(&(index as usize)));
-    let Some(b) = block else { return Action::Pass };
-    cpu.pc = b.pc + 4 * (index as u64 - b.first as u64);
+    cpu.pc = i.region.pcs[index as usize];
     let vectors = context.vectors();
     for r in 0..32 {
         if let Some(h) = i.general[r]

@@ -229,7 +229,6 @@ impl Emit<'_> {
             }
             for i in b.first..b.first + b.len {
                 self.index = i;
-                self.pc = b.pc + 4 * (i - b.first) as u64;
                 self.one(i + 1 == b.first + b.len);
             }
             // A block that ends without a jump goes on behind it.
@@ -247,6 +246,7 @@ impl Emit<'_> {
 
     /// Translates one instruction. `last` is true at the end of a block.
     fn one(&mut self, last: bool) {
+        self.pc = self.region.pcs[self.index];
         let i = self.region.code[self.index];
         let u = self.region.uses[self.index];
         let keeps = self.keeps_flags(&i);
@@ -295,6 +295,11 @@ impl Emit<'_> {
             Inst::Fp1 { op: Fp1::Mov | Fp1::Abs | Fp1::Neg, .. } => true,
             // The look for a NaN uses the flags.
             Inst::Fp2 { op: Fp2::Add | Fp2::Sub | Fp2::Mul | Fp2::Div, .. } => !self.runtime.default_nan,
+            Inst::Fp3 { .. } => !self.runtime.default_nan,
+            Inst::V3Fp { op, .. } => {
+                use V3Fp::*;
+                matches!(op, Add | Sub | Mul | Mla | Mls | CmEq | CmGe | CmGt) && !self.runtime.default_nan
+            }
             Inst::FmovToInt { .. } | Inst::FmovFromInt { .. } => true,
             _ => false,
         }
@@ -622,8 +627,7 @@ impl Emit<'_> {
         let needed = if faults { u32::MAX } else { u.reads | !kept };
         self.store_all(self.dirty & needed, self.dirty_v);
         if faults || matches!(i, Inst::Mrs { .. }) {
-            let pc = self.region.blocks.iter().find(|b| (b.first..b.first + b.len).contains(&index));
-            let pc = pc.map_or(self.pc, |b| b.pc + 4 * (index - b.first) as u64);
+            let pc = self.region.pcs[index];
             self.a.mov_imm(RAX, pc);
             self.a.store(3, field!(pc), RAX);
         }
@@ -643,8 +647,7 @@ impl Emit<'_> {
     }
 
     fn exit_at(&mut self, index: usize) -> Label {
-        let b = self.region.blocks.iter().find(|b| (b.first..b.first + b.len).contains(&index));
-        let pc = b.map_or(self.pc, |b| b.pc + 4 * (index - b.first) as u64);
+        let pc = self.region.pcs[index];
         self.exit(pc, reason::INTERPRET)
     }
 
@@ -722,9 +725,9 @@ impl Emit<'_> {
             }
             _ => Upper::Unknown,
         };
-        for r in 0..32 {
+        for (r, upper) in self.upper.iter_mut().enumerate() {
             if u.v_writes >> r & 1 != 0 {
-                self.upper[r] = new;
+                *upper = new;
             }
         }
     }

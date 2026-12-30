@@ -1,6 +1,6 @@
 //! A piece of guest code that is translated at once: blocks that are connected by direct jumps.
 
-use super::decode::decode;
+use super::decode::decode_at;
 use super::inst::*;
 use super::uses::Uses;
 
@@ -27,10 +27,14 @@ pub struct Region {
     /// In the order of their addresses.
     pub blocks: Vec<Block>,
     pub code: Vec<Inst>,
+    /// The address of each instruction.
+    pub pcs: Vec<u64>,
     pub uses: Vec<Uses>,
     /// For each instruction: somebody reads the flags that are there after it.
     pub flags_live: Vec<bool>,
     pub entry: u64,
+    /// As in `Cpu`.
+    tagging: [u64; 2],
 }
 
 /// Where a block goes: the target of its jump, and the next address if it can go on there.
@@ -51,21 +55,21 @@ pub fn successors(inst: &Inst, pc: u64) -> (Option<u64>, Option<u64>) {
     }
 }
 
-fn read(pc: u64) -> Inst {
+fn read(pc: u64, tagging: [u64; 2]) -> Inst {
     // SAFETY: the address of guest code that is about to run. A fault in here goes to the guest, as in the interpreter.
     // Only vectors are owned, which leak at worst.
-    decode(unsafe { (pc as usize as *const u32).read_unaligned() })
+    unsafe { decode_at(pc, tagging) }
 }
 
 /// True when the code at `pc` writes the flags before it reads them.
-fn flags_dead_at(pc: u64) -> bool {
+fn flags_dead_at(pc: u64, tagging: [u64; 2]) -> bool {
     let mut at = pc;
     for _ in 0..12 {
         // The next page may not be there.
         if at & 0xfff == 0 && at != pc {
             return false;
         }
-        let i = read(at);
+        let i = read(at, tagging);
         let u = Uses::of(&i);
         if u.reads_flags {
             return false;
@@ -81,9 +85,29 @@ fn flags_dead_at(pc: u64) -> bool {
     false
 }
 
+/// Instructions that only compute with registers and never fault, so their order does not matter to anybody else.
+fn is_quiet(i: &Inst) -> bool {
+    match i {
+        Inst::Data2 { op, .. } => !matches!(op, Data2::Crc32 { .. }),
+        Inst::AddImm { .. }
+        | Inst::AddReg { .. }
+        | Inst::AddExt { .. }
+        | Inst::LogicImm { .. }
+        | Inst::LogicReg { .. }
+        | Inst::MoveWide { .. }
+        | Inst::Adr { .. }
+        | Inst::Bitfield { .. }
+        | Inst::Extract { .. }
+        | Inst::Data1 { .. }
+        | Inst::Data3 { .. }
+        | Inst::V3 { .. } => true,
+        _ => false,
+    }
+}
+
 impl Region {
     /// Collects the region that begins at `entry`. `runnable` tells whether a page has code that may run.
-    pub fn build(entry: u64, runnable: impl Fn(u64) -> bool) -> Region {
+    pub fn build(entry: u64, tagging: [u64; 2], runnable: impl Fn(u64) -> bool) -> Region {
         // Addresses where blocks begin, and the instructions that were read.
         let mut starts = vec![entry];
         let mut code = std::collections::BTreeMap::<u64, Inst>::new();
@@ -98,7 +122,7 @@ impl Region {
                 if (pc & 0xfff == 0 || code.is_empty()) && !runnable(pc) {
                     break;
                 }
-                let i = read(pc);
+                let i = read(pc, tagging);
                 code.insert(pc, i);
                 let (jump, on) = successors(&i, pc);
                 if let Some(to) = jump
@@ -120,7 +144,15 @@ impl Region {
                 pc += 4;
             }
         }
-        let mut r = Region { blocks: vec![], code: vec![], uses: vec![], flags_live: vec![], entry };
+        let mut r = Region {
+            blocks: vec![],
+            code: vec![],
+            pcs: vec![],
+            uses: vec![],
+            flags_live: vec![],
+            entry,
+            tagging,
+        };
         for (&pc, &i) in &code {
             let fresh = match r.blocks.last() {
                 None => true,
@@ -135,8 +167,10 @@ impl Region {
                 b.len += 1;
             }
             r.code.push(i);
+            r.pcs.push(pc);
             r.uses.push(Uses::of(&i));
         }
+        r.delay_flags();
         r.find_loops();
         r.find_flags();
         r
@@ -162,11 +196,36 @@ impl Region {
             let to = to?;
             let inside = self.block_at(to);
             if inside.is_none() {
-                leaves |= !flags_dead_at(to);
+                leaves |= !flags_dead_at(to, self.tagging);
             }
             inside
         };
         ([look(jump), look(on)], leaves)
+    }
+
+    /// Moves each instruction that sets the flags behind the instructions that do not care, so that the flags of the host
+    /// processor still have the result when somebody reads it.
+    fn delay_flags(&mut self) {
+        for b in &self.blocks {
+            let end = b.first + b.len;
+            for i in (b.first..end).rev() {
+                let u = self.uses[i];
+                if !u.writes_flags || u.reads_flags || !is_quiet(&self.code[i]) {
+                    continue;
+                }
+                let apart = |k: &usize| {
+                    let o = &self.uses[*k];
+                    let own = u.reads | u.writes;
+                    is_quiet(&self.code[*k])
+                        && !(o.writes_flags || o.reads_flags)
+                        && (o.writes & own) | (o.reads & u.writes) == 0
+                };
+                let to = (i + 1..end).take_while(apart).count();
+                self.code[i..=i + to].rotate_left(1);
+                self.pcs[i..=i + to].rotate_left(1);
+                self.uses[i..=i + to].rotate_left(1);
+            }
+        }
     }
 
     fn find_loops(&mut self) {
