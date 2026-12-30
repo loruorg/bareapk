@@ -26,6 +26,7 @@ pub(crate) mod package;
 mod policy;
 mod power;
 pub(crate) mod provider;
+mod sms;
 mod storage;
 mod toast;
 pub(crate) mod traffic;

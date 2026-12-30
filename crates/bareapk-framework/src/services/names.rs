@@ -58,6 +58,7 @@ pub(super) const TABLE: &[Entry] = &[
     made("input_method", "com/android/internal/view/IInputMethodManager", super::assist::input_method),
     plain("oem_lock", "android/service/oemlock/IOemLockService"),
     plain("iphonesubinfo", "com/android/internal/telephony/IPhoneSubInfo"),
+    made("isms", "com/android/internal/telephony/ISms", super::sms::make),
     plain("isub", "com/android/internal/telephony/ISub"),
     made("jobscheduler", "android/app/job/IJobScheduler", super::jobs::make),
     plain("launcherapps", "android/content/pm/ILauncherApps"),
