@@ -25,6 +25,14 @@ From frameworks/base, android-14.0.0_r1 (Copyright 2005-2023 The Android Open So
 - crates/bareapk-framework/src/services: the rules of the activity, window, package, notification and job services in
   services/core/java, for example launch modes, when an activity is made again, and who receives a broadcast.
 
+From frameworks/av and frameworks/wilhelm, android-14.0.0_r1 (Copyright 2007-2023 The Android Open Source Project),
+rules and numbers, but no code:
+
+- crates/bareapk-framework/src/guest/sound and guest/media: what the functions of AAudio, OpenSL ES and the media library
+  of the NDK answer.
+- crates/bareapk-framework/src/natives/media/effect.rs: the bands and the presets of the equalizer, from
+  media/libeffects/lvm.
+
 From frameworks/minikin, android-14.0.0_r1 (Copyright 2013-2023 The Android Open Source Project):
 
 - crates/bareapk-gfx/src/text: the rules for choosing fonts, for splitting text into runs and pieces, for measuring, for
@@ -42,6 +50,7 @@ Project):
   From VectorDrawable.cpp and PropertyValuesAnimatorSet.cpp.
 - crates/bareapk-gfx/src/canvas/nine.rs and picture/extras.rs: the chunks of nine-patches and how their parts stretch.
   From ResourceTypes.cpp and NinePatchUtils.h.
+- crates/bareapk-web/src/fling.rs: how a page slows down after a fling. From core/java/android/widget/OverScroller.java.
 - crates/bareapk-gfx/src/geom/camera.rs: the projection of android.graphics.Camera.
 - crates/bareapk-gfx/src/text/hyphen.rs: the list of languages with hyphenation from
   core/java/android/text/Hyphenator.java.

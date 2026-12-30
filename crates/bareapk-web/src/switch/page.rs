@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use super::reply::{sure, sure_or};
 use super::{Past, Switch};
 use crate::page::*;
 use crate::url;
@@ -73,7 +74,7 @@ impl Page for Switch {
         });
     }
 
-    fn clear_history(&self) {
+    fn clear_history(&self, done: Reply<()>) {
         let event = {
             let mut state = self.state.lock();
             if state.browser.is_some() {
@@ -88,8 +89,9 @@ impl Page for Switch {
             }
         };
         if let Some(browser) = self.browser() {
-            browser.clear_history();
+            return browser.clear_history(done);
         }
+        done(());
         if let Some(event) = event {
             self.client.event(event);
         }
@@ -155,7 +157,12 @@ impl Page for Switch {
     fn picture(&self) -> Picture {
         match self.browser().map(|b| b.picture()) {
             Some(Picture::None) | None => self.small_picture(),
-            Some(picture) => picture,
+            Some(picture) => {
+                // From here on nobody needs the page of the small engine.
+                let old = self.state.lock().now.take();
+                drop(old);
+                picture
+            }
         }
     }
 
@@ -203,6 +210,7 @@ impl Page for Switch {
     }
 
     fn evaluate(&self, script: String, reply: Option<Reply<String>>) {
+        let reply = reply.map(|reply| sure_or(reply, || "null".into()));
         self.in_browser("a script runs in it", move |page| page.evaluate(script, reply));
     }
 
@@ -308,7 +316,7 @@ impl Page for Switch {
 
     fn hit(&self, x: f32, y: f32, reply: Reply<Hit>) {
         if let Some(browser) = self.browser() {
-            return browser.hit(x, y, reply);
+            return browser.hit(x, y, sure(reply));
         }
         let hit = self.hit_at(x, y);
         reply(Hit { link: hit.link, link_text: hit.text, picture: hit.picture, is_editable: hit.is_field });
@@ -316,14 +324,14 @@ impl Page for Switch {
 
     fn has_pictures(&self, reply: Reply<bool>) {
         match self.browser() {
-            Some(browser) => browser.has_pictures(reply),
+            Some(browser) => browser.has_pictures(sure(reply)),
             None => reply(self.state.lock().now.as_ref().is_some_and(|n| n.source.has_pictures())),
         }
     }
 
     fn tree(&self, reply: Reply<Vec<Node>>) {
         if let Some(browser) = self.browser() {
-            return browser.tree(reply);
+            return browser.tree(sure(reply));
         }
         let tree = {
             let mut state = self.state.lock();
@@ -376,13 +384,54 @@ impl Page for Switch {
 
     fn when_drawn(&self, reply: Reply<()>) {
         match self.browser() {
-            Some(browser) => browser.when_drawn(reply),
+            Some(browser) => browser.when_drawn(sure(reply)),
             None => self.run(move |_| reply(())),
         }
     }
 
     fn archive(&self, reply: Reply<Option<Vec<u8>>>) {
+        let reply = sure(reply);
         self.in_browser("it is saved as a file", move |page| page.archive(reply));
+    }
+
+    fn print(&self, paper: (f32, f32), reply: Reply<Option<Vec<u8>>>) {
+        let reply = sure(reply);
+        self.in_browser("it is printed", move |page| page.print(paper, reply));
+    }
+
+    fn is_touch_free(&self, reply: Reply<bool>) {
+        match self.browser() {
+            Some(browser) => browser.is_touch_free(sure(reply)),
+            // Without scripts a page cannot use a touch.
+            None => reply(true),
+        }
+    }
+
+    fn select_at(&self, x: f32, y: f32, reply: Reply<bool>) {
+        if let Some(browser) = self.browser() {
+            return browser.select_at(x, y, sure(reply));
+        }
+        if !self.hit_at(x, y).has_words {
+            return reply(false);
+        }
+        let reply = sure(reply);
+        self.in_browser("somebody selects words", move |page| page.select_at(x, y, reply));
+    }
+
+    fn select_to(&self, x: f32, y: f32) {
+        if let Some(browser) = self.browser() {
+            browser.select_to(x, y);
+        }
+    }
+
+    fn select_all(&self) {
+        self.in_browser("somebody selects words", |page| page.select_all());
+    }
+
+    fn clear_selection(&self) {
+        if let Some(browser) = self.browser() {
+            browser.clear_selection();
+        }
     }
 
     fn exit_fullscreen(&self) {
@@ -430,7 +479,7 @@ impl Switch {
         let Some(page) = usize::try_from(to).ok().and_then(|at| before.get(at)) else { return };
         // The browser goes on from here, so what came after this page is no longer in the history.
         self.state.lock().past.truncate(to as usize);
-        browser.clear_history();
+        browser.clear_history(Box::new(|()| {}));
         browser.load(page.load.clone());
     }
 }

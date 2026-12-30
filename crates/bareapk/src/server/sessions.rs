@@ -57,6 +57,9 @@ pub struct StartApp {
     window: bool,
     /// Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.
     sound: Option<bool>,
+    /// Let the app hear the microphone of this computer. Without it the app records silence.
+    #[serde(default)]
+    microphone: bool,
 }
 
 impl StartApp {
@@ -68,6 +71,7 @@ impl StartApp {
             .system_bars(self.system_bars)
             .theme(if self.dark { Theme::Dark } else { Theme::Light })
             .window(self.window)
+            .microphone(self.microphone)
             .network(match (self.offline, self.proxy) {
                 (true, _) => Network::Off,
                 (false, Some(url)) => Network::Proxy { url },

@@ -37,11 +37,16 @@ fn clang(bin: &Path, name: &str) -> Command {
 }
 
 /// Makes the library of an app from all files of a folder, with the glue code for `NativeActivity` that the NDK has.
-pub fn app_library(folder: &Path, library: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub fn app_library(
+    folder: &Path,
+    library: &Path,
+    abi: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let kind = KINDS.iter().find(|k| k.abi == abi).ok_or("there is no compiler for this processor type")?;
     let bin = compiler()?;
     let ndk = bin.ancestors().nth(5).ok_or("the NDK has another form")?;
     let glue = ndk.join("sources/android/native_app_glue");
-    let mut clang = clang(&bin, "aarch64-linux-android29-clang");
+    let mut clang = clang(&bin, &format!("{}29-clang", kind.compiler));
     clang
         .args(["-O2", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-shared", "-fPIC", "-I"])
         .arg(&glue);

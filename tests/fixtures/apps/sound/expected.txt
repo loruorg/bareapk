@@ -26,9 +26,13 @@ Sound: level 900 enabled false 0 true
 Sound: settings Equalizer;curPreset=-1;numBands=5;band1Level=-1000;band2Level=100;band3Level=900;band4Level=300;band5Level=0
 Sound: gain 700.0
 Sound: bass true 500
+Sound: virtualizer true 800
+Sound: hall 5 0 Auxiliary
+Sound: room 2000 -300 Insert
 Sound: no such band
 Sound: recorded audio/mp4 time ok
 Sound: recorded audio/mp4 time ok
 Sound: recorded audio/aac-adts limit true ok
+Sound: recorded audio/ogg time ok
 Sound: not prepared
 Sound: done

@@ -4,10 +4,9 @@ use bareapk_vm::{Env, Kind, Ref, This, Thrown};
 use bareapk_web::page::{Decision, Headers, LoadError, Request, Response};
 use bareapk_web::url;
 
-use super::uri;
 use super::view::{Slot, V, View, read_map};
+use super::{on_main, uri};
 use crate::java;
-use crate::natives::os::looper;
 
 const REQUEST: &str = "com/bareapk/web/Request";
 const ERROR: &str = "com/bareapk/web/Error";
@@ -118,6 +117,19 @@ pub(super) fn load(env: &Env, view: &View, wanted: &Request) -> Decision {
     }
 }
 
+/// Answers a request of a service worker with `ServiceWorkerClient`.
+pub(super) fn load_for_service(env: &Env, client: Ref, wanted: &Request) -> Decision {
+    let answer = (|| {
+        let descriptor = "(Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;";
+        let own: Ref = env.call(client, "shouldInterceptRequest", descriptor, (request(env, wanted)?,))?;
+        if own.is_null() { Ok(Decision::Continue) } else { read_response(env, own).map(Decision::Respond) }
+    })();
+    answer.unwrap_or_else(|thrown| {
+        crash(env, thrown);
+        Decision::Fail(LoadError::Unknown)
+    })
+}
+
 /// An exception that nobody has caught ends the app, on this thread too.
 pub(super) fn crash(env: &Env, thrown: Thrown) {
     let exception = env.catch(thrown);
@@ -159,9 +171,22 @@ fn answer(env: &Env, view: &View, wanted: &Request) -> Result<Decision, Thrown> 
         "file" => file(env, object, &wanted.url, values.file_access)?,
         "content" if values.content_access => content(env, object, &wanted.url)?,
         "content" => None,
+        "http" if !allows_cleartext(env, &wanted.url)? => {
+            return Ok(Decision::Fail(LoadError::Cleartext));
+        }
         _ => return Ok(Decision::Continue),
     };
     Ok(found.map_or(Decision::Fail(LoadError::FileNotFound), Decision::Respond))
+}
+
+/// What the network security configuration of the app says about connections without encryption.
+fn allows_cleartext(env: &Env, url: &str) -> Result<bool, Thrown> {
+    const POLICY: &str = "android/security/NetworkSecurityPolicy";
+    let Some((host, _)) = url::host_and_port(url) else { return Ok(true) };
+    let policy: Ref =
+        env.call_static(POLICY, "getInstance", "()Landroid/security/NetworkSecurityPolicy;", ())?;
+    let host = env.new_string(host.trim_matches(['[', ']']))?;
+    env.call(policy, "isCleartextTrafficPermitted", "(Ljava/lang/String;)Z", (host,))
 }
 
 fn read_response(env: &Env, own: Ref) -> Result<Response, Thrown> {
@@ -335,7 +360,7 @@ fn code_of(error: LoadError) -> i32 {
         LoadError::Certificate => -11,
         LoadError::BadUrl => -12,
         LoadError::FileNotFound => -14,
-        LoadError::Unknown | LoadError::Blocked | LoadError::Aborted => -1,
+        LoadError::Unknown | LoadError::Blocked | LoadError::Cleartext | LoadError::Aborted => -1,
     }
 }
 
@@ -371,7 +396,6 @@ pub(super) fn when_drawn(view: &V, env: &Env, id: i64, callback: Ref) {
     let callback = env.global(callback);
     let vm = view.web.vm();
     view.page().when_drawn(Box::new(move |()| {
-        let Some(main) = vm.upgrade().and_then(|vm| looper::main(&vm)) else { return };
-        main.post(move |env| env.call(callback.get(env), "onComplete", "(J)V", (id,)));
+        on_main(&vm, move |env| env.call(callback.get(env), "onComplete", "(J)V", (id,)));
     }));
 }

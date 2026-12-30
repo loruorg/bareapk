@@ -99,7 +99,10 @@ fn finish(file: File, partial: PathBuf, path: PathBuf) {
         }
     };
     // Without the thread the file never gets its name, which costs only time.
+    #[cfg(not(target_family = "wasm"))]
     let _ = crate::spawn("store", 256 << 10, work);
+    #[cfg(target_family = "wasm")]
+    work();
 }
 
 #[cfg(test)]

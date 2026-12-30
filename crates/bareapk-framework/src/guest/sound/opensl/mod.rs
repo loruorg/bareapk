@@ -12,10 +12,10 @@ mod transport;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use bareapk_native::{Thread, user};
+use bareapk_native::{Abi, Loan, Thread, user};
 use parking_lot::Mutex;
 
-use super::{Answer, Guest, Library};
+use super::{Answer, Guest, Library, addresses};
 use sound::Sound;
 
 const LIBRARY: &str = "libOpenSLES.so";
@@ -25,6 +25,7 @@ mod result {
     pub const SUCCESS: u32 = 0;
     pub const PRECONDITIONS_VIOLATED: u32 = 1;
     pub const PARAMETER_INVALID: u32 = 2;
+    pub const MEMORY_FAILURE: u32 = 3;
     pub const BUFFER_INSUFFICIENT: u32 = 7;
     pub const CONTENT_CORRUPTED: u32 = 8;
     pub const CONTENT_UNSUPPORTED: u32 = 9;
@@ -49,6 +50,12 @@ impl Call<'_> {
     /// What the app holds for the interface.
     fn interface(&self) -> u64 {
         self.t.argument(0)
+    }
+
+    /// Writes an address to the place in an argument.
+    fn give_address(&self, i: usize, v: u64) -> u32 {
+        let written = self.t.write_address(self.argument(i), v);
+        if written.is_ok() { result::SUCCESS } else { result::PARAMETER_INVALID }
     }
 
     /// Writes a result to the address in an argument.
@@ -97,17 +104,24 @@ struct Life {
 
 struct Object {
     interfaces: Vec<&'static Interface>,
-    /// The address of a table for each interface.
-    words: Box<[u64]>,
+    /// The address of a table for each interface. The app holds the places of these words.
+    words: Loan,
+    abi: Abi,
     life: Mutex<Life>,
     what: What,
 }
 
 impl Object {
+    /// What the app holds for each interface.
+    fn names(&self) -> impl Iterator<Item = u64> {
+        let place = move |i| self.abi.address(self.words.address() + i * self.abi.word());
+        (0..self.interfaces.len() as u64).map(place)
+    }
+
     /// What the app holds for an interface.
     fn name(&self, id: &str) -> Option<u64> {
         let at = self.interfaces.iter().position(|i| i.id == id)?;
-        Some(&raw const self.words[at] as u64)
+        self.names().nth(at)
     }
 }
 
@@ -125,13 +139,15 @@ fn id(name: &str) -> Id {
 
 struct Table {
     interface: &'static Interface,
-    methods: Box<[u64]>,
+    /// The addresses of the functions.
+    methods: Loan,
 }
 
 /// Everything that the library has made for the app.
 #[derive(Default)]
 pub(in crate::guest) struct State {
-    tables: OnceLock<Vec<Table>>,
+    /// `None` when there is no memory for them.
+    tables: OnceLock<Option<Vec<Table>>>,
     /// Objects by what the app holds for each of their interfaces.
     objects: Mutex<HashMap<u64, Arc<Object>>>,
 }
@@ -147,7 +163,7 @@ fn interfaces() -> Vec<&'static Interface> {
 }
 
 impl Table {
-    fn new(g: &Guest, t: &Thread, interface: &'static Interface) -> Table {
+    fn new(g: &Guest, t: &Thread, interface: &'static Interface) -> Option<Table> {
         let add = |(name, method): &(&'static str, Option<Method>)| {
             let (guest, name, method) = (g.me.clone(), *name, *method);
             let run = move |t: &mut Thread| {
@@ -170,18 +186,19 @@ impl Table {
             // Without room for more functions, a call ends the app where it happens.
             t.process().add_function(Box::new(run)).unwrap_or(0)
         };
-        Table { interface, methods: interface.methods.iter().map(add).collect() }
+        let methods: Vec<u64> = interface.methods.iter().map(add).collect();
+        Some(Table { interface, methods: t.lend(t.abi().words(&methods)).ok()? })
     }
 }
 
 /// Makes an object and gives the app its first interface.
 fn create(g: &Guest, t: &Thread, out: u64, class: &Class, what: What, asked: (u32, u64, u64)) -> u32 {
-    let tables =
-        g.opensl.tables.get_or_init(|| interfaces().into_iter().map(|i| Table::new(g, t, i)).collect());
+    let make = || interfaces().into_iter().map(|i| Table::new(g, t, i)).collect();
+    let Some(tables) = g.opensl.tables.get_or_init(make) else { return result::MEMORY_FAILURE };
     let mut own = class.always.to_vec();
     let (count, ids, required) = asked;
     for i in 0..u64::from(count) {
-        let Some(wanted) = read_id(ids + 8 * i) else { return result::PARAMETER_INVALID };
+        let Some(wanted) = read_id(t, ids + t.abi().word() * i) else { return result::PARAMETER_INVALID };
         match class.asked.iter().find(|a| id(a.id) == wanted) {
             Some(found) => own.push(found),
             None if class.always.iter().any(|a| id(a.id) == wanted) => (),
@@ -194,34 +211,25 @@ fn create(g: &Guest, t: &Thread, out: u64, class: &Class, what: What, asked: (u3
             }
         }
     }
-    let table = |i: &&Interface| {
-        tables.iter().find(|t| t.interface.id == i.id).map_or(0, |t| t.methods.as_ptr() as u64)
-    };
-    let words = own.iter().map(table).collect();
+    let table =
+        |i: &&Interface| tables.iter().find(|t| t.interface.id == i.id).map_or(0, |t| t.methods.address());
+    let words: Vec<u64> = own.iter().map(table).collect();
+    let Ok(words) = t.lend(t.abi().words(&words)) else { return result::MEMORY_FAILURE };
     let life = Mutex::new(Life { realized: false, callback: None });
-    let object = Arc::new(Object { interfaces: own, words, life, what });
-    let first = object.words.as_ptr() as u64;
-    if user::write(out, first).is_err() {
+    let object = Arc::new(Object { interfaces: own, words, abi: t.abi(), life, what });
+    if t.write_address(out, object.names().next().unwrap_or(0)).is_err() {
         return result::PARAMETER_INVALID;
     }
-    let mut all = g.opensl.objects.lock();
-    for word in &object.words {
-        all.insert(&raw const *word as u64, object.clone());
-    }
+    g.opensl.objects.lock().extend(object.names().map(|name| (name, object.clone())));
     result::SUCCESS
 }
 
 /// The content behind the `SLInterfaceID` at an address.
-fn read_id(at: u64) -> Option<Id> {
-    user::read::<u64>(at).ok().and_then(|id| user::read(id).ok())
+fn read_id(t: &Thread, at: u64) -> Option<Id> {
+    t.read_address(at).ok().and_then(|id| user::read(id).ok())
 }
 
 fn create_engine(g: &Guest, t: &mut Thread) -> Answer {
-    if !t.abi().is_wide() {
-        // The tables lie where 32-bit code cannot see them.
-        t.process().note_missing(format!("{LIBRARY} for 32-bit code"));
-        return Ok(result::FEATURE_UNSUPPORTED.into());
-    }
     // The options only say whether calls from several threads are safe, and they always are.
     let asked = (t.argument(3) as u32, t.argument(4), t.argument(5));
     Ok(create(g, t, t.argument(0), &engine::ENGINES, What::Engine, asked).into())

@@ -50,6 +50,12 @@ public final class StartOptions {
         return this;
     }
 
+    /** Let the app hear the microphone of this computer. Without it the app records silence. */
+    public StartOptions microphone(boolean microphone) {
+        values.put("microphone", microphone);
+        return this;
+    }
+
     /** Start without a network. */
     public StartOptions offline(boolean offline) {
         values.put("offline", offline);
