@@ -16,8 +16,8 @@ pub(crate) fn file_in(folder: &Path, key: &Key) -> PathBuf {
 
 /// The key for the platform in `image`, this program and its natives.
 ///
-/// The files of the platform and the program are named by their lengths and dates, because a digest of them would take
-/// longer than a start.
+/// The platform has a list of its files with their digests. The program is named by its length and date, because a digest of
+/// it would take longer than a start.
 pub(crate) fn of(image: &Path, registry: &Registry) -> std::io::Result<Key> {
     let mut hash = Sha256::new();
     let mut add = |bytes: &[u8]| {
@@ -31,14 +31,17 @@ pub(crate) fn of(image: &Path, registry: &Registry) -> std::io::Result<Key> {
         add(&(size as u64).to_le_bytes());
     }
     add(&registry.digest().to_le_bytes());
-    let boot = image.join("framework/boot.json");
-    add(&std::fs::read(&boot)?);
-    // The second file names the processors, which are properties of the platform.
-    for file in [boot, image.join("image.json"), std::env::current_exe()?] {
-        let facts = std::fs::metadata(&file)?;
-        add(&facts.len().to_le_bytes());
-        let changed = facts.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        add(&changed.as_nanos().to_le_bytes());
+    // The second names the processors, which are properties of the platform.
+    for (name, needed) in [("framework/boot.json", true), ("image.json", false), ("files.json", false)] {
+        match std::fs::read(image.join(name)) {
+            Ok(text) => add(&text),
+            Err(e) if needed => return Err(e),
+            Err(_) => add(b""),
+        }
     }
+    let program = std::fs::metadata(std::env::current_exe()?)?;
+    add(&program.len().to_le_bytes());
+    let changed = program.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    add(&changed.as_nanos().to_le_bytes());
     Ok(hash.finalize().into())
 }

@@ -101,6 +101,9 @@ The folder appears under its name only when it is complete. `image.json` has `ve
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
 - The heap range starts at an offset that small integers, colours and resource IDs do not hit.
+- A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
+  about 2 percent of the time. When an app has taken no new block for half a second, one thread collects and gives free
+  pages back to the system. It sleeps without a timer until the app takes a block again.
 
 ## Memory of the process
 
@@ -125,8 +128,8 @@ volatile ones), because Java programs race.
    from the head of the loop. Nothing goes back from machine code to the interpreter, because compiled code only assumes
    what stays true. Guesses, such as the method that a call reaches, have a test and a slow way.
 
-Each DEX file has flat tables from its string, type, field and method indexes to resolved entries. They are anonymous
-memory, so pages that nobody uses cost nothing.
+Each DEX file has flat tables from its string, type, field and method indexes to resolved entries. They have the size of
+the file and lie in the memory range. Pages that nobody uses cost nothing.
 
 4. Code of the platform can be made ahead of time, into a file that all sessions map and none of them writes to. It belongs
    to one computer: its key has the processor, the program and the platform.
@@ -143,11 +146,39 @@ lookups follow both. When a method became a part of its caller, the table tells 
 |---|---|
 | from `0x0010_0000` | classes, methods, fields |
 | from `0x1000_0000` | objects |
+| from `0x3d00_0000` | tables that differ between sessions: loaders, files, code of native methods, counters, marks of the collector |
+| from `0x4000_0000` | DEX files, mapped where that is possible, and the tables of their indexes |
 | from `0xe000_0000` | machine code made ahead of time, then that of the process |
 | from `0xf000_0000` | words in which machine code remembers something |
 
+In a session with 32-bit guest code, files end at `0x8000_0000` and guests have the addresses from there to
+`0xe000_0000`.
+
 `bareapk_vm::compiled` has all that a compiler may know about the runtime: offsets, functions for rare cases, and what the
 indexes in DEX code stand for.
+
+## Start image
+
+The first two thousand classes are the same in each session, and so is most of what their static initializers do. A start
+image has the memory of a runtime after that work: linked classes, resolved indexes, interned strings, `Class` objects and
+the objects of the initializers. A session maps the file privately. Pages that it never writes are shared by all sessions
+through the page cache.
+
+- The parts have fixed places in the memory range and refer to each other by offsets, so nothing is relocated.
+- What is written often lies elsewhere: marks of the collector, counters of calls, addresses of native code.
+- An initializer runs ahead of time only if it calls natives with a mark (`ClassNatives::ahead`). The mark says that a native
+  gives the same answer in each session. `ahead_if` looks at the arguments, for example at the name of a property or file.
+- When an initializer calls another native, nothing of it may stay. The maker starts again without that class and without
+  those that needed it, until no initializer does so. A session starts those classes when it needs them.
+- `ahead_again` is for natives that make objects of the host, such as fonts. The image has a list of these calls. A session
+  repeats them first, so the numbers in Java fields are right.
+- Objects of the image are never freed. The collector follows their references as those of all others.
+- `java.lang.System` runs its initializer again in each session, because it has the properties and the standard streams.
+
+The files are in the folder `start` of the platform, one for each version of a program. The name comes from a digest of the
+platform's list of files, the program, the processor and the natives with their marks. `bareapk setup` makes the image.
+Without one an app starts slower and works the same, and a process with low priority makes it eight seconds later. The maker writes
+under another name, reads the file again and renames it. The four newest files stay.
 
 ## Natives
 
