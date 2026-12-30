@@ -452,7 +452,6 @@ fn link_methods(
         Some(s) => (0..s.vtable_len).map(|i| s.vtable_method(i)).collect(),
         None => Vec::new(),
     };
-    let inherited = table.len();
     // The hashes of the methods behind the inherited ones. A service has hundreds, and each is looked for once.
     let mut hashes: Vec<u32> = Vec::new();
     for m in class.virtual_methods() {
