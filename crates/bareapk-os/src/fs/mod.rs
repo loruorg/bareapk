@@ -311,6 +311,18 @@ impl Os {
         if flags & O_TMPFILE == O_TMPFILE {
             return Err(Errno::EOPNOTSUPP);
         }
+        const TRIES: usize = 8;
+        for _ in 1..TRIES {
+            match self.try_open(dir, path, flags, mode) {
+                // Another thread has made the file after this one did not find it. Now both use it.
+                Err(Errno::EEXIST) if flags & (O_CREAT | O_EXCL) == O_CREAT => {}
+                done => return done,
+            }
+        }
+        self.try_open(dir, path, flags, mode)
+    }
+
+    fn try_open(&self, dir: Fd, path: &str, flags: i32, mode: u32) -> Result<Arc<OpenFile>> {
         let exclusive = flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL;
         let place = self.walk_at(dir, path, flags & O_NOFOLLOW == 0 && !exclusive)?;
         if let Some(file) = &place.magic {

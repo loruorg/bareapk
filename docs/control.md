@@ -81,8 +81,8 @@ and the buttons for back and home below.
 ## Events
 
 An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `shortcuts`, `open_url`,
-`install_app`, `resized`, `not_responding` and `ended`. The last one says why: `stopped`, `finished` with an exit code, or `crashed`
-with a stack trace.
+`open_ports`, `install_app`, `resized`, `not_responding` and `ended`. The last one says why: `stopped`, `finished` with an exit code,
+or `crashed` with a stack trace.
 
 `shortcuts` comes when the app offers other shortcuts than before, such as a chat or a new note. A phone shows them when a person
 presses the icon of the app. `shortcuts` lists them with `id`, `label` and `long_label`, and `open_shortcut` opens one. BareAPK keeps
@@ -92,6 +92,21 @@ them in the profile, so a menu of your own program can start the app with one: `
 `files`: the base APK first, then its split APKs. A session runs one app, so start another session with these files, or do with them what
 you want. Then answer with `answer_install` and the number. With an `error`, the first app hears that the installation failed.
 `bareapk run` opens the other app by itself.
+
+## Servers of an app
+
+When an app runs a server for its network, programs on this computer reach it on 127.0.0.1. Start the app with `open_ports` (in
+the program `--open-ports`) to change that:
+
+| Value | Who reaches the server |
+|---|---|
+| `off` | only the app itself |
+| `computer` | programs on this computer. This is the default |
+| `network` | all computers in your network, as on a phone. Windows and macOS can ask you to allow it |
+
+The server gets the port that the app asked for. If another program or another app has it, the server gets a free one. The
+event `open_ports` and the field `open_ports` in the answer of `info` have the pairs:
+`[{"app": 8080, "computer": 53124}]`.
 
 ## Errors
 

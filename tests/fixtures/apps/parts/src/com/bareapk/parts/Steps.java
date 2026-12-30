@@ -215,7 +215,31 @@ public final class Steps extends Activity {
         manager.cancel(1);
         Say.it("notifications " + manager.getActiveNotifications()[0].getTag());
         manager.cancelAll();
-        jobs();
+        startForegroundService(new Intent(this, Front.class));
+        whenThereAre(1, () -> {
+            boolean isOngoing = manager.getActiveNotifications()[0].isOngoing();
+            Say.it("in front " + manager.getActiveNotifications()[0].getId() + " " + isOngoing);
+            // Only the service can take it away.
+            manager.cancel(Front.ID);
+            manager.cancelAll();
+            handler.postDelayed(() -> {
+                Say.it("in front " + manager.getActiveNotifications().length);
+                stopService(new Intent(this, Front.class));
+                whenThereAre(0, () -> {
+                    Say.it("in front no more");
+                    jobs();
+                });
+            }, 50);
+        });
+    }
+
+    /** The system shows and removes the notification of a service in its own time. */
+    private void whenThereAre(int count, Runnable next) {
+        if (getSystemService(NotificationManager.class).getActiveNotifications().length == count) {
+            next.run();
+        } else {
+            handler.postDelayed(() -> whenThereAre(count, next), 10);
+        }
     }
 
     private void jobs() {

@@ -74,6 +74,7 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
         // This device cannot vibrate.
         "vibrator_manager" => service
             .method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0))
+            .method("vibrate", no)
             .method("cancelVibrate", no),
         // No other app shows widgets.
         "appwidget" => service

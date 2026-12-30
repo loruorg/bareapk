@@ -213,13 +213,15 @@ pub(crate) fn start(
     let device = Device::new(&options, image.api);
     let app_locales =
         std::fs::read_to_string(crate::services::locale::file(&options.profile)).unwrap_or_default();
-    device.change(|state| state.app_locales = app_locales);
+    let app_theme = crate::services::power::kept_theme(&options.profile);
+    device.change(|state| (state.app_locales, state.app_theme) = (app_locales, app_theme));
     let config = device.state().config(image.api);
     let chosen = Chosen::open(&options.apks, &options.profile, &image, &config)?;
     timeline.end(Part::Files);
     let network = crate::services::network::policy(&options.network)?;
     let os = kernel(&options, &image, &chosen, &device, begin.as_ref())?;
     os.set_network_policy(network);
+    os.set_open_ports(crate::services::network::open_ports(options.open_ports));
     timeline.end(Part::Kernel);
 
     // The runtime starts while this thread reads the app.
@@ -252,6 +254,12 @@ pub(crate) fn start(
     for error in errors {
         session.log_error("PackageManager", &error);
     }
+    let hears = Arc::downgrade(&session);
+    session.os.set_port_sink(Box::new(move |ports| {
+        if let Some(session) = hears.upgrade() {
+            session.host.event(Event::OpenPorts { ports: crate::services::network::shown_ports(ports) });
+        }
+    }));
     // A runtime that could not start has ended its thread, and says why below.
     let _ = give.send(session.clone());
     // This thread has time until the runtime is ready.

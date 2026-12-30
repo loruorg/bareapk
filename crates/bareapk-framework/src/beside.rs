@@ -139,7 +139,9 @@ pub(crate) fn mount_libraries(os: &Os, image: &Image, app: &InstalledApp) -> bar
         }
     }
     if let Some(folder) = &app.unpacked {
-        os.mount(Mount::host(app.library_dir(), HostFolder::read_only(folder)))?;
+        // An app can have a program among its libraries.
+        let folder = HostFolder { file_mode: 0o755, ..HostFolder::read_only(folder) };
+        os.mount(Mount::host(app.library_dir(), folder))?;
     }
     Ok(())
 }

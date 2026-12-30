@@ -5,13 +5,13 @@ mod timing;
 use std::{
     path::PathBuf,
     process::{ExitCode, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use bareapk::{
-    AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Reply,
-    Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, platform, prepare, server,
-    session,
+    AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts,
+    Orientation, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine,
+    platform, prepare, server, session,
 };
 use bareapk_control::{Engine, EngineHost};
 use clap::{Args, Parser, Subcommand};
@@ -144,6 +144,10 @@ struct Run {
     /// Send all connections through a proxy: http://host:port or socks5://user:password@host:port.
     #[arg(long, value_name = "URL")]
     proxy: Option<String>,
+    /// Who reaches the servers of the app: off, computer (programs on this computer, through 127.0.0.1) or network (all
+    /// computers in the network).
+    #[arg(long, value_name = "WHO", default_value = "computer", value_parser = reach)]
+    open_ports: OpenPorts,
     /// Activity to open in place of the main one.
     #[arg(long)]
     activity: Option<String>,
@@ -189,6 +193,15 @@ fn size(text: &str) -> Result<(u32, u32), String> {
     parts
         .filter(|(width, height)| (1..=16384).contains(width) && (1..=16384).contains(height))
         .ok_or_else(|| "use the form 1080x2400, with sides from 1 to 16384".to_owned())
+}
+
+fn reach(text: &str) -> Result<OpenPorts, String> {
+    Ok(match text {
+        "off" => OpenPorts::Off,
+        "computer" => OpenPorts::Computer,
+        "network" => OpenPorts::Network,
+        _ => return Err("use off, computer or network".to_owned()),
+    })
 }
 
 fn level(text: &str) -> Result<LogLevel, String> {
@@ -292,6 +305,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             (false, Some(url)) => Network::Proxy { url },
             (false, None) => Network::Host,
         })
+        .open_ports(run.open_ports)
         .software_graphics(run.software_graphics)
         .window(!run.headless)
         .microphone(run.microphone);
@@ -320,6 +334,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         app = app.adb(port);
     }
     let (level, headless, timing) = (run.log, run.headless, run.timing);
+    let known = Mutex::new(Vec::new());
     // The app runs in this process. Nobody else controls it, and a second process would only take memory.
     let reason = session::run_here(app.options()?, start, move |event, running| match event {
         Event::Log(line) if level.is_some_and(|level| line.level >= level) => {
@@ -327,6 +342,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         }
         // A window opens it in the browser.
         Event::OpenUrl { url } if headless => eprintln!("The app opens {url}"),
+        Event::OpenPorts { ports } => tell_ports(&known, ports),
         Event::OpenApp { path } => {
             if let Err(failure) = open_another(&[path]) {
                 eprintln!("error: {failure}");
@@ -362,6 +378,15 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             ExitCode::FAILURE
         }
     })
+}
+
+/// Prints the servers of the app that are new.
+fn tell_ports(known: &Mutex<Vec<OpenPort>>, ports: Vec<OpenPort>) {
+    let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    for port in ports.iter().filter(|port| !known.contains(*port)) {
+        eprintln!("Port {} of the app is port {} of this computer", port.app, port.computer);
+    }
+    *known = ports;
 }
 
 /// Runs the same command in another process, because one process can have only one session.

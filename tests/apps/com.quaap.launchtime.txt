@@ -1,0 +1,68 @@
+# A home screen that sorts the apps into categories.
+apk com.quaap.launchtime_860.apk
+sha256 256dfa7d4041daa552dc104d61144e6ea44945f7400d94b076f8555c34f553b2
+
+> start
+> wait_for {"selector":"text=What's new!","timeout_ms":20000}
+> tap text=OK
+> gone text=What's new!
+> tap text=Other
+> wait_for text=Files
+> long_press text=Files
+> wait_for text=Uninstall
+> picture menu
+> press_key back
+> tap desc=Config
+> tap id=btn_prefs2
+> scroll_to text=Color and Style & nth=2
+> tap text=Color and Style & nth=2
+> scroll_to text=Categories Location
+> picture style
+> tap text=Categories Location
+> tap text=Left
+> press_key back
+> wait_for text=Search
+> picture left
+
+> tap desc=Config
+> tap id=btn_prefs2
+> scroll_to text=Backup and Restore
+> tap text=Backup and Restore
+> tap id=btn_newbak
+> type_text {"selector":"hint=Optional name","text":"first"}
+> tap text=Take backup
+> wait_for text~=first
+> picture backup
+> press_key back
+> press_key back
+> tap text=Search
+> type_text {"selector":"id=search_box","text":"zzz"}
+> gone text=Files
+> clear id=search_box
+> type_text {"selector":"id=search_box","text":"fil"}
+> tap text=Files
+> wait_for text=Internal storage
+> press_key back
+
+# The categories are still on the left side.
+> stop
+> start
+> find text=Other
+< "left":0,
+> tap text=Other
+> wait_for text=Files
+
+> rotate landscape
+> wait_for text=Files
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Files
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Files
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Files
+> picture large

@@ -1,6 +1,6 @@
 //! `IConnectivityManager`: one network, which is that of the host, or none. Apps hear when it comes and goes.
 
-use bareapk_control::{Failure, FailureKind, Network};
+use bareapk_control::{Failure, FailureKind, Network, OpenPort, OpenPorts};
 use bareapk_os::{NetworkPolicy, Os, Proxy, ProxyKind};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
@@ -58,6 +58,18 @@ pub(crate) fn policy(network: &Network) -> Result<NetworkPolicy, Failure> {
             NetworkPolicy::Proxy(read_proxy(url).ok_or_else(|| bad(shown))?)
         }
     })
+}
+
+pub(crate) fn open_ports(who: OpenPorts) -> bareapk_os::OpenPorts {
+    match who {
+        OpenPorts::Off => bareapk_os::OpenPorts::Off,
+        OpenPorts::Computer => bareapk_os::OpenPorts::Computer,
+        OpenPorts::Network => bareapk_os::OpenPorts::Network,
+    }
+}
+
+pub(crate) fn shown_ports(ports: Vec<bareapk_os::OpenPort>) -> Vec<OpenPort> {
+    ports.into_iter().map(|port| OpenPort { app: port.app, computer: port.computer }).collect()
 }
 
 fn read_proxy(url: &str) -> Option<Proxy> {

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
 use bareapk_gfx::canvas::Surface;
 use bareapk_gfx::geom::{IRect, Rect};
-use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
+use bareapk_vm::{Env, Peer, Ref, Registry, Thrown, Vm};
 
 use self::metrics::{Observer, Times};
 use self::window::Window;
@@ -42,6 +42,11 @@ const CLASS: &str = "android/graphics/HardwareRenderer";
 
 /// The place of the time of a frame in the numbers that Java gives.
 const VSYNC: usize = 3;
+
+/// If the drawing thread of a runtime has a frame on its way.
+pub(crate) fn is_busy(vm: &Vm) -> bool {
+    vm.extension::<thread::RenderThread>().is_busy()
+}
 
 fn draw_frame(env: &Env, w: W, info: Ref, count: i32) -> Result<i32, Thrown> {
     if let Some(session) = crate::session::of(env.vm()) {

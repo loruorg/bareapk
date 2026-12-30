@@ -21,6 +21,8 @@ export interface StartOptions {
   microphone?: boolean;
   /** Start without a network. */
   offline?: boolean;
+  /** Who reaches the servers of the app: `off` nobody, `computer` the programs on this computer through 127.0.0.1, `network` all computers in the network. `open_ports` in the information about the app has their ports. */
+  openPorts?: "off" | "computer" | "network";
   /** Name of the profile. Each profile has its own data. */
   profile?: string;
   /** Proxy for all connections: `http://host:port` or `socks5://user:password@host:port`. */

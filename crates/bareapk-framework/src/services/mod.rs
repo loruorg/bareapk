@@ -32,7 +32,7 @@ pub(crate) mod network;
 pub(crate) mod notification;
 pub(crate) mod package;
 mod policy;
-mod power;
+pub(crate) mod power;
 pub(crate) mod print;
 pub(crate) mod provider;
 mod search;

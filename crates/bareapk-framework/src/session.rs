@@ -247,6 +247,27 @@ impl Session {
         }
     }
 
+    /// Deletes the data of the app and ends the session. The host hears it last, because then it can end the process.
+    pub fn erase(&self, vm: &Arc<Vm>) -> bareapk_os::Result<()> {
+        // No code of the app runs again, so that it cannot write what is deleted.
+        if let Ok(frozen) = vm.freeze() {
+            std::mem::forget(frozen);
+        }
+        if let Some(jni) = self.jni()
+            && let Some(process) = jni.process()
+        {
+            process.freeze();
+        }
+        // What the system keeps for the app goes too. Most apps have neither of the two files.
+        let profile = &self.options.profile;
+        for file in [crate::services::locale::file(profile), crate::services::power::theme_file(profile)] {
+            let _ = std::fs::remove_file(file);
+        }
+        let erased = crate::files::remove_all(vm.os(), &self.app.data_dir());
+        self.end(ExitReason::Stopped);
+        erased
+    }
+
     /// Runs `stop` when the session ends, for threads and connections of the computer that would go on without it.
     pub fn at_end(&self, stop: impl FnOnce() + Send + 'static) {
         self.helpers.lock().push(Box::new(stop));
