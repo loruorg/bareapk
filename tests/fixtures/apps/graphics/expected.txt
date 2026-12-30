@@ -1,0 +1,11 @@
+Graphics: memory 16x16 ff00ff00 ffff00ff 0 1280 0 true true
+Graphics: bitmap ffff0000 ff0000ff 0
+Graphics: outside true ffff0000 ff0000ff ff0000ff 0
+Graphics: chain ffffff00 ff00ffff 0
+Graphics: created 3 true
+Graphics: changed 200x100
+Graphics: drawn true
+Graphics: copy 0 ff0066cc
+Graphics: shown true
+Graphics: texture ffff6600
+Graphics: end

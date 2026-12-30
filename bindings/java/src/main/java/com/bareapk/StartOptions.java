@@ -80,6 +80,12 @@ public final class StartOptions {
         return this;
     }
 
+    /** Draw OpenGL on the processor, also when the computer has a graphics card. */
+    public StartOptions softwareGraphics(boolean softwareGraphics) {
+        values.put("software_graphics", softwareGraphics);
+        return this;
+    }
+
     /** Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent. */
     public StartOptions sound(boolean sound) {
         values.put("sound", sound);

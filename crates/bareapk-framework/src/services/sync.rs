@@ -29,6 +29,8 @@ const COLLECT: i64 = 30_000;
 /// The first wait after an error that may go away, and the longest one, in milliseconds.
 const FIRST_RETRY: i64 = 30_000;
 const LONGEST_RETRY: i64 = 3_600_000;
+/// The wait after a request that came while the thread of the last run still ended, in milliseconds.
+const BUSY: i64 = 10_000;
 
 /// What the XML file of a sync adapter says.
 struct Adapter {
@@ -360,15 +362,16 @@ impl Syncs {
             runs.remove(at)
         };
         run.bound.map_or(Ok(()), |bound| bound.end(env))?;
-        let (failed, may_help) = if result.is_null() {
-            (false, false)
+        let (failed, is_busy, may_help) = if result.is_null() {
+            (false, false, false)
         } else {
             let is_busy: bool = env.field(result, "syncAlreadyInProgress")?;
             let soft: bool = env.call(result, "hasSoftError", "()Z", ())?;
-            (env.call(result, "hasError", "()Z", ())?, soft || is_busy)
+            (env.call(result, "hasError", "()Z", ())?, is_busy, soft)
         };
         let next = match run.next {
             Some(next) => Some((0, next)),
+            None if is_busy => Some((BUSY, run.extras)),
             None if may_help => Some((self.wait(pair, env.field::<i64>(result, "delayUntil")?), run.extras)),
             None => None,
         };

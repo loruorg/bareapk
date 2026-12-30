@@ -146,6 +146,9 @@ struct Run {
     /// Play no sound.
     #[arg(long)]
     mute: bool,
+    /// Draw OpenGL on the processor, without the graphics card.
+    #[arg(long)]
+    software_graphics: bool,
     /// Let the app hear the microphone of this computer. Without it the app records silence.
     #[arg(long)]
     microphone: bool,
@@ -269,6 +272,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             (false, Some(url)) => Network::Proxy { url },
             (false, None) => Network::Host,
         })
+        .software_graphics(run.software_graphics)
         .window(!run.headless)
         .microphone(run.microphone);
     for split in run.splits {
