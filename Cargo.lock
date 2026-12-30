@@ -493,6 +493,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bareapk-web"
+version = "0.1.0"
+dependencies = [
+ "bareapk-gfx",
+ "base64 0.22.1",
+ "libc",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "base16ct"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

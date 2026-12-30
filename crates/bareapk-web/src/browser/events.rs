@@ -1,0 +1,483 @@
+//! A page in the browser: what the browser reports. Everything here runs on the thread that reads, so nothing waits.
+
+use std::collections::VecDeque;
+
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use serde_json::{Value, json};
+
+use super::cdp::read;
+use super::frames::Packed;
+use super::page::{Core, Own, Place, can_navigate};
+use super::requests::error_of;
+use crate::page::*;
+use crate::url::scheme;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Cast {
+    data: String,
+    session_id: i64,
+}
+
+pub(super) fn node(value: &Value, density: f32) -> Node {
+    let text = |name: &str| value[name].as_str().unwrap_or_default().to_owned();
+    let is = |name: &str| value[name].as_bool().unwrap_or_default();
+    let edge = |i: usize| (value["bounds"][i].as_f64().unwrap_or_default() as f32 * density).round() as i32;
+    let role = match value["role"].as_str().unwrap_or_default() {
+        "Text" => Role::Text,
+        "Heading" => Role::Heading,
+        "Link" => Role::Link,
+        "Button" => Role::Button,
+        "Field" => Role::Field,
+        "CheckBox" => Role::CheckBox,
+        "RadioButton" => Role::RadioButton,
+        "Switch" => Role::Switch,
+        "Slider" => Role::Slider,
+        "Choice" => Role::Choice,
+        "Option" => Role::Option,
+        "Picture" => Role::Picture,
+        "List" => Role::List,
+        "ListItem" => Role::ListItem,
+        "Table" => Role::Table,
+        "Row" => Role::Row,
+        "Cell" => Role::Cell,
+        "Progress" => Role::Progress,
+        "Dialog" => Role::Dialog,
+        "Frame" => Role::Frame,
+        "Media" => Role::Media,
+        _ => Role::Group,
+    };
+    Node {
+        id: value["id"].as_i64().unwrap_or_default() as i32,
+        role,
+        text: text("text"),
+        hint: text("hint"),
+        name: text("name"),
+        url: text("url"),
+        bounds: [edge(0), edge(1), edge(2), edge(3)],
+        is_clickable: is("click"),
+        is_focusable: is("focus"),
+        is_focused: is("focused"),
+        is_disabled: is("disabled"),
+        checked: value["checked"].as_bool(),
+        is_selected: is("selected"),
+        is_scrollable: is("scroll"),
+        is_editable: is("edit"),
+        is_password: is("password"),
+        level: value["level"].as_u64().unwrap_or_default() as u8,
+        children: value["children"].as_array().into_iter().flatten().map(|c| node(c, density)).collect(),
+    }
+}
+
+impl Core {
+    /// Reports something, after everything that still waits.
+    pub(super) fn emit(&self, event: Event) {
+        if self.is_closed() {
+            return;
+        }
+        if let Some(held) = &mut self.state.lock().held {
+            held.push_back(event);
+            return;
+        }
+        self.client.event(event);
+    }
+
+    /// Reads the history and reports it before `then`.
+    pub(super) fn read_history(&self, place: &Place, then: Vec<Event>) {
+        {
+            let mut state = self.state.lock();
+            state.held.get_or_insert_with(VecDeque::new).extend(then);
+        }
+        self.ask_history(place, 20);
+    }
+
+    fn ask_history(&self, place: &Place, tries: u32) {
+        let (me, next) = (self.me.clone(), place.clone());
+        place.ask("Page.getNavigationHistory", json!({}), move |outcome| {
+            let Some(me) = me.upgrade() else { return };
+            match outcome {
+                Ok(history) => me.take_history(&history),
+                // The browser changes from the old document to the new one at this moment.
+                Err(_) if tries > 0 && !me.is_closed() => return me.ask_history(&next, tries - 1),
+                Err(text) => me.client.event(Event::Note(format!("the browser has no history: {text}"))),
+            }
+            // New events can come while the old ones are told, and they have to wait too.
+            loop {
+                let next = {
+                    let mut state = me.state.lock();
+                    let next = state.held.as_mut().and_then(VecDeque::pop_front);
+                    if next.is_none() {
+                        state.held = None;
+                    }
+                    next
+                };
+                match next {
+                    Some(event) if !me.is_closed() => me.client.event(event),
+                    Some(_) => {}
+                    None => return,
+                }
+            }
+        });
+    }
+
+    fn take_history(&self, history: &Value) {
+        let event = {
+            let mut state = self.state.lock();
+            let state = &mut *state;
+            let at = history["currentIndex"].as_u64().unwrap_or_default() as usize;
+            let current_id = history["entries"][at]["id"].as_i64();
+            if let (Some(document), Some(id)) = (state.arriving.take(), current_id) {
+                state.documents.insert(id, document);
+            }
+            let first = state.first_entry;
+            let list = history["entries"].as_array().into_iter().flatten();
+            let entry = |e: &Value| {
+                let id = e["id"].as_i64().unwrap_or_default();
+                let url = match state.documents.get(&id) {
+                    Some(document) => document.shown.clone(),
+                    None => e["url"].as_str().unwrap_or_default().to_owned(),
+                };
+                let original_url =
+                    e["userTypedURL"].as_str().filter(|u| !u.is_empty() && !u.starts_with("data:"));
+                let original_url = original_url.map_or_else(|| url.clone(), str::to_owned);
+                (id, Entry { url, original_url, title: e["title"].as_str().unwrap_or_default().to_owned() })
+            };
+            state.entries = list.map(entry).filter(|(id, _)| Some(*id) != first).collect();
+            let position = state.entries.iter().position(|(id, _)| Some(*id) == current_id);
+            state.current = position.unwrap_or(state.entries.len().saturating_sub(1));
+            let ids: Vec<i64> = state.entries.iter().map(|(id, _)| *id).collect();
+            state.documents.retain(|id, _| ids.contains(id));
+            Event::History {
+                entries: state.entries.iter().map(|(_, e)| e.clone()).collect(),
+                current: state.current,
+            }
+        };
+        if !self.is_closed() {
+            self.client.event(event);
+        }
+    }
+
+    pub(super) fn browser_ended(&self) {
+        let had = {
+            let mut state = self.state.lock();
+            (state.agent, state.main, state.held) = (None, None, None);
+            state.place.take().is_some()
+        };
+        if had {
+            self.host.count_page(false);
+            if !self.is_closed() {
+                self.client.event(Event::Gone { crashed: true });
+            }
+        }
+    }
+
+    pub(super) fn event(&self, method: &str, params: &RawValue) {
+        match method {
+            "Page.screencastFrame" => self.frame(params),
+            "Fetch.requestPaused" => self.paused(params),
+            "Runtime.bindingCalled" => self.told(params),
+            "Debugger.paused" => self.stopped(params),
+            // It comes for each script, and nobody needs it.
+            "Debugger.scriptParsed" => {}
+            _ => {
+                if let Some(value) = read::<Value>(params) {
+                    self.report(method, &value);
+                }
+            }
+        }
+    }
+
+    fn frame(&self, params: &RawValue) {
+        let Some(cast) = read::<Cast>(params) else { return };
+        let (link, at) = {
+            let state = self.state.lock();
+            let Some(place) = &state.place else { return };
+            (place.link.clone(), state.scroll)
+        };
+        link.decoder.add(Packed { page: self.me.clone(), file: cast.data, at, number: cast.session_id });
+    }
+
+    fn report(&self, method: &str, value: &Value) {
+        let text = |name: &str| value[name].as_str().unwrap_or_default();
+        let Some(place) = self.state.lock().place.clone() else { return };
+        let is_main = text("frameId") == place.target;
+        match method {
+            "Runtime.executionContextCreated" => {
+                let context = &value["context"];
+                if context["auxData"]["frameId"].as_str() != Some(&place.target) {
+                    return;
+                }
+                let id = context["id"].as_i64();
+                let mut state = self.state.lock();
+                if context["auxData"]["isDefault"].as_bool() == Some(true) {
+                    state.main = id;
+                } else if context["name"].as_str() == Some(super::page::WORLD) {
+                    state.agent = id;
+                }
+            }
+            "Runtime.executionContextsCleared" => {
+                let mut state = self.state.lock();
+                (state.agent, state.main) = (None, None);
+                state.channels.answers.clear();
+            }
+            "Runtime.executionContextDestroyed" => {
+                let id = value["executionContextId"].as_i64();
+                let mut state = self.state.lock();
+                if state.agent == id {
+                    state.agent = None;
+                }
+                if state.main == id {
+                    state.main = None;
+                }
+            }
+            "Page.frameNavigated" => self.navigated(&place, &value["frame"], text("type")),
+            "Page.navigatedWithinDocument" if is_main => {
+                let url = text("url").to_owned();
+                self.state.lock().url.clone_from(&url);
+                let mut then = vec![Event::Visited { url: url.clone(), is_reload: false }];
+                if text("navigationType") == "fragment" {
+                    then.push(Event::Finished { url });
+                }
+                self.read_history(&place, then);
+            }
+            "Page.domContentEventFired" => {
+                if self.state.lock().is_loading {
+                    self.emit(Event::Progress(70));
+                }
+            }
+            "Page.loadEventFired" => self.finished(&place),
+            "Page.frameStoppedLoading" if is_main => {
+                // A load that was stopped or that had no document ends without the event above.
+                if self.state.lock().is_loading {
+                    self.finished(&place);
+                }
+            }
+            "Page.lifecycleEvent" if is_main && text("name") == "firstPaint" => self.became_visible(),
+            "Page.frameRequestedNavigation" => self.wants_to_go(&place, value, is_main),
+            "Page.windowOpen" => {
+                let gesture = value["userGesture"].as_bool().unwrap_or_default();
+                self.state.lock().window = Some((text("url").to_owned(), gesture));
+            }
+            "Page.javascriptDialogOpening" => self.dialog(place, value),
+            "Page.fileChooserOpened" => self.choose_files(place, value),
+            "Network.requestWillBeSent" => self.sent(&place, value),
+            "Network.responseReceived" => self.responded(value),
+            "Network.loadingFailed" => self.failed(value),
+            "Network.loadingFinished" => {
+                self.state.lock().requests.remove(text("requestId"));
+            }
+            "Fetch.authRequired" => self.login(place, value),
+            "Security.certificateError" => self.certificate(place, value),
+            "Runtime.consoleAPICalled" => self.console(value),
+            "Runtime.exceptionThrown" => {
+                let details = &value["exceptionDetails"];
+                let words = details["exception"]["description"].as_str().unwrap_or_default();
+                let first = words.lines().next().unwrap_or_default();
+                let start = details["text"].as_str().unwrap_or("Uncaught");
+                self.emit(Event::Console {
+                    level: ConsoleLevel::Error,
+                    text: format!("{start} {first}").trim_end().to_owned(),
+                    source: details["url"].as_str().unwrap_or_default().to_owned(),
+                    line: details["lineNumber"].as_u64().unwrap_or_default() as u32 + 1,
+                });
+            }
+            "Inspector.targetCrashed" => {
+                self.emit(Event::Gone { crashed: true });
+            }
+            "Inspector.detached" => {
+                let had = self.state.lock().place.take().is_some();
+                if had && !self.is_closed() {
+                    place.link.remove_page(&place.session);
+                    self.host.count_page(false);
+                    if text("reason") == "target_closed" {
+                        self.emit(Event::Closed);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // --- Going to other documents ---
+
+    fn navigated(&self, place: &Place, frame: &Value, kind: &str) {
+        if !frame["parentId"].is_null() {
+            return;
+        }
+        let _ = kind;
+        let failed_url = frame["unreachableUrl"].as_str().filter(|u| !u.is_empty());
+        let mut url = frame["url"].as_str().unwrap_or_default().to_owned();
+        url += frame["urlFragment"].as_str().unwrap_or_default();
+        let (then, is_error) = {
+            let mut state = self.state.lock();
+            let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
+            state.own = None;
+            if url == "about:blank"
+                && state.first_entry.is_none()
+                && state.entries.is_empty()
+                && !state.is_loading
+            {
+                return;
+            }
+            // A document from memory without an address of its own.
+            if state.arriving.is_some() && url.starts_with("data:") {
+                url = "about:blank".into();
+            }
+            if let Some(failed) = failed_url {
+                failed.clone_into(&mut url);
+            }
+            state.url.clone_from(&url);
+            state.is_error = failed_url.is_some();
+            (state.was_visible, state.scroll, state.is_loading) = (false, (0, 0), true);
+            let visited = Event::Visited { url: url.clone(), is_reload };
+            let started = Event::Started { url: url.clone() };
+            let then =
+                if state.is_error { vec![visited] } else { vec![started, visited, Event::Progress(30)] };
+            (then, state.is_error)
+        };
+        self.read_history(place, then);
+        if is_error {
+            let html = error_page(&url);
+            let params = json!({ "frameId": place.target, "html": html });
+            place.send("Page.setDocumentContent", params);
+        }
+    }
+
+    fn finished(&self, place: &Place) {
+        let url = {
+            let mut state = self.state.lock();
+            state.requests.retain(|_, r| !r.is_main_frame);
+            if !std::mem::take(&mut state.is_loading) || state.is_error {
+                return;
+            }
+            state.url.clone()
+        };
+        self.became_visible();
+        self.emit(Event::Progress(100));
+        self.emit(Event::Finished { url });
+        // The title came after the entry in the history was made.
+        self.read_history(place, Vec::new());
+    }
+
+    fn became_visible(&self) {
+        let url = {
+            let mut state = self.state.lock();
+            if std::mem::replace(&mut state.was_visible, true) {
+                return;
+            }
+            state.url.clone()
+        };
+        self.emit(Event::Visible { url });
+    }
+
+    /// Reports that the main document could not be loaded, in the order of a phone.
+    pub(super) fn navigation_failed(&self, url: &str, text: &str) {
+        let error = error_of(text);
+        {
+            let mut state = self.state.lock();
+            state.own = None;
+            state.is_loading = false;
+            if error == LoadError::Aborted {
+                return;
+            }
+            // The event of the network may have told it already.
+            if state.is_error && state.url == url {
+                return;
+            }
+            state.is_error = true;
+            url.clone_into(&mut state.url);
+        }
+        let request = Request {
+            url: url.to_owned(),
+            method: "GET".into(),
+            is_main_frame: true,
+            is_document: true,
+            ..Request::default()
+        };
+        self.emit(Event::Started { url: url.to_owned() });
+        self.emit(Event::Error { request, error, text: text.to_owned() });
+        self.emit(Event::Progress(100));
+        self.emit(Event::Finished { url: url.to_owned() });
+    }
+
+    /// A page wants to go to an address that is not for the browser, such as `mailto:`.
+    fn wants_to_go(&self, place: &Place, value: &Value, is_main: bool) {
+        let url = value["url"].as_str().unwrap_or_default().to_owned();
+        let known = ["about", "data", "blob", "javascript", "chrome-error", "filesystem"];
+        let kind = scheme(&url);
+        if can_navigate(&url) || kind.is_none_or(|k| known.contains(&k.as_str())) {
+            return;
+        }
+        let request = Request {
+            url: url.clone(),
+            method: "GET".into(),
+            is_main_frame: is_main,
+            is_document: true,
+            has_gesture: value["reason"].as_str() == Some("anchorClick"),
+            ..Request::default()
+        };
+        self.leave_to_embedder(request, place);
+    }
+
+    pub(super) fn leave_to_embedder(&self, request: Request, _place: &Place) {
+        let me = self.me.clone();
+        let (url, is_main) = (request.url.clone(), request.is_main_frame);
+        let reply = Box::new(move |is_taken| {
+            if let Some(me) = me.upgrade().filter(|_| !is_taken && is_main) {
+                me.navigation_failed(&url, "net::ERR_UNKNOWN_URL_SCHEME");
+            }
+        });
+        self.client.takes_over(request, reply);
+    }
+
+    fn console(&self, value: &Value) {
+        let level = match value["type"].as_str().unwrap_or_default() {
+            "error" | "assert" => ConsoleLevel::Error,
+            "warning" => ConsoleLevel::Warning,
+            "debug" => ConsoleLevel::Tip,
+            _ => ConsoleLevel::Log,
+        };
+        let one = |v: &Value| match &v["value"] {
+            Value::String(text) => text.clone(),
+            Value::Null => {
+                let named = v["description"].as_str().or(v["unserializableValue"].as_str());
+                match (v["type"].as_str(), v["subtype"].as_str()) {
+                    (_, Some("null")) => "null".into(),
+                    (Some("undefined"), _) => "undefined".into(),
+                    // As a script writes an object as text.
+                    (Some("object"), None) => "[object Object]".into(),
+                    _ => named.unwrap_or_default().to_owned(),
+                }
+            }
+            other => other.to_string(),
+        };
+        let words: Vec<String> = value["args"].as_array().into_iter().flatten().map(one).collect();
+        let caller = &value["stackTrace"]["callFrames"][0];
+        self.emit(Event::Console {
+            level,
+            text: words.join(" "),
+            source: caller["url"].as_str().unwrap_or_default().to_owned(),
+            line: caller["lineNumber"].as_u64().unwrap_or_default() as u32 + 1,
+        });
+    }
+
+    pub(super) fn find_with(&self, script: String) {
+        let me = self.me.clone();
+        self.ask_agent(script, move |found| {
+            let number = |i: usize| found[i].as_u64().unwrap_or_default() as u32;
+            if let Some(me) = me.upgrade() {
+                me.emit(Event::Found { current: number(0), count: number(1), is_done: true });
+            }
+        });
+    }
+}
+
+/// What a person sees in place of a page that could not be loaded.
+pub(crate) fn error_page(url: &str) -> String {
+    let url = url.replace('&', "&amp;").replace('<', "&lt;");
+    format!(
+        "<html><head><title>Webpage not available</title><meta name=viewport content='width=device-width'></head>\
+         <body><h2>Webpage not available</h2><p>The webpage at <strong>{url}</strong> could not be loaded.</p></body></html>"
+    )
+}

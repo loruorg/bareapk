@@ -1,0 +1,32 @@
+[package]
+name = "bareapk-web"
+description = "Web pages for BareAPK: a browser of the computer without a window, or a small engine in pure Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["webview", "html", "css", "browser", "android"]
+categories = ["web-programming", "rendering"]
+
+[dependencies]
+bareapk-gfx.workspace = true
+base64.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Pipes", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_System_JobObjects"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -7,13 +7,13 @@ use crate::object::{Ref, Value};
 use crate::registry::{Arg, Ret};
 use crate::{Class, Env, Method, Thrown};
 
-type Code<T> = Box<dyn Fn(&T, &Env, &Invocation<'_>) -> Result<u64, Thrown> + Send + Sync>;
+pub(crate) type Code<T> = Box<dyn Fn(&T, &Env, &Invocation<'_>) -> Result<u64, Thrown> + Send + Sync>;
 
-struct Bound<T> {
-    name: &'static str,
-    returns: u8,
-    takes: Vec<u8>,
-    code: Code<T>,
+pub(crate) struct Bound<T> {
+    pub name: &'static str,
+    pub returns: u8,
+    pub takes: Vec<u8>,
+    pub code: Code<T>,
 }
 
 /// Functions that can serve a method: `Fn(&T, &Env, A, B, ...) -> R` with up to 16 arguments.
@@ -116,11 +116,7 @@ impl<T: Send + Sync + 'static> Service<T> {
 
     /// Gives a method its code. If the interface has several methods with the name, all whose types fit get it.
     pub fn method<Types>(mut self, name: &'static str, f: impl ServiceFn<T, Types>) -> Self {
-        fn letters<T, Types, F: ServiceFn<T, Types>>(_: &F) -> (u8, Vec<u8>) {
-            F::letters()
-        }
-        let (returns, takes) = letters(&f);
-        self.bound.push(Bound { name, returns, takes, code: f.into_code() });
+        self.bound.push(bind(name, f));
         self
     }
 
@@ -157,7 +153,12 @@ impl<T: Send + Sync + 'static> Service<T> {
     }
 }
 
-fn fits<T>(b: &Bound<T>, shorty: &[u8]) -> bool {
+pub(crate) fn bind<T, Types, F: ServiceFn<T, Types>>(name: &'static str, f: F) -> Bound<T> {
+    let (returns, takes) = F::letters();
+    Bound { name, returns, takes, code: f.into_code() }
+}
+
+pub(crate) fn fits<T>(b: &Bound<T>, shorty: &[u8]) -> bool {
     b.returns == shorty[0] && shorty[1..].starts_with(&b.takes)
 }
 
