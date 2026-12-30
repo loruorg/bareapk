@@ -122,14 +122,22 @@ pub(crate) struct Parser<'a> {
     waiting: Vec<(String, bool, bool)>,
     /// The texts that were read, in the order of `waiting`.
     texts: Vec<Word>,
+    /// A text after `<<` came to the end of the program and not to its own.
+    lacks_text: bool,
 }
 
 type Parsed<T> = Result<T, String>;
 
 /// Parses a program.
 pub(crate) fn parse(text: &str) -> Parsed<Vec<Item>> {
-    let mut parser =
-        Parser { text: text.as_bytes(), at: 0, depth: 0, waiting: Vec::new(), texts: Vec::new() };
+    let mut parser = Parser {
+        text: text.as_bytes(),
+        at: 0,
+        depth: 0,
+        waiting: Vec::new(),
+        texts: Vec::new(),
+        lacks_text: false,
+    };
     let mut list = parser.list(&[])?;
     if parser.at < parser.text.len() {
         return Err(parser.unexpected());
@@ -138,6 +146,22 @@ pub(crate) fn parse(text: &str) -> Parsed<Vec<Item>> {
     let mut texts = std::mem::take(&mut parser.texts).into_iter();
     fill(&mut list, &mut texts);
     Ok(list)
+}
+
+/// If a program goes on in the next line: a quote or a loop has no end yet, or the text after `<<` is still to come.
+pub(crate) fn is_open(text: &str) -> bool {
+    let mut parser = Parser {
+        text: text.as_bytes(),
+        at: 0,
+        depth: 0,
+        waiting: Vec::new(),
+        texts: Vec::new(),
+        lacks_text: false,
+    };
+    match parser.list(&[]) {
+        Ok(_) => !parser.waiting.is_empty() || parser.lacks_text || text.ends_with("\\\n"),
+        Err(error) => error.contains("end of the command") || error.contains("closing"),
+    }
 }
 
 /// Puts the texts of `<<` into their places. They come in the order in which the program names them.
@@ -276,6 +300,7 @@ impl<'a> Parser<'a> {
             let mut text = String::new();
             loop {
                 if self.at >= self.text.len() {
+                    self.lacks_text = true;
                     break;
                 }
                 let rest = &self.text[self.at..];
@@ -298,6 +323,7 @@ impl<'a> Parser<'a> {
                     depth: self.depth,
                     waiting: vec![],
                     texts: vec![],
+                    lacks_text: false,
                 };
                 inner.quoted(None)?
             };
@@ -826,8 +852,14 @@ impl<'a> Parser<'a> {
                 }
             }
             self.at += 1;
-            let mut parser =
-                Parser { text: &inner, at: 0, depth: self.depth, waiting: vec![], texts: vec![] };
+            let mut parser = Parser {
+                text: &inner,
+                at: 0,
+                depth: self.depth,
+                waiting: vec![],
+                texts: vec![],
+                lacks_text: false,
+            };
             let list = parser.list(&[])?;
             return Ok(Part::Command { list, quoted });
         }

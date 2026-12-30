@@ -164,8 +164,8 @@ impl Shell {
         match streams.terminal {
             Some(size) => terminal::interact(&mut env, size),
             None => {
-                let text = env.io.input.all().unwrap_or_default();
-                code(env.run_text(&String::from_utf8_lossy(&text)))
+                let done = env.follow_input();
+                code(done)
             }
         }
     }

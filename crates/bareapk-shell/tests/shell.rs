@@ -175,6 +175,27 @@ fn exec_takes_arguments_as_they_are() {
     assert_eq!(shell.exec(&["su".to_owned()], None, &[], streams), 127);
 }
 
+#[test]
+fn an_open_shell_answers_each_command() {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let (mut answers, output) = std::io::pipe().unwrap();
+    let streams = Streams::new(reader, output, std::io::sink());
+    let shell = std::thread::spawn(move || {
+        Shell::new(Plain::new(None), User::app(10_100)).exec(&["sh".to_owned()], None, &[], streams)
+    });
+    let mut ask = |command: &str, length: usize| {
+        writer.write_all(command.as_bytes()).unwrap();
+        let mut answer = vec![0; length];
+        std::io::Read::read_exact(&mut answers, &mut answer).unwrap();
+        String::from_utf8(answer).unwrap()
+    };
+    assert_eq!(ask("echo one\n", 4), "one\n");
+    assert_eq!(ask("x=2; for i in a b; do\n echo $i$x\ndone\n", 6), "a2\nb2\n");
+    assert_eq!(ask("cat <<E\ntext\nE\n", 5), "text\n");
+    writer.write_all(b"exit 4\n").unwrap();
+    assert_eq!(shell.join().unwrap(), 4);
+}
+
 /// Programs from random pieces end with a code and never with a panic.
 #[test]
 fn random_programs_do_no_harm() {

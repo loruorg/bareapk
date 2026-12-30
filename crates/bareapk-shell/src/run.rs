@@ -280,6 +280,21 @@ impl Env {
         }
     }
 
+    /// Runs commands from the input as they come, each when it is complete. Programs that keep a shell open write one and wait
+    /// for its output.
+    pub fn follow_input(&mut self) -> Done {
+        let mut text = String::new();
+        while let Ok(Some(line)) = self.io.input.line() {
+            text += &String::from_utf8_lossy(&line);
+            text.push('\n');
+            if crate::parse::is_open(&text) {
+                continue;
+            }
+            self.status = self.run_text(&std::mem::take(&mut text))?;
+        }
+        if text.is_empty() { Ok(self.status) } else { self.run_text(&text) }
+    }
+
     /// Waits for the commands that run beside the others.
     pub fn wait(&mut self) {
         for job in std::mem::take(&mut self.jobs.0) {
