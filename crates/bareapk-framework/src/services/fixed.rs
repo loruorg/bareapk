@@ -29,9 +29,13 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
         "network_management" => service.method("setUidCleartextNetworkPolicy", no),
         "content_capture" => service.method("registerContentCaptureOptionsCallback", no),
         "game" => service.method("isAngleEnabled", never).method("notifyGraphicsEnvironmentSetup", no),
-        "textservices" => {
-            service.method("getCurrentSpellCheckerSubtype", nothing).method("isSpellCheckerEnabled", never)
-        }
+        "textservices" => service
+            .method("getCurrentSpellChecker", nothing)
+            .method("getCurrentSpellCheckerSubtype", nothing)
+            .method("getEnabledSpellCheckers", |_: &(), env: &Env| {
+                java::array(env, "android/view/textservice/SpellCheckerInfo", [(); 0], |()| Ok(Ref::NULL))
+            })
+            .method("isSpellCheckerEnabled", never),
         "isub" => service
             .method("getDefaultSubId", |_: &(), _: &Env| NO_CARD)
             .method("getDefaultDataSubId", |_: &(), _: &Env| NO_CARD)

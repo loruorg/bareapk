@@ -67,6 +67,29 @@ pub(super) fn permission_checker(env: &Env, context: &Context) -> Result<Ref, Th
         .build(env)
 }
 
+/// `Build.getSerial`: no app gets the number of the device. Old apps that may read the state of the phone hear that it is
+/// unknown, and all others hear why they may not ask.
+fn serial_number(session: &Session, env: &Env) -> Result<&'static str, Thrown> {
+    const Q: i32 = 29;
+    let is_old = session.app.manifest.target_sdk < Q;
+    if is_old && session.app.has_permission("android.permission.READ_PHONE_STATE") {
+        return Ok("unknown");
+    }
+    let user = env.vm().os().getuid();
+    let text =
+        format!("getSerial: The user {user} does not meet the requirements to access device identifiers.");
+    Err(env.throw("java/lang/SecurityException", &text))
+}
+
+pub(super) fn serial_numbers(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    type S = Arc<Session>;
+    context
+        .service(context.session.clone())
+        .method("getSerial", |s: &S, env: &Env| serial_number(s, env))
+        .method("getSerialForPackage", |s: &S, env: &Env| serial_number(s, env))
+        .build(env)
+}
+
 fn noted(env: &Env, op: i32, package: Ref) -> Result<Ref, Thrown> {
     let text = "(IILjava/lang/String;Ljava/lang/String;)V";
     env.new_object("android/app/SyncNotedAppOp", text, (ALLOWED, op, Ref::NULL, package))
