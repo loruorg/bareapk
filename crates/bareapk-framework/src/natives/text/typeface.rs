@@ -113,8 +113,8 @@ fn of_families(env: &Env, families: Ref, fallback: Option<T>, weight: i32, itali
 /// The axes that any font of a typeface has, or null.
 fn axes(env: &Env, from: T) -> Result<Ref, Thrown> {
     let families = from.face.fonts.families();
-    let faces = families.iter().flat_map(|f| f.fonts()).filter_map(|f| f.face());
-    let tags: BTreeSet<i32> = faces.flat_map(|f| f.axes()).map(|a| i32::from_be_bytes(a.tag)).collect();
+    let axes = families.iter().flat_map(|f| f.fonts()).flat_map(|f| f.axes());
+    let tags: BTreeSet<i32> = axes.map(|a| i32::from_be_bytes(a.tag)).collect();
     if tags.is_empty() {
         return Ok(Ref::NULL);
     }
