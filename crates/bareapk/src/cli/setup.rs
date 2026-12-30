@@ -36,12 +36,7 @@ pub fn run(
         None => runtime.install_platform_from(packages, &mut show)?,
     };
     let abis: Vec<_> = platform.info.abis.iter().map(|abi| abi.name()).collect();
-    println!(
-        "Android {} for {} is in {}",
-        platform.info.release,
-        abis.join(", "),
-        platform.folder.display()
-    );
+    println!("Android {} for {} is in {}", platform.info.release, abis.join(", "), platform.folder.display());
     Ok(ExitCode::SUCCESS)
 }
 

@@ -131,7 +131,9 @@ pub(crate) fn system_libraries(tree: &Tree, names: &BTreeSet<String>, abi: Abi) 
     for name in names {
         let from = format!("/system/{folder}/{name}");
         match tree.find_link(&from) {
-            Ok(found) if found.kind() == Kind::File => out.push(Copy { from, to: format!("lib/{abi}/{name}") }),
+            Ok(found) if found.kind() == Kind::File => {
+                out.push(Copy { from, to: format!("lib/{abi}/{name}") })
+            }
             Ok(_) => {}
             Err(error) if error.is_missing() => {}
             Err(error) => return Err(error),
