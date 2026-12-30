@@ -173,6 +173,12 @@ impl Screen {
         self.compose(session, None, |_| {});
     }
 
+    /// Changes layers. The host sees nothing of it before `change` is done.
+    pub fn together<R>(&self, change: impl FnOnce() -> R) -> R {
+        let _still = self.buffer.lock();
+        change()
+    }
+
     fn note_look(&self) {
         if let Some(quiet) = self.quiet.get() {
             quiet.look();
