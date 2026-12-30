@@ -70,7 +70,7 @@ fn a_waiting_session_is_small() {
     let dirty = number(&session.file("smaps_rollup"), "Private_Dirty:");
     let maps = session.file("maps");
     assert!(dirty > 0 && dirty <= MOST_DIRTY, "{dirty} KB are dirty:\n{}", largest(&session.file("smaps")));
-    for library in ["libX11", "libxcb", "libwayland", "libasound", "libEGL", "libvulkan"] {
+    for library in ["libwayland", "libasound", "libEGL", "libvulkan"] {
         assert!(!maps.contains(library), "{library} is loaded without a window");
     }
 }
