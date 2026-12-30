@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use super::make;
+use super::server::HOST;
 
 /// What one app has to do.
 #[derive(Debug, Default, PartialEq)]
@@ -34,9 +35,42 @@ pub enum Content {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
+    pub method: String,
+    pub is_secure: bool,
+    pub host: String,
+    /// With the question, when the page answers only this one.
     pub path: String,
     pub mime_type: String,
+    pub status: u16,
+    /// `Name: value`.
+    pub headers: Vec<String>,
     pub content: String,
+}
+
+impl Page {
+    /// Reads `[METHOD] ADDRESS [TYPE] [STATUS]`. An address can be only a path.
+    fn parse(text: &str) -> Option<Self> {
+        let mut words = text.split_whitespace().peekable();
+        let is_method = |w: &&str| w.bytes().all(|b| b.is_ascii_uppercase());
+        let method = words.next_if(is_method).unwrap_or("GET").to_owned();
+        let address = words.next()?;
+        let (is_secure, rest) = match address.split_once("://") {
+            Some((scheme, rest)) => (scheme == "https", rest),
+            None => (false, address),
+        };
+        let at = rest.find('/')?;
+        let host = if at == 0 { HOST } else { &rest[..at] };
+        Some(Self {
+            method,
+            is_secure,
+            host: host.to_owned(),
+            path: rest[at..].to_owned(),
+            mime_type: words.next().unwrap_or("text/plain").to_owned(),
+            status: words.next().map_or(Some(200), |s| s.parse().ok())?,
+            headers: Vec::new(),
+            content: String::new(),
+        })
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -151,12 +185,15 @@ impl Script {
                     continue;
                 }
                 "serve" => {
-                    let (path, mime_type) = rest.split_once(' ').unwrap_or((rest, "text/plain"));
-                    out.pages.push(Page {
-                        path: path.into(),
-                        mime_type: mime_type.trim().into(),
-                        content: String::new(),
-                    });
+                    let page = Page::parse(rest);
+                    out.pages.push(page.ok_or_else(|| fail("a page needs a path or an address".into()))?);
+                    block = Some(Block::Page);
+                    continue;
+                }
+                "header" => {
+                    let page = out.pages.last_mut();
+                    let page = page.ok_or_else(|| fail("`header` belongs to a line with `serve`".into()))?;
+                    page.headers.push(rest.into());
                     block = Some(Block::Page);
                     continue;
                 }
@@ -206,6 +243,10 @@ mod tests {
         assert_eq!(s.files[0], File { name: "a.txt".into(), content: Content::Text("one\n\ntwo\n".into()) });
         assert!(s.files[1].name == "my tone.wav" && matches!(s.files[1].content, Content::Bytes(_)));
         assert_eq!((s.pages[0].mime_type.as_str(), s.pages[0].content.as_str()), ("text/html", "<p>\n"));
+        let page = Page::parse("POST https://a.example/b?c=1 application/json 201").unwrap();
+        assert_eq!((page.method.as_str(), page.is_secure, page.host.as_str()), ("POST", true, "a.example"));
+        assert_eq!((page.path.as_str(), page.status), ("/b?c=1", 201));
+        assert!(Page::parse("https://a.example").is_none() && Page::parse("/a text/html x").is_none());
         let request = |name: &str, arguments| What::Do { name: name.into(), arguments };
         let steps: Vec<&What> = s.steps.iter().map(|s| &s.what).collect();
         assert_eq!(*steps[0], request("start", json!({ "dark": true })));

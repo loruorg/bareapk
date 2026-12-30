@@ -29,7 +29,8 @@ pub struct Places {
 pub struct Player<'a> {
     driver: &'a mut Driver,
     places: &'a Places,
-    server: &'a Server,
+    /// None for an app without a network.
+    server: Option<&'a Server>,
     /// Number of the running app.
     app: Option<String>,
     /// The last request that only reads, and its answer.
@@ -90,7 +91,7 @@ fn scrollable(windows: &Value) -> Option<Value> {
 }
 
 impl<'a> Player<'a> {
-    pub fn new(driver: &'a mut Driver, places: &'a Places, server: &'a Server) -> Self {
+    pub fn new(driver: &'a mut Driver, places: &'a Places, server: Option<&'a Server>) -> Self {
         Self { driver, places, server, app: None, last: Default::default(), from: 0 }
     }
 
@@ -110,25 +111,21 @@ impl<'a> Player<'a> {
                     self.settle();
                 }
                 self.from = self.driver.event_count();
-                let filled = self.fill(&arguments.to_string());
+                let filled = super::fill(&arguments.to_string());
                 let arguments: Value = serde_json::from_str(&filled).map_err(|e| e.to_string())?;
                 let answer = self.request(name, &arguments)?;
                 self.last = (json!({ "name": name, "arguments": arguments }), answer);
                 Ok(())
             }
-            What::Answer { part, present } => self.check_answer(&self.fill(part), *present),
+            What::Answer { part, present } => self.check_answer(&super::fill(part), *present),
             What::Event { part } => {
-                let part = self.fill(part);
+                let part = super::fill(part);
                 let found = self.driver.event(self.from, PATIENCE, |e| e.to_string().contains(&part));
                 let (at, _) = found.ok_or("it did not happen")?;
                 self.from = at + 1;
                 Ok(())
             }
         }
-    }
-
-    fn fill(&self, text: &str) -> String {
-        super::fill(text, self.server.address)
     }
 
     /// Looks at the answer, and asks again while an app can still change it.
@@ -180,7 +177,7 @@ impl<'a> Player<'a> {
     fn request(&mut self, name: &str, arguments: &Value) -> Outcome {
         match name {
             "start" => return self.start(arguments),
-            "requests" => return Ok(json!(self.server.requests())),
+            "requests" => return Ok(json!(self.server.map(Server::requests))),
             "read_file" => {
                 let file = self.places.shared.join(arguments["name"].as_str().unwrap_or_default());
                 let content = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -228,6 +225,10 @@ impl<'a> Player<'a> {
             "time_zone": "UTC",
             "shared_folder": self.places.shared,
         });
+        match self.server {
+            Some(server) => all["proxy"] = json!(format!("http://{}", server.address)),
+            None => all["offline"] = json!(true),
+        }
         for (name, value) in options.as_object().into_iter().flatten() {
             all[name] = value.clone();
         }
