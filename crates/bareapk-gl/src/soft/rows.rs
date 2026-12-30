@@ -184,10 +184,15 @@ impl<'a> Rows<'a> {
         (0.0..=1.000_01).contains(&all).then_some(all)
     }
 
+    /// Whether a shape stands upright in front of the eye. Most of these shapes can be drawn here.
+    pub fn is_flat(shape: &Shape) -> bool {
+        shape.w[1] == 0.0 && shape.w[2] == 0.0 && shape.w[0] > 0.0 && shape.sprite.is_none()
+    }
+
     /// Draws a shape inside of an area. False when it is no flat one, and then nothing is drawn.
     #[inline(always)]
     pub fn draw(&self, planes: &[Plane], shape: &Shape, area: &Rect) -> bool {
-        if shape.w[1] != 0.0 || shape.w[2] != 0.0 || shape.w[0] <= 0.0 || shape.sprite.is_some() {
+        if !Self::is_flat(shape) {
             return false;
         }
         let mut numbers = [0.0; 4];

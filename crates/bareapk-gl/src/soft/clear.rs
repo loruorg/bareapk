@@ -1,21 +1,12 @@
 //! Fills and copies rows of pixels without a shader.
 
+use std::sync::Arc;
+
 use super::bind::Locks;
-use super::raster::pixel::Surface;
 use super::texture::{from_light, own};
-use crate::device::{Blit, Clear, Rect, Region, Target};
+use crate::device::{Blit, Clear, Rect, Region, Target, Texture};
 use crate::pixels::convert::{read_texel, write_texel};
 use crate::pixels::format::{Base, Class, Format};
-
-/// Calls a function with the bytes of each row of an area.
-fn rows(s: &Surface, area: &Rect, change: &mut dyn FnMut(&mut [u8])) {
-    for y in area.y..area.y + area.height {
-        let skip = s.row * y as usize + s.pixel * area.x as usize;
-        // SAFETY: the area lies in the picture, and the draw holds the lock on its memory.
-        let row = unsafe { std::slice::from_raw_parts_mut(s.at.add(skip), s.pixel * area.width as usize) };
-        change(row);
-    }
-}
 
 /// Writes the same bytes again and again.
 fn fill(row: &mut [u8], texel: &[u8]) {
@@ -50,7 +41,7 @@ pub fn clear(target: &Target, c: &Clear) {
         let size = s.format.bytes();
         let mut texel = [0; 16];
         write_texel(s.format, value, &mut texel[..size]);
-        rows(&s, &area, &mut |row| {
+        s.change(&area, *mask == 15, &mut |row| {
             if *mask == 15 {
                 return fill(row, &texel[..size]);
             }
@@ -61,12 +52,23 @@ pub fn clear(target: &Target, c: &Clear) {
             }
         });
     }
+    if let (Some(a), Some(b), Some(depth), Some((stencil, 255))) =
+        (&target.depth, &target.stencil, c.depth, c.stencil)
+        && Arc::ptr_eq(&a.texture, &b.texture)
+        && (a.level, a.layer) == (b.level, b.layer)
+        && let Some(s) = locks.surface(a).filter(|s| s.format == Format::Depth32Stencil8)
+    {
+        let mut texel = [0; 8];
+        texel[..4].copy_from_slice(&depth.clamp(0.0, 1.0).to_le_bytes());
+        texel[4] = stencil;
+        return s.change(&area, true, &mut |row| fill(row, &texel));
+    }
     if let (Some(a), Some(value)) = (&target.depth, c.depth)
         && let Some(s) = locks.surface(a)
     {
         let value = value.clamp(0.0, 1.0);
         let size = s.format.bytes();
-        rows(&s, &area, &mut |row| {
+        s.change(&area, size <= 4, &mut |row| {
             if s.format == Format::Depth16 {
                 fill(row, &((value * 65535.0).round() as u16).to_le_bytes());
             } else if size == 4 {
@@ -81,7 +83,7 @@ pub fn clear(target: &Target, c: &Clear) {
         && let Some(s) = locks.surface(a)
     {
         let (size, skip) = (s.format.bytes(), if s.format == Format::Stencil8 { 0 } else { 4 });
-        rows(&s, &area, &mut |row| {
+        s.change(&area, size == 1 && mask == 255, &mut |row| {
             for t in row.chunks_exact_mut(size) {
                 t[skip] = t[skip] & !mask | value & mask;
             }
@@ -107,9 +109,14 @@ pub fn copy(b: &Blit<'_>) -> bool {
         return false;
     };
     let (Some(source), Some(place)) = (own(&from.texture), own(&to.texture)) else { return false };
-    let same = |t: &super::SoftTexture| (t.texel(), crate::device::Texture::description(t).format);
-    let one = crate::device::Texture::description(source).samples <= 1;
-    if same(source) != same(place) || !one || (from.base != to.base) || std::ptr::eq(source, place) {
+    let (many, one) = (source.description(), place.description());
+    let joins = many.samples > 1 && many.format.class() == Class::Float;
+    if many.format != one.format
+        || (many.samples > 1 && !joins)
+        || one.samples > 1
+        || from.base != to.base
+        || std::ptr::eq(source, place)
+    {
         return false;
     }
     let whole = |t: &Target| Rect::new(0, 0, t.width as i32, t.height as i32);
@@ -118,6 +125,13 @@ pub fn copy(b: &Blit<'_>) -> bool {
     let area = Rect::new(dx, dy, width, height);
     let area = area.intersect(&readable).intersect(&whole(b.to)).intersect(&b.scissor);
     if area.is_empty() {
+        return true;
+    }
+    if joins {
+        let mut locks = Locks::default();
+        if let (Some(place), Some(source)) = (locks.surface(to), locks.source(from)) {
+            source.join(&place, &area, (sx - dx, sy - dy));
+        }
         return true;
     }
     let size = [area.width as u32, area.height as u32, 1];

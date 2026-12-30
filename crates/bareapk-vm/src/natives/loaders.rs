@@ -32,7 +32,7 @@ impl Env {
                     self.monitor_exit(object)?;
                     return Err(self.throw("java/lang/OutOfMemoryError", "too many class loaders"));
                 };
-                self.set_field(object, "classTable", i64::from(l.id + 1))?;
+                self.set_field(object, "classTable", i64::from(l.id() + 1))?;
                 l
             }
         };
@@ -101,7 +101,7 @@ impl Env {
     }
 
     /// The DEX files on the path of a `BaseDexClassLoader`.
-    fn path_files(&self, loader: Ref) -> Result<Vec<&'static DexFile>, Thrown> {
+    pub(crate) fn path_files(&self, loader: Ref) -> Result<Vec<&'static DexFile>, Thrown> {
         let known = self.vm().known();
         let mut files = Vec::new();
         let list: Ref = self.load_at(loader, known.path_list, Relaxed);

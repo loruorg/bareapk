@@ -2,8 +2,8 @@
 
 use std::sync::{Arc, Weak};
 
-use super::Gpu;
 use super::view::Viewer;
+use super::{Gpu, exit};
 use crate::device::tools::Shown;
 use crate::device::{Clear, Description, Device, Kind, Rect, Region, Target, Texture};
 use crate::pixels::format::Format;
@@ -114,6 +114,7 @@ impl Composer {
 
     /// Draws a scene in its own size and shows its pixels, with the bytes from one row to the next.
     pub fn look(&mut self, scene: &Scene, see: &mut dyn FnMut(&[u8], usize)) {
+        let _open = exit::enter();
         let size = (scene.width, scene.height);
         if size.0 == 0 || size.1 == 0 {
             return;

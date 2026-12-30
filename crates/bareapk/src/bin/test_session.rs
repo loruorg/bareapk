@@ -167,6 +167,7 @@ impl Engine for TestApp {
                     adb: None,
                     open_ports: vec![],
                     start_image: false,
+                    app_image: false,
                 })
             }
             Request::Stats => Reply::Stats(Stats {

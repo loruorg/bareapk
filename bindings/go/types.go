@@ -50,6 +50,8 @@ type Info struct {
 	ADB string `json:"adb"`
 	// StartImage says that the app began with the start image of the platform, which makes its start faster.
 	StartImage bool `json:"start_image"`
+	// AppImage says that the app got its classes from the image that an earlier start of it left.
+	AppImage bool `json:"app_image"`
 	// OpenPorts are the servers of the app that others reach now.
 	OpenPorts []OpenPort `json:"open_ports"`
 }

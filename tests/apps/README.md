@@ -6,6 +6,7 @@ Each script uses one app from [F-Droid](https://f-droid.org) as a person would. 
 export BAREAPK_IMAGE=/path/to/image
 cargo xtask apps /path/to/apks                    # all scripts
 cargo xtask apps /path/to/apks vault --only-scripts   # apps with this in their name, nothing measured
+cargo xtask apps /path/to/apks --start '{"software_graphics":true}'   # OpenGL without the graphics card
 cargo xtask apps /path/to/apks vault --only-scripts --go-on   # all lines that fail, for the author of a script
 ```
 

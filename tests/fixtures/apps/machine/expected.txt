@@ -19,6 +19,7 @@ Machine: window
 Machine: window 1080x2400
 Machine: buffer 1080x2400 format 1 wide 1
 Machine: before ff2040c0 at 100,100
+Machine: window resized
 Machine: content rect
 Machine: window redraw
 Machine: focus

@@ -5,7 +5,7 @@ import java.util.List;
 /**
  * State of an app. The activity and the ABI can be null. {@code adb} is the address for {@code adb connect}, or null if the
  * app was started without a port for it. {@code startImage} says that the app began with the start image of the platform,
- * which makes its start faster.
+ * which makes its start faster. {@code appImage} says that it got its classes from the image that an earlier start of it left.
  *
  * @param openPorts the servers of the app that others reach now
  */
@@ -24,7 +24,8 @@ public record Info(
         int apiLevel,
         String adb,
         List<OpenPort> openPorts,
-        boolean startImage) {
+        boolean startImage,
+        boolean appImage) {
     static Info read(Object value) {
         return new Info(
                 Json.text(value, "package"),
@@ -41,6 +42,7 @@ public record Info(
                 Json.integer(value, "api_level"),
                 Json.text(value, "adb"),
                 Json.list(Json.field(value, "open_ports"), OpenPort::read),
-                Json.bool(value, "start_image"));
+                Json.bool(value, "start_image"),
+                Json.bool(value, "app_image"));
     }
 }

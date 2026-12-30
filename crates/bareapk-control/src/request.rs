@@ -403,6 +403,9 @@ pub struct SessionInfo {
     /// The session began with the start image of the platform, which makes its start faster.
     #[serde(default)]
     pub start_image: bool,
+    /// The app got its classes from the image that an earlier session of it left.
+    #[serde(default)]
+    pub app_image: bool,
     /// The servers of the app that others reach now.
     #[serde(default)]
     pub open_ports: Vec<OpenPort>,

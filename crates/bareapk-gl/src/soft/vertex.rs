@@ -10,6 +10,7 @@ use super::shader::{Machine, Shader};
 use crate::device::vertices::read;
 use crate::device::{self, Attribute, Buffer, Number, Source, Topology, Vertices, vertices::alone};
 use crate::glsl::link::{Captured, Linked, Source as Origin};
+use crate::glsl::tree::{Interpolation, Sampling};
 use crate::glsl::types::Scalar;
 
 /// Numbers in front of those for the next stage: the place and the size of a point.
@@ -21,6 +22,8 @@ pub struct Varying {
     /// The place in the outputs, and in the inputs of the next shader.
     pub at: u32,
     pub flat: bool,
+    /// Each sample of a pixel gets its own number.
+    pub each: bool,
 }
 
 /// All numbers that a program passes on.
@@ -29,9 +32,10 @@ pub fn varyings(linked: &Linked) -> Vec<Varying> {
     for s in &linked.varyings {
         for c in 0..s.count {
             let at = u32::from(s.location) * 4 + u32::from(s.component + c);
-            let flat = s.scalar != Scalar::Float || s.interpolation == crate::glsl::tree::Interpolation::Flat;
+            let flat = s.scalar != Scalar::Float || s.interpolation == Interpolation::Flat;
+            let each = s.sampling == Sampling::Sample;
             if out.iter().all(|v| v.at != at) {
-                out.push(Varying { at, flat });
+                out.push(Varying { at, flat, each });
             }
         }
     }
@@ -176,6 +180,7 @@ pub fn shade(
     numbers: &[u32],
     instance: u32,
 ) -> Vec<f32> {
+    shader.expect(numbers.len() as u64 / 4);
     let stride = HEAD + varyings.len();
     let mut out = vec![0.0f32; stride * numbers.len()];
     let to = Shared(out.as_mut_ptr());
@@ -186,7 +191,7 @@ pub fn shade(
         let to = unsafe { std::slice::from_raw_parts_mut(to.get().add(from * stride), mine.len() * stride) };
         shade_some(shader, bound, fed, varyings, mine, instance, to);
     };
-    pool.run(numbers.len().div_ceil(SHARE), &share);
+    pool.run(numbers.len().div_ceil(SHARE), numbers.len() / (4 * SHARE), &share);
     out
 }
 
@@ -213,9 +218,8 @@ fn shade_some(
     let stride = HEAD + varyings.len();
     let mut inputs = [[0; 4]; input::COUNT];
     let mut outputs = [[0; 4]; output::COUNT];
-    let mut memory: Vec<Lanes> = vec![[0; 4]; shader.memory()];
     let mut machine = Machine::default();
-    shader.prepare(&mut machine);
+    let mut memory: Vec<Lanes> = vec![[0; 4]; shader.prepare(&mut machine)];
     let frame = bound.frame(shader, inputs.as_ptr(), outputs.as_mut_ptr(), memory.as_mut_ptr());
     let inputs = &raw mut inputs;
     for (four, to) in numbers.chunks(4).zip(to.chunks_mut(4 * stride)) {
@@ -243,6 +247,7 @@ fn shade_some(
             }
         }
     }
+    shader.count(&machine);
 }
 
 /// Bytes that go to a buffer of the app when the draw is done.

@@ -51,7 +51,7 @@ public sealed record View
     public IReadOnlyList<View> Children { get; init; } = [];
 }
 
-/// <summary>State of an app. <c>Adb</c> is the address for <c>adb connect</c>, if the app was started with a port for it. <c>StartImage</c> says that the app began with the start image of the platform, which makes its start faster.</summary>
+/// <summary>State of an app. <c>Adb</c> is the address for <c>adb connect</c>, if the app was started with a port for it. <c>StartImage</c> says that the app began with the start image of the platform, which makes its start faster. <c>AppImage</c> says that it got its classes from the image that an earlier start of it left.</summary>
 public sealed record Info(
     string Package,
     string Label,
@@ -67,7 +67,8 @@ public sealed record Info(
     int ApiLevel,
     string? Adb,
     IReadOnlyList<OpenPort> OpenPorts,
-    bool StartImage);
+    bool StartImage,
+    bool AppImage);
 
 /// <summary>A server of an app. It has another port on the computer when a program had that of the app already.</summary>
 public sealed record OpenPort(int App, int Computer);
