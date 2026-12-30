@@ -303,7 +303,7 @@ fn a_debugger_stops_and_changes_a_program() {
         // The program goes on alone when the client leaves.
         c.ask(1, 6, Out::default());
     });
-    start.recv().unwrap();
+    env.blocking(|| start.recv().unwrap());
     // A new loader, so the class is another one, and its preparation tells the debugger.
     run_program(&env);
     env.blocking(|| client.join().unwrap());
@@ -443,7 +443,8 @@ fn a_trace_has_all_calls() {
     assert_eq!(text[..2], ["*version", "2"]);
     let thread = text.iter().find_map(|l| l.strip_suffix("\tmain")?.parse::<u16>().ok()).unwrap();
     let number = |name: &str| {
-        let line = text.iter().find(|l| l.contains(&format!("\tDebugged\t{name}\t"))).unwrap();
+        let line = text.iter().find(|l| l.contains(&format!("\tDebugged\t{name}\t")));
+        let line = line.unwrap_or_else(|| panic!("no {name} in {text:#?}"));
         u32::from_str_radix(line.split('\t').next().unwrap().trim_start_matches("0x"), 16).unwrap()
     };
     let (main, add) = (number("main"), number("add"));
