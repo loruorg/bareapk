@@ -53,7 +53,9 @@ pub use file::{DirEntry, OpenFile, Stat, StatFs};
 pub use fs::host::HostFolder;
 pub use fs::synthetic::{Content, Sink};
 pub use mem::{Area, Memory, window};
-pub use net::{Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received};
+pub use net::{
+    Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received, Traffic,
+};
 pub use net::{SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
@@ -116,7 +118,7 @@ impl Os {
             dev_fs: fs::synthetic::dev(),
             cwd: Mutex::default(),
             umask: AtomicU32::new(0o077),
-            memory: Memory::new(),
+            memory: Memory::new(config.uname.machine.starts_with("armv")),
             futexes: futex::Futexes::new(),
             fifos: pipe::Fifos::default(),
             watchers: inotify::Watchers::default(),
@@ -144,6 +146,11 @@ impl Os {
         Ok(os)
     }
 
+    /// True when the guest has addresses of 32 bits, see [`window`].
+    pub fn is_small(&self) -> bool {
+        self.uname.machine.starts_with("armv")
+    }
+
     pub fn memory(&self) -> &Memory {
         &self.memory
     }
@@ -160,6 +167,12 @@ impl Os {
     /// What `/proc/self/cmdline` shows.
     pub fn set_command_line(&self, arguments: Vec<String>) {
         *self.command_line.lock() = arguments;
+    }
+
+    /// The program that `/proc/self/exe` leads to, as a guest path.
+    pub fn set_program(&self, path: &str) {
+        let name = format!("{}/exe", self.identity.pid);
+        self.proc_fs.put(&name, fs::synthetic::Item::Link(path.to_owned()));
     }
 
     /// The bytes of `/proc/self/auxv`.

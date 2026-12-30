@@ -6,6 +6,7 @@
 mod changes;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_control::{Event, ExitReason};
 use bareapk_vm::{Env, Global, Ref, Thrown};
@@ -97,6 +98,8 @@ pub(crate) struct Stack {
     thread: Mutex<Option<Arc<Global>>>,
     /// `IActivityClientController`.
     controller: Mutex<Option<Arc<Global>>>,
+    /// Nobody sees the screen, so no activity is resumed.
+    unseen: AtomicBool,
 }
 
 /// Everything that a start needs beside the intent.
@@ -129,7 +132,13 @@ impl<'a> Item<'a> {
 
 impl Stack {
     pub fn new(session: Arc<Session>) -> Self {
-        Self { session, records: Mutex::default(), thread: Mutex::default(), controller: Mutex::default() }
+        Self {
+            session,
+            records: Mutex::default(),
+            thread: Mutex::default(),
+            controller: Mutex::default(),
+            unseen: AtomicBool::new(false),
+        }
     }
 
     pub fn set_thread(&self, env: &Env, thread: Ref) {
@@ -342,6 +351,12 @@ impl Stack {
             }
             (top, resumed)
         };
+        if self.unseen.load(Ordering::Relaxed) && top.is_some() {
+            return match resumed {
+                Some((resumed, finishing)) => self.pause(env, resumed, finishing),
+                None => self.stop_all(env),
+            };
+        }
         match (top, resumed) {
             (Some((top, _)), Some((resumed, false))) if top == resumed => Ok(()),
             (_, Some((resumed, finishing))) => self.pause(env, resumed, finishing),
@@ -541,6 +556,24 @@ impl Stack {
                 continue;
             }
             self.with(id, |r| r.state = State::Stopped);
+            let item = Item::new(env, "StopActivityItem")?;
+            self.send(env, id, &[], Some(item.object))?;
+        }
+        Ok(())
+    }
+
+    /// Somebody sees the screen or nobody does, as when another app comes in front of this one.
+    pub fn set_seen(&self, env: &Env, seen: bool) -> Result<(), Thrown> {
+        if self.unseen.swap(!seen, Ordering::Relaxed) == seen { self.settle(env) } else { Ok(()) }
+    }
+
+    fn stop_all(&self, env: &Env) -> Result<(), Thrown> {
+        let paused: Vec<u64> = {
+            let mut records = self.records.lock();
+            let paused = records.list.iter_mut().filter(|r| r.state == State::Paused && !r.finishing);
+            paused.map(|r| (r.state = State::Stopped, r.id).1).collect()
+        };
+        for id in paused {
             let item = Item::new(env, "StopActivityItem")?;
             self.send(env, id, &[], Some(item.object))?;
         }

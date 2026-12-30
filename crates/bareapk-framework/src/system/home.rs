@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 use super::ui;
 use crate::callback::callback;
 use crate::java;
+use crate::services::input_method::keyboards;
 use crate::services::notification;
 use crate::services::tiles::{self, Face};
 use crate::services::widgets::{self, widgets};
@@ -30,6 +31,8 @@ struct Page {
     host: Option<Global>,
     /// The part of the screen that is made again after each change.
     content: Global,
+    /// A text field to try a keyboard, when the app has one. It stays when the content is made again.
+    trial: Option<Global>,
 }
 
 #[derive(Default)]
@@ -55,7 +58,9 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     } else {
         None
     };
-    let page = Arc::new(Page { activity: env.global(activity), host, content: env.global(content) });
+    let trial = if keyboards(env).all().next().is_some() { Some(trial(env, activity)?) } else { None };
+    let page = Page { activity: env.global(activity), host, content: env.global(content), trial };
+    let page = Arc::new(page);
     *env.vm().extension::<Open>().0.lock() = Some(page);
     ui::show(env, activity, scroll)
 }
@@ -92,6 +97,18 @@ pub(super) fn result(env: &Env, _activity: Ref, request: i32, code: i32) -> Resu
         env.call::<()>(host.get(env), "deleteAppWidgetId", "(I)V", (id,))?;
     }
     Ok(())
+}
+
+fn trial(env: &Env, activity: Ref) -> Result<Global, Thrown> {
+    let field = env.new_object("android/widget/EditText", "(Landroid/content/Context;)V", (activity,))?;
+    let hint = env.new_string("Try the keyboard here")?;
+    env.call::<()>(field, "setHint", "(Ljava/lang/CharSequence;)V", (hint,))?;
+    // As wide as the screen, and as high as its text.
+    let place = env.new_object("android/widget/LinearLayout$LayoutParams", "(II)V", (-1, -2))?;
+    let side = ui::dp(env, activity, 12)?;
+    env.call::<()>(place, "setMargins", "(IIII)V", (side, 0, side, 0))?;
+    env.call::<()>(field, "setLayoutParams", "(Landroid/view/ViewGroup$LayoutParams;)V", (place,))?;
+    Ok(env.global(field))
 }
 
 fn refresh(env: &Env) -> Result<(), Thrown> {
@@ -161,7 +178,31 @@ impl Page {
         self.notifications(env)?;
         self.widgets(env)?;
         self.tiles(env)?;
+        self.keyboards(env)?;
         self.services(env)
+    }
+
+    /// The keyboards of the app. One of them can be in use.
+    fn keyboards(&self, env: &Env) -> Result<(), Thrown> {
+        let Some(trial) = &self.trial else { return Ok(()) };
+        let own = keyboards(env);
+        let chosen = own.chosen(env);
+        self.heading(env, "Keyboards")?;
+        for component in own.all() {
+            let label = component.attributes.text(bareapk_apk::manifest::attr::LABEL);
+            let label = label.unwrap_or_else(|| session(env).app.label.clone());
+            let class = component.name.clone();
+            let on = chosen.as_deref() == Some(component.name.as_str());
+            self.switch(env, &label, on, move |env, on| {
+                keyboards(env).choose(env, on.then_some(class.as_str()))?;
+                refresh(env)
+            })?;
+            if let Some(settings) = own.settings(env, &component.name)? {
+                let row = self.row(env)?;
+                self.button(env, row, "Settings", Box::new(move |env| open_part(env, &settings)))?;
+            }
+        }
+        self.add(env, trial.get(env))
     }
 
     /// The icon of the app. It opens the app.

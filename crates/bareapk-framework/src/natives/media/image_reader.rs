@@ -9,6 +9,7 @@ use super::events::Listener;
 use super::format::buffer_over;
 use super::images::{Image, Images, Without};
 use crate::natives::graphics::hardware_buffer::BufferPeer;
+use crate::natives::view::surface::new_target;
 use crate::raw::nothing;
 
 const CLASS: &str = "android/media/ImageReader";
@@ -153,7 +154,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeInit", "(Ljava/lang/Object;IIIJII)V", set_up)
         .method("nativeClose", "()V", close)
         .method("nativeGetSurface", "()Landroid/view/Surface;", |env: &Env, this: Ref| {
-            let target = Peer::new(env, reader(env, this)?.target.clone());
+            let target = new_target(env, &reader(env, this)?.target.layer);
             env.new_object("android/view/Surface", "(J)V", (target.raw(),))
         })
         .method("nativeImageSetup", "(Landroid/media/Image;)I", next)
