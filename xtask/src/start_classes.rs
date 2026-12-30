@@ -82,7 +82,7 @@ fn record(root: &Path, apks: &[PathBuf], jobs: usize) -> Result<Vec<String>> {
                     let _ = std::fs::remove_file(&file);
                     let mut command = Command::new(&program);
                     command.envs([("TMPDIR", &out), ("TMP", &out), ("TEMP", &out)]);
-                    command.args(["--seconds", SECONDS, "--image"]).arg(&image);
+                    command.args(["--offline", "--seconds", SECONDS, "--image"]).arg(&image);
                     let done = command.arg("--classes").arg(&file).arg(apk).output();
                     match done.and_then(|_| std::fs::read_to_string(&file)) {
                         Ok(list) => {
