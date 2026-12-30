@@ -247,7 +247,8 @@ impl Core {
             (state.key.clone(), !state.objects.is_empty())
         };
         // A call can begin while the script is on its way. The rule for the whole script must stay its first statement.
-        let has_rule = ["'use strict'", "\"use strict\""].iter().any(|r| script.text.trim_start().starts_with(r));
+        let has_rule =
+            ["'use strict'", "\"use strict\""].iter().any(|r| script.text.trim_start().starts_with(r));
         let guard = if has_objects && !has_rule {
             format!("if(globalThis.{key}?.isAsking)throw'{key}';")
         } else {
@@ -257,7 +258,8 @@ impl Core {
         let params = json!({ "expression": text, "returnByValue": true, "userGesture": true });
         let me = self.me.clone();
         place.ask("Runtime.evaluate", params, move |outcome| {
-            let is_early = outcome.as_ref().is_ok_and(|o| o["exceptionDetails"]["exception"]["value"] == *key);
+            let is_early =
+                outcome.as_ref().is_ok_and(|o| o["exceptionDetails"]["exception"]["value"] == *key);
             if is_early && let Some(me) = me.upgrade() {
                 me.state.lock().inputs.put_back(script);
                 return me.go_on();
@@ -402,8 +404,8 @@ mod tests {
 
     #[test]
     fn a_page_that_stands_still_gets_only_the_last_move() {
-        let mut inputs = Inputs::default();
-        let mut calls = Calls { is_paused: true, ..Calls::default() };
+        let (mut inputs, mut calls) = (Inputs::default(), Calls::default());
+        calls.is_paused = true;
         for (action, x) in [(TouchAction::Down, 2.0), (TouchAction::Move, 4.0), (TouchAction::Move, 6.0)] {
             add(&mut inputs, touch(action, x));
         }

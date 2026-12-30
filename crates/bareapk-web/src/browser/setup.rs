@@ -109,8 +109,7 @@ impl Core {
             let objects: Vec<_> = state.objects.iter().map(|(n, (id, m))| json!([n, id, m])).collect();
             let listeners: Vec<_> = state.listeners.iter().map(|(n, (id, r))| json!([id, n, r])).collect();
             let has_objects = !objects.is_empty();
-            let config =
-                json!({ "key": state.key, "objects": objects, "listeners": listeners, "asks": true,
+            let config = json!({ "key": state.key, "objects": objects, "listeners": listeners, "asks": true,
                     "calls": calls::ADDRESS });
             let mut new = vec![
                 json!({ "source": AGENT, "worldName": WORLD, "runImmediately": true }),

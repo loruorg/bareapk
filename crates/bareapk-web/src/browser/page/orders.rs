@@ -52,7 +52,9 @@ impl Page for Core {
                 me.run_script(place, decode_percent(&url[11..]), None);
             }
             Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }),
-            Load::Post { url, body } => me.navigate(place, &url, Own::Post { body: Arc::new(body), entry: None }),
+            Load::Post { url, body } => {
+                me.navigate(place, &url, Own::Post { body: Arc::new(body), entry: None })
+            }
             Load::Data { body, mime, base, history } => {
                 let shown = history.unwrap_or_else(|| "about:blank".into());
                 me.load_data(place, Document { body: Arc::new(body), mime, shown }, base);

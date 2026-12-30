@@ -20,6 +20,7 @@ mod proxy;
 mod requests;
 mod service;
 mod setup;
+mod snap;
 mod values;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -116,6 +117,8 @@ pub(crate) struct Link {
     pub decoder: frames::Decoder,
     child: Mutex<std::process::Child>,
     pub version: OnceLock<String>,
+    /// The folder of a browser in a snap.
+    snap: Option<PathBuf>,
     host: Weak<Host>,
 }
 
@@ -141,7 +144,7 @@ impl Host {
     /// The browser that this host uses, if the computer has one.
     pub fn program(&self) -> Option<&Program> {
         let find = || match self.options.lock().program.clone() {
-            Some(path) => path.is_file().then_some(Program { path, version: None }),
+            Some(path) => path.is_file().then(|| Program::at(path)),
             None => find(),
         };
         let find = || {
@@ -385,6 +388,12 @@ impl Host {
         // The browser and its font library have a working folder of their own.
         options.folder = std::path::absolute(&options.folder)
             .map_err(|e| format!("cannot use the folder {}: {e}", options.folder.display()))?;
+        if let Some(name) = &program.snap {
+            options.folder = snap::folder(name, &options.folder)
+                .map_err(|e| format!("cannot make a folder in the snap {name}: {e}"))?;
+            // It has a list of its own.
+            options.fonts = None;
+        }
         if self.forgets.swap(false, Ordering::AcqRel) {
             for name in ["Local Storage", "Session Storage", "IndexedDB", "Service Worker", "databases"] {
                 // Most of them do not exist.
@@ -424,6 +433,7 @@ impl Host {
                 decoder: frames::Decoder::default(),
                 child: Mutex::new(started.child),
                 version: OnceLock::new(),
+                snap: program.snap.is_some().then(|| options.folder.clone()),
                 host: self.me.clone(),
             }
         });
@@ -568,6 +578,12 @@ fn font_list(fonts: &std::path::Path, folder: &std::path::Path) -> Option<PathBu
 }
 
 impl Link {
+    /// The place where the browser can read a file.
+    pub fn readable(&self, file: PathBuf) -> PathBuf {
+        let copy = self.snap.as_deref().and_then(|folder| snap::copy_for(folder, &file).ok());
+        copy.unwrap_or(file)
+    }
+
     /// Waits for the end of the process, in a thread of its own if that takes time.
     fn reap(&self) {
         let mut child = self.child.lock();

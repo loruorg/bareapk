@@ -61,8 +61,8 @@ impl Core {
                 is_folder: find("webkitdirectory").is_some(),
                 reply: Box::new(move |files: Option<Vec<std::path::PathBuf>>| {
                     if let Some(files) = files {
-                        let files: Vec<String> =
-                            files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+                        let files: Vec<_> = files.into_iter().map(|file| next.link.readable(file)).collect();
+                        let files: Vec<_> = files.iter().map(|f| f.to_string_lossy()).collect();
                         next.send(
                             "DOM.setFileInputFiles",
                             json!({ "files": files, "backendNodeId": element }),

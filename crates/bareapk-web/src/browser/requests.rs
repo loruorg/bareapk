@@ -1,5 +1,7 @@
 //! A page in the browser: each document and each part of one that it asks for, and why it did not get it.
 
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use serde::Deserialize;
