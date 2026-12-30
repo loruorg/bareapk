@@ -197,12 +197,12 @@ impl Controller {
     }
 
     /// Back on the first screen puts the app behind the others. Without a window there is nothing behind it to come back
-    /// from, so the app ends.
+    /// from, so the stack decides.
     fn back(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
         if self.to_background(env, token, false) {
             return Ok(());
         }
-        self.stack.finish(env, token, 0, Ref::NULL).map(|_| ())
+        self.stack.back(env, token)
     }
 
     /// False when the app has to stay where it is.

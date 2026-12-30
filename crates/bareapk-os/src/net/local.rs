@@ -175,22 +175,25 @@ impl Endpoint {
         Ok(true)
     }
 
-    pub fn accept(&self, os: &Os, wait: Wait) -> Result<Arc<Endpoint>> {
-        let attempt = || {
-            let mut s = self.state.lock();
-            if s.read_shut {
-                return Attempt::Done(Err(Errno::EINVAL));
-            }
-            match &mut s.backlog {
-                None => Attempt::Done(Err(Errno::EINVAL)),
-                Some((_, waiting)) => {
-                    waiting.pop_front().map_or(Attempt::Again(None), |e| Attempt::Done(Ok(e)))
-                }
-            }
+    /// Takes a connection that waits.
+    pub fn try_accept(&self) -> Attempt<Arc<Endpoint>> {
+        let mut s = self.state.lock();
+        if s.read_shut {
+            return Attempt::Done(Err(Errno::EINVAL));
+        }
+        let new = match &mut s.backlog {
+            None => return Attempt::Done(Err(Errno::EINVAL)),
+            Some((_, waiting)) => waiting.pop_front(),
         };
-        let new = run(os, &self.queue, wait, attempt)?;
+        drop(s);
+        let Some(new) = new else { return Attempt::Again(None) };
+        // There is room for another one.
         self.queue.notify();
-        Ok(new)
+        Attempt::Done(Ok(new))
+    }
+
+    pub fn accept(&self, os: &Os, wait: Wait) -> Result<Arc<Endpoint>> {
+        run(os, &self.queue, wait, || self.try_accept())
     }
 
     /// Sends to the connected end.

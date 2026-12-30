@@ -1,7 +1,9 @@
 //! Sockets. Unix sockets and the loopback network live in the session, so two sessions never meet on a port. Other TCP and
-//! UDP traffic uses sockets of the host, as far as the [`NetworkPolicy`] allows it.
+//! UDP traffic uses sockets of the host, as far as the [`NetworkPolicy`] allows it. With the network of the host, a server
+//! that listens on more than the loopback address is open to other computers too.
 
 mod address;
+mod door;
 mod host;
 mod inet;
 mod interfaces;

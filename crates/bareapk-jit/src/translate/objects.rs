@@ -40,7 +40,7 @@ impl Translator<'_> {
             }
             0x52..=0x5f => {
                 let write = i.code >= 0x59;
-                let Some(place) = self.scope.body.source.field(i.index, false, write) else {
+                let Some(place) = self.names.field(&self.scope.body.source, i.index, false, write) else {
                     return Err(Refused::Damaged);
                 };
                 let field = self.field(site, place.offset, place.letter);

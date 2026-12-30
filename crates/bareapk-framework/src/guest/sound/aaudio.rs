@@ -216,6 +216,19 @@ impl Stream {
         }
     }
 
+    /// Ends the sound, and the thread that calls the app.
+    pub fn close(&self) {
+        self.state.lock().now = state::CLOSING;
+        match &self.end {
+            End::Out(track) => {
+                track.pause();
+                track.flush();
+            }
+            End::In(microphone) => microphone.stop(),
+        }
+        self.busy.close();
+    }
+
     /// Asks the app for sound, or gives it some, as long as the stream runs.
     fn turn(&self, t: &mut Thread, name: u64, run: u64, (function, word): (u64, u64)) {
         let frames = match self.values.get(Key::Turn) {
@@ -447,14 +460,7 @@ fn flush(_: &Guest, stream: &Arc<Stream>, _: &mut Thread) -> i64 {
 
 /// Ends the sound. The rest of the functions still know the stream until it is closed.
 fn release(_: &Guest, stream: &Arc<Stream>, _: &mut Thread) -> i64 {
-    stream.state.lock().now = state::CLOSING;
-    match &stream.end {
-        End::Out(track) => {
-            track.pause();
-            track.flush();
-        }
-        End::In(microphone) => microphone.stop(),
-    }
+    stream.close();
     stream.busy.end();
     OK.into()
 }

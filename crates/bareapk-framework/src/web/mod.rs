@@ -19,6 +19,7 @@ mod selecting;
 mod settings;
 mod stores;
 mod support;
+mod trust;
 mod view;
 mod worker;
 
@@ -97,6 +98,7 @@ impl Web {
             proxy,
             is_offline,
             fonts: Some(session.options.image.join("fonts")),
+            authorities: trust::authorities(env, &session.options.image),
             program: None,
             folder: folder.join("browser"),
         };

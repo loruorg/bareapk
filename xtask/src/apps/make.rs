@@ -1,4 +1,14 @@
-//! Files that a script asks for by a description: sounds and pictures.
+//! Files that a script asks for by a description: sounds, pictures and films.
+
+use std::collections::VecDeque;
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bareapk_media::codec::encode::sound_encoder;
+use bareapk_media::codec::film::{Film, PictureEncoder};
+use bareapk_media::codec::{BadMedia, Codec};
+use bareapk_media::container::write::{Mp4, Output, Sink};
+use bareapk_media::container::{Pictures, Sound, Track};
 
 /// Samples per second.
 const RATE: u32 = 44_100;
@@ -43,6 +53,81 @@ pub fn image(width: u32, height: u32) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The bytes of a file, which the writer gives back only through this.
+#[derive(Clone, Default)]
+struct Bytes(Arc<Mutex<Vec<u8>>>);
+
+impl Sink for Bytes {
+    fn write_at(&mut self, at: u64, data: &[u8]) -> io::Result<()> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let end = at as usize + data.len();
+        if all.len() < end {
+            all.resize(end, 0);
+        }
+        all[at as usize..end].copy_from_slice(data);
+        Ok(())
+    }
+}
+
+/// Pictures in a second of a film.
+const FILM_RATE: u32 = 25;
+
+/// An MP4 file with a tone. A bright bar goes from the left to the right in each second.
+pub fn film(width: u32, height: u32, millis: u32) -> Result<Vec<u8>, String> {
+    film_file(width as usize, height as usize, millis).map_err(|e| format!("the film: {e}"))
+}
+
+fn film_file(width: usize, height: usize, millis: u32) -> Result<Vec<u8>, BadMedia> {
+    let film = Film { width, height, bits: 1_000_000, rate: FILM_RATE as f32, key_every: 1.0 };
+    let mut pictures = PictureEncoder::new(Codec::H264, film)?;
+    let mut sound = sound_encoder(Codec::Aac, RATE, 1, 96_000)?;
+    let bytes = Bytes::default();
+    let mut file = Mp4::new(bytes.clone())?;
+    let track = |codec: Codec, config| Track {
+        codec: Some(codec),
+        mime: codec.mime().into(),
+        config,
+        ..Track::default()
+    };
+    file.add(Track {
+        picture: Some(Pictures { width, height, ..Pictures::default() }),
+        ..track(Codec::H264, pictures.config())
+    })?;
+    file.add(Track {
+        sound: Some(Sound { rate: RATE, channels: 1, ..Sound::default() }),
+        ..track(Codec::Aac, sound.config())
+    })?;
+    let step = std::f64::consts::TAU * 440.0 / f64::from(RATE);
+    let count = u64::from(RATE) * u64::from(millis) / 1000;
+    let samples: Vec<f32> = (0..count).map(|n| (n as f64 * step).sin() as f32 / 4.0).collect();
+    let (mut coded, mut heard) = (VecDeque::new(), 0u64);
+    sound.encode(&samples, &mut coded)?;
+    sound.finish(&mut coded)?;
+    for n in 0..FILM_RATE * millis / 1000 {
+        let time = i64::from(n) * 1_000_000 / i64::from(FILM_RATE);
+        let place = (n % FILM_RATE) as usize * width / FILM_RATE as usize;
+        let bar = place..place + width / FILM_RATE as usize + 1;
+        let row: Vec<u8> = (0..width).map(|x| if bar.contains(&x) { 235 } else { 90 }).collect();
+        // The colour changes with each second.
+        let colour = [90, 160, 200][(n / FILM_RATE) as usize % 3];
+        let picture = [row.repeat(height), vec![colour; width * height / 4], vec![100; width * height / 4]];
+        let drawn = pictures.encode(&picture.concat())?;
+        file.write(0, &drawn.data, time, drawn.key)?;
+        // The sound of a time stands near its pictures.
+        while let Some(packet) = coded.front() {
+            let at = (heard * 1_000_000 / u64::from(RATE)) as i64;
+            if at > time {
+                break;
+            }
+            file.write(1, &packet.data, at, true)?;
+            heard += packet.frames as u64;
+            coded.pop_front();
+        }
+    }
+    Box::new(file).finish()?;
+    Ok(std::mem::take(&mut *bytes.0.lock().unwrap_or_else(PoisonError::into_inner)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,5 +139,8 @@ mod tests {
         // A quarter of a wave has 25 samples.
         assert_eq!(i16::from_le_bytes([sound[44 + 50], sound[44 + 51]]), 8000);
         assert_eq!(&image(4, 3).unwrap()[1..4], b"PNG");
+        let film = bareapk_media::container::open(Arc::new(film(160, 96, 2000).unwrap())).unwrap();
+        assert_eq!((film.mime(), film.tracks().len()), ("video/mp4", 2));
+        assert!(film.tracks()[0].duration.is_some_and(|d| d.abs_diff(2_000_000) < 50_000));
     }
 }
