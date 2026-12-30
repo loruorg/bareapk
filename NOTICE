@@ -30,8 +30,8 @@ rules and numbers, but no code:
 
 - crates/bareapk-framework/src/guest/sound and guest/media: what the functions of AAudio, OpenSL ES and the media library
   of the NDK answer.
-- crates/bareapk-framework/src/natives/media/effect.rs: the presets of the equalizer and of the reverb, from
-  media/libeffects/lvm.
+- crates/bareapk-framework/src/natives/media/effect.rs: the bands and the presets of the equalizer, and the presets
+  of the reverb, from media/libeffects/lvm.
 
 From frameworks/minikin, android-14.0.0_r1 (Copyright 2013-2023 The Android Open Source Project):
 
