@@ -40,6 +40,8 @@ fn element(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
     let mut out = vec![kind];
     match u16::try_from(content.len()).unwrap_or(u16::MAX) {
         short @ ..0x80 => out.push(short as u8),
+        // DER takes the shortest form.
+        middle @ ..0x100 => out.extend([0x81, middle as u8]),
         long => {
             out.push(0x82);
             out.extend(long.to_be_bytes());
