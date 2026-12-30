@@ -4,9 +4,12 @@
 //! uniforms and with a place that stays unknown. What comes out is a list of distances and weights, and a loop over rows
 //! of the picture does the rest. Everything else gives no list, and then the program runs for each pixel.
 
+use std::sync::Arc;
+
 use super::vm::{BANK, Bin, Code, Insn, Slot, Un, binary_one, unary_one};
-use crate::raster::lanes::Lanes;
-use crate::shader::Filter;
+use crate::raster::lanes::{Lanes, N, Quad};
+use crate::shader::gradient::PreparedGradient;
+use crate::shader::{Coords, Filter};
 
 mod pairs;
 mod sum;
@@ -53,11 +56,13 @@ enum Value {
 use Value::{Number, Sum, Unknown};
 
 /// What a child gives when the answer does not need a run.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum ChildValue {
     /// The program can ask for a place in a picture. The numbers lead from there to the pixels of the bitmap.
     Picture(f32, f32, Filter),
     Color([f32; 4]),
+    /// One colour for each row, such as a mask that lets a blur grow from top to bottom.
+    Rows(Arc<PreparedGradient>),
     Other,
 }
 
@@ -178,6 +183,22 @@ impl Trace<'_> {
         Number(binary_one(op, a, b))
     }
 
+    /// A channel of a child that has one colour for each row. The answer is right only for the row of the point.
+    fn of_row(&mut self, child: &PreparedGradient, y: &Value, channel: usize) -> Value {
+        let y = match y {
+            Number(y) => *y,
+            Value::Place(p) if p.axis == 1 => {
+                let (at, range) = (self.point[1], &mut self.range[1]);
+                *range = (range.0.max(at - 0.5), range.1.min(at + 0.5));
+                (p.slope * at + p.add).max(p.low).min(p.high)
+            }
+            _ => return Unknown,
+        };
+        let mut color = Quad::default();
+        child.eval(&Coords { x: Lanes([0.0; N]), y: Lanes([y; N]) }, 1, &mut color);
+        Number(color.get(0)[channel])
+    }
+
     fn write(&mut self, to: Slot, v: Value) {
         self.regs[to as usize] = v;
     }
@@ -242,6 +263,7 @@ impl Trace<'_> {
                     for channel in 0..4u8 {
                         let v = match (children.get(index as usize)?, &place) {
                             (ChildValue::Color(c), _) => Number(c[channel as usize]),
+                            (ChildValue::Rows(g), [_, y]) => self.of_row(g, y, channel as usize),
                             (ChildValue::Picture(..), [Value::Place(x), Value::Place(y)])
                                 if (x.axis, y.axis, x.slope, y.slope) == (0, 1, 1.0, 1.0) =>
                             {
@@ -282,8 +304,8 @@ struct TapRow {
     /// Distance of the first weight.
     x: i32,
     /// Its weights in the list.
-    first: usize,
-    count: usize,
+    first: u32,
+    count: u32,
 }
 
 /// Finds the list for the pixel at a point of the program's space.
@@ -318,7 +340,9 @@ pub(super) fn find(code: &Code, bank: &[Lanes], point: [f32; 2], children: &[Chi
     if !same {
         return None;
     }
-    let ChildValue::Picture(dx, dy, filter) = *children.get(first.child as usize)? else { return None };
+    let ChildValue::Picture(dx, dy, filter) = children.get(first.child as usize)?.clone() else {
+        return None;
+    };
     let away = [dx, dy];
     // The limits are the same for all samples, but for their distances.
     let mut limits = [(i32::MIN, i32::MAX); 2];
@@ -369,11 +393,11 @@ pub(super) fn find(code: &Code, bank: &[Lanes], point: [f32; 2], children: &[Chi
     let (mut rows, mut weights): (Vec<TapRow>, Vec<f32>) = Default::default();
     for ((y, x), w) in taps {
         match rows.last_mut() {
-            Some(r) if r.y == y && (x - r.x) as usize <= r.count + 8 => {
-                r.count = (x - r.x) as usize + 1;
-                weights.resize(r.first + r.count - 1, 0.0);
+            Some(r) if r.y == y && (x - r.x) as u32 <= r.count + 8 => {
+                r.count = (x - r.x) as u32 + 1;
+                weights.resize((r.first + r.count) as usize - 1, 0.0);
             }
-            _ => rows.push(TapRow { y, x, first: weights.len(), count: 1 }),
+            _ => rows.push(TapRow { y, x, first: weights.len() as u32, count: 1 }),
         }
         weights.push(w);
     }

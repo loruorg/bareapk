@@ -325,6 +325,31 @@ fn a_blur_that_changes_from_pixel_to_pixel_stays_a_program() {
 }
 
 #[test]
+fn a_blur_that_grows_from_row_to_row_has_a_list_for_each() {
+    use crate::shader::TileMode;
+    use crate::shader::gradient::{Gradient, GradientKind};
+    let kind = GradientKind::Linear { from: crate::geom::pt(0.0, 15.0), to: crate::geom::pt(0.0, 50.0) };
+    let colors = [Color::TRANSPARENT, Color::BLACK];
+    let g = Arc::new(Gradient::new(kind, &colors, &[], ColorSpace::SRGB, TileMode::Clamp).unwrap());
+    for way in [[1.0, 0.0], [0.0, 1.0]] {
+        let e = blur(25.0, way, (0.0, 0.0), Shader::Gradient(g.clone(), Matrix::IDENTITY));
+        let (worst, blocks) = compare(&e, &Matrix::translate(2.0, 1.0));
+        assert!(worst < 1e-3, "{way:?}: {worst}");
+        assert!(blocks > 100, "{way:?}: {blocks}");
+        let fast = e.prepare(&Matrix::IDENTITY, &ColorSpace::SRGB, Color::BLACK).unwrap();
+        assert!(fast.bytes(0, 30, &mut [[0; 4]; 90]), "{way:?}");
+    }
+}
+
+#[test]
+fn the_same_text_gives_the_same_program() {
+    let text = "half4 main(float2 p) { return half4(0.123, p.x, 0, 1); }";
+    let first = Program::shared(text, Kind::Shader).unwrap();
+    assert!(Arc::ptr_eq(&first, &Program::shared(text, Kind::Shader).unwrap()));
+    assert!(Program::shared("half4 main(float2 p) { return q; }", Kind::Shader).is_err());
+}
+
+#[test]
 fn a_program_that_reads_its_own_pixel_is_known() {
     let in_place = |body: &str| {
         let text = format!("uniform shader content; uniform float k; half4 main(float2 p) {{ {body} }}");

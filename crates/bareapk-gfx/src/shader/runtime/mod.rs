@@ -32,8 +32,8 @@ pub use compile::Kind;
 use machine::Warm;
 pub(crate) use mesh::PreparedPixels;
 pub use mesh::{Attribute, AttributeKind, MeshProgram, ProgramMesh};
+use parking_lot::Mutex;
 use samples::Known;
-pub(crate) use samples::clear_caches;
 
 /// Frees the buffers of the calling thread.
 pub(crate) fn forget_buffers() {
@@ -89,6 +89,21 @@ pub enum ChildKind {
     Blender,
 }
 
+struct SharedProgram {
+    text: Box<str>,
+    kind: Kind,
+    program: Arc<Program>,
+}
+
+/// The last programs, the newest first.
+static SHARED: Mutex<Vec<SharedProgram>> = Mutex::new(Vec::new());
+
+/// Frees what is known of programs. Those that the app still has stay.
+pub(crate) fn clear_caches() {
+    SHARED.lock().clear();
+    samples::clear_caches();
+}
+
 /// Compiled code.
 #[derive(Debug)]
 pub struct Program {
@@ -138,6 +153,24 @@ impl Program {
     /// The fastest code that is ready. The program runs for one more block of pixels.
     pub(crate) fn steps(&self) -> &vm::Code {
         self.warm.code(&self.code, self.bank.len())
+    }
+
+    /// The program for a text. Apps make the same one again and again, and what is known of it, such as its machine code, then
+    /// stays.
+    pub fn shared(text: &str, kind: Kind) -> Result<Arc<Program>, CompileError> {
+        /// Texts that are kept.
+        const MOST: usize = 16;
+        let mut all = SHARED.lock();
+        if let Some(at) = all.iter().position(|p| p.kind == kind && *p.text == *text) {
+            all[..=at].rotate_right(1);
+            return Ok(all[0].program.clone());
+        }
+        drop(all);
+        let program = Arc::new(Program::compile(text, kind)?);
+        let mut all = SHARED.lock();
+        all.truncate(MOST - 1);
+        all.insert(0, SharedProgram { text: text.into(), kind, program: program.clone() });
+        Ok(program)
     }
 
     /// Whether the program reads a child only at the place that it gives a colour for.

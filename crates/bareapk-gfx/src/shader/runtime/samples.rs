@@ -1,6 +1,7 @@
 //! The fast way for programs that only add up samples of a picture: finds their lists, keeps them from frame to frame, and
 //! uses them.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
@@ -10,14 +11,15 @@ use parking_lot::Mutex;
 use super::taps::{self, ChildValue, Taps};
 use super::{ChildKind, Coords, PreparedChild, PreparedEffect, Program};
 use crate::raster::blit::Px;
-use crate::raster::lanes::{Lanes, Quad};
+use crate::raster::format;
+use crate::raster::lanes::{Lanes, N, Quad};
 use crate::shader::Prepared;
 use crate::shader::image::PreparedImage;
 
 /// Lists for one program. Each pixel near a border can need its own.
 const MOST_LISTS: usize = 256;
 /// Programs whose lists are kept.
-const MOST_KNOWN: usize = 6;
+const MOST_KNOWN: usize = 12;
 
 static KNOWN: Mutex<Vec<Arc<Known>>> = Mutex::new(Vec::new());
 
@@ -38,6 +40,8 @@ pub(super) struct Known {
     /// Places without a list.
     failed: AtomicU32,
     search: Mutex<()>,
+    /// The lists of single rows, when a child has another colour in each of them. None for a row that has none.
+    rows: Option<Mutex<HashMap<i32, Option<Arc<Taps>>>>>,
 }
 
 impl Known {
@@ -53,14 +57,16 @@ impl Known {
             all[..=at].rotate_right(1);
             return all[0].clone();
         }
+        let in_rows = children.iter().any(|c| matches!(c, ChildValue::Rows(_)));
         let new = Arc::new(Known {
             program: program.clone(),
             numbers: bank.iter().map(|l| l.0[0]).collect(),
             children,
-            lists: (0..MOST_LISTS).map(|_| OnceLock::new()).collect(),
+            lists: (0..if in_rows { 0 } else { MOST_LISTS }).map(|_| OnceLock::new()).collect(),
             last: AtomicUsize::new(0),
             failed: AtomicU32::new(0),
             search: Mutex::new(()),
+            rows: in_rows.then(Mutex::default),
         });
         all.truncate(MOST_KNOWN - 1);
         all.insert(0, new.clone());
@@ -102,11 +108,39 @@ impl Known {
     }
 }
 
+impl Known {
+    /// The list for a row, made for the pixel at `x`. Pixels near both ends of the row can need another one.
+    fn of_row(
+        &self,
+        rows: &Mutex<HashMap<i32, Option<Arc<Taps>>>>,
+        (x, y): (i32, i32),
+        bank: &[Lanes],
+    ) -> Option<Arc<Taps>> {
+        /// More rows than a screen has.
+        const MOST: usize = 8192;
+        if let Some(known) = rows.lock().get(&y) {
+            return known.clone();
+        }
+        // Without the lock, so that other threads can make their rows meanwhile.
+        let place = [x as f32 + 0.5, y as f32 + 0.5];
+        let made = taps::find(&self.program.code, bank, place, &self.children).map(Arc::new);
+        let mut rows = rows.lock();
+        if rows.len() >= MOST {
+            rows.clear();
+        }
+        rows.insert(y, made.clone());
+        made
+    }
+}
+
 /// What a program can find out about a child without a run.
 fn value(child: &PreparedChild, kind: ChildKind) -> ChildValue {
     match child {
         PreparedChild::Shader(Prepared::Image(image)) if image.constant().is_none() => {
             image.moved().map_or(ChildValue::Other, |(dx, dy, filter)| ChildValue::Picture(dx, dy, filter))
+        }
+        PreparedChild::Shader(Prepared::Gradient(g)) if g.constant().is_none() && g.is_in_rows() => {
+            ChildValue::Rows(Arc::new((**g).clone()))
         }
         PreparedChild::Shader(s) => s.constant().map_or(ChildValue::Other, ChildValue::Color),
         PreparedChild::Empty => ChildValue::Color([0.0; 4]),
@@ -140,6 +174,23 @@ impl PreparedEffect {
         let whole = (dx - dx.round()).abs() < NEAR && (dy - dy.round()).abs() < NEAR;
         let Some(known) = self.known.as_ref().filter(|_| whole) else { return false };
         let (x, y) = (x + dx.round() as i32, y + dy.round() as i32);
+        if let Some(rows) = &known.rows {
+            let middle = x + (out.len() / 2) as i32;
+            let Some(taps) = known.of_row(rows, (middle, y), &self.bank) else { return false };
+            let Some(image) = self.picture(&taps) else { return false };
+            let from = taps.before(x as f32 + 0.5, out.len());
+            let (first, out) = out.split_at_mut(from);
+            let start = x + from as i32;
+            let inside = !out.is_empty() && taps.covers(start as f32 + 0.5, y as f32 + 0.5);
+            let count = if inside { taps.length(start as f32 + 0.5, out.len()) } else { 0 };
+            let (part, last) = out.split_at_mut(count);
+            if !part.is_empty() && !taps.bytes(image, start, y, part) {
+                return false;
+            }
+            self.run_row(x, y, first);
+            self.run_row(start + count as i32, y, last);
+            return true;
+        }
         let mut from = 0;
         while from < out.len() {
             let x = x + from as i32;
@@ -153,12 +204,35 @@ impl PreparedEffect {
         true
     }
 
+    /// Runs the program for a row of pixels of its own space.
+    fn run_row(&self, x: i32, y: i32, out: &mut [Px]) {
+        for (i, out) in out.chunks_mut(N).enumerate() {
+            let (mut at, mut colors) = (Coords::default(), Quad::default());
+            at.pixels(x + (i * N) as i32, y);
+            self.run(&[&at.x, &at.y], out.len(), &mut colors);
+            let mut bytes = [[0; 4]; N];
+            format::pack_8888(&colors, &mut bytes);
+            out.copy_from_slice(&bytes[..out.len()]);
+        }
+    }
+
     /// The same for a block of colours.
     pub(super) fn add_samples(&self, p: &Coords, n: usize, out: &mut Quad) -> bool {
         const FEWEST: usize = 8;
         let Some(known) = self.known.as_ref().filter(|_| n >= FEWEST) else { return false };
         // The centres of the pixels must be those of the program's space.
         let Some((column, row)) = p.pixel() else { return false };
+        if let Some(rows) = &known.rows {
+            let taps = known.of_row(rows, (column + (n / 2) as i32, row), &self.bank);
+            let last = (column + n as i32) as f32 - 0.5;
+            let place = (column as f32 + 0.5, row as f32 + 0.5);
+            let Some(taps) = taps.filter(|t| t.covers(place.0, place.1) && t.covers(last, place.1)) else {
+                return false;
+            };
+            let Some(image) = self.picture(&taps) else { return false };
+            taps.eval(image, column, row, 0..n, out);
+            return true;
+        }
         let mut from = 0;
         while from < n {
             let x = column + from as i32;
@@ -173,9 +247,14 @@ impl PreparedEffect {
     /// The list for a pixel of the program's space, with its picture.
     fn samples<'a>(&'a self, known: &'a Known, x: i32, y: i32) -> Option<(&'a Taps, &'a PreparedImage)> {
         let taps = known.get(x as f32 + 0.5, y as f32 + 0.5, &self.bank)?;
-        let PreparedChild::Shader(Prepared::Image(image)) = &self.children[taps.child as usize] else {
-            return None;
-        };
-        Some((taps, image))
+        Some((taps, self.picture(taps)?))
+    }
+
+    /// The picture that a list reads.
+    fn picture(&self, taps: &Taps) -> Option<&PreparedImage> {
+        match &self.children[taps.child as usize] {
+            PreparedChild::Shader(Prepared::Image(image)) => Some(image),
+            _ => None,
+        }
     }
 }

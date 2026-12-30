@@ -225,7 +225,7 @@ fn ring(center: Point, radius: f32, colors: &[[f32; 4]], to_local: &Matrix) -> P
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Position {
     Linear,
     Radial,
@@ -234,14 +234,14 @@ enum Position {
 }
 
 /// Colours between two stops: `base + slope * t`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Piece {
     from: f32,
     base: [f32; 4],
     slope: [f32; 4],
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreparedGradient {
     matrix: Matrix,
     shape: Position,
@@ -259,6 +259,11 @@ impl PreparedGradient {
         let everywhere = self.tile != TileMode::Decal && !matches!(self.shape, Position::Focal { .. });
         let same = |p: &Piece| p.slope == [0.0; 4] && p.base == self.first;
         (everywhere && self.last == self.first && self.pieces.iter().all(same)).then_some(self.first)
+    }
+
+    /// Whether all pixels of a row have the same colour.
+    pub fn is_in_rows(&self) -> bool {
+        self.shape == Position::Linear && self.matrix.is_affine() && self.matrix.0[0] == 0.0
     }
 
     pub fn eval(&self, at: &Coords, n: usize, out: &mut Quad) {

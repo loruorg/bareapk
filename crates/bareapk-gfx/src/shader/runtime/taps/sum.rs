@@ -9,6 +9,12 @@ use crate::raster::lanes::{N, Quad};
 use crate::raster::simd::kernels;
 use crate::shader::image::PreparedImage;
 
+impl TapRow {
+    fn weights(&self) -> Range<usize> {
+        self.first as usize..(self.first + self.count) as usize
+    }
+}
+
 impl Taps {
     /// Whether the list is right for a pixel, in the space of the program.
     pub fn covers(&self, x: f32, y: f32) -> bool {
@@ -22,8 +28,10 @@ impl Taps {
         ((self.range[0].1 - x).ceil() as usize).clamp(1, n.max(1))
     }
 
-    fn weights(&self, row: &TapRow) -> &[f32] {
-        &self.weights[row.first..row.first + row.count]
+    /// How many pixels from `x` on, at most `n`, come before those for which the list is right.
+    pub fn before(&self, x: f32, n: usize) -> usize {
+        // The first pixel behind the start of the range.
+        ((self.range[0].0 - x).floor() + 1.0).max(0.0).min(n as f32) as usize
     }
 
     /// The pixels of the picture for a row of the list, for `n` pixels from `x`, `y` on.
@@ -35,7 +43,7 @@ impl Taps {
         buffer: &'a mut [Px],
     ) -> Option<&'a [Px]> {
         let y = (y + row.y).clamp(self.limits[1].0, self.limits[1].1);
-        image.pixels(x + row.x, y, self.limits[0], &mut buffer[..n + row.count])
+        image.pixels(x + row.x, y, self.limits[0], &mut buffer[..n + row.count as usize])
     }
 
     /// The colours for a part of a block that starts at the pixel `x`, `y`.
@@ -113,7 +121,7 @@ impl Taps {
         (x, y, n): (i32, i32, usize),
         buffer: &'a mut Vec<Px>,
     ) -> Vec<Pair<'a, W>> {
-        let widest = self.rows.iter().map(|r| r.count).max().unwrap_or(0) + n;
+        let widest = self.rows.iter().map(|r| r.count).max().unwrap_or(0) as usize + n;
         // The first part stays transparent, for rows outside of the picture.
         let size = (self.rows.len() + 1) * widest;
         buffer.resize(buffer.len().max(size), [0; 4]);
@@ -137,13 +145,16 @@ impl Taps {
         if widest == n + 1 {
             // One pixel of each row.
             while let Some((row, pixels)) = rows.next() {
-                add((pixels, row.first), rows.next_back().map(|(row, pixels)| (pixels, row.first)));
+                add(
+                    (pixels, row.first as usize),
+                    rows.next_back().map(|(row, pixels)| (pixels, row.first as usize)),
+                );
             }
             return found;
         }
         for (row, pixels) in rows {
-            let tap = |i: usize| (&pixels[i..], row.first + i);
-            let mut columns = 0..row.count;
+            let tap = |i: usize| (&pixels[i..], row.first as usize + i);
+            let mut columns = 0..row.count as usize;
             while let Some(first) = columns.next() {
                 add(tap(first), columns.next_back().map(tap));
             }
@@ -154,10 +165,10 @@ impl Taps {
     /// Adds up pixel after pixel, in levels of a byte.
     fn single(&self, image: &PreparedImage, (x, y): (i32, i32), buffer: &mut Vec<Px>, sums: &mut [[f32; 4]]) {
         for row in &self.rows {
-            buffer.resize(buffer.len().max(sums.len() + row.count), [0; 4]);
+            buffer.resize(buffer.len().max(sums.len() + row.count as usize), [0; 4]);
             let Some(pixels) = self.pixels(image, row, (x, y, sums.len()), buffer) else { continue };
             for (i, s) in sums.iter_mut().enumerate() {
-                weighed(s, &pixels[i..], self.weights(row));
+                weighed(s, &pixels[i..], &self.weights[row.weights()]);
             }
         }
     }
