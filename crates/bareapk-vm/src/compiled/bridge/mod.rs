@@ -4,7 +4,7 @@
 //! number in the next free register of its kind, and the others on the stack, 8 bytes each. Every function keeps a frame
 //! pointer, which leads to that of its caller and to the address where it goes on there. Machine code writes nothing down when
 //! it calls. A bridge into Rust code leaves a record with its frame pointer, and from there [`walk`](super::walk) finds all
-//! activations.
+//! activations. After an exception a bridge returns to the landing place of the machine code.
 
 use crate::Env;
 use crate::class::Method;
@@ -22,7 +22,7 @@ mod asm;
 #[path = "none.rs"]
 mod asm;
 
-pub(crate) use asm::{enter, enter_loop, leave, record};
+pub(crate) use asm::{enter, enter_loop, leave, leave_stub, record};
 
 /// Defines a function that machine code calls, or the type of one. Windows has another convention on x86-64.
 macro_rules! machine_fn {
@@ -148,6 +148,15 @@ unsafe fn call_with<const N: usize>(env: &Env, method: &Method, words: *const u3
     }
     // SAFETY: the registers and the first `places.stack` entries of the stack have the arguments of the method.
     unsafe { enter(env, method, &registers, stack.as_ptr(), places.stack, code) }
+}
+
+machine_fn! {
+    /// Changes where the function with a frame pointer returns to, because an exception is pending. A bridge calls it, and
+    /// machine code that has no handler.
+    pub(crate) fn land(env: &Env, frame: *mut [usize; 2]) -> () {
+        // SAFETY: both return at once.
+        unsafe { env.return_to_landing(frame) }
+    }
 }
 
 machine_fn! {

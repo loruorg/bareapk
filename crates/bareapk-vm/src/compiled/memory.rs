@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use crate::mem::space::{CELLS_END, CELLS_RUN, CODE_END, CODE_RUN, Space};
+use super::bridge;
+use crate::mem::space::{CELLS_END, CELLS_RUN, CODE_END, CODE_RUN, LEAVE, Space};
 use crate::mem::sys;
 
 /// Code starts at multiples of this.
@@ -26,18 +27,19 @@ pub struct CodeMemory {
 }
 
 impl CodeMemory {
-    pub(crate) fn new(space: Arc<Space>) -> CodeMemory {
+    pub(crate) fn new(space: Arc<Space>) -> io::Result<CodeMemory> {
         let free = BTreeMap::from([(CODE_RUN, CODE_END - CODE_RUN)]);
-        CodeMemory {
-            space,
-            places: Mutex::new(Places { free, ready: CODE_RUN, used: 0 }),
-            cells: Mutex::new((CELLS_RUN, CELLS_RUN)),
-        }
+        let places = Mutex::new(Places { free, ready: CODE_RUN, used: 0 });
+        let memory = CodeMemory { space, places, cells: Mutex::new((CELLS_RUN, CELLS_RUN)) };
+        // The first piece of code has the first place.
+        let at = memory.add(&bridge::leave_stub())?;
+        debug_assert_eq!(at, LEAVE);
+        Ok(memory)
     }
 
     /// Memory without a runtime, for tests of a compiler.
     pub fn alone() -> io::Result<CodeMemory> {
-        Ok(CodeMemory::new(Arc::new(Space::new()?)))
+        CodeMemory::new(Arc::new(Space::new()?))
     }
 
     /// The address of a place.
@@ -71,10 +73,17 @@ impl CodeMemory {
     /// Copies code to a free place and lets all processors see it. Other threads can run other code meanwhile. The result is
     /// the offset of the code from the start of the range.
     pub fn add(&self, code: &[u8]) -> io::Result<u32> {
-        let size = u32::try_from(code.len()).ok().and_then(|n| n.max(1).checked_next_multiple_of(ALIGN));
+        self.add_with(code.len(), |_| code.to_vec())
+    }
+
+    /// The same for code that depends on its place. `make` gets the offset and gives `len` bytes.
+    pub fn add_with(&self, len: usize, make: impl FnOnce(u32) -> Vec<u8>) -> io::Result<u32> {
+        let size = u32::try_from(len).ok().and_then(|n| n.max(1).checked_next_multiple_of(ALIGN));
         let size = size.ok_or_else(|| io::Error::other("the code of one method is too large"))?;
         let at = self.take(size)?;
         let to = self.space.at(at);
+        let code = make(at);
+        assert_eq!(code.len(), len, "the place was taken for this length");
         // SAFETY: the place was free, so nobody reads or runs it.
         writable(|| unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), to, code.len()) });
         publish(to, code.len());
@@ -186,15 +195,16 @@ mod tests {
     #[test]
     fn places_are_used_again() {
         let memory = CodeMemory::alone().unwrap();
+        let stub = memory.used();
         let [a, b, c] = [40, 100, 7].map(|n| memory.add(&vec![0xc3; n]).unwrap());
-        assert_eq!((b - a, c - b, memory.used()), (64, 128, 224));
+        assert_eq!((b - a, c - b, memory.used() - stub), (64, 128, 224));
         // SAFETY: nobody runs the code.
         unsafe {
             memory.remove(a, 40);
             memory.remove(c, 7);
             memory.remove(b, 100);
         }
-        assert_eq!(memory.used(), 0);
+        assert_eq!(memory.used(), stub);
         assert_eq!(memory.places.lock().unwrap().free.len(), 1, "free places that touch become one");
         assert_eq!(memory.add(&[1; 200]).unwrap(), a);
         assert!(memory.add(&vec![0; (CODE_END - CODE_RUN) as usize]).is_err());

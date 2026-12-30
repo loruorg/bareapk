@@ -1,7 +1,9 @@
 //! Runs an app without a window and prints its log:
-//! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] app.apk`.
+//! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep]
+//! [--methods FILE.txt] app.apk`.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
+//! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
 
@@ -43,7 +45,7 @@ impl EngineHost for Terminal {
 fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
-    let (mut steps, mut keep) = (0, false);
+    let (mut steps, mut keep, mut methods) = (0, false, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -53,6 +55,7 @@ fn main() -> ExitCode {
             "--picture" => picture = args.next(),
             "--use" => steps = args.next().and_then(|v| v.parse().ok()).unwrap_or(steps),
             "--keep" => keep = true,
+            "--methods" => methods = args.next(),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -68,7 +71,9 @@ fn main() -> ExitCode {
     let options = SessionOptions { apks, ..SessionOptions::new(image, first, profile) };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
-    let engine = match Runtime::start(options, host) {
+    let compiler =
+        if methods.is_some() { bareapk_jit::Options::count() } else { bareapk_jit::Options::default() };
+    let engine = match Runtime::with_compiler(options, host, compiler) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!("error: {error}");
@@ -91,6 +96,10 @@ fn main() -> ExitCode {
         for (name, count) in engine.missing() {
             println!("missing: {name} ({count})");
         }
+    }
+    if let Some(file) = methods {
+        let [platform, _] = engine.noted_methods();
+        println!("methods {file}: {:?}", std::fs::write(&file, platform));
     }
     // Threads of the app end with the process.
     std::process::exit(0)

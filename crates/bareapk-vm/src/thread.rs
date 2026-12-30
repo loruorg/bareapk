@@ -190,7 +190,7 @@ impl Vm {
             if let Some(env) = unsafe { t.env.load(Acquire).as_ref() }
                 && !me.is_some_and(|m| std::ptr::eq(m, env))
             {
-                env.poll.fetch_or(POLL_STOP, SeqCst);
+                env.ask(POLL_STOP);
                 others.push(env);
             }
         }
@@ -229,7 +229,7 @@ impl Vm {
         // SAFETY: the pointers are only used while the door is closed, and a thread goes through it before its `Env` ends.
         let env = |t: &Shared| door.as_ref().and_then(|_| unsafe { t.env.load(Acquire).as_ref() });
         for e in all.iter().filter_map(|t| env(t)) {
-            e.poll.fetch_or(POLL_STOP, SeqCst);
+            e.ask(POLL_STOP);
         }
         let mut out = String::new();
         if world.is_none() {
@@ -271,7 +271,7 @@ impl Drop for Stopped<'_> {
     fn drop(&mut self) {
         let guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
         for env in &self.others {
-            env.poll.fetch_or(POLL_CLEAR, Relaxed);
+            env.ask(POLL_CLEAR);
             env.poll.fetch_and(!POLL_STOP, SeqCst);
         }
         drop(guard);
@@ -364,8 +364,9 @@ impl Env {
     #[cold]
     #[inline(never)]
     pub(crate) fn stop_here(&self) {
-        self.poll.fetch_and(!POLL_CLEAR, Relaxed);
+        self.poll.fetch_and(!POLL_CLEAR, SeqCst);
         self.blocking(|| {});
+        self.renew_guard();
     }
 
     fn wait_as<R>(&self, activity: Activity, f: impl FnOnce() -> R) -> R {

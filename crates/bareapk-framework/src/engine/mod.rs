@@ -39,8 +39,22 @@ pub struct Runtime {
 impl Runtime {
     /// Starts an app, as [`start`](crate::start) does.
     pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Self, Failure> {
-        let Started { session, vm } = launch::start(options, host)?;
+        Self::with_compiler(options, host, bareapk_jit::Options::default())
+    }
+
+    /// The same with other settings of the compiler for Java code.
+    pub fn with_compiler(
+        options: SessionOptions,
+        host: Arc<dyn EngineHost>,
+        compiler: bareapk_jit::Options,
+    ) -> Result<Self, Failure> {
+        let Started { session, vm } = launch::start(options, host, compiler)?;
         Ok(Self { session, vm, fingers: Default::default() })
+    }
+
+    /// The methods that ran often: those of the platform, then those of the app, see [`bareapk_jit::profile`].
+    pub fn noted_methods(&self) -> [String; 2] {
+        bareapk_jit::profile::noted(&self.vm)
     }
 
     /// Runs code on the main thread of the app and waits for its result.

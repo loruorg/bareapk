@@ -5,6 +5,7 @@ mod apps;
 mod bindings;
 mod java_fixtures;
 mod native_fixtures;
+mod profile;
 mod survey;
 mod version;
 
@@ -32,6 +33,11 @@ const COMMANDS: &[Command] = &[
         "native-fixtures",
         "Build the guest programs of tests/fixtures/native with the NDK. Names pick some.",
         native_fixtures::run,
+    ),
+    (
+        "profile",
+        "Find the methods of the platform that apps use most, for code ahead of time: `profile FOLDER [JOBS]`.",
+        profile::run,
     ),
     (
         "survey",

@@ -17,8 +17,11 @@ pub const SESSION_START: u32 = 0x3d00_0000;
 /// Machine code that was made ahead of time starts here.
 pub const CODE_START: u32 = 0xe000_0000;
 /// Machine code that this process makes starts here.
-pub const CODE_RUN: u32 = 0xe800_0000;
-pub const CODE_END: u32 = 0xf000_0000;
+pub const CODE_RUN: u32 = 0xe400_0000;
+/// All code lies within 128 MB, which is as far as a call of each processor reaches.
+pub const CODE_END: u32 = 0xe800_0000;
+/// The entry of all methods that have no machine code. It leads to the interpreter.
+pub const LEAVE: u32 = CODE_RUN;
 /// Words that machine code writes: first those of code that was made ahead of time, then those of code of this process.
 pub const CELLS_START: u32 = 0xf000_0000;
 pub const CELLS_RUN: u32 = 0xf080_0000;

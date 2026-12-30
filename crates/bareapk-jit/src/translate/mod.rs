@@ -12,10 +12,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use bareapk_vm::compiled::helper::{self, Helper};
-use bareapk_vm::compiled::{INLINED, Inlined, layout};
+use bareapk_vm::compiled::{INLINED, Inlined, LinkTarget, layout};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    AliasRegionData, Block, Function, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature, SourceLoc,
+    AliasRegionData, Block, BlockArg, BlockCall, ExceptionTableData, ExceptionTableItem, ExtFuncData, ExternalName, Function, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature, SourceLoc,
     StackSlot, StackSlotData, StackSlotKind, Type, Value, types::*,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -25,7 +25,7 @@ use crate::operands::Bank;
 use crate::plan::Body;
 use crate::shape::{Shape, helper_signature, loop_signature};
 use crate::Refused;
-use crate::compile::{CONV, Shared};
+use crate::compile::{CONV, Shared, name_of};
 
 /// Parts of memory that no two accesses of different parts share, so that the compiler can keep values from one part while
 /// another one changes.
@@ -50,6 +50,12 @@ enum Compared {
     Longs(Value, Value),
     /// The last one is what the instruction gives if a value is no number.
     Floats(Value, Value, i32),
+}
+
+/// What a call reaches.
+enum Callee {
+    Address(Value),
+    Code(LinkTarget),
 }
 
 /// Where the result of a method goes.
@@ -89,6 +95,8 @@ pub struct Translator<'a> {
     unit: u32,
     env: Value,
     base: Value,
+    /// The number of the method that the code is for.
+    method: u32,
     /// The code finishes an activation of the interpreter.
     is_loop: bool,
     /// Exceptions that nobody handles go here.
@@ -110,6 +118,7 @@ pub fn translate(
     context: &mut FunctionBuilderContext,
 ) -> Result<Vec<Inlined>, Refused> {
     let shape = Shape::of(body.source.method);
+    let method = body.source.method.number();
     f.signature = if loop_at.is_some() { loop_signature(CONV) } else { shape.signature(CONV) };
     let mut b = FunctionBuilder::new(f, context);
     let entry = b.create_block();
@@ -126,6 +135,7 @@ pub fn translate(
         unit,
         env: params[0],
         base: params[0],
+        method,
         is_loop: loop_at.is_some(),
         exit,
         words: None,
@@ -195,18 +205,21 @@ impl Translator<'_> {
     fn start_method(&mut self, values: &[Value]) {
         // A method that calls nothing needs little of the stack.
         if !self.scope.body.is_quiet {
-            let env = self.flags(region::ENV);
-            let floor = self.b.ins().load(I64, env, self.env, layout::ENV_FLOOR);
+            // Other threads set the guard to stop this one.
+            let env = self.flags(region::ENV).with_volatile(true);
+            let guard = self.b.ins().load(I64, env, self.env, layout::ENV_GUARD);
             let sp = self.b.ins().get_stack_pointer(I64);
-            let fits = self.b.ins().icmp(IntCC::UnsignedGreaterThan, sp, floor);
+            let fits = self.b.ins().icmp(IntCC::UnsignedGreaterThan, sp, guard);
+            let (next, slow) = (self.b.create_block(), self.b.create_block());
+            self.b.set_cold_block(slow);
+            self.b.ins().brif(fits, next, &[], slow, &[]);
+            self.b.switch_to_block(slow);
+            self.b.seal_block(slow);
             self.at_site(0);
-            self.guard(fits, |t| {
-                t.call_helper(helper::OVERFLOW, &[]);
-                t.return_nothing();
-            });
-            if self.scope.body.flow.insns.iter().any(|s| is_call(s.insn.code)) {
-                self.poll(0);
-            }
+            self.call_or_land(helper::START, &[], self.exit);
+            self.b.ins().jump(next, &[]);
+            self.b.switch_to_block(next);
+            self.b.seal_block(next);
         }
         self.start_registers(values);
     }
@@ -265,6 +278,9 @@ impl Translator<'_> {
     fn finish_exit(&mut self) {
         self.b.switch_to_block(self.exit);
         self.b.seal_block(self.exit);
+        self.b.set_srcloc(SourceLoc::new(0));
+        let frame = self.b.ins().get_frame_pointer(I64);
+        self.call_helper(helper::LAND, &[frame]);
         self.return_nothing();
     }
 
@@ -455,7 +471,7 @@ impl Translator<'_> {
         self.b.ins().load(I64, fixed, table, number as i32 * 8)
     }
 
-    /// Calls a function of the runtime. The caller cares about the site and exceptions.
+    /// Calls a function of the runtime that does not throw. The caller cares about the site.
     fn call_helper(&mut self, h: Helper, args: &[Value]) -> Option<Value> {
         debug_assert_eq!(h.args.len(), args.len());
         let signature = self.signature(helper_signature(&h, CONV));
@@ -466,22 +482,74 @@ impl Translator<'_> {
         self.b.inst_results(call).first().copied()
     }
 
+    /// Calls something that can throw. After an exception the code goes on at `landing`.
+    fn call_out(&mut self, callee: Callee, signature: SigRef, args: &[Value], landing: Block) -> Option<Value> {
+        let returns = self.b.func.dfg.signatures[signature].returns.first().map(|r| r.value_type);
+        let next = self.b.create_block();
+        let result = returns.map(|ty| self.b.append_block_param(next, ty));
+        let results = returns.map(|_| BlockArg::TryCallRet(0));
+        self.end_with_call(callee, signature, args, (next, results), landing);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        result
+    }
+
+    /// Ends the block with a call that goes on at `next` or, after an exception, at `landing`.
+    fn end_with_call(
+        &mut self,
+        callee: Callee,
+        signature: SigRef,
+        args: &[Value],
+        (next, results): (Block, Option<BlockArg>),
+        landing: Block,
+    ) {
+        let dfg = &mut self.b.func.dfg;
+        let next = BlockCall::new(next, results, &mut dfg.value_lists);
+        let landing = BlockCall::new(landing, [], &mut dfg.value_lists);
+        let table = ExceptionTableData::new(signature, next, [ExceptionTableItem::Default(landing)]);
+        let table = dfg.exception_tables.push(table);
+        match callee {
+            Callee::Address(at) => self.b.ins().try_call_indirect(at, args, table),
+            Callee::Code(target) => {
+                let name = self.b.func.declare_imported_user_function(name_of(target));
+                let data = ExtFuncData {
+                    name: ExternalName::user(name),
+                    signature,
+                    colocated: true,
+                    patchable: false,
+                };
+                let function = self.b.import_function(data);
+                self.b.ins().try_call(function, args, table)
+            }
+        };
+    }
+
+    /// Calls a function of the runtime. After an exception the code goes on at `landing`.
+    fn call_or_land(&mut self, h: Helper, args: &[Value], landing: Block) -> Option<Value> {
+        debug_assert_eq!(h.args.len(), args.len());
+        let signature = self.signature(helper_signature(&h, CONV));
+        let address = self.helper(h.number);
+        let mut all = vec![self.env];
+        all.extend(args);
+        self.call_out(Callee::Address(address), signature, &all, landing)
+    }
+
     /// Calls a function that always throws, for instruction `n`.
     fn throw(&mut self, n: usize, h: Helper, args: &[Value]) {
         self.at_site(self.scope.body.flow.insns[n].pc);
-        self.call_helper(h, args);
         let to = self.landing(n);
+        self.call_or_land(h, args, to);
         self.b.ins().jump(to, &[]);
     }
 
     /// Calls a function that can throw, for instruction `n`.
     fn call_checked(&mut self, n: usize, h: Helper, args: &[Value]) -> Option<Value> {
         self.at_site(self.scope.body.flow.insns[n].pc);
-        let result = self.call_helper(h, args);
-        self.check_exception(n);
-        result
+        let to = self.landing(n);
+        self.call_or_land(h, args, to)
     }
 
+    /// Goes to the handlers of instruction `n` if a native method has left an exception.
     fn check_exception(&mut self, n: usize) {
         let env = self.flags(region::ENV);
         let pending = self.b.ins().load(I32, env, self.env, layout::ENV_EXCEPTION);

@@ -24,15 +24,16 @@ use std::sync::atomic::{AtomicU32, Ordering::*};
 
 use sha2::{Digest, Sha256};
 
-use super::{CallSite, Inlined, Unit, signature};
+use super::{CallSite, Inlined, Link, LinkTarget, Unit, signature};
 use crate::Vm;
 use crate::class::{Kind, Method};
-use crate::mem::space::{CELLS_RUN, CELLS_START, CODE_RUN, CODE_START};
+use crate::hash::Map;
+use crate::mem::space::{CELLS_RUN, CELLS_START, CODE_RUN, CODE_START, LEAVE};
 use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"BareCOD\0";
 /// Changes with each change of this format, of [`Unit`] and of its tables.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const HEAD: usize = 4096;
 /// Code starts at multiples of this.
 const ALIGN: usize = 32;
@@ -77,6 +78,7 @@ pub struct Piece {
     pub bytes: Vec<u8>,
     pub inlined: Vec<Inlined>,
     pub calls: Vec<CallSite>,
+    pub links: Vec<Link>,
 }
 
 /// The number of the unit for a piece, which its code needs before the file exists.
@@ -106,7 +108,7 @@ fn build(key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec<u8>, Refuse
         let inlined = table(&mut tables);
         p.inlined.iter().for_each(|i| words(&mut tables, &[i.method, i.pc, i.caller]));
         let calls = table(&mut tables);
-        p.calls.iter().for_each(|c| words(&mut tables, &[c.back, c.site]));
+        p.calls.iter().for_each(|c| words(&mut tables, &[c.back, c.site, c.landing]));
         places.push((inlined, calls));
     }
     // The code has pages of its own, so that what stack traces need does not lie between.
@@ -126,9 +128,21 @@ fn build(key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec<u8>, Refuse
         return Err(io::Error::other("there is too much code for one file").into());
     }
     out.extend(tables);
+    let with_code = pieces.iter().zip(&entries).filter(|(p, _)| !p.bytes.is_empty());
+    let known: Map<u32, u32> = with_code.map(|(p, at)| (p.method.id, CODE_START + *at as u32)).collect();
     for (p, entry) in pieces.iter().zip(entries) {
         out.resize(entry, 0);
         out.extend(&p.bytes);
+        let start = CODE_START + entry as u32;
+        for link in &p.links {
+            let target = match link.target {
+                LinkTarget::Own => start,
+                LinkTarget::Code(at) => at,
+                // The compiler can refuse a method after others have named it.
+                LinkTarget::Method(number) => known.get(&number).copied().unwrap_or(LEAVE),
+            };
+            link.apply(&mut out[entry..], start, target);
+        }
     }
     out.resize(out.len().next_multiple_of(sys::PAGE), 0);
     let contents = out.len();
