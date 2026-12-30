@@ -1,15 +1,112 @@
 //! Guest processors for x86-64 programs.
+//!
+//! On Linux with such a processor, the code runs where it lies, see `direct`. Everywhere else, each instruction becomes some
+//! instructions of arm64 that do the same, see [`expand`], and those run like the code of arm64 guests, see
+//! [`front`](crate::front).
 
+pub mod decode;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub mod direct;
+pub mod expand;
+mod flags;
+mod integer;
+mod memory;
+mod older;
+pub(crate) mod rare;
+mod state;
+mod steps;
+#[cfg(test)]
+mod tests;
+mod texts;
+mod vector;
+
+use crate::front::{self, Edges, Items};
+use decode::{Inst, Map};
+use expand::reg;
+
+pub use state::{enter, leave, read_extended, write_extended};
+
+/// True when guests run on the processor of the host itself.
+pub fn is_direct() -> bool {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    return direct::is_able();
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    false
+}
+
+impl Inst {
+    /// True when the next instruction can come after this one without a jump.
+    fn goes_on(&self) -> bool {
+        match (self.map, self.code) {
+            // Returns, jumps, traps and calls.
+            (Map::One, 0xc2 | 0xc3 | 0xcc | 0xe8 | 0xe9 | 0xeb | 0xf4) => false,
+            (Map::One, 0xff) => !matches!(self.group(), 2..=5),
+            (Map::Two, 0x05 | 0x0b) => false,
+            _ => true,
+        }
+    }
+}
+
+impl front::Line for Inst {
+    const TEMPORARY: (u32, u32) = {
+        let mut general = 0;
+        let mut i = 0;
+        while i < reg::T.len() {
+            general |= 1 << reg::T[i];
+            i += 1;
+        }
+        (general, u32::MAX << reg::V)
+    };
+    const FLAGS: u8 = flags::ALL;
+    const LONGEST: u64 = decode::LONGEST as u64;
+
+    fn place(_: u64, at: u64) -> u64 {
+        at
+    }
+
+    unsafe fn read(_: u64, at: u64) -> Inst {
+        // SAFETY: as the caller promises.
+        unsafe { decode::read(at) }
+    }
+
+    fn at(&self) -> u64 {
+        self.pc
+    }
+
+    fn next(&self) -> u64 {
+        Inst::next(self)
+    }
+
+    fn edges(&self) -> Edges {
+        let on = self.goes_on().then(|| Inst::next(self));
+        let to = Some(self.imm as u64);
+        match (self.map, self.code) {
+            (Map::One, 0x70..=0x7f | 0xe2 | 0xe3 | 0xe9 | 0xeb) | (Map::Two, 0x80..=0x8f) => {
+                Edges { jump: to, next: on, ..Edges::default() }
+            }
+            // No function reads flags that its caller has left, and none leaves flags for it.
+            (Map::One, 0xe8) => Edges { jump: to, call: true, ..Edges::default() },
+            (Map::One, 0xc2 | 0xc3 | 0xff) => Edges { next: on, ..Edges::default() },
+            _ => Edges { next: on, unknown: flags::ALL, ..Edges::default() },
+        }
+    }
+
+    fn flags(&self) -> (u8, u8) {
+        flags::of(self)
+    }
+
+    fn expand(lines: &[Inst], live: &[u8], taken: &[u8], loose: &dyn Fn(u64) -> bool) -> Items {
+        expand::expand(lines, live, taken, loose)
+    }
+}
 
 /// The word that the kernel passes as `AT_HWCAP`: the features in EDX of the first page of `cpuid`.
 pub fn features() -> u64 {
     #[cfg(target_arch = "x86_64")]
-    return std::arch::x86_64::__cpuid(1).edx as u64;
-    // SSE2, FXSR, MMX, CMOV, CMPXCHG8B, the time stamp counter and the floating point unit.
-    #[cfg(not(target_arch = "x86_64"))]
-    0x0780_8111
+    if is_direct() {
+        return std::arch::x86_64::__cpuid(1).edx as u64;
+    }
+    rare::FEATURES as u64
 }
 
 /// Makes a state that a program has changed one that `XRSTOR` takes: only the parts that guests have, no unknown bits in the
@@ -44,6 +141,9 @@ pub fn cpuinfo(count: usize) -> String {
 /// The features that Android demands from every x86-64 processor, and those of the host above them.
 fn flags() -> String {
     let least = "fpu tsc cx8 cmov mmx fxsr sse sse2 ht syscall nx lm pni ssse3 cx16 sse4_1 sse4_2 popcnt";
+    if !is_direct() {
+        return format!("{least} aes pclmulqdq");
+    }
     #[cfg(target_arch = "x86_64")]
     let more = [
         ("aes", is_x86_feature_detected!("aes")),

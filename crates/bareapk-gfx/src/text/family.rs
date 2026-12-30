@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use super::font::{Face, FontSource, Scaled, Variation};
+use super::font::{Axis, Face, FontSource, Scaled, Variation};
 use super::host::HostFonts;
 use super::locale::{EmojiStyle, LocaleList};
 use super::unicode::{
@@ -54,17 +54,27 @@ pub struct FontEntry {
     pub style: FontStyle,
     origin: Origin,
     face: OnceLock<Option<Arc<Face>>>,
+    axes: OnceLock<Box<[Axis]>>,
 }
 
 #[derive(Debug)]
 enum Origin {
     Ready,
-    File { path: std::path::PathBuf, index: u32, variations: Vec<Variation> },
+    File {
+        path: std::path::PathBuf,
+        index: u32,
+        variations: Vec<Variation>,
+    },
+    /// Another font at another place of its axes, as far as it has them.
+    Varied {
+        base: Arc<FontEntry>,
+        variations: Arc<[Variation]>,
+    },
 }
 
 impl FontEntry {
     pub fn new(face: Arc<Face>, style: FontStyle) -> FontEntry {
-        FontEntry { style, origin: Origin::Ready, face: OnceLock::from(Some(face)) }
+        FontEntry { face: OnceLock::from(Some(face)), ..FontEntry::closed(Origin::Ready, style) }
     }
 
     pub fn file(
@@ -73,14 +83,45 @@ impl FontEntry {
         variations: Vec<Variation>,
         style: FontStyle,
     ) -> FontEntry {
-        FontEntry { style, origin: Origin::File { path, index, variations }, face: OnceLock::new() }
+        FontEntry::closed(Origin::File { path, index, variations }, style)
+    }
+
+    fn closed(origin: Origin, style: FontStyle) -> FontEntry {
+        FontEntry { style, origin, face: OnceLock::new(), axes: OnceLock::new() }
+    }
+
+    /// The axes of the font, which stays closed.
+    pub fn axes(&self) -> &[Axis] {
+        self.axes.get_or_init(|| {
+            let axes = match (&self.origin, self.face.get()) {
+                (Origin::Varied { base, .. }, _) => return base.axes().into(),
+                (_, Some(Some(face))) => face.axes(),
+                (Origin::File { path, index, .. }, None) => {
+                    FontSource::open(path).map(|s| s.axes(*index)).unwrap_or_default()
+                }
+                _ => Vec::new(),
+            };
+            axes.into()
+        })
+    }
+
+    fn has_axis(&self, variations: &[Variation]) -> bool {
+        self.axes().iter().any(|a| variations.iter().any(|v| v.tag == a.tag))
+    }
+
+    /// The font that has the same characters and is more often open.
+    fn plain(&self) -> Option<&Arc<Face>> {
+        match &self.origin {
+            Origin::Varied { base, .. } => base.plain(),
+            _ => self.face(),
+        }
     }
 
     /// The file, the number in it, and the place on the axes. `None` for fonts from memory.
     pub fn place(&self) -> Option<(&std::path::Path, u32, &[Variation])> {
         match &self.origin {
-            Origin::Ready => None,
             Origin::File { path, index, variations } => Some((path, *index, variations)),
+            Origin::Ready | Origin::Varied { .. } => None,
         }
     }
 
@@ -91,6 +132,12 @@ impl FontEntry {
                 Origin::Ready => None,
                 Origin::File { path, index, variations } => {
                     Face::new(&FontSource::open(path).ok()?, *index, variations)
+                }
+                Origin::Varied { base, variations } => {
+                    let face = base.face()?;
+                    let varied =
+                        if base.has_axis(variations) { face.with_variations(variations) } else { None };
+                    Some(varied.unwrap_or_else(|| face.clone()))
                 }
             })
             .as_ref()
@@ -185,7 +232,7 @@ impl FontFamily {
                 best = Some((f, d));
             }
         }
-        best?.0.face()
+        best?.0.plain()
     }
 
     pub fn covers(&self, c: u32) -> bool {
@@ -196,35 +243,22 @@ impl FontFamily {
         self.sample().is_some_and(|f| f.has_variant(c, selector))
     }
 
-    /// The family at another place of its axes. `None` when no font has one of them.
-    pub fn with_variations(&self, variations: &[Variation]) -> Option<Arc<FontFamily>> {
-        let mut any = false;
-        let fonts = self
-            .fonts
-            .iter()
-            .map(|e| {
-                let changed = e.face().and_then(|f| {
-                    let axes = f.axes();
-                    let known = variations.iter().any(|v| axes.iter().any(|a| a.tag == v.tag));
-                    if known { f.with_variations(variations) } else { None }
-                });
-                match changed {
-                    Some(f) => {
-                        any = true;
-                        Arc::new(FontEntry::new(f, e.style))
-                    }
-                    None => e.clone(),
-                }
-            })
-            .collect();
-        any.then(|| {
-            Arc::new(FontFamily {
-                fonts,
-                locales: self.locales.clone(),
-                variant: self.variant,
-                custom: self.custom,
-                named: self.named,
-            })
+    fn has_axis(&self, variations: &[Variation]) -> bool {
+        self.fonts.iter().any(|e| e.has_axis(variations))
+    }
+
+    /// The family at another place of its axes. Each font is opened when a text needs it.
+    fn with_variations(&self, variations: &Arc<[Variation]>) -> Arc<FontFamily> {
+        let varied = |base: &Arc<FontEntry>| {
+            let origin = Origin::Varied { base: base.clone(), variations: variations.clone() };
+            Arc::new(FontEntry::closed(origin, base.style))
+        };
+        Arc::new(FontFamily {
+            fonts: self.fonts.iter().map(varied).collect(),
+            locales: self.locales.clone(),
+            variant: self.variant,
+            custom: self.custom,
+            named: self.named,
         })
     }
 }
@@ -284,20 +318,16 @@ impl FontCollection {
 
     /// The same families with other axis values. `None` when no font has one of the axes.
     pub fn with_variations(&self, variations: &[Variation]) -> Option<Arc<FontCollection>> {
-        let mut any = false;
-        let families = self
-            .families
-            .iter()
-            // Only the first families are changed, the others are shared by all.
-            .map(|f| match f.with_variations(variations) {
-                Some(f) => {
-                    any = true;
-                    f
-                }
-                None => f.clone(),
-            })
-            .collect();
-        if any { FontCollection::new(families, self.host.clone()) } else { None }
+        if !self.families.iter().any(|f| f.has_axis(variations)) {
+            return None;
+        }
+        let variations: Arc<[Variation]> = variations.into();
+        // Families without these axes are shared.
+        let one = |f: &Arc<FontFamily>| {
+            if f.has_axis(&variations) { f.with_variations(&variations) } else { f.clone() }
+        };
+        let families = self.families.iter().map(one).collect();
+        FontCollection::new(families, self.host.clone())
     }
 
     pub fn has_variation_selector(&self, c: u32, selector: u32) -> bool {

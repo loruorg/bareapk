@@ -1,0 +1,278 @@
+//! Functions of the C library that the host runs itself. Translated code for them is slower than what the host has, because
+//! they are written for one processor, and programs call them all the time.
+
+use crate::abi::Abi;
+use crate::cpu::Cpu;
+use crate::user;
+
+/// What a function does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Function {
+    /// `memcpy` too, because a copy over itself must not do worse things here than on a phone.
+    Move,
+    Fill,
+    Compare,
+    Find,
+    FindLast,
+    Length,
+    LengthUpTo,
+    CompareTexts,
+    CompareTextsUpTo,
+    FindInText,
+    CopyText,
+}
+
+/// The names in the C library.
+pub const NAMES: [(&str, Function); 14] = [
+    ("memcpy", Function::Move),
+    ("memmove", Function::Move),
+    ("memset", Function::Fill),
+    ("memcmp", Function::Compare),
+    ("bcmp", Function::Compare),
+    ("memchr", Function::Find),
+    ("memrchr", Function::FindLast),
+    ("strlen", Function::Length),
+    ("strnlen", Function::LengthUpTo),
+    ("strcmp", Function::CompareTexts),
+    ("strncmp", Function::CompareTextsUpTo),
+    ("strchr", Function::FindInText),
+    ("index", Function::FindInText),
+    ("strcpy", Function::CopyText),
+];
+
+/// Bytes of a text that are looked at together. No such part crosses a page, so nothing behind the text is touched that could
+/// fault.
+const PART: usize = 32;
+
+/// The first place from `at` on where `f` finds something in a part of 32 bytes.
+///
+/// # Safety
+/// The caller guards against a fault, and memory up to the place that `f` finds can be read.
+unsafe fn search(at: usize, f: impl Fn(&[u8; PART]) -> u32) -> usize {
+    let start = at & !(PART - 1);
+    // SAFETY: a part that begins at a multiple of its size lies in one page, and the text is in it.
+    let mut found = f(unsafe { &*(start as *const [u8; PART]) }) >> (at - start) << (at - start);
+    let mut part = start;
+    while found == 0 {
+        part += PART;
+        // SAFETY: the text goes on here, because it has not ended before.
+        found = f(unsafe { &*(part as *const [u8; PART]) });
+    }
+    part + found.trailing_zeros() as usize
+}
+
+/// One bit for each byte that `f` accepts.
+#[inline(always)]
+fn bits(part: &[u8; PART], f: impl Fn(u8) -> bool) -> u32 {
+    let hits: [u8; PART] = std::array::from_fn(|i| if f(part[i]) { 0xff } else { 0 });
+    gather(&hits)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn gather(hits: &[u8; PART]) -> u32 {
+    use std::arch::x86_64::{_mm_loadu_si128, _mm_movemask_epi8};
+    // SAFETY: every processor of this type has SSE2, and both halves have 16 bytes.
+    unsafe {
+        let half = |at: usize| _mm_movemask_epi8(_mm_loadu_si128(hits.as_ptr().add(at).cast())) as u32;
+        half(0) | half(16) << 16
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn gather(hits: &[u8; PART]) -> u32 {
+    hits.iter().enumerate().fold(0, |m, (i, h)| m | (*h as u32 & 1) << i)
+}
+
+/// # Safety
+/// As for [`search`].
+unsafe fn length(at: usize) -> usize {
+    // SAFETY: the text ends with a zero.
+    unsafe { search(at, |p| bits(p, |b| b == 0)) - at }
+}
+
+/// The difference of the first bytes that are not the same, or zero when `end` says that all was compared.
+///
+/// # Safety
+/// The caller guards against a fault.
+unsafe fn compare_texts(a: usize, b: usize, most: usize) -> i32 {
+    let mut i = 0;
+    while i < most {
+        // Eight bytes at once while both lie in their pages.
+        let near_end = |at: usize| at & 0xfff > 0x1000 - 8;
+        if !near_end(a + i) && !near_end(b + i) && most - i >= 8 {
+            // SAFETY: eight bytes of a page with a byte that belongs to the text.
+            let [x, y] = unsafe {
+                [((a + i) as *const u64).read_unaligned(), ((b + i) as *const u64).read_unaligned()]
+            };
+            const LOW: u64 = 0x0101_0101_0101_0101;
+            let has_zero = x.wrapping_sub(LOW) & !x & LOW << 7;
+            if x == y && has_zero == 0 {
+                i += 8;
+                continue;
+            }
+        }
+        // SAFETY: the texts have not ended before.
+        let [x, y] = unsafe { [*((a + i) as *const u8), *((b + i) as *const u8)] };
+        if x != y || x == 0 {
+            return x as i32 - y as i32;
+        }
+        i += 1;
+    }
+    0
+}
+
+/// # Safety
+/// The caller guards against a fault. What the function writes must be memory of the guest.
+unsafe fn call(f: Function, a: [u64; 3]) -> u64 {
+    let [x, y, n] = a.map(|v| v as usize);
+    // SAFETY: as the caller promises, and as the C library demands of its callers.
+    unsafe {
+        match f {
+            Function::Move => {
+                if n != 0 {
+                    std::ptr::copy(y as *const u8, x as *mut u8, n);
+                }
+                x as u64
+            }
+            Function::Fill => {
+                if n != 0 {
+                    std::ptr::write_bytes(x as *mut u8, y as u8, n);
+                }
+                x as u64
+            }
+            Function::Compare => {
+                let mut i = 0;
+                while n - i >= 8 {
+                    let [p, q] = [x + i, y + i].map(|at| (at as *const u64).read_unaligned());
+                    if p != q {
+                        // The first byte in memory decides.
+                        return if p.swap_bytes() < q.swap_bytes() { -1i64 as u64 } else { 1 };
+                    }
+                    i += 8;
+                }
+                while i < n {
+                    let [p, q] = [x + i, y + i].map(|at| *(at as *const u8));
+                    if p != q {
+                        return (p as i64 - q as i64) as u64;
+                    }
+                    i += 1;
+                }
+                0
+            }
+            Function::Find => {
+                if n == 0 {
+                    return 0;
+                }
+                let (byte, end) = (y as u8, x.saturating_add(n));
+                // The last part of the range ends the search too.
+                let last = (end - 1) & !(PART - 1);
+                let mut part = x & !(PART - 1);
+                let mut found =
+                    bits(&*(part as *const [u8; PART]), |b| b == byte) >> (x - part) << (x - part);
+                while found == 0 && part < last {
+                    part += PART;
+                    found = bits(&*(part as *const [u8; PART]), |b| b == byte);
+                }
+                let at = part + found.trailing_zeros() as usize;
+                if found != 0 && at < end { at as u64 } else { 0 }
+            }
+            Function::FindLast => {
+                let byte = y as u8;
+                (0..n).rev().find(|i| *((x + i) as *const u8) == byte).map_or(0, |i| (x + i) as u64)
+            }
+            Function::Length => length(x) as u64,
+            Function::LengthUpTo => match call(Function::Find, [x as u64, 0, y as u64]) {
+                0 => y as u64,
+                at => at - x as u64,
+            },
+            Function::CompareTexts => compare_texts(x, y, usize::MAX) as i64 as u64,
+            Function::CompareTextsUpTo => compare_texts(x, y, n) as i64 as u64,
+            Function::FindInText => {
+                let byte = y as u8;
+                let at = search(x, |p| bits(p, |b| b == byte || b == 0));
+                if *(at as *const u8) == byte { at as u64 } else { 0 }
+            }
+            Function::CopyText => {
+                std::ptr::copy(y as *const u8, x as *mut u8, length(y) + 1);
+                x as u64
+            }
+        }
+    }
+}
+
+/// Runs a function with the arguments in the registers of the guest and leaves the result there. The caller goes back to the
+/// program.
+pub fn run(cpu: &mut Cpu, abi: Abi, f: Function) {
+    let mut a = [0, 1, 2].map(|i| cpu.x[abi.arguments()[i]]);
+    if !abi.is_wide() {
+        a[0] = user::host(a[0]);
+        let second_is_address = matches!(
+            f,
+            Function::Move
+                | Function::Compare
+                | Function::CompareTexts
+                | Function::CompareTextsUpTo
+                | Function::CopyText
+        );
+        if second_is_address {
+            a[1] = user::host(a[1]);
+        }
+    }
+    // SAFETY: a fault is one of the guest, and whoever runs guest code guards against it.
+    let r = unsafe { call(f, a) };
+    // The register for results has number 0 on all of them.
+    cpu.x[0] = abi.address(r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(f: Function, a: [u64; 3]) -> u64 {
+        let mut c = Cpu::default();
+        c.x[..3].copy_from_slice(&a);
+        run(&mut c, Abi::Arm64, f);
+        c.x[0]
+    }
+
+    #[test]
+    fn functions_do_what_the_c_library_does() {
+        let mut b = vec![b'x'; 300];
+        for start in [0, 1, 31, 33] {
+            for len in [0, 1, 7, 31, 32, 63, 100] {
+                b.fill(b'x');
+                b[start + len] = 0;
+                if len > 0 {
+                    b[start + len - 1] = b'y';
+                }
+                let at = b.as_ptr() as u64 + start as u64;
+                let end = at + len as u64;
+                assert_eq!(one(Function::Length, [at, 0, 0]), len as u64);
+                assert_eq!(one(Function::LengthUpTo, [at, 50, 0]), len.min(50) as u64);
+                let last = if len > 0 { end - 1 } else { 0 };
+                assert_eq!(one(Function::FindInText, [at, b'y' as u64, 0]), last);
+                assert_eq!(one(Function::FindInText, [at, 0, 0]), end);
+                assert_eq!(one(Function::Find, [at, b'y' as u64, len as u64]), last);
+                assert_eq!(one(Function::Find, [at, b'z' as u64, len as u64]), 0);
+                assert_eq!(one(Function::FindLast, [at, b'y' as u64, 200]), last);
+                let copy = b.clone();
+                let other = copy.as_ptr() as u64 + start as u64;
+                assert_eq!(one(Function::CompareTexts, [at, other, 0]), 0);
+                assert_eq!(one(Function::Compare, [at, other, 200]), 0);
+                if len > 0 {
+                    b[start + len - 1] = b'a';
+                    assert!((one(Function::CompareTexts, [at, other, 0]) as i64) < 0);
+                    assert!((one(Function::Compare, [other, at, 200]) as i64) > 0);
+                    assert_eq!(one(Function::CompareTextsUpTo, [at, other, len as u64 - 1]), 0);
+                }
+            }
+        }
+        let mut c = *b"abcdefgh";
+        let at = c.as_mut_ptr() as u64;
+        assert_eq!(one(Function::Move, [at + 2, at, 4]), at + 2);
+        assert_eq!(one(Function::Fill, [at, b'-' as u64, 2]), at);
+        assert_eq!(&c, b"--abcdgh");
+    }
+}

@@ -7,8 +7,9 @@
 //! An instruction that can fault changes the registers of the guest only behind its last access, so it can run again.
 
 use super::op::*;
-use super::words::{self, *};
 use crate::a64::inst::sysreg;
+use crate::front::words::{self, *};
+use crate::front::{Item, Items, Rare};
 
 /// Registers of arm64 that no register of the guest has.
 pub mod reg {
@@ -30,41 +31,8 @@ pub mod reg {
 
 use reg::T;
 
-/// A step of the expanded code.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Item {
-    /// An instruction of arm64. It neither jumps nor uses its own address.
-    Word(u32),
-    /// Skips this many items when the condition is not true.
-    Unless(u8, u16),
-    Goto(u32),
-    GotoIf(u8, u32),
-    /// Goes to an address when a register is zero, or when it is not.
-    GotoIfZero {
-        rn: u8,
-        nonzero: bool,
-        to: u32,
-    },
-    /// Goes to the address in a register.
-    GotoReg(u8),
-    /// Asks the kernel, and goes on at the address.
-    Service(u32),
-    Undefined,
-    Breakpoint,
-    /// The code behind this may be new.
-    NewCode(u32),
-    /// Something rare, for which there is a function.
-    Rare(Op),
-}
-
-/// Expanded code: items with the addresses of the instructions that they come from.
-#[derive(Default, Debug)]
-pub struct Code {
-    pub items: Vec<(Item, u32)>,
-}
-
 pub struct Expand {
-    code: Code,
+    items: Items,
     /// The instruction.
     pub(super) line: Line,
     /// The flags that somebody reads behind the instruction.
@@ -73,39 +41,30 @@ pub struct Expand {
     compared: usize,
 }
 
-/// Expands a run of instructions that ends with a jump, or goes on behind its last one. `live` has the flags that somebody
-/// may read behind the end.
-pub fn expand(lines: &[Line], live: u8) -> Code {
-    // What is read behind each instruction.
-    let mut after = vec![0; lines.len()];
-    let mut now = live;
-    for (l, a) in lines.iter().zip(&mut after).rev() {
-        *a = now;
-        let (reads, writes) = l.op.flags();
-        if l.cond >= 14 {
-            now &= !writes;
-        } else {
-            now |= flags_of_condition(l.cond);
+/// Expands instructions that follow each other. `live` has the flags that somebody may read behind each one.
+pub fn expand(lines: &[Line], live: &[u8]) -> Items {
+    let Some(&first) = lines.first() else { return Items::default() };
+    let mut e = Expand { items: Items::default(), line: first, live: 0, compared: usize::MAX };
+    for (i, (l, live)) in lines.iter().zip(live).enumerate() {
+        (e.line, e.live) = (*l, *live);
+        // Several instructions with the same condition need one jump over all of them. For one, a choice is cheaper.
+        let same = |k: usize| lines.get(k).is_some_and(|o| o.cond == l.cond);
+        let is_alone = !same(i.wrapping_sub(1)) && !same(i + 1);
+        if l.cond >= 14 || !is_alone || !e.choose(l.op) {
+            e.one();
         }
-        now |= reads;
-    }
-    let Some(&first) = lines.first() else { return Code::default() };
-    let mut e = Expand { code: Code::default(), line: first, live: 0, compared: usize::MAX };
-    for (l, live) in lines.iter().zip(after) {
-        (e.line, e.live) = (*l, live);
-        e.one();
     }
     if let Some(l) = lines.last()
-        && (!l.op.ends_block() || l.cond < 14)
+        && (!l.op.ends_block() || l.cond < 14 || matches!(l.op, Op::BranchZero { .. }))
     {
-        e.push(Item::Goto(l.next()));
+        e.push(Item::Goto(l.next_key()));
     }
-    e.code
+    e.items
 }
 
 impl Expand {
     pub(super) fn push(&mut self, item: Item) {
-        self.code.items.push((item, self.line.pc));
+        self.items.push((item, self.line.key()));
     }
 
     pub(super) fn put(&mut self, word: u32) {
@@ -115,13 +74,13 @@ impl Expand {
     /// Notes that the condition flags have the result of a comparison, which nobody else needed there.
     pub(super) fn note_comparison(&mut self) {
         if self.line.cond >= 14 {
-            self.compared = self.code.items.len();
+            self.compared = self.items.len();
         }
     }
 
     /// True when they still have it.
     pub(super) fn has_comparison(&self) -> bool {
-        self.compared == self.code.items.len()
+        self.compared == self.items.len()
     }
 
     fn one(&mut self) {
@@ -130,15 +89,41 @@ impl Expand {
             return self.operation(l.op);
         }
         match l.op {
-            Op::Branch { to, link: None } => self.push(Item::GotoIf(l.cond, to)),
+            Op::Branch { to, link: None } => self.push(Item::GotoIf(l.cond, to.into())),
             _ => {
-                let at = self.code.items.len();
+                let at = self.items.len();
                 self.push(Item::Unless(l.cond, 0));
                 self.operation(l.op);
-                let count = (self.code.items.len() - at - 1) as u16;
-                self.code.items[at].0 = Item::Unless(l.cond, count);
+                let count = (self.items.len() - at - 1) as u16;
+                self.items[at].0 = Item::Unless(l.cond, count);
             }
         }
+    }
+
+    /// An operation with a condition as one without, whose result is then taken or not. False when it does more than that.
+    fn choose(&mut self, op: Op) -> bool {
+        let cond = self.line.cond;
+        let (rd, from) = match op {
+            Op::Const { rd, v } | Op::Data { op: Alu::Mov, s: false, rd, b: Operand::Imm(v, _), .. } => {
+                if rd == 15 {
+                    return false;
+                }
+                self.constant(T[3], v);
+                (rd, T[3])
+            }
+            Op::Data { op: Alu::Mov, s: false, rd, b: Operand::Reg { rm, amount: 0, .. }, .. }
+                if rd != 15 && rm != 15 =>
+            {
+                (rd, rm)
+            }
+            Op::Data { op, s: false, rd, rn, b } if rd != 15 && !op.is_compare() => {
+                self.data(op, false, T[3], rn, b);
+                (rd, T[3])
+            }
+            _ => return false,
+        };
+        self.put(csel(rd, from, rd, cond));
+        true
     }
 
     fn operation(&mut self, op: Op) {
@@ -162,12 +147,13 @@ impl Expand {
                 let at = self.place(rn, 0);
                 self.put(swap(if byte { 0 } else { 2 }, rt2, rt, at));
             }
-            Op::Branch { to, link } => {
-                if let Some(l) = link {
+            Op::Branch { to, link } => match link {
+                Some(l) => {
                     self.constant(14, l);
+                    self.push(Item::Call(to.into(), l.into()));
                 }
-                self.push(Item::Goto(to));
-            }
+                None => self.push(Item::Goto(to.into())),
+            },
             Op::BranchReg { rm, link } => {
                 let mut to = self.get(rm, reg::NEXT);
                 if let Some(l) = link {
@@ -177,14 +163,17 @@ impl Expand {
                     }
                     self.constant(14, l);
                 }
-                self.push(Item::GotoReg(to));
+                self.push(match link {
+                    Some(l) => Item::CallReg(to, l.into()),
+                    None if rm == 14 => Item::Return(to),
+                    None => Item::GotoReg(to),
+                });
             }
             Op::BranchZero { rn, nonzero, to } => {
-                self.push(Item::GotoIfZero { rn, nonzero, to });
-                self.push(Item::Goto(self.line.next()));
+                self.push(Item::GotoIfZero { rn, nonzero, to: to.into() });
             }
             Op::Table { half, rn, rm } => self.table(half, rn, rm),
-            Op::Service => self.push(Item::Service(self.line.next())),
+            Op::Service => self.push(Item::Service(self.line.next_key())),
             Op::Undefined => self.push(Item::Undefined),
             Op::Breakpoint => self.push(Item::Breakpoint),
             Op::Nop => {}
@@ -192,7 +181,7 @@ impl Expand {
             Op::Barrier => self.put(DMB),
             Op::BarrierCode => {
                 self.put(DMB);
-                self.push(Item::NewCode(self.line.next()));
+                self.push(Item::NewCode(self.line.next_key()));
             }
             Op::ReadThread { rt } => self.put(read_system(rt, sysreg::TPIDR_EL0)),
             Op::ReadCounter { rt, rt2 } => {
@@ -336,7 +325,7 @@ impl Expand {
     fn logical(&mut self, op: Alu, s: bool, rd: u8, rn: u8, b: Operand) {
         // The carry of a shift by a register has too many cases for code.
         if s && self.live & flag::C != 0 && matches!(b, Operand::ByReg { .. }) {
-            return self.push(Item::Rare(Op::Data { op, s, rd, rn, b }));
+            return self.push(Item::Rare(Rare::Arm32(Op::Data { op, s, rd, rn, b })));
         }
         let keeps = if s { self.live & (flag::C | flag::V) } else { 0 };
         let carry = if keeps & flag::C != 0 { self.carry(b) } else { None };
@@ -465,7 +454,7 @@ impl Expand {
             a = T[2];
             self.add(a, rn, imm);
         }
-        self.put(add_low(T[2], reg::BASE, a));
+        self.put(three(ADD | WIDE, T[2], reg::BASE, a));
         T[2]
     }
 
@@ -554,12 +543,13 @@ impl Expand {
         if imm == 0 {
             self.put(mem_index(size, op, t, reg::BASE, at));
         } else {
-            self.put(add_low(T[2], reg::BASE, at));
+            self.put(three(ADD | WIDE, T[2], reg::BASE, at));
             self.put(words::mem(size, op, t, T[2], imm).unwrap_or(0));
         }
         self.back(rn, offset, mode);
         if load && rt == 15 {
-            self.push(Item::GotoReg(reg::NEXT));
+            // `ldr pc, [sp], #4` is the return of a function that has saved one register.
+            self.push(if rn == 13 { Item::Return(reg::NEXT) } else { Item::GotoReg(reg::NEXT) });
         }
     }
 
@@ -578,7 +568,7 @@ impl Expand {
         };
         let (at, imm) = self.address(rn, offset, mode, |v| pair(load, 0, 1, 0, v).is_some());
         // The new base stays in its register, so the place needs another one.
-        self.put(add_low(T[3], reg::BASE, at));
+        self.put(three(ADD | WIDE, T[3], reg::BASE, at));
         self.put(pair(load, rt, rt2, T[3], imm).unwrap_or(0));
         self.back(rn, offset, mode);
     }
@@ -621,7 +611,7 @@ impl Expand {
             self.add(rn, rn, if up { size } else { -size });
         }
         if load && list >> 15 != 0 {
-            self.push(Item::GotoReg(reg::NEXT));
+            self.push(Item::Return(reg::NEXT));
         }
     }
 

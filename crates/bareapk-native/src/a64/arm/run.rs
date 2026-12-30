@@ -27,7 +27,16 @@ pub struct Recovery {
 /// Things at the start of each piece of code memory.
 pub struct Runtime {
     leave: u64,
-    clears: bool,
+    able: Able,
+}
+
+/// What not every host can do.
+#[derive(Clone, Copy)]
+pub struct Able {
+    /// `DC ZVA` clears as many bytes on this host as the guest expects.
+    pub clears: bool,
+    /// There is an instruction that turns the carry around.
+    pub turns_carry: bool,
 }
 
 impl Runtime {
@@ -45,7 +54,11 @@ impl Runtime {
         let size: u64;
         // SAFETY: programs may read this register, which tells how much `DC ZVA` clears.
         unsafe { asm!("mrs {}, dczid_el0", out(reg) size) };
-        (Runtime { leave: base, clears: size == 4 }, bytes)
+        let runtime = Runtime {
+            leave: base,
+            able: Able { clears: size == 4, turns_carry: std::arch::is_aarch64_feature_detected!("flagm") },
+        };
+        (runtime, bytes)
     }
 }
 
@@ -110,7 +123,7 @@ pub fn write(to: *mut u8, code: &[u8]) {
 }
 
 pub fn translate(region: &mut Region, base: u64, runtime: &Runtime) -> Translation {
-    super::emit::translate(region, base, runtime.leave, runtime.clears)
+    super::emit::translate(region, base, runtime.leave, runtime.able)
 }
 
 /// Changes where a jump goes. Other threads may run it: they see the old or the new one.
