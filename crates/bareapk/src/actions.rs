@@ -182,6 +182,26 @@ struct TypeText {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct TapNotification {
+    /// Number of the notification.
+    id: i32,
+    /// Its tag, when it has one.
+    tag: Option<String>,
+    /// Label of a button. Without it, the notification itself is tapped.
+    action: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DismissNotification {
+    /// Number of the notification.
+    id: i32,
+    /// Its tag, when it has one.
+    tag: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Find {
     /// `text=Save`, `id=toolbar & class=ImageButton`, `text~=save` (part of the text), `desc=`, `hint=`.
     selector: String,
@@ -582,6 +602,20 @@ const ACTIONS: &[Action] = &[
     action!("notifications", true, "Notifications that the app shows.", Nothing, |app, Nothing {}| to_json(
         app.notifications()?
     )),
+    action!(
+        "tap_notification",
+        false,
+        "Taps a notification, or a button of it. `notifications` lists them.",
+        TapNotification,
+        |app, input| done(app.tap_notification(input.id, input.tag, input.action))
+    ),
+    action!(
+        "dismiss_notification",
+        false,
+        "Removes a notification, as a person does who swipes it away.",
+        DismissNotification,
+        |app, input| done(app.dismiss_notification(input.id, input.tag))
+    ),
     action!("logs", true, "Last lines of the app's log, oldest first.", Logs, |app, input| {
         let level = match input.level {
             Level::Verbose => LogLevel::Verbose,
@@ -613,7 +647,8 @@ mod tests {
         let names: Vec<_> = all().iter().map(|action| action.name).collect();
         let expected = "info stats screenshot view_tree find wait_for wait_for_idle tap tap_at long_press long_press_at swipe pinch scroll \
             press_key type_text open_url send_intent rotate resize set_theme set_locale set_network set_location set_battery \
-            set_permission get_clipboard set_clipboard notifications logs shell pause resume";
+            set_permission get_clipboard set_clipboard notifications tap_notification dismiss_notification \
+            logs shell pause resume";
         assert_eq!(names, expected.split_whitespace().collect::<Vec<_>>());
     }
 

@@ -100,7 +100,7 @@ impl TestApp {
     fn draw(&self) {
         let (width, height, pixels) = self.picture();
         self.state().frames += 1;
-        self.host.present(FrameView { width, height, stride: width as usize * 4, pixels: &pixels });
+        self.host.present(FrameView::new(width, height, width as usize * 4, &pixels));
     }
 
     fn views(&self) -> ViewNode {
@@ -215,6 +215,8 @@ impl Engine for TestApp {
             }
             Request::Notifications => Reply::Notifications {
                 items: vec![NotificationInfo {
+                    actions: Vec::new(),
+                    ongoing: false,
                     id: 1,
                     tag: None,
                     channel: Some("test".into()),

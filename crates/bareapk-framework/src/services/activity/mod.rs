@@ -96,7 +96,10 @@ impl ActivityManager {
     }
 
     fn finish_attach(&self, env: &Env, _start: i64) -> Result<(), Thrown> {
-        self.stack.open_main(env)
+        self.stack.open_main(env)?;
+        // What was on when the device was last used is on again.
+        crate::services::widgets::start(env)?;
+        crate::services::accessibility::start(env)
     }
 
     fn content_provider(

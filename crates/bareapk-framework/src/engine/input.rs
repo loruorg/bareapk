@@ -1,15 +1,20 @@
 //! Fingers, wheel, keys and text of a controller, as events for the windows of the app.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bareapk_control::{Failure, FailureKind, KeyAction, PointerAction};
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Thrown};
 use parking_lot::Mutex;
 
-use super::Runtime;
+use super::{Runtime, editor};
+use crate::bars::Button;
 use crate::natives::view::input::{Channel, InputEvent, Key};
 use crate::natives::view::keys;
 use crate::natives::view::motion::{Coords, Motion, Pointer, Sample, axis};
+use crate::screen;
+use crate::services::accessibility;
+use crate::services::activity::stack;
 use crate::services::window::{self, Touched};
 
 /// `InputDevice.SOURCE_TOUCHSCREEN` and `SOURCE_MOUSE`.
@@ -23,11 +28,24 @@ const CANCEL: i32 = 3;
 const OUTSIDE: i32 = 4;
 const POINTER_DOWN: i32 = 5;
 const POINTER_UP: i32 = 6;
+const HOVER_MOVE: i32 = 7;
 const SCROLL: i32 = 8;
+const HOVER_ENTER: i32 = 9;
+const HOVER_EXIT: i32 = 10;
 const INDEX_SHIFT: i32 = 8;
 /// `MotionEvent.TOOL_TYPE_*`.
 const FINGER: i32 = 1;
 const WHEEL: i32 = 3;
+/// `KeyEvent.META_*`.
+const SHIFT_ON: i32 = 0x1;
+const ALT_ON: i32 = 0x2;
+const CTRL_ON: i32 = 0x1000;
+const META_ON: i32 = 0x1_0000;
+/// `KeyEvent.KEYCODE_*`.
+const KEY_HOME: i32 = 3;
+const KEY_BACK: i32 = 4;
+const ENTER: i32 = 66;
+const NUMPAD_ENTER: i32 = 160;
 /// Number of the touch screen, as the input service has it.
 const DEVICE: i32 = 1;
 
@@ -39,14 +57,23 @@ struct Finger {
     pressure: f32,
 }
 
-/// The fingers on the screen. From the first down to the last up, one window gets them all.
+/// What fingers, mouse and keys do now.
 #[derive(Default)]
-pub(super) struct Fingers(Mutex<Gesture>);
+pub(super) struct Fingers {
+    /// The fingers on the screen. From the first down to the last up, one window gets them all.
+    gesture: Mutex<Gesture>,
+    /// Keys that are down: when they went down in milliseconds, and how often they have repeated.
+    held: Mutex<HashMap<i32, (i64, i32)>>,
+    /// The window that the mouse is above, and the last place.
+    hover: Mutex<Option<(Touched, (f32, f32))>>,
+}
 
 #[derive(Default)]
 struct Gesture {
     fingers: Vec<Finger>,
     window: Option<Touched>,
+    /// The first finger went down on a bar of the system, maybe on a button of it.
+    bar: Option<Option<Button>>,
     down_time: i64,
 }
 
@@ -100,7 +127,7 @@ impl Runtime {
             id.ok_or_else(|| Failure::new(FailureKind::InvalidRequest, "a finger has a number below 32"))?;
         let new = Finger { id, x: at.0, y: at.1, pressure };
         let now = self.now();
-        let mut gesture = self.fingers.0.lock();
+        let mut gesture = self.fingers.gesture.lock();
         let index = gesture.fingers.iter().position(|f| f.id == id);
         match (action, index) {
             (PointerAction::Down, None) => {
@@ -108,6 +135,10 @@ impl Runtime {
                 let index = gesture.fingers.len() as i32 - 1;
                 if index > 0 {
                     gesture.send(POINTER_DOWN | index << INDEX_SHIFT, now);
+                    return Ok(());
+                }
+                gesture.bar = self.button(at);
+                if gesture.bar.is_some() {
                     return Ok(());
                 }
                 let (window, outside) = window::windows_of(&self.vm)
@@ -132,6 +163,12 @@ impl Runtime {
                 gesture.fingers.remove(index);
                 if last {
                     gesture.window = None;
+                    let pressed = gesture.bar.take().flatten();
+                    drop(gesture);
+                    // A finger that leaves the button changes its mind.
+                    if let Some(button) = pressed.filter(|_| self.button(at) == Some(pressed)) {
+                        return self.press(button);
+                    }
                 }
             }
             (PointerAction::Cancel, _) => {
@@ -144,6 +181,31 @@ impl Runtime {
             (PointerAction::Move | PointerAction::Up, None) => {}
         }
         Ok(())
+    }
+
+    /// The bar of the system at a place, and the button of it.
+    fn button(&self, (x, y): (f32, f32)) -> Option<Option<Button>> {
+        screen::of(&self.vm).bars.touched(&self.session.device.state(), x, y)
+    }
+
+    fn press(&self, button: Button) -> Result<(), Failure> {
+        self.key(KeyAction::Press, if button == Button::Back { KEY_BACK } else { KEY_HOME }, 0)
+    }
+
+    /// Sends a key to the window with the focus, or to a service that wants to see all keys first.
+    fn send_key(&self, key: Key) -> Result<(), Failure> {
+        let to = window::windows_of(&self.vm).and_then(|w| w.focused());
+        let filters = accessibility::of(&self.vm).filter(|a| a.runs());
+        match (filters, to) {
+            (Some(services), to) => self.on_main(move |env| services.filter(env, key, to)),
+            (None, Some(to)) => {
+                to.send(InputEvent::Key(key));
+                Ok(())
+            }
+            (None, None) => {
+                Err(Failure::new(FailureKind::Unsupported, "no window of the app takes keys now"))
+            }
+        }
     }
 
     pub(super) fn scroll(&self, at: (f32, f32), steps: (f32, f32)) -> Result<(), Failure> {
@@ -167,18 +229,88 @@ impl Runtime {
     }
 
     pub(super) fn key(&self, action: KeyAction, code: i32, meta: i32) -> Result<(), Failure> {
-        let to = self.focused()?;
-        let now = self.now() / 1_000_000;
-        let actions: &[i32] = match action {
-            KeyAction::Press => &[DOWN, UP],
-            KeyAction::Down => &[DOWN],
-            KeyAction::Up => &[UP],
-        };
-        for action in actions {
-            let key = Key { action: *action, code, meta, repeat: 0, down_time: now, event_time: now };
-            to.send(InputEvent::Key(key));
+        if code == KEY_HOME {
+            // The app never sees this key.
+            return if action == KeyAction::Down {
+                Ok(())
+            } else {
+                self.on_main(|env| stack(env).open_home(env))
+            };
+        }
+        if action != KeyAction::Up {
+            self.key_down(code, meta)?;
+        }
+        if action != KeyAction::Down {
+            self.key_up(code, meta)?;
         }
         Ok(())
+    }
+
+    /// A key that is down already repeats.
+    fn key_down(&self, code: i32, meta: i32) -> Result<(), Failure> {
+        let now = self.now() / 1_000_000;
+        let (down_time, repeat) =
+            *self.fingers.held.lock().entry(code).and_modify(|(_, repeat)| *repeat += 1).or_insert((now, 0));
+        self.send_key(Key { action: DOWN, code, meta, repeat, down_time, event_time: now })
+    }
+
+    fn key_up(&self, code: i32, meta: i32) -> Result<(), Failure> {
+        let now = self.now() / 1_000_000;
+        let down_time = self.fingers.held.lock().remove(&code).map_or(now, |(since, _)| since);
+        self.send_key(Key { action: UP, code, meta, repeat: 0, down_time, event_time: now })
+    }
+
+    /// A key of the host. What it writes goes to a text field that has the focus, and then no key is pressed.
+    pub(super) fn keyboard(
+        &self,
+        down: bool,
+        code: i32,
+        meta: i32,
+        text: Option<String>,
+    ) -> Result<(), Failure> {
+        if !down {
+            // The app has not seen the key when a text field took it.
+            let pressed = self.fingers.held.lock().contains_key(&code);
+            return if pressed { self.key_up(code, meta) } else { Ok(()) };
+        }
+        if let Some(text) = text.clone()
+            && self.on_main(move |env| editor::commit(env, &text))?
+        {
+            return Ok(());
+        }
+        let plain = meta & (ALT_ON | CTRL_ON | SHIFT_ON | META_ON) == 0;
+        if matches!(code, ENTER | NUMPAD_ENTER) && plain && self.on_main(editor::enter)? {
+            return Ok(());
+        }
+        match (code, text) {
+            (0, Some(text)) => self.text(text),
+            (0, None) => Ok(()),
+            _ => self.key_down(code, meta),
+        }
+    }
+
+    /// The mouse without a button. Windows below it hear when it comes, moves and leaves.
+    pub(super) fn hover(&self, at: Option<(f32, f32)>) {
+        let now = self.now();
+        let mut hover = self.fingers.hover.lock();
+        let target = at.and_then(|(x, y)| window::windows_of(&self.vm)?.touched(x, y).0);
+        let send = |to: &Touched, action: i32, (x, y): (f32, f32)| {
+            let place = Finger { id: 0, x, y, pressure: 0.0 };
+            to.channel.send(InputEvent::Motion(motion(to, action, MOUSE, (now, now), &[place], WHEEL)));
+        };
+        let same = |a: &Touched, b: &Touched| Arc::ptr_eq(&a.channel, &b.channel);
+        if let Some((old, place)) =
+            hover.take_if(|(old, _)| !target.as_ref().is_some_and(|new| same(old, new)))
+        {
+            send(&old, HOVER_EXIT, place);
+        }
+        if let (Some(target), Some(at)) = (target, at) {
+            if hover.is_none() {
+                send(&target, HOVER_ENTER, at);
+            }
+            send(&target, HOVER_MOVE, at);
+            *hover = Some((target, at));
+        }
     }
 
     /// Text goes to the editor that has the focus, as from an input method. Without an editor, keys are pressed.
@@ -186,7 +318,7 @@ impl Runtime {
         let strokes = {
             let text = text.clone();
             self.on_main(move |env| {
-                if commit(env, &text)? {
+                if editor::commit(env, &text)? {
                     return Ok(Some(Vec::new()));
                 }
                 Ok(keys::virtual_map(env).strokes(&text.encode_utf16().collect::<Vec<_>>()))
@@ -210,25 +342,23 @@ impl Runtime {
     }
 }
 
-/// Gives a text to the view that has the focus. False if it edits no text.
-fn commit(env: &Env, text: &str) -> Result<bool, Thrown> {
-    let mut done = false;
-    super::views::each_root(env, |root| {
-        if done || !env.call::<bool>(root, "hasWindowFocus", "()Z", ())? {
-            return Ok(());
+/// Presses a key for code of the device itself.
+pub(crate) fn press_key(env: &Env, code: i32) -> Result<(), Thrown> {
+    if code == KEY_HOME {
+        return stack(env).open_home(env);
+    }
+    if let Some(to) = window::windows_of(env.vm()).and_then(|w| w.focused()) {
+        let now = env.vm().os().monotonic_nanos() / 1_000_000;
+        for action in [DOWN, UP] {
+            to.send(InputEvent::Key(Key {
+                action,
+                code,
+                meta: 0,
+                repeat: 0,
+                down_time: now,
+                event_time: now,
+            }));
         }
-        let view: Ref = env.call(root, "findFocus", "()Landroid/view/View;", ())?;
-        if view.is_null() || !env.call::<bool>(view, "onCheckIsTextEditor", "()Z", ())? {
-            return Ok(());
-        }
-        let info = env.new_object("android/view/inputmethod/EditorInfo", "()V", ())?;
-        let descriptor = "(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/InputConnection;";
-        let connection: Ref = env.call(view, "onCreateInputConnection", descriptor, (info,))?;
-        if !connection.is_null() {
-            let text = env.new_string(text)?;
-            done = env.call(connection, "commitText", "(Ljava/lang/CharSequence;I)Z", (text, 1))?;
-        }
-        Ok(())
-    })?;
-    Ok(done)
+    }
+    Ok(())
 }

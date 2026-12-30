@@ -4,8 +4,10 @@
 //! one, and a transaction changes several at a time.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use bareapk_gfx::bitmap::Bitmap;
+use bareapk_gfx::geom::IRect;
 use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
@@ -50,6 +52,8 @@ pub(crate) struct Target {
     pub layer: Arc<Layer>,
     session: Arc<Session>,
     screen: Arc<Screen>,
+    /// How often `nativeRelease` is called for it: once for its `Surface`, and once for each `lockCanvas`.
+    holders: Arc<AtomicU32>,
 }
 
 /// The Rust side of a `BLASTBufferQueue`.
@@ -69,12 +73,12 @@ struct Transaction {
 }
 
 #[derive(Default)]
-struct Numbers(std::sync::atomic::AtomicI32);
+struct Numbers(AtomicI32);
 
 impl Layer {
     pub fn new(env: &Env, width: i32, height: i32) -> Arc<Self> {
         let numbers = env.vm().extension::<Numbers>();
-        let id = numbers.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let id = numbers.0.fetch_add(1, Ordering::Relaxed) + 1;
         let state = LayerState { width, height, x: 0.0, y: 0.0, z: 0, alpha: 1.0, visible: true, frames: 0 };
         let layer = Self {
             id,
@@ -107,14 +111,25 @@ impl Layer {
 impl Target {
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Arc<Picture>) {
+        let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
+        self.present_part(picture, all);
+    }
+
+    /// Shows a picture that differs from the one before only in one part.
+    pub fn present_part(&self, picture: Arc<Picture>, part: IRect) {
         self.layer.state.lock().frames += 1;
-        *self.layer.picture.lock() = Some(picture);
+        *self.layer.picture.lock() = Some(picture.clone());
         let listener = self.layer.listener.lock().clone();
         match listener {
             // The picture is not on the screen by itself.
             Some(listener) => listener(),
-            None => self.screen.show(&self.session),
+            None => self.screen.show_part(&self.session, &picture, part),
         }
+    }
+
+    /// One more call of `nativeRelease` will come.
+    pub fn hold(&self) {
+        self.holders.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Shows a picture of any size on the whole surface.
@@ -177,7 +192,11 @@ pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> R
 }
 
 pub(crate) fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
-    Peer::new(env, Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()) })
+    let holders = Arc::new(AtomicU32::new(1));
+    Peer::new(
+        env,
+        Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()), holders },
+    )
 }
 
 fn create(env: &Env, words: &[u32]) -> u64 {
@@ -378,7 +397,11 @@ pub(super) fn register(reg: &mut Registry) {
             let same = Peer::<Target>::from_raw(env, old).is_some_and(|t| Arc::ptr_eq(&t.layer, &layer));
             if same { old } else { new_target(env, &layer).raw() }
         })
-        .method("nativeRelease", "(J)V", |_: &Env, target: S| target.free())
+        .method("nativeRelease", "(J)V", |_: &Env, target: S| {
+            if target.holders.fetch_sub(1, Ordering::AcqRel) == 1 {
+                target.free();
+            }
+        })
         // The object lives until `nativeRelease`, which follows at once.
         .method("nativeDestroy", "(J)V", |_: &Env, _: S| {})
         .method("nativeIsValid", "(J)Z", |_: &Env, _: S| true)

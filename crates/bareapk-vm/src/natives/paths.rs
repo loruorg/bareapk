@@ -26,6 +26,24 @@ fn call<T>(env: &Env, f: impl FnOnce(&Os) -> bareapk_os::Result<T>) -> Result<T,
     env.blocking(|| f(env.vm().os())).map_err(|e| throw(env, e))
 }
 
+fn attribute_name(at: i64) -> String {
+    String::from_utf8_lossy(&path(at)).into_owned()
+}
+
+/// Copies the value of an attribute to a buffer of Java code. A buffer of size 0 only asks for the length.
+fn give_value(env: &Env, value: &[u8], at: i64, size: i32) -> Result<i32, Thrown> {
+    if size > 0 {
+        if value.len() > size as usize {
+            return Err(throw(env, Errno::ERANGE));
+        }
+        if !value.is_empty() {
+            // SAFETY: the Java code has a buffer there that is at least as long.
+            unsafe { bytes(at, value.len()) }.copy_from_slice(value);
+        }
+    }
+    Ok(value.len() as i32)
+}
+
 fn throw(env: &Env, e: Errno) -> Thrown {
     match env.new_object("sun/nio/fs/UnixException", "(I)V", (e.raw(),)) {
         Ok(e) => env.throw_object(e),
@@ -280,15 +298,25 @@ pub(super) fn register(reg: &mut Registry) {
             }
             Ok::<_, Thrown>(0)
         })
-        .method("fgetxattr0", "(IJJI)I", |env: &Env, _: i32, _: i64, _: i64, _: i32| {
-            Err::<i32, _>(throw(env, Errno::ENODATA))
+        .method("fgetxattr0", "(IJJI)I", |env: &Env, fd: i32, name: i64, at: i64, size: i32| {
+            let name = attribute_name(name);
+            let value = call(env, |os| os.getxattr(os.file(fd)?.path(), &name, true))?;
+            give_value(env, &value, at, size)
         })
-        .method("flistxattr", "(IJI)I", |_: &Env, _: i32, _: i64, _: i32| 0)
-        .method("fremovexattr0", "(IJ)V", |env: &Env, _: i32, _: i64| {
-            Err::<(), _>(throw(env, Errno::ENOTSUP))
+        .method("flistxattr", "(IJI)I", |env: &Env, fd: i32, at: i64, size: i32| {
+            let names = call(env, |os| os.listxattr(os.file(fd)?.path(), true))?;
+            let all: Vec<u8> = names.iter().flat_map(|n| n.bytes().chain([0])).collect();
+            give_value(env, &all, at, size)
         })
-        .method("fsetxattr0", "(IJJI)V", |env: &Env, _: i32, _: i64, _: i64, _: i32| {
-            Err::<(), _>(throw(env, Errno::ENOTSUP))
+        .method("fremovexattr0", "(IJ)V", |env: &Env, fd: i32, name: i64| {
+            let name = attribute_name(name);
+            call(env, |os| os.removexattr(os.file(fd)?.path(), &name, true))
+        })
+        .method("fsetxattr0", "(IJJI)V", |env: &Env, fd: i32, name: i64, at: i64, size: i32| {
+            let name = attribute_name(name);
+            // SAFETY: the Java code has a buffer with as many bytes there.
+            let value = if size > 0 { unsafe { bytes(at, size as usize) }.to_vec() } else { Vec::new() };
+            call(env, |os| os.setxattr(os.file(fd)?.path(), &name, &value, 0, true))
         });
     reg.class("sun/nio/fs/UnixCopyFile").method(
         "transfer",

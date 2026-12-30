@@ -6,6 +6,7 @@
 mod changes;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_control::{Event, ExitReason};
 use bareapk_vm::{Env, Global, Ref, Thrown};
@@ -97,6 +98,8 @@ pub(crate) struct Stack {
     thread: Mutex<Option<Arc<Global>>>,
     /// `IActivityClientController`.
     controller: Mutex<Option<Arc<Global>>>,
+    /// Nobody sees the screen, so no activity is resumed.
+    unseen: AtomicBool,
 }
 
 /// Everything that a start needs beside the intent.
@@ -129,7 +132,13 @@ impl<'a> Item<'a> {
 
 impl Stack {
     pub fn new(session: Arc<Session>) -> Self {
-        Self { session, records: Mutex::default(), thread: Mutex::default(), controller: Mutex::default() }
+        Self {
+            session,
+            records: Mutex::default(),
+            thread: Mutex::default(),
+            controller: Mutex::default(),
+            unseen: AtomicBool::new(false),
+        }
     }
 
     pub fn set_thread(&self, env: &Env, thread: Ref) {
@@ -292,6 +301,9 @@ impl Stack {
     ) -> Result<(), Thrown> {
         let token = env.new_object("android/os/Binder", "()V", ())?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
+        // Who answers the intent is decided here, and the app must not decide again.
+        let types = "(Landroid/content/ComponentName;)Landroid/content/Intent;";
+        env.call::<Ref>(copy, "setComponent", types, (info::name_of(env, info)?,))?;
         let orientation = env.field(info, "screenOrientation")?;
         let info_flags: i32 = env.field(info, "flags")?;
         let record = Record {
@@ -339,6 +351,12 @@ impl Stack {
             }
             (top, resumed)
         };
+        if self.unseen.load(Ordering::Relaxed) && top.is_some() {
+            return match resumed {
+                Some((resumed, finishing)) => self.pause(env, resumed, finishing),
+                None => self.stop_all(env),
+            };
+        }
         match (top, resumed) {
             (Some((top, _)), Some((resumed, false))) if top == resumed => Ok(()),
             (_, Some((resumed, finishing))) => self.pause(env, resumed, finishing),
@@ -544,6 +562,24 @@ impl Stack {
         Ok(())
     }
 
+    /// Somebody sees the screen or nobody does, as when another app comes in front of this one.
+    pub fn set_seen(&self, env: &Env, seen: bool) -> Result<(), Thrown> {
+        if self.unseen.swap(!seen, Ordering::Relaxed) == seen { self.settle(env) } else { Ok(()) }
+    }
+
+    fn stop_all(&self, env: &Env) -> Result<(), Thrown> {
+        let paused: Vec<u64> = {
+            let mut records = self.records.lock();
+            let paused = records.list.iter_mut().filter(|r| r.state == State::Paused && !r.finishing);
+            paused.map(|r| (r.state = State::Stopped, r.id).1).collect()
+        };
+        for id in paused {
+            let item = Item::new(env, "StopActivityItem")?;
+            self.send(env, id, &[], Some(item.object))?;
+        }
+        Ok(())
+    }
+
     pub fn stopped(&self, env: &Env, token: Ref, saved: Ref) {
         let saved = saved.non_null().map(|s| env.global(s));
         if let Some(id) = self.find(env, token) {
@@ -642,23 +678,47 @@ impl Stack {
         Ok(true)
     }
 
+    /// Shows the home screen: that of the app, if it is one, else the one of the system.
+    pub fn open_home(&self, env: &Env) -> Result<(), Thrown> {
+        const HOME: &str = "android.intent.category.HOME";
+        let action = env.new_string("android.intent.action.MAIN")?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
+        let types = "(Ljava/lang/String;)Landroid/content/Intent;";
+        env.call::<Ref>(intent, "addCategory", types, (env.new_string(HOME)?,))?;
+        env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_NEW_TASK,))?;
+        let app = &self.session.app;
+        let own = app.manifest.activities.iter().filter(|a| app.is_enabled(a));
+        let own = own.into_iter().find(|a| a.filters.iter().any(|f| f.has_category(HOME)));
+        let info = match own {
+            Some(own) => {
+                let names = (env.new_string(app.package())?, env.new_string(&own.name)?);
+                let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
+                env.call::<Ref>(intent, "setClassName", types, names)?;
+                info::component(env, &self.session, own, 0)?
+            }
+            None => crate::system::home(env)?,
+        };
+        self.start(env, intent, info, StartOptions { request_code: -1, ..StartOptions::default() })?;
+        Ok(())
+    }
+
     /// Opens the first activity of the session.
     pub fn open_main(&self, env: &Env) -> Result<(), Thrown> {
         use bareapk_apk::manifest::ComponentKind::Activity;
         let app = &self.session.app;
-        let named = self.session.options.activity.as_ref().map(|name| {
-            if name.starts_with('.') { format!("{}{name}", app.package()) } else { name.clone() }
-        });
+        let named = self.session.options.activity.as_ref().map(|name| app.full_name(name));
         let component = match &named {
             Some(name) => app.component(Activity, name),
             None => app.manifest.main_activity(),
         };
-        let Some(component) = component else {
-            let text = match named {
-                Some(name) => format!("the app has no activity {name}"),
-                None => "the app has no activity for the home screen. Name one to open".to_owned(),
-            };
-            return Err(env.throw("android/content/ActivityNotFoundException", &text));
+        let component = match (component, named) {
+            (Some(component), _) => component,
+            (None, Some(name)) => {
+                let text = format!("the app has no activity {name}");
+                return Err(env.throw("android/content/ActivityNotFoundException", &text));
+            }
+            // Widgets, tiles and other parts are on the screen of the system.
+            (None, None) => return self.open_home(env),
         };
         let action = env.new_string("android.intent.action.MAIN")?;
         let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;

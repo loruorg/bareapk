@@ -320,6 +320,7 @@ impl Vm {
             live = self.collect_stopped(env, &stopped.others, clear_soft);
         });
         drop(stopped);
+        env.poll.fetch_or(crate::thread::POLL_CLEAR, Relaxed);
         let us = start.elapsed().as_micros() as u64;
         let mut stats = self.gc_stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.count += 1;

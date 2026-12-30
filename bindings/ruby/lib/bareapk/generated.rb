@@ -223,6 +223,23 @@ module BareAPK
       act("notifications")
     end
 
+    # Taps a notification, or a button of it. `notifications` lists them.
+    # @param id [Integer] Number of the notification.
+    # @param action [String] Label of a button. Without it, the notification itself is tapped.
+    # @param tag [String] Its tag, when it has one.
+    def tap_notification(id, action: nil, tag: nil)
+      act("tap_notification", id: id, action: action, tag: tag)
+      nil
+    end
+
+    # Removes a notification, as a person does who swipes it away.
+    # @param id [Integer] Number of the notification.
+    # @param tag [String] Its tag, when it has one.
+    def dismiss_notification(id, tag: nil)
+      act("dismiss_notification", id: id, tag: tag)
+      nil
+    end
+
     # Last lines of the app's log, oldest first.
     # @param level ["verbose", "debug", "info", "warn", "error", "fatal"] Least important level.
     # @param limit [Integer] 

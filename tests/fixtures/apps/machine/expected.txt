@@ -35,7 +35,7 @@ Machine: key 66 down
 Machine: key 66 up
 > {"request":"rotate","orientation":"landscape"}
 Machine: configuration
-Machine: now 914 wide
+Machine: now 866 wide
 > {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}
 Machine: window resized
 Machine: content rect

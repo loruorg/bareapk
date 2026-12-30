@@ -2,11 +2,13 @@
 
 use std::sync::Arc;
 
+use bareapk_control::Event;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
 use crate::java;
+use crate::session::session;
 
 #[derive(Default)]
 pub(crate) struct Clipboard {
@@ -34,8 +36,15 @@ impl Clipboard {
         Ok(())
     }
 
+    /// A new clip of the app, which the host hears of.
+    fn copy(&self, env: &Env, clip: Ref) -> Result<(), Thrown> {
+        self.set(env, clip)?;
+        session(env).host.event(Event::Clipboard);
+        Ok(())
+    }
+
     fn clear(&self, env: &Env) -> Result<(), Thrown> {
-        self.set(env, Ref::NULL)
+        self.copy(env, Ref::NULL)
     }
 
     fn description(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -83,8 +92,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getPrimaryClipDescription", |c: &C, env: &Env| c.description(env))
         .method("hasPrimaryClip", |c: &C, env: &Env| !c.clip(env).is_null())
         .method("hasClipboardText", |c: &C, env: &Env| c.has_text(env))
-        .method("setPrimaryClip", |c: &C, env: &Env, clip: Ref| c.set(env, clip))
-        .method("setPrimaryClipAsPackage", |c: &C, env: &Env, clip: Ref| c.set(env, clip))
+        .method("setPrimaryClip", |c: &C, env: &Env, clip: Ref| c.copy(env, clip))
+        .method("setPrimaryClipAsPackage", |c: &C, env: &Env, clip: Ref| c.copy(env, clip))
         .method("clearPrimaryClip", |c: &C, env: &Env| c.clear(env))
         .method("addPrimaryClipChangedListener", |c: &C, env: &Env, listener: Ref| c.listen(env, listener))
         .method("removePrimaryClipChangedListener", |c: &C, env: &Env, listener: Ref| c.forget(env, listener))

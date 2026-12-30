@@ -49,11 +49,13 @@ struct Receiver {
     /// Weak reference of Java to the receiver.
     object: Global,
     next: AtomicI32,
+    /// Moves that wait for the next frame, as one event with several samples.
+    batch: Mutex<Option<Motion>>,
 }
 
 struct Handle {
     /// The channel has only a weak reference to it.
-    _receiver: Arc<Receiver>,
+    receiver: Arc<Receiver>,
     channel: Arc<Channel>,
 }
 
@@ -79,13 +81,64 @@ impl Channel {
 }
 
 impl Receiver {
+    fn new(looper: Arc<Looper>, object: Global) -> Self {
+        Self { looper, object, next: AtomicI32::new(1), batch: Mutex::default() }
+    }
+
+    /// Sends an event to the thread of the receiver. Moves are collected until the window asks for them, which it does
+    /// once for each frame.
     fn post(self: &Arc<Self>, event: InputEvent) {
-        let own = self.clone();
-        self.looper.post(move |env| own.dispatch(env, event));
+        let send = |event: InputEvent| {
+            let own = self.clone();
+            self.looper.post(move |env| own.dispatch(env, event));
+        };
+        let mut batch = self.batch.lock();
+        let event = match event {
+            InputEvent::Motion(motion) if motion.can_wait() => match &mut *batch {
+                Some(waiting) if waiting.goes_on_with(&motion) => {
+                    waiting.samples.extend(motion.samples);
+                    return;
+                }
+                _ => {
+                    if let Some(old) = batch.replace(motion) {
+                        send(InputEvent::Motion(old));
+                    }
+                    let own = self.clone();
+                    self.looper.post(move |env| own.announce(env));
+                    return;
+                }
+            },
+            other => other,
+        };
+        if let Some(moves) = batch.take() {
+            send(InputEvent::Motion(moves));
+        }
+        send(event);
+    }
+
+    /// Tells the receiver that moves wait. It takes them now or at the next frame.
+    fn announce(&self, env: &Env) -> Result<(), Thrown> {
+        let source = self.batch.lock().as_ref().map(|m| m.source);
+        let (Some(source), receiver) = (source, self.receiver(env)?) else { return Ok(()) };
+        if receiver.is_null() {
+            return Ok(());
+        }
+        env.call(receiver, "onBatchedInputEventPending", "(I)V", (source,))
+    }
+
+    /// Gives the moves that wait to the receiver. False when there are none.
+    fn consume(&self, env: &Env) -> Result<bool, Thrown> {
+        let Some(moves) = self.batch.lock().take() else { return Ok(false) };
+        self.dispatch(env, InputEvent::Motion(moves))?;
+        Ok(true)
+    }
+
+    fn receiver(&self, env: &Env) -> Result<Ref, Thrown> {
+        env.call(self.object.get(env), "get", "()Ljava/lang/Object;", ())
     }
 
     fn dispatch(&self, env: &Env, event: InputEvent) -> Result<(), Thrown> {
-        let receiver: Ref = env.call(self.object.get(env), "get", "()Ljava/lang/Object;", ())?;
+        let receiver = self.receiver(env)?;
         if receiver.is_null() {
             return Ok(());
         }
@@ -103,9 +156,9 @@ impl Receiver {
 const SOURCE_KEYBOARD: i32 = 0x101;
 const VIRTUAL_KEYBOARD: i32 = -1;
 /// `KeyEvent.FLAG_FROM_SYSTEM`.
-const FROM_SYSTEM: i32 = 0x8;
+pub(crate) const FROM_SYSTEM: i32 = 0x8;
 
-pub(super) fn key_object(env: &Env, key: &Key, flags: i32) -> Result<Ref, Thrown> {
+pub(crate) fn key_object(env: &Env, key: &Key, flags: i32) -> Result<Ref, Thrown> {
     let arguments = (
         key.down_time,
         key.event_time,
@@ -137,16 +190,12 @@ fn init(env: &Env, object: Ref, channel: Ref, queue: Ref) -> Result<Peer<Handle>
     let raw = env.field::<i64>(channel, "mPtr")?;
     let end = Peer::<End>::from_raw(env, raw)
         .ok_or_else(|| env.throw_argument("InputChannel is not initialized."))?;
-    let receiver = Arc::new(Receiver {
-        looper: looper::of_queue(env, queue)?,
-        object: env.global(object),
-        next: AtomicI32::new(1),
-    });
+    let receiver = Arc::new(Receiver::new(looper::of_queue(env, queue)?, env.global(object)));
     *end.0.receiver.lock() = Arc::downgrade(&receiver);
     for event in std::mem::take(&mut *end.0.early.lock()) {
         receiver.post(event);
     }
-    Ok(Peer::new(env, Handle { _receiver: receiver, channel: end.0.clone() }))
+    Ok(Peer::new(env, Handle { receiver, channel: end.0.clone() }))
 }
 
 fn send_key(env: &Env, sender: Peer<Handle>, _number: i32, event: Ref) -> Result<bool, Thrown> {
@@ -203,7 +252,11 @@ pub(super) fn register(reg: &mut Registry) {
         // The next event does not wait for the answer to this one.
         .method("nativeFinishInputEvent", "(JIZ)V", |_: &Env, _: H, _: i32, _: bool| {})
         .method("nativeReportTimeline", "(JIJJ)V", |_: &Env, _: H, _: i32, _: i64, _: i64| {})
-        .method("nativeConsumeBatchedInputEvents", "(JJ)Z", |_: &Env, _: H, _: i64| false)
+        .method("nativeConsumeBatchedInputEvents", "(JJ)Z", |env: &Env, handle: H, _: i64| {
+            // The handle can be freed by what the event does.
+            let receiver = handle.receiver.clone();
+            receiver.consume(env)
+        })
         .method(
             "nativeDump",
             "(JLjava/lang/String;)Ljava/lang/String;",
@@ -217,11 +270,10 @@ pub(super) fn register(reg: &mut Registry) {
                 let raw = env.field::<i64>(channel, "mPtr")?;
                 let end = Peer::<End>::from_raw(env, raw);
                 let end = end.ok_or_else(|| env.throw_argument("InputChannel is not initialized."))?;
-                let looper = looper::of_queue(env, queue)?;
-                let receiver = Receiver { looper, object: env.global(object), next: AtomicI32::new(1) };
+                let receiver = Receiver::new(looper::of_queue(env, queue)?, env.global(object));
                 Ok::<_, Thrown>(Peer::new(
                     env,
-                    Handle { _receiver: Arc::new(receiver), channel: end.0.clone() },
+                    Handle { receiver: Arc::new(receiver), channel: end.0.clone() },
                 ))
             },
         )

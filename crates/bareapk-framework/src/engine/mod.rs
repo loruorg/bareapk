@@ -1,11 +1,15 @@
 //! Answers the requests of a controller.
 
+mod editor;
+mod host;
 mod idle;
-mod input;
+pub(crate) mod input;
 mod intents;
 mod picture;
 pub(crate) mod shell;
 mod views;
+
+pub(crate) use editor::area as editor_area;
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -76,6 +80,29 @@ impl Runtime {
         [self.vm.missing(), self.session.missing_native()].concat()
     }
 
+    fn tap_notification(&self, id: i32, tag: Option<String>, action: Option<String>) -> Result<(), Failure> {
+        let found = self.on_main(move |env| {
+            let tag = tag.as_deref();
+            let button = match action {
+                Some(label) => match notification::find_action(env, id, tag, &label)? {
+                    Some(at) => Some(at),
+                    None => return Ok(false),
+                },
+                None => None,
+            };
+            notification::act(env, id, tag, button)
+        })?;
+        let text = "there is no notification with this number, or it has no such button";
+        found.then_some(()).ok_or_else(|| Failure::new(FailureKind::InvalidRequest, text))
+    }
+
+    /// Something that the bars of the system show is another one now.
+    fn show_bars(&self) {
+        if self.session.options.system_bars {
+            screen::of(&self.vm).show(&self.session);
+        }
+    }
+
     fn info(&self) -> SessionInfo {
         let (app, state) = (&self.session.app, self.session.device.state());
         let (width, height) = state.size();
@@ -131,13 +158,40 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::Key { action, code, meta } => {
+                self.focus(true);
                 self.key(action, code, meta)?;
                 Reply::Done
             }
             Request::Text { text } => {
+                self.focus(true);
                 self.text(text)?;
                 Reply::Done
             }
+            Request::Keyboard { down, code, meta, text } => {
+                self.keyboard(down, code, meta, text)?;
+                Reply::Done
+            }
+            Request::Compose { text } => {
+                self.on_main(move |env| editor::compose(env, &text))?;
+                Reply::Done
+            }
+            Request::Hover { at } => {
+                self.hover(at);
+                Reply::Done
+            }
+            Request::Focus { focused } => {
+                self.focus(focused);
+                Reply::Done
+            }
+            Request::Visible { visible } => {
+                self.visible(visible)?;
+                Reply::Done
+            }
+            Request::Redraw => {
+                self.redraw();
+                Reply::Done
+            }
+            Request::Icon { size } => return self.icon(size),
             Request::Screenshot { raw } => return self.screenshot(raw),
             Request::ViewTree => Reply::ViewTree { windows: self.on_main(views::tree)? },
             Request::SetPermission { permission, granted } => {
@@ -151,6 +205,7 @@ impl Engine for Runtime {
                 if broadcasts::exist(&self.vm) {
                     self.on_main(|env| broadcasts::broadcasts(env).battery_changed(env))?;
                 }
+                self.show_bars();
                 Reply::Done
             }
             Request::WaitForIdle { quiet_ms, timeout_ms } => {
@@ -183,6 +238,17 @@ impl Engine for Runtime {
                     None => Vec::new(),
                 },
             },
+            Request::TapNotification { id, tag, action } => {
+                self.tap_notification(id, tag, action)?;
+                Reply::Done
+            }
+            Request::DismissNotification { id, tag } => {
+                if !self.on_main(move |env| notification::dismiss(env, id, tag.as_deref()))? {
+                    let text = "there is no such notification, or it stays until the app removes it";
+                    return Err(Failure::new(FailureKind::InvalidRequest, text));
+                }
+                Reply::Done
+            }
             Request::Send(intent) => {
                 self.send(intent)?;
                 Reply::Done

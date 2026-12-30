@@ -136,6 +136,14 @@ impl AppBuilder {
         self
     }
 
+    /// Shows the bars of a phone: time and battery above, the buttons for back and home below. Without them, which is the
+    /// default, the app has the whole screen.
+    #[must_use]
+    pub fn system_bars(mut self, show: bool) -> Self {
+        self.options.system_bars = show;
+        self
+    }
+
     /// How the device is held.
     #[must_use]
     pub fn orientation(mut self, orientation: Orientation) -> Self {
@@ -182,6 +190,14 @@ impl AppBuilder {
     #[must_use]
     pub fn window(mut self, window: bool) -> Self {
         self.options.window = window;
+        self
+    }
+
+    /// Keeps the size and density of the screen in a window and scales the picture. Without this the screen follows the
+    /// window, so that each pixel of the app is one of the host.
+    #[must_use]
+    pub fn fixed_screen(mut self, fixed: bool) -> Self {
+        self.options.fixed_screen = fixed;
         self
     }
 

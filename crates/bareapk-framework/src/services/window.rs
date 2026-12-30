@@ -3,11 +3,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bareapk_control::Event;
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
-use crate::device::{State, new_rect};
+use crate::bars::Look;
+use crate::device::{Frame, State, new_rect};
 use crate::java;
 use crate::natives::view::input::{self, Channel, InputEvent};
 use crate::natives::view::surface::{self, Layer};
@@ -27,13 +29,19 @@ const FLAG_DIM_BEHIND: i32 = 0x2;
 const FLAG_NOT_FOCUSABLE: i32 = 0x8;
 const FLAG_NOT_TOUCHABLE: i32 = 0x10;
 const FLAG_NOT_TOUCH_MODAL: i32 = 0x20;
+const FLAG_KEEP_SCREEN_ON: i32 = 0x80;
 const FLAG_WATCH_OUTSIDE_TOUCH: i32 = 0x4_0000;
+/// `TYPE_BASE_APPLICATION`: the window of an activity itself.
+const BASE: i32 = 1;
 /// `FIRST_SUB_WINDOW` and `FIRST_SYSTEM_WINDOW`.
 const FIRST_PANEL: i32 = 1000;
 const FIRST_SYSTEM: i32 = 2000;
 /// `WindowInsets.Type`.
 const STATUS_BARS: i32 = 1;
 const NAVIGATION_BARS: i32 = 2;
+/// `WindowInsetsController.APPEARANCE_LIGHT_*`: the app has a light background there.
+const LIGHT_STATUS_BARS: i32 = 1 << 3;
+const LIGHT_NAVIGATION_BARS: i32 = 1 << 4;
 const WINDOWING_FULLSCREEN: i32 = 1;
 
 struct Window {
@@ -49,9 +57,8 @@ struct Window {
     channel: Option<Arc<Channel>>,
     /// `WindowManager.LayoutParams.type`.
     kind: i32,
-    flags: i32,
-    dim: f32,
-    /// Left, top, right and bottom on the screen.
+    style: Style,
+    /// On the screen.
     frame: Frame,
     visible: bool,
     focused: bool,
@@ -59,7 +66,29 @@ struct Window {
     has_surface: bool,
 }
 
-type Frame = (i32, i32, i32, i32);
+/// What the parameters of a window say about its look.
+#[derive(Clone, Copy, Debug, Default)]
+struct Style {
+    flags: i32,
+    dim: f32,
+    /// `WindowInsetsController.APPEARANCE_*`.
+    appearance: i32,
+}
+
+impl Style {
+    fn read(env: &Env, params: Ref) -> Result<Self, Thrown> {
+        let insets: Ref = env.field(params, "insetsFlags")?;
+        Ok(Self {
+            flags: env.field(params, "flags")?,
+            dim: env.field(params, "dimAmount")?,
+            appearance: env.field(insets, "appearance")?,
+        })
+    }
+
+    fn dims(&self) -> bool {
+        self.flags & FLAG_DIM_BEHIND != 0 && self.dim > 0.0
+    }
+}
 
 /// A window that gets a touch, and where it is.
 pub(crate) struct Touched {
@@ -79,6 +108,10 @@ pub(crate) struct Windows {
     held: Mutex<Vec<Arc<Global>>>,
     /// Nothing of the app is in front any more.
     left: AtomicBool,
+    /// The user works with another window of the host.
+    away: AtomicBool,
+    /// A visible window wants the screen to stay on.
+    awake: AtomicBool,
 }
 
 pub(crate) fn windows(env: &Env) -> Arc<Windows> {
@@ -89,6 +122,8 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
             list: Mutex::default(),
             held: Mutex::default(),
             left: AtomicBool::new(false),
+            away: AtomicBool::new(false),
+            awake: AtomicBool::new(false),
         })
     };
     slot.0.get_or_init(make).clone()
@@ -104,17 +139,38 @@ fn fill_insets(env: &Env, state: &State, types: i32, out: Ref) -> Result<(), Thr
     let (width, height) = state.size();
     let frame = new_rect(env, 0, 0, width, height)?;
     env.call::<()>(out, "setDisplayFrame", "(Landroid/graphics/Rect;)V", (frame,))?;
-    let bars =
-        [(STATUS_BARS, 0, state.status_bar()), (NAVIGATION_BARS, height - state.navigation_bar(), height)];
-    for (index, (kind, top, bottom)) in bars.into_iter().enumerate() {
+    let bars = [(STATUS_BARS, state.status_bar()), (NAVIGATION_BARS, state.navigation_bar())];
+    for (index, (kind, place)) in bars.into_iter().enumerate() {
+        let Some((left, top, right, bottom)) = place else { continue };
         let source = env.new_object("android/view/InsetsSource", "(II)V", (index as i32 + 1, kind))?;
-        let rect = new_rect(env, 0, top, width, bottom)?;
+        let rect = new_rect(env, left, top, right, bottom)?;
         let text = "(Landroid/graphics/Rect;)Landroid/view/InsetsSource;";
         env.call::<Ref>(source, "setFrame", text, (rect,))?;
         env.call::<Ref>(source, "setVisible", "(Z)Landroid/view/InsetsSource;", (types & kind != 0,))?;
         env.call::<()>(out, "addSource", "(Landroid/view/InsetsSource;)V", (source,))?;
     }
     Ok(())
+}
+
+/// Where a new window goes in the list, whose first entry is the lowest. Each window there has its kind and whether it
+/// belongs to the same activity as the new one.
+fn place_in_list(list: &[(i32, bool)], kind: i32) -> usize {
+    let last = list.iter().rposition(|(_, own)| *own);
+    match kind {
+        FIRST_SYSTEM.. => list.len(),
+        // A panel is directly above its window and the panels that came before it.
+        FIRST_PANEL.. => last.map_or(list.len(), |n| n + 1),
+        // The window of an activity is below its dialogs, also when they came first.
+        BASE => match list.iter().position(|(_, own)| *own) {
+            Some(first) => first,
+            None => below_system(list),
+        },
+        _ => last.map_or_else(|| below_system(list), |n| n + 1),
+    }
+}
+
+fn below_system(list: &[(i32, bool)]) -> usize {
+    list.iter().position(|(kind, _)| *kind >= FIRST_SYSTEM).unwrap_or(list.len())
 }
 
 /// Gives a layer the place of its window. A window with a shadow has more pixels on each side, which it names in its
@@ -180,8 +236,7 @@ impl Windows {
             layer: Layer::new(env, width, height),
             channel: way,
             kind: env.field(params, "type")?,
-            flags: env.field(params, "flags")?,
-            dim: env.field(params, "dimAmount")?,
+            style: Style::read(env, params)?,
             frame: (0, 0, width, height),
             visible: false,
             focused: false,
@@ -190,12 +245,8 @@ impl Windows {
         };
         let mut list = self.list.lock();
         let belongs = |w: &Window| w.object.get(env) == token || w.token.get(env) == token;
-        let at = match new.kind {
-            FIRST_SYSTEM.. => list.len(),
-            // A panel is directly above its window and the panels that came before it.
-            FIRST_PANEL.. => list.iter().rposition(belongs).map_or(list.len(), |n| n + 1),
-            _ => list.iter().position(|w| w.kind >= FIRST_SYSTEM).unwrap_or(list.len()),
-        };
+        let known: Vec<(i32, bool)> = list.iter().map(|w| (w.kind, belongs(w))).collect();
+        let at = place_in_list(&known, new.kind);
         list.insert(at, new);
         Ok(ADDED)
     }
@@ -231,14 +282,10 @@ impl Windows {
         _controls: Ref,
         _extra: Ref,
     ) -> Result<i32, Thrown> {
-        let look: Option<(i32, f32)> = if params.is_null() {
-            None
-        } else {
-            Some((env.field(params, "flags")?, env.field(params, "dimAmount")?))
-        };
+        let style = params.non_null().map(|p| Style::read(env, p)).transpose()?;
         let visible = visibility == VISIBLE;
         let (layer, first, types, params) = self.with(env, window, |w| {
-            (w.flags, w.dim) = look.unwrap_or((w.flags, w.dim));
+            w.style = style.unwrap_or(w.style);
             if !params.is_null() {
                 w.params = Arc::new(env.global(params));
             }
@@ -366,13 +413,9 @@ impl Windows {
 
     /// The window has computed its place by itself, and only tells about its new look.
     fn relayout_later(&self, env: &Env, window: Ref, params: Ref, visibility: i32) -> Result<(), Thrown> {
-        let look: Option<(i32, f32)> = if params.is_null() {
-            None
-        } else {
-            Some((env.field(params, "flags")?, env.field(params, "dimAmount")?))
-        };
+        let style = params.non_null().map(|p| Style::read(env, p)).transpose()?;
         self.with(env, window, |w| {
-            (w.flags, w.dim) = look.unwrap_or((w.flags, w.dim));
+            w.style = style.unwrap_or(w.style);
             w.visible = visibility == VISIBLE;
         })?;
         self.changed(env);
@@ -382,12 +425,55 @@ impl Windows {
     /// The screen and the focus follow each change of the list.
     fn changed(&self, env: &Env) {
         self.update_focus();
-        let show = |w: &Window| {
-            let dim = if w.flags & FLAG_DIM_BEHIND != 0 { w.dim } else { 0.0 };
-            Shown { layer: w.layer.clone(), dim }
+        let show = |w: &Window| Shown {
+            layer: w.layer.clone(),
+            dim: if w.style.dims() { w.style.dim } else { 0.0 },
         };
-        let shown = self.list.lock().iter().filter(|w| w.visible).map(show).collect();
-        screen::of(env.vm()).set_windows(&self.session, shown);
+        let (shown, awake) = {
+            let list = self.list.lock();
+            let visible = || list.iter().filter(|w| w.visible);
+            (visible().map(show).collect(), visible().any(|w| w.style.flags & FLAG_KEEP_SCREEN_ON != 0))
+        };
+        let screen = screen::of(env.vm());
+        screen.bars.set_look(self.look());
+        screen.set_windows(&self.session, shown);
+        screen.bars.start_clock(env);
+        if self.awake.swap(awake, Ordering::Relaxed) != awake {
+            self.session.host.event(Event::KeepAwake { on: awake });
+        }
+    }
+
+    /// What the bars of the system look like: the window with the focus says which are there, and the one that fills the
+    /// screen says what is behind them.
+    fn look(&self) -> Look {
+        let (width, height) = self.session.device.state().size();
+        let list = self.list.lock();
+        let mut look = Look::default();
+        let seen = |w: &&Window| w.visible && w.kind < FIRST_SYSTEM;
+        if let Some(w) = list.iter().rev().filter(seen).find(|w| w.focused) {
+            look.shows_status = w.requested_types & STATUS_BARS != 0;
+            look.shows_navigation = w.requested_types & NAVIGATION_BARS != 0;
+        }
+        let fills =
+            |w: &Window| w.kind < FIRST_PANEL && w.frame.0 <= 0 && w.frame.2 >= width && w.frame.3 >= height;
+        for w in list.iter().rev().filter(seen) {
+            if fills(w) {
+                look.dark_status = w.style.appearance & LIGHT_STATUS_BARS != 0;
+                look.dark_navigation = w.style.appearance & LIGHT_NAVIGATION_BARS != 0;
+                break;
+            }
+            if w.style.dims() {
+                break;
+            }
+        }
+        look
+    }
+
+    /// The window of the host has the focus or not. Input of a controller needs the focus too.
+    pub fn set_host_focus(&self, focused: bool) {
+        if self.away.swap(!focused, Ordering::Relaxed) == focused {
+            self.update_focus();
+        }
     }
 
     /// The user leaves the app, so the focus goes to something else on the screen.
@@ -399,8 +485,8 @@ impl Windows {
     /// The highest visible window that wants keys has the focus.
     fn update_focus(&self) {
         let mut list = self.list.lock();
-        let left = self.left.load(Ordering::Relaxed);
-        let wants = |w: &Window| !left && w.visible && w.flags & FLAG_NOT_FOCUSABLE == 0;
+        let left = self.left.load(Ordering::Relaxed) || self.away.load(Ordering::Relaxed);
+        let wants = |w: &Window| !left && w.visible && w.style.flags & FLAG_NOT_FOCUSABLE == 0;
         let top = list.iter().rposition(wants);
         for (n, window) in list.iter_mut().enumerate() {
             let focused = Some(n) == top;
@@ -422,7 +508,8 @@ impl Windows {
     pub fn touched(&self, x: f32, y: f32) -> (Option<Touched>, Vec<Touched>) {
         let mut outside = Vec::new();
         for window in self.list.lock().iter().rev().filter(|w| w.visible) {
-            let Some(channel) = window.channel.clone().filter(|_| window.flags & FLAG_NOT_TOUCHABLE == 0)
+            let Some(channel) =
+                window.channel.clone().filter(|_| window.style.flags & FLAG_NOT_TOUCHABLE == 0)
             else {
                 continue;
             };
@@ -430,10 +517,10 @@ impl Windows {
             let inside = x >= left as f32 && y >= top as f32 && x < right as f32 && y < bottom as f32;
             let found = Touched { channel, left, top };
             // A window that takes keys takes all touches too, unless it says otherwise.
-            if inside || window.flags & (FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL) == 0 {
+            if inside || window.style.flags & (FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL) == 0 {
                 return (Some(found), outside);
             }
-            if window.flags & FLAG_WATCH_OUTSIDE_TOUCH != 0 {
+            if window.style.flags & FLAG_WATCH_OUTSIDE_TOUCH != 0 {
                 outside.push(found);
             }
         }
@@ -606,4 +693,27 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getDockedStackSide", |_: &M, _: &Env| -1)
         .method("getWindowingMode", |_: &M, _: &Env| WINDOWING_FULLSCREEN)
         .build(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place_in_list;
+
+    #[test]
+    fn windows_have_an_order() {
+        const DIALOG: i32 = 2;
+        const PANEL: i32 = 1000;
+        const TOAST: i32 = 2005;
+        // Another activity with a dialog, then a dialog of this one that came before its activity, then a toast.
+        let list = [(1, false), (DIALOG, false), (DIALOG, true), (TOAST, false)];
+        assert_eq!(
+            [place_in_list(&list, 1), place_in_list(&list, DIALOG), place_in_list(&list, PANEL)],
+            [2, 3, 3]
+        );
+        let others = [(1, false), (TOAST, false)];
+        assert_eq!(
+            [place_in_list(&others, 1), place_in_list(&others, TOAST), place_in_list(&[], 1)],
+            [1, 2, 0]
+        );
+    }
 }

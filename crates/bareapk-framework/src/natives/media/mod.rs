@@ -9,7 +9,10 @@ mod screen;
 mod sound_pool;
 mod source;
 mod system;
+mod tones;
 mod track;
+
+pub(crate) use system::SPEAKER;
 
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
@@ -34,6 +37,7 @@ pub(super) fn register(reg: &mut Registry) {
     sound_pool::register(reg);
     source::register(reg);
     system::register(reg);
+    tones::register(reg);
     track::register(reg);
     // These look for fields and methods in the platform, which is not necessary here.
     for class in ["MediaRecorder", "MediaPlayer", "MediaExtractor", "MediaCodec", "MediaMetadataRetriever"] {

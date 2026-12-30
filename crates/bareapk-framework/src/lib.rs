@@ -1,6 +1,7 @@
 //! Native methods and system services of the Android framework, written in Rust for BareAPK.
 
 mod app;
+mod bars;
 mod callback;
 mod device;
 mod engine;

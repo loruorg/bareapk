@@ -167,6 +167,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     if env.poll.load(Relaxed) != 0 {
                                         save!();
                                         env.stop_here();
+                                        sys::clear_dead_stack();
                                     }
                                     if env.uses_fuel() {
                                         let to = pc.offset(offset);
@@ -1032,6 +1033,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                 if env.poll.load(Relaxed) != 0 {
                     env.held.set(ret);
                     env.stop_here();
+                    sys::clear_dead_stack();
                     env.held.set(0);
                 }
                 pc = pc.add(3);
