@@ -34,6 +34,15 @@ pub struct Host {
     pub native_code: bool,
 }
 
+/// Takes everything out of a range of whole pages that stays reserved.
+///
+/// # Safety
+/// Nobody uses the range.
+pub unsafe fn close(at: usize, len: usize) {
+    // SAFETY: the caller gives up the contents. When the call fails, they only stay.
+    unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) };
+}
+
 /// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes behind them.
 pub fn reserve(size: usize, guard: usize) -> Result<usize> {
     for _ in 0..16 {

@@ -45,11 +45,7 @@ unsafe impl Sync for Space {}
 impl Space {
     /// `shared` lets guest code with addresses of 32 bits have the part of the range that the runtime does not use.
     pub fn new(shared: bool) -> io::Result<Space> {
-        let base = reserve()?;
-        // SAFETY: the range has the size and the place that the window needs, and `drop` ends the use.
-        if shared && let Err(e) = unsafe { bareapk_os::window::adopt(base.addr()) } {
-            return Err(io::Error::other(format!("a second runtime for 32-bit code in one program: {e}")));
-        }
+        let base = if shared { shared_range()? } else { reserve()? };
         // References between structures in the range are offsets, and become pointers again from this address.
         base.expose_provenance();
         let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
@@ -123,6 +119,19 @@ impl Space {
     }
 }
 
+/// The window of a guest with addresses of 32 bits, whose ends are for the runtime.
+fn shared_range() -> io::Result<*mut u8> {
+    let base = bareapk_os::window::take_ends();
+    let base = base.map_err(|e| io::Error::other(format!("a second runtime with 32-bit code: {e}")))?;
+    let base = std::ptr::with_exposed_provenance_mut::<u8>(base as usize);
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: the part belongs to the runtime, and nobody uses it yet.
+    if !unsafe { sys::replace_with_code(base.add(CODE_RUN as usize), (CODE_END - CODE_RUN) as usize) } {
+        return Err(io::Error::other("another thread took the addresses for code"));
+    }
+    Ok(base)
+}
+
 /// The whole range, with a part that can hold code of this process.
 fn reserve() -> io::Result<*mut u8> {
     #[cfg(target_vendor = "apple")]
@@ -152,7 +161,8 @@ fn reserve() -> io::Result<*mut u8> {
 impl Drop for Space {
     fn drop(&mut self) {
         if self.shared {
-            bareapk_os::window::leave(self.base.addr());
+            // SAFETY: as below.
+            return unsafe { bareapk_os::window::give_ends() };
         }
         // SAFETY: the runtime that owns the space is gone, and with it all references.
         unsafe { sys::release(self.base, RESERVED + GUARD) }

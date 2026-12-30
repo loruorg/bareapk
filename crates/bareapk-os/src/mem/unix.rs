@@ -262,6 +262,16 @@ impl Host {
     }
 }
 
+/// Takes everything out of a range of whole pages that stays reserved.
+///
+/// # Safety
+/// Nobody uses the range.
+pub unsafe fn close(at: usize, len: usize) {
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE | libc::MAP_FIXED;
+    // SAFETY: the caller gives up the contents. When the call fails, they only stay.
+    unsafe { libc::mmap(at as *mut _, len, libc::PROT_NONE, flags, -1, 0) };
+}
+
 /// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes behind them.
 pub fn reserve(size: usize, guard: usize) -> Result<usize> {
     let all = 2 * size + guard;
