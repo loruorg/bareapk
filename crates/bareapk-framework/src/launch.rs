@@ -6,11 +6,10 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, SessionOptions};
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
-use bareapk_vm::{Env, Options, Registry, Thrown, Value, Vm};
+use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
 use crate::beside;
-use crate::callback::callback;
 use crate::device::Device;
 use crate::image::Image;
 use crate::instrument::Tests;
@@ -301,19 +300,12 @@ fn main_thread(start: Start) {
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     crate::engine::samples::note_main_thread(env)?;
-    // The first one gives the class library the platform's table of file types.
+    // The first one gives the class library the platform's table of file types. Without it the library knows only six of them.
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "preForkInit", "()V", ())?;
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.first_package().manifest.target_sdk,))?;
-    // The full table of file types. Without it the core library knows only six of them.
-    let types = callback(env, "java/util/function/Supplier", |env, _| {
-        const MAP: &str = "()Llibcore/content/type/MimeMap;";
-        env.call_static("android/content/type/DefaultMimeMapFactory", "create", MAP, ()).map(Value::Ref)
-    })?;
-    let descriptor = "(Ljava/util/function/Supplier;)V";
-    env.call_static::<()>("libcore/content/type/MimeMap", "setDefaultSupplier", descriptor, (types,))?;
     env.call_static::<()>("android/security/keystore2/AndroidKeyStoreProvider", "install", "()V", ())?;
     session.timeline.end(Part::Zygote);
     let arguments = env.new_string_array::<&str>(&[])?;
