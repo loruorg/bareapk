@@ -12,7 +12,18 @@ public class Threads {
     interface Body { void run() throws Exception; }
     static Thread go(Body b) { Thread t = new Thread(() -> { try { b.run(); } catch (Exception e) { throw new RuntimeException(e); } }); t.start(); return t; }
 
+    /** Its fields have the names of private ones of `Thread`, which stay fields of their own. */
+    static class Shadow extends Thread {
+        final Object lock = new Object();
+        final String name = "none";
+        final long tid = -1;
+        @Override public void run() { synchronized (lock) { System.out.println("shadow " + name + " " + tid + " " + getName()); } }
+    }
+
     public static void main(String[] args) throws Exception {
+        // Nothing has collected garbage yet, and there is nothing to finalize.
+        System.runFinalization();
+        Thread shadow = new Shadow(); shadow.setName("own"); shadow.start(); shadow.join(); System.out.println(shadow.isAlive());
         List<Thread> ts = new ArrayList<>();
         for (int i = 0; i < 8; i++) ts.add(go(() -> { for (int j = 0; j < 20000; j++) { inc(); synchronized (lock) { synchronized (lock) { counts[0]++; } } } }));
         for (Thread t : ts) t.join();

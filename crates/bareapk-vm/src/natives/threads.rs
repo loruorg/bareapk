@@ -70,6 +70,8 @@ pub(super) fn register(reg: &mut Registry) {
     reg.class("java/lang/ref/FinalizerReference")
         .method("getReferent", "()Ljava/lang/Object;", |env: &Env, this: Ref| referent(env, this))
         .method("makeCircularListIfUnenqueued", "()Z", |env: &Env, this: Ref| {
+            // The caller waits for the finalizers, also when no collection has come yet.
+            env.vm().start_daemons();
             let next = env.vm().known().pending_next;
             let first = env.load_at::<Ref>(this, next, SeqCst).is_null();
             if first {

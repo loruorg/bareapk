@@ -151,6 +151,18 @@ impl Class {
             .or_else(|| self.parent()?.find_field_by(same))
     }
 
+    /// The class itself if the platform has it, else the first one above it that the platform has. Rust code means members of
+    /// this one: a class of an app can have others with the same names, and they do not take the place of private ones.
+    pub(crate) fn of_platform(&'static self) -> &'static Class {
+        let mut class = self;
+        while !class.loader().is_boot() {
+            // `Object` ends each line of classes, and it is one of the platform.
+            let Some(parent) = class.parent() else { break };
+            class = parent;
+        }
+        class
+    }
+
     pub(crate) fn may_touch(&self, class: &Class) -> bool {
         class.access & access::PUBLIC != 0 || self.same_package(class) || std::ptr::eq(self, class)
     }

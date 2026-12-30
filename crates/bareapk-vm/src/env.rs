@@ -416,7 +416,11 @@ impl Env {
         let known = self.fields.borrow().get(&key).filter(|(_, n)| **n == *name).map(|(f, _)| *f);
         let field = match known {
             Some(f) => Some(f),
-            None => class.find_field_by(&|f| f.is_static() == is_static && f.name() == name),
+            None => {
+                let same = |f: &Field| f.is_static() == is_static && f.name() == name;
+                let of_platform = (!is_static).then(|| class.of_platform().find_field_by(&same)).flatten();
+                of_platform.or_else(|| class.find_field_by(&same))
+            }
         };
         let Some(field) = field else {
             let kind = if is_static { "static" } else { "instance" };
