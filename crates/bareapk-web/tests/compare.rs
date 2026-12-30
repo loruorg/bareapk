@@ -20,6 +20,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const SIZE: Size = Size { width: 824, height: 1600, density: 2.0 };
 /// Pixels of the screen. Browsers count in parts of a pixel that the small engine does not have.
 const TOLERANCE: f64 = 3.0;
+/// A page with letters that the browser of a computer takes from other fonts than a phone.
+const OTHER_FONTS: (&str, f64) = ("languages", 60.0);
 
 struct Ear(Mutex<Sender<()>>);
 
@@ -139,14 +141,15 @@ fn both_engines_agree() {
         let mut drawn = source.draw(&platform, SIZE, &settings, "");
         assert!(drawn.doubts.is_empty(), "{name}: {:?}", drawn.doubts);
         let own = source.places(&mut drawn);
+        let allowed = if name == OTHER_FONTS.0 { OTHER_FONTS.1 } else { TOLERANCE };
         let (most, lines) = compare(&own, &in_browser(&host, &html));
         eprintln!("{name}: {} elements, at most {most:.1} pixels apart", lines.len());
         if only.is_some() {
             lines.iter().for_each(|l| eprintln!("{l}"));
-        } else if most > TOLERANCE {
+        } else if most > allowed {
             lines.iter().filter(|l| l.starts_with("!!")).take(6).for_each(|l| eprintln!("{l}"));
         }
-        if most > TOLERANCE {
+        if most > allowed {
             failed.push(name);
         }
     }

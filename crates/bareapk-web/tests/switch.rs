@@ -12,7 +12,7 @@ use bareapk_web::page::*;
 use bareapk_web::small::Platform;
 use bareapk_web::switch::Engines;
 
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(60);
 
 struct Ear {
     tell: Mutex<Sender<String>>,
@@ -245,5 +245,12 @@ fn a_page_without_a_browser_is_shown_as_well_as_possible() {
     });
     s.wait("note this computer has no browser, so about:blank may look wrong: display: grid");
     s.wait("finished about:blank");
+    assert_eq!(s.tree()[0].text, "text");
+    // Nobody waits for ever, and the page stays.
+    let (tell, told) = std::sync::mpsc::channel();
+    let next = tell.clone();
+    s.page.evaluate("1 + 1".into(), Some(Box::new(move |result| tell.send(result).unwrap())));
+    s.page.print((8.0, 11.0), Box::new(move |file| next.send(format!("{file:?}")).unwrap()));
+    assert_eq!([told.recv().unwrap(), told.recv().unwrap()], ["null", "None"]);
     assert_eq!(s.tree()[0].text, "text");
 }

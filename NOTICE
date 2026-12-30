@@ -50,6 +50,7 @@ Project):
   From VectorDrawable.cpp and PropertyValuesAnimatorSet.cpp.
 - crates/bareapk-gfx/src/canvas/nine.rs and picture/extras.rs: the chunks of nine-patches and how their parts stretch.
   From ResourceTypes.cpp and NinePatchUtils.h.
+- crates/bareapk-web/src/fling.rs: how a page slows down after a fling. From core/java/android/widget/OverScroller.java.
 - crates/bareapk-gfx/src/geom/camera.rs: the projection of android.graphics.Camera.
 - crates/bareapk-gfx/src/text/hyphen.rs: the list of languages with hyphenation from
   core/java/android/text/Hyphenator.java.

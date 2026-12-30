@@ -23,3 +23,14 @@ Web: ready
 < "class":"android.webkit.WebView"
 < "class":"android.widget.EditText","id":"city","hint":"City"
 < "text":"Press me"
+> {"request":"pointer","action":"down","id":0,"x":40,"y":289}
+> {"request":"wait_for_idle","quiet_ms":900,"timeout_ms":9000}
+> {"request":"view_tree"}
+< "text":"Copy"
+> {"request":"pointer","action":"up","id":0,"x":40,"y":289}
+> {"request":"pointer","action":"down","id":0,"x":540,"y":1500}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":1500}
+> {"request":"wait_for_idle","quiet_ms":300,"timeout_ms":9000}
+> {"request":"pointer","action":"down","id":0,"x":540,"y":604}
+> {"request":"pointer","action":"up","id":0,"x":540,"y":604}
+Web: override bareapk://command?x=1 main true GET

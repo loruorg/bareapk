@@ -7,6 +7,7 @@
 mod load;
 mod page;
 mod relay;
+mod reply;
 mod text;
 mod touch;
 
@@ -139,6 +140,12 @@ impl Switch {
     fn in_browser(&self, why: &str, work: impl FnOnce(&dyn Page) + Send + 'static) {
         if let Some(browser) = self.browser() {
             return work(&*browser);
+        }
+        if self.engines.browser.program().is_none() {
+            // The page stays, because there is nothing else that could show it.
+            return self
+                .client
+                .event(Event::Note(format!("this computer has no browser for a page, but {why}")));
         }
         let why = why.to_owned();
         self.run(move |me| {
