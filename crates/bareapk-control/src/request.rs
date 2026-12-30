@@ -176,6 +176,9 @@ pub enum Request {
     Icon {
         /// Width and height in pixels.
         size: u32,
+        /// The ID of a shortcut, for its icon. One without an icon has that of the app.
+        #[serde(default)]
+        shortcut: Option<String>,
     },
     /// The present picture. The reply has PNG bytes as its payload, or RGBA pixels.
     Screenshot {
@@ -284,6 +287,13 @@ pub enum Request {
         /// Its tag, when it has one.
         #[serde(default)]
         tag: Option<String>,
+    },
+    /// What the app offers to open from outside, as a phone shows it when a person presses the icon of the app.
+    Shortcuts,
+    /// Opens a shortcut.
+    OpenShortcut {
+        /// Its ID.
+        id: String,
     },
     /// Runs a line in the shell of the device.
     Shell {
@@ -515,6 +525,17 @@ pub struct NotificationInfo {
     pub ongoing: bool,
 }
 
+/// A shortcut of an app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutInfo {
+    /// Names it in requests.
+    pub id: String,
+    /// Its name.
+    pub label: String,
+    /// A longer name, for a place with more room.
+    pub long_label: Option<String>,
+}
+
 /// The answer to a request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "reply")]
@@ -554,6 +575,11 @@ pub enum Reply {
     Notifications {
         /// Newest first.
         items: Vec<NotificationInfo>,
+    },
+    /// Answer to [`Request::Shortcuts`].
+    Shortcuts {
+        /// In the order in which a person sees them.
+        items: Vec<ShortcutInfo>,
     },
     /// Answer to [`Request::Shell`].
     Shell {

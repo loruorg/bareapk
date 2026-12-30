@@ -12,7 +12,8 @@ use std::{
 
 use bareapk_control::{
     Event, ExitReason, Failure, FailureKind, Frame, Intent, KeyAction, LogLevel, LogLine, MemoryReport,
-    NotificationInfo, Orientation, Reply, Request, SessionInfo, SessionOptions, Stats, Theme, ViewNode,
+    NotificationInfo, Orientation, Reply, Request, SessionInfo, SessionOptions, ShortcutInfo, Stats, Theme,
+    ViewNode,
 };
 
 pub use self::element::Element;
@@ -227,6 +228,16 @@ impl App {
     /// Removes a notification, as a person does who swipes it away.
     pub fn dismiss_notification(&self, id: i32, tag: Option<String>) -> Result<()> {
         self.order(Request::DismissNotification { id, tag })
+    }
+
+    /// What the app offers to open from outside, as a phone shows it when a person presses the icon of the app.
+    pub fn shortcuts(&self) -> Result<Vec<ShortcutInfo>> {
+        ask!(self, Request::Shortcuts, Reply::Shortcuts { items } => items)
+    }
+
+    /// Opens a shortcut by its ID.
+    pub fn open_shortcut(&self, id: impl Into<String>) -> Result<()> {
+        self.order(Request::OpenShortcut { id: id.into() })
     }
 
     /// Text on the clipboard of the device.

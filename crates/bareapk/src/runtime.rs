@@ -187,6 +187,13 @@ impl AppBuilder {
         self
     }
 
+    /// Opens a shortcut of the app instead of its main activity.
+    #[must_use]
+    pub fn shortcut(mut self, id: impl Into<String>) -> Self {
+        self.options.shortcut = Some(id.into());
+        self
+    }
+
     /// Shows the app in a window of the host. Without this it is headless.
     #[must_use]
     pub fn window(mut self, window: bool) -> Self {

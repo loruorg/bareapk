@@ -18,7 +18,7 @@ use crate::java;
 use crate::launch::Waiting;
 use crate::natives::os::looper;
 use crate::services::package::info;
-use crate::services::window;
+use crate::services::{shortcut, window};
 use crate::session::Session;
 
 const PROCESS_STATE_TOP: i32 = 2;
@@ -117,6 +117,8 @@ pub(crate) struct Stack {
     closing: Mutex<Option<(Vec<u64>, SyncSender<()>)>>,
     /// Nobody sees the screen, so no activity is resumed.
     unseen: AtomicBool,
+    /// More activities come at once, so none is started yet.
+    held: AtomicBool,
 }
 
 /// Everything that a start needs beside the intent.
@@ -199,6 +201,7 @@ impl Stack {
             controller: Mutex::default(),
             closing: Mutex::default(),
             unseen: AtomicBool::new(false),
+            held: AtomicBool::new(false),
         }
     }
 
@@ -406,9 +409,19 @@ impl Stack {
         }
     }
 
+    /// Runs `work`, which starts several activities. Only the last one runs then. Those below it start when a person goes back.
+    pub fn together<R>(&self, env: &Env, work: impl FnOnce() -> Result<R, Thrown>) -> Result<R, Thrown> {
+        self.held.store(true, Ordering::Relaxed);
+        let result = work();
+        self.held.store(false, Ordering::Relaxed);
+        let result = result?;
+        self.settle(env)?;
+        Ok(result)
+    }
+
     /// Brings the activities into the state that their order asks for: the top one resumed, all others paused.
     fn settle(&self, env: &Env) -> Result<(), Thrown> {
-        if self.closing.lock().is_some() {
+        if self.closing.lock().is_some() || self.held.load(Ordering::Relaxed) {
             return Ok(());
         }
         let (top, resumed) = {
@@ -842,6 +855,12 @@ impl Stack {
                 let options = StartOptions { request_code: -1, ..StartOptions::default() };
                 return self.start(env, intent, info, options).map(|_| ());
             }
+        }
+        if let Some(id) = &self.session.options.shortcut {
+            if shortcut::open(env, id)? {
+                return Ok(());
+            }
+            self.session.log_error("ShortcutService", &format!("the app has no shortcut {id:?}"));
         }
         let named = self.session.options.activity.as_ref().map(|name| app.full_name(name));
         let component = match &named {

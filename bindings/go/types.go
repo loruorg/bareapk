@@ -75,6 +75,14 @@ type Notification struct {
 	Ongoing bool `json:"ongoing"`
 }
 
+// Shortcut is something that an app offers to open from outside.
+type Shortcut struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	// LongLabel is a longer name, for a place with more room.
+	LongLabel string `json:"long_label"`
+}
+
 // LogLine is a line of the log.
 type LogLine struct {
 	TimeMillis uint64 `json:"time_ms"`
@@ -92,7 +100,7 @@ type ShellResult struct {
 
 // Event is something that happened in an app. Kind says which of the other fields have a value:
 // started (Package), first_frame (AfterMillis), activity (Name), log (Level, Tag, Message), toast (Text),
-// notifications (Count), open_url (URL), install_app (Number, Files, Package, Label), resized (Width, Height),
+// notifications (Count), shortcuts (Count), open_url (URL), install_app (Number, Files, Package, Label), resized (Width, Height),
 // not_responding (Trace) and ended (Reason, with Code or Trace).
 type Event struct {
 	Kind        string   `json:"event"`

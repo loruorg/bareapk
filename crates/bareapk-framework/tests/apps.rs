@@ -2,7 +2,7 @@
 //!
 //! Each line of the file is `Tag: text`. Only lines with these tags count. The texts are what a phone logs. A line that
 //! starts with `> ` is a request to the session, as JSON. It is sent when the app has logged the line before it. A line
-//! with `< ` names a part of the reply, in its JSON form. `{apps}` in a request is the folder on the device with all test apps.
+//! with `< ` names a part of the reply, in its JSON form with the first four bytes of its payload. `{apps}` in a request is the folder on the device with all test apps.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -57,7 +57,10 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
             if let Some(request) = next.strip_prefix("> ") {
                 let (line, json) =
                     match engine.handle(serde_json::from_str(&request.replace("{apps}", SHARED)).unwrap()) {
-                        Ok((reply, _)) => (next.to_string(), serde_json::to_string(&reply).unwrap()),
+                        Ok((reply, payload)) => {
+                            let reply = serde_json::to_string(&reply).unwrap();
+                            (next.to_string(), format!("{reply} {:?}", payload.get(..4).unwrap_or_default()))
+                        }
                         Err(e) => (format!("{next}: {e}"), String::new()),
                     };
                 out.lines.push(line);

@@ -60,6 +60,8 @@ is a pixel of the screen.
 | `notifications` | |
 | `tap_notification` | `id`, `tag`, `action`: the label of a button, or nothing for the notification itself |
 | `dismiss_notification` | `id`, `tag` |
+| `shortcuts` | |
+| `open_shortcut` | `id` |
 | `answer_install` | `number`, `error` |
 | `logs` | `level`, `limit` |
 | `shell` | `command` |
@@ -78,9 +80,13 @@ and the buttons for back and home below.
 
 ## Events
 
-An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `open_url`,
+An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `shortcuts`, `open_url`,
 `install_app`, `resized`, `not_responding` and `ended`. The last one says why: `stopped`, `finished` with an exit code, or `crashed`
 with a stack trace.
+
+`shortcuts` comes when the app offers other shortcuts than before, such as a chat or a new note. A phone shows them when a person
+presses the icon of the app. `shortcuts` lists them with `id`, `label` and `long_label`, and `open_shortcut` opens one. BareAPK keeps
+them in the profile, so a menu of your own program can start the app with one: `bareapk run --shortcut ID app.apk`.
 
 `install_app` comes when the app installs another app and a person has agreed. It has a `number`, the `package`, its `label` and the
 `files`: the base APK first, then its split APKs. A session runs one app, so start another session with these files, or do with them what

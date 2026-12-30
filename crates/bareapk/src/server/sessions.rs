@@ -47,6 +47,8 @@ pub struct StartApp {
     offline: bool,
     /// Activity to open in place of the main one.
     activity: Option<String>,
+    /// ID of a shortcut to open instead of the main activity.
+    shortcut: Option<String>,
     /// Folder of this computer that the app sees as `/sdcard/Computer`.
     shared_folder: Option<PathBuf>,
     /// Port on 127.0.0.1 where `adb` can connect to the device. 0 takes a free one, and `adb` in the information about the
@@ -95,6 +97,9 @@ impl StartApp {
         }
         if let Some(activity) = self.activity {
             app = app.activity(activity);
+        }
+        if let Some(id) = self.shortcut {
+            app = app.shortcut(id);
         }
         if let Some(sound) = self.sound {
             app = app.sound(sound);

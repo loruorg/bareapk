@@ -21,5 +21,5 @@ pub use frame::{Frame, FrameBuffer, FrameView};
 pub use options::{Display, Network, Orientation, SessionOptions, Theme};
 pub use request::{
     Bounds, Intent, IntentKind, IntentValue, KeyAction, MemoryPart, MemoryReport, MemorySite,
-    NotificationInfo, PointerAction, Reply, Request, SessionInfo, StartPart, Stats, ViewNode,
+    NotificationInfo, PointerAction, Reply, Request, SessionInfo, ShortcutInfo, StartPart, Stats, ViewNode,
 };

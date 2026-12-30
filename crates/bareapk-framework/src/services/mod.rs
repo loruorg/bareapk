@@ -36,6 +36,7 @@ mod power;
 pub(crate) mod print;
 pub(crate) mod provider;
 mod search;
+pub(crate) mod shortcut;
 mod sms;
 mod storage;
 mod storage_stats;

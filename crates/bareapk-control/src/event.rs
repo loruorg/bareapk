@@ -96,6 +96,11 @@ pub enum Event {
         /// How many there are now.
         count: u32,
     },
+    /// The app offers other shortcuts now. The list can be read with a request.
+    Shortcuts {
+        /// How many there are now.
+        count: u32,
+    },
     /// The app wants another program to open an address.
     OpenUrl {
         /// The address.

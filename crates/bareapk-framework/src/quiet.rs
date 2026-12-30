@@ -9,6 +9,7 @@ use bareapk_vm::Vm;
 
 use crate::natives::media;
 use crate::natives::os::looper;
+use crate::services::shortcut;
 use crate::{natives, screen, session};
 
 /// How often the frames of an app are counted while it works.
@@ -177,6 +178,7 @@ fn give_up(vm: &Arc<Vm>) {
         }
     }
     crate::gl::rest(vm);
+    shortcut::save_later(vm);
     natives::database::release_memory(vm);
     bareapk_gfx::clear_caches();
     bareapk_gfx::bitmap::rest_bitmaps();

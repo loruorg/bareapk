@@ -86,23 +86,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("updateAppWidgetProvider", no)
             .method("partiallyUpdateAppWidgetIds", no)
             .method("isRequestPinAppWidgetSupported", never),
-        // A home screen would show them. The limits are those of a phone.
-        "shortcut" => service
-            .method("setDynamicShortcuts", |_: &(), _: &Env| true)
-            .method("addDynamicShortcuts", |_: &(), _: &Env| true)
-            .method("updateShortcuts", |_: &(), _: &Env| true)
-            .method("pushDynamicShortcut", no)
-            .method("removeDynamicShortcuts", no)
-            .method("removeAllDynamicShortcuts", no)
-            .method("removeLongLivedShortcuts", no)
-            .method("disableShortcuts", no)
-            .method("enableShortcuts", no)
-            .method("reportShortcutUsed", no)
-            .method("getShortcuts", slice)
-            .method("getMaxShortcutCountPerActivity", |_: &(), _: &Env| 15)
-            .method("getRemainingCallCount", |_: &(), _: &Env| 10)
-            .method("getIconMaxDimensions", |_: &(), _: &Env| 192)
-            .method("isRequestPinItemSupported", never),
         "restrictions" => service
             .method("getApplicationRestrictions", |_: &(), env: &Env| {
                 env.new_object("android/os/Bundle", "()V", ())

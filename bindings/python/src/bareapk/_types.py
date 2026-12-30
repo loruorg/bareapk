@@ -106,6 +106,16 @@ class Notification(_Record):
 
 
 @dataclass(frozen=True)
+class Shortcut(_Record):
+    """Something that an app offers to open from outside."""
+
+    id: str
+    label: str
+    long_label: Optional[str] = None
+    """A longer name, for a place with more room."""
+
+
+@dataclass(frozen=True)
 class LogLine(_Record):
     """A line of the log."""
 

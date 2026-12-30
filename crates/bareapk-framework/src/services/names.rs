@@ -98,7 +98,7 @@ pub(super) const TABLE: &[Entry] = &[
     plain("selection_toolbar", "android/view/selectiontoolbar/ISelectionToolbarManager"),
     plain("sensor_privacy", "android/hardware/ISensorPrivacyManager"),
     made("servicediscovery", "android/net/nsd/INsdManager", super::discovery::make),
-    plain("shortcut", "android/content/pm/IShortcutService"),
+    made("shortcut", "android/content/pm/IShortcutService", super::shortcut::make),
     plain("simphonebook", "com/android/internal/telephony/IIccPhoneBook"),
     plain("slice", "android/app/slice/ISliceManager"),
     plain("speech_recognition", "android/speech/IRecognitionServiceManager"),

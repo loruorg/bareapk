@@ -10,7 +10,7 @@ use std::{
 
 use bareapk::{
     Bounds, Event, ExitReason, Failure, FailureKind, LogLevel, LogLine, NotificationInfo, PointerAction,
-    Reply, Request, SessionInfo, SessionOptions, Stats, ViewNode,
+    Reply, Request, SessionInfo, SessionOptions, ShortcutInfo, Stats, ViewNode,
 };
 use bareapk_control::{Engine, EngineHost, FrameView};
 
@@ -229,6 +229,10 @@ impl Engine for TestApp {
                     text: "World".into(),
                 }],
             },
+            Request::Shortcuts => Reply::Shortcuts {
+                items: vec![ShortcutInfo { id: "new".into(), label: "New note".into(), long_label: None }],
+            },
+            Request::OpenShortcut { id } if id == "new" => Reply::Done,
             Request::Shell { command } => match command.as_str() {
                 // Commands that let a test see how a crash and an exit look from outside.
                 "crash" => {

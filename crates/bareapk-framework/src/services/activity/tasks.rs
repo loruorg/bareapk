@@ -73,11 +73,7 @@ impl Tasks {
         _types: Ref,
         result_to: Ref,
     ) -> Result<i32, Thrown> {
-        let mut result = SUCCESS;
-        for intent in env.elements::<Ref>(intents)?.iter() {
-            result = open(env, intent, None, StartOptions { result_to, result_who: None, request_code: -1 })?;
-        }
-        Ok(result)
+        open_all(env, intents, result_to)
     }
 
     fn device_info(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -141,6 +137,17 @@ pub(crate) fn open(
         }
     }
     Ok(NOT_RESOLVED)
+}
+
+/// Starts the activities of an array of intents. The last one is in front, the others are what the back key leads to.
+pub(crate) fn open_all(env: &Env, intents: Ref, result_to: Ref) -> Result<i32, Thrown> {
+    stack(env).together(env, || {
+        let mut result = SUCCESS;
+        for intent in env.elements::<Ref>(intents)?.iter() {
+            result = open(env, intent, None, StartOptions { result_to, result_who: None, request_code: -1 })?;
+        }
+        Ok(result)
+    })
 }
 
 /// The address that a program of the host can open, if there is one. The store of a phone has the same pages on the web.

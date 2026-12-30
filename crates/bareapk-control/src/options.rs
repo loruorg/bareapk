@@ -98,6 +98,9 @@ pub struct SessionOptions {
     /// Activity to open instead of the main one, as a full class name.
     #[serde(default)]
     pub activity: Option<String>,
+    /// ID of a shortcut to open instead of the main activity. Without such a shortcut the main activity opens.
+    #[serde(default)]
+    pub shortcut: Option<String>,
     /// Show a window on the host. Without it the session is headless.
     #[serde(default)]
     pub window: bool,
@@ -153,6 +156,7 @@ impl SessionOptions {
             time_zone: None,
             network: Network::default(),
             activity: None,
+            shortcut: None,
             window: false,
             fixed_screen: false,
             software_graphics: false,

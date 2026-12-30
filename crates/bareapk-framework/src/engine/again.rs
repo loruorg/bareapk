@@ -124,7 +124,7 @@ impl App {
     pub(super) fn update(&self, apks: Vec<std::path::PathBuf>) -> Result<(), String> {
         let old = self.runtime();
         // The activity that the session was started with can be gone.
-        let options = SessionOptions { apks, activity: None, ..old.session.options.clone() };
+        let options = SessionOptions { apks, activity: None, shortcut: None, ..old.session.options.clone() };
         if old.session.has_ended() || !self.keeper.replace(&old, options, Cause::Update) {
             return Err("INSTALL_FAILED_INTERNAL_ERROR: the app is not running".into());
         }
@@ -158,7 +158,7 @@ impl App {
             }
             now.runtime.clone()
         };
-        let options = SessionOptions { activity: None, ..old.session.options.clone() };
+        let options = SessionOptions { activity: None, shortcut: None, ..old.session.options.clone() };
         // It says no only when another call was faster, or when the host has no thread left.
         if self.keeper.replace(&old, options, Cause::Restart) || self.keeper.is_starting() {
             Ok(())
