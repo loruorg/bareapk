@@ -184,5 +184,34 @@ public class Tls {
             t.join();
         }
         System.out.println(Arrays.asList(SSLContext.getDefault().getSupportedSSLParameters().getProtocols()).contains("TLSv1.3"));
+        alerts(client);
+    }
+
+    /** A server that ends the handshake with an alert and leaves the socket open. */
+    static void alerts(SSLContext client) throws Exception {
+        for (byte[] alert : new byte[][] {{2, 40}, {1, 0}}) {
+            try (ServerSocket listen = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                    SSLSocket s = (SSLSocket) client.getSocketFactory().createSocket(listen.getInetAddress(), listen.getLocalPort());
+                    Socket other = listen.accept()) {
+                Thread t = new Thread(() -> {
+                    try {
+                        other.getInputStream().read(new byte[8192]);
+                        other.getOutputStream().write(new byte[] {21, 3, 3, 0, 2, alert[0], alert[1]});
+                    } catch (IOException e) {
+                        System.out.println(e);
+                    }
+                });
+                t.start();
+                s.setSoTimeout(20_000);
+                try {
+                    s.startHandshake();
+                } catch (SocketTimeoutException e) {
+                    System.out.println("waited");
+                } catch (IOException e) {
+                    System.out.println("refused");
+                }
+                t.join();
+            }
+        }
     }
 }

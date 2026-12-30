@@ -30,6 +30,8 @@ const PROTOCOL_ERROR: &str = "javax/net/ssl/SSLProtocolException";
 pub(super) const WANT_READ: i32 = 2;
 const CLOSED: i32 = 6;
 
+pub(super) const CLOSED_BY_PEER: &str = "Connection closed by peer";
+
 const HANDSHAKE_START: i32 = 16;
 const HANDSHAKE_DONE: i32 = 32;
 
@@ -192,6 +194,10 @@ impl Ssl {
         };
         self.pump(call, c)?;
         if c.is_handshaking() {
+            // The other side sends nothing more, although its socket can stay open.
+            if lock(&self.facts).received_close {
+                return Err(env.throw(HANDSHAKE_ERROR, CLOSED_BY_PEER));
+            }
             return Ok(WANT_READ);
         }
         if !std::mem::replace(&mut *lock(&self.finished), true) {
