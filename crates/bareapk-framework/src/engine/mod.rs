@@ -19,8 +19,8 @@ use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use bareapk_control::{
-    Engine, EngineHost, ExitReason, Failure, FailureKind, MemoryPart, MemoryReport, MemorySite, Payload,
-    Reply, Request, SessionInfo, SessionOptions, Stats,
+    Engine, EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, MemoryPart, MemoryReport,
+    MemorySite, Payload, Reply, Request, SessionInfo, SessionOptions, Stats,
 };
 use bareapk_shell::{Shell, User};
 use bareapk_vm::{Env, Frozen, Thrown, Vm};
@@ -113,8 +113,29 @@ impl Runtime {
         match told.recv_timeout(PATIENCE) {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(trace)) => Err(Failure::new(FailureKind::Internal, trace)),
-            Err(_) => Err(Failure::new(FailureKind::Timeout, "the main thread of the app does not answer")),
+            Err(_) => {
+                self.report_silence();
+                let text = "the main thread of the app does not answer. The log says what it does";
+                Err(Failure::new(FailureKind::Timeout, text))
+            }
         }
+    }
+
+    /// Writes into the log what all threads do, as a phone does for an app that does not respond.
+    fn report_silence(&self) {
+        let package = &self.session.app.package;
+        let Some(stacks) = self.vm.stacks() else {
+            let text = format!("ANR in {package}: a thread does not stop, so there are no stacks");
+            return self.session.log.write(0, LogLevel::Error, "ActivityManager".to_owned(), text);
+        };
+        let trace = |lines: &[String]| lines.iter().map(|line| format!("\n\tat {line}")).collect::<String>();
+        let mut text = format!("ANR in {package}");
+        for stack in stacks.iter().filter(|stack| !stack.lines.is_empty()) {
+            text += &format!("\n\"{}\"{}", stack.name, trace(&stack.lines));
+        }
+        self.session.log.write(0, LogLevel::Error, "ActivityManager".to_owned(), text);
+        let trace = stacks.first().map(|main| trace(&main.lines)).unwrap_or_default();
+        self.session.host.event(Event::NotResponding { trace: trace.trim_start().to_owned() });
     }
 
     /// Lets no code of the app run. The last picture stays.
