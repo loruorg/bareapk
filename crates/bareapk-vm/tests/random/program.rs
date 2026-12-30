@@ -535,7 +535,8 @@ impl Writer<'_> {
         let start = self.n.below(4) as u16;
         let step = if self.n.below(3) == 0 { 2 + self.n.below(3) as u16 } else { 1 };
         // Without this the loop could go on for a long time.
-        self.emit(&[0x13 | rounds << 8, 12 + self.n.below(30) as u16]);
+        let count = 12 + self.n.below(30) as u16;
+        self.emit(&[0x13 | rounds << 8, count]);
         let is_length = self.n.below(3) > 0;
         if is_length && i != limit {
             self.emit(&[0x21 | limit << 8 | ARRAY << 12]);
