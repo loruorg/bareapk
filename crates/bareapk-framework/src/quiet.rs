@@ -223,8 +223,11 @@ fn sleep(vm: &Arc<Vm>) {
         }
     };
     let tries = quiet.naps.0.load(Relaxed);
-    // Without a sleep a thread was busy, or there is nothing to win. Some more tries tell.
-    if vm.sleep(again.clone()).is_none() && tries < LAST_NAP {
+    if vm.sleep(again.clone()).is_some() {
+        // What ran since the rest has read some again.
+        bareapk_mem::release_pages();
+    } else if tries < LAST_NAP {
+        // A thread was busy, or there is nothing to win. Some more tries tell.
         again();
     }
 }

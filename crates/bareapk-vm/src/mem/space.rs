@@ -151,6 +151,7 @@ impl Space {
         name(SESSION_START, FILES_START, "tables of the runtime");
         name(FILES_START, rest, "tables of DEX files");
         name(CODE_RUN, CODE_END, "machine code of Java methods");
+        name(CELLS_START, CELLS_END, "cells of machine code");
         // References between structures in the range are offsets, and become pointers again from this address.
         base.expose_provenance();
         let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
@@ -295,7 +296,10 @@ impl Space {
     /// Start and length of the memory that the runtime writes to, without code and without the memory of guests.
     pub fn usable_parts(&self) -> Vec<(usize, usize)> {
         let end = if self.shared { GUESTS_START } else { CODE_START };
-        bareapk_mem::writable_parts(self.at(META_START) as usize, (end - META_START) as usize)
+        let part = |from, to| bareapk_mem::writable_parts(self.at(from) as usize, (to - from) as usize);
+        let mut parts = part(META_START, end);
+        parts.extend(part(CELLS_START, CELLS_END));
+        parts
     }
 
     /// The start images, whose pages come back from their files.
