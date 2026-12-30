@@ -1,0 +1,37 @@
+# Shows the assistant of a web site. A page of this script stands for the site.
+apk org.woheller69.hugassist_23.apk
+sha256 e3902a991553e08972aba1cf244d9eb42c0998d8c2b2ea963828a0423c89df3d
+serve https://huggingface.co/chat/ text/html
+| <!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chat</title>
+| <h1>Chat</h1><div id="log"></div>
+| <textarea id="box" aria-label="Ask anything"></textarea><button id="send">Send</button>
+| <script>document.getElementById("send").onclick = () => { const p = document.createElement("p"); p.textContent = "You said " + document.getElementById("box").value; document.getElementById("log").append(p); };</script></html>
+
+> start
+> wait_for text~=Google has announced
+> tap text=OK
+> wait_for text=Send
+> picture start
+> type_text {"selector":"class=EditText","text":"Hello"}
+> tap text=Send
+> wait_for text=You said Hello
+> picture chat
+
+> rotate landscape
+> wait_for text=Send
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Send
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Send
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Send
+> picture large
+
+> stop
+> start
+> wait_for text=Send

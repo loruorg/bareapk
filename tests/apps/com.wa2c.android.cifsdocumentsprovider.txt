@@ -1,0 +1,84 @@
+# Shows the files of a server in the file picker.
+apk com.wa2c.android.cifsdocumentsprovider_32.apk
+sha256 062852476ee0189c1275c9dbb6436756ee62bf4c9675a29c181acc99ab7df846
+serve ftp://files.example/docs/notes.txt
+| First note
+
+> start
+> wait_for text=CIFS Documents Provider
+> tap class=Button
+> tap text=Input
+> wait_for_idle
+> type_text {"selector":"text=Name","text":"Office"}
+> tap text=SMB2,3 (jCIFS NG)
+> wait_for text=FTP (Apache Commons)
+> picture kinds
+> tap text=FTP (Apache Commons)
+> type_text {"selector":"text=Host","text":"files.example"}
+> tap text=Anonymous
+> picture edit
+> tap text=Save
+> wait_for text=Office
+> picture list
+> tap text=Office
+> wait_for text=Host
+> tap desc=Check connection
+> wait_for text=Connection successful.
+> picture office
+> press_key back
+> wait_for text=Office
+> tap desc=Settings
+> wait_for_idle
+> picture settings
+> press_key back
+> wait_for text=Office
+
+# The file picker of the system shows the server.
+> tap desc=Open in file manager
+> wait_for text=Office/
+> picture manager
+> press_key back
+> wait_for text=Office
+> press_key home
+> tap text=FILES
+> picture places
+> tap text=CIFS Documents Provider/
+> tap text=Office/
+> wait_for text=docs/
+> tap text=docs/
+> wait_for text=notes.txt
+> picture docs
+> tap text=notes.txt
+> wait_for text=Save to Download
+> tap text=Save to Download
+! "event":"toast","text":"Saved to Download: notes.txt"
+> read_file Download/notes.txt
+< First note
+> press_key back
+> press_key back
+> press_key back
+> tap text=Internal storage/
+> tap text=Download/
+> wait_for text=notes.txt
+> press_key home
+> tap text=CIFS Documents Provider
+> wait_for text=Office
+
+> rotate landscape
+> wait_for text=Office
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Office
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Office
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Office
+> picture large
+
+> stop
+> start
+> wait_for text=Office

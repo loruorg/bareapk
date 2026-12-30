@@ -1,0 +1,47 @@
+# The portal of a university. Its demonstration needs no server.
+apk in.codelif.jportal.android_20699.apk
+sha256 a54c52de5478c820c43a45e590a3e77f8d8afe70fac74614b77ec9bf05d4ea37
+
+> start
+> tap text=Demo
+> wait_for text~=Attendance
+> wait_for text~=Compiler Design
+> picture attendance
+> tap text=Compiler Design
+> wait_for text=You can miss 9 classes and stay above 75%
+> picture subject
+> press_key back
+> tap text=Academics
+> wait {"ms":1500}
+> picture academics
+> tap text=Subjects
+> wait {"ms":1500}
+> picture subjects
+> tap text=Planner
+> wait {"ms":1500}
+> picture planner
+> tap text=Me
+> wait {"ms":1500}
+> picture me
+> tap text=Settings
+> wait {"ms":1500}
+> picture settings
+
+> rotate landscape
+> wait_for text=Attendance
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Attendance
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Attendance
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Attendance
+> picture large
+
+> stop
+> start
+> wait_for text=Attendance
