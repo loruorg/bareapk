@@ -4,11 +4,14 @@ import android.accounts.Account;
 import android.accounts.AccountManager;
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.app.PendingIntent;
 import android.app.SearchManager;
 import android.app.SearchableInfo;
 import android.app.usage.StorageStats;
 import android.app.usage.StorageStatsManager;
 import android.content.BroadcastReceiver;
+import android.content.ContentProviderOperation;
+import android.content.ContentProviderResult;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -17,6 +20,9 @@ import android.content.PeriodicSync;
 import android.content.SyncAdapterType;
 import android.database.ContentObserver;
 import android.database.Cursor;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -24,15 +30,20 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.storage.StorageManager;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Log;
+import java.io.DataInputStream;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -72,10 +83,54 @@ public class Work extends Activity {
                 room();
                 synchronize();
                 download();
+                pieces();
             } catch (Exception e) {
                 log("failed " + Log.getStackTraceString(e));
             }
         }).start();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int code, Intent data) {
+        super.onActivityResult(request, code, data);
+        log("result " + request + " " + code + " " + data.getStringExtra("found"));
+    }
+
+    /** Parts of the platform that many apps use and that need no test app of their own. */
+    private void pieces() throws Exception {
+        boolean open = Charset.availableCharsets().values().stream().allMatch(c -> c != null && c.name() != null);
+        log("charsets " + open + " " + Charset.isSupported("windows-1252"));
+
+        LocalServerSocket server = new LocalServerSocket("com.bareapk.work.socket");
+        new Thread(() -> {
+            try (LocalSocket client = server.accept()) {
+                byte[] text = new byte[5];
+                new DataInputStream(client.getInputStream()).readFully(text);
+                client.getOutputStream().write(new String(text, StandardCharsets.US_ASCII).toUpperCase().getBytes());
+            } catch (IOException e) {
+                log("failed " + e);
+            }
+        }).start();
+        try (LocalSocket socket = new LocalSocket()) {
+            socket.connect(new LocalSocketAddress("com.bareapk.work.socket"));
+            socket.getOutputStream().write("hello".getBytes(StandardCharsets.US_ASCII));
+            log("socket " + new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII) + " "
+                    + (socket.getPeerCredentials().getUid() == Process.myUid()));
+        }
+        server.close();
+
+        ArrayList<ContentProviderOperation> steps = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            steps.add(ContentProviderOperation.newInsert(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+                    .withValue(MediaStore.Downloads.DISPLAY_NAME, "batch" + i + ".txt")
+                    .withValue(MediaStore.Downloads.MIME_TYPE, "text/plain").build());
+        }
+        ContentProviderResult[] done = getContentResolver().applyBatch(MediaStore.AUTHORITY, steps);
+        log("batch " + done.length + " " + getContentResolver().delete(done[1].uri, null, null));
+
+        PendingIntent pending = PendingIntent.getActivity(this, 0, new Intent(this, Search.class),
+                PendingIntent.FLAG_MUTABLE);
+        startIntentSenderForResult(pending.getIntentSender(), 7, new Intent().putExtra("query", "cat"), 0, 0, 0);
     }
 
     private void room() throws Exception {

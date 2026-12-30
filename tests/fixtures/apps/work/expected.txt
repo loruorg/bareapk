@@ -18,6 +18,10 @@ Work: removed 1 0
 Work: no row
 Work: done true
 Work: status 16 404 -1 None null
+Work: charsets true true
+Work: socket HELLO true
+Work: batch 2 1
+Work: result 7 -1 cat
 > {"request": "shell", "command": "settings put global bareapk_test seven"}
 < "code":0
 Work: setting content://settings/global/bareapk_test seven
