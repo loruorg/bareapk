@@ -548,7 +548,7 @@ fn parts_of_a_cube_can_be_copied_from_the_screen() {
 
 #[test]
 fn a_cube_takes_its_levels_side_by_side() {
-    everywhere(20, |app| {
+    everywhere(30, |app| {
         let texture = app.object("glGenTextures");
         gl!(app, glBindTexture(TEXTURE_CUBE_MAP, texture));
         gl!(app, glTexParameteri(TEXTURE_CUBE_MAP, TEXTURE_MIN_FILTER, NEAREST_MIPMAP_NEAREST));
@@ -561,9 +561,9 @@ fn a_cube_takes_its_levels_side_by_side() {
                 gl!(app, glCopyTexImage2D(target, level, RGBA, 3, 5, size, size, 0));
             }
         }
-        let vertex = "attribute vec2 at; void main() { gl_Position = vec4(at, 0, 1); }";
-        let fragment = "precision mediump float; uniform samplerCube t; uniform vec3 to;\n\
-            void main() { gl_FragColor = textureCube(t, to, floor(gl_FragCoord.x / 16.0)); }";
+        let vertex = "#version 300 es\nin vec2 at; void main() { gl_Position = vec4(at, 0, 1); }";
+        let fragment = "#version 300 es\nprecision mediump float; uniform samplerCube t; uniform vec3 to; out vec4 color;\n\
+            void main() { color = textureLod(t, to, floor(gl_FragCoord.x / 16.0)); }";
         let p = app.program(vertex, fragment);
         let (at, to) = (app.attribute(p, "at"), app.uniform(p, "to"));
         app.floats(at, 2, &[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
