@@ -124,6 +124,13 @@ codegen-units = 1
 debug = "line-tables-only"
 strip = "none"
 
+# Release speed for daily work: builds in parallel and again in parts.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 64
+incremental = true
+
 [profile.dist]
 inherits = "release"
 lto = "fat"
