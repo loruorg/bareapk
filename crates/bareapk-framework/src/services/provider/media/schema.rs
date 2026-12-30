@@ -54,12 +54,12 @@ pub(super) const WRITABLE: [&str; 24] = [
     "tags",
 ];
 
-/// Changes the tables of the first layout, and forgets the sizes of sounds and films, so that all of them are read again.
+/// Changes the tables of the first layout, and forgets the sizes of pictures, sounds and films, so that all of them are read again.
 pub(super) const UPGRADE: &str = "
 ALTER TABLE files ADD COLUMN genre_id INTEGER;
 DROP VIEW IF EXISTS audio;
 DROP VIEW IF EXISTS albums;
-UPDATE files SET _size = -1 WHERE media_type IN (2, 3);
+UPDATE files SET _size = -1 WHERE media_type IN (1, 2, 3);
 ";
 
 pub(super) const TABLES: &str = "
@@ -124,6 +124,6 @@ mod tests {
         let mut one = |sql: &str| base.query(sql, &[]).unwrap()[0][0].to_text().text().into_owned();
         assert_eq!(one("SELECT _size || ' ' || audio_id FROM audio"), "-1 1");
         assert_eq!(one("SELECT _id || ' ' || name FROM genres"), "5 Rock");
-        assert_eq!(one("SELECT _size FROM images"), "9");
+        assert_eq!(one("SELECT _size FROM images"), "-1");
     }
 }

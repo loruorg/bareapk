@@ -28,8 +28,6 @@ use facts::Facts;
 const FRESH: Duration = Duration::from_millis(1500);
 /// A shared folder of the host can have any size.
 const MOST_FILES: usize = 50_000;
-/// As much of a picture as has its size in most files.
-const HEAD: usize = 256 << 10;
 
 pub(super) struct Media {
     session: Arc<Session>,
@@ -181,9 +179,11 @@ impl Media {
             };
             news.push((file, id, mime_of(env, &file.path)?));
         }
-        let kinds: Vec<_> =
-            news.iter().map(|(file, _, mime)| (file.path.as_str(), schema::media_type(mime))).collect();
-        let facts = env.blocking(|| facts::read_all(&os, &kinds));
+        let ask = |(file, _, mime): &(&Found, Option<i64>, String)| {
+            (file.path.as_str(), schema::media_type(mime), file.changed)
+        };
+        let asked: Vec<facts::Asked> = news.iter().map(ask).collect();
+        let facts = env.blocking(|| facts::read_all(&os, &asked));
         // One write to the disk for all of them.
         let many = news.len() > 1;
         if many {
@@ -214,14 +214,13 @@ impl Media {
     }
 
     fn refresh(&self, env: &Env, id: i64, file: &Found, facts: Facts) -> Result<(), Thrown> {
-        let (width, height) = self.size_of(env, &file.path);
-        let sql = "UPDATE files SET _size = ?, date_modified = ?, width = ?, height = ? WHERE _id = ?";
-        let values = [Value::Int(file.size), Value::Int(file.changed), width, height, Value::Int(id)];
+        let sql = "UPDATE files SET _size = ?, date_modified = ? WHERE _id = ?";
+        let values = [Value::Int(file.size), Value::Int(file.changed), Value::Int(id)];
         self.sql(env, sql, &values)?;
         self.describe(env, id, facts)
     }
 
-    /// Writes what a sound or a film says about itself.
+    /// Writes what a file says about itself.
     fn describe(&self, env: &Env, id: i64, facts: Facts) -> Result<(), Thrown> {
         if facts.is_empty() {
             return Ok(());
@@ -231,15 +230,6 @@ impl Media {
         let values: Vec<_> = facts.into_iter().map(|(_, value)| value).chain([Value::Int(id)]).collect();
         self.sql(env, &sql, &values)?;
         self.number_names(env, id)
-    }
-
-    fn size_of(&self, env: &Env, path: &str) -> (Value, Value) {
-        let os = env.vm().os();
-        let head = files::read_some(os, path, HEAD).unwrap_or_default();
-        match bareapk_gfx::picture::inspect(&head) {
-            Ok(info) => (Value::Int(info.width.into()), Value::Int(info.height.into())),
-            Err(_) => (Value::Null, Value::Null),
-        }
     }
 
     /// Adds a row for a file and gives its number.
@@ -252,16 +242,14 @@ impl Media {
         owner: Option<&str>,
     ) -> Result<i64, Thrown> {
         let kind = schema::media_type(mime);
-        let (width, height) =
-            if kind == schema::IMAGE { self.size_of(env, &file.path) } else { (Value::Null, Value::Null) };
         let (folder, name) = file.path.rsplit_once('/').unwrap_or_default();
         let relative = folder.strip_prefix(STORAGE).unwrap_or(folder).trim_start_matches('/');
         let bucket = folder.rsplit('/').next().unwrap_or_default();
         let is_download = relative == "Download" || relative.starts_with("Download/");
         let sql = "INSERT INTO files (_data, _display_name, title, mime_type, media_type, _size, date_added, \
-                   date_modified, datetaken, width, height, bucket_id, bucket_display_name, relative_path, \
+                   date_modified, datetaken, bucket_id, bucket_display_name, relative_path, \
                    is_download, owner_package_name) \
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7 * 1000, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7 * 1000, ?8, ?9, ?10, ?11, ?12)";
         let values = [
             Value::from(file.path.as_str()),
             Value::from(name),
@@ -270,8 +258,6 @@ impl Media {
             Value::Int(kind),
             Value::Int(file.size),
             Value::Int(file.changed),
-            width,
-            height,
             Value::Int(java_hash(&folder.to_lowercase())),
             Value::from(bucket),
             Value::from(if relative.is_empty() { "/".to_owned() } else { format!("{relative}/") }.as_str()),
@@ -354,8 +340,8 @@ impl Media {
         let Ok(stat) = env.vm().os().stat(path) else { return Ok(None) };
         let file = Found { path: path.to_owned(), size: stat.size, changed: stat.mtime.sec };
         let mime = mime_of(env, path)?;
-        let kind = [(path, schema::media_type(&mime))];
-        let facts = env.blocking(|| facts::read_all(env.vm().os(), &kind)).pop().unwrap_or_default();
+        let asked = [(path, schema::media_type(&mime), file.changed)];
+        let facts = env.blocking(|| facts::read_all(env.vm().os(), &asked)).pop().unwrap_or_default();
         self.add(env, &file, &mime, facts, owner).map(Some)
     }
 

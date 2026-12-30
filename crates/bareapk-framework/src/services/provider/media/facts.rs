@@ -1,16 +1,20 @@
-//! What the texts and the streams of a sound or a film say, as columns of the table of files, and pictures for both.
+//! What sounds, films and pictures say about themselves, as columns of the table of files, and pictures for the first two.
 
 use std::sync::Arc;
 
+use bareapk_gfx::picture::{Orientation, Taken, inspect};
 use bareapk_media::container::{Container, open};
 use bareapk_os::Os;
 use bareapk_sql::Value;
 
 use super::super::documents::STORAGE;
-use super::schema::{AUDIO, VIDEO};
+use super::schema::{AUDIO, IMAGE, VIDEO};
 use crate::files;
 use crate::natives::media::retriever;
 use crate::natives::media::source::File;
+
+/// A path, the kind of the file and the time of its last change in seconds.
+pub(super) type Asked<'a> = (&'a str, i64, i64);
 
 /// Columns with their values.
 pub(super) type Facts = Vec<(&'static str, Value)>;
@@ -29,11 +33,12 @@ const PURPOSES: [(&str, &str); 7] = [
     ("/music/", MUSIC),
 ];
 const MUSIC: &str = "is_music";
+/// As much of a picture as has its size and its EXIF data in most files.
+const HEAD: usize = 256 << 10;
 
-/// Reads files, each with its kind. The answers have the order of the files. Other kinds than sounds and films have none.
-pub(super) fn read_all(os: &Arc<Os>, all: &[(&str, i64)]) -> Vec<Facts> {
-    let read =
-        |part: &[(&str, i64)]| part.iter().map(|(path, kind)| read(os, path, *kind)).collect::<Vec<_>>();
+/// Reads files. The answers have the order of the files. Other kinds than sounds, films and pictures have none.
+pub(super) fn read_all(os: &Arc<Os>, all: &[Asked]) -> Vec<Facts> {
+    let read = |part: &[Asked]| part.iter().map(|asked| read(os, *asked)).collect::<Vec<_>>();
     if all.len() < 2 * SIDE_BY_SIDE {
         return read(all);
     }
@@ -51,15 +56,44 @@ fn container(os: &Arc<Os>, path: &str) -> Option<Box<dyn Container>> {
     open(Arc::new(File::open(os, path).ok()?)).ok()
 }
 
-fn read(os: &Arc<Os>, path: &str, kind: i64) -> Facts {
-    if !matches!(kind, AUDIO | VIDEO) {
-        return Facts::new();
+fn read(os: &Arc<Os>, (path, kind, changed): Asked) -> Facts {
+    match kind {
+        IMAGE => return picture(&files::read_some(os, path, HEAD).unwrap_or_default(), changed),
+        AUDIO | VIDEO => {}
+        _ => return Facts::new(),
     }
     let mut out = without_texts(path, kind);
     if let Some(file) = container(os, path) {
         tell(&*file, &mut out);
     }
     out
+}
+
+fn picture(head: &[u8], changed: i64) -> Facts {
+    let mut out = Facts::new();
+    let size = inspect(head).ok().map(|info| (i64::from(info.width), i64::from(info.height)));
+    set(&mut out, "width", size.map_or(Value::Null, |s| s.0.into()));
+    set(&mut out, "height", size.map_or(Value::Null, |s| s.1.into()));
+    if let Some((width, height)) = size {
+        set(&mut out, "resolution", format!("{width}\u{d7}{height}"));
+    }
+    set(&mut out, "orientation", i64::from(Orientation::read(head).degrees()));
+    let taken = Taken::read(head).and_then(|t| moment(t, changed));
+    set(&mut out, "datetaken", taken.unwrap_or(changed * 1000));
+    out
+}
+
+/// When a photo was taken, in milliseconds. A camera that knew no time zone has written the file soon after, so the
+/// difference to that time is the zone.
+fn moment(taken: Taken, changed: i64) -> Option<i64> {
+    const DAY: i64 = 24 * 3_600_000;
+    /// Zones differ by a multiple of this.
+    const QUARTER: i64 = 15 * 60_000;
+    let zone = taken.zone.or_else(|| {
+        let ahead = taken.clock - changed * 1000;
+        (ahead.abs() < DAY).then(|| (ahead + QUARTER / 2).div_euclid(QUARTER) * QUARTER)
+    })?;
+    Some(taken.clock - zone)
 }
 
 fn set(out: &mut Facts, name: &'static str, value: impl Into<Value>) {
@@ -233,6 +267,18 @@ mod tests {
         assert_eq!(get(&facts("/s/Alarms/x.ogg"), MUSIC), "0");
         assert_eq!(get(&facts("/s/Other/x.ogg"), MUSIC), "1");
         assert_eq!(get(&without_texts("/s/DCIM/x.mp4", VIDEO), MUSIC), "-");
+    }
+
+    #[test]
+    fn a_photo_has_its_own_day() {
+        let clock = 1_709_201_701_000;
+        let at = |zone, changed| moment(Taken { clock, zone }, changed);
+        assert_eq!(at(Some(3_600_000), 0), Some(clock - 3_600_000));
+        // Written two seconds later by a clock in Paris.
+        assert_eq!(at(None, clock / 1000 - 3600 + 2), Some(clock - 3_600_000));
+        assert_eq!(at(None, clock / 1000 + 86_400), None);
+        let facts = picture(b"no picture", 7);
+        assert_eq!(["width", "orientation", "datetaken"].map(|n| get(&facts, n)), ["", "0", "7000"]);
     }
 
     #[test]
