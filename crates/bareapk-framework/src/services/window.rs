@@ -237,7 +237,7 @@ impl Windows {
             token: env.global(token),
             params: Arc::new(env.global(params)),
             config: Arc::new(env.global(self.session.device.configuration(env)?)),
-            layer: Layer::new(env, width, height),
+            layer: Layer::new(env.vm(), width, height),
             channel: way,
             kind: env.field(params, "type")?,
             style: Style::read(env, params)?,

@@ -5,7 +5,7 @@ mod pictures;
 mod sound;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
@@ -72,6 +72,8 @@ struct Shared {
     track: Mutex<Option<Arc<Track>>>,
     mixer: Arc<dyn AsRef<Mixer> + Send + Sync>,
     group: usize,
+    /// The audio session of the track.
+    session: AtomicI32,
     tell: Tell,
     shown: AtomicBool,
 }
@@ -134,6 +136,7 @@ impl Player {
             track: Mutex::default(),
             mixer,
             group: options.group,
+            session: AtomicI32::new(0),
             tell: options.tell,
             shown: AtomicBool::new(false),
         };
@@ -251,6 +254,12 @@ impl Player {
     pub fn set_volume(&self, left: f32, right: f32) {
         self.shared.state.lock().volume = (left, right);
         self.shared.with_track(|t| t.set_volume(left, right));
+    }
+
+    /// The audio session, whose effects change the sound.
+    pub fn set_session(&self, session: i32) {
+        self.shared.session.store(session, Ordering::Relaxed);
+        self.shared.with_track(|t| t.set_session(session));
     }
 
     /// How fast and how high it plays.
