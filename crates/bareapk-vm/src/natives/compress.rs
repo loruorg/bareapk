@@ -32,7 +32,11 @@ pub(super) fn register(reg: &mut Registry) {
         .method("inflateBytes", "(J[BII)I", inflate);
     reg.class("java/util/zip/Deflater")
         .method("init", "(IIZ)J", |env: &Env, level: i32, strategy: i32, raw: bool| {
-            Peer::new(env, Mutex::new(Deflate::new(level, strategy, raw)))
+            if !(-1..=9).contains(&level) || !(0..=4).contains(&strategy) {
+                let error = env.new_object("java/lang/IllegalArgumentException", "()V", ());
+                return Err(error.map_or_else(|t| t, |e| env.throw_object(e)));
+            }
+            Ok(Peer::new(env, Mutex::new(Deflate::new(level, strategy, raw))))
         })
         .method("end", "(J)V", |env: &Env, raw: i64| {
             env.free_peer(raw);
