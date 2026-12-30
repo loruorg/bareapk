@@ -1,0 +1,98 @@
+//! The window of a session on the host.
+//!
+//! The main thread of the process belongs to the window, because macOS wants it so. The session runs on other threads. The
+//! window gives its input to a queue ([`orders`]) and never waits for the app. Pictures go from the thread that draws them
+//! to the window directly ([`show`]).
+
+mod app;
+mod awake;
+mod clipboard;
+mod drops;
+mod icon;
+mod keys;
+mod links;
+mod orders;
+mod pointer;
+mod saved;
+mod show;
+mod view;
+
+use std::sync::{Arc, mpsc};
+
+use bareapk_control::{Engine, EngineHost, Event, Failure, FailureKind, FrameView, SessionOptions};
+use winit::event_loop::{EventLoop, EventLoopProxy};
+
+use orders::Orders;
+use show::Screen;
+
+/// Runs a session to its end. It calls the function that it gets when the engine works, and stops when that fails.
+pub type RunSession = Box<
+    dyn FnOnce(
+            SessionOptions,
+            Arc<dyn EngineHost>,
+            Box<dyn FnOnce(&Arc<dyn Engine>) -> Result<(), Failure> + Send>,
+        ) -> Result<(), Failure>
+        + Send,
+>;
+
+/// What other threads tell the thread of the window.
+enum Note {
+    Happened(Event),
+    /// The engine works.
+    Ready(Arc<dyn Engine>),
+    /// The window has its first picture.
+    Shown,
+    Icon(icon::Icon),
+    /// The session is over.
+    Over(Result<(), Failure>),
+}
+
+/// The surroundings of an engine whose pictures go to a window.
+struct Host {
+    /// The controller, which hears of everything too.
+    next: Arc<dyn EngineHost>,
+    screen: Arc<Screen>,
+    window: EventLoopProxy<Note>,
+}
+
+impl EngineHost for Host {
+    fn event(&self, event: Event) {
+        if !matches!(event, Event::Log(_)) {
+            // A window that is gone needs no events.
+            let _ = self.window.send_event(Note::Happened(event.clone()));
+        }
+        self.next.event(event);
+    }
+
+    fn present(&self, frame: FrameView<'_>) {
+        // The next picture comes to the same place, so a failure only costs this one.
+        if let Ok(true) = self.screen.show(&frame) {
+            let _ = self.window.send_event(Note::Shown);
+        }
+        self.next.present(frame);
+    }
+}
+
+/// Opens a window and runs a session in it. The calling thread has to be the main thread of the process.
+pub fn run(
+    options: SessionOptions,
+    controller: Arc<dyn EngineHost>,
+    session: RunSession,
+) -> Result<(), Failure> {
+    let failed = |error| {
+        let text = format!("cannot open a window here: {error}. Use --headless to run the app without one");
+        Failure::new(FailureKind::Unsupported, text)
+    };
+    let events = EventLoop::with_user_event().build().map_err(failed)?;
+    let mut app = app::App::new(options, controller, session, events.create_proxy());
+    events.run_app(&mut app).map_err(failed)?;
+    app.result()
+}
+
+/// The parts that an engine and its window share from the start.
+struct Shared {
+    screen: Arc<Screen>,
+    orders: Arc<Orders>,
+}
+
+type Opened = mpsc::Sender<Result<(), Failure>>;

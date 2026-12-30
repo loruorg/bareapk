@@ -52,7 +52,8 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
 | `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm`, `os` |
 | `bareapk-gl` | EGL and OpenGL ES for guests | `gfx` |
-| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `media`, `sql` |
+| `bareapk-web` | web pages for `WebView`: a browser of the host, driven without a window | `gfx` |
+| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `media`, `sql`, `web` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
 

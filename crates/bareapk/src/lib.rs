@@ -31,6 +31,7 @@ mod runtime;
 mod selector;
 pub mod server;
 pub mod session;
+mod window;
 
 pub use app::{App, Element, Events};
 pub use bareapk_control::{

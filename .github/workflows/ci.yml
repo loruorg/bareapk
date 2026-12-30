@@ -26,15 +26,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo xtask version --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: No C code in the build
-        run: |
-          for crate in cc cmake bindgen; do
-            if cargo tree --workspace --target all --edges normal,build --invert "$crate" 2>/dev/null | grep -q .; then
-              echo "::error::$crate is in the dependency tree"
-              cargo tree --workspace --target all --edges normal,build --invert "$crate"
-              exit 1
-            fi
-          done
+      - run: cargo xtask no-c
 
   test:
     strategy:

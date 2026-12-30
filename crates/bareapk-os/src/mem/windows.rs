@@ -34,22 +34,21 @@ pub struct Host {
     pub native_code: bool,
 }
 
-/// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes on both sides.
+/// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes behind them.
 pub fn reserve(size: usize, guard: usize) -> Result<usize> {
     for _ in 0..16 {
         // SAFETY: a reservation changes nothing that exists, and it is given back at once.
         let found = unsafe {
-            let p = VirtualAlloc(null(), 2 * size + 2 * guard, MEM_RESERVE, PAGE_NOACCESS);
+            let p = VirtualAlloc(null(), 2 * size + guard, MEM_RESERVE, PAGE_NOACCESS);
             if p.is_null() {
                 return Err(Errno::ENOMEM);
             }
             VirtualFree(p, 0, MEM_RELEASE);
             p as usize
         };
-        let base = (found + guard).next_multiple_of(size);
+        let base = found.next_multiple_of(size);
         // SAFETY: a reservation fails when somebody has taken a part of the range in the meantime.
-        let p =
-            unsafe { VirtualAlloc((base - guard) as *const _, size + 2 * guard, MEM_RESERVE, PAGE_NOACCESS) };
+        let p = unsafe { VirtualAlloc(base as *const _, size + guard, MEM_RESERVE, PAGE_NOACCESS) };
         if !p.is_null() {
             return Ok(base);
         }
@@ -85,6 +84,10 @@ impl Host {
     }
 
     fn block_at(&self, at: usize) -> Option<(usize, usize, Kind)> {
+        if super::window::contains(at) {
+            // The whole window is one reservation.
+            return Some((super::window::base() as usize, 1 << 32, Kind::Private));
+        }
         let (&start, &(len, kind)) = self.blocks.range(..=at).next_back()?;
         (at < start + len).then_some((start, len, kind))
     }
@@ -184,6 +187,10 @@ impl Host {
     }
 
     pub fn claim(&mut self, at: usize, len: usize) -> Result<()> {
+        if super::window::contains(at) {
+            super::window::claim(at, len);
+            return Ok(());
+        }
         let from = at & !(UNIT - 1);
         // SAFETY: a reservation fails when somebody has a part of the range.
         let p = unsafe { VirtualAlloc(from as *const _, at + len - from, MEM_RESERVE, PAGE_NOACCESS) };
@@ -278,6 +285,12 @@ impl Host {
     pub fn unmap(&mut self, table: &Table, at: usize, len: usize) -> Result<()> {
         for (from, to, kind) in self.parts(at, len) {
             let Some(kind) = kind else { continue };
+            if super::window::contains(from) {
+                // SAFETY: the guest gave this range back. The window stays reserved.
+                unsafe { VirtualFree(from as *mut _, to - from, MEM_DECOMMIT) };
+                super::window::give(from, to - from);
+                continue;
+            }
             let Some((start, size, _)) = self.block_at(from) else { continue };
             if table.union(start, start + size).is_none() {
                 self.blocks.remove(&start);

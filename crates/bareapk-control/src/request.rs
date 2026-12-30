@@ -116,6 +116,46 @@ pub enum Request {
         /// The text.
         text: String,
     },
+    /// A key of the host's keyboard. A text field that has the focus gets the text, everything else gets the key.
+    Keyboard {
+        /// Down or up.
+        down: bool,
+        /// Key code, or 0 when Android has no number for the key.
+        code: i32,
+        /// Meta state.
+        #[serde(default)]
+        meta: i32,
+        /// What the key writes with the keyboard layout of the host.
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// Text that an input method of the host has not finished. It replaces the one before. `Text` finishes it.
+    Compose {
+        /// The text. An empty one takes the unfinished text away.
+        text: String,
+    },
+    /// The mouse is above the screen with no button down, or has left it.
+    Hover {
+        /// Pixels from the left and from the top.
+        at: Option<(f32, f32)>,
+    },
+    /// The host gives the input focus to the app or takes it away.
+    Focus {
+        /// Whether the app has it.
+        focused: bool,
+    },
+    /// Somebody can see the screen, or nobody can. The app stops in the second case, as behind another app.
+    Visible {
+        /// Whether somebody sees it.
+        visible: bool,
+    },
+    /// Gives the present picture to the host once more.
+    Redraw,
+    /// The icon of the app. The answer is a `Screenshot` with raw pixels.
+    Icon {
+        /// Width and height in pixels.
+        size: u32,
+    },
     /// The present picture. The reply has PNG bytes as its payload, or RGBA pixels.
     Screenshot {
         /// Raw RGBA in place of PNG.
@@ -259,6 +299,20 @@ impl Bounds {
     /// The middle, where a tap goes.
     pub fn center(&self) -> (f32, f32) {
         ((self.left + self.right) as f32 / 2.0, (self.top + self.bottom) as f32 / 2.0)
+    }
+
+    /// The smallest rectangle around both. An empty one adds nothing.
+    pub fn union(self, other: Self) -> Self {
+        match (self.is_empty(), other.is_empty()) {
+            (true, _) => other,
+            (_, true) => self,
+            _ => Self {
+                left: self.left.min(other.left),
+                top: self.top.min(other.top),
+                right: self.right.max(other.right),
+                bottom: self.bottom.max(other.bottom),
+            },
+        }
     }
 
     /// Whether it covers no pixel.

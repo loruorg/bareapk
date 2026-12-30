@@ -3,13 +3,14 @@
 //! A signal of the guest is never a signal of the host. Other threads set a bit and wake the thread, and the thread itself
 //! builds the frame before it goes on with guest code.
 
+mod arm32;
 mod arm64;
 mod x86_64;
 
 use std::sync::atomic::Ordering;
 
+use bareapk_os::Result;
 use bareapk_os::fault::{Fault, Kind};
-use bareapk_os::{Errno, Result};
 use parking_lot::Mutex;
 
 use crate::abi::Abi;
@@ -34,6 +35,7 @@ pub const SA_RESTART: u64 = 0x1000_0000;
 const SA_NODEFER: u64 = 0x4000_0000;
 const SA_RESETHAND: u64 = 0x8000_0000;
 const SA_RESTORER: u64 = 0x0400_0000;
+const SA_SIGINFO: u64 = 4;
 
 const SIG_DFL: u64 = 0;
 const SIG_IGN: u64 = 1;
@@ -214,16 +216,17 @@ fn push_frame(thread: &mut Thread, info: &Info, handler: &Handler) -> Result<()>
     match thread.abi() {
         Abi::Arm64 => arm64::push(thread, info, handler),
         Abi::X86_64 => x86_64::push(thread, info, handler),
-        Abi::Arm32 => Err(Errno::ENOSYS),
+        Abi::Arm32 => arm32::push(thread, info, handler),
     }
 }
 
 /// `rt_sigreturn`: the registers come back from the frame, with what the handler has changed in it.
-pub fn end_handler(thread: &mut Thread) -> Result<()> {
+/// Old frames of 32-bit Arm do not have the details of the signal, and then `full` is false.
+pub fn end_handler(thread: &mut Thread, full: bool) -> Result<()> {
     match thread.abi() {
         Abi::Arm64 => arm64::pop(thread),
         Abi::X86_64 => x86_64::pop(thread),
-        Abi::Arm32 => Err(Errno::ENOSYS),
+        Abi::Arm32 => arm32::pop(thread, full),
     }
 }
 
@@ -256,7 +259,9 @@ pub fn fault(thread: &mut Thread, f: &Fault) -> std::result::Result<(), Exit> {
         // Code that asks the kernel does not come here, because the engine answers it.
         Kind::SystemCall | Kind::Interrupt => (SIGSYS, 1),
     };
-    raise(thread, Info { signal, code, address: f.address as u64, value: 0 }, true)
+    // A guest with 32 bits knows only the lower half of an address.
+    let address = if thread.abi().is_wide() { f.address as u64 } else { f.address as u32 as u64 };
+    raise(thread, Info { signal, code, address, value: 0 }, true)
 }
 
 pub fn illegal(thread: &mut Thread) -> std::result::Result<(), Exit> {
@@ -278,6 +283,7 @@ pub fn misaligned(thread: &mut Thread) -> std::result::Result<(), Exit> {
 /// A place in guest code as a crash report shows it: file and offset.
 pub fn place(thread: &Thread, address: u64) -> String {
     let areas = thread.os().memory().areas();
+    let address = if thread.abi().is_wide() { address } else { user::host(address & !1) };
     let Some(a) = areas.iter().find(|a| (a.start as u64..a.end as u64).contains(&address)) else {
         return format!("{address:016x}");
     };
@@ -316,11 +322,12 @@ pub fn report(thread: &Thread, info: &Info) -> String {
         s.push('\n');
     }
     if info.signal == SIGILL
-        && let Ok(raw) = user::read::<u32>(c.pc)
+        && let Ok(raw) = user::read::<u32>(if thread.abi().is_wide() { c.pc } else { c.pc & !1 })
     {
         s += &format!("    instruction {raw:08x}\n");
     }
     let sp = thread.abi().sp(c);
+    let sp = if thread.abi().is_wide() { sp } else { sp as u32 as u64 };
     s += &format!("    sp  {sp:016x}  pc  {:016x}  nzcv {:x}\nbacktrace:\n", c.pc, c.nzcv >> 28);
     // A function without a frame of its own comes back to the address in the link register, or on top of the stack.
     let (mut frame, back) = match thread.abi() {

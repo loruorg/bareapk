@@ -380,7 +380,12 @@ impl Process {
         let base = unsafe {
             let place = if h.fixed { MAP_FIXED } else { 0 };
             let anon = MAP_PRIVATE | MAP_ANONYMOUS;
-            let base = os.mmap(if h.fixed { from as usize } else { 0 }, len, 0, anon | place, -1, 0)? as u64;
+            let wanted = match (h.fixed, self.abi.is_wide()) {
+                (false, _) => 0,
+                (true, true) => from,
+                (true, false) => user::host(from),
+            };
+            let base = os.mmap(wanted as usize, len, 0, anon | place, -1, 0)? as u64;
             let bias = base.wrapping_sub(from);
             for s in h.loads() {
                 let slack = s.vaddr & 4095;
@@ -486,6 +491,7 @@ impl Process {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes().into_iter().take(word)).collect();
         user::write_bytes(sp, &bytes)?;
         os.set_start_stack(sp);
+        os.set_program(path);
 
         let mut cpu = Cpu::default();
         self.abi.set_sp(&mut cpu, sp);
