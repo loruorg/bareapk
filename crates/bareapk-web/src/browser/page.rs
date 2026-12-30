@@ -1,5 +1,7 @@
 //! A page in the browser: what the embedder orders. What the browser reports is in `events.rs`.
 
+mod orders;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -11,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::cdp::Outcome;
 use super::setup::css_size;
-use super::{Host, Link, Target, values};
+use super::{Host, Link, Target};
 use crate::page::*;
 
 /// The world of `agent.js`.
@@ -27,6 +29,7 @@ const STILL: Duration = Duration::from_millis(80);
 #[derive(Clone)]
 pub struct Place {
     pub link: Arc<Link>,
+    /// Empty for the browser itself.
     pub session: String,
     /// Also the name of the main frame.
     pub target: String,
@@ -101,7 +104,16 @@ pub(super) struct State {
     /// Address of the document as the embedder sees it.
     pub url: String,
     pub is_error: bool,
+    /// Why, in the words of the browser, until the page that says so is there.
+    pub error: String,
+    /// The document that is there has not finished.
     pub is_loading: bool,
+    /// Addresses that were refused here, and the name of the error.
+    pub refused: HashMap<String, &'static str>,
+    /// Addresses for which the proxy wanted to know who asks.
+    pub asked_by_proxy: HashSet<String>,
+    /// Address of a document that is on its way.
+    pub pending: Option<String>,
     pub was_visible: bool,
     pub requests: HashMap<String, Request>,
     /// Contexts of `agent.js` and of the page in the main frame.
@@ -112,6 +124,8 @@ pub(super) struct State {
     pub called: Option<(String, Option<ObjectCall>)>,
     /// Calls whose scripts wait.
     pub calls: HashMap<String, Waiting>,
+    /// Events wait until the scripts for a new document have run.
+    pub is_greeting: bool,
     /// Events that wait for the history, so that the embedder sees both together.
     pub held: Option<VecDeque<Event>>,
     /// Address and gesture of a window that is about to open.
@@ -186,7 +200,7 @@ impl Core {
     }
 
     /// Runs work if the page is in the browser by then.
-    fn when_there(&self, work: impl FnOnce(&Core, &Place) + Send + 'static) {
+    pub(super) fn when_there(&self, work: impl FnOnce(&Core, &Place) + Send + 'static) {
         let me = self.me.clone();
         self.host.run(move |_| {
             let Some(me) = me.upgrade().filter(|me| !me.is_closed()) else { return };
@@ -219,6 +233,11 @@ impl Core {
     /// Prepares a new window of the browser.
     fn settle(&self, place: &Place) {
         self.host.count_page(true);
+        if self.host.proxy().is_some_and(|proxy| !proxy.takes_login()) {
+            let text =
+                "a browser cannot give a name and a password to a SOCKS proxy, so pages have no network";
+            self.emit(Event::Note(text.into()));
+        }
         place.link.add_page(&place.session, self.me.clone());
         {
             let mut state = self.state.lock();
@@ -381,6 +400,13 @@ impl Core {
     // --- Scripts ---
 
     /// Asks `agent.js` in the main frame. The answer is null when there is no document.
+    /// A call of the agent with a place of the view, in the units of the document's window.
+    fn at_place(&self, name: &str, x: f32, y: f32) -> String {
+        let density = self.state.lock().size.density.max(0.1);
+        let (x, y) = (x / density, y / density);
+        format!("{{const v=visualViewport;bareapk.{name}({x}/v.scale+v.offsetLeft,{y}/v.scale+v.offsetTop)}}")
+    }
+
     pub(super) fn ask_agent(&self, script: String, reply: impl FnOnce(Value) + Send + 'static) {
         let (place, agent) = {
             let state = self.state.lock();
@@ -432,7 +458,7 @@ impl Core {
         {
             let mut state = self.state.lock();
             state.own = Some(own);
-            state.is_loading = true;
+            state.pending = Some(url.to_owned());
         }
         self.emit(Event::Progress(10));
         match place.call("Page.navigate", json!({ "url": url, "transitionType": "typed" })) {
@@ -539,361 +565,23 @@ pub(super) fn can_navigate(url: &str) -> bool {
     matches!(scheme.as_str(), "http" | "https" | "file")
 }
 
-fn message_json(message: &Message) -> Value {
-    use base64::Engine;
-    let bytes = message.bytes.as_ref().map(|b| base64::prelude::BASE64_STANDARD.encode(b));
-    json!({ "text": message.text, "bytes": bytes, "ports": message.ports })
-}
-
 impl Place {
+    /// None for the browser itself.
+    fn name(&self) -> Option<&str> {
+        Some(self.session.as_str()).filter(|name| !name.is_empty())
+    }
+
     /// Sends a command whose answer does not matter.
     pub fn send(&self, method: &str, params: Value) {
-        self.link.connection.send(Some(&self.session), method, params, None::<fn(Outcome)>);
+        self.link.connection.send(self.name(), method, params, None::<fn(Outcome)>);
     }
 
     pub fn ask(&self, method: &str, params: Value, reply: impl FnOnce(Outcome) + Send + 'static) {
-        self.link.connection.send(Some(&self.session), method, params, Some(reply));
+        self.link.connection.send(self.name(), method, params, Some(reply));
     }
 
     pub fn call(&self, method: &str, params: Value) -> Outcome {
-        self.link.connection.call(Some(&self.session), method, params)
-    }
-}
-
-impl Page for Core {
-    fn engine(&self) -> EngineKind {
-        EngineKind::Browser
-    }
-
-    fn load(&self, load: Load) {
-        self.need(move |me, place| match load {
-            Load::Url { url, .. } if url.get(..11).is_some_and(|s| s.eq_ignore_ascii_case("javascript:")) => {
-                place.send(
-                    "Runtime.evaluate",
-                    json!({ "expression": decode_percent(&url[11..]), "userGesture": true }),
-                );
-            }
-            Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }),
-            Load::Post { url, body } => me.navigate(place, &url, Own::Post(body)),
-            Load::Data { body, mime, base, history } => {
-                let shown = history.unwrap_or_else(|| "about:blank".into());
-                me.load_data(place, Document { body: Arc::new(body), mime, shown }, base);
-            }
-        });
-    }
-
-    fn reload(&self) {
-        self.need(|me, place| {
-            let entry = {
-                let state = me.state.lock();
-                state.entries.get(state.current).map(|(id, _)| *id)
-            };
-            if let Some(id) = entry {
-                me.state.lock().own = Some(Own::Entry(id));
-            }
-            place.send("Page.reload", json!({}));
-        });
-    }
-
-    fn stop(&self) {
-        self.when_there(|_, place| place.send("Page.stopLoading", json!({})));
-    }
-
-    fn go(&self, steps: i32) {
-        self.when_there(move |me, place| {
-            let target = {
-                let state = me.state.lock();
-                let at = usize::try_from(state.current as i64 + i64::from(steps));
-                at.ok().and_then(|at| state.entries.get(at)).map(|(id, _)| *id)
-            };
-            if let Some(id) = target {
-                me.go_to_entry(place, id);
-            }
-        });
-    }
-
-    fn clear_history(&self) {
-        self.when_there(|me, place| {
-            // The current entry stays, also in the browser.
-            let _ = place.call("Page.resetNavigationHistory", json!({}));
-            me.state.lock().first_entry = None;
-            me.read_history(place, Vec::new());
-        });
-    }
-
-    fn restore(&self, entries: Vec<Entry>, current: usize) {
-        // The browser cannot take a history, so the pages before the current one are loaded when somebody goes back.
-        if let Some(entry) = entries.get(current) {
-            self.load(Load::Url { url: entry.url.clone(), headers: Vec::new() });
-        }
-    }
-
-    fn set_settings(&self, settings: Settings) {
-        let is_new = {
-            let mut state = self.state.lock();
-            let is_new = state.settings != settings;
-            state.settings = settings;
-            is_new && state.place.is_some()
-        };
-        if is_new {
-            self.when_there(|me, place| {
-                me.apply_settings(place);
-                me.apply_size(place);
-                me.install_scripts(place);
-            });
-        }
-    }
-
-    fn set_size(&self, size: Size) {
-        let is_new = std::mem::replace(&mut self.state.lock().size, size) != size;
-        if is_new {
-            self.when_there(|me, place| {
-                me.apply_size(place);
-                me.cast(place);
-            });
-        }
-    }
-
-    fn set_visible(&self, visible: bool) {
-        let was = std::mem::replace(&mut self.state.lock().is_visible, visible);
-        if was != visible {
-            self.when_there(|me, place| me.cast(place));
-        }
-    }
-
-    fn set_focused(&self, focused: bool) {
-        let was = std::mem::replace(&mut self.state.lock().is_focused, focused);
-        if was != focused {
-            self.when_there(move |_, place| {
-                place.send("Emulation.setFocusEmulationEnabled", json!({ "enabled": focused }));
-            });
-        }
-    }
-
-    fn picture(&self) -> Picture {
-        self.picture.lock().clone()
-    }
-
-    fn input(&self, input: Input) {
-        self.when_there(move |me, place| me.send_input(place, input));
-    }
-
-    fn scroll_to(&self, x: i32, y: i32) {
-        let density = self.state.lock().size.density.max(0.1);
-        let (x, y) = (x as f32 / density, y as f32 / density);
-        // The visible part can be smaller than the window when the page is zoomed.
-        self.ask_agent(
-            format!(
-                "scrollTo({{left:{x}/visualViewport.scale,top:{y}/visualViewport.scale,behavior:'instant'}})"
-            ),
-            |_| {},
-        );
-    }
-
-    fn zoom_by(&self, factor: f32, around: Option<(f32, f32)>) {
-        self.when_there(move |me, place| {
-            let (size, density) = {
-                let state = me.state.lock();
-                (state.size, state.size.density.max(0.1))
-            };
-            let (x, y) = around.unwrap_or((size.width as f32 / 2.0, size.height as f32 / 2.0));
-            let params = json!({ "x": x / density, "y": y / density, "scaleFactor": factor,
-                "relativeSpeed": 8000, "gestureSourceType": "touch" });
-            place.send("Input.synthesizePinchGesture", params);
-        });
-    }
-
-    fn evaluate(&self, script: String, reply: Option<Reply<String>>) {
-        self.need(move |_, place| {
-            let params = json!({ "expression": script, "returnByValue": true, "userGesture": true });
-            place.ask("Runtime.evaluate", params, move |outcome| {
-                let Some(reply) = reply else { return };
-                let value = outcome.ok().filter(|o| o["exceptionDetails"].is_null());
-                reply(value.map_or("null".into(), |o| values::as_result(&o["result"]["value"])));
-            });
-        });
-    }
-
-    fn add_object(&self, name: String, id: u64, methods: Vec<String>) {
-        self.state.lock().objects.insert(name, (id, methods));
-        self.when_there(|me, place| me.install_scripts(place));
-    }
-
-    fn remove_object(&self, name: String) {
-        self.state.lock().objects.remove(&name);
-        self.when_there(|me, place| me.install_scripts(place));
-    }
-
-    fn add_script(&self, id: u64, script: String, origins: Vec<String>) {
-        self.state.lock().scripts.insert(id, (script, origins));
-        self.when_there(|me, place| me.install_scripts(place));
-    }
-
-    fn remove_script(&self, id: u64) {
-        self.state.lock().scripts.remove(&id);
-        self.when_there(|me, place| me.install_scripts(place));
-    }
-
-    fn listen(&self, id: u64, name: String, origins: Vec<String>) {
-        self.state.lock().listeners.insert(name, (id, origins));
-        self.when_there(|me, place| me.install_scripts(place));
-    }
-
-    fn stop_listening(&self, name: String) {
-        self.state.lock().listeners.remove(&name);
-        self.when_there(|me, place| me.install_scripts(place));
-    }
-
-    fn open_channel(&self, first: u64, second: u64) {
-        let peers = &mut self.state.lock().channels.peers;
-        peers.insert(first, second);
-        peers.insert(second, first);
-    }
-
-    fn post_to_port(&self, port: u64, message: Message) {
-        let (context, target) = {
-            let channels = &mut self.state.lock().channels;
-            channels.moved.extend(&message.ports);
-            if let Some((context, listener)) = channels.answers.get(&port) {
-                (Some(*context), *listener)
-            } else if let Some(peer) = channels.peers.get(&port).copied() {
-                if !channels.moved.contains(&peer) {
-                    // Both ends belong to the embedder.
-                    let client = self.client.clone();
-                    return self.host.run(move |_| client.message(peer, message));
-                }
-                (None, peer)
-            } else {
-                (None, port)
-            }
-        };
-        self.call_objects(context, format!("post({target},{})", message_json(&message)));
-    }
-
-    fn close_port(&self, port: u64) {
-        let target = self.state.lock().channels.peers.remove(&port).unwrap_or(port);
-        self.call_objects(None, format!("close({target})"));
-    }
-
-    fn post_to_window(&self, message: Message, origin: String) {
-        self.state.lock().channels.moved.extend(&message.ports);
-        self.call_objects(None, format!("window({},{})", message_json(&message), json!(origin)));
-    }
-
-    fn find(&self, text: String) {
-        self.find_with(format!("bareapk.find({})", json!(text)));
-    }
-
-    fn find_next(&self, forward: bool) {
-        self.find_with(format!("bareapk.findNext({forward})"));
-    }
-
-    fn clear_find(&self) {
-        self.ask_agent("bareapk.clearFind()".into(), |_| {});
-    }
-
-    fn hit(&self, x: f32, y: f32, reply: Reply<Hit>) {
-        let density = self.state.lock().size.density.max(0.1);
-        let script = format!(
-            "bareapk.hit({}/visualViewport.scale+visualViewport.offsetLeft,{}/visualViewport.scale+visualViewport.offsetTop)",
-            x / density,
-            y / density
-        );
-        self.ask_agent(script, move |hit| {
-            let text = |name: &str| hit[name].as_str().map(str::to_owned);
-            reply(Hit {
-                link: text("link"),
-                link_text: text("text").unwrap_or_default(),
-                picture: text("picture"),
-                is_editable: hit["edit"].as_bool().unwrap_or_default(),
-            });
-        });
-    }
-
-    fn has_pictures(&self, reply: Reply<bool>) {
-        self.ask_agent("bareapk.hasPictures()".into(), move |v| reply(v.as_bool().unwrap_or_default()));
-    }
-
-    fn tree(&self, reply: Reply<Vec<Node>>) {
-        let density = self.state.lock().size.density.max(0.1);
-        self.ask_agent("bareapk.tree()".into(), move |root| {
-            reply(if root.is_null() { Vec::new() } else { vec![super::events::node(&root, density)] });
-        });
-    }
-
-    fn act(&self, node: i32, action: NodeAction) {
-        let (name, value) = match &action {
-            NodeAction::SetText(text) => ("SetText".into(), json!(text)),
-            NodeAction::SetSelection(start, end) => ("SetSelection".into(), json!([start, end])),
-            NodeAction::LongClick => ("Click".into(), Value::Null),
-            other => (format!("{other:?}"), Value::Null),
-        };
-        let me = self.me.clone();
-        self.ask_agent(format!("bareapk.act({node},{name:?},{value})"), move |at| {
-            // A tap goes the way of a finger, so that the page sees what it expects.
-            let (Some(x), Some(y), Some(me)) = (at[0].as_f64(), at[1].as_f64(), me.upgrade()) else { return };
-            let hold =
-                if action == NodeAction::LongClick { Duration::from_millis(700) } else { Duration::ZERO };
-            me.when_there(move |_, place| {
-                let point = json!([{ "x": x, "y": y, "id": 0 }]);
-                let touch = |kind: &str, points: &Value| {
-                    place.send("Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points }));
-                };
-                touch("touchStart", &point);
-                std::thread::sleep(hold);
-                touch("touchEnd", &json!([]));
-            });
-        });
-    }
-
-    fn when_drawn(&self, reply: Reply<()>) {
-        let me = self.me.clone();
-        // Two frames later the document of this moment is in a picture, if it looks different at all.
-        self.ask_agent("1".into(), move |_| {
-            let Some(me) = me.upgrade() else { return reply(()) };
-            me.when_there(move |me, place| {
-                let script = "new Promise(d=>requestAnimationFrame(()=>requestAnimationFrame(()=>d(1))))";
-                let _ = place.call("Runtime.evaluate", json!({ "expression": script, "awaitPromise": true }));
-                me.state.lock().drawn.push(reply);
-                me.cast(place);
-            });
-        });
-    }
-
-    fn archive(&self, reply: Reply<Option<Vec<u8>>>) {
-        self.when_there(move |_, place| {
-            let done = place.call("Page.captureSnapshot", json!({ "format": "mhtml" }));
-            reply(done.ok().and_then(|d| Some(d["data"].as_str()?.as_bytes().to_vec())));
-        });
-    }
-
-    fn exit_fullscreen(&self) {
-        self.evaluate("document.exitFullscreen()".into(), None);
-    }
-
-    fn adopt(&self, window: Window) {
-        let place = window.0.place;
-        let me = self.me.clone();
-        self.host.run(move |_| {
-            if let Some(me) = me.upgrade() {
-                me.settle(&place);
-            }
-        });
-    }
-
-    fn clear_cache(&self) {
-        self.when_there(|_, place| place.send("Network.clearBrowserCache", json!({})));
-    }
-
-    fn close(&self) {
-        if self.is_closed.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let place = self.state.lock().place.take();
-        *self.picture.lock() = Picture::None;
-        if let (Some(place), Some(me)) = (place, self.me.upgrade()) {
-            self.host.run(move |_| me.leave(&place));
-        }
+        self.link.connection.call(self.name(), method, params)
     }
 }
 
@@ -907,9 +595,4 @@ impl Drop for Core {
             self.host.count_page(false);
         }
     }
-}
-
-pub(super) fn decode_percent(text: &str) -> String {
-    crate::url::decode_percent(text.as_bytes())
-        .map_or_else(|| text.to_owned(), |bytes| String::from_utf8(bytes).unwrap_or_else(|_| text.to_owned()))
 }

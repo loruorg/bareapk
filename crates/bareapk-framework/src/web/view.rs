@@ -2,7 +2,7 @@
 //! `delegate.rs`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_vm::{Env, Kind, Ref, This, Thrown};
@@ -12,13 +12,17 @@ use parking_lot::Mutex;
 use super::callbacks::Ear;
 use super::objects::Objects;
 use super::settings::{Texts, Values};
-use super::{Web, delegate, give, history, messages, questions, requests, settings, uri};
+use super::{Web, delegate, give, history, messages, on_main, questions, requests, settings, uri};
 use crate::java;
-use crate::natives::os::looper;
 
 const CLASS: &str = "com/bareapk/web/Provider";
 /// The tag that keeps the Java objects of a view. Tags of the platform have this first byte.
 const TAG: i32 = 0x01ff_fb01;
+
+/// `WebSettingsCompat.DARK_STRATEGY_USER_AGENT_DARKENING_ONLY` and the two that follow it.
+const DARKEN_ONLY: i32 = 0;
+const THEME_ONLY: i32 = 1;
+const THEME_OR_DARKEN: i32 = 2;
 
 pub(super) type V = This<Arc<View>>;
 
@@ -41,6 +45,8 @@ pub(super) enum Slot {
     Fullscreen,
     /// `AccessibilityNodeProvider`.
     Nodes,
+    /// The `ActionMode` for selected words.
+    Bar,
     Count,
 }
 
@@ -49,6 +55,8 @@ pub(super) enum Slot {
 pub(super) struct Known {
     pub entries: Vec<Entry>,
     pub current: usize,
+    /// The app has cleared the history, and what the page still tells about older entries does not count.
+    pub is_clearing: bool,
     pub url: Option<String>,
     pub title: Option<String>,
     pub progress: i32,
@@ -69,6 +77,21 @@ pub(super) struct Known {
     /// Kind and text of what was touched, as `HitTestResult` has them.
     pub hit: bareapk_web::page::Hit,
     pub has_wrapped_height: bool,
+    /// Number of the touch that is on the view now, until it moves.
+    pub resting: Option<u64>,
+    /// The present touch was a long click, and the page gets nothing more of it.
+    pub is_spent: bool,
+    /// The long click has selected a word, and the finger goes on to others.
+    pub is_selecting: bool,
+    pub selected: Option<bareapk_web::page::Selected>,
+}
+
+impl Known {
+    /// Forgets all entries of the history but the one that is shown.
+    pub fn keep_current(&mut self) {
+        self.entries = self.entries.get(self.current).cloned().into_iter().collect();
+        self.current = 0;
+    }
 }
 
 pub(super) struct View {
@@ -82,6 +105,8 @@ pub(super) struct View {
     pub objects: Objects,
     pub is_destroyed: AtomicBool,
     pub initial_scale: Mutex<u32>,
+    /// How a page gets dark when the app forces it, by the numbers of `androidx.webkit`.
+    pub dark_behavior: AtomicI32,
     next: AtomicU64,
     me: Weak<View>,
 }
@@ -103,6 +128,7 @@ pub(super) fn create(env: &Env, web: &Arc<Web>, view: Ref, access: Ref) -> Resul
         objects: Objects::default(),
         is_destroyed: AtomicBool::new(false),
         initial_scale: Mutex::new(0),
+        dark_behavior: AtomicI32::new(THEME_OR_DARKEN),
         next: AtomicU64::new(1),
         me: me.clone(),
     });
@@ -165,7 +191,11 @@ impl View {
     }
 
     pub fn change(&self, change: impl FnOnce(&mut Values)) {
-        change(&mut self.values.lock());
+        {
+            let mut values = self.values.lock();
+            change(&mut values);
+            values.limit();
+        }
         self.tell_settings();
     }
 
@@ -179,8 +209,18 @@ impl View {
         let has_network = session.app.has_permission("android.permission.INTERNET");
         let state = session.device.state();
         let mut out = self.values().for_engine(&self.texts(), has_network);
-        out.is_dark = state.app_theme.unwrap_or(state.theme) == bareapk_control::Theme::Dark;
-        out.darkens = out.is_dark && self.values.lock().darkens;
+        let is_night = state.app_theme.unwrap_or(state.theme) == bareapk_control::Theme::Dark;
+        let (is_forced, may_darken) = {
+            let values = self.values.lock();
+            (values.is_forced_dark(), values.darkens)
+        };
+        // Apps for older versions decide by themselves, newer ones follow their theme.
+        (out.is_dark, out.darkens) = if self.web.session.app.manifest.target_sdk >= 33 {
+            (is_night, is_night && may_darken)
+        } else {
+            let how = self.dark_behavior.load(Ordering::Relaxed);
+            (is_forced && how != DARKEN_ONLY, is_forced && how != THEME_ONLY)
+        };
         out.languages = state.locale.clone();
         out.background = self.known.lock().background;
         out.initial_scale = *self.initial_scale.lock();
@@ -310,14 +350,10 @@ fn post_url(view: &V, env: &Env, url: Option<String>, data: Ref) -> Result<(), T
 fn evaluate(view: &V, env: &Env, script: Option<String>, callback: Ref) {
     let Some(script) = script else { return };
     let callback = (!callback.is_null()).then(|| env.global(callback));
-    let me = view.weak();
-    let vm = Arc::downgrade(env.vm());
+    let vm = view.web.vm();
     let reply = callback.map(|callback| {
         Box::new(move |result: String| {
-            let (Some(view), Some(vm)) = (me.upgrade(), vm.upgrade()) else { return };
-            let Some(main) = looper::main(&vm) else { return };
-            let _ = view;
-            main.post(move |env| {
+            on_main(&vm, move |env| {
                 let result = env.new_string(&result)?;
                 give(env, callback.get(env), result)
             });
@@ -424,10 +460,6 @@ fn destroy(view: &V, env: &Env) -> Result<(), Thrown> {
 }
 
 /// Tells an app about something that this engine does not do, once for each method in the list of missing ones.
-fn unknown(env: &Env, name: &str) {
-    env.vm().note_missing(&format!("android.webkit.WebView.{name}"));
-}
-
 fn archive(view: &V, env: &Env, name: Option<String>, is_folder: bool, callback: Ref) {
     let Some(name) = name else { return };
     let callback = (!callback.is_null()).then(|| env.global(callback));
@@ -441,8 +473,7 @@ fn archive(view: &V, env: &Env, name: Option<String>, is_folder: bool, callback:
     };
     view.page().archive(Box::new(move |file| {
         let is_written = file.is_some_and(|f| crate::files::write(&os, &path, &f).is_ok());
-        let Some(main) = vm.upgrade().and_then(|vm| looper::main(&vm)) else { return };
-        main.post(move |env| {
+        on_main(&vm, move |env| {
             let Some(callback) = callback else { return Ok(()) };
             let path = java::text(env, is_written.then_some(path.as_str()))?;
             give(env, callback.get(env), path)
@@ -499,7 +530,20 @@ fn loading(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
         .method("restoreState", |view: &V, env: &Env, from: Ref| history::restore(env, view, from))
         .method("clearHistory", |view: &V, _: &Env| {
             if let Some(page) = view.open_page() {
-                page.clear_history();
+                {
+                    let mut known = view.known.lock();
+                    known.keep_current();
+                    known.is_clearing = true;
+                }
+                let (me, vm) = (view.weak(), view.web.vm());
+                page.clear_history(Box::new(move |()| {
+                    on_main(&vm, move |_| {
+                        if let Some(view) = me.upgrade() {
+                            view.known.lock().is_clearing = false;
+                        }
+                        Ok(())
+                    });
+                }));
             }
         })
         .method("clearCache", |view: &V, _: &Env, _: bool| {
@@ -612,15 +656,23 @@ fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
         true
     })
     .method("invokeZoomPicker", |_: &V, _: &Env| {})
-    .method("getZoomControls", |_: &V, env: &Env| {
-        unknown(env, "getZoomControls");
-        Ref::NULL
+    // Only very old apps ask for it, and they do not check whether it is there.
+    .method("getZoomControls", |view: &V, env: &Env| {
+        let Some(object) = view.java(env).filter(|_| view.values().can_zoom) else { return Ok(Ref::NULL) };
+        let context: Ref = env.call(object, "getContext", "()Landroid/content/Context;", ())?;
+        env.new_object("android/view/View", "(Landroid/content/Context;)V", (context,))
     })
+    .method("savePassword", |_: &V, _: &Env, _: Ref, _: Ref, _: Ref| {})
+    .method("savePicture", |_: &V, _: &Env, _: Ref, _: Ref| false)
+    .method("restorePicture", |_: &V, _: &Env, _: Ref, _: Ref| false)
+    .method("setHorizontalScrollbarOverlay", |_: &V, _: &Env, _: bool| {})
+    .method("setVerticalScrollbarOverlay", |_: &V, _: &Env, _: bool| {})
+    .method("overlayHorizontalScrollbar", |_: &V, _: &Env| true)
+    .method("overlayVerticalScrollbar", |_: &V, _: &Env| true)
+    .method("dumpViewHierarchyWithProperties", |_: &V, _: &Env, _: Ref, _: i32| {})
+    .method("findHierarchyView", |_: &V, _: &Env, _: Ref, _: i32| Ref::NULL)
     .method("capturePicture", |view: &V, env: &Env| delegate::capture(view, env))
-    .method("createPrintDocumentAdapter", |_: &V, env: &Env, _: Option<String>| {
-        unknown(env, "createPrintDocumentAdapter");
-        Ref::NULL
-    })
+    .method("createPrintDocumentAdapter", super::printing::adapter)
 }
 
 fn clients(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
@@ -665,8 +717,7 @@ fn clients(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
             let message = env.global(message);
             let vm = Arc::downgrade(env.vm());
             view.page().has_pictures(Box::new(move |has| {
-                let Some(main) = vm.upgrade().and_then(|vm| looper::main(&vm)) else { return };
-                main.post(move |env| {
+                on_main(&vm, move |env| {
                     let message = message.get(env);
                     env.set_field(message, "arg1", i32::from(has))?;
                     env.call(message, "sendToTarget", "()V", ())

@@ -345,6 +345,7 @@ impl Engine for Runtime {
             Request::SetNetwork { network } => {
                 let policy = crate::services::network::policy(&network)?;
                 self.on_main(move |env| crate::services::network::change(env, policy))?;
+                crate::web::network_changed(&self.vm, &network);
                 Reply::Done
             }
             Request::Notifications => Reply::Notifications {

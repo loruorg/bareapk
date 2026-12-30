@@ -10,7 +10,7 @@ use bareapk_vm::{Env, Kind, Peer, Ref, Thrown};
 use bareapk_web::page::{Finger, Input, Key, Picture, TouchAction, modifier};
 
 use super::view::{Slot, V, View};
-use super::{editing, nodes};
+use super::{editing, nodes, selecting};
 use crate::natives::graphics::canvas::CanvasPeer;
 
 /// `View.MeasureSpec`.
@@ -199,6 +199,19 @@ pub(super) fn touch(view: &View, env: &Env, event: Ref, top: f32) -> Result<bool
         action::CANCEL => (TouchAction::Cancel, None),
         _ => return Ok(false),
     };
+    let (is_spent, is_selecting) = {
+        let known = view.known.lock();
+        (known.is_spent, known.is_selecting)
+    };
+    if kind != action::DOWN && is_spent {
+        if is_selecting && kind == action::MOVE {
+            page.select_to(
+                env.call(event, "getX", "()F", ())?,
+                env.call::<f32>(event, "getY", "()F", ())? - top,
+            );
+        }
+        return Ok(true);
+    }
     let mut fingers = Vec::new();
     for n in (0..count).filter(|n| Some(*n) != gone) {
         let axis = |name: &str| env.call::<f32>(event, name, "(I)F", (n,));
@@ -229,7 +242,9 @@ pub(super) fn touch(view: &View, env: &Env, event: Ref, top: f32) -> Result<bool
             env.call::<bool>(object, "requestFocus", "()Z", ())?;
         }
     }
+    let place = fingers.first().map(|f| (f.x, f.y));
     page.input(Input::Touch { action: what, fingers });
+    selecting::follow(view, env, kind == action::DOWN, what, place)?;
     Ok(true)
 }
 

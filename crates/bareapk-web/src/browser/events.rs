@@ -92,11 +92,20 @@ impl Core {
 
     /// Reads the history and reports it before `then`.
     pub(super) fn read_history(&self, place: &Place, then: Vec<Event>) {
-        {
-            let mut state = self.state.lock();
-            state.held.get_or_insert_with(VecDeque::new).extend(then);
-        }
+        self.hold(then);
         self.ask_history(place, Instant::now() + SWAP);
+    }
+
+    /// Keeps all events back until the history is known.
+    fn hold(&self, first: Vec<Event>) {
+        self.state.lock().held.get_or_insert_with(VecDeque::new).extend(first);
+    }
+
+    /// The document has its scripts, or it is too late for them.
+    pub(super) fn greeted(&self, place: &Place) {
+        if std::mem::take(&mut self.state.lock().is_greeting) {
+            self.ask_history(place, Instant::now() + SWAP);
+        }
     }
 
     fn ask_history(&self, place: &Place, end: Instant) {
@@ -120,6 +129,10 @@ impl Core {
             loop {
                 let next = {
                     let mut state = me.state.lock();
+                    if state.is_greeting {
+                        // The history is asked again when the document can tell about itself.
+                        return;
+                    }
                     let next = state.held.as_mut().and_then(VecDeque::pop_front);
                     if next.is_none() {
                         state.held = None;
@@ -253,9 +266,16 @@ impl Core {
             "Page.frameNavigated" => self.navigated(&place, &value["frame"], text("type")),
             "Page.navigatedWithinDocument" if is_main => {
                 let url = text("url").to_owned();
-                self.state.lock().url.clone_from(&url);
+                let is_fragment = text("navigationType") == "fragment";
+                {
+                    let mut state = self.state.lock();
+                    state.url.clone_from(&url);
+                    if is_fragment {
+                        state.pending = None;
+                    }
+                }
                 let mut then = vec![Event::Visited { url: url.clone(), is_reload: false }];
-                if text("navigationType") == "fragment" {
+                if is_fragment {
                     then.push(Event::Finished { url });
                 }
                 self.read_history(&place, then);
@@ -266,12 +286,8 @@ impl Core {
                 }
             }
             "Page.loadEventFired" => self.finished(&place),
-            "Page.frameStoppedLoading" if is_main => {
-                // A load that was stopped or that had no document ends without the event above.
-                if self.state.lock().is_loading {
-                    self.finished(&place);
-                }
-            }
+            // A document that was stopped ends without the event for the end of its load.
+            "Page.frameStoppedLoading" if is_main => self.finished(&place),
             "Page.lifecycleEvent" if is_main && text("name") == "firstPaint" => self.became_visible(),
             "Page.frameRequestedNavigation" => self.wants_to_go(&place, value, is_main),
             "Page.windowOpen" => {
@@ -328,17 +344,17 @@ impl Core {
         let failed_url = frame["unreachableUrl"].as_str().filter(|u| !u.is_empty());
         let mut url = frame["url"].as_str().unwrap_or_default().to_owned();
         url += frame["urlFragment"].as_str().unwrap_or_default();
-        let (then, is_error) = {
+        let (then, why) = {
             let mut state = self.state.lock();
-            let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
-            state.own = None;
-            if url == "about:blank"
-                && state.first_entry.is_none()
-                && state.entries.is_empty()
-                && !state.is_loading
-            {
+            // The empty document with which each window begins. It can come late, when the embedder wants another one already.
+            if url == "about:blank" && state.entries.is_empty() && state.pending.as_deref() != Some(&*url) {
                 return;
             }
+            let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
+            state.own = None;
+            state.pending = None;
+            state.asked_by_proxy.clear();
+            state.refused.clear();
             // A document from memory without an address of its own.
             if state.arriving.is_some() && url.starts_with("data:") {
                 url = "about:blank".into();
@@ -353,11 +369,12 @@ impl Core {
             let started = Event::Started { url: url.clone() };
             let then =
                 if state.is_error { vec![visited] } else { vec![started, visited, Event::Progress(30)] };
-            (then, state.is_error)
+            (then, state.is_error.then(|| std::mem::take(&mut state.error)))
         };
-        self.read_history(place, then);
-        if is_error {
-            let html = error_page(&url);
+        self.hold(then);
+        self.greet_document(place);
+        if let Some(why) = why {
+            let html = error_page(&url, &why);
             let params = json!({ "frameId": place.target, "html": html });
             place.send("Page.setDocumentContent", params);
         }
@@ -380,6 +397,20 @@ impl Core {
         self.read_history(place, Vec::new());
     }
 
+    /// The end of a load that brought no document: it was stopped, or the server had nothing to show. The embedder may want
+    /// something else by now, and then nobody waits for this one.
+    pub(super) fn gave_up(&self, url: &str) {
+        {
+            let mut state = self.state.lock();
+            if state.pending.as_deref() != Some(url) {
+                return;
+            }
+            (state.own, state.pending) = (None, None);
+        }
+        self.emit(Event::Progress(100));
+        self.emit(Event::Finished { url: url.to_owned() });
+    }
+
     fn became_visible(&self) {
         let url = {
             let mut state = self.state.lock();
@@ -394,19 +425,21 @@ impl Core {
 
     /// Reports that the main document could not be loaded, in the order of a phone.
     pub(super) fn navigation_failed(&self, url: &str, text: &str) {
+        let text = &self.words_for(url, text);
         let error = error_of(text);
+        if error == LoadError::Aborted {
+            return self.gave_up(url);
+        }
         {
             let mut state = self.state.lock();
             state.own = None;
-            state.is_loading = false;
-            if error == LoadError::Aborted {
-                return;
-            }
+            (state.is_loading, state.pending) = (false, None);
             // The event of the network may have told it already.
             if state.is_error && state.url == url {
                 return;
             }
             state.is_error = true;
+            text.clone_into(&mut state.error);
             url.clone_into(&mut state.url);
         }
         let request = Request {
@@ -495,10 +528,12 @@ impl Core {
 }
 
 /// What a person sees in place of a page that could not be loaded.
-pub(crate) fn error_page(url: &str) -> String {
-    let url = url.replace('&', "&amp;").replace('<', "&lt;");
+pub(crate) fn error_page(url: &str, why: &str) -> String {
+    let plain = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;");
+    let (url, why) = (plain(url), plain(why));
     format!(
         "<html><head><title>Webpage not available</title><meta name=viewport content='width=device-width'></head>\
-         <body><h2>Webpage not available</h2><p>The webpage at <strong>{url}</strong> could not be loaded.</p></body></html>"
+         <body><h2>Webpage not available</h2><p>The webpage at <strong>{url}</strong> could not be loaded because:</p>\
+         <p>{why}</p></body></html>"
     )
 }
