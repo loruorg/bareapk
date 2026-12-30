@@ -260,6 +260,9 @@ impl Work<'_> {
         let result = player.play(script);
         // The app may have ended, and then there is nothing to see.
         let _ = player.picture(if result.is_ok() { "end" } else { "failed" });
+        let story = std::mem::take(&mut player.story);
+        std::fs::write(self.out.join(format!("{name}.steps.txt")), story)
+            .map_err(|e| format!("the steps: {e}"))?;
         let events = driver.events();
         std::fs::write(self.out.join(format!("{name}.log")), report::log(&events))
             .map_err(|e| format!("the log: {e}"))?;

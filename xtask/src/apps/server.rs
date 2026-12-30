@@ -74,7 +74,8 @@ impl World {
     fn connect(&self, mut client: TcpStream) -> std::io::Result<()> {
         client.set_read_timeout(Some(Duration::from_secs(20)))?;
         let lines = head(&mut client)?;
-        let target = lines.first().and_then(|l| l.strip_prefix("CONNECT ")?.split(' ').next()).unwrap_or_default();
+        let target =
+            lines.first().and_then(|l| l.strip_prefix("CONNECT ")?.split(' ').next()).unwrap_or_default();
         let (host, port) = target.rsplit_once(':').unwrap_or((target, ""));
         let host = host.to_owned();
         if !self.pages.iter().any(|p| p.host == host) {
@@ -116,10 +117,7 @@ impl World {
             let mut words = first.split_whitespace();
             let (method, path) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
             let entry = format!("{method} {scheme}://{host}{path} {}", String::from_utf8_lossy(&body));
-            self.requests
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(entry.trim_end().to_owned());
+            self.requests.lock().unwrap_or_else(PoisonError::into_inner).push(entry.trim_end().to_owned());
             let answer = self.answer(host, method, path);
             stream.get_mut().write_all(&answer)?;
             stream.get_mut().flush()?;

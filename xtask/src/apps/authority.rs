@@ -91,7 +91,10 @@ fn certificate(
             &element(INTEGER, &[&serial]),
             &algorithm,
             &name(NAME),
-            &element(SEQUENCE, &[&element(TIME, &[b"20240101000000Z"]), &element(TIME, &[b"20491231000000Z"])]),
+            &element(
+                SEQUENCE,
+                &[&element(TIME, &[b"20240101000000Z"]), &element(TIME, &[b"20491231000000Z"])],
+            ),
             &name(subject),
             public.as_bytes(),
             &element(0xa3, &[&element(SEQUENCE, &[&extensions])]),

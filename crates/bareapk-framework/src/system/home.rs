@@ -103,6 +103,11 @@ fn trial(env: &Env, activity: Ref) -> Result<Global, Thrown> {
     let field = env.new_object("android/widget/EditText", "(Landroid/content/Context;)V", (activity,))?;
     let hint = env.new_string("Try the keyboard here")?;
     env.call::<()>(field, "setHint", "(Ljava/lang/CharSequence;)V", (hint,))?;
+    // As wide as the screen, and as high as its text.
+    let place = env.new_object("android/widget/LinearLayout$LayoutParams", "(II)V", (-1, -2))?;
+    let side = ui::dp(env, activity, 12)?;
+    env.call::<()>(place, "setMargins", "(IIII)V", (side, 0, side, 0))?;
+    env.call::<()>(field, "setLayoutParams", "(Landroid/view/ViewGroup$LayoutParams;)V", (place,))?;
     Ok(env.global(field))
 }
 

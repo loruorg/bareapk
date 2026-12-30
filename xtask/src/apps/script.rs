@@ -95,7 +95,7 @@ pub enum What {
 fn main_argument(name: &str) -> Option<&'static str> {
     Some(match name {
         "tap" | "long_press" | "wait_for" | "find" | "gone" | "scroll_to" | "swipe_left" | "swipe_right"
-        | "swipe_up" | "swipe_down" | "clear" => "selector",
+        | "swipe_up" | "swipe_down" | "clear" | "fetch" => "selector",
         "press_key" => "key",
         "type_text" | "set_clipboard" => "text",
         "open_url" => "url",
