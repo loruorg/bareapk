@@ -197,6 +197,11 @@ pub struct Bitmap {
 /// `Bitmap.createBitmap` refuses more memory than this.
 const MAX_BYTES: u64 = 1 << 31;
 
+/// Fills everything with the first `N` bytes of `one`.
+fn repeat<const N: usize>(to: &mut [u8], one: [u8; 8]) {
+    to.as_chunks_mut::<N>().0.fill(std::array::from_fn(|i| one[i]));
+}
+
 impl Bitmap {
     /// A cleared bitmap. `None` when it is too large or there is no memory.
     pub fn new(info: ImageInfo) -> Option<Bitmap> {
@@ -354,8 +359,13 @@ impl Bitmap {
         let size = self.info.format.bytes();
         format::store(self.info.format, &mut one, 1, &Quad::splat(c));
         let mut w = self.write();
-        for p in w.bytes_mut()[..].chunks_exact_mut(size) {
-            p.copy_from_slice(&one[..size]);
+        let bytes = w.bytes_mut();
+        // The size is a constant in each case, because a call for each pixel takes twenty times as long.
+        match size {
+            1 => bytes.fill(one[0]),
+            2 => repeat::<2>(bytes, one),
+            4 => repeat::<4>(bytes, one),
+            _ => repeat::<8>(bytes, one),
         }
     }
 
@@ -603,6 +613,17 @@ mod tests {
         let o = b.converted(ImageInfo::rgba(5, 3).with_format(PixelFormat::Rgb565)).unwrap();
         assert_eq!(o.info().alpha, AlphaType::Opaque);
         assert!(b.pixel(5, 0).is_none());
+    }
+
+    #[test]
+    fn erase_fills_every_format() {
+        use PixelFormat::*;
+        for format in [Rgb565, Rgba4444, Rgba8888, Rgba1010102, RgbaF16] {
+            let b = Bitmap::new(ImageInfo::rgba(9, 3).with_format(format)).unwrap();
+            b.erase(Color::new(1.0, 0.0, 1.0, 1.0));
+            let all = (0..27).map(|i| b.pixel(i % 9, i / 9).unwrap().to_argb());
+            assert!(all.eq([0xffff00ff; 27]), "{format:?}");
+        }
     }
 
     #[test]

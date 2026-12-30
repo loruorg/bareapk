@@ -10,7 +10,7 @@ pub(super) fn pm(env: &mut Env, arguments: &[String]) -> Done {
     let Some((command, rest)) = arguments.split_first() else {
         return env.fail(
             1,
-            "Package manager (package) commands:\n  list, path, dump, grant, revoke, clear, resolve-activity",
+            "Package manager (package) commands:\n  list, path, dump, grant, revoke, clear, install, resolve-activity",
         );
     };
     let app = env.device.app();
@@ -114,13 +114,19 @@ pub(super) fn pm(env: &mut Env, arguments: &[String]) -> Done {
             env.print(format!("{has}\n"))?;
             Ok(i32::from(!has))
         }
-        "install" | "install-create" | "install-write" | "install-commit" | "install-existing"
-        | "uninstall" => env.fail(
-            1,
-            format!(
-                "Failure [INSTALL_FAILED_INTERNAL_ERROR: {command} is not for a session that runs an app]"
-            ),
-        ),
+        "install" | "install-create" | "install-write" | "install-commit" | "install-abandon" => {
+            super::install::run(env, command, rest)
+        }
+        "install-existing" if is_own => {
+            env.print(format!("Package {} installed for user: 0\n", app.package)).map(|()| 0)
+        }
+        "install-existing" => env.fail(1, "android.content.pm.PackageManager$NameNotFoundException"),
+        // The session is the app, so it cannot go on without it.
+        "uninstall" if is_own => {
+            env.print("Failure [DELETE_FAILED_INTERNAL_ERROR: stop the session to remove its app]\n")?;
+            Ok(1)
+        }
+        "uninstall" => env.print("Failure [not installed for 0]\n").map(|()| 1),
         "enable"
         | "disable"
         | "disable-user"

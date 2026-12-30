@@ -26,8 +26,8 @@ pub(crate) fn run(link: &Arc<Link>, stream: &Arc<Stream>) -> bool {
     let input = BufReader::with_capacity(BLOCK, Reader(stream.clone()));
     let output = BufWriter::with_capacity(BLOCK + 8, Writer(stream.clone()));
     // An error here is a client that has gone.
-    let _ =
-        act_as(link.shared.user().actor(), || Files { os: link.shared.device.os(), input, output }.serve());
+    let os = link.shared.device.os();
+    let _ = act_as(link.shared.user().actor(), || Files { os: &os, input, output }.serve());
     true
 }
 
