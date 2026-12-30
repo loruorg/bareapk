@@ -46,6 +46,7 @@ export interface Info {
 /** What an app uses. */
 export interface Stats {
   memoryBytes: number;
+  residentBytes: number;
   javaHeapBytes: number;
   cpuMs: number;
   uptimeMs: number;

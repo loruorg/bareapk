@@ -47,6 +47,8 @@ pub struct StartApp {
     offline: bool,
     /// Activity to open in place of the main one.
     activity: Option<String>,
+    /// Folder of this computer that the app sees as `/sdcard/Computer`.
+    shared_folder: Option<PathBuf>,
     /// Show a window. Without it the app is headless.
     #[serde(default)]
     window: bool,
@@ -80,6 +82,9 @@ impl StartApp {
         }
         if let Some(activity) = self.activity {
             app = app.activity(activity);
+        }
+        if let Some(folder) = self.shared_folder {
+            app = app.shared_folder(folder);
         }
         app
     }

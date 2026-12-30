@@ -1,0 +1,132 @@
+//! What the addresses of this process stand for: files, stacks, and memory that got a name.
+
+#[cfg_attr(any(target_os = "linux", target_os = "android"), path = "linux.rs")]
+#[cfg_attr(target_vendor = "apple", path = "apple.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
+mod host;
+
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+
+/// A mapping with one kind of contents.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Mapping {
+    pub start: usize,
+    pub size: usize,
+    /// The file, or what the system calls the mapping. Empty for memory without a file.
+    pub file: String,
+    pub code: bool,
+    pub resident: u64,
+    pub dirty: u64,
+}
+
+/// The memory of one purpose, in bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Part {
+    pub name: String,
+    /// Addresses in use.
+    pub size: u64,
+    /// In the memory of the computer. Files can share this with other processes.
+    pub resident: u64,
+    /// Changed pages that only this process has.
+    pub dirty: u64,
+}
+
+struct Named {
+    start: usize,
+    end: usize,
+    name: &'static str,
+}
+
+static NAMES: Mutex<Vec<Named>> = Mutex::new(Vec::new());
+
+/// Gives a range of addresses a name for [`parts`]. A later name for the same place wins.
+pub fn name_range(start: *const u8, len: usize, name: &'static str) {
+    let (start, end) = (start as usize, start as usize + len);
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    names.retain(|n| n.start < start || n.end > end);
+    names.push(Named { start, end, name });
+}
+
+/// Takes the names of a range away. For memory that is unmapped.
+pub fn forget_range(start: *const u8, len: usize) {
+    let (start, end) = (start as usize, start as usize + len);
+    NAMES.lock().unwrap_or_else(PoisonError::into_inner).retain(|n| n.start < start || n.end > end);
+}
+
+/// The memory of this process by purpose, the most dirty first.
+pub fn parts() -> Vec<Part> {
+    let mappings = host::mappings();
+    let names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    let program = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    // Windows names the disk of a mapped file in another way, so only the rest is compared.
+    let program = if cfg!(windows) { program.split_once(':').map_or("", |p| p.1) } else { &program };
+    let mut all: HashMap<String, Part> = HashMap::new();
+    for m in &mappings {
+        let part = all.entry(title(m, &names, program)).or_default();
+        part.size += m.size as u64;
+        part.resident += m.resident;
+        part.dirty += m.dirty;
+    }
+    drop(names);
+    let mut out: Vec<Part> = all.into_iter().map(|(name, part)| Part { name, ..part }).collect();
+    out.retain(|p| p.resident > 0);
+    out.sort_by(|a, b| (b.dirty, b.resident, &a.name).cmp(&(a.dirty, a.resident, &b.name)));
+    out
+}
+
+fn title(m: &Mapping, names: &[Named], program: &str) -> String {
+    let middle = m.start + m.size / 2;
+    // The smallest range around the mapping says the most about it.
+    let around = |n: &&Named| n.start <= middle && middle < n.end;
+    // A name can also be for a small part of a mapping that the system has joined with its neighbours.
+    let inside = |n: &&Named| m.start <= n.start && n.end <= m.start + m.size;
+    let named = names.iter().rev().filter(around).min_by_key(|n| n.end - n.start);
+    if let Some(n) = named.or_else(|| names.iter().rev().filter(inside).max_by_key(|n| n.end - n.start)) {
+        return n.name.to_owned();
+    }
+    let kind = if m.code { "code of " } else { "" };
+    match m.file.as_str() {
+        "" => "without a name".to_owned(),
+        file if !program.is_empty() && file.ends_with(program) => {
+            if m.code { "program, code" } else { "program, data" }.to_owned()
+        }
+        file => format!("{kind}{}", file.rsplit(['/', '\\']).next().unwrap_or(file)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_memory_is_found() {
+        const LEN: usize = 8 << 20;
+        let p = crate::pages::reserve(LEN).unwrap();
+        // SAFETY: the test owns the reservation.
+        unsafe {
+            assert!(crate::pages::commit(p, LEN));
+            p.write_bytes(1, LEN / 2);
+        }
+        name_range(p, LEN, "a test");
+        let parts = parts();
+        let own = parts.iter().find(|p| p.name == "a test").expect("the name is in the list");
+        assert!((LEN as u64 / 2..LEN as u64 * 3 / 4).contains(&own.dirty), "{own:?}");
+        assert!(own.resident >= own.dirty, "{own:?}");
+        forget_range(p, LEN);
+        assert!(super::parts().iter().all(|p| p.name != "a test"));
+        assert!(parts.iter().any(|p| p.name == "program, code"), "{parts:#?}");
+    }
+
+    #[test]
+    fn the_smallest_name_wins() {
+        let names =
+            [Named { start: 100, end: 900, name: "large" }, Named { start: 200, end: 300, name: "small" }];
+        let at = |start, size| title(&Mapping { start, size, ..Mapping::default() }, &names, "x");
+        assert_eq!((at(200, 100), at(400, 100)), ("small".to_owned(), "large".to_owned()));
+        assert_eq!(at(1000, 10), "without a name");
+        assert_eq!(at(0, 1000), "large");
+        let file = Mapping { file: "/a/b.so".into(), code: true, ..Mapping::default() };
+        assert_eq!(title(&file, &[], "x"), "code of b.so");
+    }
+}

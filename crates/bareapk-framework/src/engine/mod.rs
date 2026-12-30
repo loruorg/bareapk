@@ -104,7 +104,8 @@ impl Runtime {
         let os = self.vm.os();
         let nanos = |clock| os.clock_gettime(clock).unwrap_or_default();
         Stats {
-            memory_bytes: os.memory_use().resident,
+            memory_bytes: os.private_memory(),
+            resident_bytes: os.memory_use().resident,
             java_heap_bytes: self.vm.gc_stats().live as u64,
             cpu_ms: nanos(bareapk_os::abi::CLOCK_PROCESS_CPUTIME_ID) as u64 / 1_000_000,
             uptime_ms: os.monotonic_nanos() as u64 / 1_000_000,

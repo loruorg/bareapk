@@ -185,6 +185,7 @@ pub fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Session => {
+            bareapk_mem::prepare_process();
             bareapk::session::serve(std::io::stdin(), std::io::stdout(), bareapk_framework::start)?;
             Ok(ExitCode::SUCCESS)
         }

@@ -11,6 +11,11 @@ pub const META_START: u32 = 0x0010_0000;
 pub const HEAP_START: u32 = 0x1000_0000;
 /// The heap cannot grow past this offset.
 pub const HEAP_LIMIT: u32 = 0x3c00_0000;
+/// Machine code that was made ahead of time starts here.
+pub const CODE_START: u32 = 0xe000_0000;
+/// Machine code that this process makes starts here.
+pub const CODE_RUN: u32 = 0xe800_0000;
+pub const CODE_END: u32 = 0xf000_0000;
 /// All of what 32 bits can name is reserved, so a damaged reference faults and never reaches other memory.
 const RESERVED: usize = 1 << 32;
 /// Room behind the range for the last field of the last object.
@@ -29,7 +34,7 @@ unsafe impl Sync for Space {}
 
 impl Space {
     pub fn new() -> io::Result<Space> {
-        let base = sys::reserve(RESERVED + GUARD)?;
+        let base = reserve()?;
         Ok(Space { base, meta_next: Mutex::new(META_START), meta_ready: Mutex::new(META_START) })
     }
 
@@ -76,6 +81,32 @@ impl Space {
         *next = end;
         self.at(start)
     }
+}
+
+/// The whole range, with a part that can hold code of this process.
+fn reserve() -> io::Result<*mut u8> {
+    #[cfg(target_vendor = "apple")]
+    {
+        // The system gives such memory only when it is new, and not at a fixed place. So the range gets a hole, and the memory
+        // for code goes there. Another thread can take the hole first, and then a new range has to be made.
+        const TRIES: usize = 16;
+        let len = (CODE_END - CODE_RUN) as usize;
+        for _ in 0..TRIES {
+            let base = sys::reserve(RESERVED + GUARD)?;
+            // SAFETY: the hole lies in the range that was reserved in the line above, and nobody uses it yet.
+            if unsafe { sys::replace_with_code(base.add(CODE_RUN as usize), len) } {
+                return Ok(base);
+            }
+            // SAFETY: as above. What another thread has put into the hole stays.
+            unsafe {
+                sys::release(base, CODE_RUN as usize);
+                sys::release(base.add(CODE_END as usize), RESERVED + GUARD - CODE_END as usize);
+            }
+        }
+        Err(io::Error::other("other threads took the addresses for code"))
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    sys::reserve(RESERVED + GUARD)
 }
 
 impl Drop for Space {

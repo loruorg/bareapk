@@ -17,7 +17,7 @@ pub(crate) fn unwind(env: &Env, mut frame: *mut Frame) -> Option<(*mut Frame, *c
     loop {
         // SAFETY: `frame` is the youngest activation of this thread.
         let f = unsafe { &*frame };
-        let (method, pc) = f.place();
+        let (method, pc) = f.place(env.base);
         if let Some((_, at)) = handler(env, method, pc, class, exception) {
             env.exception.set(Ref::NULL);
             let pc = method.insns.load(Relaxed).cast_const().wrapping_add(at as usize);
