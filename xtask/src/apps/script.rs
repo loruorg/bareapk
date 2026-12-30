@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use super::mail::Mailbox;
 use super::make;
 use super::server::HOST;
 
@@ -15,6 +16,8 @@ pub struct Script {
     pub files: Vec<File>,
     /// Pages of the web server.
     pub pages: Vec<Page>,
+    /// What the mail server has.
+    pub mailbox: Option<Mailbox>,
     /// Parts of log lines with exceptions that a phone logs too.
     pub allowed: Vec<String>,
     pub steps: Vec<Step>,
@@ -26,11 +29,33 @@ pub struct File {
     pub content: Content,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     /// It can have the address of the web server in it.
     Text(String),
     Bytes(Vec<u8>),
+}
+
+impl Default for Content {
+    fn default() -> Self {
+        Self::Text(String::new())
+    }
+}
+
+impl Content {
+    fn text(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Bytes(_) => None,
+        }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Bytes(bytes) => bytes,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -46,7 +71,7 @@ pub struct Page {
     pub status: u16,
     /// `Name: value`.
     pub headers: Vec<String>,
-    pub content: String,
+    pub content: Content,
 }
 
 impl Page {
@@ -68,7 +93,7 @@ impl Page {
             mime_type: words.next().unwrap_or("text/plain").to_owned(),
             status: words.next().map_or(Some(200), |s| s.parse().ok())?,
             headers: Vec::new(),
-            content: String::new(),
+            content: Content::default(),
         })
     }
 }
@@ -126,6 +151,10 @@ fn arguments(name: &str, text: &str) -> Result<Value, String> {
 }
 
 impl Script {
+    pub fn has_server(&self) -> bool {
+        !self.pages.is_empty() || self.mailbox.is_some()
+    }
+
     /// Reads a script. An error names the line.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut out = Self::default();
@@ -136,20 +165,19 @@ impl Script {
             if let Some(more) = line.strip_prefix('|') {
                 let more = more.strip_prefix(' ').unwrap_or(more);
                 let content = match block {
-                    Some(Block::File) => out.files.last_mut().and_then(|f| match &mut f.content {
-                        Content::Text(text) => Some(text),
-                        Content::Bytes(_) => None,
-                    }),
-                    Some(Block::Page) => out.pages.last_mut().map(|p| &mut p.content),
+                    Some(Block::File) => out.files.last_mut().and_then(|f| f.content.text()),
+                    Some(Block::Page) => out.pages.last_mut().and_then(|p| p.content.text()),
+                    Some(Block::Letter) => out.mailbox.as_mut().and_then(|m| m.letters.last_mut()),
                     None => None,
                 };
-                let content = content
-                    .ok_or_else(|| fail("`|` needs a line with `file` or `serve` before it".into()))?;
+                let content = content.ok_or_else(|| {
+                    fail("`|` needs a line with `file`, `serve` or `letter` before it".into())
+                })?;
                 content.push_str(more);
                 content.push('\n');
                 continue;
             }
-            block = None;
+            let before = block.take();
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -184,14 +212,23 @@ impl Script {
                         numbers.push(text.parse::<u32>().map_err(|_| wrong())?);
                     }
                     numbers.reverse();
-                    let name = parts.next().ok_or_else(wrong)?;
+                    let name = parts.next();
                     let content = match (word, &numbers[..]) {
                         ("tone", &[hertz, millis]) => make::tone(hertz, millis),
                         ("image", &[width, height]) => make::image(width, height)?,
                         (_, &[width, height, millis]) => make::film(width, height, millis)?,
                         _ => return Err(wrong()),
                     };
-                    out.files.push(File { name: name.into(), content: Content::Bytes(content) });
+                    // Without a name it is the content of a page.
+                    match (name, out.pages.last_mut()) {
+                        (Some(name), _) => {
+                            out.files.push(File { name: name.into(), content: Content::Bytes(content) });
+                        }
+                        (None, Some(page)) if matches!(before, Some(Block::Page)) => {
+                            page.content = Content::Bytes(content);
+                        }
+                        _ => return Err(wrong()),
+                    }
                     continue;
                 }
                 "serve" => {
@@ -205,6 +242,22 @@ impl Script {
                     let page = page.ok_or_else(|| fail("`header` belongs to a line with `serve`".into()))?;
                     page.headers.push(rest.into());
                     block = Some(Block::Page);
+                    continue;
+                }
+                "mail" => {
+                    let (address, password) = rest
+                        .split_once(' ')
+                        .ok_or_else(|| fail("`mail` needs an address and a password".into()))?;
+                    let (address, password) = (address.to_owned(), password.to_owned());
+                    out.mailbox = Some(Mailbox { address, password, letters: Vec::new() });
+                    continue;
+                }
+                "letter" => {
+                    let mailbox = out.mailbox.as_mut();
+                    let mailbox =
+                        mailbox.ok_or_else(|| fail("`letter` needs a line with `mail` before it".into()))?;
+                    mailbox.letters.push(String::new());
+                    block = Some(Block::Letter);
                     continue;
                 }
                 ">" => {
@@ -230,6 +283,7 @@ impl Script {
 enum Block {
     File,
     Page,
+    Letter,
 }
 
 #[cfg(test)]
@@ -252,7 +306,7 @@ mod tests {
         assert_eq!((s.apk.as_str(), s.allowed.len()), ("a.apk", 1));
         assert_eq!(s.files[0], File { name: "a.txt".into(), content: Content::Text("one\n\ntwo\n".into()) });
         assert!(s.files[1].name == "my tone.wav" && matches!(s.files[1].content, Content::Bytes(_)));
-        assert_eq!((s.pages[0].mime_type.as_str(), s.pages[0].content.as_str()), ("text/html", "<p>\n"));
+        assert_eq!((s.pages[0].mime_type.as_str(), s.pages[0].content.bytes()), ("text/html", &b"<p>\n"[..]));
         let page = Page::parse("POST https://a.example/b?c=1 application/json 201").unwrap();
         assert_eq!((page.method.as_str(), page.is_secure, page.host.as_str()), ("POST", true, "a.example"));
         assert_eq!((page.path.as_str(), page.status), ("/b?c=1", 201));
@@ -269,10 +323,25 @@ mod tests {
     }
 
     #[test]
+    fn reads_what_servers_have() {
+        let s = script(
+            "serve /a.wav audio/wav\ntone 440 10\nmail rose@example.org Secret 1\nletter\n| Subject: One\nletter\n| Subject: Two\n\
+             |\n| Hello\n> start\n",
+        )
+        .unwrap();
+        assert!(s.pages[0].content.bytes().starts_with(b"RIFF") && s.files.is_empty());
+        let mailbox = s.mailbox.unwrap();
+        assert_eq!((&mailbox.address[..], &mailbox.password[..]), ("rose@example.org", "Secret 1"));
+        assert_eq!(mailbox.letters, ["Subject: One\n", "Subject: Two\n\nHello\n"]);
+    }
+
+    #[test]
     fn names_the_line_of_a_mistake() {
         for (steps, part) in [
             ("tap a", "line 4: no line begins with `tap`"),
             ("| a", "line 4: `|` needs"),
+            ("tone 440 10", "line 4: `tone` needs a name"),
+            ("letter", "line 4: `letter` needs"),
             ("> swipe left", "takes its arguments as JSON"),
             ("> tap {a", "not JSON"),
             ("", "no steps"),

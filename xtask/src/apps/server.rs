@@ -11,6 +11,7 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use sha1::{Digest, Sha1};
 
 use super::authority::Authority;
+use super::mail::{self, Mailbox};
 use super::script::Page;
 
 /// A name that the pages without one have. No real server can have it.
@@ -28,12 +29,19 @@ struct World {
     pages: Vec<Page>,
     /// The hosts with `https` pages.
     secure: HashMap<String, Arc<ServerConfig>>,
+    /// The host of the mail server, and what it has.
+    mailbox: Option<(String, Mailbox)>,
     requests: Mutex<Vec<String>>,
 }
 
 impl Server {
-    pub fn start(pages: Vec<Page>, authority: &Authority) -> Result<Self, String> {
+    pub fn start(pages: Vec<Page>, mailbox: Option<Mailbox>, authority: &Authority) -> Result<Self, String> {
         let mut secure = HashMap::new();
+        let mailbox =
+            mailbox.map(|m| (format!("mail.{}", m.address.rsplit('@').next().unwrap_or_default()), m));
+        if let Some((host, _)) = &mailbox {
+            secure.insert(host.clone(), authority.server(host)?);
+        }
         for page in pages.iter().filter(|p| p.is_secure) {
             if !secure.contains_key(&page.host) {
                 secure.insert(page.host.clone(), authority.server(&page.host)?);
@@ -42,7 +50,7 @@ impl Server {
         let fail = |e: std::io::Error| format!("the server: {e}");
         let listener = TcpListener::bind("127.0.0.1:0").map_err(fail)?;
         let address = listener.local_addr().map_err(fail)?;
-        let world = Arc::new(World { pages, secure, requests: Mutex::default() });
+        let world = Arc::new(World { pages, secure, mailbox, requests: Mutex::default() });
         let own = Arc::clone(&world);
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
@@ -82,6 +90,19 @@ impl World {
             lines.first().and_then(|l| l.strip_prefix("CONNECT ")?.split(' ').next()).unwrap_or_default();
         let (host, port) = target.rsplit_once(':').unwrap_or((target, ""));
         let host = host.to_owned();
+        if let Some((own, mailbox)) = &self.mailbox
+            && let Some((protocol, is_secure)) = mail::protocol(port).filter(|_| *own == host)
+        {
+            client.write_all(b"HTTP/1.1 200 OK\r\n\r\n")?;
+            let keep = |letter| self.requests.lock().unwrap_or_else(PoisonError::into_inner).push(letter);
+            return match self.secure.get(&host).filter(|_| is_secure) {
+                Some(config) => {
+                    let connection = ServerConnection::new(config.clone()).map_err(std::io::Error::other)?;
+                    mailbox.serve(protocol, StreamOwned::new(connection, client), keep)
+                }
+                None => mailbox.serve(protocol, client, keep),
+            };
+        }
         if !self.pages.iter().any(|p| p.host == host) {
             return client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
         }
@@ -126,7 +147,7 @@ impl World {
             if let Some(key) = socket_key
                 && let Some(page) = self.page(host, method, path).filter(|p| p.is_socket)
             {
-                return talk(stream, &key, &page.content);
+                return talk(stream, &key, &String::from_utf8_lossy(page.content.bytes()));
             }
             let answer = self.answer(host, method, path);
             std::thread::sleep(LATENCY);
@@ -155,14 +176,15 @@ impl World {
             "HTTP/1.1 {} Page\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
             page.status,
             page.mime_type,
-            page.content.len()
+            page.content.bytes().len()
         );
         page.headers.iter().for_each(|header| out += &format!("{header}\r\n"));
         out += "\r\n";
+        let mut out = out.into_bytes();
         if method != "HEAD" {
-            out += &page.content;
+            out.extend(page.content.bytes());
         }
-        out.into_bytes()
+        out
     }
 }
 
@@ -196,6 +218,7 @@ fn talk(mut stream: BufReader<impl Read + Write>, key: &str, messages: &str) -> 
 
 #[cfg(test)]
 mod tests {
+    use super::super::script::Content;
     use super::*;
 
     fn page(method: &str, host: &str, path: &str, content: &str) -> Page {
@@ -205,7 +228,7 @@ mod tests {
             path: path.into(),
             mime_type: "text/html".into(),
             status: 200,
-            content: content.into(),
+            content: Content::Text(content.into()),
             ..Page::default()
         }
     }
@@ -219,7 +242,7 @@ mod tests {
             page("GET", HOST, "/a?page=2", "three"),
             talk,
         ];
-        let server = Server::start(pages, &Authority::new().unwrap()).unwrap();
+        let server = Server::start(pages, None, &Authority::new().unwrap()).unwrap();
         let ask = |host: &str, request: &str| {
             let mut client = TcpStream::connect(server.address).unwrap();
             client.write_all(format!("CONNECT {host}:80 HTTP/1.1\r\n\r\n").as_bytes()).unwrap();

@@ -31,11 +31,22 @@ serve /feed.xml application/xml
 serve POST https://api.example.org/items application/json 201
 | {"id": 7}
 header ETag: "a"
+serve https://media.example.org/film.mp4 video/mp4
+film 320 180 5000
+mail rose@example.org Secret-1
+letter
+| From: Tulip <tulip@example.org>
+| Subject: Bulbs
+|
+| Two hundred.
 allow java.net.UnknownHostException
 ```
 
 `tone` makes a sound with a frequency and a length in milliseconds, `image` a picture with a width and a height, and `film` a
-video with sound that has all three.
+video with sound that has all three. Without a name they are the content of the page before them.
+
+`mail` makes a mailbox at the host `mail.` and the part after the `@`: POP3 on port 995, or 110 without encryption, and SMTP on
+port 465 or 587. `requests` shows what the app has sent.
 
 The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A `wss://` address is a WebSocket that sends each line as a message. A page without a host belongs to `{server}`. With a question in its address (`/list?page=2`) it answers only requests that have each part of it. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
 
