@@ -153,7 +153,7 @@ impl Runtime {
         Stats {
             memory_bytes: os.private_memory(),
             resident_bytes: os.memory_use().resident,
-            java_heap_bytes: self.vm.gc_stats().live as u64,
+            java_heap_bytes: self.vm.java_heap_bytes() as u64,
             cpu_ms: nanos(bareapk_os::abi::CLOCK_PROCESS_CPUTIME_ID) as u64 / 1_000_000,
             uptime_ms: os.monotonic_nanos() as u64 / 1_000_000,
             frames: screen::of(&self.vm).frames(),

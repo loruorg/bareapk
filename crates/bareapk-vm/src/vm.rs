@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard};
+use std::time::Instant;
 
 use bareapk_dex::{Dex, Live};
 use bareapk_os::Os;
@@ -220,6 +221,8 @@ pub struct Vm {
     extensions: Mutex<Map<TypeIdKey, Arc<dyn Any + Send + Sync>>>,
     /// What went wrong before exceptions could be made.
     pub(crate) early_error: Mutex<Option<String>>,
+    /// When the runtime started.
+    pub(crate) started: Instant,
     /// The order matters: natives and files go after the heap that names them.
     heap: Heap,
     keep: Keep,
@@ -248,12 +251,19 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 const PRIMITIVES: &[u8; 9] = b"VZBCSIJFD";
 
+impl Drop for Vm {
+    fn drop(&mut self) {
+        self.heap.activity.stop();
+    }
+}
+
 impl Vm {
     /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
         let memory = load::open(&options, &registry).map_or_else(|| Memory::new(&options), Ok)?;
         let env = Vm::begin(options, registry, memory, None)?;
         crate::natives::start::run(&env).map_err(|_| env.vm().start_error(&env))?;
+        env.vm().watch_heap();
         Ok(env)
     }
 
@@ -309,6 +319,7 @@ impl Vm {
             daemons: AtomicBool::new(false),
             extensions: Mutex::default(),
             early_error: Mutex::default(),
+            started: Instant::now(),
             heap,
             keep: Keep::default(),
             code_memory: Arc::new(CodeMemory::new(space.clone()).map_err(StartError::Memory)?),
@@ -323,6 +334,12 @@ impl Vm {
         let env = vm.attach("main", false).map_err(StartError::Memory)?;
         vm.first_classes(&env, files, roots).map_err(|_| vm.start_error(&env))?;
         Ok(env)
+    }
+
+    /// Bytes of the Java heap that are in use, counted in whole blocks since the last collection. Objects of the start image
+    /// do not count, because all sessions share them.
+    pub fn java_heap_bytes(&self) -> usize {
+        self.heap.used()
     }
 
     /// True if this runtime uses a start image.

@@ -4,7 +4,9 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
+use super::idle::Activity;
 use super::space::{BITS_LEN, HEAP_LIMIT, HEAP_START, MARKS_START, STARTS_START, Space};
 use super::sys;
 
@@ -193,13 +195,21 @@ pub struct Heap {
     max: usize,
     /// Bytes of blocks and large objects that were handed out since the last collection.
     since: AtomicUsize,
+    /// Memory outside of the heap that dies with objects, since then.
+    native: AtomicUsize,
     /// Bytes that were alive after the last collection.
     live: AtomicUsize,
     trigger: AtomicUsize,
+    /// The least new memory that leads to a collection. See [`Heap::adapt`].
+    step: AtomicUsize,
+    pub(crate) activity: Arc<Activity>,
 }
 
-/// Collections start after this much new memory at the earliest.
-const MIN_TRIGGER: usize = 8 << 20;
+/// While an app starts, it makes objects that stay, and a collection would only cost time.
+const START_STEP: usize = 8 << 20;
+/// Afterwards short-lived objects share this much memory.
+const LEAST_STEP: usize = 2 << 20;
+const MOST_STEP: usize = 32 << 20;
 
 impl Heap {
     pub(crate) fn new(space: Arc<Space>, max: usize, ahead: HeapImage) -> std::io::Result<Heap> {
@@ -230,8 +240,11 @@ impl Heap {
             limit: HEAP_LIMIT,
             max,
             since: AtomicUsize::new(0),
+            native: AtomicUsize::new(0),
+            step: AtomicUsize::new(START_STEP),
+            activity: Arc::default(),
             live: AtomicUsize::new(0),
-            trigger: AtomicUsize::new(MIN_TRIGGER),
+            trigger: AtomicUsize::new(START_STEP),
         };
         ahead.large.iter().for_each(|l| heap.starts.set_alone(l[0]));
         Ok(heap)
@@ -299,13 +312,18 @@ impl Heap {
         self.live.load(Relaxed) + self.since.load(Relaxed)
     }
 
+    /// Bytes that were handed out since the last collection.
+    pub fn since(&self) -> usize {
+        self.since.load(Relaxed)
+    }
+
     pub fn wants_collection(&self) -> bool {
-        self.since.load(Relaxed) >= self.trigger.load(Relaxed)
+        self.since() + self.native.load(Relaxed) >= self.trigger.load(Relaxed)
     }
 
     /// Notes memory outside of the heap that dies with objects, so that it also leads to collections.
     pub fn note_native(&self, bytes: usize) {
-        self.since.fetch_add(bytes, Relaxed);
+        self.native.fetch_add(bytes, Relaxed);
     }
 
     /// Allocates `size` bytes of zeros, a multiple of 8, and marks the start of an object. None if the heap is full
@@ -405,6 +423,7 @@ impl Heap {
         if let Some(block) = b.holes.pop() {
             // Half of a block is a fair guess for its holes.
             self.since.fetch_add(BLOCK as usize / 2, Relaxed);
+            self.activity.note();
             self.set_state(block, BlockState::Used);
             return Some(block);
         }
@@ -424,6 +443,7 @@ impl Heap {
         };
         drop(b);
         self.since.fetch_add(BLOCK as usize, Relaxed);
+        self.activity.note();
         self.set_state(block, BlockState::Used);
         if dirty {
             // SAFETY: the block is empty and belongs to this thread now.
@@ -478,6 +498,7 @@ impl Heap {
             }
         };
         self.since.fetch_add(len as usize, Relaxed);
+        self.activity.note();
         self.starts.set(at);
         Some(at)
     }
@@ -611,9 +632,38 @@ impl Heap {
         b.ahead_large.iter().for_each(|l| self.marks.clear(l[0]));
         self.live.store(live, Relaxed);
         self.since.store(0, Relaxed);
-        let room = self.max.saturating_sub(live);
-        self.trigger.store((live * 3 / 4).clamp(MIN_TRIGGER, 128 << 20).min(room.max(1 << 20)), Relaxed);
+        self.native.store(0, Relaxed);
+        self.set_trigger(live);
         live
+    }
+
+    fn set_trigger(&self, live: usize) {
+        let room = self.max.saturating_sub(live);
+        let wanted = (live * 3 / 4).clamp(self.step.load(Relaxed), 128 << 20);
+        self.trigger.store(wanted.min(room.max(1 << 20)), Relaxed);
+    }
+
+    /// Chooses the step after a collection that paused the app for `pause`, `between` after the one before. An app that makes
+    /// much garbage gets more memory, so that collections take little of its time.
+    pub fn adapt(&self, pause: Duration, between: Duration) {
+        const MUCH: u32 = 25;
+        const LITTLE: u32 = 200;
+        let step = self.step.load(Relaxed);
+        let new = if pause * MUCH > between {
+            (step * 2).min(MOST_STEP)
+        } else if pause * LITTLE < between {
+            (step / 2).max(LEAST_STEP)
+        } else {
+            return;
+        };
+        self.step.store(new, Relaxed);
+        self.set_trigger(self.live.load(Relaxed));
+    }
+
+    /// The app has started and stands still. What it makes from now on is mostly garbage.
+    pub fn settle(&self) {
+        self.step.store(LEAST_STEP, Relaxed);
+        self.set_trigger(self.live.load(Relaxed));
     }
 
     fn clear_marks(&self, block: u32) {
@@ -626,31 +676,45 @@ impl Heap {
         }
     }
 
-    /// Gives the pages of empty blocks back to the system.
+    /// Gives pages back to the system that no object uses: those of empty blocks, and whole pages between objects.
     pub fn trim(&self) {
         let mut b = self.lock();
-        let pages = sys::PAGE as u32 / BLOCK;
-        let mut blocks = std::mem::take(&mut b.free);
-        blocks.sort_unstable();
-        let mut i = 0;
-        while i < blocks.len() {
-            let at = blocks[i];
-            let whole = at.is_multiple_of(sys::PAGE as u32)
-                && (0..pages as usize).all(|j| blocks.get(i + j) == Some(&(at + j as u32 * BLOCK)));
-            if whole {
-                // SAFETY: the blocks are empty and the lock keeps them so.
-                unsafe { sys::discard(self.space.at(at), sys::PAGE) };
-                for j in 0..pages {
-                    self.set_state(at + j * BLOCK, BlockState::Clean);
-                    b.clean.push(at + j * BLOCK);
-                }
-                i += pages as usize;
-            } else {
-                b.free.push(at);
-                i += 1;
+        let b = &mut *b;
+        // Threads take blocks out of these lists under the lock, so nobody uses the ones that are in them.
+        b.free.retain(|block| {
+            // SAFETY: the block is empty.
+            let zeroed = unsafe { sys::forget(self.space.at(*block), BLOCK as usize) };
+            if zeroed {
+                self.set_state(*block, BlockState::Clean);
+                b.clean.push(*block);
+            }
+            !zeroed
+        });
+        let page = sys::page_size() as u32;
+        for block in &b.holes {
+            for (from, to) in free_pages(self.lines_of(*block), page) {
+                // SAFETY: the lines are free, and whoever gets them writes zeros first.
+                unsafe { sys::forget(self.space.at(block + from), (to - from) as usize) };
             }
         }
     }
+}
+
+/// The parts of a block that consist of whole pages without a used line.
+fn free_pages(lines: &[AtomicU64], page: u32) -> Vec<(u32, u32)> {
+    let is_free = |line: u32| lines[line as usize / 64].load(Relaxed) >> (line % 64) & 1 == 0;
+    let mut parts: Vec<(u32, u32)> = Vec::new();
+    for from in (0..BLOCK).step_by(page as usize) {
+        let to = from + page;
+        if !(from / LINE..to / LINE).all(is_free) {
+            continue;
+        }
+        match parts.last_mut() {
+            Some(last) if last.1 == from => last.1 = to,
+            _ => parts.push((from, to)),
+        }
+    }
+    parts
 }
 
 impl Bump {

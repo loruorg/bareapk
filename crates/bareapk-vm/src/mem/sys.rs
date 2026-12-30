@@ -189,6 +189,49 @@ pub unsafe fn discard(p: *mut u8, len: usize) {
     }
 }
 
+/// The size of the pages of this system.
+pub fn page_size() -> usize {
+    static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        #[cfg(unix)]
+        // SAFETY: the call reads a number.
+        let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        #[cfg(windows)]
+        let size = 4096;
+        size
+    })
+}
+
+/// Tells the system that nobody needs the contents of these pages any more. They stay usable. True if they contain zeros
+/// afterwards, else they can contain anything.
+///
+/// # Safety
+/// `p..p + len` is committed memory that consists of whole pages, and nobody uses it.
+pub unsafe fn forget(p: *mut u8, len: usize) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the caller owns the range. Private anonymous memory reads as zero afterwards.
+    let zeroed = unsafe { libc::madvise(p.cast(), len, libc::MADV_DONTNEED) } == 0;
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: the caller owns the range. The pages no longer count as memory of the process.
+    let zeroed = unsafe {
+        libc::madvise(p.cast(), len, libc::MADV_FREE_REUSABLE);
+        false
+    };
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))))]
+    // SAFETY: the caller owns the range.
+    let zeroed = unsafe {
+        libc::madvise(p.cast(), len, libc::MADV_FREE);
+        false
+    };
+    #[cfg(windows)]
+    // SAFETY: the caller owns the range.
+    let zeroed = unsafe {
+        windows_sys::Win32::System::Memory::DiscardVirtualMemory(p.cast(), len);
+        false
+    };
+    zeroed
+}
+
 /// Ends a reservation.
 ///
 /// # Safety

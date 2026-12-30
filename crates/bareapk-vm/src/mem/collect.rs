@@ -23,6 +23,8 @@ pub struct GcStats {
     pub longest_us: u64,
     /// Bytes in use after the last collection.
     pub live: usize,
+    /// When the last one started.
+    pub(crate) last: Option<Instant>,
 }
 
 const CHUNK: usize = 512;
@@ -323,6 +325,8 @@ impl Vm {
         env.ask(crate::thread::POLL_CLEAR);
         let us = start.elapsed().as_micros() as u64;
         let mut stats = self.gc_stats.lock().unwrap_or_else(|e| e.into_inner());
+        self.heap().adapt(start.elapsed(), start.duration_since(stats.last.unwrap_or(self.started)));
+        stats.last = Some(start);
         stats.count += 1;
         stats.paused_us += us;
         stats.longest_us = stats.longest_us.max(us);
