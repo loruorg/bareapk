@@ -66,7 +66,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("unregisterListener", |_: &(), _: &Env| {})
         .method("getPrimaryStorageUuid", |_: &(), _: &Env| Ref::NULL)
         .method("isUserKeyUnlocked", |_: &(), _: &Env| true)
-        .method("getCacheQuotaBytes", |_: &(), _: &Env| 64i64 << 20)
+        .method("getCacheQuotaBytes", |_: &(), _: &Env| super::storage_stats::CACHE_QUOTA)
         .method("getCacheSizeBytes", |_: &(), _: &Env| 0i64)
         .method("allocateBytes", |_: &(), _: &Env| {})
         .method("supportsCheckpoint", |_: &(), _: &Env| false)
