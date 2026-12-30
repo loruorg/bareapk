@@ -149,6 +149,9 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Session<R, W> {
         thread::spawn(move || {
             let _ = end.send(obey(&mut receiver, &orders, &answers).map_err(lost));
         });
+        // This thread has started the app and only waits from now on.
+        bareapk_mem::empty_thread_cache();
+        bareapk_mem::trim_stack();
         let result = ended.recv().unwrap_or(Ok(()));
         if !controller.ended.load(Ordering::Acquire) {
             let _ = engine.handle(Request::Stop);
