@@ -26,7 +26,7 @@ use winit::event_loop::{EventLoop, EventLoopProxy};
 
 use beat::Beats;
 use orders::Orders;
-use show::{Screen, Step};
+use show::Screen;
 
 /// Runs a session to its end. It calls the function that it gets when the engine works, and stops when that fails.
 pub type RunSession = Box<
@@ -43,8 +43,8 @@ enum Note {
     Happened(Event),
     /// The engine works.
     Ready(Arc<dyn Engine>),
-    /// The window has its first picture, or the first one after a rest.
-    Shown(Step),
+    /// The window has its first picture.
+    Shown,
     Icon(icon::Icon),
     /// The session is over.
     Over(Result<(), Failure>),
@@ -70,14 +70,24 @@ impl EngineHost for Host {
 
     fn present(&self, frame: FrameView<'_>) {
         // The next picture comes to the same place, so a failure only costs this one.
-        if let Ok(Some(step @ (Step::First | Step::Again))) = self.screen.show(&frame) {
-            let _ = self.window.send_event(Note::Shown(step));
+        if let Ok(true) = self.screen.show(&frame) {
+            let _ = self.window.send_event(Note::Shown);
         }
         self.next.present(frame);
     }
 
     fn beat(&self) -> Option<Beat> {
         self.beats.next()
+    }
+
+    fn pass(&self) -> bool {
+        self.screen.is_closed() && self.next.pass()
+    }
+
+    fn rest(&self) -> bool {
+        self.screen.rest();
+        self.beats.rest();
+        self.next.rest()
     }
 }
 

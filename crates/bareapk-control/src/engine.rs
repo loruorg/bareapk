@@ -30,4 +30,16 @@ pub trait EngineHost: Send + Sync {
     fn beat(&self) -> Option<Beat> {
         None
     }
+
+    /// Counts a new picture whose pixels nobody wants, so that the engine need not put them together. False when somebody
+    /// looks, and then the engine has to call [`present`](Self::present).
+    fn pass(&self) -> bool {
+        false
+    }
+
+    /// The screen stands still for some time, so memory for pictures can go. False when somebody still looks at the last
+    /// one, and then the engine calls again later.
+    fn rest(&self) -> bool {
+        true
+    }
 }

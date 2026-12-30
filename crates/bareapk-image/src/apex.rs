@@ -18,7 +18,7 @@ pub(crate) struct Apex {
 pub(crate) fn open(data: Bytes) -> Result<Apex> {
     let mut zip = Archive::new(data)?;
     if let Some(original) = zip.find("original_apex") {
-        zip = Archive::new(zip.read(original)?)?;
+        zip = Archive::new(zip.read(&original)?)?;
     }
     let manifest = zip.read_name("apex_manifest.pb")?;
     let name = fields("APEX manifest", &manifest)?

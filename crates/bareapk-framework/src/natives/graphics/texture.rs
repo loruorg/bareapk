@@ -17,7 +17,6 @@ use super::canvas::CanvasPeer;
 use super::paint::PaintRef;
 use super::peers::{MatrixPeer, matrix, read_rect, write_rect};
 use crate::natives::view::surface::{Layer, Target, new_target};
-use crate::screen::Picture;
 
 /// The Rust side of a `SurfaceTexture`. Whoever draws on its surface gives the pictures to the layer.
 pub(crate) struct TexturePeer {
@@ -136,7 +135,7 @@ impl LayerState {
             return Some(bitmap.clone());
         }
         let picture = source.picture()?;
-        let bitmap = Bitmap::from_bytes(ImageInfo::rgba(picture.width, picture.height), &picture.pixels)?;
+        let bitmap = Bitmap::from_bytes(ImageInfo::rgba(picture.width, picture.height), &picture.look())?;
         self.bitmap = Some((number, bitmap.clone()));
         Some(bitmap)
     }
@@ -231,6 +230,7 @@ fn register_layer(reg: &mut Registry) {
 
 /// Gives a canvas the bitmap of a surface, which still has what was drawn before.
 fn lock_canvas(env: &Env, target: &Peer<Target>, canvas: Ref, dirty: Ref) -> Result<i64, Thrown> {
+    env.blocking(|| target.wait_for_buffer(env.vm().os().monotonic_nanos()));
     let (width, height) = target.size();
     let (width, height) = (width.max(0) as u32, height.max(0) as u32);
     let (bitmap, is_new) = {
@@ -268,14 +268,14 @@ fn unlock_canvas(env: &Env, target: Peer<Target>, canvas: Ref) -> Result<(), Thr
     }
     let bitmap = target.layer.by_hand.lock().clone();
     let bitmap = bitmap.ok_or_else(|| env.throw_state("the surface was not locked"))?;
-    let picture = env.blocking(|| {
-        let pixels = bitmap.read().bytes()[..bitmap.byte_count()].to_vec();
-        Arc::new(Picture { width: bitmap.width(), height: bitmap.height(), pixels })
-    });
-    target.present(picture);
+    target.queue_buffer(env.vm().os().monotonic_nanos());
     // The object can be released while the thread waits.
-    let (own, os) = ((*target).clone(), env.vm().os().clone());
-    env.blocking(|| own.wait_for_turn(&os));
+    let target = (*target).clone();
+    env.blocking(|| {
+        target.present_filled(bitmap.width(), bitmap.height(), |to| {
+            to.copy_from_slice(&bitmap.read().bytes()[..bitmap.byte_count()]);
+        });
+    });
     Ok(())
 }
 

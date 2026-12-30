@@ -3,20 +3,28 @@
 //! The file has a header and two pictures. The writer fills the picture that is not current, then makes it current. A
 //! reader copies the current picture and looks again: when the writer has started on the same picture in the meantime,
 //! the copy is thrown away. So nobody waits for anybody.
+//!
+//! Pixels are only written while somebody looks, so the pages of the file cost nothing in a session that nobody watches. A
+//! reader who comes later finds an old picture, and asks the session for the present one.
 
 use std::{
     fs::{File, OpenOptions},
     io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, AtomicU64, Ordering, fence},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU32, AtomicU64, Ordering, fence},
+    },
+    time::{Duration, Instant},
 };
 
 use memmap2::MmapMut;
 
 use crate::Bounds;
 
-const MAGIC: u32 = u32::from_le_bytes(*b"BAF1");
-const HEADER: usize = 64;
+const MAGIC: u32 = u32::from_le_bytes(*b"BAF2");
+/// A page, so that the pixels start at one.
+const HEADER: usize = 1 << 14;
 const PIXEL: usize = 4;
 
 /// Offsets of the header fields. `COUNTER` counts pictures: picture `n` is in slot `n % 2`. `WRITING` is the number of the
@@ -26,6 +34,15 @@ const AT_WIDTH: usize = 4;
 const AT_HEIGHT: usize = 8;
 const AT_COUNTER: usize = 16;
 const AT_WRITING: usize = 24;
+/// How many pictures the app has shown, also those that are not in the file.
+const AT_SHOWN: usize = 64;
+/// Changes when somebody looks.
+const AT_LOOKS: usize = 72;
+/// For each of the two pictures, how many the app had shown with it.
+const AT_NUMBER: usize = 80;
+
+/// Pictures are written for this time after the last look.
+const WATCHED: Duration = Duration::from_secs(1);
 
 /// Borrowed pixels in RGBA order, premultiplied, rows from the top.
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +97,9 @@ pub struct Frame {
 #[derive(Debug)]
 pub struct FrameBuffer {
     map: MmapMut,
+    file: File,
+    /// The last value of `AT_LOOKS` that the writer has seen, and when it changed.
+    seen: Mutex<(u32, Option<Instant>)>,
     path: PathBuf,
     capacity: usize,
 }
@@ -94,7 +114,7 @@ impl FrameBuffer {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the screen is empty or too large"))?;
         let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
         file.set_len((HEADER + 2 * capacity) as u64)?;
-        let buffer = Self::map(&file, path, capacity)?;
+        let buffer = Self::map(file, path, capacity)?;
         buffer.word(AT_MAGIC).store(MAGIC, Ordering::Release);
         Ok(buffer)
     }
@@ -106,18 +126,18 @@ impl FrameBuffer {
         if length < HEADER + 2 * PIXEL {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "not a frame file"));
         }
-        let buffer = Self::map(&file, path, (length - HEADER) / 2)?;
+        let buffer = Self::map(file, path, (length - HEADER) / 2)?;
         if buffer.word(AT_MAGIC).load(Ordering::Acquire) != MAGIC {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "not a frame file"));
         }
         Ok(buffer)
     }
 
-    fn map(file: &File, path: &Path, capacity: usize) -> io::Result<Self> {
+    fn map(file: File, path: &Path, capacity: usize) -> io::Result<Self> {
         // SAFETY: the file belongs to this pair of processes. Other access to its bytes goes through atomics or through
         // copies whose result is dropped when the counters show a conflict.
-        let map = unsafe { MmapMut::map_mut(file)? };
-        Ok(Self { map, path: path.to_owned(), capacity })
+        let map = unsafe { MmapMut::map_mut(&file)? };
+        Ok(Self { map, file, seen: Mutex::default(), path: path.to_owned(), capacity })
     }
 
     /// Where the file is.
@@ -135,7 +155,49 @@ impl FrameBuffer {
         unsafe { &*self.map.as_ptr().add(at).cast() }
     }
 
-    /// Shows a new picture. Only one thread of one process may call this.
+    /// Counts a new picture, and writes it when somebody has looked at the last ones. Only one thread of one process may call
+    /// this at a time.
+    pub fn show(&self, frame: FrameView<'_>) -> io::Result<()> {
+        if self.pass() { Ok(()) } else { self.write(frame).map(drop) }
+    }
+
+    /// Counts a new picture when nobody looks. False when somebody does and has to get it. As for [`show`](Self::show),
+    /// there is one caller at a time.
+    pub fn pass(&self) -> bool {
+        let passes = !self.is_watched();
+        if passes {
+            self.long(AT_SHOWN).fetch_add(1, Ordering::SeqCst);
+        }
+        passes
+    }
+
+    /// Whether somebody has looked a short time ago.
+    fn is_watched(&self) -> bool {
+        let looks = self.word(AT_LOOKS).load(Ordering::SeqCst);
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.0 != looks {
+            *seen = (looks, Some(Instant::now()));
+        }
+        seen.1.is_some_and(|last| last.elapsed() < WATCHED)
+    }
+
+    /// Gives the memory of the pixels back. False when somebody looks, and then nothing happens. Only the writer may call
+    /// this, and not during a write.
+    pub fn rest(&self) -> bool {
+        if self.is_watched() {
+            return false;
+        }
+        // Readers that copy one of the pictures now see that they are too late.
+        self.long(AT_WRITING).fetch_add(2, Ordering::SeqCst);
+        self.long(AT_COUNTER).fetch_add(2, Ordering::SeqCst);
+        self.long(AT_NUMBER).store(0, Ordering::SeqCst);
+        self.long(AT_NUMBER + 8).store(0, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        clear_pages(&self.file, HEADER, 2 * self.capacity);
+        true
+    }
+
+    /// Writes a new picture. Only one thread of one process may call this at a time.
     pub fn write(&self, frame: FrameView<'_>) -> io::Result<u64> {
         let row = frame.width as usize * PIXEL;
         let height = frame.height as usize;
@@ -157,20 +219,32 @@ impl FrameBuffer {
         }
         self.word(AT_WIDTH + (next as usize % 2) * 32).store(frame.width, Ordering::Relaxed);
         self.word(AT_HEIGHT + (next as usize % 2) * 32).store(frame.height, Ordering::Relaxed);
+        let shown = self.long(AT_SHOWN).load(Ordering::Relaxed) + 1;
+        self.long(AT_NUMBER + (next as usize % 2) * 8).store(shown, Ordering::SeqCst);
         self.long(AT_COUNTER).store(next, Ordering::SeqCst);
-        Ok(next)
+        self.long(AT_SHOWN).store(shown, Ordering::SeqCst);
+        Ok(shown)
     }
 
-    /// Number of the current picture. It is 0 before the first one.
+    /// Number of the last picture that the app has shown. It is 0 before the first one.
     pub fn sequence(&self) -> u64 {
-        self.long(AT_COUNTER).load(Ordering::Acquire)
+        self.long(AT_SHOWN).load(Ordering::Acquire)
     }
 
-    /// Copies the current picture. `None` means that there is no picture yet.
+    /// Notes that somebody looks, so that the next pictures are written. True when the last one is in the file already, or
+    /// there is none. Else the session has to show it once more.
+    pub fn look(&self) -> bool {
+        self.word(AT_LOOKS).fetch_add(1, Ordering::SeqCst);
+        let slot = self.long(AT_COUNTER).load(Ordering::SeqCst) as usize % 2;
+        self.long(AT_NUMBER + slot * 8).load(Ordering::SeqCst) == self.sequence()
+    }
+
+    /// Copies the last picture in the file. `None` means that there is none.
     pub fn read(&self) -> Option<Frame> {
         loop {
             let sequence = self.long(AT_COUNTER).load(Ordering::SeqCst);
-            if sequence == 0 {
+            let number = self.long(AT_NUMBER + (sequence as usize % 2) * 8).load(Ordering::SeqCst);
+            if number == 0 {
                 return None;
             }
             let width = self.word(AT_WIDTH + (sequence as usize % 2) * 32).load(Ordering::Relaxed);
@@ -182,7 +256,7 @@ impl FrameBuffer {
             unsafe { std::ptr::copy_nonoverlapping(self.slot(sequence), pixels.as_mut_ptr(), pixels.len()) };
             fence(Ordering::SeqCst);
             if self.long(AT_WRITING).load(Ordering::SeqCst) < sequence + 2 && length <= self.capacity {
-                return Some(Frame { width, height, sequence, pixels });
+                return Some(Frame { width, height, sequence: number, pixels });
             }
         }
     }
@@ -194,9 +268,70 @@ impl FrameBuffer {
     }
 }
 
+/// Makes a part of a file empty without a change of its length. Pages that hold it are free afterwards.
+fn clear_pages(file: &File, start: usize, len: usize) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the call only changes the file, which belongs to this buffer.
+    unsafe {
+        use std::os::fd::AsRawFd;
+        let mode = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
+        // A file system without holes keeps the pixels, which only costs space.
+        let _ = libc::fallocate(file.as_raw_fd(), mode, start as libc::off_t, len as libc::off_t);
+    }
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: as above. The call reads the structure.
+    unsafe {
+        use std::os::fd::AsRawFd;
+        let whole = len / HEADER * HEADER;
+        let hole = libc::fpunchhole_t {
+            fp_flags: 0,
+            reserved: 0,
+            fp_offset: start as libc::off_t,
+            fp_length: whole as libc::off_t,
+        };
+        let _ = libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &raw const hole);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    // Windows writes the pages of a file that rests to the disk when it needs their memory.
+    let _ = (file, start, len);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pixels_are_written_for_those_who_look() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("frames");
+        let writer = FrameBuffer::create(&path, 100, 100).unwrap();
+        let reader = FrameBuffer::open(&path).unwrap();
+        let show = |value| {
+            let pixels = solid(100, 100, value);
+            writer.show(FrameView::new(100, 100, 400, &pixels)).unwrap();
+        };
+        assert!(reader.look(), "there is nothing to miss");
+        std::thread::sleep(WATCHED * 2);
+        // The writer notes the look above with this picture.
+        show(1);
+        std::thread::sleep(WATCHED * 2);
+        show(2);
+        assert_eq!(reader.sequence(), 2);
+        assert!(!reader.look(), "the second picture is not in the file");
+        show(3);
+        assert!(reader.look());
+        let frame = reader.read().unwrap();
+        assert_eq!((frame.sequence, frame.pixels[0]), (3, 3));
+        assert!(!writer.rest() && !writer.pass(), "somebody looks");
+        assert_eq!(reader.read().map(|f| f.sequence), Some(3));
+        std::thread::sleep(WATCHED * 2);
+        assert!(writer.rest());
+        assert!(reader.read().is_none());
+        assert!(!reader.look());
+        show(4);
+        assert_eq!(reader.read().unwrap().pixels, solid(100, 100, 4));
+        assert_eq!(reader.sequence(), 4);
+    }
 
     fn solid(width: u32, height: u32, value: u8) -> Vec<u8> {
         vec![value; (width * height) as usize * PIXEL]

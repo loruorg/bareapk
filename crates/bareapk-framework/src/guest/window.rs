@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use bareapk_native::{Thread, user};
-use bareapk_os::Os;
 use bareapk_vm::Peer;
 use parking_lot::Mutex;
 
@@ -54,11 +53,6 @@ impl Window {
     /// Shows a picture of any size on the whole surface.
     pub fn present(&self, picture: Picture) {
         self.target.present_scaled(picture);
-    }
-
-    /// Waits until the screen can take the next picture.
-    pub fn wait_for_turn(&self, os: &Os) {
-        self.target.wait_for_turn(os);
     }
 }
 
@@ -148,6 +142,7 @@ fn set_geometry(g: &Guest, t: &mut Thread) -> Answer {
 
 fn lock(g: &Guest, t: &mut Thread) -> Answer {
     let Some(window) = g.windows.get(t.argument(0)) else { return Ok(INVALID) };
+    window.target.wait_for_buffer(t.os().monotonic_nanos());
     let (width, height) = window.size();
     let mut state = window.state.lock();
     if state.locked.is_some() || width <= 0 || height <= 0 {
@@ -185,8 +180,8 @@ fn unlock(g: &Guest, t: &mut Thread) -> Answer {
         state.posted = Some((width, height, state.format));
         to_picture(&state.pixels, width, height, state.format)
     };
+    window.target.queue_buffer(t.os().monotonic_nanos());
     window.present(picture);
-    window.wait_for_turn(t.os());
     Ok(0)
 }
 

@@ -96,7 +96,7 @@ fn copy_surface(env: &Env, surface: Ref, l: i32, t: i32, r: i32, b: i32, request
             let size = (part.width().max(0), part.height().max(0));
             let raw: i64 = env.call(request, "getDestinationBitmap", "(II)J", size)?;
             let to = Peer::<BitmapPeer>::from_raw(env, raw).and_then(|b| b.get());
-            let from = Bitmap::from_bytes(info, &picture.pixels);
+            let from = Bitmap::from_bytes(info, &picture.look());
             match (from, to) {
                 (Some(from), Some(to)) => {
                     env.blocking(|| copy_part(&from, &part.to_rect(), &to));

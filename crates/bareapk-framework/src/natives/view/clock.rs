@@ -77,7 +77,7 @@ impl Clock {
         });
         let own = clock.clone();
         // Without the thread no frame is drawn. A host that has no thread left cannot run an app at all.
-        let started = std::thread::Builder::new().name("vsync".into()).spawn(move || own.run());
+        let started = bareapk_mem::spawn("vsync", bareapk_mem::STACK, move || own.run());
         started.expect("the host refuses a thread for the clock of the screen");
         clock
     }

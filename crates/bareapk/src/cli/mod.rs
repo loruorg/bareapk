@@ -1,3 +1,4 @@
+mod memory;
 mod setup;
 
 use std::{
@@ -63,6 +64,8 @@ enum Command {
     },
     /// Open an app in a window.
     Run(Box<Run>),
+    /// Open an app without a window and show what its memory is used for.
+    Memory(memory::Arguments),
     /// Start the HTTP API and the MCP server on this computer.
     Serve {
         /// Port on 127.0.0.1.
@@ -188,6 +191,7 @@ pub fn run() -> Result<ExitCode> {
         }
         Command::Info { apk, json } => info(&apk, json),
         Command::Run(run) => open(&runtime, *run),
+        Command::Memory(arguments) => memory::run(&runtime, arguments),
         Command::Serve { port } => serve(runtime, port),
         Command::Mcp => {
             let failed = |error| Failure::new(FailureKind::Internal, format!("the client is gone: {error}"));
@@ -209,7 +213,6 @@ pub fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Session => {
-            bareapk_mem::prepare_process();
             session::serve(std::io::stdin(), std::io::stdout(), engine::start)?;
             Ok(ExitCode::SUCCESS)
         }

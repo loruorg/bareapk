@@ -35,16 +35,6 @@ trait Surface: Send {
     }
 }
 
-/// What a picture is for the window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    /// The first one, with which the window can appear.
-    First,
-    /// The first one after a rest.
-    Again,
-    Next,
-}
-
 /// The window as the drawing threads see it.
 pub struct Screen {
     state: Mutex<State>,
@@ -53,14 +43,13 @@ pub struct Screen {
 struct State {
     view: View,
     surface: Option<Box<dyn Surface>>,
-    /// The number of pictures.
-    shown: u64,
-    rests: bool,
+    /// The window has a picture.
+    shown: bool,
 }
 
 impl Screen {
     pub fn new(view: View) -> Self {
-        Self { state: Mutex::new(State { view, surface: None, shown: 0, rests: true }) }
+        Self { state: Mutex::new(State { view, surface: None, shown: false }) }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -85,16 +74,14 @@ impl Screen {
 
     /// Gives up memory that a window without changes does not need.
     pub fn rest(&self) {
-        let mut state = self.state();
-        state.rests = true;
-        if let Some(surface) = &mut state.surface {
+        if let Some(surface) = &mut self.state().surface {
             surface.rest();
         }
     }
 
-    /// How many pictures the window has shown. It says whether something changes.
-    pub fn count(&self) -> u64 {
-        self.state().shown
+    /// Whether there is no window that shows pictures.
+    pub fn is_closed(&self) -> bool {
+        self.state().surface.is_none()
     }
 
     /// The window goes away.
@@ -107,29 +94,23 @@ impl Screen {
         let mut state = self.state();
         change(&mut state.view);
         let view = state.view;
-        let shown = state.shown > 0;
+        let shown = state.shown;
         state.surface.as_mut().is_some_and(|s| s.moved(view.place(), view.window, view.scale)) && shown
     }
 
-    /// Shows a picture. None when there is no window that can show it.
-    pub fn show(&self, frame: &FrameView<'_>) -> Result<Option<Step>, String> {
+    /// Shows a picture. True for the first one of the window.
+    pub fn show(&self, frame: &FrameView<'_>) -> Result<bool, String> {
         if !frame.is_complete() {
             return Err("the picture has fewer bytes than its size says".into());
         }
         let mut state = self.state();
         state.view.screen = (frame.width, frame.height);
         let view = state.view;
-        let Some(surface) = &mut state.surface else { return Ok(None) };
+        let Some(surface) = &mut state.surface else { return Ok(false) };
         if view.window.0 == 0 || view.window.1 == 0 {
-            return Ok(None);
+            return Ok(false);
         }
         surface.show(frame, view.place(), view.window)?;
-        state.shown += 1;
-        let rested = std::mem::take(&mut state.rests);
-        Ok(Some(match state.shown {
-            1 => Step::First,
-            _ if rested => Step::Again,
-            _ => Step::Next,
-        }))
+        Ok(!std::mem::replace(&mut state.shown, true))
     }
 }

@@ -60,7 +60,9 @@ fn clone(t: &mut Thread, a: Args) -> Result<Answer> {
         _ => {
             let name = format!("guest {tid}");
             let start = std::thread::Builder::new().name(name).stack_size(HOST_STACK);
-            start.spawn(move || run_to_end(child)).map_err(|_| Errno::EAGAIN)?;
+            start
+                .spawn(move || bareapk_mem::with_named_stack(|| run_to_end(child)))
+                .map_err(|_| Errno::EAGAIN)?;
         }
     }
     Ok(tid.into())

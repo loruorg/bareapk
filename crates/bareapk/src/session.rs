@@ -52,8 +52,16 @@ impl<W: Write + Send> EngineHost for ToController<W> {
     fn present(&self, frame: FrameView<'_>) {
         if let Some(frames) = &self.frames {
             // A picture that is larger than the file stays invisible to the controller. Screenshots still work.
-            let _ = frames.write(frame);
+            let _ = frames.show(frame);
         }
+    }
+
+    fn pass(&self) -> bool {
+        self.frames.as_ref().is_none_or(FrameBuffer::pass)
+    }
+
+    fn rest(&self) -> bool {
+        self.frames.as_ref().is_none_or(FrameBuffer::rest)
     }
 }
 
@@ -205,6 +213,10 @@ impl<F: Fn(Event) + Send + Sync> EngineHost for Here<F> {
 
     // The window has the pictures, and without a window nobody wants them.
     fn present(&self, _: FrameView<'_>) {}
+
+    fn pass(&self) -> bool {
+        true
+    }
 }
 
 /// Runs an app in this process, without a controller, until it ends. The function gets each event.
