@@ -2,7 +2,12 @@ package com.bareapk.parts;
 
 import android.app.Activity;
 import android.app.AlarmManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -13,11 +18,16 @@ import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
+import android.media.AudioManager;
+import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 
 /** Uses one part of the system after the other, and says what happened. */
@@ -147,7 +157,71 @@ public final class Steps extends Activity {
         Say.it("file " + new java.io.File(getDataDir(), "shared_prefs/numbers.xml").exists());
         Say.it("permission " + (checkSelfPermission("android.permission.INTERNET")
                 == PackageManager.PERMISSION_GRANTED));
-        finish();
+        shared();
+    }
+
+    private void shared() {
+        java.io.File folder = getExternalFilesDir("notes");
+        Say.it("shared " + folder + " " + folder.isDirectory() + " " + Environment.getExternalStorageState());
+        Uri list = Uri.parse("content://com.bareapk.parts/list");
+        ContentObserver observer = new ContentObserver(handler) {
+            @Override
+            public void onChange(boolean own, Uri uri) {
+                Say.it("changed " + uri);
+            }
+        };
+        getContentResolver().registerContentObserver(list, true, observer);
+        getContentResolver().notifyChange(Uri.withAppendedPath(list, "5"), null);
+        getContentResolver().notifyChange(Uri.parse("content://com.bareapk.parts/other"), null);
+        getContentResolver().unregisterContentObserver(observer);
+        getContentResolver().notifyChange(list, null);
+        AudioManager audio = getSystemService(AudioManager.class);
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 99, 0);
+        Say.it("volume " + audio.getStreamVolume(AudioManager.STREAM_MUSIC) + " of "
+                + audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        AudioManager.OnAudioFocusChangeListener first = change -> Say.it("focus of first " + change);
+        AudioManager.OnAudioFocusChangeListener second = change -> Say.it("focus of second " + change);
+        audio.requestAudioFocus(first, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+        audio.requestAudioFocus(second, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
+        audio.abandonAudioFocus(second);
+        handler.post(this::notifications);
+    }
+
+    private void notifications() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        NotificationChannel channel =
+                new NotificationChannel("news", "News", NotificationManager.IMPORTANCE_LOW);
+        manager.createNotificationChannel(channel);
+        channel.setName("Other news");
+        channel.setImportance(NotificationManager.IMPORTANCE_HIGH);
+        manager.createNotificationChannel(channel);
+        NotificationChannel known = manager.getNotificationChannel("news");
+        Say.it("channel " + known.getName() + " " + known.getImportance() + " "
+                + manager.getNotificationChannels().size());
+        Notification notification = new Notification.Builder(this, "news")
+                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Title").setContentText("Text")
+                .build();
+        manager.notify(1, notification);
+        manager.notify("tag", 1, notification);
+        manager.notify(1, notification);
+        Say.it("notifications " + manager.getActiveNotifications().length + " " + manager.areNotificationsEnabled());
+        manager.cancel(1);
+        Say.it("notifications " + manager.getActiveNotifications()[0].getTag());
+        manager.cancelAll();
+        jobs();
+    }
+
+    private void jobs() {
+        JobScheduler scheduler = getSystemService(JobScheduler.class);
+        PersistableBundle extras = new PersistableBundle();
+        extras.putString("text", "hello");
+        Work.whenDone = () -> handler.post(() -> {
+            Say.it("jobs left " + scheduler.getAllPendingJobs().size());
+            finish();
+        });
+        JobInfo job = new JobInfo.Builder(4, new ComponentName(this, Work.class))
+                .setExtras(extras).setMinimumLatency(20).build();
+        Say.it("scheduled " + scheduler.schedule(job) + " " + scheduler.getAllPendingJobs().size());
     }
 
     @Override

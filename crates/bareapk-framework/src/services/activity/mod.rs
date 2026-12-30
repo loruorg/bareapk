@@ -10,7 +10,7 @@ pub(crate) mod tasks;
 use std::sync::Arc;
 
 use bareapk_control::{Event, ExitReason};
-use bareapk_vm::{Env, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Ref, Thrown, Vm};
 
 use super::Context;
 use super::package::{info, providers_of};
@@ -280,7 +280,8 @@ impl ActivityManager {
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = ActivityManager;
     let value = M { session: context.session.clone(), stack: stack(env) };
-    Service::new(context.class, "android/os/Binder", &[context.interface], value)
+    context
+        .service(value)
         .method("attachApplication", M::attach)
         .method("finishAttachApplication", M::finish_attach)
         .method("getContentProvider", M::content_provider)
@@ -316,7 +317,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("bindServiceInstance", M::bind_service)
         .method("bindService", M::bind_service)
-        .method("unbindService", |_: &M, env: &Env, connection: Ref| services(env).unbind(env, connection))
+        .method("unbindService", |_: &M, env: &Env, connection: Ref| {
+            services(env).unbind(env, connection, None)
+        })
         .method("updateServiceGroup", |_: &M, _: &Env| {})
         .method("publishService", |_: &M, env: &Env, token: Ref, intent: Ref, binder: Ref| {
             services(env).publish(env, token, intent, binder)

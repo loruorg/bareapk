@@ -464,10 +464,14 @@ impl Socket for InetSocket {
         }
         if self.tcp {
             let Some(h) = self.host() else {
-                return match self.outside.lock().link {
-                    Link::Working => Err(Errno::EAGAIN),
-                    _ if !self.end.is_connected() => Err(Errno::EPIPE),
-                    _ => self.end.send(os, Outgoing { to: None, ..m }, wait),
+                // The lock ends here: the send can wait for room, and other threads read from the socket meanwhile.
+                let is_working = matches!(self.outside.lock().link, Link::Working);
+                return if is_working {
+                    Err(Errno::EAGAIN)
+                } else if !self.end.is_connected() {
+                    Err(Errno::EPIPE)
+                } else {
+                    self.end.send(os, Outgoing { to: None, ..m }, wait)
                 };
             };
             let mut sent = 0;

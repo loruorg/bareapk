@@ -1,7 +1,7 @@
 //! Short ways to make and read common Java objects.
 
 use bareapk_os::Errno;
-use bareapk_vm::{Env, JavaType, Ref, Thrown};
+use bareapk_vm::{Env, JavaType, Method, Ref, Thrown, Value};
 
 /// `android.system.ErrnoException`, which names a system call and its error.
 pub(crate) fn errno_exception(env: &Env, call: &str, error: Errno) -> Thrown {
@@ -78,6 +78,39 @@ pub(crate) fn slice(env: &Env, list: Ref) -> Result<Ref, Thrown> {
 pub(crate) fn empty_slice(env: &Env) -> Result<Ref, Thrown> {
     let list = env.new_object("java/util/ArrayList", "()V", ())?;
     slice(env, list)
+}
+
+/// A copy of a `Parcelable`. On a phone every object that goes to a service and back is one, so the app can change its own.
+pub(crate) fn copy(env: &Env, object: Ref) -> Result<Ref, Thrown> {
+    if object.is_null() {
+        return Ok(Ref::NULL);
+    }
+    let parcel: Ref = env.call_static("android/os/Parcel", "obtain", "()Landroid/os/Parcel;", ())?;
+    env.call::<()>(parcel, "writeParcelable", "(Landroid/os/Parcelable;I)V", (object, 0))?;
+    env.call::<()>(parcel, "setDataPosition", "(I)V", (0,))?;
+    let text = "(Ljava/lang/ClassLoader;)Landroid/os/Parcelable;";
+    let loader: Ref =
+        env.call(env.class_of(object).object(), "getClassLoader", "()Ljava/lang/ClassLoader;", ())?;
+    let copy = env.call(parcel, "readParcelable", text, (loader,))?;
+    env.call::<()>(parcel, "recycle", "()V", ())?;
+    Ok(copy)
+}
+
+/// What a method answers that has nothing to tell: an empty list, map or array of its type, else zero or null.
+pub(crate) fn empty(env: &Env, method: &Method) -> Result<Value, Thrown> {
+    let descriptor = method.descriptor();
+    let result = descriptor.rsplit(')').next().unwrap_or_default();
+    let collections = |name: &str| env.call_static("java/util/Collections", name, &format!("(){result}"), ());
+    let object = match result {
+        "Ljava/util/List;" => collections("emptyList")?,
+        "Ljava/util/Map;" => collections("emptyMap")?,
+        "Landroid/content/pm/ParceledListSlice;" => empty_slice(env)?,
+        _ => match result.strip_prefix('[').and_then(|r| r.strip_prefix('L')?.strip_suffix(';')) {
+            Some(class) => env.new_object_array(env.find_class(class)?, 0)?,
+            None => return Ok(Value::zero(method.shorty()[0])),
+        },
+    };
+    Ok(Value::Ref(object))
 }
 
 /// Runs `each` for the elements of a `java.util.List`. Null counts as an empty list.

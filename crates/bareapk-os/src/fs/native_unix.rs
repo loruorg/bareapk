@@ -175,7 +175,7 @@ pub fn true_name(_path: &Path) -> Result<Option<String>> {
 
 pub fn set_times(path: &Path, atime: Option<Time>, mtime: Option<Time>) -> Result<()> {
     let one = |t: Option<Time>| match t {
-        Some(t) => libc::timespec { tv_sec: t.sec as libc::time_t, tv_nsec: t.nsec as _ },
+        Some(t) => libc::timespec { tv_sec: t.sec as _, tv_nsec: t.nsec as _ },
         None => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT as _ },
     };
     let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| Errno::EINVAL)?;

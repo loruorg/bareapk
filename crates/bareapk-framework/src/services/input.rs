@@ -1,6 +1,6 @@
 //! `IInputManager`: the touch screen and the virtual keyboard.
 
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use crate::natives::view::keys;
@@ -55,7 +55,8 @@ fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, 
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let session = context.session.clone();
-    Service::new(context.class, "android/os/Binder", &[context.interface], ())
+    context
+        .service(())
         .method("getInputDeviceIds", |_: &(), env: &Env| env.new_array_from(&[KEYBOARD, TOUCH_SCREEN]))
         .method("getInputDevice", move |_: &(), env: &Env, id: i32| device(env, &session, id))
         .method("isInputDeviceEnabled", |_: &(), _: &Env, _id: i32| true)

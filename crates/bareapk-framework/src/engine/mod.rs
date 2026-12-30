@@ -19,7 +19,7 @@ use crate::launch::{self, Started};
 use crate::natives::os::looper;
 use crate::screen;
 use crate::services::activity::{self, broadcasts};
-use crate::services::clipboard;
+use crate::services::{clipboard, notification};
 use crate::session::Session;
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
@@ -143,6 +143,12 @@ impl Engine for Runtime {
                 }
                 Reply::Done
             }
+            Request::Notifications => Reply::Notifications {
+                items: match notification::of(&self.vm) {
+                    Some(all) => self.on_main(move |env| all.infos(env))?,
+                    None => Vec::new(),
+                },
+            },
             Request::Send(intent) => {
                 self.send(intent)?;
                 Reply::Done

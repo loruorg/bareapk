@@ -1,8 +1,17 @@
 //! Guest processors for arm64 programs.
 
+#[cfg(target_arch = "aarch64")]
+mod arm;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub mod code;
 pub mod cpu;
 pub mod decode;
 mod decode_vector;
+pub mod engine;
 pub mod inst;
 pub mod interp;
 pub mod ops;
+pub mod region;
+pub mod uses;
+#[cfg(target_arch = "x86_64")]
+mod x64;

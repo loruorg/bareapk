@@ -450,7 +450,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = Manager;
     let value = M { windows: windows(env), session: Mutex::default() };
     let density = |m: &M, _: &Env| m.state().display.density as i32;
-    Service::new(context.class, "android/os/Binder", &[context.interface], value)
+    context
+        .service(value)
         .method("openSession", M::open)
         .method("getInitialDisplaySize", M::size)
         .method("getBaseDisplaySize", M::size)

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use super::package::info;
@@ -36,23 +36,19 @@ impl Permissions {
 pub(super) fn permission_manager(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type P = Permissions;
     let list = |_: &P, env: &Env| env.new_object("java/util/ArrayList", "()V", ());
-    Service::new(
-        context.class,
-        "android/os/Binder",
-        &[context.interface],
-        Permissions(context.session.clone()),
-    )
-    .method("getPermissionInfo", P::info)
-    .method("grantRuntimePermission", P::grant)
-    .method("revokeRuntimePermission", P::revoke)
-    .method("getSplitPermissions", list)
-    .method("getAllPermissionGroups", |_: &P, env: &Env| java::empty_slice(env))
-    .method("queryPermissionsByGroup", |_: &P, env: &Env| java::empty_slice(env))
-    .method("shouldShowRequestPermissionRationale", |_: &P, _: &Env| false)
-    .method("isAutoRevokeExempted", |_: &P, _: &Env| true)
-    .method("isRegisteredAttributionSource", |_: &P, _: &Env| true)
-    .method("registerAttributionSource", |_: &P, _: &Env| {})
-    .build(env)
+    context
+        .service(Permissions(context.session.clone()))
+        .method("getPermissionInfo", P::info)
+        .method("grantRuntimePermission", P::grant)
+        .method("revokeRuntimePermission", P::revoke)
+        .method("getSplitPermissions", list)
+        .method("getAllPermissionGroups", |_: &P, env: &Env| java::empty_slice(env))
+        .method("queryPermissionsByGroup", |_: &P, env: &Env| java::empty_slice(env))
+        .method("shouldShowRequestPermissionRationale", |_: &P, _: &Env| false)
+        .method("isAutoRevokeExempted", |_: &P, _: &Env| true)
+        .method("isRegisteredAttributionSource", |_: &P, _: &Env| true)
+        .method("registerAttributionSource", |_: &P, _: &Env| {})
+        .build(env)
 }
 
 /// Checks that come through `PermissionChecker`.
@@ -61,7 +57,8 @@ pub(super) fn permission_checker(env: &Env, context: &Context) -> Result<Ref, Th
     let check = move |_: &(), _: &Env, name: Option<String>| {
         if name.is_some_and(|n| session.app.has_permission(&n)) { GRANTED } else { DENIED }
     };
-    Service::new(context.class, "android/os/Binder", &[context.interface], ())
+    context
+        .service(())
         .method("checkPermission", check)
         .method("finishDataDelivery", |_: &(), _: &Env| {})
         .method("checkOp", |_: &(), _: &Env| GRANTED)
@@ -79,7 +76,8 @@ pub(super) fn app_ops(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let start = |_: &(), env: &Env, _token: Ref, op: i32, _uid: i32, package: Ref| noted(env, op, package);
     let proxy = |_: &(), env: &Env, op: i32| noted(env, op, Ref::NULL);
     let start_proxy = |_: &(), env: &Env, _token: Ref, op: i32| noted(env, op, Ref::NULL);
-    Service::new(context.class, "android/os/Binder", &[context.interface], ())
+    context
+        .service(())
         .method("checkOperation", |_: &(), _: &Env| ALLOWED)
         .method("checkOperationRaw", |_: &(), _: &Env| ALLOWED)
         .method("checkAudioOperation", |_: &(), _: &Env| ALLOWED)
@@ -104,7 +102,8 @@ pub(super) fn app_ops(env: &Env, context: &Context) -> Result<Ref, Thrown> {
 pub(super) fn platform_compat(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let off: HashSet<i64> = super::activity::disabled_changes(context.session).into_iter().collect();
     let is_on = |off: &HashSet<i64>, _: &Env, change: i64| !off.contains(&change);
-    Service::new(context.class, "android/os/Binder", &[context.interface], off)
+    context
+        .service(off)
         .method("isChangeEnabled", is_on)
         .method("isChangeEnabledByPackageName", is_on)
         .method("isChangeEnabledByUid", is_on)

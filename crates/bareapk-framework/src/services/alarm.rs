@@ -15,8 +15,12 @@ use crate::session::Session;
 /// `AlarmManager.RTC_WAKEUP` and `RTC`: the time of the wall. The other types count from the start of the device.
 const WALL: [i32; 2] = [0, 1];
 
+type Call = Arc<dyn Fn(&Env) -> Result<(), Thrown> + Send + Sync>;
+
 #[derive(Clone)]
 enum Work {
+    /// Something that another service does later.
+    Call(Call),
     /// `PendingIntent`.
     Send(Arc<Global>),
     /// `IAlarmListener`.
@@ -67,6 +71,28 @@ fn done(env: &Env) -> Result<Ref, Thrown> {
         .build(env)?;
     *slot.0.lock() = Some(Arc::new(env.global(object)));
     Ok(object)
+}
+
+/// Runs something on the main thread after some time.
+pub(crate) fn after(
+    env: &Env,
+    millis: i64,
+    call: impl Fn(&Env) -> Result<(), Thrown> + Send + Sync + 'static,
+) {
+    let time = Alarms::now(env.vm(), false) + millis;
+    alarms(env).add(false, time, 0, Work::Call(Arc::new(call)));
+}
+
+fn alarms(env: &Env) -> Arc<Alarms> {
+    let make = || {
+        Arc::new(Alarms {
+            session: crate::session::session(env),
+            vm: Arc::downgrade(env.vm()),
+            list: Mutex::default(),
+            changed: Condvar::new(),
+        })
+    };
+    env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 
 /// The longest sleep. The clock of the wall can be set in the meantime.
@@ -126,6 +152,7 @@ impl Alarms {
 impl Work {
     fn run(&self, env: &Env) -> Result<(), Thrown> {
         match self {
+            Work::Call(call) => call(env),
             Work::Send(intent) => {
                 let target: Ref =
                     env.call(intent.get(env), "getTarget", "()Landroid/content/IIntentSender;", ())?;
@@ -145,7 +172,7 @@ impl Work {
                 env.call(own.get(env), "equals", "(Ljava/lang/Object;)Z", (intent,))
             }
             Work::Listener(own) => Ok(own.get(env) == listener),
-            Work::Send(_) => Ok(false),
+            Work::Send(_) | Work::Call(_) => Ok(false),
         }
     }
 }
@@ -187,19 +214,13 @@ fn set(
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let make = || {
-        Arc::new(Alarms {
-            session: context.session.clone(),
-            vm: Arc::downgrade(env.vm()),
-            list: Mutex::default(),
-            changed: Condvar::new(),
-        })
-    };
-    let alarms = env.vm().extension::<Slot>().0.get_or_init(make).clone();
-    Service::new(context.class, "android/os/Binder", &[context.interface], alarms)
+    context
+        .service(alarms(env))
         .method("set", set)
         .method("remove", remove)
-        .method("removeAll", |alarms: &A, _: &Env| alarms.list.lock().alarms.clear())
+        .method("removeAll", |alarms: &A, _: &Env| {
+            alarms.list.lock().alarms.retain(|a| matches!(a.work, Work::Call(_)));
+        })
         .method("canScheduleExactAlarms", |_: &A, _: &Env| true)
         .method("hasScheduleExactAlarm", |_: &A, _: &Env| true)
         .method("getNextWakeFromIdleTime", |_: &A, _: &Env| i64::MAX)

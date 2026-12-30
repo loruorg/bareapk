@@ -6,6 +6,8 @@
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application android:label="Parts" android:theme="@style/Bare" android:icon="@android:drawable/sym_def_app_icon">
         <activity android:name=".Steps" android:exported="true">
             <intent-filter>
@@ -16,6 +18,7 @@
         <activity android:name=".Answer" />
         <activity android:name=".Single" android:launchMode="singleTop" />
         <service android:name=".Counter" />
+        <service android:name=".Work" android:permission="android.permission.BIND_JOB_SERVICE" />
         <receiver android:name=".Declared" android:exported="false">
             <intent-filter android:priority="5">
                 <action android:name="com.bareapk.parts.PING" />
