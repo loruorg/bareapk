@@ -56,7 +56,8 @@ fn load(env: &Env, app: &InstalledApp) -> Result<(), Thrown> {
     let has = |name: &str| env.class_of(loaded).declared_methods().iter().any(|m| m.name() == name);
     let make = if has("makeApplicationInner") { "makeApplicationInner" } else { "makeApplication" };
     let types = "(ZLandroid/app/Instrumentation;)Landroid/app/Application;";
-    let application: Ref = env.call(loaded, make, types, (false, Ref::NULL))?;
+    let application: Ref =
+        with_own_network_rules(env, || env.call(loaded, make, types, (false, Ref::NULL)))??;
     let process = &app.manifest.application.process;
     let providers = providers_of(env, app, Some(process), info::get::META_DATA | info::get::URI_PATTERNS)?;
     let types = "(Landroid/content/Context;Ljava/util/List;)V";
@@ -64,4 +65,20 @@ fn load(env: &Env, app: &InstalledApp) -> Result<(), Thrown> {
     let instrumentation: Ref = env.field(thread, "mInstrumentation")?;
     let types = "(Landroid/app/Application;)V";
     env.call(instrumentation, "callApplicationOnCreate", types, (application,))
+}
+
+/// Runs `make`, which reads the rules that a package has for its connections. A device gives them to the process of the package.
+/// Here the process keeps those of its first package, and the platform finds no conflict between the two.
+fn with_own_network_rules<R>(env: &Env, make: impl FnOnce() -> R) -> Result<R, Thrown> {
+    const CLASS: &str = "android/security/net/config/ApplicationConfig";
+    let set = |rules: Ref| {
+        let types = "(Landroid/security/net/config/ApplicationConfig;)V";
+        env.call_static::<()>(CLASS, "setDefaultInstance", types, (rules,))
+    };
+    let types = "()Landroid/security/net/config/ApplicationConfig;";
+    let first: Ref = env.call_static(CLASS, "getDefaultInstance", types, ())?;
+    set(Ref::NULL)?;
+    let made = make();
+    set(first)?;
+    Ok(made)
 }

@@ -18,6 +18,7 @@ use super::package::{info, providers_of};
 use super::provider;
 use crate::instrument;
 use crate::java;
+use crate::natives::os::debug;
 use crate::natives::text;
 use crate::session::Session;
 use crate::timeline::Part;
@@ -297,6 +298,19 @@ impl ActivityManager {
         env.set_field(out, "lowMemory", false)
     }
 
+    /// The memory of each process in a list. That of others stays 0, as for every app on a phone.
+    fn process_memory(&self, env: &Env, pids: Ref) -> Result<Ref, Thrown> {
+        const INFO: &str = "android/os/Debug$MemoryInfo";
+        let pids = env.read_array::<i32>(pids)?;
+        let out = env.new_object_array(env.find_class(INFO)?, pids.len())?;
+        for (at, pid) in pids.into_iter().enumerate() {
+            let info = env.new_object(INFO, "()V", ())?;
+            debug::memory_info_of(env, pid, info)?;
+            env.elements::<Ref>(out)?.set(at, info);
+        }
+        Ok(out)
+    }
+
     fn user(&self, env: &Env) -> Result<Ref, Thrown> {
         super::user::info(env)
     }
@@ -335,6 +349,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getMyMemoryState", M::memory_state)
         .method("getRunningAppProcesses", M::processes)
         .method("getMemoryInfo", M::memory_info)
+        .method("getProcessMemoryInfo", M::process_memory)
+        // The app is in front, and no other one runs.
+        .method("killBackgroundProcesses", |_: &M, _: &Env| {})
         .method("getConfiguration", M::configuration)
         .method("getCurrentUser", M::user)
         .method("getCurrentUserId", |_: &M, _: &Env| 0)

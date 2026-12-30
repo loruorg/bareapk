@@ -787,6 +787,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isInTouchMode", |m: &M, _: &Env| m.windows.is_touched())
         .method("setInTouchMode", |m: &M, _: &Env, on: bool| m.windows.set_touched(on))
         .method("setInTouchModeOnAllDisplays", |m: &M, _: &Env, on: bool| m.windows.set_touched(on))
+        // Windows do not move in, and input knows each change of their list at once.
+        .method("syncInputTransactions", |_: &M, _: &Env| {})
         .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
         .method("getImeDisplayId", |_: &M, _: &Env| 0)
         // The screen has no blur behind windows.

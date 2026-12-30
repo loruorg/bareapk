@@ -2,7 +2,7 @@
 
 pub(crate) mod binder;
 mod clock;
-mod debug;
+pub(crate) mod debug;
 mod hooks;
 pub(crate) mod looper;
 mod memory;
