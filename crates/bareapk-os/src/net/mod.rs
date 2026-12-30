@@ -12,6 +12,7 @@ mod netlink;
 mod options;
 mod policy;
 mod system;
+mod text;
 mod traffic;
 
 use std::sync::Arc;
@@ -29,6 +30,7 @@ pub use address::{SockAddr, UnixAddr};
 pub use door::{OpenPort, OpenPorts, PortSink};
 pub use interfaces::Interface;
 pub use policy::{Lookup, NetworkPolicy, Proxy, ProxyKind, name_of};
+pub use text::{read_ip, write_ip};
 pub use system::{LogLine, LogSink};
 pub use traffic::Traffic;
 

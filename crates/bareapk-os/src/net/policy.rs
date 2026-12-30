@@ -133,14 +133,17 @@ impl Os {
             let all: Vec<IpAddr> = all.into_iter().filter(wanted).collect();
             if all.is_empty() { Err(Lookup::NoData) } else { Ok(all) }
         };
-        if let Ok(ip) = name.parse::<IpAddr>() {
+        if let Some(ip) = super::text::read_ip(name) {
             return some(vec![ip]);
         }
         let name = name.trim_end_matches('.').to_ascii_lowercase();
         if name.is_empty() || name.len() > 253 || name.contains(|c: char| c.is_whitespace() || c == '\0') {
             return Err(Lookup::NoName);
         }
-        if name == "localhost" || name.ends_with(".localhost") {
+        if name == "localhost" {
+            return some(vec![Ipv4Addr::LOCALHOST.into()]);
+        }
+        if name.ends_with(".localhost") {
             return some(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]);
         }
         if name == LOOPBACK_6 {

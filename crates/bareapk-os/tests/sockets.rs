@@ -264,7 +264,7 @@ fn tcp_through_the_host() {
     let c = s.socket(AF_INET6, SOCK_STREAM, 0).unwrap();
     assert_eq!(s.connect(c, &SockAddr::Inet(at)), Err(Errno::ENETUNREACH));
     assert_eq!(s.resolve("example.org", AF_UNSPEC), Err(Lookup::NoData));
-    assert_eq!(s.resolve("localhost", AF_INET).unwrap(), [Ipv4Addr::LOCALHOST]);
+    assert_eq!(s.resolve("localhost", AF_UNSPEC).unwrap(), [Ipv4Addr::LOCALHOST]);
     assert_eq!(s.resolve("ip6-localhost", AF_UNSPEC).unwrap(), [Ipv6Addr::LOCALHOST]);
     assert_eq!(name_of(Ipv4Addr::LOCALHOST.into()), Some("localhost"));
     assert_eq!(name_of(Ipv6Addr::LOCALHOST.into()), Some("ip6-localhost"));
