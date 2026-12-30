@@ -12,6 +12,7 @@ use naga::{
 
 use super::stages::{Own, Staged};
 use super::{Lowered, Options, texture_binding};
+use crate::glsl::Code;
 use crate::glsl::builtin::Function as Builtin;
 use crate::glsl::link::{Linked, Place};
 use crate::glsl::tree::{ExprKind, FunctionId, Shader, Storage, VariableId};
@@ -20,6 +21,7 @@ use crate::glsl::types::{Dim, Scalar, Shape, Type};
 pub(super) struct Builder<'a> {
     pub linked: &'a Linked,
     pub shader: &'a Shader,
+    pub code: &'a Code,
     pub options: &'a Options,
     pub module: Module,
     layouter: Layouter,
@@ -80,9 +82,9 @@ pub(super) fn has_numbers(ty: &Type) -> bool {
 }
 
 impl<'a> Builder<'a> {
-    pub fn new(linked: &'a Linked, shader: &'a Shader, options: &'a Options) -> Self {
+    pub fn new(linked: &'a Linked, shader: &'a Shader, code: &'a Code, options: &'a Options) -> Self {
         let mut atomics = HashSet::new();
-        for f in shader.functions.iter().filter(|f| f.used) {
+        for f in code.functions.iter().filter(|f| f.used) {
             for s in f.body.iter().flatten() {
                 s.visit(&mut |e| {
                     if let ExprKind::Builtin(Builtin::Atomic(_), args) = &e.kind {
@@ -94,6 +96,7 @@ impl<'a> Builder<'a> {
         Self {
             linked,
             shader,
+            code,
             options,
             module: Module::default(),
             layouter: Layouter::default(),

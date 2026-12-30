@@ -102,6 +102,11 @@ impl Linked {
         self.places.get(&(stage, id))
     }
 
+    /// Frees what only the making of a program needs. It comes back by itself.
+    pub fn forget_code(&self) {
+        self.shaders.iter().for_each(|s| s.code.forget());
+    }
+
     /// The last stage that makes vertices.
     pub fn last_vertex_stage(&self) -> Option<Stage> {
         self.shaders.iter().map(|s| s.stage).filter(|s| *s < Stage::Fragment).max()

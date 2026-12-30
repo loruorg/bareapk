@@ -1,9 +1,11 @@
 //! The picture of a layer. One thread draws into it, others read it, and it is packed while nothing changes.
 
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use bareapk_gfx::geom::IRect;
+use bareapk_gfx::raster::rows::{Cover, cover};
 use bareapk_gl::show;
 use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -17,6 +19,14 @@ pub(crate) struct Sheet {
     again: Mutex<Option<Again>>,
     /// Changes when somebody has drawn.
     version: AtomicU64,
+    covers: Mutex<Covers>,
+}
+
+/// What each row shows, for a screen that puts several pictures together.
+struct Covers {
+    rows: Arc<Vec<Cover>>,
+    /// Rows that somebody has drawn since then.
+    stale: Range<usize>,
 }
 
 pub(crate) type Again = Box<dyn Fn(&mut [u8]) + Send>;
@@ -61,8 +71,9 @@ impl Deref for Look<'_> {
 impl From<Picture> for Sheet {
     fn from(picture: Picture) -> Self {
         let Picture { width, height, pixels } = picture;
+        let covers = Mutex::new(Covers { rows: Arc::default(), stale: 0..height as usize });
         let pixels = RwLock::new(Pixels::Plain(pixels));
-        Sheet { width, height, pixels, again: Mutex::default(), version: AtomicU64::new(0) }
+        Sheet { width, height, pixels, again: Mutex::default(), version: AtomicU64::new(0), covers }
     }
 }
 
@@ -108,7 +119,8 @@ impl Sheet {
     }
 
     pub fn look(&self) -> Look<'_> {
-        let guard = self.pixels.read();
+        // One thread can look at several pictures, and two of them can be the same.
+        let guard = self.pixels.read_recursive();
         match &*guard {
             Pixels::Plain(_) => Look::Shared(guard),
             Pixels::Packed(packed) if !packed.looked.swap(true, Ordering::Relaxed) => {
@@ -140,11 +152,41 @@ impl Sheet {
         guard
     }
 
-    /// Lets `f` change the pixels. Nobody sees them before it is done.
-    pub fn draw(&self, f: impl FnOnce(&mut [u8])) {
+    /// What each row shows.
+    pub fn covers(&self, look: &Look<'_>) -> Arc<Vec<Cover>> {
+        let mut covers = self.covers.lock();
+        let stale = covers.stale.clone();
+        // A copy does not keep others from drawing, so these rows can be newer than it.
+        if matches!(look, Look::Shared(_)) {
+            covers.stale = 0..0;
+        }
+        let width = self.width as usize;
+        if !stale.is_empty() && width > 0 {
+            let rows = Arc::make_mut(&mut covers.rows);
+            rows.resize(self.height as usize, Cover::default());
+            let pixels = look.as_chunks::<4>().0.chunks_exact(width);
+            let changed = pixels.zip(rows).skip(stale.start).take(stale.len());
+            changed.for_each(|(pixels, row)| *row = cover(pixels));
+        }
+        covers.rows.clone()
+    }
+
+    fn note_drawn(&self, rows: Range<usize>) {
+        let mut covers = self.covers.lock();
+        if covers.stale.is_empty() {
+            covers.stale = rows;
+        } else if !rows.is_empty() {
+            covers.stale = covers.stale.start.min(rows.start)..covers.stale.end.max(rows.end);
+        }
+    }
+
+    /// Lets `f` change the pixels of an area. Nobody sees them before it is done.
+    pub fn draw(&self, area: IRect, f: impl FnOnce(&mut [u8])) {
         if let Pixels::Plain(pixels) = &mut *self.open() {
             f(pixels);
             self.version.fetch_add(1, Ordering::Release);
+            let row = |y: i32| y.clamp(0, self.height as i32) as usize;
+            self.note_drawn(if area.is_empty() { 0..0 } else { row(area.top)..row(area.bottom) });
         }
     }
 
@@ -157,6 +199,7 @@ impl Sheet {
         if let Pixels::Plain(pixels) = &mut *guard {
             f(pixels);
             self.version.fetch_add(1, Ordering::Release);
+            self.note_drawn(0..self.height as usize);
         }
     }
 
@@ -203,7 +246,8 @@ mod tests {
     #[test]
     fn a_packed_sheet_looks_the_same() {
         let sheet = Sheet::new(200, 100);
-        sheet.draw(|p| p[4000..9000].fill(200));
+        let all = IRect::new(0, 0, 200, 100);
+        sheet.draw(all, |p| p[4000..9000].fill(200));
         let before = sheet.look().to_vec();
         sheet.pack();
         assert!(matches!(&*sheet.pixels.read(), Pixels::Packed(p) if p.bytes.len() < 1000));
@@ -212,9 +256,26 @@ mod tests {
         assert!(sheet.look()[..] == before[..]);
         assert!(matches!(&*sheet.pixels.read(), Pixels::Plain(_)), "who looks again comes more often");
         sheet.pack();
-        sheet.draw(|p| p[0] = 1);
+        sheet.draw(all, |p| p[0] = 1);
         let after = sheet.look();
         assert_eq!((after[0], &after[1..]), (1, &before[1..]));
+    }
+
+    #[test]
+    fn rows_are_looked_at_again_after_drawing() {
+        let sheet = Sheet::new(10, 4);
+        let covers = |sheet: &Sheet| {
+            let look = sheet.look();
+            sheet.covers(&look).iter().map(|c| (c.from, c.to, c.opaque)).collect::<Vec<_>>()
+        };
+        let empty = (0, 0, false);
+        assert_eq!(covers(&sheet), [empty; 4]);
+        sheet.draw(IRect::new(3, 1, 5, 2), |p| p[(10 + 3) * 4..(10 + 5) * 4].fill(255));
+        assert_eq!(covers(&sheet), [empty, (3, 5, true), empty, empty]);
+        sheet.pack();
+        assert_eq!(covers(&sheet), [empty, (3, 5, true), empty, empty]);
+        sheet.fill(|p| p.fill(255));
+        assert_eq!(covers(&sheet), [(0, 10, true); 4]);
     }
 
     #[test]
@@ -229,13 +290,13 @@ mod tests {
         let sheet = Sheet::with_again(200, 200, Box::new(noise));
         sheet.pack();
         assert!(!sheet.is_gone(), "empty pixels pack well");
-        sheet.draw(noise);
+        sheet.draw(IRect::new(0, 0, 200, 200), noise);
         let before = sheet.look().to_vec();
         sheet.pack();
         assert!(sheet.is_gone());
         assert!(sheet.look()[..] == before[..]);
         sheet.pack();
-        sheet.draw(|p| p[0] ^= 1);
+        sheet.draw(IRect::new(0, 0, 1, 1), |p| p[0] ^= 1);
         assert_eq!((sheet.look()[0], sheet.look()[1]), (before[0] ^ 1, before[1]));
         sheet.pack();
         sheet.settle();

@@ -119,6 +119,7 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
         let Ok(env) = child.attach_as(shared) else { return };
         env.peer.set(handle.get(&env));
         drop(handle);
+        env.note_thread(true);
         env.run_thread();
     };
     let started = std::thread::Builder::new()
@@ -168,6 +169,7 @@ impl Env {
         if peer.is_null() {
             return;
         }
+        self.note_thread(false);
         let group: Ref = self.load_at(peer, known.thread_group_of, SeqCst);
         if !group.is_null() {
             let done = self.call_method::<()>(group, known.group_remove, &[peer.offset()]);

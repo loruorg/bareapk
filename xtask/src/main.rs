@@ -3,6 +3,7 @@
 mod app_fixtures;
 mod apps;
 mod bindings;
+mod cts;
 mod java_fixtures;
 mod native_fixtures;
 mod no_c;
@@ -25,6 +26,11 @@ const COMMANDS: &[Command] = &[
         "bindings",
         "Write the generated methods of the language packages. `--check` only compares, `--program FILE` is a finished `bareapk`.",
         bindings::run,
+    ),
+    (
+        "cts",
+        "Run Android's own tests of the core library: `cts FOLDER [JOBS] [TEXT]`. TEXT picks classes by a part of their name.",
+        cts::run,
     ),
     (
         "java-fixtures",

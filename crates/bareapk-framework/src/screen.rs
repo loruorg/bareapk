@@ -12,6 +12,7 @@ use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
 
 use crate::bars::{Bar, Bars};
+use crate::mix::{Piece, Stack};
 use crate::natives::view::scale::scale as scale_picture;
 use crate::natives::view::surface::Layer;
 use crate::quiet::Quiet;
@@ -47,6 +48,15 @@ impl Content {
     /// The picture, if it is not on the graphics card.
     pub fn in_memory(self) -> Option<Arc<Sheet>> {
         if let Self::Memory(picture) = self { Some(picture) } else { None }
+    }
+
+    /// Packs the pixels that are in memory.
+    fn pack(&self) {
+        let picture = match self {
+            Self::Memory(picture) => Some(picture),
+            Self::Card(card) => card.copy.get(),
+        };
+        picture.into_iter().for_each(|p| p.pack());
     }
 
     pub fn picture(&self) -> Arc<Sheet> {
@@ -132,21 +142,6 @@ fn scene(parts: &[Part], (width, height): (u32, u32)) -> Option<Scene> {
     Some(Scene { width, height, pieces: parts.iter().map(piece).collect() })
 }
 
-/// One picture and its place.
-struct Piece {
-    picture: Arc<Sheet>,
-    x: i32,
-    y: i32,
-    alpha: f32,
-    dim: f32,
-}
-
-impl Piece {
-    fn covers(&self, width: u32, height: u32) -> bool {
-        (self.x, self.y) == (0, 0) && (self.picture.width, self.picture.height) == (width, height)
-    }
-}
-
 pub(crate) fn of(vm: &Vm) -> Arc<Screen> {
     vm.extension::<Screen>()
 }
@@ -194,6 +189,12 @@ impl Screen {
     pub fn repeat(&self, session: &Session) {
         self.note_look();
         self.compose(session, None, |_| {});
+    }
+
+    /// Changes layers. The host sees nothing of it before `change` is done.
+    pub fn together<R>(&self, change: impl FnOnce() -> R) -> R {
+        let _still = self.buffer.lock();
+        change()
     }
 
     fn note_look(&self) {
@@ -268,25 +269,30 @@ impl Screen {
             return;
         }
         let pieces: Vec<_> = parts.iter().map(Part::piece).collect();
-        let look;
-        let (pixels, part) = match &pieces[..] {
-            [one] if one.covers(width, height) && one.alpha >= 1.0 => {
-                *buffer = Vec::new();
-                look = one.picture.look();
-                (&*look, part)
-            }
-            many => {
-                // The rest of an old mixture is right only when it has the same size.
-                let old = buffer.len() == width as usize * height as usize * 4;
-                let part = if old { part } else { all };
-                blend_all(&mut buffer, width, height, many, part);
-                (&buffer[..], part)
-            }
+        let give = |pixels: &[u8], part: IRect| {
+            count(session);
+            let damage = Bounds { left: part.left, top: part.top, right: part.right, bottom: part.bottom };
+            let stride = width as usize * 4;
+            session.host.present(FrameView { damage, ..FrameView::new(width, height, stride, pixels) });
         };
-        count(session);
-        let damage = Bounds { left: part.left, top: part.top, right: part.right, bottom: part.bottom };
-        let stride = width as usize * 4;
-        session.host.present(FrameView { damage, ..FrameView::new(width, height, stride, pixels) });
+        if let [one] = &pieces[..]
+            && one.fits(width, height)
+            && one.alpha >= 1.0
+        {
+            *buffer = Vec::new();
+            return give(&one.picture.look(), part);
+        }
+        let stack = Stack::new(&pieces, width, height);
+        if let Some(alone) = stack.alone() {
+            *buffer = Vec::new();
+            return give(alone, part);
+        }
+        // The rest of an old mixture is right only when it has the same size.
+        let size = width as usize * height as usize * 4;
+        let part = if buffer.len() == size { part } else { all };
+        buffer.resize(size, 0);
+        stack.mix(&mut buffer, part);
+        give(&buffer, part);
     }
 
     /// The present picture, or None before the app has drawn.
@@ -297,9 +303,8 @@ impl Screen {
             return None;
         }
         self.note_look();
-        let mut pixels = Vec::new();
-        let all = IRect::new(0, 0, width as i32, height as i32);
-        blend_all(&mut pixels, width, height, &pieces, all);
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        Stack::new(&pieces, width, height).mix(&mut pixels, IRect::new(0, 0, width as i32, height as i32));
         Some(Picture { width, height, pixels })
     }
 
@@ -312,9 +317,9 @@ impl Screen {
             *buffer = Vec::new();
             session.is_none_or(|session| session.host.rest())
         };
+        *self.composer.lock() = None;
         let layers: Vec<_> = self.layers.lock().iter().filter_map(Weak::upgrade).collect();
-        let pictures = layers.iter().filter_map(|l| l.content()?.in_memory());
-        pictures.for_each(|picture| picture.pack());
+        layers.iter().filter_map(|l| l.content()).for_each(|c| c.pack());
         alone
     }
 
@@ -383,144 +388,9 @@ fn collect(all: &[Arc<Layer>], layer: &Arc<Layer>, out: &mut Vec<Part>) {
     }
 }
 
-/// Mixes the pictures inside of a part of the screen, which has to lie on it.
-fn blend_all(to: &mut Vec<u8>, width: u32, height: u32, pieces: &[Piece], part: IRect) {
-    let stride = width as usize * 4;
-    to.resize(stride * height as usize, 0);
-    if part.is_empty() {
-        return;
-    }
-    // Black, as a screen without a picture.
-    each_pixel(to, stride, part, |p| *p = [0, 0, 0, 255]);
-    for piece in pieces {
-        if piece.dim > 0.0 {
-            let keep = ((1.0 - piece.dim.min(1.0)) * 256.0) as u32;
-            each_pixel(to, stride, part, |p| p[..3].iter_mut().for_each(|c| *c = scale(*c, keep)));
-        }
-        blend(to, width as i32, piece, part);
-    }
-}
-
-fn each_pixel(to: &mut [u8], stride: usize, part: IRect, change: impl Fn(&mut [u8; 4])) {
-    let columns = part.left as usize * 4..part.right as usize * 4;
-    for row in to.chunks_exact_mut(stride).take(part.bottom as usize).skip(part.top as usize) {
-        row[columns.clone()].as_chunks_mut::<4>().0.iter_mut().for_each(&change);
-    }
-}
-
-/// `value * by / 256`.
-fn scale(value: u8, by: u32) -> u8 {
-    ((u32::from(value) * by) >> 8) as u8
-}
-
-fn blend(to: &mut [u8], width: i32, piece: &Piece, part: IRect) {
-    let from = &piece.picture;
-    let (left, top) = (piece.x.max(part.left), piece.y.max(part.top));
-    let right = part.right.min(piece.x.saturating_add(from.width as i32));
-    let bottom = part.bottom.min(piece.y.saturating_add(from.height as i32));
-    if right <= left || bottom <= top {
-        return;
-    }
-    let pixels = from.look();
-    let row = if piece.alpha >= 1.0 { blend_row } else { blend_pixels };
-    let alpha = (piece.alpha.clamp(0.0, 1.0) * 256.0).round() as u32;
-    let len = (right - left) as usize * 4;
-    for y in top..bottom {
-        let source = ((y - piece.y) as usize * from.width as usize + (left - piece.x) as usize) * 4;
-        let target = (y as usize * width as usize + left as usize) * 4;
-        let (Some(source), Some(target)) =
-            (pixels.get(source..source + len), to.get_mut(target..target + len))
-        else {
-            return;
-        };
-        row(source, target, alpha);
-    }
-}
-
-/// [`blend_pixels`] with all of the alpha. Most groups of pixels are opaque or, in the hole of a `SurfaceView`, empty.
-fn blend_row(source: &[u8], target: &mut [u8], alpha: u32) {
-    const GROUP: usize = 64;
-    for (s, t) in source.chunks(GROUP).zip(target.chunks_mut(GROUP)) {
-        let (every, some) = s.as_chunks::<4>().0.iter().fold((u32::MAX, 0), |(every, some), pixel| {
-            let pixel = u32::from_le_bytes(*pixel);
-            (every & pixel, some | pixel)
-        });
-        if every >> 24 == 255 {
-            t.copy_from_slice(s);
-        } else if some != 0 {
-            blend_pixels(s, t, alpha);
-        }
-    }
-}
-
-/// Puts premultiplied pixels on top of others. `alpha` goes to 256.
-fn blend_pixels(source: &[u8], target: &mut [u8], alpha: u32) {
-    for (s, t) in source.as_chunks::<4>().0.iter().zip(target.as_chunks_mut::<4>().0) {
-        // 255 stands for all of it, so it counts as 256.
-        let own = scale(s[3], alpha);
-        let rest = 256 - u32::from(own) - u32::from(own >> 7);
-        for (s, t) in s.iter().zip(t) {
-            *t = scale(*s, alpha).saturating_add(scale(*t, rest));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn piece(width: u32, color: [u8; 4], at: (i32, i32), alpha: f32, dim: f32) -> Piece {
-        let pixels = color.repeat((width * width) as usize);
-        let picture = crate::sheet::finished(Picture { width, height: width, pixels });
-        Piece { picture, x: at.0, y: at.1, alpha, dim }
-    }
-
-    #[test]
-    fn puts_pictures_on_top_of_each_other() {
-        let mut to = Vec::new();
-        let white = piece(4, [255; 4], (0, 0), 1.0, 0.0);
-        let red = piece(2, [255, 0, 0, 255], (3, -1), 1.0, 0.5);
-        let half = piece(1, [0, 0, 128, 128], (0, 3), 1.0, 0.0);
-        let pieces = [white, red, half];
-        blend_all(&mut to, 4, 4, &pieces, IRect::new(0, 0, 4, 4));
-        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&to[(y * 4 + x) * 4..][..4]).unwrap();
-        assert_eq!(at(0, 0), [127, 127, 127, 255]);
-        assert_eq!(at(3, 0), [255, 0, 0, 255]);
-        assert_eq!(at(3, 1), [127, 127, 127, 255]);
-        let mixed = at(0, 3);
-        assert!(mixed[0].abs_diff(63) < 3 && mixed[2].abs_diff(191) < 3 && mixed[3] > 252, "{mixed:?}");
-        // A part comes out the same, and nothing else changes.
-        let whole = std::mem::replace(&mut to, vec![7; 4 * 4 * 4]);
-        blend_all(&mut to, 4, 4, &pieces, IRect::new(1, 1, 4, 3));
-        for (n, (new, all)) in to.as_chunks::<4>().0.iter().zip(whole.as_chunks::<4>().0).enumerate() {
-            let inside = (1..4).contains(&(n % 4)) && (1..3).contains(&(n / 4));
-            assert_eq!(new, if inside { all } else { &[7; 4] }, "pixel {n}");
-        }
-    }
-
-    #[test]
-    fn groups_of_pixels_are_blended_like_single_ones() {
-        // Runs of opaque, empty and mixed pixels, so all kinds of groups occur.
-        let mut state = 1u32;
-        let mut next = || {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            state >> 16
-        };
-        let mut source = Vec::new();
-        while source.len() < 40_000 {
-            let (kind, run) = (next() % 3, 1 + next() % 60);
-            for _ in 0..run {
-                let alpha = [0, 255, next() % 256][kind as usize];
-                let color = |value: u32| (value % 256 * alpha / 255) as u8;
-                source.extend([color(next()), color(next()), color(next()), alpha as u8]);
-            }
-        }
-        let below: Vec<u8> = source.iter().map(|_| next() as u8).collect();
-        let (mut groups, mut single) = (below.clone(), below);
-        blend_row(&source, &mut groups, 256);
-        blend_pixels(&source, &mut single, 256);
-        assert!(groups == single);
-    }
 
     #[test]
     fn layers_have_their_order_and_their_place() {
@@ -540,13 +410,5 @@ mod tests {
         assert_eq!(pieces(&all), [(3, 6), (5, 11), (1, 1), (4, 7)]);
         below.state.lock().visible = false;
         assert_eq!(pieces(&all), [(1, 1), (4, 7)]);
-    }
-
-    #[test]
-    fn a_picture_outside_changes_nothing() {
-        let mut to = Vec::new();
-        let pieces = [piece(2, [9; 4], (5, 5), 1.0, 0.0), piece(2, [9; 4], (-7, 0), 1.0, 0.0)];
-        blend_all(&mut to, 2, 2, &pieces, IRect::new(0, 0, 2, 2));
-        assert_eq!(to, [0, 0, 0, 255].repeat(4));
     }
 }

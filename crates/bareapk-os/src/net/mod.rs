@@ -1,6 +1,6 @@
 //! Sockets. Unix sockets and the loopback network live in the session, so two sessions never meet on a port. Other TCP and
-//! UDP traffic uses sockets of the host, as far as the [`NetworkPolicy`] allows it. With the network of the host, a server
-//! that listens on more than the loopback address is open to other computers too.
+//! UDP traffic uses sockets of the host, as far as the [`NetworkPolicy`] allows it. [`OpenPorts`] says who
+//! outside of the session reaches a server that listens on more than the loopback address.
 
 mod address;
 mod door;
@@ -26,6 +26,7 @@ use crate::fd::Fd;
 use crate::file::{FileObject, OpenFile, next_inode};
 
 pub use address::{SockAddr, UnixAddr};
+pub use door::{OpenPort, OpenPorts, PortSink};
 pub use interfaces::Interface;
 pub use policy::{Lookup, NetworkPolicy, Proxy, ProxyKind};
 pub use system::{LogLine, LogSink};
@@ -64,6 +65,7 @@ pub(crate) struct Net {
     pub known: interfaces::Known,
     pub system: system::Sockets,
     pub traffic: traffic::Counters,
+    pub doors: door::Doors,
 }
 
 /// One message on its way through a socket.

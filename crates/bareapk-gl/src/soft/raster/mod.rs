@@ -62,27 +62,38 @@ pub fn cover(shape: &Shape, area: &Rect, samples: &[(i64, i64)], mut draw: impl 
                 continue;
             }
             let whole = inside && bx >= area.x && by >= area.y && bx + BLOCK <= right && by + BLOCK <= top;
-            for qy in (by..by + BLOCK).step_by(2) {
-                for qx in (bx..bx + BLOCK).step_by(2) {
-                    let mut coverage = [[TRUE; 4]; 4];
-                    if whole {
-                        draw(qx, qy, &coverage);
-                        continue;
+            if whole {
+                for qy in (by..by + BLOCK).step_by(2) {
+                    for qx in (bx..bx + BLOCK).step_by(2) {
+                        draw(qx, qy, &[[TRUE; 4]; 4]);
                     }
-                    coverage = [[0; 4]; 4];
-                    for (i, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                        let (px, py) = (qx + dx, qy + dy);
-                        if px < area.x || py < area.y || px >= right || py >= top {
-                            continue;
+                }
+                continue;
+            }
+            // Small shapes fill only a part of a block.
+            let (from, to) =
+                ((bx.max(area.x) & !1, by.max(area.y) & !1), (right.min(bx + BLOCK), top.min(by + BLOCK)));
+            for qy in (from.1..to.1).step_by(2) {
+                for qx in (from.0..to.0).step_by(2) {
+                    let there: [bool; 4] = std::array::from_fn(|i| {
+                        let (px, py) = (qx + (i as i32 & 1), qy + (i as i32 >> 1));
+                        px >= area.x && py >= area.y && px < right && py < top
+                    });
+                    let mut coverage = [[0; 4]; 4];
+                    let mut any = 0;
+                    for (c, (sx, sy)) in coverage.iter_mut().zip(samples) {
+                        let (x, y) = (i64::from(qx) * STEPS + sx, i64::from(qy) * STEPS + sy);
+                        // The lowest number of all edges decides, so its sign is enough.
+                        let mut sign = [0i64; 4];
+                        for e in edges {
+                            let (start, right, up) = (e.at(x, y), e.a * STEPS, e.b * STEPS);
+                            let four = [start, start + right, start + up, start + right + up];
+                            sign.iter_mut().zip(four).for_each(|(s, v)| *s |= v);
                         }
-                        let (x, y) = (i64::from(px) * STEPS, i64::from(py) * STEPS);
-                        for (c, (sx, sy)) in coverage.iter_mut().zip(samples) {
-                            if inside || edges.iter().all(|e| e.at(x + sx, y + sy) >= 0) {
-                                c[i] = TRUE;
-                            }
-                        }
+                        *c = std::array::from_fn(|i| if there[i] && sign[i] >= 0 { TRUE } else { 0 });
+                        any |= c.iter().fold(0, |all, v| all | v);
                     }
-                    if !is_empty(&coverage) {
+                    if any != 0 {
                         draw(qx, qy, &coverage);
                     }
                 }

@@ -101,9 +101,17 @@ The folder appears under its name only when it is complete. `image.json` has `ve
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
 - The heap range starts at an offset that small integers, colours and resource IDs do not hit.
+- An object that a collection has reached keeps its mark and is old. Most collections follow only new objects. They start at
+  the stacks, the handles and the old objects that got a reference since the last collection. Whoever stores a reference
+  writes a byte for the 512 bytes in which the object starts (`mem/cards.rs`), after the store. So the pause depends on what
+  is new and alive, not on the size of the heap.
+- When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
+  the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
+  Only an app that has no memory left stands still for a complete collection.
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
-  about 2 percent of the time. When an app has taken no new block for half a second, one thread collects and gives free
-  pages back to the system. It sleeps without a timer until the app takes a block again.
+  about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
+  thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
+- In tests a second search without marks and notes follows each collection. It panics when an object is lost.
 
 ## Memory of the process
 
@@ -115,7 +123,7 @@ tables of an app are unpacked once into the profile and mapped from there. The p
 4 GB, because the correction of its addresses would cost each session 2 MB.
 
 `bareapk_mem::Rest` does work when something was not used for a while. When an app shows at most 6 pictures in 2 seconds, a
-session collects garbage, empties its caches, packs its pictures and takes the pages of files out of its memory
+session empties its caches, packs its pictures and takes the pages of files out of its memory
 (`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. An app with a cursor that blinks rests
 again after 4, 16 and at last every 32 seconds. While the app plays sound there is no collection, because apps forget to keep
 their players. An app that never stops takes the pages of files out of its memory after 3, 12 and then
@@ -153,15 +161,22 @@ volatile ones), because Java programs race.
    the interpreter. Where Cranelift has no backend, the interpreter stays.
 3. A method that was compiled gets its next calls as machine code. An activation that is in a loop goes on in machine code
    from the head of the loop. Nothing goes back from machine code to the interpreter, because compiled code only assumes
-   what stays true. Guesses, such as the method that a call reaches, have a test and a slow way. A method can be compiled
-   twice: the first code notes the classes of the objects at calls whose target depends on them, and when it is hot, the
-   second code has the likely targets as parts of it. Calls that still reach the first code go on in the second.
+   what stays true. Guesses, such as the method that a call reaches, have a test and a slow way. A method that runs for
+   long is compiled twice. The first code is made with little work. It counts, and it notes the classes of the objects at
+   calls whose target depends on them. The second code has the likely targets as parts of it. How long the first code runs
+   before depends on its size, because larger code takes the compiler longer. So the code of a start is compiled once.
+   Calls that still reach the first code go on in the second.
 4. The machine code of a process has a limit. Above it, the next collection of garbage frees all code in which no thread
    stands, and what is still hot is compiled again.
 5. An object that the code makes and that never leaves it gets no memory: its fields are variables. A small loop has three
-   copies: the first round, a main part without the checks that the first round has answered, and the original.
-6. Code of the platform can be made ahead of time, into a file that all sessions map and none of them writes to. It belongs
-   to one computer: its key has the processor, the program and the platform.
+   copies: the first round, a main part without the checks that the first round has answered, and the original. The main part
+   does two rounds at once.
+6. Code of the platform is made ahead of time, into a file that all sessions map and none of them writes to. It belongs to
+   one computer: its key has the processor, the program and the platform. `crates/bareapk-jit/src/platform.txt` lists the
+   methods, and `cargo xtask profile` makes this list from the runs of many apps. The image of an app has such a file too,
+   with the methods that its last sessions ran.
+7. Before a method is compiled, the compiler looks up what its code names, as far as the class loader knows the classes
+   already. Nothing is loaded for that. What stays unknown is looked up when the code gets there.
 
 Machine code has no addresses. Classes, methods, strings and code have fixed offsets in the memory range of the runtime, and
 functions of the runtime come from a table. So code made ahead of time and code made at run time are the same.
@@ -186,6 +201,23 @@ In a session with 32-bit guest code, files end at `0x8000_0000` and guests have 
 `bareapk_vm::compiled` has all that a compiler may know about the runtime: offsets, functions for rare cases, and what the
 indexes in DEX code stand for.
 
+### Debugger and traces
+
+`bareapk_vm::debug` speaks the Java Debug Wire Protocol (JDWP). `adb` carries the connection. With the first breakpoint, step
+or stop, all methods go back to the interpreter, whose registers others can read. Without a debugger all of this costs
+nothing:
+
+- A method with a breakpoint gets a copy of its code units, in which an opcode that no DEX file has stands for the
+  instruction. The interpreter asks the debugger there and then does what the DEX file has. A step marks all instructions
+  of a method in this way, and an activation has a flag that tells its end.
+- Threads stop at the same places as for a collection. A thread that waits or runs native code counts as stopped, and it
+  stops before it runs bytecode again.
+- Machine code that was active before goes on until it returns. Its registers cannot be read.
+- Methods that the debugger wants to call run on the thread that stands at an event.
+
+A method trace of `android.os.Debug` with samples looks at all stacks again and again, also at those of machine code. A trace
+with all calls uses the interpreter and has no native methods. The time of those belongs to their callers.
+
 ## Start image
 
 The first two thousand classes are the same in each session, and so is most of what their static initializers do. A start
@@ -205,6 +237,9 @@ through the page cache.
 - `java.lang.System` runs its initializer again in each session, because it has the properties and the standard streams.
 - A few classes start only for others while the image is made, for example `VMClassLoader`, which opens files. In the image
   they have not started.
+- Steps (`image/steps.rs`) follow after the initializers: calls that each session makes before the main method of its app,
+  such as those of the first process of a phone. They obey the same rules. A session does the steps that its image does not
+  have.
 - The maker looks for numbers of host objects, open files, threads and locks among all objects, and makes no image if it
   finds one that a session could not have. A test makes two images with different settings and compares their bytes.
 
@@ -214,6 +249,23 @@ natives with their marks. The file with machine code has the same name. `bareapk
 Without one an app starts slower and works the same. After its first picture a process with low priority makes the image, also
 if the app ends meanwhile. The maker writes under another name, reads the file again and renames it. The eight newest
 images stay. The log and `info` of a session say if it has the image.
+Apps with 32-bit code have an image of their own, which the first of them makes.
+
+An app gets an image too, in its profile (`image/app.rs`). One second after its first picture a session writes a plan: where
+its DEX files lie in the memory range, and which classes, strings and methods it has used. A process with low priority links
+these classes in a runtime with the start image, makes machine code for the methods, and writes the image. All its parts have
+fixed places, also the `Class` objects and the strings, so the code can name them. The methods and what their code has seen
+come from the compiler's notes of the session (`Keeper::notes_of_start`).
+
+The next session with the same files at the same places maps it. When the class loader of the app defines its first class, the
+session looks if that loader finds the same classes as the maker: first in the platform, then in the files of the app. Then it
+gets all classes at once. Else it links them one by one, as without an image.
+
+- No class of the image has started, so nothing in it depends on what code of the app has done.
+- A class that needs something without a fixed place stays out, for example one below a platform class that the start image
+  does not have.
+- A string that sessions have already before the app starts gets no fixed place. A literal exists only once in a session.
+- Classes lie away from their methods and fields. A session writes to each class that it starts, and to few methods.
 
 ## Natives
 
@@ -269,33 +321,52 @@ that the image has libraries for.
 tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. A window
 has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tiles end one second after the last frame.
 
+- An app often records a whole view again for one new number. A frame compares both recordings (`gfx/src/canvas/difference.rs`)
+  and draws only the places of the calls that differ.
+- The screen (`framework/src/screen.rs`) gives the host the picture of a window directly when it hides all others. Otherwise
+  `mix.rs` knows for each row what is opaque or empty, copies or leaves out these parts, and mixes the rest.
+- A `SurfaceControl.Transaction` that belongs to a frame waits for the picture with its number, as in `BLASTBufferQueue`. The
+  screen shows both together, so the hole of a `SurfaceView` moves with its surface.
+
 OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 
 - One front end keeps the whole state, checks every call, and turns GLSL ES into modules of `naga`. It calls a back end
   (trait `Device`) only with work that makes sense.
-- The back end `gpu` uses `wgpu`: Metal, Direct3D 12 or Vulkan. The back end `soft` runs on the processor when no graphics
-  card is there. It turns a shader into steps for four pixels at once. Cranelift compiles the steps, and an interpreter runs
-  them on every other processor. Both give the same bits.
+- The back end `gpu` uses `wgpu`: Metal, Direct3D 12 or Vulkan. The back end `soft` runs on the processor. It turns a shader
+  into steps for four pixels at once. An interpreter runs the steps, and Cranelift compiles them when a shader has much to
+  do. Both give the same bits.
+- Every app starts on `soft`, because the driver of a card needs more memory and time than the few pictures that most apps
+  draw. When the app has used 15 % of a processor for some time, `auto` opens the card in a thread of its own. At the end of a
+  frame it gives all pictures to the card, and buffers, programs and counters follow when a draw needs them. There is no way
+  back. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for tests.
+- `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
+  mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
+  samples.
+- The syntax tree of a shader goes when a back end has made its program. The text brings it back when a card needs another
+  variant. While an app rests, `soft` packs its pictures and drops those that the app has given up.
+- The driver of a card is never called after the program has begun to end, because it gives up its state first
+  (`gpu/exit.rs`).
 - `wgpu` has no geometry shaders, no tessellation, no wide lines and no command that keeps the outputs of vertices. For these
   draws the processor runs all shaders before the pixels, and the card gets triangles that are ready.
 - The first row of a picture is the lowest one in every back end, as OpenGL has it. Each back end turns its pictures only
   where they leave it.
 - Java methods (`crates/bareapk-framework/src/gl`) and functions of `libEGL.so` and `libGLESv*.so` lead to one table of
-  functions, found by name at the first call. The device starts with the first context. An app that never makes one has no
-  device, no thread and no table.
+  functions, found by name at the first call. An app that never calls one has no device, no thread and no table.
 - `eglSwapBuffers` gives a layer a picture that stays on the graphics card. The screen puts all layers together on the card,
   in the order of their windows. A window shows the result directly. Without a window it is read once, into the frame file.
   Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.
 - `eglSwapBuffers` waits like every producer (`Target::wait_for_buffer`): one picture is on the screen and one is in line.
 
-A program in AGSL (`gfx/src/shader/runtime`) has four ways to run. Tests compare each one with the interpreter.
+A program in AGSL (`gfx/src/shader/runtime`) has five ways to run. Tests compare each one with the interpreter.
 
 - The interpreter works on 64 pixels at a time and can run every program on every processor.
 - After 4096 blocks of pixels a thread makes machine code with Cranelift for the steps between jumps, loops and children. The
   interpreter still goes from part to part. x86-64 and 64-bit Arm have this.
 - A program that only adds up samples of one picture, as blurs of apps do, is traced once with its uniforms. The result is a
   list of distances and weights, and a loop over rows of the picture does the rest. Pixels near a border have lists of their
-  own. The lists stay until the uniforms change or the session rests.
+  own, and so has each row when a mask changes the blur from row to row. The lists stay until the uniforms change or the
+  session rests.
+- A program that only moves or scales a picture is drawn as that picture.
 - The last program of an image filter gives its colours directly to the frame. A program that reads its input only at its own
   pixel gets it without a picture between them.
 

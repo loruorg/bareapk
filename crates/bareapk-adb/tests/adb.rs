@@ -206,6 +206,24 @@ fn ports_lead_in_and_out() {
 }
 
 #[test]
+fn a_debugger_finds_the_process() {
+    let Some((client, _server, _)) = start() else { return };
+    assert_eq!(client.text(&["jdwp"]), "4321\n");
+    let port = client.text(&["forward", "tcp:0", "jdwp:4321"]).trim().parse::<u16>().unwrap();
+    let mut debugger = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    debugger.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    debugger.write_all(b"JDWP-Handshake").unwrap();
+    let mut back = [0; 14];
+    debugger.read_exact(&mut back).unwrap();
+    assert_eq!(&back, b"JDWP-Handshake");
+    // Nobody has this process.
+    let port = client.text(&["forward", "tcp:0", "jdwp:1"]).trim().parse::<u16>().unwrap();
+    let mut other = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    other.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    assert!(matches!(other.read(&mut back), Ok(0) | Err(_)));
+}
+
+#[test]
 fn root_comes_and_goes() {
     let Some((client, _server, _)) = start() else { return };
     assert_eq!(client.text(&["root"]), "restarting adbd as root\n");

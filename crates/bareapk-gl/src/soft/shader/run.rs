@@ -8,6 +8,8 @@ use super::maths;
 #[derive(Default)]
 pub struct Machine {
     registers: Vec<Lanes>,
+    /// Steps since the machine was made ready.
+    pub steps: u64,
 }
 
 /// The places of the labels of a shader.
@@ -31,6 +33,7 @@ fn is_any(mask: &Lanes) -> bool {
 
 impl Machine {
     pub fn prepare(&mut self, code: &Code) {
+        self.steps = 0;
         self.registers.clear();
         self.registers.resize(code.registers as usize, [0; 4]);
     }
@@ -56,6 +59,7 @@ impl Machine {
         }
         while let Some(step) = code.steps.get(at) {
             at += 1;
+            self.steps += 1;
             match step {
                 Step::Constant { to, bits } => r[*to as usize] = [*bits; 4],
                 Step::Copy { to, from } => r[*to as usize] = get(r, *from),

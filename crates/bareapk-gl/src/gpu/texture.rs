@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 use parking_lot::Mutex;
 
 use super::Gpu;
-use super::formats;
+use super::{exit, formats};
 use crate::device::{Channel, Description, Kind, OutOfMemory, Region, Texture};
 use crate::pixels::format::{Class, Format};
 
@@ -234,32 +234,37 @@ impl Texture for CardTexture {
     }
 
     fn write(&self, region: Region, data: &[u8]) {
+        let _open = exit::enter();
         self.gpu.write_texture(self, region, data);
     }
 
     fn read(&self, region: Region) -> Vec<u8> {
+        let _open = exit::enter();
         self.gpu.read_texture(self, region)
     }
 
     fn copy(&self, to: Region, from: &Arc<dyn Texture>, at: Region) {
+        let _open = exit::enter();
         if let Some(from) = own(from) {
             self.gpu.copy_texture(self, to, from, at);
         }
     }
 
     fn look(&self, opaque: bool, see: &mut dyn FnMut(&[u8], usize)) {
+        let _open = exit::enter();
         if let Some(own) = self.shared() {
             self.gpu.look(&own, opaque, see);
         }
     }
 
     fn make_levels(&self, first: u32, last: u32) {
+        let _open = exit::enter();
         self.gpu.make_levels(self, first, last);
     }
 }
 
 /// The picture of this back end behind the interface.
 pub fn own(texture: &Arc<dyn Texture>) -> Option<&CardTexture> {
-    let any: &dyn std::any::Any = &**texture;
+    let any: &dyn std::any::Any = &**crate::soft::moved_texture(texture).unwrap_or(texture);
     any.downcast_ref()
 }
