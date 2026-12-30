@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::mem::sys;
-use crate::{Env, Vm};
+use crate::{Env, Ref, Vm};
 
 /// The thread may touch the heap, and the collector waits for it.
 pub(crate) const MANAGED: u32 = 0;
@@ -17,6 +17,8 @@ pub(crate) const NATIVE: u32 = 1;
 pub(crate) const POLL_STOP: u32 = 1;
 /// A collection is over, and the dead part of the stack can have old references.
 pub(crate) const POLL_CLEAR: u32 = 2;
+/// The runtime ends. This one stays, so the thread leaves one method after the other.
+pub(crate) const POLL_END: u32 = 4;
 
 /// What `Thread.getState` tells while a thread is blocked.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,6 +46,8 @@ pub(crate) struct Shared {
     gate: Mutex<Gate>,
     wake: Condvar,
     pub interrupted: AtomicBool,
+    /// The runtime ends, so the thread waits for nothing any more.
+    pub over: AtomicBool,
     pub activity: AtomicU8,
     pub name: Mutex<String>,
     pub daemon: AtomicBool,
@@ -70,7 +74,7 @@ impl Shared {
     ) -> Woken {
         let mut gate = self.lock();
         loop {
-            if done(&mut gate) {
+            if done(&mut gate) || self.over.load(SeqCst) {
                 return Woken::Notified;
             }
             if interruptible && self.interrupted.load(SeqCst) {
@@ -96,6 +100,15 @@ impl Shared {
 
     pub fn notify(&self) {
         self.lock().notified = true;
+        self.wake.notify_all();
+    }
+
+    /// Ends the wait of the thread, and each one that it begins later.
+    fn end(&self) {
+        // As below.
+        let gate = self.lock();
+        self.over.store(true, SeqCst);
+        drop(gate);
         self.wake.notify_all();
     }
 
@@ -141,6 +154,7 @@ impl Threads {
             gate: Mutex::default(),
             wake: Condvar::new(),
             interrupted: AtomicBool::new(false),
+            over: AtomicBool::new(false),
             activity: AtomicU8::new(Activity::Running as u8),
             name: Mutex::new(name.to_string()),
             daemon: AtomicBool::new(daemon),
@@ -309,6 +323,47 @@ impl Vm {
         }
         self.threads.resume.notify_all();
         out
+    }
+}
+
+impl Vm {
+    /// Ends all threads of Java code. Each leaves its methods as after an exception, but no handler gets this one, and gives its
+    /// share of the runtime back. No Java code starts a call after this. A loop without calls goes on until it is over, and
+    /// so does work of natives that waits for something outside of the runtime.
+    ///
+    /// The runtime must not be [frozen](Self::freeze). An error says that there was no memory for this, and nothing ends then.
+    pub fn end_threads(self: &Arc<Self>) -> std::io::Result<()> {
+        if self.is_over() {
+            return Ok(());
+        }
+        {
+            let env = self.attach("end", true)?;
+            let made = env.find_class("java/lang/ThreadDeath").and_then(|class| env.alloc_object(class));
+            match made {
+                // Another call was faster if it is there now.
+                Ok(death) => drop(self.over.set(env.global(death))),
+                Err(thrown) => return Err(std::io::Error::other(env.describe(env.catch(thrown)))),
+            }
+        }
+        let world = self.threads.world.lock().unwrap_or_else(|e| e.into_inner());
+        let stopped = self.stop_world(None, world);
+        stopped.others.iter().for_each(|env| env.ask(POLL_END));
+        drop(stopped);
+        self.threads.all().iter().for_each(|t| t.end());
+        self.monitors.end();
+        Ok(())
+    }
+
+    /// If the threads of the runtime [end](Self::end_threads).
+    pub fn is_over(&self) -> bool {
+        self.over.get().is_some()
+    }
+}
+
+impl Env {
+    /// If this is what ends the threads of a runtime that is over. No code can catch it.
+    pub(crate) fn is_end(&self, exception: Ref) -> bool {
+        self.vm().over.get().is_some_and(|end| end.get(self) == exception)
     }
 }
 
@@ -491,6 +546,9 @@ impl Env {
         self.poll.fetch_and(!POLL_CLEAR, SeqCst);
         self.blocking(|| {});
         self.renew_guard();
+        if let Some(end) = self.vm().over.get() {
+            self.exception.set(end.get(self));
+        }
     }
 
     fn wait_as<R>(&self, activity: Activity, f: impl FnOnce() -> R) -> R {
@@ -558,6 +616,12 @@ impl Vm {
             unsafe { (*env).ask(POLL_STOP) };
         }
         drop(door);
+        if self.is_over() {
+            // It came too late for the call that ends the others.
+            shared.end();
+            // SAFETY: the box lives as long as the guard below.
+            unsafe { &*env }.ask(POLL_END);
+        }
         CURRENT.with_borrow_mut(|all| all.push((self.id, env)));
         let guard = Attached(env);
         guard.enter_managed();

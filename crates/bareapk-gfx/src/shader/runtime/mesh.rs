@@ -248,7 +248,7 @@ impl ProgramMesh {
                 }
             }
             vm::run(
-                &p.corner.code,
+                p.corner.steps(),
                 &bank,
                 n,
                 &input.iter().collect::<Vec<_>>(),
@@ -280,7 +280,7 @@ impl PreparedPixels {
     pub fn eval(&self, values: &[Lanes], n: usize) -> (Coords, Quad) {
         let (mut at, mut color) = (Coords::default(), Quad::default());
         vm::run(
-            &self.program.pixel.code,
+            self.program.pixel.steps(),
             &self.bank,
             n,
             &values.iter().collect::<Vec<_>>(),

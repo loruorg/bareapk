@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::time::Duration;
 
 use crate::{Event, Failure, FrameView, Payload, Reply, Request};
 
@@ -8,6 +9,26 @@ pub trait Engine: Send + Sync {
     fn handle(&self, request: Request) -> Result<(Reply, Payload), Failure>;
 }
 
+/// The refresh of a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Beat {
+    /// Time until the next refresh.
+    pub until: Duration,
+    /// Time between two of them.
+    pub interval: Duration,
+}
+
+/// The inside of a window of the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowSize {
+    /// Pixels of the host.
+    pub width: u32,
+    /// Pixels of the host.
+    pub height: u32,
+    /// Dots per inch that belong to the scale of the host.
+    pub density: u32,
+}
+
 /// What an engine needs from its surroundings.
 pub trait EngineHost: Send + Sync {
     /// Something happened. The call returns quickly.
@@ -15,6 +36,18 @@ pub trait EngineHost: Send + Sync {
 
     /// A new picture is ready. The view is valid only during the call.
     fn present(&self, frame: FrameView<'_>);
+
+    /// The size of the window that the screen has to follow, once it is known. The engine asks before the app starts, because
+    /// a change after that can start its activity again.
+    fn window(&self) -> Option<WindowSize> {
+        None
+    }
+
+    /// The next refresh of the screen that shows the pictures. None when there is no such screen or it does not say this,
+    /// and then the engine has a clock of its own.
+    fn beat(&self) -> Option<Beat> {
+        None
+    }
 
     /// Shows a new picture with parts that are on a graphics card. `scene` is a `Scene` of the crate that draws them. False when
     /// the host cannot show it. Then the pixels go to [`present`](Self::present).

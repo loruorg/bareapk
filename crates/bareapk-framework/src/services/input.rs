@@ -1,5 +1,6 @@
 //! `IInputManager`: the touch screen and the virtual keyboard.
 
+use bareapk_control::{Event, PointerShape};
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
@@ -53,10 +54,43 @@ fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, 
     env.call(builder, "build", "()Landroid/view/InputDevice;", ())
 }
 
+/// The shape for a number of `PointerIcon.TYPE_*`.
+fn shape(kind: i32) -> PointerShape {
+    use PointerShape as P;
+    match kind {
+        0 => P::Hidden,
+        1001 => P::ContextMenu,
+        1002 => P::Hand,
+        1003 => P::Help,
+        1004 => P::Wait,
+        1006 => P::Cell,
+        1007 => P::Cross,
+        1008 | 1022 => P::Text,
+        1009 => P::VerticalText,
+        1010 => P::Alias,
+        1011 => P::Copy,
+        1012 => P::NoDrop,
+        1013 => P::AllScroll,
+        1014 => P::LeftRight,
+        1015 => P::UpDown,
+        1016 => P::TopRight,
+        1017 => P::TopLeft,
+        1018 => P::ZoomIn,
+        1019 => P::ZoomOut,
+        1020 => P::Grab,
+        1021 => P::Grabbing,
+        _ => P::Arrow,
+    }
+}
+
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let session = context.session.clone();
+    let host = session.host.clone();
     context
         .service(())
+        .method("setPointerIconType", move |_: &(), _: &Env, kind: i32| {
+            host.event(Event::Pointer { shape: shape(kind) });
+        })
         .method("getInputDeviceIds", |_: &(), env: &Env| env.new_array_from(&[KEYBOARD, TOUCH_SCREEN]))
         .method("getInputDevice", move |_: &(), env: &Env, id: i32| device(env, &session, id))
         .method("isInputDeviceEnabled", |_: &(), _: &Env, _id: i32| true)

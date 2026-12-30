@@ -145,7 +145,11 @@ impl Gradient {
             GradientKind::Focal { start, start_radius, end, end_radius } => {
                 let d = end - start;
                 if d.length() < NEARLY && (end_radius - start_radius).abs() < NEARLY {
-                    return self.degenerate(&colors);
+                    return if self.tile == TileMode::Clamp && end_radius > NEARLY {
+                        Some(ring(start, end_radius, &colors, to_local))
+                    } else {
+                        self.degenerate(&colors)
+                    };
                 }
                 shape = Position::Focal { d, r0: start_radius, dr: end_radius - start_radius };
                 Matrix::translate(-start.x, -start.y)
@@ -204,6 +208,23 @@ impl Gradient {
     }
 }
 
+/// Two equal circles: the first colour inside of them and the last one outside.
+fn ring(center: Point, radius: f32, colors: &[[f32; 4]], to_local: &Matrix) -> PreparedGradient {
+    let (first, last) = (colors[0], colors[colors.len() - 1]);
+    let flat = |from, base| Piece { from, base, slope: [0.0; 4] };
+    PreparedGradient {
+        matrix: Matrix::scale(1.0 / radius, 1.0 / radius)
+            .pre_translate(-center.x, -center.y)
+            .concat(to_local),
+        shape: Position::Radial,
+        pieces: vec![flat(0.0, first), flat(1.0, last)],
+        first,
+        last,
+        tile: TileMode::Clamp,
+        hard_ends: false,
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Position {
     Linear,
@@ -233,6 +254,13 @@ pub(crate) struct PreparedGradient {
 }
 
 impl PreparedGradient {
+    /// The colour when all of it has the same one.
+    pub fn constant(&self) -> Option<[f32; 4]> {
+        let everywhere = self.tile != TileMode::Decal && !matches!(self.shape, Position::Focal { .. });
+        let same = |p: &Piece| p.slope == [0.0; 4] && p.base == self.first;
+        (everywhere && self.last == self.first && self.pieces.iter().all(same)).then_some(self.first)
+    }
+
     pub fn eval(&self, at: &Coords, n: usize, out: &mut Quad) {
         let p = at.mapped(&self.matrix);
         let mut t = Lanes::default();
@@ -447,5 +475,14 @@ mod tests {
         let g = make(cone, &[RED, BLUE], &[], TileMode::Clamp);
         near(at(&g, pt(5.0, 1.0)), [0.5, 0.0, 0.5, 1.0]);
         near(at(&g, pt(5.0, 1.5)), [0.0; 4]);
+        let equal = GradientKind::Focal {
+            start: pt(2.0, 0.0),
+            start_radius: 3.0,
+            end: pt(2.0, 0.0),
+            end_radius: 3.0,
+        };
+        let g = make(equal, &[RED, BLUE], &[], TileMode::Clamp);
+        near(at(&g, pt(4.9, 0.0)), [1.0, 0.0, 0.0, 1.0]);
+        near(at(&g, pt(5.1, 0.0)), [0.0, 0.0, 1.0, 1.0]);
     }
 }

@@ -23,6 +23,8 @@ pub enum ColorFilter {
     Compose { outer: Arc<ColorFilter>, inner: Arc<ColorFilter> },
     /// `RuntimeColorFilter`.
     Runtime(Arc<RuntimeEffect>),
+    /// Light colours get dark and dark ones light, with the same hue. It works on light values.
+    InvertLightness,
 }
 
 impl ColorFilter {
@@ -40,7 +42,7 @@ impl ColorFilter {
             ColorFilter::Matrix(m) | ColorFilter::LinearMatrix(m) => {
                 m[15..18] == [0.0; 3] && m[18] + m[19] >= 1.0
             }
-            ColorFilter::Lighting { .. } => true,
+            ColorFilter::Lighting { .. } | ColorFilter::InvertLightness => true,
             ColorFilter::Blend(c, mode) => {
                 matches!(mode, BlendMode::SrcOver | BlendMode::SrcAtop | BlendMode::Dst | BlendMode::DstOver)
                     || (c.is_opaque()
@@ -92,8 +94,29 @@ impl ColorFilter {
                 outer.apply(q, n, space);
             }
             ColorFilter::Runtime(e) => e.filter(q, n, space),
+            ColorFilter::InvertLightness => {
+                q.unpremultiply(n);
+                let light = ColorSpace { transfer: Transfer::LINEAR, ..*space };
+                Xform::new(space, &light).apply(q, n);
+                for i in 0..n {
+                    let turned = invert_lightness([q.r.0[i], q.g.0[i], q.b.0[i]]);
+                    [q.r.0[i], q.g.0[i], q.b.0[i]] = turned;
+                }
+                q.clamp01(n);
+                Xform::new(&light, space).apply(q, n);
+                q.premultiply(n);
+            }
         }
     }
+}
+
+/// With hue and saturation the same, the lightness `l` becomes `1 - l`. This moves all three values by the same amount, after
+/// the range between them has the size that the saturation gives it.
+fn invert_lightness(c: [f32; 3]) -> [f32; 3] {
+    let (high, low) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    let turned = 1.0 - (high + low) * 0.5;
+    // The saturation is the range divided by `1 - |2l - 1|`, which is the same for both lightnesses. So the range stays.
+    c.map(|v| v - (high + low) * 0.5 + turned)
 }
 
 fn matrix(m: &[f32; 20], q: &mut Quad, n: usize) {
