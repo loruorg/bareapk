@@ -255,6 +255,8 @@ impl Surface {
                 color.texture.clone()
             };
             own.touched = false;
+            // Only the color can stay after a frame, and only when the app has asked for it.
+            self.device.discard(&target, u8::from(target.samples > 1 && !own.preserve), true, true);
             self.device.flush();
             own.fences.push(self.device.fence());
             let waits = if own.fences.len() > AHEAD { Some(own.fences.remove(0)) } else { None };

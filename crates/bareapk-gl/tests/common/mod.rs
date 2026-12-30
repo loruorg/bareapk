@@ -4,6 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use bareapk_gl::api::{self, Args, Memory};
+use bareapk_gl::auto::{Auto, PATIENCE as WORK};
 use bareapk_gl::context::{Context, DefaultFramebuffer, Shared};
 use bareapk_gl::device::{Attachment, Description, Device, Kind, Target, next_target_number};
 use bareapk_gl::format::{Base, Format};
@@ -115,6 +116,8 @@ pub struct App {
     pub context: Context,
     pub name: String,
     pub size: (u32, u32),
+    /// A device that moves to another one, and the calls that need pixels before it does.
+    mover: Option<(Arc<Auto>, u32)>,
 }
 
 /// Calls a function: `gl!(app, glClear(COLOR_BUFFER_BIT))`.
@@ -252,12 +255,30 @@ impl App {
         let mut context = Context::new(device, Arc::new(Shared::default()), version);
         let surface: Arc<dyn DefaultFramebuffer> = Arc::new(Offscreen(Arc::new(target), [8, 8, 8, 8, 24, 8]));
         context.attach(Some(surface.clone()), Some(surface));
-        Self { context, name, size: (width, height) }
+        Self { context, name, size: (width, height), mover: None }
+    }
+
+    /// An app whose device changes in the middle of its work.
+    fn moving(to: Arc<dyn Device>, version: u32, after: u32) -> Self {
+        let soft = bareapk_gl::soft::open(Settings { threads: Some(1), interpret: false });
+        let device = Arc::new(Auto::new(soft, WORK, Arc::new(move || Some(to.clone()))));
+        let mut app = Self::new(device.clone(), version, 64, 48);
+        app.name = format!("{}, moved", app.name);
+        app.mover = Some((device, after));
+        app
     }
 
     pub fn call(&mut self, name: &str, args: &[u64]) -> u64 {
         let f = api::find(name).unwrap_or_else(|| panic!("no function {name}"));
         assert_eq!(f.args.len(), args.len(), "arguments of {name}");
+        if let Some((device, left)) = &mut self.mover
+            && ["glDraw", "glDispatch", "glRead", "glBlit"].iter().any(|n| name.starts_with(n))
+        {
+            match left.checked_sub(1) {
+                Some(less) => *left = less,
+                None => _ = device.move_now(),
+            }
+        }
         match f.call(&mut self.context, &Args::new(args, &[], &Everything)) {
             Ok(v) => v,
             Err(e) => panic!("{name}: {e:?}"),
@@ -381,6 +402,13 @@ pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
         scene(&mut app);
         app.check();
     }
+    for after in [0, 1] {
+        let to = bareapk_gl::soft::open(Settings { threads: Some(1), interpret: false });
+        let mut app = App::moving(Arc::new(to), version, after);
+        eprintln!("on {} after {after} calls", app.name);
+        scene(&mut app);
+        app.check();
+    }
     if std::env::var_os("BAREAPK_GL_SOFT_ONLY").is_some() {
         return;
     }
@@ -392,6 +420,12 @@ pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
             scene(&mut app);
             app.check();
             // The scenes share the card, so a wrong call of another one can show here.
+            let errors = gpu.take_errors();
+            assert!(errors.is_empty(), "{}: {errors:#?}", app.name);
+            let mut app = App::moving(Arc::new(gpu.clone()), version, 1);
+            eprintln!("on {} to {}", app.name, gpu.name());
+            scene(&mut app);
+            app.check();
             let errors = gpu.take_errors();
             assert!(errors.is_empty(), "{}: {errors:#?}", app.name);
         }

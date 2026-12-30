@@ -1,7 +1,8 @@
 //! Threads that share the work of a draw. They exist from the first large draw on, and sleep while there is none.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
@@ -34,6 +35,8 @@ struct Shared {
     done: Condvar,
     /// The next part that nobody has.
     next: AtomicUsize,
+    /// Nanoseconds that the threads have worked.
+    spent: AtomicU64,
 }
 
 pub struct Pool {
@@ -51,6 +54,11 @@ impl Pool {
 
     pub fn threads(&self) -> usize {
         self.wanted + 1
+    }
+
+    /// How long the threads beside the one that draws have worked.
+    pub fn spent(&self) -> Duration {
+        Duration::from_nanos(self.shared.spent.load(Ordering::Relaxed))
     }
 
     fn start(&self) {
@@ -129,7 +137,9 @@ impl Shared {
                 }
             };
             seen = work.number;
+            let start = Instant::now();
             self.parts(&work);
+            self.spent.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
             let mut state = self.state.lock();
             state.busy -= 1;
             if state.busy == 0 {

@@ -17,6 +17,7 @@ mod vertex;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -24,6 +25,7 @@ use self::draw::Vertices;
 pub use self::passed::Passed;
 use self::pool::Pool;
 use self::shader::Shader;
+pub use self::texture::moved as moved_texture;
 use self::texture::{SoftTexture, own};
 use crate::device::tools::Tools;
 use crate::device::{
@@ -45,8 +47,36 @@ pub struct Soft {
     work: Mutex<()>,
     tools: Tools,
     interpret: bool,
-    /// Pictures that somebody can draw into. They are the large ones, and apps give them up.
-    targets: Mutex<Vec<Weak<SoftTexture>>>,
+    pictures: Mutex<Pictures>,
+    /// Nanoseconds that callers have spent here.
+    spent: AtomicU64,
+}
+
+/// All pictures that somebody still has, and some that are gone.
+#[derive(Default)]
+struct Pictures {
+    all: Vec<Weak<SoftTexture>>,
+    /// The number of names from which on it is time to look for those that are gone.
+    most: usize,
+}
+
+impl Pictures {
+    fn add(&mut self, new: &Arc<SoftTexture>) {
+        if self.all.len() >= self.most {
+            self.all.retain(|t| t.strong_count() > 0);
+            self.most = (self.all.len() * 2).max(64);
+        }
+        self.all.push(Arc::downgrade(new));
+    }
+}
+
+/// Counts the time until it goes.
+struct Clock<'a>(&'a AtomicU64, Instant);
+
+impl Drop for Clock<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(self.1.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
 }
 
 /// How the back end works.
@@ -65,7 +95,38 @@ pub fn open(settings: Settings) -> Soft {
         work: Mutex::new(()),
         tools: Tools::default(),
         interpret: settings.interpret,
-        targets: Mutex::default(),
+        pictures: Mutex::default(),
+        spent: AtomicU64::new(0),
+    }
+}
+
+impl Soft {
+    fn clock(&self) -> Clock<'_> {
+        Clock(&self.spent, Instant::now())
+    }
+
+    /// The time of all processors that drawing has needed until now.
+    pub fn spent(&self) -> Duration {
+        Duration::from_nanos(self.spent.load(Ordering::Relaxed)) + self.pool.spent()
+    }
+
+    fn pictures(&self) -> Vec<Arc<SoftTexture>> {
+        self.pictures.lock().all.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Whether [`Soft::move_to`] would lose nothing now.
+    pub fn can_move(&self) -> bool {
+        self.pictures().iter().all(|t| t.can_move())
+    }
+
+    /// Gives all pictures to another back end. It can use everything that this one has made from then on. An error leaves
+    /// all things as they were. Nobody may draw during this.
+    pub fn move_to(&self, other: &dyn Device) -> Result<(), OutOfMemory> {
+        let all = self.pictures();
+        let new = all.iter().map(|t| other.texture(t.description().clone()));
+        let new = new.collect::<Result<Vec<_>, _>>()?;
+        all.iter().zip(new).for_each(|(t, new)| t.move_to(new));
+        Ok(())
     }
 }
 
@@ -74,6 +135,8 @@ struct SoftProgram {
     interpret: bool,
     /// They are made by the first draw, because apps link many programs that they never use.
     shaders: OnceLock<Result<Shaders, String>>,
+    /// The same program in another back end.
+    moved: OnceLock<Arc<dyn Program>>,
 }
 
 struct Shaders {
@@ -109,17 +172,57 @@ impl Program for SoftProgram {
     }
 }
 
-fn program(p: &Arc<dyn Program>) -> Result<&SoftProgram, String> {
+fn own_program(p: &Arc<dyn Program>) -> Option<&SoftProgram> {
     let any: &dyn std::any::Any = p.as_ref();
-    any.downcast_ref().ok_or_else(|| "the program belongs to another back end".into())
+    any.downcast_ref()
+}
+
+fn program(p: &Arc<dyn Program>) -> Result<&SoftProgram, String> {
+    let p = moved_program(p).unwrap_or(p);
+    own_program(p).ok_or_else(|| "the program belongs to another back end".into())
+}
+
+/// The program that stands for one of this back end after a move.
+pub fn moved_program(p: &Arc<dyn Program>) -> Option<&Arc<dyn Program>> {
+    own_program(p)?.moved.get()
+}
+
+/// Makes a program for another back end out of one of this back end, if it is one.
+pub fn move_program(p: &Arc<dyn Program>, other: &dyn Device) -> Result<(), String> {
+    if let Some(own) = own_program(p).filter(|own| own.moved.get().is_none()) {
+        let _ = own.moved.set(other.program(own.linked.clone())?);
+    }
+    Ok(())
 }
 
 #[derive(Default)]
-struct SoftCounter(AtomicU64);
+struct SoftCounter {
+    count: AtomicU64,
+    /// Counts what another back end draws.
+    moved: OnceLock<Arc<dyn Counter>>,
+}
 
 impl Counter for SoftCounter {
-    fn result(&self, _wait: bool) -> Option<u64> {
-        Some(self.0.load(Ordering::Relaxed))
+    fn result(&self, wait: bool) -> Option<u64> {
+        let more = self.moved.get().map_or(Some(0), |c| c.result(wait))?;
+        Some(self.count.load(Ordering::Relaxed) + more)
+    }
+}
+
+fn own_counter(c: &Arc<dyn Counter>) -> Option<&SoftCounter> {
+    let any: &dyn std::any::Any = c.as_ref();
+    any.downcast_ref()
+}
+
+/// The counter that goes on for one of this back end after a move.
+pub fn moved_counter(c: &Arc<dyn Counter>) -> Option<&Arc<dyn Counter>> {
+    own_counter(c)?.moved.get()
+}
+
+/// Lets a counter of another back end go on for one of this back end, if it is one.
+pub fn move_counter(c: &Arc<dyn Counter>, other: &dyn Device) {
+    if let Some(own) = own_counter(c) {
+        own.moved.get_or_init(|| other.counter());
     }
 }
 
@@ -160,24 +263,23 @@ impl Device for Soft {
 
     fn texture(&self, description: Description) -> Result<Arc<dyn Texture>, OutOfMemory> {
         let made = Arc::new(SoftTexture::new(description)?);
-        if made.description().target {
-            let mut all = self.targets.lock();
-            all.retain(|t| t.strong_count() > 0);
-            all.push(Arc::downgrade(&made));
-        }
+        self.pictures.lock().add(&made);
         Ok(made)
     }
 
     fn program(&self, linked: Arc<Linked>) -> Result<Arc<dyn Program>, String> {
-        Ok(Arc::new(SoftProgram { linked, interpret: self.interpret, shaders: OnceLock::new() }))
+        let (shaders, moved) = (OnceLock::new(), OnceLock::new());
+        Ok(Arc::new(SoftProgram { linked, interpret: self.interpret, shaders, moved }))
     }
 
     fn clear(&self, target: &Target, clear: &Clear) {
+        let _clock = self.clock();
         let _work = self.work.lock();
         clear::clear(target, clear);
     }
 
     fn draw(&self, d: &Draw<'_>) -> Result<(), String> {
+        let _clock = self.clock();
         let _work = self.work.lock();
         let own = program(d.resources.program)?.shaders()?;
         let shaders = draw::Shaders {
@@ -185,14 +287,14 @@ impl Device for Soft {
             fragment: own.fragment.as_ref(),
         };
         let passed = draw::draw(&self.pool, d, &shaders, d.counter.is_some())?;
-        let any = d.counter.map(|c| -> &dyn std::any::Any { c.as_ref() });
-        if let Some(counter) = any.and_then(|c| c.downcast_ref::<SoftCounter>()) {
-            counter.0.fetch_add(passed, Ordering::Relaxed);
+        if let Some(counter) = d.counter.and_then(|c| own_counter(moved_counter(c).unwrap_or(c))) {
+            counter.count.fetch_add(passed, Ordering::Relaxed);
         }
         Ok(())
     }
 
     fn dispatch(&self, d: &Dispatch<'_>) -> Result<(), String> {
+        let _clock = self.clock();
         let _work = self.work.lock();
         let own = program(d.resources.program)?.shaders()?;
         compute::dispatch(&self.pool, d, own.compute.as_ref().ok_or("the program has no compute shader")?);
@@ -200,7 +302,11 @@ impl Device for Soft {
     }
 
     fn blit(&self, blit: &Blit<'_>) {
-        if !clear::copy(blit) {
+        let start = Instant::now();
+        if clear::copy(blit) {
+            drop(Clock(&self.spent, start));
+        } else {
+            // This draws, and draws count their time.
             self.tools.blit(self, blit);
         }
     }
@@ -239,7 +345,6 @@ impl Device for Soft {
     }
 
     fn rest(&self) {
-        let all: Vec<_> = self.targets.lock().iter().filter_map(Weak::upgrade).collect();
-        all.iter().for_each(|t| t.rest());
+        self.pictures().iter().for_each(|t| t.rest());
     }
 }

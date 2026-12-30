@@ -6,6 +6,7 @@ mod compose;
 mod copy;
 mod counter;
 mod draw;
+mod exit;
 mod formats;
 mod present;
 mod program;
@@ -62,6 +63,7 @@ pub fn card_of(texture: &Arc<dyn Texture>) -> Option<Arc<Gpu>> {
 
 /// Opens the graphics card. None when there is none. `wish` names a system: `vulkan`, `dx12` or `metal`.
 pub fn open(wish: Option<&str>) -> Option<Arc<Gpu>> {
+    let _open = exit::enter();
     let card = start::open(wish)?;
     Some(Arc::new_cyclic(|me| Gpu {
         me: me.clone(),
@@ -178,6 +180,7 @@ struct CardFence {
 
 impl Fence for CardFence {
     fn wait(&self, nanos: u64) -> bool {
+        let _open = exit::enter();
         let work = self.gpu.work.lock();
         if work.batch <= self.batch {
             // The batch has not started.
@@ -208,14 +211,17 @@ impl Device for Arc<Gpu> {
     }
 
     fn texture(&self, d: Description) -> Result<Arc<dyn Texture>, OutOfMemory> {
+        let _open = exit::enter();
         Ok(CardTexture::new(self, d)?)
     }
 
     fn program(&self, linked: Arc<Linked>) -> Result<Arc<dyn Program>, String> {
+        let _open = exit::enter();
         Ok(Arc::new(program::CardProgram::new(self, linked)?))
     }
 
     fn clear(&self, target: &Target, clear: &Clear) {
+        let _open = exit::enter();
         let whole = clear.area == crate::device::Rect::new(0, 0, target.width as i32, target.height as i32);
         let full = clear.colors.iter().enumerate().all(|(i, c)| {
             let base = target.colors.get(i).and_then(|a| a.as_ref()).map(|a| a.base);
@@ -248,36 +254,44 @@ impl Device for Arc<Gpu> {
     }
 
     fn draw(&self, draw: &Draw<'_>) -> Result<(), String> {
+        let _open = exit::enter();
         self.run_draw(draw)
     }
 
     fn dispatch(&self, dispatch: &Dispatch<'_>) -> Result<(), String> {
+        let _open = exit::enter();
         self.run_dispatch(dispatch)
     }
 
     fn blit(&self, blit: &Blit<'_>) {
+        let _open = exit::enter();
         self.tools.blit(self, blit);
     }
 
     fn counter(&self) -> Arc<dyn Counter> {
+        let _open = exit::enter();
         Arc::new(counter::CardCounter::new(self.clone()))
     }
 
     fn fetch(&self, buffer: &Arc<Buffer>) {
+        let _open = exit::enter();
         self.fetch_buffer(buffer);
     }
 
     fn fence(&self) -> Arc<dyn Fence> {
+        let _open = exit::enter();
         let work = self.work.lock();
         let batch = if work.encoder.is_some() || work.pass.is_some() { work.batch } else { work.batch - 1 };
         Arc::new(CardFence { gpu: self.clone(), batch })
     }
 
     fn flush(&self) {
+        let _open = exit::enter();
         self.send();
     }
 
     fn rest(&self) {
+        let _open = exit::enter();
         *self.viewer.lock() = None;
         let mut work = self.work.lock();
         if work.encoder.is_none() && work.pass.is_none() {
@@ -292,6 +306,7 @@ impl Device for Arc<Gpu> {
     }
 
     fn finish(&self) {
+        let _open = exit::enter();
         let mut work = self.work.lock();
         let batch = work.send(self);
         work.wait(self, batch, None);

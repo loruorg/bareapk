@@ -1,7 +1,7 @@
 //! Pictures in the memory of the processor.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -27,8 +27,10 @@ pub struct SoftTexture {
     description: Description,
     levels: Vec<Level>,
     pages: RwLock<Pages>,
-    /// The app has said that it does not need the pixels, and nobody has written new ones.
+    /// The app does not need the pixels, and nobody has written new ones.
     given_up: AtomicBool,
+    /// The same picture in another back end, which has the pixels from then on.
+    moved: OnceLock<Arc<dyn Texture>>,
 }
 
 /// The largest picture, in bytes. More than this is a fault of the app.
@@ -51,7 +53,7 @@ impl SoftTexture {
             return Err(OutOfMemory);
         }
         let pages = RwLock::new(Pages::new(at).ok_or(OutOfMemory)?);
-        Ok(Self { description, levels, pages, given_up: AtomicBool::new(false) })
+        Ok(Self { description, levels, pages, given_up: AtomicBool::new(true), moved: OnceLock::new() })
     }
 
     pub fn levels(&self) -> &[Level] {
@@ -86,6 +88,24 @@ impl SoftTexture {
         }
     }
 
+    /// Whether another back end can take the picture. The samples of a pixel cannot be written there.
+    pub fn can_move(&self) -> bool {
+        self.description.samples <= 1 || self.given_up.load(Ordering::Relaxed)
+    }
+
+    /// Gives the pixels to a picture of another back end, which stands for this one from now on.
+    pub fn move_to(&self, new: Arc<dyn Texture>) {
+        let mut pages = self.pages.write();
+        if self.description.samples <= 1 && !self.given_up.load(Ordering::Relaxed) {
+            for (level, l) in self.levels.iter().enumerate() {
+                let region = Region { level: level as u32, at: [0; 3], size: [l.width, l.height, l.depth] };
+                new.write(region, &pages.bytes()[l.start..l.start + l.layer * l.depth as usize]);
+            }
+        }
+        *pages = Pages::default();
+        let _ = self.moved.set(new);
+    }
+
     /// The places of the rows in a part of a level.
     fn rows(&self, region: &Region) -> impl Iterator<Item = std::ops::Range<usize>> + use<> {
         let level = self.levels.get(region.level as usize).copied().unwrap_or_default();
@@ -103,13 +123,11 @@ impl SoftTexture {
     }
 
     /// Joins the texels of a level in pairs for the next one.
-    fn halve(&self, level: u32) {
+    fn halve(&self, level: u32, bytes: &mut [u8]) {
         let (from, to) = (self.levels[level as usize - 1], self.levels[level as usize]);
         let format = self.description.format;
         let texel = self.texel();
         let is_3d = self.description.kind == Kind::D3;
-        let mut pages = self.write_pages();
-        let bytes = pages.bytes_mut();
         for z in 0..to.depth {
             for y in 0..to.height {
                 for x in 0..to.width {
@@ -164,6 +182,10 @@ impl Texture for SoftTexture {
 
     fn write(&self, region: Region, data: &[u8]) {
         let mut pages = self.write_pages();
+        if let Some(new) = self.moved.get() {
+            drop(pages);
+            return new.write(region, data);
+        }
         let bytes = pages.bytes_mut();
         let row = (region.size[0] as usize * self.texel()).max(1);
         for (to, from) in self.rows(&region).zip(data.chunks_exact(row)) {
@@ -173,15 +195,37 @@ impl Texture for SoftTexture {
 
     fn read(&self, region: Region) -> Vec<u8> {
         let pages = self.pages.read();
+        if let Some(new) = self.moved.get() {
+            drop(pages);
+            return new.read(region);
+        }
         let mut out = Vec::new();
         self.rows(&region).for_each(|r| out.extend(&pages.bytes()[r]));
         out
     }
 
     fn copy(&self, to: Region, from: &Arc<dyn Texture>, at: Region) {
+        if let Some(new) = self.moved.get() {
+            return new.copy(to, from, at);
+        }
         // The other picture can be this one.
         let data = from.read(at);
         self.write(to, &data);
+    }
+
+    fn look(&self, opaque: bool, see: &mut dyn FnMut(&[u8], usize)) {
+        if let Some(new) = self.moved.get() {
+            return new.look(opaque, see);
+        }
+        let d = &self.description;
+        let below = self.read(Region { level: 0, at: [0; 3], size: [d.width, d.height, 1] });
+        let row = d.width as usize * 4;
+        let mut out = Vec::with_capacity(below.len());
+        below.chunks_exact(row.max(1)).rev().for_each(|r| out.extend(r));
+        if opaque {
+            out.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+        }
+        see(&out, row);
     }
 
     fn make_levels(&self, first: u32, last: u32) {
@@ -189,14 +233,26 @@ impl Texture for SoftTexture {
         if whole || self.description.samples > 1 {
             return;
         }
-        (first + 1..=last.min(self.levels.len() as u32 - 1)).for_each(|level| self.halve(level));
+        let mut pages = self.write_pages();
+        if let Some(new) = self.moved.get() {
+            drop(pages);
+            return new.make_levels(first, last);
+        }
+        let last = last.min(self.levels.len() as u32 - 1);
+        (first + 1..=last).for_each(|level| self.halve(level, pages.bytes_mut()));
     }
 }
 
 /// The picture of this back end behind a name for any.
 pub fn own(texture: &Arc<dyn Texture>) -> Option<&SoftTexture> {
-    let any: &dyn std::any::Any = texture.as_ref();
+    let any: &dyn std::any::Any = moved(texture).unwrap_or(texture).as_ref();
     any.downcast_ref()
+}
+
+/// The picture that stands for one of this back end after a move.
+pub fn moved(texture: &Arc<dyn Texture>) -> Option<&Arc<dyn Texture>> {
+    let any: &dyn std::any::Any = texture.as_ref();
+    any.downcast_ref::<SoftTexture>()?.moved.get()
 }
 
 #[cfg(test)]

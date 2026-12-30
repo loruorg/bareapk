@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use super::Gpu;
 use super::compose::Composer;
 use super::texture::CardTexture;
+use super::{Gpu, exit};
 use crate::device::{Attachment, Target, Texture, next_target_number};
 use crate::pixels::format::Base;
 use crate::show::{Place, Scene};
@@ -21,6 +21,7 @@ pub struct Presenter {
 impl Presenter {
     /// Takes a window. On macOS this has to happen on its main thread. The error is a text for the log.
     pub fn new(gpu: &Arc<Gpu>, window: impl Into<wgpu::SurfaceTarget<'static>>) -> Result<Self, String> {
+        let _open = exit::enter();
         let surface = gpu.card.instance.create_surface(window).map_err(|e| e.to_string())?;
         let can = surface.get_capabilities(&gpu.card.adapter);
         let wanted = [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Bgra8Unorm];
@@ -73,6 +74,7 @@ impl Presenter {
 
     /// Shows a scene at a place of a window with this size. The rest of the window is black.
     pub fn show(&mut self, scene: &Scene, place: Place, window: (u32, u32)) -> Result<(), String> {
+        let _open = exit::enter();
         if window.0 == 0 || window.1 == 0 || scene.width == 0 || scene.height == 0 {
             return Ok(());
         }
