@@ -8,6 +8,7 @@ use crate::{Env, Registry};
 
 /// Classes whose natives work on Java objects only and depend on nothing else.
 const ALL: &[&str] = &[
+    "java/lang/AbstractStringBuilder",
     "java/lang/Character",
     "java/lang/Class",
     "java/lang/Double",
@@ -15,6 +16,7 @@ const ALL: &[&str] = &[
     "java/lang/Math",
     "java/lang/StrictMath",
     "java/lang/String",
+    "java/lang/StringBuilder",
     "java/lang/StringFactory",
     "java/lang/Throwable",
     "java/lang/invoke/MethodHandle",
@@ -31,9 +33,11 @@ const ALL: &[&str] = &[
     // Each session connects the code of the proxy classes in the image again.
     "java/lang/reflect/Proxy",
     "java/io/ObjectStreamClass",
+    "java/util/Arrays",
     "java/util/concurrent/atomic/AtomicLong",
     "com/android/icu/util/CaseMapperNative",
     "com/android/icu/util/Icu4cMetadata",
+    "jdk/internal/util/ArraysSupport",
     "libcore/util/CharsetUtils",
     "sun/misc/Version",
     // The numbers are those of the Linux that all sessions have.

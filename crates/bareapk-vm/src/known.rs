@@ -66,6 +66,7 @@ known! {
         reference_queue = "java/lang/ref/ReferenceQueue",
         finalizer_reference = "java/lang/ref/FinalizerReference",
         method_type = "java/lang/invoke/MethodType",
+        builder = "java/lang/AbstractStringBuilder",
     }
     fields {
         referent = reference."referent",
@@ -101,6 +102,9 @@ known! {
         type_params = method_type."ptypes",
         type_result = method_type."rtype",
         proxy_handler = proxy."h",
+        builder_value = builder."value",
+        builder_coder = builder."coder",
+        builder_count = builder."count",
     }
     methods {
         loader_load_class = class_loader."loadClass" "(Ljava/lang/String;)Ljava/lang/Class;",

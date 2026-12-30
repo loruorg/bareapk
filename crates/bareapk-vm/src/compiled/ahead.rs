@@ -38,7 +38,7 @@ use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"BareCOD\0";
 /// Changes with each change of this format, of [`Unit`] and of its tables.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const HEAD: usize = 4096;
 /// Code starts at multiples of this.
 const ALIGN: usize = 32;
@@ -127,6 +127,8 @@ pub struct Piece {
     pub counter: u32,
     /// What the code builds on, by the numbers of the classes.
     pub seen: Vec<(Calls, Vec<u32>)>,
+    /// The app's classes that the code names, by their numbers.
+    pub names: Vec<u32>,
 }
 
 /// Mapped code.
@@ -153,7 +155,9 @@ fn build(part: Part, key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec
         p.calls.iter().for_each(|c| words(&mut tables, &[c.back, c.site, c.landing]));
         let probes = table(&mut tables);
         p.probes.iter().for_each(|x| words(&mut tables, &[x.site, x.cells]));
-        places.push((inlined, calls, probes));
+        let names = table(&mut tables);
+        words(&mut tables, &p.names);
+        places.push((inlined, calls, probes, names));
     }
     let notes = tables.len();
     for p in pieces.iter().filter(|p| !p.seen.is_empty()) {
@@ -170,13 +174,14 @@ fn build(part: Part, key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec
     let mut entry = (tables_at + tables.len()).next_multiple_of(sys::PAGE);
     let mut out = vec![0; HEAD];
     let mut entries = Vec::with_capacity(pieces.len());
-    for (p, (inlined, calls, probes)) in pieces.iter().zip(places) {
+    for (p, (inlined, calls, probes, names)) in pieces.iter().zip(places) {
         let (at, size) = (first + entry as u32, p.bytes.len() as u32);
         let counts = (p.inlined.len() as u32, p.calls.len() as u32);
         // The order of the fields of `Unit`.
         let probes = [probes, p.probes.len() as u32, p.counter];
         words(&mut out, &[p.method.id, at, size, inlined, counts.0, calls, counts.1]);
         words(&mut out, &probes);
+        words(&mut out, &[names, p.names.len() as u32]);
         words(&mut out, &[0, 0, 0]);
         entries.push(entry);
         entry = (entry + p.bytes.len()).next_multiple_of(ALIGN);
@@ -338,40 +343,41 @@ impl Vm {
     }
 
     /// Lets the methods of the mapped file use its code. A start image has methods that do so already. Code that was made for
-    /// an app takes the place of the platform's.
+    /// an app takes the place of the platform's, and waits for the [classes that it names](super::kept).
     pub fn enter_ahead(&self, part: Part) {
-        self.enter_ahead_where(part, |_| true);
-    }
-
-    /// The same for some of them. The methods of an image of an app do so already.
-    pub(crate) fn enter_ahead_where(&self, part: Part, is_wanted: impl Fn(&Method) -> bool) {
-        for unit in self.ahead[part as usize].get().map_or(&[][..], |a| a.units) {
+        let units = self.units_ahead(part);
+        if part == Part::App {
+            let there: std::collections::HashSet<u32> = self.classes().iter().map(|c| c.id).collect();
+            return self.wait_for_classes(units.iter(), |id| there.contains(&id));
+        }
+        for unit in units {
             let method = self.method_at(unit.method);
-            if !is_wanted(method) {
-                continue;
-            }
             // A method that the compiler refused has a unit without code.
-            if unit.size.load(Relaxed) == 0 {
-                continue;
-            }
-            if method.kind() == Kind::Bytecode as u8 {
+            if method.kind() == Kind::Bytecode as u8 && unit.size.load(Relaxed) != 0 {
                 self.enter(method, unit);
-            } else if part == Part::App
-                && let Some(old) = self.unit_at(method.unit.load(Acquire))
-                && Part::Platform.has(old.entry.load(Relaxed))
-            {
-                self.enter(method, unit);
-                self.pass_on(old);
             }
         }
+    }
+
+    /// Lets the methods of the start image use the code of the image of an app. Those of the app do so already.
+    pub(crate) fn enter_app_image(&self) {
+        let end = self.space().image_end();
+        self.wait_for_classes(self.units_ahead(Part::App).iter().filter(|u| u.method < end), |_| true);
+    }
+
+    fn units_ahead(&self, part: Part) -> &'static [Unit] {
+        self.ahead[part as usize].get().map_or(&[], |a| a.units)
     }
 }
 
 impl Vm {
     /// The methods with code in a mapped file.
     pub fn methods_ahead(&self, part: Part) -> Vec<&'static Method> {
-        let units = self.ahead[part as usize].get().map_or(&[][..], |a| a.units);
-        units.iter().filter(|u| u.size.load(Relaxed) != 0).map(|u| self.method_at(u.method)).collect()
+        self.units_ahead(part)
+            .iter()
+            .filter(|u| u.size.load(Relaxed) != 0)
+            .map(|u| self.method_at(u.method))
+            .collect()
     }
 
     /// What the code of a mapped file builds on, by the numbers of the methods.

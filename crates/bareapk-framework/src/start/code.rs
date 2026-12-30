@@ -22,7 +22,7 @@ pub(super) fn make(env: &Env, path: &Path, key: &[u8; 32]) -> Result<Option<Dige
         .map_err(|e| e.to_string())
 }
 
-/// The same for an app: the methods that a session has noted, of the app and of the platform, without those that have code.
+/// The same for an app, out of the notes of its last session.
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
 pub(super) fn make_for_app(
     env: &Env,
@@ -31,15 +31,12 @@ pub(super) fn make_for_app(
     path: &Path,
     key: &[u8; 32],
 ) -> Result<Option<Digest32>, String> {
-    use bareapk_jit::{ahead, profile};
-    use bareapk_vm::compiled::ahead::Part;
-    let mut methods = profile::methods(env, loader, list);
-    methods.retain(|m| m.machine_code().is_none() && m.has_fixed_place());
-    if methods.is_empty() {
+    if list.is_empty() {
         return Ok(None);
     }
-    ahead::prepare(env, &methods);
-    ahead::make(env, Part::App, &methods, path, key).map(|made| Some(made.name)).map_err(|e| e.to_string())
+    let find = |name: &str| env.link_class(loader, name);
+    let made = bareapk_jit::ahead::make_kept(env, &find, list, path, key);
+    made.map(|made| Some(made.name)).map_err(|e| e.to_string())
 }
 
 /// The compiler does not know this processor, and the interpreter runs everything.

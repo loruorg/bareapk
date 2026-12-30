@@ -98,6 +98,23 @@ struct Recorder {
     weak: bareapk_vm::Global,
 }
 
+impl State {
+    /// Tells the thread to end the file.
+    fn end(&mut self) {
+        if let Some(shared) = self.shared.take() {
+            *shared.phase.lock() = Phase::Over;
+            shared.changed.notify_all();
+        }
+    }
+}
+
+impl Drop for Recorder {
+    /// A runtime can end while the app records. The microphone must not stay on.
+    fn drop(&mut self) {
+        self.state.get_mut().end();
+    }
+}
+
 /// The file that gets the packets.
 enum Out {
     Packed(Box<dyn Output>),
@@ -382,10 +399,7 @@ fn start(env: &Env, this: Ref) -> Result<(), Thrown> {
 
 /// Ends a recording. True when there is a file.
 fn finish(env: &Env, s: &mut State) -> bool {
-    if let Some(shared) = s.shared.take() {
-        *shared.phase.lock() = Phase::Over;
-        shared.changed.notify_all();
-    }
+    s.end();
     s.work = None;
     s.wishes = Wishes::default();
     let thread = s.thread.take();

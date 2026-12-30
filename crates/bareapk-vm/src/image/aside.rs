@@ -9,10 +9,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::*;
 
-use super::make::Maker;
+use super::make::{Maker, collect_exactly};
 use crate::class::{Class, Kind, Method, Status};
-use crate::mem::collect::Extent;
-use crate::mem::sys;
 use crate::{Env, Vm};
 
 /// What the maker knows about such initializers.
@@ -80,8 +78,7 @@ impl Aside {
             return Vec::new();
         }
         let vm = env.vm();
-        sys::clear_dead_stack();
-        vm.collect(env, Extent::WithSoft, None);
+        collect_exactly(env);
         let mut seen = HashSet::new();
         vm.heap().each_object(|o| _ = seen.insert(vm.class_at(o).id));
         let left = forgotten.into_iter().filter(|(c, _)| seen.contains(&c.id));

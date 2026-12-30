@@ -24,6 +24,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
 use crate::flow::Kind;
+use crate::names::Names;
 use crate::objects::Site;
 use crate::operands::Bank;
 use crate::opt::proof;
@@ -113,6 +114,7 @@ pub struct Translator<'a> {
     b: FunctionBuilder<'a>,
     shared: &'a Shared,
     vm: &'a Vm,
+    names: &'a Names<'a>,
     /// The number of the unit.
     unit: u32,
     env: Value,
@@ -149,6 +151,7 @@ pub struct Tables {
 pub fn translate(
     shared: &Shared,
     vm: &Vm,
+    names: &Names,
     body: Body,
     sites: Vec<Site>,
     loop_at: Option<u32>,
@@ -175,6 +178,7 @@ pub fn translate(
         b,
         shared,
         vm,
+        names,
         unit,
         env: params[0],
         base: params[0],
@@ -473,9 +477,12 @@ impl Translator<'_> {
         let cell = self.heap(cell);
         let flags = MemFlagsData::trusted().with_volatile(true);
         let old = self.b.ins().load(I32, flags, cell, 0);
-        let new = self.b.ins().iadd_imm_s(old, 1);
+        /// A call takes longer than a round of a loop.
+        const CALL: i64 = 8;
+        let new = self.b.ins().iadd_imm_s(old, if at_loop.is_some() { 1 } else { CALL });
         self.b.ins().store(flags, new, cell, 0);
-        let is_full = self.b.ins().icmp_imm_s(IntCC::Equal, new, i64::from(self.shared.rounds));
+        let is_full =
+            self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, new, i64::from(self.shared.rounds));
         self.sometimes(is_full, |t| {
             // Only an activation of its own can go on elsewhere, and not a part of another one.
             let at_loop = at_loop.filter(|_| t.scope.caller.is_none());
@@ -765,11 +772,7 @@ impl Translator<'_> {
         let mut limit: Option<Value> = None;
         for (n, end) in counting {
             // Numbers at a fixed distance from the counter have the same limit, moved by that.
-            let distance = if Some(n) == start {
-                Some(0)
-            } else {
-                proof::sum_with_constant(self.b.func, n).filter(|(base, _)| Some(*base) == start).map(|(_, c)| c)
-            };
+            let distance = start.and_then(|start| proof::distance(self.b.func, start, n));
             let Some(distance) = distance.filter(|d| d.abs() < 1 << 16) else { continue };
             let end = if distance == 0 { end } else { self.b.ins().iadd_imm_s(end, -distance) };
             limit = Some(match limit {
@@ -780,8 +783,18 @@ impl Translator<'_> {
                 }
             });
         }
-        // Without any, the original loop does all rounds.
-        let limit = limit.unwrap_or_else(|| self.b.ins().iconst(I32, i64::from(i32::MIN)));
+        let least = i64::from(i32::MIN);
+        let limit = match (limit, i64::from(self.scope.body.counted[number].ahead)) {
+            (Some(limit), 0) => limit,
+            (Some(limit), ahead) => {
+                // The last of the rounds behind each other keeps the limit too.
+                let fits = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, limit, least + ahead);
+                let (lower, least) = (self.b.ins().iadd_imm_s(limit, -ahead), self.b.ins().iconst(I32, least));
+                self.b.ins().select(fits, lower, least)
+            }
+            // Without any, the original loop does all rounds.
+            (None, _) => self.b.ins().iconst(I32, least),
+        };
         let variable = self.b.declare_var(I32);
         self.b.def_var(variable, limit);
         self.scope.counting[number].limit = Some(variable);

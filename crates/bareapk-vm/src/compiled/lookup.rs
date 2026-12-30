@@ -23,8 +23,12 @@ pub struct Source {
 /// Where a field is, and how code gets to it.
 #[derive(Clone, Copy, Debug)]
 pub struct FieldPlace {
+    /// The class that declares the field.
+    pub class: &'static Class,
     /// Bytes from the start of the object. For a static field, from the start of the memory of the runtime.
     pub offset: u32,
+    /// The same for a static field from the start of the `Class` object.
+    pub inside: u32,
     pub letter: u8,
     pub volatile: bool,
     /// The class of a static field, if its static initializer may still have to run.
@@ -54,8 +58,8 @@ pub fn facts(class: &Class) -> TypeFacts {
     TypeFacts {
         id: class.id,
         object: class.object().offset(),
-        ready: tables(class).space().is_started(class),
-        quick_size: if tables(class).space().is_started(class) { class.quick_size.load(Acquire) } else { 0 },
+        ready: class.is_initialized(),
+        quick_size: if class.is_initialized() { class.quick_size.load(Acquire) } else { 0 },
         depth: Some(class.depth).filter(|d| !special && (*d as usize) < super::layout::DISPLAY),
         letter: class.letter,
         is_array: class.is_array(),
@@ -93,7 +97,7 @@ impl Source {
 
     /// The class of an index, if code has used it.
     pub fn class(&self, index: u32) -> Option<&'static Class> {
-        self.file.known_type(index).filter(|c| self.space().has_fixed_place(c))
+        self.file.known_type(index)
     }
 
     fn space(&self) -> &'static Space {
@@ -102,16 +106,23 @@ impl Source {
 
     /// The string of an index. It stays at its place.
     pub fn string(&self, index: u32) -> Option<u32> {
-        let string = self.file.tables().string(index)?.load(Acquire);
-        (string != 0 && self.space().has_fixed_object(string)).then_some(string)
+        Some(self.file.tables().string(index)?.load(Acquire)).filter(|s| *s != 0)
+    }
+
+    /// The same if all sessions that map the image of the app have the string at its place.
+    pub fn kept_string(&self, index: u32) -> Option<u32> {
+        self.string(index).filter(|s| self.space().is_object_in_image(*s))
+    }
+
+    /// The place of the word with the string of an index. Sessions with the same files have it at the same one.
+    pub fn string_place(&self, index: u32) -> Option<u32> {
+        let word = self.file.tables().string(index)?;
+        Some(self.space().offset_of(std::ptr::from_ref(word)))
     }
 
     /// The method of an index, if it fits the kind of the call.
     pub fn target(&self, index: u32, how: u32) -> Option<&'static Method> {
         let m = self.file.tables().method(index)?.get()?;
-        if !self.space().has_fixed_place(m.class_static()) {
-            return None;
-        }
         if m.is_static() != (how == call::STATIC) {
             return None;
         }
@@ -139,14 +150,13 @@ impl Source {
             return None;
         }
         let class = f.class_static();
-        if !self.space().has_fixed_place(class) {
-            return None;
-        }
         Some(FieldPlace {
+            class,
+            inside: f.offset,
             offset: f.offset + if is_static { class.object().offset() } else { 0 },
             letter: f.letter(),
             volatile: f.is_volatile(),
-            start: (is_static && !self.space().is_started(class)).then_some(class.id),
+            start: (is_static && !class.is_initialized()).then_some(class.id),
         })
     }
 }
@@ -240,7 +250,29 @@ impl Env {
     }
 }
 
+impl crate::Vm {
+    /// True if all sessions that run the code of an app have the class, with its object, at the same place.
+    pub fn is_in_image(&self, class: &Class) -> bool {
+        self.space().is_in_image(class)
+    }
+
+    /// True if sessions with the same files have the class at the same place as soon as they have linked it.
+    pub fn can_be_kept(&self, class: &Class) -> bool {
+        class.is_from_file() && self.space().has_fixed_place(class)
+    }
+
+    /// True if the static initializer of the class has run in the start image, so no session runs it.
+    pub fn is_started_in_image(&self, class: &Class) -> bool {
+        self.space().is_started_in_image(class)
+    }
+}
+
 impl Class {
+    /// True if the class comes from a DEX file. Others are made by the runtime, like those of arrays.
+    pub fn is_from_file(&self) -> bool {
+        self.dex().is_some()
+    }
+
     /// The number of the class, which is its offset in the memory of the runtime.
     pub fn number(&self) -> u32 {
         self.id
@@ -302,11 +334,5 @@ impl Method {
     /// True if machine code can call the function of the native method on its own.
     pub fn is_plain_native(&self) -> bool {
         self.kind() == Kind::Native as u8 && self.access & access::SYNCHRONIZED == 0
-    }
-
-    /// The class whose static initializer must run before a call.
-    pub fn needs_start(&self) -> Option<u32> {
-        let class = self.class_static();
-        (self.is_static() && !tables(class).space().is_started(class)).then_some(class.id)
     }
 }

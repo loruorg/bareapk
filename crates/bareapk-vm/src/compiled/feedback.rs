@@ -116,9 +116,12 @@ impl Vm {
 
     /// The method that objects of a class have for a virtual method or a method of an interface, if it can run.
     pub fn implementation(&self, class: &'static Class, method: &'static Method) -> Option<&'static Method> {
-        let found = class.select(method);
-        let runs = [Kind::Bytecode, Kind::Compiled, Kind::Native].iter().any(|k| *k as u8 == found.kind());
-        (runs && class.is_subclass_of(method.class())).then_some(found)
+        // Code that never runs can have a call on an object of any class.
+        let found = class.is_subclass_of(method.class()).then(|| class.select(method))?;
+        [Kind::Bytecode, Kind::Compiled, Kind::Native]
+            .iter()
+            .any(|k| *k as u8 == found.kind())
+            .then_some(found)
     }
 }
 

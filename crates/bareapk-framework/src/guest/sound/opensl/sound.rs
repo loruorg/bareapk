@@ -421,6 +421,12 @@ impl Sound {
 
     /// Ends the sound and the thread, when the callback that may run now is over.
     pub fn end(&self) {
+        self.close();
+        self.transport.busy.end();
+    }
+
+    /// The same without waiting for the callback.
+    pub fn close(&self) {
         let mut s = self.transport.state();
         (s.ended, s.mode) = (true, STOPPED);
         s.buffers.clear();
@@ -431,8 +437,8 @@ impl Sound {
             Some(Made::Microphone(microphone)) => microphone.stop(),
             None => (),
         }
+        self.transport.busy.close();
         self.transport.changed.notify_all();
-        self.transport.busy.end();
     }
 
     /// The work of the thread. `None` when it must end.

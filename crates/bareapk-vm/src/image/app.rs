@@ -243,10 +243,15 @@ impl Vm {
     }
 
     /// What [`make_app_image`](super::app_make::make_app_image) needs for the classes that this session has used, and the
-    /// file for its result. `methods` names the methods that are worth machine code, in the form of the compiler. None if
-    /// nothing is to do: without a start image, when fewer than `least` classes are new, or when the image has nearly all of
-    /// them.
-    pub fn plan_app_image(&self, least: usize, methods: &str) -> Option<(String, PathBuf)> {
+    /// file for its result. `methods` names the methods that are worth machine code, in the form of the compiler, and
+    /// `has_code` tells if many of them have none in the image. None if nothing is to do: without a start image, when the
+    /// session has used fewer than `least` classes, or when the image has nearly all.
+    pub fn plan_app_image(
+        &self,
+        least: usize,
+        has_code: bool,
+        methods: impl FnOnce() -> String,
+    ) -> Option<(String, PathBuf)> {
         let (app, folder) = (self.app_image.get()?, self.options.app_images.as_ref()?);
         let state = app.state.lock().unwrap_or_else(|e| e.into_inner());
         let (first, last) = (app.files.first()?.number, app.files.last()?.number);
@@ -254,7 +259,8 @@ impl Vm {
         let of_app = |c: &&'static Class| (first..=last).contains(&c.file_number());
         let used: Vec<&'static Class> = all.into_iter().filter(of_app).collect();
         let new = used.iter().filter(|c| c.id < FILES_START).count();
-        if !state.is_decided || new < least.max(1) || new * 10 < used.len() {
+        let has_classes = new >= least.max(1) && new * 10 >= used.len();
+        if !state.is_decided || used.len() < least.max(1) || !has_classes && !has_code {
             return None;
         }
         let file = file_in(folder, &app.key);
@@ -275,7 +281,7 @@ impl Vm {
             start: app.start,
             classes: used.iter().map(|c| (c.file_number(), c.def_index)).collect(),
             early,
-            methods: methods.into(),
+            methods: methods(),
         };
         Some((plan.write(), file))
     }
@@ -356,9 +362,7 @@ impl Env {
         classes.iter().for_each(|c| self.store_at(c.object(), field, object, Relaxed));
         vm.add_classes(&classes);
         roots.overridden.get().iter().for_each(|id| vm.method_at(*id).note_overridden());
-        // Methods of the app have their entries in the image.
-        let end = vm.space().image_end();
-        vm.enter_ahead_where(Part::App, |m| m.id < end);
+        vm.enter_app_image();
         let _ = loader.ahead.set(roots.by_name.get());
     }
 }

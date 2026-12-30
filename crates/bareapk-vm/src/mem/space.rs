@@ -136,8 +136,9 @@ impl Space {
             }
         }
         open_between(&range, free, FILES_START)?;
-        let rest = if shared { GUESTS_START } else { CODE_START } as usize;
-        range.open(rest, RESERVED + GUARD - rest)?;
+        // The window of a guest has closed memory behind it already.
+        let (rest, end) = if shared { (GUESTS_START, RESERVED) } else { (CODE_START, RESERVED + GUARD) };
+        range.open(rest as usize, end - rest as usize)?;
         let name = |start: u32, end: u32, name| {
             bareapk_mem::name_range(base.wrapping_add(start as usize), (end - start) as usize, name);
         };
@@ -522,14 +523,19 @@ impl Space {
             && parents.into_iter().all(|c| self.has_fixed_place(c))
     }
 
-    /// The same for an object that stays as long as the runtime.
-    pub(crate) fn has_fixed_object(&self, object: u32) -> bool {
-        self.fixed.get().is_none_or(|f| object < f.objects || object >= APP_OBJECTS)
+    /// True if a class is in the start image, or will be in the image of the app that this process makes.
+    pub(crate) fn is_in_image(&self, class: &Class) -> bool {
+        class.id < self.image_end || self.fixed.get().is_some() && self.has_fixed_place(class)
     }
 
-    /// True if code can take a class as initialized whenever it runs.
-    pub(crate) fn is_started(&self, class: &Class) -> bool {
-        class.is_initialized() && self.fixed.get().is_none_or(|f| f.started.contains(&class.id))
+    /// The same for an object that stays as long as the runtime. False if no image of an app is made.
+    pub(crate) fn is_object_in_image(&self, object: u32) -> bool {
+        self.fixed.get().is_some_and(|f| object < f.objects || object >= APP_OBJECTS)
+    }
+
+    /// True if the maker of the image of an app has found the class initialized in the start image.
+    pub(crate) fn is_started_in_image(&self, class: &Class) -> bool {
+        self.fixed.get().is_some_and(|f| f.started.contains(&class.id))
     }
 }
 

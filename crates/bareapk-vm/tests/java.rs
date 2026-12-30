@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bareapk_jit::Options as Jit;
 use bareapk_jit::ahead::Made;
+use bareapk_jit::{Options as Jit, Refused, Report};
 use bareapk_vm::compiled::ahead::Part;
 use bareapk_vm::{Env, Options, Ref, StartImages, Thrown, Vm};
 
@@ -50,7 +50,7 @@ fn temporary() -> PathBuf {
 fn use_code(
     env: &Env,
     part: Part,
-    make: impl FnOnce(&Path, &[u8; 32]) -> Result<Made, bareapk_jit::Refused>,
+    make: impl FnOnce(&Path, &[u8; 32]) -> Result<Made, Refused>,
 ) -> Result<Made, Failed> {
     let (path, key) = (temporary(), [part as u8 + 1; 32]);
     let made = make(&path, &key)?;
@@ -96,11 +96,23 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     if let Some(seed) = mode.ahead {
         make_ahead(&env, seed).map_err(|e| e.to_string())?;
     }
+    // A method that the compiler cannot do stays with the interpreter, so the output alone does not show a mistake.
+    let broken: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut keeper = None;
     if let Some(jit) = &mode.jit {
-        bareapk_jit::install(env.vm(), jit.clone()).map_err(|e| e.to_string())?;
+        let list = broken.clone();
+        let report = move |r: Report| {
+            if let Err(Refused::Failed(why)) = &r.result
+                && why.contains("panicked")
+            {
+                list.lock().unwrap().push(r.method);
+            }
+        };
+        let jit = Jit { report: Some(Arc::new(report)), ..jit.clone() };
+        keeper = Some(bareapk_jit::install(env.vm(), jit).map_err(|e| e.to_string())?);
     }
     let harrier = mode.is_harried.then(|| Harrier::start(env.vm()));
-    let result = call_main(&env, name);
+    let result = loader(&env).and_then(|l| call_main(&env, l, name));
     if let Err(t) = result {
         let e = env.catch(t);
         return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
@@ -112,12 +124,17 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     }
     match &mode.plans {
         Some(plans) => {
-            plans.lock().unwrap().extend(env.vm().plan_app_image(1, &bareapk_jit::profile::often(env.vm())))
+            let methods = || keeper.map(|k| k.notes_of_start(env.vm())).unwrap_or_default();
+            plans.lock().unwrap().extend(env.vm().plan_app_image(1, false, methods));
         }
         None if mode.app_images.is_some() && env.vm().app_classes_used() == 0 => {
             return Err("\nmissing: the image of the app".into());
         }
         None => {}
+    }
+    let broken = std::mem::take(&mut *broken.lock().unwrap());
+    if !broken.is_empty() {
+        return Err(format!("\nmissing: machine code of {}", broken.join(", ")));
     }
     let missing: Vec<String> = env.vm().missing().into_iter().map(|(n, _)| n).collect();
     if missing.is_empty() {
@@ -161,14 +178,18 @@ impl Drop for Harrier {
     }
 }
 
-fn call_main(env: &Env, name: &str) -> Result<(), Thrown> {
+/// A class loader for the programs.
+fn loader(env: &Env) -> Result<Ref, Thrown> {
     let boot: Ref =
         env.call_static("java/lang/BootClassLoader", "getInstance", "()Ljava/lang/BootClassLoader;", ())?;
-    let loader = env.new_object(
+    env.new_object(
         "dalvik/system/PathClassLoader",
         "(Ljava/lang/String;Ljava/lang/ClassLoader;)V",
         (env.new_string("/data/app/test/programs.dex")?, boot),
-    )?;
+    )
+}
+
+fn call_main(env: &Env, loader: Ref, name: &str) -> Result<(), Thrown> {
     let thread: Ref = env.call_static("java/lang/Thread", "currentThread", "()Ljava/lang/Thread;", ())?;
     env.call::<()>(thread, "setContextClassLoader", "(Ljava/lang/ClassLoader;)V", (loader,))?;
     let class = env.find_class_in(loader, name)?;
@@ -315,12 +336,8 @@ fn make_app_image(options: &Options, plans: Vec<(String, PathBuf)>, folder: &Pat
     let plan = format!("{}\nmethods\n{}", facts.join("\n"), methods.concat());
     std::fs::create_dir_all(folder).unwrap();
     let code = |env: &Env, loader: Ref, list: &str, path: &Path, key: &[u8; 32]| {
-        let mut methods = bareapk_jit::profile::methods(env, loader, list);
-        methods.retain(|m| m.has_fixed_place());
-        methods.sort_unstable_by_key(|m| m.number());
-        methods.dedup_by_key(|m| m.number());
-        bareapk_jit::ahead::prepare(env, &methods);
-        let made = bareapk_jit::ahead::make(env, Part::App, &methods, path, key);
+        let find = |name: &str| env.link_class(loader, name);
+        let made = bareapk_jit::ahead::make_kept(env, &find, list, path, key);
         made.map(|made| Some(made.name)).map_err(|e| e.to_string())
     };
     let start = Instant::now();
@@ -376,16 +393,21 @@ fn kept() {
     let env = Vm::start(options, registry()).unwrap();
     let keeper = bareapk_jit::install(env.vm(), Jit { wait: true, young: 0, ..Jit::default() }).unwrap();
     let want = std::fs::read_to_string(folder.join(format!("{NAME}.expected"))).unwrap();
+    let loader = env.global(loader(&env).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t)))));
     let run = || {
         out.0.lock().unwrap().clear();
-        call_main(&env, NAME).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
+        call_main(&env, loader.get(&env), NAME).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
         assert_eq!(out.text(), want);
     };
     run();
     assert!(keeper.has_news(env.vm()));
-    let made = use_code(&env, Part::App, |path, key| keeper.save(&env, path, key)).unwrap();
+    let notes = keeper.notes(env.vm());
+    let find = |name: &str| env.link_class(loader.get(&env), name);
+    let make = |path: &Path, key: &_| bareapk_jit::ahead::make_kept(&env, &find, &notes, path, key);
+    let made = use_code(&env, Part::App, make).unwrap();
     assert!(made.methods > 30, "{made:?}");
     assert!(!keeper.has_news(env.vm()));
+    assert_eq!(keeper.notes(env.vm()), notes);
     let seen = env.vm().seen_ahead(Part::App);
     assert!(
         seen.iter().any(|(_, calls)| calls.iter().any(|(_, classes)| !classes.is_empty())),

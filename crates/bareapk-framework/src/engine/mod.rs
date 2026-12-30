@@ -27,11 +27,12 @@ use parking_lot::Mutex;
 
 use crate::device::State;
 use crate::launch::{self, Started};
+use crate::natives::media;
 use crate::natives::os::looper;
-use crate::screen;
 use crate::services::activity::{self, broadcasts};
 use crate::services::{clipboard, location, notification, traffic};
 use crate::session::Session;
+use crate::{guest, screen};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -45,6 +46,8 @@ const PAUSED: &str = "the app is paused. Send `resume` first";
 pub struct Runtime {
     session: Arc<Session>,
     vm: Arc<Vm>,
+    /// None on processors that the compiler does not know.
+    keeper: Option<bareapk_jit::Keeper>,
     fingers: Arc<input::Fingers>,
     /// Holds the threads of the app while it is paused.
     frozen: Arc<Mutex<Option<Frozen>>>,
@@ -73,8 +76,8 @@ impl Runtime {
         settings: Settings,
         begin: Option<launch::Begin>,
     ) -> Result<Self, Failure> {
-        let Started { session, vm } = launch::start(options, host, settings, begin)?;
-        Ok(Self { session, vm, fingers: Default::default(), frozen: Arc::default() })
+        let Started { session, vm, keeper } = launch::start(options, host, settings, begin)?;
+        Ok(Self { session, vm, keeper, fingers: Default::default(), frozen: Arc::default() })
     }
 
     /// The methods that ran often: those of the platform, then those of the app, see [`bareapk_jit::profile`].
@@ -126,6 +129,8 @@ impl Runtime {
     /// The end of a process whose session goes on: none of its threads runs again. Their memory stays, as they cannot end.
     fn retire(&self) {
         self.session.retire();
+        media::silence(&self.vm);
+        guest::end(&self.vm);
         if let Ok(frozen) = self.vm.freeze() {
             std::mem::forget(frozen);
         }
@@ -181,7 +186,10 @@ impl Runtime {
     pub fn plan_app_image(&self) -> Option<(String, std::path::PathBuf)> {
         /// To link fewer classes takes less than the maker needs to start.
         const LEAST: usize = 40;
-        self.vm.plan_app_image(LEAST, &bareapk_jit::profile::often(&self.vm))
+        let has_news = self.keeper.as_ref().is_some_and(|k| k.has_news(&self.vm));
+        self.vm.plan_app_image(LEAST, has_news, || {
+            self.keeper.as_ref().map(|k| k.notes_of_start(&self.vm)).unwrap_or_default()
+        })
     }
 
     /// All threads of the app with what they do and where, for whoever looks for slow or stuck code.

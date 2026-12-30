@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, SessionOptions};
+use bareapk_jit::Keeper;
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
 use bareapk_vm::{Env, Options, Registry, Thrown, Value, Vm};
 
@@ -160,6 +161,8 @@ pub(crate) fn registry() -> Registry {
 pub(crate) struct Started {
     pub session: Arc<Session>,
     pub vm: Arc<Vm>,
+    /// None on processors that the compiler does not know.
+    pub keeper: Option<Keeper>,
 }
 
 /// The start of a process other than the first one.
@@ -212,15 +215,15 @@ pub(crate) fn start(
     let own = session.clone();
     bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(&own, os, settings, &tell))
         .map_err(|e| internal(format!("no main thread: {e}")))?;
-    let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
-    Ok(Started { session, vm })
+    let (vm, keeper) = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
+    Ok(Started { session, vm, keeper })
 }
 
 fn main_thread(
     session: &Arc<Session>,
     os: Arc<Os>,
     settings: Settings,
-    tell: &SyncSender<Result<Arc<Vm>, Failure>>,
+    tell: &SyncSender<Result<(Arc<Vm>, Option<Keeper>), Failure>>,
 ) {
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
@@ -237,14 +240,14 @@ fn main_thread(
             return;
         }
     };
-    if let Err(error) = bareapk_jit::install(env.vm(), settings.compiler) {
-        // The interpreter runs everything on processors that the compiler does not know.
-        eprintln!("no compiler for Java code: {error}");
-    }
+    // The interpreter runs everything on processors that the compiler does not know.
+    let keeper = bareapk_jit::install(env.vm(), settings.compiler)
+        .inspect_err(|error| eprintln!("no compiler for Java code: {error}"))
+        .ok();
     session.attach(env.vm());
     crate::linker::connect(env.vm(), session);
     crate::quiet::watch(env.vm());
-    let _ = tell.send(Ok(env.vm().clone()));
+    let _ = tell.send(Ok((env.vm().clone(), keeper)));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));
     session.host.event(Event::Started { package: session.app.package().to_owned() });
