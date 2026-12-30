@@ -16,6 +16,7 @@ pub mod bitmap;
 pub mod canvas;
 pub mod color;
 pub mod filter;
+pub mod gain;
 pub mod geom;
 pub mod path;
 pub mod picture;

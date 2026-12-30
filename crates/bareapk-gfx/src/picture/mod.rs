@@ -5,10 +5,12 @@ mod bmp;
 mod encode;
 mod extras;
 mod formats;
+mod gain;
 mod icc;
 mod ico;
 mod isobmff;
 mod moving;
+mod pair;
 mod sample;
 mod target;
 mod yuv;
@@ -25,7 +27,8 @@ pub use encode::{EncodeFormat, encode};
 pub use extras::{Insets, NinePatchFile, Orientation};
 pub use isobmff::{StillDecoder, set_still_decoder};
 pub use moving::{After, Look, Moving, Shape};
-pub use target::{Target, decode_to, needs_scaling, redraw};
+pub use pair::YuvPair;
+pub use target::{Target, cut, decode_to, needs_scaling, redraw, resize};
 pub use yuv::{YuvLayout, encode_yuv};
 
 /// The kind of a picture file.
@@ -224,9 +227,18 @@ pub fn decode_with(bytes: &[u8], options: &DecodeOptions) -> Result<Bitmap, Pict
 /// Decodes the first picture of a file, and says whether it is whole.
 pub fn decode_partly(bytes: &[u8], options: &DecodeOptions) -> Result<Picture, PictureError> {
     let info = inspect(bytes)?;
-    let raw = decode_raw(bytes, &info)?;
+    let mut picture = decode_alone(bytes, &info, options)?;
+    if info.format == FileFormat::Jpeg {
+        picture.bitmap.gain = gain::decode(bytes, (info.width, info.height), options);
+    }
+    Ok(picture)
+}
+
+/// Decodes a picture without its gain map.
+fn decode_alone(bytes: &[u8], info: &PictureInfo, options: &DecodeOptions) -> Result<Picture, PictureError> {
+    let raw = decode_raw(bytes, info)?;
     let flaw = raw.flaw;
-    Ok(Picture { bitmap: finish(raw, &info, options)?, flaw })
+    Ok(Picture { bitmap: finish(raw, info, options)?, flaw })
 }
 
 impl PictureInfo {

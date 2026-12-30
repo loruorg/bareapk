@@ -1,7 +1,5 @@
 //! `Bitmap`: creation, copies and what a bitmap knows about itself. Its pixels are in `pixels.rs`.
 
-use std::sync::Arc;
-
 use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::color::ColorSpace;
 use bareapk_gfx::filter::extract_alpha;
@@ -10,7 +8,7 @@ use bareapk_gfx::raster::PixelFormat;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
-use super::gainmap::{self, Gainmap, GainmapPeer};
+use super::gainmap::{self, GainmapPeer};
 use super::paint::{PaintRef, paint_or_default};
 use super::peers::SpacePeer;
 use super::streams::JavaOutput;
@@ -70,7 +68,6 @@ pub(super) struct State {
     pub hardware: bool,
     /// Its pixels were made for sending to other processes.
     pub shared: bool,
-    pub gainmap: Option<Arc<Gainmap>>,
 }
 
 /// What a bitmap knows about itself without its pixels.
@@ -111,7 +108,6 @@ pub(crate) struct NewBitmap {
     pub density: Option<i32>,
     pub nine_patch: Option<Ref>,
     pub insets: Option<Ref>,
-    pub gainmap: Option<Arc<Gainmap>>,
 }
 
 impl BitmapPeer {
@@ -148,7 +144,6 @@ pub(crate) fn new_object(env: &Env, bitmap: Bitmap, how: NewBitmap) -> Result<Re
         immutable: !how.mutable,
         hardware: how.hardware,
         shared: how.shared,
-        gainmap: how.gainmap,
     };
     let peer = Peer::new(env, BitmapPeer(Mutex::new(state)));
     let premultiplied = info.alpha != AlphaType::Unpremultiplied;
@@ -229,12 +224,8 @@ fn copy(env: &Env, from: Peer<BitmapPeer>, config: i32, mutable: bool) -> Result
     };
     let info = *bitmap.info();
     let made = env.blocking(|| copy_as(&bitmap, format));
-    let made = made.ok_or_else(|| no_memory(env, info.width, info.height))?;
-    new_object(
-        env,
-        made,
-        NewBitmap { mutable: mutable && !hardware, hardware, gainmap: state.gainmap, ..NewBitmap::default() },
-    )
+    let made = made.ok_or_else(|| no_memory(env, info.width, info.height))?.with_gain(bitmap.gain.clone());
+    new_object(env, made, NewBitmap { mutable: mutable && !hardware, hardware, ..NewBitmap::default() })
 }
 
 /// A copy that no one can change, for sending it elsewhere.
@@ -427,13 +418,14 @@ fn register_facts(reg: &mut Registry) {
             let (Some(a), Some(b)) = (a.get(), b.get()) else { return false };
             env.blocking(|| a.same_as(&b))
         })
-        .method("nativeHasGainmap", "(J)Z", |_: &Env, b: B| b.0.lock().gainmap.is_some())
+        .method("nativeHasGainmap", "(J)Z", |_: &Env, b: B| b.get().is_some_and(|b| b.gain.is_some()))
         .method("nativeSetGainmap", "(JJ)V", |_: &Env, b: B, gainmap: Option<Peer<GainmapPeer>>| {
-            b.0.lock().gainmap = gainmap.map(|g| g.get());
+            b.change(|b| b.gain = gainmap.map(|g| g.get()));
         })
         .method("nativeExtractGainmap", "(J)Landroid/graphics/Gainmap;", |env: &Env, b: B| {
-            let gainmap = b.0.lock().gainmap.clone();
-            gainmap.map_or(Ok(Ref::NULL), |g| gainmap::new_object(env, &g))
+            let state = b.0.lock().clone();
+            let gain = state.bitmap.and_then(|b| b.gain);
+            gain.map_or(Ok(Ref::NULL), |g| gainmap::new_object(env, &g, state.hardware))
         });
 }
 
