@@ -397,7 +397,7 @@ impl Env {
     pub(crate) fn note_call(&self, m: &'static Method) {
         let Some(compiler) = self.compiler() else { return };
         if self.vm().has_too_much_code() {
-            self.collect_garbage();
+            self.collect_new_garbage();
         }
         let heat = m.counter().fetch_add(1, Relaxed);
         // Only one thread sees the number that starts the work.

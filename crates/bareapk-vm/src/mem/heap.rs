@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -190,17 +190,53 @@ pub(crate) struct HeapImage {
     pub large: &'static [[u32; 2]],
 }
 
+/// What a collection has found.
+pub(crate) struct Found {
+    /// Which objects it has reached.
+    pub marks: Bits,
+    /// Which lines they cover.
+    lines: Box<[AtomicU64]>,
+}
+
+impl Found {
+    fn new(space: &Space, marks: u32) -> std::io::Result<Found> {
+        let count = ((HEAP_LIMIT - HEAP_START) / LINE / 64) as usize;
+        let lines = (0..count).map(|_| AtomicU64::new(0)).collect();
+        Ok(Found { marks: Bits::new(space, marks, 0)?, lines })
+    }
+
+    fn lines_of(&self, block: u32) -> &[AtomicU64] {
+        let i = Heap::index(block) * LINES / 64;
+        &self.lines[i..i + LINES / 64]
+    }
+
+    /// Marks the lines that an object covers.
+    pub fn mark_lines(&self, offset: u32, size: u32) {
+        let first = ((offset - HEAP_START) / LINE) as usize;
+        let last = ((offset - HEAP_START + size - 1) / LINE) as usize;
+        for line in first..=last {
+            let (word, bit) = (&self.lines[line / 64], 1 << (line % 64));
+            if word.load(Relaxed) & bit == 0 {
+                word.fetch_or(bit, Relaxed);
+            }
+        }
+    }
+}
+
 pub struct Heap {
     pub space: Arc<Space>,
     /// Which offsets are the start of an object.
     pub starts: Bits,
-    /// Which objects the last collection has reached. Such an object is old, and the others are new.
-    pub marks: Bits,
+    /// The result of the last collection, which counts, and a table for a collection that works beside the app.
+    found: [Found; 2],
+    /// Which of the two counts.
+    now: AtomicUsize,
+    /// A collection works beside the app. Until it is done, new objects lead to no other one.
+    pub(crate) is_marking: AtomicBool,
     /// Which objects got a reference since then.
     pub(crate) cards: Cards,
     /// The start image has all small objects in front of this place. It is the start of the heap if there is no image.
     pub(crate) ahead_end: u32,
-    lines: Box<[AtomicU64]>,
     states: Box<[AtomicU8]>,
     blocks: Mutex<Blocks>,
     limit: u32,
@@ -237,11 +273,12 @@ impl Heap {
         let page = sys::PAGE as u32;
         let heap = Heap {
             starts: Bits::new(&space, STARTS_START, ahead.starts)?,
-            marks: Bits::new(&space, MARKS_START, 0)?,
+            found: [Found::new(&space, MARKS_START[0])?, Found::new(&space, MARKS_START[1])?],
+            now: AtomicUsize::new(0),
+            is_marking: AtomicBool::new(false),
             cards: Cards::new(&space)?,
             space,
             ahead_end,
-            lines: (0..count * LINES / 64).map(|_| AtomicU64::new(0)).collect(),
             states: (0..count).map(|i| AtomicU8::new(state(i) as u8)).collect(),
             blocks: Mutex::new(Blocks {
                 clean: Vec::new(),
@@ -263,7 +300,11 @@ impl Heap {
             full_live: AtomicUsize::new(0),
             trigger: AtomicUsize::new(START_STEP),
         };
-        ahead.large.iter().for_each(|l| heap.starts.set_alone(l[0]));
+        for [at, _] in ahead.large {
+            heap.starts.set_alone(*at);
+            // They are old from the start, like the small ones, which the collector knows by their place.
+            heap.found().marks.set_alone(*at);
+        }
         Ok(heap)
     }
 
@@ -394,9 +435,10 @@ impl Heap {
             bump.end.set(end);
             return Some(());
         }
+        let lines = &self.found().lines;
         let is_free = |line: u32| {
             let i = Self::index(base) * LINES + line as usize;
-            self.lines[i / 64].load(Relaxed) >> (i % 64) & 1 == 0
+            lines[i / 64].load(Relaxed) >> (i % 64) & 1 == 0
         };
         let mut line = (from - base) / LINE;
         while line < LINES as u32 && !is_free(line) {
@@ -414,26 +456,34 @@ impl Heap {
         Some(())
     }
 
-    fn lines_of(&self, block: u32) -> &[AtomicU64] {
-        let i = Self::index(block) * LINES / 64;
-        &self.lines[i..i + LINES / 64]
+    /// What the last collection has found.
+    pub(crate) fn found(&self) -> &Found {
+        &self.found[self.now.load(Relaxed)]
     }
 
-    /// Marks the lines that an object covers.
-    pub fn mark_lines(&self, offset: u32, size: u32) {
-        let first = ((offset - HEAP_START) / LINE) as usize;
-        let last = ((offset - HEAP_START + size - 1) / LINE) as usize;
-        for line in first..=last {
-            let (word, bit) = (&self.lines[line / 64], 1 << (line % 64));
-            if word.load(Relaxed) & bit == 0 {
-                word.fetch_or(bit, Relaxed);
-            }
-        }
+    /// The table for the next one that works beside the app.
+    pub(crate) fn next_found(&self) -> &Found {
+        &self.found[1 - self.now.load(Relaxed)]
+    }
+
+    /// Lets the other table count. The world is stopped.
+    pub(crate) fn turn_found(&self) {
+        self.now.fetch_xor(1, Relaxed);
+    }
+
+    /// True for an object that was there at the last collection.
+    pub fn is_old(&self, offset: u32) -> bool {
+        self.found().marks.get(offset)
+    }
+
+    fn lines_of(&self, block: u32) -> &[AtomicU64] {
+        self.found().lines_of(block)
     }
 
     fn may_grow(&self, by: usize, force: bool) -> bool {
         let used = self.used() + by;
-        used <= self.max && (force || !self.wants_collection())
+        // While a collection works beside the app, no other one can start. It is done soon.
+        used <= self.max && (force || !self.wants_collection() || self.is_marking.load(Relaxed))
     }
 
     fn next_block(&self, force: bool) -> Option<u32> {
@@ -609,38 +659,42 @@ impl Heap {
         [(HEAP_START, b.low), (b.high, self.limit)]
     }
 
-    /// Makes all objects new, for a collection that looks at all of them. Nobody allocates until [`sweep`](Self::sweep) is
-    /// done.
-    pub fn forget_marks(&self) {
-        let b = self.lock();
-        // Lines and objects of the image are never free, so nobody asks for them.
-        let first = Self::index(self.ahead_end) * LINES / 64;
-        for w in &self.lines[first..Self::index(b.low) * LINES / 64] {
+    /// Empties a table for a collection that looks at all objects.
+    pub(crate) fn forget(&self, found: &Found) {
+        // Lines and small objects of the image are never free, so they have no marks.
+        let parts = self.used_parts();
+        let low = parts[0].1;
+        let (first, last) = (Self::index(self.ahead_end), (low - HEAP_START).div_ceil(BLOCK) as usize);
+        for w in &found.lines[first * LINES / 64..last * LINES / 64] {
             w.store(0, Relaxed);
         }
-        for start in (self.ahead_end..b.low).step_by(512) {
-            let word = self.marks.word(start);
-            // Pages of the table that are all zero stay as they are.
-            if word.load(Relaxed) != 0 {
-                word.store(0, Relaxed);
+        for (from, to) in [(self.ahead_end, low), parts[1]] {
+            for start in (from..to).step_by(512) {
+                let word = found.marks.word(start);
+                // Pages of the table that are all zero stay as they are.
+                if word.load(Relaxed) != 0 {
+                    word.store(0, Relaxed);
+                }
             }
         }
-        b.large.objects.keys().for_each(|at| self.marks.clear(*at));
-        b.ahead_large.iter().for_each(|l| self.marks.clear(l[0]));
-        drop(b);
-        self.used_parts().into_iter().for_each(|(from, to)| self.cards.clear(from, to));
     }
 
     /// True if a collection that looks at all objects can free much of what the ones since the last such one have kept.
     pub(crate) fn wants_full(&self) -> bool {
         const LEAST: usize = 4 << 20;
         let (live, before) = (self.live.load(Relaxed), self.full_live.load(Relaxed));
-        live > before + before / 2 + LEAST || self.used() + self.step.load(Relaxed) > self.max
+        live > before + before / 2 + LEAST
+    }
+
+    /// True if there is so little room that a collection of new objects alone does not help for long.
+    pub(crate) fn is_nearly_full(&self) -> bool {
+        self.used() + self.step.load(Relaxed) > self.max
     }
 
     /// Frees each object without a mark. The callers have given up their [`Bump`]s before. `full` tells that old objects can
     /// be among them.
     pub fn sweep(&self, full: bool) -> usize {
+        let marks = &self.found().marks;
         let mut b = self.lock();
         let b = &mut *b;
         b.holes.clear();
@@ -654,7 +708,7 @@ impl Heap {
             let used: u32 = self.lines_of(block).iter().map(|w| w.load(Relaxed).count_ones()).sum();
             if full || before == BlockState::Used {
                 for start in (block..block + BLOCK).step_by(512) {
-                    self.starts.word(start).store(self.marks.word(start).load(Relaxed), Relaxed);
+                    self.starts.word(start).store(marks.word(start).load(Relaxed), Relaxed);
                 }
             }
             live += (used * LINE) as usize;
@@ -675,7 +729,7 @@ impl Heap {
         b.free.reverse();
         b.holes.reverse();
         let dead: Vec<(u32, u32)> =
-            b.large.objects.iter().filter(|(at, _)| !self.marks.get(**at)).map(|(a, l)| (*a, *l)).collect();
+            b.large.objects.iter().filter(|(at, _)| !marks.get(**at)).map(|(a, l)| (*a, *l)).collect();
         for (at, len) in dead {
             self.starts.clear(at);
             b.large.objects.remove(&at);
@@ -712,10 +766,12 @@ impl Heap {
     pub fn adapt(&self, pause: Duration, between: Duration) {
         const MUCH: u32 = 25;
         const LITTLE: u32 = 200;
+        /// Longer pauses can cost a frame. Most of a pause goes to the objects that came since the last one.
+        const LONG: Duration = Duration::from_millis(4);
         let step = self.step.load(Relaxed);
-        let new = if pause * MUCH > between {
+        let new = if pause * MUCH > between && pause * 2 <= LONG {
             (step * 2).min(MOST_STEP)
-        } else if pause * LITTLE < between {
+        } else if pause * LITTLE < between || pause > LONG {
             (step / 2).max(LEAST_STEP)
         } else {
             return;
@@ -814,11 +870,11 @@ mod tests {
         let used = heap.used();
         assert!((4000 * 1024..6000 * 1024).contains(&used), "{used}");
         bump.reset();
-        heap.forget_marks();
+        heap.forget(heap.found());
         let kept: Vec<_> = all.iter().step_by(96).copied().collect();
         for (at, _) in &kept {
-            heap.marks.set(*at);
-            heap.mark_lines(*at, 1024);
+            heap.found().marks.set(*at);
+            heap.found().mark_lines(*at, 1024);
         }
         let live = heap.sweep(true);
         assert_eq!(live, kept.len() * 1024);
@@ -854,11 +910,14 @@ mod tests {
         assert!(!wants_after(START_STEP - 1) && wants_after(START_STEP));
         heap.settle();
         assert!(!wants_after(LEAST_STEP - 1) && wants_after(LEAST_STEP));
-        heap.adapt(ms(5), ms(50));
+        heap.adapt(ms(1), ms(10));
         assert!(!wants_after(LEAST_STEP) && wants_after(LEAST_STEP * 2));
-        heap.adapt(ms(5), ms(500));
+        heap.adapt(ms(1), ms(100));
         assert!(!wants_after(LEAST_STEP) && wants_after(LEAST_STEP * 2), "2 percent of the time is fine");
-        heap.adapt(ms(5), ms(5000));
+        heap.adapt(ms(1), ms(1000));
         assert!(wants_after(LEAST_STEP));
+        heap.adapt(ms(1), ms(10));
+        heap.adapt(ms(10), ms(100));
+        assert!(wants_after(LEAST_STEP), "a long pause leads to shorter ones");
     }
 }

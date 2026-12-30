@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 use super::changed::changed;
-use super::heap::{Bits, Heap};
+use super::heap::{Bits, Found, Heap};
 use super::space::{CARD_SHIFT, CODE_END, CODE_RUN, HEAP_LIMIT, HEAP_START};
 use crate::class::flag;
 use crate::interp::frame::{CALLED, ENTRY, Frame};
@@ -25,6 +25,9 @@ struct Pool {
 pub(super) enum Purpose {
     /// Notes used lines, and collects `Reference` objects with a dead referent.
     Collect,
+    /// The same beside the running app, for objects that are old. New ones have no marks before the app stops again, so an
+    /// object that leads to one gets a note.
+    Beside,
     /// Only counts what can be reached, after the references to dead objects are gone.
     Check,
 }
@@ -33,10 +36,13 @@ pub(super) struct Marker<'a> {
     vm: &'a Vm,
     heap: &'a Heap,
     marks: &'a Bits,
+    into: &'a Found,
     purpose: Purpose,
+    /// A new object was seen.
+    saw_new: bool,
     stack: Vec<u32>,
     /// `Reference` objects whose referent was not marked when they were seen.
-    found: Vec<u32>,
+    pub found: Vec<u32>,
     /// Offsets of machine code on the stacks, if code is to be freed.
     pub code: Option<Vec<u32>>,
     clear_soft: bool,
@@ -66,12 +72,14 @@ impl<'a> Marker<'a> {
     pub fn new(vm: &'a Vm, clear_soft: bool) -> Self {
         let heap = vm.heap();
         let first = heap.ahead_end;
-        let (marks, purpose) = (&heap.marks, Purpose::Collect);
+        let into = heap.found();
         Marker {
             vm,
             heap,
-            marks,
-            purpose,
+            marks: &into.marks,
+            into,
+            purpose: Purpose::Collect,
+            saw_new: false,
             stack: Vec::new(),
             found: Vec::new(),
             code: None,
@@ -85,10 +93,33 @@ impl<'a> Marker<'a> {
         Marker { marks, purpose: Purpose::Check, ..Marker::new(vm, false) }
     }
 
+    /// One that works beside the app and fills the other table.
+    pub fn beside(vm: &'a Vm) -> Self {
+        let into = vm.heap().next_found();
+        Marker { marks: &into.marks, into, purpose: Purpose::Beside, ..Marker::new(vm, false) }
+    }
+
+    /// The same marker for a helper thread.
+    fn helper(&self) -> Marker<'a> {
+        Marker {
+            marks: self.marks,
+            into: self.into,
+            purpose: self.purpose,
+            ..Marker::new(self.vm, self.clear_soft)
+        }
+    }
+
     #[inline(always)]
     pub fn mark(&mut self, o: u32) {
         // Null is in front of all objects.
-        if o >= self.first && self.marks.set(o) {
+        if o < self.first {
+            return;
+        }
+        if self.purpose == Purpose::Beside && !self.heap.is_old(o) {
+            self.saw_new = true;
+            return;
+        }
+        if self.marks.set(o) {
             self.stack.push(o);
         }
     }
@@ -115,11 +146,13 @@ impl<'a> Marker<'a> {
     }
 
     /// Marks what old objects refer to that got a reference since the last collection. Old are those of the image, and those
-    /// that have a mark from before.
-    pub fn scan_noted(&mut self) {
+    /// that have a mark from before. Gives the number of notes.
+    pub fn scan_noted(&mut self) -> usize {
         let heap = self.heap;
+        let mut count = 0;
         for (from, to) in heap.used_parts() {
             heap.cards.take(from, to, |at| {
+                count += 1;
                 heap.each_object_between(at, at + (1 << CARD_SHIFT), |o| {
                     if o < self.first || self.marks.get(o) {
                         self.scan(o);
@@ -127,6 +160,7 @@ impl<'a> Marker<'a> {
                 });
             });
         }
+        count
     }
 
     fn mark_range(&mut self, start: u32, count: u32) {
@@ -137,9 +171,17 @@ impl<'a> Marker<'a> {
 
     /// Marks what an object refers to.
     fn scan(&mut self, o: u32) {
+        self.saw_new = false;
+        self.scan_parts(o);
+        if self.saw_new {
+            self.heap.cards.note(o);
+        }
+    }
+
+    fn scan_parts(&mut self, o: u32) {
         let class = self.vm.class_at(o);
-        if self.purpose == Purpose::Collect && o >= self.first && !self.heap.is_large(o) {
-            self.heap.mark_lines(o, object_size(self.vm, o));
+        if self.purpose != Purpose::Check && o >= self.first && !self.heap.is_large(o) {
+            self.into.mark_lines(o, object_size(self.vm, o));
         }
         if class.flags & (flag::ARRAY | flag::STRING) != 0 {
             if class.flags & flag::ARRAY != 0 && class.letter == b'L' {
@@ -148,7 +190,7 @@ impl<'a> Marker<'a> {
             return;
         }
         let kind = class.flags & flag::REFERENCE;
-        if kind != 0 && self.purpose == Purpose::Collect {
+        if kind != 0 && self.purpose != Purpose::Check {
             let at = self.vm.known().referent;
             let referent = self.vm.word(o + at);
             for (start, count) in class.ref_fields() {
@@ -211,12 +253,12 @@ impl<'a> Marker<'a> {
         let parts = self.stack.chunks(CHUNK).map(<[u32]>::to_vec).collect();
         self.stack.clear();
         let pool = Pool { chunks: Mutex::new(parts), idle: AtomicUsize::new(0), workers };
-        let (vm, clear_soft) = (self.vm, self.clear_soft);
+        let example = self.helper();
         std::thread::scope(|s| {
             let helpers: Vec<_> = (1..workers)
                 .map(|_| {
                     s.spawn(|| {
-                        let mut m = Marker::new(vm, clear_soft);
+                        let mut m = example.helper();
                         m.drain_shared(&pool);
                         m.found
                     })

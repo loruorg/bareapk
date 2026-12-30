@@ -3,10 +3,13 @@
 //! Marks stay until the next full collection. So an object with a mark is old, and a young collection follows only what is
 //! new: it starts at the stacks, the handles and the old objects that got a reference since the last collection. Most new
 //! objects die soon, so this gives most of the memory back in a small part of the time.
+//!
+//! When old objects have grown, a thread looks at all of them while the app goes on, see [`Vm::collect_beside`]. With the app
+//! stopped that only happens when there is no memory left.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering::*;
-use std::time::Instant;
+use std::sync::{Arc, MutexGuard};
+use std::time::{Duration, Instant};
 
 use super::heap::{Bits, BlockState};
 use super::mark::Marker;
@@ -58,33 +61,115 @@ impl Vm {
             .clone()
     }
 
-    /// Collects garbage. `seen` is the number of collections that the caller knows of: if there was another one in the
-    /// meantime, nothing happens.
+    /// Collects garbage while the app stands still. `seen` is the number of collections that the caller knows of: if there was
+    /// another one in the meantime, nothing happens.
     pub(crate) fn collect(&self, env: &Env, extent: Extent, seen: Option<u64>) {
+        let _turn = self.take_turn(env);
+        let extent = if self.heap().is_nearly_full() { extent.max(Extent::Full) } else { extent };
+        let done = self.pause(env, seen, |others| {
+            let live = self.collect_stopped(env, others, extent);
+            self.note_live(live, extent != Extent::Young);
+        });
+        let Some((_, pause, between)) = done else { return };
+        self.heap().adapt(pause, between);
+        if extent == Extent::Young && self.heap().wants_full() {
+            self.heap().activity.ask_for_full();
+        }
+        self.tell_queues(env);
+    }
+
+    /// Looks at all objects while the app goes on, and stops it only twice for a short time.
+    ///
+    /// The first stop collects new objects. So all others are old, and the marks of this collection go to a second table. An
+    /// object that becomes alive again while this thread works is on a stack, or in an object that got a note for the new
+    /// reference. The second stop looks there, and at what is new. What dies in between is found next time.
+    pub(crate) fn collect_beside(&self, env: &Env, seen: Option<u64>) {
+        let _turn = self.take_turn(env);
+        let heap = self.heap();
+        env.blocking(|| heap.forget(heap.next_found()));
+        let begin = |others: &[&Env]| {
+            let live = self.collect_stopped(env, others, Extent::Young);
+            self.note_live(live, false);
+            let mut m = Marker::beside(self);
+            self.mark_roots(&mut m, self.ahead_classes.load(Relaxed), env, others);
+            heap.is_marking.store(true, Relaxed);
+            m
+        };
+        let Some((mut m, pause, between)) = self.pause(env, seen, begin) else { return };
+        heap.adapt(pause, between);
+        env.blocking(|| {
+            /// Notes that take little of the time that the second stop has.
+            const FEW: usize = 64;
+            const ROUNDS: usize = 4;
+            m.scan_image();
+            m.drain();
+            for _ in 0..ROUNDS {
+                let count = m.scan_noted();
+                m.drain();
+                if count < FEW {
+                    break;
+                }
+            }
+        });
+        let found = std::mem::take(&mut m.found);
+        self.pause(env, None, |others| {
+            heap.is_marking.store(false, Relaxed);
+            heap.turn_found();
+            let mut m = Marker::new(self, false);
+            m.found = found;
+            m.scan_noted();
+            self.mark_roots(&mut m, self.ahead_classes.load(Relaxed), env, others);
+            let live = self.finish(m, env, others, true);
+            self.note_live(live, true);
+        });
+        self.tell_queues(env);
+    }
+
+    /// Waits until no other collection works.
+    fn take_turn(&self, env: &Env) -> MutexGuard<'_, ()> {
+        env.blocking(|| self.gc_turn.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Does something while all other threads stand still, and tells how long that took, and how long after the last time it
+    /// began. None if `seen` is not the number of collections any more.
+    fn pause<R>(
+        &self,
+        env: &Env,
+        seen: Option<u64>,
+        work: impl FnOnce(&[&Env]) -> R,
+    ) -> Option<(R, Duration, Duration)> {
         let world = env.blocking(|| self.threads.world.lock().unwrap_or_else(|e| e.into_inner()));
         if seen.is_some_and(|s| s != self.gc_count()) {
-            return;
+            return None;
         }
-        let extent = if self.heap().wants_full() { extent.max(Extent::Full) } else { extent };
         let start = Instant::now();
-        let mut live = 0;
         let stopped = self.stop_world(Some(env), world);
+        let (mut work, mut result) = (Some(work), None);
         sys::with_registers(&mut |sp| {
             env.set_saved_sp(sp);
-            live = self.collect_stopped(env, &stopped.others, extent);
+            result = work.take().map(|work| work(&stopped.others));
         });
         drop(stopped);
         env.ask(crate::thread::POLL_CLEAR);
-        let us = start.elapsed().as_micros() as u64;
+        let pause = start.elapsed();
+        let us = pause.as_micros() as u64;
         let mut stats = self.gc_stats.lock().unwrap_or_else(|e| e.into_inner());
-        self.heap().adapt(start.elapsed(), start.duration_since(stats.last.unwrap_or(self.started)));
-        stats.full += u64::from(extent != Extent::Young);
+        let between = start.duration_since(stats.last.unwrap_or(self.started));
         stats.last = Some(start);
-        stats.count += 1;
         stats.paused_us += us;
         stats.longest_us = stats.longest_us.max(us);
+        result.map(|r| (r, pause, between))
+    }
+
+    fn note_live(&self, live: usize, is_full: bool) {
+        let mut stats = self.gc_stats.lock().unwrap_or_else(|e| e.into_inner());
+        stats.count += 1;
+        stats.full += u64::from(is_full);
         stats.live = live;
-        drop(stats);
+    }
+
+    /// Wakes the thread for references whose object is gone.
+    fn tell_queues(&self, env: &Env) {
         if self.pending.load(Relaxed) != 0 {
             env.vm().start_daemons();
             self.tasks.wake();
@@ -118,15 +203,22 @@ impl Vm {
             m.scan_noted();
             self.old_classes.load(Relaxed).max(ahead)
         } else {
-            heap.forget_marks();
+            heap.forget(heap.found());
+            heap.used_parts().into_iter().for_each(|(from, to)| heap.cards.clear(from, to));
             m.scan_image();
             ahead
         };
         self.mark_roots(&mut m, first_class, env, others);
-        self.old_classes.store(self.classes().len(), Relaxed);
         if let Some(seen) = m.code.take() {
             self.free_code(&seen);
         }
+        self.finish(m, env, others, extent != Extent::Young)
+    }
+
+    /// Everything after the roots: follows the references, clears those to dead objects, and frees the memory.
+    fn finish(&self, mut m: Marker<'_>, env: &Env, others: &[&Env], full: bool) -> usize {
+        let heap = self.heap();
+        self.old_classes.store(self.classes().len(), Relaxed);
         // Starting threads takes longer than marking a small heap.
         let workers = if heap.used() < 8 << 20 { 1 } else { self.gc_workers };
         m.drain_parallel(workers);
@@ -138,13 +230,13 @@ impl Vm {
         if self.checks_collections.load(Relaxed) {
             self.check_marks(env, others);
         }
-        let alive = |r: Ref| heap.marks.get(r.offset()) || heap.state(r.offset()) == BlockState::Immortal;
+        let alive = |r: Ref| heap.is_old(r.offset()) || heap.state(r.offset()) == BlockState::Immortal;
         self.weaks.update(|r| if alive(r) { r } else { Ref::NULL });
         self.interned.sweep(alive);
         self.monitors.sweep(alive, |r| env.lock_word(r));
         env.bump.reset();
         others.iter().for_each(|t| t.bump.reset());
-        heap.sweep(extent != Extent::Young)
+        heap.sweep(full)
     }
 
     /// For tests: looks at all objects after each collection, and panics if one that code can reach has no mark.
@@ -161,7 +253,7 @@ impl Vm {
         self.mark_roots(&mut m, self.ahead_classes.load(Relaxed), env, others);
         m.drain();
         self.heap().each_object(|o| {
-            let is_marked = self.heap().marks.get(o) || self.heap().state(o) == BlockState::Immortal;
+            let is_marked = self.heap().is_old(o) || self.heap().state(o) == BlockState::Immortal;
             assert!(
                 is_marked || !marks.get(o),
                 "a collection has lost a {} at {o:#x}",

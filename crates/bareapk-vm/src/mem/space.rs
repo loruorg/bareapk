@@ -22,7 +22,8 @@ pub const HEAP_LIMIT: u32 = 0x3c00_0000;
 /// end of the heap.
 pub const CARDS_START: u32 = HEAP_LIMIT;
 pub const CARD_SHIFT: u32 = 9;
-const _: () = assert!(CARDS_START + (HEAP_LIMIT >> CARD_SHIFT) <= SESSION_START);
+const _: () = assert!(CARDS_START + (HEAP_LIMIT >> CARD_SHIFT) <= MARKS_START[1]);
+const _: () = assert!(MARKS_START[1] + BITS_LEN <= SESSION_START);
 /// The tables of loaders and DEX files, which are different in each session.
 pub const SESSION_START: u32 = 0x3d00_0000;
 /// Words with the addresses of native code, which methods name by their offset.
@@ -30,12 +31,12 @@ const NATIVES_START: u32 = 0x3d10_0000;
 const NATIVES_END: u32 = HEAT_START;
 /// How often methods were called: 4 bytes for each [`METHOD_SIZE`] bytes of class data.
 pub const HEAT_START: u32 = 0x3d40_0000;
-/// A bit for each 8 bytes of the heap: first those that say where objects start, then the marks of the collector.
+/// A bit for each 8 bytes of the heap: those that say where objects start, and two tables with marks of the collector.
 pub const STARTS_START: u32 = 0x3e40_0000;
-pub const MARKS_START: u32 = STARTS_START + BITS_LEN;
+pub const MARKS_START: [u32; 2] = [STARTS_START + BITS_LEN, 0x3c20_0000];
 pub const BITS_LEN: u32 = (HEAP_LIMIT - HEAP_START) / 64;
 const _: () = assert!(HEAT_START + (HEAP_START - META_START) / METHOD_SIZE * 4 <= STARTS_START);
-const _: () = assert!(MARKS_START + BITS_LEN <= FILES_START);
+const _: () = assert!(MARKS_START[0] + BITS_LEN <= FILES_START);
 /// DEX files and their tables lie between here and [`CODE_START`].
 pub const FILES_START: u32 = 0x4000_0000;
 /// The part for files ends here in sessions with 32-bit guest code, which gets the rest of it.

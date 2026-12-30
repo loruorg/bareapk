@@ -328,7 +328,7 @@ impl Env {
 
     /// Collects garbage now.
     pub fn collect_garbage(&self) {
-        self.vm.collect(self, Extent::Full, None);
+        self.vm.collect_beside(self, None);
     }
 
     /// The same only for objects that are new since the last collection.

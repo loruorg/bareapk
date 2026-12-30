@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
-use super::collect::Extent;
 use crate::Vm;
 
 /// The app has stopped working when it took no new part of the heap for this long.
@@ -21,8 +20,15 @@ pub(crate) struct Activity {
     /// Changes with each part that is handed out.
     count: AtomicU32,
     awake: AtomicBool,
+    /// Old objects have grown so much that somebody should look at all of them.
+    wants_full: AtomicBool,
     stopped: Mutex<bool>,
     changed: Condvar,
+}
+
+enum Reason {
+    Rest,
+    Growth,
 }
 
 impl Activity {
@@ -36,26 +42,38 @@ impl Activity {
         }
     }
 
+    /// Asks the thread for a collection that looks at all objects.
+    pub fn ask_for_full(&self) {
+        self.wants_full.store(true, Release);
+        drop(self.stopped.lock().unwrap_or_else(|e| e.into_inner()));
+        self.changed.notify_one();
+    }
+
     pub fn stop(&self) {
         *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
         self.changed.notify_one();
     }
 
-    /// Returns after the heap was used and then was quiet. False if the runtime ends.
-    fn wait(&self) -> bool {
+    /// Returns after the heap was used and then was quiet, or when somebody has asked for a collection. None if the runtime
+    /// ends.
+    fn wait(&self) -> Option<Reason> {
         let stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
-        let sleeps = |stopped: &mut bool| !*stopped && !self.awake.load(Acquire);
+        let sleeps =
+            |stopped: &mut bool| !*stopped && !self.awake.load(Acquire) && !self.wants_full.load(Acquire);
         let mut stopped = self.changed.wait_while(stopped, sleeps).unwrap_or_else(|e| e.into_inner());
         loop {
             if *stopped {
-                return false;
+                return None;
+            }
+            if self.wants_full.swap(false, AcqRel) {
+                return Some(Reason::Growth);
             }
             let before = self.count.load(Relaxed);
             let (guard, limit) = self.changed.wait_timeout(stopped, QUIET).unwrap_or_else(|e| e.into_inner());
             stopped = guard;
             if limit.timed_out() && !*stopped && self.count.load(Relaxed) == before {
                 self.awake.store(false, Release);
-                return true;
+                return Some(Reason::Rest);
             }
         }
     }
@@ -66,9 +84,12 @@ impl Vm {
     pub(crate) fn watch_heap(self: &Arc<Self>) {
         let (activity, vm) = (self.heap().activity.clone(), Arc::downgrade(self));
         let work = move || {
-            while activity.wait() {
+            while let Some(reason) = activity.wait() {
                 let Some(vm) = Weak::upgrade(&vm) else { return };
-                vm.tidy_heap();
+                match reason {
+                    Reason::Rest => vm.tidy_heap(),
+                    Reason::Growth => vm.collect_all(),
+                }
             }
         };
         let thread = std::thread::Builder::new().name("heap".into()).stack_size(256 << 10);
@@ -91,13 +112,17 @@ impl Vm {
             return;
         }
         if self.heap().since() >= LITTLE {
-            match self.attach("heap", true) {
-                Ok(env) => self.collect(&env, Extent::Full, None),
-                Err(e) => eprintln!("no memory for a collection: {e}"),
-            }
+            self.collect_all();
         }
         self.heap().settle();
         self.heap().trim();
+    }
+
+    fn collect_all(self: &Arc<Self>) {
+        match self.attach("heap", true) {
+            Ok(env) => self.collect_beside(&env, None),
+            Err(e) => eprintln!("no memory for a collection: {e}"),
+        }
     }
 }
 
@@ -112,7 +137,7 @@ mod tests {
         let thread = {
             let (activity, rounds) = (activity.clone(), rounds.clone());
             std::thread::spawn(move || {
-                while activity.wait() {
+                while activity.wait().is_some() {
                     rounds.fetch_add(1, Relaxed);
                 }
             })

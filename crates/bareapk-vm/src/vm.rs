@@ -202,6 +202,8 @@ pub struct Vm {
     pub(crate) interned: Interned,
     pub(crate) peers: Arc<Peers>,
     pub(crate) gc_stats: Mutex<GcStats>,
+    /// Who collects garbage has it, also while the app goes on.
+    pub(crate) gc_turn: Mutex<()>,
     pub(crate) gc_workers: usize,
     /// Registers that are alive, by method and position, and if the call there has started.
     pub(crate) live: Mutex<Map<(u32, u32, bool), Arc<Live>>>,
@@ -331,6 +333,7 @@ impl Vm {
             interned: Interned::default(),
             peers: Arc::default(),
             gc_stats: Mutex::default(),
+            gc_turn: Mutex::default(),
             gc_workers: cores.div_ceil(2).min(4),
             live: Mutex::default(),
             pending: AtomicU32::new(0),
