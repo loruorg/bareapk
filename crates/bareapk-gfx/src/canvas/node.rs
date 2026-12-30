@@ -680,13 +680,11 @@ fn draw_list(c: &mut Painter, list: &DisplayList, outline: Option<&Path>) {
     let mut i = 0;
     while let Some(op) = list.ops.get(i) {
         match op {
-            Op::RestoreToCount(n) => c.restore_to_count((count + n).max(count + 1)),
-            Op::Restore if c.save_count() <= count + 1 => {}
             Op::ZOrder(true) => {
-                i = draw_by_height(c, list, i + 1, &base);
+                i = draw_by_height(c, list, i + 1, &base, count);
                 continue;
             }
-            op => op.play(c, &base),
+            op => op.play_in_list(c, &base, count),
         }
         if receiver == Some(i) {
             // Projected nodes lie on the background of the receiver.
@@ -753,8 +751,8 @@ impl DisplayList {
 }
 
 /// Draws the nodes from `start` to the end of the section in the order of their height, with shadows. Other calls
-/// run in place. Returns the index after the section.
-fn draw_by_height(c: &mut Painter, list: &DisplayList, start: usize, base: &Matrix) -> usize {
+/// run in place. Returns the index after the section. `count` is the number of states before the list.
+fn draw_by_height(c: &mut Painter, list: &DisplayList, start: usize, base: &Matrix, count: usize) -> usize {
     let end = list.ops[start..]
         .iter()
         .position(|op| matches!(op, Op::ZOrder(false)))
@@ -779,13 +777,10 @@ fn draw_by_height(c: &mut Painter, list: &DisplayList, start: usize, base: &Matr
     for (_, n, m) in &raised[..below] {
         place(c, m, &mut |c| n.draw(c));
     }
-    let count = c.save_count();
     for op in &list.ops[start..end] {
         match op {
             Op::Node(n) if n.z().abs() > NEARLY => {}
-            Op::Restore if c.save_count() <= count => {}
-            Op::RestoreToCount(n) => c.restore_to_count((count - 1 + n).max(count)),
-            op => op.play(c, base),
+            op => op.play_in_list(c, base, count),
         }
     }
     // Shadows of nodes with nearly the same height lie below all of them.

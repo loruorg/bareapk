@@ -1,9 +1,12 @@
-//! `BlurMaskFilter` and `EmbossMaskFilter`.
+//! `BlurMaskFilter`, `EmbossMaskFilter` and `TableMaskFilter`.
+
+use std::sync::Arc;
 
 use super::blur::{self, Plane};
 use super::sigma_of_radius;
+use crate::bitmap::{Bitmap, ImageInfo};
 use crate::geom::{IRect, Matrix};
-use crate::raster::Pool;
+use crate::raster::{PixelFormat, Pool};
 use crate::raster::scene::Mask;
 
 /// `BlurMaskFilter.Blur`.
@@ -20,7 +23,7 @@ pub enum BlurStyle {
 }
 
 /// A change of the coverage of a shape.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MaskFilter {
     Blur {
         sigma: f32,
@@ -33,6 +36,8 @@ pub enum MaskFilter {
         specular: f32,
         sigma: f32,
     },
+    /// A new value for each value of the coverage.
+    Table(Arc<[u8; 256]>),
 }
 
 impl MaskFilter {
@@ -52,9 +57,27 @@ impl MaskFilter {
         })
     }
 
+    pub fn gamma(exponent: f32) -> MaskFilter {
+        let table = std::array::from_fn(|i| ((i as f32 / 255.0).powf(exponent) * 255.0).round() as u8);
+        MaskFilter::Table(Arc::new(table))
+    }
+
+    /// 0 up to `min`, 255 from `max`, and a line between them.
+    pub fn clip(min: u8, max: u8) -> MaskFilter {
+        let max = u32::from(max.max(1));
+        let min = u32::from(min).min(max - 1);
+        let scale = (255 << 16) / (max - min);
+        let table = std::array::from_fn(|i| match i as u32 {
+            i if i <= min => 0,
+            i if i >= max => 255,
+            i => ((scale * (i - min) + 0x8000) >> 16) as u8,
+        });
+        MaskFilter::Table(Arc::new(table))
+    }
+
     /// The standard deviation in pixels of the target.
     pub(crate) fn device_sigma(&self, m: &Matrix) -> f32 {
-        let (MaskFilter::Blur { sigma, .. } | MaskFilter::Emboss { sigma, .. }) = self;
+        let (MaskFilter::Blur { sigma, .. } | MaskFilter::Emboss { sigma, .. }) = self else { return 0.0 };
         // Android never blurs more than this.
         m.map_radius(*sigma).min(128.0)
     }
@@ -100,6 +123,10 @@ pub(crate) fn apply(filter: &MaskFilter, sigma: f32, src: &Mask, bounds: IRect, 
             }
             Filtered { mask: m, bounds: out, light: None }
         }
+        MaskFilter::Table(table) => {
+            let data = src.data.iter().map(|v| table[usize::from(*v)]).collect();
+            Filtered { mask: Mask { width: src.width, height: src.height, data }, bounds, light: None }
+        }
         MaskFilter::Emboss { direction, ambient, specular, .. } => {
             // The blurred mask is a height field. Its slope decides how much light a pixel gets.
             let mut h = blurred(src, sigma, pad, pool);
@@ -136,6 +163,18 @@ pub(crate) fn apply(filter: &MaskFilter, sigma: f32, src: &Mask, bounds: IRect, 
             Filtered { mask, bounds, light: Some(light) }
         }
     }
+}
+
+/// `Bitmap.extractAlpha`: the alpha of a bitmap, changed by a filter, and where it lies from the corner of the bitmap.
+/// None when there is no memory.
+pub fn extract_alpha(b: &Bitmap, filter: Option<&MaskFilter>) -> Option<(Bitmap, (i32, i32))> {
+    let shape = b.converted(b.info().with_format(PixelFormat::Alpha8))?;
+    let Some(filter) = filter else { return Some((shape, (0, 0))) };
+    let bounds = b.info().bounds();
+    let mask = Mask { width: bounds.right, height: bounds.bottom, data: shape.read().bytes().to_vec() };
+    let made = apply(filter, filter.device_sigma(&Matrix::IDENTITY), &mask, bounds, Pool::global());
+    let info = ImageInfo { width: made.mask.width as u32, height: made.mask.height as u32, ..*shape.info() };
+    Some((Bitmap::from_bytes(info, &made.mask.data)?, (made.bounds.left, made.bounds.top)))
 }
 
 fn mul(a: u32, b: u32) -> u32 {
@@ -204,6 +243,26 @@ mod tests {
         assert_eq!((at(&o, 10, 20), at(&o, 9, 20)), (0, at(&n, 9, 20)));
         let i = run(BlurStyle::Inner);
         assert_eq!((i.bounds, at(&i, 10, 20)), (b, at(&n, 10, 20)));
+    }
+
+    #[test]
+    fn tables() {
+        let MaskFilter::Table(clip) = MaskFilter::clip(100, 200) else { panic!() };
+        assert_eq!([clip[100], clip[150], clip[200], clip[255]], [0, 127, 255, 255]);
+        let MaskFilter::Table(gamma) = MaskFilter::gamma(2.0) else { panic!() };
+        assert_eq!([gamma[0], gamma[128], gamma[255]], [0, 64, 255]);
+    }
+
+    #[test]
+    fn alpha_of_a_bitmap() {
+        let b = Bitmap::new(ImageInfo::rgba(20, 20)).unwrap();
+        b.erase(crate::color::Color::new(1.0, 0.0, 0.0, 0.5));
+        let (plain, at) = extract_alpha(&b, None).unwrap();
+        assert_eq!((plain.width(), at, plain.read().bytes()[0]), (20, (0, 0), 128));
+        let blur = MaskFilter::blur(5.0, BlurStyle::Normal).unwrap();
+        let (soft, at) = extract_alpha(&b, Some(&blur)).unwrap();
+        assert_eq!((soft.width() as i32 - 20) / 2, -at.0);
+        assert_eq!(soft.pixel(soft.width() / 2, soft.height() / 2).unwrap().to_argb() >> 24, 128);
     }
 
     #[test]

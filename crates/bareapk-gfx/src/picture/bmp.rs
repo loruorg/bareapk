@@ -102,6 +102,7 @@ pub(super) fn info(b: &[u8]) -> Result<PictureInfo, PictureError> {
         height: h.height,
         has_alpha: h.masks[3] != 0,
         deep: false,
+        gray: false,
         space: ColorSpace::SRGB,
         animated: false,
     })

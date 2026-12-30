@@ -159,6 +159,7 @@ pub(super) fn info(b: &[u8], format: FileFormat) -> Result<PictureInfo, PictureE
         height: i.height,
         has_alpha: i.alpha,
         deep: false,
+        gray: false,
         space: i.space,
         animated: false,
     })
