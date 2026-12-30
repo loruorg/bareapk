@@ -1,6 +1,8 @@
 //! Effects that change the sound of an audio session: an equalizer, more bass, and more loudness.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -27,12 +29,60 @@ pub struct Settings {
 pub struct Effects {
     settings: Mutex<Settings>,
     version: AtomicU64,
+    /// How many want to see the sound.
+    watchers: AtomicU32,
+    seen: Mutex<Seen>,
 }
+
+/// The last sound, both sides together.
+#[derive(Default)]
+struct Seen {
+    frames: VecDeque<f32>,
+    /// When the last of it came.
+    time: Option<Instant>,
+}
+
+/// Frames that are kept for those who watch.
+const KEPT: usize = 2048;
+/// Sound that is older than this is over.
+const FRESH: Duration = Duration::from_millis(200);
 
 impl Effects {
     pub fn set(&self, settings: Settings) {
         *self.settings.lock() = settings;
         self.version.fetch_add(1, Ordering::Release);
+    }
+
+    /// Starts to keep the last sound for one more who watches it, or ends that.
+    pub fn watch(&self, on: bool) {
+        if on {
+            self.watchers.fetch_add(1, Ordering::AcqRel);
+        } else if self.watchers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            *self.seen.lock() = Seen::default();
+        }
+    }
+
+    pub(super) fn is_watched(&self) -> bool {
+        self.watchers.load(Ordering::Acquire) > 0
+    }
+
+    pub(super) fn show(&self, frames: &[Frame], volume: [f32; 2], now: Instant) {
+        let mut seen = self.seen.lock();
+        seen.frames.extend(frames.iter().map(|f| (f[0] * volume[0] + f[1] * volume[1]) / 2.0));
+        let old = seen.frames.len().saturating_sub(KEPT);
+        seen.frames.drain(..old);
+        seen.time = Some(now);
+    }
+
+    /// The last frames of the sound, up to 2048, the oldest first. Silence when nothing plays.
+    pub fn last(&self, count: usize) -> Vec<f32> {
+        let mut out = vec![0.0; count];
+        let seen = self.seen.lock();
+        if seen.time.is_some_and(|t| t.elapsed() < FRESH) {
+            // The newest one goes to the end.
+            out.iter_mut().rev().zip(seen.frames.iter().rev()).for_each(|(o, f)| *o = *f);
+        }
+        out
     }
 }
 

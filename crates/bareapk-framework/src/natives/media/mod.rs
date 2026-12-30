@@ -23,6 +23,7 @@ pub(crate) mod source;
 pub(crate) mod system;
 mod tones;
 mod track;
+mod visualizer;
 
 pub(crate) use system::SPEAKER;
 
@@ -57,6 +58,7 @@ pub(super) fn register(reg: &mut Registry) {
     system::register(reg);
     tones::register(reg);
     track::register(reg);
+    visualizer::register(reg);
     // These look for fields and methods in the platform, which is not necessary here.
     for class in ["MediaRecorder", "MediaPlayer", "MediaExtractor", "MediaCodec", "MediaMetadataRetriever"] {
         nothing(reg, &format!("android/media/{class}"), &[("native_init", "()V")]);
