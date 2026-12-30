@@ -136,9 +136,12 @@ impl World {
         // `HEAD` asks for the page that `GET` would give.
         let wanted = if method == "HEAD" { "GET" } else { method };
         let own = || self.pages.iter().filter(|p| p.host == host && p.method == wanted);
-        // A page with a question mark in its path wants exactly this question.
-        let plain = path.split('?').next().unwrap_or_default();
-        own().find(|p| p.path == path).or_else(|| own().find(|p| p.path == plain))
+        // A page with a question in its path wants a request that has each part of it.
+        let (plain, question) = path.split_once('?').unwrap_or((path, ""));
+        let has = |part: &str| question.split('&').any(|p| p == part);
+        let asks =
+            |p: &&Page| p.path.split_once('?').is_some_and(|(at, q)| at == plain && q.split('&').all(has));
+        own().find(asks).or_else(|| own().find(|p| p.path == plain))
     }
 
     fn answer(&self, host: &str, method: &str, path: &str) -> Vec<u8> {
@@ -207,7 +210,12 @@ mod tests {
     #[test]
     fn plays_its_servers_and_keeps_requests() {
         let talk = Page { is_socket: true, ..page("GET", HOST, "/talk", "") };
-        let pages = vec![page("GET", HOST, "/a", "one"), page("POST", HOST, "/a", "two"), talk];
+        let pages = vec![
+            page("GET", HOST, "/a", "one"),
+            page("POST", HOST, "/a", "two"),
+            page("GET", HOST, "/a?page=2", "three"),
+            talk,
+        ];
         let server = Server::start(pages, &Authority::new().unwrap()).unwrap();
         let ask = |host: &str, request: &str| {
             let mut client = TcpStream::connect(server.address).unwrap();
@@ -223,6 +231,8 @@ mod tests {
         let out = ask(HOST, both);
         assert!(out.starts_with("HTTP/1.1 200 OK\nHTTP/1.1 200 Page\r\nContent-Type: text/html"), "{out}");
         assert!(out.contains("\r\n\r\none") && out.ends_with("\r\n\r\ntwo"), "{out}");
+        let out = ask(HOST, "GET /a?page=2&size=5 HTTP/1.1\r\n\r\nGET /a?page=22 HTTP/1.1\r\n\r\n");
+        assert!(out.contains("\r\n\r\nthreeHTTP") && out.ends_with("\r\n\r\none"), "{out}");
         assert!(ask("moon.example", "").starts_with("HTTP/1.1 502"));
         // The example of RFC 6455.
         let key = "GET /talk HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
