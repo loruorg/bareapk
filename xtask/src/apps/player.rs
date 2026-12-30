@@ -420,17 +420,27 @@ impl<'a> Player<'a> {
 
     /// Taps a text field and deletes what is in it.
     fn clear(&mut self, arguments: &Value) -> Outcome {
-        let node = self.do_action("wait_for", arguments)?;
-        self.do_action("tap", arguments)?;
-        // Some fields get the focus only with the next frame, and before that no key.
-        self.settle();
-        let count = node["text"].as_str().unwrap_or_default().chars().count();
-        // The end of the text, wherever the tap has put the cursor.
-        self.do_action("press_key", &json!({ "key": "123" }))?;
-        for _ in 0..count {
-            self.do_action("press_key", &json!({ "key": "delete" }))?;
+        const ROUNDS: usize = 3;
+        for round in 0..ROUNDS {
+            let node = self.do_action("wait_for", arguments)?;
+            // An empty field shows its hint.
+            let text =
+                node["text"].as_str().filter(|text| node["hint"].as_str() != Some(text)).unwrap_or_default();
+            if round == 0 {
+                self.do_action("tap", arguments)?;
+                // Some fields get the focus only with the next frame, and before that no key.
+                self.settle();
+            } else if text.is_empty() {
+                return Ok(Value::Null);
+            }
+            // The end of the text, wherever the tap has put the cursor.
+            self.do_action("press_key", &json!({ "key": "123" }))?;
+            for _ in text.chars() {
+                self.do_action("press_key", &json!({ "key": "delete" }))?;
+            }
+            self.settle();
         }
-        Ok(Value::Null)
+        Err("the text does not go away".into())
     }
 
     fn swipe(&mut self, node: &Value, direction: &str) -> Outcome {
