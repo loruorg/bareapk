@@ -592,8 +592,11 @@ impl ApplicationHandler<Note> for App {
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => self.resized(|v| v.scale = scale_factor),
             WindowEvent::Occluded(hidden) => {
-                let minimized = self.window.as_ref().and_then(|w| w.is_minimized()).unwrap_or(false);
-                self.set_hidden(hidden && minimized);
+                // A window that only lies behind others can be watched in a preview, so the app goes on.
+                let gone = self.window.as_ref().is_some_and(|w| {
+                    w.is_minimized() == Some(true) || (self.appear.is_none() && w.is_visible() == Some(false))
+                });
+                self.set_hidden(hidden && gone);
             }
             WindowEvent::ThemeChanged(theme) if self.options.follow_theme => {
                 self.order(Request::SetTheme { theme: theme_of(theme) });
