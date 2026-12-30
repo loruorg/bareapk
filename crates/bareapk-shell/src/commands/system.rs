@@ -251,7 +251,7 @@ pub(super) fn mount(env: &mut Env, _arguments: &[String]) -> Done {
     }
 }
 
-/// A process of the device: the app is the only one.
+/// A process of the device. At each time an app has one, which can also belong to another package, such as tests.
 struct Process {
     pid: i32,
     uid: u32,
@@ -259,8 +259,8 @@ struct Process {
 }
 
 fn processes(env: &Env) -> Vec<Process> {
-    let app = env.device.app();
-    vec![Process { pid: env.os().getpid(), uid: app.uid, name: app.package }]
+    let os = env.os();
+    vec![Process { pid: os.getpid(), uid: env.device.app().uid, name: os.process_name() }]
 }
 
 pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {

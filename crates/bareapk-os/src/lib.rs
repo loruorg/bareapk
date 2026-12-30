@@ -178,6 +178,11 @@ impl Os {
         *self.command_line.lock() = arguments;
     }
 
+    /// The name by which other programs find the process: the first part of `/proc/self/cmdline`.
+    pub fn process_name(&self) -> String {
+        self.command_line.lock().first().cloned().unwrap_or_default()
+    }
+
     /// The program that `/proc/self/exe` leads to, as a guest path.
     pub fn set_program(&self, path: &str) {
         let name = format!("{}/exe", self.identity.pid);

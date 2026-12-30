@@ -482,6 +482,12 @@ impl Stack {
         env.call(thread, "scheduleTransaction", text, (transaction,))
     }
 
+    /// The window of an activity is on the screen with its first picture. No window moves in, so it is at its place then. Apps
+    /// begin work that a movement would disturb, and tests go on.
+    pub fn entered(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        env.call(self.thread(env), "scheduleEnterAnimationComplete", "(Landroid/os/IBinder;)V", (token,))
+    }
+
     fn resume_item(&self, env: &Env) -> Result<Ref, Thrown> {
         let item = Item::new(env, "ResumeActivityItem")?;
         Ok(item

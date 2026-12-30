@@ -493,7 +493,10 @@ impl Windows {
 
     /// The app has drawn a window for the first time, or after a change.
     fn finish_drawing(&self, env: &Env, window: Ref, transaction: Ref) -> Result<(), Thrown> {
-        let is_first = self.with(env, window, |w| !std::mem::replace(&mut w.is_drawn, w.has_surface))?;
+        let (is_first, activity) = self.with(env, window, |w| {
+            let is_first = !std::mem::replace(&mut w.is_drawn, w.has_surface);
+            (is_first, (w.kind == BASE).then(|| w.token.get(env)))
+        })?;
         // Changes that the window wanted to come together with its picture.
         if !transaction.is_null() {
             env.call::<()>(transaction, "apply", "()V", ())?;
@@ -501,7 +504,10 @@ impl Windows {
         if is_first && let Some(services) = accessibility::of(env.vm()) {
             env.ignore(services.windows_changed(env));
         }
-        Ok(())
+        match activity {
+            Some(token) if is_first => super::activity::stack(env).entered(env, token),
+            _ => Ok(()),
+        }
     }
 
     /// The windows that a person sees, the highest first. One without transparent parts that fills the screen hides all
