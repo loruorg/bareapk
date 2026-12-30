@@ -7,7 +7,12 @@ mod compile;
 mod flow;
 mod fuse;
 mod lex;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod live;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod machine;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "no_machine.rs"]
 mod machine;
 mod mesh;
 mod samples;
@@ -133,6 +138,12 @@ impl Program {
     /// The fastest code that is ready. The program runs for one more block of pixels.
     pub(crate) fn steps(&self) -> &vm::Code {
         self.warm.code(&self.code, self.bank.len())
+    }
+
+    /// Whether the program reads a child only at the place that it gives a colour for.
+    pub fn reads_in_place(&self, child: &str) -> bool {
+        let index = self.children.iter().position(|c| c.0 == child);
+        index.is_some_and(|i| self.code.reads_in_place(i as u16))
     }
 
     pub fn uniforms(&self) -> &[Uniform] {

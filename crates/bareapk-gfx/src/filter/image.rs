@@ -8,7 +8,7 @@ use crate::color::{Color, ColorFilter, ColorSpace};
 use crate::geom::{IRect, Matrix, Rect, ScaleToFit};
 use crate::raster::band::{BAND, Target, render};
 use crate::raster::brush::{Brush, Mix};
-use crate::raster::format;
+use crate::raster::format::{self, PixelFormat};
 use crate::raster::lanes::{N, Quad};
 use crate::raster::scene::{Geom, Item, Scene};
 use crate::raster::{BlendMode, Pool};
@@ -91,9 +91,11 @@ impl Placed {
     }
 }
 
-/// Draws a scene on a new picture.
+/// Draws a scene on a new picture. Its first step must paint all pixels, because the memory holds old ones.
 pub(crate) fn draw(scene: &Scene, info: &ImageInfo, pool: &Pool) -> Option<Placed> {
-    let out = Placed::new(scene.bounds, info)?;
+    let (width, height) = (scene.bounds.width().max(0) as u32, scene.bounds.height().max(0) as u32);
+    let bitmap = Bitmap::scratch(ImageInfo { width, height, ..*info })?;
+    let out = Placed { bitmap, x: scene.bounds.left, y: scene.bounds.top };
     let stride = out.bitmap.stride();
     let mut pixels = out.bitmap.write();
     let target =
@@ -236,16 +238,8 @@ impl ImageFilter {
             ImageFilter::Shader(s) => {
                 paint(&[(&s.with_local(m), BlendMode::Src)], None, cx.wanted, &info, cx.pool)
             }
-            ImageFilter::Runtime { effect, child, input: i } => {
-                let p = input(i, cx.wanted.outset(AROUND, AROUND).union(&src.bounds()));
-                let content = match &p {
-                    // The program works in its own space, so the picture gets there with the inverse.
-                    Some(p) => p.shader(TileMode::Decal).with_local(&m.invert()?),
-                    None => Shader::Color(Color::TRANSPARENT, ColorSpace::SRGB),
-                };
-                let mut effect = (**effect).clone();
-                effect.set_child(child, Child::Shader(content)).ok()?;
-                let shader = Shader::Runtime(Arc::new(effect), *m);
+            ImageFilter::Runtime { effect, child, input } => {
+                let shader = program(effect, child, input.as_ref(), src, cx)?;
                 paint(&[(&shader, BlendMode::Src)], None, cx.wanted, &info, cx.pool)
             }
             ImageFilter::Blend { mode, dst, src: s } => {
@@ -258,6 +252,10 @@ impl ImageFilter {
                 paint(&[(&shader(&d), BlendMode::Src), (&shader(&s), *mode)], None, bounds, &info, cx.pool)
             }
             ImageFilter::Chain { outer, inner } => {
+                if let Some((effect, child, None)) = outer.last_program() {
+                    let shader = program(effect, child, Some(inner), src, cx)?;
+                    return paint(&[(&shader, BlendMode::Src)], None, cx.wanted, &info, cx.pool);
+                }
                 let mut wanted = outer.needs(cx.wanted, m);
                 if outer.has_program() {
                     wanted = wanted.union(&src.bounds());
@@ -267,6 +265,57 @@ impl ImageFilter {
             }
         }
     }
+
+    /// The program that makes the colours of the result, the name of its input, and the filter that makes the input.
+    fn last_program(&self) -> Option<(&Arc<RuntimeEffect>, &str, Option<&Arc<ImageFilter>>)> {
+        match self {
+            ImageFilter::Runtime { effect, child, input } => Some((effect, child, input.as_ref())),
+            ImageFilter::Chain { outer, inner } => match outer.last_program()? {
+                (effect, child, None) => Some((effect, child, Some(inner))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The result as a shader for the pixels of the context, and which of them it can change. A program gives its colours
+    /// when somebody asks for them, so it needs no picture.
+    pub(crate) fn shader(&self, src: &Placed, cx: &Context<'_>) -> Option<(Shader, IRect)> {
+        let Some((effect, child, input)) = self.last_program() else {
+            let p = self.run(src, cx)?;
+            return Some((p.shader(TileMode::Decal), p.bounds()));
+        };
+        let shader = program(effect, child, input, src, cx)?;
+        let in_range = src.bitmap.info().format != PixelFormat::RgbaF16;
+        Some((if in_range { Shader::Pixels(Arc::new(shader)) } else { shader }, cx.wanted))
+    }
+}
+
+/// A program with its input, for the pixels of the context.
+fn program(
+    effect: &RuntimeEffect,
+    child: &str,
+    input: Option<&Arc<ImageFilter>>,
+    src: &Placed,
+    cx: &Context<'_>,
+) -> Option<Shader> {
+    let m = &cx.matrix;
+    let content = match input {
+        None => Some(src.shader(TileMode::Decal)),
+        // It asks for each pixel once.
+        Some(i) if effect.program().reads_in_place(child) => i.shader(src, cx).map(|s| s.0),
+        Some(i) => {
+            let wanted = cx.wanted.outset(AROUND, AROUND).union(&src.bounds());
+            i.run(src, &Context { wanted, ..*cx }).map(|p| p.shader(TileMode::Decal))
+        }
+    };
+    // The program works in its own space, so the picture gets there with the inverse.
+    let inverse = m.invert()?;
+    let content =
+        content.map_or(Shader::Color(Color::TRANSPARENT, ColorSpace::SRGB), |s| s.with_local(&inverse));
+    let mut effect = effect.clone();
+    effect.set_child(child, Child::Shader(content)).ok()?;
+    Some(Shader::Runtime(Arc::new(effect), *m))
 }
 
 fn sigmas(x: f32, y: f32, m: &Matrix) -> (f32, f32) {
@@ -442,6 +491,40 @@ mod tests {
         let chain = ImageFilter::Chain { outer: Arc::new(program(None)), inner: Arc::new(endless(None)) };
         for filter in [inside, chain] {
             assert_eq!(run(&filter, ALL).bounds(), ALL);
+        }
+    }
+
+    #[test]
+    fn joined_programs_are_like_single_ones() {
+        use crate::shader::runtime::{Kind, Program};
+        let step = |body: &str| {
+            let text = format!("uniform shader content; half4 main(float2 p) {{ {body} }}");
+            let effect = RuntimeEffect::new(Arc::new(Program::compile(&text, Kind::Shader).unwrap()));
+            Arc::new(ImageFilter::Runtime { effect: Arc::new(effect), child: "content".into(), input: None })
+        };
+        let smear = step("return 0.5 * content.eval(p) + 0.5 * content.eval(p + float2(3.5, 0));");
+        // Pixels hold no number above one, so the last step sees at most one.
+        let bright = step("half4 c = content.eval(p); return half4(c.rgb * 3.0 + p.x / 90.0, c.a * 2.0);");
+        let half = step("return content.eval(p) * 0.5;");
+        let chain = |outer: &Arc<ImageFilter>, inner: &Arc<ImageFilter>| {
+            Arc::new(ImageFilter::Chain { outer: outer.clone(), inner: inner.clone() })
+        };
+        let pool = Pool::new(0);
+        let cx = |matrix| Context { matrix, wanted: ALL, pool: &pool };
+        for m in [Matrix::IDENTITY, Matrix::translate(4.0, -3.0), Matrix::scale(1.5, 1.5)] {
+            let wide = Context { wanted: ALL.outset(20, 20), ..cx(m) };
+            let one = smear.run(&source(), &wide).unwrap();
+            let two = bright.run(&one, &wide).unwrap();
+            let single = half.run(&two, &cx(m)).unwrap();
+            for all in [chain(&half, &chain(&bright, &smear)), chain(&chain(&half, &bright), &smear)] {
+                let joined = all.run(&source(), &cx(m)).unwrap();
+                assert_eq!(joined.bounds(), ALL);
+                for (x, y) in [(0, 0), (8, 15), (12, 12), (20, 20), (29, 29), (39, 5)] {
+                    let (a, b) = (at(&joined, x, y), at(&single, x, y));
+                    let near = [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|d| d.abs() < 0.02);
+                    assert!(near, "{x},{y}: {a:?} {b:?}");
+                }
+            }
         }
     }
 }

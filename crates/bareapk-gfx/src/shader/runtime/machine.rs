@@ -8,15 +8,12 @@ use std::sync::{Arc, OnceLock};
 use super::vm::Code;
 use crate::raster::lanes::Lanes;
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod translate;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(super) use translate::compile;
 
 /// The parts of one program.
 #[derive(Debug)]
 pub struct Machine {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     code: bareapk_mem::Code,
     /// Where each part starts.
     starts: Vec<u32>,
@@ -31,7 +28,6 @@ type Part = unsafe extern "sysv64" fn(*mut Lanes, *const Lanes);
 type Part = unsafe extern "C" fn(*mut Lanes, *const Lanes);
 
 impl Machine {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub fn run(&self, part: u16, regs: &mut [Lanes], bank: &[Lanes]) {
         assert!(regs.len() >= self.registers && bank.len() >= self.bank, "the program has more numbers");
         let start = self.code.address(self.starts[part as usize] as usize);
@@ -42,10 +38,6 @@ impl Machine {
             part(regs.as_mut_ptr(), bank.as_ptr());
         }
     }
-
-    /// No program gets machine code on this processor.
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    pub fn run(&self, _: u16, _: &mut [Lanes], _: &[Lanes]) {}
 }
 
 /// Counts how often a program runs. One that runs often gets machine code, which a thread makes meanwhile.
@@ -71,12 +63,11 @@ impl Warm {
     }
 
     /// Makes the machine code at once, for tests that compare both ways.
-    #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(test)]
     pub fn finish(&self, slow: &Code, bank: usize) {
         let _ = self.made.set(compile(slow, bank));
     }
 
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn start(&self, slow: &Code, bank: usize) {
         /// Cranelift walks through a program by recursion.
         const STACK: usize = 16 << 20;
@@ -87,12 +78,7 @@ impl Warm {
             let _ = self.made.set(None);
         }
     }
-
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    fn start(&self, _: &Code, _: usize) {
-        let _ = self.made.set(None);
-    }
 }
 
-#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(test)]
 mod tests;

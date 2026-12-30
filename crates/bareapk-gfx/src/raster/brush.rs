@@ -30,6 +30,8 @@ pub(crate) struct Brush {
     space: ColorSpace,
     /// The colour as bytes, when the bytes are all that is needed.
     solid: Option<Px>,
+    /// The colour of all pixels that are fully covered, whatever was there.
+    fill: Option<Px>,
     /// Source over or source with a shader, so that a row of bytes can be mixed.
     rows: bool,
     /// Every colour of the source is opaque.
@@ -58,7 +60,8 @@ impl Brush {
         mix: Mix,
         space: ColorSpace,
     ) -> Brush {
-        let mut b = Brush { source, alpha, filter, mix, space, solid: None, rows: false, opaque: false };
+        let mut b =
+            Brush { source, alpha, filter, mix, space, solid: None, fill: None, rows: false, opaque: false };
         b.opaque = opaque && alpha >= 1.0 && b.filter.as_ref().is_none_or(|f| f.keeps_opaque());
         if let Prepared::Color(c) = b.source {
             // A filter needs to run only once on a single colour.
@@ -76,9 +79,15 @@ impl Brush {
                 _ => false,
             };
             // Colours outside of the range of bytes need the long way.
+            let bytes = c.map(|v| (v * 255.0 + 0.5) as u8);
             if simple && c.iter().all(|v| (0.0..=1.0).contains(v)) {
-                b.solid = Some(c.map(|v| (v * 255.0 + 0.5) as u8));
+                b.solid = Some(bytes);
             }
+            b.fill = match b.mix {
+                Mix::Mode(BlendMode::Src) => Some(bytes),
+                Mix::Mode(BlendMode::Clear) => Some([0; 4]),
+                _ => None,
+            };
         } else {
             b.rows = match b.mix {
                 Mix::Mode(BlendMode::SrcOver) => true,
@@ -92,7 +101,7 @@ impl Brush {
     /// For layers and meshes, which bring their own colours.
     pub fn for_colors(alpha: f32, filter: Option<Arc<ColorFilter>>, mix: Mix, space: ColorSpace) -> Brush {
         let source = Prepared::Color([0.0; 4]);
-        Brush { source, alpha, filter, mix, space, solid: None, rows: false, opaque: false }
+        Brush { source, alpha, filter, mix, space, solid: None, fill: None, rows: false, opaque: false }
     }
 
     /// True when a fully covered pixel hides what was there.
@@ -121,6 +130,10 @@ impl Brush {
             let dst = &mut row.bytes[..len * 4].as_chunks_mut::<4>().0[..];
             if let Some(c) = self.solid {
                 solid(dst, c, cov);
+                return;
+            }
+            if let (Some(c), Cov::Full | Cov::Const(255)) = (self.fill, cov) {
+                dst.fill(c);
                 return;
             }
             if self.rows {

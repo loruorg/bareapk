@@ -82,6 +82,7 @@ pub enum Insn {
     /// Counts down and jumps back while there is something left.
     Repeat(u16, u32),
     /// A part that is machine code, see [`super::machine`].
+    #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
     Native(u16),
     /// Runs a child: a shader with x, y, a filter with a colour or a blender with two colours. The arguments
     /// and the four results lie in registers next to each other.
@@ -129,6 +130,48 @@ pub struct Code {
     pub output: Vec<Slot>,
     /// The parts that [`Insn::Native`] runs.
     pub machine: Option<Arc<Machine>>,
+}
+
+impl Code {
+    /// Whether each use of a child is in the steps that always run, and gets the place of the pixel itself.
+    pub fn reads_in_place(&self, child: u16) -> bool {
+        let is_target = |k: usize| {
+            self.insns.iter().any(|i| {
+                matches!(i, Insn::Jump(t) | Insn::JumpIfNone(_, t) | Insn::Repeat(_, t) if *t as usize == k)
+            })
+        };
+        // The registers that hold x and those that hold y.
+        let mut places = [vec![self.input], vec![self.input + 1]];
+        let mut insns = self.insns.iter().enumerate();
+        for (k, insn) in insns.by_ref() {
+            if is_target(k) {
+                return false;
+            }
+            match *insn {
+                Insn::Child { index, args, to } => {
+                    if index == child && !(places[0].contains(&args) && places[1].contains(&(args + 1))) {
+                        return false;
+                    }
+                    places.iter_mut().for_each(|p| p.retain(|r| !(to..to + 4).contains(r)));
+                }
+                Insn::SetCounter(..) => {}
+                Insn::Jump(_) | Insn::JumpIfNone(..) | Insn::Repeat(..) | Insn::Native(_) => break,
+                _ => {
+                    let (to, _) = insn.touched();
+                    let Some(to) = to else { return false };
+                    let from = if let Insn::Un(Un::Move, _, from) = *insn { Some(from) } else { None };
+                    for p in &mut places {
+                        let is_copy = from.is_some_and(|f| p.contains(&f));
+                        p.retain(|r| *r != to);
+                        if is_copy {
+                            p.push(to);
+                        }
+                    }
+                }
+            }
+        }
+        insns.all(|(_, i)| !matches!(i, Insn::Child { index, .. } if *index == child))
+    }
 }
 
 thread_local! {
