@@ -109,7 +109,9 @@ fn a_shell_has_streams_and_exit_codes() {
     let Some((client, _server, _)) = start() else { return };
     assert_eq!(client.text(&["get-state"]), "device\n");
     let output = client.run(&["shell", "echo out; echo err >&2; exit 7"]);
-    assert_eq!((output.stdout.as_slice(), output.stderr.as_slice()), (&b"out\n"[..], &b"err\n"[..]));
+    // The program for Windows writes the line ends of its system.
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace('\r', "");
+    assert_eq!((text(&output.stdout), text(&output.stderr)), ("out\n".into(), "err\n".into()));
     assert_eq!(output.status.code(), Some(7));
     let mut cat = client.command(&["-s", &client.serial, "shell", "wc -c"]);
     let mut cat = cat.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();

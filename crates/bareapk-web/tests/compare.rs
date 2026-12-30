@@ -73,7 +73,9 @@ fn in_browser(host: &Arc<Host>, html: &str) -> Places {
     page.evaluate(script.into(), Some(Box::new(move |r| drop(tell.send(r)))));
     let answer = told.recv_timeout(PATIENCE).expect("the script has a result");
     page.close();
-    let all: Vec<Option<(String, f64, f64, f64, f64)>> = serde_json::from_str(&answer).expect(&answer);
+    /// The name of an element, and where it is: left, top, right, bottom.
+    type Place = (String, f64, f64, f64, f64);
+    let all: Vec<Option<Place>> = serde_json::from_str(&answer).expect(&answer);
     all.into_iter().map(|e| e.map(|(name, l, t, r, b)| (name, [l, t, r, b]))).collect()
 }
 
