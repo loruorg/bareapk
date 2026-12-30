@@ -167,8 +167,8 @@ impl Shared {
             part.fill([0.0; 2]);
             for t in &tracks {
                 let level = f32::from_bits(self.levels[t.group.min(GROUPS - 1)].load(Ordering::Relaxed));
-                // Nobody hears the difference without a loudspeaker.
-                let effects = if heard { self.effects_of(t) } else { None };
+                // Nobody hears the difference without a loudspeaker, but somebody can look at the sound.
+                let effects = self.effects_of(t).filter(|e| heard || e.is_watched());
                 t.play(part, &mut block, Output { level, heard, effects }, now);
             }
             for v in part.iter_mut().flatten() {
@@ -330,6 +330,14 @@ mod tests {
         mixer.0.render(&mut out, true);
         assert!((out[399][0] - 0.1).abs() < 1e-3);
         assert_eq!(tracks[0].session(), 7);
+        // Somebody who watches the session sees its sound, also without a loudspeaker.
+        let effects = mixer.effects(8);
+        effects.watch(true);
+        mixer.0.render(&mut out[..100], false);
+        let seen = effects.last(300);
+        assert!(seen[..200].iter().all(|v| *v == 0.0) && seen[200..].iter().all(|v| (v - 0.05).abs() < 1e-3));
+        effects.watch(false);
+        assert_eq!(effects.last(2), [0.0; 2]);
     }
 
     #[test]

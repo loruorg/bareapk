@@ -52,6 +52,14 @@ impl Format {
         }
     }
 
+    /// A number that apps give with or without a point.
+    pub fn get_real(&self, name: &str) -> Option<f32> {
+        match self.0.get(name)? {
+            Value::Float(v) => Some(*v),
+            _ => self.get_int(name).map(|v| v as f32),
+        }
+    }
+
     pub fn get_text(&self, name: &str) -> Option<&str> {
         match self.0.get(name)? {
             Value::Text(v) => Some(v),
