@@ -79,6 +79,18 @@ impl Emit<'_> {
                     Fp3::Nmadd => 0xbf,
                     Fp3::Nmsub => 0xbb,
                 };
+                let enough = if double { Upper::Clean64 } else { Upper::Clean32 };
+                let is_free = rd == ra || rd != rn && rd != rm;
+                if self.upper[ra as usize] >= enough && is_free && !self.runtime.options.default_nan {
+                    // In the place of the result. A fault comes before it is written, and its old value is `ra` or nothing.
+                    let d = self.vtarget(rd, 0);
+                    self.vcopy(ra, d);
+                    let n = self.vvalue(rn, 1);
+                    let m = self.vplace(rm);
+                    self.a.vex(Pp::P66, 2, double, false, code, d, n, m, 0);
+                    self.vput(rd, d);
+                    return true;
+                }
                 let a = self.vvalue(ra, 0);
                 self.a.vmov(0, a);
                 let n = self.vvalue(rn, 1);
