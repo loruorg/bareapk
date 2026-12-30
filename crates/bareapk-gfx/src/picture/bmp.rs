@@ -1,6 +1,6 @@
 //! BMP files, also without their file header, as they are in icon files.
 
-use super::{FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw};
+use super::{Depth, FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw};
 use crate::color::ColorSpace;
 
 fn broken(e: &str) -> PictureError {
@@ -108,7 +108,7 @@ pub(super) fn info(b: &[u8]) -> Result<PictureInfo, PictureError> {
         width: h.width,
         height: h.height,
         has_alpha: h.masks[3] != 0,
-        deep: false,
+        depth: Depth::Eight,
         gray: false,
         space: ColorSpace::SRGB,
         animated: false,

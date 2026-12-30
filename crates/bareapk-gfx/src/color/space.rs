@@ -204,6 +204,25 @@ impl ColorSpace {
             && self.to_xyz.iter().zip(o.to_xyz).all(|(a, b)| near(*a, b))
     }
 
+    /// A space from the numbers of H.273 for its primaries and its curve. `None` for rare ones.
+    pub fn from_code_points(primaries: u16, transfer: u16) -> Option<ColorSpace> {
+        let transfer = match transfer {
+            8 => Transfer::LINEAR,
+            13 => Transfer::SRGB,
+            16 => Transfer::PQ_CURVE,
+            18 => Transfer::HLG_CURVE,
+            1 | 6 | 14 | 15 => ColorSpace::BT2020.transfer,
+            _ => return None,
+        };
+        let gamut = match primaries {
+            1 => ColorSpace::SRGB,
+            9 => ColorSpace::BT2020,
+            12 => ColorSpace::DISPLAY_P3,
+            _ => return None,
+        };
+        Some(ColorSpace { transfer, ..gamut })
+    }
+
     /// The exact numbers of sRGB, linear sRGB and their curves for a space that has them nearly. Tables of the
     /// platform and profiles in files are rounded, and tests for equality must not see that.
     pub fn settled(self) -> ColorSpace {

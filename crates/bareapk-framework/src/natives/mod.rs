@@ -2,6 +2,7 @@
 
 mod animation;
 mod audio;
+mod codecs;
 pub(crate) mod content;
 mod database;
 pub(crate) mod graphics;
@@ -17,6 +18,7 @@ use bareapk_vm::Registry;
 pub(crate) fn register(reg: &mut Registry) {
     animation::register(reg);
     audio::register(reg);
+    codecs::register(reg);
     network::register(reg);
     sensors::register(reg);
     util::register(reg);

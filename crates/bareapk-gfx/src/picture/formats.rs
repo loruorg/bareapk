@@ -8,7 +8,7 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace as JpegColors;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
-use super::{FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw, icc};
+use super::{Depth, FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw, icc};
 use crate::color::{ColorSpace, Transfer};
 
 fn broken(f: FileFormat, e: impl ToString) -> PictureError {
@@ -37,24 +37,11 @@ fn png_reader(bytes: &[u8]) -> Result<png::Reader<Cursor<&[u8]>>, PictureError> 
 }
 
 fn png_space(i: &png::Info<'_>) -> ColorSpace {
-    if let Some(c) = &i.coding_independent_code_points {
-        let transfer = match c.transfer_function {
-            8 => Some(Transfer::LINEAR),
-            13 => Some(Transfer::SRGB),
-            16 => Some(Transfer::PQ_CURVE),
-            18 => Some(Transfer::HLG_CURVE),
-            1 | 6 | 14 | 15 => Some(ColorSpace::BT2020.transfer),
-            _ => None,
-        };
-        let gamut = match c.color_primaries {
-            1 => Some(ColorSpace::SRGB),
-            9 => Some(ColorSpace::BT2020),
-            12 => Some(ColorSpace::DISPLAY_P3),
-            _ => None,
-        };
-        if let (Some(transfer), Some(g)) = (transfer, gamut) {
-            return ColorSpace { transfer, to_xyz: g.to_xyz };
-        }
+    let points = i.coding_independent_code_points.as_ref();
+    if let Some(s) = points
+        .and_then(|c| ColorSpace::from_code_points(c.color_primaries.into(), c.transfer_function.into()))
+    {
+        return s;
     }
     if let Some(s) = i.icc_profile.as_deref().and_then(icc::parse) {
         return s;
@@ -90,7 +77,12 @@ pub(super) fn png_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         width: i.width,
         height: i.height,
         has_alpha,
-        deep: i.bit_depth == png::BitDepth::Sixteen && i.color_type != png::ColorType::Grayscale,
+        depth: match (i.bit_depth, i.color_type) {
+            // Shades of gray come out with eight bits.
+            (_, png::ColorType::Grayscale) => Depth::Eight,
+            (png::BitDepth::Sixteen, _) => Depth::Sixteen,
+            _ => Depth::Eight,
+        },
         gray: i.color_type == png::ColorType::Grayscale && !has_alpha,
         space: png_space(i),
         animated: false,
@@ -177,7 +169,7 @@ pub(super) fn jpeg_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         width: w as u32,
         height: h as u32,
         has_alpha: false,
-        deep: false,
+        depth: Depth::Eight,
         gray: d.info().is_some_and(|i| i.components == 1),
         space,
         animated: false,
@@ -233,7 +225,7 @@ pub(super) fn webp_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         width,
         height,
         has_alpha: d.has_alpha(),
-        deep: false,
+        depth: Depth::Eight,
         gray: false,
         space: webp_space(&mut d),
         animated: d.is_animated(),

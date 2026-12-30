@@ -1,6 +1,6 @@
 //! Icon files and the pictures of old mobile web pages (WBMP).
 
-use super::{FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw, bmp, formats};
+use super::{Depth, FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw, bmp, formats};
 use crate::color::ColorSpace;
 
 fn broken(e: &str) -> PictureError {
@@ -30,7 +30,7 @@ pub(super) fn info(b: &[u8]) -> Result<PictureInfo, PictureError> {
         width: r.width,
         height: r.height,
         has_alpha: true,
-        deep: false,
+        depth: Depth::Eight,
         gray: false,
         space: r.space,
         animated: false,
@@ -92,7 +92,7 @@ pub(super) fn wbmp_info(b: &[u8]) -> Result<PictureInfo, PictureError> {
         width,
         height,
         has_alpha: false,
-        deep: false,
+        depth: Depth::Eight,
         gray: false,
         space: ColorSpace::SRGB,
         animated: false,
