@@ -68,11 +68,11 @@ fn command(link: &Arc<Link>, order: &str) -> Result<String, String> {
             Ok(counted(&lines))
         }
         "killforward-all" => {
-            link.reverse.clear(os);
+            link.reverse.clear(&os);
             Ok("OKAY".into())
         }
         "killforward" => {
-            let done = link.reverse.remove(os, rest);
+            let done = link.reverse.remove(&os, rest);
             if done { Ok("OKAY".into()) } else { Err(format!("listener '{rest}' not found")) }
         }
         "forward" => {
@@ -85,10 +85,10 @@ fn command(link: &Arc<Link>, order: &str) -> Result<String, String> {
                 if !may_replace {
                     return Err(format!("cannot rebind existing socket {from}"));
                 }
-                link.reverse.remove(os, from);
+                link.reverse.remove(&os, from);
             }
             let (socket, port) =
-                listen(os, from).map_err(|e| format!("cannot listen on {from}: {}", e.message()))?;
+                listen(&os, from).map_err(|e| format!("cannot listen on {from}: {}", e.message()))?;
             let from = port.map_or_else(|| from.to_owned(), |port| format!("tcp:{port}"));
             let to: Arc<str> = to.into();
             link.reverse.0.lock().push(Rule { from, to: to.clone(), socket });
@@ -138,7 +138,7 @@ fn accept(link: &Arc<Link>, socket: Fd, to: &Arc<str>) {
             let os = link.shared.device.os();
             match link.open(&to) {
                 Ok(stream) if stream.is_accepted(PATIENCE) => {
-                    pump::run(os, client, &stream);
+                    pump::run(&os, client, &stream);
                 }
                 Ok(stream) => {
                     stream.close();

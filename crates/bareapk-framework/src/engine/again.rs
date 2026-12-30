@@ -1,5 +1,5 @@
-//! An app that ends its process while an activity of another process waits. A phone starts that other process then. Apps use
-//! it to start themselves again with new settings. Here a new runtime takes the place of the old one in the same session.
+//! A session whose process is replaced: an app that ends its process while an activity of another process waits, and an update
+//! of the app. A phone starts another process then. Here a new runtime takes the place of the old one in the same session.
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -7,10 +7,12 @@ use std::time::{Duration, Instant};
 use bareapk_control::{
     Engine, EngineHost, Event, ExitReason, Failure, FrameView, Payload, Reply, Request, SessionOptions,
 };
+use bareapk_shell::{Shell, User};
 use parking_lot::{Condvar, Mutex};
 
 use super::Runtime;
-use crate::launch::Begin;
+use super::shell::run_command;
+use crate::launch::{Begin, Waiting};
 use crate::services::activity;
 
 /// Processes that follow each other faster than this end the session: the app would never come to rest.
@@ -20,18 +22,20 @@ const WITHIN: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// A session whose runtime can be replaced.
+#[derive(Clone)]
 pub struct App(Arc<Keeper>);
 
 struct Keeper {
     host: Arc<dyn EngineHost>,
     compiler: bareapk_jit::Options,
-    now: Mutex<Now>,
+    /// None until the first runtime has started.
+    now: Mutex<Option<Now>>,
     changed: Condvar,
 }
 
-#[derive(Default)]
 struct Now {
-    runtime: Option<Runtime>,
+    /// The last one stays after the end of the session, for questions about it.
+    runtime: Runtime,
     /// A new runtime is on its way.
     starting: bool,
     /// When the last ones were started.
@@ -46,33 +50,65 @@ struct Relay {
 }
 
 impl App {
-    /// Starts an app. [`start`](crate::start) does it with the usual settings of the compiler for Java code.
-    pub fn start(
+    /// Starts an app.
+    pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<App, Failure> {
+        Self::with_compiler(options, host, bareapk_jit::Options::default())
+    }
+
+    /// The same with other settings of the compiler for Java code.
+    pub fn with_compiler(
         options: SessionOptions,
         host: Arc<dyn EngineHost>,
         compiler: bareapk_jit::Options,
     ) -> Result<App, Failure> {
         let keeper = Arc::new(Keeper { host, compiler, now: Mutex::default(), changed: Condvar::new() });
-        let runtime = keeper.launch(options, None)?;
-        keeper.now.lock().runtime = Some(runtime);
+        {
+            // An app that ends at once waits here until its runtime is known.
+            let mut now = keeper.now.lock();
+            let runtime = keeper.launch(options, None)?;
+            *now = Some(Now { runtime, starting: false, starts: Vec::new() });
+        }
         Ok(App(keeper))
     }
 
-    /// The runtime that runs now. It is another one after the app has started itself again.
-    pub fn runtime(&self) -> Option<Runtime> {
+    /// The runtime that runs now, or the last one of a session that has ended. It is another one after the app has started
+    /// itself again.
+    ///
+    /// # Panics
+    /// Never: an [`App`] exists only with a runtime.
+    pub fn runtime(&self) -> Runtime {
         let mut now = self.0.now.lock();
         let end = Instant::now() + PATIENCE;
-        while now.starting && !self.0.changed.wait_until(&mut now, end).timed_out() {}
-        now.runtime.clone()
+        while now.as_ref().is_some_and(|n| n.starting)
+            && !self.0.changed.wait_until(&mut now, end).timed_out()
+        {}
+        now.as_ref().map(|n| n.runtime.clone()).expect("an app has a runtime from its start on")
+    }
+
+    /// The shell of the device, for a user such as [`User::SHELL`]. It works as long as the session.
+    pub fn shell(&self, user: User) -> Shell {
+        Shell::new(Arc::new(self.clone()), user)
+    }
+
+    /// Ends the process and starts another one with these files of the app. It returns when the new one runs.
+    pub(super) fn update(&self, apks: Vec<std::path::PathBuf>) -> Result<(), String> {
+        let old = self.runtime();
+        // The activity that the session was started with can be gone.
+        let options = SessionOptions { apks, activity: None, ..old.session.options.clone() };
+        if old.session.has_ended() || !self.0.replace(&old, options, None) {
+            return Err("the app is not running".into());
+        }
+        if self.runtime().session.has_ended() { Err("the new version does not start".into()) } else { Ok(()) }
     }
 }
 
 impl Engine for App {
     fn handle(&self, request: Request) -> Result<(Reply, Payload), Failure> {
-        match self.runtime() {
-            Some(runtime) => runtime.handle(request),
-            None => Err(Failure::new(bareapk_control::FailureKind::Ended, "the session has ended")),
+        if let Request::Shell { command } = request {
+            let (code, output) = run_command(&self.shell(User::SHELL), &command);
+            return Ok((Reply::Shell { code, output }, Payload::default()));
         }
+        self.runtime().handle(request)
     }
 }
 
@@ -87,62 +123,84 @@ impl Keeper {
 
     /// Starts the process that waits, if there is one. Gives false if the session has ended.
     fn follow(self: &Arc<Self>, old: &Runtime) -> bool {
-        let Some(begin) = activity::next_process(&old.vm) else { return false };
+        let Some(waiting) = activity::next_process(&old.vm) else { return false };
         {
             let mut now = self.now.lock();
+            let Some(now) = now.as_mut() else { return false };
             now.starts.retain(|t| t.elapsed() < WITHIN);
             if now.starts.len() >= MOST {
                 return false;
             }
             now.starts.push(Instant::now());
-            now.starting = true;
+        }
+        self.replace(old, old.session.options.clone(), Some(waiting))
+    }
+
+    /// Lets another runtime take the place of one. Gives false if one is being replaced already.
+    fn replace(
+        self: &Arc<Self>,
+        old: &Runtime,
+        mut options: SessionOptions,
+        waiting: Option<Waiting>,
+    ) -> bool {
+        let set = |starting: bool| {
+            self.now.lock().as_mut().map(|now| std::mem::replace(&mut now.starting, starting))
+        };
+        if set(true) != Some(false) {
+            return false;
         }
         let (keeper, old) = (self.clone(), old.clone());
         let work = move || {
             old.retire();
             let state = old.session.device.state();
-            let mut options = old.session.options.clone();
             (options.display, options.orientation, options.theme) =
                 (state.display, state.orientation, state.theme);
             options.locale = Some(state.locale);
-            let policy = old.vm.os().network_policy();
-            let begin = Begin { pid: old.vm.os().getpid() + 1, ..begin };
+            let os = old.vm.os();
+            let begin = Begin { pid: os.getpid() + 1, log: old.session.log.clone(), waiting };
             let started = keeper.launch(options, Some(begin));
-            let mut now = keeper.now.lock();
-            now.starting = false;
-            match started {
-                Ok(runtime) => {
-                    runtime.vm.os().set_network_policy(policy);
-                    now.runtime = Some(runtime);
-                }
-                Err(e) => {
-                    let trace = format!("the app cannot start again: {}", e.message);
-                    keeper.host.event(Event::Ended(ExitReason::Crashed { trace }));
+            if let Some(now) = keeper.now.lock().as_mut() {
+                now.starting = false;
+                if let Ok(runtime) = &started {
+                    runtime.vm.os().set_network_policy(os.network_policy());
+                    now.runtime = runtime.clone();
                 }
             }
-            drop(now);
             keeper.changed.notify_all();
+            if let Err(e) = started {
+                let trace = format!("the app cannot start again: {}", e.message);
+                keeper.host.event(Event::Ended(ExitReason::Crashed { trace }));
+            }
         };
         let thread = std::thread::Builder::new().name("again".into()).spawn(work);
         if thread.is_err() {
-            self.now.lock().starting = false;
+            set(false);
         }
         thread.is_ok()
     }
 }
 
+impl Relay {
+    /// Another runtime has taken the place of this one.
+    fn is_over(&self) -> bool {
+        self.own.get().is_some_and(|own| own.session.is_retired())
+    }
+}
+
 impl EngineHost for Relay {
     fn event(&self, event: Event) {
-        if matches!(event, Event::Ended(ExitReason::Finished { .. }))
-            && let Some(own) = self.own.get()
-            && self.keeper.follow(own)
-        {
-            return;
+        if matches!(event, Event::Ended(_)) {
+            let is_finished = matches!(event, Event::Ended(ExitReason::Finished { .. }));
+            if self.is_over() || is_finished && self.own.get().is_some_and(|own| self.keeper.follow(own)) {
+                return;
+            }
         }
         self.keeper.host.event(event);
     }
 
     fn present(&self, frame: FrameView<'_>) {
-        self.keeper.host.present(frame);
+        if !self.is_over() {
+            self.keeper.host.present(frame);
+        }
     }
 }

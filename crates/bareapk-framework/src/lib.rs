@@ -40,5 +40,5 @@ pub fn register(reg: &mut Registry) {
 /// Starts an app. The call returns when its runtime exists and its main thread runs. `host` gets everything that happens
 /// from then on.
 pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure> {
-    Ok(Arc::new(App::start(options, host, bareapk_jit::Options::default())?))
+    Ok(Arc::new(App::start(options, host)?))
 }

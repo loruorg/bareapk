@@ -168,7 +168,7 @@ impl Shell {
 
     /// If there is a program with a name or path, for callers that must know before they start it.
     pub fn has(&self, program: &str) -> bool {
-        run::has_program(self.device.os(), program)
+        run::has_program(&self.device.os(), program)
     }
 
     /// Reads commands from the input until it ends or `exit` comes.

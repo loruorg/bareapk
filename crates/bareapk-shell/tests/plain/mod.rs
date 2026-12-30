@@ -53,8 +53,8 @@ impl Plain {
 }
 
 impl Device for Plain {
-    fn os(&self) -> &Arc<Os> {
-        &self.os
+    fn os(&self) -> Arc<Os> {
+        self.os.clone()
     }
 
     fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {

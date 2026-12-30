@@ -1,6 +1,7 @@
 //! What a session knows about itself: its options, its app, its device and its log.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,7 +13,7 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::app::InstalledApp;
 use crate::device::Device;
-use crate::launch::Begin;
+use crate::launch::{Begin, Waiting};
 
 pub(crate) struct Session {
     pub options: SessionOptions,
@@ -20,13 +21,16 @@ pub(crate) struct Session {
     /// `android:process` of what runs here. Parts of the app with another one run here too.
     pub process: String,
     /// What this process was started for. The first activity takes it.
-    pub begin: Mutex<Option<Begin>>,
+    pub waiting: Mutex<Option<Waiting>>,
+    /// This process has another version of the app than the one before it.
+    pub is_update: bool,
     pub app: InstalledApp,
     pub device: Device,
     pub os: Arc<Os>,
-    pub log: Log,
+    pub log: Arc<Log>,
     pub start: Instant,
     ended: OnceLock<ExitReason>,
+    retired: AtomicBool,
     jni: OnceLock<Arc<Jni>>,
 }
 
@@ -43,20 +47,29 @@ impl Session {
         os: Arc<Os>,
         begin: Option<Begin>,
     ) -> Arc<Self> {
-        let process =
-            begin.as_ref().map_or_else(|| app.manifest.application.process.clone(), |b| b.process.clone());
-        let log = Log { host: host.clone(), lines: Mutex::default(), more: Condvar::new() };
+        let is_update = begin.as_ref().is_some_and(|b| b.waiting.is_none());
+        let (log, waiting) = match begin {
+            Some(begin) => (begin.log, begin.waiting),
+            None => {
+                let new = Log { host: host.clone(), lines: Mutex::default(), more: Condvar::new() };
+                (Arc::new(new), None)
+            }
+        };
+        let main = &app.manifest.application.process;
+        let process = waiting.as_ref().map_or_else(|| main.clone(), |w| w.process.clone());
         Arc::new(Self {
             options,
             host,
             process,
-            begin: Mutex::new(begin),
+            waiting: Mutex::new(waiting),
+            is_update,
             app,
             device,
             os,
             log,
             start: Instant::now(),
             ended: OnceLock::new(),
+            retired: AtomicBool::new(false),
             jni: OnceLock::new(),
         })
     }
@@ -90,6 +103,16 @@ impl Session {
         if self.ended.set(reason.clone()).is_ok() {
             self.host.event(Event::Ended(reason));
         }
+    }
+
+    /// Another process takes the place of this one. Its threads that do not run Java code see that it has ended.
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::Relaxed);
+        self.end(ExitReason::Stopped);
+    }
+
+    pub fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Relaxed)
     }
 
     pub fn has_ended(&self) -> bool {

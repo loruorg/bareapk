@@ -75,7 +75,7 @@ fn main() -> ExitCode {
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
     let compiler =
         if methods.is_some() { bareapk_jit::Options::count() } else { bareapk_jit::Options::default() };
-    let engine = match App::start(options, host, compiler) {
+    let engine = match App::with_compiler(options, host, compiler) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!("error: {error}");
@@ -104,12 +104,12 @@ fn main() -> ExitCode {
         println!("picture {file}: {saved:?}");
     }
     if missing {
-        for (name, count) in engine.runtime().map(|r| r.missing()).unwrap_or_default() {
+        for (name, count) in engine.runtime().missing() {
             println!("missing: {name} ({count})");
         }
     }
-    if let Some((file, engine)) = methods.zip(engine.runtime()) {
-        let [platform, _] = engine.noted_methods();
+    if let Some(file) = methods {
+        let [platform, _] = engine.runtime().noted_methods();
         println!("methods {file}: {:?}", std::fs::write(&file, platform));
     }
     // Threads of the app end with the process.

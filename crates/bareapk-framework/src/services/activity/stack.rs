@@ -14,7 +14,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use crate::java;
-use crate::launch::Begin;
+use crate::launch::Waiting;
 use crate::natives::os::looper;
 use crate::services::package::info;
 use crate::services::window;
@@ -175,11 +175,11 @@ fn to_bytes(env: &Env, intent: Ref) -> Result<Vec<u8>, Thrown> {
 
 impl Stack {
     /// The process that follows this one, if an activity waits for it.
-    pub fn next_process(&self) -> Option<Begin> {
+    pub fn next_process(&self) -> Option<Waiting> {
         let records = self.records.lock();
         let waits = |r: &&Record| !r.finishing && r.parcel.is_some();
         let next = records.list.iter().rev().find(waits)?;
-        Some(Begin { pid: 0, process: next.process.clone(), intent: next.parcel.clone()? })
+        Some(Waiting { process: next.process.clone(), intent: next.parcel.clone()? })
     }
 
     pub fn new(session: Arc<Session>) -> Self {
@@ -795,8 +795,12 @@ impl Stack {
     pub fn open_main(&self, env: &Env) -> Result<(), Thrown> {
         use bareapk_apk::manifest::ComponentKind::Activity;
         let app = &self.session.app;
-        if let Some(begin) = self.session.begin.lock().take() {
-            let intent = java::from_parcel(env, "android/content/Intent", &begin.intent)?;
+        if self.session.is_update {
+            let broadcasts = super::broadcasts::broadcasts(env);
+            broadcasts.send_system(env, "android.intent.action.MY_PACKAGE_REPLACED", |_| Ok(()))?;
+        }
+        if let Some(waiting) = self.session.waiting.lock().take() {
+            let intent = java::from_parcel(env, "android/content/Intent", &waiting.intent)?;
             let class =
                 java::text_field(env, env.field(intent, "mComponent")?, "mClass")?.unwrap_or_default();
             if let Some(component) = app.component(Activity, &class) {

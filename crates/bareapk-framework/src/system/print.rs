@@ -187,7 +187,7 @@ fn write(env: &Env, job: Arc<Job>, activity: Ref, file: Ref) -> Result<(), Throw
                 let types = "([Landroid/print/PageRange;Landroid/os/ParcelFileDescriptor;\
                              Landroid/print/IWriteResultCallback;I)V";
                 let args = (pages, file.get(env), written, 2);
-                binder::as_system(env, || env.call(own.adapter.get(env), "write", types, args))?;
+                binder::as_system(env, || env.call::<()>(own.adapter.get(env), "write", types, args))?;
             }
             "onLayoutFailed" => fail(env, &own, seen.get(env), call.get(env, 0)?)?,
             "onLayoutCanceled" => fail(env, &own, seen.get(env), Ref::NULL)?,

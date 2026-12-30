@@ -51,7 +51,7 @@ pub(crate) fn states(vm: &Vm) -> Vec<(String, &'static str)> {
 }
 
 /// The process that a phone would start after the present one has ended: that of the highest activity of another process.
-pub(crate) fn next_process(vm: &Vm) -> Option<crate::launch::Begin> {
+pub(crate) fn next_process(vm: &Vm) -> Option<crate::launch::Waiting> {
     vm.extension::<Slot>().0.get()?.next_process()
 }
 

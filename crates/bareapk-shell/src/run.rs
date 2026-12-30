@@ -34,6 +34,8 @@ pub(crate) struct Options {
 /// Everything that a command sees and can change.
 #[derive(Clone)]
 pub(crate) struct Env {
+    /// The kernel of the device. An app that starts again gets another one, and a shell keeps its own.
+    os: Arc<Os>,
     pub device: Arc<dyn Device>,
     pub user: User,
     pub folder: String,
@@ -87,6 +89,7 @@ pub(crate) fn has_program(os: &Os, name: &str) -> bool {
 impl Env {
     pub fn new(device: Arc<dyn Device>, user: User, io: Io, stopped: Arc<AtomicBool>) -> Env {
         let mut env = Env {
+            os: device.os(),
             folder: "/".into(),
             values: BTreeMap::new(),
             exported: Vec::new(),
@@ -122,7 +125,7 @@ impl Env {
     }
 
     pub fn os(&self) -> &Arc<Os> {
-        self.device.os()
+        &self.os
     }
 
     pub fn check(&self) -> Result<(), Stop> {

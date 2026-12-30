@@ -2,6 +2,7 @@ package com.bareapk.again;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Process;
 import android.util.Log;
@@ -11,6 +12,11 @@ public class Again extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        SharedPreferences kept = getPreferences(MODE_PRIVATE);
+        if (kept.getBoolean("done", false)) {
+            Log.i("Again", "after the update");
+            return;
+        }
         int turn = getIntent().getIntExtra("turn", 0);
         Log.i("Again", "turn " + turn + " " + getIntent().getStringExtra("text"));
         if (turn < 2) {
@@ -21,6 +27,8 @@ public class Again extends Activity {
             if (turn == 1) {
                 Runtime.getRuntime().exit(0);
             }
+        } else {
+            kept.edit().putBoolean("done", true).commit();
         }
     }
 }

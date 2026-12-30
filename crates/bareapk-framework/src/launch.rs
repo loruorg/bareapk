@@ -11,7 +11,7 @@ use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
 use crate::app::InstalledApp;
 use crate::device::Device;
 use crate::image::Image;
-use crate::session::Session;
+use crate::session::{Log, Session};
 
 /// As the main thread of a device, with room for deep views.
 const MAIN_STACK: usize = 64 << 20;
@@ -125,7 +125,9 @@ fn kernel(
     config.properties = properties(options, image, device);
     if let Some(begin) = begin {
         config.identity.pid = begin.pid;
-        config.process_name.clone_from(&begin.process);
+        if let Some(waiting) = &begin.waiting {
+            config.process_name.clone_from(&waiting.process);
+        }
     }
     for library in &app.libraries {
         // The image has the classes without the JAR around them. The runtime opens both forms.
@@ -149,9 +151,17 @@ pub(crate) struct Started {
 }
 
 /// The start of a process other than the first one.
-#[derive(Clone, Debug)]
 pub(crate) struct Begin {
     pub pid: i32,
+    /// The log of the device goes on.
+    pub log: Arc<Log>,
+    /// None after an update of the app, which starts as from the home screen.
+    pub waiting: Option<Waiting>,
+}
+
+/// An activity that waits for its process.
+#[derive(Clone, Debug)]
+pub(crate) struct Waiting {
     /// `android:process` of the activity.
     pub process: String,
     /// The intent that opens it, in the form of a `Parcel`.

@@ -1,6 +1,7 @@
 //! Answers the requests of a controller.
 
 pub(crate) mod again;
+mod device;
 mod editor;
 mod host;
 mod idle;
@@ -20,6 +21,7 @@ use bareapk_control::{
     Engine, EngineHost, ExitReason, Failure, FailureKind, Payload, Reply, Request, SessionInfo,
     SessionOptions, Stats,
 };
+use bareapk_shell::{Shell, User};
 use bareapk_vm::{Env, Frozen, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -108,6 +110,7 @@ impl Runtime {
 
     /// The end of a process whose session goes on: none of its threads runs again. Their memory stays, as they cannot end.
     fn retire(&self) {
+        self.session.retire();
         if let Ok(frozen) = self.vm.freeze() {
             std::mem::forget(frozen);
         }
@@ -352,7 +355,8 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::Shell { command } => {
-                let (code, output) = self.run_command(&command);
+                let shell = Shell::new(Arc::new(self.clone()), User::SHELL);
+                let (code, output) = shell::run_command(&shell, &command);
                 Reply::Shell { code, output }
             }
             Request::Pause => {

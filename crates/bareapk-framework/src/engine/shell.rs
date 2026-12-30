@@ -39,32 +39,25 @@ impl std::io::Write for Kept {
     }
 }
 
-impl Runtime {
-    /// The shell of the device, for a user such as [`User::SHELL`]. It works as long as the session.
-    pub fn shell(&self, user: User) -> Shell {
-        Shell::new(Arc::new(self.clone()), user)
-    }
-
-    /// Runs a command line without input and gives its exit code and its output with the errors.
-    pub(super) fn run_command(&self, command: &str) -> (i32, String) {
-        let kept = Kept::default();
-        let streams = Streams::new(std::io::empty(), kept.clone(), kept.clone());
-        let stopper = streams.stopper();
-        let (tell, told) = std::sync::mpsc::channel::<()>();
-        let watch = std::thread::spawn(move || {
-            let is_late = told.recv_timeout(PATIENCE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
-            if is_late {
-                stopper.stop();
-            }
-            is_late
-        });
-        let code = self.shell(User::SHELL).run(command, streams);
-        drop(tell);
-        let is_late = watch.join().unwrap_or(false);
-        let output = String::from_utf8_lossy(&kept.0.lock()).into_owned();
-        // The exit code of `timeout` for a command that took too long.
-        (if is_late { 124 } else { code }, output)
-    }
+/// Runs a command line without input and gives its exit code and its output with the errors.
+pub(super) fn run_command(shell: &Shell, command: &str) -> (i32, String) {
+    let kept = Kept::default();
+    let streams = Streams::new(std::io::empty(), kept.clone(), kept.clone());
+    let stopper = streams.stopper();
+    let (tell, told) = std::sync::mpsc::channel::<()>();
+    let watch = std::thread::spawn(move || {
+        let is_late = told.recv_timeout(PATIENCE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        if is_late {
+            stopper.stop();
+        }
+        is_late
+    });
+    let code = shell.run(command, streams);
+    drop(tell);
+    let is_late = watch.join().unwrap_or(false);
+    let output = String::from_utf8_lossy(&kept.0.lock()).into_owned();
+    // The exit code of `timeout` for a command that took too long.
+    (if is_late { 124 } else { code }, output)
 }
 
 /// The shell for programs that the app starts itself. None before the session is ready.
@@ -72,7 +65,7 @@ pub(crate) fn of_app(vm: &Arc<Vm>) -> Option<Shell> {
     let session = crate::session::of(vm)?;
     let user = User::app(vm.os().getuid());
     let runtime = Runtime { session, vm: vm.clone(), fingers: Arc::default(), frozen: Arc::default() };
-    Some(runtime.shell(user))
+    Some(Shell::new(Arc::new(runtime), user))
 }
 
 fn text(env: &Env, value: &str) -> Result<Ref, Thrown> {
@@ -200,8 +193,8 @@ fn ask_provider(env: &Env, question: Content) -> Result<Vec<Row>, Thrown> {
 }
 
 impl Device for Runtime {
-    fn os(&self) -> &Arc<Os> {
-        self.vm.os()
+    fn os(&self) -> Arc<Os> {
+        self.vm.os().clone()
     }
 
     fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {
