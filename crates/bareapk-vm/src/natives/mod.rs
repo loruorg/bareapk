@@ -4,11 +4,13 @@ mod annotations;
 mod bn;
 mod compress;
 mod constants;
+mod crypto;
 mod files;
 pub(crate) mod icu;
 mod invoke;
 mod lang;
 mod loaders;
+mod net;
 mod nio;
 mod paths;
 mod posix;
@@ -46,4 +48,6 @@ pub fn register(reg: &mut Registry) {
     compress::register(reg);
     zipfile::register(reg);
     files::register(reg);
+    crypto::register(reg);
+    net::register(reg);
 }

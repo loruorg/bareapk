@@ -323,6 +323,11 @@ fn deflate(
             *z = Deflate::new(z.level, z.strategy, z.raw);
         }
     }
+    if z.core.prev_return_status() == TDEFLStatus::Done {
+        // The streams of Android ask once more after the end.
+        env.set_field(this, "finished", true)?;
+        return Ok(0);
+    }
     let how = match flush {
         _ if env.field::<bool>(this, "finish")? => TDEFLFlush::Finish,
         2 => TDEFLFlush::Sync,
@@ -332,7 +337,9 @@ fn deflate(
     let mut out = vec![0; n.max(0) as usize];
     let (status, used, made) = compress(&mut z.core, &input, &mut out, how);
     if matches!(status, TDEFLStatus::BadParam | TDEFLStatus::PutBufFailed) {
-        return Err(env.throw("java/lang/InternalError", "the compressor failed"));
+        let text =
+            format!("the compressor failed: {status:?}, {} bytes in, room for {}", input.len(), out.len());
+        return Err(env.throw("java/lang/InternalError", &text));
     }
     z.adler = adler32(z.adler, &input[..used]);
     env.array_range::<i8>(to, at, n)?.write(0, bytemuck::cast_slice(&out[..made]));
@@ -361,6 +368,19 @@ mod tests {
             }
         }
         panic!("the end was not reached");
+    }
+
+    #[test]
+    fn the_smallest_inputs() {
+        for raw in [true, false] {
+            for text in [&b""[..], b"a", b"one"] {
+                let mut z = Deflate::new(-1, 0, raw);
+                let mut out = [0; 512];
+                let (status, _, made) = compress(&mut z.core, text, &mut out, TDEFLFlush::Finish);
+                assert_eq!(status, TDEFLStatus::Done);
+                assert_eq!(unpack(&mut Inflate::new(raw), &out[..made], 100, 100), text);
+            }
+        }
     }
 
     #[test]
