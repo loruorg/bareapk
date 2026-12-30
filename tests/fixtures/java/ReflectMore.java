@@ -39,7 +39,7 @@ public class ReflectMore {
             Method say = c.getMethod("say"), work = c.getMethod("work");
             System.out.println(c.getSimpleName() + " " + say.getDeclaringClass().getSimpleName() + say.isDefault() + " " + say.toGenericString() + " | "
                     + work.getDeclaringClass().getSimpleName() + work.isDefault() + " | " + c.getField("COUNT").getInt(null) + " " + c.getFields().length);
-            System.out.println(Arrays.stream(c.getMethods()).filter(m -> m.getDeclaringClass() != Object.class).map(m -> m.getDeclaringClass().getSimpleName() + "." + m.getName()).sorted().collect(Collectors.toList()));
+            System.out.println(Arrays.stream(c.getMethods()).filter(m -> m.getDeclaringClass() != Object.class).map(Method::getName).sorted().collect(Collectors.toList()));
         }
         System.out.println(Whole.class.getMethod("say").invoke(new Whole()) + " " + new Object() { }.getClass().getDeclaringClass());
     }

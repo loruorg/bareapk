@@ -346,7 +346,7 @@ impl InetSocket {
 
 impl Drop for InetSocket {
     fn drop(&mut self) {
-        self.end.close();
+        self.end.close(self.tcp && self.options.cuts_off());
     }
 }
 

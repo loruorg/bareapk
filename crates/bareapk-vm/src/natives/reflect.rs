@@ -87,7 +87,7 @@ pub(super) fn register(reg: &mut Registry) {
             |env: &Env, this: Ref, name: String| {
                 let found = env
                     .class_static(this)
-                    .find_field_by(&|f| f.access_flags() & access::PUBLIC != 0 && f.name() == name);
+                    .find_field_named(&name, &|f| f.access_flags() & access::PUBLIC != 0);
                 found.map_or(Ok(Ref::NULL), |f| env.field_object(f))
             },
         )

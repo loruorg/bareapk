@@ -17,15 +17,11 @@ public class Garbage {
     }
 
     // Small objects fill the last block too, so the error itself needs room that the program does not get.
-    static void crowd() {
-        List<Throwable> errors = new ArrayList<>();
-        for (int round = 0; round < 3; round++) {
-            Object[] last = null;
-            List<byte[]> most = new ArrayList<>(1000);
-            try { while (true) most.add(new byte[1 << 20]); } catch (OutOfMemoryError e) { for (int i = 0; i < 4; i++) most.remove(most.size() - 1); }
-            try { while (true) last = new Object[] {last, new byte[16]}; } catch (OutOfMemoryError e) { last = null; errors.add(e); }
-        }
-        System.out.println("full " + errors.size() + " " + (errors.get(2).getMessage() != null));
+    static Throwable crowd() {
+        Object[] last = null;
+        List<byte[]> most = new ArrayList<>(1000);
+        try { while (true) most.add(new byte[1 << 20]); } catch (OutOfMemoryError e) { for (int i = 0; i < 4; i++) most.remove(most.size() - 1); }
+        try { while (true) last = new Object[] {last, new byte[16]}; } catch (OutOfMemoryError e) { last = null; most.clear(); return e; }
     }
 
     public static void main(String[] args) throws Exception {
@@ -41,7 +37,7 @@ public class Garbage {
         WeakHashMap<Object, Integer> wm = new WeakHashMap<>(); for (int i = 0; i < 100; i++) wm.put(new Object(), i); Object k = new Object(); wm.put(k, -1); for (int i = 0; i < 50 && wm.size() > 1; i++) { Runtime.getRuntime().gc(); Thread.sleep(2); } System.out.println(wm.size() < 5 ? "cleared " + wm.get(k) : "full " + wm.size());
         CountDownLatch cleaned = new CountDownLatch(1); Cleaner cleaner = Cleaner.create(); register(cleaner, cleaned); for (int i = 0; i < 100 && cleaned.getCount() > 0; i++) { Runtime.getRuntime().gc(); cleaned.await(5, TimeUnit.MILLISECONDS); } System.out.println(cleaned.getCount());
         PhantomReference<Object> ph = new PhantomReference<>(new Object(), q); System.out.println(ph.get());
-        fill(); crowd();
+        fill(); List<Throwable> errors = List.of(crowd(), crowd(), crowd()); System.out.println("full " + errors.size() + " " + (errors.get(2).getMessage() != null));
         List<byte[]> arrays = new ArrayList<>(); for (int i = 0; i < 200; i++) { byte[] b = new byte[100_000 + i]; b[i] = 1; b[b.length - 1] = 2; if (i % 4 == 0) arrays.add(b); } int ok = 0; for (byte[] b : arrays) if (b[b.length - 1] == 2 && b[b.length - 100_000] == 1) ok++; System.out.println(ok);
         StringBuilder s = new StringBuilder(); for (int i = 0; i < 20000; i++) { s.append(i % 10); if (s.length() > 5000) s.delete(0, 2500); } System.out.println(s.length() + " " + s.toString().hashCode()); Runtime r = Runtime.getRuntime(); System.out.println(r.totalMemory() > 0 && r.maxMemory() >= r.totalMemory() && r.freeMemory() >= 0);
     }

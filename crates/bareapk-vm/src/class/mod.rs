@@ -586,7 +586,17 @@ impl Field {
             Some(dex) => {
                 dex.field(self.index).and_then(|f| dex.string(f.name)).map_or("?".into(), |s| s.to_str())
             }
-            None => synth::field_name(self),
+            None => synth::field_name(self).into(),
+        }
+    }
+
+    /// The name as modified UTF-8.
+    pub(crate) fn name_bytes(&self) -> &[u8] {
+        match self.class().dex() {
+            Some(dex) => {
+                dex.field(self.index).and_then(|f| dex.string(f.name)).map_or(b"?", |s| s.as_bytes())
+            }
+            None => synth::field_name(self).as_bytes(),
         }
     }
 

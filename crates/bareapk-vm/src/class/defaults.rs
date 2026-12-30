@@ -1,4 +1,4 @@
-//! Which method of the interfaces a class gets when it has none of its own.
+//! Methods by their signature, and which method of the interfaces a class gets when it has none of its own.
 
 use super::{Class, Method};
 
@@ -34,6 +34,31 @@ impl Chains {
             at = self.next[now];
             Some(now)
         })
+    }
+}
+
+/// Methods that differ in their signature.
+pub(super) struct Signatures {
+    methods: Vec<&'static Method>,
+    chains: Chains,
+}
+
+impl Signatures {
+    pub fn with_room(count: usize) -> Self {
+        Self { methods: Vec::new(), chains: Chains::with_room(count) }
+    }
+
+    /// Adds the method if none is like it.
+    pub fn add(&mut self, m: &'static Method) {
+        if !self.chains.with(m.hash).any(|i| self.methods[i].same_signature(m)) {
+            self.methods.push(m);
+            self.chains.add(m.hash);
+        }
+    }
+
+    /// In the order in which they came.
+    pub fn into_methods(self) -> Vec<&'static Method> {
+        self.methods
     }
 }
 

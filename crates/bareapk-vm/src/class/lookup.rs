@@ -1,10 +1,12 @@
 //! Finding members by name.
 
-use std::sync::atomic::Ordering::*;
+use std::cmp::Ordering::{self, Equal, Less};
+use std::sync::atomic::Ordering::Relaxed;
 
-use bareapk_dex::access;
+use bareapk_dex::{FieldId, access, mutf8};
 
 use super::at::{self, Many};
+use super::dexfile::DexFile;
 use super::{Class, Field, Method, mflag};
 use crate::hash;
 
@@ -59,13 +61,13 @@ impl Class {
     }
 
     pub(crate) fn find_own_method(&'static self, name: &str, descriptor: &str) -> Option<&'static Method> {
-        let bytes = bareapk_dex::mutf8::encode(name.encode_utf16());
+        let bytes = mutf8::encode(name.encode_utf16());
         let hash = hash::method(&bytes, hash::add(hash::START, descriptor.as_bytes()));
         self.own(&bytes, Some(descriptor), Some(hash))
     }
 
     pub(crate) fn find_method(&'static self, name: &str, descriptor: &str) -> Option<&'static Method> {
-        let bytes = bareapk_dex::mutf8::encode(name.encode_utf16());
+        let bytes = mutf8::encode(name.encode_utf16());
         let hash = hash::method(&bytes, hash::add(hash::START, descriptor.as_bytes()));
         self.walk(|c| c.own(&bytes, Some(descriptor), Some(hash)))
     }
@@ -139,16 +141,61 @@ impl Class {
     }
 
     pub(crate) fn find_field(&'static self, name: &str, letter: Option<u8>) -> Option<&'static Field> {
-        self.find_field_by(&|f| letter.is_none_or(|l| l == f.letter()) && f.name() == name)
+        self.find_field_named(name, &|f| letter.is_none_or(|l| l == f.letter()))
     }
 
-    /// The order of the language: the class, its interfaces, then its superclass.
-    pub(crate) fn find_field_by(&'static self, same: &dyn Fn(&Field) -> bool) -> Option<&'static Field> {
-        self.fields()
-            .iter()
-            .find(|f| same(f))
-            .or_else(|| self.own_interfaces().find_map(|i| i.find_field_by(same)))
-            .or_else(|| self.parent()?.find_field_by(same))
+    /// A field with this name that is one of the `wanted`.
+    pub(crate) fn find_field_named(
+        &'static self,
+        name: &str,
+        wanted: &dyn Fn(&Field) -> bool,
+    ) -> Option<&'static Field> {
+        let bytes = mutf8::encode(name.encode_utf16());
+        self.walk_fields(&|class| class.own_field(|f| mutf8::compare(f.name_bytes(), &bytes), wanted))
+    }
+
+    /// The field that a file means.
+    pub(crate) fn find_field_of(&'static self, file: &DexFile, id: &FieldId) -> Option<&'static Field> {
+        let (name, ty) = (file.dex.string(id.name).ok()?.as_bytes(), file.dex.type_name(id.ty).ok()?.as_bytes());
+        self.walk_fields(&|class| {
+            // The numbers in one file say which names are equal, and which one comes first.
+            if class.file().is_some_and(|own| std::ptr::eq(own, file)) {
+                let order = |f: &Field| {
+                    file.dex.field(f.index).map_or(Less, |x| (x.name, x.ty).cmp(&(id.name, id.ty)))
+                };
+                return class.own_field(order, |_| true);
+            }
+            class.own_field(|f| mutf8::compare(f.name_bytes(), name), |f| f.descriptor() == ty)
+        })
+    }
+
+    /// Its own field that is equal to something in the order of names, and that `fits`. A class can have thousands of fields, and
+    /// its initializer looks for each of them.
+    fn own_field(
+        &'static self,
+        order: impl Fn(&Field) -> Ordering,
+        fits: impl Fn(&Field) -> bool,
+    ) -> Option<&'static Field> {
+        if self.dex().is_none() {
+            // The fields of a class that Rust code has made are few, and have no order.
+            return self.fields().iter().find(|f| order(f) == Equal && fits(f));
+        }
+        // The names of a file are in order, and so are the static fields of a class, and then the others.
+        let (statics, others) = self.fields().split_at(self.static_count as usize);
+        [statics, others].into_iter().find_map(|part| {
+            let first = part.partition_point(|f| order(f) == Less);
+            part[first..].iter().take_while(|f| order(f) == Equal).find(|f| fits(f))
+        })
+    }
+
+    /// Asks in the order of the language: the class, its interfaces, then its superclass.
+    fn walk_fields(
+        &'static self,
+        own: &dyn Fn(&'static Class) -> Option<&'static Field>,
+    ) -> Option<&'static Field> {
+        own(self)
+            .or_else(|| self.own_interfaces().find_map(|i| i.walk_fields(own)))
+            .or_else(|| self.parent()?.walk_fields(own))
     }
 
     /// The class itself if the platform has it, else the first one above it that the platform has. Rust code means members of

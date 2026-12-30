@@ -161,6 +161,27 @@ fn tcp_inside_the_session() {
 }
 
 #[test]
+fn a_socket_that_does_not_linger_cuts_off() {
+    let s = session();
+    let l = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.bind(l, &inet("127.0.0.1:8080")).unwrap();
+    s.listen(l, 10).unwrap();
+    for (seconds, end) in [(5, Ok(0)), (0, Err(Errno::ECONNRESET))] {
+        let c = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+        s.connect(c, &inet("127.0.0.1:8080")).unwrap();
+        let other = s.accept(l, 0).unwrap().0;
+        let linger = [1i32.to_le_bytes(), i32::to_le_bytes(seconds)].concat();
+        s.setsockopt(other, SOL_SOCKET, SO_LINGER, &linger).unwrap();
+        s.write(other, b"last").unwrap();
+        s.close(other).unwrap();
+        let mut buf = [0; 16];
+        assert_eq!(s.read(c, &mut buf), Ok(4));
+        assert_eq!(s.read(c, &mut buf), end);
+        s.close(c).unwrap();
+    }
+}
+
+#[test]
 fn time_limits_of_sockets() {
     let s = session();
     let (a, _b) = s.socketpair(AF_UNIX, SOCK_STREAM, 0).unwrap();

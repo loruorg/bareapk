@@ -74,6 +74,9 @@ const SOME: &[(&str, &[&str])] = &[
     ("java/lang/UNIXProcess", &["initIDs"]),
     ("java/io/UnixFileSystem", &["initIDs"]),
     ("sun/nio/fs/UnixNativeDispatcher", &["getcwd", "init"]),
+    // A channel keeps the number of a thread only while it reads, and to close a file of the maker wakes nobody.
+    ("sun/nio/ch/NativeThread", &["current"]),
+    ("libcore/io/AsynchronousCloseMonitor", &["signalBlockedThreads"]),
     (
         "libcore/icu/ICU",
         &[

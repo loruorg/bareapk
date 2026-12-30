@@ -418,9 +418,9 @@ impl Env {
         let field = match known {
             Some(f) => Some(f),
             None => {
-                let same = |f: &Field| f.is_static() == is_static && f.name() == name;
-                let of_platform = (!is_static).then(|| class.of_platform().find_field_by(&same)).flatten();
-                of_platform.or_else(|| class.find_field_by(&same))
+                let find = |class: &'static Class| class.find_field_named(name, &|f| f.is_static() == is_static);
+                let of_platform = (!is_static).then(|| find(class.of_platform())).flatten();
+                of_platform.or_else(|| find(class))
             }
         };
         let Some(field) = field else {
