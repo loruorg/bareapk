@@ -120,8 +120,8 @@ every 48 seconds.
 
 At the end of a rest the runtime sleeps (`Vm::sleep`). All threads stand still outside of managed code, as for a collection.
 Then the changed pages of class data and of the Java heap are packed, and the parts are closed (`bareapk_mem::Cold`). The world
-stays stopped, so the first thread that wants to run managed code brings all pages back before it goes on. This takes 3 ms for
-10 MB. Two rules make it safe:
+stays stopped, so the first thread that wants to run managed code brings all pages back before it goes on. The
+runtime does not fall asleep while a thread or the compiler works. Two rules make it safe:
 
 - Code in `Env::blocking` does not use memory of the runtime. If it does, the fault brings the pages back, and the test
   `drowsy` fails.

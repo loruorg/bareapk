@@ -103,6 +103,10 @@ impl Vm {
         });
         let cold = cold.as_ref()?;
         let stopped = self.stop_world_soon(world, LIMIT)?;
+        // Only threads that stand still now could give it new work.
+        if self.compiler.get().is_some_and(|compiler| compiler.is_at_work()) {
+            return None;
+        }
         let parts = without(self.space().usable_parts(), &self.sleep.lent.pages(self));
         // SAFETY: all threads are outside of managed code, and stay there. Pages with bytes that the kernel can know are left
         // out. The handler above gets the faults of all others.
