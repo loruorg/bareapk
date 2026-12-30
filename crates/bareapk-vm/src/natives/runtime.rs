@@ -62,15 +62,13 @@ fn boot_jars(vm: &Vm) -> Vec<String> {
 fn vm_runtime(reg: &mut Registry) {
     let nothing = |_: &Env, _: Ref| ();
     let mut c = reg.class("dalvik/system/VMRuntime");
-    for name in [
-        "clampGrowthLimit",
-        "clearGrowthLimit",
-        "notifyStartupCompleted",
-        "preloadDexCaches",
-        "startHeapTaskProcessor",
-    ] {
+    for name in ["clampGrowthLimit", "notifyStartupCompleted", "preloadDexCaches", "startHeapTaskProcessor"] {
         c.method(name, "()V", nothing);
     }
+    // The app asks for a large heap.
+    c.method("clearGrowthLimit", "()V", |env: &Env, _: Ref| {
+        env.vm().heap().set_max(env.vm().options.heap_max)
+    });
     c.method("addressOf", "(Ljava/lang/Object;)J", |env: &Env, _: Ref, array: Ref| {
         if array.is_null() || !env.class_of(array).is_array() {
             return Err(env.throw_argument("not an array"));

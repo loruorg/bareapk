@@ -248,7 +248,7 @@ pub struct Heap {
     states: Box<[AtomicU8]>,
     blocks: Mutex<Blocks>,
     limit: u32,
-    max: usize,
+    max: AtomicUsize,
     /// Bytes of blocks and large objects that were handed out since the last collection.
     since: AtomicUsize,
     /// Memory outside of the heap that dies with objects, since then.
@@ -269,9 +269,14 @@ const START_STEP: usize = 8 << 20;
 const LEAST_STEP: usize = 2 << 20;
 const MOST_STEP: usize = 32 << 20;
 
+/// A size that the range has room for, and that the runtime can start with.
+fn within(max: usize) -> usize {
+    max.clamp(16 << 20, (HEAP_LIMIT - HEAP_START) as usize)
+}
+
 impl Heap {
     pub(crate) fn new(space: Arc<Space>, max: usize, ahead: HeapImage) -> std::io::Result<Heap> {
-        let max = max.clamp(16 << 20, (HEAP_LIMIT - HEAP_START) as usize);
+        let max = within(max);
         let count = ((HEAP_LIMIT - HEAP_START) / BLOCK) as usize;
         let ahead_end = ahead.end.max(HEAP_START);
         let state = |i: usize| {
@@ -300,7 +305,7 @@ impl Heap {
                 ahead_large: ahead.large,
             }),
             limit: HEAP_LIMIT,
-            max,
+            max: AtomicUsize::new(max),
             since: AtomicUsize::new(0),
             native: AtomicUsize::new(0),
             step: AtomicUsize::new(START_STEP),
@@ -372,7 +377,12 @@ impl Heap {
     }
 
     pub fn max(&self) -> usize {
-        self.max
+        self.max.load(Relaxed)
+    }
+
+    /// Lets the heap grow to another size.
+    pub(crate) fn set_max(&self, max: usize) {
+        self.max.store(within(max), Relaxed);
     }
 
     /// Bytes that were handed out since the last collection, counted in blocks.
@@ -492,7 +502,7 @@ impl Heap {
     fn may_grow(&self, by: usize, force: bool) -> bool {
         let used = self.used() + by;
         // While a collection works beside the app, no other one can start. It is done soon.
-        used <= self.max && (force || !self.wants_collection() || self.is_marking.load(Relaxed))
+        used <= self.max() && (force || !self.wants_collection() || self.is_marking.load(Relaxed))
     }
 
     fn next_block(&self, force: bool) -> Option<u32> {
@@ -737,7 +747,7 @@ impl Heap {
 
     /// True if there is so little room that a collection of new objects alone does not help for long.
     pub(crate) fn is_nearly_full(&self) -> bool {
-        self.used() + self.step.load(Relaxed) > self.max
+        self.used() + self.step.load(Relaxed) > self.max()
     }
 
     /// Frees each object without a mark. The callers have given up their [`Bump`]s before. `full` tells that old objects can
@@ -805,7 +815,7 @@ impl Heap {
     fn set_trigger(&self, live: usize) {
         /// A collection looks at each block once, and this many bytes of them take little of its time.
         const PART: usize = 32;
-        let room = self.max.saturating_sub(live);
+        let room = self.max().saturating_sub(live);
         let wanted = self.step.load(Relaxed).max(live / PART);
         self.trigger.store(wanted.min(room.max(1 << 20)), Relaxed);
     }

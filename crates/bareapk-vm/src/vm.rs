@@ -45,8 +45,10 @@ use crate::{Env, Thrown};
 pub struct Options {
     /// The folder with the platform files.
     pub image: PathBuf,
-    /// The largest size of the Java heap in bytes.
+    /// The largest size of the Java heap in bytes, for an app that asks for a large one.
     pub heap_max: usize,
+    /// The largest size for all others.
+    pub heap_growth: usize,
     /// System properties in addition to those of the platform. They win over those.
     pub properties: Vec<(String, String)>,
     /// The value of `java.class.path`.
@@ -96,6 +98,7 @@ impl std::fmt::Debug for Options {
         f.debug_struct("Options")
             .field("image", &self.image)
             .field("heap_max", &self.heap_max)
+            .field("heap_growth", &self.heap_growth)
             .finish_non_exhaustive()
     }
 }
@@ -105,6 +108,7 @@ impl Options {
         Options {
             image: image.into(),
             heap_max: 512 << 20,
+            heap_growth: usize::MAX,
             properties: Vec::new(),
             class_path: ".".into(),
             start_images: None,
@@ -338,7 +342,8 @@ impl Vm {
     ) -> Result<Attached, StartError> {
         let Memory { space, files, roots, key, code, .. } = memory;
         let ahead = roots.map_or(HeapImage::default(), |r| r.heap());
-        let heap = Heap::new(space.clone(), options.heap_max, ahead).map_err(StartError::Memory)?;
+        let heap = Heap::new(space.clone(), options.heap_max.min(options.heap_growth), ahead)
+            .map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let vm = Arc::new(Vm {
             compiler: OnceLock::new(),
