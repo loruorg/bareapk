@@ -11,6 +11,7 @@ mod java;
 mod launch;
 mod linker;
 mod natives;
+mod quiet;
 mod raw;
 mod screen;
 mod services;

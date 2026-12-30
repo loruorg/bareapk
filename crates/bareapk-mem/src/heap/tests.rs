@@ -125,6 +125,28 @@ fn free_pages_go_back() {
 }
 
 #[test]
+fn free_pages_go_back_by_themselves() {
+    const SIZE: usize = 40 << 20;
+    crate::prepare_process();
+    let large = layout(SIZE, 16);
+    let start = std::time::Instant::now();
+    // The first try can come before the thread runs.
+    loop {
+        // SAFETY: the object is freed once, with its layout.
+        unsafe {
+            let p = HEAP.alloc(large);
+            p.write_bytes(7, SIZE);
+            HEAP.dealloc(p, large);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        if heap_use().free < SIZE / 2 {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 20, "{:?}", heap_use());
+    }
+}
+
+#[test]
 fn large_objects_grow_in_place() {
     // SAFETY: the object is freed once, with its last layout.
     unsafe {

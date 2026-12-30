@@ -306,10 +306,10 @@ dependencies = [
 name = "bareapk-apk"
 version = "0.1.0"
 dependencies = [
+ "bareapk-mem",
  "base64 0.22.1",
  "bytes",
  "dsa",
- "memmap2",
  "miniz_oxide 0.9.1",
  "p256",
  "p384",
@@ -389,7 +389,6 @@ dependencies = [
  "jpeg-encoder",
  "kurbo",
  "linesweeper",
- "memmap2",
  "parking_lot",
  "png",
  "quick-xml",
@@ -460,6 +459,7 @@ name = "bareapk-mem"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "memmap2",
  "windows-sys 0.61.2",
 ]
 
@@ -529,7 +529,6 @@ dependencies = [
  "libc",
  "libm",
  "md-5",
- "memmap2",
  "miniz_oxide 0.9.1",
  "num-bigint",
  "p224",

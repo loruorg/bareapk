@@ -101,6 +101,7 @@ impl RenderThread {
             };
             // Callbacks of the app can throw. The next frame does not depend on them.
             env.ignore(done);
+            crate::quiet::busy(vm);
         }
     }
 }

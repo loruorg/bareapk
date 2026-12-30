@@ -30,16 +30,15 @@ pub(crate) struct Tables {
 
 /// Bytes that nobody changes as long as the runtime lives.
 pub enum Bytes {
-    Mapped(memmap2::Mmap),
+    Mapped(bareapk_mem::MappedFile),
     /// Words, so the start is aligned.
     Owned(Vec<u32>, usize),
 }
 
 impl Bytes {
     pub fn map(path: &Path) -> std::io::Result<Bytes> {
-        let file = std::fs::File::open(path)?;
-        // SAFETY: files of the image and of installed apps do not change while they are open.
-        Ok(Bytes::Mapped(unsafe { memmap2::Mmap::map(&file)? }))
+        // Files of the image and of installed apps do not change while they are open.
+        bareapk_mem::MappedFile::open(path).map(Bytes::Mapped)
     }
 
     pub fn copy(bytes: &[u8]) -> Bytes {

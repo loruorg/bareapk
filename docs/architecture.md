@@ -102,7 +102,8 @@ The folder appears under its name only when it is complete. `image.json` has `ve
 ## Memory of the process
 
 A session has one allocator on every system, `bareapk_mem::Allocator`. A thread keeps at most a few free objects, and free
-pages go back to the system after 100 ms. Huge pages are off, because a session has many small areas.
+pages go back to the system after 100 ms. `bareapk_mem::Rest` does work when something was not used for a while. A session
+that rests has no wake-ups. Huge pages are off, because a session has many small areas.
 
 ## Threads
 

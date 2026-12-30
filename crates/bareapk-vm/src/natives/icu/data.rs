@@ -36,7 +36,7 @@ impl<'a> Data<'a> {
 
 /// The file `icudt*.dat`: named items, sorted by name.
 pub(crate) struct Package {
-    bytes: memmap2::Mmap,
+    bytes: bareapk_mem::MappedFile,
     /// Start of the table of contents.
     toc: usize,
     count: usize,
@@ -52,8 +52,8 @@ impl Package {
             .filter_map(|e| Some(e.ok()?.path()))
             .find(|p| is_data(p))
             .ok_or_else(|| std::io::Error::other(format!("{} has no ICU data file", folder.display())))?;
-        // SAFETY: files of the image do not change while a runtime uses them.
-        let bytes = unsafe { memmap2::Mmap::map(&std::fs::File::open(path)?)? };
+        // Files of the image do not change while a runtime uses them.
+        let bytes = bareapk_mem::MappedFile::open(path)?;
         let d = Data(&bytes);
         let toc = usize::from(d.u16(0));
         if d.0.get(12..16) != Some(b"CmnD") {

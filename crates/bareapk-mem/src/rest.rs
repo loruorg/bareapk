@@ -4,11 +4,16 @@
 //! wake-ups.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-/// Free pages of the allocator stay this long.
-pub(crate) const PAGES: Duration = Duration::from_millis(100);
+/// Free pages of the allocator go back to the system after this many milliseconds.
+const PAGES: u64 = 100;
+/// The time for that, or 0.
+static TRIM_AT: AtomicU64 = AtomicU64::new(0);
+static THREAD: OnceLock<Thread> = OnceLock::new();
+static WAITING: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
 
 type Work = Box<dyn Fn() + Send + Sync>;
 
@@ -25,30 +30,36 @@ struct Inner {
 #[derive(Clone)]
 pub struct Rest(Arc<Inner>);
 
-#[derive(Default)]
-struct Keeper {
-    waiting: Mutex<Vec<Weak<Inner>>>,
-    changed: Condvar,
-}
-
+/// Milliseconds since the first call, plus one.
 fn now() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
-fn keeper() -> &'static Keeper {
-    static KEEPER: OnceLock<Keeper> = OnceLock::new();
+const STACK: usize = 512 << 10;
+
+/// Starts the thread if there is none.
+pub(crate) fn start() {
     static STARTED: AtomicBool = AtomicBool::new(false);
-    let keeper = KEEPER.get_or_init(Keeper::default);
-    if !STARTED.swap(true, SeqCst) && crate::spawn("rest", STACK, || keeper.run()).is_err() {
+    if !STARTED.swap(true, SeqCst) && crate::spawn("rest", STACK, run).is_err() {
         // The next use tries it again. Until then things stay in memory, which is only a loss of space.
         STARTED.store(false, SeqCst);
     }
-    keeper
 }
 
-/// Packing works on the stack of the caller with small buffers.
-const STACK: usize = 512 << 10;
+fn wake() {
+    if let Some(thread) = THREAD.get() {
+        thread.unpark();
+    }
+}
+
+/// Lets the thread give free pages back. The allocator calls this with a lock, so nothing here allocates.
+pub(crate) fn trim_soon() {
+    if TRIM_AT.load(SeqCst) == 0 && THREAD.get().is_some() {
+        TRIM_AT.store(now() + PAGES, SeqCst);
+        wake();
+    }
+}
 
 impl Rest {
     /// `work` runs on a thread of its own when [`used`](Self::used) was not called for `delay`.
@@ -65,47 +76,48 @@ impl Rest {
     pub fn used(&self) {
         self.0.used.store(now(), SeqCst);
         if !self.0.waits.swap(true, SeqCst) {
-            let keeper = keeper();
-            keeper.waiting.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&self.0));
-            keeper.changed.notify_one();
+            WAITING.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&self.0));
+            start();
+            wake();
         }
     }
 }
 
-impl Keeper {
-    fn run(&self) {
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
-            let (time, mut due, mut next) = (now(), Vec::new(), None::<u64>);
-            waiting.retain(|weak| {
-                let Some(inner) = weak.upgrade() else { return false };
-                let end = inner.used.load(SeqCst) + inner.delay.as_millis() as u64;
-                if end <= time {
-                    due.push(inner);
-                    return false;
-                }
-                next = Some(next.map_or(end, |n| n.min(end)));
-                true
-            });
-            if !due.is_empty() {
-                drop(waiting);
-                for inner in due {
-                    // A use from now on needs another rest, also when the work is still running.
-                    inner.waits.store(false, SeqCst);
-                    (inner.work)();
-                }
-                // What the work has freed goes back at once, because nothing may follow for a long time.
-                crate::trim();
-                waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-                continue;
+fn run() {
+    // Nobody else sets it, because there is one thread.
+    let _ = THREAD.set(std::thread::current());
+    loop {
+        let (time, mut due, mut next) = (now(), Vec::new(), None::<u64>);
+        WAITING.lock().unwrap_or_else(PoisonError::into_inner).retain(|weak| {
+            let Some(inner) = weak.upgrade() else { return false };
+            let end = inner.used.load(SeqCst) + inner.delay.as_millis() as u64;
+            if end <= time {
+                due.push(inner);
+                return false;
             }
-            waiting = match next {
-                Some(end) => {
-                    let time = Duration::from_millis(end - time);
-                    self.changed.wait_timeout(waiting, time).unwrap_or_else(PoisonError::into_inner).0
-                }
-                None => self.changed.wait(waiting).unwrap_or_else(PoisonError::into_inner),
-            };
+            next = Some(next.map_or(end, |n| n.min(end)));
+            true
+        });
+        let mut trim = !due.is_empty();
+        for inner in due {
+            // A use from now on needs another rest, also when the work is still running.
+            inner.waits.store(false, SeqCst);
+            (inner.work)();
+        }
+        match TRIM_AT.load(SeqCst) {
+            0 => {}
+            at if at <= time => trim = true,
+            at => next = Some(next.map_or(at, |n| n.min(at))),
+        }
+        if trim {
+            // Pages that become free from now on ask again.
+            TRIM_AT.store(0, SeqCst);
+            crate::trim();
+            continue;
+        }
+        match next {
+            Some(end) => std::thread::park_timeout(Duration::from_millis(end - time)),
+            None => std::thread::park(),
         }
     }
 }
