@@ -11,6 +11,9 @@ use bareapk_os::{HostFolder, Mount, Os, OsConfig};
 use bareapk_shell::{ActivityState, App, Content, Device, Row};
 use parking_lot::Mutex;
 
+/// The name and the text of a file.
+type File = (String, String);
+
 pub struct Plain {
     os: Arc<Os>,
     settings: Mutex<Vec<(String, String, String)>>,
@@ -19,7 +22,7 @@ pub struct Plain {
     pub asked: Mutex<Vec<Request>>,
     /// Files of an update by their names, as they came, and if an older version may come.
     #[allow(dead_code)] // Not each test program installs something.
-    pub installed: Mutex<Vec<(Vec<(String, String)>, bool)>>,
+    pub installed: Mutex<Vec<(Vec<File>, bool)>>,
 }
 
 impl Plain {

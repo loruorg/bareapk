@@ -25,8 +25,9 @@ fn size_of(os: &Os, path: &str, depth: usize) -> i64 {
     files::list(os, path).iter().map(|name| size_of(os, &format!("{path}/{name}"), depth + 1)).sum()
 }
 
-fn room(env: &Env, method: &str) -> Result<i64, Thrown> {
-    let path = env.new_string("/data")?;
+/// A number of the volume with the data of the app. `/data` itself is no folder of the computer.
+fn room(session: &Session, env: &Env, method: &str) -> Result<i64, Thrown> {
+    let path = env.new_string(&session.app.data_dir())?;
     env.call(env.new_object("java/io/File", "(Ljava/lang/String;)V", (path,))?, method, "()J", ())
 }
 
@@ -53,8 +54,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type S = Arc<Session>;
     context
         .service(context.session.clone())
-        .method("getTotalBytes", |_: &S, env: &Env| room(env, "getTotalSpace"))
-        .method("getFreeBytes", |_: &S, env: &Env| room(env, "getUsableSpace"))
+        .method("getTotalBytes", |s: &S, env: &Env| room(s, env, "getTotalSpace"))
+        .method("getFreeBytes", |s: &S, env: &Env| room(s, env, "getUsableSpace"))
         .method("getCacheBytes", |_: &S, _: &Env| 0i64)
         .method("getCacheQuotaBytes", |_: &S, _: &Env| CACHE_QUOTA)
         .method("isQuotaSupported", |_: &S, _: &Env| true)
