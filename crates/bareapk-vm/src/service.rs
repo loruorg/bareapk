@@ -1,5 +1,7 @@
 //! System services as Rust types: each method of an interface goes to a Rust function with typed arguments.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::class::synth::{ClassSpec, Dispatch, Invocation};
@@ -126,11 +128,16 @@ impl<T: Send + Sync + 'static> Service<T> {
     pub fn build(self, env: &Env) -> Result<Ref, Thrown> {
         let interfaces: Vec<&str> = self.interfaces.iter().map(String::as_str).collect();
         let classes: Vec<&Class> = interfaces.iter().map(|i| env.find_class(i)).collect::<Result<_, _>>()?;
+        // Large interfaces have hundreds of methods, so their names are read once.
+        let mut methods: HashMap<Cow<'_, str>, Vec<&Method>> = HashMap::new();
+        for c in &classes {
+            let inherited = c.rows().iter().flat_map(|i| i.interface().methods());
+            for m in c.declared_methods().iter().chain(inherited) {
+                methods.entry(m.name()).or_default().push(m);
+            }
+        }
         for b in &self.bound {
-            let all = classes.iter().flat_map(|c| {
-                c.declared_methods().iter().chain(c.rows().iter().flat_map(|i| i.interface().methods()))
-            });
-            let named: Vec<_> = all.filter(|m| m.name() == b.name).collect();
+            let named = methods.get(b.name).map(Vec::as_slice).unwrap_or_default();
             if !named.iter().any(|m| fits(b, m.shorty())) {
                 let have: Vec<String> = named.iter().map(|m| m.full_name()).collect();
                 let text = format!(
