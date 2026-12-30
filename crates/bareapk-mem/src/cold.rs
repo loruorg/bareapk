@@ -1,6 +1,6 @@
 //! Memory of a session that does nothing. Its changed pages are packed and come back all at once.
 //!
-//! macOS and Windows pack cold pages by themselves when memory gets scarce, but they still count them in full. Linux does it
+//! Only sessions on Linux do it. macOS and Windows pack cold pages by themselves when memory gets scarce, and Linux does so
 //! only where somebody has set it up.
 
 use std::cell::UnsafeCell;
@@ -94,8 +94,8 @@ impl Place {
 impl Cold {
     /// `None` when the process has too many of them. Then a fault could not find the pages.
     pub fn new() -> Option<Cold> {
-        if cfg!(windows) {
-            // The system packs the pages that `release_pages` takes out of the working set.
+        if !cfg!(any(target_os = "linux", target_os = "android")) {
+            // The other systems pack cold pages by themselves.
             return None;
         }
         ALL.iter().find(|place| !place.is_taken.swap(true, AcqRel)).map(Cold)
@@ -348,7 +348,7 @@ unsafe fn drop_pages(start: usize, len: usize) {
     let _ = (start, len);
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

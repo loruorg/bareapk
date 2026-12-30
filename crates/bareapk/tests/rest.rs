@@ -1,6 +1,6 @@
 //! What an app costs while nobody uses it, and that nobody notices its rests. It needs the platform and the small apps of
 //! `cargo xtask app-fixtures`.
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -12,11 +12,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// A name, the most that a small app may have after its rest in MB, and where the report says it.
 type Limit = (&'static str, f64, fn(&MemoryPart) -> u64);
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
 const LIMITS: [Limit; 2] = [("changed", 18.0, |p| p.dirty), ("resident", 30.0, |p| p.resident)];
-/// The system decides what it counts as resident.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-const LIMITS: [Limit; 1] = [("changed", 30.0, |p| p.dirty)];
 
 struct Session {
     app: App,

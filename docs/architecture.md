@@ -118,10 +118,10 @@ again after 4, 16 and at last every 32 seconds. While the app plays sound there 
 their players. An app that never stops takes the pages of files out of its memory after 3, 12 and then
 every 48 seconds.
 
-At the end of a rest the runtime sleeps (`Vm::sleep`). All threads stand still outside of managed code, as for a collection.
-Then the changed pages of class data and of the Java heap are packed, and the parts are closed (`bareapk_mem::Cold`). The world
-stays stopped, so the first thread that wants to run managed code brings all pages back before it goes on. The
-runtime does not fall asleep while a thread or the compiler works. Two rules make it safe:
+At the end of a rest the runtime sleeps on Linux (`Vm::sleep`). All threads stand still outside of managed code, as for a
+collection. Then the changed pages of class data and of the Java heap are packed, and the parts are closed
+(`bareapk_mem::Cold`). The world stays stopped, so the first thread that wants to run managed code brings all pages back before
+it goes on. The runtime does not fall asleep while a thread or the compiler works. Two rules make it safe:
 
 - Code in `Env::blocking` does not use memory of the runtime. If it does, the fault brings the pages back, and the test
   `drowsy` fails.
@@ -129,10 +129,6 @@ runtime does not fall asleep while a thread or the compiler works. Two rules mak
   `Env::lend`, and the pages of such arrays stay as they are.
 
 A session that is paused is packed after a second, too.
-
-Windows counts pages that a process may use, also when it never touches them, and has a limit for all processes together.
-So there the allocator asks for pages when it needs them, and large tables get theirs from the handler for memory faults
-(`bareapk_mem::commit_late`).
 
 A window that rests has no pixels when they do not pack well. Its display list draws them again (`Sheet`).
 
