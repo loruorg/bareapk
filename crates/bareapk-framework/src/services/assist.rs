@@ -1,4 +1,4 @@
-//! Helpers of the user interface that this device has in their smallest form: text input and suggestions.
+//! Suggestions for forms, which this device has in their smallest form.
 
 use bareapk_vm::{Env, Ref, Thrown};
 

@@ -57,7 +57,10 @@ Words that only the scripts have:
 | `set_theme dark`, `set_theme light` | |
 | `picture NAME` | writes the screen and its views to `target/apps` |
 | `read_file NAME` | content of a file in the shared folder |
+| `fetch SELECTOR` | loads the `http` address that a view shows, as another computer does. `path` is added to it |
 | `requests` | what the web server was asked: first line and body of each request |
 | `wait {"ms":500}` | only for apps that show something for a fixed time |
+
+`target/apps` also gets the log of each app and, in `*.steps.txt`, each request with its answer.
 
 A script checks what a phone would show. It fails too when the log has an exception that no `allow` line names.

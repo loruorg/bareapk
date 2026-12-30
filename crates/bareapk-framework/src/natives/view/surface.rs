@@ -3,10 +3,11 @@
 //! A [`Layer`] is a rectangle on the screen with its last picture. A `SurfaceControl` names one, a `Surface` draws into
 //! one, and a transaction changes several at a time.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use bareapk_gfx::bitmap::Bitmap;
+use bareapk_gfx::geom::IRect;
 use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
@@ -74,12 +75,12 @@ struct Transaction {
 }
 
 #[derive(Default)]
-struct Numbers(std::sync::atomic::AtomicI32);
+struct Numbers(AtomicI32);
 
 impl Layer {
     pub fn new(env: &Env, width: i32, height: i32) -> Arc<Self> {
         let numbers = env.vm().extension::<Numbers>();
-        let id = numbers.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let id = numbers.0.fetch_add(1, Ordering::Relaxed) + 1;
         let layer = Arc::new(Self::alone(id, width, height));
         screen::of(env.vm()).add_layer(&layer);
         layer
@@ -148,13 +149,19 @@ impl Layer {
 impl Target {
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Arc<Picture>) {
+        let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
+        self.present_part(picture, all);
+    }
+
+    /// Shows a picture that differs from the one before only in one part.
+    pub fn present_part(&self, picture: Arc<Picture>, part: IRect) {
         self.layer.state.lock().frames += 1;
-        *self.layer.picture.lock() = Some(picture);
+        *self.layer.picture.lock() = Some(picture.clone());
         let listener = self.layer.listener.lock().clone();
         match listener {
             // The picture is not on the screen by itself.
             Some(listener) => listener(),
-            None => self.screen.show(&self.session),
+            None => self.screen.show_part(&self.session, &picture, part),
         }
     }
 

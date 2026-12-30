@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bareapk_control::Event;
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -28,6 +29,7 @@ const FLAG_DIM_BEHIND: i32 = 0x2;
 const FLAG_NOT_FOCUSABLE: i32 = 0x8;
 const FLAG_NOT_TOUCHABLE: i32 = 0x10;
 const FLAG_NOT_TOUCH_MODAL: i32 = 0x20;
+const FLAG_KEEP_SCREEN_ON: i32 = 0x80;
 const FLAG_WATCH_OUTSIDE_TOUCH: i32 = 0x4_0000;
 /// `TYPE_BASE_APPLICATION`: the window of an activity itself.
 const BASE: i32 = 1;
@@ -109,6 +111,10 @@ pub(crate) struct Windows {
     held: Mutex<Vec<Arc<Global>>>,
     /// Nothing of the app is in front any more.
     left: AtomicBool,
+    /// The user works with another window of the host.
+    away: AtomicBool,
+    /// A visible window wants the screen to stay on.
+    awake: AtomicBool,
 }
 
 pub(crate) fn windows(env: &Env) -> Arc<Windows> {
@@ -119,6 +125,8 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
             list: Mutex::default(),
             held: Mutex::default(),
             left: AtomicBool::new(false),
+            away: AtomicBool::new(false),
+            awake: AtomicBool::new(false),
         })
     };
     slot.0.get_or_init(make).clone()
@@ -424,11 +432,18 @@ impl Windows {
             layer: w.layer.clone(),
             dim: if w.style.dims() { w.style.dim } else { 0.0 },
         };
-        let shown = self.list.lock().iter().filter(|w| w.visible).map(show).collect();
+        let (shown, awake) = {
+            let list = self.list.lock();
+            let visible = || list.iter().filter(|w| w.visible);
+            (visible().map(show).collect(), visible().any(|w| w.style.flags & FLAG_KEEP_SCREEN_ON != 0))
+        };
         let screen = screen::of(env.vm());
         screen.bars.set_look(self.look());
         screen.set_windows(&self.session, shown);
         screen.bars.start_clock(env);
+        if self.awake.swap(awake, Ordering::Relaxed) != awake {
+            self.session.host.event(Event::KeepAwake { on: awake });
+        }
     }
 
     /// What the bars of the system look like: the window with the focus says which are there, and the one that fills the
@@ -457,6 +472,13 @@ impl Windows {
         look
     }
 
+    /// The window of the host has the focus or not. Input of a controller needs the focus too.
+    pub fn set_host_focus(&self, focused: bool) {
+        if self.away.swap(!focused, Ordering::Relaxed) == focused {
+            self.update_focus();
+        }
+    }
+
     /// The user leaves the app, so the focus goes to something else on the screen.
     pub fn leave(&self) {
         self.left.store(true, Ordering::Relaxed);
@@ -466,7 +488,7 @@ impl Windows {
     /// The highest visible window that wants keys has the focus.
     fn update_focus(&self) {
         let mut list = self.list.lock();
-        let left = self.left.load(Ordering::Relaxed);
+        let left = self.left.load(Ordering::Relaxed) || self.away.load(Ordering::Relaxed);
         let wants = |w: &Window| !left && w.visible && w.style.flags & FLAG_NOT_FOCUSABLE == 0;
         let top = list.iter().rposition(wants);
         for (n, window) in list.iter_mut().enumerate() {

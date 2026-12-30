@@ -6,6 +6,7 @@
 use std::sync::{Arc, OnceLock};
 
 use bareapk_apk::manifest::Component;
+use bareapk_control::Event;
 use bareapk_vm::{Env, Global, Invocation, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
@@ -158,6 +159,10 @@ impl Keyboards {
 
     /// A window has the focus. It can have a text field or none.
     fn start(&self, env: &Env, asked: &Asked) -> Result<Ref, Thrown> {
+        if self.session.options.window {
+            let area = if asked.connection.is_null() { None } else { crate::engine::editor_area(env)? };
+            self.session.host.event(Event::Editor { area });
+        }
         let Some(class) = self.chosen(env) else {
             self.state.lock().field = None;
             return constant(env, "NO_IME");
