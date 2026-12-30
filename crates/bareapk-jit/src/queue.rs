@@ -5,6 +5,7 @@
 //! the app waits for it.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,7 @@ const URGENT: u32 = 4;
 
 pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
     let shared = Shared::new(vm.code_memory().clone(), vm.object_class(), vm.starts())?;
-    let jit = Jit { work: Arc::new(Work { shared, options, state: Mutex::default(), changed: Condvar::new() }) };
+    let jit = Jit { work: Arc::new(Work { shared, options, state: Mutex::default(), changed: Condvar::new(), notes: AtomicU32::new(0) }) };
     if vm.set_compiler(jit) { Ok(()) } else { Err(Refused::Failed("the runtime has a compiler already".into())) }
 }
 
@@ -55,6 +56,8 @@ struct Work {
     options: Options,
     state: Mutex<State>,
     changed: Condvar,
+    /// How often the interpreter has noted a method.
+    notes: AtomicU32,
 }
 
 struct Jit {
@@ -106,7 +109,7 @@ impl Work {
             return state.threads > 0;
         }
         let urgent = |w: &Wish| {
-            w.done.is_some() || w.method.times_noted() / URGENT >= self.options.threshold(w.method)
+            w.done.is_some() || w.method.times_noted() / URGENT >= self.options.threshold(w.method, false)
         };
         if state.threads > 0
             && (state.threads >= self.options.threads || !state.wishes.iter().any(urgent)) {
@@ -144,8 +147,9 @@ impl Compiler for Jit {
         self.work.options.period
     }
 
-    fn threshold(&self, method: &Method) -> u32 {
-        self.work.options.threshold(method)
+    fn is_worth(&self, method: &Method, heat: u32) -> bool {
+        let is_young = self.work.notes.fetch_add(1, Relaxed) < self.work.options.young;
+        heat >= self.work.options.threshold(method, is_young)
     }
 }
 

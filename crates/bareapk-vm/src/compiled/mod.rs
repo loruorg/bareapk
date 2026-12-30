@@ -38,8 +38,9 @@ pub trait Compiler: Send + Sync + 'static {
     /// After this many calls and rounds of loops on a thread, the method that runs is noted.
     fn period(&self) -> i32;
 
-    /// A method that was noted this often is worth the work.
-    fn threshold(&self, method: &Method) -> u32;
+    /// Hears of each note of a method without code, and tells if the method is worth the work now. `heat` is how often it was
+    /// noted.
+    fn is_worth(&self, method: &Method, heat: u32) -> bool;
 
     /// Methods that wait for their code still run in the interpreter, so more threads may be useful.
     fn remind(&self) {}
@@ -253,7 +254,7 @@ impl Env {
         // Only one thread sees the number that starts the work.
         if heat < ASKED {
             // Threads can count at the same time, so only one of them sees the mark that it sets itself.
-            if heat + 1 >= compiler.threshold(m) && m.heat.fetch_or(ASKED, Relaxed) < ASKED {
+            if compiler.is_worth(m, heat + 1) && m.heat.fetch_or(ASKED, Relaxed) < ASKED {
                 compiler.request(self, m, None);
             }
         } else if heat.is_multiple_of(REMIND) {

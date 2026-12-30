@@ -75,6 +75,10 @@ pub struct Options {
     pub threshold: u32,
     /// Large methods take the compiler longer, so they must run longer before that pays.
     pub per_unit: f32,
+    /// The program is young until the interpreter has noted this many methods.
+    pub young: u32,
+    /// A young program needs this many times more. Most code of the start of an app never runs again.
+    pub patience: f32,
     /// The thread that asks for code waits for it. For tests, because it makes programs do the same in each run.
     pub wait: bool,
     /// Gets a report after each compilation.
@@ -89,9 +93,12 @@ impl Default for Options {
             threads: (cores / 4).clamp(1, 4),
             period: 251,
             // The interpreter takes about 3 us from one look to the next, and the compiler about 40 us for a unit. So a
-            // method gets code when it has run for as long as that takes. At the start of an app, few do.
-            threshold: 50,
-            per_unit: 10.0,
+            // method of a young program gets code when it has run for as long as that takes, and few do. Later there is a
+            // processor to spare, and the threads that compute should not wait for it.
+            threshold: 6,
+            per_unit: 1.0,
+            young: 1 << 16,
+            patience: 10.0,
             wait: false,
             report: None,
             explain: false,
@@ -102,15 +109,15 @@ impl Default for Options {
 impl Options {
     /// Compiles every method before its first call and every loop at its first round, so all code runs as machine code.
     pub fn eager() -> Options {
-        Options { period: 1, threshold: 1, per_unit: 0.0, wait: true, ..Options::default() }
+        Options { period: 1, threshold: 1, per_unit: 0.0, patience: 1.0, wait: true, ..Options::default() }
     }
 
     /// How often a method must be seen before it is compiled.
-    pub(crate) fn threshold(&self, method: &Method) -> u32 {
+    pub(crate) fn threshold(&self, method: &Method, is_young: bool) -> u32 {
         /// Code that runs for this long is worth any work.
         const MOST: f32 = 10_000.0;
-        let units = method.code_units() as f32;
-        self.threshold + (units * self.per_unit).min(MOST) as u32
+        let least = self.threshold as f32 + method.code_units() as f32 * self.per_unit;
+        (least * if is_young { self.patience } else { 1.0 }).min(MOST) as u32
     }
 }
 
