@@ -293,8 +293,8 @@ mod tests {
         let words = (0..16_384u32).map(|i| match i % 8 {
             0 => 0x0030_1200 + i / 8 % 5 * 0x40,
             1 => 0,
-            2 => i / 64,
-            3 => 0x1000_0000 + i / 8 % 9 * 0x18,
+            2 => i / 8 % 5,
+            3 => 0x1000_0000 + i / 8 % 5 * 0x18,
             _ => 0,
         });
         let data: Vec<u8> = words.flat_map(u32::to_le_bytes).collect();

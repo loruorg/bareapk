@@ -146,7 +146,7 @@ fn check(vm: &Arc<Vm>) {
         vm.forget_sleep();
         let busy = quiet.busy.fetch_add(1, Relaxed) + 1;
         // Windows can only take all pages of a process at once, and that is too slow for one that works.
-        if !cfg!(windows) && (busy == 3 || busy == 15 || busy % 64 == 63) {
+        if !cfg!(windows) && (busy == 5 || busy == 20 || busy % 64 == 63) {
             release_files(vm);
         }
         return;

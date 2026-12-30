@@ -711,6 +711,7 @@ mod tests {
             let whole = cold.close(all(parts.clone())).unwrap().1;
             cold.open();
             assert_eq!(sum(p), before);
+            cold.forget();
             // The file is mapped in two parts with two pages between them, and the last page is not whole.
             let half = LEN / 2 - 4096;
             let mapped =
