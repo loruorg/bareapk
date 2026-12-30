@@ -252,5 +252,10 @@ a memory-mapped file with a sequence counter.
 The session process connects that to a window, to the control channel, or to both. The Rust API, the C ABI, the language
 bindings, the HTTP API, the MCP server and the adb server all send the same requests.
 
+All parts of an app run in one process of the host, also those with their own `android:process`. When an app ends its process
+while an activity of another one waits, and when `pm install` brings a new version, `engine/again.rs` stops the threads of the
+old runtime and starts a new one in the same session. The controller, the shell and `adb` stay connected. The memory of the old
+runtime is free only at the end of the session.
+
 A person and a program can do the same things to an app: touch, type, read the view tree, take pictures. Nothing is
 limited to debuggable apps.
