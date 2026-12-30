@@ -13,11 +13,13 @@ import android.media.ImageReader;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
+import android.media.MediaDrm;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.media.MediaPlayer;
+import android.media.UnsupportedSchemeException;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -30,6 +32,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -60,6 +63,8 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
                 play(holder);
                 save();
                 read();
+                film();
+                protection();
                 log("done");
             } catch (Throwable t) {
                 log("failed: " + t);
@@ -372,6 +377,78 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
         i.close();
         pixels.close();
         thread.quit();
+    }
+
+    private void protection() {
+        // The scheme that every browser has.
+        UUID clear = new UUID(0xe2719d58a985b3c9L, 0x781ab030af78d30eL);
+        try {
+            new MediaDrm(clear);
+            log("protection " + MediaDrm.isCryptoSchemeSupported(clear));
+        } catch (UnsupportedSchemeException e) {
+            log("no protection " + MediaDrm.isCryptoSchemeSupported(clear));
+        }
+    }
+
+    // Encodes ten pictures, writes them into a file, and looks at them again. The first five are red, the others blue.
+    private void film() throws IOException {
+        File file = new File(getCacheDir(), "film.mp4");
+        MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 64, 48);
+        f.setInteger(MediaFormat.KEY_BIT_RATE, 300_000);
+        f.setInteger(MediaFormat.KEY_FRAME_RATE, 10);
+        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+        String name = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(f);
+        MediaCodec c = MediaCodec.createByCodecName(name);
+        c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        c.start();
+        MediaMuxer muxer = new MediaMuxer(file.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        int given = 0, packets = 0, keys = 0, track = -1;
+        boolean headers = false;
+        while ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0) {
+            int i = given > 10 ? -1 : c.dequeueInputBuffer(1000);
+            if (i >= 0) {
+                if (given < 10) {
+                    Image image = c.getInputImage(i);
+                    int[] color = given < 5 ? new int[] {81, 90, 240} : new int[] {41, 240, 110};
+                    for (int n = 0; n < 3; n++) {
+                        Image.Plane p = image.getPlanes()[n];
+                        for (int y = 0; y < (n == 0 ? 48 : 24); y++) {
+                            for (int x = 0; x < (n == 0 ? 64 : 32); x++) {
+                                p.getBuffer().put(y * p.getRowStride() + x * p.getPixelStride(), (byte) color[n]);
+                            }
+                        }
+                    }
+                }
+                c.queueInputBuffer(i, 0, given < 10 ? 64 * 48 * 3 / 2 : 0, given * 100_000L, given < 10 ? 0 : MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                given++;
+            }
+            int o = c.dequeueOutputBuffer(info, 1000);
+            if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                headers = c.getOutputFormat().getByteBuffer("csd-0").get(4) == 0x67 && c.getOutputFormat().getByteBuffer("csd-1").get(4) == 0x68;
+                track = muxer.addTrack(c.getOutputFormat());
+                muxer.start();
+            }
+            if (o < 0) {
+                info.flags = 0;
+                continue;
+            }
+            if (info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                muxer.writeSampleData(track, c.getOutputBuffer(o), info);
+                packets++;
+                if ((info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) keys++;
+            }
+            c.releaseOutputBuffer(o, false);
+        }
+        c.release();
+        muxer.stop();
+        muxer.release();
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        r.setDataSource(file.getPath());
+        log("film " + headers + " " + packets + " packets " + keys + " key " + color(r.getFrameAtTime(0)) + ", "
+                + color(r.getFrameAtTime(900_000, MediaMetadataRetriever.OPTION_CLOSEST)));
+        r.release();
     }
 
     private void save() throws IOException {
