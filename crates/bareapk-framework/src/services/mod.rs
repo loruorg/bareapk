@@ -6,7 +6,7 @@
 pub(crate) mod activity;
 mod alarm;
 mod assist;
-mod audio;
+pub(crate) mod audio;
 pub(crate) mod clipboard;
 mod content;
 pub(crate) mod display;

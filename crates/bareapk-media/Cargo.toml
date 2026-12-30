@@ -13,6 +13,13 @@ keywords = ["audio", "video", "decoder", "android", "media"]
 categories = ["multimedia"]
 
 [dependencies]
+parking_lot.workspace = true
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+cpal.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pulseaudio.workspace = true
 
 [lints]
 workspace = true

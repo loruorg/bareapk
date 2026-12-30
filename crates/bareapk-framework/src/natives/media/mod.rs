@@ -1,0 +1,165 @@
+//! `android.media`: sound and moving pictures.
+
+mod policy;
+mod record;
+mod system;
+mod track;
+
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Weak};
+
+use bareapk_media::mixer::Mixer;
+use bareapk_media::pcm::{Sample, places_for};
+use bareapk_native::user;
+use bareapk_vm::{Env, Global, Ref, Registry, Thrown, Vm};
+
+use crate::natives::os::looper;
+use crate::raw::nothing;
+
+pub(super) fn register(reg: &mut Registry) {
+    policy::register(reg);
+    record::register(reg);
+    system::register(reg);
+    track::register(reg);
+    // These look for fields and methods in the platform, which is not necessary here.
+    for class in ["MediaRecorder", "MediaPlayer", "MediaExtractor", "MediaCodec", "MediaMetadataRetriever"] {
+        nothing(reg, &format!("android/media/{class}"), &[("native_init", "()V")]);
+    }
+}
+
+/// Results of audio methods, as `AudioSystem` has them.
+const SUCCESS: i32 = 0;
+const ERROR: i32 = -1;
+const BAD_VALUE: i32 = -2;
+const INVALID_OPERATION: i32 = -3;
+const WOULD_BLOCK: i32 = -7;
+
+/// Frames that the loudspeaker takes at once, as phones report it.
+pub(crate) const OUTPUT_FRAMES: i32 = 960;
+/// Time between the mixer and the ear.
+pub(crate) const OUTPUT_LATENCY_MS: i32 = 40;
+
+/// The mixer of a session. It makes a sound only when the session has one.
+struct Sound(Mixer);
+
+pub(crate) fn mixer(vm: &Vm) -> Arc<impl std::ops::Deref<Target = Mixer>> {
+    let audible = crate::session::of(vm).is_some_and(|s| s.options.sound.unwrap_or(s.options.window));
+    vm.extension_or(|| Sound(Mixer::new(audible)))
+}
+
+impl std::ops::Deref for Sound {
+    type Target = Mixer;
+
+    fn deref(&self) -> &Mixer {
+        &self.0
+    }
+}
+
+/// Numbers for audio sessions, players and ports. The lower bits say what they are for.
+#[derive(Default)]
+struct Numbers(AtomicI32);
+
+pub(crate) fn new_number(vm: &Vm) -> i32 {
+    vm.extension::<Numbers>().0.fetch_add(8, Ordering::Relaxed) + 9
+}
+
+/// The sample format behind `AudioFormat.ENCODING_*`. `None` for compressed sound.
+fn sample_of(encoding: i32) -> Option<Sample> {
+    Some(match encoding {
+        // The default is 16 bits.
+        1 | 2 => Sample::I16,
+        3 => Sample::U8,
+        4 => Sample::F32,
+        21 => Sample::I24,
+        22 => Sample::I32,
+        _ => return None,
+    })
+}
+
+/// The mask of the mixer for the two masks of `AudioFormat`. The second one only counts channels.
+fn places_of(mask: i32, index_mask: i32) -> Option<u32> {
+    if index_mask != 0 {
+        return Some(places_for(index_mask.count_ones() as usize));
+    }
+    match mask as u32 >> 2 {
+        0 => None,
+        // Mono is the left front channel, and both sides hear it.
+        m => Some(m),
+    }
+}
+
+/// The smallest buffer with which a stream plays or records without gaps, in bytes.
+fn smallest_buffer(_: &Env, rate: i32, channels: i32, encoding: i32) -> i32 {
+    let Some(sample) = sample_of(encoding) else { return BAD_VALUE };
+    if !(system::LOWEST_RATE..=system::HIGHEST_RATE).contains(&rate) || channels < 1 {
+        return BAD_VALUE;
+    }
+    // Two turns of the loudspeaker, at the rate of the track.
+    let frames = (2 * OUTPUT_FRAMES as u64 * rate as u64).div_ceil(48_000) as i32;
+    frames * channels * sample.size() as i32
+}
+
+/// `AudioManager.STREAM_*`, whose volume holds for a use of `AudioAttributes.USAGE_*`.
+pub(crate) fn stream_for(usage: i32) -> i32 {
+    match usage {
+        2 => 0,
+        3 => 8,
+        4 => 4,
+        5 | 7..=10 => 5,
+        6 => 2,
+        11 => 10,
+        13 => 1,
+        _ => 3,
+    }
+}
+
+/// The volume group for an `AudioAttributes` object.
+fn stream_of(env: &Env, attributes: Ref) -> Result<i32, Thrown> {
+    if attributes.is_null() { Ok(3) } else { Ok(stream_for(env.field(attributes, "mUsage")?)) }
+}
+
+/// A Java object that hears about events, through a static method of its class with the usual five arguments. The weak
+/// reference of the object goes along.
+struct Listener {
+    vm: Weak<Vm>,
+    class: &'static str,
+    object: Arc<Global>,
+}
+
+impl Listener {
+    fn new(env: &Env, class: &'static str, object: Ref) -> Listener {
+        Listener { vm: Arc::downgrade(env.vm()), class, object: Arc::new(env.global(object)) }
+    }
+
+    /// Calls the method on the main thread. It only puts a message into the queue of the right one.
+    fn tell(&self, what: i32, first: i32, second: i32) {
+        let Some(main) = self.vm.upgrade().and_then(|vm| looper::main(&vm)) else { return };
+        let (class, object) = (self.class, self.object.clone());
+        main.post(move |env| {
+            let text = "(Ljava/lang/Object;IIILjava/lang/Object;)V";
+            env.call_static(
+                class,
+                "postEventFromNative",
+                text,
+                (object.get(env), what, first, second, Ref::NULL),
+            )
+        });
+    }
+}
+
+/// A part of a direct `ByteBuffer`. `None` when the buffer has no address or the part lies outside.
+fn direct_bytes(env: &Env, buffer: Ref, from: i32, count: i32) -> Result<Option<Vec<u8>>, Thrown> {
+    let Some(at) = direct_place(env, buffer, from, count)? else { return Ok(None) };
+    Ok(user::read_bytes(at, count as usize).ok())
+}
+
+/// The address of a part of a direct `ByteBuffer`.
+fn direct_place(env: &Env, buffer: Ref, from: i32, count: i32) -> Result<Option<u64>, Thrown> {
+    if buffer.is_null() || from < 0 || count < 0 {
+        return Ok(None);
+    }
+    let address = env.field::<i64>(buffer, "address")?;
+    let room = env.field::<i32>(buffer, "capacity")?;
+    let fits = address != 0 && i64::from(from) + i64::from(count) <= i64::from(room);
+    Ok(fits.then_some((address + i64::from(from)) as u64))
+}
