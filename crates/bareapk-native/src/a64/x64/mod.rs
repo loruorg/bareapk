@@ -13,5 +13,4 @@ mod emit_vec;
 mod emit_vec_fp;
 pub(crate) mod run;
 
-pub use consts::Consts;
-pub use emit::{Kind, Place};
+use consts::Consts;

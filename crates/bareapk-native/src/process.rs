@@ -141,6 +141,7 @@ pub struct Process {
     pub(crate) system_calls: AtomicU64,
     /// Why the program ends itself, for the crash report.
     abort_message: Mutex<Option<String>>,
+    pub(crate) hosted: crate::hostlib::Hosted,
 }
 
 /// The parts of the session that the guest program starts with.
@@ -209,6 +210,7 @@ impl Process {
             on_exit: Mutex::new(None),
             system_calls: AtomicU64::new(0),
             abort_message: Mutex::new(None),
+            hosted: Default::default(),
             os,
         });
         for n in [gate::RETURN, gate::START, gate::PARK] {
