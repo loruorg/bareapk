@@ -32,6 +32,8 @@ mod jump;
 )))]
 #[path = "none.rs"]
 mod jump;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+pub mod redirect;
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(unix, path = "unix.rs")]
 mod system;
@@ -61,6 +63,11 @@ pub enum Kind {
     Arithmetic,
     /// A breakpoint.
     Trap,
+    /// Code that runs directly has asked the kernel for something. Only on systems that can hand such a call back, see
+    /// [`redirect`].
+    SystemCall,
+    /// [`interrupt`] was called for this thread. Without a handler that takes it, nothing happens.
+    Interrupt,
 }
 
 /// What a handler has done.

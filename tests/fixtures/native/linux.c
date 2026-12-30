@@ -27,6 +27,14 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(__aarch64__)
+#define MACHINE "aarch64"
+#elif defined(__x86_64__)
+#define MACHINE "x86_64"
+#else
+#define MACHINE "armv8l"
+#endif
+
 #define CHECK(x) do { if (!(x)) { printf("line %d: %s: %s\n", __LINE__, #x, strerror(errno)); return 1; } } while (0)
 
 static void *echo(void *arg) {
@@ -150,7 +158,7 @@ int main(void) {
     CHECK(found == 1 && if_nametoindex("lo") == 1 && if_indextoname(1, b) && !strcmp(b, "lo"));
 
     struct utsname u;
-    CHECK(uname(&u) == 0 && strcmp(u.sysname, "Linux") == 0 && strcmp(u.machine, "aarch64") == 0);
+    CHECK(uname(&u) == 0 && strcmp(u.sysname, "Linux") == 0 && strcmp(u.machine, MACHINE) == 0);
     CHECK(prctl(PR_SET_NAME, "fixture") == 0 && prctl(PR_GET_NAME, b) == 0 && strcmp(b, "fixture") == 0);
     struct timespec a, z;
     clock_gettime(CLOCK_MONOTONIC, &a);

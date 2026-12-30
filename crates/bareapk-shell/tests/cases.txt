@@ -1,0 +1,858 @@
+echo hello world
+---- 0
+hello world
+====
+echo "a  b" 'c  d' e\ f
+---- 0
+a  b c  d e f
+====
+a=1; b=$a$a; echo $b "${b}x" ${c:-none} ${c:=set} $c
+---- 0
+11 11x none set set
+====
+a="x  y"; echo $a "$a"; set -- $a; echo $#
+---- 0
+x y x  y
+2
+====
+a=hello; echo ${#a} ${a%lo} ${a#he} ${a%%l*} ${a##*l}
+---- 0
+5 hel llo he o
+====
+p=/a/b/c.tar.gz; echo ${p##*/} ${p%/*} ${p%%.*} ${p#*.}
+---- 0
+c.tar.gz /a/b /a/b/c tar.gz
+====
+echo $((1+2*3)) $(( (1+2)*3 )) $((7/2)) $((-7%3)) $((1<<4)) $((5>3&&2>1)) $((!0)) $((~5)) $((0x1f)) $((010))
+---- 0
+7 9 3 -1 16 1 1 -6 31 8
+====
+a=5; echo $((a+1)) $((a*a)) $((a+=2)) $a $((a?1:2))
+---- 0
+6 25 7 7 1
+====
+if [ 1 -eq 1 ]; then echo yes; else echo no; fi
+---- 0
+yes
+====
+if false; then echo a; elif true; then echo b; else echo c; fi
+---- 0
+b
+====
+for i in 1 2 3; do echo -n "$i,"; done; echo
+---- 0
+1,2,3,
+====
+i=0; while [ $i -lt 3 ]; do i=$((i+1)); [ $i = 2 ] && continue; echo $i; done
+---- 0
+1
+3
+====
+i=0; until [ $i -ge 3 ]; do i=$((i+1)); echo $i; [ $i = 2 ] && break; done
+---- 0
+1
+2
+====
+case abc in a*) echo one;; *) echo two;; esac
+---- 0
+one
+====
+case "x y" in "x y"|z) echo m;; esac; case b in [!a]) echo n;; esac
+---- 0
+m
+n
+====
+f() { echo "f $1 $#"; return 3; }; f a b; echo $?
+---- 0
+f a 2
+3
+====
+f() { local x=2; echo $x; }; x=1; f; echo done
+---- 0
+2
+done
+====
+echo a | cat | tr a b
+---- 0
+b
+====
+echo "$(echo inner "$(echo deep)")"
+---- 0
+inner deep
+====
+echo `echo back`
+---- 0
+back
+====
+x=$(printf 'a\n\n\n'); echo "[$x]"
+---- 0
+[a]
+====
+true && echo and || echo or; false && echo and || echo or
+---- 0
+and
+or
+====
+! true; echo $?; ! false; echo $?
+---- 0
+1
+0
+====
+(cd /; pwd; exit 4); echo $?
+---- 0
+/
+4
+====
+{ echo a; echo b; } | wc -l | tr -d ' '
+---- 0
+2
+====
+cat <<EOF
+v=$((1+1)) $(echo cmd)
+EOF
+---- 0
+v=2 cmd
+====
+cat <<'EOF'
+v=$x `no`
+EOF
+---- 0
+v=$x `no`
+====
+cat <<-EOF
+	tab cut
+	EOF
+---- 0
+tab cut
+====
+echo done
+---- 0
+done
+====
+echo err >&2 2>/dev/null; (echo e >&2) 2>&1 | sed 's/e/E/'
+---- 0
+E
+====
+set -- a "b c" d; for i in "$@"; do echo "[$i]"; done; for i in $@; do echo "<$i>"; done; echo "$*"
+---- 0
+[a]
+[b c]
+[d]
+<a>
+<b>
+<c>
+<d>
+a b c d
+====
+set -- a b c; shift; echo $1 $#; shift 2; echo $#
+---- 0
+b 2
+0
+====
+echo a > /tmp/shx1; echo b >> /tmp/shx1; cat < /tmp/shx1; rm /tmp/shx1; ls /tmp/shx1 2>/dev/null; echo $?
+---- 0
+a
+b
+1
+====
+printf '%s-%s\n' a b c d; printf '%5d|%-5d|%05d|%x|%X|%o\n' 42 42 42 255 255 8
+---- 0
+a-b
+c-d
+   42|42   |00042|ff|FF|10
+====
+printf '%s\n' "a%b" 'c\nd'; printf '%b\n' 'c\nd'; printf '%c%c\n' abc def; printf '%%\n'
+---- 0
+a%b
+c\nd
+c
+d
+ad
+%
+====
+printf '%.2f %5.1f|%-8s|%8s|%.3s\n' 3.14159 2.55 ab cd efghij
+---- 0
+3.14   2.5|ab      |      cd|efg
+====
+printf 'a\tb\n\101\x42\n'
+---- 0
+a	b
+AB
+====
+x=abc; case $x in ???) echo three;; esac
+---- 0
+three
+====
+unset x; echo "${x-unset}" "${x:-empty}" "${x+set}"; x=; echo "${x-unset}" "${x:-empty}" "${x+set}"
+---- 0
+unset empty 
+ empty set
+====
+IFS=:; a="1:2:3"; for i in $a; do echo $i; done
+---- 0
+1
+2
+3
+====
+IFS=,; read a b c <<EOF
+1,2,3,4
+EOF
+---- 0
+====
+echo "$a|$b|$c"
+---- 0
+||
+====
+echo "a b c" | while read x y; do echo "$y-$x"; done
+---- 0
+b c-a
+====
+printf 'one\ntwo\nthree\n' | while read l; do echo "<$l>"; done
+---- 0
+<one>
+<two>
+<three>
+====
+printf '%s\n' 3 1 2 | sort | head -n 2
+---- 0
+1
+2
+====
+eval 'echo $((2+2))'; x='echo hi'; $x
+---- 0
+4
+hi
+====
+test -d / && echo dir; test -f / || echo nofile; [ -z "" ] && echo empty; [ -n "a" ] && echo nonempty
+---- 0
+dir
+nofile
+empty
+nonempty
+====
+[ a = a ] && echo eq; [ a != b ] && echo ne; [ 2 -gt 1 ] && echo gt; [ 1 -gt 2 ] || echo ngt
+---- 0
+eq
+ne
+gt
+ngt
+====
+[ a = a -a b = b ] && echo and; [ a = b -o b = b ] && echo or; [ ! a = b ] && echo not
+---- 0
+and
+or
+not
+====
+echo 'single $x' "double \$x \"q\" \\ \`"
+---- 0
+single $x double $x "q" \ `
+====
+echo a#b c # comment
+---- 0
+a#b c
+====
+echo a;echo b
+---- 0
+a
+b
+====
+echo $(( 10 % 3 ))$(( 2 ** 1 ))
+---- 1
+====
+x=5; [ $x -ge 5 ] && [ $x -le 5 ] && echo five
+---- 0
+five
+====
+echo {a,b}
+---- 0
+{a,b}
+====
+echo "tab	x" | cut -f2
+---- 0
+x
+====
+true; echo $?; false; echo $?
+---- 0
+0
+1
+====
+false | true; echo $?; true | false; echo $?
+---- 0
+0
+1
+====
+x=1; (x=2; echo $x); echo $x
+---- 0
+2
+1
+====
+x=1; { x=2; }; echo $x
+---- 0
+2
+====
+f() { x=3; }; f; echo $x
+---- 0
+3
+====
+for f in; do echo never; done; echo end
+---- 0
+end
+====
+while read -r l; do printf '%s\n' "$l"; done <<'E1'
+a\tb
+c d
+E1
+---- 0
+a\tb
+c d
+====
+set -e; true; echo a; false || true; echo b; if false; then :; fi; echo c; false; echo never
+---- 1
+a
+b
+c
+====
+set -u; echo ${nope:-d}
+---- 0
+d
+====
+x="a b"; y=$x; echo "$y"; z="$x$y"; echo $z
+---- 0
+a b
+a ba b
+====
+echo ~ | grep -c /
+---- 0
+1
+====
+echo "multi
+line"
+---- 0
+multi
+line
+====
+a=1 b=2; echo $a$b
+---- 0
+12
+====
+x=10; while [ $x -gt 7 ]; do x=$((x-1)); done; echo $x
+---- 0
+7
+====
+echo one two | { read a b; echo $b $a; }
+---- 0
+two one
+====
+n=0; for i in a b c; do for j in 1 2; do [ $j = 2 ] && continue 2; n=$((n+1)); done; done; echo $n
+---- 0
+3
+====
+n=0; for i in a b c; do for j in 1 2; do n=$((n+1)); break 2; done; done; echo $n
+---- 0
+1
+====
+echo "${x:-"quoted default"}" ${y:-a b}
+---- 0
+quoted default a b
+====
+s=abcabc; echo ${s%c} ${s%%b*} ${s#*b} ${s##*b}
+---- 0
+abcab a cabc c
+====
+trap 'echo x' INT; echo ok
+---- 0
+ok
+====
+exec 3>&1; echo fd
+---- 0
+fd
+====
+command echo cmd; command -v cd >/dev/null; echo $?
+---- 0
+cmd
+0
+====
+type nonexistent_cmd >/dev/null 2>&1; echo $((  $? != 0 ))
+---- 0
+1
+====
+nonexistent_cmd 2>/dev/null; echo $?
+---- 0
+127
+====
+exit 5
+---- 5
+====
+echo a; exit 0; echo b
+---- 0
+a
+====
+[ "$(echo a)" = a ] && echo same
+---- 0
+same
+====
+echo $((1==1)) $((1!=1)) $((3>=3)) $((2<=1)) $((6&3)) $((6|3)) $((6^3)) $((16>>2))
+---- 0
+1 0 1 0 2 7 5 4
+====
+echo "$((1 + 1))" $((  ))
+---- 0
+2 0
+====
+echo $((5,6)) 2>/dev/null
+---- 0
+6
+====
+x=3; echo $((x++)) $x $((++x)) $x $((x--)) $x
+---- 0
+3 4 5 5 5 4
+====
+x='*'; echo "$x" | cat
+---- 0
+*
+====
+echo a\
+b
+---- 0
+ab
+====
+echo "a\
+b"
+---- 0
+ab
+====
+printf 'b\na\nc\na\n' | sort -u
+---- 0
+a
+b
+c
+====
+printf '10\n9\n2\n' | sort; printf '10\n9\n2\n' | sort -n; printf '10\n9\n2\n' | sort -rn
+---- 0
+10
+2
+9
+2
+9
+10
+10
+9
+2
+====
+printf 'x 3\ny 1\nz 2\n' | sort -k2 -n; printf 'a:3\nb:1\n' | sort -t: -k2
+---- 0
+y 1
+z 2
+x 3
+b:1
+a:3
+====
+printf 'a\na\nb\n' | uniq -c | sed 's/^ *//'; printf 'a\na\nb\n' | uniq -d; printf 'a\na\nb\n' | uniq -u
+---- 0
+2 a
+1 b
+a
+b
+====
+printf 'a:b:c\n' | cut -d: -f1,3; printf 'a:b:c\n' | cut -d: -f2-; printf 'abcdef\n' | cut -c2-4
+---- 0
+a:c
+b:c
+bcd
+====
+echo hello | tr a-z A-Z; echo hello | tr -d l; echo aabbcc | tr -s ab; echo 'a b' | tr ' ' '\n'
+---- 0
+HELLO
+heo
+abcc
+a
+b
+====
+echo hello | tr '[:lower:]' '[:upper:]'; echo 'a1b2' | tr -cd '0-9'; echo
+---- 0
+HELLO
+12
+====
+printf '1\n2\n3\n4\n5\n' | head -2; printf '1\n2\n3\n4\n5\n' | tail -2; printf '1\n2\n3\n4\n5\n' | tail -n +4; printf '1\n2\n3\n' | head -n -1
+---- 0
+1
+2
+4
+5
+4
+5
+1
+2
+====
+printf 'abc' | head -c 2; echo; printf 'abc' | tail -c 2; echo
+---- 0
+ab
+bc
+====
+printf 'a b\nc\n' | wc -l | tr -d ' '; printf 'a b\nc\n' | wc -w | tr -d ' '; printf 'a b\nc\n' | wc -c | tr -d ' '
+---- 0
+2
+3
+6
+====
+printf 'foo\nbar\nfoobar\n' | grep foo; printf 'foo\nbar\n' | grep -v foo; printf 'foo\nbar\nfoobar\n' | grep -c foo
+---- 0
+foo
+foobar
+bar
+2
+====
+printf 'foo\nbar\n' | grep -n bar; printf 'Foo\n' | grep -i foo; printf 'foobar\n' | grep -o 'o*b'; printf 'a.c\nabc\n' | grep -F a.c
+---- 0
+2:bar
+Foo
+oob
+a.c
+====
+printf 'foo\nfoobar\n' | grep -w foo; printf 'foo\nfoobar\n' | grep -x foo; echo abc | grep -q b; echo $?; echo abc | grep -q z; echo $?
+---- 0
+foo
+foo
+0
+1
+====
+printf 'a1\nb2\nc3\n' | grep -E '^(a|c)[0-9]$'; printf 'aXb\n' | grep 'a[A-Z]b'; printf 'aa\n' | grep 'a\{2\}'; printf 'ab\n' | grep -e x -e b
+---- 0
+a1
+c3
+aXb
+aa
+ab
+====
+printf '1\n2\n3\n4\n5\n6\n' | grep -A1 3; printf '1\n2\n3\n4\n5\n6\n' | grep -B1 3; printf '1\n2\n3\n4\n5\n6\n7\n8\n' | grep -C1 -e 2 -e 7
+---- 0
+3
+4
+2
+3
+1
+2
+3
+--
+6
+7
+8
+====
+echo hello | sed 's/l/L/'; echo hello | sed 's/l/L/g'; echo hello | sed 's/l/L/2'; echo hello | sed 's/\(h\)\(e\)/\2\1/'
+---- 0
+heLlo
+heLLo
+helLo
+ehllo
+====
+echo hello | sed 's/[aeiou]/<&>/g'; echo a/b | sed 's|/|-|'; echo hello | sed -E 's/(l+)/[\1]/'; echo x | sed 's/x/a\/b/'
+---- 0
+h<e>ll<o>
+a-b
+he[ll]o
+a/b
+====
+printf '1\n2\n3\n4\n' | sed -n 2p; printf '1\n2\n3\n4\n' | sed 2d; printf '1\n2\n3\n4\n' | sed '2,3d'; printf '1\n2\n3\n4\n' | sed -n '$p'; printf '1\n2\n3\n4\n' | sed '$d'
+---- 0
+2
+1
+3
+4
+1
+4
+4
+1
+2
+3
+====
+printf 'a\nb\nc\nd\n' | sed -n '/b/,/c/p'; printf 'a\nb\nc\n' | sed '/b/!d'; printf 'a\nb\n' | sed '/a/s/a/X/;s/b/Y/'
+---- 0
+b
+c
+b
+X
+Y
+====
+printf 'a\nb\nc\n' | sed 'N;s/\n/+/'; printf 'a\nb\nc\n' | sed -n 'H;${x;s/\n/,/g;p}'; printf 'a\nb\n' | sed G; printf 'a\nb\nc\n' | sed '1!G;h;$!d'
+---- 0
+a+b
+c
+,a,b,c
+a
+
+b
+
+c
+b
+a
+====
+printf 'a\nb\n' | sed '1i\
+top'; printf 'a\nb\n' | sed '1a\
+mid'; printf 'a\nb\n' | sed '2c\
+new'; printf 'a\nb\n' | sed =
+---- 0
+top
+a
+b
+a
+mid
+b
+a
+new
+1
+a
+2
+b
+====
+printf 'a\nb\nc\n' | sed 2q; printf 'abc\n' | sed 'y/abc/xyz/'; printf 'aaa\n' | sed ':x;s/a/b/;tx'; printf '1\n2\n3\n4\n5\n' | sed -n '1~2p'
+---- 0
+a
+b
+xyz
+bbb
+1
+3
+5
+====
+printf 'a b\n' | sed 's/ */_/g'; echo aaa | sed 's/a*/x/g'; echo abc | sed 's/b*/x/g'; printf 'x\n' | sed 's/x/a\nb/'
+---- 0
+_a_b_
+x
+xaxcx
+a
+b
+====
+printf 'a\nb\nc\nd\ne\n' | sed '2,+1d'; printf 'one two\n' | sed 's/\w\+/[&]/g'; printf 'a.b\n' | sed 's/\./-/'
+---- 0
+a
+d
+e
+[one] [two]
+a-b
+====
+printf 'a\nb\n' | sed -e 's/a/1/' -e 's/b/2/'; printf 'k=v\n' | sed 's/^\([^=]*\)=\(.*\)$/\2:\1/'
+---- 0
+1
+2
+v:k
+====
+echo a b c | xargs echo x; printf 'a\nb\nc\n' | xargs -n1 echo; printf 'a\nb\n' | xargs -I{} echo '<{}>'; printf "'a b' c\n" | xargs -n1 echo
+---- 0
+x a b c
+a
+b
+c
+<a>
+<b>
+a b
+c
+====
+seq 3; seq 2 4; seq 1 2 6; seq 3 -1 1; seq -s, 3; seq -w 8 10
+---- 0
+1
+2
+3
+2
+3
+4
+1
+3
+5
+3
+2
+1
+1,2,3
+08
+09
+10
+====
+basename /a/b.txt; basename /a/b.txt .txt; basename /; dirname /a/b.txt; dirname a; dirname /a; dirname /
+---- 0
+b.txt
+b
+/
+/a
+.
+/
+/
+====
+expr 1 + 2; expr 3 \* 4; expr length abc; expr abc : 'a\(.\)c'; expr 5 \> 3; expr a = b; echo $?
+---- 0
+3
+12
+3
+b
+1
+0
+1
+====
+printf abc | md5sum; printf abc | sha1sum; printf abc | sha256sum; printf abc | cksum
+---- 0
+900150983cd24fb0d6963f7d28e17f72  -
+a9993e364706816aba3e25717850c26c9cd0d89d  -
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -
+1219131554 3
+====
+printf 'hello world' | base64; printf aGVsbG8= | base64 -d; echo; printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' | base64
+---- 0
+aGVsbG8gd29ybGQ=
+hello
+YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh
+YWFhYWFhYWFhYWE=
+====
+printf 'abc\n' | od -An -tx1; printf 'abcd' | od -An -c; printf 'ab' | od -An -tu1; printf 'abcdefgh' | od -tx1
+---- 0
+ 61 62 63 0a
+   a   b   c   d
+  97  98
+0000000 61 62 63 64 65 66 67 68
+0000010
+====
+printf 'hello, world!!!\n\001\002' | xxd; printf 'abc' | xxd -p; echo 616263 | xxd -r -p; echo
+---- 0
+00000000: 6865 6c6c 6f2c 2077 6f72 6c64 2121 210a  hello, world!!!.
+00000010: 0102                                     ..
+616263
+abc
+====
+printf 'a\nb\nc\n' | tac; echo abc | rev; printf 'c d\na b\n' | sort | head -1
+---- 0
+c
+b
+a
+cba
+a b
+====
+date -u -d @0 '+%Y-%m-%d %H:%M:%S %a %b %j'; date -u -d '2024-02-29 12:34:56' +%s; date -u -d @1709210096 +'%F %T %y %e %I %p %u %w %U %W %V' | cut -d' ' -f1-10
+---- 0
+1970-01-01 00:00:00 Thu Jan 001
+1709210096
+2024-02-29 12:34:56 24 29 12 PM 4 4 08 09
+====
+mkdir -p t1/a/b; echo x > t1/a/f1; echo yy > t1/a/b/f2; find t1 | sort; find t1 -type f | sort; find t1 -name 'f*' -type f | sort; find t1 -maxdepth 1 | sort; rm -r t1; ls t1 2>/dev/null; echo $?
+---- 0
+t1
+t1/a
+t1/a/b
+t1/a/b/f2
+t1/a/f1
+t1/a/b/f2
+t1/a/f1
+t1/a/b/f2
+t1/a/f1
+t1
+t1/a
+1
+====
+mkdir t2; cd t2; touch a b c.txt; ls; ls *.txt; echo *; echo [ab]; echo z*; rm a; ls -1; cd ..; rm -rf t2
+---- 0
+a
+b
+c.txt
+c.txt
+a b c.txt
+a b
+z*
+b
+c.txt
+====
+mkdir t3; echo 1 > t3/x; cp t3/x t3/y; cat t3/y; mv t3/y t3/z; ls t3; cp -r t3 t4; ls t4; rm -r t3 t4
+---- 0
+1
+x
+z
+x
+z
+====
+mkdir t5; echo abc > t5/f; stat -c '%s %F %n' t5/f; chmod 640 t5/f; stat -c '%a' t5/f; chmod u+x,o+r t5/f; stat -c '%A' t5/f; stat -c %F t5; rm -r t5
+---- 0
+4 regular file t5/f
+640
+-rwxr--r--
+directory
+====
+mkdir t6; ln -s x t6/l; readlink t6/l; ls -l t6 | tail -1 | sed 's/.* l ->/l ->/'; echo 1 > t6/x; cat t6/l; test -L t6/l && echo link; rm t6/l; ls t6; rm -r t6
+---- 0
+x
+l -> x
+1
+link
+x
+====
+mkdir t7; for i in 1 2 3; do echo $i > t7/f$i; done; find t7 -name 'f*' -exec cat {} \; | sort; find t7 -type f -exec echo {} + | wc -w | tr -d ' '; find t7 -name f1 -delete; ls t7; find t7 ! -name f2 -type f; rm -r t7
+---- 0
+1
+2
+3
+3
+f2
+f3
+t7/f3
+====
+echo a | tee t8 | tr a b; cat t8; echo c | tee -a t8 >/dev/null; cat t8; rm t8
+---- 0
+b
+a
+a
+c
+====
+printf 'a\nb\n' > d1; printf 'a\nc\n' > d2; cmp d1 d2; cmp -s d1 d1; echo $?; diff -q d1 d2; echo $?; rm d1 d2
+---- 0
+d1 d2 differ: char 3, line 2
+0
+Files d1 and d2 differ
+1
+====
+truncate -s 10 tr1; wc -c < tr1 | tr -d ' '; dd if=tr1 of=tr2 bs=5 count=1 2>/dev/null; wc -c < tr2 | tr -d ' '; rm tr1 tr2
+---- 0
+10
+5
+====
+mkdir g1; echo 'needle here' > g1/a; echo none > g1/b; grep -r needle g1; grep -l needle g1/a g1/b; grep -c needle g1/a g1/b; grep -h needle g1/*; rm -r g1
+---- 0
+g1/a:needle here
+g1/a
+g1/a:1
+g1/b:0
+needle here
+====
+printf '1.10\n1.9\n1.2\n' | sort -V; printf '2K\n1M\n3\n' | sort -h; printf 'b 1\na 1\n' | sort -k2,2 -s
+---- 0
+1.2
+1.9
+1.10
+3
+2K
+1M
+b 1
+a 1
+====
+env -i A=1 B=2 env | sort; env A=5 sh -c 'echo $A'; A=6 sh -c 'echo $A'; sh -c 'echo $0 $1' x y
+---- 0
+A=1
+B=2
+5
+6
+x y
+====
+echo "a,b;c" | sed 's/[,;]/ /g' | xargs -n1 | wc -l | tr -d ' '
+---- 0
+3
+====
+printf 'x\ty\n' | cut -f1; printf 'a b\n' | cut -d' ' -f2; printf 'nodelim\n' | cut -d: -f2; printf 'nodelim\n' | cut -s -d: -f2
+---- 0
+x
+b
+nodelim
+====
+echo 'Hello World' | sed 's/\(.*\) \(.*\)/\U\1\E \L\2/'; echo hello | sed 's/./\u&/'
+---- 0
+HELLO world
+Hello
+====
+printf 'a\n' | sed 's/a/&&/'; printf '/usr/bin\n' | sed 's/\//:/g'; echo '[x]' | sed 's/\[x\]/y/'; echo 'a+b' | sed 's/a+b/plus/'
+---- 0
+aa
+:usr:bin
+y
+plus

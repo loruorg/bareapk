@@ -24,7 +24,7 @@ const SIGNATURE_MATCH: i32 = 0;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
 
 /// What the device can do, as `PackageManager.FEATURE_*`.
-const FEATURES: [&str; 17] = [
+const FEATURES: [&str; 18] = [
     "android.hardware.audio.output",
     "android.hardware.faketouch",
     "android.hardware.ram.normal",
@@ -37,6 +37,7 @@ const FEATURES: [&str; 17] = [
     "android.hardware.wifi",
     "android.software.activities_on_secondary_displays",
     "android.software.app_compat_overrides",
+    "android.software.app_widgets",
     "android.software.cant_save_state",
     "android.software.file_based_encryption",
     "android.software.input_methods",
@@ -143,6 +144,11 @@ impl Packages {
     ) -> Result<Ref, Thrown> {
         let found = self.intents.query(env, &self.session, kind, intent, kind_text.as_deref(), flags)?;
         let list = java::list(env, found, |m| m.resolve_info(env, &self.session, flags))?;
+        if kind == ComponentKind::Activity
+            && let Some(screen) = system_screen(env, intent)?
+        {
+            env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (screen,))?;
+        }
         java::slice(env, list)
     }
 
@@ -206,7 +212,21 @@ impl Packages {
         flags: i64,
     ) -> Result<Ref, Thrown> {
         // The platform looks only for activities that accept intents without a name.
-        self.resolve(env, ComponentKind::Activity, intent, mime, flags | get::DEFAULT_ONLY)
+        let (kind, flags) = (ComponentKind::Activity, flags | get::DEFAULT_ONLY);
+        let own = self.intents.query(env, &self.session, kind, intent, mime.as_deref(), flags)?;
+        let screen = crate::system::resolve(env, intent)?;
+        // Several can do it equally well, so a person chooses.
+        let is_open = match &own[..] {
+            [_] => screen.is_some(),
+            [first, second, ..] => first.is_equal(second) || screen.is_some(),
+            [] => false,
+        };
+        match (own.first(), screen) {
+            _ if is_open => resolve_info(env, crate::system::resolver(env)?),
+            (Some(own), _) => own.resolve_info(env, &self.session, flags),
+            (None, Some(screen)) => resolve_info(env, screen),
+            (None, None) => Ok(Ref::NULL),
+        }
     }
 
     fn resolve_service(
@@ -221,8 +241,10 @@ impl Packages {
 
     fn resolve_provider(&self, env: &Env, authority: String, flags: i64) -> Result<Ref, Thrown> {
         let providers = &self.session.app.manifest.providers;
-        let found = providers.iter().find(|p| p.authorities.contains(&authority));
-        found.map_or(Ok(Ref::NULL), |c| info::component(env, &self.session, c, flags))
+        match providers.iter().find(|p| p.authorities.contains(&authority)) {
+            Some(own) => info::component(env, &self.session, own, flags),
+            None => Ok(super::provider::system_info(env, &authority)?.unwrap_or_default()),
+        }
     }
 
     /// Providers of a process, which the app makes when it starts.
@@ -305,6 +327,21 @@ impl Packages {
     }
 }
 
+/// `ResolveInfo` of a screen of the system that answers an intent.
+fn system_screen(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
+    crate::system::resolve(env, intent)?.map(|info| resolve_info(env, info)).transpose()
+}
+
+/// `ResolveInfo` of a screen of the system by its `ActivityInfo`.
+fn resolve_info(env: &Env, info: Ref) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/content/pm/ResolveInfo", "()V", ())?;
+    env.set_field(out, "activityInfo", info)?;
+    env.set_field(out, "isDefault", true)?;
+    // `IntentFilter.MATCH_CATEGORY_EMPTY` and `MATCH_ADJUSTMENT_NORMAL`.
+    env.set_field(out, "match", 0x0010_8000)?;
+    Ok(out)
+}
+
 /// `ProviderInfo` of the providers of a process, those that start first in front.
 pub(crate) fn providers_of(
     env: &Env,
@@ -320,7 +357,7 @@ pub(crate) fn providers_of(
 }
 
 /// The package of the platform, which some code asks for its version or resources.
-fn platform(env: &Env, api: u32) -> Result<Ref, Thrown> {
+pub(crate) fn platform(env: &Env, api: u32) -> Result<Ref, Thrown> {
     let out = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
     for field in ["packageName", "processName"] {
         java::set_text(env, out, field, Some("android"))?;
@@ -373,6 +410,20 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getSystemSharedLibraryNames", Packages::library_names)
         .method("getInstallSourceInfo", Packages::install_source)
         .method("getInstallReason", |_: &Packages, _: &Env| 0)
+        .method("getPackageInstaller", {
+            let slot = std::sync::OnceLock::<bareapk_vm::Global>::new();
+            let installer = super::fixed::installer(env, context)?;
+            // The service lives as long as the runtime, and so does this one.
+            let _ = slot.set(env.global(installer));
+            move |_: &Packages, env: &Env| slot.get().map_or(Ref::NULL, |i| i.get(env))
+        })
+        .method(
+            "getPermissionControllerPackageName",
+            |_: &Packages, _: &Env| "com.android.permissioncontroller",
+        )
+        .method("getPropertyAsUser", |_: &Packages, _: &Env| Ref::NULL)
+        .method("getInstallerPackageName", |_: &Packages, _: &Env| Ref::NULL)
+        .method("setSplashScreenTheme", |_: &Packages, _: &Env| {})
         .method("isInstantApp", |_: &Packages, _: &Env| false)
         .method("isSafeMode", |_: &Packages, _: &Env| false)
         .method("getComponentEnabledSetting", Packages::enabled)

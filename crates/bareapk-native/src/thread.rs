@@ -7,11 +7,12 @@ use bareapk_os::abi::PROT_EXEC;
 use bareapk_os::{Errno, Os, Task};
 use parking_lot::Mutex;
 
-use crate::a64::cpu::{Cpu, Stop};
-use crate::a64::engine::Engine;
 use crate::a64::interp::memory::MISALIGNED_ATOMIC;
+use crate::abi::{Abi, Writer};
+use crate::cpu::{Cpu, Stop};
 use crate::elf::Symbol;
-use crate::process::{HWCAP, NativeError, Process, gate};
+use crate::engine::Engine;
+use crate::process::{NativeError, Process, gate, hwcap};
 use crate::signal::{self, AltStack, Info};
 use crate::{syscall, user};
 
@@ -36,6 +37,8 @@ pub struct ThreadLink {
     pub(crate) queued: Mutex<Vec<Info>>,
     /// The flag in the registers of the thread that makes it leave guest code. Null when the thread is gone.
     attention: AtomicPtr<u32>,
+    /// The thread of the host, while it runs guest code that does not look at the flag by itself.
+    runner: crate::engine::Runner,
 }
 
 impl ThreadLink {
@@ -44,7 +47,8 @@ impl ThreadLink {
         let p = self.attention.load(Ordering::Acquire);
         if !p.is_null() {
             // SAFETY: `Thread::drop` clears the pointer while it holds the list of threads, through which every caller goes.
-            unsafe { AtomicU32::from_ptr(p) }.store(1, Ordering::Release);
+            unsafe { AtomicU32::from_ptr(p) }.store(1, Ordering::SeqCst);
+            self.runner.stop();
         }
         self.task.interrupt();
     }
@@ -87,12 +91,13 @@ impl Thread {
             pending: AtomicU64::new(0),
             queued: Mutex::default(),
             attention: AtomicPtr::new(&raw mut cpu.attention),
+            runner: Default::default(),
             task,
         });
         process.threads.lock().insert(link.task.tid(), link.clone());
         Thread {
             cpu,
-            engine: Engine::default(),
+            engine: Engine::new(process.abi()),
             process,
             link,
             sigmask: 0,
@@ -113,6 +118,15 @@ impl Thread {
         self.process.os()
     }
 
+    /// The state of the vector units of an x86 guest as `XSAVE` stores it. Changes count when the guest goes on.
+    pub(crate) fn extended(&mut self) -> Option<&mut [u8]> {
+        self.engine.extended(&self.cpu)
+    }
+
+    pub fn abi(&self) -> Abi {
+        self.process.abi()
+    }
+
     pub fn tid(&self) -> i32 {
         self.link.task.tid()
     }
@@ -128,15 +142,16 @@ impl Thread {
             }
             let process = &*self.process;
             let runnable = |pc: u64| process.os().memory().any(pc as usize, 1, PROT_EXEC);
-            let stop = match self.engine.run(&mut self.cpu, &process.engine, BUDGET, &runnable) {
-                Ok(s) => s,
-                Err(f) => {
-                    if let Err(e) = signal::fault(self, &f) {
-                        return e;
+            let stop =
+                match self.engine.run(&mut self.cpu, &process.engine, &self.link.runner, BUDGET, &runnable) {
+                    Ok(s) => s,
+                    Err(f) => {
+                        if let Err(e) = signal::fault(self, &f) {
+                            return e;
+                        }
+                        continue;
                     }
-                    continue;
-                }
-            };
+                };
             match stop {
                 Stop::Budget | Stop::Attention => {}
                 Stop::Changed(at) => self.process.engine.invalidate(at..at + 64),
@@ -175,24 +190,36 @@ impl Thread {
         }
     }
 
-    /// Calls a guest function with up to eight integer arguments, and returns `x0`. Everything else in the registers is as
-    /// before when it comes back.
+    /// Calls a guest function with integer arguments, and returns its result. Everything else in the registers is as before
+    /// when it comes back. Arguments of 64 bits need [`call_with`](Self::call_with) when the guest has 32.
     pub fn call(&mut self, function: u64, arguments: &[u64]) -> Result<u64, Exit> {
-        debug_assert!(arguments.len() <= 8);
-        self.call_with(function, |cpu| cpu.x[..arguments.len()].copy_from_slice(arguments))
-            .map(|cpu| cpu.x[0])
+        self.call_with(function, |w| arguments.iter().for_each(|a| w.integer(*a))).map(|cpu| cpu.x[0])
     }
 
-    /// Calls a guest function whose arguments `setup` puts into the registers and onto the stack. Returns the registers at the
-    /// return of the function.
-    pub fn call_with(&mut self, function: u64, setup: impl FnOnce(&mut Cpu)) -> Result<Cpu, Exit> {
+    /// Calls a guest function whose arguments `setup` gives. Returns the registers at the return of the function.
+    pub fn call_with(&mut self, function: u64, setup: impl FnOnce(&mut Writer<'_>)) -> Result<Cpu, Exit> {
+        let sp = self.abi().sp(&self.cpu) - self.abi().red_zone();
+        self.call_from(sp, function, setup)
+    }
+
+    /// The same with a stack that ends at `sp`.
+    fn call_from(
+        &mut self,
+        sp: u64,
+        function: u64,
+        setup: impl FnOnce(&mut Writer<'_>),
+    ) -> Result<Cpu, Exit> {
+        let abi = self.abi();
         let saved = self.cpu.clone();
-        // Functions without a frame may use the 128 bytes below the stack pointer.
-        self.cpu.sp = (self.cpu.sp - 128) & !15;
-        setup(&mut self.cpu);
-        self.cpu.x[30] = self.process.gate_address(gate::RETURN);
-        self.cpu.x[29] = 0;
-        self.cpu.pc = function;
+        abi.set_sp(&mut self.cpu, sp & !15);
+        let mut w = Writer::new(abi, &mut self.cpu);
+        setup(&mut w);
+        let back = self.process.gate_address(gate::RETURN);
+        if w.finish().and_then(|()| abi.start_call(&mut self.cpu, function, back)).is_err() {
+            *self.cpu = *saved;
+            let report = signal::report(self, &Info { signal: signal::SIGSEGV, ..Info::default() });
+            return Err(Exit::Signal { number: signal::SIGSEGV, report: report.into() });
+        }
         match self.run() {
             Exit::Gate(gate::RETURN) => {
                 let done = std::mem::replace(&mut *self.cpu, *saved);
@@ -208,12 +235,13 @@ impl Thread {
         let address = match self.process.find_symbol(library, name)? {
             Symbol::At(a) => a,
             Symbol::Indirect(resolver) => {
-                // The second argument has the size of itself and both words of the processor's abilities.
-                let place = (self.cpu.sp - 512) & !15;
-                user::write(place, [24, HWCAP, 0])?;
-                self.call_with(resolver, |c| {
-                    c.sp = place;
-                    (c.x[0], c.x[1]) = (HWCAP | 1 << 62, place);
+                // On arm64 the second argument has the size of itself and both words of the processor's abilities.
+                let place = (self.abi().sp(&self.cpu) - 512) & !15;
+                let able = hwcap(self.abi());
+                user::write(place, [24, able, 0])?;
+                self.call_from(place, resolver, |w| {
+                    w.integer(able | 1 << 62);
+                    w.integer(place);
                 })?
                 .x[0]
             }
@@ -225,7 +253,7 @@ impl Thread {
     /// Lets the C library make a thread whose registers and stack a thread of the host then uses.
     pub(crate) fn make_thread(&mut self, task: Arc<Task>) -> Result<Thread, NativeError> {
         let create = self.system_symbol("libc.so", "pthread_create")?;
-        let place = (self.cpu.sp - 512) & !15;
+        let place = (self.abi().sp(&self.cpu) - 512) & !15;
         let before = self.sigmask;
         self.adopt = Some(Adoption { task, made: None });
         let park = self.process.gate_address(gate::PARK);

@@ -46,9 +46,17 @@ public sealed record StartOptions
     [JsonPropertyName("proxy")]
     public string? Proxy { get; init; }
 
+    /// <summary>Folder of this computer that the app sees as `/sdcard/Computer`.</summary>
+    [JsonPropertyName("shared_folder")]
+    public string? SharedFolder { get; init; }
+
     /// <summary>Split APKs of the same app.</summary>
     [JsonPropertyName("splits")]
     public IReadOnlyList<string>? Splits { get; init; }
+
+    /// <summary>Show the bars of a phone: time and battery above, the buttons for back and home below.</summary>
+    [JsonPropertyName("system_bars")]
+    public bool? SystemBars { get; init; }
 
     /// <summary>Time zone such as `Europe/Berlin`.</summary>
     [JsonPropertyName("time_zone")]
@@ -215,6 +223,19 @@ public sealed partial class App
     /// <summary>Notifications that the app shows.</summary>
     public Task<IReadOnlyList<Notification>> NotificationsAsync(CancellationToken cancellation = default) =>
         ActAsync<IReadOnlyList<Notification>>("notifications", new Dictionary<string, object?> { }, cancellation);
+
+    /// <summary>Taps a notification, or a button of it. `notifications` lists them.</summary>
+    /// <param name="id">Number of the notification.</param>
+    /// <param name="action">Label of a button. Without it, the notification itself is tapped.</param>
+    /// <param name="tag">Its tag, when it has one.</param>
+    public Task TapNotificationAsync(int id, string? action = null, string? tag = null, CancellationToken cancellation = default) =>
+        ActAsync("tap_notification", new Dictionary<string, object?> { ["id"] = id, ["action"] = action, ["tag"] = tag }, cancellation);
+
+    /// <summary>Removes a notification, as a person does who swipes it away.</summary>
+    /// <param name="id">Number of the notification.</param>
+    /// <param name="tag">Its tag, when it has one.</param>
+    public Task DismissNotificationAsync(int id, string? tag = null, CancellationToken cancellation = default) =>
+        ActAsync("dismiss_notification", new Dictionary<string, object?> { ["id"] = id, ["tag"] = tag }, cancellation);
 
     /// <summary>Last lines of the app's log, oldest first.</summary>
     /// <param name="level">Least important level. One of verbose, debug, info, warn, error, fatal.</param>

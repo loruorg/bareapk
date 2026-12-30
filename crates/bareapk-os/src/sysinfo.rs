@@ -94,6 +94,12 @@ impl Os {
         host::memory_use()
     }
 
+    /// Bytes that only this process uses and that the system cannot read again from a file. Slower than
+    /// [`memory_use`](Self::memory_use).
+    pub fn private_memory(&self) -> u64 {
+        host::private_memory()
+    }
+
     /// The text of `/proc/cpuinfo` if nobody has replaced that file.
     pub(crate) fn cpuinfo(&self) -> String {
         let mut s = String::new();
@@ -206,6 +212,11 @@ mod host {
         }
     }
 
+    pub fn private_memory() -> u64 {
+        let s = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
+        kilobytes(&s, "Private_Dirty:") + kilobytes(&s, "Swap:")
+    }
+
     pub fn random(buf: &mut [u8]) {
         for part in buf.chunks_mut(256) {
             // SAFETY: the pointer and the length are those of `part`. Up to 256 bytes always arrive at once.
@@ -285,6 +296,14 @@ mod host {
         }
     }
 
+    pub fn private_memory() -> u64 {
+        // SAFETY: the structure is plain data, for which zeros are valid.
+        let mut usage: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
+        // SAFETY: `usage` has the form that the number of the version names.
+        unsafe { libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V0, (&raw mut usage).cast()) };
+        usage.ri_phys_footprint
+    }
+
     pub fn random(buf: &mut [u8]) {
         for part in buf.chunks_mut(256) {
             // SAFETY: the pointer and the length are those of `part`, which has the 256 bytes that are allowed at most.
@@ -334,6 +353,10 @@ mod host {
             resident: c.WorkingSetSize as u64,
             peak: c.PeakWorkingSetSize as u64,
         }
+    }
+
+    pub fn private_memory() -> u64 {
+        memory_use().virtual_size
     }
 
     pub fn random(buf: &mut [u8]) {

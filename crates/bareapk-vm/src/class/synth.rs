@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bareapk_dex::access;
 
-use super::{Class, Field, Method, link, mutf8_str};
+use super::{Class, Draft, Field, Implements, Method, link, mutf8_str};
 use crate::hash;
 use crate::object::{Ref, Value};
 use crate::registry::{Arg, NativeCode};
@@ -32,7 +32,7 @@ pub(crate) struct Attached {
 }
 
 fn attached(class: &Class) -> &Attached {
-    class.attached.get().expect("a class without a DEX file was made at run time")
+    class.attached().expect("a class without a DEX file was made at run time")
 }
 
 fn member(m: &Method) -> &Member {
@@ -99,6 +99,13 @@ impl<'a> Invocation<'a> {
         self.method
     }
 
+    /// Runs the code that the superclass has for this method, with the same arguments, as `super.method(...)` does.
+    pub fn inherited(&self, env: &Env) -> Result<Value, Thrown> {
+        let words = [&[self.this.offset()], self.args].concat();
+        let raw = env.invoke_raw(env.keep_method(self.method), &words)?;
+        Ok(Value::from_raw(self.method.shorty[0], raw))
+    }
+
     /// Number of arguments without `this`.
     pub fn len(&self) -> usize {
         self.method.shorty.len() - 1
@@ -158,7 +165,7 @@ fn shorty_of(params: &[&'static [u8]], ret: &[u8]) -> Vec<u8> {
 /// Finishes a class whose members are `members` with the code in `codes`. The first `direct` ones are constructors.
 pub(crate) fn finish(
     env: &Env,
-    mut class: Class,
+    mut class: Draft,
     members: Vec<Member>,
     codes: Vec<NativeCode>,
     direct: u32,
@@ -185,7 +192,7 @@ pub(crate) fn finish(
         methods.push(method);
     }
     class.direct_count = direct;
-    let _ = class.attached.set(Attached { members, fields, throws: std::sync::OnceLock::new() });
+    class.attached = Some(Attached { members, fields, throws: std::sync::OnceLock::new() });
     link::finish(env, class, methods)
 }
 
@@ -205,6 +212,17 @@ impl Env {
     /// Each abstract method of the interfaces that the superclass does not have goes to `dispatch`. The class has one
     /// constructor without parameters. It belongs to the boot class loader.
     pub fn make_class(&self, spec: &ClassSpec<'_>, dispatch: Arc<dyn Dispatch>) -> Result<&Class, Thrown> {
+        self.make_subclass(spec, &[], dispatch)
+    }
+
+    /// Like [`Env::make_class`], and the methods `overrides` of the superclass go to `dispatch` too, for example
+    /// `("onCreate", "(Landroid/os/Bundle;)V")`. They can be abstract. [`Invocation::inherited`] runs what they replace.
+    pub fn make_subclass(
+        &self,
+        spec: &ClassSpec<'_>,
+        overrides: &[(&str, &str)],
+        dispatch: Arc<dyn Dispatch>,
+    ) -> Result<&Class, Thrown> {
         let superclass = self.find_class_static(spec.superclass)?;
         let interfaces: Vec<&'static Class> =
             spec.interfaces.iter().map(|i| self.find_class_static(i)).collect::<Result<_, _>>()?;
@@ -213,6 +231,20 @@ impl Env {
         if loader.known(&descriptor).is_some() {
             return Err(self.throw("java/lang/LinkageError", &format!("{} exists already", spec.name)));
         }
+        let mut wanted = Vec::new();
+        for (name, types) in overrides {
+            let found = superclass.find_method(name, types);
+            let found = found.filter(|m| !m.is_static() && m.access & (access::FINAL | access::PRIVATE) == 0);
+            wanted.push(found.ok_or_else(|| {
+                let text = format!("{} has no method {name}{types} to replace", superclass.name());
+                self.throw("java/lang/NoSuchMethodError", &text)
+            })?);
+        }
+        for m in abstract_methods(superclass, &interfaces) {
+            if !wanted.iter().any(|w: &&Method| w.same_signature(m)) {
+                wanted.push(m);
+            }
+        }
         let class = link::made_class(self, loader, &descriptor, superclass, &interfaces)?;
         let Some(init) = superclass.find_own_method("<init>", "()V") else {
             let text = format!("{} has no constructor without parameters", superclass.name());
@@ -220,7 +252,7 @@ impl Env {
         };
         let mut members = vec![Member { name: b"<init>", params: vec![], ret: b"V", origin: None }];
         let mut codes = vec![NativeCode::raw(move |env, _, args| env.invoke_raw(init, args))];
-        for m in abstract_methods(superclass, &interfaces) {
+        for m in wanted {
             members.push(Member::of(m));
             let dispatch = dispatch.clone();
             codes.push(NativeCode::raw(move |env, _, args| {
@@ -241,8 +273,8 @@ impl Env {
 fn abstract_methods(superclass: &'static Class, interfaces: &[&'static Class]) -> Vec<&'static Method> {
     let mut found: Vec<&'static Method> = Vec::new();
     let all =
-        interfaces.iter().flat_map(|i| i.implements.iter().map(|x| x.interface).chain(std::iter::once(*i)));
-    for m in all.flat_map(|i| &i.methods[i.direct_count as usize..]) {
+        interfaces.iter().flat_map(|i| i.rows().iter().map(Implements::interface).chain(std::iter::once(*i)));
+    for m in all.flat_map(Class::virtual_methods) {
         let inherited = superclass
             .slots_with(m.hash)
             .map(|s| superclass.vtable_method(s))

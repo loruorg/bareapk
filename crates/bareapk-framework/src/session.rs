@@ -2,12 +2,13 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, SessionOptions};
 use bareapk_native::Jni;
+use bareapk_os::Os;
 use bareapk_vm::{Env, Vm};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 use crate::app::InstalledApp;
 use crate::device::Device;
@@ -17,6 +18,7 @@ pub(crate) struct Session {
     pub host: Arc<dyn EngineHost>,
     pub app: InstalledApp,
     pub device: Device,
+    pub os: Arc<Os>,
     pub log: Log,
     pub start: Instant,
     ended: OnceLock<ExitReason>,
@@ -33,18 +35,25 @@ impl Session {
         host: Arc<dyn EngineHost>,
         app: InstalledApp,
         device: Device,
+        os: Arc<Os>,
     ) -> Arc<Self> {
-        let log = Log { host: host.clone(), lines: Mutex::default() };
+        let log = Log { host: host.clone(), lines: Mutex::default(), more: Condvar::new() };
         Arc::new(Self {
             options,
             host,
             app,
             device,
+            os,
             log,
             start: Instant::now(),
             ended: OnceLock::new(),
             jni: OnceLock::new(),
         })
+    }
+
+    /// Writes an error of Rust code into the log of the app.
+    pub fn log_error(&self, tag: &str, text: &str) {
+        self.log.write(0, LogLevel::Error, tag.to_owned(), text.to_owned());
     }
 
     pub fn attach(self: &Arc<Self>, vm: &Vm) {
@@ -105,7 +114,15 @@ pub(crate) fn log_level(priority: i32) -> LogLevel {
 /// The last lines of the log. Each new one also goes to the host.
 pub(crate) struct Log {
     host: Arc<dyn EngineHost>,
-    lines: Mutex<VecDeque<LogLine>>,
+    lines: Mutex<Lines>,
+    more: Condvar,
+}
+
+#[derive(Default)]
+struct Lines {
+    kept: VecDeque<LogLine>,
+    /// How many there were in all.
+    count: u64,
 }
 
 const MOST_LINES: usize = 20_000;
@@ -116,19 +133,38 @@ impl Log {
         let line = LogLine { time_ms, level, tag, message, thread };
         {
             let mut lines = self.lines.lock();
-            if lines.len() == MOST_LINES {
-                lines.pop_front();
+            if lines.kept.len() == MOST_LINES {
+                lines.kept.pop_front();
             }
-            lines.push_back(line.clone());
+            lines.kept.push_back(line.clone());
+            lines.count += 1;
         }
+        self.more.notify_all();
         self.host.event(Event::Log(line));
     }
 
     /// The newest lines that are important enough, oldest first.
     pub fn last(&self, level: LogLevel, limit: usize) -> Vec<LogLine> {
         let lines = self.lines.lock();
-        let mut out: Vec<_> = lines.iter().rev().filter(|l| l.level >= level).take(limit).cloned().collect();
+        let mut out: Vec<_> =
+            lines.kept.iter().rev().filter(|l| l.level >= level).take(limit).cloned().collect();
         out.reverse();
         out
+    }
+
+    /// The lines after the one with a number, with their numbers. When there is none it waits for one, at most for `wait`.
+    pub fn since(&self, number: u64, wait: Duration) -> Vec<(u64, LogLine)> {
+        let mut lines = self.lines.lock();
+        if lines.count <= number && !wait.is_zero() {
+            self.more.wait_for(&mut lines, wait);
+        }
+        let first = lines.count - lines.kept.len() as u64;
+        let skip = number.saturating_sub(first) as usize;
+        let numbered = (first + 1..).zip(&lines.kept).skip(skip);
+        numbered.map(|(number, line)| (number, line.clone())).collect()
+    }
+
+    pub fn clear(&self) {
+        self.lines.lock().kept.clear();
     }
 }

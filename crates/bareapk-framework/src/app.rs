@@ -39,6 +39,7 @@ pub(crate) struct InstalledApp {
     pub libraries: Vec<Library>,
     /// Permissions that the app has now.
     pub granted: RwLock<BTreeSet<String>>,
+    decisions: RwLock<Decisions>,
     /// Components that the app has switched on or off, as `PackageManager.COMPONENT_ENABLED_STATE_*`.
     switches: RwLock<BTreeMap<String, i32>>,
     /// Milliseconds since 1970.
@@ -49,6 +50,38 @@ pub(crate) struct InstalledApp {
 const ENABLED: i32 = 1;
 /// File in the profile with the components that the app has switched.
 const SWITCHES: &str = "components.json";
+
+/// File in the profile with the permissions that a person decided about.
+const DECISIONS: &str = "permissions.json";
+/// After this many refusals the app gets no more dialogs.
+const MOST_REFUSALS: u32 = 2;
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+struct Decision {
+    granted: bool,
+    refusals: u32,
+}
+
+/// What a person decided about permissions. It stays so when the app starts the next time.
+struct Decisions {
+    file: PathBuf,
+    answers: BTreeMap<String, Decision>,
+}
+
+impl Decisions {
+    fn read(profile: &Path) -> Self {
+        let file = profile.join(DECISIONS);
+        let text = std::fs::read(&file).unwrap_or_default();
+        Self { answers: serde_json::from_slice(&text).unwrap_or_default(), file }
+    }
+
+    fn save(&self) {
+        // A profile that cannot be written loses this only at its next start.
+        if let Ok(text) = serde_json::to_vec(&self.answers) {
+            let _ = std::fs::write(&self.file, text);
+        }
+    }
+}
 
 fn read_switches(profile: &Path) -> BTreeMap<String, i32> {
     let text = std::fs::read(profile.join(SWITCHES)).unwrap_or_default();
@@ -83,7 +116,11 @@ impl InstalledApp {
         grant_all: bool,
     ) -> Result<Self, Failure> {
         let bundle = Bundle::open(files).map_err(refused)?;
-        let abis: Vec<&str> = image.abis.iter().map(String::as_str).collect();
+        let mut abis: Vec<&str> = image.abis.iter().map(String::as_str).collect();
+        // The libraries for old 32-bit Arm processors run on newer ones.
+        if abis.contains(&"armeabi-v7a") {
+            abis.push("armeabi");
+        }
         // All languages are installed, so the language can change while the app runs.
         let device =
             BundleDevice { abis: &abis, density: config.density, languages: &[], sdk: image.api as i32 };
@@ -135,7 +172,15 @@ impl InstalledApp {
         };
         let libraries = libraries(&manifest, image)?;
         let granted = manifest.permissions.iter().map(|p| p.name.clone());
-        let granted = granted.filter(|name| grant_all || !is_dangerous(name)).collect();
+        let mut granted: BTreeSet<String> = granted.filter(|name| grant_all || !is_dangerous(name)).collect();
+        let decisions = Decisions::read(profile);
+        for (name, decision) in &decisions.answers {
+            if decision.granted {
+                granted.insert(name.clone());
+            } else {
+                granted.remove(name);
+            }
+        }
         let installed_at = std::fs::metadata(&files[0]).and_then(|m| m.modified()).ok();
         let installed_at = installed_at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
         Ok(Self {
@@ -148,6 +193,7 @@ impl InstalledApp {
             signature,
             libraries,
             granted: RwLock::new(granted),
+            decisions: RwLock::new(decisions),
             switches: RwLock::new(read_switches(profile)),
             installed_at: installed_at.map_or(0, |t| t.as_millis() as i64),
         })
@@ -181,6 +227,11 @@ impl InstalledApp {
         list.iter().find(|c| c.name == name)
     }
 
+    /// A class name of the manifest or of a request, which can begin with a dot for the package.
+    pub fn full_name(&self, name: &str) -> String {
+        if name.starts_with('.') { format!("{}{name}", self.package()) } else { name.to_owned() }
+    }
+
     /// The state that the app gave a component, or 0 for the one of the manifest.
     pub fn switch(&self, class: &str) -> i32 {
         self.switches.read().get(class).copied().unwrap_or(0)
@@ -212,12 +263,39 @@ impl InstalledApp {
     }
 
     pub fn set_permission(&self, name: String, granted: bool) {
-        let mut all = self.granted.write();
-        if granted {
-            all.insert(name);
-        } else {
-            all.remove(&name);
+        {
+            let mut all = self.granted.write();
+            if granted {
+                all.insert(name.clone());
+            } else {
+                all.remove(&name);
+            }
         }
+        let mut decisions = self.decisions.write();
+        // A person who switches it may be asked again.
+        decisions.answers.insert(name, Decision { granted, refusals: 0 });
+        decisions.save();
+    }
+
+    /// Keeps what a person answered when the app asked.
+    pub fn decide(&self, name: &str, granted: bool) {
+        let refusals = self.decisions.read().answers.get(name).map_or(0, |d| d.refusals);
+        self.set_permission(name.to_owned(), granted);
+        if !granted {
+            let mut decisions = self.decisions.write();
+            decisions.answers.insert(name.to_owned(), Decision { granted, refusals: refusals + 1 });
+            decisions.save();
+        }
+    }
+
+    /// If a person said no so often that the app cannot ask any more.
+    pub fn is_refused(&self, name: &str) -> bool {
+        self.decisions.read().answers.get(name).is_some_and(|d| d.refusals >= MOST_REFUSALS)
+    }
+
+    /// If the app should explain why it needs a permission: after the first refusal.
+    pub fn may_explain(&self, name: &str) -> bool {
+        self.decisions.read().answers.get(name).is_some_and(|d| (1..MOST_REFUSALS).contains(&d.refusals))
     }
 }
 

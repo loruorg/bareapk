@@ -1,44 +1,14 @@
-//! Content providers of the system. The first one is `settings`.
+//! The provider `settings`, which has three tables of names and values.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Service, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::INTERFACE;
 use crate::java;
 use crate::session::Session;
-
-const INTERFACE: &str = "android/content/IContentProvider";
-
-/// `ContentProviderHolder` for an authority, or null when no provider has it.
-pub(crate) fn holder(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Ref, Thrown> {
-    let providers = &session.app.manifest.providers;
-    let (info, provider) =
-        if let Some(own) = providers.iter().find(|p| p.authorities.iter().any(|a| a == authority)) {
-            // The app makes its own provider when it gets no object here.
-            (super::package::info::component(env, session, own, 0)?, Ref::NULL)
-        } else if authority == "settings" {
-            let info = env.new_object("android/content/pm/ProviderInfo", "()V", ())?;
-            java::set_text(env, info, "authority", Some(authority))?;
-            java::set_text(env, info, "name", Some("com.android.providers.settings.SettingsProvider"))?;
-            java::set_text(env, info, "packageName", Some("com.android.providers.settings"))?;
-            env.set_field(info, "exported", true)?;
-            let app = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
-            java::set_text(env, app, "packageName", Some("com.android.providers.settings"))?;
-            env.set_field(app, "uid", 1000)?;
-            env.set_field(info, "applicationInfo", app)?;
-            (info, settings(env, session)?)
-        } else {
-            env.vm().note_missing(&format!("content provider {authority}"));
-            return Ok(Ref::NULL);
-        };
-    let text = "(Landroid/content/pm/ProviderInfo;)V";
-    let holder = env.new_object("android/app/ContentProviderHolder", text, (info,))?;
-    env.set_field(holder, "provider", provider)?;
-    env.set_field(holder, "noReleaseNeeded", true)?;
-    Ok(holder)
-}
 
 type Table = BTreeMap<String, String>;
 
@@ -46,9 +16,6 @@ type Table = BTreeMap<String, String>;
 pub(crate) struct Settings {
     tables: [Mutex<Table>; 3],
 }
-
-#[derive(Default)]
-struct Slot(Mutex<Option<Arc<Global>>>);
 
 const NAMES: [&str; 3] = ["system", "secure", "global"];
 
@@ -98,6 +65,20 @@ impl Settings {
                 ]),
             ],
         }
+    }
+
+    /// The values of a table: `system`, `secure` or `global`.
+    pub fn all(&self, table: &str) -> Vec<(String, String)> {
+        let table = NAMES.iter().position(|n| *n == table).map(|n| &self.tables[n]);
+        table.map(|t| t.lock().iter().map(|(n, v)| (n.clone(), v.clone())).collect()).unwrap_or_default()
+    }
+
+    pub fn set(&self, table: &str, name: &str, value: Option<&str>) {
+        let Some(table) = NAMES.iter().position(|n| *n == table).map(|n| &self.tables[n]) else { return };
+        match value {
+            Some(value) => table.lock().insert(name.to_owned(), value.to_owned()),
+            None => table.lock().remove(name),
+        };
     }
 
     /// `GET_secure`, `PUT_system`, `DELETE_global`, `LIST_global` and others.
@@ -174,17 +155,23 @@ fn android_id(session: &Session) -> String {
     format!("{:016x}", hash(0xcbf2_9ce4_8422_2325))
 }
 
-fn settings(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
-    let slot = env.vm().extension::<Slot>();
-    let known = slot.0.lock().clone();
-    if let Some(known) = known {
-        return Ok(known.get(env));
-    }
+/// The place of the settings in the extensions of a runtime.
+#[derive(Default)]
+struct Slot(std::sync::OnceLock<Arc<Settings>>);
+
+/// The settings of a session.
+pub(crate) fn of(vm: &Arc<Vm>) -> Option<Arc<Settings>> {
+    let session = crate::session::of(vm)?;
+    Some(vm.extension::<Slot>().0.get_or_init(|| Arc::new(Settings::new(&session))).clone())
+}
+
+pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let class = "com/bareapk/service/settings_provider";
-    let service = Service::new(class, "android/os/Binder", &[INTERFACE], Settings::new(session))
-        .method("call", Settings::call)
-        .build(env)?;
-    let service = super::publish(env, service, INTERFACE)?;
-    *slot.0.lock() = Some(Arc::new(env.global(service)));
-    Ok(service)
+    let settings = of(env.vm()).unwrap_or_else(|| Arc::new(Settings::new(session)));
+    let call = |s: &Arc<Settings>, env: &Env, source: Ref, authority: Ref, method, name, extras: Ref| {
+        s.call(env, source, authority, method, name, extras)
+    };
+    let service =
+        Service::new(class, "android/os/Binder", &[INTERFACE], settings).method("call", call).build(env)?;
+    crate::services::publish(env, service, INTERFACE)
 }

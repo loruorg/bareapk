@@ -3,25 +3,35 @@
 //! [`TABLE`] has every name that a device knows. A service without code of its own answers with zero, false, null or
 //! nothing, and each call is counted as missing.
 
+pub(crate) mod accessibility;
+mod accounts;
 pub(crate) mod activity;
-mod alarm;
+pub(crate) mod alarm;
 mod assist;
 pub(crate) mod audio;
+pub(crate) mod bound;
 pub(crate) mod clipboard;
-mod content;
+pub(crate) mod content;
 pub(crate) mod display;
+mod fixed;
+mod grants;
 mod input;
 mod jobs;
+pub(crate) mod locale;
+mod media_session;
 mod names;
-mod network;
+pub(crate) mod network;
 pub(crate) mod notification;
 pub(crate) mod package;
 mod policy;
 mod power;
 pub(crate) mod provider;
 mod storage;
+pub(crate) mod tiles;
 mod toast;
 mod user;
+pub(crate) mod widgets;
+mod wifi;
 pub(crate) mod window;
 
 use std::collections::HashMap;
@@ -86,38 +96,9 @@ fn make(env: &Env, entry: &Entry) -> Result<Ref, Thrown> {
     let context = Context { session: &session, class: &class, interface: entry.interface };
     let made = match entry.make {
         Some(make) => make(env, &context)?,
-        None => quiet(entry.name, context.service(())).build(env)?,
+        None => fixed::fill(entry.name, context.service(())).build(env)?,
     };
     publish(env, made, entry.interface)
-}
-
-/// Reports to services that have nothing to do with them on this device. All other calls of a service without Rust code are
-/// counted as missing.
-fn quiet(name: &str, service: Service<()>) -> Service<()> {
-    fn no(_: &(), _: &Env) {}
-    match name {
-        "voiceinteraction" => service.method("notifyActivityEventChanged", no),
-        "network_management" => service.method("setUidCleartextNetworkPolicy", no),
-        "content_capture" => service.method("registerContentCaptureOptionsCallback", no),
-        "game" => service
-            .method("isAngleEnabled", |_: &(), _: &Env| false)
-            .method("notifyGraphicsEnvironmentSetup", no),
-        "textservices" => service
-            .method("getCurrentSpellCheckerSubtype", |_: &(), _: &Env| Ref::NULL)
-            .method("isSpellCheckerEnabled", |_: &(), _: &Env| false),
-        // `SubscriptionManager.INVALID_SUBSCRIPTION_ID`: there is no SIM card.
-        "isub" => service
-            .method("getDefaultSubId", |_: &(), _: &Env| -1)
-            .method("getDefaultDataSubId", |_: &(), _: &Env| -1)
-            .method("getDefaultVoiceSubId", |_: &(), _: &Env| -1)
-            .method("getDefaultSmsSubId", |_: &(), _: &Env| -1)
-            .method("getPhoneId", |_: &(), _: &Env| -1),
-        "deviceidle" => service.method("isPowerSaveWhitelistApp", |_: &(), _: &Env| false),
-        // This device cannot vibrate.
-        "vibrator_manager" => service.method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0)),
-        "appwidget" => service.method("getAppWidgetIds", |_: &(), env: &Env| env.new_array::<i32>(0)),
-        _ => service,
-    }
 }
 
 /// The names of all services.
@@ -131,6 +112,9 @@ pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     let running = env.vm().extension::<Running>();
     if let Some(known) = running.objects.lock().get(name).cloned() {
         return Ok(known.get(env));
+    }
+    if fixed::ABSENT.contains(&name) {
+        return Ok(Ref::NULL);
     }
     let Some(entry) = TABLE.iter().find(|e| e.name == name) else {
         env.vm().note_missing(&format!("service {name}"));

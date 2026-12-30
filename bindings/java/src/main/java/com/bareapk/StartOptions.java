@@ -62,9 +62,21 @@ public final class StartOptions {
         return this;
     }
 
+    /** Folder of this computer that the app sees as `/sdcard/Computer`. */
+    public StartOptions sharedFolder(String sharedFolder) {
+        values.put("shared_folder", sharedFolder);
+        return this;
+    }
+
     /** Split APKs of the same app. */
     public StartOptions splits(List<String> splits) {
         values.put("splits", splits);
+        return this;
+    }
+
+    /** Show the bars of a phone: time and battery above, the buttons for back and home below. */
+    public StartOptions systemBars(boolean systemBars) {
+        values.put("system_bars", systemBars);
         return this;
     }
 

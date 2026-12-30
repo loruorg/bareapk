@@ -4,6 +4,7 @@
 //! one, and a transaction changes several at a time.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown};
@@ -50,6 +51,8 @@ pub(crate) struct Target {
     pub layer: Arc<Layer>,
     session: Arc<Session>,
     screen: Arc<Screen>,
+    /// How often `nativeRelease` is called for it: once for its `Surface`, and once for each `lockCanvas`.
+    holders: Arc<AtomicU32>,
 }
 
 /// The Rust side of a `BLASTBufferQueue`.
@@ -117,10 +120,55 @@ impl Target {
         }
     }
 
+    /// One more call of `nativeRelease` will come.
+    pub fn hold(&self) {
+        self.holders.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Shows a picture of any size on the whole surface.
+    pub fn present_scaled(&self, picture: Picture) {
+        let (width, height) = self.size();
+        let picture = if (picture.width as i32, picture.height as i32) == (width, height) {
+            picture
+        } else {
+            scale(&picture, width.max(1) as u32, height.max(1) as u32)
+        };
+        self.present(Arc::new(picture));
+    }
+
     pub fn size(&self) -> (i32, i32) {
         let state = self.layer.state.lock();
         (state.width, state.height)
     }
+}
+
+/// Mixes the four nearest pixels.
+pub(crate) fn scale(from: &Picture, width: u32, height: u32) -> Picture {
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    // Positions with 16 bits behind the point, from the middle of each pixel.
+    let places = |to: u32, from: u32| -> Vec<(usize, usize, u32)> {
+        let step = (u64::from(from) << 16) / u64::from(to);
+        let place = |i: u32| {
+            let at = (u64::from(i) * step + step / 2).saturating_sub(1 << 15);
+            let first = (at >> 16) as u32;
+            (first as usize, (first + 1).min(from - 1) as usize, (at >> 8 & 0xff) as u32)
+        };
+        (0..to).map(place).collect()
+    };
+    let (columns, stride) = (places(width, from.width), from.width as usize * 4);
+    for (top, bottom, down) in places(height, from.height) {
+        let (top, bottom) =
+            (&from.pixels[top * stride..][..stride], &from.pixels[bottom * stride..][..stride]);
+        for &(left, right, along) in &columns {
+            for c in 0..4 {
+                let mix = |row: &[u8]| {
+                    u32::from(row[left * 4 + c]) * (256 - along) + u32::from(row[right * 4 + c]) * along
+                };
+                pixels.push(((mix(top) * (256 - down) + mix(bottom) * down) >> 16) as u8);
+            }
+        }
+    }
+    Picture { width, height, pixels }
 }
 
 /// The target behind a `Surface` object.
@@ -137,7 +185,11 @@ pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> R
 }
 
 pub(crate) fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
-    Peer::new(env, Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()) })
+    let holders = Arc::new(AtomicU32::new(1));
+    Peer::new(
+        env,
+        Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()), holders },
+    )
 }
 
 fn create(env: &Env, words: &[u32]) -> u64 {
@@ -338,7 +390,11 @@ pub(super) fn register(reg: &mut Registry) {
             let same = Peer::<Target>::from_raw(env, old).is_some_and(|t| Arc::ptr_eq(&t.layer, &layer));
             if same { old } else { new_target(env, &layer).raw() }
         })
-        .method("nativeRelease", "(J)V", |_: &Env, target: S| target.free())
+        .method("nativeRelease", "(J)V", |_: &Env, target: S| {
+            if target.holders.fetch_sub(1, Ordering::AcqRel) == 1 {
+                target.free();
+            }
+        })
         // The object lives until `nativeRelease`, which follows at once.
         .method("nativeDestroy", "(J)V", |_: &Env, _: S| {})
         .method("nativeIsValid", "(J)Z", |_: &Env, _: S| true)
@@ -423,4 +479,19 @@ fn register_queue(reg: &mut Registry) {
             ),
         ],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_are_scaled() {
+        let from = Picture { width: 2, height: 1, pixels: vec![0, 0, 0, 255, 200, 100, 40, 255] };
+        let to = scale(&from, 4, 2);
+        assert_eq!((to.width, to.height, to.pixels.len()), (4, 2, 32));
+        let at = |i: usize| <[u8; 4]>::try_from(&to.pixels[i * 4..][..4]).unwrap();
+        assert_eq!((at(0), at(3), at(4)), ([0, 0, 0, 255], [200, 100, 40, 255], at(0)));
+        assert!(at(1)[0] > 30 && at(1)[0] < at(2)[0] && at(2)[0] < 170, "{:?} {:?}", at(1), at(2));
+    }
 }

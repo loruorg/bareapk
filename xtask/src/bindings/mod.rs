@@ -28,10 +28,13 @@ const FILES: &[(&str, Generator)] = &[
 
 pub fn run(arguments: &[String]) -> Result<(), String> {
     let check = arguments.iter().any(|argument| argument == "--check");
-    let output = Command::new(env!("CARGO"))
-        .args(["run", "--quiet", "--package", "bareapk", "--bin", "bareapk", "--", "actions"])
-        .output()
-        .map_err(|error| format!("cannot run cargo: {error}"))?;
+    let program = arguments.iter().skip_while(|argument| *argument != "--program").nth(1);
+    let mut command = Command::new(program.map_or(env!("CARGO"), String::as_str));
+    if program.is_none() {
+        command.args(["run", "--quiet", "--package", "bareapk", "--bin", "bareapk", "--"]);
+    }
+    let output =
+        command.arg("actions").output().map_err(|error| format!("cannot run {command:?}: {error}"))?;
     if !output.status.success() {
         return Err(format!("`bareapk actions` failed:\n{}", String::from_utf8_lossy(&output.stderr)));
     }

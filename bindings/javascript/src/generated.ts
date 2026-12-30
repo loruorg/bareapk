@@ -21,8 +21,12 @@ export interface StartOptions {
   profile?: string;
   /** Proxy for all connections: `http://host:port` or `socks5://user:password@host:port`. */
   proxy?: string;
+  /** Folder of this computer that the app sees as `/sdcard/Computer`. */
+  sharedFolder?: string;
   /** Split APKs of the same app. */
   splits?: readonly string[];
+  /** Show the bars of a phone: time and battery above, the buttons for back and home below. */
+  systemBars?: boolean;
   /** Time zone such as `Europe/Berlin`. */
   timeZone?: string;
   /** Width of the screen in pixels. */
@@ -225,6 +229,24 @@ export abstract class Actions {
   /** Notifications that the app shows. */
   notifications(): Promise<Notification[]> {
     return this.act("notifications", {});
+  }
+
+  /** Taps a notification, or a button of it. `notifications` lists them. */
+  tapNotification(id: number, options: {
+    /** Label of a button. Without it, the notification itself is tapped. */
+    action?: string;
+    /** Its tag, when it has one. */
+    tag?: string;
+  } = {}): Promise<void> {
+    return this.act("tap_notification", { id, ...options });
+  }
+
+  /** Removes a notification, as a person does who swipes it away. */
+  dismissNotification(id: number, options: {
+    /** Its tag, when it has one. */
+    tag?: string;
+  } = {}): Promise<void> {
+    return this.act("dismiss_notification", { id, ...options });
   }
 
   /** Last lines of the app's log, oldest first. */

@@ -37,6 +37,9 @@ enum Command {
         /// Android API level.
         #[arg(long, default_value_t = platform::DEFAULT_API)]
         api: u32,
+        /// Add the libraries for another processor type to the installed platform: x86_64 or armeabi-v7a.
+        #[arg(long, value_name = "TYPE", conflicts_with = "package")]
+        abi: Option<bareapk_image::Abi>,
         /// Use a package that you downloaded yourself.
         #[arg(long, value_name = "ZIP")]
         package: Vec<PathBuf>,
@@ -91,6 +94,9 @@ struct Run {
     /// Density of the screen in dots per inch.
     #[arg(long, default_value_t = 420)]
     density: u32,
+    /// Show the bars of a phone: time, battery, back and home.
+    #[arg(long)]
+    system_bars: bool,
     /// Hold the device sideways.
     #[arg(long)]
     landscape: bool,
@@ -156,8 +162,8 @@ pub fn run() -> Result<ExitCode> {
         runtime = runtime.with_program(program);
     }
     match cli.command {
-        Command::Setup { api, package, accept_license } => {
-            setup::run(&runtime, api, &package, accept_license)
+        Command::Setup { api, abi, package, accept_license } => {
+            setup::run(&runtime, api, abi, &package, accept_license)
         }
         Command::Info { apk, json } => info(&apk, json),
         Command::Run(run) => open(&runtime, *run),
@@ -182,6 +188,7 @@ pub fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Session => {
+            bareapk_mem::prepare_process();
             bareapk::session::serve(std::io::stdin(), std::io::stdout(), bareapk_framework::start)?;
             Ok(ExitCode::SUCCESS)
         }
@@ -210,6 +217,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         .app(run.apk)
         .profile(run.profile)
         .screen(run.size.0, run.size.1, run.density)
+        .system_bars(run.system_bars)
         .orientation(if run.landscape { Orientation::Landscape } else { Orientation::Portrait })
         .theme(if run.dark { Theme::Dark } else { Theme::Light })
         .network(match (run.offline, run.proxy) {

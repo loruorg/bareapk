@@ -51,6 +51,7 @@ type Info struct {
 // Stats is what an app uses.
 type Stats struct {
 	MemoryBytes   uint64 `json:"memory_bytes"`
+	ResidentBytes uint64 `json:"resident_bytes"`
 	JavaHeapBytes uint64 `json:"java_heap_bytes"`
 	CPUMillis     uint64 `json:"cpu_ms"`
 	UptimeMillis  uint64 `json:"uptime_ms"`
@@ -66,6 +67,10 @@ type Notification struct {
 	Channel string `json:"channel"`
 	Title   string `json:"title"`
 	Text    string `json:"text"`
+	// Actions are the labels of its buttons.
+	Actions []string `json:"actions"`
+	// Ongoing says that it stays until the app removes it.
+	Ongoing bool `json:"ongoing"`
 }
 
 // LogLine is a line of the log.

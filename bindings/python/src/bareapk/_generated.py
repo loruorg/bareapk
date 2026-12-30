@@ -201,6 +201,23 @@ class Actions:
         """Notifications that the app shows."""
         return [Notification._read(item) for item in self._act("notifications", {})]
 
+    def tap_notification(self, id: int, *, action: Optional[str] = None, tag: Optional[str] = None) -> None:
+        """Taps a notification, or a button of it. `notifications` lists them.
+
+        ``id``: Number of the notification.
+        ``action``: Label of a button. Without it, the notification itself is tapped.
+        ``tag``: Its tag, when it has one.
+        """
+        self._act("tap_notification", {"id": id, "action": action, "tag": tag})
+
+    def dismiss_notification(self, id: int, *, tag: Optional[str] = None) -> None:
+        """Removes a notification, as a person does who swipes it away.
+
+        ``id``: Number of the notification.
+        ``tag``: Its tag, when it has one.
+        """
+        self._act("dismiss_notification", {"id": id, "tag": tag})
+
     def logs(self, *, level: Optional[Literal["verbose", "debug", "info", "warn", "error", "fatal"]] = None, limit: Optional[int] = None) -> List[LogLine]:
         """Last lines of the app's log, oldest first.
 
@@ -224,7 +241,7 @@ class Actions:
         self._act("resume", {})
 
 
-def start_options(apk: str, *, activity: Optional[str] = None, dark: Optional[bool] = None, density: Optional[int] = None, height: Optional[int] = None, locale: Optional[str] = None, offline: Optional[bool] = None, profile: Optional[str] = None, proxy: Optional[str] = None, splits: Optional[Sequence[str]] = None, time_zone: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
+def start_options(apk: str, *, activity: Optional[str] = None, dark: Optional[bool] = None, density: Optional[int] = None, height: Optional[int] = None, locale: Optional[str] = None, offline: Optional[bool] = None, profile: Optional[str] = None, proxy: Optional[str] = None, shared_folder: Optional[str] = None, splits: Optional[Sequence[str]] = None, system_bars: Optional[bool] = None, time_zone: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
     """Options that start an app, without those that are None.
 
     ``apk``: Path of an APK, or of an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
@@ -236,10 +253,12 @@ def start_options(apk: str, *, activity: Optional[str] = None, dark: Optional[bo
     ``offline``: Start without a network.
     ``profile``: Name of the profile. Each profile has its own data.
     ``proxy``: Proxy for all connections: `http://host:port` or `socks5://user:password@host:port`.
+    ``shared_folder``: Folder of this computer that the app sees as `/sdcard/Computer`.
     ``splits``: Split APKs of the same app.
+    ``system_bars``: Show the bars of a phone: time and battery above, the buttons for back and home below.
     ``time_zone``: Time zone such as `Europe/Berlin`.
     ``width``: Width of the screen in pixels.
     ``window``: Show a window. Without it the app is headless.
     """
-    options = {"apk": apk, "activity": activity, "dark": dark, "density": density, "height": height, "locale": locale, "offline": offline, "profile": profile, "proxy": proxy, "splits": splits, "time_zone": time_zone, "width": width, "window": window}
+    options = {"apk": apk, "activity": activity, "dark": dark, "density": density, "height": height, "locale": locale, "offline": offline, "profile": profile, "proxy": proxy, "shared_folder": shared_folder, "splits": splits, "system_bars": system_bars, "time_zone": time_zone, "width": width, "window": window}
     return {name: value for name, value in options.items() if value is not None}

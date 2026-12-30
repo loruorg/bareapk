@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import Any, List, Mapping, Optional, Type, TypeVar
+from typing import Any, List, Mapping, Optional, Sequence, Type, TypeVar
 
 T = TypeVar("T", bound="_Record")
 
@@ -79,6 +79,7 @@ class Stats(_Record):
     """What an app uses."""
 
     memory_bytes: int
+    resident_bytes: int
     java_heap_bytes: int
     cpu_ms: int
     uptime_ms: int
@@ -96,6 +97,10 @@ class Notification(_Record):
     text: str
     tag: Optional[str] = None
     channel: Optional[str] = None
+    actions: Sequence[str] = ()
+    """Labels of its buttons."""
+    ongoing: bool = False
+    """It stays until the app removes it."""
 
 
 @dataclass(frozen=True)

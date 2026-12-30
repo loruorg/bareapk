@@ -2,11 +2,14 @@
 
 use std::sync::atomic::Ordering::*;
 
-use bareapk_dex::{Code, Dex, access};
+use bareapk_dex::{Code, Dex, Insn, access};
 
 use super::helper::call;
+use crate::Env;
 use crate::class::dexfile::DexFile;
+use crate::class::resolve::Call;
 use crate::class::{Class, Kind, Method, flag, mflag};
+use crate::object::Ref;
 
 /// A method with bytecode.
 #[derive(Clone, Copy)]
@@ -70,7 +73,7 @@ impl Source {
     /// None if the method has no bytecode that the runtime has checked.
     pub fn new(method: &'static Method) -> Option<Source> {
         let has_code = [Kind::Bytecode, Kind::Compiled].iter().any(|k| *k as u8 == method.kind());
-        Some(Source { method, file: method.class_static().dex.filter(|_| has_code)? })
+        Some(Source { method, file: method.class_static().file().filter(|_| has_code)? })
     }
 
     pub fn code(&self) -> Option<Code<'static>> {
@@ -106,7 +109,7 @@ impl Source {
         }
         match how {
             call::SUPER => self.super_target(m),
-            call::INTERFACE => (m.class().is_interface() || m.class().superclass.is_none()).then_some(m),
+            call::INTERFACE => (m.class().is_interface() || m.class().parent().is_none()).then_some(m),
             _ => Some(m),
         }
     }
@@ -116,7 +119,7 @@ impl Source {
             return Some(m);
         }
         let slot = m.vindex.load(Relaxed);
-        Some(self.method.class_static().superclass.filter(|s| slot < s.vtable_len)?.vtable_method(slot))
+        Some(self.method.class_static().parent().filter(|s| slot < s.vtable_len)?.vtable_method(slot))
     }
 
     /// The field of an index, if plain code may access it in this way.
@@ -139,10 +142,71 @@ impl Source {
     }
 }
 
+impl crate::Vm {
+    /// The methods that run bytecode, of all classes that are linked now.
+    pub fn linked_methods(&self) -> Vec<&'static Method> {
+        let classes = self.classes().clone();
+        let all = classes.into_iter().filter(|c| c.dex().is_some()).flat_map(|c| c.methods());
+        // Rust code takes the place of the bytecode of some.
+        all.filter(|m| m.code_off != 0 && !m.is_native() && m.native.load(Relaxed).is_null()).collect()
+    }
+}
+
+impl Env {
+    /// Looks up everything that the code of a method names, without running static initializers. The result has the methods
+    /// that it calls, as far as they are certain. What cannot be found stays unknown, and the code fails when it gets there.
+    pub fn resolve_all(&self, method: &'static Method) -> Vec<&'static Method> {
+        let mut called = Vec::new();
+        if method.kind() == Kind::Slow as u8 && !method.is_native() && self.prepare(method).is_err() {
+            self.exception.set(Ref::NULL);
+        }
+        let Some(source) = Source::new(method) else { return called };
+        let from = method.class_static();
+        let mut pc = 0;
+        let Some(code) = source.code() else { return called };
+        while let Ok(i) = Insn::decode(code.insns, pc) {
+            pc += i.units();
+            let done = match i.code {
+                0x1a | 0x1b => self.resolve_string(source.file, i.index).map(|_| ()),
+                0x1c | 0x1f | 0x20 | 0x22..=0x25 => self.resolve_type(from, i.index).map(|_| ()),
+                0x52..=0x5f => self.resolve_field(from, i.index, false, i.code >= 0x59).map(|_| ()),
+                0x60..=0x6d => self.lookup_field(from, i.index).map(|_| ()),
+                0x6e..=0x72 | 0x74..=0x78 => {
+                    let call = match if i.code >= 0x74 { i.code - 6 } else { i.code } {
+                        0x6e => Call::Virtual,
+                        0x6f => Call::Super,
+                        0x70 => Call::Direct,
+                        0x71 => Call::Static,
+                        _ => Call::Interface,
+                    };
+                    let found = self
+                        .resolve_method(from, i.index, call)
+                        .and_then(|m| if call == Call::Super { self.select_super(from, m) } else { Ok(m) });
+                    found.and_then(|m| {
+                        // A native method gets its code here if the runtime has it.
+                        let has_code =
+                            !m.is_abstract() && (!m.is_native() || !m.native.load(Acquire).is_null());
+                        if m.kind() == Kind::Slow as u8 && has_code {
+                            self.prepare(m)?;
+                        }
+                        called.push(m);
+                        Ok(())
+                    })
+                }
+                _ => Ok(()),
+            };
+            if done.is_err() {
+                self.exception.set(Ref::NULL);
+            }
+        }
+        called
+    }
+}
+
 impl Class {
     /// True for classes of the platform, whose methods do what their documentation says.
     pub fn is_from_platform(&self) -> bool {
-        self.loader.is_boot()
+        self.loader().is_boot()
     }
 }
 
@@ -166,6 +230,16 @@ impl Method {
     /// How often the interpreter has noted the method. It goes on while the method waits for the compiler.
     pub fn heat(&self) -> u32 {
         self.heat.load(Relaxed)
+    }
+
+    /// The same without the mark that somebody has asked for code.
+    pub fn times_noted(&self) -> u32 {
+        self.heat() & !super::ASKED
+    }
+
+    /// Units of bytecode.
+    pub fn code_units(&self) -> usize {
+        self.code().map_or(0, |c| c.insns.len())
     }
 
     /// The number of the method, which is its offset in the memory of the runtime.

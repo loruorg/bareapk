@@ -67,8 +67,11 @@ fn a_call_that_waits_can_be_interrupted() {
     let (r, _w) = s.pipe2(0).unwrap();
     let os = s.os.clone();
     let t = std::thread::spawn(move || os.read(r, &mut [0; 4]));
-    std::thread::sleep(20 * MS);
-    s.interrupt_fd(r);
+    // On a computer with much other work the thread may not wait yet.
+    while !t.is_finished() {
+        s.interrupt_fd(r);
+        std::thread::sleep(MS);
+    }
     assert_eq!(t.join().unwrap(), Err(Errno::EINTR));
     let task = s.task();
     task.interrupt();
@@ -269,7 +272,10 @@ fn futex_operations() {
                     scope.spawn(move || os.futex_wait(pa, 5, None, 1 << i))
                 })
                 .collect();
-            std::thread::sleep(30 * MS);
+            // A move to the same word only counts those that wait.
+            while s.futex_requeue(pa, pa, 0, 9, None).unwrap() < 3 {
+                std::thread::sleep(MS);
+            }
             assert_eq!(s.futex_wake(pa, 9, 1 << 7).unwrap(), 0);
             assert_eq!(s.futex_wake(pa, 9, 1 << 1).unwrap(), 1);
             assert_eq!(s.futex_requeue(pa, pb, 1, 9, Some(4)), Err(Errno::EAGAIN));

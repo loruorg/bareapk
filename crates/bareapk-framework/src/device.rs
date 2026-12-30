@@ -39,11 +39,18 @@ pub(crate) struct State {
     pub app_theme: Option<Theme>,
     /// BCP 47 tag.
     pub locale: String,
+    /// Languages that the app has chosen for itself, as a list of tags with commas. Empty for those of the device.
+    pub app_locales: String,
     pub battery_percent: u8,
     pub charging: bool,
     /// Counts changes, for `Configuration.seq`.
     pub sequence: i32,
+    /// If the screen has the bars of a phone.
+    pub system_bars: bool,
 }
+
+/// Left, top, right and bottom in pixels of the screen.
+pub(crate) type Frame = (i32, i32, i32, i32);
 
 /// `ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED`.
 const UNSPECIFIED: i32 = -1;
@@ -56,7 +63,9 @@ pub(crate) struct Device {
 
 /// Heights of the bars of the system, in dp.
 const STATUS_BAR: f32 = 24.0;
-const NAVIGATION_BAR: f32 = 24.0;
+const NAVIGATION_BAR: f32 = 48.0;
+/// From this width of the shorter side on, the buttons stay below when the device is turned.
+const TABLET: i32 = 600;
 
 impl State {
     /// Width and height in pixels, as the device is held now.
@@ -111,12 +120,33 @@ impl State {
         (dp * self.scale()).round() as i32
     }
 
-    pub fn status_bar(&self) -> i32 {
-        self.pixels(STATUS_BAR)
+    /// The place of the bar with the time, on a screen that has bars.
+    pub fn status_bar(&self) -> Option<Frame> {
+        self.system_bars.then(|| (0, 0, self.size().0, self.pixels(STATUS_BAR)))
     }
 
-    pub fn navigation_bar(&self) -> i32 {
-        self.pixels(NAVIGATION_BAR)
+    /// The place of the bar with the buttons. On a phone that is held sideways, it is at the lower end of the phone.
+    pub fn navigation_bar(&self) -> Option<Frame> {
+        let ((width, height), bar) = (self.size(), self.pixels(NAVIGATION_BAR));
+        let place = if width <= height || self.dp(height) >= TABLET {
+            (0, height - bar, width, height)
+        } else if self.rotation() == 3 {
+            (0, 0, bar, height)
+        } else {
+            (width - bar, 0, width, height)
+        };
+        self.system_bars.then_some(place)
+    }
+
+    /// The screen without the bar for the buttons.
+    pub fn app_frame(&self) -> Frame {
+        let (width, height) = self.size();
+        match self.navigation_bar() {
+            None => (0, 0, width, height),
+            Some((left, top, right, _)) if left == 0 && right == width => (0, 0, width, top),
+            Some((0, _, right, _)) => (right, 0, width, height),
+            Some((left, ..)) => (0, 0, left, height),
+        }
     }
 
     fn dp(&self, pixels: i32) -> i32 {
@@ -139,9 +169,15 @@ impl State {
         };
         let is_long = size != 1 && long * 3 / 5 >= short - 1;
         let long = if is_long { value::LAYOUT_LONG_YES } else { value::LAYOUT_LONG_NO };
-        let direction = if is_right_to_left(&self.locale) { value::LAYOUT_RTL } else { value::LAYOUT_LTR };
+        let direction =
+            if is_right_to_left(self.shown_locale()) { value::LAYOUT_RTL } else { value::LAYOUT_LTR };
         // Not round.
         size | long | direction | 0x100
+    }
+
+    /// The language that the app sees first.
+    fn shown_locale(&self) -> &str {
+        self.app_locales.split(',').next().filter(|l| !l.is_empty()).unwrap_or(&self.locale)
     }
 
     pub fn is_dark(&self) -> bool {
@@ -156,7 +192,7 @@ impl State {
     pub fn config(&self, api: u32) -> Config {
         let (w, h) = self.size();
         let mut config = Config::default();
-        config.set_locale(&self.locale);
+        config.set_locale(self.shown_locale());
         config.orientation = if w > h { 2 } else { 1 };
         config.touchscreen = value::TOUCHSCREEN_FINGER as u8;
         config.density = self.display.density as u16;
@@ -193,9 +229,11 @@ impl Device {
             theme: options.theme,
             app_theme: None,
             locale: options.locale.clone().unwrap_or_else(host_locale),
+            app_locales: String::new(),
             battery_percent: 100,
             charging: true,
             sequence: 1,
+            system_bars: options.system_bars,
         };
         Self { state: RwLock::new(state), api }
     }
@@ -227,7 +265,12 @@ impl Device {
         let object = env.new_object("android/content/res/Configuration", "()V", ())?;
         let set = |name: &str, value: i32| env.set_field(object, name, value);
         env.set_field(object, "fontScale", 1.0f32)?;
-        let locale = env.new_string(&state.locale)?;
+        // The languages of the device come after those of the app.
+        let tags = match state.app_locales.as_str() {
+            "" => state.locale.clone(),
+            own => format!("{own},{}", state.locale),
+        };
+        let locale = env.new_string(&tags)?;
         let locales: Ref = env.call_static(
             "android/os/LocaleList",
             "forLanguageTags",
@@ -247,8 +290,10 @@ impl Device {
         set("colorMode", value::COLOR_STANDARD)?;
         set("densityDpi", state.display.density as i32)?;
         // Since Android 15 the size of the configuration has the bars in it. Before, it had not.
-        let bars = if self.api >= 35 { 0 } else { state.status_bar() + state.navigation_bar() };
-        let (width, height) = (state.dp(w), state.dp(h - bars));
+        let (left, top, right, bottom) = state.app_frame();
+        let status = state.status_bar().map_or(0, |bar| bar.3);
+        let (width, height) = if self.api >= 35 { (w, h) } else { (right - left, bottom - top - status) };
+        let (width, height) = (state.dp(width), state.dp(height));
         set("screenWidthDp", width)?;
         set("screenHeightDp", height)?;
         set("smallestScreenWidthDp", state.dp(w.min(h)))?;
@@ -258,8 +303,9 @@ impl Device {
         set("seq", state.sequence)?;
         let window: Ref = env.field(object, "windowConfiguration")?;
         let bounds = new_rect(env, 0, 0, w, h)?;
-        for name in ["setBounds", "setMaxBounds", "setAppBounds"] {
-            env.call::<()>(window, name, "(Landroid/graphics/Rect;)V", (bounds,))?;
+        let free = new_rect(env, left, top, right, bottom)?;
+        for (name, rect) in [("setBounds", bounds), ("setMaxBounds", bounds), ("setAppBounds", free)] {
+            env.call::<()>(window, name, "(Landroid/graphics/Rect;)V", (rect,))?;
         }
         env.call::<()>(window, "setWindowingMode", "(I)V", (value::WINDOWING_FULLSCREEN,))?;
         env.call::<()>(window, "setDisplayWindowingMode", "(I)V", (value::WINDOWING_FULLSCREEN,))?;
@@ -293,10 +339,27 @@ mod tests {
             theme: Theme::Light,
             app_theme: None,
             locale: "en-US".into(),
+            app_locales: String::new(),
             battery_percent: 100,
             charging: true,
             sequence: 1,
+            system_bars: false,
         }
+    }
+
+    #[test]
+    fn bars_take_room_only_when_they_are_there() {
+        let with = |orientation| State { system_bars: true, ..state(1080, 2400, orientation, -1) };
+        let phone = state(1080, 2400, Orientation::Portrait, -1);
+        assert_eq!((phone.status_bar(), phone.app_frame()), (None, (0, 0, 1080, 2400)));
+        let phone = with(Orientation::Portrait);
+        assert_eq!(phone.status_bar(), Some((0, 0, 1080, 63)));
+        assert_eq!(
+            (phone.navigation_bar(), phone.app_frame()),
+            (Some((0, 2274, 1080, 2400)), (0, 0, 1080, 2274))
+        );
+        assert_eq!(with(Orientation::Landscape).app_frame(), (0, 0, 2274, 1080));
+        assert_eq!(with(Orientation::ReverseLandscape).app_frame(), (126, 0, 2400, 1080));
     }
 
     #[test]

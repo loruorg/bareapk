@@ -6,8 +6,10 @@ mod debug;
 mod hooks;
 pub(crate) mod looper;
 mod memory;
+mod observer;
 pub(crate) mod parcel;
 mod process;
+mod programs;
 mod properties;
 
 use bareapk_vm::Registry;
@@ -19,7 +21,9 @@ pub(super) fn register(reg: &mut Registry) {
     hooks::register(reg);
     looper::register(reg);
     memory::register(reg);
+    observer::register(reg);
     parcel::register(reg);
     process::register(reg);
+    programs::register(reg);
     properties::register(reg);
 }

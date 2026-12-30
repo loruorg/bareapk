@@ -30,6 +30,9 @@ pub struct StartApp {
     /// Dots per inch.
     #[serde(default = "density")]
     density: u32,
+    /// Show the bars of a phone: time and battery above, the buttons for back and home below.
+    #[serde(default)]
+    system_bars: bool,
     /// Language tag such as `de-DE`.
     locale: Option<String>,
     /// Time zone such as `Europe/Berlin`.
@@ -44,6 +47,8 @@ pub struct StartApp {
     offline: bool,
     /// Activity to open in place of the main one.
     activity: Option<String>,
+    /// Folder of this computer that the app sees as `/sdcard/Computer`.
+    shared_folder: Option<PathBuf>,
     /// Show a window. Without it the app is headless.
     #[serde(default)]
     window: bool,
@@ -55,6 +60,7 @@ impl StartApp {
         let mut app = runtime
             .app(self.apk)
             .screen(self.width, self.height, self.density)
+            .system_bars(self.system_bars)
             .theme(if self.dark { Theme::Dark } else { Theme::Light })
             .window(self.window)
             .network(match (self.offline, self.proxy) {
@@ -76,6 +82,9 @@ impl StartApp {
         }
         if let Some(activity) = self.activity {
             app = app.activity(activity);
+        }
+        if let Some(folder) = self.shared_folder {
+            app = app.shared_folder(folder);
         }
         app
     }

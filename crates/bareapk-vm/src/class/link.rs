@@ -1,13 +1,17 @@
 //! Makes a class out of its definition: field places, the table of virtual methods and the lists for interfaces.
 
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, Ordering::*};
 
 use bareapk_dex::{ClassDef, MethodDef, access};
 
+use super::at::{At, Later, Many};
 use super::dexfile::DexFile;
 use super::loader::Loader;
 use super::resolve::proto_hash;
-use super::{Class, DISPLAY, Field, Implements, Kind, Method, Status, VTABLE, dotted, flag, mflag, mirror};
+use super::{
+    Class, DISPLAY, Draft, Field, Implements, Kind, Method, Status, VTABLE, dotted, flag, mflag, mirror,
+};
 use crate::hash;
 use crate::object::shift_of;
 use crate::vm::Vm;
@@ -93,68 +97,108 @@ pub(crate) fn words_of(shorty: &[u8]) -> u32 {
     shorty.iter().map(|c| 1 + u32::from(matches!(c, b'J' | b'D'))).sum()
 }
 
-fn blank(loader: &'static Loader, descriptor: &'static [u8]) -> Class {
-    Class {
-        id: 0,
-        mirror: AtomicU32::new(0),
+fn blank(loader: &'static Loader, descriptor: &'static [u8]) -> Draft {
+    Draft {
         access: 0,
         flags: 0,
         object_size: 0,
-        quick_size: AtomicU32::new(0),
         fields_end: 8,
-        vtable_len: 0,
-        depth: 0,
-        status: AtomicU8::new(Status::Linked as u8),
         letter: b'L',
-        display: [0; DISPLAY],
+        initialized: false,
         superclass: None,
         component: None,
-        array: AtomicPtr::default(),
         descriptor,
         loader,
         dex: None,
-        def: ClassDef::default(),
         def_index: u32::MAX,
         direct_count: 0,
         static_count: 0,
-        methods: &[],
         fields: &[],
-        interfaces: &[],
+        interfaces: Vec::new(),
         implements: &[],
         ref_fields: &[],
         static_refs: (0, 0),
         mirror_size: 0,
-        init_thread: AtomicU32::new(0),
-        by_hash: AtomicPtr::default(),
-        attached: std::sync::OnceLock::new(),
+        attached: None,
     }
 }
 
-/// Puts a finished class at its final place and makes its `Class` object.
-fn publish(env: &Env, mut class: Class, vtable: &[u32]) -> Result<&'static Class, Thrown> {
+/// Gives a class its place, with room for a table of `slots` methods that is still empty.
+fn place(env: &Env, draft: Draft, methods: &'static [Method], slots: usize) -> NonNull<Class> {
     let vm = env.vm();
-    let place = vm.space().alloc_meta(VTABLE + size_of_val(vtable));
-    class.id = vm.space().offset_of(place);
-    class.vtable_len = vtable.len() as u32;
-    if let Some(s) = class.superclass {
-        class.depth = s.depth + 1;
-        class.display = s.display;
+    let p = vm.space().alloc_meta(VTABLE + slots * 4).cast::<Class>();
+    let id = vm.space().offset_of(p);
+    let mut display = [0; DISPLAY];
+    let mut depth = 0;
+    if let Some(s) = draft.superclass {
+        depth = s.depth + 1;
+        display = s.display;
     }
-    if (class.depth as usize) < DISPLAY && class.flags & (flag::PRIMITIVE | flag::ARRAY) == 0 {
-        class.display[class.depth as usize] = class.id;
+    if (depth as usize) < DISPLAY && draft.flags & (flag::PRIMITIVE | flag::ARRAY) == 0 {
+        display[depth as usize] = id;
     }
-    // SAFETY: the memory is new, large enough and aligned to 8 bytes.
-    let class: &'static Class = unsafe {
-        let p = place.cast::<Class>();
-        p.write(class);
-        std::ptr::copy_nonoverlapping(vtable.as_ptr(), place.add(VTABLE).cast(), vtable.len());
-        &*p
+    // Names from a DEX file lie outside of the range, so the class has a copy.
+    let descriptor = vm.keep_slice(draft.descriptor);
+    let interfaces: Vec<At<Class>> = draft.interfaces.iter().map(|i| At::of(Some(*i))).collect();
+    let attached = draft.attached.map(|a| {
+        let kept = std::ptr::from_ref(vm.keep(a)).cast_mut();
+        &vm.keep_all(vec![AtomicPtr::new(kept)])[0]
+    });
+    let class = Class {
+        id,
+        mirror: AtomicU32::new(0),
+        access: draft.access,
+        flags: draft.flags,
+        object_size: draft.object_size,
+        quick_size: AtomicU32::new(0),
+        fields_end: draft.fields_end,
+        vtable_len: 0,
+        depth,
+        status: AtomicU8::new(if draft.initialized { Status::Initialized } else { Status::Linked } as u8),
+        letter: draft.letter,
+        loader: draft.loader.id as u16,
+        display,
+        superclass: At::of(draft.superclass),
+        component: At::of(draft.component),
+        array: Later::none(),
+        file: draft.dex.map_or(0, DexFile::number),
+        descriptor: Many::of(descriptor),
+        def_index: draft.def_index,
+        direct_count: draft.direct_count,
+        static_count: draft.static_count,
+        mirror_size: draft.mirror_size,
+        methods: Many::of(methods),
+        fields: Many::of(draft.fields),
+        interfaces: Many::of(vm.keep_all(interfaces)),
+        implements: Many::of(draft.implements),
+        ref_fields: Many::of(draft.ref_fields),
+        static_refs: draft.static_refs,
+        init_thread: AtomicU32::new(0),
+        by_hash: Later::none(),
+        attached: At::of(attached),
     };
-    let me = std::ptr::from_ref(class).cast_mut();
-    class.methods.iter().for_each(|m| m.class.store(me, Relaxed));
-    class.fields.iter().for_each(|f| f.class.store(me, Relaxed));
+    methods.iter().for_each(|m| m.class.store(p, Relaxed));
+    draft.fields.iter().for_each(|f| f.class.store(p, Relaxed));
+    // SAFETY: the memory is new, large enough and aligned to 8 bytes. A place in the range is never null.
+    unsafe {
+        p.write(class);
+        NonNull::new_unchecked(p)
+    }
+}
+
+/// Fills in the table of a class, makes its `Class` object and lets others see it.
+fn publish(env: &Env, mut class: NonNull<Class>, table: &[u32]) -> Result<&'static Class, Thrown> {
+    // SAFETY: `place` made it, and nobody else has a reference to it yet.
+    unsafe { class.as_mut() }.vtable_len = table.len() as u32;
+    // SAFETY: from here on it only changes by atomics, and it lives as long as the runtime.
+    let class: &'static Class = unsafe { class.as_ref() };
+    // SAFETY: `place` made room for the table behind the class, and nobody reads it yet.
+    unsafe {
+        let to = std::ptr::from_ref(class).cast::<u8>().add(VTABLE).cast::<u32>().cast_mut();
+        std::ptr::copy_nonoverlapping(table.as_ptr(), to, table.len());
+    }
     mirror::create(env, class)?;
-    vm.add_class(class);
+    env.vm().add_class(class);
     Ok(class)
 }
 
@@ -179,10 +223,9 @@ pub(crate) fn define(
     let mut class = blank(loader, descriptor);
     class.access = def.access;
     class.dex = Some(file);
-    class.def = def;
     class.def_index = def_index;
     class.superclass = superclass;
-    class.interfaces = env.vm().keep_slice(&interfaces);
+    class.interfaces = interfaces;
     check_parents(env, &class)?;
 
     let (fields, statics) = field_letters(file, &def).map_err(bad)?;
@@ -226,13 +269,13 @@ pub(crate) fn new_method(shorty: &'static [u8], access: u32, index: u32, hash: u
         code_off: 0,
         heat: AtomicU32::new(0),
         is_overridden: AtomicBool::new(false),
-        compiled: AtomicU64::new(0),
-        code: AtomicPtr::default(),
+        compiled: AtomicU32::new(0),
+        unit: AtomicU32::new(0),
     }
 }
 
 /// Gives the fields their places.
-pub(crate) fn set_fields(vm: &Vm, class: &mut Class, rows: &[FieldRow], statics: usize) {
+pub(crate) fn set_fields(vm: &Vm, class: &mut Draft, rows: &[FieldRow], statics: usize) {
     let letters: Vec<u8> = rows.iter().map(|f| f.2).collect();
     let of_class = layout(vm.static_base(), &letters[..statics]);
     let of_object = layout(class.superclass.map_or(0, |s| s.fields_end), &letters[statics..]);
@@ -253,7 +296,7 @@ pub(crate) fn set_fields(vm: &Vm, class: &mut Class, rows: &[FieldRow], statics:
     class.static_refs = of_class.refs;
     class.mirror_size = of_class.end;
     class.fields_end = of_object.end;
-    let mut refs = class.superclass.map_or(Vec::new(), |s| s.ref_fields.to_vec());
+    let mut refs = class.superclass.map_or(Vec::new(), |s| s.ref_fields().to_vec());
     // The class word is no reference, so `java.lang.Object` has none.
     if of_object.refs.1 > 0 && class.superclass.is_some() {
         match refs.last_mut() {
@@ -264,7 +307,15 @@ pub(crate) fn set_fields(vm: &Vm, class: &mut Class, rows: &[FieldRow], statics:
     class.ref_fields = vm.keep_slice(&refs);
 }
 
-fn check_parents(env: &Env, class: &Class) -> Result<(), Thrown> {
+/// True if the class that is being made may name another one.
+fn may_touch(class: &Draft, other: &Class) -> bool {
+    let package = |d: &'static [u8]| &d[..d.iter().rposition(|c| *c == b'/').unwrap_or(0)];
+    let together =
+        std::ptr::eq(class.loader, other.loader()) && package(class.descriptor) == package(other.desc());
+    other.access & access::PUBLIC != 0 || together
+}
+
+fn check_parents(env: &Env, class: &Draft) -> Result<(), Thrown> {
     let name = dotted(class.descriptor);
     let change = |text: String| Err(env.throw("java/lang/IncompatibleClassChangeError", &text));
     if let Some(s) = class.superclass {
@@ -275,16 +326,16 @@ fn check_parents(env: &Env, class: &Class) -> Result<(), Thrown> {
             let text = format!("Superclass {} of {name} is declared final", s.name());
             return Err(env.throw("java/lang/VerifyError", &text));
         }
-        if !class.may_touch(s) {
+        if !may_touch(class, s) {
             let text = format!("Superclass {} of {name} is inaccessible", s.name());
             return Err(env.throw("java/lang/IllegalAccessError", &text));
         }
     }
-    for i in class.interfaces {
+    for i in &class.interfaces {
         if !i.is_interface() {
             return change(format!("Class {name} implements non-interface class {}", i.name()));
         }
-        if !class.may_touch(i) {
+        if !may_touch(class, i) {
             let text = format!("Interface {} implemented by class {name} is inaccessible", i.name());
             return Err(env.throw("java/lang/IllegalAccessError", &text));
         }
@@ -294,10 +345,10 @@ fn check_parents(env: &Env, class: &Class) -> Result<(), Thrown> {
 
 /// The kind of reference that a class of the platform is.
 fn reference_kind(class: &Class) -> u32 {
-    if !class.loader.is_boot() {
+    if !class.loader().is_boot() {
         return 0;
     }
-    match class.descriptor {
+    match class.desc() {
         b"Ljava/lang/ref/SoftReference;" => flag::SOFT,
         b"Ljava/lang/ref/WeakReference;" => flag::WEAK,
         b"Ljava/lang/ref/PhantomReference;" => flag::PHANTOM,
@@ -310,8 +361,8 @@ fn reference_kind(class: &Class) -> u32 {
 
 /// True if `finalize` does more than return.
 fn overrides_finalize(class: &Class) -> bool {
-    class.superclass.is_some()
-        && class.methods[class.direct_count as usize..].iter().any(|m| {
+    class.parent().is_some()
+        && class.virtual_methods().iter().any(|m| {
             m.shorty == b"V"
                 && m.name_bytes() == b"finalize"
                 && m.code().is_none_or(|c| c.insns.first() != Some(&0x000e))
@@ -319,14 +370,25 @@ fn overrides_finalize(class: &Class) -> bool {
 }
 
 /// Everything after the members are known: native code, slots and interfaces.
-pub(crate) fn finish(env: &Env, mut class: Class, methods: Vec<Method>) -> Result<&'static Class, Thrown> {
+pub(crate) fn finish(env: &Env, mut draft: Draft, methods: Vec<Method>) -> Result<&'static Class, Thrown> {
     let vm = env.vm();
-    let mut methods = methods;
-    let natives = if class.loader.is_boot() { vm.registry().find(class.descriptor) } else { None };
-    // Until the class has its place, its methods point to this one.
-    let me = std::ptr::from_mut(&mut class);
-    for m in &mut methods {
-        m.class.store(me, Relaxed);
+    let natives = if draft.loader.is_boot() { vm.registry().find(draft.descriptor) } else { None };
+    // Strings and classes have their size in the object.
+    if !(draft.loader.is_boot() && matches!(draft.descriptor, b"Ljava/lang/String;" | b"Ljava/lang/Class;")) {
+        draft.object_size = draft.fields_end.next_multiple_of(8);
+    }
+    let methods: &'static [Method] = vm.keep_all(methods);
+    for m in methods {
+        // SAFETY: nobody else has seen the methods yet, and `id` is only written here.
+        unsafe { (&raw const m.id).cast_mut().write(vm.space().offset_of(m)) };
+    }
+    let is_interface = draft.access & access::INTERFACE != 0;
+    let all = all_interfaces(&draft);
+    let slots = if is_interface { 0 } else { most_slots(&draft, &all, methods) };
+    let mut at = place(env, draft, methods, slots);
+    // SAFETY: nobody else has a reference to the new class, and this one ends before `publish`.
+    let class = unsafe { at.as_mut() };
+    for m in methods {
         let entry = natives.into_iter().flatten().find(|e| {
             e.name.as_bytes() == m.name_bytes()
                 && m.hash == hash::method(e.name.as_bytes(), hash::add(hash::START, e.descriptor.as_bytes()))
@@ -334,64 +396,68 @@ pub(crate) fn finish(env: &Env, mut class: Class, methods: Vec<Method>) -> Resul
         if let Some(e) = entry {
             m.native.store(std::ptr::from_ref(e.code).cast_mut(), Relaxed);
             if m.access & access::NATIVE == 0 {
-                m.access |= mflag::REPLACED;
+                // SAFETY: as above, for the flags.
+                unsafe { (&raw const m.access).cast_mut().write(m.access | mflag::REPLACED) };
             }
         }
     }
-    let methods: &'static [Method] = vm.keep_all(methods);
-    for m in methods {
-        // SAFETY: nobody else has seen the methods yet, and `id` is only written here.
-        unsafe { (&raw const m.id).cast_mut().write(vm.space().offset_of(m)) };
-    }
-    class.methods = methods;
-    let inherited = class.superclass.map_or(0, |s| s.flags);
-    class.flags |= inherited & (flag::REFERENCE | flag::FINALIZABLE) | reference_kind(&class);
-    if class.flags & flag::REFERENCE == 0 && overrides_finalize(&class) {
+    let inherited = class.parent().map_or(0, |s| s.flags);
+    class.flags |= inherited & (flag::REFERENCE | flag::FINALIZABLE) | reference_kind(class);
+    if class.flags & flag::REFERENCE == 0 && overrides_finalize(class) {
         class.flags |= flag::FINALIZABLE;
     }
-    if class.flags & (flag::STRING | flag::CLASS) == 0 {
-        class.object_size = class.fields_end.next_multiple_of(8);
-    }
-    let vtable = if class.is_interface() {
-        for (i, m) in methods[class.direct_count as usize..].iter().enumerate() {
+    let (rows, table) = if is_interface {
+        for (i, m) in class.virtual_methods().iter().enumerate() {
             m.vindex.store(i as u32, Relaxed);
         }
-        let all = all_interfaces(&class);
-        let rows: Vec<_> = all.iter().map(|i| Implements { interface: i, methods: &[] }).collect();
-        class.implements = vm.keep_slice(&rows);
-        Vec::new()
+        (all.iter().map(|i| Implements::new(i, &[])).collect(), Vec::new())
     } else {
-        link_methods(env, &mut class)?
+        link_methods(env, class, &all)?
     };
-    publish(env, class, &vtable)
+    debug_assert!(table.len() <= slots || is_interface, "{class:?}");
+    class.implements = Many::of(vm.keep_all(rows));
+    publish(env, at, &table)
+}
+
+/// The length that the table of a class can have at most: what it inherits, its own methods, and one for each method of an
+/// interface that its superclass does not have.
+fn most_slots(draft: &Draft, all: &[&'static Class], methods: &[Method]) -> usize {
+    let (inherited, known) = draft.superclass.map_or((0, 0), |s| (s.vtable_len as usize, s.rows().len()));
+    let new: usize = all[known..].iter().map(|i| i.virtual_methods().len()).sum();
+    inherited + methods.len() - draft.direct_count as usize + new
 }
 
 /// The interfaces of the superclass in their order, then new ones, each after those that it extends.
-fn all_interfaces(class: &Class) -> Vec<&'static Class> {
+fn all_interfaces(class: &Draft) -> Vec<&'static Class> {
     let mut all: Vec<&'static Class> =
-        class.superclass.map_or(Vec::new(), |s| s.implements.iter().map(|i| i.interface).collect());
+        class.superclass.map_or(Vec::new(), |s| s.rows().iter().map(Implements::interface).collect());
     let mut add = |c: &'static Class| {
         if !all.contains(&c) {
             all.push(c);
         }
     };
-    for i in class.interfaces {
-        i.implements.iter().for_each(|x| add(x.interface));
+    for i in &class.interfaces {
+        i.rows().iter().for_each(|x| add(x.interface()));
         add(i);
     }
     all
 }
 
-fn link_methods(env: &Env, class: &mut Class) -> Result<Vec<u32>, Thrown> {
+/// The rows for the interfaces in `all`, and the table of virtual methods.
+fn link_methods(
+    env: &Env,
+    class: &Class,
+    all: &[&'static Class],
+) -> Result<(Vec<Implements>, Vec<u32>), Thrown> {
     let vm = env.vm();
-    let mut table: Vec<&'static Method> = match class.superclass {
+    let mut table: Vec<&'static Method> = match class.parent() {
         Some(s) => (0..s.vtable_len).map(|i| s.vtable_method(i)).collect(),
         None => Vec::new(),
     };
     let inherited = table.len();
-    for m in &class.methods[class.direct_count as usize..] {
+    for m in class.virtual_methods() {
         let mut slot = None;
-        if let Some(s) = class.superclass {
+        if let Some(s) = class.parent() {
             for i in s.slots_with(m.hash) {
                 let old = s.vtable_method(i);
                 let visible =
@@ -418,20 +484,19 @@ fn link_methods(env: &Env, class: &mut Class) -> Result<Vec<u32>, Thrown> {
         });
         m.vindex.store(slot, Relaxed);
     }
-    let all = all_interfaces(class);
-    let old_rows = class.superclass.map_or(&[][..], |s| s.implements);
+    let old_rows = class.parent().map_or(&[][..], |s| s.rows());
     let is_new = all.len() > old_rows.len();
-    let mut rows: Vec<Implements> = Vec::with_capacity(all.len());
+    let mut rows: Vec<(&'static Class, &'static [u32])> = Vec::with_capacity(all.len());
     for (k, interface) in all.iter().enumerate() {
-        let wanted = &interface.methods[interface.direct_count as usize..];
-        let old = old_rows.get(k).map(|r| r.methods);
+        let wanted = interface.virtual_methods();
+        let old = old_rows.get(k).map(|r| r.methods());
         let mut row = Vec::with_capacity(wanted.len());
         for (j, want) in wanted.iter().enumerate() {
             let slot = match old {
                 Some(old) => {
-                    Some(class.superclass.map_or(0, |s| s.at_offset::<Method>(old[j]).vindex.load(Relaxed)))
+                    Some(class.parent().map_or(0, |s| s.at_offset::<Method>(old[j]).vindex.load(Relaxed)))
                 }
-                None => find_slot(class.superclass, &table, inherited, want),
+                None => find_slot(class.parent(), &table, inherited, want),
             };
             let now = slot.map(|s| table[s as usize]);
             let own = now.filter(|m| m.access & mflag::COPIED == 0);
@@ -439,7 +504,7 @@ fn link_methods(env: &Env, class: &mut Class) -> Result<Vec<u32>, Thrown> {
             let method = match keep {
                 Some(m) => m,
                 None => {
-                    let (best, conflict) = best_default(&all, want);
+                    let (best, conflict) = best_default(all, want);
                     let same = now.filter(|m| {
                         m.index == best.index
                             && m.class() == best.class()
@@ -467,27 +532,26 @@ fn link_methods(env: &Env, class: &mut Class) -> Result<Vec<u32>, Thrown> {
             Some(old) if *old == row => old,
             _ => vm.keep_slice(&row),
         };
-        rows.push(Implements { interface, methods });
+        rows.push((*interface, methods));
     }
     // A slot can change after a row was made, when a later interface has a better default method.
     if is_new {
-        for (row, interface) in rows.iter_mut().zip(&all) {
+        for (interface, row) in &mut rows {
             let fresh: Vec<u32> = row
-                .methods
                 .iter()
                 .map(|id| table[interface.at_offset::<Method>(*id).vindex.load(Relaxed) as usize].id)
                 .collect();
-            if fresh != row.methods {
-                row.methods = vm.keep_slice(&fresh);
+            if fresh != *row {
+                *row = vm.keep_slice(&fresh);
             }
         }
     }
-    class.implements = vm.keep_slice(&rows);
-    Ok(table.iter().map(|m| m.id).collect())
+    let rows = rows.into_iter().map(|(i, methods)| Implements::new(i, methods)).collect();
+    Ok((rows, table.iter().map(|m| m.id).collect()))
 }
 
 fn method_text(class: &Class, m: &Method) -> String {
-    format!("{} of {}", m.name(), dotted(class.descriptor))
+    format!("{} of {}", m.name(), dotted(class.desc()))
 }
 
 /// The slot of the method that implements `want`, if the class has one.
@@ -509,7 +573,7 @@ fn find_slot(
 fn best_default(all: &[&'static Class], want: &'static Method) -> (&'static Method, bool) {
     let mut found: Vec<&'static Method> = Vec::new();
     for i in all {
-        let own = i.methods[i.direct_count as usize..].iter().find(|m| m.same_signature(want));
+        let own = i.virtual_methods().iter().find(|m| m.same_signature(want));
         found.extend(own);
     }
     let is_best = |m: &&&'static Method| {
@@ -545,19 +609,19 @@ pub(crate) fn array(
 ) -> Result<&'static Class, Thrown> {
     let vm = env.vm();
     let known = vm.array_parents(env)?;
-    let mut class = blank(component.loader, vm.keep_slice(descriptor));
+    let mut class = blank(component.loader(), vm.keep_slice(descriptor));
     let visible = access::PUBLIC | access::PRIVATE | access::PROTECTED;
     class.access = component.access & visible | access::FINAL | access::ABSTRACT;
     class.flags = flag::ARRAY;
     class.letter = if component.is_primitive() { component.letter } else { b'L' };
     class.component = Some(component);
     class.superclass = Some(known.object);
-    class.interfaces = known.interfaces;
+    class.interfaces = known.interfaces.to_vec();
     class.implements = known.implements;
     class.mirror_size = vm.static_base();
-    class.status = AtomicU8::new(Status::Initialized as u8);
+    class.initialized = true;
     let vtable = known.object.vtable().to_vec();
-    publish(env, class, &vtable)
+    publish(env, place(env, class, &[], vtable.len()), &vtable)
 }
 
 pub(crate) fn primitive(env: &Env, loader: &'static Loader, letter: u8) -> Result<&'static Class, Thrown> {
@@ -567,8 +631,8 @@ pub(crate) fn primitive(env: &Env, loader: &'static Loader, letter: u8) -> Resul
     class.flags = flag::PRIMITIVE;
     class.letter = letter;
     class.mirror_size = vm.static_base();
-    class.status = AtomicU8::new(Status::Initialized as u8);
-    publish(env, class, &[])
+    class.initialized = true;
+    publish(env, place(env, class, &[], 0), &[])
 }
 
 /// What all array types share.
@@ -586,13 +650,13 @@ pub(crate) fn made_class(
     descriptor: &[u8],
     superclass: &'static Class,
     interfaces: &[&'static Class],
-) -> Result<Class, Thrown> {
+) -> Result<Draft, Thrown> {
     let vm = env.vm();
     let mut class = blank(loader, vm.keep_slice(descriptor));
     class.access = access::PUBLIC | access::FINAL | access::SYNTHETIC;
     class.flags = flag::SYNTHETIC;
     class.superclass = Some(superclass);
-    class.interfaces = vm.keep_slice(interfaces);
+    class.interfaces = interfaces.to_vec();
     for i in interfaces {
         if !i.is_interface() {
             return Err(

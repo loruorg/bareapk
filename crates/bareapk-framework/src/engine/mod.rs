@@ -1,9 +1,10 @@
 //! Answers the requests of a controller.
 
 mod idle;
-mod input;
+pub(crate) mod input;
 mod intents;
 mod picture;
+pub(crate) mod shell;
 mod views;
 
 use std::sync::Arc;
@@ -27,11 +28,12 @@ use crate::session::Session;
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// A running app.
+/// A running app. Copies are the same one.
+#[derive(Clone)]
 pub struct Runtime {
     session: Arc<Session>,
     vm: Arc<Vm>,
-    fingers: input::Fingers,
+    fingers: Arc<input::Fingers>,
 }
 
 impl Runtime {
@@ -74,6 +76,29 @@ impl Runtime {
         [self.vm.missing(), self.session.missing_native()].concat()
     }
 
+    fn tap_notification(&self, id: i32, tag: Option<String>, action: Option<String>) -> Result<(), Failure> {
+        let found = self.on_main(move |env| {
+            let tag = tag.as_deref();
+            let button = match action {
+                Some(label) => match notification::find_action(env, id, tag, &label)? {
+                    Some(at) => Some(at),
+                    None => return Ok(false),
+                },
+                None => None,
+            };
+            notification::act(env, id, tag, button)
+        })?;
+        let text = "there is no notification with this number, or it has no such button";
+        found.then_some(()).ok_or_else(|| Failure::new(FailureKind::InvalidRequest, text))
+    }
+
+    /// Something that the bars of the system show is another one now.
+    fn show_bars(&self) {
+        if self.session.options.system_bars {
+            screen::of(&self.vm).show(&self.session);
+        }
+    }
+
     fn info(&self) -> SessionInfo {
         let (app, state) = (&self.session.app, self.session.device.state());
         let (width, height) = state.size();
@@ -97,7 +122,8 @@ impl Runtime {
         let os = self.vm.os();
         let nanos = |clock| os.clock_gettime(clock).unwrap_or_default();
         Stats {
-            memory_bytes: os.memory_use().resident,
+            memory_bytes: os.private_memory(),
+            resident_bytes: os.memory_use().resident,
             java_heap_bytes: self.vm.gc_stats().live as u64,
             cpu_ms: nanos(bareapk_os::abi::CLOCK_PROCESS_CPUTIME_ID) as u64 / 1_000_000,
             uptime_ms: os.monotonic_nanos() as u64 / 1_000_000,
@@ -148,6 +174,7 @@ impl Engine for Runtime {
                 if broadcasts::exist(&self.vm) {
                     self.on_main(|env| broadcasts::broadcasts(env).battery_changed(env))?;
                 }
+                self.show_bars();
                 Reply::Done
             }
             Request::WaitForIdle { quiet_ms, timeout_ms } => {
@@ -169,12 +196,28 @@ impl Engine for Runtime {
             }
             Request::SetTheme { theme } => self.change_device(move |state| state.theme = theme)?,
             Request::SetLocale { locale } => self.change_device(move |state| state.locale = locale)?,
+            Request::SetNetwork { network } => {
+                let policy = crate::services::network::policy(&network)?;
+                self.on_main(move |env| crate::services::network::change(env, policy))?;
+                Reply::Done
+            }
             Request::Notifications => Reply::Notifications {
                 items: match notification::of(&self.vm) {
                     Some(all) => self.on_main(move |env| all.infos(env))?,
                     None => Vec::new(),
                 },
             },
+            Request::TapNotification { id, tag, action } => {
+                self.tap_notification(id, tag, action)?;
+                Reply::Done
+            }
+            Request::DismissNotification { id, tag } => {
+                if !self.on_main(move |env| notification::dismiss(env, id, tag.as_deref()))? {
+                    let text = "there is no such notification, or it stays until the app removes it";
+                    return Err(Failure::new(FailureKind::InvalidRequest, text));
+                }
+                Reply::Done
+            }
             Request::Send(intent) => {
                 self.send(intent)?;
                 Reply::Done
@@ -185,6 +228,10 @@ impl Engine for Runtime {
             Request::SetClipboard { text } => {
                 self.on_main(move |env| clipboard::of(env.vm()).set_text(env, &text))?;
                 Reply::Done
+            }
+            Request::Shell { command } => {
+                let (code, output) = self.run_command(&command);
+                Reply::Shell { code, output }
             }
             Request::Stop => {
                 self.session.end(ExitReason::Stopped);

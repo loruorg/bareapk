@@ -205,6 +205,25 @@ pub enum Request {
     },
     /// Notifications that the app shows.
     Notifications,
+    /// Taps a notification, or a button of it.
+    TapNotification {
+        /// Its number.
+        id: i32,
+        /// Its tag, when it has one.
+        #[serde(default)]
+        tag: Option<String>,
+        /// The label of the button. Without it, the notification itself is tapped.
+        #[serde(default)]
+        action: Option<String>,
+    },
+    /// Removes a notification, as a person does who swipes it away.
+    DismissNotification {
+        /// Its number.
+        id: i32,
+        /// Its tag, when it has one.
+        #[serde(default)]
+        tag: Option<String>,
+    },
     /// Runs a line in the shell of the device.
     Shell {
         /// The command line.
@@ -319,6 +338,8 @@ pub struct SessionInfo {
 pub struct Stats {
     /// Memory of the process that only it uses, in bytes.
     pub memory_bytes: u64,
+    /// All memory of the process, with the parts of files that other processes also use, in bytes.
+    pub resident_bytes: u64,
     /// Java heap in use, in bytes.
     pub java_heap_bytes: u64,
     /// Processor time since the start, in milliseconds.
@@ -339,6 +360,12 @@ pub struct NotificationInfo {
     pub channel: Option<String>,
     pub title: String,
     pub text: String,
+    /// Labels of its buttons.
+    #[serde(default)]
+    pub actions: Vec<String>,
+    /// It stays until the app removes it. A person cannot dismiss it.
+    #[serde(default)]
+    pub ongoing: bool,
 }
 
 /// The answer to a request.

@@ -46,6 +46,7 @@ export interface Info {
 /** What an app uses. */
 export interface Stats {
   memoryBytes: number;
+  residentBytes: number;
   javaHeapBytes: number;
   cpuMs: number;
   uptimeMs: number;
@@ -61,6 +62,10 @@ export interface Notification {
   channel: string | null;
   title: string;
   text: string;
+  /** Labels of its buttons. */
+  actions: string[];
+  /** It stays until the app removes it. */
+  ongoing: boolean;
 }
 
 export type LogLevel = "verbose" | "debug" | "info" | "warn" | "error" | "fatal";

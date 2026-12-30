@@ -1,0 +1,284 @@
+//! Runs command lines on a device without an app.
+
+mod plain;
+
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bareapk_control::{IntentValue, Request};
+use bareapk_shell::{Shell, Size, Streams, User};
+use plain::Plain;
+
+/// A stream that keeps what is written to it.
+#[derive(Clone, Default)]
+struct Kept(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Kept {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Kept {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// Exit code, output and errors of a command.
+fn run_on(device: Arc<Plain>, command: &str, input: &str) -> (i32, String, String) {
+    let (output, error) = (Kept::default(), Kept::default());
+    let streams =
+        Streams::new(std::io::Cursor::new(input.as_bytes().to_vec()), output.clone(), error.clone());
+    let code = Shell::new(device, User::SHELL).run(command, streams);
+    (code, output.text(), error.text())
+}
+
+fn run(command: &str) -> (i32, String) {
+    let (code, output, _) = run_on(Plain::new(None), command, "");
+    (code, output)
+}
+
+/// The outputs come from `dash` and the text tools of a Linux system. Where Android differs, they are those of Android.
+#[test]
+fn commands_do_what_others_do() {
+    let mut bad = Vec::new();
+    for case in include_str!("cases.txt").split("====\n") {
+        let (command, rest) = case.split_once("\n---- ").unwrap();
+        let (code, wanted) = rest.split_once('\n').unwrap();
+        let got = run(&format!("mkdir -p /tmp/w; cd /tmp/w\n{command}"));
+        if got != (code.parse().unwrap(), wanted.to_owned()) {
+            bad.push(format!("{command}\n  wanted {code} {wanted:?}\n  got    {} {:?}", got.0, got.1));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn streams_end_commands() {
+    assert_eq!(run("yes | head -2"), (0, "y\ny\n".into()));
+    assert_eq!(run("logcat | head -1").1, "--------- beginning of main\n");
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let shell = Shell::new(Plain::new(None), User::SHELL);
+    assert_eq!(shell.run("yes", Streams::new(std::io::empty(), Closed, Closed)), 141);
+    let streams = Streams::new(std::io::empty(), std::io::sink(), std::io::sink());
+    let stopper = streams.stopper();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        stopper.stop();
+    });
+    let start = Instant::now();
+    shell.run("while true; do sleep 100; done", streams);
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert_eq!(run("timeout 0.1 sleep 30; echo $?"), (0, "124\n".into()));
+    assert_eq!(run_on(Plain::new(None), "cat; echo x >&2", "in"), (0, "in".into(), "x\n".into()));
+}
+
+#[test]
+fn android_commands_reach_the_session() {
+    let device = Plain::new(None);
+    let ask = |command: &str| run_on(device.clone(), command, "");
+    ask(
+        "am start -n com.example/.Main -a a.VIEW --ei n 3; input text 'a%sb'; input keyevent KEYCODE_BACK; wm size 720x1280",
+    );
+    ask(
+        "pm grant com.example android.permission.CAMERA; cmd battery set level 7; svc wifi disable; wm user-rotation lock 1",
+    );
+    let asked = device.asked.lock().clone();
+    let Request::Send(intent) = &asked[0] else { panic!("{asked:?}") };
+    assert_eq!(intent.component.as_deref(), Some("com.example.Main"));
+    assert_eq!((intent.action.as_deref(), &intent.extras["n"]), (Some("a.VIEW"), &IntentValue::Int(3)));
+    assert!(asked.contains(&Request::Text { text: "a b".into() }));
+    assert!(asked.contains(&Request::Resize { width: 720, height: 1280, density: 420 }));
+    assert!(
+        asked.contains(&Request::SetPermission {
+            permission: "android.permission.CAMERA".into(),
+            granted: true
+        })
+    );
+    assert!(asked.contains(&Request::SetBattery { percent: 7, charging: true }));
+    assert_eq!(ask("am start -n com.example/.Missing").0, 1);
+    assert_eq!(ask("am start -n org.other/.Main").2.lines().next(), None);
+    assert_eq!(ask("pm path com.example").1, "package:/data/app/com.example/base.apk\n");
+    assert_eq!(ask("pm list packages -3").1, "package:com.example\n");
+    let window = "  mCurrentFocus=Window{1 u0 com.example/com.example.Main}\n";
+    assert_eq!(ask("dumpsys window windows | grep -E mCurrentFocus").1, window);
+    let log = "02-29 12:34:58.000 E/AndroidRuntime(";
+    assert!(ask("logcat -d -v time '*:E'").1.contains(log));
+    assert_eq!(ask("logcat -c; logcat -d").1, "--------- beginning of main\n");
+    assert_eq!(
+        ask("log -p e -t T hello; logcat -d -v tag -s T").1,
+        "--------- beginning of main\nE/T       : hello\n"
+    );
+    assert_eq!(
+        ask("settings put secure a 'b c'; settings get secure a; settings get secure z").1,
+        "b c\nnull\n"
+    );
+    assert!(
+        ask("uiautomator dump /tmp/v.xml && cat /tmp/v.xml")
+            .1
+            .contains("text=\"Hi\" resource-id=\"\" class=\"a.B\"")
+    );
+    assert_eq!(
+        ask("screencap | xxd -p").1,
+        "020000000100000001000000010000000909090909090909
+"
+    );
+    assert_eq!(ask("run-as com.example id -u; run-as org.other id").1, "10100\n");
+    assert_eq!(ask("content query --uri content://a").1, "Row: 0 _id=1, name=NULL\n");
+}
+
+#[test]
+fn a_person_can_edit_a_line() {
+    let output = Kept::default();
+    // `ehco`, two steps left, delete, forward, and the letter again. Then the line before, by the arrow up.
+    let typed = "ehco a\x1b[H\x1b[C\x1b[C\x08\x05\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Chb\x05\x15echo a\r\x1b[A b\rfalse\r\x03\x04";
+    let streams =
+        Streams::new(std::io::Cursor::new(typed.as_bytes().to_vec()), output.clone(), output.clone());
+    let streams = streams.terminal(Size { columns: 80, rows: 24 });
+    let code = Shell::new(Plain::new(None), User::SHELL).interact(streams);
+    let text = output.text();
+    assert!(text.contains("\r\na\r\n") && text.contains("\r\na b\r\n"), "{text:?}");
+    assert!(text.contains("bareapk:/ $ ") && text.contains("1|bareapk:/ $ "), "{text:?}");
+    assert_eq!(code, 130);
+}
+
+#[test]
+fn exec_takes_arguments_as_they_are() {
+    let shell = Shell::new(Plain::new(None), User::app(10_100));
+    let output = Kept::default();
+    let words = ["/system/bin/printf", "%s|", "a b", "$x;", "*"].map(str::to_owned);
+    let streams = Streams::new(std::io::empty(), output.clone(), std::io::sink());
+    assert_eq!(shell.exec(&words, Some("/tmp"), &[], streams), 0);
+    assert_eq!(output.text(), "a b|$x;|*|");
+    assert!(
+        shell.has("logcat")
+            && shell.has("/system/bin/sh")
+            && !shell.has("su")
+            && !shell.has("/system/xbin/su")
+    );
+    let streams = Streams::new(std::io::empty(), std::io::sink(), std::io::sink());
+    assert_eq!(shell.exec(&["su".to_owned()], None, &[], streams), 127);
+}
+
+/// Programs from random pieces end with a code and never with a panic.
+#[test]
+fn random_programs_do_no_harm() {
+    const PIECES: [&str; 71] = [
+        "echo",
+        "a",
+        "$x",
+        "\"$@\"",
+        "${x%a*}",
+        "${x:1:2}",
+        "${x/a/b}",
+        "$((1+x))",
+        "$(echo b)",
+        "`echo c`",
+        "|",
+        "&&",
+        "||",
+        ";",
+        "\n",
+        "(",
+        ")",
+        "{",
+        "}",
+        "if",
+        "then",
+        "else",
+        "fi",
+        "for",
+        "in",
+        "do",
+        "done",
+        "while",
+        "false",
+        "true",
+        "case",
+        "esac",
+        ";;",
+        "*)",
+        ">",
+        "/tmp/r",
+        "<",
+        "2>&1",
+        "<<E\n",
+        "E\n",
+        "'",
+        "\"",
+        "\\",
+        "x=1",
+        "[",
+        "]",
+        "[[",
+        "]]",
+        "==",
+        "-n",
+        "!",
+        "sed",
+        "s/a/b/",
+        "grep",
+        "[a-",
+        "sort",
+        "-k",
+        "cut",
+        "-d",
+        "tr",
+        "printf",
+        "%s%d",
+        "%*.3f",
+        "find",
+        "/tmp",
+        "-name",
+        "xargs",
+        "head",
+        "-1",
+        "date",
+        "+%Y%j%",
+    ];
+    let device = Plain::new(None);
+    let mut state = 0x1234_5678_9abc_def1_u64;
+    let start = Instant::now();
+    for _ in 0..4000 {
+        let mut program = String::new();
+        for _ in 0..12 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            program += PIECES[(state >> 20) as usize % PIECES.len()];
+            if state & 7 != 0 {
+                program.push(' ');
+            }
+        }
+        let streams = Streams::new(std::io::empty(), std::io::sink(), std::io::sink());
+        let stopper = streams.stopper();
+        // A loop without an end is a correct program too.
+        let (tell, told) = std::sync::mpsc::channel::<()>();
+        let watch = std::thread::spawn(move || {
+            if told.recv_timeout(Duration::from_millis(300)).is_err() {
+                stopper.stop();
+            }
+        });
+        Shell::new(device.clone(), User::SHELL).run(&program, streams);
+        let _ = tell.send(());
+        watch.join().unwrap();
+        if start.elapsed() > Duration::from_secs(40) {
+            break;
+        }
+    }
+}

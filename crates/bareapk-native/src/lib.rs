@@ -1,7 +1,10 @@
 //! Loads and runs the native libraries of Android apps: ELF, guest processors, Linux system calls and JNI.
 
 pub mod a64;
+mod abi;
+pub mod cpu;
 pub mod elf;
+pub mod engine;
 mod hostlib;
 mod jni;
 mod objects;
@@ -10,7 +13,9 @@ mod signal;
 mod syscall;
 mod thread;
 pub mod user;
+mod x86;
 
+pub use abi::Abi;
 pub use hostlib::HostLibrary;
 pub use jni::{Java, Jni, Setup};
 pub use objects::Objects;

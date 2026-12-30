@@ -1,0 +1,363 @@
+//! Content providers of the system: settings, documents and media, and empty ones for what this device has none of.
+
+mod documents;
+mod empty;
+mod media;
+pub(crate) mod settings;
+mod uri;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bareapk_os::Fd;
+use bareapk_vm::{Env, Global, Ref, Service, Thrown};
+use parking_lot::Mutex;
+
+use crate::java;
+use crate::session::Session;
+pub(crate) use documents::{
+    AUTHORITY as DOCUMENTS, create as create_document, id_of as document_id, mime_of,
+};
+pub(crate) use uri::{Uri, decode, fits_mime};
+
+const INTERFACE: &str = "android/content/IContentProvider";
+
+/// Data of the system behind an authority. A method that a provider does not have gives nothing and is counted.
+pub(crate) trait Provider: Send + Sync + 'static {
+    /// Gives a `Cursor`.
+    fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown>;
+
+    fn mime(&self, _env: &Env, _uri: &Uri) -> Result<Option<String>, Thrown> {
+        Ok(None)
+    }
+
+    /// Adds `ContentValues` and gives the `Uri` of the new row.
+    fn insert(&self, env: &Env, uri: &Uri, _values: Ref) -> Result<Ref, Thrown> {
+        unsupported(env, "insert", uri)
+    }
+
+    /// Gives the number of changed rows.
+    fn update(&self, env: &Env, uri: &Uri, _values: Ref, _query: &Query) -> Result<i32, Thrown> {
+        unsupported(env, "update", uri)
+    }
+
+    fn delete(&self, env: &Env, uri: &Uri, _query: &Query) -> Result<i32, Thrown> {
+        unsupported(env, "delete", uri)
+    }
+
+    fn open(&self, env: &Env, uri: &Uri, _mode: &str) -> Result<Fd, Thrown> {
+        Err(env.throw("java/io/FileNotFoundException", &format!("No files supported by provider at {uri}")))
+    }
+
+    /// Runs a method of its own. The answer is a `Bundle` or null.
+    fn call(&self, env: &Env, method: &str, _argument: Option<String>, _extras: Ref) -> Result<Ref, Thrown> {
+        env.vm().note_missing(&format!("provider method {method}"));
+        Ok(Ref::NULL)
+    }
+}
+
+fn unsupported<T: Default>(env: &Env, what: &str, uri: &Uri) -> Result<T, Thrown> {
+    env.vm().note_missing(&format!("{what} of content provider {}", uri.authority));
+    Ok(T::default())
+}
+
+/// What a caller wants to see.
+#[derive(Debug, Default)]
+pub(crate) struct Query {
+    /// None stands for all columns.
+    pub columns: Option<Vec<String>>,
+    pub selection: Option<String>,
+    pub arguments: Vec<String>,
+    pub order: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+fn texts(env: &Env, array: Ref) -> Result<Option<Vec<String>>, Thrown> {
+    if array.is_null() {
+        return Ok(None);
+    }
+    let all = env.elements::<Ref>(array)?;
+    all.iter().map(|t| Ok(java::string(env, t)?.unwrap_or_default())).collect::<Result<_, _>>().map(Some)
+}
+
+impl Query {
+    /// Reads the bundle of `ContentResolver.query`.
+    fn read(env: &Env, columns: Ref, bundle: Ref) -> Result<Query, Thrown> {
+        let mut out = Query { columns: texts(env, columns)?, ..Query::default() };
+        if bundle.is_null() {
+            return Ok(out);
+        }
+        let key = |name: &str| env.new_string(&format!("android:query-arg-{name}"));
+        let text = |name: &str| {
+            let value =
+                env.call(bundle, "getString", "(Ljava/lang/String;)Ljava/lang/String;", (key(name)?,));
+            java::string(env, value?)
+        };
+        let list = |name: &str| {
+            let types = "(Ljava/lang/String;)[Ljava/lang/String;";
+            texts(env, env.call(bundle, "getStringArray", types, (key(name)?,))?)
+        };
+        let number = |name: &str| {
+            let key = key(name)?;
+            if !env.call::<bool>(bundle, "containsKey", "(Ljava/lang/String;)Z", (key,))? {
+                return Ok(None);
+            }
+            env.call::<i32>(bundle, "getInt", "(Ljava/lang/String;)I", (key,)).map(|n| Some(i64::from(n)))
+        };
+        out.selection = text("sql-selection")?;
+        out.arguments = list("sql-selection-args")?.unwrap_or_default();
+        out.order = text("sql-sort-order")?;
+        if out.order.is_none()
+            && let Some(columns) = list("sort-columns")?
+        {
+            // `ContentResolver.QUERY_SORT_DIRECTION_DESCENDING`.
+            let end = if number("sort-direction")? == Some(1) { " DESC" } else { "" };
+            out.order = Some(columns.iter().map(|c| format!("{c}{end}")).collect::<Vec<_>>().join(", "));
+        }
+        (out.limit, out.offset) = (number("limit")?, number("offset")?);
+        Ok(out)
+    }
+}
+
+/// A `MatrixCursor` with the wanted ones of the columns that a provider has.
+pub(crate) fn table(
+    env: &Env,
+    query: &Query,
+    all: &[&str],
+    rows: impl IntoIterator<Item = Vec<(&'static str, Cell)>>,
+) -> Result<Ref, Thrown> {
+    let names: Vec<&str> = match &query.columns {
+        Some(columns) => columns.iter().map(String::as_str).collect(),
+        None => all.to_vec(),
+    };
+    let array = env.new_string_array(&names)?;
+    let cursor = env.new_object("android/database/MatrixCursor", "([Ljava/lang/String;)V", (array,))?;
+    for row in rows {
+        let cells =
+            java::array(env, "java/lang/Object", &names, |name| match row.iter().find(|(n, _)| n == name) {
+                Some((_, Cell::Number(n))) => {
+                    env.call_static("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", (*n,))
+                }
+                Some((_, Cell::Text(text))) => env.new_string(text),
+                Some((_, Cell::Null)) | None => Ok(Ref::NULL),
+            })?;
+        env.call::<()>(cursor, "addRow", "([Ljava/lang/Object;)V", (cells,))?;
+    }
+    Ok(cursor)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Cell {
+    Null,
+    Number(i64),
+    Text(String),
+}
+
+/// A `ParcelFileDescriptor` that owns an open file.
+pub(crate) fn file_object(env: &Env, fd: Fd) -> Result<Ref, Thrown> {
+    let types = "(I)Landroid/os/ParcelFileDescriptor;";
+    env.call_static("android/os/ParcelFileDescriptor", "adoptFd", types, (fd,))
+}
+
+/// The object that apps talk to.
+struct Transport(Box<dyn Provider>);
+
+impl Transport {
+    fn query(&self, env: &Env, _: Ref, uri: Ref, columns: Ref, bundle: Ref) -> Result<Ref, Thrown> {
+        self.0.query(env, &Uri::read(env, uri)?, &Query::read(env, columns, bundle)?)
+    }
+
+    fn mime(&self, env: &Env, _: Ref, uri: Ref) -> Result<Option<String>, Thrown> {
+        self.0.mime(env, &Uri::read(env, uri)?)
+    }
+
+    /// Sends the type to a `RemoteCallback`.
+    fn mime_later(&self, env: &Env, source: Ref, uri: Ref, callback: Ref) -> Result<(), Thrown> {
+        let mime = java::text(env, self.mime(env, source, uri)?.as_deref())?;
+        let out = env.new_object("android/os/Bundle", "()V", ())?;
+        let key = env.new_string("result")?;
+        env.call::<()>(out, "putString", "(Ljava/lang/String;Ljava/lang/String;)V", (key, mime))?;
+        env.call(callback, "sendResult", "(Landroid/os/Bundle;)V", (out,))
+    }
+
+    fn mime_for_all(&self, env: &Env, uri: Ref, callback: Ref) -> Result<(), Thrown> {
+        self.mime_later(env, Ref::NULL, uri, callback)
+    }
+
+    fn insert(&self, env: &Env, _: Ref, uri: Ref, values: Ref) -> Result<Ref, Thrown> {
+        self.0.insert(env, &Uri::read(env, uri)?, values)
+    }
+
+    fn insert_all(&self, env: &Env, _: Ref, uri: Ref, values: Ref) -> Result<i32, Thrown> {
+        let uri = Uri::read(env, uri)?;
+        let mut count = 0;
+        for one in env.elements::<Ref>(values)?.iter() {
+            count += i32::from(!self.0.insert(env, &uri, one)?.is_null());
+        }
+        Ok(count)
+    }
+
+    fn update(&self, env: &Env, _: Ref, uri: Ref, values: Ref, bundle: Ref) -> Result<i32, Thrown> {
+        self.0.update(env, &Uri::read(env, uri)?, values, &Query::read(env, Ref::NULL, bundle)?)
+    }
+
+    fn delete(&self, env: &Env, _: Ref, uri: Ref, bundle: Ref) -> Result<i32, Thrown> {
+        self.0.delete(env, &Uri::read(env, uri)?, &Query::read(env, Ref::NULL, bundle)?)
+    }
+
+    fn open(&self, env: &Env, _: Ref, uri: Ref, mode: Option<String>) -> Result<Ref, Thrown> {
+        let fd = self.0.open(env, &Uri::read(env, uri)?, mode.as_deref().unwrap_or("r"))?;
+        file_object(env, fd)
+    }
+
+    fn open_asset(&self, env: &Env, source: Ref, uri: Ref, mode: Option<String>) -> Result<Ref, Thrown> {
+        let file = self.open(env, source, uri, mode)?;
+        // `AssetFileDescriptor.UNKNOWN_LENGTH`.
+        let types = "(Landroid/os/ParcelFileDescriptor;JJ)V";
+        env.new_object("android/content/res/AssetFileDescriptor", types, (file, 0i64, -1i64))
+    }
+
+    fn open_typed(&self, env: &Env, source: Ref, uri: Ref) -> Result<Ref, Thrown> {
+        self.open_asset(env, source, uri, Some("r".into()))
+    }
+
+    /// The one type of an item, if the caller can read it.
+    fn stream_types(&self, env: &Env, source: Ref, uri: Ref, wanted: Option<String>) -> Result<Ref, Thrown> {
+        let mime = self.mime(env, source, uri)?;
+        let fits = |m: &String| wanted.as_deref().is_none_or(|w| uri::fits_mime(w, m));
+        mime.filter(fits).map_or(Ok(Ref::NULL), |m| env.new_string_array(&[m.as_str()]))
+    }
+
+    fn run_all(&self, env: &Env, _: Ref, _authority: Ref, operations: Ref) -> Result<Ref, Thrown> {
+        // The operations ask a `ContentProvider`, so they go through the resolver, one after the other.
+        let app: Ref = env.call_static(
+            "android/app/ActivityThread",
+            "currentApplication",
+            "()Landroid/app/Application;",
+            (),
+        )?;
+        let resolver: Ref = env.call(app, "getContentResolver", "()Landroid/content/ContentResolver;", ())?;
+        let types = "(Landroid/content/ContentResolver;[Landroid/content/ContentProviderResult;I)\
+                     Landroid/content/ContentProviderResult;";
+        let class = "android/content/ContentProviderResult";
+        let count: i32 = env.call(operations, "size", "()I", ())?;
+        let results = env.new_object_array(env.find_class(class)?, count as usize)?;
+        for i in 0..count {
+            let one: Ref = env.call(operations, "get", "(I)Ljava/lang/Object;", (i,))?;
+            let result = env.call(one, "apply", types, (resolver, results, i))?;
+            env.elements::<Ref>(results)?.set(i as usize, result);
+        }
+        Ok(results)
+    }
+
+    fn call(
+        &self,
+        env: &Env,
+        _: Ref,
+        _authority: Ref,
+        method: String,
+        argument: Option<String>,
+        extras: Ref,
+    ) -> Result<Ref, Thrown> {
+        self.0.call(env, &method, argument, extras)
+    }
+}
+
+/// Makes the object for a provider.
+fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Thrown> {
+    type T = Transport;
+    let class = format!("com/bareapk/service/provider_{}", name.replace(['.', '-'], "_"));
+    let same = |_: &T, _: &Env, _: Ref, uri: Ref| uri;
+    let service = Service::new(&class, "android/os/Binder", &[INTERFACE], Transport(provider))
+        .method("query", T::query)
+        .method("getType", T::mime)
+        .method("getTypeAsync", T::mime_later)
+        .method("getTypeAnonymousAsync", T::mime_for_all)
+        .method("insert", T::insert)
+        .method("bulkInsert", T::insert_all)
+        .method("update", T::update)
+        .method("delete", T::delete)
+        .method("openFile", T::open)
+        .method("openAssetFile", T::open_asset)
+        .method("openTypedAssetFile", T::open_typed)
+        .method("getStreamTypes", T::stream_types)
+        .method("applyBatch", T::run_all)
+        .method("call", T::call)
+        .method("canonicalize", same)
+        .method("uncanonicalize", same)
+        .method("refresh", |_: &T, _: &Env| false)
+        // `PackageManager.PERMISSION_GRANTED`: the app has asked for the permission when it got here.
+        .method("checkUriPermission", |_: &T, _: &Env| 0)
+        .method("createCancellationSignal", |_: &T, env: &Env| {
+            let class = "android/os/CancellationSignal";
+            env.call_static::<Ref>(class, "createTransport", "()Landroid/os/ICancellationSignal;", ())
+        })
+        .build(env)?;
+    super::publish(env, service, INTERFACE)
+}
+
+/// The providers that run, by their authority.
+#[derive(Default)]
+struct Running(Mutex<HashMap<String, Arc<Global>>>);
+
+/// The object for an authority of the system, or None if there is no such provider.
+fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<Ref>, Thrown> {
+    let running = env.vm().extension::<Running>();
+    let known = running.0.lock().get(authority).cloned();
+    if let Some(known) = known {
+        return Ok(Some(known.get(env)));
+    }
+    let made = match authority {
+        "settings" => settings::make(env, session)?,
+        DOCUMENTS => publish(env, authority, Box::new(documents::Documents))?,
+        "media" => publish(env, authority, Box::new(media::Media::new(env, session)?))?,
+        _ if empty::has(authority) => publish(env, authority, Box::new(empty::Empty))?,
+        _ => return Ok(None),
+    };
+    let mut all = running.0.lock();
+    let kept = all.entry(authority.to_owned()).or_insert_with(|| Arc::new(env.global(made))).clone();
+    drop(all);
+    Ok(Some(kept.get(env)))
+}
+
+/// `ProviderInfo` of a provider of the system.
+pub(crate) fn system_info(env: &Env, authority: &str) -> Result<Option<Ref>, Thrown> {
+    if !["settings", DOCUMENTS, "media"].contains(&authority) && !empty::has(authority) {
+        return Ok(None);
+    }
+    let info = env.new_object("android/content/pm/ProviderInfo", "()V", ())?;
+    let package = format!("com.android.providers.{}", authority.rsplit('.').next().unwrap_or(authority));
+    java::set_text(env, info, "authority", Some(authority))?;
+    java::set_text(env, info, "name", Some(&format!("{package}.Provider")))?;
+    java::set_text(env, info, "packageName", Some(&package))?;
+    env.set_field(info, "exported", true)?;
+    env.set_field(info, "grantUriPermissions", true)?;
+    let app = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
+    java::set_text(env, app, "packageName", Some(&package))?;
+    env.set_field(app, "uid", 1000)?;
+    env.set_field(info, "applicationInfo", app)?;
+    Ok(Some(info))
+}
+
+/// `ContentProviderHolder` for an authority, or null when no provider has it.
+pub(crate) fn holder(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Ref, Thrown> {
+    let providers = &session.app.manifest.providers;
+    let own = providers.iter().find(|p| p.authorities.iter().any(|a| a == authority));
+    let (info, provider) = if let Some(own) = own {
+        // The app makes its own provider when it gets no object here.
+        (super::package::info::component(env, session, own, 0)?, Ref::NULL)
+    } else if let (Some(info), Some(object)) =
+        (system_info(env, authority)?, system(env, session, authority)?)
+    {
+        (info, object)
+    } else {
+        env.vm().note_missing(&format!("content provider {authority}"));
+        return Ok(Ref::NULL);
+    };
+    let text = "(Landroid/content/pm/ProviderInfo;)V";
+    let holder = env.new_object("android/app/ContentProviderHolder", text, (info,))?;
+    env.set_field(holder, "provider", provider)?;
+    env.set_field(holder, "noReleaseNeeded", true)?;
+    Ok(holder)
+}
