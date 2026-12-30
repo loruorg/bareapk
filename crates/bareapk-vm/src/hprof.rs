@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::sync::atomic::Ordering::*;
 
 use crate::class::{Class, flag};
 use crate::mem::collect::object_size;

@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
 
 use super::handles::{Shape, letter};
-use crate::class::{Class, Field};
+use crate::class::Class;
 use crate::object::{ARRAY_LENGTH, Ref, array_data, shift_of};
 use crate::{Env, Thrown};
 
@@ -266,8 +266,7 @@ impl Env {
         match class.desc() {
             b"Ljava/lang/invoke/FieldVarHandle;" | b"Ljava/lang/invoke/StaticFieldVarHandle;" => {
                 let raw: i64 = self.field(handle, "artField")?;
-                // SAFETY: the platform fills this from `Field.getArtField`, which gives the address of a field.
-                let f = unsafe { &*(raw as usize as *const Field) };
+                let f = self.field_of_number(raw);
                 let holder = if f.is_static() {
                     self.initialize(f.class_static())?;
                     f.class().object()

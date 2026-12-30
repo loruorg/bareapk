@@ -681,9 +681,7 @@ fn fields_natives(reg: &mut Registry) {
         let name = env.new_string(&env.field_of_object(this).name())?;
         Ok(env.intern(name))
     })
-    .method("getArtField", "()J", |env: &Env, this: Ref| {
-        std::ptr::from_ref(env.field_of_object(this)) as i64
-    });
+    .method("getArtField", "()J", |env: &Env, this: Ref| env.number_of_field(env.field_of_object(this)));
     typed! { c,
         "getBoolean" "setBoolean" bool, "Z", Boolean;
         "getByte" "setByte" i8, "B", Byte;

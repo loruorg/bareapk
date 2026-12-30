@@ -6,7 +6,7 @@ use bareapk_dex::Value as DexValue;
 
 use crate::class::dexfile::DexFile;
 use crate::class::resolve::Call;
-use crate::class::{Class, Field, Method};
+use crate::class::{Class, Field, Method, at};
 use crate::natives::reflect::widen;
 use crate::object::{JavaType, Ref, Value, array_data};
 use crate::{Env, Thrown};
@@ -216,8 +216,7 @@ impl Env {
         // SAFETY: the kinds below decide which of the two the number names. The platform's code and this file make
         // handles only with the numbers of members that the runtime gave out.
         let method = || unsafe { &*self.at(member as u32).cast::<Method>() };
-        // SAFETY: as above. `Field.getArtField` gives addresses.
-        let field = || unsafe { &*(member as usize as *const Field) };
+        let field = || self.field_of_number(member);
         let words = || join(&shape.params, values);
         let object = Ref::from_raw(values.first().copied().unwrap_or(0));
         let non_null = || {
@@ -391,7 +390,7 @@ impl Env {
                 (false, true) => kind::PUT,
                 (false, false) => kind::GET,
             };
-            return self.new_handle(std::ptr::from_ref(f) as i64, kind, &shape);
+            return self.new_handle(self.number_of_field(f), kind, &shape);
         }
         let call = match item.kind {
             4 => Call::Static,
@@ -513,13 +512,23 @@ impl Env {
         }
     }
 
+    /// The number that handles of the platform keep for a field. It is a place in the memory range, as for methods, so that
+    /// it stays right in a start image.
+    pub(crate) fn number_of_field(&self, field: &Field) -> i64 {
+        at::offset_of(field).into()
+    }
+
+    pub(crate) fn field_of_number(&self, number: i64) -> &'static Field {
+        // SAFETY: handles have only numbers from `number_of_field`, and fields live as long as the runtime.
+        unsafe { &*self.at(number as u32).cast::<Field>() }
+    }
+
     /// The member that a direct method handle stands for.
     pub(crate) fn handle_member(&self, handle: Ref) -> Result<Ref, Thrown> {
         let known = self.vm().known();
         let member: i64 = self.load_at(handle, known.handle_member, Relaxed);
         if self.load_at::<i32>(handle, known.handle_kind, Relaxed) >= kind::GET {
-            // SAFETY: as in `invoke_handle`.
-            return self.field_object(unsafe { &*(member as usize as *const Field) });
+            return self.field_object(self.field_of_number(member));
         }
         // SAFETY: as in `invoke_handle`.
         self.method_object(unsafe { &*self.at(member as u32).cast::<Method>() })
