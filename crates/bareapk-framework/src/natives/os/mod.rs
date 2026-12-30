@@ -6,6 +6,7 @@ mod debug;
 mod hooks;
 pub(crate) mod looper;
 mod memory;
+mod observer;
 pub(crate) mod parcel;
 mod process;
 mod properties;
@@ -19,6 +20,7 @@ pub(super) fn register(reg: &mut Registry) {
     hooks::register(reg);
     looper::register(reg);
     memory::register(reg);
+    observer::register(reg);
     parcel::register(reg);
     process::register(reg);
     properties::register(reg);
