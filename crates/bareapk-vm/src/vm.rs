@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use bareapk_dex::Live;
 use bareapk_os::Os;
 
-use crate::class::dexfile::{Bytes, DexFile};
+use crate::class::dexfile::DexFile;
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
 use crate::class::{Class, at, mirror};
@@ -236,9 +236,9 @@ const PRIMITIVES: &[u8; 9] = b"VZBCSIJFD";
 impl Vm {
     /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
-        let files = open_boot_files(&options.image)?;
         let space = Arc::new(Space::new().map_err(StartError::Memory)?);
         space.tables().set_space(&space);
+        let files = open_boot_files(&space, &options.image)?;
         let heap = Heap::new(space.clone(), options.heap_max).map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let vm = Arc::new(Vm {
@@ -595,7 +595,7 @@ impl Vm {
     }
 }
 
-fn open_boot_files(image: &Path) -> Result<Vec<DexFile>, StartError> {
+fn open_boot_files(space: &Space, image: &Path) -> Result<Vec<DexFile>, StartError> {
     let list = image.join("framework/boot.json");
     let text =
         std::fs::read_to_string(&list).map_err(|error| StartError::Image { path: list.clone(), error })?;
@@ -606,7 +606,12 @@ fn open_boot_files(image: &Path) -> Result<Vec<DexFile>, StartError> {
     let mut files = Vec::new();
     for (file, jar) in rows {
         let path = image.join(&file);
-        let bytes = Bytes::map(&path).map_err(|error| StartError::Image { path: path.clone(), error })?;
+        let map = || {
+            let file = std::fs::File::open(&path)?;
+            let len = file.metadata()?.len() as usize;
+            space.add_file(&file, 0, len)
+        };
+        let bytes = map().map_err(|error| StartError::Image { path: path.clone(), error })?;
         let made = DexFile::open(bytes, &jar)
             .map_err(|e| StartError::Damaged { path: path.clone(), reason: e.to_string() })?;
         files.extend(made);

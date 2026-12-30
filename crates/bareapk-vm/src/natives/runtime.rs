@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering::*;
 
-use crate::class::dexfile::{Bytes, DexFile};
+use crate::class::dexfile::DexFile;
 use crate::class::loader::descriptor_of;
 use crate::class::{Class, dotted};
 use crate::object::{Ref, array_data, shift_of};
@@ -329,22 +329,57 @@ fn cookie(env: &Env, files: Vec<DexFile>) -> Result<Ref, Thrown> {
     env.new_array_from(&numbers)
 }
 
+/// Bytes that no file of the host has as they are.
+fn copy_to_range(env: &Env, bytes: &[u8]) -> std::io::Result<&'static [u8]> {
+    env.vm().space().add_bytes(bytes.len(), |to| {
+        to.copy_from_slice(bytes);
+        Ok(())
+    })
+}
+
 fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
+    let vm = env.vm();
     let open = || -> Result<Vec<DexFile>, String> {
-        let bytes = Bytes::copy(
-            &env.blocking(|| super::posix::read_file(env.vm().os(), path)).map_err(|e| e.message())?,
-        );
-        if bytes.get().starts_with(b"dex\n") {
-            return DexFile::open(bytes, path).map_err(|e| e.to_string());
+        // Files of the host are mapped, and only the parts that are used become memory. Others exist only inside of the
+        // session.
+        let host = vm.os().host_path(path).and_then(|p| std::fs::File::open(p).ok());
+        let mapped = match &host {
+            // SAFETY: installed apps and files of the image do not change while they are open.
+            Some(f) => Some(unsafe { memmap2::Mmap::map(f) }.map_err(|e| e.to_string())?),
+            None => None,
+        };
+        let read = match &mapped {
+            Some(_) => Vec::new(),
+            None => env.blocking(|| super::posix::read_file(vm.os(), path)).map_err(|e| e.message())?,
+        };
+        let all: &[u8] = mapped.as_deref().unwrap_or(&read);
+        // A part of the file at its place in the range.
+        let place = |part: &[u8]| {
+            let offset = part.as_ptr().addr() - all.as_ptr().addr();
+            // The format wants multiples of four, which an archive does not promise.
+            match host.as_ref().filter(|_| offset.is_multiple_of(4)) {
+                Some(f) => vm.space().add_file(f, offset as u64, part.len()),
+                None => copy_to_range(env, part),
+            }
+        };
+        if all.starts_with(b"dex\n") {
+            return DexFile::open(place(all).map_err(|e| e.to_string())?, path).map_err(|e| e.to_string());
         }
-        let zip = super::zip::Directory::read(bytes.get()).map_err(|e| e.to_string())?;
+        let zip = super::zip::Directory::read(all).map_err(|e| e.to_string())?;
         let mut files = Vec::new();
         for i in 1.. {
             let name = if i == 1 { "classes.dex".to_string() } else { format!("classes{i}.dex") };
             let Some(entry) = zip.find(name.as_bytes()) else { break };
-            let data = entry.read(bytes.get()).map_err(|e| e.to_string())?;
+            let data = if entry.method == 0 {
+                place(entry.stored(all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?
+            } else {
+                let size = usize::try_from(entry.size).map_err(|e| e.to_string())?;
+                let fill =
+                    |to: &mut [u8]| entry.unpack(all, to).map_err(|e| std::io::Error::other(e.to_string()));
+                vm.space().add_bytes(size, fill).map_err(|e| e.to_string())?
+            };
             let location = if i == 1 { path.to_string() } else { format!("{path}!{name}") };
-            files.extend(DexFile::open(Bytes::copy(&data), &location).map_err(|e| e.to_string())?);
+            files.extend(DexFile::open(data, &location).map_err(|e| e.to_string())?);
         }
         if files.is_empty() { Err("Entry not found".into()) } else { Ok(files) }
     };
@@ -384,7 +419,9 @@ fn open_memory(
         } else {
             env.array_range::<i8>(arrays[i], start, end - start)?.iter().map(|b| b as u8).collect()
         };
-        let made = DexFile::open(Bytes::copy(&bytes), "InMemoryDexFile")
+        let made = copy_to_range(env, &bytes)
+            .map_err(|e| e.to_string())
+            .and_then(|data| DexFile::open(data, "InMemoryDexFile").map_err(|e| e.to_string()))
             .map_err(|e| env.throw_io(&format!("Failed to open dex files from memory because: {e}")))?;
         files.extend(made);
     }

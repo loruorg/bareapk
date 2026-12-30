@@ -1,8 +1,10 @@
 //! The one address range that holds class data and objects, so that 32 bits name any of them.
 
+use std::fs::File;
 use std::io;
 use std::sync::Mutex;
 
+use super::range::{Access, Range};
 use super::sys;
 use crate::class::at::Tables;
 
@@ -14,6 +16,8 @@ pub const HEAP_START: u32 = 0x1000_0000;
 pub const HEAP_LIMIT: u32 = 0x3c00_0000;
 /// The tables of loaders and DEX files, which are different in each session.
 pub const SESSION_START: u32 = 0x3d00_0000;
+/// DEX files lie between here and [`CODE_START`].
+pub const FILES_START: u32 = 0x4000_0000;
 /// Machine code that was made ahead of time starts here.
 pub const CODE_START: u32 = 0xe000_0000;
 /// Machine code that this process makes starts here.
@@ -31,6 +35,9 @@ const GUARD: usize = sys::PAGE;
 
 pub struct Space {
     base: *mut u8,
+    range: Range,
+    /// Where the next file goes.
+    files_next: Mutex<u32>,
     meta_next: Mutex<u32>,
     meta_ready: Mutex<u32>,
 }
@@ -42,13 +49,23 @@ unsafe impl Sync for Space {}
 
 impl Space {
     pub fn new() -> io::Result<Space> {
-        let base = reserve()?;
+        let range = reserve()?;
+        let base = range.base();
+        // Files go into the part between these two, each to a place of its own.
+        range.open(0, FILES_START as usize)?;
+        range.open(CODE_RUN as usize, RESERVED + GUARD - CODE_RUN as usize)?;
         // References between structures in the range are offsets, and become pointers again from this address.
         base.expose_provenance();
         let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
         // SAFETY: the part lies in the reservation, and nobody else uses it.
         unsafe { sys::commit(base.add(SESSION_START as usize), tables)? };
-        Ok(Space { base, meta_next: Mutex::new(META_START), meta_ready: Mutex::new(META_START) })
+        Ok(Space {
+            base,
+            range,
+            files_next: Mutex::new(FILES_START),
+            meta_next: Mutex::new(META_START),
+            meta_ready: Mutex::new(META_START),
+        })
     }
 
     /// What classes name by number.
@@ -79,6 +96,51 @@ impl Space {
     pub fn commit(&self, offset: u32, len: u32) -> io::Result<()> {
         // SAFETY: the callers pass whole pages of the object range.
         unsafe { sys::commit(self.at(offset), len as usize) }
+    }
+
+    /// Takes a place for a file. What is taken is not given back, because classes can name it as long as the runtime lives.
+    fn file_place(&self, len: usize) -> io::Result<u32> {
+        let mut next = self.files_next.lock().unwrap_or_else(|e| e.into_inner());
+        let place = *next;
+        let end = (place as usize).checked_add(len.next_multiple_of(sys::PAGE));
+        let Some(end) = end.filter(|e| *e <= CODE_START as usize) else {
+            return Err(io::Error::other("the DEX files of this app need more than 2.5 GB"));
+        };
+        *next = end as u32;
+        Ok(place)
+    }
+
+    /// Maps a part of a file that does not change while the runtime lives. Its pages are shared with all others who read it.
+    pub fn add_file(&self, file: &File, offset: u64, len: usize) -> io::Result<&'static [u8]> {
+        if len == 0 {
+            return Ok(&[]);
+        }
+        let skip = (offset % sys::PAGE as u64) as usize;
+        let place = self.file_place(skip + len)?;
+        self.range.map_file(place as usize, file, offset - skip as u64, skip + len, Access::Read)?;
+        // SAFETY: the mapping has this many bytes behind its start, and stays as long as the runtime.
+        Ok(unsafe { std::slice::from_raw_parts(self.at(place).add(skip), len) })
+    }
+
+    /// Memory of its own for bytes that no file has as they are. `fill` writes them.
+    pub fn add_bytes<E: From<io::Error>>(
+        &self,
+        len: usize,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Result<&'static [u8], E> {
+        if len == 0 {
+            return Ok(&[]);
+        }
+        let place = self.file_place(len)?;
+        let whole = len.next_multiple_of(sys::PAGE);
+        self.range.open(place as usize, whole)?;
+        // SAFETY: the part is new, and belongs to this function until `fill` is done.
+        let bytes: &'static mut [u8] = unsafe {
+            sys::commit(self.at(place), whole)?;
+            std::slice::from_raw_parts_mut(self.at(place), len)
+        };
+        fill(bytes)?;
+        Ok(bytes)
     }
 
     /// Moves values to the memory for class data, where they stay.
@@ -117,7 +179,7 @@ impl Space {
 }
 
 /// The whole range, with a part that can hold code of this process.
-fn reserve() -> io::Result<*mut u8> {
+fn reserve() -> io::Result<Range> {
     #[cfg(target_vendor = "apple")]
     {
         // The system gives such memory only when it is new, and not at a fixed place. So the range gets a hole, and the memory
@@ -128,7 +190,8 @@ fn reserve() -> io::Result<*mut u8> {
             let base = sys::reserve_aligned(RESERVED + GUARD, RESERVED)?;
             // SAFETY: the hole lies in the range that was reserved in the line above, and nobody uses it yet.
             if unsafe { sys::replace_with_code(base.add(CODE_RUN as usize), len) } {
-                return Ok(base);
+                // SAFETY: the reservation is new, and the hole in it is full again.
+                return Ok(unsafe { Range::from_reservation(base, RESERVED + GUARD) });
             }
             // SAFETY: as above. What another thread has put into the hole stays.
             unsafe {
@@ -138,13 +201,12 @@ fn reserve() -> io::Result<*mut u8> {
         }
         Err(io::Error::other("other threads took the addresses for code"))
     }
-    #[cfg(not(target_vendor = "apple"))]
-    sys::reserve_aligned(RESERVED + GUARD, RESERVED)
-}
-
-impl Drop for Space {
-    fn drop(&mut self) {
-        // SAFETY: the runtime that owns the space is gone, and with it all references.
-        unsafe { sys::release(self.base, RESERVED + GUARD) }
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    {
+        let base = sys::reserve_aligned(RESERVED + GUARD, RESERVED)?;
+        // SAFETY: the reservation is new, and nobody else has it.
+        Ok(unsafe { Range::from_reservation(base, RESERVED + GUARD) })
     }
+    #[cfg(windows)]
+    Range::new(RESERVED + GUARD, RESERVED)
 }

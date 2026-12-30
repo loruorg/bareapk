@@ -1,6 +1,5 @@
 //! A DEX file that classes are loaded from, with tables for what its indexes stand for.
 
-use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
 
@@ -28,36 +27,8 @@ pub(crate) struct Tables {
     pub strings: AtomicPtr<AtomicU32>,
 }
 
-/// Bytes that nobody changes as long as the runtime lives.
-pub enum Bytes {
-    Mapped(memmap2::Mmap),
-    /// Words, so the start is aligned.
-    Owned(Vec<u32>, usize),
-}
-
-impl Bytes {
-    pub fn map(path: &Path) -> std::io::Result<Bytes> {
-        let file = std::fs::File::open(path)?;
-        // SAFETY: files of the image and of installed apps do not change while they are open.
-        Ok(Bytes::Mapped(unsafe { memmap2::Mmap::map(&file)? }))
-    }
-
-    pub fn copy(bytes: &[u8]) -> Bytes {
-        let mut words = vec![0u32; bytes.len().div_ceil(4)];
-        bytemuck::cast_slice_mut(&mut words)[..bytes.len()].copy_from_slice(bytes);
-        Bytes::Owned(words, bytes.len())
-    }
-
-    pub fn get(&self) -> &[u8] {
-        match self {
-            Bytes::Mapped(m) => m,
-            Bytes::Owned(w, len) => &bytemuck::cast_slice(w)[..*len],
-        }
-    }
-}
-
 pub struct DexFile {
-    /// Borrows from `bytes`, which is never moved or freed before the runtime.
+    /// Its bytes lie in the memory range of the runtime, and stay there.
     pub(crate) dex: Dex<'static>,
     /// The path that apps see.
     pub(crate) location: String,
@@ -67,7 +38,6 @@ pub struct DexFile {
     strings: Box<[AtomicU32]>,
     /// The class of each type index plus one, or zero.
     class_defs: OnceLock<Box<[u16]>>,
-    _bytes: std::sync::Arc<Bytes>,
 }
 
 // SAFETY: the tables are atomic and the rest does not change.
@@ -76,11 +46,8 @@ unsafe impl Send for DexFile {}
 unsafe impl Sync for DexFile {}
 
 impl DexFile {
-    /// Opens each DEX file of a container.
-    pub fn open(bytes: Bytes, location: &str) -> Result<Vec<DexFile>, bareapk_dex::Error> {
-        let bytes = std::sync::Arc::new(bytes);
-        // SAFETY: each file that is made here holds the bytes, and hands out borrows only for its own lifetime.
-        let data: &'static [u8] = unsafe { std::mem::transmute::<&[u8], &'static [u8]>(bytes.get()) };
+    /// Opens each DEX file of a container that lies in the range.
+    pub fn open(data: &'static [u8], location: &str) -> Result<Vec<DexFile>, bareapk_dex::Error> {
         let all = Dex::parse_all(data)?;
         let mut files = Vec::with_capacity(all.len());
         for dex in all {
@@ -100,7 +67,6 @@ impl DexFile {
                 tables,
                 strings,
                 class_defs: OnceLock::new(),
-                _bytes: bytes.clone(),
             });
         }
         Ok(files)

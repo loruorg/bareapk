@@ -1,7 +1,5 @@
 //! ZIP archives, for DEX files inside of APKs and for `java.util.zip.ZipFile`.
 
-use std::borrow::Cow;
-
 /// Why an archive cannot be read. The texts are those that Android has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ZipError {
@@ -126,21 +124,22 @@ impl Entry {
         read().ok_or(ZipError::Entry)
     }
 
-    /// The contents of the entry.
-    pub fn read<'a>(&self, archive: &'a [u8]) -> Result<Cow<'a, [u8]>, ZipError> {
+    /// Writes the contents of the entry to memory that has exactly their size.
+    pub fn unpack(&self, archive: &[u8], to: &mut [u8]) -> Result<(), ZipError> {
         let stored = self.stored(archive)?;
         match self.method {
-            0 => Ok(Cow::Borrowed(stored)),
+            0 if stored.len() == to.len() => to.copy_from_slice(stored),
             8 => {
-                let max = usize::try_from(self.size).map_err(|_| ZipError::Data)?;
-                miniz_oxide::inflate::decompress_to_vec_with_limit(stored, max)
-                    .ok()
-                    .filter(|d| d.len() == max)
-                    .map(Cow::Owned)
-                    .ok_or(ZipError::Data)
+                let parts = std::iter::once(stored);
+                let made = miniz_oxide::inflate::decompress_slice_iter_to_slice(to, parts, false, true);
+                if made != Ok(to.len()) {
+                    return Err(ZipError::Data);
+                }
             }
-            _ => Err(ZipError::Method),
+            0 => return Err(ZipError::Data),
+            _ => return Err(ZipError::Method),
         }
+        Ok(())
     }
 
     /// Takes large numbers from the extra field, where the header has the largest 32-bit number.
