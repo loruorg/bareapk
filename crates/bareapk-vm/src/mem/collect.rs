@@ -16,6 +16,7 @@ use super::mark::Marker;
 use super::space::BITS_LEN;
 use super::sys;
 use bareapk_dex::Live;
+use bareapk_os::abi::CLOCK_THREAD_CPUTIME_ID;
 
 use crate::class::{Class, Method, flag};
 use crate::object::Ref;
@@ -41,6 +42,10 @@ pub struct GcStats {
     /// Sum of all pauses.
     pub paused_us: u64,
     pub longest_us: u64,
+    /// Processor time that the collector needed in all pauses, and in the longest one. A busy computer makes a pause longer
+    /// than this.
+    pub work_us: u64,
+    pub most_work_us: u64,
     /// Bytes in use after the last collection.
     pub live: usize,
     /// When the last one started.
@@ -142,7 +147,7 @@ impl Vm {
         if seen.is_some_and(|s| s != self.gc_count()) {
             return None;
         }
-        let start = Instant::now();
+        let (start, busy) = (Instant::now(), self.thread_time());
         let stopped = self.stop_world(Some(env), world);
         let (mut work, mut result) = (Some(work), None);
         sys::with_registers(&mut |sp| {
@@ -153,12 +158,21 @@ impl Vm {
         env.ask(crate::thread::POLL_CLEAR);
         let pause = start.elapsed();
         let us = pause.as_micros() as u64;
+        let busy = (self.thread_time() - busy).max(0) as u64 / 1000;
         let mut stats = self.gc_stats.lock().unwrap_or_else(|e| e.into_inner());
         let between = start.duration_since(stats.last.unwrap_or(self.started));
         stats.last = Some(start);
         stats.paused_us += us;
         stats.longest_us = stats.longest_us.max(us);
+        stats.work_us += busy;
+        stats.most_work_us = stats.most_work_us.max(busy);
         result.map(|r| (r, pause, between))
+    }
+
+    /// Processor time of the calling thread in nanoseconds.
+    fn thread_time(&self) -> i64 {
+        // Each host has this clock.
+        self.os().clock_gettime(CLOCK_THREAD_CPUTIME_ID).unwrap_or_default()
     }
 
     fn note_live(&self, live: usize, is_full: bool) {
