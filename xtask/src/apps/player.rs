@@ -9,6 +9,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 use super::driver::{Driver, Refused};
+use super::screen::{Screen, Wanted};
 use super::script::{Script, Step, What};
 use super::server::Server;
 
@@ -49,16 +50,6 @@ type Outcome = Result<Value, String>;
 
 fn text(refused: &Refused) -> String {
     refused.to_string()
-}
-
-fn count_colors(png: &[u8]) -> Result<u64, String> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().map_err(|e| e.to_string())?;
-    let mut pixels = vec![0; reader.output_buffer_size().ok_or("the picture is too large")?];
-    let info = reader.next_frame(&mut pixels).map_err(|e| e.to_string())?;
-    let samples = info.color_type.samples();
-    let colors: std::collections::HashSet<&[u8]> =
-        pixels[..info.buffer_size()].chunks_exact(samples).collect();
-    Ok(colors.len() as u64)
 }
 
 /// The part of the bounds of a node that a swipe uses.
@@ -225,6 +216,7 @@ impl<'a> Player<'a> {
                 self.picture(&label)
             }
             "colors" => self.colors(arguments),
+            "pixel" => self.pixel(arguments),
             "rate" => self.rate(arguments),
             "clear" => self.clear(arguments),
             "scroll_to" => self.scroll_to(arguments),
@@ -318,24 +310,35 @@ impl<'a> Player<'a> {
         Ok(Value::Null)
     }
 
-    /// Waits until the screen has as many colors as an app that draws. Games have no views to look for.
-    fn colors(&mut self, arguments: &Value) -> Outcome {
-        let least = arguments["least"].as_u64().ok_or("it needs `{\"least\":NUMBER}`")?;
+    /// Looks at the screen until it is as the script wants it. `ms` changes the patience.
+    fn look(&mut self, arguments: &Value, test: impl Fn(&Screen) -> Outcome) -> Outcome {
         let patience = arguments["ms"].as_u64().map_or(PATIENCE, Duration::from_millis);
         let end = Instant::now() + patience;
         loop {
             let answer = self.do_action("screenshot", &json!({}))?;
             let png =
                 STANDARD.decode(answer["png"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
-            let count = count_colors(&png)?;
-            if count >= least {
-                return Ok(json!(count));
-            }
-            if Instant::now() >= end {
-                return Err(format!("the screen has {count} colors"));
+            let found = test(&Screen::read(&png)?);
+            if found.is_ok() || Instant::now() >= end {
+                return found;
             }
             std::thread::sleep(PAUSE);
         }
+    }
+
+    /// Waits until the screen has as many colors as an app that draws.
+    fn colors(&mut self, arguments: &Value) -> Outcome {
+        let least = arguments["least"].as_u64().ok_or("it needs `{\"least\":NUMBER}`")?;
+        self.look(arguments, |screen| {
+            let count = screen.colors();
+            if count < least { Err(format!("the screen has {count} colors")) } else { Ok(json!(count)) }
+        })
+    }
+
+    /// Waits until a pixel has a color.
+    fn pixel(&mut self, arguments: &Value) -> Outcome {
+        let wanted = Wanted::read(arguments["at"].as_str().unwrap_or_default())?;
+        self.look(arguments, |screen| screen.has(&wanted).map(|()| Value::Null))
     }
 
     /// Counts the pictures of a time, and what they cost: pictures in a second, and milliseconds of the processor for each

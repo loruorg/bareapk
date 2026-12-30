@@ -57,6 +57,7 @@ Words that only the scripts have:
 | `set_theme dark`, `set_theme light` | |
 | `picture NAME` | writes the screen and its views to `target/apps` |
 | `colors {"least":50}` | waits until the screen has at least so many colors, for apps without views. `ms` changes the patience of 5 seconds |
+| `pixel 540 1130 #00ff00` | waits until the pixel at this place has about this color |
 | `rate {"ms":2000,"least":50}` | counts the pictures of 2 seconds. The answer has pictures and processor time for one second, and the memory |
 | `read_file NAME` | content of a file in the shared folder |
 | `fetch SELECTOR` | loads the `http` address that a view shows, as another computer does. `path` is added to it |

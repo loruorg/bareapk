@@ -103,6 +103,7 @@ fn main_argument(name: &str) -> Option<&'static str> {
         "set_locale" => "locale",
         "shell" => "command",
         "picture" | "read_file" => "name",
+        "pixel" => "at",
         _ => return None,
     })
 }

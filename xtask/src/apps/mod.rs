@@ -7,6 +7,7 @@ mod driver;
 mod make;
 mod player;
 mod report;
+mod screen;
 mod script;
 mod server;
 
