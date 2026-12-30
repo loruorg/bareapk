@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bareapk_jit::Options as Jit;
 use bareapk_jit::ahead::Made;
+use bareapk_jit::{Options as Jit, Refused, Report};
 use bareapk_vm::compiled::ahead::Part;
 use bareapk_vm::{Env, Options, Ref, Thrown, Vm};
 
@@ -42,7 +42,7 @@ fn temporary() -> PathBuf {
 fn use_code(
     env: &Env,
     part: Part,
-    make: impl FnOnce(&Path, &[u8; 32]) -> Result<Made, bareapk_jit::Refused>,
+    make: impl FnOnce(&Path, &[u8; 32]) -> Result<Made, Refused>,
 ) -> Result<Made, Failed> {
     let (path, key) = (temporary(), [part as u8 + 1; 32]);
     let made = make(&path, &key)?;
@@ -83,8 +83,19 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     if let Some(seed) = mode.ahead {
         make_ahead(&env, seed).map_err(|e| e.to_string())?;
     }
+    // A method that the compiler cannot do stays with the interpreter, so the output alone does not show a mistake.
+    let broken: Arc<Mutex<Vec<String>>> = Arc::default();
     if let Some(jit) = &mode.jit {
-        bareapk_jit::install(env.vm(), jit.clone()).map_err(|e| e.to_string())?;
+        let list = broken.clone();
+        let report = move |r: Report| {
+            if let Err(Refused::Failed(why)) = &r.result
+                && why.contains("panicked")
+            {
+                list.lock().unwrap().push(r.method);
+            }
+        };
+        let jit = Jit { report: Some(Arc::new(report)), ..jit.clone() };
+        bareapk_jit::install(env.vm(), jit).map_err(|e| e.to_string())?;
     }
     let harrier = mode.is_harried.then(|| Harrier::start(env.vm()));
     let result = call_main(&env, name);
@@ -94,6 +105,10 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     }
     env.vm().wait_for_threads(&env);
     env.blocking(|| drop(harrier));
+    let broken = std::mem::take(&mut *broken.lock().unwrap());
+    if !broken.is_empty() {
+        return Err(format!("\nmissing: machine code of {}", broken.join(", ")));
+    }
     let missing: Vec<String> = env.vm().missing().into_iter().map(|(n, _)| n).collect();
     if missing.is_empty() {
         Ok(out.text())
