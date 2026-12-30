@@ -5,7 +5,8 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use super::work::QUESTIONS;
-use super::{Gpu, exit};
+use super::Gpu;
+use super::exit::{self, Held};
 use crate::device::Counter;
 
 /// One question of the app. Several passes can answer it.
@@ -17,7 +18,7 @@ pub struct CardCounter {
 
 /// The answers of one batch.
 pub struct Answers {
-    buffer: wgpu::Buffer,
+    buffer: Held<wgpu::Buffer>,
     state: Mutex<State>,
 }
 
@@ -63,7 +64,7 @@ impl Counters {
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            Arc::new(Answers { buffer, state: Mutex::new(State::Collecting) })
+            Arc::new(Answers { buffer: Held::new(buffer), state: Mutex::new(State::Collecting) })
         });
         let index = self.used;
         counter.parts.lock().push((answers.clone(), index));

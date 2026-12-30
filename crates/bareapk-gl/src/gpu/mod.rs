@@ -24,6 +24,7 @@ use parking_lot::Mutex;
 
 pub use self::compose::Composer;
 pub use self::present::Presenter;
+use self::exit::Held;
 use self::start::Card;
 use self::texture::{CardTexture, next_number};
 use self::work::{Start, Work};
@@ -45,10 +46,10 @@ struct SamplerKey {
 
 pub struct Gpu {
     me: Weak<Gpu>,
-    card: Card,
-    work: Mutex<Work>,
+    card: Held<Card>,
+    work: Held<Mutex<Work>>,
     tools: Tools,
-    samplers: Mutex<HashMap<SamplerKey, (u64, wgpu::Sampler)>>,
+    samplers: Held<Mutex<HashMap<SamplerKey, (u64, wgpu::Sampler)>>>,
     /// Black pictures for textures that are not complete.
     blacks: Mutex<HashMap<Sampler, Option<Arc<CardTexture>>>>,
     usages: Mutex<HashMap<wgpu::TextureFormat, wgpu::TextureUsages>>,
@@ -67,10 +68,10 @@ pub fn open(wish: Option<&str>) -> Option<Arc<Gpu>> {
     let card = start::open(wish)?;
     Some(Arc::new_cyclic(|me| Gpu {
         me: me.clone(),
-        card,
-        work: Mutex::new(Work::new()),
+        card: Held::new(card),
+        work: Held::new(Mutex::new(Work::new())),
         tools: Tools::default(),
-        samplers: Mutex::default(),
+        samplers: Held::default(),
         blacks: Mutex::default(),
         usages: Mutex::default(),
         viewer: Mutex::default(),
