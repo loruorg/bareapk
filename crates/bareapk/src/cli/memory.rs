@@ -21,6 +21,9 @@ pub struct Arguments {
     /// Show which code has the memory of the allocator. The app gets slower.
     #[arg(long)]
     code: bool,
+    /// Draw OpenGL on the processor, without the graphics card.
+    #[arg(long)]
+    software_graphics: bool,
     /// Lines of each list.
     #[arg(long, default_value_t = 40)]
     lines: usize,
@@ -38,6 +41,7 @@ pub fn run(runtime: &Runtime, arguments: Arguments) -> Result<ExitCode> {
         .profile("memory")
         .screen(width, height, arguments.density)
         .trace_memory(arguments.code)
+        .software_graphics(arguments.software_graphics)
         .start()?;
     let events = app.events();
     loop {
