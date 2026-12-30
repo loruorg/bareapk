@@ -50,6 +50,8 @@ pub struct Options {
     /// A folder with [start images](crate::image). Without one for this platform and program, a runtime starts slower and
     /// works the same.
     pub start_images: Option<PathBuf>,
+    /// A folder for DEX files that the app has in compressed form. Without it each start unpacks them into memory.
+    pub unpacked_dex: Option<PathBuf>,
     /// The Linux that the code sees.
     pub os: Arc<Os>,
 }
@@ -91,6 +93,7 @@ impl Options {
             properties: Vec::new(),
             class_path: ".".into(),
             start_images: None,
+            unpacked_dex: None,
             os,
         }
     }

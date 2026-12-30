@@ -33,13 +33,18 @@ pub(crate) fn register(reg: &mut Registry) {
 ///
 /// `classes` takes the place of the built-in list. [`Runtime::used_classes`](crate::Runtime::used_classes) gives such lists.
 pub fn make_start_image(platform: &Path, classes: Option<&str>) -> Result<Option<Made>, Failure> {
+    let usual = SessionOptions::new(platform, "", "");
+    make_in(&usual, classes.unwrap_or(CLASSES), &folder(platform))
+}
+
+/// The options say what the device is like while the image is made. Nothing of that may be in the image: what asks for it
+/// waits for a session.
+fn make_in(session: &SessionOptions, classes: &str, folder: &Path) -> Result<Option<Made>, Failure> {
     let failed = |e: String| Failure::new(FailureKind::Internal, e);
-    let image = Image::open(platform)?;
-    // Whatever these options say is not in the image: what asks for it waits for a session.
-    let session = SessionOptions::new(platform, "", "");
-    let device = Device::new(&session, image.api);
+    let image = Image::open(&session.image)?;
+    let device = Device::new(session, image.api);
     let mut config =
-        OsConfig { properties: launch::properties(&session, &image, &device), ..OsConfig::default() };
+        OsConfig { properties: launch::properties(session, &image, &device), ..OsConfig::default() };
     for (at, from) in [
         ("/system/etc", "etc"),
         ("/system/fonts", "fonts"),
@@ -52,7 +57,40 @@ pub fn make_start_image(platform: &Path, classes: Option<&str>) -> Result<Option
         config.mounts.push(Mount::host(at, HostFolder::read_only(image.path(from))));
     }
     let os = Os::new(config).map_err(|e| failed(format!("cannot prepare the files: {}", e.message())))?;
-    let list = classes.unwrap_or(CLASSES);
-    make::make(&Options::new(platform, os), launch::registry, list, &folder(platform))
+    make::make(&Options::new(&session.image, os), launch::registry, classes, folder)
         .map_err(|e| failed(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use bareapk_control::Theme;
+
+    use super::*;
+
+    /// Two makers with other settings, at another time, must write the same bytes. A difference is something that a static
+    /// initializer took from its session, and that all sessions would then share.
+    #[test]
+    fn an_image_has_nothing_of_the_session_that_made_it() {
+        let Some(platform) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
+            eprintln!("skipped: BAREAPK_IMAGE is not set");
+            return;
+        };
+        let base = std::env::temp_dir().join(format!("bareapk-two-images-{}", std::process::id()));
+        let one = SessionOptions::new(&platform, "", "");
+        let mut other = SessionOptions::new(&platform, "", "");
+        other.locale = Some("ar-EG".into());
+        other.time_zone = Some("Asia/Kathmandu".into());
+        other.theme = Theme::Dark;
+        other.display.density = 213;
+        let files = [("one", one), ("other", other)].map(|(name, session)| {
+            let made = make_in(&session, CLASSES, &base.join(name)).unwrap().unwrap();
+            assert!(made.started > 500, "{} classes started", made.started);
+            std::fs::read(made.file).unwrap()
+        });
+        let [a, b] = &files;
+        let differs = a.chunks(8).zip(b.chunks(8)).position(|(x, y)| x != y);
+        assert_eq!(differs.map(|n| format!("{:#x}", n * 8)), None, "the first difference in the file");
+        assert_eq!(a.len(), b.len());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

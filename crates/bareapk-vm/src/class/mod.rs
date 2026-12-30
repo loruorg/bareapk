@@ -9,6 +9,7 @@ pub(crate) mod lookup;
 pub(crate) mod mirror;
 pub(crate) mod resolve;
 pub(crate) mod synth;
+pub(crate) mod unpacked;
 
 use std::borrow::Cow;
 use std::fmt;

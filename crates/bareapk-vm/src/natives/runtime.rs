@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering::*;
 
 use crate::class::dexfile::DexFile;
 use crate::class::loader::descriptor_of;
+use crate::class::unpacked;
 use crate::class::{Class, dotted};
 use crate::object::{Ref, array_data, shift_of};
 use crate::{Env, Registry, Thrown, Vm};
@@ -377,7 +378,18 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
                 let size = usize::try_from(entry.size).map_err(|e| e.to_string())?;
                 let fill =
                     |to: &mut [u8]| entry.unpack(all, to).map_err(|e| std::io::Error::other(e.to_string()));
-                vm.space().add_bytes(size, fill).map_err(|e| e.to_string())?
+                // Only the archive of an installed app cannot change while the profile exists.
+                let folder = vm.options.unpacked_dex.as_ref().filter(|_| path.starts_with("/data/app/"));
+                let kept = folder.zip(host.as_ref()).map(|(folder, archive)| {
+                    let checksum = entry.crc;
+                    let name = unpacked::Name { archive, entry: &name, checksum, size: entry.size };
+                    unpacked::open(folder, &name, fill).and_then(|f| vm.space().add_file(&f, 0, size))
+                });
+                match kept {
+                    Some(Ok(data)) => data,
+                    // A full disk is no reason not to start.
+                    _ => vm.space().add_bytes(size, fill).map_err(|e| e.to_string())?,
+                }
             };
             let location = if i == 1 { path.to_string() } else { format!("{path}!{name}") };
             files.extend(DexFile::open(vm.space(), data, &location).map_err(|e| e.to_string())?);

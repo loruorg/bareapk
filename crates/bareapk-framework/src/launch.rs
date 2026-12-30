@@ -194,6 +194,7 @@ fn main_thread(
     os.become_main_thread();
     let mut options = Options::new(session.options.image.clone(), os);
     options.heap_max = HEAP;
+    options.unpacked_dex = Some(session.options.profile.join("app").join("dex"));
     options.start_images = Some(crate::start::folder(&session.options.image));
     let env = match Vm::start(options, registry()) {
         Ok(env) => env,
