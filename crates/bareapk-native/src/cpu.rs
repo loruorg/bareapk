@@ -44,6 +44,8 @@ pub const V: u32 = 1 << 28;
 
 /// Bits of FPCR that have an effect here: alternative half precision, default NaN, flush to zero, rounding mode.
 pub const FPCR_MASK: u32 = 1 << 26 | 1 << 25 | 1 << 24 | 3 << 22;
+/// The rules of x86 for a NaN: a new one has the sign, and of two, the first one is the result.
+pub const FPCR_AH: u32 = 1 << 1;
 pub const FPCR_DN: u32 = 1 << 25;
 pub const FPCR_FZ: u32 = 1 << 24;
 /// Bits of FPSR: saturation, input denormal, inexact, underflow, overflow, division by zero, invalid.

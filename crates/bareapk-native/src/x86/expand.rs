@@ -122,8 +122,9 @@ pub struct Expand {
     /// Flags that somebody reads at the target of its jump.
     pub(super) taken: u8,
     pub(super) form: Form,
-    /// This access crosses the border of what the host can do at once, so barriers keep the order.
-    loose: bool,
+    /// This access crosses the border of what the host can do at once, so barriers keep the order. One that reads and writes is
+    /// a rare operation.
+    pub(super) loose: bool,
 }
 
 /// Expands a run of instructions. `live` has the flags that are read behind each one, `taken` those at the target of its
@@ -143,7 +144,7 @@ pub fn expand(lines: &[Inst], live: &[u8], taken: &[u8], loose: &dyn Fn(u64) -> 
         let (reads, writes) = flags::of(l);
         (e.line, e.live, e.taken) = (*l, *live, *taken);
         e.before = live & !writes | reads;
-        e.loose = ORDERED && loose(l.pc);
+        e.loose = loose(l.pc);
         e.one();
     }
     if let (Some(l), Some(live)) = (lines.last(), live.last())
@@ -503,8 +504,9 @@ impl Expand {
             let base = self.whole(at);
             return self.put(load_acquire(size, rt, base));
         }
+        let loose = ORDERED && self.loose;
         self.plain(at, size, |b, v| mem(size, 1, rt, b, v), |b, x, s| mem_index_by(size, 1, rt, b, x, s));
-        if self.loose {
+        if loose {
             self.put(DMB_LOAD);
         }
     }
@@ -514,7 +516,7 @@ impl Expand {
             let base = self.whole(at);
             return self.put(store_release(size, rt, base));
         }
-        if self.loose {
+        if ORDERED && self.loose {
             self.put(DMB);
         }
         self.plain(at, size, |b, v| mem(size, 0, rt, b, v), |b, x, s| mem_index_by(size, 0, rt, b, x, s));

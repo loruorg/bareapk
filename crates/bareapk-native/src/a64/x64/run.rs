@@ -8,7 +8,7 @@ use bareapk_os::fault::Context;
 
 use super::super::code::{Options, Translation};
 use super::super::cpu::{
-    C, Cpu, FPCR_DN, FPCR_FZ, FPSR_DZC, FPSR_IOC, FPSR_IXC, FPSR_OFC, FPSR_UFC, N, V, Z,
+    C, Cpu, FPCR_AH, FPCR_DN, FPCR_FZ, FPSR_DZC, FPSR_IOC, FPSR_IXC, FPSR_OFC, FPSR_UFC, N, V, Z,
 };
 use super::super::inst::Inst;
 use super::super::interp::{Flow, execute};
@@ -161,7 +161,7 @@ fn from_register(r: u64, kind: Kind) -> u32 {
     }
 }
 
-/// The control word of the host for FPCR: all faults off but "invalid".
+/// The control word of the host for FPCR: all faults off but "invalid", and that too when the guest has the rules of x86.
 fn control(fpcr: u32) -> u32 {
     let round = match fpcr >> 22 & 3 {
         0 => 0,
@@ -170,7 +170,8 @@ fn control(fpcr: u32) -> u32 {
         _ => 3,
     };
     let flush = if fpcr & FPCR_FZ != 0 { 1 << 15 | 1 << 6 } else { 0 };
-    0x1f00 | round << 13 | flush
+    let quiet = if fpcr & FPCR_AH != 0 { 0x80 } else { 0 };
+    0x1f00 | quiet | round << 13 | flush
 }
 
 fn flags_of(control: u32) -> u32 {
