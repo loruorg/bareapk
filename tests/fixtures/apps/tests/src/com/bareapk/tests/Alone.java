@@ -6,6 +6,7 @@ import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -15,6 +16,8 @@ import java.util.concurrent.TimeoutException;
 
 /** Tests from outside: they know the app only by what is on the screen, as tools that control any app do. */
 public class Alone extends Instrumentation {
+    private static final String RIGHT = "android.permission.WRITE_SECURE_SETTINGS";
+
     @Override
     public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -44,7 +47,15 @@ public class Alone extends Instrumentation {
         find(automation, "com.bareapk.tested", "Pressed");
         Log.i("Tests", "seen");
         Log.i("Tests", "command " + Tool.run(automation, "pidof com.bareapk.tests").matches("[0-9]+"));
+        automation.adoptShellPermissionIdentity(RIGHT);
+        boolean with = mayWrite();
+        automation.dropShellPermissionIdentity();
+        Log.i("Tests", "rights of the shell " + with + " then " + mayWrite());
         throw new IllegalStateException("a test that fails ends the process");
+    }
+
+    private boolean mayWrite() {
+        return getContext().checkSelfPermission(RIGHT) == PackageManager.PERMISSION_GRANTED;
     }
 
     private AccessibilityNodeInfo find(UiAutomation automation, String app, String text) {

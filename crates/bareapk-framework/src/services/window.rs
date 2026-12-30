@@ -725,7 +725,7 @@ impl Manager {
 
     /// The device has no lock screen, so this only changes the answer of [`Self::exit_keyguard`].
     fn set_keyguard(&self, env: &Env, off: bool) -> Result<(), Thrown> {
-        if !self.windows.session.app.has_permission("android.permission.DISABLE_KEYGUARD") {
+        if !self.windows.session.may("android.permission.DISABLE_KEYGUARD") {
             return Err(env.throw("java/lang/SecurityException", "Requires DISABLE_KEYGUARD permission"));
         }
         self.unlocked.store(off, Ordering::Relaxed);

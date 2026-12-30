@@ -73,12 +73,32 @@ pub(crate) struct Session {
     pub log: Arc<Log>,
     pub timeline: Arc<Timeline>,
     disabled_changes: OnceLock<Vec<i64>>,
+    shell_rights: RwLock<ShellRights>,
     /// What must stop with the session.
     helpers: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
     jni: OnceLock<Arc<Jni>>,
     updater: OnceLock<Box<dyn Updater>>,
+}
+
+/// The permissions of the shell that a test has taken for its process.
+#[derive(Default)]
+pub(crate) enum ShellRights {
+    #[default]
+    None,
+    Some(Vec<String>),
+    All,
+}
+
+impl ShellRights {
+    fn cover(&self, permission: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::Some(names) => names.iter().any(|name| name == permission),
+            Self::All => true,
+        }
+    }
 }
 
 /// The place of the session in the extensions of its runtime.
@@ -133,6 +153,7 @@ impl Session {
             log,
             timeline,
             disabled_changes: OnceLock::new(),
+            shell_rights: RwLock::default(),
             helpers: Mutex::default(),
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
@@ -151,6 +172,16 @@ impl Session {
             return Some(self.app.clone());
         }
         self.beside.read().iter().find(|b| b.package() == name).cloned()
+    }
+
+    /// If the process may do something: its packages share a user, and so their permissions.
+    pub fn may(&self, permission: &str) -> bool {
+        self.shell_rights.read().cover(permission)
+            || self.packages().iter().any(|app| app.has_permission(permission))
+    }
+
+    pub fn set_shell_rights(&self, rights: ShellRights) {
+        *self.shell_rights.write() = rights;
     }
 
     /// Adds a package beside the app, in the place of its older version.

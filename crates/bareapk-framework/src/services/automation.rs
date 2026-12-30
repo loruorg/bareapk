@@ -14,7 +14,7 @@ use super::inject::{WAIT_FOR_FINISH, inject};
 use crate::java;
 use crate::natives::os::looper::{self, Looper};
 use crate::screen;
-use crate::session::Session;
+use crate::session::{Session, ShellRights};
 
 const INTERFACE: &str = "android/app/IUiAutomationConnection";
 /// `UiAutomation.FLAG_DONT_USE_ACCESSIBILITY`.
@@ -170,9 +170,19 @@ pub(crate) fn connection(env: &Env, session: &Arc<Session>) -> Result<Ref, Throw
             t.run(env, line, output, input, Ref::NULL)
         })
         .method("executeShellCommandWithStderr", T::run)
-        // The checks of permissions here do not tell a test from the shell.
-        .method("adoptShellPermissionIdentity", |_: &T, _: &Env| {})
-        .method("dropShellPermissionIdentity", |_: &T, _: &Env| {})
+        .method("adoptShellPermissionIdentity", |t: &T, env: &Env, _user: i32, names: Ref| {
+            let rights = if names.is_null() {
+                ShellRights::All
+            } else {
+                let names = env.elements::<Ref>(names)?;
+                ShellRights::Some(names.iter().map(|name| env.string(name)).collect::<Result<_, _>>()?)
+            };
+            t.session.set_shell_rights(rights);
+            Ok::<(), Thrown>(())
+        })
+        .method("dropShellPermissionIdentity", |t: &T, _: &Env| {
+            t.session.set_shell_rights(ShellRights::None);
+        })
         .build(env)?;
     super::publish(env, service, INTERFACE)
 }

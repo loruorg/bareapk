@@ -134,9 +134,7 @@ impl ActivityManager {
 
     fn check_permission(&self, env: &Env, name: Option<String>, _pid: i32, uid: i32) -> i32 {
         let own = uid == env.vm().os().getuid() as i32;
-        // Packages that share a user share their permissions.
-        let has =
-            name.is_some_and(|name| self.session.packages().iter().any(|app| app.has_permission(&name)));
+        let has = name.is_some_and(|name| self.session.may(&name));
         // The system may do everything.
         if uid == 0 || uid == 1000 || own && has { GRANTED } else { DENIED }
     }

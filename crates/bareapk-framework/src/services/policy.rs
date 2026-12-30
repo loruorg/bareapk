@@ -57,7 +57,7 @@ pub(super) fn permission_manager(env: &Env, context: &Context) -> Result<Ref, Th
 pub(super) fn permission_checker(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let session = context.session.clone();
     let check = move |_: &(), _: &Env, name: Option<String>| {
-        if name.is_some_and(|n| session.app.has_permission(&n)) { GRANTED } else { DENIED }
+        if name.is_some_and(|n| session.may(&n)) { GRANTED } else { DENIED }
     };
     context
         .service(())
@@ -72,7 +72,7 @@ pub(super) fn permission_checker(env: &Env, context: &Context) -> Result<Ref, Th
 fn serial_number(session: &Session, env: &Env) -> Result<&'static str, Thrown> {
     const Q: i32 = 29;
     let is_old = session.app.manifest.target_sdk < Q;
-    if is_old && session.app.has_permission("android.permission.READ_PHONE_STATE") {
+    if is_old && session.may("android.permission.READ_PHONE_STATE") {
         return Ok("unknown");
     }
     let user = env.vm().os().getuid();

@@ -133,7 +133,7 @@ impl Locations {
 
     /// Whether the app may know the exact place. Throws when it may know none.
     fn check_permission(&self, env: &Env) -> Result<(), Thrown> {
-        if self.session.app.has_permission(FINE) || self.session.app.has_permission(COARSE) {
+        if self.session.may(FINE) || self.session.may(COARSE) {
             return Ok(());
         }
         let uid = env.vm().os().getuid();
@@ -144,7 +144,7 @@ impl Locations {
     /// A `Location`, or null while there is none.
     fn location(&self, env: &Env, provider: &str) -> Result<Ref, Thrown> {
         let Some(mut at) = self.position() else { return Ok(Ref::NULL) };
-        if !self.session.app.has_permission(FINE) {
+        if !self.session.may(FINE) {
             // About 2 km, as a phone does it for an app that may know only the rough place.
             const STEP: f64 = 0.02;
             at.latitude = (at.latitude / STEP).round() * STEP;
@@ -304,7 +304,7 @@ impl Locations {
     }
 
     fn watch(&self, env: &Env, watcher: Ref) -> Result<(), Thrown> {
-        if !self.session.app.has_permission(FINE) {
+        if !self.session.may(FINE) {
             let uid = env.vm().os().getuid();
             return Err(env.throw("java/lang/SecurityException", &format!("uid {uid} does not have {FINE}.")));
         }
