@@ -15,12 +15,16 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.PeriodicSync;
 import android.content.SyncAdapterType;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.storage.StorageManager;
+import android.provider.Settings;
 import android.util.Log;
 import java.io.FileInputStream;
 import java.io.InputStream;
@@ -56,6 +60,13 @@ public class Work extends Activity {
                 finished.add(intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1));
             }
         }, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), Context.RECEIVER_EXPORTED);
+        getContentResolver().registerContentObserver(Settings.Global.getUriFor("bareapk_test"), false,
+                new ContentObserver(new Handler(Looper.getMainLooper())) {
+                    @Override
+                    public void onChange(boolean own, Uri uri) {
+                        log("setting " + uri + " " + Settings.Global.getString(getContentResolver(), "bareapk_test"));
+                    }
+                });
         new Thread(() -> {
             try {
                 room();

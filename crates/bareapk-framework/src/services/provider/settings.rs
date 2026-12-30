@@ -150,13 +150,24 @@ impl Settings {
                 };
                 let value = value.non_null().map(|v| env.string(v)).transpose()?;
                 self.set(place, &name, value.as_deref());
+                changed(env, place, &name)?;
             }
-            "DELETE" => self.set(place, &name, None),
+            "DELETE" => {
+                self.set(place, &name, None);
+                changed(env, place, &name)?;
+            }
             "LIST" => put_map(env, out, &table.lock().clone())?,
             _ => env.vm().note_missing(&format!("settings provider, method {method}")),
         }
         Ok(out)
     }
+}
+
+/// Tells those who watch a value that it is another one.
+pub(crate) fn changed(env: &Env, table: &str, name: &str) -> Result<(), Thrown> {
+    let uri = env.new_string(&format!("content://settings/{table}/{name}"))?;
+    let types = "(Ljava/lang/String;)Landroid/net/Uri;";
+    crate::services::content::changed(env, env.call_static("android/net/Uri", "parse", types, (uri,))?)
 }
 
 fn put_text(env: &Env, bundle: Ref, key: &str, value: Option<&str>) -> Result<(), Thrown> {
