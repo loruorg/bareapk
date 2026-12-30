@@ -218,6 +218,17 @@ tiles in parallel and hands frames to a `Surface` of the host: a window, a share
 has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tiles end one second after the last frame.
 OpenGL ES runs on `wgpu`, which uses Metal, Direct3D 12 or Vulkan.
 
+A program in AGSL (`gfx/src/shader/runtime`) has four ways to run. Tests compare each one with the interpreter.
+
+- The interpreter works on 64 pixels at a time and can run every program on every processor.
+- After 4096 blocks of pixels a thread makes machine code with Cranelift for the steps between jumps, loops and children. The
+  interpreter still goes from part to part. x86-64 and 64-bit Arm have this.
+- A program that only adds up samples of one picture, as blurs of apps do, is traced once with its uniforms. The result is a
+  list of distances and weights, and a loop over rows of the picture does the rest. Pixels near a border have lists of their
+  own. The lists stay until the uniforms change or the session rests.
+- The last program of an image filter gives its colours directly to the frame. A program that reads its input only at its own
+  pixel gets it without a picture between them.
+
 ## Web pages
 
 `android.webkit` has its classes at run time (`framework/src/web`), and its pages come from `bareapk-web`. That crate knows
