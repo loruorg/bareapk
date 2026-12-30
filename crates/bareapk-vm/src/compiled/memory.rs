@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use super::bridge;
+use super::{Link, LinkTarget, bridge};
 use crate::mem::space::{CELLS_END, CELLS_RUN, CODE_END, CODE_RUN, LEAVE, Space};
 use crate::mem::sys;
 
@@ -107,6 +107,20 @@ impl CodeMemory {
         }
         places.used += size as usize;
         Ok(at)
+    }
+
+    /// Lets the direct call at a place reach other code. No thread may run the code meanwhile.
+    pub(super) fn change_call(&self, at: u32, target: u32) {
+        /// Bytes of the instructions of a call, or of the part with the distance.
+        const CALL: usize = if cfg!(target_arch = "riscv64") { 8 } else { 4 };
+        let place = self.space.at(at);
+        let mut bytes = [0; CALL];
+        // SAFETY: the place lies in code that is in use, and the caller keeps all threads away from it.
+        unsafe { std::ptr::copy_nonoverlapping(place, bytes.as_mut_ptr(), CALL) };
+        Link { at: 0, target: LinkTarget::Code(target) }.apply(&mut bytes, at, target);
+        // SAFETY: as above.
+        writable(|| unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), place, CALL) });
+        publish(place, CALL);
     }
 
     /// Gives the place of code back.

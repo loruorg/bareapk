@@ -15,7 +15,8 @@ use crate::class::dexfile::DexFile;
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
 use crate::class::{Class, at, mirror};
-use crate::compiled::ahead::{Ahead, Digest32};
+use crate::compiled::ahead::{Ahead, Digest32, Part};
+use crate::compiled::evict::Evictions;
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
@@ -244,9 +245,11 @@ pub struct Vm {
     heap: Heap,
     keep: Keep,
     pub(crate) code_memory: Arc<CodeMemory>,
+    pub(crate) evictions: Evictions,
     /// The units of code of this process by the start of their code.
     pub(crate) units: RwLock<BTreeMap<u32, u32>>,
-    pub(crate) ahead: OnceLock<Ahead>,
+    /// Mapped files with code, by [`Part`](crate::compiled::ahead::Part).
+    pub(crate) ahead: [OnceLock<Ahead>; 2],
     /// How often the units of the file had to look for something.
     pub(crate) ahead_misses: Mutex<Map<u32, u32>>,
     registry: Arc<Registry>,
@@ -353,8 +356,9 @@ impl Vm {
             heap,
             keep: Keep::default(),
             code_memory: Arc::new(CodeMemory::new(space.clone()).map_err(StartError::Memory)?),
+            evictions: Evictions::default(),
             units: RwLock::default(),
-            ahead: OnceLock::new(),
+            ahead: Default::default(),
             ahead_misses: Mutex::default(),
             registry,
             maker,
@@ -364,7 +368,7 @@ impl Vm {
         let env = vm.attach("main", false).map_err(StartError::Memory)?;
         if let Some(code) = code {
             // The methods of the image have entries into this file, so without it the image is useless.
-            let mapped = vm.map_ahead(&code.path, &code.key, Some(code.name));
+            let mapped = vm.map_ahead(Part::Platform, &code.path, &code.key, Some(code.name));
             mapped.map_err(|e| StartError::Platform(format!("the code of the start image: {e}")))?;
         }
         vm.first_classes(&env, files, roots).map_err(|_| vm.start_error(&env))?;

@@ -18,7 +18,7 @@ use super::{AGAIN, STARTED_FOR_OTHERS, table};
 use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
 use crate::class::{Class, Method, Status, dotted, flag, mutf8_str};
-use crate::compiled::ahead::Digest32;
+use crate::compiled::ahead::{Digest32, Part};
 use crate::mem::space::{HEAP_LIMIT, HEAP_START, META_START, STARTS_START};
 use crate::mem::sys;
 use crate::natives::proxy::Proxy;
@@ -499,8 +499,8 @@ fn add_code(env: &Env, path: &Path, key: &Key, make: MakeCode<'_>) -> Result<Opt
     let Some(name) = make(env, path, key).map_err(failed)? else { return Ok(None) };
     // The compiler has linked more classes.
     env.settle_classes();
-    env.vm().map_ahead(path, key, Some(name)).map_err(|e| failed(e.to_string()))?;
-    env.vm().enter_ahead();
+    env.vm().map_ahead(Part::Platform, path, key, Some(name)).map_err(|e| failed(e.to_string()))?;
+    env.vm().enter_ahead(Part::Platform);
     Ok(Some(name))
 }
 

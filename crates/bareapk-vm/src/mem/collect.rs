@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::changed::changed;
 use super::heap::{BlockState, Heap};
-use super::space::{HEAP_LIMIT, HEAP_START};
+use super::space::{CODE_END, CODE_RUN, HEAP_LIMIT, HEAP_START};
 use super::sys;
 use bareapk_dex::Live;
 
@@ -43,6 +43,8 @@ struct Marker<'a> {
     stack: Vec<u32>,
     /// `Reference` objects whose referent was not marked when they were seen.
     found: Vec<u32>,
+    /// Offsets of machine code on the stacks, if code is to be freed.
+    code: Option<Vec<u32>>,
     clear_soft: bool,
     /// Small objects of the start image lie in front of this place. They live as long as the runtime.
     first: u32,
@@ -69,7 +71,8 @@ pub(crate) fn object_size(vm: &Vm, o: u32) -> u32 {
 impl<'a> Marker<'a> {
     fn new(vm: &'a Vm, clear_soft: bool) -> Self {
         let heap = vm.heap();
-        Marker { vm, heap, stack: Vec::new(), found: Vec::new(), clear_soft, first: heap.ahead_end }
+        let first = heap.ahead_end;
+        Marker { vm, heap, stack: Vec::new(), found: Vec::new(), code: None, clear_soft, first }
     }
 
     #[inline(always)]
@@ -259,6 +262,11 @@ impl<'a> Marker<'a> {
             }
             // The compiler can keep an address in place of a reference.
             let inside = (word as usize).wrapping_sub(base);
+            if let Some(code) = &mut self.code
+                && (CODE_RUN as usize..CODE_END as usize).contains(&inside)
+            {
+                code.push(inside as u32);
+            }
             if (HEAP_START as usize..HEAP_LIMIT as usize).contains(&inside)
                 && let Some(o) = self.heap.find_object(inside as u32)
             {
@@ -368,6 +376,7 @@ impl Vm {
         let heap = self.heap();
         heap.begin_marking();
         let mut m = Marker::new(self, clear_soft);
+        m.code = self.frees_code().then(Vec::new);
         // The classes of the image come first in the list, and their objects are in the image.
         for class in &self.classes()[self.ahead_classes.load(Relaxed)..] {
             m.mark(class.object().offset());
@@ -380,6 +389,9 @@ impl Vm {
         m.mark(self.pending.load(Relaxed));
         m.scan_thread(env);
         others.iter().for_each(|t| m.scan_thread(t));
+        if let Some(seen) = m.code.take() {
+            self.free_code(&seen);
+        }
         // Starting threads takes longer than marking a small heap.
         let workers = if heap.used() < 8 << 20 { 1 } else { self.gc_workers };
         m.drain_parallel(workers);
