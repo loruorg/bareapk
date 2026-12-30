@@ -12,11 +12,10 @@ pub(crate) mod synth;
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, Ordering::*};
 
 use bareapk_dex::{ClassDef, Dex, access, mutf8};
 
-use crate::compiled::CompiledCode;
 use crate::object::Ref;
 use crate::registry::NativeCode;
 use dexfile::DexFile;
@@ -191,10 +190,10 @@ pub struct Method {
     pub(crate) heat: AtomicU32,
     /// A subclass has another method in its place.
     pub(crate) is_overridden: AtomicBool,
-    /// The address of the machine code for calls from machine code, or zero.
-    pub(crate) compiled: AtomicU64,
-    /// Set before the kind says that there is machine code.
-    pub(crate) code: AtomicPtr<CompiledCode>,
+    /// The offset of the machine code for calls from machine code, or zero.
+    pub(crate) compiled: AtomicU32,
+    /// The number of the [`Unit`](crate::compiled::Unit). Set before the kind says that there is machine code.
+    pub(crate) unit: AtomicU32,
 }
 
 // SAFETY: fields that change are atomic. The code pointer leads to memory that never changes.

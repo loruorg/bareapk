@@ -1,0 +1,85 @@
+//! Memory pages of the host.
+
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+/// The page size of the host, at least that of the processor.
+pub fn page_size() -> usize {
+    static SIZE: AtomicUsize = AtomicUsize::new(0);
+    let known = SIZE.load(Relaxed);
+    if known != 0 {
+        return known;
+    }
+    #[cfg(unix)]
+    // SAFETY: the call only reads a number.
+    let size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
+    #[cfg(windows)]
+    // SAFETY: the call fills the structure.
+    let size = unsafe {
+        let mut info = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetSystemInfo(&mut info);
+        info.dwPageSize as usize
+    };
+    SIZE.store(size, Relaxed);
+    size
+}
+
+/// Reserves addresses that nobody can read or write yet.
+pub fn reserve(len: usize) -> Option<*mut u8> {
+    #[cfg(unix)]
+    {
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
+        // SAFETY: a new mapping at an address that the system chooses touches no existing memory.
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_NONE, flags, -1, 0) };
+        (p != libc::MAP_FAILED).then_some(p.cast())
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
+        // SAFETY: a new reservation at an address that the system chooses touches no existing memory.
+        let p = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE, PAGE_NOACCESS) };
+        (!p.is_null()).then_some(p.cast())
+    }
+}
+
+/// Makes reserved pages usable. They contain zeros, and cost nothing until they are touched.
+///
+/// # Safety
+/// `p..p + len` are whole pages of one reservation of the caller.
+#[must_use]
+pub unsafe fn commit(p: *mut u8, len: usize) -> bool {
+    #[cfg(unix)]
+    // SAFETY: the caller owns the range.
+    return unsafe { libc::mprotect(p.cast(), len, libc::PROT_READ | libc::PROT_WRITE) } == 0;
+    #[cfg(windows)]
+    // SAFETY: the caller owns the range.
+    unsafe {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
+        !VirtualAlloc(p.cast(), len, MEM_COMMIT, PAGE_READWRITE).is_null()
+    }
+}
+
+/// Gives the contents of usable private pages back to the system. They stay usable and contain zeros.
+///
+/// # Safety
+/// `p..p + len` are whole pages of the host in one reservation, and nobody uses them.
+pub unsafe fn discard(p: *mut u8, len: usize) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the caller owns the range. Private anonymous memory reads as zero afterwards.
+    let ok = unsafe { libc::madvise(p.cast(), len, libc::MADV_DONTNEED) } == 0;
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+    // SAFETY: the caller owns the range, and a new mapping in its place contains zeros.
+    let ok = unsafe {
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED | libc::MAP_NORESERVE;
+        libc::mmap(p.cast(), len, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0) != libc::MAP_FAILED
+    };
+    #[cfg(windows)]
+    // SAFETY: the caller owns the range. Pages that are committed again contain zeros.
+    let ok = unsafe {
+        use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
+        VirtualFree(p.cast(), len, MEM_DECOMMIT) != 0 && commit(p, len)
+    };
+    if !ok {
+        // SAFETY: the pages are still usable, because the call above changed nothing.
+        unsafe { std::ptr::write_bytes(p, 0, len) };
+    }
+}
