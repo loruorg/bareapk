@@ -191,9 +191,9 @@ fn window_created(env: &Env, _this: Ref, name: i64, surface: Ref) -> Result<(), 
         return Ok(());
     }
     let window = guest.window_of(&*surface::target_of(env, surface)?);
-    let size = window.size();
     let place = guest.windows.lend(window);
-    *activity.window.lock() = Some((place, size));
+    // The app hears of the first size as of any other, and some apps start to draw only then.
+    *activity.window.lock() = Some((place, (0, 0)));
     activity.call(env, &jni, event::WINDOW_CREATED, &[place]).map(|_| ())
 }
 

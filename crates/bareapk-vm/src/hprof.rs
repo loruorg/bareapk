@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 
 use crate::class::{Class, flag};
-use crate::mem::collect::object_size;
+use crate::mem::mark::object_size;
 use crate::object::{ARRAY_LENGTH, STRING_COUNT, STRING_DATA, array_data, shift_of};
 use crate::{Env, Vm};
 

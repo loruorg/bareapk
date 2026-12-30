@@ -50,6 +50,15 @@ impl Content {
         if let Self::Memory(picture) = self { Some(picture) } else { None }
     }
 
+    /// Packs the pixels that are in memory.
+    fn pack(&self) {
+        let picture = match self {
+            Self::Memory(picture) => Some(picture),
+            Self::Card(card) => card.copy.get(),
+        };
+        picture.into_iter().for_each(|p| p.pack());
+    }
+
     pub fn picture(&self) -> Arc<Sheet> {
         let card = match self {
             Self::Memory(picture) => return picture.clone(),
@@ -308,9 +317,9 @@ impl Screen {
             *buffer = Vec::new();
             session.is_none_or(|session| session.host.rest())
         };
+        *self.composer.lock() = None;
         let layers: Vec<_> = self.layers.lock().iter().filter_map(Weak::upgrade).collect();
-        let pictures = layers.iter().filter_map(|l| l.content()?.in_memory());
-        pictures.for_each(|picture| picture.pack());
+        layers.iter().filter_map(|l| l.content()).for_each(|c| c.pack());
         alone
     }
 

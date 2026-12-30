@@ -101,9 +101,17 @@ The folder appears under its name only when it is complete. `image.json` has `ve
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
 - The heap range starts at an offset that small integers, colours and resource IDs do not hit.
+- An object that a collection has reached keeps its mark and is old. Most collections follow only new objects. They start at
+  the stacks, the handles and the old objects that got a reference since the last collection. Whoever stores a reference
+  writes a byte for the 512 bytes in which the object starts (`mem/cards.rs`), after the store. So the pause depends on what
+  is new and alive, not on the size of the heap.
+- When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
+  the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
+  Only an app that has no memory left stands still for a complete collection.
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
-  about 2 percent of the time. When an app has taken no new block for half a second, one thread collects and gives free
-  pages back to the system. It sleeps without a timer until the app takes a block again.
+  about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
+  thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
+- In tests a second search without marks and notes follows each collection. It panics when an object is lost.
 
 ## Memory of the process
 
@@ -115,7 +123,7 @@ tables of an app are unpacked once into the profile and mapped from there. The p
 4 GB, because the correction of its addresses would cost each session 2 MB.
 
 `bareapk_mem::Rest` does work when something was not used for a while. When an app shows at most 6 pictures in 2 seconds, a
-session collects garbage, empties its caches, packs its pictures and takes the pages of files out of its memory
+session empties its caches, packs its pictures and takes the pages of files out of its memory
 (`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. An app with a cursor that blinks rests
 again after 4, 16 and at last every 32 seconds. While the app plays sound there is no collection, because apps forget to keep
 their players. An app that never stops takes the pages of files out of its memory after 3, 12 and then
@@ -186,6 +194,23 @@ In a session with 32-bit guest code, files end at `0x8000_0000` and guests have 
 `bareapk_vm::compiled` has all that a compiler may know about the runtime: offsets, functions for rare cases, and what the
 indexes in DEX code stand for.
 
+### Debugger and traces
+
+`bareapk_vm::debug` speaks the Java Debug Wire Protocol (JDWP). `adb` carries the connection. With the first breakpoint, step
+or stop, all methods go back to the interpreter, whose registers others can read. Without a debugger all of this costs
+nothing:
+
+- A method with a breakpoint gets a copy of its code units, in which an opcode that no DEX file has stands for the
+  instruction. The interpreter asks the debugger there and then does what the DEX file has. A step marks all instructions
+  of a method in this way, and an activation has a flag that tells its end.
+- Threads stop at the same places as for a collection. A thread that waits or runs native code counts as stopped, and it
+  stops before it runs bytecode again.
+- Machine code that was active before goes on until it returns. Its registers cannot be read.
+- Methods that the debugger wants to call run on the thread that stands at an event.
+
+A method trace of `android.os.Debug` with samples looks at all stacks again and again, also at those of machine code. A trace
+with all calls uses the interpreter and has no native methods. The time of those belongs to their callers.
+
 ## Start image
 
 The first two thousand classes are the same in each session, and so is most of what their static initializers do. A start
@@ -205,6 +230,9 @@ through the page cache.
 - `java.lang.System` runs its initializer again in each session, because it has the properties and the standard streams.
 - A few classes start only for others while the image is made, for example `VMClassLoader`, which opens files. In the image
   they have not started.
+- Steps (`image/steps.rs`) follow after the initializers: calls that each session makes before the main method of its app,
+  such as those of the first process of a phone. They obey the same rules. A session does the steps that its image does not
+  have.
 - The maker looks for numbers of host objects, open files, threads and locks among all objects, and makes no image if it
   finds one that a session could not have. A test makes two images with different settings and compares their bytes.
 
@@ -214,6 +242,23 @@ natives with their marks. The file with machine code has the same name. `bareapk
 Without one an app starts slower and works the same. After its first picture a process with low priority makes the image, also
 if the app ends meanwhile. The maker writes under another name, reads the file again and renames it. The eight newest
 images stay. The log and `info` of a session say if it has the image.
+Apps with 32-bit code have an image of their own, which the first of them makes.
+
+An app gets an image too, in its profile (`image/app.rs`). One second after its first picture a session writes a plan: where
+its DEX files lie in the memory range, and which classes, strings and methods it has used. A process with low priority links
+these classes in a runtime with the start image, makes machine code for the methods, and writes the image. All its parts have
+fixed places, also the `Class` objects and the strings, so the code can name them. The methods and what their code has seen
+come from the compiler's notes of the session (`Keeper::notes_of_start`).
+
+The next session with the same files at the same places maps it. When the class loader of the app defines its first class, the
+session looks if that loader finds the same classes as the maker: first in the platform, then in the files of the app. Then it
+gets all classes at once. Else it links them one by one, as without an image.
+
+- No class of the image has started, so nothing in it depends on what code of the app has done.
+- A class that needs something without a fixed place stays out, for example one below a platform class that the start image
+  does not have.
+- A string that sessions have already before the app starts gets no fixed place. A literal exists only once in a session.
+- Classes lie away from their methods and fields. A session writes to each class that it starts, and to few methods.
 
 ## Natives
 
@@ -280,16 +325,26 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 
 - One front end keeps the whole state, checks every call, and turns GLSL ES into modules of `naga`. It calls a back end
   (trait `Device`) only with work that makes sense.
-- The back end `gpu` uses `wgpu`: Metal, Direct3D 12 or Vulkan. The back end `soft` runs on the processor when no graphics
-  card is there. It turns a shader into steps for four pixels at once. Cranelift compiles the steps, and an interpreter runs
-  them on every other processor. Both give the same bits.
+- The back end `gpu` uses `wgpu`: Metal, Direct3D 12 or Vulkan. The back end `soft` runs on the processor. It turns a shader
+  into steps for four pixels at once. An interpreter runs the steps, and Cranelift compiles them when a shader has much to
+  do. Both give the same bits.
+- Every app starts on `soft`, because the driver of a card needs more memory and time than the few pictures that most apps
+  draw. When the app has used 15 % of a processor for some time, `auto` opens the card in a thread of its own. At the end of a
+  frame it gives all pictures to the card, and buffers, programs and counters follow when a draw needs them. There is no way
+  back. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for tests.
+- `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
+  mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
+  samples.
+- The syntax tree of a shader goes when a back end has made its program. The text brings it back when a card needs another
+  variant. While an app rests, `soft` packs its pictures and drops those that the app has given up.
+- The driver of a card is never called after the program has begun to end, because it gives up its state first
+  (`gpu/exit.rs`).
 - `wgpu` has no geometry shaders, no tessellation, no wide lines and no command that keeps the outputs of vertices. For these
   draws the processor runs all shaders before the pixels, and the card gets triangles that are ready.
 - The first row of a picture is the lowest one in every back end, as OpenGL has it. Each back end turns its pictures only
   where they leave it.
 - Java methods (`crates/bareapk-framework/src/gl`) and functions of `libEGL.so` and `libGLESv*.so` lead to one table of
-  functions, found by name at the first call. The device starts with the first context. An app that never makes one has no
-  device, no thread and no table.
+  functions, found by name at the first call. An app that never calls one has no device, no thread and no table.
 - `eglSwapBuffers` gives a layer a picture that stays on the graphics card. The screen puts all layers together on the card,
   in the order of their windows. A window shows the result directly. Without a window it is read once, into the frame file.
   Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.

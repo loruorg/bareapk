@@ -1,10 +1,9 @@
 //! Which classes, fields and strings code can have as numbers inside.
 //!
 //! Code for one session can name all that the session has. The file with the code of an app is used by other sessions. They
-//! have the start image of the platform and the linked classes of the app at the same places, but not the objects of the app,
-//! and not what a session makes for itself, such as classes of arrays. A session also connects the classes of the app one
-//! after the other. So the code of such a file finds objects through their classes, and it comes with a list of the classes
-//! that must be there before anybody runs it.
+//! have the start image of the platform and the image of the app at the same places, and nothing else. So the code of such a
+//! file finds other objects through their classes, and it comes with a list of the classes outside of the images that must be
+//! there before anybody runs it.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -41,10 +40,10 @@ impl<'a> Names<'a> {
 
     /// True if code can name a class. From then on it depends on the class.
     pub fn may_use(&self, class: &Class) -> bool {
-        if !self.is_kept || self.vm.is_in_start_image(class) {
+        if self.has_fixed_object(class) {
             return true;
         }
-        let is_same = class.is_from_file();
+        let is_same = self.vm.can_be_kept(class);
         if is_same {
             self.used.borrow_mut().insert(class.number());
         }
@@ -53,7 +52,7 @@ impl<'a> Names<'a> {
 
     /// True if the `Class` object, with the static fields, is at the same place in all sessions that run the code.
     pub fn has_fixed_object(&self, class: &Class) -> bool {
-        !self.is_kept || self.vm.is_in_start_image(class)
+        !self.is_kept || self.vm.is_in_image(class)
     }
 
     fn is_started(&self, class: &Class) -> bool {
@@ -87,7 +86,8 @@ impl<'a> Names<'a> {
 
     pub fn string(&self, source: &Source, index: u32) -> Text {
         if self.is_kept {
-            return source.string_place(index).map_or(Text::Unknown, Text::At);
+            let place = || source.string_place(index).map_or(Text::Unknown, Text::At);
+            return source.kept_string(index).map_or_else(place, Text::Known);
         }
         source.string(index).map_or(Text::Unknown, Text::Known)
     }

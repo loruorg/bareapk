@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::bind::{Bound, Locks};
 use super::pool::Pool;
-use super::raster::pixel::{Floats, Paint, Tests};
+use super::raster::pixel::{Floats, Paint, Surface, Tests};
 use super::raster::{
     Corner, Coverage, FOUR_SAMPLES, ONE_SAMPLE, Plane, Shape, clip, cover, is_empty, is_inside, is_outside,
     line, point, triangle,
@@ -12,7 +12,7 @@ use super::raster::{
 use super::rows::Rows;
 use super::sample::has_wide;
 use super::shader::code::{Lanes, TRUE, input, output};
-use super::shader::{Machine, Shader};
+use super::shader::{Compile, Machine, Shader};
 use super::stages::{Made, Stages};
 use super::vertex::{self, Capture, Fed, HEAD, Listed, Varying};
 use crate::device::driver::MOST_POINT;
@@ -36,12 +36,12 @@ pub enum Vertices {
 }
 
 impl Vertices {
-    pub fn new(linked: &Linked, interpret: bool) -> Result<Self, String> {
-        if let Some(stages) = Stages::new(linked, interpret)? {
+    pub fn new(linked: &Linked, compile: Compile) -> Result<Self, String> {
+        if let Some(stages) = Stages::new(linked, compile)? {
             return Ok(Self::Stages(Box::new(stages)));
         }
         let module = lower(linked, Stage::Vertex, &Options::default())?;
-        Ok(Self::Shader(Box::new(Shader::new(&module, interpret)?)))
+        Ok(Self::Shader(Box::new(Shader::new(&module, compile)?)))
     }
 
     /// The shader that reads the attributes.
@@ -82,8 +82,8 @@ impl Vertices {
     }
 }
 
-/// More pixels than this are shared between threads.
-const LARGE: i64 = 1 << 13;
+/// Pixels that are worth one more thread.
+const LARGE: i64 = 1 << 15;
 /// Shapes that are collected before they are drawn.
 const BATCH: usize = 1 << 12;
 
@@ -131,7 +131,7 @@ pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> R
             planes: Vec::new(),
             counts,
             passed: &passed,
-            wide: has_wide() && all.iter().all(|s| s.is_compiled()),
+            wide: has_wide() && !all.iter().any(|s| s.compile == Compile::Never),
         };
         let mut captured_before = 0;
         for instance in 0..d.instances {
@@ -304,14 +304,20 @@ impl Scene<'_> {
             let most = self.shapes.iter().map(|s| s.bounds.y + s.bounds.height).max().unwrap_or(0);
             let most = most.min(area.y + area.height);
             let used = Rect::new(area.x, least, area.width, most - least);
-            if count < LARGE || self.pool.threads() == 1 {
+            if let Some(shader) = self.shader {
+                let rows = self.rows().is_some();
+                let shaded = self.shapes.iter().filter(|s| !rows || !Rows::is_flat(s));
+                shader.expect(shaded.map(pixels).sum::<i64>() as u64 / 4);
+            }
+            let helpers = (count / LARGE) as usize;
+            if helpers == 0 || self.pool.threads() == 1 {
                 self.band(&used);
             } else {
                 // Each thread takes some rows. All of them see the shapes in their order.
                 const ROWS: i32 = 16;
                 let first = used.y.div_euclid(ROWS);
                 let bands = (used.y + used.height - 1).div_euclid(ROWS) - first + 1;
-                self.pool.run(bands.max(0) as usize, &|i| {
+                self.pool.run(bands.max(0) as usize, helpers, &|i| {
                     let band = Rect::new(used.x, (first + i as i32) * ROWS, used.width, ROWS);
                     self.band(&band.intersect(&used));
                 });
@@ -353,8 +359,9 @@ impl Scene<'_> {
             painter.start(shape);
             cover(shape, area, samples, |x, y, c| painter.pixels(shape, x, y, c));
         }
-        if let Some(painter) = painter.filter(|_| self.counts) {
+        if let Some(painter) = painter {
             self.passed.fetch_add(painter.passed, Ordering::Relaxed);
+            self.shader.into_iter().for_each(|s| s.count(&painter.machine));
         }
     }
 
@@ -387,6 +394,14 @@ struct Painter<'a> {
     own_depth: bool,
     /// The shader reads its place, the place in a point, and which samples it has.
     reads: [bool; 3],
+    /// The shader runs for each sample of a pixel.
+    each: bool,
+    /// The pictures with several samples that are drawn into.
+    marked: Vec<Surface>,
+    /// Nothing that belongs to the draw, or to the shape, tells the samples of a pixel apart.
+    alike: [bool; 2],
+    /// Samples for each one that is drawn.
+    weight: u64,
     passed: u64,
 }
 
@@ -402,14 +417,33 @@ impl<'a> Painter<'a> {
         if let Some(s) = scene.shader {
             let c = &s.code;
             read = scene.varyings.iter().copied().enumerate().filter(|(_, v)| c.inputs.has(v.at)).collect();
-            memory = s.memory();
             let decides = c.discards
                 || own_depth
                 || c.outputs.has(output::COVERAGE)
                 || scene.d.raster.alpha_to_coverage
                 || s.acts;
             early = c.early_tests || !decides;
-            s.prepare(&mut machine);
+            memory = s.prepare(&mut machine);
+        }
+        let reads = [input::POSITION, input::POINT, input::COVERAGE].map(|first| {
+            let count = if first == input::POSITION { 4 } else { 2 };
+            scene.shader.is_some_and(|s| (first..first + count).any(|i| s.code.inputs.has(i)))
+        });
+        let raster = scene.d.raster;
+        let own_mask = scene.shader.is_some_and(|s| s.code.outputs.has(output::COVERAGE));
+        let has_own = scene.shader.is_some_and(|s| s.code.inputs.has(input::SAMPLE));
+        let each = samples.len() > 1 && (has_own || read.iter().any(|(_, v)| v.each));
+        let alike =
+            raster.sample_mask & 15 == 15 && !(raster.alpha_to_coverage || own_mask || each || reads[2]);
+        let mut marked: Vec<Surface> = Vec::new();
+        let [front, _] = &scene.tests;
+        let tested = [front.depth.map(|d| d.0), front.stencil.map(|s| s.0)];
+        let painted = scene.paints.iter().flatten().map(|p| *p.surface());
+        for surface in painted.chain(tested.into_iter().flatten()).filter(|s| s.marks.is_some()) {
+            // Depth and stencil share a picture.
+            if marked.iter().all(|m| m.at != surface.at) {
+                marked.push(surface);
+            }
         }
         Self {
             scene,
@@ -421,10 +455,11 @@ impl<'a> Painter<'a> {
             read,
             early,
             own_depth,
-            reads: [input::POSITION, input::POINT, input::COVERAGE].map(|first| {
-                let count = if first == input::POSITION { 4 } else { 2 };
-                scene.shader.is_some_and(|s| (first..first + count).any(|i| s.code.inputs.has(i)))
-            }),
+            reads,
+            each,
+            marked,
+            alike: [alike; 2],
+            weight: 1,
             passed: 0,
         }
     }
@@ -436,6 +471,8 @@ impl<'a> Painter<'a> {
         }
         self.inputs[input::FRONT as usize] = [if shape.front { TRUE } else { 0 }; 4];
         self.inputs[input::PRIMITIVE as usize] = [shape.primitive; 4];
+        let is_even = shape.z[1] == 0.0 && shape.z[2] == 0.0;
+        self.alike[1] = is_even || self.own_depth || self.scene.tests[0].depth.is_none();
     }
 
     #[inline(always)]
@@ -447,13 +484,24 @@ impl<'a> Painter<'a> {
         let (px, py) = ([dx, dx + 1.0, dx, dx + 1.0], [dy, dy, dy + 1.0, dy + 1.0]);
         let clamped = |z: Floats| z.map(|z| z.clamp(0.0, 1.0));
         let mut z = [clamped(at(&shape.z, &px, &py)); 4];
+        let mut one = count == 1;
         if count > 1 {
+            // Most groups lie in the middle of a shape and have only seen shapes like it. One sample stands for all of them.
+            one = self.alike == [true; 2]
+                && coverage[1..].iter().all(|c| *c == coverage[0])
+                && !self.marked.iter().any(|s| s.is_split(x, y));
+            if !one {
+                self.marked.iter().for_each(|s| s.split(x, y));
+            }
+            self.weight = if one { count as u64 } else { 1 };
+        }
+        if one {
+            coverage[1..].fill([0; 4]);
+        } else {
             for (z, (sx, sy)) in z.iter_mut().zip(self.samples) {
                 let (sx, sy) = ((*sx as f32 - 128.0) / 256.0, (*sy as f32 - 128.0) / 256.0);
                 *z = clamped(at(&shape.z, &px.map(|x| x + sx), &py.map(|y| y + sy)));
             }
-        } else {
-            coverage[1..].fill([0; 4]);
         }
         for (s, cover) in coverage.iter_mut().enumerate().take(count) {
             if scene.d.raster.sample_mask >> s & 1 == 0 {
@@ -472,24 +520,56 @@ impl<'a> Painter<'a> {
             self.count(&coverage);
             return;
         };
+        for s in 0..if self.each { count } else { 1 } {
+            let (mut own, mut shift) = (coverage, (0.0, 0.0));
+            if self.each {
+                if own[s] == [0; 4] {
+                    continue;
+                }
+                (0..4).filter(|i| *i != s).for_each(|i| own[i] = [0; 4]);
+                let (sx, sy) = self.samples[s];
+                shift = ((sx as f32 - 128.0) / 256.0, (sy as f32 - 128.0) / 256.0);
+                self.inputs[input::SAMPLE as usize] = [s as u32; 4];
+            }
+            let places = [px.map(|v| v + shift.0), py.map(|v| v + shift.1)];
+            self.shade(shader, shape, tests, (x, y), &places, own, z);
+        }
+    }
+
+    /// Runs the shader for four pixels. `places` is where in the shape they are.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)] // All of them differ from call to call.
+    fn shade(
+        &mut self,
+        shader: &Shader,
+        shape: &Shape,
+        tests: &Tests,
+        (x, y): (i32, i32),
+        [px, py]: &[Floats; 2],
+        coverage: Coverage,
+        z: [Floats; 4],
+    ) {
+        let scene = self.scene;
         let live: Lanes = std::array::from_fn(|i| coverage.iter().fold(0, |all, c| all | c[i]));
-        let near = at(&shape.w, &px, &py);
+        let near = at(&shape.w, px, py);
         let w = near.map(|v| 1.0 / v);
         for (i, v) in self.read.iter().filter(|(_, v)| !v.flat) {
-            let n = at(&scene.planes[shape.planes + i], &px, &py);
+            let n = at(&scene.planes[shape.planes + i], px, py);
             self.inputs[v.at as usize] = std::array::from_fn(|i| (n[i] * w[i]).to_bits());
         }
         let [place, point, mask] = self.reads;
         if place {
             let place = input::POSITION as usize;
-            self.inputs[place] = [0, 1, 0, 1].map(|i| ((x + i) as f32 + 0.5).to_bits());
-            self.inputs[place + 1] = [0, 0, 1, 1].map(|i| ((y + i) as f32 + 0.5).to_bits());
-            self.inputs[place + 2] = z[0].map(f32::to_bits);
+            let (left, low) = (shape.origin.0 as f32 + 0.5, shape.origin.1 as f32 + 0.5);
+            self.inputs[place] = px.map(|v| (v + left).to_bits());
+            self.inputs[place + 1] = py.map(|v| (v + low).to_bits());
+            let first = coverage.iter().position(|c| *c != [0; 4]).unwrap_or(0);
+            self.inputs[place + 2] = z[first].map(f32::to_bits);
             self.inputs[place + 3] = near.map(f32::to_bits);
         }
         if let (true, Some([s, t])) = (point, &shape.sprite) {
-            self.inputs[input::POINT as usize] = at(s, &px, &py).map(f32::to_bits);
-            self.inputs[input::POINT as usize + 1] = at(t, &px, &py).map(f32::to_bits);
+            self.inputs[input::POINT as usize] = at(s, px, py).map(f32::to_bits);
+            self.inputs[input::POINT as usize + 1] = at(t, px, py).map(f32::to_bits);
         }
         self.inputs[input::LIVE as usize] = live;
         if mask {
@@ -550,7 +630,7 @@ impl<'a> Painter<'a> {
 
     fn count(&mut self, coverage: &Coverage) {
         if self.scene.counts {
-            self.passed += coverage.iter().flatten().filter(|c| **c != 0).count() as u64;
+            self.passed += coverage.iter().flatten().filter(|c| **c != 0).count() as u64 * self.weight;
         }
     }
 }

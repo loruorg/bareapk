@@ -354,8 +354,12 @@ impl Vm {
         Ok(())
     }
 
-    pub(super) fn enter(&self, method: &Method, unit: &Unit) {
+    pub(crate) fn enter(&self, method: &Method, unit: &Unit) {
         method.unit.store(unit.number(self), Release);
+        if self.debug.is_on() {
+            // The method uses it when the debugger is gone.
+            return;
+        }
         method.compiled.store(unit.entry.load(Relaxed), Release);
         method.kind.store(Kind::Compiled as u8, Release);
     }
@@ -369,7 +373,7 @@ impl Vm {
         Ok(())
     }
 
-    fn method_at(&self, number: u32) -> &'static Method {
+    pub(crate) fn method_at(&self, number: u32) -> &'static Method {
         // SAFETY: the callers pass the number of a method, and methods live as long as the runtime.
         unsafe { &*self.space().at(number).cast::<Method>() }
     }
@@ -427,9 +431,12 @@ impl Env {
     #[cold]
     #[inline(never)]
     pub(crate) fn note_call(&self, m: &'static Method) {
+        if self.vm().debug.is_on() {
+            return self.note_call_for_debugger(m);
+        }
         let Some(compiler) = self.compiler() else { return };
         if self.vm().has_too_much_code() {
-            self.collect_garbage();
+            self.collect_new_garbage();
         }
         let heat = m.counter().fetch_add(1, Relaxed);
         // Only one thread sees the number that starts the work.
@@ -447,6 +454,10 @@ impl Env {
     #[cold]
     #[inline(never)]
     pub(crate) fn note_loop(&self, m: &'static Method, pc: u32) -> Option<&'static Unit> {
+        if self.vm().debug.is_on() {
+            self.fuel.set(1);
+            return None;
+        }
         self.note_call(m);
         let compiler = self.vm().compiler.get()?;
         let find = || self.vm().loops.lock().unwrap_or_else(|e| e.into_inner()).get(&(m.id, pc)).copied();

@@ -69,7 +69,7 @@ pub fn make(
 }
 
 /// Makes the file of an app, for [`Part::App`], out of the [notes](crate::Keeper::notes) of a session. `find` gives the classes
-/// of the app, which are where all sessions will have them. One thread does the work, because the user can do
+/// of the app, which are where all sessions will have them. Methods of other classes stay out. One thread does the work, because the user can do
 /// something else meanwhile.
 pub fn make_kept(
     env: &Env,
@@ -78,7 +78,8 @@ pub fn make_kept(
     path: &Path,
     key: &[u8; 32],
 ) -> Result<Made, Refused> {
-    let listed = profile::read(env, find, notes);
+    let mut listed = profile::read(env, find, notes);
+    listed.methods.retain(|m| m.has_fixed_place());
     prepare_for(env, &listed.methods, Extent::Much);
     make_with(env, Part::App, &listed.methods, listed.seen, 1, path, key)
 }
