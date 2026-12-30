@@ -52,6 +52,22 @@ pub(super) fn register(reg: &mut Registry) {
         "org/apache/harmony/dalvik/ddmc/DdmVmInternal",
         &[("setThreadNotifyEnabled", "(Z)V"), ("setRecentAllocationsTrackingEnabled", "(Z)V")],
     );
+    // The package service of a phone wants to know which files are loaded, to compile them. Here nobody listens.
+    reg.class("dalvik/system/BaseDexClassLoader").replace(
+        "reportClassLoaderChain",
+        "()V",
+        |_: &Env, _: Ref| {},
+    );
+    // Each library of an app is loaded for its class loader, without a list of namespaces.
+    nothing(
+        reg,
+        "com/android/internal/os/ClassLoaderFactory",
+        &[(
+            "createClassloaderNamespace",
+            "(Ljava/lang/ClassLoader;ILjava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;)\
+             Ljava/lang/String;",
+        )],
+    );
     // No warning about old libraries: those of the app load, or the error is an exception.
     nothing(reg, "android/app/Activity", &[("getDlWarning", "()Ljava/lang/String;")]);
     nothing(
