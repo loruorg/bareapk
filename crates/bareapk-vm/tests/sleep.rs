@@ -34,11 +34,13 @@ fn a_watcher_waits_for_another_thread() {
         });
         env.blocking(|| {
             is_ready.recv().unwrap();
-            // A busy computer can keep a thread from stopping in time.
-            while vm.sleep(|| {}).is_none() {
+            // The daemons of Java have work after the start, and a busy computer can keep a thread from stopping in time.
+            while vm.sleep(|| {}).is_none() || {
+                std::thread::sleep(PAUSE);
+                !vm.is_packed()
+            } {
                 std::thread::sleep(PAUSE);
             }
-            assert!(vm.is_packed());
             go.send(()).unwrap();
             let end = Instant::now() + if wakes { PATIENCE } else { PAUSE };
             while vm.is_packed() && Instant::now() < end {

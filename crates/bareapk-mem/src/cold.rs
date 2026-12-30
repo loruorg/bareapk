@@ -217,6 +217,8 @@ impl Inner {
 
     /// Packs the changed pages. The parts can only be read afterwards.
     fn pack(&mut self, mapped: &[Mapped]) -> Option<(usize, usize)> {
+        // Nobody has to call `forget` between two rounds.
+        self.forget();
         let mut found = Vec::new();
         for &(start, len) in &self.parts {
             // First the protection, so that no change comes after the list.
