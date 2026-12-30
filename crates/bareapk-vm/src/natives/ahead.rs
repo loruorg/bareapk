@@ -70,7 +70,8 @@ const SOME: &[(&str, &[&str])] = &[
     ("java/lang/Thread", &["currentThread", "holdsLock", "interrupted", "isInterrupted"]),
     ("java/lang/VMClassLoader", &["findLoadedClass", "getBootClassPathEntries"]),
     // The key of an image has the user, the environment and the folder that all sessions start with.
-    ("libcore/io/Linux", &["environ", "getenv", "geteuid", "getgid", "getpwuid", "getuid"]),
+    ("libcore/io/Linux", &["environ", "getenv", "geteuid", "getgid", "getpwuid", "getuid", "strerror"]),
+    ("java/lang/UNIXProcess", &["initIDs"]),
     ("java/io/UnixFileSystem", &["initIDs"]),
     ("sun/nio/fs/UnixNativeDispatcher", &["getcwd", "init"]),
     (
