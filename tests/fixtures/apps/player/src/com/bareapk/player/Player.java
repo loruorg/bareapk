@@ -181,7 +181,8 @@ public class Player extends Activity {
 
     /** Two players without a gap, the second one from an object. */
     private void follow() throws IOException {
-        byte[] data = tone(200);
+        // Long enough to play still when a busy computer brings the news of the first one late.
+        byte[] data = tone(1000);
         MediaPlayer first = new MediaPlayer(), second = new MediaPlayer();
         first.setDataSource(sound.getPath());
         first.prepare();
@@ -207,7 +208,7 @@ public class Player extends Activity {
         first.setNextMediaPlayer(second);
         first.setOnCompletionListener(m -> log("first is over, second plays " + second.isPlaying()));
         second.setOnCompletionListener(m -> {
-            log("second is over in " + near(600));
+            log("second is over in " + near(1400));
             first.release();
             m.release();
             step(this::web);

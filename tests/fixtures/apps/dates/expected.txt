@@ -1,0 +1,15 @@
+Dates: calendar without account IllegalArgumentException Only sync adapters may write to account_name
+Dates: calendar Work primary 1 visible 1
+Dates: event without end IllegalArgumentException DTEND and DURATION cannot both be null for an event.
+Dates: bad rule IllegalArgumentException Invalid recurrence rule: FREQ=OFTEN
+Dates: march Lunch 03-20T12:00+1 Sport 03-21T18:00+2 Sport 03-26T18:00+2 Sport 03-28T18:00+2
+Dates: april Sport 04-02T18:00+2 Sport 04-04T18:00+2 Sport 04-09T18:00+2
+Dates: changed march Sport 03-21T18:00+2 Late sport 03-26T20:00+2
+Dates: day Holiday 2460432 2460432 1440 ff112233
+Dates: moved 1
+Dates: search 1 Canteen
+Dates: deleted 1
+Dates: left Lunch 03-20T12:00+1
+Dates: alarm 1
+Dates: changed content://com.android.calendar
+Dates: reminder Call 5 1

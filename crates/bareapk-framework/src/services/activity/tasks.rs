@@ -8,7 +8,7 @@ use bareapk_vm::{Env, Ref, Service, Thrown};
 
 use super::pending::{Sending, senders};
 use super::stack::{Stack, StartOptions};
-use super::{open_url, stack};
+use super::{open_url, sleep, stack};
 use crate::java;
 use crate::services::Context;
 use crate::services::package::info;
@@ -90,6 +90,19 @@ impl Tasks {
         Ok(out)
     }
 
+    /// `ActivityManager.moveTaskToFront`. The app has one task.
+    fn to_front(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        _package: Option<String>,
+        _task: i32,
+        _flags: i32,
+        _options: Ref,
+    ) -> Result<(), Thrown> {
+        stack(env).leave_home(env)
+    }
+
     fn no_tasks(&self, env: &Env) -> Result<Ref, Thrown> {
         env.new_object("java/util/ArrayList", "()V", ())
     }
@@ -137,8 +150,7 @@ pub(crate) fn open(
     if shows && !data.is_null() {
         let url: Ref = env.call(data, "toString", "()Ljava/lang/String;", ())?;
         if let Some(url) = for_host(&env.string(url)?) {
-            open_url(&crate::session::session(env), url);
-            return Ok(SUCCESS);
+            return open_url(env, url).map(|()| SUCCESS);
         }
     }
     Ok(NOT_RESOLVED)
@@ -167,6 +179,7 @@ pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getDeviceConfigurationInfo", Tasks::device_info)
         .method("getLockTaskModeState", |_: &Tasks, _: &Env| 0)
         .method("isInLockTaskMode", |_: &Tasks, _: &Env| false)
+        .method("moveTaskToFront", Tasks::to_front)
         .method("getTasks", Tasks::no_tasks)
         .method("getAppTasks", Tasks::no_tasks)
         .build(env)
@@ -298,8 +311,20 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             })
             .method("isImmersive", |_: &C, _: &Env, _: Ref| false)
             .method("moveActivityTaskToBack", |c: &C, env: &Env, token: Ref, also_not_first: bool| {
-                c.to_background(env, token, also_not_first) || also_not_first || c.stack.is_root(env, token)
+                if !also_not_first && !c.stack.is_root(env, token) {
+                    return Ok::<_, Thrown>(false);
+                }
+                if !c.to_background(env, token, also_not_first) {
+                    c.stack.open_home(env)?;
+                }
+                Ok(true)
             })
+            .method(
+                "setTurnScreenOn",
+                |_: &C, env: &Env, _: Ref, on: bool| {
+                    if on { sleep::wake(env, false) } else { Ok(()) }
+                },
+            )
             // These change nothing on a device with one app and without a list of recent tasks.
             .method("setTaskDescription", |_: &C, _: &Env, _: Ref| {})
             .method("reportSizeConfigurations", |_: &C, _: &Env, _: Ref| {})
@@ -308,7 +333,6 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             .method("setRecentsScreenshotEnabled", |_: &C, _: &Env, _: Ref| {})
             .method("overrideActivityTransition", |_: &C, _: &Env, _: Ref| {})
             .method("setShowWhenLocked", |_: &C, _: &Env, _: Ref| {})
-            .method("setTurnScreenOn", |_: &C, _: &Env, _: Ref| {})
             .build(env)?;
     crate::services::publish(env, service, INTERFACE)
 }

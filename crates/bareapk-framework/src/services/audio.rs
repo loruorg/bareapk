@@ -48,6 +48,8 @@ struct Audio {
     muted: Mutex<[bool; 12]>,
     ringer: AtomicI32,
     mode: AtomicI32,
+    /// `IAudioModeDispatcher`s, which hear of a new mode.
+    mode_listeners: Mutex<Vec<Arc<Global>>>,
     /// What the app has chosen. The device has no other loudspeaker.
     speakerphone: AtomicBool,
     players: AtomicI32,
@@ -93,6 +95,17 @@ fn tell(env: &Env, listener: &Global, client: &str, change: i32) -> Result<(), T
 }
 
 impl Audio {
+    fn set_mode(&self, env: &Env, mode: i32) -> Result<(), Thrown> {
+        if self.mode.swap(mode, Ordering::Relaxed) == mode {
+            return Ok(());
+        }
+        let listeners = self.mode_listeners.lock().clone();
+        for listener in listeners {
+            env.call::<()>(listener.get(env), "dispatchAudioModeChanged", "(I)V", (mode,))?;
+        }
+        Ok(())
+    }
+
     fn volume(&self, _env: &Env, stream: i32) -> i32 {
         let at = index(stream);
         if self.muted.lock()[at] { 0 } else { self.volumes.lock()[at] }
@@ -259,6 +272,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         muted: Mutex::default(),
         ringer: AtomicI32::new(RINGER_NORMAL),
         mode: AtomicI32::new(0),
+        mode_listeners: Mutex::default(),
         speakerphone: AtomicBool::new(false),
         players: AtomicI32::new(0),
         // Everybody may, as long as the app does not say something else.
@@ -271,6 +285,17 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     /// Nobody is told what other apps play or record.
     fn empty(_: &A, env: &Env) -> Result<Ref, Thrown> {
         env.new_object("java/util/ArrayList", "()V", ())
+    }
+    /// Every kind of sound goes to the loudspeaker.
+    fn outputs(_: &A, env: &Env) -> Result<Ref, Thrown> {
+        let list = env.new_object("java/util/ArrayList", "()V", ())?;
+        let speaker = env.new_object(
+            "android/media/AudioDeviceAttributes",
+            "(ILjava/lang/String;)V",
+            (media::OUT_SPEAKER, env.new_string("")?),
+        )?;
+        env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (speaker,))?;
+        Ok(list)
     }
     context
         .service(audio)
@@ -294,12 +319,19 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getRingerModeInternal", ringer)
         .method("setRingerModeExternal", A::set_ringer)
         .method("getMode", |a: &A, _: &Env| a.mode.load(Ordering::Relaxed))
-        .method("setMode", |a: &A, _: &Env, mode: i32| a.mode.store(mode, Ordering::Relaxed))
+        .method("setMode", A::set_mode)
+        .method("registerModeDispatcher", |a: &A, env: &Env, listener: Ref| {
+            a.mode_listeners.lock().push(Arc::new(env.global(listener)));
+        })
+        .method("unregisterModeDispatcher", |a: &A, env: &Env, listener: Ref| {
+            a.mode_listeners.lock().retain(|l| l.get(env) != listener);
+        })
         .method("requestAudioFocus", A::request)
         .method("abandonAudioFocus", A::abandon)
         .method("isMusicActive", |_: &A, env: &Env, remotely: bool| {
             !remotely && media::mixer(env.vm()).is_group_active(MUSIC)
         })
+        .method("getDevicesForAttributesUnprotected", outputs)
         .method("getCommunicationDevice", |_: &A, _: &Env| media::SPEAKER)
         .method("isSpeakerphoneOn", |a: &A, _: &Env| a.speakerphone.load(Ordering::Relaxed))
         .method("setSpeakerphoneOn", |a: &A, _: &Env, _: Ref, on: bool| {
@@ -348,7 +380,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             device == 0 || device == media::SPEAKER
         })
         .method("startWatchingRoutes", |_: &A, env: &Env| {
-            // A new one says that the sound comes from the loudspeaker.
+            // A new one says that the sound comes from the loudspeaker. The computer changes its own without a word.
             env.new_object("android/media/AudioRoutesInfo", "()V", ())
         })
         // The device has one loudspeaker and one microphone, which never change, no surround sound, no motor, and no sounds for
@@ -376,8 +408,6 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("forceVolumeControlStream", quiet)
         .method("unregisterRecordingCallback", quiet)
         .method("unregisterAudioServerStateDispatcher", quiet)
-        .method("registerModeDispatcher", quiet)
-        .method("unregisterModeDispatcher", quiet)
         .method("registerCommunicationDeviceDispatcher", quiet)
         .method("unregisterCommunicationDeviceDispatcher", quiet)
         .method("registerStreamAliasingDispatcher", quiet)

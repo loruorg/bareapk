@@ -1,0 +1,41 @@
+# A book with 18 chapters.
+apk eu.quelltext.gita_6.apk
+sha256 1dc68f1ff0bff92408dc8b472c2afafec2f45cabb269a0a10cb4222d34b8d8cb
+
+> start
+> find text=Arjuna's Dilemma
+< "text":"Arjuna's Dilemma"
+> scroll_to text=Yoga through the Perfection of Renunciation and Surrender
+> picture chapters
+> tap text=Path of Selfless Service
+! "event":"activity","name":"eu.quelltext.gita.activities.ChapterActivity"
+> find text~=Arjuna said: O Janardana
+< if it be Your opinion
+# The chapter has 43 verses.
+> scroll_to text=43
+> picture chapter
+> rotate landscape
+> scroll_to text=1
+> scroll_to text=43
+> rotate portrait
+> press_key back
+> tap text=Path of Meditation
+> wait_for id=verses_list
+> scroll_to text=47
+> press_key back
+> wait_for text=Arjuna's Dilemma
+
+> set_theme dark
+> wait_for text=Arjuna's Dilemma
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> scroll_to text=Yoga through the Perfection of Renunciation and Surrender
+> tap text=Yoga through the Perfection of Renunciation and Surrender
+> scroll_to text=78
+> press_key back
+> resize {"width":1600,"height":2560,"density":320}
+> tap text=Arjuna's Dilemma
+> scroll_to text=46
+> stop
+> start
+> wait_for text=Arjuna's Dilemma

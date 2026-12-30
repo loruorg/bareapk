@@ -57,9 +57,9 @@ fn draw_frame(env: &Env, w: W, info: Ref, count: i32) -> Result<i32, Thrown> {
     Ok(w.0.frame(env, nanos, Times::new(env, &numbers)))
 }
 
-fn set_surface(env: &Env, w: W, surface: Ref, _discard: bool) -> Result<(), Thrown> {
+fn set_surface(env: &Env, w: W, surface: Ref, discards: bool) -> Result<(), Thrown> {
     let target = surface.non_null().map(|s| target_of(env, s)).transpose()?;
-    w.0.set_target(env, target.map(|t| Arc::new((*t).clone())));
+    w.0.set_target(env, target.map(|t| Arc::new((*t).clone())), discards);
     Ok(())
 }
 

@@ -1,15 +1,27 @@
 //! Power, heat and the mode of the user interface.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bareapk_control::Theme;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
+use super::activity::sleep;
+use super::enabled::Enabled;
 use crate::session::Session;
 
-/// The screen is on while a session runs, and nothing puts the device to sleep.
+fn is_on(_: &(), env: &Env) -> bool {
+    !sleep::is_asleep(env.vm())
+}
+
+/// Nothing puts the device to sleep but a person or a lock, so a wake lock only matters when it turns the screen on.
+fn acquire(_: &(), env: &Env, _lock: Ref, flags: i32) -> Result<(), Thrown> {
+    // `PowerManager.ACQUIRE_CAUSES_WAKEUP`.
+    if flags & 0x1000_0000 != 0 { sleep::wake(env, false) } else { Ok(()) }
+}
+
+/// Power saving is off, and the screen stays on until somebody turns it off.
 pub(super) fn power(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let saver = |_: &(), env: &Env| {
         let builder = env.new_object("android/os/PowerSaveState$Builder", "()V", ())?;
@@ -17,17 +29,46 @@ pub(super) fn power(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     };
     context
         .service(())
-        .method("isInteractive", |_: &(), _: &Env| true)
-        .method("isDisplayInteractive", |_: &(), _: &Env| true)
+        .method("isInteractive", is_on)
+        .method("isDisplayInteractive", is_on)
         .method("isPowerSaveMode", |_: &(), _: &Env| false)
         .method("getPowerSaveState", saver)
         .method("isDeviceIdleMode", |_: &(), _: &Env| false)
         .method("isLightDeviceIdleMode", |_: &(), _: &Env| false)
         .method("isWakeLockLevelSupported", |_: &(), _: &Env| true)
-        .method("acquireWakeLock", |_: &(), _: &Env| {})
+        .method("acquireWakeLock", acquire)
         .method("releaseWakeLock", |_: &(), _: &Env| {})
         .method("updateWakeLockWorkSource", |_: &(), _: &Env| {})
         .method("userActivity", |_: &(), _: &Env| {})
+        .build(env)
+}
+
+/// Nothing stops an app here to save power. But apps ask a person to allow them this, and they hear what the person said.
+#[derive(Default)]
+struct Slot(OnceLock<Enabled>);
+
+fn unlimited<R>(env: &Env, run: impl FnOnce(&Enabled) -> R) -> R {
+    let open = || Enabled::open(&crate::session::session(env), "unlimited.json");
+    run(env.vm().extension::<Slot>().0.get_or_init(open))
+}
+
+/// If a person lets a package run in the background without limits.
+pub(crate) fn is_unlimited(env: &Env, package: &str) -> bool {
+    unlimited(env, |all| all.has(package))
+}
+
+pub(crate) fn set_unlimited(env: &Env, package: &str, on: bool) {
+    unlimited(env, |all| all.set(package, on));
+}
+
+pub(super) fn idle(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    let is_listed = |_: &(), env: &Env, package: Option<String>| {
+        package.is_some_and(|package| is_unlimited(env, &package))
+    };
+    context
+        .service(())
+        .method("isPowerSaveWhitelistApp", is_listed)
+        .method("isPowerSaveWhitelistExceptIdleApp", is_listed)
         .build(env)
 }
 
