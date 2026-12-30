@@ -264,6 +264,11 @@ impl Bitmap {
         Arc::ptr_eq(&self.memory, &other.memory)
     }
 
+    /// A number that no other bitmap has while a clone of this one lives.
+    pub fn id(&self) -> u64 {
+        Arc::as_ptr(&self.memory) as u64
+    }
+
     /// Changes with each change of the pixels.
     pub fn generation(&self) -> u32 {
         self.memory.generation.load(Ordering::Acquire)

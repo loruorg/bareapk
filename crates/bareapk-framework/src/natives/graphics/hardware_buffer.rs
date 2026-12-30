@@ -219,7 +219,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nGetFormat", "(J)I", |_: &Env, b: H| b.format)
         .method("nGetLayers", "(J)I", |_: &Env, b: H| b.layers)
         .method("nGetUsage", "(J)J", |_: &Env, b: H| b.usage)
-        .method("nGetId", "(J)J", |_: &Env, b: H| b.bitmap.address() as i64)
+        .method("nGetId", "(J)J", |_: &Env, b: H| b.bitmap.id() as i64)
         .method("nEstimateSize", "(J)J", |_: &Env, b: H| b.bitmap.allocation() as i64)
         .method("nWriteHardwareBufferToParcel", "(JLandroid/os/Parcel;)V", write_parcel)
         .method("nReadHardwareBufferFromParcel", "(Landroid/os/Parcel;)J", read_parcel);
