@@ -108,7 +108,7 @@ fn count(root: &Path, apks: &[PathBuf], jobs: usize) -> Result<Counted> {
                         let _ = std::fs::remove_file(&file);
                         let mut command = Command::new(&program);
                         command.envs([("TMPDIR", &out), ("TMP", &out), ("TEMP", &out)]);
-                        command.args(["--seconds", REST, "--use", STEPS, "--image"]).arg(&image);
+                        command.args(["--offline", "--seconds", REST, "--use", STEPS, "--image"]).arg(&image);
                         let done = command.arg(option).arg(&file).arg(apk).output();
                         done.and_then(|_| std::fs::read_to_string(&file))
                     };

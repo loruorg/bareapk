@@ -26,6 +26,10 @@ fn is_loggable(env: &Env, tag: Option<String>, priority: i32) -> bool {
 fn println(env: &Env, _buffer: i32, priority: i32, tag: Option<String>, text: String) -> i32 {
     let tag = tag.unwrap_or_default();
     let len = tag.len() + text.len() + 3;
+    if env.vm().makes_start_image() {
+        // The line belongs to the start of the device, before all apps.
+        return len as i32;
+    }
     session(env).log.write(env.vm().os().gettid() as u32, log_level(priority), tag, text);
     len as i32
 }

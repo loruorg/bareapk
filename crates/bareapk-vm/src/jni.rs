@@ -155,7 +155,7 @@ impl Env {
     pub fn read_field(&self, object: Ref, f: &Field) -> u64 {
         let place = self.place_of(object, f);
         let order = crate::api::order(f);
-        match f.letter {
+        match f.letter() {
             b'Z' => self.load_at::<bool>(place, f.offset, order).to_raw(),
             b'B' => self.load_at::<i8>(place, f.offset, order).to_raw(),
             b'C' => self.load_at::<u16>(place, f.offset, order).to_raw(),
@@ -170,7 +170,7 @@ impl Env {
     pub fn write_field(&self, object: Ref, f: &Field, raw: u64) {
         let place = self.place_of(object, f);
         let order = crate::api::store_order(f);
-        match f.letter {
+        match f.letter() {
             b'Z' => self.store_at(place, f.offset, bool::from_raw(raw), order),
             b'B' => self.store_at(place, f.offset, i8::from_raw(raw), order),
             b'C' => self.store_at(place, f.offset, u16::from_raw(raw), order),
@@ -182,7 +182,7 @@ impl Env {
 
     fn place_of(&self, object: Ref, f: &Field) -> Ref {
         if f.is_static() {
-            return crate::class::resolve::field_class(self.keep_field(f)).object();
+            return self.keep_field(f).class_static().object();
         }
         assert!(!object.is_null(), "a field of null");
         assert!(f.offset < self.class_of_static(object).object_size, "the object has no such field");
@@ -213,7 +213,7 @@ impl Env {
         if value.is_null() {
             return Ok(true);
         }
-        let holder = crate::class::resolve::field_class(self.keep_field(f));
+        let holder = self.keep_field(f).class_static();
         let want = self.load(holder.loader(), f.descriptor())?;
         Ok(want.is_none_or(|w| self.class_of_static(value).is_subclass_of(w)))
     }
@@ -293,10 +293,5 @@ impl Field {
     /// The address that C code gets as the name of the field.
     pub fn address(&self) -> u64 {
         std::ptr::from_ref(self) as u64
-    }
-
-    /// The letter of the type in descriptors. References have `L`.
-    pub fn letter(&self) -> u8 {
-        self.letter
     }
 }

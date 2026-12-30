@@ -281,7 +281,9 @@ impl Translator<'_> {
         self.b.ins().store(env, frame, self.env, layout::ENV_FRAME);
         // Libraries can give a method other code at any time.
         let any = MemFlagsData::trusted().with_volatile(true);
-        let native = self.b.ins().load(I64, any, callee, layout::METHOD_NATIVE);
+        let word = self.b.ins().load(I32, any, callee, layout::METHOD_NATIVE);
+        let word = self.heap(word);
+        let native = self.b.ins().load(I64, any, word, 0);
         let fixed = self.fixed();
         let function = self.b.ins().load(I64, fixed, native, layout::NATIVE_CALL);
         let data = self.b.ins().load(I64, fixed, native, layout::NATIVE_DATA);

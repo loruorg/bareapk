@@ -282,7 +282,7 @@ impl Os {
         if *small {
             window::open()?;
             if fixed {
-                if !window::contains(hint) || !window::contains(end - 1) {
+                if !window::is_for_guests(hint, end) {
                     return Err(Errno::ENOMEM);
                 }
                 if flags & MAP_FIXED_NOREPLACE == 0 {

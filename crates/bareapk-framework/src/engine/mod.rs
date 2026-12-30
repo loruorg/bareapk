@@ -52,15 +52,30 @@ pub struct Runtime {
     frozen: Arc<Mutex<Option<Frozen>>>,
 }
 
+/// How the runtime of a session works. The results are the same with all settings.
+#[derive(Clone)]
+pub struct Settings {
+    /// The compiler for Java code.
+    pub compiler: bareapk_jit::Options,
+    /// Use the start image of the platform if there is one.
+    pub start_image: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { compiler: bareapk_jit::Options::default(), start_image: crate::USES_START_IMAGE }
+    }
+}
+
 impl Runtime {
     /// Starts an app, or the next process of one that runs already.
     fn begin(
         options: SessionOptions,
         host: Arc<dyn EngineHost>,
-        compiler: bareapk_jit::Options,
+        settings: Settings,
         begin: Option<launch::Begin>,
     ) -> Result<Self, Failure> {
-        let Started { session, vm } = launch::start(options, host, compiler, begin)?;
+        let Started { session, vm } = launch::start(options, host, settings, begin)?;
         Ok(Self { session, vm, fingers: Default::default(), frozen: Arc::default() })
     }
 
@@ -155,6 +170,16 @@ impl Runtime {
         [self.vm.missing(), self.session.missing_native()].concat()
     }
 
+    /// True if the session started from a start image, see [`make_start_image`](crate::make_start_image).
+    pub fn has_start_image(&self) -> bool {
+        self.vm.has_start_image()
+    }
+
+    /// The classes of the platform that the session has used so far, for [`make_start_image`](crate::make_start_image).
+    pub fn used_classes(&self) -> String {
+        self.vm.used_classes()
+    }
+
     fn tap_notification(&self, id: i32, tag: Option<String>, action: Option<String>) -> Result<(), Failure> {
         let found = self.on_main(move |env| {
             let tag = tag.as_deref();
@@ -204,7 +229,7 @@ impl Runtime {
         Stats {
             memory_bytes: os.private_memory(),
             resident_bytes: os.memory_use().resident,
-            java_heap_bytes: self.vm.gc_stats().live as u64,
+            java_heap_bytes: self.vm.java_heap_bytes() as u64,
             cpu_ms: nanos(bareapk_os::abi::CLOCK_PROCESS_CPUTIME_ID) as u64 / 1_000_000,
             uptime_ms: os.monotonic_nanos() as u64 / 1_000_000,
             frames: screen::of(&self.vm).frames(),

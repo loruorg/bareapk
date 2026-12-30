@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
 use crate::Env;
+use crate::class::at::Later;
 use crate::class::dexfile::Tables;
 use crate::class::resolve::Call;
 use crate::class::{Class, Kind, Method, VTABLE, flag};
@@ -173,7 +174,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                         // The look for code can stop for a collection.
                                         save!();
                                         let to = pc.offset(offset);
-                                        let at = to.offset_from((*frame).method().insns.load(Relaxed)) as u32;
+                                        let at = to.offset_from((*frame).method().insns()) as u32;
                                         if let Some(code) = env.note_loop((*frame).method(), at) {
                                             (*frame).pc.set(to);
                                             break 'enter code;
@@ -247,7 +248,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                         macro_rules! iget {
                             ($inst:ident, $t:ty) => {{
                                 let object = r!($inst >> 12);
-                                let at = (*tables).instance[u!(1) as usize].load(Relaxed);
+                                let at = (*tables).field_unchecked(u!(1).into()).instance();
                                 let v = if at != 0 && object != 0 {
                                     heap!(object, at).cast::<$t>().read() as i32 as u32
                                 } else {
@@ -261,7 +262,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                             ($inst:ident, $t:ty) => {{
                                 let object = r!($inst >> 12);
                                 let v = r!($inst >> 8 & 0xf);
-                                let at = (*tables).instance[u!(1) as usize].load(Relaxed);
+                                let at = (*tables).field_unchecked(u!(1).into()).instance();
                                 if at != 0 && object != 0 {
                                     heap!(object, at).cast::<$t>().write(v as $t);
                                 } else {
@@ -272,7 +273,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                         }
                         macro_rules! sget {
                             ($inst:ident, $t:ty) => {{
-                                let at = (*tables).statics[u!(1) as usize].load(Acquire);
+                                let at = (*tables).field_unchecked(u!(1).into()).fixed();
                                 let v = if at != 0 {
                                     base.add(at as usize).cast::<$t>().read() as i32 as u32
                                 } else {
@@ -285,7 +286,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                         macro_rules! sput {
                             ($inst:ident, $t:ty) => {{
                                 let v = r!($inst >> 8);
-                                let at = (*tables).statics[u!(1) as usize].load(Acquire);
+                                let at = (*tables).field_unchecked(u!(1).into()).fixed();
                                 if at != 0 {
                                     base.add(at as usize).cast::<$t>().write(v as $t);
                                 } else {
@@ -347,11 +348,11 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                         // The method of an index, resolved for this kind of call.
                         macro_rules! method {
                             ($call:expr) => {{
-                                let p = (*tables).methods[u!(1) as usize].load(Acquire);
-                                if p.is_null() {
-                                    may!(env.resolve_method((*frame).class(), u!(1).into(), $call))
-                                } else {
-                                    &*p.cast_const()
+                                match (*tables).method_unchecked(u!(1).into()).get() {
+                                    Some(m) => m,
+                                    None => {
+                                        may!(env.resolve_method((*frame).class(), u!(1).into(), $call))
+                                    }
                                 }
                             }};
                         }
@@ -512,8 +513,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     } else {
                                         u!(1).into()
                                     };
-                                    let mut s =
-                                        (*(*tables).strings.load(Relaxed).add(i as usize)).load(Acquire);
+                                    let mut s = (*tables).string(i).map_or(0, |s| s.load(Acquire));
                                     if s == 0 {
                                         s = may!(env.resolve_string(slow::file_of((*frame).class()), i))
                                             .offset();
@@ -550,8 +550,8 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 0x1f => {
                                     let o = r!(inst >> 8);
                                     if o != 0 {
-                                        let c = (*tables).types[u!(1) as usize].load(Acquire).cast_const();
-                                        if c.is_null() || (*c).id != heap!(o, 0).cast::<u32>().read() {
+                                        let c = (*tables).ty(u!(1).into()).and_then(Later::get);
+                                        if c.is_none_or(|c| c.id != heap!(o, 0).cast::<u32>().read()) {
                                             may!(env.check_cast(u!(1).into(), o));
                                         }
                                     }
@@ -559,16 +559,15 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 }
                                 0x20 => {
                                     let o = r!(inst >> 12);
-                                    let c = (*tables).types[u!(1) as usize].load(Acquire).cast_const();
-                                    let is = if o == 0 && !c.is_null() {
-                                        false
-                                    } else if !c.is_null() && (*c).id == heap!(o, 0).cast::<u32>().read() {
-                                        true
-                                    } else if o == 0 {
-                                        may!(env.resolve_type((*frame).class(), u!(1).into()));
-                                        false
-                                    } else {
-                                        may!(env.instance_of(u!(1).into(), o))
+                                    let c = (*tables).ty(u!(1).into()).and_then(Later::get);
+                                    let is = match c {
+                                        Some(_) if o == 0 => false,
+                                        Some(c) if c.id == heap!(o, 0).cast::<u32>().read() => true,
+                                        None if o == 0 => {
+                                            may!(env.resolve_type((*frame).class(), u!(1).into()));
+                                            false
+                                        }
+                                        _ => may!(env.instance_of(u!(1).into(), o)),
                                     };
                                     set!(inst >> 8 & 0xf, is.into());
                                     next!(2)
@@ -582,30 +581,29 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     next!(1)
                                 }
                                 0x22 => {
-                                    let c = (*tables).types[u!(1) as usize].load(Acquire).cast_const();
-                                    let size = if c.is_null() { 0 } else { (*c).quick_size.load(Acquire) };
-                                    let o = if size == 0 {
-                                        may!(env.new_instance(u!(1).into()))
-                                    } else {
+                                    let c = (*tables).ty(u!(1).into()).and_then(Later::get);
+                                    let quick = c.map(|c| (c.id, c.quick_size.load(Acquire)));
+                                    let o = if let Some((id, size)) = quick.filter(|(_, size)| *size != 0) {
                                         save!();
                                         match env.alloc_words(size) {
                                             Some(p) => {
-                                                heap!(p, 0).cast::<u32>().write((*c).id);
+                                                heap!(p, 0).cast::<u32>().write(id);
                                                 p
                                             }
                                             None => throw!(env.throw_no_memory(size as usize)),
                                         }
+                                    } else {
+                                        may!(env.new_instance(u!(1).into()))
                                     };
                                     set!(inst >> 8, o);
                                     next!(2)
                                 }
                                 0x23 => {
                                     let len = r!(inst >> 12) as i32;
-                                    let c = (*tables).types[u!(1) as usize].load(Acquire).cast_const();
-                                    let a = if c.is_null() {
-                                        may!(env.new_array_of(u!(1).into(), len))
-                                    } else {
-                                        may!(env.alloc_array(&*c, len)).offset()
+                                    let c = (*tables).ty(u!(1).into()).and_then(Later::get);
+                                    let a = match c {
+                                        Some(c) => may!(env.alloc_array(c, len)).offset(),
+                                        None => may!(env.new_array_of(u!(1).into(), len)),
                                     };
                                     set!(inst >> 8 & 0xf, a);
                                     next!(2)
@@ -693,7 +691,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 0x52 | 0x54 => iget!(inst, u32),
                                 0x53 => {
                                     let object = r!(inst >> 12);
-                                    let at = (*tables).instance[u!(1) as usize].load(Relaxed);
+                                    let at = (*tables).field_unchecked(u!(1).into()).instance();
                                     let v = if at != 0 && object != 0 {
                                         heap!(object, at).cast::<u64>().read()
                                     } else {
@@ -709,7 +707,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 0x5b => {
                                     let object = r!(inst >> 12);
                                     let v = r!(inst >> 8 & 0xf);
-                                    let at = (*tables).instance[u!(1) as usize].load(Relaxed);
+                                    let at = (*tables).field_unchecked(u!(1).into()).instance();
                                     if at != 0 && object != 0 {
                                         publish!(heap!(object, at), v);
                                     } else {
@@ -720,7 +718,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 0x5a => {
                                     let object = r!(inst >> 12);
                                     let v = w!(inst >> 8 & 0xf);
-                                    let at = (*tables).instance[u!(1) as usize].load(Relaxed);
+                                    let at = (*tables).field_unchecked(u!(1).into()).instance();
                                     if at != 0 && object != 0 {
                                         heap!(object, at).cast::<u64>().write(v);
                                     } else {
@@ -732,7 +730,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 0x5e | 0x5f => iput!(inst, u16),
                                 0x60 | 0x62 => sget!(inst, u32),
                                 0x61 => {
-                                    let at = (*tables).statics[u!(1) as usize].load(Acquire);
+                                    let at = (*tables).field_unchecked(u!(1).into()).fixed();
                                     let v = if at != 0 {
                                         base.add(at as usize).cast::<u64>().read()
                                     } else {
@@ -747,7 +745,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 0x67 => sput!(inst, u32),
                                 0x69 => {
                                     let v = r!(inst >> 8);
-                                    let at = (*tables).statics[u!(1) as usize].load(Acquire);
+                                    let at = (*tables).field_unchecked(u!(1).into()).fixed();
                                     if at != 0 {
                                         publish!(base.add(at as usize), v);
                                     } else {
@@ -757,7 +755,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 }
                                 0x68 => {
                                     let v = w!(inst >> 8);
-                                    let at = (*tables).statics[u!(1) as usize].load(Acquire);
+                                    let at = (*tables).field_unchecked(u!(1).into()).fixed();
                                     if at != 0 {
                                         base.add(at as usize).cast::<u64>().write(v);
                                     } else {
@@ -1020,8 +1018,8 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
             callee.write(Frame {
                 prev: frame,
                 method: target,
-                pc: Cell::new(target.insns.load(Relaxed)),
-                tables: target.tables.load(Relaxed),
+                pc: Cell::new(target.insns()),
+                tables: env.at(target.tables.load(Relaxed)).cast(),
                 flags: Cell::new(0),
                 lock: Cell::new(Ref::NULL),
             });
@@ -1047,8 +1045,8 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
             }
             frame = callee;
             regs = new_regs;
-            pc = target.insns.load(Relaxed);
-            tables = target.tables.load(Relaxed);
+            pc = target.insns();
+            tables = env.at(target.tables.load(Relaxed)).cast();
             env.safepoint();
         }
     }

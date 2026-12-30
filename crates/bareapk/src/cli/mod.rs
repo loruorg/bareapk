@@ -80,6 +80,9 @@ enum Command {
     Actions,
     /// Print the token that clients of the HTTP API need.
     Token,
+    /// Make the start image of a platform folder. `setup` and the first app do it.
+    #[command(hide = true)]
+    Prepare { platform: PathBuf },
     /// The process of one app. Programs start it, not people.
     #[command(hide = true)]
     Session,
@@ -212,6 +215,12 @@ pub fn run() -> Result<ExitCode> {
         }
         Command::Token => {
             println!("{}", server::token(runtime.data_folder())?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Prepare { platform } => {
+            if let Some(made) = bareapk::prepare::run(&platform)? {
+                println!("{made}");
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::Session => {

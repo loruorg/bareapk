@@ -1,6 +1,6 @@
 //! Runs the programs of `tests/fixtures/java` and compares what they print with the JVM: by the interpreter alone, with the
 //! compiler as in normal use, with all methods or half of them compiled before their first call, with code for a part of the
-//! platform that was made ahead of time, and with collections all the time that also free most code.
+//! platform that was made ahead of time, with collections all the time that also free most code, and with a start image.
 //!
 //! `cargo xtask java-fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
 //! picks programs.
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use bareapk_jit::ahead::Made;
 use bareapk_jit::{Options as Jit, Refused, Report};
 use bareapk_vm::compiled::ahead::Part;
-use bareapk_vm::{Env, Options, Ref, Thrown, Vm};
+use bareapk_vm::{Env, Options, Ref, StartImages, Thrown, Vm};
 
 mod common;
 use common::{Printed, registry, session};
@@ -25,6 +25,10 @@ struct Mode {
     jit: Option<Jit>,
     /// Methods for the file with code are chosen by this number.
     ahead: Option<usize>,
+    /// Gets the classes that the programs use.
+    used: Option<Mutex<Vec<String>>>,
+    /// The folder with the start image that each session must use.
+    start_images: Option<StartImages>,
     /// A thread collects garbage all the time, and the process keeps little code.
     is_harried: bool,
     /// The runtime falls asleep all the time.
@@ -81,7 +85,11 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     options.heap_max = if is_eager { 768 << 20 } else { 256 << 20 };
     options.class_path = "/data/app/test/programs.dex".into();
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
+    options.start_images = mode.start_images.clone();
     let env = Vm::start(options, registry()).map_err(|e| e.to_string())?;
+    if mode.start_images.is_some() != env.vm().has_start_image() {
+        return Err("\nmissing: the start image".into());
+    }
     if let Some(seed) = mode.ahead {
         make_ahead(&env, seed).map_err(|e| e.to_string())?;
     }
@@ -108,6 +116,9 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     }
     env.vm().wait_for_threads(&env);
     env.blocking(|| drop((harrier, lullaby)));
+    if let Some(used) = &mode.used {
+        used.lock().unwrap().push(env.vm().used_classes());
+    }
     let broken = std::mem::take(&mut *broken.lock().unwrap());
     if !broken.is_empty() {
         return Err(format!("\nmissing: machine code of {}", broken.join(", ")));
@@ -120,10 +131,13 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     }
 }
 
-/// Collects garbage all the time until it is dropped.
+/// What a [`Harrier`] does again and again.
+type Again = Box<dyn FnMut(&Arc<Vm>) + Send>;
+
+/// Collects garbage and gives free pages back all the time until it is dropped.
 struct Harrier {
     is_done: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 impl Harrier {
@@ -131,22 +145,25 @@ impl Harrier {
         const CODE: usize = 1 << 20;
         vm.limit_code(CODE);
         let is_done = Arc::new(AtomicBool::new(false));
-        let (vm, done) = (vm.clone(), is_done.clone());
-        let work = move || {
-            let env = vm.attach("harrier", true).unwrap();
-            while !done.load(Relaxed) {
-                env.blocking(|| std::thread::sleep(Duration::from_millis(3)));
-                env.collect_garbage();
-            }
+        let again = |mut work: Again| {
+            let (vm, done) = (vm.clone(), is_done.clone());
+            std::thread::spawn(move || {
+                while !done.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(3));
+                    work(&vm);
+                }
+            })
         };
-        Harrier { is_done, thread: Some(std::thread::spawn(work)) }
+        let collect = |vm: &Arc<Vm>| vm.attach("harrier", true).unwrap().collect_garbage();
+        let threads = vec![again(Box::new(collect)), again(Box::new(|vm| vm.trim_heap()))];
+        Harrier { is_done, threads }
     }
 }
 
 impl Drop for Harrier {
     fn drop(&mut self) {
         self.is_done.store(true, Relaxed);
-        self.thread.take().into_iter().for_each(|t| t.join().unwrap());
+        self.threads.drain(..).for_each(|t| t.join().unwrap());
     }
 }
 
@@ -283,23 +300,23 @@ static ONE: Mutex<()> = Mutex::new(());
 
 #[test]
 fn interpreter() {
-    check("interpreter", Mode::default());
+    check("interpreter", &Mode::default());
 }
 
 #[test]
 fn compiler() {
-    check("compiler", Mode { jit: Some(Jit::default()), ..Mode::default() });
+    check("compiler", &Mode { jit: Some(Jit::default()), ..Mode::default() });
 }
 
 #[test]
 fn everything_compiled() {
-    check("everything compiled", Mode { jit: Some(Jit::eager()), ..Mode::default() });
+    check("everything compiled", &Mode { jit: Some(Jit::eager()), ..Mode::default() });
 }
 
 #[test]
 fn half_compiled() {
     let seed = std::process::id();
-    check(&format!("half compiled, seed {seed}"), Mode { jit: Some(Jit::random(seed)), ..Mode::default() });
+    check(&format!("half compiled, seed {seed}"), &Mode { jit: Some(Jit::random(seed)), ..Mode::default() });
 }
 
 #[test]
@@ -307,22 +324,45 @@ fn made_ahead() {
     let seed = std::process::id() as usize;
     check(
         &format!("made ahead, seed {seed}"),
-        Mode { jit: Some(Jit::default()), ahead: Some(seed), ..Mode::default() },
+        &Mode { jit: Some(Jit::default()), ahead: Some(seed), ..Mode::default() },
     );
+}
+
+/// The image has all classes of the platform that the programs use, started as far as that is possible ahead of time.
+#[test]
+fn start_image() {
+    let mut mode = Mode { used: Some(Mutex::default()), ..Mode::default() };
+    let Some(image) = check("without a start image", &mode) else { return };
+    let folder = std::env::temp_dir().join(format!("bareapk-start-{}", std::process::id()));
+    let list = mode.used.take().unwrap().into_inner().unwrap().concat();
+    let images = StartImages { folder: folder.clone(), target: String::new() };
+    let mut options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
+    options.start_images = Some(images.clone());
+    let made = bareapk_vm::image::make::make(&options, registry, &list, None).unwrap().unwrap();
+    eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
+    mode.start_images = Some(images);
+    check("start image", &mode);
+    // Pages that the session has not changed stay those of the file while it sleeps.
+    mode = Mode { jit: Some(Jit::default()), is_drowsy: true, ..mode };
+    check("start image, compiler and short sleeps", &mode);
+    mode = Mode { jit: Some(Jit::random(std::process::id())), is_drowsy: false, is_harried: true, ..mode };
+    check("start image and collections all the time", &mode);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(made.started * 2 > made.classes, "most initializers run ahead of time: {:#?}", made.refused);
 }
 
 #[test]
 fn harried() {
     let seed = std::process::id();
     let mode = Mode { jit: Some(Jit::random(seed)), is_harried: true, ..Mode::default() };
-    check(&format!("harried, seed {seed}"), mode);
+    check(&format!("harried, seed {seed}"), &mode);
 }
 
 /// A runtime can fall asleep at any moment, and nobody notices.
 #[cfg(target_os = "linux")]
 #[test]
 fn drowsy() {
-    check("drowsy", Mode { jit: Some(Jit::default()), is_drowsy: true, ..Mode::default() });
+    check("drowsy", &Mode { jit: Some(Jit::default()), is_drowsy: true, ..Mode::default() });
     let (sleeps, faults) = (SLEEPS.load(Relaxed), Vm::sleep_faults());
     eprintln!("{sleeps} times asleep");
     assert_eq!(faults, 0, "code outside of managed state has used memory of the runtime");
@@ -382,9 +422,10 @@ fn places() -> Option<(PathBuf, PathBuf)> {
     Some((image, folder))
 }
 
-fn check(name: &str, mode: Mode) {
+/// Gives the folder with the platform, if there is one.
+fn check(name: &str, mode: &Mode) -> Option<PathBuf> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((image, folder)) = places() else { return };
+    let (image, folder) = places()?;
     let wanted = std::env::var("BAREAPK_PROGRAMS").unwrap_or_default();
     let mut names: Vec<String> = std::fs::read_dir(&folder)
         .unwrap()
@@ -392,7 +433,7 @@ fn check(name: &str, mode: Mode) {
         .filter(|n| wanted.is_empty() || wanted.split(',').any(|w| w == n))
         .collect();
     names.sort();
-    let mut results = run_all(&image, &folder, &names, &mode);
+    let mut results = run_all(&image, &folder, &names, mode);
     let failed: Vec<String> =
         results.iter().filter(|r| r.problem.is_some()).map(|r| r.name.clone()).collect();
     for r in &results {
@@ -405,4 +446,5 @@ fn check(name: &str, mode: Mode) {
         results.iter().take(5).map(|r| format!("{} {:.1} s", r.name, r.time.as_secs_f32())).collect();
     eprintln!("{name}: {} programs, {} failed. Slowest: {}", results.len(), failed.len(), slow.join(", "));
     assert!(failed.is_empty(), "failed: {failed:?}");
+    Some(image)
 }
