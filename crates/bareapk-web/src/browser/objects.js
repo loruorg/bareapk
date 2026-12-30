@@ -90,6 +90,44 @@
   };
   for (const [name, id, methods] of config.objects) globalThis[name] = make(id, methods);
 
+  // An address for another program is for the embedder. The browser would ask a question that nobody can see, or start the
+  // program. `agent.js` does the same for links.
+  const own = ["http", "https", "file", "content", "data", "blob", "about", "javascript", "filesystem", "chrome-error"];
+  const foreign = (value) => {
+    const scheme = /^\s*([a-z][a-z0-9+.-]*):/i.exec(value);
+    return scheme && !own.includes(scheme[1].toLowerCase()) ? String(value).trim() : null;
+  };
+  globalThis.open = new Proxy(globalThis.open, {
+    apply: (target, self, given) => {
+      const url = foreign(given[0]);
+      if (!url) return Reflect.apply(target, self, given);
+      send(JSONText(["leave", url, !!navigator.userActivation?.isActive, window === window.top]));
+      return null;
+    },
+  });
+  // Old bridges between a page and its app load such an address into a frame. It comes as a request that can be stopped.
+  const frame = HTMLIFrameElement.prototype;
+  const source = Object.getOwnPropertyDescriptor(frame, "src"), setAttribute = Element.prototype.setAttribute;
+  const hidden = (value) => {
+    const url = foreign(value);
+    return url ? config.links + encodeURIComponent(url) : value;
+  };
+  Object.defineProperty(frame, "src", {
+    ...source,
+    get() {
+      const url = source.get.call(this);
+      return url.startsWith(config.links) ? decodeURIComponent(url.slice(config.links.length)) : url;
+    },
+    set(value) { source.set.call(this, hidden(value)); },
+  });
+  Object.defineProperty(frame, "setAttribute", {
+    configurable: true,
+    writable: true,
+    value: function (name, value) {
+      return setAttribute.call(this, name, String(name).toLowerCase() === "src" ? hidden(value) : value);
+    },
+  });
+
   const allows = (rules) => rules.some((rule) => {
     if (rule === "*") return true;
     const parts = /^([a-z][a-z0-9+.-]*):\/\/([^:/]*)(?::(\d+))?$/i.exec(rule);

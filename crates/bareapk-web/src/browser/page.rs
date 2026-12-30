@@ -53,6 +53,14 @@ pub(super) struct Channels {
     pub answers: HashMap<u64, (i64, u64)>,
 }
 
+/// An address for another program, to which a page wants to go.
+pub(super) struct Left {
+    pub url: String,
+    pub at: Instant,
+    /// The browser does not know of it.
+    pub is_stopped: bool,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub place: Option<Place>,
@@ -95,6 +103,8 @@ pub(super) struct State {
     pub kept_back: HashSet<String>,
     /// Addresses for which the proxy wanted to know who asks.
     pub asked_by_proxy: HashSet<String>,
+    /// The last address that was not for the browser.
+    pub left: Option<Left>,
     /// Address of a document that is on its way.
     pub pending: Option<String>,
     pub was_visible: bool,

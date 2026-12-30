@@ -419,6 +419,12 @@ impl Host {
         {
             command.env("FONTCONFIG_FILE", list);
         }
+        #[cfg(target_os = "linux")]
+        if program.snap.is_none() {
+            let path = quiet_programs(&options.folder)
+                .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
+            command.env("PATH", path);
+        }
         let started =
             pipe::start(command).map_err(|e| format!("cannot start {}: {e}", program.path.display()))?;
         let mut made = Err(std::io::Error::other("no thread"));
@@ -561,6 +567,24 @@ fn arguments(options: &Options, relay: Option<u16>) -> Vec<String> {
         }
     }
     out
+}
+
+/// A search path whose first programs do nothing. With these names, the browser would start others for a link, and that is
+/// for the app to decide.
+#[cfg(target_os = "linux")]
+fn quiet_programs(folder: &Path) -> std::io::Result<std::ffi::OsString> {
+    use std::os::unix::fs::PermissionsExt;
+    let own = folder.join("bin");
+    std::fs::create_dir_all(&own)?;
+    for name in ["xdg-open", "xdg-email", "xdg-settings"] {
+        let file = own.join(name);
+        if !file.exists() {
+            std::fs::write(&file, "#!/bin/sh\nexit 1\n")?;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(own).chain(std::env::split_paths(&old))).map_err(std::io::Error::other)
 }
 
 /// A list for the font library of Linux that names the fonts of the platform first and those of the computer after them.

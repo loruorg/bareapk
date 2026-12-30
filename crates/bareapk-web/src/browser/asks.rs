@@ -139,6 +139,7 @@ impl Core {
             return self.agent_told(kind, &message[1]);
         }
         match kind {
+            "leave" => self.agent_told(kind, &json!([message[1], message[2], message[3]])),
             "call" | "read" | "again" | "gave up" => {
                 self.call_told(kind, told.execution_context_id, &message);
             }
@@ -205,6 +206,10 @@ impl Core {
                 if now != old {
                     self.emit(Event::Scrolled { x: now.0, y: now.1 });
                 }
+            }
+            "leave" => {
+                let is = |i: usize| value[i].as_bool().unwrap_or_default();
+                self.wants_to_leave(value[0].as_str().unwrap_or_default().to_owned(), is(1), is(2), true);
             }
             "title" => {
                 let title = value.as_str().unwrap_or_default().to_owned();

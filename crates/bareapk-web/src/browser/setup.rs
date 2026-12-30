@@ -15,6 +15,9 @@ const OBJECTS: &str = include_str!("objects.js");
 const NO_STORAGE: &str = "for (const name of ['localStorage', 'sessionStorage'])\
     Object.defineProperty(window, name, { get: () => null, enumerable: true, configurable: true })";
 
+/// A page loads an address for another program into a frame as a request to this one, followed by the address.
+pub(super) const LINKS: &str = "https://links.bareapk.invalid/";
+
 impl Core {
     pub(super) fn network_changed(&self) {
         self.when_there(|me, place| me.apply_settings(place));
@@ -117,7 +120,7 @@ impl Core {
             let listeners: Vec<_> = state.listeners.iter().map(|(n, (id, r))| json!([id, n, r])).collect();
             let has_objects = !objects.is_empty();
             let config = json!({ "key": state.key, "objects": objects, "listeners": listeners, "asks": true,
-                    "calls": calls::ADDRESS });
+                    "calls": calls::ADDRESS, "links": LINKS });
             let mut new = vec![
                 json!({ "source": AGENT, "worldName": WORLD, "runImmediately": true }),
                 json!({ "source": format!("{}({config})", OBJECTS.trim_end()) }),

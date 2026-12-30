@@ -12,13 +12,15 @@ use super::calls::Calls;
 use super::cdp::read;
 use super::frames::Packed;
 use super::input::Inputs;
-use super::page::{Core, Place, can_navigate};
+use super::page::{Core, Left, Place, can_navigate};
 use super::requests::error_of;
 use crate::page::*;
 use crate::url::scheme;
 
 /// The longest time for the browser to change from one document to the next, on a computer with much other work.
 const SWAP: Duration = Duration::from_secs(10);
+/// How long the browser and a page can tell about the same link.
+const SAME: Duration = Duration::from_millis(300);
 /// How long to wait before the next question in that time.
 const PAUSE: Duration = Duration::from_millis(4);
 
@@ -316,7 +318,7 @@ impl Core {
             // A document that was stopped ends without the event for the end of its load.
             "Page.frameStoppedLoading" if is_main => self.finished(&place),
             "Page.lifecycleEvent" if is_main && text("name") == "firstPaint" => self.became_visible(),
-            "Page.frameRequestedNavigation" => self.wants_to_go(&place, value, is_main),
+            "Page.frameRequestedNavigation" => self.wants_to_go(value, is_main),
             "Page.windowOpen" => {
                 let gesture = value["userGesture"].as_bool().unwrap_or_default();
                 self.state.lock().window = Some((text("url").to_owned(), gesture));
@@ -496,26 +498,54 @@ impl Core {
         self.emit(Event::Finished { url: url.to_owned() });
     }
 
-    /// A page wants to go to an address that is not for the browser, such as `mailto:`.
-    fn wants_to_go(&self, place: &Place, value: &Value, is_main: bool) {
+    /// The browser tells about an address that is not for it, such as `mailto:`. The scripts in the page stop most of them.
+    fn wants_to_go(&self, value: &Value, is_main: bool) {
         let url = value["url"].as_str().unwrap_or_default().to_owned();
         let known = ["about", "data", "blob", "javascript", "chrome-error", "filesystem"];
         let kind = scheme(&url);
         if can_navigate(&url) || kind.is_none_or(|k| known.contains(&k.as_str())) {
             return;
         }
-        let request = Request {
-            url: url.clone(),
-            method: "GET".into(),
-            is_main_frame: is_main,
-            is_document: true,
-            has_gesture: value["reason"].as_str() == Some("anchorClick"),
-            ..Request::default()
-        };
-        self.leave_to_embedder(request, place);
+        self.wants_to_leave(url, value["reason"].as_str() == Some("anchorClick"), is_main, false);
+        // Some of these come before the page stops them.
+        let me = self.me.clone();
+        self.host.later.run_at(Instant::now() + SAME, move || {
+            let Some(me) = me.upgrade().filter(|me| !me.is_closed()) else { return };
+            let is_open = me.state.lock().left.take_if(|left| !left.is_stopped).is_some();
+            if is_open {
+                let text = "the browser asks if it may start another program, and the page gets no touch until it is \
+                            loaded again. Pages without an address cannot prevent it";
+                me.client.event(Event::Note(text.into()));
+            }
+        });
     }
 
-    pub(super) fn leave_to_embedder(&self, request: Request, _place: &Place) {
+    /// Asks the embedder about an address that is not for the browser. Some of them are told by the browser and by the page.
+    pub(super) fn wants_to_leave(&self, url: String, has_gesture: bool, is_main_frame: bool, is_stopped: bool) {
+        let now = Instant::now();
+        {
+            let left = &mut self.state.lock().left;
+            if let Some(old) = left
+                && old.url == url
+                && now < old.at + SAME
+            {
+                old.is_stopped |= is_stopped;
+                return;
+            }
+            *left = Some(Left { url: url.clone(), at: now, is_stopped });
+        }
+        let request = Request {
+            url,
+            method: "GET".into(),
+            is_main_frame,
+            is_document: true,
+            has_gesture,
+            ..Request::default()
+        };
+        self.leave_to_embedder(request);
+    }
+
+    pub(super) fn leave_to_embedder(&self, request: Request) {
         let me = self.me.clone();
         let (url, is_main) = (request.url.clone(), request.is_main_frame);
         let reply = Box::new(move |is_taken| {

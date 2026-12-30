@@ -180,6 +180,32 @@
     addEventListener(kind, () => setTimeout(readField), { capture: true, passive: true });
   }
 
+  // --- Addresses for other programs ---
+
+  // The browser would start a program of the computer, or ask a question that nobody can see, and then the page gets no touch
+  // any more. So such an address goes to the embedder, and never to the browser.
+  const own = ["http", "https", "file", "content", "data", "blob", "about", "javascript", "filesystem", "chrome-error"];
+  const isForeign = (url) => {
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url);
+    return !!scheme && !own.includes(scheme[1].toLowerCase());
+  };
+  const leave = (url, gesture) => tell("leave", [url, gesture, isMain]);
+  globalThis.navigation?.addEventListener("navigate", (event) => {
+    const url = event.destination.url;
+    if (!event.cancelable || !isForeign(url)) return;
+    event.preventDefault();
+    leave(url, event.userInitiated);
+  });
+  addEventListener("click", (event) => {
+    const link = event.composedPath().find((e) => ["a", "area"].includes(e.localName) && e.href);
+    if (event.defaultPrevented || !link || !isForeign(link.href)) return;
+    // Documents without an origin have no such event, and links for a new window neither.
+    const hasEvent = origin !== "null" && !["_blank", "_new"].includes(link.target);
+    if (globalThis.navigation && hasEvent) return;
+    event.preventDefault();
+    leave(link.href, event.isTrusted);
+  });
+
   // --- Keys ---
 
   /** The last key, and whether the browser does something with it when the page does not. */

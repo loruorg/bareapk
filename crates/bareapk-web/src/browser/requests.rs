@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::calls;
 use super::cdp::read;
 use super::page::{Core, Place, can_navigate};
+use super::setup::LINKS;
 use super::trips::{Document, Form, Own};
 use crate::page::{Decision, Event, Headers, LoadError, Request, Response, Settings};
 use crate::url::{decode_percent, host_and_port, is_loopback, scheme};
@@ -260,6 +261,11 @@ impl Core {
         if let Some(call) = paused.request.url.strip_prefix(calls::ADDRESS) {
             return self.call_waits(call, paused.request_id);
         }
+        if let Some(link) = paused.request.url.strip_prefix(LINKS) {
+            fail(&place, &paused.request_id, LoadError::Aborted);
+            let url = decode_percent(link.as_bytes()).and_then(|url| String::from_utf8(url).ok());
+            return self.wants_to_leave(url.unwrap_or_default(), false, false, true);
+        }
         let is_document = paused.resource_type == "Document";
         let is_main_frame = is_document && paused.frame_id == place.target;
         let is_redirect = paused.redirected_request_id.is_some();
@@ -483,7 +489,7 @@ impl Core {
                     is_document: true,
                     ..Request::default()
                 };
-                return self.leave_to_embedder(request, place);
+                return self.leave_to_embedder(request);
             }
             return go_on();
         }

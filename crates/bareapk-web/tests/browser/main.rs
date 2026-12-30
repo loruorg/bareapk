@@ -193,6 +193,42 @@ fn a_long_page_scrolls_from_the_tree() {
     }
 }
 
+/// An address for another program goes to the embedder. The browser would ask a question of its own that nobody can see,
+/// and then the page would hear of no tap any more.
+#[test]
+fn the_browser_starts_no_other_program() {
+    let ways = [
+        "<a href='own://a'>",
+        "<a href='mailto:a@own.test'>",
+        "<a href='own://a' target=_blank>",
+        "<a href='own://a' onclick='event.stopPropagation()'>",
+        "<a onclick=\"location.href = 'own://a'\">",
+        "<a onclick=\"setTimeout(() => location.assign('own://a'), 20)\">",
+        "<a onclick=\"open('own://a')\">",
+        "<a onclick=\"document.forms[0].submit()\">",
+        "<a onclick=\"f.src = 'own://a'\">",
+        "<a onclick=\"const g = document.createElement('iframe'); g.setAttribute('src', 'own://a'); document.body.append(g)\">",
+    ];
+    let Some(mut s) = open(|_| {}) else { return };
+    s.book.taken.lock().unwrap().extend(["own:".into(), "mailto:".into()]);
+    for way in ways {
+        s.show(&format!(
+            "<style>*{{margin:0}}a,button{{display:block;height:300px;width:100%}}</style>{way}go</a>\
+             <button onclick='n++'>count</button><form action='own://a'></form><iframe id=f></iframe><script>n = 0</script>"
+        ));
+        s.tap(400.0, 300.0);
+        let line = s.wait("asks ");
+        assert!(line.starts_with("asks own://a") || line.starts_with("asks mailto:a@own.test"), "{way}: {line}");
+        s.tap(400.0, 900.0);
+        s.until("n", "1");
+        std::thread::sleep(Duration::from_millis(400));
+        s.tap(400.0, 900.0);
+        s.until("n", "2");
+        let lines = s.book.lines.lock().unwrap();
+        assert!(!lines[s.seen..].iter().any(|l| l.starts_with("asks")), "{way}: {:#?}", &lines[s.seen..]);
+    }
+}
+
 /// The embedder is asked about links, and never about what it has ordered itself.
 #[test]
 fn orders_are_no_questions() {
