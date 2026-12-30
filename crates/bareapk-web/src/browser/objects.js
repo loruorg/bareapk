@@ -92,7 +92,7 @@
 
   // An address for another program is for the embedder. The browser would ask a question that nobody can see, or start the
   // program. `agent.js` does the same for links.
-  const own = ["http", "https", "file", "content", "data", "blob", "about", "javascript", "filesystem", "chrome-error"];
+  const own = ["http", "https", "file", "data", "blob", "about", "javascript", "filesystem", "chrome-error"];
   const foreign = (value) => {
     const scheme = /^\s*([a-z][a-z0-9+.-]*):/i.exec(value);
     return scheme && !own.includes(scheme[1].toLowerCase()) ? String(value).trim() : null;

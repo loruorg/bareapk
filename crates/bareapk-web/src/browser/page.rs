@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::calls::Calls;
 use super::cdp::Outcome;
+use super::content;
 use super::input::Inputs;
 use super::setup::css_size;
 use super::trips::{Document, Form, Own, Trips};
@@ -479,7 +480,7 @@ impl Core {
         };
         self.emit(Event::Progress(10));
         let (me, target, next) = (self.me.clone(), url.to_owned(), place.clone());
-        let params = json!({ "url": url, "transitionType": "typed" });
+        let params = json!({ "url": content::to_browser(url), "transitionType": "typed" });
         place.ask("Page.navigate", params, move |outcome| {
             let Some(me) = me.upgrade() else { return };
             let is_last = me.state.lock().trips.finish(number);
@@ -594,7 +595,7 @@ impl Core {
 /// Whether the browser itself can go to an address, perhaps with a document that it gets from here.
 pub(super) fn can_navigate(url: &str) -> bool {
     let scheme = url.split(':').next().unwrap_or_default().to_ascii_lowercase();
-    matches!(scheme.as_str(), "http" | "https" | "file")
+    matches!(scheme.as_str(), "http" | "https" | "file" | "content")
 }
 
 impl Place {

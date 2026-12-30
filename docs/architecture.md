@@ -394,6 +394,8 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - A link to another program (`mailto:`, `intent:`, a scheme of the app) must never reach the browser. It would start that
   program, or open a question that nobody can see and take no touch for the page any more. The injected scripts stop such
   an address and give it to the embedder.
+- `content:` is such an address for the browser too. A document from a provider has an address below `file:///.content/`
+  there, and `browser/content.rs` changes it in both directions.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
 - An app must never wait for a browser that it may not need. So the version in the user agent comes from the list of installed
   packages, from folder names, or from the last start (`web/browser.version`), never from a start of the program.

@@ -380,6 +380,27 @@ fn calls_after_a_tap_have_their_answers() {
     }
 }
 
+/// The browser knows no addresses of content providers.
+#[test]
+fn a_provider_can_give_a_page() {
+    let Some(mut s) = open(|_| {}) else { return };
+    let page = "<title>kept</title><img id=i src=one.svg><a id=a href='content://own.pages/next'>next</a>";
+    s.book.file("content://own.pages/page?x=1", "text/html", page);
+    s.book.file("content://own.pages/next", "text/html", "<title>next</title>");
+    let picture = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>";
+    s.book.file("content://own.pages/one.svg", "image/svg+xml", picture);
+    // The page is in the browser already.
+    s.show("first");
+    s.page.load(Load::Url { url: "content://own.pages/page?x=1".into(), headers: Vec::new() });
+    s.wait("history 1 https://own.test/shown content://own.pages/page?x=1");
+    s.wait("title kept");
+    s.wait("finished content://own.pages/page?x=1");
+    s.until("i.naturalWidth", "9");
+    s.evaluate("a.click()");
+    s.wait("asks content://own.pages/next");
+    s.wait("finished content://own.pages/next");
+}
+
 /// An app can load a page before its view has a size.
 #[test]
 fn a_page_with_a_late_size_has_pictures() {

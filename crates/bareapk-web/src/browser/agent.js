@@ -184,7 +184,7 @@
 
   // The browser would start a program of the computer, or ask a question that nobody can see, and then the page gets no touch
   // any more. So such an address goes to the embedder, and never to the browser.
-  const own = ["http", "https", "file", "content", "data", "blob", "about", "javascript", "filesystem", "chrome-error"];
+  const own = ["http", "https", "file", "data", "blob", "about", "javascript", "filesystem", "chrome-error"];
   const isForeign = (url) => {
     const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url);
     return !!scheme && !own.includes(scheme[1].toLowerCase());

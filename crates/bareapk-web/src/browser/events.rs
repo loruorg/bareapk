@@ -1,5 +1,6 @@
 //! A page in the browser: what the browser reports. Everything here runs on the thread that reads, so nothing waits.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,10 +11,12 @@ use serde_json::{Value, json};
 
 use super::calls::Calls;
 use super::cdp::read;
+use super::content;
 use super::frames::Packed;
 use super::input::Inputs;
 use super::page::{Core, Left, Place, can_navigate};
 use super::requests::error_of;
+use super::trips::Own;
 use crate::page::*;
 use crate::url::scheme;
 
@@ -181,11 +184,12 @@ impl Core {
                 let id = e["id"].as_i64().unwrap_or_default();
                 let url = match state.documents.get(&id) {
                     Some(document) => document.shown.clone(),
-                    None => e["url"].as_str().unwrap_or_default().to_owned(),
+                    None => content::from_browser(e["url"].as_str().unwrap_or_default()).into_owned(),
                 };
                 let original_url =
                     e["userTypedURL"].as_str().filter(|u| !u.is_empty() && !u.starts_with("data:"));
-                let original_url = original_url.map_or_else(|| url.clone(), str::to_owned);
+                let original_url =
+                    original_url.map_or_else(|| url.clone(), |url| content::from_browser(url).into_owned());
                 (id, Entry { url, original_url, title: e["title"].as_str().unwrap_or_default().to_owned() })
             };
             state.entries = list.map(entry).filter(|(id, _)| Some(*id) != first).collect();
@@ -220,6 +224,17 @@ impl Core {
     }
 
     pub(super) fn event(&self, method: &str, params: &RawValue) {
+        // A picture has no address in it, and it is long.
+        if method != "Page.screencastFrame"
+            && let Cow::Owned(text) = content::from_browser(params.get())
+            && let Ok(params) = RawValue::from_string(text)
+        {
+            return self.event_told(method, &params);
+        }
+        self.event_told(method, params);
+    }
+
+    fn event_told(&self, method: &str, params: &RawValue) {
         match method {
             "Page.screencastFrame" => self.frame(params),
             "Fetch.requestPaused" => self.paused(params),
@@ -504,7 +519,8 @@ impl Core {
         let url = value["url"].as_str().unwrap_or_default().to_owned();
         let known = ["about", "data", "blob", "javascript", "chrome-error", "filesystem"];
         let kind = scheme(&url);
-        if can_navigate(&url) || kind.is_none_or(|k| known.contains(&k.as_str())) {
+        let is_shown = can_navigate(&url) && kind.as_deref() != Some("content");
+        if is_shown || kind.is_none_or(|k| known.contains(&k.as_str())) {
             return;
         }
         self.wants_to_leave(url, value["reason"].as_str() == Some("anchorClick"), is_main, false);
@@ -556,9 +572,12 @@ impl Core {
         let me = self.me.clone();
         let (url, is_main) = (request.url.clone(), request.is_main_frame);
         let reply = Box::new(move |is_taken| {
-            if let Some(me) = me.upgrade().filter(|_| !is_taken && is_main) {
-                me.navigation_failed(&url, "net::ERR_UNKNOWN_URL_SCHEME");
+            let Some(me) = me.upgrade().filter(|_| !is_taken && is_main) else { return };
+            if scheme(&url).as_deref() == Some("content") {
+                let own = Own::Url { headers: Vec::new() };
+                return me.when_there(move |me, place| me.navigate(place, &url, own, None));
             }
+            me.navigation_failed(&url, "net::ERR_UNKNOWN_URL_SCHEME");
         });
         self.client.takes_over(request, reply);
     }

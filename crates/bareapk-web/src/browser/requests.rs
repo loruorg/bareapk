@@ -262,9 +262,14 @@ impl Core {
             return self.call_waits(call, paused.request_id);
         }
         if let Some(link) = paused.request.url.strip_prefix(LINKS) {
-            fail(&place, &paused.request_id, LoadError::Aborted);
             let url = decode_percent(link.as_bytes()).and_then(|url| String::from_utf8(url).ok());
-            return self.wants_to_leave(url.unwrap_or_default(), false, false, true);
+            let url = url.unwrap_or_default();
+            if scheme(&url).as_deref() == Some("content") {
+                let request = Request { url, method: "GET".into(), is_document: true, ..Request::default() };
+                return self.load(place, paused.request_id, request, Headers::new(), Source::Page);
+            }
+            fail(&place, &paused.request_id, LoadError::Aborted);
+            return self.wants_to_leave(url, false, false, true);
         }
         let is_document = paused.resource_type == "Document";
         let is_main_frame = is_document && paused.frame_id == place.target;
@@ -385,7 +390,7 @@ impl Core {
         let is_refused = is_network && self.host.is_refused(&request.url);
         let is_offline = is_network && self.host.is_offline() && !is_own(&request.url);
         let (url, headers) = (request.url.clone(), request.headers.clone());
-        let is_main_frame = request.is_main_frame;
+        let (is_main_frame, is_document) = (request.is_main_frame, request.is_document);
         let access = (matches!(source, Source::Script)
             && self.access_from_files("Fetch") == Some(Access::All))
         .then(|| open_to(&request));
@@ -407,6 +412,10 @@ impl Core {
         };
         let reply = Box::new(move |decision| match decision {
             Decision::Respond(mut response) => {
+                // The browser has a page of its own for an error without words. A phone shows an empty one.
+                if is_document && response.status >= 400 && response.body.is_empty() {
+                    response.body.push(b'\n');
+                }
                 response.headers.extend(access.into_iter().flatten());
                 fulfill(&place, &id, &response);
             }

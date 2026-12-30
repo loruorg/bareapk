@@ -193,6 +193,9 @@ public final class Web extends Activity {
                 scrolled = true;
                 say("scrolled down");
             }
+            if (scrolled && y == 0 && oldY > 0) {
+                say("scrolled up");
+            }
         });
         web.setFindListener((active, count, done) -> say("found " + active + " of " + count));
         web.addJavascriptInterface(new App(), "App");
