@@ -2,7 +2,7 @@
 
 use std::thread::ThreadId;
 
-use bareapk_native::Thread;
+use bareapk_native::{Argument, Thread};
 use parking_lot::{Condvar, Mutex};
 
 use super::Guest;
@@ -48,7 +48,12 @@ pub(super) struct Busy {
 
 impl Busy {
     /// Calls a function of the app. `None` when the thread must end.
-    pub fn call(&self, t: &mut Thread, function: u64, arguments: &[u64]) -> Option<u64> {
+    pub fn call<A: Copy + Into<Argument>>(
+        &self,
+        t: &mut Thread,
+        function: u64,
+        arguments: &[A],
+    ) -> Option<u64> {
         {
             let mut s = self.state.lock();
             if s.ended {

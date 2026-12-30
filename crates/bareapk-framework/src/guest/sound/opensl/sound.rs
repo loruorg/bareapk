@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use super::super::{mixer, places};
 use super::player::is_prepared;
 use super::transport::{AT_END, PAUSED, RUNNING, STOPPED, Transport};
-use super::{Call, Object, What, result};
+use super::{Call, Object, What, addresses, result};
 use crate::guest::text;
 use crate::natives::media::microphone::Microphone;
 use crate::natives::media::source::File;
@@ -102,8 +102,8 @@ pub(super) struct Sound {
 }
 
 /// The two addresses in an `SLDataSource` or an `SLDataSink`, with the kind of place that the first one describes.
-fn parts(at: u64) -> Result<(u64, u64, u32), u32> {
-    let [place, format] = user::read::<[u64; 2]>(at).map_err(|_| result::PARAMETER_INVALID)?;
+fn parts(t: &Thread, at: u64) -> Result<(u64, u64, u32), u32> {
+    let [place, format] = addresses(t, at).map_err(|_| result::PARAMETER_INVALID)?;
     let kind = user::read::<u32>(place).map_err(|_| result::PARAMETER_INVALID)?;
     Ok((place, format, kind))
 }
@@ -144,7 +144,9 @@ fn capacity(at: u64) -> Result<usize, u32> {
 
 /// Opens a file that the app names by its path.
 fn open(c: &Call, at: u64) -> Result<Arc<dyn Source>, u32> {
-    let name = user::read(at + 8).ok().and_then(text).ok_or(result::PARAMETER_INVALID)?;
+    // The address has its natural place behind the kind.
+    let name = c.t.read_address(at + c.t.abi().word()).ok();
+    let name = name.and_then(text).ok_or(result::PARAMETER_INVALID)?;
     if let Some((kind, _)) = name.split_once("://").filter(|(kind, _)| *kind != "file") {
         c.missing(&format!("a player for {kind}"));
         return Err(result::CONTENT_UNSUPPORTED);
@@ -169,11 +171,11 @@ impl Sound {
     }
 
     pub fn player(c: &Call, from: u64, to: u64) -> Result<Sound, u32> {
-        if parts(to)?.2 != locator::MIX {
+        if parts(c.t, to)?.2 != locator::MIX {
             c.missing("a player that writes into buffers");
             return Err(result::CONTENT_UNSUPPORTED);
         }
-        let (at, described, kind) = parts(from)?;
+        let (at, described, kind) = parts(c.t, from)?;
         Ok(match kind {
             locator::QUEUE | locator::SIMPLE_QUEUE => {
                 Sound::new(Kind::Queue(format(described)?), capacity(at)?)
@@ -196,8 +198,8 @@ impl Sound {
     }
 
     pub fn recorder(c: &Call, from: u64, to: u64) -> Result<Sound, u32> {
-        let (at, described, kind) = parts(to)?;
-        if parts(from)?.2 != locator::DEVICE || !matches!(kind, locator::QUEUE | locator::SIMPLE_QUEUE) {
+        let (at, described, kind) = parts(c.t, to)?;
+        if parts(c.t, from)?.2 != locator::DEVICE || !matches!(kind, locator::QUEUE | locator::SIMPLE_QUEUE) {
             c.missing(&format!("a recorder into {kind:x}"));
             return Err(result::CONTENT_UNSUPPORTED);
         }
