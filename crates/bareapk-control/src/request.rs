@@ -422,6 +422,10 @@ pub struct MemoryReport {
     pub heap_gaps: u64,
     /// Free pages of the allocator that did not go back to the system yet.
     pub heap_free: u64,
+    /// How often the session has given its memory up because nothing happened.
+    pub rests: u32,
+    /// How often a session that works has only given the pages of files back.
+    pub releases: u32,
     /// Code that has memory of the allocator, the most first. Empty without [`SessionOptions::trace_memory`].
     ///
     /// [`SessionOptions::trace_memory`]: crate::SessionOptions::trace_memory

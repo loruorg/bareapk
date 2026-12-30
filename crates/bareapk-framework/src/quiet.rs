@@ -19,8 +19,8 @@ const FEW: u32 = 3;
 const LONGEST: u32 = 5;
 /// The daemons of Java have freed the native objects that a collection has found after this time.
 const DAEMONS: Duration = Duration::from_millis(300);
-/// An app that never stops gives the pages of files back after each such time. Those that it needs come back at once, and
-/// what only the start has read stays away.
+/// An app that never stops gives the pages of files back after this time. Those that it needs come back at once, and what
+/// only the start has read stays away. The times after that are four times as long, up to twice.
 const FILES: Duration = Duration::from_secs(3);
 /// Less garbage than this is not worth a collection.
 const GARBAGE: usize = 1 << 20;
@@ -31,6 +31,9 @@ pub(crate) struct Quiet {
     check: Rest,
     rest: Rest,
     files: Rest,
+    /// How often the session has rested, and how often it only gave pages of files back.
+    pub rests: AtomicU32,
+    pub releases: AtomicU32,
 }
 
 /// Tells an app that works from one that shows a picture now and then.
@@ -38,14 +41,14 @@ struct Frames {
     /// Pictures since the last check, and between the two before.
     count: AtomicU32,
     before: AtomicU32,
-    /// Rests since the app has worked.
-    rests: AtomicU32,
+    /// Grows with each rest, and shrinks while the app works.
+    level: AtomicU32,
 }
 
 impl Default for Frames {
     fn default() -> Self {
         // The start is work.
-        Self { count: AtomicU32::new(0), before: AtomicU32::new(u32::MAX), rests: AtomicU32::new(0) }
+        Self { count: AtomicU32::new(0), before: AtomicU32::new(u32::MAX), level: AtomicU32::new(0) }
     }
 }
 
@@ -56,16 +59,15 @@ impl Frames {
         // One second is too short to tell, for example while an app waits for its data.
         let still =
             if seconds == 1 { count.saturating_add(before) <= 2 * FEW } else { count <= seconds * FEW };
-        if still {
-            self.rests.fetch_add(1, Relaxed)
-        } else {
-            self.rests.swap(0, Relaxed)
-        };
+        // An app that works and stops in turns must not rest each time.
+        let level = self.level.load(Relaxed);
+        let next = if still { (level + 2).min(LONGEST) } else { level.saturating_sub(1) };
+        self.level.store(next, Relaxed);
         still
     }
 
     fn seconds(&self) -> u32 {
-        1 << self.rests.load(Relaxed).min(LONGEST)
+        1 << self.level.load(Relaxed)
     }
 
     /// Time until the next check. The caches of a cursor that blinks should not be filled again all the time.
@@ -88,7 +90,9 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
         frames: Frames::default(),
         check: Rest::after(DELAY, run(check)),
         rest: Rest::after(DAEMONS, run(give_up)),
-        files: Rest::after(FILES, bareapk_mem::release_files),
+        files: Rest::after(FILES, run(release_files)),
+        rests: AtomicU32::new(0),
+        releases: AtomicU32::new(0),
     };
     screen::of(vm).quiet.get_or_init(quiet).check.used();
 }
@@ -98,7 +102,7 @@ impl Quiet {
     pub fn frame(&self) {
         self.frames.count.fetch_add(1, Relaxed);
         self.check.used_a_little(self.frames.delay());
-        self.files.used_a_little(FILES);
+        self.files.used_a_little(FILES * (1 << (2 * self.releases.load(Relaxed).min(2))));
     }
 
     /// Notes that somebody has looked at the screen, which needs memory but is no work of the app.
@@ -138,13 +142,22 @@ pub(crate) fn tidy_thread() {
     bareapk_mem::trim_stack();
 }
 
+fn release_files(vm: &Arc<Vm>) {
+    if let Some(quiet) = screen::of(vm).quiet.get() {
+        quiet.releases.fetch_add(1, Relaxed);
+    }
+    bareapk_mem::release_files();
+}
+
 fn give_up(vm: &Arc<Vm>) {
     // The host first, because it must not get a picture meanwhile.
     let screen = screen::of(vm);
-    if !screen.rest(session::of(vm).as_deref())
-        && let Some(quiet) = screen.quiet.get()
-    {
-        quiet.look();
+    let is_alone = screen.rest(session::of(vm).as_deref());
+    if let Some(quiet) = screen.quiet.get() {
+        quiet.rests.fetch_add(1, Relaxed);
+        if !is_alone {
+            quiet.look();
+        }
     }
     natives::database::release_memory(vm);
     bareapk_gfx::clear_caches();
@@ -175,13 +188,18 @@ mod tests {
         assert!(!frames.check());
         show(2);
         assert!(!frames.check(), "it has worked a moment ago");
-        for seconds in [1, 2, 4, 8, 16, 32, 32] {
+        for seconds in [1, 4, 16, 32, 32] {
             assert_eq!(frames.delay(), DELAY * seconds);
             show(2 * seconds);
             assert!(frames.check());
         }
         show(32 * 20);
         assert!(!frames.check(), "it works again");
-        assert_eq!(frames.delay(), DELAY);
+        assert_eq!(frames.delay(), DELAY * 16);
+        for seconds in [8, 4, 2, 1, 1] {
+            show(60 * seconds);
+            assert!(!frames.check());
+            assert_eq!(frames.delay(), DELAY * seconds);
+        }
     }
 }
