@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use super::cards::Cards;
 use super::idle::Activity;
-use super::space::{BITS_LEN, HEAP_LIMIT, HEAP_START, MARKS_START, STARTS_START, Space};
+use super::space::{
+    BITS_LEN, HEAP_LIMIT, HEAP_START, LINES_LEN, LINES_START, MARKS_START, STARTS_START, Space,
+};
 use super::sys;
 
 pub const BLOCK: u32 = 0x8000;
@@ -195,14 +197,18 @@ pub(crate) struct Found {
     /// Which objects it has reached.
     pub marks: Bits,
     /// Which lines they cover.
-    lines: Box<[AtomicU64]>,
+    lines: &'static [AtomicU64],
 }
 
 impl Found {
-    fn new(space: &Space, marks: u32) -> std::io::Result<Found> {
-        let count = ((HEAP_LIMIT - HEAP_START) / LINE / 64) as usize;
-        let lines = (0..count).map(|_| AtomicU64::new(0)).collect();
-        Ok(Found { marks: Bits::new(space, marks, 0)?, lines })
+    fn new(space: &Space, table: usize) -> std::io::Result<Found> {
+        let marks = Bits::new(space, MARKS_START[table], 0)?;
+        space.commit(LINES_START[table], LINES_LEN)?;
+        // SAFETY: the memory is usable, aligned and full of zeros, and it lives as long as the space, which the heap keeps.
+        let lines = unsafe {
+            std::slice::from_raw_parts(space.at(LINES_START[table]).cast(), LINES_LEN as usize / 8)
+        };
+        Ok(Found { marks, lines })
     }
 
     fn lines_of(&self, block: u32) -> &[AtomicU64] {
@@ -273,7 +279,7 @@ impl Heap {
         let page = sys::PAGE as u32;
         let heap = Heap {
             starts: Bits::new(&space, STARTS_START, ahead.starts)?,
-            found: [Found::new(&space, MARKS_START[0])?, Found::new(&space, MARKS_START[1])?],
+            found: [Found::new(&space, 0)?, Found::new(&space, 1)?],
             now: AtomicUsize::new(0),
             is_marking: AtomicBool::new(false),
             cards: Cards::new(&space)?,
@@ -665,23 +671,22 @@ impl Heap {
         let parts = self.used_parts();
         let low = parts[0].1;
         let (first, last) = (Self::index(self.ahead_end), (low - HEAP_START).div_ceil(BLOCK) as usize);
-        for w in &found.lines[first * LINES / 64..last * LINES / 64] {
-            w.store(0, Relaxed);
-        }
-        for (from, to) in [(self.ahead_end, low), parts[1]] {
-            for start in (from..to).step_by(512) {
-                let word = found.marks.word(start);
-                // Pages of the table that are all zero stay as they are.
-                if word.load(Relaxed) != 0 {
-                    word.store(0, Relaxed);
-                }
+        // Pages of the tables that are all zero stay as they are.
+        let clear = |word: &AtomicU64| {
+            if word.load(Relaxed) != 0 {
+                word.store(0, Relaxed);
             }
+        };
+        found.lines[first * LINES / 64..last * LINES / 64].iter().for_each(clear);
+        for (from, to) in [(self.ahead_end, low), parts[1]] {
+            (from..to).step_by(512).for_each(|start| clear(found.marks.word(start)));
         }
     }
 
     /// True if a collection that looks at all objects can free much of what the ones since the last such one have kept.
     pub(crate) fn wants_full(&self) -> bool {
-        const LEAST: usize = 4 << 20;
+        /// An app that starts makes some megabytes that stay. The collection at rest looks at them soon.
+        const LEAST: usize = 16 << 20;
         let (live, before) = (self.live.load(Relaxed), self.full_live.load(Relaxed));
         live > before + before / 2 + LEAST
     }

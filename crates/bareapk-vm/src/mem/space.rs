@@ -23,7 +23,11 @@ pub const HEAP_LIMIT: u32 = 0x3c00_0000;
 pub const CARDS_START: u32 = HEAP_LIMIT;
 pub const CARD_SHIFT: u32 = 9;
 const _: () = assert!(CARDS_START + (HEAP_LIMIT >> CARD_SHIFT) <= MARKS_START[1]);
-const _: () = assert!(MARKS_START[1] + BITS_LEN <= SESSION_START);
+const _: () = assert!(MARKS_START[1] + BITS_LEN <= LINES_START[0]);
+/// Two tables with a bit for each line of the heap, for the collector too.
+pub const LINES_START: [u32; 2] = [0x3cd0_0000, 0x3ce0_0000];
+pub const LINES_LEN: u32 = (HEAP_LIMIT - HEAP_START) / super::heap::LINE / 8;
+const _: () = assert!(LINES_START[1] + LINES_LEN <= SESSION_START && LINES_LEN <= 0x10_0000);
 /// The tables of loaders and DEX files, which are different in each session.
 pub const SESSION_START: u32 = 0x3d00_0000;
 /// Words with the addresses of native code, which methods name by their offset.
