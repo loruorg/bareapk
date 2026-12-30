@@ -579,6 +579,12 @@ impl ApplicationHandler<Note> for App {
                     icon::show(window, &icon);
                 }
             }
+            Note::Card(gpu) => {
+                if let Some(window) = &self.window {
+                    self.shared.screen.take_card(window, &gpu);
+                    self.order(Request::Redraw);
+                }
+            }
             Note::Over(result) => {
                 self.result = Some(result);
                 events.exit();

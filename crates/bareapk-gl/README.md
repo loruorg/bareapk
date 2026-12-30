@@ -1,6 +1,24 @@
 # bareapk-gl
 
-EGL and OpenGL ES for Android apps in BareAPK, on top of wgpu.
+EGL 1.5 and OpenGL ES 1.1 to 3.2 for Android apps in BareAPK. It draws with the graphics card of the computer through wgpu
+(Metal, Direct3D 12, Vulkan), or on the processor when there is no card. GLSL ES 1.00 to 3.20 becomes `naga` modules.
+
+```rust
+use bareapk_gl::egl::{DISPLAY, Egl};
+
+let egl = Egl::new(Box::new(|| Some(std::sync::Arc::new(bareapk_gl::soft::open(Default::default())))));
+egl.initialize(DISPLAY).unwrap();
+let configs = egl.choose_config(DISPLAY, &[]).unwrap();
+let context = egl.create_context(DISPLAY, configs[0], 0, &[(0x3098, 3)]).unwrap();
+```
+
+The tests draw scenes on both back ends and compare them with known pictures:
+
+```bash
+cargo test -p bareapk-gl
+BAREAPK_GL_SOFT_ONLY=1 cargo test -p bareapk-gl     # without the graphics card
+BAREAPK_GL=dx12 cargo test -p bareapk-gl            # or vulkan, metal
+```
 
 Part of [BareAPK](https://bareapk.com), which runs Android apps as normal programs on macOS, Windows and Linux.
 Source: [github.com/loruorg/bareapk](https://github.com/loruorg/bareapk).

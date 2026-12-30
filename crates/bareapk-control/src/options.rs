@@ -111,6 +111,9 @@ pub struct SessionOptions {
     /// Show the notifications of the app as notifications of the host. This needs a window.
     #[serde(default)]
     pub host_notifications: bool,
+    /// Draw OpenGL on the processor, also when the computer has a graphics card.
+    #[serde(default)]
+    pub software_graphics: bool,
     /// Play the sound of the app on the host. When it is absent, a session with a window has sound and a headless one is
     /// silent.
     #[serde(default)]
@@ -156,6 +159,7 @@ impl SessionOptions {
             fixed_screen: false,
             follow_theme: false,
             host_notifications: false,
+            software_graphics: false,
             sound: None,
             microphone: false,
             grant_permissions: true,

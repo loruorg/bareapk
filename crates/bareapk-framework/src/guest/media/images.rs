@@ -195,7 +195,7 @@ fn hardware_buffer(g: &Guest, t: &mut Thread) -> Answer {
         let bitmap = bitmap.ok_or(UNKNOWN)?;
         let buffer = BufferPeer { bitmap, format: 1, width, height, layers: 1, usage: USAGE };
         // The app does not release it, so it stays until the end of the session.
-        let name = g.buffers.lend(Arc::new(Buffer(buffer)));
+        let name = g.buffers.lend(Arc::new(Buffer::new(buffer)));
         t.write_address(t.argument(1), name).map_err(|_| INVALID_PARAMETER)
     })
 }
