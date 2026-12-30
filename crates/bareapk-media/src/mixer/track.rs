@@ -434,6 +434,11 @@ impl Track {
         if matches!(s.status, Status::Stopped | Status::Draining) { 0 } else { s.played }
     }
 
+    /// Frames that have played since the last start, also while the rest plays after a stop.
+    pub fn played(&self) -> u64 {
+        self.state.lock().played
+    }
+
     /// Moves a clip to another frame.
     pub fn set_position(&self, frame: u64) {
         let mut s = self.state.lock();
