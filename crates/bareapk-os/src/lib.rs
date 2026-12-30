@@ -103,6 +103,11 @@ pub struct Os {
 }
 
 impl Os {
+    /// Ends the kernel of a session whose process is gone: no call waits any more, so its threads can end.
+    pub fn end(&self) {
+        self.tasks.end();
+    }
+
     /// Starts the kernel of a session.
     pub fn new(config: OsConfig) -> Result<Arc<Os>> {
         let identity = config.identity;

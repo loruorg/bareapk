@@ -8,6 +8,7 @@ use bareapk_control::{
     Engine, EngineHost, Event, ExitReason, Failure, FrameView, Payload, Reply, Request, SessionOptions,
 };
 use bareapk_shell::{Shell, User};
+use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
 
 use super::Runtime;
@@ -15,7 +16,7 @@ use super::shell::run_command;
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause};
 use crate::services::activity;
-use crate::session::{Prepared, Update, Updater};
+use crate::session::{Prepared, Session, Update, Updater};
 
 /// Processes that follow each other faster than this end the session: the app would never come to rest.
 const MOST: usize = 6;
@@ -23,9 +24,25 @@ const WITHIN: Duration = Duration::from_secs(10);
 /// How long a request waits for the new process.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// A session whose runtime can be replaced.
+/// A session whose runtime can be replaced. The app ends with the last copy of this.
 #[derive(Clone)]
-pub struct App(Arc<Keeper>);
+pub struct App {
+    keeper: Arc<Keeper>,
+    /// None for code of the session itself, which does not keep it alive.
+    _owner: Option<Arc<Owner>>,
+}
+
+/// Ends the app when nobody has it any more.
+struct Owner(Arc<Keeper>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        let last = self.0.now.lock().take();
+        if let Some(last) = last {
+            last.runtime.retire();
+        }
+    }
+}
 
 struct Keeper {
     host: Arc<dyn EngineHost>,
@@ -46,9 +63,10 @@ struct Now {
 
 /// Stands between a runtime and the host, and keeps the end of a process from it when another one follows.
 struct Relay {
-    keeper: Arc<Keeper>,
-    /// The runtime that this relay belongs to, once it has started.
-    own: OnceLock<Runtime>,
+    host: Arc<dyn EngineHost>,
+    keeper: Weak<Keeper>,
+    /// The runtime that this relay belongs to, once it has started. It holds the relay, and not the other way round.
+    own: OnceLock<(Weak<Session>, Weak<Vm>)>,
 }
 
 impl App {
@@ -70,7 +88,12 @@ impl App {
             let runtime = keeper.launch(options, None)?;
             *now = Some(Now { runtime, starting: false, starts: Vec::new() });
         }
-        Ok(App(keeper))
+        Ok(App { _owner: Some(Arc::new(Owner(keeper.clone()))), keeper })
+    }
+
+    /// The app for code of the session.
+    fn inside(keeper: &Weak<Keeper>) -> Option<App> {
+        keeper.upgrade().map(|keeper| App { keeper, _owner: None })
     }
 
     /// The runtime that runs now, or the last one of a session that has ended. It is another one after the app has started
@@ -79,10 +102,10 @@ impl App {
     /// # Panics
     /// Never: an [`App`] exists only with a runtime.
     pub fn runtime(&self) -> Runtime {
-        let mut now = self.0.now.lock();
+        let mut now = self.keeper.now.lock();
         let end = Instant::now() + PATIENCE;
         while now.as_ref().is_some_and(|n| n.starting)
-            && !self.0.changed.wait_until(&mut now, end).timed_out()
+            && !self.keeper.changed.wait_until(&mut now, end).timed_out()
         {}
         now.as_ref().map(|n| n.runtime.clone()).expect("an app has a runtime from its start on")
     }
@@ -97,7 +120,7 @@ impl App {
         let old = self.runtime();
         // The activity that the session was started with can be gone.
         let options = SessionOptions { apks, activity: None, ..old.session.options.clone() };
-        if old.session.has_ended() || !self.0.replace(&old, options, Cause::Update) {
+        if old.session.has_ended() || !self.keeper.replace(&old, options, Cause::Update) {
             return Err("INSTALL_FAILED_INTERNAL_ERROR: the app is not running".into());
         }
         if self.runtime().session.has_ended() {
@@ -113,7 +136,7 @@ impl App {
     pub(super) fn test(&self, tests: Tests) -> Result<(), String> {
         let old = self.runtime();
         let options = old.session.options.clone();
-        if old.session.has_ended() || !self.0.replace(&old, options, Cause::Tests(tests)) {
+        if old.session.has_ended() || !self.keeper.replace(&old, options, Cause::Tests(tests)) {
             return Err("the app is not running".into());
         }
         Ok(())
@@ -123,7 +146,7 @@ impl App {
     pub(super) fn restart(&self) -> Result<(), String> {
         let old = self.runtime();
         let options = SessionOptions { activity: None, ..old.session.options.clone() };
-        if self.0.replace(&old, options, Cause::Restart) {
+        if self.keeper.replace(&old, options, Cause::Restart) {
             Ok(())
         } else {
             Err("the app is not running".into())
@@ -143,11 +166,12 @@ impl Engine for App {
 
 impl Keeper {
     fn launch(self: &Arc<Self>, options: SessionOptions, begin: Option<Begin>) -> Result<Runtime, Failure> {
-        let relay = Arc::new(Relay { keeper: self.clone(), own: OnceLock::new() });
+        let relay = Relay { host: self.host.clone(), keeper: Arc::downgrade(self), own: OnceLock::new() };
+        let relay = Arc::new(relay);
         let runtime = Runtime::begin(options, relay.clone(), self.compiler.clone(), begin)?;
         runtime.session.set_updater(Link(Arc::downgrade(self)));
         // Only this function sets it, and only once.
-        let _ = relay.own.set(runtime.clone());
+        let _ = relay.own.set((Arc::downgrade(&runtime.session), Arc::downgrade(&runtime.vm)));
         Ok(runtime)
     }
 
@@ -210,50 +234,60 @@ struct Link(Weak<Keeper>);
 
 impl Updater for Link {
     fn prepare(&self, files: &[String], downgrade: bool) -> Result<Prepared, String> {
-        let keeper = self.0.upgrade().ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session has ended")?;
-        super::device::prepare(&App(keeper).runtime(), files, downgrade)
+        let app = App::inside(&self.0).ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session has ended")?;
+        super::device::prepare(&app.runtime(), files, downgrade)
     }
 
     fn run(&self, update: Update) -> Result<(), String> {
-        let keeper = self.0.upgrade().ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session has ended")?;
-        App(keeper).update(update.files)
+        let app = App::inside(&self.0).ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session has ended")?;
+        app.update(update.files)
     }
 
     fn restart(&self) -> Result<(), String> {
-        App(self.0.upgrade().ok_or("the session has ended")?).restart()
+        App::inside(&self.0).ok_or("the session has ended")?.restart()
     }
 }
 
 impl Relay {
-    /// Another runtime has taken the place of this one.
+    /// The runtime of this relay, as long as it exists.
+    fn runtime(&self) -> Option<Runtime> {
+        let (session, vm) = self.own.get()?;
+        Some(Runtime {
+            session: session.upgrade()?,
+            vm: vm.upgrade()?,
+            fingers: Arc::default(),
+            frozen: Arc::default(),
+        })
+    }
+
+    /// Another runtime has taken the place of this one, or nobody has the app any more.
     fn is_over(&self) -> bool {
-        self.own.get().is_some_and(|own| own.session.is_retired())
+        self.own.get().is_some_and(|(session, _)| session.upgrade().is_none_or(|own| own.is_retired()))
+    }
+
+    /// What follows the end of a process. Gives false if it is the end of the session.
+    fn go_on(&self, own: &Runtime, reason: &ExitReason) -> bool {
+        // Tests that end their process say so to the one who started them. The app itself starts again.
+        if own.session.tests.is_some() && !matches!(reason, ExitReason::Stopped) {
+            return own.session.restart().is_ok();
+        }
+        matches!(reason, ExitReason::Finished { .. }) && self.keeper.upgrade().is_some_and(|k| k.follow(own))
     }
 }
 
 impl EngineHost for Relay {
     fn event(&self, event: Event) {
-        if matches!(event, Event::Ended(_)) {
-            let own = self.own.get();
-            // Tests that end their process say so to the one who started them. The app itself starts again.
-            if !self.is_over()
-                && let Some(own) = own.filter(|own| own.session.tests.is_some())
-                && !matches!(event, Event::Ended(ExitReason::Stopped))
-                && own.session.restart().is_ok()
-            {
-                return;
-            }
-            let is_finished = matches!(event, Event::Ended(ExitReason::Finished { .. }));
-            if self.is_over() || is_finished && self.own.get().is_some_and(|own| self.keeper.follow(own)) {
-                return;
-            }
+        if let Event::Ended(reason) = &event
+            && (self.is_over() || self.runtime().is_some_and(|own| self.go_on(&own, reason)))
+        {
+            return;
         }
-        self.keeper.host.event(event);
+        self.host.event(event);
     }
 
     fn present(&self, frame: FrameView<'_>) {
         if !self.is_over() {
-            self.keeper.host.present(frame);
+            self.host.present(frame);
         }
     }
 }

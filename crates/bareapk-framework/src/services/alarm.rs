@@ -85,12 +85,22 @@ pub(crate) fn after(
 
 fn alarms(env: &Env) -> Arc<Alarms> {
     let make = || {
-        Arc::new(Alarms {
-            session: crate::session::session(env),
+        let session = crate::session::session(env);
+        let alarms = Arc::new(Alarms {
+            session: session.clone(),
             vm: Arc::downgrade(env.vm()),
             list: Mutex::default(),
             changed: Condvar::new(),
-        })
+        });
+        let own = Arc::downgrade(&alarms);
+        session.at_end(move || {
+            if let Some(own) = own.upgrade() {
+                // The lock makes sure that the thread is either before its look at the session or already waiting.
+                drop(own.list.lock());
+                own.changed.notify_all();
+            }
+        });
+        alarms
     };
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }

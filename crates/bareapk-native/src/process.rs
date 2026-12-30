@@ -637,6 +637,12 @@ impl Process {
         }
     }
 
+    /// Ends the process from outside, also one that is frozen. Its threads end when they notice it.
+    pub fn end(&self) {
+        self.exit(0);
+        self.thaw();
+    }
+
     /// Lets no guest code run until [`thaw`](Self::thaw). Threads stop a little later, each at its next jump. One that waits
     /// in a system call stays there.
     pub fn freeze(&self) {

@@ -40,6 +40,9 @@ pub(crate) fn handler(
     class: &'static Class,
     exception: Ref,
 ) -> Option<(u32, u32)> {
+    if env.is_end(exception) {
+        return None;
+    }
     let from = method.class_static();
     let file = from.file()?;
     for (n, c) in (0..).zip(method.code()?.catches_at(pc).ok()??) {

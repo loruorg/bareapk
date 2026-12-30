@@ -110,17 +110,25 @@ impl Runtime {
         Ok(())
     }
 
-    /// The end of a process whose session goes on: none of its threads runs again. Their memory stays, as they cannot end.
+    /// The end of a process. No Java code of it calls anything after this. Its threads end, and with the last one its memory is
+    /// free.
     fn retire(&self) {
         self.session.retire();
-        if let Ok(frozen) = self.vm.freeze() {
-            std::mem::forget(frozen);
+        // Threads that stand still cannot end.
+        self.resume();
+        if let Err(e) = self.vm.end_threads() {
+            // Without memory for the end they stand still for ever, so nothing of the old process happens any more.
+            self.session.log_error("ActivityManager", &format!("the threads of the old process stay: {e}"));
+            if let Ok(frozen) = self.vm.freeze() {
+                std::mem::forget(frozen);
+            }
         }
         if let Some(jni) = self.session.jni()
             && let Some(process) = jni.process()
         {
-            process.freeze();
+            process.end();
         }
+        self.vm.os().end();
     }
 
     fn resume(&self) {

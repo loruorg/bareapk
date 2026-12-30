@@ -209,6 +209,8 @@ pub struct Vm {
     /// Functions that free native objects. Java code has their numbers.
     free_functions: RwLock<Vec<FreeFunction>>,
     exit: OnceLock<Box<dyn Fn(i32) + Send + Sync>>,
+    /// The object that ends each thread as an exception, once the runtime is over.
+    pub(crate) over: OnceLock<Global>,
     daemons: AtomicBool,
     extensions: Mutex<Map<TypeIdKey, Arc<dyn Any + Send + Sync>>>,
     /// What went wrong before exceptions could be made.
@@ -286,6 +288,7 @@ impl Vm {
             options,
             free_functions: RwLock::default(),
             exit: OnceLock::new(),
+            over: OnceLock::new(),
             daemons: AtomicBool::new(false),
             extensions: Mutex::default(),
             early_error: Mutex::default(),

@@ -124,7 +124,7 @@ fn words_at<'a>(words: *const u32, count: usize) -> &'a [u32] {
 }
 
 helpers! {
-    /// Lets a collection run. Does not throw.
+    /// Lets a collection run. Does not throw. In a runtime that is over, the next call does.
     STOP = |env| -> () {
         env.stop_here();
         sys::clear_dead_stack();
@@ -134,13 +134,14 @@ helpers! {
     /// or `u32::MAX`. The result is the address of better code for the rest of the activation, or zero. Does not throw.
     COUNTED = |env, loop_at: u32| -> u64 { env.count_is_full(loop_at) }
 
-    /// For a method that starts with its stack pointer below the guard: lets a collection run, or throws `StackOverflowError`.
+    /// For a method that starts with its stack pointer below the guard: lets a collection run, or throws `StackOverflowError`,
+    /// or what ends the threads of a runtime that is over.
     START = |env| -> () {
         if env.poll.load(Relaxed) != 0 {
             env.stop_here();
             sys::clear_dead_stack();
         }
-        if !env.has_host_stack() {
+        if env.exception.get().is_null() && !env.has_host_stack() {
             let _ = env.throw_stack_overflow();
         }
     }
