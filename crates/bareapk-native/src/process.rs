@@ -279,7 +279,7 @@ impl Process {
         let process = Arc::new(Process {
             signals: Signals::default(),
             abi,
-            engine: Shared::new(abi, stubs..stubs + size as u64),
+            engine: Shared::new(abi, stubs..stubs + size as u64, start),
             tagging: RwLock::default(),
             functions: Functions::default(),
             next_function: AtomicU16::new(gate::FIRST),
@@ -645,8 +645,11 @@ impl Process {
     /// Notes where the code of the C library is.
     pub(crate) fn loaded(&self, path: &str, at: u64, len: u64) {
         let platform = path.starts_with("/system/") || path.starts_with("/apex/");
-        let tags = cfg!(target_arch = "x86_64") && self.abi == Abi::Arm64;
-        if tags && platform && path.ends_with("/libc.so") {
+        if !platform || !path.ends_with("/libc.so") {
+            return;
+        }
+        self.engine.watch_library(at..at + len);
+        if cfg!(target_arch = "x86_64") && self.abi == Abi::Arm64 {
             *self.tagging.write() = [at, at + len];
         }
     }

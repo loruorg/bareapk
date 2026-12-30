@@ -269,6 +269,11 @@ pub fn illegal(thread: &mut Thread) -> std::result::Result<(), Exit> {
     raise(thread, Info { signal: SIGILL, code: 1, address, value: 0 }, true)
 }
 
+pub fn arithmetic(thread: &mut Thread) -> std::result::Result<(), Exit> {
+    let address = thread.code_address();
+    raise(thread, Info { signal: SIGFPE, code: 1, address, value: 0 }, true)
+}
+
 pub fn trap(thread: &mut Thread) -> std::result::Result<(), Exit> {
     let address = thread.code_address();
     raise(thread, Info { signal: SIGTRAP, code: 1, address, value: 0 }, true)

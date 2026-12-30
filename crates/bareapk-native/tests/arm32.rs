@@ -4,8 +4,9 @@
 
 use std::sync::Arc;
 
+use bareapk_native::Abi;
 use bareapk_native::a64::cpu::{Cpu, Stop};
-use bareapk_native::a64::engine::{Engine, Shared};
+use bareapk_native::a64::engine::{Engine, How, Shared};
 use bareapk_os::abi::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
 use bareapk_os::{Os, OsConfig, window};
 
@@ -64,9 +65,9 @@ fn floats(r: &mut Random) -> u32 {
     // D0 to D15 and S0 to S31 with all their bits.
     let regs = r.next() as u32 & 0x004f_f0af & !(if wide != 0 { 0x0040_00a0 } else { 0 });
     match r.below(12) {
-        // `vmla` to `vdiv` and the fused ones.
+        // `vmla` to `vdiv`. Fused operations are not here, because it is not fixed which NaN of several they give.
         0..6 => {
-            let code = [0, 1, 2, 3, 4, 5, 6][r.below(7) as usize];
+            let code = r.below(5);
             let op = if code == 4 { 0 } else { r.below(2) };
             0x0e00_0a00 | (code >> 2) << 23 | (code & 3) << 20 | op << 6 | wide << 8 | regs
         }
@@ -85,8 +86,8 @@ fn floats(r: &mut Random) -> u32 {
                 | r.below(2) << 20
                 | BUFFER << 16
                 | wide << 8
-                | regs & 0x0040_f000
-                | r.below(8) * 2
+                | (regs & 0x0040_f000)
+                | (r.below(8) * 2)
         }
     }
 }
@@ -96,7 +97,8 @@ fn vectors(r: &mut Random) -> u32 {
     let v = r.next() as u32;
     let regs = v & 0x004e_e0ee;
     match r.below(5) {
-        // Three registers of the same size.
+        // Three registers of the same size, without the fused operations.
+        0 | 1 if v & 0x0100_0f10 == 0xc10 => 0xf200_0150 | regs,
         0 | 1 => 0xf200_0000 | v & 0x0130_0f50 | regs & !0x40 | v & 0x40,
         // Shifts by a constant, and constants.
         2 => 0xf280_0010 | v & 0x013f_0fc0 | regs & 0x0040_e02e,
@@ -142,7 +144,7 @@ fn arm(r: &mut Random) -> u32 {
         }
         8 => {
             let kind = [0xb0, 0xd0, 0xf0][r.below(3) as usize];
-            let load = if kind == 0xb0 { r.below(2) } else { r.below(2) };
+            let load = r.below(2);
             let t = if load == 0 && kind != 0xb0 { d & 6 } else { d };
             cond | mode
                 | up
@@ -152,7 +154,7 @@ fn arm(r: &mut Random) -> u32 {
                 | t << 12
                 | r.below(2) << 8
                 | kind
-                | r.below(8) * 2
+                | (r.below(8) * 2)
         }
         9 => {
             let list = DATA.iter().filter(|_| r.below(2) != 0).fold(1 << d, |all, r| all | 1 << r);
@@ -483,13 +485,13 @@ fn finish(engine: &mut Engine, shared: &Shared, cpu: &mut Cpu) -> bool {
     matches!(engine.run(cpu, shared, 100_000, &|_| true), Ok(Stop::Service))
 }
 
-fn random_programs(is_thumb: bool, seed: u64) {
+fn random_programs(is_thumb: bool, seed: u64, how: How) {
     let number = |name: &str| std::env::var(name).ok().and_then(|s| s.parse().ok());
     let mut r = Random(number("SEED").unwrap_or(seed));
     let count = number("PROGRAMS").unwrap_or(4000);
-    let slow = Shared::new(0..0, true, false);
+    let slow = Shared::new(0..0, Abi::Arm32, how);
     slow.interpret_only();
-    let fast = Shared::new(0..0, true, false);
+    let fast = Shared::new(0..0, Abi::Arm32, how);
     fast.translate_all();
     if !fast.translates() {
         eprintln!("SKIPPED: this processor cannot run translated code");
@@ -566,10 +568,16 @@ fn random_programs(is_thumb: bool, seed: u64) {
 
 #[test]
 fn arm_programs() {
-    random_programs(false, 0x1357_9bdf_0246_8ace);
+    random_programs(false, 0x1357_9bdf_0246_8ace, How::Best);
 }
 
 #[test]
 fn thumb_programs() {
-    random_programs(true, 0x2468_ace1_3579_bdf1);
+    random_programs(true, 0x2468_ace1_3579_bdf1, How::Best);
+}
+
+#[test]
+fn programs_on_older_processors() {
+    random_programs(false, 0x0f1e_2d3c_4b5a_6978, How::Old);
+    random_programs(true, 0x8796_a5b4_c3d2_e1f0, How::Old);
 }

@@ -6,6 +6,8 @@ mod abi;
 pub mod cpu;
 pub mod elf;
 pub mod engine;
+mod front;
+mod functions;
 mod hostlib;
 mod jni;
 mod loan;

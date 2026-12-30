@@ -377,6 +377,8 @@ pub enum Inst {
     /// The thread spins.
     Yield,
     Clrex,
+    /// Turns the carry around.
+    Cfinv,
     Barrier(Barrier),
     Mrs {
         rt: u8,

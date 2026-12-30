@@ -5,7 +5,7 @@
 mod common;
 
 use bareapk_native::a64::cpu::{Cpu, Stop};
-use bareapk_native::a64::engine::{Engine, Shared};
+use bareapk_native::a64::engine::{Engine, How, Shared};
 use bareapk_native::a64::inst::*;
 use bareapk_native::a64::interp::{Flow, step};
 use bareapk_native::a64::uses::Uses;
@@ -99,16 +99,16 @@ fn is_fused(i: &Inst) -> Option<bool> {
 
 fn singles(group: Group, count: usize) {
     std::thread::scope(|s| {
-        s.spawn(|| singles_with(group, count, false));
-        s.spawn(|| singles_with(group, count, true));
+        for how in [How::Best, How::NoRegisters, How::Old] {
+            s.spawn(move || singles_with(group, count, how));
+        }
     });
 }
 
-/// With `no_registers`, every operand of the translation is in memory.
-fn singles_with(group: Group, count: usize, no_registers: bool) {
+fn singles_with(group: Group, count: usize, how: How) {
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x9876_5432_1234_5671);
     let mut r = Random(seed ^ (group as u64) << 8);
-    let (shared, mut engine) = (Shared::new(0..0, false, no_registers), Engine::default());
+    let (shared, mut engine) = (Shared::new(0..0, bareapk_native::Abi::Arm64, how), Engine::default());
     if !shared.translates() {
         eprintln!("SKIPPED: this processor cannot run translated code");
         return;
@@ -182,11 +182,7 @@ fn singles_with(group: Group, count: usize, no_registers: bool) {
         for (kind, (n, text)) in wrong.iter().take(12) {
             out += &format!("--- {kind}: {n} times\n{text}");
         }
-        panic!(
-            "no registers: {no_registers}, {} kinds of instructions differ: {:?}\n{out}",
-            wrong.len(),
-            wrong.keys()
-        );
+        panic!("{how:?}: {} kinds of instructions differ: {:?}\n{out}", wrong.len(), wrong.keys());
     }
 }
 
@@ -283,10 +279,19 @@ fn program(r: &mut Random) -> Vec<u32> {
 
 #[test]
 fn random_programs() {
+    run_programs(How::Best);
+}
+
+#[test]
+fn random_programs_on_older_processors() {
+    run_programs(How::Old);
+}
+
+fn run_programs(how: How) {
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x1357_9bdf_0246_8ace);
     let count: usize = std::env::var("PROGRAMS").ok().and_then(|s| s.parse().ok()).unwrap_or(6000);
     let mut r = Random(seed);
-    let (shared, mut engine) = (Shared::default(), Engine::default());
+    let (shared, mut engine) = (Shared::new(0..0, bareapk_native::Abi::Arm64, how), Engine::default());
     if !shared.translates() {
         eprintln!("SKIPPED: this processor cannot run translated code");
         return;
@@ -352,7 +357,7 @@ fn random_programs() {
             for (i, raw) in p.iter().enumerate() {
                 out += &format!("  {i:2}: {raw:08x} {:?}\n", bareapk_native::a64::decode::decode(*raw));
             }
-            let shorter = reduce(&p, &before, &content, &mut buffer);
+            let shorter = reduce(&p, &before, &content, &mut buffer, how);
             panic!("{out}interpreted but translated:\n{text}\nshortest prefix that differs: {shorter}");
         }
     }
@@ -360,10 +365,10 @@ fn random_programs() {
 }
 
 /// Runs prefixes of a program without its loop, to find the first instruction after which the engines differ.
-fn reduce(p: &[u32], state: &Cpu, content: &[u8], buffer: &mut [u8]) -> String {
+fn reduce(p: &[u32], state: &Cpu, content: &[u8], buffer: &mut [u8], how: How) -> String {
     let body = &p[..p.len() - 2];
     for len in 1..=body.len() {
-        let (shared, mut engine) = (Shared::default(), Engine::default());
+        let (shared, mut engine) = (Shared::new(0..0, bareapk_native::Abi::Arm64, how), Engine::default());
         let mut code = Code::new();
         // Jumps behind the end reach one of the many `BRK`.
         let pc = code.put(0, &body[..len]);

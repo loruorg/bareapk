@@ -4,9 +4,10 @@
 //! code here follows the control register in both, as the floating point unit does. Programs do not depend on the
 //! difference, which is below 2^-126.
 
-use super::expand::{Expand, Item, reg};
+use super::expand::{Expand, reg};
 use super::vector::{bit, bits, double, extract, insert};
-use super::words::*;
+use crate::front::Item;
+use crate::front::words::*;
 use reg::{BASE, T, V};
 
 /// All 128 bits of the registers.

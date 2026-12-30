@@ -192,12 +192,15 @@ impl Emit<'_> {
 
             Inst::B { .. } => {
                 let l = self.goal();
-                self.a.jmp(l);
+                match self.back() {
+                    Some(back) => self.call(l, back),
+                    None => self.a.jmp(l),
+                }
             }
             Inst::Bl { .. } => {
                 self.link_register();
                 let l = self.goal();
-                self.a.jmp(l);
+                self.call(l, self.pc + 4);
             }
             Inst::BCond { cond, .. } => {
                 let t = self.test(cond);
@@ -235,11 +238,21 @@ impl Emit<'_> {
                     self.a.jcc(if nonzero { Cc::B } else { Cc::Ae }, l);
                 }
             }
-            Inst::Br { rn } | Inst::Ret { rn } => self.jump_indirect(rn),
+            Inst::Br { rn } => {
+                self.copy(true, rn, RAX);
+                match self.back() {
+                    Some(back) => self.call_rax(back),
+                    None => self.jump_rax(),
+                }
+            }
+            Inst::Ret { rn } => {
+                self.copy(true, rn, RAX);
+                self.return_to_rax();
+            }
             Inst::Blr { rn } => {
                 self.copy(true, rn, RAX);
                 self.link_register();
-                self.jump_rax();
+                self.call_rax(self.pc + 4);
             }
             Inst::Svc { .. } | Inst::Brk { .. } | Inst::Hlt { .. } | Inst::Undefined => {
                 self.leave_to_interpreter()
@@ -247,6 +260,7 @@ impl Emit<'_> {
             Inst::Cache { op: Cache::Instructions, .. } => self.leave_to_interpreter(),
             Inst::Cache { op: Cache::Data, .. } | Inst::Nop => {}
             Inst::Yield => self.a.pause(),
+            Inst::Cfinv => self.turn_carry(),
             Inst::Clrex => {
                 self.a.store_imm(2, super::emit_mem::exclusive_size(), 0);
             }

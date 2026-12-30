@@ -3,7 +3,7 @@
 //! The parts that depend on the processor are in the module of the host, `x64` or `arm`.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -17,6 +17,9 @@ use super::cpu::Cpu;
 use super::region::Region;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use super::x64::run as host;
+use crate::abi::Abi;
+use crate::front;
+use crate::functions::Function;
 
 /// Size of one piece of code memory. Jumps inside of it reach every place.
 const ARENA: usize = 64 << 20;
@@ -37,13 +40,14 @@ pub mod reason {
 
 #[derive(Clone, Copy, Default)]
 pub struct Options {
-    /// The guest is one of 32-bit Arm.
-    pub is_small: bool,
+    pub guest: Abi,
     /// Leaves the registers of the guest in memory where the host allows both. That is slow, and tests every form of
     /// operand.
     pub no_registers: bool,
     /// Every NaN that comes out must be the default one, as FPCR says.
     pub default_nan: bool,
+    /// Translates for a processor without AVX. For tests.
+    pub is_old: bool,
 }
 
 /// One entry in the table of a thread.
@@ -99,6 +103,8 @@ struct Installed {
     range: Range<u64>,
     entries: Vec<(u64, u32)>,
     recovery: host::Recovery,
+    /// The guest has changed or removed its code.
+    is_old: bool,
 }
 
 struct Arena {
@@ -147,6 +153,8 @@ pub struct Code {
     generation: AtomicU32,
     off: AtomicBool,
     options: Options,
+    /// Instructions whose access to memory has crossed a border that an access with an order must not cross.
+    loose: RwLock<HashSet<u64>>,
 }
 
 // SAFETY: the pointers lead to code memory that lives as long as the process. Writes happen under the lock.
@@ -195,7 +203,19 @@ impl Code {
             generation: AtomicU32::new(0),
             off: AtomicBool::new(!able),
             options,
+            loose: RwLock::default(),
         }
+    }
+
+    /// True when an instruction was given to [`loosen`](Self::loosen).
+    pub fn is_loose(&self, pc: u64) -> bool {
+        self.loose.read().contains(&pc)
+    }
+
+    /// Translates the access of an instruction without an order from now on, with barriers in its place.
+    pub fn loosen(&self, pc: u64) {
+        self.loose.write().insert(pc);
+        self.invalidate(pc..pc + 1);
     }
 
     pub fn is_on(&self) -> bool {
@@ -225,10 +245,23 @@ impl Code {
     }
 
     /// Translates the code at `pc`. `None` when the system gives no memory for code.
-    pub fn translate(&self, pc: u64, tagging: [u64; 2], runnable: impl Fn(u64) -> bool) -> Option<u64> {
-        let mut region = Box::new(match self.options.is_small {
-            true => crate::a32::region::build(pc, bareapk_os::window::base(), runnable),
-            false => Region::build(pc, tagging, runnable),
+    pub fn translate(
+        &self,
+        pc: u64,
+        tagging: [u64; 2],
+        function: Option<Function>,
+        runnable: impl Fn(u64) -> bool,
+    ) -> Option<u64> {
+        let loose = |at: u64| self.loose.read().contains(&at);
+        let base = bareapk_os::window::base();
+        let mut region = Box::new(match (function, self.options.guest) {
+            (Some(f), Abi::Arm32) => {
+                front::region::of_function::<crate::a32::op::Line>(pc, base, Abi::Arm32, f)
+            }
+            (Some(f), abi) => front::region::of_function::<crate::x86::decode::Inst>(pc, 0, abi, f),
+            (None, Abi::Arm64) => Region::build(pc, tagging, runnable),
+            (None, Abi::Arm32) => front::region::build::<crate::a32::op::Line>(pc, base, runnable, &loose),
+            (None, Abi::X86_64) => front::region::build::<crate::x86::decode::Inst>(pc, 0, runnable, &loose),
         });
         if region.code.is_empty() {
             return None;
@@ -266,7 +299,11 @@ impl Code {
             }
         }
         let entry = entries.get(&pc).copied();
-        state.regions.insert(start, Installed { region, range, entries: t.entries, recovery: t.recovery });
+        region.shrink();
+        state.regions.insert(
+            start,
+            Installed { region, range, entries: t.entries, recovery: t.recovery, is_old: false },
+        );
         entry
     }
 
@@ -274,7 +311,8 @@ impl Code {
     pub fn invalidate(&self, range: Range<u64>) -> bool {
         let mut state = self.state.lock();
         let hit = |i: &Installed| {
-            i.region.blocks.iter().any(|b| b.bytes.start < range.end && range.start < b.bytes.end)
+            !i.is_old
+                && i.region.blocks.iter().any(|b| b.bytes.start < range.end && range.start < b.bytes.end)
         };
         let gone: Vec<u64> = state.regions.iter().filter(|(_, i)| hit(i)).map(|(k, _)| *k).collect();
         if gone.is_empty() {
@@ -282,12 +320,11 @@ impl Code {
         }
         let mut entries = self.entries.write();
         for start in gone {
-            // Its code stays where it is, because a thread may still run it. No way leads into it any more.
-            let Some(i) = state.regions.get(&start) else { continue };
-            let (own, all) = (i.range.clone(), i.entries.clone());
-            for sites in state.links.values_mut() {
-                sites.retain(|s| !own.contains(s));
-            }
+            // Its code stays where it is, because a thread may still run it, or come back to it from a call. No other way leads
+            // into it any more. Its own jumps still change with their targets, so that such a thread finds the new code.
+            let Some(i) = state.regions.get_mut(&start) else { continue };
+            i.is_old = true;
+            let all = i.entries.clone();
             for (pc, at) in all {
                 if entries.get(&pc) == Some(&(start + at as u64)) {
                     entries.remove(&pc);

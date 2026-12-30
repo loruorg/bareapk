@@ -6,7 +6,7 @@ use super::super::region::{INNER, Region};
 use super::super::uses::Uses;
 use super::asm::{self, *};
 use super::fields;
-use super::run::Recovery;
+use super::run::{Able, Recovery};
 
 /// A way out of a region: go on at an address.
 const LINK: u32 = 1 << 16;
@@ -39,8 +39,7 @@ struct Emit<'a> {
     base: u64,
     /// Leaves translated code. The guest's address is in the first free register, the reason in the second.
     leave: u64,
-    /// `DC ZVA` clears as many bytes on this host as the guest expects.
-    clears: bool,
+    able: Able,
     code: Vec<u32>,
     labels: Vec<u32>,
     fixups: Vec<(usize, Label)>,
@@ -57,12 +56,12 @@ struct Emit<'a> {
 
 const _: () = assert!(TARGETS == 1 << 12, "`insert_index` takes 12 bits of an address");
 
-pub fn translate(region: &Region, base: u64, leave: u64, clears: bool) -> Translation {
+pub fn translate(region: &Region, base: u64, leave: u64, able: Able) -> Translation {
     let mut e = Emit {
         region,
         base,
         leave,
-        clears,
+        able,
         code: Vec::with_capacity(2 * region.code.len() + 32),
         labels: vec![],
         fixups: vec![],
@@ -281,8 +280,8 @@ impl Emit<'_> {
                 let r = self.read(rt, T0);
                 self.jump_to(raw & 0xfff8_0000 | r as u32, l);
             }
-            // An instruction of a guest with 32 bits may have done something before its jump, so it cannot run again.
-            Inst::Br { rn } if self.region.is_small => {
+            // An instruction that a front end has expanded may have done something before its jump, so it cannot run again.
+            Inst::Br { rn } if self.region.is_expanded => {
                 let (stop, r) = (self.label(), self.read(rn, T0));
                 self.put(load(T1, SP, frame::ATTENTION));
                 self.put(load_word(T1, T1, 0));
@@ -302,7 +301,15 @@ impl Emit<'_> {
                 self.leave_to_interpreter();
             }
             Inst::Cache { op: Cache::Instructions, .. } => self.leave_to_interpreter(),
-            Inst::Cache { op: Cache::Zva, .. } if !self.clears => self.leave_to_interpreter(),
+            Inst::Cache { op: Cache::Zva, .. } if !self.able.clears => self.leave_to_interpreter(),
+            Inst::Cfinv if !self.able.turns_carry => {
+                // The flags as a number, with one bit turned around.
+                self.held[1] = NOTHING;
+                let r = T1 as u32;
+                for word in [0xd53b_4200 | r, 0xd263_0000 | r << 5 | r, 0xd51b_4200 | r] {
+                    self.put(word);
+                }
+            }
             Inst::Mrs { rt, reg: sysreg::TPIDR_EL0 } => {
                 if rt == 31 {
                     return;

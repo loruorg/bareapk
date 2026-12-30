@@ -97,7 +97,7 @@ impl Thread {
         process.threads.lock().insert(link.task.tid(), link.clone());
         Thread {
             cpu,
-            engine: Engine::new(process.abi()),
+            engine: Engine::new(&process.engine),
             process,
             link,
             sigmask: 0,
@@ -140,7 +140,7 @@ impl Thread {
 
     /// The state of the vector units of an x86 guest as `XSAVE` stores it. Changes count when the guest goes on.
     pub(crate) fn extended(&mut self) -> Option<&mut [u8]> {
-        self.engine.extended(&self.cpu)
+        if self.abi() == Abi::X86_64 { Some(self.engine.extended(&self.cpu)) } else { None }
     }
 
     pub fn abi(&self) -> Abi {
@@ -164,6 +164,9 @@ impl Thread {
             }
             if let Err(e) = signal::deliver(self) {
                 return e;
+            }
+            if self.process.engine.takes_search() {
+                self.find_functions();
             }
             let process = &*self.process;
             let runnable = |pc: u64| process.os().memory().any(pc as usize, 1, PROT_EXEC);
@@ -203,6 +206,11 @@ impl Thread {
                 }
                 Stop::Break(_) => {
                     if let Err(e) = signal::trap(self) {
+                        return e;
+                    }
+                }
+                Stop::Arithmetic => {
+                    if let Err(e) = signal::arithmetic(self) {
                         return e;
                     }
                 }
@@ -273,6 +281,16 @@ impl Thread {
         };
         self.process.remember_symbol(library, name, address);
         Ok(address)
+    }
+
+    /// Looks for the functions of the C library that the host runs itself. Those that this library lacks stay as they are.
+    fn find_functions(&mut self) {
+        for (name, f) in crate::functions::NAMES {
+            if let Ok(at) = self.system_symbol("libc.so", name) {
+                let at = if self.abi().is_wide() { at } else { at as u32 as u64 };
+                self.process.engine.host(at, f);
+            }
+        }
     }
 
     /// Lets the C library make a thread whose registers and stack a thread of the host then uses.

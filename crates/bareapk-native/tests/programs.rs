@@ -256,6 +256,8 @@ macro_rules! programs {
 }
 
 programs!(x86_64, Abi::X86_64, How::Usual);
+programs!(x86_64_interpreted, Abi::X86_64, How::Interpreted);
+programs!(x86_64_translated, Abi::X86_64, How::Translated);
 programs!(arm32, Abi::Arm32, How::Usual);
 programs!(arm32_interpreted, Abi::Arm32, How::Interpreted);
 programs!(arm32_translated, Abi::Arm32, How::Translated);

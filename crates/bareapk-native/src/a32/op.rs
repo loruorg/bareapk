@@ -485,7 +485,7 @@ pub fn key(pc: u32, then: u8) -> u64 {
 
 impl Line {
     /// The address of the instruction behind this one.
-    pub fn next(&self) -> u32 {
+    pub fn behind(&self) -> u32 {
         self.pc.wrapping_add(self.len as u32)
     }
 
@@ -494,7 +494,7 @@ impl Line {
     }
 
     pub fn next_key(&self) -> u64 {
-        key(self.next(), self.then.1)
+        key(self.behind(), self.then.1)
     }
 
     /// The value that the instruction finds in `r15`.

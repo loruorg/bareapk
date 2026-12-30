@@ -12,10 +12,10 @@ use super::super::cpu::{
 };
 use super::super::inst::Inst;
 use super::super::interp::{Flow, execute};
-use super::super::region::Region;
+use super::super::region::{Region, Set};
 use super::Consts;
 use super::emit::{BIAS, Kind, Place, Runtime as Addresses};
-use crate::a32::op::Op;
+use crate::front::Rare;
 
 /// Kinds of translations of the same code. The second is for threads whose FPCR asks for the default NaN as the only result.
 pub const KINDS: usize = 2;
@@ -30,8 +30,10 @@ pub struct Recovery {
     pub places: Vec<Place>,
     pub general: [Option<u8>; 32],
     pub vector: [Option<u8>; 32],
-    pub dirty: u32,
-    pub dirty_v: u32,
+    /// The registers of the guest that have one of the host.
+    pub held: Set,
+    /// Instructions that the code gives to the interpreter by their address.
+    pub _helped: Box<[Inst]>,
 }
 
 /// Things at the start of each piece of code memory.
@@ -49,25 +51,29 @@ impl Runtime {
         bytes.extend([0x48, 0xb9]);
         bytes.extend((leave_code as *const () as u64).to_le_bytes());
         bytes.extend([0xff, 0xe1]);
-        let addresses =
-            Addresses { options, leave, helper: helper as *const () as u64, rare: rare as *const () as u64 };
+        let addresses = Addresses {
+            options,
+            leave,
+            helper: helper as *const () as u64,
+            rare: rare as *const () as u64,
+            is_old: options.is_old || !has_avx2(),
+            has_aes: is_x86_feature_detected!("aes") && is_x86_feature_detected!("pclmulqdq"),
+        };
         (Runtime { consts, addresses }, bytes)
     }
 }
 
-/// True when this processor has all instructions that translations use.
+/// True when this processor has all instructions that translations use. Every one since 2010 has these.
 pub fn able() -> bool {
     use std::arch::is_x86_feature_detected as has;
-    has!("avx2")
-        && has!("bmi1")
-        && has!("bmi2")
-        && has!("fma")
-        && has!("f16c")
-        && has!("lzcnt")
-        && has!("sse4.2")
-        && has!("aes")
-        && has!("pclmulqdq")
-        && !is_emulated()
+    has!("ssse3") && has!("sse4.1") && has!("sse4.2") && !is_emulated()
+}
+
+/// AVX2 and what came with it, for shorter forms.
+fn has_avx2() -> bool {
+    use std::arch::is_x86_feature_detected as has;
+    let all = [has!("avx2"), has!("bmi1"), has!("bmi2"), has!("fma"), has!("f16c"), has!("lzcnt")];
+    all.iter().all(|has| *has)
 }
 
 /// The emulation of x86 on Apple's processors does not stop at invalid operations with floating point numbers, and
@@ -178,14 +184,18 @@ extern "C" fn helper(cpu: *mut Cpu, inst: *const Inst) -> u32 {
     unsafe { (execute(&mut *cpu, &*inst) != Flow::Next) as u32 }
 }
 
-/// Runs an operation of a guest with 32 bits for which there is only a function.
-extern "C" fn rare(cpu: *mut Cpu, op: *const Op) -> u32 {
+/// Runs an operation of a front end for which there is only a function. When something stops the processor, the interpreter
+/// runs it again and says what.
+extern "C" fn rare(cpu: *mut Cpu, op: *const Rare) -> u32 {
     // SAFETY: as in `helper`.
     let (cpu, op) = unsafe { (&mut *cpu, &*op) };
     cpu.nzcv = from_host(cpu.host_flags);
-    let done = crate::a32::rare::run(cpu, op);
+    cpu.fpsr |= flags_of(cpu.control[0]);
+    let stopped = op.run(cpu).is_some();
     cpu.host_flags = to_host(cpu.nzcv);
-    !done as u32
+    // The operation may have changed how numbers are rounded.
+    cpu.control[0] = control(cpu.fpcr);
+    stopped as u32
 }
 
 /// The state after a fault of the interpreter that translated code has called.
@@ -200,15 +210,17 @@ pub fn recover(context: &mut Context<'_>, i: &Recovery, region: &Region, at: u32
     let Some(&Place { index, flags, .. }) = place else { return false };
     cpu.pc = region.pcs[index as usize];
     let vectors = context.vectors();
+    // The others are in memory still, and those of the host have nothing.
+    let written = region.flow().written[index as usize] & i.held;
     for r in 0..32 {
         if let Some(h) = i.general[r]
-            && i.dirty >> r & 1 != 0
+            && written.0 >> r & 1 != 0
         {
             let v = context.register(h as usize);
             if r == 31 { cpu.sp = v } else { cpu.x[r] = v }
         }
         if let Some(h) = i.vector[r]
-            && i.dirty_v >> r & 1 != 0
+            && written.1 >> r & 1 != 0
             && !vectors.is_null()
         {
             // SAFETY: the context has 16 registers of 16 bytes.
@@ -223,6 +235,9 @@ pub fn recover(context: &mut Context<'_>, i: &Recovery, region: &Region, at: u32
     cpu.fpsr |= flags_of(context.vector_control()) & !FPSR_IOC;
     true
 }
+
+/// Bytes of the host's stack for calls of the guest. Each takes 16.
+const DEEPEST: usize = 64 << 10;
 
 /// Saves the registers of the host, and jumps into translated code.
 #[cfg(not(windows))]
@@ -239,8 +254,15 @@ unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64) -> u32 {
         "lea rbp, [rdi + {bias}]",
         "stmxcsr [rbp + {control} + 4 - {bias}]",
         "ldmxcsr [rbp + {control} - {bias}]",
+        "mov [rbp + {stack} - {bias}], rsp",
+        "lea rax, [rsp - {deepest}]",
+        "mov [rbp + {stack} + 8 - {bias}], rax",
+        // No return of the guest goes to this address.
+        "mov qword ptr [rsp + 8], -1",
         "jmp rsi",
         bias = const BIAS,
+        stack = const offset_of!(Cpu, stack),
+        deepest = const DEEPEST,
         control = const offset_of!(Cpu, control),
     )
 }
@@ -250,6 +272,7 @@ unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64) -> u32 {
 #[unsafe(naked)]
 unsafe extern "C" fn leave_code() {
     naked_asm!(
+        "mov rsp, [rbp + {stack} - {bias}]",
         "stmxcsr [rbp + {control} - {bias}]",
         "ldmxcsr [rbp + {control} + 4 - {bias}]",
         "add rsp, 24",
@@ -261,6 +284,7 @@ unsafe extern "C" fn leave_code() {
         "pop rbp",
         "ret",
         bias = const BIAS,
+        stack = const offset_of!(Cpu, stack),
         control = const offset_of!(Cpu, control),
     )
 }
@@ -293,8 +317,15 @@ unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64) -> u32 {
         "lea rbp, [rcx + {bias}]",
         "stmxcsr [rbp + {control} + 4 - {bias}]",
         "ldmxcsr [rbp + {control} - {bias}]",
+        "mov [rbp + {stack} - {bias}], rsp",
+        "lea rax, [rsp - {deepest}]",
+        "mov [rbp + {stack} + 8 - {bias}], rax",
+        // No return of the guest goes to this address.
+        "mov qword ptr [rsp + 8], -1",
         "jmp rdx",
         bias = const BIAS,
+        stack = const offset_of!(Cpu, stack),
+        deepest = const DEEPEST,
         control = const offset_of!(Cpu, control),
     )
 }
@@ -304,6 +335,7 @@ unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64) -> u32 {
 #[unsafe(naked)]
 unsafe extern "C" fn leave_code() {
     naked_asm!(
+        "mov rsp, [rbp + {stack} - {bias}]",
         "stmxcsr [rbp + {control} - {bias}]",
         "ldmxcsr [rbp + {control} + 4 - {bias}]",
         "movaps xmm6, [rsp + 32]",
@@ -327,6 +359,7 @@ unsafe extern "C" fn leave_code() {
         "pop rbp",
         "ret",
         bias = const BIAS,
+        stack = const offset_of!(Cpu, stack),
         control = const offset_of!(Cpu, control),
     )
 }
