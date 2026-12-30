@@ -223,7 +223,8 @@ impl Vm {
         let _ = std::fs::rename(newer(&file), &file);
         let roots = self.map_app_image(&file, &key, start);
         let date = roots.and_then(|_| file.metadata().ok()).map_or(0, |file| pages::date(&file));
-        let _ = self.app_image.set(AppImage { roots, date, files: planned, start, key, state: Mutex::default() });
+        let _ =
+            self.app_image.set(AppImage { roots, date, files: planned, start, key, state: Mutex::default() });
         self.read_ahead();
     }
 

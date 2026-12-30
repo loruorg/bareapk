@@ -3,9 +3,9 @@
 use std::sync::{Arc, Mutex};
 
 use crate::hash::Map;
-use crate::natives::icu::{Icu, chars};
 use crate::natives::icu::data::{Data, Package};
 use crate::natives::icu::props::{Props, category as cat};
+use crate::natives::icu::{Icu, chars};
 
 pub(super) const LAST: u32 = 0x10_ffff;
 
@@ -334,7 +334,9 @@ fn java_set(p: &Props, name: &str) -> Option<Set> {
         "UnicodeIdentifierStart" => Box::new(|c| chars::starts_name(p, c)),
         "UnicodeIdentifierPart" => Box::new(|c| chars::is_in_name(p, c)),
         // Names in Java can have currency signs and connecting signs in all places.
-        "JavaIdentifierStart" => Box::new(move |c| p.is_in(c, letters | 1 << cat::CURRENCY | 1 << cat::CONNECTOR)),
+        "JavaIdentifierStart" => {
+            Box::new(move |c| p.is_in(c, letters | 1 << cat::CURRENCY | 1 << cat::CONNECTOR))
+        }
         "JavaIdentifierPart" => Box::new(|c| p.is_in(c, 1 << cat::CURRENCY) || chars::is_in_name(p, c)),
         "ISOControl" => Box::new(|c| c < 0x20 || (0x7f..0xa0).contains(&c)),
         "SpaceChar" => Box::new(|c| p.is_in(c, 0x7000)),

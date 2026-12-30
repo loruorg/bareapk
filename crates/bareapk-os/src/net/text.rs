@@ -63,14 +63,26 @@ mod tests {
     #[test]
     fn addresses_as_a_phone_reads_them() {
         let read = |text: &str| read_ip(text).map(write_ip);
-        let same = ["1.2.3.4", "2001:4860:800d::68", "::1", "::", "::1.2.3.4", "::ffff:1.2.3.4", "1::2:0:0:1"];
+        let same =
+            ["1.2.3.4", "2001:4860:800d::68", "::1", "::", "::1.2.3.4", "::ffff:1.2.3.4", "1::2:0:0:1"];
         for text in same {
             assert_eq!(read(text).as_deref(), Some(text));
         }
         assert_eq!(read("0177.00.00.01").as_deref(), Some("177.0.0.1"));
         assert_eq!(read("::ffff:127.0.00.001").as_deref(), Some("::ffff:127.0.0.1"));
         assert_eq!(read("::9abc:5678").as_deref(), Some("::154.188.86.120"));
-        for text in ["", "1.2.3", "1.2.3.256", "1.2.3.4.5", "1.2..4", "+1.2.3.4", "0x1.2.3.4", "::1%4", ":1", "::1.2.3"] {
+        for text in [
+            "",
+            "1.2.3",
+            "1.2.3.256",
+            "1.2.3.4.5",
+            "1.2..4",
+            "+1.2.3.4",
+            "0x1.2.3.4",
+            "::1%4",
+            ":1",
+            "::1.2.3",
+        ] {
             assert_eq!(read(text), None, "{text}");
         }
     }

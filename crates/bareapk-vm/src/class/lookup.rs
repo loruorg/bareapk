@@ -167,7 +167,8 @@ impl Class {
 
     /// The field that a file means.
     pub(crate) fn find_field_of(&'static self, file: &DexFile, id: &FieldId) -> Option<&'static Field> {
-        let (name, ty) = (file.dex.string(id.name).ok()?.as_bytes(), file.dex.type_name(id.ty).ok()?.as_bytes());
+        let (name, ty) =
+            (file.dex.string(id.name).ok()?.as_bytes(), file.dex.type_name(id.ty).ok()?.as_bytes());
         self.walk_fields(&|class| {
             // The numbers in one file say which names are equal, and which one comes first.
             if class.file().is_some_and(|own| std::ptr::eq(own, file)) {

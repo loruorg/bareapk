@@ -198,14 +198,17 @@ impl Vm {
             let list = files.iter().filter_map(|f| List::open(f)).find(|list| list.platform == platform);
             let list = list.filter(|list| app.is_none_or(|app| list.app == app));
             for area in &areas {
-                let whole = Run { first: pages_of(area).start, count: pages_of(area).len() as u32, is_own: false };
+                let whole =
+                    Run { first: pages_of(area).start, count: pages_of(area).len() as u32, is_own: false };
                 match &list {
                     Some(list) => within(&list.of_range, pages_of(area)).for_each(|run| {
                         // SAFETY: the area is mapped as long as `space` lives.
                         unsafe { bring(space.at(0), run) }
                     }),
                     // The image of an app is small. A start image is so large that a list from this session is better.
-                    None if area.of == Source::AppImage || area.of == Source::StartImage && !present::KNOWS => {
+                    None if area.of == Source::AppImage
+                        || area.of == Source::StartImage && !present::KNOWS =>
+                    {
                         // SAFETY: the same.
                         unsafe { bring(space.at(0), whole) }
                     }
@@ -228,7 +231,9 @@ impl Vm {
     /// Writes down which pages this session has, for the next start of the app. Good for a session that is a moment old. It
     /// does nothing if a list for the same files is there, or on a system that does not tell.
     pub fn keep_pages(&self) -> io::Result<()> {
-        let (Some(platform), Some(image)) = (self.start_image_key(), self.app_image.get()) else { return Ok(()) };
+        let (Some(platform), Some(image)) = (self.start_image_key(), self.app_image.get()) else {
+            return Ok(());
+        };
         let Some(program) = present::program() else { return Ok(()) };
         let list = List {
             platform: *platform,
