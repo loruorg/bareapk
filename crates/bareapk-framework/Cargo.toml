@@ -30,6 +30,7 @@ bytemuck.workspace = true
 bytes.workspace = true
 icu_collator.workspace = true
 icu_locale.workspace = true
+mdns-sd.workspace = true
 parking_lot.workspace = true
 png.workspace = true
 quick-xml.workspace = true

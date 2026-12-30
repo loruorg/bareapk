@@ -96,7 +96,7 @@ pub(super) const TABLE: &[Entry] = &[
     plain("role", "android/app/role/IRoleManager"),
     made("search", "android/app/ISearchManager", super::search::make),
     plain("sensor_privacy", "android/hardware/ISensorPrivacyManager"),
-    plain("servicediscovery", "android/net/nsd/INsdManager"),
+    made("servicediscovery", "android/net/nsd/INsdManager", super::discovery::make),
     plain("shortcut", "android/content/pm/IShortcutService"),
     plain("simphonebook", "com/android/internal/telephony/IIccPhoneBook"),
     plain("slice", "android/app/slice/ISliceManager"),

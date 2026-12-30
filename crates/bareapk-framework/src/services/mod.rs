@@ -13,6 +13,7 @@ pub(crate) mod automation;
 pub(crate) mod bound;
 pub(crate) mod clipboard;
 pub(crate) mod content;
+mod discovery;
 pub(crate) mod display;
 mod fixed;
 mod grants;

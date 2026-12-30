@@ -192,35 +192,8 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("setDiscoveryRequest", no)
             .method("setSelectedRoute", no)
             .method("getSystemRoutes", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ())),
-        "servicediscovery" => {
-            service.method("connect", |_: &(), env: &Env, listener: Ref| discovery(env, listener))
-        }
         _ => service,
     }
-}
-
-/// `INsdServiceConnector` that can start nothing and says so to each request.
-fn discovery(env: &Env, listener: Ref) -> Result<Ref, Thrown> {
-    const CONNECTOR: &str = "android/net/connectivity/android/net/nsd/INsdServiceConnector";
-    /// `NsdManager.FAILURE_INTERNAL_ERROR`.
-    const FAILED: i32 = 0;
-    let listener = env.global(listener);
-    crate::callback::callback(env, CONNECTOR, move |env, call| {
-        let to = listener.get(env);
-        let tell = |name: &str| env.call::<()>(to, name, "(II)V", (call.get::<i32>(env, 0)?, FAILED));
-        match &*call.method().name() {
-            "discoverServices" => tell("onDiscoverServicesFailed")?,
-            "registerService" => tell("onRegisterServiceFailed")?,
-            "resolveService" => tell("onResolveServiceFailed")?,
-            "registerServiceInfoCallback" => tell("onServiceInfoCallbackRegistrationFailed")?,
-            "stopDiscovery" => tell("onStopDiscoveryFailed")?,
-            "stopResolution" => tell("onStopResolutionFailed")?,
-            "unregisterService" => tell("onUnregisterServiceFailed")?,
-            "asBinder" => return Ok(bareapk_vm::Value::Ref(Ref::NULL)),
-            _ => {}
-        }
-        Ok(bareapk_vm::Value::Void)
-    })
 }
 
 /// Names of services that a device without the hardware for them does not have.
