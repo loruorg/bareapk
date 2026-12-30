@@ -41,6 +41,24 @@ unsafe fn write<T: Copy>(at: usize, v: T) {
     unsafe { if STRICT && p.is_aligned() { p.write_volatile(v) } else { p.write_unaligned(v) } }
 }
 
+/// Reads at an address of the guest.
+///
+/// # Safety
+/// As for [`read`].
+#[inline(always)]
+pub(super) unsafe fn read_at<T: Copy>(addr: u64) -> T {
+    // SAFETY: as the caller promises.
+    unsafe { read(plain(addr)) }
+}
+
+/// # Safety
+/// As for [`read`].
+#[inline(always)]
+pub(super) unsafe fn write_at<T: Copy>(addr: u64, v: T) {
+    // SAFETY: as the caller promises.
+    unsafe { write(plain(addr), v) }
+}
+
 #[inline(always)]
 fn load(addr: u64, size: u8) -> u64 {
     let at = plain(addr);

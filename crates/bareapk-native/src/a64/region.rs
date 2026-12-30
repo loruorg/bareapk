@@ -1,31 +1,58 @@
 //! A piece of guest code that is translated at once: blocks that are connected by direct jumps.
+//!
+//! The code of other guests comes here too, as instructions of arm64 that do the same. See `front::region`, which makes such
+//! regions.
 
-use super::decode::decode_at;
+use std::ops::Range;
+
+use super::decode::{decode, decode_at};
 use super::inst::*;
 use super::uses::Uses;
 
 /// Instructions in a region at most.
-const MOST: usize = 384;
-const MOST_BLOCKS: usize = 64;
+pub const MOST: usize = 384;
+pub const MOST_BLOCKS: usize = 64;
+/// Set in the address of a block that is only a part of an instruction, so no other region can go there.
+pub const INNER: u64 = 1 << 63;
 
+#[derive(Default)]
 pub struct Block {
+    /// The address, by which jumps name it.
     pub pc: u64,
     /// Place of its first instruction in the region.
     pub first: usize,
     pub len: usize,
     /// How many loops it lies in, as far as jumps back tell.
     pub depth: u32,
+    /// The target of the jump at its end, when that is known.
+    pub jump: Option<u64>,
+    /// The jump is a call.
+    pub call: bool,
+    /// Where it goes on when it does not jump.
+    pub next: Option<u64>,
+    /// Where the program goes on when the call at its end returns.
+    pub back: Option<u64>,
+    /// The memory from which the code comes.
+    pub bytes: Range<u64>,
 }
 
-impl Block {
-    pub fn end(&self) -> u64 {
-        self.pc + 4 * self.len as u64
-    }
+/// How control comes to a block.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ways {
+    /// From one block before it.
+    One,
+    /// By a jump from before, and from the block directly before it.
+    Two,
+    /// From anywhere.
+    Any,
 }
 
+#[derive(Default)]
 pub struct Region {
-    /// In the order of their addresses.
+    /// In the order of their code.
     pub blocks: Vec<Block>,
+    /// The addresses of the blocks in their order, with the places in `blocks`.
+    places: Vec<(u64, usize)>,
     pub code: Vec<Inst>,
     /// The instructions as the program has them.
     pub raw: Vec<u32>,
@@ -34,13 +61,21 @@ pub struct Region {
     pub uses: Vec<Uses>,
     /// For each instruction: somebody reads the flags that are there after it.
     pub flags_live: Vec<bool>,
+    /// For each block: somebody reads the flags that are there at its start.
+    pub flags_in: Vec<bool>,
     /// For each block: its successors in the region, and whether it can leave the region with flags that matter.
     edges: Vec<([Option<usize>; 2], bool)>,
     pub entry: u64,
+    /// The code comes from a front end. Then one address can belong to more than one instruction.
+    pub is_expanded: bool,
+    /// Registers that have nothing at the start and at the end: general ones and vectors.
+    pub temporary: Set,
+    /// Operations without an instruction of arm64, for [`Inst::Rare`].
+    pub rare: Vec<crate::front::Rare>,
 }
 
 /// Where a block goes: the target of its jump, and the next address if it can go on there.
-pub fn successors(inst: &Inst, pc: u64) -> (Option<u64>, Option<u64>) {
+fn successors(inst: &Inst, pc: u64) -> (Option<u64>, Option<u64>) {
     let to = |offset: i32| Some(pc.wrapping_add(offset as i64 as u64));
     let next = Some(pc + 4);
     match *inst {
@@ -92,7 +127,7 @@ fn flags_dead_at(pc: u64, tagging: [u64; 2], runnable: &impl Fn(u64) -> bool) ->
 }
 
 /// Instructions that only compute with registers and never fault, so their order does not matter to anybody else.
-fn is_quiet(i: &Inst) -> bool {
+pub fn is_quiet(i: &Inst) -> bool {
     match i {
         Inst::Data2 { op, .. } => !matches!(op, Data2::Crc32 { .. }),
         Inst::AddImm { .. }
@@ -151,76 +186,113 @@ impl Region {
                 pc += 4;
             }
         }
-        let mut r = Region {
-            blocks: vec![],
-            code: vec![],
-            raw: vec![],
-            pcs: vec![],
-            uses: vec![],
-            flags_live: vec![],
-            edges: vec![],
-            entry,
-        };
+        let mut r = Region { entry, ..Region::default() };
         for (&pc, &(raw, i)) in &code {
             let fresh = match r.blocks.last() {
                 None => true,
                 Some(b) => {
-                    b.end() != pc || starts.contains(&pc) || r.code.last().is_some_and(Inst::ends_block)
+                    b.bytes.end != pc || starts.contains(&pc) || r.code.last().is_some_and(Inst::ends_block)
                 }
             };
             if fresh {
-                r.blocks.push(Block { pc, first: r.code.len(), len: 0, depth: 0 });
+                r.blocks.push(Block { pc, first: r.code.len(), bytes: pc..pc, ..Block::default() });
             }
             if let Some(b) = r.blocks.last_mut() {
                 b.len += 1;
+                b.bytes.end = pc + 4;
+                (b.jump, b.next) = successors(&i, pc);
+                if let Inst::Bl { offset } = i {
+                    (b.jump, b.call) = (Some(pc.wrapping_add(offset as i64 as u64)), true);
+                }
             }
-            r.code.push(i);
-            r.pcs.push(pc);
-            r.raw.push(raw);
-            r.uses.push(Uses::of(&i));
+            r.push(i, raw, pc);
         }
-        r.find_loops();
-        r.edges = r.blocks.iter().map(|b| r.edges_of(b, tagging, &runnable)).collect();
-        r.find_flags();
+        r.finish(|to| !flags_dead_at(to, tagging, &runnable));
         r
     }
 
-    pub fn block_at(&self, pc: u64) -> Option<usize> {
-        self.blocks.binary_search_by_key(&pc, |b| b.pc).ok()
+    /// A region without code for a front end.
+    pub fn expanded(entry: u64, temporary: (u32, u32)) -> Region {
+        Region { entry, is_expanded: true, temporary: Set(temporary.0, temporary.1), ..Region::default() }
     }
 
-    /// The last instruction of a block and its address.
-    pub fn last(&self, b: &Block) -> (&Inst, u64) {
-        (&self.code[b.first + b.len - 1], b.end() - 4)
+    /// Adds an instruction at the end. The caller counts it in its block.
+    pub fn push(&mut self, i: Inst, raw: u32, pc: u64) {
+        self.uses.push(Uses::of(&i));
+        self.code.push(i);
+        self.raw.push(raw);
+        self.pcs.push(pc);
     }
 
-    fn edges_of(
-        &self,
-        b: &Block,
-        tagging: [u64; 2],
-        runnable: &impl Fn(u64) -> bool,
-    ) -> ([Option<usize>; 2], bool) {
-        let (last, pc) = self.last(b);
-        let (jump, on) = successors(last, pc);
-        let mut leaves = false;
-        let mut look = |to: Option<u64>| {
-            let to = to?;
-            let inside = self.block_at(to);
-            if inside.is_none() {
-                leaves |= !flags_dead_at(to, tagging, runnable);
-            }
-            inside
-        };
-        let to = [look(jump), look(on)];
-        if (jump, on) == (None, None) {
-            leaves = match last {
-                Inst::Bl { offset } => {
-                    !flags_dead_at(pc.wrapping_add(*offset as i64 as u64), tagging, runnable)
+    /// Follows the edges when all blocks are there. `reads_flags` tells for an address outside whether the code there reads the
+    /// flags before it writes them.
+    pub fn finish(&mut self, reads_flags: impl Fn(u64) -> bool) {
+        self.places = self.blocks.iter().enumerate().map(|(k, b)| (b.pc, k)).collect();
+        self.places.sort_unstable();
+        self.find_loops();
+        let edges = self.blocks.iter().map(|b| {
+            let mut leaves = (b.jump, b.next) == (None, None);
+            let mut look = |to: Option<u64>| {
+                let inside = self.block_at(to?);
+                // Nobody knows what a function has done to the flags when it is back.
+                if b.call || inside.is_none() {
+                    leaves |= reads_flags(to?);
                 }
-                _ => true,
+                inside.filter(|_| !b.call)
             };
+            let to = [look(b.jump), look(b.next)];
+            (to, leaves)
+        });
+        self.edges = edges.collect();
+        self.find_flags();
+    }
+
+    pub fn block_at(&self, pc: u64) -> Option<usize> {
+        let at = self.places.binary_search_by_key(&pc, |p| p.0).ok()?;
+        Some(self.places[at].1)
+    }
+
+    /// The blocks that come after block `k`: the one that it jumps to, and the next one.
+    pub fn after(&self, k: usize) -> [Option<usize>; 2] {
+        self.edges[k].0
+    }
+
+    /// True when flags matter behind block `k` outside of the region.
+    pub fn leaves_with_flags(&self, k: usize) -> bool {
+        self.edges[k].1
+    }
+
+    /// For each block: how the code before it can leave the flags in the processor. Then all ways to the block are known when
+    /// its code is made, and at most one of them is a jump.
+    pub fn takes_flags(&self) -> Vec<Ways> {
+        // Jumps to the block, all ways, and whether they come from code that lies before it.
+        let mut ways = vec![(0, 0, true); self.blocks.len()];
+        for k in 0..self.blocks.len() {
+            for (side, to) in self.after(k).into_iter().enumerate() {
+                let Some(to) = to else { continue };
+                let falls = side == 1 && to == k + 1;
+                ways[to].0 += !falls as u32;
+                ways[to].1 += 1;
+                ways[to].2 &= k < to;
+            }
         }
-        (to, leaves)
+        // A call brings its flags in memory.
+        for to in self.blocks.iter().filter(|b| b.call).filter_map(|b| self.block_at(b.jump?)) {
+            ways[to].2 = false;
+        }
+        let entry = self.block_at(self.entry);
+        let kind = |(k, w): (usize, &(u32, u32, bool))| match w {
+            _ if Some(k) == entry => Ways::Any,
+            (_, 1, true) => Ways::One,
+            (1, 2, true) => Ways::Two,
+            _ => Ways::Any,
+        };
+        ways.iter().enumerate().map(kind).collect()
+    }
+
+    /// The block to which block `k` jumps back.
+    pub fn loop_of(&self, k: usize) -> Option<usize> {
+        self.block_at(self.blocks[k].jump?).filter(|to| *to <= k)
     }
 
     /// Moves each instruction that sets the flags behind the instructions that do not care, so that the flags of the host
@@ -237,7 +309,7 @@ impl Region {
                     let o = &self.uses[*k];
                     let own = u.reads | u.writes;
                     is_quiet(&self.code[*k])
-                        && !(o.writes_flags || o.reads_flags)
+                        && !(o.writes_flags || o.reads_flags || o.needs_flags)
                         && (o.writes & own) | (o.reads & u.writes) == 0
                 };
                 let to = (i + 1..end).take_while(apart).count();
@@ -251,18 +323,10 @@ impl Region {
     }
 
     fn find_loops(&mut self) {
-        let mut spans = vec![];
-        for b in &self.blocks {
-            let (last, pc) = self.last(b);
-            if let (Some(to), _) = successors(last, pc)
-                && to <= pc
-                && self.block_at(to).is_some()
-            {
-                spans.push((to, pc));
-            }
-        }
-        for b in &mut self.blocks {
-            b.depth = spans.iter().filter(|(from, to)| (*from..=*to).contains(&b.pc)).count().min(4) as u32;
+        let jumps = (0..self.blocks.len()).filter(|k| !self.blocks[*k].call);
+        let spans: Vec<_> = jumps.filter_map(|k| Some(self.loop_of(k)?..=k)).collect();
+        for (k, b) in self.blocks.iter_mut().enumerate() {
+            b.depth = spans.iter().filter(|s| s.contains(&k)).count().min(4) as u32;
         }
     }
 
@@ -278,7 +342,7 @@ impl Region {
                 for i in (b.first..b.first + b.len).rev() {
                     live[i] = now;
                     let u = &self.uses[i];
-                    now = u.reads_flags || (now && !u.writes_flags);
+                    now = u.reads_flags || u.needs_flags || (now && !u.writes_flags);
                 }
                 changed |= live_in[k] != now;
                 live_in[k] = now;
@@ -287,7 +351,7 @@ impl Region {
                 break;
             }
         }
-        self.flags_live = live;
+        (self.flags_live, self.flags_in) = (live, live_in);
     }
 
     /// How much each register is used: general ones with the stack pointer as 31, and vectors.
@@ -306,10 +370,135 @@ impl Region {
         (general, vector)
     }
 
-    /// All registers that the region writes.
-    pub fn written(&self) -> (u32, u32) {
-        self.uses.iter().fold((0, 0), |(g, v), u| (g | u.writes, v | u.v_writes))
+    /// The blocks to which control can go from block `k` without leaving the region, also by a call.
+    fn inside_after(&self, k: usize) -> impl Iterator<Item = usize> + '_ {
+        let b = &self.blocks[k];
+        [b.jump, b.next].into_iter().flatten().filter_map(|to| self.block_at(to))
     }
+
+    /// Drops what only the translation needs. [`flow`](Self::flow) can make it again.
+    pub fn shrink(&mut self) {
+        (self.code, self.uses, self.flags_live) = (vec![], vec![], vec![]);
+        (self.flags_in, self.edges) = (vec![], vec![]);
+        self.pcs.shrink_to_fit();
+        self.raw.shrink_to_fit();
+        self.blocks.shrink_to_fit();
+        self.places.shrink_to_fit();
+    }
+
+    /// Follows the registers through the region.
+    pub fn flow(&self) -> Flow {
+        let again: Vec<Uses>;
+        let uses = if self.uses.is_empty() {
+            again = self.raw.iter().map(|raw| Uses::of(&from_raw(*raw))).collect();
+            &again
+        } else {
+            &self.uses
+        };
+        let effect = |k: usize| {
+            let b = &self.blocks[k];
+            let mut e = (Set::default(), Set::default());
+            for u in &uses[b.first..b.first + b.len] {
+                // Read before a write in this block.
+                e.0 = e.0 | (Set(u.reads, u.v_reads) & !e.1);
+                e.1 = e.1 | Set(u.writes, u.v_writes);
+            }
+            e
+        };
+        let count = self.blocks.len();
+        let effects: Vec<(Set, Set)> = (0..count).map(effect).collect();
+        // Registers that were written on some way to a block, and on every way.
+        let (mut may, mut must) = (vec![Set::default(); count], vec![ALL; count]);
+        let entry = self.block_at(self.entry).unwrap_or(0);
+        if let Some(m) = must.get_mut(entry) {
+            *m = Set::default();
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for k in 0..count {
+                let (some, every) = (may[k] | effects[k].1, must[k] | effects[k].1);
+                for to in self.inside_after(k) {
+                    let new = (may[to] | some, must[to] & every);
+                    changed |= new != (may[to], must[to]);
+                    (may[to], must[to]) = new;
+                }
+            }
+        }
+        let mut live: Vec<Set> = effects.iter().map(|e| e.0).collect();
+        changed = true;
+        while changed {
+            changed = false;
+            for k in (0..count).rev() {
+                let behind = self.inside_after(k).fold(Set::default(), |all, to| all | live[to]);
+                let new = live[k] | (behind & !effects[k].1);
+                changed |= new != live[k];
+                live[k] = new;
+            }
+        }
+        let mut load = live.get(entry).copied().unwrap_or_default();
+        let mut written = vec![Set::default(); uses.len()];
+        for (k, b) in self.blocks.iter().enumerate() {
+            let (mut some, mut every) = (may[k], must[k]);
+            for i in b.first..b.first + b.len {
+                written[i] = some;
+                let new = Set(uses[i].writes, uses[i].v_writes);
+                // Where a register was written on some ways only, its place in the host has the old value on the others.
+                load = load | (some & !every);
+                (some, every) = (some | new, every | new);
+            }
+            load = load | (some & !every);
+        }
+        Flow { load, at_start: may, written }
+    }
+}
+
+/// Numbers that no instruction has stand for the rare operations of a front end.
+pub fn raw_of_rare(number: u16) -> u32 {
+    1 + number as u32
+}
+
+fn from_raw(raw: u32) -> Inst {
+    match raw {
+        1..=0x1_0000 => Inst::Rare((raw - 1) as u16),
+        _ => decode(raw),
+    }
+}
+
+/// General and vector registers.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Set(pub u32, pub u32);
+
+pub const ALL: Set = Set(u32::MAX, u32::MAX);
+
+impl std::ops::BitOr for Set {
+    type Output = Set;
+    fn bitor(self, o: Set) -> Set {
+        Set(self.0 | o.0, self.1 | o.1)
+    }
+}
+
+impl std::ops::BitAnd for Set {
+    type Output = Set;
+    fn bitand(self, o: Set) -> Set {
+        Set(self.0 & o.0, self.1 & o.1)
+    }
+}
+
+impl std::ops::Not for Set {
+    type Output = Set;
+    fn not(self) -> Set {
+        Set(!self.0, !self.1)
+    }
+}
+
+/// What the registers of the host must have when the guest's live there inside of a region.
+pub struct Flow {
+    /// Registers whose values the code needs from before.
+    pub load: Set,
+    /// Registers that can have another value than before at the start of each block, and before each instruction.
+    pub at_start: Vec<Set>,
+    pub written: Vec<Set>,
 }
 
 /// The `count` registers with the most use, best first.

@@ -14,8 +14,9 @@ pub const HEAP_START: u32 = 0x1000_0000;
 pub const HEAP_LIMIT: u32 = 0x3c00_0000;
 /// The tables of loaders and DEX files, which are different in each session.
 pub const SESSION_START: u32 = 0x3d00_0000;
-/// Machine code that was made ahead of time starts here.
+/// Machine code that was made ahead of time starts here: first that of the platform, then that of the app.
 pub const CODE_START: u32 = 0xe000_0000;
+pub const CODE_APP: u32 = 0xe200_0000;
 /// Machine code that this process makes starts here.
 pub const CODE_RUN: u32 = 0xe400_0000;
 /// All code lies within 128 MB, which is as far as a call of each processor reaches.
@@ -24,6 +25,7 @@ pub const CODE_END: u32 = 0xe800_0000;
 pub const LEAVE: u32 = CODE_RUN;
 /// Words that machine code writes: first those of code that was made ahead of time, then those of code of this process.
 pub const CELLS_START: u32 = 0xf000_0000;
+pub const CELLS_APP: u32 = 0xf040_0000;
 pub const CELLS_RUN: u32 = 0xf080_0000;
 pub const CELLS_END: u32 = 0xf100_0000;
 /// All of what 32 bits can name is reserved, so a damaged reference faults and never reaches other memory. The range starts
@@ -48,11 +50,7 @@ unsafe impl Sync for Space {}
 impl Space {
     /// `shared` lets guest code with addresses of 32 bits have the part of the range that the runtime does not use.
     pub fn new(shared: bool) -> io::Result<Space> {
-        let base = reserve()?;
-        // SAFETY: the range has the size and the place that the window needs, and `drop` ends the use.
-        if shared && let Err(e) = unsafe { bareapk_os::window::adopt(base.addr()) } {
-            return Err(io::Error::other(format!("a second runtime for 32-bit code in one program: {e}")));
-        }
+        let base = if shared { shared_range()? } else { reserve()? };
         let name = |start: u32, end: u32, name| {
             bareapk_mem::name_range(base.wrapping_add(start as usize), (end - start) as usize, name);
         };
@@ -132,6 +130,19 @@ impl Space {
     }
 }
 
+/// The window of a guest with addresses of 32 bits, whose ends are for the runtime.
+fn shared_range() -> io::Result<*mut u8> {
+    let base = bareapk_os::window::take_ends();
+    let base = base.map_err(|e| io::Error::other(format!("a second runtime with 32-bit code: {e}")))?;
+    let base = std::ptr::with_exposed_provenance_mut::<u8>(base as usize);
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: the part belongs to the runtime, and nobody uses it yet.
+    if !unsafe { sys::replace_with_code(base.add(CODE_RUN as usize), (CODE_END - CODE_RUN) as usize) } {
+        return Err(io::Error::other("another thread took the addresses for code"));
+    }
+    Ok(base)
+}
+
 /// The whole range, with a part that can hold code of this process.
 fn reserve() -> io::Result<*mut u8> {
     #[cfg(target_vendor = "apple")]
@@ -161,7 +172,8 @@ fn reserve() -> io::Result<*mut u8> {
 impl Drop for Space {
     fn drop(&mut self) {
         if self.shared {
-            bareapk_os::window::leave(self.base.addr());
+            // SAFETY: as below.
+            return unsafe { bareapk_os::window::give_ends() };
         }
         bareapk_mem::forget_range(self.base, RESERVED);
         // SAFETY: the runtime that owns the space is gone, and with it all references.

@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+use bareapk_native::Argument;
 use bareapk_os::abi::{
     EFD_CLOEXEC, EFD_NONBLOCK, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD,
 };
@@ -32,7 +33,7 @@ type Post = Box<dyn FnOnce(&Env) -> Result<(), Thrown> + Send>;
 /// A function of a library of the app, with its arguments.
 pub(crate) struct GuestCall {
     pub function: u64,
-    pub arguments: Vec<u64>,
+    pub arguments: Vec<Argument>,
     /// Runs when the function has returned.
     pub after: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -260,7 +261,7 @@ impl Looper {
                 Watch::Guest(w) if w.function == 0 => self.answers.lock().push_back((fd, seen, w)),
                 Watch::Guest(w) => {
                     called = true;
-                    let arguments = vec![fd as u64, seen as u64, w.data];
+                    let arguments = vec![(fd as u64).into(), (seen as u64).into(), w.data.into()];
                     // Zero means that it wants no more calls, unless it has made a new watch itself.
                     if call(GuestCall { function: w.function, arguments, after: None })? as i32 == 0
                         && self.is_watched_by(fd, w)

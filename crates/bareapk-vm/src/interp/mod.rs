@@ -170,6 +170,8 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                         sys::clear_dead_stack();
                                     }
                                     if env.uses_fuel() {
+                                        // The look for code can stop for a collection.
+                                        save!();
                                         let to = pc.offset(offset);
                                         let at = to.offset_from((*frame).method().insns.load(Relaxed)) as u32;
                                         if let Some(code) = env.note_loop((*frame).method(), at) {
