@@ -288,8 +288,9 @@ pub fn register_natives(c: &mut Call<'_>) -> Answer {
     Ok(0)
 }
 
-pub fn unregister_natives(_: &mut Call<'_>) -> Answer {
+pub fn unregister_natives(c: &mut Call<'_>) -> Answer {
     // The methods keep their code. A library that replaces it registers again.
+    c.t().process().note_missing("JNI: UnregisterNatives");
     Ok(0)
 }
 
