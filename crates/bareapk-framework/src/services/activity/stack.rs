@@ -52,28 +52,6 @@ enum State {
     Destroying,
 }
 
-/// If what lies below an activity can be seen, by its theme. The first activity comes before the app, and has nothing below.
-fn is_translucent(env: &Env, info: Ref) -> Result<bool, Thrown> {
-    let types = "()Landroid/app/Application;";
-    let app: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
-    if app.is_null() {
-        return Ok(false);
-    }
-    let resources: Ref = env.call(app, "getResources", "()Landroid/content/res/Resources;", ())?;
-    let types = "()Landroid/content/res/Resources$Theme;";
-    let theme: Ref = env.call(resources, "newTheme", types, ())?;
-    let id: i32 = env.call(info, "getThemeResource", "()I", ())?;
-    env.call::<()>(theme, "applyStyle", "(IZ)V", (id, true))?;
-    let window: Ref = env.static_field("com/android/internal/R$styleable", "Window")?;
-    let types = "([I)Landroid/content/res/TypedArray;";
-    let values: Ref = env.call(theme, "obtainStyledAttributes", types, (window,))?;
-    let class = "android/content/pm/ActivityInfo";
-    let types = "(Landroid/content/res/TypedArray;)Z";
-    let out = env.call_static(class, "isTranslucentOrFloating", types, (values,))?;
-    env.call::<()>(values, "recycle", "()V", ())?;
-    Ok(out)
-}
-
 /// If an activity is a home screen.
 fn is_home(activity: &Component) -> bool {
     activity.filters.iter().any(|f| f.has_category(HOME))
