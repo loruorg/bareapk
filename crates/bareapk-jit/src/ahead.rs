@@ -16,6 +16,9 @@ use crate::plan::Feedback;
 
 /// Cranelift walks through large methods by recursion.
 const STACK: usize = 16 << 20;
+/// Calls and rounds of loops until code of the platform asks for better code in a session. All sessions run the same hot
+/// methods, and better code for one of them takes about as long to make as so many calls.
+const ROUNDS: u32 = 50_000;
 
 /// What was made.
 #[derive(Debug)]
@@ -76,7 +79,8 @@ pub(crate) fn make_with(
     let start = Instant::now();
     let failed = |e: &dyn std::fmt::Display| Refused::Failed(e.to_string());
     let cells = Cells::Ahead(part, AtomicU32::new(0), methods.iter().map(|m| m.number()).collect());
-    let shared = Shared::new(env.vm(), cells, crate::Options::default().rounds)?.with_seen(seen);
+    let rounds = if part == Part::Platform { ROUNDS } else { crate::Options::default().rounds };
+    let shared = Shared::new(env.vm(), cells, rounds)?.with_seen(seen);
     let seen = shared.all_seen();
     // In an order that is the same in each run.
     let noted = |m: &Method| {

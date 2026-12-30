@@ -108,7 +108,7 @@ impl Default for Options {
             per_unit: 1.0,
             young: 1 << 16,
             patience: 10.0,
-            rounds: 1000,
+            rounds: 4000,
             seed: 0,
             wait: false,
             report: None,
