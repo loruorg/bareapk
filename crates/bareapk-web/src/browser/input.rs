@@ -104,14 +104,15 @@ impl Inputs {
         self.hurried = None;
     }
 
-    /// The next order for the page, if it can take one, and its number if the others have to wait for it.
-    fn next(&mut self, calls: &Calls, now: Instant) -> Option<(Order, Option<u64>)> {
+    /// The next order for the page, if it can take one, and its number if the others have to wait for it. A page that has
+    /// objects of the embedder can call them at any time.
+    fn next(&mut self, calls: &Calls, can_call: bool, now: Instant) -> Option<(Order, Option<u64>)> {
         if !calls.is_free() || self.under_way.is_some() {
             return None;
         }
         let is_input = !matches!(self.waiting.front()?, Order::Script(_));
         let has_heard = self.hurried.is_some_and(|at| now < at + HURRY / 2);
-        let order = if is_input && !has_heard && !calls.callers.is_empty() {
+        let order = if is_input && !has_heard && can_call {
             self.hurried = Some(now);
             Order::Hurry
         } else {
@@ -156,8 +157,8 @@ impl Core {
         loop {
             let next = {
                 let mut state = self.state.lock();
-                let State { inputs, calls, .. } = &mut *state;
-                inputs.next(calls, Instant::now())
+                let State { inputs, calls, objects, .. } = &mut *state;
+                inputs.next(calls, !objects.is_empty(), Instant::now())
             };
             let Some((order, number)) = next else { return };
             if number.is_some() {
@@ -218,7 +219,9 @@ impl Core {
     fn hurry(&self, place: &Place, number: Option<u64>) {
         let (key, callers) = {
             let state = self.state.lock();
-            (state.key.clone(), state.calls.callers.clone())
+            let mut callers = state.calls.callers.clone();
+            callers.extend(state.main);
+            (state.key.clone(), callers)
         };
         let left = Arc::new(AtomicUsize::new(callers.len()));
         for context in callers {
@@ -371,7 +374,7 @@ mod tests {
 
     /// Everything that goes out now, in short.
     fn sent(inputs: &mut Inputs, calls: &Calls) -> Vec<String> {
-        std::iter::from_fn(|| inputs.next(calls, Instant::now()))
+        std::iter::from_fn(|| inputs.next(calls, !calls.callers.is_empty(), Instant::now()))
             .map(|(order, _)| match order {
                 Order::Give { params, .. } => {
                     let word = params["type"].as_str().or(params["text"].as_str()).unwrap_or_default();

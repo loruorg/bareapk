@@ -275,6 +275,7 @@ impl Core {
                 state.channels.answers.clear();
                 // Scripts that waited are gone with their page.
                 state.calls = Calls::default();
+                state.inputs.forget_hurry();
                 drop(state);
                 self.go_on();
             }

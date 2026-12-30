@@ -89,7 +89,8 @@ impl Core {
     fn begin(&self, id: String, call: ObjectCall, context: i64, is_request: bool) {
         let call = {
             let mut state = self.state.lock();
-            if state.calls.callers.insert(context) {
+            // The document in the main frame hears of it before its first call.
+            if state.calls.callers.insert(context) && state.main != Some(context) {
                 state.inputs.forget_hurry();
             }
             let way = if is_request { Way::Request(None) } else { Way::Statement(None) };
