@@ -107,6 +107,17 @@ struct Installed {
     is_old: bool,
 }
 
+const PAGE_BITS: u32 = 12;
+
+/// The pages with the code of a region, each once.
+fn pages_of(region: &Region) -> Vec<u64> {
+    let of = |b: &super::region::Block| b.bytes.start >> PAGE_BITS..=(b.bytes.end - 1) >> PAGE_BITS;
+    let mut all: Vec<u64> = region.blocks.iter().filter(|b| !b.bytes.is_empty()).flat_map(of).collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
 struct Arena {
     base: *mut u8,
     used: usize,
@@ -118,6 +129,8 @@ struct State {
     arenas: Vec<Arena>,
     /// By the address of their code.
     regions: BTreeMap<u64, Installed>,
+    /// The same addresses by the pages with the code of the guest that the regions come from.
+    pages: Addresses<Vec<u64>>,
     /// Jumps that lead to a guest address, connected or not.
     links: Addresses<Vec<u64>>,
 }
@@ -305,6 +318,9 @@ impl Code {
         }
         let entry = entries.get(&pc).copied();
         region.shrink();
+        for page in pages_of(&region) {
+            state.pages.entry(page).or_default().push(start);
+        }
         state.regions.insert(
             start,
             Installed { region, range, entries: t.entries, recovery: t.recovery, is_old: false },
@@ -319,16 +335,31 @@ impl Code {
             !i.is_old
                 && i.region.blocks.iter().any(|b| b.bytes.start < range.end && range.start < b.bytes.end)
         };
-        let gone: Vec<u64> = state.regions.iter().filter(|(_, i)| hit(i)).map(|(k, _)| *k).collect();
+        let pages = range.start >> PAGE_BITS..=range.end.saturating_sub(1) >> PAGE_BITS;
+        let candidates: Vec<u64> = if pages.end() - pages.start() < state.pages.len() as u64 {
+            pages.filter_map(|p| state.pages.get(&p)).flatten().copied().collect()
+        } else {
+            let all = state.pages.iter().filter(|(p, _)| pages.contains(p));
+            all.flat_map(|(_, starts)| starts).copied().collect()
+        };
+        let mut gone: Vec<u64> =
+            candidates.into_iter().filter(|start| state.regions.get(start).is_some_and(hit)).collect();
+        // A region can lie in more than one page.
+        gone.sort_unstable();
+        gone.dedup();
         if gone.is_empty() {
             return false;
         }
+        let mut old = vec![];
         let mut entries = self.entries.write();
         for start in gone {
             // Its code stays where it is, because a thread may still run it, or come back to it from a call. No other way leads
             // into it any more. Its own jumps still change with their targets, so that such a thread finds the new code.
             let Some(i) = state.regions.get_mut(&start) else { continue };
             i.is_old = true;
+            for page in pages_of(&i.region) {
+                old.push((page, start));
+            }
             let all = i.entries.clone();
             for (pc, at) in all {
                 if entries.get(&pc) == Some(&(start + at as u64)) {
@@ -337,6 +368,11 @@ impl Code {
                         host::disconnect(*site);
                     }
                 }
+            }
+        }
+        for (page, start) in old {
+            if let Some(starts) = state.pages.get_mut(&page) {
+                starts.retain(|s| *s != start);
             }
         }
         self.generation.fetch_add(1, Ordering::AcqRel);
