@@ -71,7 +71,8 @@ fn test(folder: &Path, jobs: usize, only: &str) -> Result<()> {
         let path = [&out.join("programs.dex"), module, &helper].map(|p| p.to_string_lossy().into_owned());
         let start = |arguments: &[&str]| {
             let mut command = Command::new(&program);
-            command.arg("--image").arg(&image).arg("-Djava.io.tmpdir=/tmp");
+            // Some tests connect to public servers, and a suite that runs often must not.
+            command.arg("--offline").arg("--image").arg(&image).arg("-Djava.io.tmpdir=/tmp");
             command.arg(path.join(if cfg!(windows) { ";" } else { ":" })).arg("CoreTests").args(arguments);
             command
         };
