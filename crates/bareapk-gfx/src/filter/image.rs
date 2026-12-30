@@ -287,7 +287,8 @@ impl ImageFilter {
         };
         let shader = program(effect, child, input, src, cx)?;
         let in_range = src.bitmap.info().format != PixelFormat::RgbaF16;
-        Some((if in_range { Shader::Pixels(Arc::new(shader)) } else { shader }, cx.wanted))
+        let width = cx.wanted.width().max(0) as usize;
+        Some((if in_range { Shader::Pixels(Arc::new(shader), width) } else { shader }, cx.wanted))
     }
 }
 

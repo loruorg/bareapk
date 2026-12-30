@@ -10,6 +10,7 @@ pub(crate) mod lanes;
 pub(crate) mod math;
 pub(crate) mod mesh;
 pub(crate) mod pool;
+pub mod rows;
 pub(crate) mod scene;
 pub(crate) mod shape;
 pub(crate) mod simd;
