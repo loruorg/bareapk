@@ -1,0 +1,5 @@
+/* Each part has its place, so that a finger finds it whatever the fonts are. */
+* { margin: 0; box-sizing: border-box }
+h1, a, input, button, img { display: block; height: 60px; width: 100%; font-size: 20px; line-height: 60px }
+h1 { color: rgb(0, 100, 0) }
+img { width: 40px; height: 40px }

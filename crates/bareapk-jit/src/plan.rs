@@ -108,9 +108,13 @@ impl<'a> Planner<'a> {
         let facts = Facts::new(source.dex(), &flow, code.registers, result, known, object)?;
         self.chain.push(source.method.number());
         let mut calls = HashMap::new();
-        for (n, step) in flow.insns.iter().enumerate() {
-            if is_call(step.insn.code) && step.insn.code < 0xfa {
-                calls.insert(n, self.call(&source, &step.insn, facts.makes_string.contains_key(&n))?);
+        for block in &flow.blocks {
+            for n in block.insns.clone() {
+                let i = &flow.insns[n].insn;
+                if is_call(i.code) && i.code < 0xfa {
+                    let makes_string = facts.makes_string.contains_key(&n);
+                    calls.insert(n, self.call(&source, i, makes_string, block.is_cold)?);
+                }
             }
         }
         self.chain.pop();
@@ -128,7 +132,7 @@ impl<'a> Planner<'a> {
         Ok(Body { source, flow, facts, args, calls, is_quiet: is_quiet && loop_at.is_none() })
     }
 
-    fn call(&mut self, source: &Source, i: &Insn, makes_string: bool) -> Result<Call, Refused> {
+    fn call(&mut self, source: &Source, i: &Insn, makes_string: bool, is_cold: bool) -> Result<Call, Refused> {
         let how = match i.code {
             0x6e | 0x74 => call::VIRTUAL,
             0x6f | 0x75 => call::SUPER,
@@ -144,13 +148,13 @@ impl<'a> Planner<'a> {
         } else {
             match target.filter(|m| Shape::of(m) == shape) {
                 None => Target::Unknown,
-                Some(m) => self.target(m, how)?,
+                Some(m) => self.target(m, how, is_cold)?,
             }
         };
         Ok(Call { how, shape, args: s.args, result: s.result, target })
     }
 
-    fn target(&mut self, method: &'static Method, how: u32) -> Result<Target, Refused> {
+    fn target(&mut self, method: &'static Method, how: u32, is_cold: bool) -> Result<Target, Refused> {
         let exact = matches!(how, call::SUPER | call::DIRECT | call::STATIC) || is_exact(method);
         if exact && let Some(op) = Op::of(method) {
             return Ok(Target::Op(method, op));
@@ -162,7 +166,7 @@ impl<'a> Planner<'a> {
         // An object of another class has another method in the table, so one look tells. Interfaces have no such place.
         let certain = exact || !method.is_of_interface() && method.is_only();
         let again = self.chain.iter().filter(|m| **m == method.number()).count();
-        if !certain || self.chain.len() > DEEPEST || again > AGAIN {
+        if is_cold || !certain || self.chain.len() > DEEPEST || again > AGAIN {
             return Ok(plain);
         }
         let Some(source) = Source::new(method) else { return Ok(plain) };
