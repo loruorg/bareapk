@@ -52,10 +52,12 @@ directories = "6"
 dsa = { version = "0.7", default-features = false, features = ["pkcs8"] }
 ecdsa = { version = "0.17", features = ["algorithm", "der"] }
 elliptic-curve = "0.14"
+gamut-av1 = "0.6"
 getrandom = "0.4"
 gif = "0.14"
 harfrust = "0.16"
 hayro-interpret = "0.10"
+icu_collator = "2.2"
 icu_locale = "2.2"
 icu_normalizer = "2.2"
 icu_properties = "2.4"
@@ -82,6 +84,7 @@ quick-xml = "0.43"
 rand_core = "0.10"
 read-fonts = "0.47"
 rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15", "std"] }
+rust_h265 = "0.5"
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = "0.1.0-pre.0"
 schemars = "1"

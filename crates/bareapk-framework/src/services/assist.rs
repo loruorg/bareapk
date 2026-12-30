@@ -22,6 +22,22 @@ pub(super) fn accessibility(env: &Env, context: &Context) -> Result<Ref, Thrown>
         .build(env)
 }
 
+/// No service fills in forms. The answers go to an `IResultReceiver`, for which the app waits.
+pub(super) fn autofill(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    /// `AutofillManager.STATE_*` and `RECEIVER_FLAG_*` that say no.
+    fn no(env: &Env, receiver: Ref) -> Result<(), Thrown> {
+        env.call(receiver, "send", "(ILandroid/os/Bundle;)V", (0, Ref::NULL))
+    }
+    context
+        .service(())
+        .method("setHasCallback", |_: &(), _: &Env| {})
+        .method("addClient", |_: &(), env: &Env, _client: Ref, _name: Ref, _user: i32, to: Ref| no(env, to))
+        .method("removeClient", |_: &(), _: &Env| {})
+        .method("isServiceSupported", |_: &(), env: &Env, _user: i32, to: Ref| no(env, to))
+        .method("isServiceEnabled", |_: &(), env: &Env, _user: i32, _package: Ref, to: Ref| no(env, to))
+        .build(env)
+}
+
 /// Text comes from the keyboard of the host, so there is no input method. Each focus change gets this answer.
 pub(super) fn input_method(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let none = |_: &(), env: &Env| {
@@ -38,6 +54,8 @@ pub(super) fn input_method(env: &Env, context: &Context) -> Result<Ref, Thrown> 
         .method("getEnabledInputMethodList", list)
         .method("getEnabledInputMethodSubtypeList", list)
         .method("getInputMethodWindowVisibleHeight", |_: &(), _: &Env| 0)
+        // Nobody reads statistics about the keyboard. The app knows that this can be null.
+        .method("getImeTrackerService", |_: &(), _: &Env| Ref::NULL)
         .method("isImeTraceEnabled", |_: &(), _: &Env| false)
         .method("reportPerceptibleAsync", |_: &(), _: &Env| {})
         .build(env)

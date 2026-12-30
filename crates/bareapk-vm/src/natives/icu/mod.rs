@@ -7,6 +7,7 @@ pub(crate) mod convert;
 pub(crate) mod data;
 mod iso;
 mod locale;
+mod names;
 pub(crate) mod props;
 mod zones;
 

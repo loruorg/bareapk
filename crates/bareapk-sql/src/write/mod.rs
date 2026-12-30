@@ -138,6 +138,25 @@ impl Action {
         returning.as_ref().map_or(&[], |r| &r.columns)
     }
 
+    /// The database that it changes.
+    pub fn target(&self) -> Option<usize> {
+        match self {
+            Action::Query(_) => None,
+            Action::Insert(insert) => Some(insert.db),
+            Action::Update(update) => Some(update.db),
+            Action::Delete(delete) => Some(delete.db),
+        }
+    }
+
+    /// `OR REPLACE` and the like.
+    pub fn on_conflict(&self) -> Option<OnConflict> {
+        match self {
+            Action::Insert(insert) => insert.action,
+            Action::Update(update) => update.action,
+            Action::Query(_) | Action::Delete(_) => None,
+        }
+    }
+
     pub fn is_read_only(&self) -> bool {
         matches!(self, Action::Query(_))
     }

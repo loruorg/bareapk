@@ -42,6 +42,15 @@ pub(crate) fn real_text(r: f64) -> String {
     general(r, 15, true)
 }
 
+/// A number as C writes it with `%g`: 6 digits, and no zeros at the end.
+pub fn short_text(r: f64) -> String {
+    match r {
+        _ if r.is_nan() => "nan".to_owned(),
+        _ if r.is_infinite() => if r > 0.0 { "inf" } else { "-inf" }.to_owned(),
+        _ => general(r, 6, false),
+    }
+}
+
 /// `%.{digits}g`. With `point` there is always a digit after a point.
 pub(crate) fn general(r: f64, digits: usize, point: bool) -> String {
     if r.is_infinite() {

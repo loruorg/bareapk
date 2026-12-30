@@ -3,7 +3,7 @@
 use super::Connection;
 use crate::error::{Error, Result};
 use crate::exec::Core;
-use crate::exec::core::Violations;
+use crate::exec::core::{Locking, Violations};
 use crate::parse::ast::Begin;
 use crate::schema::same;
 use crate::store::pager::Access;
@@ -22,6 +22,10 @@ pub(super) struct Mark {
 impl Core {
     /// Starts to change a database, for the current statement.
     pub fn begin_write(&mut self, db: usize) -> Result<()> {
+        if let Locking::Ask(wanted) = &mut self.locking {
+            *wanted = Some(db);
+            return Err(Error::new(crate::error::code::BUSY, "a lock is needed"));
+        }
         let pager = &mut self.dbs[db].pager;
         pager.begin_write()?;
         if let Some(mark @ None) = self.marks.get_mut(db) {
@@ -40,6 +44,33 @@ impl Core {
 }
 
 impl Connection {
+    /// Runs something that may change a database. The lock is taken before the look at the schema that counts, because
+    /// another writer could come between. What changes nothing, such as `CREATE TABLE IF NOT EXISTS` for a table that
+    /// exists, takes no lock, so it does not wait for a writer.
+    pub(super) fn writing_first(&mut self, inner: impl Fn(&mut Core) -> Result<()>) -> Result<()> {
+        if self.core.dbs[0].pager.access() == Access::None {
+            self.core.locking = Locking::Ask(None);
+            let looked = self.begin_reading().and_then(|()| inner(&mut self.core));
+            let Locking::Ask(Some(db)) = std::mem::take(&mut self.core.locking) else {
+                if looked.is_err() {
+                    self.leave();
+                }
+                return looked;
+            };
+            self.core.dbs.iter_mut().filter(|d| d.pager.access() == Access::Read).for_each(|d| d.pager.end());
+            self.core.dbs[db].pager.begin_write()?;
+        }
+        if let Err(e) = self.begin_reading() {
+            if self.auto_commit {
+                self.rollback()
+            } else {
+                self.leave()
+            }
+            return Err(e);
+        }
+        self.writing(|c| inner(&mut c.core))
+    }
+
     pub(super) fn begin(&mut self, kind: Begin) -> Result<()> {
         if !self.auto_commit {
             return Err(Error::sql("cannot start a transaction within a transaction"));

@@ -1,5 +1,6 @@
 //! `android.media`: sound and moving pictures.
 
+mod codecs;
 mod policy;
 mod record;
 mod system;
@@ -17,6 +18,7 @@ use crate::natives::os::looper;
 use crate::raw::nothing;
 
 pub(super) fn register(reg: &mut Registry) {
+    codecs::register(reg);
     policy::register(reg);
     record::register(reg);
     system::register(reg);

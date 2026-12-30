@@ -27,5 +27,8 @@ public class Unicode {
         StringTokenizer st = new StringTokenizer("a b;c", " ;", true); int n = 0; while (st.hasMoreTokens()) { n = n * 10 + st.nextToken().length(); } System.out.println(n);
         Scanner sc = new Scanner("12 0x1f 3.5 word true\nrest of line\n99999999999 1,234").useLocale(Locale.US);
         System.out.println(sc.nextInt() + " " + sc.next() + " " + sc.nextDouble() + " " + sc.next("w\\w+") + " " + sc.nextBoolean() + sc.nextLine() + "|" + sc.nextLine() + "|" + sc.hasNextInt() + sc.nextLong() + " " + sc.nextInt() + sc.hasNext()); try { sc.next(); } catch (NoSuchElementException e) { System.out.println("done"); } System.out.println(new Scanner("a1b22c").useDelimiter("\\d+").tokens().collect(Collectors.toList()) + " " + new Scanner("k=5").findInLine("(\\w)=(\\d)"));
+        // Ideographs, syllables and controls have names by rules, which differ between the two platforms.
+        long names = 0; int named = 0; for (int c = 0x20; c < 0x2fa20; c++) { int t = Character.getType(c); Character.UnicodeBlock block = Character.UnicodeBlock.of(c); if (t == Character.UNASSIGNED || t == Character.CONTROL || t == Character.PRIVATE_USE || t == Character.SURROGATE || Character.isIdeographic(c) || block == Character.UnicodeBlock.HANGUL_SYLLABLES) continue; names = names * 31 + Character.getName(c).hashCode(); named++; }
+        System.out.println(named + " " + names + " " + Character.getName('A') + ", " + Character.getName(0x1f600));
     }
 }

@@ -55,6 +55,9 @@ pub(super) fn register(reg: &mut Registry) {
     .method("getDirectionalityImpl", "(I)B", |env: &Env, c: i32| {
         Ok::<_, Thrown>(icu(env)?.props.direction(c as u32) as i8)
     })
+    .method("getNameImpl", "(I)Ljava/lang/String;", |env: &Env, c: i32| {
+        Ok::<_, Thrown>(super::names::name(&icu(env)?.package, c as u32))
+    })
     .method("digitImpl", "(II)I", |env: &Env, c: i32, radix: i32| {
         let v = digit(&icu(env)?.props, c as u32).filter(|v| (*v as i32) < radix);
         Ok::<_, Thrown>(v.map_or(-1, |v| v as i32))

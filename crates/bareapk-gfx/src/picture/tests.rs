@@ -63,7 +63,7 @@ fn deep_colours_and_other_spaces() {
     b.erase(Color::new(0.2, 0.7, 0.3, 1.0));
     let bytes = written(&b, EncodeFormat::Png);
     let i = inspect(&bytes).unwrap();
-    assert!(i.deep && i.space == ColorSpace::DISPLAY_P3);
+    assert!(i.depth == Depth::Sixteen && i.space == ColorSpace::DISPLAY_P3);
     let o = DecodeOptions { format: Some(PixelFormat::RgbaF16), ..DecodeOptions::default() };
     let back = decode_with(&bytes, &o).unwrap();
     let (c, d) = (b.pixel(3, 3).unwrap(), back.pixel(3, 3).unwrap());
@@ -242,7 +242,7 @@ fn broken_files_give_errors() {
 }
 
 #[test]
-fn heif_needs_a_decoder() {
+fn a_container_without_a_frame_is_an_error() {
     let mut f = Vec::new();
     let boxed = |name: &[u8; 4], body: &[u8]| {
         let mut b = (body.len() as u32 + 8).to_be_bytes().to_vec();
@@ -258,7 +258,7 @@ fn heif_needs_a_decoder() {
     f.extend(boxed(b"meta", &[vec![0; 4], pitm, iprp].concat()));
     let i = inspect(&f).unwrap();
     assert_eq!((i.format, i.width, i.height), (FileFormat::Heif, 512, 256));
-    assert!(matches!(decode_with(&f, &DecodeOptions::default()), Err(PictureError::Unsupported(..))));
+    assert!(matches!(decode_with(&f, &DecodeOptions::default()), Err(PictureError::Broken(..))));
 }
 
 #[test]
@@ -323,4 +323,34 @@ fn an_overlay_is_drawn_on_each_frame() {
         [at(1, 1), at(2, 2), at(5, 5), at(6, 6)],
         [0xffff_0000, 0xffff_ffff, 0xffff_ffff, 0xffff_0000]
     );
+}
+
+#[test]
+fn frames_of_videos_are_pictures() {
+    // Red, green, blue and white, 64 x 32 pixels each.
+    let files: [(&[u8], FileFormat); 2] = [
+        (include_bytes!("files/four.heic"), FileFormat::Heif),
+        (include_bytes!("files/four.avif"), FileFormat::Avif),
+    ];
+    for (file, format) in files {
+        let i = inspect(file).unwrap();
+        assert_eq!((i.format, i.width, i.height, i.depth), (format, 128, 64, Depth::Eight));
+        let b = decode_with(file, &DecodeOptions::default()).unwrap();
+        let near = |x, y, wanted: [f32; 3]| {
+            let c = b.pixel(x, y).unwrap();
+            let far = [c.r, c.g, c.b].iter().zip(wanted).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(far < 0.04, "{format:?} at {x}, {y}: {c:?}");
+        };
+        near(20, 10, [1.0, 0.0, 0.0]);
+        near(100, 10, [0.0, 1.0, 0.0]);
+        near(20, 50, [0.0, 0.0, 1.0]);
+        near(100, 50, [1.0, 1.0, 1.0]);
+        // Files that end early or have wrong bytes are errors or pictures, never faults.
+        for at in (0..file.len()).step_by(7) {
+            let mut wrong = file.to_vec();
+            wrong[at] ^= 0x41;
+            let _ = decode_with(&wrong, &DecodeOptions::default());
+            let _ = decode_with(&file[..at], &DecodeOptions::default());
+        }
+    }
 }

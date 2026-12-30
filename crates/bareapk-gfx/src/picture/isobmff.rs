@@ -1,21 +1,7 @@
-//! HEIF and AVIF files. The container is read here. The pictures inside are single frames of a video, so a video
-//! decoder has to be given with [`set_still_decoder`].
+//! The container of HEIF and AVIF files: items, their properties, and how they refer to each other.
 
-use std::sync::RwLock;
-
-use super::{FileFormat, PictureError, PictureInfo, Pixels, Raw, icc};
+use super::{FileFormat, Orientation, icc};
 use crate::color::ColorSpace;
-
-/// Decodes one frame. The arguments are the configuration record (`hvcC` or `av1C`) and the data of the frame. The
-/// result has width, height, and red, green, blue and alpha for each pixel.
-pub type StillDecoder = fn(FileFormat, &[u8], &[u8]) -> Result<(u32, u32, Vec<u8>), String>;
-
-static DECODER: RwLock<Option<StillDecoder>> = RwLock::new(None);
-
-/// Gives the video decoder for HEIF and AVIF files to this crate.
-pub fn set_still_decoder(d: StillDecoder) {
-    *DECODER.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(d);
-}
 
 pub(super) fn detect(b: &[u8]) -> Option<FileFormat> {
     if b.get(4..8)? != b"ftyp" {
@@ -64,121 +50,202 @@ impl Reader<'_> {
     }
 }
 
-/// The main picture of a file.
-struct Item<'a> {
-    width: u32,
-    height: u32,
-    config: &'a [u8],
-    data: Vec<u8>,
-    space: ColorSpace,
-    alpha: bool,
+/// How the numbers of a picture become colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Coding {
+    /// `MatrixCoefficients` of H.273.
+    pub matrix: u16,
+    /// Black is zero and white is the largest number.
+    pub full: bool,
 }
 
-fn main_item(b: &[u8]) -> Option<Item<'_>> {
-    // The first four bytes of these boxes are version and flags.
-    let meta = find(b, b"meta")?.get(4..)?;
-    let pitm = find(meta, b"pitm")?;
-    let mut r = Reader(pitm, 4);
-    let main = r.number(if pitm.first()? == &0 { 2 } else { 4 })?;
-    let iprp = find(meta, b"iprp")?;
-    let properties: Vec<([u8; 4], &[u8])> = boxes(find(iprp, b"ipco")?).collect();
-    let ipma = find(iprp, b"ipma")?;
+/// Its kind, the item that has it, and the items that it names.
+type Reference = ([u8; 4], u32, Vec<u32>);
+
+/// An open file.
+pub(super) struct Container<'a> {
+    bytes: &'a [u8],
+    meta: &'a [u8],
+    properties: Vec<([u8; 4], &'a [u8])>,
+    /// Items and the numbers of their properties, in the order of the file.
+    owned: Vec<(u32, Vec<usize>)>,
+    kinds: Vec<(u32, [u8; 4])>,
+    references: Vec<Reference>,
+    pub main: u32,
+}
+
+impl<'a> Container<'a> {
+    pub fn open(bytes: &'a [u8]) -> Option<Container<'a>> {
+        // The first four bytes of these boxes are version and flags.
+        let meta = find(bytes, b"meta")?.get(4..)?;
+        let main = find(meta, b"pitm")?;
+        let main = Reader(main, 4).number(if main.first()? == &0 { 2 } else { 4 })? as u32;
+        let iprp = find(meta, b"iprp")?;
+        let properties = boxes(find(iprp, b"ipco")?).collect();
+        let owned = owned_properties(find(iprp, b"ipma")?)?;
+        let kinds = find(meta, b"iinf").map(kinds).unwrap_or_default();
+        let references = find(meta, b"iref").and_then(references).unwrap_or_default();
+        Some(Container { bytes, meta, properties, owned, kinds, references, main })
+    }
+
+    pub fn kind(&self, item: u32) -> Option<[u8; 4]> {
+        self.kinds.iter().find(|k| k.0 == item).map(|k| k.1)
+    }
+
+    fn all_properties(&self, item: u32) -> impl Iterator<Item = &([u8; 4], &'a [u8])> {
+        let owned = self.owned.iter().find(|o| o.0 == item).map_or(&[][..], |o| &o.1);
+        owned.iter().filter_map(|i| self.properties.get(*i))
+    }
+
+    pub fn property(&self, item: u32, name: &[u8; 4]) -> Option<&'a [u8]> {
+        self.all_properties(item).find(|p| &p.0 == name).map(|p| p.1)
+    }
+
+    /// Width and height of an item.
+    pub fn size(&self, item: u32) -> Option<(u32, u32)> {
+        let mut r = Reader(self.property(item, b"ispe")?, 4);
+        Some((r.number(4)? as u32, r.number(4)? as u32))
+    }
+
+    /// The parts of a picture that is a grid.
+    pub fn parts(&self, item: u32) -> &[u32] {
+        self.references.iter().find(|r| &r.0 == b"dimg" && r.1 == item).map_or(&[], |r| &r.2)
+    }
+
+    /// The picture that holds the alpha of another one.
+    pub fn alpha(&self, item: u32) -> Option<u32> {
+        let is_alpha = |id: u32| {
+            let name = self.property(id, b"auxC").unwrap_or_default();
+            [&b":alpha"[..], b":auxid:1"].iter().any(|end| name.windows(end.len()).any(|w| w == *end))
+        };
+        let holders = self.references.iter().filter(|r| &r.0 == b"auxl" && r.2.contains(&item));
+        holders.map(|r| r.1).find(|id| is_alpha(*id))
+    }
+
+    /// Bits for each channel of an item that is one frame.
+    pub fn depth(&self, item: u32) -> u8 {
+        if let Some(record) = self.property(item, b"hvcC") {
+            return 8 + (record.get(17).copied().unwrap_or(0) & 7);
+        }
+        match self.property(item, b"av1C").and_then(|r| r.get(2)) {
+            Some(flags) if flags & 0x60 == 0x60 => 12,
+            Some(flags) if flags & 0x40 != 0 => 10,
+            _ => 8,
+        }
+    }
+
+    /// The colour space, from a profile or from numbers.
+    pub fn space(&self, item: u32) -> ColorSpace {
+        let of = |c: &[u8]| match c.get(..4)? {
+            b"rICC" | b"prof" => icc::parse(&c[4..]),
+            b"nclx" => {
+                let mut r = Reader(c, 4);
+                ColorSpace::from_code_points(r.number(2)? as u16, r.number(2)? as u16)
+            }
+            _ => None,
+        };
+        let mut spaces = self.all_properties(item).filter(|p| &p.0 == b"colr").filter_map(|p| of(p.1));
+        spaces.next().unwrap_or(ColorSpace::SRGB)
+    }
+
+    pub fn coding(&self, item: u32) -> Option<Coding> {
+        let is_numbers = |p: &&([u8; 4], &[u8])| &p.0 == b"colr" && p.1.starts_with(b"nclx");
+        let mut r = Reader(self.all_properties(item).find(is_numbers)?.1, 8);
+        Some(Coding { matrix: r.number(2)? as u16, full: r.number(1)? & 0x80 != 0 })
+    }
+
+    /// How the picture is turned to be upright.
+    pub fn orientation(&self) -> Orientation {
+        let mut out = Orientation::default();
+        for (name, content) in self.all_properties(self.main) {
+            let value = content.first().copied().unwrap_or(0);
+            match name {
+                b"irot" => (0..value & 3).for_each(|_| out = out.turned_left()),
+                b"imir" => out = out.mirrored(value & 1 == 1),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The bytes of an item, collected from all of its places.
+    pub fn data(&self, item: u32) -> Option<Vec<u8>> {
+        let iloc = find(self.meta, b"iloc")?;
+        let version = *iloc.first()?;
+        let mut r = Reader(iloc, 4);
+        let sizes = r.number(2)?;
+        let size = |shift: u32| (sizes >> shift & 15) as usize;
+        let index = if version > 0 { size(0) } else { 0 };
+        let (offset, length, base) = (size(12), size(8), size(4));
+        for _ in 0..r.number(if version < 2 { 2 } else { 4 })? {
+            let id = r.number(if version < 2 { 2 } else { 4 })?;
+            let method = if version > 0 { r.number(2)? & 15 } else { 0 };
+            r.number(2)?;
+            let base = r.number(base)?;
+            let mut out = Vec::new();
+            for _ in 0..r.number(2)? {
+                r.number(index)?;
+                let from = base.checked_add(r.number(offset)?)? as usize;
+                let len = r.number(length)? as usize;
+                if id == u64::from(item) {
+                    let source = if method == 1 { find(self.meta, b"idat")? } else { self.bytes };
+                    let end = if len == 0 { source.len() } else { from.checked_add(len)? };
+                    // Files that end too early give what is there.
+                    out.extend_from_slice(source.get(from..end.min(source.len()))?);
+                }
+            }
+            if id == u64::from(item) {
+                return Some(out);
+            }
+        }
+        None
+    }
+}
+
+fn owned_properties(ipma: &[u8]) -> Option<Vec<(u32, Vec<usize>)>> {
     let (wide_id, wide_index) = (ipma.first()? > &0, ipma.get(3)? & 1 == 1);
     let mut r = Reader(ipma, 4);
-    let mut mine = Vec::new();
+    let mut out = Vec::new();
     for _ in 0..r.number(4)? {
-        let id = r.number(if wide_id { 4 } else { 2 })?;
+        let id = r.number(if wide_id { 4 } else { 2 })? as u32;
+        let mut mine = Vec::new();
         for _ in 0..r.number(1)? {
             let v = if wide_index { r.number(2)? & 0x7fff } else { r.number(1)? & 0x7f };
-            if id == main {
-                mine.extend((v as usize).checked_sub(1).and_then(|i| properties.get(i)).copied());
-            }
+            // Zero stands for no property.
+            mine.extend((v as usize).checked_sub(1));
         }
+        out.push((id, mine));
     }
-    let get = |name: &[u8; 4]| mine.iter().find(|p| &p.0 == name).map(|p| p.1);
-    let ispe = get(b"ispe")?;
-    let mut r = Reader(ispe, 4);
-    let (width, height) = (r.number(4)? as u32, r.number(4)? as u32);
-    let colr = get(b"colr");
-    let space = colr
-        .and_then(|c| match c.get(..4)? {
-            b"rICC" | b"prof" => icc::parse(&c[4..]),
-            b"nclx" => (c.get(4..6)? == [0, 12]).then_some(ColorSpace::DISPLAY_P3),
-            _ => None,
-        })
-        .unwrap_or(ColorSpace::SRGB);
-    // A second picture that refers to this one holds the alpha.
-    let alpha =
-        find(meta, b"iref").and_then(|r| r.get(4..)).is_some_and(|r| boxes(r).any(|x| &x.0 == b"auxl"));
-    let data = extents(b, meta, main).unwrap_or_default();
-    Some(Item {
-        width,
-        height,
-        config: get(b"hvcC").or_else(|| get(b"av1C")).unwrap_or(&[]),
-        data,
-        space,
-        alpha,
-    })
+    Some(out)
 }
 
-/// The bytes of an item, collected from all of its places.
-fn extents(b: &[u8], meta: &[u8], item: u64) -> Option<Vec<u8>> {
-    let iloc = find(meta, b"iloc")?;
-    let version = *iloc.first()?;
-    let mut r = Reader(iloc, 4);
-    let sizes = r.number(2)?;
-    let size = |shift: u32| (sizes >> shift & 15) as usize;
-    let (offset, length, base, index) = (size(12), size(8), size(4), if version > 0 { size(0) } else { 0 });
-    for _ in 0..r.number(if version < 2 { 2 } else { 4 })? {
-        let id = r.number(if version < 2 { 2 } else { 4 })?;
-        let method = if version > 0 { r.number(2)? & 15 } else { 0 };
+fn kinds(iinf: &[u8]) -> Vec<(u32, [u8; 4])> {
+    let start = if iinf.first() == Some(&0) { 6 } else { 8 };
+    let kind = |infe: &[u8]| {
+        let wide = *infe.first()? > 2;
+        let mut r = Reader(infe, 4);
+        let id = r.number(if wide { 4 } else { 2 })? as u32;
         r.number(2)?;
-        let base = r.number(base)?;
-        let mut out = Vec::new();
-        for _ in 0..r.number(2)? {
-            r.number(index)?;
-            let (from, len) = ((base + r.number(offset)?) as usize, r.number(length)? as usize);
-            if id == item {
-                let source = if method == 1 { find(meta, b"idat")? } else { b };
-                let end = if len == 0 { source.len() } else { from.checked_add(len)? };
-                out.extend_from_slice(source.get(from..end)?);
-            }
-        }
-        if id == item {
-            return Some(out);
-        }
-    }
-    None
-}
-
-pub(super) fn info(b: &[u8], format: FileFormat) -> Result<PictureInfo, PictureError> {
-    let i = main_item(b).ok_or_else(|| PictureError::Broken(format, "there is no main picture".into()))?;
-    Ok(PictureInfo {
-        format,
-        width: i.width,
-        height: i.height,
-        has_alpha: i.alpha,
-        deep: false,
-        gray: false,
-        space: i.space,
-        animated: false,
-    })
-}
-
-pub(super) fn decode(b: &[u8], format: FileFormat) -> Result<Raw, PictureError> {
-    let i = main_item(b).ok_or_else(|| PictureError::Broken(format, "there is no main picture".into()))?;
-    let decoder = *DECODER.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(d) = decoder else {
-        let what = if format == FileFormat::Avif { "AV1 pictures" } else { "HEVC pictures" };
-        return Err(PictureError::Unsupported(format, what));
+        Some((id, infe.get(r.1..r.1 + 4)?.try_into().ok()?))
     };
-    if i.config.is_empty() {
-        return Err(PictureError::Unsupported(format, "pictures made of tiles"));
-    }
-    let (width, height, pixels) =
-        d(format, i.config, &i.data).map_err(|e| PictureError::Broken(format, e))?;
-    if pixels.len() as u64 != width as u64 * height as u64 * 4 {
-        return Err(PictureError::Broken(format, "the decoder gave a wrong count of pixels".into()));
-    }
-    Ok(Raw { width, height, pixels: Pixels::Bytes(pixels), has_alpha: i.alpha, space: i.space, flaw: None })
+    boxes(iinf.get(start..).unwrap_or_default()).filter_map(|b| kind(b.1)).collect()
+}
+
+fn references(iref: &[u8]) -> Option<Vec<Reference>> {
+    let id = if iref.first()? == &0 { 2 } else { 4 };
+    let one = |(kind, content): ([u8; 4], &[u8])| {
+        let mut r = Reader(content, 0);
+        let from = r.number(id)? as u32;
+        let count = r.number(2)?;
+        Some((kind, from, (0..count).map_while(|_| r.number(id).map(|v| v as u32)).collect()))
+    };
+    Some(boxes(iref.get(4..)?).filter_map(one).collect())
+}
+
+/// The form of a grid: columns, rows, width and height.
+pub(super) fn grid(data: &[u8]) -> Option<(u32, u32, u32, u32)> {
+    let size = if data.get(1)? & 1 == 1 { 4 } else { 2 };
+    let mut r = Reader(data, 2);
+    let (rows, columns) = (r.number(1)? as u32 + 1, r.number(1)? as u32 + 1);
+    Some((columns, rows, r.number(size)? as u32, r.number(size)? as u32))
 }

@@ -31,16 +31,14 @@ impl Connection {
             Ast::Attach { file, name } => self.attach(file, name, params)?,
             Ast::Detach(name) => self.detach(name, params)?,
             Ast::Vacuum { schema, into } => self.vacuum(schema.as_deref(), into.as_ref(), params)?,
-            Ast::Reindex { schema, name } => self.reindex(schema.as_deref(), name.as_deref())?,
+            Ast::Reindex { schema, name } => {
+                self.writing_first(|core| core.reindex(schema.as_deref(), name.as_deref()))?;
+            }
             Ast::Analyze { schema, name } => {
-                self.begin_reading()?;
-                self.writing(|c| crate::analyze::analyze(&mut c.core, schema.as_deref(), name.as_deref()))?;
+                self.writing_first(|core| crate::analyze::analyze(core, schema.as_deref(), name.as_deref()))?;
             }
             Ast::Explain { statement, .. } => return self.explain(statement),
-            other => {
-                self.begin_reading().inspect_err(|_| self.leave())?;
-                self.writing(|c| c.core.define(other, sql))?;
-            }
+            other => self.writing_first(|core| core.define(other, sql))?,
         }
         Ok(Vec::new())
     }
@@ -147,7 +145,7 @@ impl Connection {
             let size = own.pager.new_page_size.filter(|_| !own.pager.is_wal()).unwrap_or(own.pager.page_size);
             new.set_empty_page_size(size);
             new.new_encoding = crate::store::u32_at(&head, crate::store::pager::header::ENCODING).max(1);
-            new.new_auto_vacuum = own.pager.new_auto_vacuum;
+            new.new_auto_vacuum = own.pager.next_auto_vacuum.unwrap_or(own.pager.auto_vacuum);
             new.sync = 0;
         }
         copy.core.functions.collations.clone_from(&self.core.functions.collations);
@@ -177,11 +175,20 @@ impl Connection {
         Ok(copy)
     }
 
+    fn explain(&mut self, statement: &Ast) -> Result<Vec<Vec<Value>>> {
+        if !matches!(statement, Ast::Select(_) | Ast::Insert(_) | Ast::Update(_) | Ast::Delete(_)) {
+            return Ok(Vec::new());
+        }
+        let program = self.reading(|c| crate::compile::write::compile(&c.core, statement))?;
+        Ok(crate::exec::explain::lines(&program.plan))
+    }
+}
+
+impl crate::exec::Core {
     fn reindex(&mut self, schema: Option<&str>, name: Option<&str>) -> Result<()> {
-        self.begin_reading()?;
         let mut wanted = Vec::new();
-        let is_collation = name.is_some_and(|n| schema.is_none() && self.core.functions.collation(n).is_ok());
-        for (i, db) in self.core.dbs.iter().enumerate() {
+        let is_collation = name.is_some_and(|n| schema.is_none() && self.functions.collation(n).is_ok());
+        for (i, db) in self.dbs.iter().enumerate() {
             if schema.is_some_and(|s| !same(s, &db.name)) {
                 continue;
             }
@@ -202,31 +209,18 @@ impl Connection {
         }
         if wanted.is_empty()
             && let (Some(name), false) = (name, is_collation)
-            && self.core.find_table(schema, name, None).is_none()
+            && self.find_table(schema, name, None).is_none()
         {
-            self.leave();
             return Err(Error::sql("unable to identify the object to be reindexed"));
         }
-        self.writing(|c| {
-            for (db, name, root) in wanted {
-                c.core.begin_write(db)?;
-                btree::clear(&mut c.core.dbs[db].pager, root)?;
-                c.core.fill_index(db, &name)?;
-            }
-            Ok(())
-        })
-    }
-
-    fn explain(&mut self, statement: &Ast) -> Result<Vec<Vec<Value>>> {
-        if !matches!(statement, Ast::Select(_) | Ast::Insert(_) | Ast::Update(_) | Ast::Delete(_)) {
-            return Ok(Vec::new());
+        for (db, name, root) in wanted {
+            self.begin_write(db)?;
+            btree::clear(&mut self.dbs[db].pager, root)?;
+            self.fill_index(db, &name)?;
         }
-        let program = self.reading(|c| crate::compile::write::compile(&c.core, statement))?;
-        Ok(crate::exec::explain::lines(&program.plan))
+        Ok(())
     }
-}
 
-impl crate::exec::Core {
     /// The pages of the main database, whose transaction is complete.
     fn take_main(mut self, cookie: u32) -> Result<Pager> {
         let mut main = self.dbs.remove(0).pager;

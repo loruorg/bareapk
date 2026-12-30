@@ -87,6 +87,8 @@ pub(crate) struct Scope {
     /// Names of result columns.
     pub aliases: Vec<(String, Typed)>,
     pub use_aliases: bool,
+    /// A function of the result depends on the order in which the rows of the tables come.
+    pub needs_order: bool,
     pub allow: Allow,
     pub calls: Vec<AggregateCall>,
     pub windows: Vec<WindowStep>,

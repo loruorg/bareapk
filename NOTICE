@@ -36,13 +36,29 @@ Project):
 - crates/bareapk-gfx/src/canvas/node.rs: the order in which children and shadows are drawn, projection and damage.
 - crates/bareapk-gfx/src/canvas/stretch.rs: the formula of the overscroll stretch.
 - crates/bareapk-gfx/src/path/parser.rs: the rules for path data of vector drawables.
+- crates/bareapk-gfx/src/animation: the curves of interpolators, and when animators of the render thread start, run, end
+  and turn back. From Interpolator.cpp, Animator.cpp and SkiaInterpolator.cpp.
+- crates/bareapk-gfx/src/vector: how groups, clips and trimmed paths of vector drawables are drawn, and their animation.
+  From VectorDrawable.cpp and PropertyValuesAnimatorSet.cpp.
+- crates/bareapk-gfx/src/canvas/nine.rs and picture/extras.rs: the chunks of nine-patches and how their parts stretch.
+  From ResourceTypes.cpp and NinePatchUtils.h.
+- crates/bareapk-gfx/src/geom/camera.rs: the projection of android.graphics.Camera.
 - crates/bareapk-gfx/src/text/hyphen.rs: the list of languages with hyphenation from
   core/java/android/text/Hyphenator.java.
+
+From external/skia, android-14.0.0_r1 (Copyright 2011-2023 Google Inc.), rules and formulas, but no code:
+
+- crates/bareapk-gfx/src/filter/mask.rs: the box widths for blurred masks.
+- crates/bareapk-gfx/src/gain.rs and picture/gain.rs: how a gain map changes a picture, and the names of its numbers.
+- crates/bareapk-gfx/src/picture: the sizes for sampled pictures, and which files give which pixel format.
+- crates/bareapk-gfx/src/shader/runtime: the shading language and its built-in functions.
 
 From ICU 72 (Copyright 2016-2023 Unicode, Inc., Unicode License v3):
 
 - crates/bareapk-gfx/src/text/breaks: the format of compiled break rules and dictionaries, and the search for word
   borders in Thai, Lao, Khmer, Burmese, Chinese and Japanese.
+- crates/bareapk-vm/src/natives/icu: the formats of the files with properties and names of characters, character sets and
+  resource bundles.
 
 From FDLIBM 5.3:
 

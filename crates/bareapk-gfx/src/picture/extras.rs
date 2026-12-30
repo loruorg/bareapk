@@ -90,8 +90,36 @@ impl Orientation {
         Matrix([a, b, c, d, e, f, 0.0, 0.0, 1.0])
     }
 
-    /// Looks into JPEG and WebP files. Without EXIF data a picture is upright.
+    /// Quarter turns to the right that follow after a picture was mirrored, or not, from left to right.
+    fn from_turns(turns: u8, mirrored: bool) -> Orientation {
+        let numbers = if mirrored { [2, 7, 4, 5] } else { [1, 6, 3, 8] };
+        Orientation(numbers[usize::from(turns & 3)])
+    }
+
+    fn turns(self) -> (u8, bool) {
+        (0..8)
+            .map(|i| (i & 3, i > 3))
+            .find(|(k, m)| Orientation::from_turns(*k, *m).0 == self.0)
+            .unwrap_or((0, false))
+    }
+
+    /// One more quarter turn to the left.
+    pub(super) fn turned_left(self) -> Orientation {
+        let (turns, mirrored) = self.turns();
+        Orientation::from_turns(turns + 3, mirrored)
+    }
+
+    /// Mirrored after everything else, from left to right or from top to bottom.
+    pub(super) fn mirrored(self, sideways: bool) -> Orientation {
+        let (turns, mirrored) = self.turns();
+        Orientation::from_turns(if sideways { 4 - turns } else { 6 - turns }, !mirrored)
+    }
+
+    /// Looks into JPEG, WebP, HEIF and AVIF files. Without a word about it a picture is upright.
     pub fn read(bytes: &[u8]) -> Orientation {
+        if super::isobmff::detect(bytes).is_some() {
+            return super::isobmff::Container::open(bytes).map(|c| c.orientation()).unwrap_or_default();
+        }
         let found = if bytes.starts_with(&[0xff, 0xd8]) {
             jpeg_exif(bytes)
         } else if bytes.starts_with(b"RIFF") {
@@ -215,5 +243,25 @@ mod tests {
         let insets = read.insets.unwrap();
         assert_eq!((insets.outline, insets.outline_radius, insets.outline_alpha), ([1, 2, 3, 4], 2.5, 255));
         assert_eq!(NinePatchFile::read(b"GIF89a"), NinePatchFile::default());
+    }
+
+    #[test]
+    fn turns_and_mirrors_follow_each_other() {
+        let upright = Orientation::default();
+        let left = upright.turned_left();
+        assert_eq!((left, left.turned_left()), (Orientation(8), Orientation(3)));
+        assert_eq!((upright.mirrored(true), upright.mirrored(false)), (Orientation(2), Orientation(4)));
+        // The matrix of both steps is the one of the result.
+        let size = (30.0, 20.0);
+        for start in 1..=8 {
+            let first = Orientation(start);
+            let both = first.turned_left();
+            let (w, h) = if first.swaps() { (size.1, size.0) } else { size };
+            let p = pt(7.0, 3.0);
+            let middle = first.matrix(w, h).map_point(p);
+            let step = pt(middle.y, w - middle.x);
+            let (w, h) = if both.swaps() { (size.1, size.0) } else { size };
+            assert_eq!(both.matrix(w, h).map_point(p), step, "{start}");
+        }
     }
 }

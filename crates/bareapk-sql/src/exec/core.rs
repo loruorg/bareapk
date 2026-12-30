@@ -70,6 +70,15 @@ pub(crate) struct Violations {
     pub immediate: i64,
 }
 
+/// What a wish to write does.
+#[derive(Default)]
+pub(crate) enum Locking {
+    #[default]
+    Take,
+    /// Nothing is changed. It keeps the database that would be.
+    Ask(Option<usize>),
+}
+
 pub(crate) struct Core {
     /// `main`, `temp`, and those that were attached.
     pub dbs: Vec<Db>,
@@ -87,6 +96,7 @@ pub(crate) struct Core {
     pub programs: HashMap<(usize, String), Arc<Program<TriggerProgram>>>,
     /// For each database the savepoint of the current statement, once it has changed something.
     pub marks: Vec<Option<usize>>,
+    pub locking: Locking,
     /// The names of the triggers that run now.
     pub active_triggers: Vec<String>,
     /// What the statement around a trigger does when a constraint fails.
@@ -147,6 +157,7 @@ impl Core {
             links: HashMap::new(),
             programs: HashMap::new(),
             marks: Vec::new(),
+            locking: Locking::Take,
             active_triggers: Vec::new(),
             outer_action: None,
             violations: Violations::default(),

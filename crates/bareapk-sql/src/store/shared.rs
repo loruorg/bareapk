@@ -54,7 +54,7 @@ impl Shared {
     pub fn of(vfs: &Arc<dyn Vfs>, full_path: &str, identity: u64) -> Arc<Shared> {
         let mut all = files().lock();
         all.retain(|_, s| s.strong_count() > 0);
-        let key = (Arc::as_ptr(vfs).cast::<()>() as usize, full_path.to_owned(), identity);
+        let key = (vfs.identity(), full_path.to_owned(), identity);
         if let Some(known) = all.get(&key).and_then(Weak::upgrade) {
             return known;
         }

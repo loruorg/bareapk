@@ -2,6 +2,7 @@
 
 mod animation;
 pub(crate) mod content;
+mod database;
 pub(crate) mod graphics;
 pub(crate) mod media;
 mod network;
@@ -22,6 +23,7 @@ pub(crate) fn register(reg: &mut Registry) {
     os::register(reg);
     text::register(reg);
     content::register(reg);
+    database::register(reg);
     graphics::register(reg);
     view::register(reg);
 }

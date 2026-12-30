@@ -27,11 +27,13 @@ use transaction::Mark;
 pub struct Flags {
     /// Whether the file can be changed, and whether it is made if it is missing.
     pub mode: OpenMode,
+    /// `PRAGMA auto_vacuum` of a new file: 0 is off, 1 is on, 2 is on request.
+    pub auto_vacuum: u8,
 }
 
 impl Default for Flags {
     fn default() -> Flags {
-        Flags { mode: OpenMode::Create }
+        Flags { mode: OpenMode::Create, auto_vacuum: 0 }
     }
 }
 
@@ -126,7 +128,8 @@ impl Connection {
     /// Opens a file of a [`Vfs`].
     pub fn open_with(vfs: Arc<dyn Vfs>, path: &str, flags: Flags) -> Result<Connection> {
         let path = if path == ":memory:" { "" } else { path };
-        let core = Core::new(vfs, path, flags.mode)?;
+        let mut core = Core::new(vfs, path, flags.mode)?;
+        core.dbs[0].pager.new_auto_vacuum = flags.auto_vacuum.min(2);
         Ok(Connection { core, auto_commit: true, savepoints: Vec::new() })
     }
 
@@ -185,6 +188,12 @@ impl Connection {
         make: impl Fn() -> Box<dyn Aggregate> + Send + Sync + 'static,
     ) {
         self.add_any_function(name, args, true, Body::Aggregate(Arc::new(move |_: &Collation| make())));
+    }
+
+    /// Makes `LIKE`, `upper` and `lower` know the letters of all languages. Without this they know only ASCII.
+    pub fn use_unicode(&mut self) {
+        crate::func::unicode::register(&mut self.core.functions);
+        self.core.new_generation();
     }
 
     fn add_any_function(&mut self, name: &str, args: Option<usize>, deterministic: bool, body: Body) {
@@ -328,9 +337,20 @@ impl Connection {
         params: &[Value],
         each: &mut dyn FnMut(&[Value]) -> Result<bool>,
     ) -> Result<()> {
-        self.begin_reading().inspect_err(|_| self.leave())?;
-        if let Err(e) = self.compile(statement) {
-            self.leave();
+        // A statement that writes takes its lock at once. If it read first, another writer could come between.
+        let target = statement.program.as_ref().and_then(|(_, p)| p.plan.target());
+        let is_free =
+            |c: &Connection, db: usize| c.core.dbs.get(db).is_some_and(|d| d.pager.access() == Access::None);
+        if let Some(db) = target.filter(|db| is_free(self, *db) && !self.core.settings.query_only) {
+            self.core.dbs[db].pager.begin_write()?;
+        }
+        let ready = self.begin_reading().and_then(|()| self.compile(statement));
+        if let Err(e) = ready {
+            if self.auto_commit {
+                self.rollback()
+            } else {
+                self.leave()
+            }
             return Err(e);
         }
         let Some((_, program)) = statement.program.clone() else { return Err(Error::corrupt()) };
@@ -348,14 +368,8 @@ impl Connection {
         let mut rows = Vec::new();
         self.writing(|c| {
             c.core.changes = 0;
-            let (action, changed) = match &program.plan {
-                Action::Insert(insert) => (insert.action, insert.db),
-                Action::Update(update) => (update.action, update.db),
-                Action::Delete(delete) => (None, delete.db),
-                Action::Query(_) => (None, 0),
-            };
-            c.core.begin_write(changed)?;
-            c.core.outer_action = action;
+            c.core.begin_write(program.plan.target().unwrap_or(0))?;
+            c.core.outer_action = program.plan.on_conflict();
             let mut x = Exec::new(&mut c.core, params, Frame::new(program.size));
             let result = program.plan.run(&mut x, &mut |_, row| {
                 rows.push(std::mem::take(row));

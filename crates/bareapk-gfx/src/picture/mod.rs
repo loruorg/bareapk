@@ -6,12 +6,14 @@ mod encode;
 mod extras;
 mod formats;
 mod gain;
+mod heif;
 mod icc;
 mod ico;
 mod isobmff;
 mod moving;
 mod pair;
 mod sample;
+mod sequence;
 mod target;
 mod yuv;
 
@@ -25,7 +27,6 @@ use crate::raster::PixelFormat;
 pub use animated::{Animation, Frame};
 pub use encode::{EncodeFormat, encode};
 pub use extras::{Insets, NinePatchFile, Orientation};
-pub use isobmff::{StillDecoder, set_still_decoder};
 pub use moving::{After, Look, Moving, Shape};
 pub use pair::YuvPair;
 pub use target::{Target, cut, decode_to, needs_scaling, redraw, resize};
@@ -120,6 +121,16 @@ impl fmt::Display for PictureError {
 
 impl std::error::Error for PictureError {}
 
+/// How many bits the colours of a file have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    /// Eight or less.
+    Eight,
+    /// Ten or twelve, as videos and photos with a high range have.
+    Ten,
+    Sixteen,
+}
+
 /// What the start of a file says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureInfo {
@@ -128,8 +139,7 @@ pub struct PictureInfo {
     pub height: u32,
     /// Some pixels can be transparent.
     pub has_alpha: bool,
-    /// The colours have more than eight bits.
-    pub deep: bool,
+    pub depth: Depth,
     /// Only shades of gray, all opaque, in eight bits or less.
     pub gray: bool,
     pub space: ColorSpace,
@@ -197,7 +207,7 @@ pub fn inspect(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         FileFormat::Bmp => bmp::info(bytes),
         FileFormat::Ico => ico::info(bytes),
         FileFormat::Wbmp => ico::wbmp_info(bytes),
-        FileFormat::Heif | FileFormat::Avif => isobmff::info(bytes, format),
+        FileFormat::Heif | FileFormat::Avif => heif::info(bytes, format),
     }?;
     if info.width == 0 || info.height == 0 {
         return Err(PictureError::Broken(format, "the picture has no pixels".into()));
@@ -243,14 +253,17 @@ fn decode_alone(bytes: &[u8], info: &PictureInfo, options: &DecodeOptions) -> Re
 
 impl PictureInfo {
     /// The format of the bitmap when an app asks for `wanted`. Pictures with alpha never lose it, and colours with more
-    /// than eight bits become half floats.
+    /// than eight bits keep them.
     pub fn output_format(&self, wanted: PixelFormat) -> PixelFormat {
         match wanted {
             PixelFormat::Alpha8 if self.gray => PixelFormat::Alpha8,
             PixelFormat::Rgb565 if !self.has_alpha => PixelFormat::Rgb565,
             PixelFormat::RgbaF16 | PixelFormat::Rgba1010102 => wanted,
-            _ if self.deep => PixelFormat::RgbaF16,
-            _ => PixelFormat::Rgba8888,
+            _ => match self.depth {
+                Depth::Eight => PixelFormat::Rgba8888,
+                Depth::Ten if !self.has_alpha => PixelFormat::Rgba1010102,
+                Depth::Ten | Depth::Sixteen => PixelFormat::RgbaF16,
+            },
         }
     }
 }
@@ -268,7 +281,7 @@ fn decode_raw(bytes: &[u8], info: &PictureInfo) -> Result<Raw, PictureError> {
         FileFormat::Bmp => bmp::decode(bytes),
         FileFormat::Ico => ico::decode(bytes),
         FileFormat::Wbmp => ico::wbmp(bytes),
-        FileFormat::Heif | FileFormat::Avif => isobmff::decode(bytes, info.format),
+        FileFormat::Heif | FileFormat::Avif => heif::decode(bytes, info.format),
     }
 }
 

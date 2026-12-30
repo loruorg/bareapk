@@ -49,6 +49,10 @@ pub trait Vfs: Send + Sync {
     fn exists(&self, path: &str) -> bool;
     /// One name for each file, whatever way leads to it.
     fn full_path(&self, path: &str) -> String;
+    /// Connections share the locks of a file if this number, the full path and the identity of the file are the same.
+    fn identity(&self) -> usize {
+        std::ptr::from_ref(self).cast::<()>() as usize
+    }
     /// Milliseconds since 1970.
     fn now(&self) -> i64 {
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64)
@@ -85,6 +89,10 @@ impl Vfs for HostFiles {
 
     fn exists(&self, path: &str) -> bool {
         std::path::Path::new(path).exists()
+    }
+
+    fn identity(&self) -> usize {
+        0
     }
 
     fn full_path(&self, path: &str) -> String {
