@@ -211,7 +211,15 @@ pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let call = |s: &Arc<Settings>, env: &Env, source: Ref, authority: Ref, method, name, extras: Ref| {
         s.call(env, source, authority, method, name, extras)
     };
-    let service =
-        Service::new(class, "android/os/Binder", &[INTERFACE], settings).method("call", call).build(env)?;
+    // The tables have the names of sounds and pictures. There are no files behind them.
+    let no_file = |_: &Arc<Settings>, env: &Env| -> Result<Ref, Thrown> {
+        Err(env.throw("java/io/FileNotFoundException", "the device has no such sound"))
+    };
+    let service = Service::new(class, "android/os/Binder", &[INTERFACE], settings)
+        .method("call", call)
+        .method("openFile", no_file)
+        .method("openAssetFile", no_file)
+        .method("openTypedAssetFile", no_file)
+        .build(env)?;
     crate::services::publish(env, service, INTERFACE)
 }

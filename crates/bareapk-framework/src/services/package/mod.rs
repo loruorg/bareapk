@@ -490,6 +490,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getPropertyAsUser", |_: &Packages, _: &Env| Ref::NULL)
         .method("getInstallerPackageName", |_: &Packages, _: &Env| Ref::NULL)
         .method("setSplashScreenTheme", |_: &Packages, _: &Env| {})
+        // Permissions of apps that nobody uses stay here.
+        .method("isAutoRevokeWhitelisted", |_: &Packages, _: &Env| false)
         .method("isInstantApp", |_: &Packages, _: &Env| false)
         .method("isSafeMode", |_: &Packages, _: &Env| false)
         .method("getComponentEnabledSetting", Packages::enabled)

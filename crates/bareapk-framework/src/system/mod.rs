@@ -10,6 +10,7 @@ mod print;
 mod settings;
 mod share;
 mod ui;
+mod vpn;
 
 use std::sync::Arc;
 
@@ -42,7 +43,7 @@ struct More {
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 8] = [
+static SCREENS: [Screen; 9] = [
     Screen { class: "com/bareapk/system/Files", label: "Files", theme: FULL, open: files::open, more: None },
     Screen {
         class: "com/bareapk/system/Share",
@@ -93,6 +94,7 @@ static SCREENS: [Screen; 8] = [
         open: install::open,
         more: None,
     },
+    Screen { class: "com/bareapk/system/Vpn", label: "VPN", theme: DIALOG, open: vpn::open, more: None },
 ];
 
 pub(crate) use ui::resource;
@@ -135,6 +137,7 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
             let class = class.replace('.', "/");
             SCREENS.iter().find(|s| s.class == class)
         }
+        Some((package, _)) if package == vpn::PACKAGE => Some(&SCREENS[8]),
         Some(_) => None,
         None => {
             if java::text_field(env, intent, "mPackage")?

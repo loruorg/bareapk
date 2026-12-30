@@ -259,6 +259,7 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
                     if !only_root || c.stack.is_root(env, token) { TASK } else { -1 }
                 },
             )
+            .method("getTaskConfiguration", |c: &C, env: &Env| c.session.device.configuration(env))
             .method("getDisplayId", |_: &C, _: &Env, _: Ref| 0)
             .method("getCallingActivity", C::caller)
             .method("getCallingPackage", C::caller_package)

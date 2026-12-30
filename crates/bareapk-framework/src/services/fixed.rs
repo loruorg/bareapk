@@ -39,6 +39,7 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getDefaultSmsSubId", |_: &(), _: &Env| NO_CARD)
             .method("getPhoneId", |_: &(), _: &Env| NO_CARD)
             .method("getSlotIndex", |_: &(), _: &Env| NO_CARD)
+            .method("getActiveDataSubscriptionId", |_: &(), _: &Env| NO_CARD)
             .method("getActiveSubInfoCount", |_: &(), _: &Env| 0)
             .method("getActiveSubInfoCountMax", |_: &(), _: &Env| 0),
         "phone" => service
@@ -50,6 +51,14 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getCallState", |_: &(), _: &Env| 0)
             .method("getDataNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
             .method("getVoiceNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
+            .method("getNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
+            .method("getAllCellInfo", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ()))
+            .method("requestCellInfoUpdate", |_: &(), env: &Env, _subscription: i32, callback: Ref| {
+                let none = env.new_object("java/util/ArrayList", "()V", ())?;
+                env.call::<()>(callback, "onCellInfo", "(Ljava/util/List;)V", (none,))
+            })
+            .method("getServiceStateForSubscriber", nothing)
+            .method("getSignalStrength", nothing)
             .method("hasIccCard", never)
             .method("isUserDataEnabled", never)
             .method("isDataEnabled", never),
@@ -132,6 +141,15 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("isBackupEnabled", never)
             .method("isBackupEnabledForUser", never)
             .method("isBackupServiceActive", never),
+        // An app is alone here, so there is nothing to route. The screen that asks a person says so.
+        "vpn_management" => service
+            .method("prepareVpn", never)
+            .method("establishVpn", nothing)
+            .method("getAlwaysOnVpnPackage", nothing)
+            .method("isAlwaysOnVpnPackageSupported", never)
+            .method("isCallerCurrentAlwaysOnVpnApp", never)
+            .method("isCallerCurrentAlwaysOnVpnLockdownApp", never)
+            .method("isVpnLockdownEnabled", never),
         "trust" => service.method("isDeviceLocked", never).method("isDeviceSecure", never),
         "midi" => service.method("getDevices", |_: &(), env: &Env| {
             env.new_object_array(env.find_class("android/media/midi/MidiDeviceInfo")?, 0)

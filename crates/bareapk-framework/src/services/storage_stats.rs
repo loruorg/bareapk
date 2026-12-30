@@ -50,6 +50,27 @@ fn stats(session: &Arc<Session>, env: &Env) -> Result<Ref, Thrown> {
     Ok(out)
 }
 
+/// `ExternalStorageStats` of the shared storage.
+fn shared(_: &Arc<Session>, env: &Env) -> Result<Ref, Thrown> {
+    const ROOT: &str = "/storage/emulated/0";
+    let os = env.vm().os();
+    let of = |folders: &[&str]| -> i64 {
+        folders.iter().map(|folder| size_of(os, &format!("{ROOT}/{folder}"), 0)).sum()
+    };
+    let out = env.new_object("android/app/usage/ExternalStorageStats", "()V", ())?;
+    for (field, bytes) in [
+        ("totalBytes", size_of(os, ROOT, 0)),
+        ("audioBytes", of(&["Music", "Podcasts", "Audiobooks", "Recordings", "Ringtones", "Alarms"])),
+        ("videoBytes", of(&["Movies"])),
+        ("imageBytes", of(&["Pictures", "DCIM"])),
+        ("appBytes", of(&["Android/data", "Android/media"])),
+        ("obbBytes", of(&["Android/obb"])),
+    ] {
+        java::set_known(env, out, field, bytes)?;
+    }
+    Ok(out)
+}
+
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type S = Arc<Session>;
     context
@@ -63,5 +84,6 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("queryStatsForPackage", stats)
         .method("queryStatsForUid", stats)
         .method("queryStatsForUser", stats)
+        .method("queryExternalStatsForUser", shared)
         .build(env)
 }
