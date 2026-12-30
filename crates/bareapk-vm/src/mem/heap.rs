@@ -188,6 +188,8 @@ pub struct Heap {
     pub starts: Bits,
     /// Which objects the collector has reached. Only set during a collection.
     pub marks: Bits,
+    /// The start image has all small objects in front of this place. It is the start of the heap if there is no image.
+    pub(crate) ahead_end: u32,
     lines: Box<[AtomicU64]>,
     states: Box<[AtomicU8]>,
     blocks: Mutex<Blocks>,
@@ -225,6 +227,7 @@ impl Heap {
             starts: Bits::new(&space, STARTS_START, ahead.starts)?,
             marks: Bits::new(&space, MARKS_START, 0)?,
             space,
+            ahead_end,
             lines: (0..count * LINES / 64).map(|_| AtomicU64::new(0)).collect(),
             states: (0..count).map(|i| AtomicU8::new(state(i) as u8)).collect(),
             blocks: Mutex::new(Blocks {
@@ -564,10 +567,33 @@ impl Heap {
         large.into_iter().for_each(f);
     }
 
+    /// The large objects of the start image.
+    pub(crate) fn ahead_large(&self) -> &'static [[u32; 2]] {
+        self.lock().ahead_large
+    }
+
+    /// Calls `f` with each small object that has bytes between two places.
+    pub(crate) fn each_object_between(&self, from: u32, to: u32, mut f: impl FnMut(u32)) {
+        // The first one can start in front of the part. An object of another block ends before.
+        let first = self.starts.last_at(from, from & !(BLOCK - 1)).unwrap_or(from);
+        for start in (first & !511..to).step_by(512) {
+            let mut bits = self.starts.word(start).load(Relaxed);
+            while bits != 0 {
+                let object = start + bits.trailing_zeros() * 8;
+                bits &= bits - 1;
+                if (first..to).contains(&object) {
+                    f(object);
+                }
+            }
+        }
+    }
+
     /// Prepares the line marks. Nobody allocates until [`sweep`](Self::sweep) is done.
     pub fn begin_marking(&self) {
         let low = self.lock().low;
-        for w in &self.lines[..Self::index(low) * LINES / 64] {
+        // Lines of the image are never free, so nobody asks for them.
+        let first = Self::index(self.ahead_end) * LINES / 64;
+        for w in &self.lines[first..Self::index(low) * LINES / 64] {
             w.store(0, Relaxed);
         }
     }
@@ -579,7 +605,7 @@ impl Heap {
         b.holes.clear();
         b.free.clear();
         let mut live = 0;
-        for block in (HEAP_START..b.low).step_by(BLOCK as usize) {
+        for block in (self.ahead_end..b.low).step_by(BLOCK as usize) {
             match self.state(block) {
                 BlockState::Clean | BlockState::None => continue,
                 BlockState::Immortal => {

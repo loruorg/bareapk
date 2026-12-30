@@ -1,14 +1,15 @@
 //! The start image: the platform's classes as a session has them after its first moments, made once for each platform and
 //! version of the program.
 
+mod code;
 mod natives;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use bareapk_control::{Failure, FailureKind, SessionOptions};
 use bareapk_os::{HostFolder, Mount, Os, OsConfig};
 use bareapk_vm::image::make::{self, Made};
-use bareapk_vm::{Options, Registry};
+use bareapk_vm::{Options, Registry, StartImages};
 
 use crate::device::Device;
 use crate::image::Image;
@@ -18,8 +19,8 @@ use crate::launch;
 const CLASSES: &str = include_str!("classes.txt");
 
 /// Where the start images of a platform folder are.
-pub(crate) fn folder(image: &Path) -> PathBuf {
-    image.join("start")
+pub(crate) fn images(platform: &Path) -> StartImages {
+    StartImages { folder: platform.join("start"), target: code::target() }
 }
 
 /// Marks the natives that may run while an image is made.
@@ -34,12 +35,12 @@ pub(crate) fn register(reg: &mut Registry) {
 /// `classes` takes the place of the built-in list. [`Runtime::used_classes`](crate::Runtime::used_classes) gives such lists.
 pub fn make_start_image(platform: &Path, classes: Option<&str>) -> Result<Option<Made>, Failure> {
     let usual = SessionOptions::new(platform, "", "");
-    make_in(&usual, classes.unwrap_or(CLASSES), &folder(platform))
+    make_in(&usual, classes.unwrap_or(CLASSES), images(platform))
 }
 
 /// The options say what the device is like while the image is made. Nothing of that may be in the image: what asks for it
 /// waits for a session.
-fn make_in(session: &SessionOptions, classes: &str, folder: &Path) -> Result<Option<Made>, Failure> {
+fn make_in(session: &SessionOptions, classes: &str, images: StartImages) -> Result<Option<Made>, Failure> {
     let failed = |e: String| Failure::new(FailureKind::Internal, e);
     let image = Image::open(&session.image)?;
     let device = Device::new(session, image.api);
@@ -57,12 +58,15 @@ fn make_in(session: &SessionOptions, classes: &str, folder: &Path) -> Result<Opt
         config.mounts.push(Mount::host(at, HostFolder::read_only(image.path(from))));
     }
     let os = Os::new(config).map_err(|e| failed(format!("cannot prepare the files: {}", e.message())))?;
-    make::make(&Options::new(&session.image, os), launch::registry, classes, folder)
-        .map_err(|e| failed(e.to_string()))
+    let mut options = Options::new(&session.image, os);
+    options.start_images = Some(images);
+    make::make(&options, launch::registry, classes, Some(&code::make)).map_err(|e| failed(e.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use bareapk_control::Theme;
 
     use super::*;
@@ -83,7 +87,9 @@ mod tests {
         other.theme = Theme::Dark;
         other.display.density = 213;
         let files = [("one", one), ("other", other)].map(|(name, session)| {
-            let made = make_in(&session, CLASSES, &base.join(name)).unwrap().unwrap();
+            let made =
+                make_in(&session, CLASSES, StartImages { folder: base.join(name), target: code::target() });
+            let made = made.unwrap().unwrap();
             assert!(made.started > 500, "{} classes started", made.started);
             std::fs::read(made.file).unwrap()
         });

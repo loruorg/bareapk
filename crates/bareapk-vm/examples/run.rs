@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use bareapk_os::{HostFolder, Mount};
-use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Options, Ref, Registry, StartImages, Thrown, Vm};
 
 const USAGE: &str = "usage: run --image DIR [--heap MB] [--jit off|on|all] [--jit-log] [--explain TEXT] [--missing] [--classes FILE] [--start-images FOLDER] [--watch SECONDS] [-Dkey=value] app.dex[:more.dex] Main [arguments]";
 
@@ -58,9 +58,10 @@ fn natives() -> Registry {
 /// Makes a start image and prints what is not in it.
 fn make_image(image: &str, list: &str, folder: &str) -> Result<(), Box<dyn std::error::Error>> {
     let list = std::fs::read_to_string(list)?;
-    let options = Options::new(image, bareapk_vm::plain_os(image.as_ref(), Vec::new())?);
+    let mut options = Options::new(image, bareapk_vm::plain_os(image.as_ref(), Vec::new())?);
+    options.start_images = Some(StartImages { folder: folder.into(), target: String::new() });
     let start = std::time::Instant::now();
-    let made = bareapk_vm::image::make::make(&options, natives, &list, folder.as_ref())?;
+    let made = bareapk_vm::image::make::make(&options, natives, &list, None)?;
     let Some(made) = made else {
         println!("the image is there already");
         return Ok(());
@@ -173,7 +174,8 @@ fn main() -> ExitCode {
     options.heap_max = heap << 20;
     options.properties = properties;
     options.class_path = path.clone();
-    options.start_images = start_images.map(Into::into);
+    options.start_images =
+        start_images.map(|folder| StartImages { folder: folder.into(), target: String::new() });
     let start = std::time::Instant::now();
     let env = match Vm::start(options, natives()) {
         Ok(env) => env,

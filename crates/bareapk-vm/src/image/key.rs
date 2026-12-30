@@ -9,16 +9,21 @@ use crate::class::{Class, Field, Method};
 use crate::registry::Registry;
 
 /// The file for a key in a folder of start images. Each version of a program has its own, so they do not disturb each other.
-pub(crate) fn file_in(folder: &Path, key: &Key) -> PathBuf {
+pub(crate) fn image_in(folder: &Path, key: &Key) -> PathBuf {
     let name: String = key[..12].iter().map(|b| format!("{b:02x}")).collect();
     folder.join(name).with_extension("image")
+}
+
+/// The file with the machine code that belongs to it.
+pub(crate) fn code_in(folder: &Path, key: &Key) -> PathBuf {
+    image_in(folder, key).with_extension("code")
 }
 
 /// The key for the platform in `image`, this program and its natives.
 ///
 /// The platform has a list of its files with their digests. The program is named by its length and date, because a digest of
 /// it would take longer than a start.
-pub(crate) fn of(image: &Path, registry: &Registry) -> std::io::Result<Key> {
+pub(crate) fn of(image: &Path, registry: &Registry, target: &str) -> std::io::Result<Key> {
     let mut hash = Sha256::new();
     let mut add = |bytes: &[u8]| {
         hash.update((bytes.len() as u64).to_le_bytes());
@@ -27,6 +32,7 @@ pub(crate) fn of(image: &Path, registry: &Registry) -> std::io::Result<Key> {
     add(env!("CARGO_PKG_VERSION").as_bytes());
     add(std::env::consts::ARCH.as_bytes());
     add(std::env::consts::OS.as_bytes());
+    add(target.as_bytes());
     for size in [size_of::<Class>(), size_of::<Method>(), size_of::<Field>()] {
         add(&(size as u64).to_le_bytes());
     }

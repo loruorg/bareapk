@@ -9,10 +9,11 @@ use super::key;
 use super::make::is_of_session;
 use super::roots::Roots;
 use crate::class::dexfile::DexFile;
+use crate::compiled::ahead::Digest32;
 use crate::mem::heap::HeapImage;
 use crate::mem::space::Space;
 use crate::registry::Registry;
-use crate::vm::{Memory, Options, open_boot_files};
+use crate::vm::{CodeFile, Memory, Options, open_boot_files};
 
 impl Roots {
     /// The parts of the heap that the image has.
@@ -23,18 +24,23 @@ impl Roots {
 
 /// The memory of a runtime with an image from the folder that the options name. None if there is no good one.
 pub(crate) fn open(options: &Options, registry: &Registry) -> Option<Memory> {
-    let folder = options.start_images.as_ref()?;
+    let images = options.start_images.as_ref()?;
     // The image can have what code has made of the other properties.
     if options.properties.iter().any(|(name, _)| !is_of_session(name)) {
         return None;
     }
-    let key = key::of(&options.image, registry).ok()?;
-    let image = format::open(&key::file_in(folder, &key), &key).ok()?;
-    take(&image, options).ok()
+    let key = key::of(&options.image, registry, &images.target).ok()?;
+    let image = format::open(&key::image_in(&images.folder, &key), &key).ok()?;
+    let code = image.head.code.map(|c| CodeFile {
+        path: key::code_in(&images.folder, &key),
+        key,
+        name: Digest32 { digest: c.digest, length: c.length },
+    });
+    take(&image, options, code).ok()
 }
 
 /// Maps the image and the boot files at the places that they had for the maker.
-fn take(image: &ImageFile, options: &Options) -> Result<Memory, Refused> {
+fn take(image: &ImageFile, options: &Options, code: Option<CodeFile>) -> Result<Memory, Refused> {
     let place = |kind, what| image.head.section(kind).ok_or(Refused::Damaged(what));
     let (roots, tables) = (place(Kind::Roots, "the roots")?, place(Kind::Resolved, "the tables")?);
     if (roots.length as usize) < size_of::<Roots>() {
@@ -54,5 +60,11 @@ fn take(image: &ImageFile, options: &Options) -> Result<Memory, Refused> {
     if !space.skip_files_to(roots.files_end) {
         return Err(Refused::Damaged("the end of the files"));
     }
-    Ok(Memory { space, files, tables: (tables.place, tables.place + tables.length), roots: Some(roots) })
+    Ok(Memory {
+        space,
+        files,
+        tables: (tables.place, tables.place + tables.length),
+        roots: Some(roots),
+        code,
+    })
 }

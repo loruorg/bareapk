@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use bareapk_jit::Options as Jit;
-use bareapk_vm::{Env, Options, Ref, Thrown, Vm};
+use bareapk_vm::{Env, Options, Ref, StartImages, Thrown, Vm};
 
 mod common;
 use common::{Printed, registry, session};
@@ -25,7 +25,7 @@ struct Mode {
     /// Gets the classes that the programs use.
     used: Option<Mutex<Vec<String>>>,
     /// The folder with the start image that each session must use.
-    start_images: Option<PathBuf>,
+    start_images: Option<StartImages>,
 }
 
 /// Makes a file with the code of some methods of the platform, and lets the runtime use it.
@@ -211,10 +211,12 @@ fn start_image() {
     let Some(image) = check("without a start image", &mode) else { return };
     let folder = std::env::temp_dir().join(format!("bareapk-start-{}", std::process::id()));
     let list = mode.used.take().unwrap().into_inner().unwrap().concat();
-    let options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
-    let made = bareapk_vm::image::make::make(&options, registry, &list, &folder).unwrap().unwrap();
+    let images = StartImages { folder: folder.clone(), target: String::new() };
+    let mut options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
+    options.start_images = Some(images.clone());
+    let made = bareapk_vm::image::make::make(&options, registry, &list, None).unwrap().unwrap();
     eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
-    mode.start_images = Some(folder.clone());
+    mode.start_images = Some(images);
     check("start image", &mode);
     mode.jit = Some(Jit::default());
     check("start image and compiler", &mode);

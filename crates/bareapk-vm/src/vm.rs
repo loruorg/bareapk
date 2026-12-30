@@ -3,7 +3,7 @@
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
@@ -15,10 +15,11 @@ use crate::class::dexfile::DexFile;
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
 use crate::class::{Class, at, mirror};
-use crate::compiled::ahead::Ahead;
+use crate::compiled::ahead::{Ahead, Digest32};
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
+use crate::image::format::Key;
 use crate::image::load;
 use crate::image::make::Maker;
 use crate::image::roots::Roots;
@@ -47,9 +48,9 @@ pub struct Options {
     pub properties: Vec<(String, String)>,
     /// The value of `java.class.path`.
     pub class_path: String,
-    /// A folder with [start images](crate::image). Without one for this platform and program, a runtime starts slower and
-    /// works the same.
-    pub start_images: Option<PathBuf>,
+    /// Where [start images](crate::image) are. Without one for this platform and program, a runtime starts slower and works
+    /// the same.
+    pub start_images: Option<StartImages>,
     /// A folder for DEX files that the app has in compressed form. Without it each start unpacks them into memory.
     pub unpacked_dex: Option<PathBuf>,
     /// The Linux that the code sees.
@@ -74,6 +75,15 @@ pub fn plain_os(image: &Path, mounts: Vec<bareapk_os::Mount>) -> bareapk_os::Res
     let os = Os::new(config)?;
     os.use_host_streams()?;
     Ok(os)
+}
+
+/// The place of start images, and what they are for.
+#[derive(Clone, Debug)]
+pub struct StartImages {
+    pub folder: PathBuf,
+    /// What the machine code of an image depends on besides the runtime and the platform: the processor and the settings of
+    /// the compiler.
+    pub target: String,
 }
 
 impl std::fmt::Debug for Options {
@@ -196,6 +206,8 @@ pub struct Vm {
     pub(crate) init_gate: (Mutex<()>, Condvar),
     pub(crate) options: Options,
     classes: RwLock<Vec<&'static Class>>,
+    /// How many of them the start image has.
+    pub(crate) ahead_classes: AtomicUsize,
     /// How many the table of the session has.
     loaders: Mutex<usize>,
     boot: OnceLock<&'static Loader>,
@@ -235,7 +247,7 @@ pub struct Vm {
     pub(crate) ahead: OnceLock<Ahead>,
     /// How often the units of the file had to look for something.
     pub(crate) ahead_misses: Mutex<Map<u32, u32>>,
-    registry: Registry,
+    registry: Arc<Registry>,
     /// Only while a start image is made.
     pub(crate) maker: Option<Maker>,
     has_image: bool,
@@ -263,8 +275,19 @@ impl Drop for Vm {
 impl Vm {
     /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
-        let memory = load::open(&options, &registry).map_or_else(|| Memory::new(&options), Ok)?;
-        let env = Vm::begin(options, registry, memory, None)?;
+        let registry = Arc::new(registry);
+        let ahead = load::open(&options, &registry);
+        let ahead = ahead.map(|memory| Vm::begin(options.clone(), registry.clone(), memory, None));
+        let env = match ahead {
+            Some(Ok(env)) => env,
+            other => {
+                if let Some(Err(e)) = other {
+                    eprintln!("this session starts without the start image: {e}");
+                }
+                let memory = Memory::new(&options)?;
+                Vm::begin(options, registry, memory, None)?
+            }
+        };
         crate::natives::start::run(&env).map_err(|_| env.vm().start_error(&env))?;
         env.vm().watch_heap();
         Ok(env)
@@ -273,11 +296,11 @@ impl Vm {
     /// Makes a runtime that has its first classes and has run no code.
     pub(crate) fn begin(
         options: Options,
-        registry: Registry,
+        registry: Arc<Registry>,
         memory: Memory,
         maker: Option<Maker>,
     ) -> Result<Attached, StartError> {
-        let Memory { space, files, roots, .. } = memory;
+        let Memory { space, files, roots, code, .. } = memory;
         let ahead = roots.map_or(HeapImage::default(), |r| r.heap());
         let heap = Heap::new(space.clone(), options.heap_max, ahead).map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -298,6 +321,7 @@ impl Vm {
             tasks: Tasks::default(),
             init_gate: (Mutex::new(()), Condvar::new()),
             classes: RwLock::default(),
+            ahead_classes: AtomicUsize::new(0),
             loaders: Mutex::default(),
             boot: OnceLock::new(),
             class_class: OnceLock::new(),
@@ -335,6 +359,11 @@ impl Vm {
             space,
         });
         let env = vm.attach("main", false).map_err(StartError::Memory)?;
+        if let Some(code) = code {
+            // The methods of the image have entries into this file, so without it the image is useless.
+            let mapped = vm.map_ahead(&code.path, &code.key, Some(code.name));
+            mapped.map_err(|e| StartError::Platform(format!("the code of the start image: {e}")))?;
+        }
         vm.first_classes(&env, files, roots).map_err(|_| vm.start_error(&env))?;
         Ok(env)
     }
@@ -418,8 +447,9 @@ impl Vm {
             let _ = self.mirror_fields.set(fields);
         }
         let _ = self.class_class.set(class_class);
-        *self.classes.write().unwrap_or_else(|e| e.into_inner()) =
-            roots.classes.get().iter().filter_map(At::get).collect();
+        let classes: Vec<&'static Class> = roots.classes.get().iter().filter_map(At::get).collect();
+        self.ahead_classes.store(classes.len(), Relaxed);
+        *self.classes.write().unwrap_or_else(|e| e.into_inner()) = classes;
         let _ = self.interned.ahead.set(roots.strings.get());
         let primitives: Option<Vec<&'static Class>> = roots.primitives.iter().map(At::get).collect();
         let primitives = primitives.ok_or_else(damaged)?;
@@ -717,6 +747,14 @@ pub(crate) struct Memory {
     /// The part with the tables of the files.
     pub tables: (u32, u32),
     pub roots: Option<&'static Roots>,
+    /// The file with machine code that belongs to the image.
+    pub code: Option<CodeFile>,
+}
+
+pub(crate) struct CodeFile {
+    pub path: PathBuf,
+    pub key: Key,
+    pub name: Digest32,
 }
 
 impl Memory {
@@ -732,7 +770,7 @@ impl Memory {
             files.push(made.map_err(|e| StartError::Damaged { path: image.into(), reason: e.to_string() })?);
         }
         let tables = (start, space.files_end());
-        Ok(Memory { space, files, tables, roots: None })
+        Ok(Memory { space, files, tables, roots: None, code: None })
     }
 }
 

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use super::changed::changed;
 use super::heap::{BlockState, Heap};
 use super::space::{HEAP_LIMIT, HEAP_START};
 use super::sys;
@@ -43,6 +44,8 @@ struct Marker<'a> {
     /// `Reference` objects whose referent was not marked when they were seen.
     found: Vec<u32>,
     clear_soft: bool,
+    /// Small objects of the start image lie in front of this place. They live as long as the runtime.
+    first: u32,
 }
 
 /// Size of an object in bytes, a multiple of 8.
@@ -65,13 +68,36 @@ pub(crate) fn object_size(vm: &Vm, o: u32) -> u32 {
 
 impl<'a> Marker<'a> {
     fn new(vm: &'a Vm, clear_soft: bool) -> Self {
-        Marker { vm, heap: vm.heap(), stack: Vec::new(), found: Vec::new(), clear_soft }
+        let heap = vm.heap();
+        Marker { vm, heap, stack: Vec::new(), found: Vec::new(), clear_soft, first: heap.ahead_end }
     }
 
     #[inline(always)]
     fn mark(&mut self, o: u32) {
-        if o != 0 && self.heap.marks.set(o) {
+        // Null is in front of all objects.
+        if o >= self.first && self.heap.marks.set(o) {
             self.stack.push(o);
+        }
+    }
+
+    /// True for an object that nobody has reached so far.
+    fn is_dead(&self, o: u32) -> bool {
+        o >= self.first && !self.heap.marks.get(o)
+    }
+
+    /// Marks what objects of the start image refer to. On a page that this process has not written to, those are other
+    /// objects of the image.
+    fn scan_image(&mut self) {
+        let heap = self.heap;
+        for large in heap.ahead_large() {
+            self.mark(large[0]);
+        }
+        let len = (self.first - HEAP_START) as usize;
+        let whole = || std::iter::once(0..len).collect();
+        let parts = changed(heap.space.at(HEAP_START), len).unwrap_or_else(whole);
+        for part in parts {
+            let (from, to) = (HEAP_START + part.start as u32, HEAP_START + part.end as u32);
+            heap.each_object_between(from, to, |o| self.scan(o));
         }
     }
 
@@ -84,7 +110,7 @@ impl<'a> Marker<'a> {
     /// Marks what an object refers to.
     fn scan(&mut self, o: u32) {
         let class = self.vm.class_at(o);
-        if !self.heap.is_large(o) {
+        if o >= self.first && !self.heap.is_large(o) {
             self.heap.mark_lines(o, object_size(self.vm, o));
         }
         if class.flags & (flag::ARRAY | flag::STRING) != 0 {
@@ -104,7 +130,7 @@ impl<'a> Marker<'a> {
                     }
                 }
             }
-            if referent != 0 && !self.heap.marks.get(referent) {
+            if self.is_dead(referent) {
                 if kind == flag::SOFT && !self.clear_soft { self.mark(referent) } else { self.found.push(o) }
             }
             return;
@@ -250,7 +276,7 @@ impl<'a> Marker<'a> {
                 return true;
             }
             let referent = self.vm.word(*r + known.referent);
-            if referent != 0 && !self.heap.marks.get(referent) {
+            if self.is_dead(referent) {
                 self.vm.set_word(*r + known.referent, 0);
                 self.enqueue(*r);
             }
@@ -265,7 +291,7 @@ impl<'a> Marker<'a> {
         for r in std::mem::take(&mut self.found) {
             let referent = self.vm.word(r + known.referent);
             let is_finalizer = self.vm.class_at(r).flags & flag::REFERENCE == flag::FINALIZER;
-            if is_finalizer && referent != 0 && !self.heap.marks.get(referent) {
+            if is_finalizer && self.is_dead(referent) {
                 self.vm.set_word(r + known.zombie, referent);
                 self.vm.set_word(r + known.referent, 0);
                 self.enqueue(r);
@@ -342,9 +368,11 @@ impl Vm {
         let heap = self.heap();
         heap.begin_marking();
         let mut m = Marker::new(self, clear_soft);
-        for class in self.classes().iter() {
+        // The classes of the image come first in the list, and their objects are in the image.
+        for class in &self.classes()[self.ahead_classes.load(Relaxed)..] {
             m.mark(class.object().offset());
         }
+        m.scan_image();
         self.globals.update(|r| {
             m.mark(r.offset());
             r

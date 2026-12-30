@@ -7,10 +7,10 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::Ordering::*;
+use std::sync::{Arc, Mutex};
 
-use super::format::{self, Kind, Refused};
+use super::format::{self, Key, Kind, Refused};
 use super::journal::{Journal, is_direct_buffer};
 use super::key;
 use super::roots::Roots;
@@ -18,11 +18,12 @@ use super::table;
 use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
 use crate::class::{Class, Method, dotted, mutf8_str};
+use crate::compiled::ahead::Digest32;
 use crate::mem::space::{HEAP_LIMIT, HEAP_START, META_START, STARTS_START};
 use crate::mem::sys;
 use crate::object::{CLASS_WORD, LOCK_WORD, Ref};
 use crate::registry::{NativeCode, Registry};
-use crate::vm::{Memory, Options, StartError};
+use crate::vm::{Memory, Options, StartError, StartImages};
 use crate::{Env, Thrown, Vm};
 
 /// The state of a runtime that makes a start image.
@@ -122,8 +123,12 @@ impl From<StartError> for MakeError {
     }
 }
 
-/// Makes the start image for sessions with this platform and these natives, and puts it into `folder`, where
-/// [`start_images`](Options::start_images) leads. `list` has the classes in the order in which a session needs them, one on
+/// Makes machine code for an image and maps nothing: it gets the runtime with all classes of the image, the path of the file
+/// and the key for it. None if there is no compiler for this processor.
+pub type MakeCode<'a> = &'a dyn Fn(&Env, &Path, &Key) -> Result<Option<Digest32>, String>;
+
+/// Makes the start image for sessions with this platform and these natives, and puts it where
+/// [`start_images`](Options::start_images) of the options leads. `list` has the classes in the order in which a session needs them, one on
 /// each line with slashes: `java/lang/String`. A line that begins with `-` names a class that is only linked.
 ///
 /// None if the image is there already, or if another process makes it now.
@@ -131,8 +136,9 @@ pub fn make(
     options: &Options,
     natives: impl Fn() -> Registry,
     list: &str,
-    folder: &Path,
+    code: Option<MakeCode<'_>>,
 ) -> Result<Option<Made>, MakeError> {
+    let Some(StartImages { folder, target }) = &options.start_images else { return Ok(None) };
     let failed = |e: std::io::Error| MakeError::Write(e.into());
     std::fs::create_dir_all(folder).map_err(failed)?;
     // The lock ends with the process, also when that ends too early.
@@ -140,8 +146,10 @@ pub fn make(
     if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
         return Ok(None);
     }
-    let key = key::of(&options.image, &natives()).map_err(failed)?;
-    if format::open(&key::file_in(folder, &key), &key).is_ok_and(|mut i| i.check_contents().is_ok()) {
+    let key = key::of(&options.image, &natives(), target).map_err(failed)?;
+    let there = format::open(&key::image_in(folder, &key), &key);
+    let has_code = |i: &format::ImageFile| i.head.code.is_none() || key::code_in(folder, &key).exists();
+    if there.is_ok_and(|mut i| has_code(&i) && i.check_contents().is_ok()) {
         return Ok(None);
     }
     let mut maker = Maker::default();
@@ -149,12 +157,12 @@ pub fn make(
         let before = maker.refused.get_mut().unwrap_or_else(|e| e.into_inner()).len();
         let memory = Memory::new(options)?;
         let tables = memory.tables;
-        let env = Vm::begin(options.clone(), natives(), memory, Some(maker))?;
+        let env = Vm::begin(options.clone(), Arc::new(natives()), memory, Some(maker))?;
         run(&env, list).map_err(|t| MakeError::Native(env.describe(env.catch(t))))?;
         let refused = &env.vm().maker.as_ref().expect("it was given above").refused;
         let refused = refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if refused.len() == before {
-            let made = write(&env, tables, folder, &refused)?;
+            let made = write(&env, tables, folder, &key, code, &refused)?;
             remove_old(folder);
             return Ok(Some(made));
         }
@@ -269,12 +277,15 @@ fn write(
     env: &Env,
     tables: (u32, u32),
     folder: &Path,
+    key: &Key,
+    code: Option<MakeCode<'_>>,
     refused: &BTreeMap<Vec<u8>, String>,
 ) -> Result<Made, MakeError> {
     let vm = env.vm();
     let space = vm.space();
     let memory = |e| MakeError::Start(StartError::Memory(e));
     env.settle_classes();
+    let code = code.map(|make| add_code(env, &key::code_in(folder, key), key, make)).transpose()?.flatten();
     let journal = &vm.maker.as_ref().expect("this runtime makes an image").journal;
     let named = env.ref_vec();
     journal.objects(vm).into_iter().for_each(|o| named.push(Ref::from_offset(o)));
@@ -329,9 +340,9 @@ fn write(
     ];
     let parts: Vec<format::Part<'_>> =
         parts.iter().filter(|p| p.1 < p.2).map(|p| (p.0, p.1, space.bytes(p.1, p.2))).collect();
-    let key = key::of(vm.image(), vm.registry()).map_err(|e| MakeError::Write(e.into()))?;
-    let file = key::file_in(folder, &key);
-    format::write(&file, &key, None, &parts).map_err(MakeError::Write)?;
+    let file = key::image_in(folder, key);
+    let code = code.map(|c| format::Code { digest: c.digest, length: c.length });
+    format::write(&file, key, code, &parts).map_err(MakeError::Write)?;
     Ok(Made {
         classes: classes.len(),
         started: classes.iter().filter(|c| c.is_initialized()).count(),
@@ -341,6 +352,17 @@ fn write(
         heap_bytes: (heap_end - HEAP_START + HEAP_LIMIT - large_start) as usize,
         file,
     })
+}
+
+/// Makes the file with machine code and gives the methods their entries into it. In the image they have them already.
+fn add_code(env: &Env, path: &Path, key: &Key, make: MakeCode<'_>) -> Result<Option<Digest32>, MakeError> {
+    let failed = |text: String| MakeError::Native(format!("no machine code: {text}"));
+    let Some(name) = make(env, path, key).map_err(failed)? else { return Ok(None) };
+    // The compiler has linked more classes.
+    env.settle_classes();
+    env.vm().map_ahead(path, key, Some(name)).map_err(|e| failed(e.to_string()))?;
+    env.vm().enter_ahead();
+    Ok(Some(name))
 }
 
 /// Removes images of programs and platforms that are no longer in use. Which ones that are nobody knows, so the newest
@@ -357,6 +379,7 @@ fn remove_old(folder: &Path) {
     for (_, path) in &images[..old] {
         // Windows keeps a file that a session has mapped. The next maker tries it again.
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path.with_extension("code"));
     }
 }
 
