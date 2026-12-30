@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, process::ExitCode, time::Duration};
 
-use bareapk::{Event, MemoryReport, Result, Runtime};
+use bareapk::{Event, MemoryReport, Network, Result, Runtime};
 use clap::Args;
 
 #[derive(Args)]
@@ -18,6 +18,9 @@ pub struct Arguments {
     /// Density of the screen in dots per inch.
     #[arg(long, default_value_t = 320)]
     density: u32,
+    /// Give the app a network. Measurements start an app many times, and servers of others should not notice it.
+    #[arg(long)]
+    network: bool,
     /// Show which code has the memory of the allocator. The app gets slower.
     #[arg(long)]
     code: bool,
@@ -37,6 +40,7 @@ pub fn run(runtime: &Runtime, arguments: Arguments) -> Result<ExitCode> {
         .app(arguments.apk)
         .profile("memory")
         .screen(width, height, arguments.density)
+        .network(if arguments.network { Network::Host } else { Network::Off })
         .trace_memory(arguments.code)
         .start()?;
     let events = app.events();
