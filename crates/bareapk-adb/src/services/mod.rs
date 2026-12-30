@@ -76,8 +76,8 @@ fn debug(link: &Link, pid: i32, stream: &Arc<Stream>) -> bool {
     true
 }
 
-/// Sends the numbers of the processes that a debugger can ask, until the client goes. An app that starts again has another
-/// number, and a client that wants to know gets the new list.
+/// Sends the numbers of the processes that a debugger can ask. An app that starts again has another number, and a client that
+/// wants to know that gets the new list until it goes.
 fn list_processes(link: &Link, name: &str, stream: &Arc<Stream>) -> bool {
     const LOOK: Duration = Duration::from_secs(2);
     let is_tracked = name == "track-jdwp";
@@ -85,10 +85,10 @@ fn list_processes(link: &Link, name: &str, stream: &Arc<Stream>) -> bool {
     loop {
         let list: String =
             link.shared.device.processes_with_java().iter().map(|pid| format!("{pid}\n")).collect();
-        if last.as_ref().is_none_or(|l| is_tracked && *l != list) {
+        if last.as_ref() != Some(&list) {
             // With a length in front, the list can come again.
             let text = if is_tracked { format!("{:04x}{list}", list.len()) } else { list.clone() };
-            if stream.send(text.as_bytes()).is_err() {
+            if stream.send(text.as_bytes()).is_err() || !is_tracked {
                 return true;
             }
             last = Some(list);
