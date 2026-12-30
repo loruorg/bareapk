@@ -419,6 +419,11 @@ impl Asm {
         self.byte(by);
     }
 
+    /// Copies AH into the whole of RAX. With a prefix the number of AH would mean another register.
+    pub fn ah_to_rax(&mut self) {
+        self.code.extend_from_slice(&[0x0f, 0xb6, 0xc4]);
+    }
+
     /// The flags in AH, and back.
     pub fn lahf(&mut self) {
         self.byte(0x9f);
@@ -530,7 +535,18 @@ impl Asm {
 
     /// `map` 1 is 0F, 2 is 0F38, 3 is 0F3A. `after` is the number of bytes of constants that follow.
     #[allow(clippy::too_many_arguments)]
-    pub fn vex(&mut self, pp: Pp, map: u8, w: bool, long: bool, op: u8, reg: u8, second: u8, rm: Rm, after: u32) {
+    pub fn vex(
+        &mut self,
+        pp: Pp,
+        map: u8,
+        w: bool,
+        long: bool,
+        op: u8,
+        reg: u8,
+        second: u8,
+        rm: Rm,
+        after: u32,
+    ) {
         let (b, x) = Self::high(rm);
         let (r, last) = (reg >> 3, (!second & 15) << 3 | (long as u8) << 2 | pp as u8);
         if map == 1 && !w && b == 0 && x == 0 {

@@ -37,7 +37,15 @@ fn keeps_old(i: &Inst) -> bool {
     match *i {
         Inst::V3 { op, .. } => matches!(
             op,
-            V3::Bsl | V3::Bit | V3::Bif | V3::Mla | V3::Mls | V3::Saba | V3::Uaba | V3::Sqrdmlah | V3::Sqrdmlsh
+            V3::Bsl
+                | V3::Bit
+                | V3::Bif
+                | V3::Mla
+                | V3::Mls
+                | V3::Saba
+                | V3::Uaba
+                | V3::Sqrdmlah
+                | V3::Sqrdmlsh
         ),
         Inst::V3Fp { op, .. } => matches!(op, V3Fp::Mla | V3Fp::Mls),
         Inst::V3Wide { op, q, .. } => match op {
@@ -80,9 +88,7 @@ fn keeps_old(i: &Inst) -> bool {
         Inst::Ins { .. } | Inst::InsGeneral { .. } | Inst::Dot { .. } => true,
         Inst::FmovFromInt { top, .. } => top,
         Inst::Table { keep, .. } => keep,
-        Inst::Crypto { op, .. } => {
-            !matches!(op, Crypto::Aesmc | Crypto::Aesimc | Crypto::Sha1h)
-        }
+        Inst::Crypto { op, .. } => !matches!(op, Crypto::Aesmc | Crypto::Aesimc | Crypto::Sha1h),
         _ => false,
     }
 }

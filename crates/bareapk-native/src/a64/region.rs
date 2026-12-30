@@ -40,7 +40,9 @@ pub fn successors(inst: &Inst, pc: u64) -> (Option<u64>, Option<u64>) {
     match *inst {
         Inst::B { offset } => (to(offset), None),
         Inst::BCond { cond, offset } if cond >= 14 => (to(offset), None),
-        Inst::BCond { offset, .. } | Inst::Cbz { offset, .. } | Inst::Tbz { offset, .. } => (to(offset), next),
+        Inst::BCond { offset, .. } | Inst::Cbz { offset, .. } | Inst::Tbz { offset, .. } => {
+            (to(offset), next)
+        }
         // The code behind a call is reached by a return, from outside.
         Inst::Bl { .. } | Inst::Br { .. } | Inst::Blr { .. } | Inst::Ret { .. } => (None, None),
         Inst::Svc { .. } | Inst::Brk { .. } | Inst::Hlt { .. } | Inst::Undefined => (None, None),
@@ -122,7 +124,9 @@ impl Region {
         for (&pc, &i) in &code {
             let fresh = match r.blocks.last() {
                 None => true,
-                Some(b) => b.end() != pc || starts.contains(&pc) || r.code.last().is_some_and(Inst::ends_block),
+                Some(b) => {
+                    b.end() != pc || starts.contains(&pc) || r.code.last().is_some_and(Inst::ends_block)
+                }
             };
             if fresh {
                 r.blocks.push(Block { pc, first: r.code.len(), len: 0, depth: 0 });
@@ -151,8 +155,9 @@ impl Region {
     fn edges(&self, b: &Block) -> ([Option<usize>; 2], bool) {
         let (last, pc) = self.last(b);
         let (jump, on) = successors(last, pc);
-        let mut leaves = matches!(last, Inst::Br { .. } | Inst::Svc { .. } | Inst::Hlt { .. } | Inst::Brk { .. })
-            || matches!(last, Inst::Undefined | Inst::Cache { op: Cache::Instructions, .. });
+        let mut leaves =
+            matches!(last, Inst::Br { .. } | Inst::Svc { .. } | Inst::Hlt { .. } | Inst::Brk { .. })
+                || matches!(last, Inst::Undefined | Inst::Cache { op: Cache::Instructions, .. });
         let mut look = |to: Option<u64>| {
             let to = to?;
             let inside = self.block_at(to);

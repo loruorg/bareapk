@@ -24,13 +24,13 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                     let fixed = flags & MAP_FIXED != 0;
                     let had_code = fixed && process.code_in(a[0], a[1]);
                     let r = os.mmap(at, len, prot, flags, a[4] as i32, a[5] as i64)?;
-                    process.mapped(r as u64, a[1], prot, had_code);
+                    process.mapped(r as u64, a[1], had_code);
                     Ok(r.into())
                 }
                 215 => {
                     let had_code = process.code_in(a[0], a[1]);
                     os.munmap(at, len)?;
-                    process.mapped(a[0], a[1], 0, had_code);
+                    process.mapped(a[0], a[1], had_code);
                     Ok(0u64.into())
                 }
                 216 => ok(os.mremap(at, len, a[2] as usize, a[3] as i32, a[4] as usize)),
@@ -38,7 +38,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                     let prot = a[2] as i32;
                     let had_code = process.code_in(a[0], a[1]);
                     os.mprotect(at, len, prot & (PROT_READ | PROT_WRITE | PROT_EXEC))?;
-                    process.mapped(a[0], a[1], prot, had_code);
+                    process.mapped(a[0], a[1], had_code);
                     Ok(0u64.into())
                 }
                 227 => ok(os.msync(at, len, a[2] as i32)),

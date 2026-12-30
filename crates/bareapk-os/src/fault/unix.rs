@@ -172,6 +172,13 @@ impl Context<'_> {
         unsafe { (&raw const (*f)._xmm).cast() }
     }
 
+    /// The control and status word of the vector unit.
+    pub fn vector_control(&self) -> u32 {
+        let f = self.raw.uc_mcontext.fpregs;
+        // SAFETY: as in `vectors`.
+        if f.is_null() { 0 } else { unsafe { (*f).mxcsr } }
+    }
+
     pub fn set_argument(&mut self, v: u64) {
         self.set_register(7, v);
     }
@@ -231,6 +238,12 @@ impl Context<'_> {
     pub fn vectors(&self) -> *const u128 {
         // SAFETY: as in `slot`.
         unsafe { (&raw const (*self.raw.uc_mcontext).__fs.__fpu_xmm0).cast() }
+    }
+
+    /// The control and status word of the vector unit.
+    pub fn vector_control(&self) -> u32 {
+        // SAFETY: as in `slot`.
+        unsafe { (*self.raw.uc_mcontext).__fs.__fpu_mxcsr }
     }
 
     pub fn set_argument(&mut self, v: u64) {

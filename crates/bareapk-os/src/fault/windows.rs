@@ -2,8 +2,10 @@
 
 use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_DATATYPE_MISALIGNMENT,
+    EXCEPTION_FLT_DENORMAL_OPERAND, EXCEPTION_FLT_DIVIDE_BY_ZERO, EXCEPTION_FLT_INEXACT_RESULT,
+    EXCEPTION_FLT_INVALID_OPERATION, EXCEPTION_FLT_OVERFLOW, EXCEPTION_FLT_UNDERFLOW,
     EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_IN_PAGE_ERROR, EXCEPTION_INT_DIVIDE_BY_ZERO,
-    EXCEPTION_INT_OVERFLOW, EXCEPTION_SINGLE_STEP,
+    EXCEPTION_INT_OVERFLOW, EXCEPTION_SINGLE_STEP, STATUS_FLOAT_MULTIPLE_FAULTS, STATUS_FLOAT_MULTIPLE_TRAPS,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, CONTEXT, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
@@ -71,6 +73,11 @@ impl Context<'_> {
         unsafe { (&raw const self.raw.Anonymous.FltSave.XmmRegisters).cast() }
     }
 
+    /// The control and status word of the vector unit.
+    pub fn vector_control(&self) -> u32 {
+        self.raw.MxCsr
+    }
+
     pub fn set_argument(&mut self, v: u64) {
         self.set_register(1, v);
     }
@@ -129,7 +136,16 @@ unsafe extern "system" fn handle(pointers: *mut EXCEPTION_POINTERS) -> i32 {
             }
             EXCEPTION_IN_PAGE_ERROR | EXCEPTION_DATATYPE_MISALIGNMENT => Kind::Bus,
             EXCEPTION_ILLEGAL_INSTRUCTION => Kind::Illegal,
-            EXCEPTION_INT_DIVIDE_BY_ZERO | EXCEPTION_INT_OVERFLOW => Kind::Arithmetic,
+            EXCEPTION_INT_DIVIDE_BY_ZERO
+            | EXCEPTION_INT_OVERFLOW
+            | EXCEPTION_FLT_DENORMAL_OPERAND
+            | EXCEPTION_FLT_DIVIDE_BY_ZERO
+            | EXCEPTION_FLT_INEXACT_RESULT
+            | EXCEPTION_FLT_INVALID_OPERATION
+            | EXCEPTION_FLT_OVERFLOW
+            | EXCEPTION_FLT_UNDERFLOW
+            | STATUS_FLOAT_MULTIPLE_FAULTS
+            | STATUS_FLOAT_MULTIPLE_TRAPS => Kind::Arithmetic,
             EXCEPTION_BREAKPOINT | EXCEPTION_SINGLE_STEP => Kind::Trap,
             // Panics of Rust and C++ exceptions of the host come through here too.
             _ => return EXCEPTION_CONTINUE_SEARCH,
