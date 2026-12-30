@@ -48,7 +48,7 @@ impl Buffers {
             painter.draw_color(Color::TRANSPARENT, BlendMode::Src);
         }
         scene.nodes.iter().for_each(|node| node.draw(&mut painter));
-        sheet.draw(|pixels| Renderer::default().draw(&painter, pixels, info.stride(), &[area]));
+        sheet.draw(area, |pixels| Renderer::default().draw(&painter, pixels, info.stride(), &[area]));
         self.sheet = Some(sheet.clone());
         sheet
     }
