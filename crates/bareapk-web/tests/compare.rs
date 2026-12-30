@@ -23,15 +23,14 @@ const TOLERANCE: f64 = 3.0;
 /// A page with letters that the browser of a computer takes from other fonts than a phone.
 const OTHER_FONTS: (&str, f64) = ("languages", 60.0);
 
-struct Ear(Mutex<Sender<()>>);
+/// Hears what a page tells, as a short text for each event.
+struct Ear(Mutex<Sender<String>>);
 
 impl Client for Ear {
     fn redraw(&self) {}
 
     fn event(&self, event: Event) {
-        if matches!(event, Event::Finished { .. }) {
-            let _ = self.0.lock().unwrap().send(());
-        }
+        let _ = self.0.lock().unwrap().send(format!("{event:?}"));
     }
 
     fn ask(&self, _: Question) {}
@@ -65,7 +64,12 @@ fn in_browser(host: &Arc<Host>, html: &str) -> Places {
         base: Some("https://own.test/".into()),
         history: None,
     });
-    told.recv_timeout(PATIENCE).expect("the browser loads the page");
+    let mut heard = Vec::new();
+    while !heard.last().is_some_and(|event: &String| event.starts_with("Finished")) {
+        heard.push(
+            told.recv_timeout(PATIENCE).unwrap_or_else(|_| panic!("the page does not end: {heard:#?}")),
+        );
+    }
     let script = "[...document.querySelectorAll('*')].map(e => {\
         const s = getComputedStyle(e), b = e.getBoundingClientRect();\
         const isBox = !['none', 'inline', 'contents'].includes(s.display) && !s.display.startsWith('table-row')\

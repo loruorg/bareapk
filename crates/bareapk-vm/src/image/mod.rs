@@ -5,4 +5,19 @@
 //! has a fixed place in that range. So a session changes nothing when it maps the file, and pages that it never writes stay
 //! shared. What is written often has no place here: counters, locks and marks of the collector.
 
+/// Classes of the image whose static initializers run again in each session. What they read is different there: the
+/// properties and the standard streams. All other classes of the image have seen only what is the same in each session.
+pub(crate) const AGAIN: &[&str] = &["java/lang/System"];
+
+/// Classes that start while an image is made, because others need them then, and that have not started in the image. They keep
+/// files open.
+const STARTED_FOR_OTHERS: &[&str] = &["java/lang/VMClassLoader"];
+
 pub mod format;
+pub(crate) mod journal;
+mod key;
+pub(crate) mod load;
+pub mod make;
+pub(crate) mod roots;
+mod settle;
+pub(crate) mod table;

@@ -11,6 +11,7 @@ use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
 use crate::app::{Chosen, InstalledApp};
 use crate::beside;
 use crate::device::Device;
+use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::session::{Log, Session};
@@ -33,7 +34,7 @@ fn read_properties(path: &Path) -> Vec<(String, String)> {
 }
 
 /// The properties of the platform, and what this device says about itself.
-fn properties(options: &SessionOptions, image: &Image, device: &Device) -> Vec<(String, String)> {
+pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Device) -> Vec<(String, String)> {
     let mut out = read_properties(&image.path("etc/build.prop"));
     let state = device.state();
     let list = |wide: Option<bool>| {
@@ -144,6 +145,14 @@ fn kernel(
     Os::new(config).map_err(|e| fail("the session", e))
 }
 
+/// All native methods of a session.
+pub(crate) fn registry() -> Registry {
+    let mut registry = Registry::new();
+    bareapk_vm::natives::register(&mut registry);
+    crate::register(&mut registry);
+    registry
+}
+
 pub(crate) struct Started {
     pub session: Arc<Session>,
     pub vm: Arc<Vm>,
@@ -180,7 +189,7 @@ pub(crate) struct Waiting {
 pub(crate) fn start(
     options: SessionOptions,
     host: Arc<dyn EngineHost>,
-    compiler: bareapk_jit::Options,
+    settings: Settings,
     begin: Option<Begin>,
 ) -> Result<Started, Failure> {
     // The next process of an app begins when the one before it ends, not when somebody asked for the first one.
@@ -212,8 +221,9 @@ pub(crate) fn start(
     let (give, given) = sync_channel(1);
     let start = Start {
         image: options.image.clone(),
+        unpacked_dex: options.profile.join("app").join("dex"),
         os: os.clone(),
-        compiler,
+        settings,
         timeline: timeline.clone(),
         given,
         tell,
@@ -250,7 +260,9 @@ pub(crate) fn start(
 struct Start {
     image: PathBuf,
     os: Arc<Os>,
-    compiler: bareapk_jit::Options,
+    /// Where the DEX files of the app are when they are not in the APK as they are.
+    unpacked_dex: PathBuf,
+    settings: Settings,
     timeline: Arc<Timeline>,
     /// Nothing comes when the app cannot be read.
     given: Receiver<Arc<Session>>,
@@ -258,14 +270,14 @@ struct Start {
 }
 
 fn main_thread(start: Start) {
-    let Start { image, os, compiler, timeline, given, tell } = start;
+    let Start { image, unpacked_dex, os, settings, timeline, given, tell } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(image, os);
     options.heap_max = HEAP;
-    let mut registry = Registry::new();
-    bareapk_vm::natives::register(&mut registry);
-    crate::register(&mut registry);
+    options.unpacked_dex = Some(unpacked_dex);
+    options.start_images = settings.start_image.then(|| crate::start::images(&options.image));
+    let registry = registry();
     timeline.end(Part::Natives);
     let env = match Vm::start(options, registry) {
         Ok(env) => env,
@@ -275,7 +287,7 @@ fn main_thread(start: Start) {
             return;
         }
     };
-    if let Err(error) = bareapk_jit::install(env.vm(), compiler) {
+    if let Err(error) = bareapk_jit::install(env.vm(), settings.compiler) {
         // The interpreter runs everything on processors that the compiler does not know.
         eprintln!("no compiler for Java code: {error}");
     }

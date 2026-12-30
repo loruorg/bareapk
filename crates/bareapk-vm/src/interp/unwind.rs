@@ -1,7 +1,5 @@
 //! From an exception to the code that handles it.
 
-use std::sync::atomic::Ordering::Relaxed;
-
 use super::frame::{ENTRY, Frame};
 use crate::Env;
 use crate::class::{Class, Method};
@@ -20,7 +18,7 @@ pub(crate) fn unwind(env: &Env, mut frame: *mut Frame) -> Option<(*mut Frame, *c
         let (method, pc) = (f.method(), f.pc_offset());
         if let Some((_, at)) = handler(env, method, pc, class, exception) {
             env.exception.set(Ref::NULL);
-            let pc = method.insns.load(Relaxed).cast_const().wrapping_add(at as usize);
+            let pc = method.insns().wrapping_add(at as usize);
             return Some((frame, pc, exception));
         }
         let (prev, last) = (f.prev, f.flags.get() & ENTRY != 0);

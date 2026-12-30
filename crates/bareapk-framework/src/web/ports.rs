@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use bareapk_os::abi::{AF_INET, AF_INET6, SHUT_RDWR, SOCK_CLOEXEC, SOCK_STREAM};
 use bareapk_os::{Errno, Fd, Os};
-use bareapk_vm::Vm;
 use bareapk_web::browser::Loopback;
 use bareapk_web::url::is_loopback;
 
@@ -20,7 +19,7 @@ const LONGEST_HEAD: usize = 32 << 10;
 const HANDSHAKE: u8 = 0x16;
 
 pub(super) struct Ports {
-    vm: Weak<Vm>,
+    os: Weak<Os>,
     relay: OnceLock<Option<u16>>,
     state: Arc<State>,
 }
@@ -33,8 +32,8 @@ struct State {
 }
 
 impl Ports {
-    pub fn new(vm: &Arc<Vm>) -> Arc<Self> {
-        Arc::new(Self { vm: Arc::downgrade(vm), relay: OnceLock::new(), state: Arc::default() })
+    pub fn new(os: &Arc<Os>) -> Arc<Self> {
+        Arc::new(Self { os: Arc::downgrade(os), relay: OnceLock::new(), state: Arc::default() })
     }
 
     /// Ends the thread that waits for connections.
@@ -49,13 +48,13 @@ impl Ports {
     fn listen(&self) -> std::io::Result<u16> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
-        let (vm, state) = (self.vm.clone(), self.state.clone());
+        let (os, state) = (self.os.clone(), self.state.clone());
         spawn("web-ports", move || {
             for stream in listener.incoming() {
-                let Some(vm) = vm.upgrade().filter(|_| !state.has_ended.load(Ordering::Acquire)) else {
+                let Some(os) = os.upgrade().filter(|_| !state.has_ended.load(Ordering::Acquire)) else {
                     return;
                 };
-                let (Ok(stream), os, state) = (stream, vm.os().clone(), state.clone()) else { continue };
+                let (Ok(stream), state) = (stream, state.clone()) else { continue };
                 // Without a thread the connection ends, and the page sees an error.
                 let _ = spawn("web-port", move || carry(&os, &state, stream));
             }
@@ -73,7 +72,7 @@ impl Loopback for Ports {
         if is_secure {
             self.state.secure.store(port, Ordering::Release);
         }
-        self.vm.upgrade().is_some_and(|vm| vm.os().has_server(port))
+        self.os.upgrade().is_some_and(|os| os.has_server(port))
     }
 }
 
@@ -172,7 +171,48 @@ fn write_all(os: &Os, socket: Fd, mut data: &[u8]) -> Result<(), Errno> {
 
 #[cfg(test)]
 mod tests {
+    use bareapk_os::{OsConfig, SockAddr};
+
     use super::*;
+
+    /// A server of the session that answers one request with the text of the request in capital letters.
+    fn serve(os: &Arc<Os>) -> u16 {
+        let socket = os.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+        os.bind(socket, &SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into()).unwrap();
+        os.listen(socket, 4).unwrap();
+        let SockAddr::Inet(at) = os.getsockname(socket).unwrap() else { panic!("a port has an address") };
+        let os = os.clone();
+        std::thread::spawn(move || {
+            let (one, _) = os.accept(socket, 0).unwrap();
+            let mut block = [0; 1000];
+            let count = os.read(one, &mut block).unwrap();
+            write_all(&os, one, &block[..count].to_ascii_uppercase()).unwrap();
+            os.close(one).unwrap();
+            os.close(socket).unwrap();
+        });
+        at.port()
+    }
+
+    #[test]
+    fn pages_reach_servers_of_the_session() {
+        let os = Os::new(OsConfig::default()).unwrap();
+        let ports = Ports::new(&os);
+        let (port, relay) = (serve(&os), ports.relay().unwrap());
+        assert!(ports.is_open(port, false));
+        let ask = |host: &str| {
+            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, relay)).unwrap();
+            stream.write_all(format!("get / HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes()).unwrap();
+            let mut text = String::new();
+            // A connection that is refused can end with an error on some systems.
+            let _ = stream.read_to_string(&mut text);
+            text
+        };
+        assert_eq!(ask(&format!("other.test:{port}")), "");
+        assert!(ask(&format!("localhost:{port}")).starts_with("GET / HTTP/1.1\r\n"));
+        assert!(!ports.is_open(1, false));
+        assert_eq!(ask("localhost:1"), "");
+        ports.close();
+    }
 
     #[test]
     fn requests_name_their_port() {

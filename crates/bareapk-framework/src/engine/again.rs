@@ -11,8 +11,8 @@ use bareapk_shell::{Shell, User};
 use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
 
-use super::Runtime;
 use super::shell::run_command;
+use super::{Runtime, Settings};
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause};
 use crate::services::activity;
@@ -49,7 +49,7 @@ impl Drop for Owner {
 
 struct Keeper {
     host: Arc<dyn EngineHost>,
-    compiler: bareapk_jit::Options,
+    settings: Settings,
     /// None until the first runtime has started.
     now: Mutex<Option<Now>>,
     changed: Condvar,
@@ -77,16 +77,16 @@ struct Relay {
 impl App {
     /// Starts an app.
     pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<App, Failure> {
-        Self::with_compiler(options, host, bareapk_jit::Options::default())
+        Self::with_settings(options, host, Settings::default())
     }
 
-    /// The same with other settings of the compiler for Java code.
-    pub fn with_compiler(
+    /// The same with other settings of the runtime.
+    pub fn with_settings(
         options: SessionOptions,
         host: Arc<dyn EngineHost>,
-        compiler: bareapk_jit::Options,
+        settings: Settings,
     ) -> Result<App, Failure> {
-        let keeper = Arc::new(Keeper { host, compiler, now: Mutex::default(), changed: Condvar::new() });
+        let keeper = Arc::new(Keeper { host, settings, now: Mutex::default(), changed: Condvar::new() });
         {
             // An app that ends at once waits here until its runtime is known.
             let mut now = keeper.now.lock();
@@ -182,7 +182,7 @@ impl Keeper {
     fn launch(self: &Arc<Self>, options: SessionOptions, begin: Option<Begin>) -> Result<Runtime, Failure> {
         let relay = Relay { host: self.host.clone(), keeper: Arc::downgrade(self), own: OnceLock::new() };
         let relay = Arc::new(relay);
-        let runtime = Runtime::begin(options, relay.clone(), self.compiler.clone(), begin)?;
+        let runtime = Runtime::begin(options, relay.clone(), self.settings.clone(), begin)?;
         runtime.session.set_updater(Link(Arc::downgrade(self)));
         // Only this function sets it, and only once.
         let _ = relay.own.set((Arc::downgrade(&runtime.session), Arc::downgrade(&runtime.vm)));

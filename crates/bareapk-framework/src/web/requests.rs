@@ -196,8 +196,12 @@ fn read_response(env: &Env, own: Ref) -> Result<Response, Thrown> {
     let has_data = !data.is_null();
     let body = if has_data { read_stream(env, data)? } else { Some(Vec::new()) };
     Ok(Response {
-        // Without content it is an answer that something is missing.
-        status: if !has_data && status == 0 { 404 } else { u16::try_from(status).unwrap_or(200).max(100) },
+        status: match status {
+            // An app that names no status has found something, or it has nothing to give.
+            0 if has_data => 200,
+            0 => 404,
+            named => u16::try_from(named).unwrap_or(200).max(100),
+        },
         reason: text("getReasonPhrase")?.unwrap_or_else(|| "OK".into()),
         mime: text("getMimeType")?.filter(|m| !m.is_empty()),
         encoding: text("getEncoding")?,

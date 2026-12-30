@@ -3,6 +3,8 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*, fence};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::class::flag;
+use crate::mem::space::COUNT_SIZE;
 use crate::object::{JavaType, Ref, array_data, shift_of};
 use crate::{Env, Registry, Thrown};
 
@@ -17,6 +19,18 @@ pub(super) fn place(env: &Env, o: Ref, offset: i64) -> *mut u8 {
 fn get<T: JavaType>(env: &Env, _: Ref, o: Ref, at: i64) -> T {
     // SAFETY: see above.
     unsafe { T::load(place(env, o, at), Relaxed) }
+}
+/// `Class.methods` is the address of the number of methods, with the methods behind it. Apps that look for hidden methods read
+/// it. The field itself has nothing, because the address differs between sessions.
+fn get_long(env: &Env, this: Ref, o: Ref, at: i64) -> i64 {
+    if at == i64::from(env.vm().known().class_methods) && !o.is_null() {
+        let class = env.class_of(o);
+        if class.flags & flag::CLASS != 0 {
+            let first = env.class_static(o).declared_methods().first();
+            return first.map_or(0, |m| std::ptr::from_ref(m).addr() as i64 - COUNT_SIZE as i64);
+        }
+    }
+    get(env, this, o, at)
 }
 fn put<T: JavaType>(env: &Env, _: Ref, o: Ref, at: i64, v: T) {
     // SAFETY: see above.
@@ -102,6 +116,8 @@ pub(super) fn register(reg: &mut Registry) {
             "Float" "F" f32; "Double" "D" f64;
         }
         raw! { "Byte" "B" i8; "Char" "C" u16; "Short" "S" i16; "Int" "I" i32; "Long" "J" i64; "Float" "F" f32; "Double" "D" f64; }
+        // The last one counts, so this takes the place of the one above.
+        c.method("getLong", "(Ljava/lang/Object;J)J", get_long);
         let (g, p, gv, pv) = if object == "Object" {
             ("getObject", "putObject", "getObjectVolatile", "putObjectVolatile")
         } else {
