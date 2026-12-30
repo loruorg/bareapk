@@ -284,6 +284,7 @@ impl Vm {
         for p in code.probes {
             [p.site, p.cells].iter().for_each(|w| bytes.extend(w.to_ne_bytes()));
         }
+        let len = bytes.len();
         let place = |entry: u32| {
             for link in code.links {
                 let target = match link.target {
@@ -298,7 +299,6 @@ impl Vm {
             }
             bytes
         };
-        let len = bytes.len();
         let entry = self.code_memory.add_with(len, place)?;
         for (field, value) in [
             (&unit.size, code.bytes.len() as u32),

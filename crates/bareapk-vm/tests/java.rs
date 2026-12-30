@@ -1,13 +1,14 @@
 //! Runs the programs of `tests/fixtures/java` and compares what they print with the JVM: by the interpreter alone, with the
-//! compiler as in normal use, with all methods or half of them compiled before their first call, and with code for a part
-//! of the platform that was made ahead of time.
+//! compiler as in normal use, with all methods or half of them compiled before their first call, with code for a part of the
+//! platform that was made ahead of time, and with collections all the time that also free most code.
 //!
 //! `cargo xtask java-fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
 //! picks programs.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bareapk_jit::Options as Jit;
@@ -23,6 +24,8 @@ struct Mode {
     jit: Option<Jit>,
     /// Methods for the file with code are chosen by this number.
     ahead: Option<usize>,
+    /// A thread collects garbage all the time, and the process keeps little code.
+    is_harried: bool,
 }
 
 /// Makes a file with the code of some methods of the platform, and lets the runtime use it.
@@ -61,16 +64,49 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     if let Some(jit) = &mode.jit {
         bareapk_jit::install(env.vm(), jit.clone()).map_err(|e| e.to_string())?;
     }
-    if let Err(t) = call_main(&env, name) {
+    let harrier = mode.is_harried.then(|| Harrier::start(env.vm()));
+    let result = call_main(&env, name);
+    if let Err(t) = result {
         let e = env.catch(t);
         return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
     }
     env.vm().wait_for_threads(&env);
+    env.blocking(|| drop(harrier));
     let missing: Vec<String> = env.vm().missing().into_iter().map(|(n, _)| n).collect();
     if missing.is_empty() {
         Ok(out.text())
     } else {
         Err(format!("{}\nmissing: {}", out.text(), missing.join("\nmissing: ")))
+    }
+}
+
+/// Collects garbage all the time until it is dropped.
+struct Harrier {
+    is_done: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Harrier {
+    fn start(vm: &Arc<Vm>) -> Harrier {
+        const CODE: usize = 1 << 20;
+        vm.limit_code(CODE);
+        let is_done = Arc::new(AtomicBool::new(false));
+        let (vm, done) = (vm.clone(), is_done.clone());
+        let work = move || {
+            let env = vm.attach("harrier", true).unwrap();
+            while !done.load(Relaxed) {
+                env.blocking(|| std::thread::sleep(Duration::from_millis(3)));
+                env.collect_garbage();
+            }
+        };
+        Harrier { is_done, thread: Some(std::thread::spawn(work)) }
+    }
+}
+
+impl Drop for Harrier {
+    fn drop(&mut self) {
+        self.is_done.store(true, Relaxed);
+        self.thread.take().into_iter().for_each(|t| t.join().unwrap());
     }
 }
 
@@ -188,7 +224,17 @@ fn half_compiled() {
 #[test]
 fn made_ahead() {
     let seed = std::process::id() as usize;
-    check(&format!("made ahead, seed {seed}"), Mode { jit: Some(Jit::default()), ahead: Some(seed) });
+    check(
+        &format!("made ahead, seed {seed}"),
+        Mode { jit: Some(Jit::default()), ahead: Some(seed), ..Mode::default() },
+    );
+}
+
+#[test]
+fn harried() {
+    let seed = std::process::id();
+    let mode = Mode { jit: Some(Jit::random(seed)), is_harried: true, ..Mode::default() };
+    check(&format!("harried, seed {seed}"), mode);
 }
 
 fn check(name: &str, mode: Mode) {
