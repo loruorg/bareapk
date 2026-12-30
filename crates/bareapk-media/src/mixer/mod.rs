@@ -98,6 +98,12 @@ impl Mixer {
     }
 }
 
+impl AsRef<Mixer> for Mixer {
+    fn as_ref(&self) -> &Mixer {
+        self
+    }
+}
+
 impl Drop for Mixer {
     fn drop(&mut self) {
         self.0.inner.lock().ended = true;
