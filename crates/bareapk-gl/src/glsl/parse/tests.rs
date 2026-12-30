@@ -112,6 +112,15 @@ fn wrong_programs_are_refused() {
         "#version 300 es\nprecision highp float; float sin(float x) { return x; } void main() {}",
         "#version 300 es\nprecision highp float; out vec4 a; out vec4 b; void main() {}",
         "precision highp float; void main() { gl_FragColor = vec4(1); gl_FragData[0] = vec4(1); }",
+        "precision highp float; void f() { gl_FragColor = vec4(1); } void main() { gl_FragData[0] = vec4(1); }",
+        "precision highp float; mediump uniform float x; void main() {}",
+        "void f(mediump in float x) {} void main() {}",
+        "uniform lowp float u; void main() { const lowp float x = u; }",
+        "invariant uniform mediump float x; void main() {}",
+        "#version 300 es\nuniform B { layout(std140) highp vec4 x; }; void main() {}",
+        "#version 300 es\nuniform B { highp vec4 x; }; void B() {} void main() {}",
+        "#version 300 es\nuniform B { highp vec4 x; } B; void main() {}",
+        "#version 300 es\nstruct S { highp float x[2]; }; in S s; void main() {}",
         "precision highp float; void main() { int x = 5 % 2; }",
     ];
     for text in whole {

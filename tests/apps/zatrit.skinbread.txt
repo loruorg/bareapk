@@ -1,0 +1,18 @@
+# Shows skins of players.
+apk zatrit.skinbread_6.apk
+sha256 05607cc8b4f63c7efc903b5ee90df3bcb9ccf6fbe9adc1bf4a015ea939a71619
+
+> start
+> tap text=OK
+> pixel 540 1200 #488bd4
+> swipe {"from":[300, 1200],"to":[800, 1200],"duration_ms":400}
+> picture turned
+> rate {"ms":2000,"least":20}
+> tap text=RENDERING
+> tap text=Shading
+> pixel 640 1200 #488bd4
+> tap text=Show grid
+> picture options
+> press_key back
+> tap text=SOURCES
+> wait_for text=CLEAR
