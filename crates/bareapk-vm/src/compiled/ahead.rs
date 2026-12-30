@@ -14,9 +14,12 @@
 //! | 80 | 8 | length of the file |
 //! | 88 | 4 | length of the head and the contents |
 //! | 92 | 4 | number of cells that the code uses |
+//! | 96 | 8 | where the notes about calls start, and their length |
 //! | 4092 | 4 | CRC-32 of everything before |
 //!
-//! Then come the [`Unit`]s in the order of their code, their tables, the code, and the signature that macOS wants.
+//! Then come the [`Unit`]s in the order of their code, their tables, the notes, the code, and the signature that macOS wants.
+//! The notes tell what earlier code of the methods has [seen](super::feedback), so that a later file can have code that is as
+//! good. They are words: a method, its number of calls, and for each call its path and its classes, both with their lengths.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -25,6 +28,7 @@ use std::sync::atomic::{AtomicU32, Ordering::*};
 
 use sha2::{Digest, Sha256};
 
+use super::feedback::{Path as Calls, Seen};
 use super::{CallSite, Inlined, Link, LinkTarget, Probe, Unit, signature};
 use crate::Vm;
 use crate::class::{Kind, Method};
@@ -34,7 +38,7 @@ use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"BareCOD\0";
 /// Changes with each change of this format, of [`Unit`] and of its tables.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const HEAD: usize = 4096;
 /// Code starts at multiples of this.
 const ALIGN: usize = 32;
@@ -121,11 +125,14 @@ pub struct Piece {
     pub probes: Vec<Probe>,
     /// Where the code counts, or zero.
     pub counter: u32,
+    /// What the code builds on, by the numbers of the classes.
+    pub seen: Vec<(Calls, Vec<u32>)>,
 }
 
 /// Mapped code.
 pub(crate) struct Ahead {
     units: &'static [Unit],
+    notes: &'static [u32],
 }
 
 fn words(out: &mut Vec<u8>, words: &[u32]) {
@@ -148,6 +155,17 @@ fn build(part: Part, key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec
         p.probes.iter().for_each(|x| words(&mut tables, &[x.site, x.cells]));
         places.push((inlined, calls, probes));
     }
+    let notes = tables.len();
+    for p in pieces.iter().filter(|p| !p.seen.is_empty()) {
+        words(&mut tables, &[p.method.id, p.seen.len() as u32]);
+        for (path, classes) in &p.seen {
+            words(&mut tables, &[path.len() as u32]);
+            path.iter().for_each(|(method, pc)| words(&mut tables, &[*method, *pc]));
+            words(&mut tables, &[classes.len() as u32]);
+            words(&mut tables, classes);
+        }
+    }
+    let notes = [(tables_at + notes) as u32, (tables.len() - notes) as u32];
     // The code has pages of its own, so that what stack traces need does not lie between.
     let mut entry = (tables_at + tables.len()).next_multiple_of(sys::PAGE);
     let mut out = vec![0; HEAD];
@@ -195,6 +213,7 @@ fn build(part: Part, key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec
     head.extend(digest);
     head.extend(((contents + signature) as u64).to_le_bytes());
     words(&mut head, &[contents as u32, cells]);
+    words(&mut head, &notes);
     head.resize(HEAD - 4, 0);
     let checksum = crc32fast::hash(&head);
     words(&mut head, &[checksum]);
@@ -241,6 +260,8 @@ struct Head {
     name: Digest32,
     contents: usize,
     cells: u32,
+    /// Where the notes start, and how many bytes they have.
+    notes: (usize, usize),
 }
 
 impl Head {
@@ -261,11 +282,14 @@ impl Head {
             },
             contents: word(88) as usize,
             cells: word(92),
+            notes: (word(96) as usize, word(100) as usize),
         };
         let fits = head.contents.is_multiple_of(sys::PAGE)
             && head.contents <= part.room()
             && head.contents as u64 <= head.name.length
             && head.units.checked_mul(size_of::<Unit>()).is_some_and(|n| n + HEAD <= head.contents)
+            && head.notes.0.is_multiple_of(4)
+            && head.notes.0 + head.notes.1 <= head.contents
             && head.cells as usize <= part.cells().len() / 8;
         if fits { Ok(head) } else { Err(Refused::Damaged) }
     }
@@ -302,28 +326,74 @@ impl Vm {
             };
             if let Err(e) = work() {
                 failed = Some(e);
-                return Ahead { units: &[] };
+                return Ahead { units: &[], notes: &[] };
             }
             // SAFETY: the head was checked, so the table lies in the file. `Unit` is made of words that can have any value.
             let units = unsafe { std::slice::from_raw_parts(to.add(HEAD).cast::<Unit>(), head.units) };
-            Ahead { units }
+            // SAFETY: the same for the notes.
+            let notes = unsafe { std::slice::from_raw_parts(to.add(head.notes.0).cast(), head.notes.1 / 4) };
+            Ahead { units, notes }
         });
         failed.map_or(Ok(()), |e| Err(e.into()))
     }
 
-    /// Lets the methods of the mapped file use its code. A start image has methods that do so already.
+    /// Lets the methods of the mapped file use its code. A start image has methods that do so already. Code that was made for
+    /// an app takes the place of the platform's.
     pub fn enter_ahead(&self, part: Part) {
         for unit in self.ahead[part as usize].get().map_or(&[][..], |a| a.units) {
             let method = self.method_at(unit.method);
             // A method that the compiler refused has a unit without code.
-            if method.kind() == Kind::Bytecode as u8 && unit.size.load(Relaxed) != 0 {
+            if unit.size.load(Relaxed) == 0 {
+                continue;
+            }
+            if method.kind() == Kind::Bytecode as u8 {
                 self.enter(method, unit);
+            } else if part == Part::App
+                && let Some(old) = self.unit_at(method.unit.load(Acquire))
+                && Part::Platform.has(old.entry.load(Relaxed))
+            {
+                self.enter(method, unit);
+                self.pass_on(old);
             }
         }
     }
 }
 
 impl Vm {
+    /// The methods with code in a mapped file.
+    pub fn methods_ahead(&self, part: Part) -> Vec<&'static Method> {
+        let units = self.ahead[part as usize].get().map_or(&[][..], |a| a.units);
+        units.iter().filter(|u| u.size.load(Relaxed) != 0).map(|u| self.method_at(u.method)).collect()
+    }
+
+    /// What the code of a mapped file builds on, by the numbers of the methods.
+    pub fn seen_ahead(&self, part: Part) -> Vec<(u32, Vec<Seen>)> {
+        let mut words = self.ahead[part as usize].get().map_or(&[][..], |a| a.notes).iter().copied();
+        let mut out = Vec::new();
+        let mut read = || {
+            let (method, calls) = (words.next()?, words.next()?);
+            let call = |_| {
+                let steps = words.next()?;
+                let path = (0..steps).map(|_| Some((words.next()?, words.next()?))).collect::<Option<_>>()?;
+                let count = words.next()?;
+                let classes = (0..count).map(|_| words.next().map(|id| self.class_at_number(id)));
+                Some((path, classes.collect::<Option<_>>()?))
+            };
+            Some((method, (0..calls).map(call).collect::<Option<_>>()?))
+        };
+        while let Some(one) = read() {
+            out.push(one);
+        }
+        out
+    }
+
+    /// The code of a method in a mapped file, also when the method has newer code.
+    pub fn code_ahead(&self, part: Part, method: &Method) -> Option<u32> {
+        let now = self.unit_at(method.unit.load(Acquire))?;
+        let entries = [Some(now), self.unit_at(now.before)].into_iter().flatten();
+        entries.map(|u| u.entry.load(Relaxed)).find(|at| part.has(*at))
+    }
+
     /// The unit of a mapped file whose code has the last start before an offset.
     pub(super) fn ahead_before(&self, offset: u32) -> Option<&'static Unit> {
         let part = if offset <= CODE_APP { Part::Platform } else { Part::App };

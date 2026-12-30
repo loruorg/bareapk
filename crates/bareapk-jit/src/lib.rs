@@ -142,9 +142,15 @@ impl Options {
     }
 }
 
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
+pub use queue::Keeper;
+/// Keeps what the compiler of a runtime has made. There is none for this processor.
+#[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
+pub enum Keeper {}
+
 /// Gives a runtime a compiler. On a processor that Cranelift does not know, the result is an error, and the interpreter
 /// goes on to run all code.
-pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
+pub fn install(vm: &Arc<Vm>, options: Options) -> Result<Keeper, Refused> {
     #[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
     return queue::install(vm, options);
     #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]

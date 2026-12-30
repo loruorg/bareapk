@@ -29,6 +29,9 @@ pub struct Probe {
 /// Methods with a position in each, the outermost first. It names a call in the same way in old and in better code.
 pub type Path = Vec<(u32, u32)>;
 
+/// A call, and the classes of its objects.
+pub type Seen = (Path, Vec<&'static Class>);
+
 /// The high half of the word with the count.
 mod phase {
     /// The first count. Its notes do not matter.
@@ -45,6 +48,12 @@ impl Vm {
     fn cell(&self, at: u32) -> &AtomicU64 {
         // SAFETY: units have the offsets of words that stay as long as the runtime, and all access to them is atomic.
         unsafe { &*self.space().at(at).cast::<AtomicU64>() }
+    }
+
+    /// The class with a number that machine code or a file with code has written down.
+    pub(super) fn class_at_number(&self, id: u32) -> &'static Class {
+        // SAFETY: both only have numbers of classes, and classes live as long as the runtime.
+        unsafe { &*self.space().at(id).cast::<Class>() }
     }
 
     fn probes(&self, unit: &Unit) -> &'static [Probe] {
@@ -79,7 +88,7 @@ impl Vm {
     }
 
     /// The classes that each call of a unit has noted.
-    pub fn seen(&self, unit: &Unit) -> Vec<(Path, Vec<&'static Class>)> {
+    pub fn seen(&self, unit: &Unit) -> Vec<Seen> {
         let base = self.space().base();
         let path = |mut site: u32| {
             let mut path = Vec::new();
@@ -100,11 +109,7 @@ impl Vm {
             found.sort_unstable();
             found.dedup();
             found.retain(|id| *id != 0);
-            let class = |id| {
-                // SAFETY: machine code only writes numbers of classes there, and classes live as long as the runtime.
-                unsafe { &*self.space().at(id).cast::<Class>() }
-            };
-            found.into_iter().map(class).collect()
+            found.into_iter().map(|id| self.class_at_number(id)).collect()
         };
         self.probes(unit).iter().map(|p| (path(p.site), classes(p.cells))).collect()
     }

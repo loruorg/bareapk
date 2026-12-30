@@ -307,6 +307,8 @@ public class ShortLived {
     }
 
     public static void main(String[] args) {
+        // A test runs the program twice.
+        count = 0;
         List<Integer> list = new ArrayList<>();
         List<Integer> linked = new LinkedList<>();
         Map<Integer, Integer> map = new HashMap<>();

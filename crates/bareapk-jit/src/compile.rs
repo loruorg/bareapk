@@ -119,6 +119,22 @@ impl Shared {
         })
     }
 
+    /// True if the code is for methods that run often, so it may be larger if that makes it faster.
+    fn is_hot(&self) -> bool {
+        !matches!(self.cells, Cells::Ahead(Part::Platform, ..))
+    }
+
+    /// What the code of methods has seen.
+    pub fn all_seen(&self) -> HashMap<u32, Arc<Feedback>> {
+        lock(&self.feedback).clone()
+    }
+
+    /// The same settings with what other code has seen.
+    pub fn with_seen(mut self, seen: HashMap<u32, Arc<Feedback>>) -> Shared {
+        self.feedback = Mutex::new(seen);
+        self
+    }
+
     /// Keeps what a unit has seen, for the next code of its method.
     pub fn learn(&self, vm: &Vm, method: &Method, unit: &Unit) {
         let seen = vm.seen(unit).into_iter().collect();
@@ -148,8 +164,8 @@ impl Shared {
                     return Some(LinkTarget::Method(method.number()));
                 }
                 // The file of an app belongs to one file of the platform, so that code has its place.
-                let there = method.machine_code().filter(|at| Part::Platform.has(*at));
-                there.filter(|_| *part == Part::App).map(LinkTarget::Code)
+                let there = || vm.code_ahead(Part::Platform, method).map(LinkTarget::Code);
+                (*part == Part::App).then(there).flatten()
             }
         }
     }
@@ -261,7 +277,7 @@ impl Shared {
     ) -> Result<Translated, Refused> {
         let source = Source::new(method).ok_or(Refused::Damaged)?;
         let feedback = lock(&self.feedback).get(&method.number()).cloned();
-        let mut planner = Planner::new(vm, matches!(self.cells, Cells::Run(_)), feedback.as_deref());
+        let mut planner = Planner::new(vm, self.is_hot(), feedback.as_deref());
         let body = planner.method(source, loop_at)?;
         // Code that knows what there is to see does not look again.
         let looks = feedback.is_none() && planner.open_calls > 0;

@@ -113,8 +113,10 @@ impl Vm {
             unsafe { self.code_memory.remove(*entry, unit.total()) };
             false
         });
-        let is_alive =
-            |at: u32| units.range(..=at).next_back().is_some_and(|(entry, _)| busy.contains(entry));
+        let is_alive = |at: u32| {
+            let unit = units.range(..=at).next_back().and_then(|(_, number)| self.unit_at(*number));
+            unit.is_some_and(|u| at - u.entry.load(Relaxed) < u.size.load(Relaxed))
+        };
         self.loops
             .lock()
             .unwrap_or_else(|e| e.into_inner())

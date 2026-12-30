@@ -1,17 +1,18 @@
 //! Makes code before anybody runs it: a file that all sessions map, see [`bareapk_vm::compiled::ahead`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bareapk_vm::compiled::ahead::{self, Digest32, Part, Piece};
-use bareapk_vm::{Env, Method, Vm};
+use bareapk_vm::{Class, Env, Method, Vm};
 use cranelift_codegen::Context;
 
 use crate::Refused;
 use crate::compile::{Cells, Shared, Translated, lock};
+use crate::plan::Feedback;
 
 /// Cranelift walks through large methods by recursion.
 const STACK: usize = 16 << 20;
@@ -58,13 +59,33 @@ pub fn make(
     path: &Path,
     key: &[u8; 32],
 ) -> Result<Made, Refused> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    make_with(env, part, methods, HashMap::new(), threads, path, key)
+}
+
+/// The same with what earlier code of the methods has seen.
+pub(crate) fn make_with(
+    env: &Env,
+    part: Part,
+    methods: &[&'static Method],
+    seen: HashMap<u32, Arc<Feedback>>,
+    threads: usize,
+    path: &Path,
+    key: &[u8; 32],
+) -> Result<Made, Refused> {
     let start = Instant::now();
     let failed = |e: &dyn std::fmt::Display| Refused::Failed(e.to_string());
-    let shared = Shared::new(
-        env.vm(),
-        Cells::Ahead(part, AtomicU32::new(0), methods.iter().map(|m| m.number()).collect()),
-        crate::Options::default().rounds,
-    )?;
+    let cells = Cells::Ahead(part, AtomicU32::new(0), methods.iter().map(|m| m.number()).collect());
+    let shared = Shared::new(env.vm(), cells, crate::Options::default().rounds)?.with_seen(seen);
+    let seen = shared.all_seen();
+    // In an order that is the same in each run.
+    let noted = |m: &Method| {
+        let calls = seen.get(&m.number()).into_iter().flat_map(|f| f.iter());
+        let numbers = |c: &[&'static Class]| c.iter().map(|c| c.number()).collect::<Vec<_>>();
+        let mut all: Vec<_> = calls.map(|(path, classes)| (path.clone(), numbers(classes))).collect();
+        all.sort_unstable();
+        all
+    };
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, Piece, Option<Refused>)>> = Mutex::default();
     let vm: &Arc<Vm> = env.vm();
@@ -85,11 +106,13 @@ pub fn make(
                 links: Vec::new(),
                 probes: Vec::new(),
                 counter: 0,
+                seen: Vec::new(),
             };
             let (piece, refused) = match made {
                 Ok(Ok(m)) => {
                     let Translated { bytes, inlined, calls, links, probes, counter } = m;
-                    (Piece { method, bytes, inlined, calls, links, probes, counter }, None)
+                    let seen = noted(method);
+                    (Piece { method, bytes, inlined, calls, links, probes, counter, seen }, None)
                 }
                 Ok(Err(e)) => (empty(), Some(e)),
                 Err(_) => (empty(), Some(Refused::Failed("the compiler panicked".into()))),
@@ -97,7 +120,7 @@ pub fn make(
             lock(&done).push((n, piece, refused));
         }
     };
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(methods.len().max(1));
+    let threads = threads.clamp(1, methods.len().max(1));
     env.blocking(|| {
         std::thread::scope(|s| {
             for _ in 0..threads {
