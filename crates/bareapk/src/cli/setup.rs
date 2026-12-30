@@ -35,7 +35,7 @@ pub fn run(
         None if packages.is_empty() => runtime.install_platform(api, &mut accept, &mut show)?,
         None => runtime.install_platform_from(packages, &mut show)?,
     };
-    let made = super::prepare::after_setup(runtime.program(), &platform.folder);
+    let made = bareapk::prepare::after_setup(runtime.program(), &platform.folder);
     if let Err(failure) = made {
         eprintln!("{failure}");
     }

@@ -1,27 +1,26 @@
 //! Makes the start image of a platform, which lets apps start faster and share memory.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
-use std::sync::Arc;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use bareapk::{Failure, FailureKind, Result};
-use bareapk_control::{Engine, EngineHost, SessionOptions};
+use crate::{Failure, FailureKind, Result};
 
 /// The work takes a processor for some seconds. An app that has just started needs it more.
 const LATER: Duration = Duration::from_secs(8);
 
-/// What the `prepare` command does. The image belongs to this program, so another one does not find it.
-pub fn run(platform: &Path) -> Result<ExitCode> {
-    if let Some(made) = bareapk_framework::make_start_image(platform, None)? {
+/// What the `prepare` command does. The image belongs to this program, so another one does not find it. The result says what
+/// was made, and it is None if there was nothing to do.
+pub fn run(platform: &Path) -> Result<Option<String>> {
+    let made = bareapk_framework::make_start_image(platform, None)?;
+    Ok(made.map(|made| {
         let size = made.class_bytes + made.table_bytes + made.heap_bytes;
-        println!("Prepared {} classes, {} MB", made.classes, size >> 20);
-    }
-    Ok(ExitCode::SUCCESS)
+        format!("Prepared {} classes, {} MB", made.classes, size >> 20)
+    }))
 }
 
 /// The same in a process of the program that runs the sessions.
-pub fn command(program: &Path, platform: &Path) -> Command {
+fn command(program: &Path, platform: &Path) -> Command {
     // An app that is open keeps its speed.
     #[cfg(unix)]
     let mut command = {
@@ -42,17 +41,8 @@ pub fn command(program: &Path, platform: &Path) -> Command {
     command
 }
 
-/// Starts an app. If there is no start image yet, another process makes one a little later, and the next app uses it.
-pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure> {
-    let platform = options.image.clone();
-    let engine = bareapk_framework::Runtime::start(options, host)?;
-    if !engine.has_start_image() {
-        make_later(platform);
-    }
-    Ok(Arc::new(engine))
-}
-
-fn make_later(platform: PathBuf) {
+/// Lets another process make the image a little later, for an app that has started without one. The next app uses it.
+pub(crate) fn make_later(platform: PathBuf) {
     let work = move || {
         std::thread::sleep(LATER);
         let made = std::env::current_exe().and_then(|program| command(&program, &platform).status());

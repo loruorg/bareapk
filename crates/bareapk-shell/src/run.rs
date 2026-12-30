@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 use bareapk_os::abi::{O_APPEND, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
-use bareapk_os::{Errno, Os, Stat};
+use bareapk_os::{Errno, Os, Stat, act_as};
 
 use crate::expand::Fault;
 use crate::io::{Capture, Done, Input, Io, Output, Stop, pipe};
@@ -294,7 +294,7 @@ impl Env {
             if item.background {
                 let (mut env, node) = (self.clone(), item.node.clone());
                 env.io.input = Input::nothing();
-                let run = move || crate::code(env.run(&node));
+                let run = move || act_as(env.user.actor(), || crate::code(env.run(&node)));
                 match thread().spawn(run) {
                     Ok(job) => self.jobs.0.push(job),
                     Err(e) => self.complain(format!("{}: cannot start a thread: {e}", self.name)),
@@ -478,9 +478,11 @@ impl Env {
         }
         // Ends of pipes must go when their command is done, so each thread owns its environment.
         let run = |mut env: Env, node: &Node| {
-            let done = env.run(node);
-            env.wait();
-            crate::code(done)
+            act_as(env.user.actor(), || {
+                let done = env.run(node);
+                env.wait();
+                crate::code(done)
+            })
         };
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
