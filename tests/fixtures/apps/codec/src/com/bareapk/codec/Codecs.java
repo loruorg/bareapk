@@ -270,9 +270,11 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
 
             @Override
             public void onOutputBufferAvailable(MediaCodec c, int i, MediaCodec.BufferInfo info) {
-                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) end.countDown();
+                boolean last = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                 if (info.size > 0) outputs[0]++;
                 c.releaseOutputBuffer(i, System.nanoTime() + 5_000_000);
+                // The other thread stops the codec after this.
+                if (last) end.countDown();
             }
 
             @Override
