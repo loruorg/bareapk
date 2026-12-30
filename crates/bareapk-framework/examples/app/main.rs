@@ -9,6 +9,7 @@
 //!
 //! `--samples FILE` writes the stacks of all threads again and again in the first half of a second.
 //! `--link` makes the image of the app for the next run with `--keep`.
+//! `--list-code` writes the names of Java methods with machine code to `/tmp/perf-PID.map`, so that `perf` on Linux shows them.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
@@ -59,7 +60,7 @@ fn main() -> ExitCode {
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
-    let (mut link, mut samples) = (false, None);
+    let (mut link, mut samples, mut lists_code) = (false, None, false);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
     let mut network = Network::default();
     let mut args = std::env::args().skip(1);
@@ -78,6 +79,7 @@ fn main() -> ExitCode {
             "--survey" => survey = true,
             "--link" => link = true,
             "--samples" => samples = args.next(),
+            "--list-code" => lists_code = true,
             "--no-image" => use_image = false,
             "--shared" => shared = args.next().map(std::path::PathBuf::from),
             "--request" => requests.extend(args.next()),
@@ -118,8 +120,8 @@ fn main() -> ExitCode {
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
     // The image has methods that are compiled, and classes that this app does not use.
-    let mut settings =
-        Settings { start_image: use_image && methods.is_none() && classes.is_none(), ..Settings::default() };
+    let is_survey = methods.is_some() || classes.is_some();
+    let mut settings = Settings { start_image: use_image && !is_survey, lists_code, ..Settings::default() };
     if methods.is_some() {
         settings.compiler = bareapk_jit::Options::count();
     }
@@ -228,6 +230,7 @@ fn make_image(platform: &std::path::Path, list: Option<&std::path::Path>) -> Exi
                 "classes {}, tables {}, heap {} bytes",
                 made.class_bytes, made.table_bytes, made.heap_bytes
             );
+            println!("{} calls that each session does again", made.calls);
             println!("made {} in {:?}", made.file.display(), start.elapsed());
             ExitCode::SUCCESS
         }

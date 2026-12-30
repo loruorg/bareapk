@@ -249,8 +249,8 @@ impl Vm {
 
     /// What [`make_app_image`](super::app_make::make_app_image) needs for the classes that this session has used, and the
     /// file for its result. `methods` names the methods that are worth machine code, in the form of the compiler, and
-    /// `has_code` tells if many of them have none in the image. None if nothing is to do: without a start image, when the
-    /// session has used fewer than `least` classes, or when the image has nearly all. The calling thread is attached.
+    /// `has_code` tells if many of them have none in the image. None if nothing is to do: without a start image, or when the
+    /// image has the code and all but `least` classes, or nearly all. The calling thread is attached.
     pub fn plan_app_image(
         &self,
         least: usize,
@@ -265,7 +265,7 @@ impl Vm {
         let used: Vec<&'static Class> = all.into_iter().filter(of_app).collect();
         let new = used.iter().filter(|c| c.id < FILES_START).count();
         let has_classes = new >= least.max(1) && new * 10 >= used.len();
-        if !state.is_decided || used.len() < least.max(1) || !has_classes && !has_code {
+        if !state.is_decided || used.is_empty() || !has_classes && !has_code {
             return None;
         }
         let file = file_in(folder, &app.key);

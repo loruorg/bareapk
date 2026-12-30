@@ -18,7 +18,9 @@ use crate::session::{Log, Session};
 
 /// As the main thread of a device, with room for deep views.
 const MAIN_STACK: usize = 64 << 20;
-const HEAP: usize = 512 << 20;
+/// The Java heap of an app that asks for a large one, and that of all others, as on a phone with 8 GB.
+const LARGE_HEAP: usize = 512 << 20;
+const HEAP: usize = 256 << 20;
 
 fn internal(error: impl std::fmt::Display) -> Failure {
     Failure::new(FailureKind::Internal, error.to_string())
@@ -84,7 +86,7 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
         ("persist.sys.timezone", &zone),
         ("persist.sys.dalvik.vm.lib.2", "libart.so"),
         ("dalvik.vm.heapsize", "512m"),
-        ("dalvik.vm.heapgrowthlimit", "512m"),
+        ("dalvik.vm.heapgrowthlimit", "256m"),
     ];
     for (name, value) in own {
         out.retain(|(k, _)| k != name);
@@ -233,9 +235,11 @@ fn main_thread(
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(session.options.image.clone(), os);
-    options.heap_max = HEAP;
+    options.heap_max = LARGE_HEAP;
+    options.heap_growth = HEAP;
     options.unpacked_dex = Some(session.options.profile.join("app").join("dex"));
     options.app_images = Some(session.options.profile.join("app").join("image"));
+    options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&session.options.image));
     let env = match Vm::start(options, registry()) {
         Ok(env) => env,
@@ -261,6 +265,8 @@ fn main_thread(
     let reason = match run(&env, session) {
         // The main looper never ends by itself.
         Ok(()) => ExitReason::Finished { code: 0 },
+        // Another process has taken the place of this one, or nobody has the app any more.
+        Err(_) if env.vm().is_over() => return,
         Err(thrown) => ExitReason::Crashed { trace: env.describe(env.catch(thrown)) },
     };
     session.end(reason);

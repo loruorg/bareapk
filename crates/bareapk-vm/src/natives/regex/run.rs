@@ -1,8 +1,8 @@
 //! Matches a program against a text. All state is on the heap, so no text or pattern can use up the thread's stack.
 
+use super::Shared;
 use super::parse::{Assertion, Greed, NO_MAX};
 use super::program::{Inst, One, Program};
-use super::set::Set;
 use crate::natives::icu::props::{Case, Props, category as cat};
 
 /// Too many choices were open at once.
@@ -50,7 +50,7 @@ pub(super) struct Machine<'a> {
     pub hit_end: bool,
     /// More text could turn the match into none.
     pub require_end: bool,
-    words: &'a Set,
+    shared: &'a Shared,
 }
 
 fn is_line_end(u: u16, unix: bool) -> bool {
@@ -60,14 +60,13 @@ fn is_line_end(u: u16, unix: bool) -> bool {
 impl<'a> Machine<'a> {
     pub fn new(
         program: &'a Program,
-        props: &'a Props,
-        words: &'a Set,
+        shared: &'a Shared,
         text: &'a [u16],
         bounds: Bounds,
     ) -> Self {
         Machine {
             program,
-            props,
+            props: &shared.icu.props,
             text,
             bounds,
             registers: vec![-1; program.registers],
@@ -75,7 +74,7 @@ impl<'a> Machine<'a> {
             last_end: 0,
             hit_end: false,
             require_end: false,
-            words,
+            shared,
         }
     }
 
@@ -178,14 +177,14 @@ impl<'a> Machine<'a> {
             if self.props.is_in(c, MARKS) {
                 return false;
             }
-            is_word = self.words.has(c);
+            is_word = self.shared.words().has(c);
         }
         let mut p = at;
         while p > start {
             p = self.before(p, start);
             let (c, _) = self.char_at(p, end);
             if !self.props.is_in(c, MARKS) {
-                return self.words.has(c) != is_word;
+                return self.shared.words().has(c) != is_word;
             }
         }
         is_word

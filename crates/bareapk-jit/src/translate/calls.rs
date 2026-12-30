@@ -13,7 +13,7 @@ use cranelift_codegen::ir::{InstBuilder, MemFlagsData, StackSlotData, StackSlotK
 use super::{Callee, Returns, Scope, Translator, region};
 use crate::Refused;
 use crate::known::Op;
-use crate::operands::{Bank, signature};
+use crate::operands::{Bank, Signature, signature};
 use crate::plan::{Body, Call, Target};
 use crate::compile::CONV;
 use crate::shape::{Shape, native_signature, type_of};
@@ -378,9 +378,99 @@ impl Translator<'_> {
         }
         let s = signature(self.scope.body.source.dex(), i)?;
         let typed: Vec<_> = s.args.iter().map(|(r, l)| (self.get(*r, Bank::of(*l)), *l)).collect();
-        let words = self.words(&typed);
-        let raw = self.call_checked(n, helper::DYNAMIC, &[words]).ok_or(Refused::Damaged)?;
-        self.scope.result = Some((self.value_from(raw, Bank::of(s.result)), s.result));
+        let value = match self.variable_op(i, &s) {
+            Some((op, letter)) => self.use_variable(n, op, letter, &typed, s.result)?,
+            None => self.dynamic_call(n, &typed, s.result)?,
+        };
+        self.scope.result = Some((value, s.result));
         Ok(())
+    }
+
+    /// Lets the runtime do a call whose target is not a method of a class.
+    fn dynamic_call(&mut self, n: usize, args: &[(Value, u8)], result: u8) -> Result<Value, Refused> {
+        let words = self.words(args);
+        let raw = self.call_checked(n, helper::DYNAMIC, &[words]).ok_or(Refused::Damaged)?;
+        Ok(self.value_from(raw, Bank::of(result)))
+    }
+
+    /// The operation for a call of `VarHandle` on a field, with the letter of the field, if there is one.
+    fn variable_op(&self, i: &Insn, s: &Signature) -> Option<(Op, u8)> {
+        let dex = self.scope.body.source.dex();
+        let method = dex.method(i.index).ok().filter(|_| matches!(i.code, 0xfa | 0xfb))?;
+        if dex.type_name(method.class).ok()?.as_bytes() != b"Ljava/lang/invoke/VarHandle;" {
+            return None;
+        }
+        // A read has the type of the variable as its result, and the others have it as their last value.
+        let name = dex.string(method.name).ok()?.to_str();
+        let letter = if name.starts_with("get") && !name.starts_with("getAnd") { s.result } else { s.args.last()?.1 };
+        let (op, values) = Op::of_variable(&name, letter)?;
+        // The handle comes first, then the object if there is one. Elements of arrays have an index too.
+        let coordinates = s.args.get(1..s.args.len().checked_sub(values)?)?;
+        (coordinates.is_empty() || matches!(coordinates, [(_, b'L')])).then_some((op, letter))
+    }
+
+    /// Uses a field through a `VarHandle`. A cell has the last handle that passed here and the place of its field. All others,
+    /// and an object that is null, take the slow way.
+    fn use_variable(
+        &mut self,
+        n: usize,
+        op: Op,
+        letter: u8,
+        args: &[(Value, u8)],
+        result: u8,
+    ) -> Result<Value, Refused> {
+        let values = match op {
+            Op::ReadVolatile(_) => 0,
+            Op::CompareAndSet(_) => 2,
+            _ => 1,
+        };
+        let (handle, object) = (args[0].0, args[1..args.len() - values].first().map(|a| a.0));
+        if object.is_none() && letter == b'L' && values > 0 {
+            // The collector has to hear which class got the reference, and only the handle knows that.
+            return self.dynamic_call(n, args, result);
+        }
+        let number = self.shared.new_cells(1)?;
+        let (quick, slow, next) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(slow);
+        let made = self.b.append_block_param(next, type_of(result));
+        let cell = self.int(number);
+        let cell = self.heap(cell);
+        let known = self.b.ins().load(I64, MemFlagsData::trusted().with_volatile(true), cell, 0);
+        let of = self.b.ins().ireduce(I32, known);
+        let same = self.b.ins().icmp(IntCC::Equal, of, handle);
+        // An empty cell looks like that of no handle.
+        let is_full = self.b.ins().icmp_imm_s(IntCC::NotEqual, known, 0);
+        let mut passes = self.b.ins().band(same, is_full);
+        if let Some(object) = object {
+            let there = self.b.ins().icmp_imm_s(IntCC::NotEqual, object, 0);
+            passes = self.b.ins().band(passes, there);
+        }
+        self.b.ins().brif(passes, quick, &[], slow, &[]);
+        self.b.switch_to_block(slow);
+        self.b.seal_block(slow);
+        // The runtime writes 1 for a handle that never has a quick way.
+        let may_learn = self.b.ins().icmp_imm_s(IntCC::NotEqual, of, 1);
+        self.sometimes(may_learn, |t| {
+            t.at_site(t.scope.body.flow.insns[n].pc);
+            let number = t.int(number);
+            t.call_helper(helper::LEARN_VARIABLE, &[handle, number]);
+        });
+        let v = self.dynamic_call(n, args, result)?;
+        self.b.ins().jump(next, &[v.into()]);
+        self.b.switch_to_block(quick);
+        self.b.seal_block(quick);
+        let place = self.b.ins().ushr_imm_s(known, 32);
+        let start = object.map_or(self.base, |o| self.heap(o));
+        let at = self.b.ins().iadd(start, place);
+        let given: Vec<Value> = args[args.len() - values..].iter().map(|a| a.0).collect();
+        let v = match self.atomic(op, letter, object.unwrap_or(handle), at, &given) {
+            Some(v) => v,
+            // A write has no result, and nobody asks for this one.
+            None => self.int(0),
+        };
+        self.b.ins().jump(next, &[v.into()]);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        Ok(made)
     }
 }

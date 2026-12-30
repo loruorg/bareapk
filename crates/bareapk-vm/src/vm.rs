@@ -18,6 +18,7 @@ use crate::class::{Class, at, mirror};
 use crate::compiled::ahead::{Ahead, Digest32, Part};
 use crate::compiled::evict::Evictions;
 use crate::compiled::kept::Kept;
+use crate::compiled::listing::Listing;
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::debug::Debug;
 use crate::hash::Map;
@@ -46,8 +47,10 @@ use crate::{Env, Thrown};
 pub struct Options {
     /// The folder with the platform files.
     pub image: PathBuf,
-    /// The largest size of the Java heap in bytes.
+    /// The largest size of the Java heap in bytes, for an app that asks for a large one.
     pub heap_max: usize,
+    /// The largest size for all others.
+    pub heap_growth: usize,
     /// System properties in addition to those of the platform. They win over those.
     pub properties: Vec<(String, String)>,
     /// The value of `java.class.path`.
@@ -59,6 +62,8 @@ pub struct Options {
     pub unpacked_dex: Option<PathBuf>,
     /// A folder for the [image of the app](Vm::plan_app_image). It has an effect only with a start image.
     pub app_images: Option<PathBuf>,
+    /// Write the names of all machine code to `/tmp/perf-PID.map`, where `perf` looks for them. For Linux only.
+    pub lists_code: bool,
     /// The Linux that the code sees.
     pub os: Arc<Os>,
 }
@@ -97,6 +102,7 @@ impl std::fmt::Debug for Options {
         f.debug_struct("Options")
             .field("image", &self.image)
             .field("heap_max", &self.heap_max)
+            .field("heap_growth", &self.heap_growth)
             .finish_non_exhaustive()
     }
 }
@@ -106,11 +112,13 @@ impl Options {
         Options {
             image: image.into(),
             heap_max: 512 << 20,
+            heap_growth: usize::MAX,
             properties: Vec::new(),
             class_path: ".".into(),
             start_images: None,
             unpacked_dex: None,
             app_images: None,
+            lists_code: false,
             os,
         }
     }
@@ -251,6 +259,8 @@ pub struct Vm {
     exit: OnceLock<Box<dyn Fn(i32) + Send + Sync>>,
     /// See [`Vm::keep_garbage_while`].
     pub(crate) wait_with_garbage: OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
+    /// The object that ends each thread as an exception, once the runtime is over.
+    pub(crate) over: OnceLock<Global>,
     daemons: AtomicBool,
     extensions: Mutex<Map<TypeIdKey, Arc<dyn Any + Send + Sync>>>,
     /// What went wrong before exceptions could be made.
@@ -261,6 +271,8 @@ pub struct Vm {
     heap: Heap,
     keep: Keep,
     pub(crate) code_memory: Arc<CodeMemory>,
+    /// See [`Options::lists_code`].
+    pub(crate) listing: Option<Listing>,
     pub(crate) evictions: Evictions,
     pub(crate) kept: Kept,
     pub(crate) debug: Debug,
@@ -273,6 +285,8 @@ pub struct Vm {
     registry: Arc<Registry>,
     /// Only while a start image is made.
     pub(crate) maker: Option<Maker>,
+    /// True while the session does the calls of its start image again.
+    pub(crate) repeats_calls: AtomicBool,
     /// The key of the start image, if there is one.
     start_image: Option<Key>,
     pub(crate) app_image: OnceLock<AppImage>,
@@ -340,8 +354,13 @@ impl Vm {
     ) -> Result<Attached, StartError> {
         let Memory { space, files, roots, key, code, .. } = memory;
         let ahead = roots.map_or(HeapImage::default(), |r| r.heap());
-        let heap = Heap::new(space.clone(), options.heap_max, ahead).map_err(StartError::Memory)?;
+        let heap = Heap::new(space.clone(), options.heap_max.min(options.heap_growth), ahead)
+            .map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let lists_code = options.lists_code && cfg!(target_os = "linux");
+        let listing = lists_code
+            .then(Listing::new)
+            .and_then(|made| made.inspect_err(|e| eprintln!("perf gets no names of machine code: {e}")).ok());
         let vm = Arc::new(Vm {
             compiler: OnceLock::new(),
             loops: Mutex::default(),
@@ -387,6 +406,7 @@ impl Vm {
             free_functions: RwLock::default(),
             exit: OnceLock::new(),
             wait_with_garbage: OnceLock::new(),
+            over: OnceLock::new(),
             daemons: AtomicBool::new(false),
             extensions: Mutex::default(),
             early_error: Mutex::default(),
@@ -394,6 +414,7 @@ impl Vm {
             heap,
             keep: Keep::default(),
             code_memory: Arc::new(CodeMemory::new(space.clone()).map_err(StartError::Memory)?),
+            listing,
             evictions: Evictions::default(),
             kept: Kept::default(),
             debug: Debug::default(),
@@ -402,6 +423,7 @@ impl Vm {
             ahead_misses: Mutex::default(),
             registry,
             maker,
+            repeats_calls: AtomicBool::new(false),
             start_image: key,
             app_image: OnceLock::new(),
             space,
@@ -413,6 +435,7 @@ impl Vm {
             mapped.map_err(|e| StartError::Platform(format!("the code of the start image: {e}")))?;
         }
         vm.first_classes(&env, files, roots).map_err(|_| vm.start_error(&env))?;
+        vm.list_ahead(Part::Platform);
         Ok(env)
     }
 
@@ -425,6 +448,11 @@ impl Vm {
     /// True while a start image is made. Then nothing of a session is there.
     pub fn makes_start_image(&self) -> bool {
         self.maker.is_some()
+    }
+
+    /// True while the session does the calls of its start image again.
+    pub(crate) fn repeats_calls(&self) -> bool {
+        self.repeats_calls.load(Relaxed)
     }
 
     /// True if this runtime uses a start image.

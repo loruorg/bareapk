@@ -26,6 +26,7 @@ pub mod feedback;
 pub mod helper;
 pub(crate) mod kept;
 pub mod layout;
+pub(crate) mod listing;
 mod lookup;
 mod memory;
 mod signature;
@@ -55,6 +56,12 @@ pub trait Compiler: Send + Sync + 'static {
     /// Hears of each note of a method without code, and tells if the method is worth the work now. `heat` is how often it was
     /// noted.
     fn is_worth(&self, method: &Method, heat: u32) -> bool;
+
+    /// Tells if the code of a unit has run long enough to be worth better code. `times` is how often its count was full.
+    fn is_enough(&self, unit: &Unit, times: u32) -> bool {
+        let _ = (unit, times);
+        true
+    }
 
     /// Makes better code for a method, and for the rest of it from the loop at `loop_at` on, out of what a unit has seen.
     fn improve(&self, env: &Env, method: &'static Method, unit: &'static Unit, loop_at: Option<u32>) {
@@ -208,6 +215,11 @@ const ASKED: u32 = 1 << 30;
 const REMIND: u32 = 64;
 
 impl Unit {
+    /// Bytes of machine code.
+    pub fn size(&self) -> u32 {
+        self.size.load(Relaxed)
+    }
+
     /// Its offset in the memory of the runtime.
     pub fn number(&self, vm: &Vm) -> u32 {
         vm.space().offset_of(self)
@@ -334,6 +346,7 @@ impl Vm {
     pub fn install(&self, unit: &'static Unit, code: &MachineCode) -> std::io::Result<()> {
         let mut links = self.links_for(code)?;
         self.place_code(unit, code, &mut links)?;
+        self.list_code(unit, "");
         let method = self.method_at(unit.method);
         let old = self.unit_at(method.unit.load(Acquire));
         self.enter(method, unit);
@@ -355,6 +368,7 @@ impl Vm {
     pub fn install_loop(&self, pc: u32, unit: &'static Unit, code: &MachineCode) -> std::io::Result<()> {
         let mut links = self.links_for(code)?;
         self.place_code(unit, code, &mut links)?;
+        self.list_code(unit, " (loop)");
         self.loops.lock().unwrap_or_else(|e| e.into_inner()).insert((unit.method, pc), Some(unit));
         Ok(())
     }
@@ -372,6 +386,12 @@ impl Vm {
     /// Where a `java.lang.ref.Reference` has its object, in bytes from its start.
     pub fn referent_offset(&self) -> u32 {
         self.known().referent
+    }
+
+    /// Where a `java.lang.AbstractStringBuilder` has its array of bytes, the kind of its characters, and their number.
+    pub fn builder_offsets(&self) -> [u32; 3] {
+        let known = self.known();
+        [known.builder_value, known.builder_coder, known.builder_count]
     }
 
     /// The number of `java.lang.Object`.

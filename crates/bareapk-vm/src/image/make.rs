@@ -184,6 +184,8 @@ pub struct Made {
     pub class_bytes: usize,
     pub table_bytes: usize,
     pub heap_bytes: usize,
+    /// Calls of natives that each session does again.
+    pub calls: usize,
     pub file: PathBuf,
 }
 
@@ -375,6 +377,7 @@ fn let_go(env: &Env) -> Result<(), MakeError> {
     vm.dynamic.lock().unwrap_or_else(|e| e.into_inner()).clear();
     run_finalizers(env).map_err(failed)?;
     env.peer.set(Ref::NULL);
+    vm.maker.iter().for_each(|maker| maker.journal.forget_dead(&vm.peers));
     // References that this clears wait in the image for the thread of a session.
     collect_exactly(env);
     Ok(())
@@ -567,6 +570,7 @@ fn write(
         class_bytes: (space.meta_end() - META_START) as usize,
         table_bytes: (tables.1 - tables.0 + names_end - names_start) as usize,
         heap_bytes: (heap_end - HEAP_START + APP_OBJECTS - large_start) as usize,
+        calls: journal.count(),
         file,
     })
 }
@@ -677,16 +681,19 @@ fn refers_to(env: &Env, from: u32, to: u32) -> bool {
 /// Looks for what other sessions could not use.
 fn check(env: &Env) -> Result<(), MakeError> {
     let vm = env.vm();
-    let mut kept = 0;
+    let mut kept = BTreeSet::new();
     vm.globals.update(|r| {
         // Long literals have one too, and in the image they stay without it. A session makes those of proxies again.
         let class = vm.class_at(r.offset());
         let of_proxy = class.is_array() || class.id == vm.known().method.id;
-        kept += usize::from(!class.is_string() && !of_proxy);
+        if !class.is_string() && !of_proxy {
+            kept.insert(class.name());
+        }
         r
     });
-    if kept > 0 {
-        return Err(MakeError::Native(format!("natives keep {kept} references to Java objects")));
+    if !kept.is_empty() {
+        let names = kept.into_iter().collect::<Vec<_>>().join(", ");
+        return Err(MakeError::Native(format!("natives keep references to Java objects: {names}")));
     }
     let (mut locked, mut threads, mut buffers, mut stale) = (None, 0, 0, None);
     let known = vm.maker.as_ref().map(|m| m.journal.results()).unwrap_or_default();
