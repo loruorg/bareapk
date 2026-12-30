@@ -149,7 +149,7 @@ fn variables_of_java_code_reach_the_c_library() {
         let loader = new_loader(&env)?;
         let library = format!("{APP}/libjnifixture.so");
         let getenv = jni.symbol(&env, &library, loader, "getenv").expect("the C library has it");
-        let get = |name: &str| {
+        let get = |name: &str| -> Result<Option<String>, Thrown> {
             let name = jni.process().unwrap().lend_text(name).unwrap();
             let at = jni.call(&env, getenv, |_| vec![name.address()])?;
             Ok((at != 0).then(|| String::from_utf8(user::text(at).unwrap()).unwrap()))

@@ -159,7 +159,7 @@ impl Mailbox {
         lines.say("220 mail server")?;
         let (mut is_in, mut readers) = (false, Vec::new());
         while let Some(line) = lines.read()? {
-            let (command, rest) = line.split_once(' ').unwrap_or((&line, ""));
+            let (command, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
             match command.to_ascii_uppercase().as_str() {
                 "EHLO" | "HELO" => lines.say("250-mail server\r\n250-8BITMIME\r\n250 AUTH PLAIN")?,
                 "AUTH" => {

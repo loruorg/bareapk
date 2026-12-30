@@ -124,7 +124,7 @@ impl Runtime {
     /// Tells what the app does while it does not answer, as a phone does.
     fn report_silence(&self) {
         let (all, main) = self.stacks();
-        self.log_error(format!("ANR in {}{all}", self.session.app.package));
+        self.log_error(format!("ANR in {}{all}", self.session.app.package()));
         self.session.host.event(Event::NotResponding { trace: main });
     }
 
