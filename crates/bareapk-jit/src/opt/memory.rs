@@ -78,6 +78,7 @@ fn is_harmless(number: usize) -> bool {
         helper::CHECK_ELEMENT,
         helper::IS_INSTANCE,
         helper::FIND_INTERFACE,
+        helper::LEARN_VARIABLE,
         helper::REMAINDER_F,
         helper::REMAINDER_D,
     ]

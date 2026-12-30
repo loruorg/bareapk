@@ -418,6 +418,9 @@ pub struct SessionInfo {
     /// Address for `adb connect`, when the session was started with a port for it.
     #[serde(default)]
     pub adb: Option<String>,
+    /// The session began with the start image of the platform, which makes its start faster.
+    #[serde(default)]
+    pub start_image: bool,
 }
 
 /// What a session uses.

@@ -185,6 +185,36 @@ fn trees_hold_what_goes_in() {
     exercise("", JournalMode::Memory, 65536, 9);
 }
 
+/// Entries often come in their order, at the end of a tree or in the middle of it. Then most pages get full, and few cells move.
+#[test]
+fn entries_in_order_fill_pages() {
+    const COUNT: i64 = 6000;
+    let files: Arc<dyn Vfs> = Arc::new(HostFiles);
+    let mut pager = open(&files, "");
+    pager.set_empty_page_size(1024);
+    pager.begin_write().unwrap();
+    let (table, index) =
+        (btree::create(&mut pager, true).unwrap(), btree::create(&mut pager, false).unwrap());
+    let order = KeyOrder::default();
+    let mut model = Model::new();
+    let mut bytes = 0;
+    for (from, name) in [(0, "a"), (2 * COUNT, "z"), (COUNT, "m")] {
+        for rowid in from..from + COUNT {
+            let entry = [Value::from(name), Value::Int(rowid)];
+            let data = record(&entry);
+            bytes += 2 * data.len() + 8;
+            btree::insert_row(&mut pager, table, rowid, &data).unwrap();
+            btree::insert_key(&mut pager, index, &data, &entry, &order).unwrap();
+            model.insert(rowid, data);
+        }
+        compare(&mut pager, table, index, &model);
+    }
+    check(&mut pager, &[table, index]);
+    let pages = pager.count() as usize;
+    assert!(pages * 1024 < bytes * 5 / 4, "{pages} pages for {bytes} bytes");
+    pager.rollback();
+}
+
 #[test]
 fn files_hold_what_goes_in() {
     let folder = folder("trees");
