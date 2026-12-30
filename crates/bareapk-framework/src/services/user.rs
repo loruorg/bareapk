@@ -26,6 +26,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getUsers", users)
         .method("getProfiles", users)
         .method("getProfileIds", ids)
+        .method("getProfileType", |_: &(), _: &Env| "")
         .method("getUserHandle", |_: &(), _: &Env| 0)
         .method("getUserSerialNumber", |_: &(), _: &Env| 0)
         .method("isUserUnlocked", |_: &(), _: &Env| true)
