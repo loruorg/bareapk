@@ -138,15 +138,15 @@ pub(crate) fn register_natives(reg: &mut Registry) {
         .method(
             "nativeInit",
             "(Ljava/lang/ref/WeakReference;Landroid/os/MessageQueue;)J",
-            |env: &Env, _this: Ref, object: Ref, queue: Ref| {
+            |env: &Env, object: Ref, queue: Ref| {
                 Ok::<_, Thrown>(Peer::new(env, Arc::new(InputQueue::new(env, object, queue)?)))
             },
         )
-        .method("nativeDispose", "(J)V", |_: &Env, _this: Ref, queue: Q| queue.free())
+        .method("nativeDispose", "(J)V", |_: &Env, queue: Q| queue.free())
         .method(
             "nativeSendKeyEvent",
             "(JLandroid/view/KeyEvent;Z)J",
-            |env: &Env, _this: Ref, queue: Q, event: Ref, early: bool| {
+            |env: &Env, queue: Q, event: Ref, early: bool| {
                 let mut key = key_of(env, event)?;
                 if early {
                     key.flags |= BEFORE_INPUT_METHOD;
@@ -157,7 +157,7 @@ pub(crate) fn register_natives(reg: &mut Registry) {
         .method(
             "nativeSendMotionEvent",
             "(JLandroid/view/MotionEvent;)J",
-            |env: &Env, _this: Ref, queue: Q, event: Ref| {
+            |env: &Env, queue: Q, event: Ref| {
                 Ok::<i64, Thrown>(queue.send(Event::Motion(motion::of_object(env, event)?)))
             },
         );
