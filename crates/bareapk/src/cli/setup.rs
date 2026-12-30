@@ -5,9 +5,15 @@ use std::{
 };
 
 use bareapk::{Result, Runtime};
-use bareapk_image::{Event, License};
+use bareapk_image::{Abi, Event, License};
 
-pub fn run(runtime: &Runtime, api: u32, packages: &[PathBuf], accept_license: bool) -> Result<ExitCode> {
+pub fn run(
+    runtime: &Runtime,
+    api: u32,
+    abi: Option<Abi>,
+    packages: &[PathBuf],
+    accept_license: bool,
+) -> Result<ExitCode> {
     let mut last = String::new();
     let mut show = |event: Event| {
         let line = match event {
@@ -23,13 +29,19 @@ pub fn run(runtime: &Runtime, api: u32, packages: &[PathBuf], accept_license: bo
         }
         true
     };
-    let platform = if packages.is_empty() {
-        let mut accept = |license: &License| accept_license || ask(license);
-        runtime.install_platform(api, &mut accept, &mut show)?
-    } else {
-        runtime.install_platform_from(packages, &mut show)?
+    let mut accept = |license: &License| accept_license || ask(license);
+    let platform = match abi {
+        Some(abi) => runtime.install_abi(api, abi, &mut accept, &mut show)?,
+        None if packages.is_empty() => runtime.install_platform(api, &mut accept, &mut show)?,
+        None => runtime.install_platform_from(packages, &mut show)?,
     };
-    println!("Android {} is in {}", platform.info.release, platform.folder.display());
+    let abis: Vec<_> = platform.info.abis.iter().map(|abi| abi.name()).collect();
+    println!(
+        "Android {} for {} is in {}",
+        platform.info.release,
+        abis.join(", "),
+        platform.folder.display()
+    );
     Ok(ExitCode::SUCCESS)
 }
 

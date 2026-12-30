@@ -38,6 +38,7 @@ bareapk-control.workspace = true
 bareapk-apk.workspace = true
 bareapk-framework.workspace = true
 bareapk-image.workspace = true
+bareapk-mem.workspace = true
 axum.workspace = true
 base64.workspace = true
 clap.workspace = true
