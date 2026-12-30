@@ -1,4 +1,5 @@
-//! Effects that change the sound of an audio session: an equalizer, more bass, and more loudness.
+//! Effects that change the sound of an audio session: an equalizer, more bass, more loudness, more distance between the
+//! sides, and a room.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -8,6 +9,7 @@ use parking_lot::Mutex;
 
 use super::RATE;
 use super::resample::Frame;
+use super::room::{Echoes, Room};
 
 /// The middle of each band of the equalizer, in Hz.
 pub const BANDS: [f32; 5] = [60.0, 230.0, 910.0, 3600.0, 14_000.0];
@@ -15,13 +17,21 @@ pub const BANDS: [f32; 5] = [60.0, 230.0, 910.0, 3600.0, 14_000.0];
 const WIDTH: f32 = 0.7;
 /// The bass is everything below this, in Hz.
 const BASS: f32 = 150.0;
+/// The sides stay as they are below this, in Hz, because nobody hears where low tones come from.
+const MIDDLE: f32 = 250.0;
 
-/// All numbers are decibels, and zero changes nothing.
+/// What the effects do. The defaults change nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Settings {
+    /// Decibels for each band of the equalizer, for the bass, and for everything.
     pub bands: [f32; BANDS.len()],
     pub bass: f32,
     pub gain: f32,
+    /// How much further the sides are away from each other, from 0 to 1.
+    pub wide: f32,
+    pub room: Option<Room>,
+    /// Only the echoes of the room go on, for a track that sends a part of its sound there.
+    pub only_echoes: bool,
 }
 
 /// The settings of a session. The tracks look at them for each block.
@@ -137,6 +147,11 @@ pub(super) struct Chain {
     version: Option<u64>,
     filters: Vec<Filter>,
     gain: f32,
+    wide: f32,
+    /// The low tones of the difference between the sides.
+    low: f32,
+    echoes: Option<Box<Echoes>>,
+    only_echoes: bool,
 }
 
 impl Chain {
@@ -148,6 +163,20 @@ impl Chain {
         }
         for f in &mut self.filters {
             frames.iter_mut().for_each(|frame| f.run(frame));
+        }
+        if self.wide > 0.0 {
+            let part = std::f32::consts::TAU * MIDDLE / RATE as f32;
+            for frame in &mut *frames {
+                let side = (frame[0] - frame[1]) / 2.0;
+                self.low += (side - self.low) * part;
+                let more = (side - self.low) * self.wide;
+                *frame = [frame[0] + more, frame[1] - more];
+            }
+        }
+        match &mut self.echoes {
+            Some(echoes) => echoes.run(frames, self.only_echoes),
+            None if self.only_echoes => frames.fill([0.0; 2]),
+            None => (),
         }
         if self.gain != 1.0 {
             // Loud parts are pressed together, so that they do not break.
@@ -168,6 +197,11 @@ impl Chain {
         }
         self.filters = filters;
         self.gain = if near(s.gain) { 1.0 } else { 10f32.powf(s.gain / 20.0) };
+        (self.wide, self.only_echoes) = (s.wide, s.only_echoes);
+        // The echoes of a room that stays go on.
+        if self.echoes.as_ref().map(|e| *e.room()) != s.room {
+            self.echoes = s.room.map(|room| Box::new(Echoes::new(room)));
+        }
     }
 }
 
@@ -209,6 +243,38 @@ mod tests {
         s.bands[2] = -15.0;
         assert!((gain(s, 910.0) + 15.0).abs() < 0.3);
         assert_eq!(gain(Settings::default(), 910.0), 0.0);
+    }
+
+    #[test]
+    fn sides_go_further_away() {
+        let effects = Effects::default();
+        effects.set(Settings { wide: 1.0, ..Settings::default() });
+        let mut chain = Chain::default();
+        let tone = |n: usize| 0.1 * (std::f32::consts::TAU * 2000.0 * n as f32 / RATE as f32).sin();
+        // A sound on the left, and one in the middle.
+        let mut left: Vec<Frame> = (0..4800).map(|n| [tone(n), 0.0]).collect();
+        chain.run(&effects, &mut left);
+        let power = |side: usize| left[2400..].iter().map(|f| f[side] * f[side]).sum::<f32>();
+        assert!((2.0..2.5).contains(&(power(0) / 0.01 / 1200.0)), "{}", power(0));
+        assert!((0.2..0.3).contains(&(power(1) / 0.01 / 1200.0)), "{}", power(1));
+        let mut middle: Vec<Frame> = (0..480).map(|n| [tone(n); 2]).collect();
+        Chain::default().run(&effects, &mut middle);
+        assert!(middle.iter().enumerate().all(|(n, f)| *f == [tone(n); 2]));
+    }
+
+    #[test]
+    fn a_room_that_is_off_sends_nothing_back() {
+        let effects = Effects::default();
+        let mut chain = Chain::default();
+        let room =
+            Room { time: 1.0, high: 0.5, near: 1.0, near_after: 0.0, far: 1.0, far_after: 0.0, size: 1.0 };
+        effects.set(Settings { room: Some(room), only_echoes: true, ..Settings::default() });
+        let mut frames = [[0.5; 2]; 480];
+        chain.run(&effects, &mut frames);
+        assert!(frames[1][0] > 0.1);
+        effects.set(Settings { only_echoes: true, ..Settings::default() });
+        chain.run(&effects, &mut frames);
+        assert_eq!(frames, [[0.0; 2]; 480]);
     }
 
     #[test]

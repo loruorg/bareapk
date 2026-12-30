@@ -11,7 +11,7 @@ use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use crate::codec::Picture;
 use crate::container::{BadMedia, Container, Seek, Source, Tags, Track as Stream, open};
-use crate::mixer::{Mixer, Track};
+use crate::mixer::{Effects, Mixer, Track};
 use clock::Clock;
 
 /// What a player tells its owner, from one of its threads.
@@ -74,6 +74,8 @@ struct Shared {
     group: usize,
     /// The audio session of the track.
     session: AtomicI32,
+    /// Where a part of its sound goes too, and how much of it.
+    send: Mutex<(Option<Arc<Effects>>, f32)>,
     tell: Tell,
     shown: AtomicBool,
 }
@@ -137,6 +139,7 @@ impl Player {
             mixer,
             group: options.group,
             session: AtomicI32::new(0),
+            send: Mutex::default(),
             tell: options.tell,
             shown: AtomicBool::new(false),
         };
@@ -260,6 +263,15 @@ impl Player {
     pub fn set_session(&self, session: i32) {
         self.shared.session.store(session, Ordering::Relaxed);
         self.shared.with_track(|t| t.set_session(session));
+    }
+
+    /// Sends a part of the sound through other effects, from 0 to 1, and adds what comes back.
+    pub fn set_send(&self, to: Option<Arc<Effects>>, level: f32) {
+        self.shared.with_track(|t| {
+            t.set_send(to.clone());
+            t.set_send_level(level);
+        });
+        *self.shared.send.lock() = (to, level);
     }
 
     /// How fast and how high it plays.

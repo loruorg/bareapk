@@ -26,6 +26,9 @@ fn track_for(shared: &Shared, pcm: &Pcm) -> Arc<Track> {
     let options = Options { format, frames, group: shared.group, listener: None };
     let track = (*shared.mixer).as_ref().stream(options);
     track.set_session(shared.session.load(Ordering::Relaxed));
+    let (to, level) = shared.send.lock().clone();
+    track.set_send(to);
+    track.set_send_level(level);
     *slot = Some(track.clone());
     track
 }

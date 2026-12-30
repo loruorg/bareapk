@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 
 use super::events::Listener;
 use super::source::{Callback, Download, File, headers};
-use super::{new_number, screen, system};
+use super::{effect, new_number, screen, system};
 use crate::natives::os::parcel;
 use crate::natives::view::surface::{self, Target};
 use crate::raw::nothing;
@@ -64,6 +64,8 @@ struct Wishes {
     looping: bool,
     group: usize,
     session: i32,
+    /// The effect that gets a part of the sound, and how much of it.
+    send: (i32, f32),
     screen: Option<Target>,
 }
 
@@ -193,6 +195,7 @@ impl Media {
         player.set_volume(inner.wishes.volume.0, inner.wishes.volume.1);
         player.set_looping(inner.wishes.looping);
         player.set_session(inner.wishes.session);
+        player.set_send(effect::send(&vm, inner.wishes.send.0), inner.wishes.send.1);
         player.set_screen(inner.wishes.screen.clone().map(|t| screen::show_on(t, turned(&player))));
         let size = player.size();
         (inner.player, inner.state) = (Some(player), State::Prepared);
@@ -284,10 +287,21 @@ fn turned(player: &Player) -> u32 {
     player.chosen().1.and_then(|n| streams[n].picture).map_or(0, |p| p.rotation)
 }
 
+/// Changes where a part of the sound goes.
+fn send(env: &Env, this: Ref, f: impl FnOnce(&mut (i32, f32))) -> Result<(), Thrown> {
+    let media = media(env, this)?;
+    let mut inner = media.inner.lock();
+    f(&mut inner.wishes.send);
+    if let Some(player) = &inner.player {
+        player.set_send(effect::send(env.vm(), inner.wishes.send.0), inner.wishes.send.1);
+    }
+    Ok(())
+}
+
 fn set_up(env: &Env, this: Ref, weak: Ref, _source: Ref, session: i32) -> Result<(), Thrown> {
     let session = if session > 0 { session } else { new_number(env.vm()) };
     let group = super::stream_for(USAGE_MEDIA) as usize;
-    let wishes = Wishes { volume: (1.0, 1.0), looping: false, group, session, screen: None };
+    let wishes = Wishes { volume: (1.0, 1.0), looping: false, group, session, send: (0, 0.0), screen: None };
     let inner = Inner { state: State::Idle, source: None, player: None, wishes, next: None, life: 0 };
     let media = Arc::new_cyclic(|me| Media {
         me: me.clone(),
@@ -648,6 +662,10 @@ pub(super) fn register(reg: &mut Registry) {
             }
             Ok::<_, Thrown>(())
         })
+        .method("attachAuxEffect", "(I)V", |env: &Env, this: Ref, id: i32| send(env, this, |s| s.0 = id))
+        .method("_setAuxEffectSendLevel", "(F)V", |env: &Env, this: Ref, level: f32| {
+            send(env, this, |s| s.1 = level)
+        })
         .method("getAudioSessionId", "()I", |env: &Env, this: Ref| {
             Ok::<_, Thrown>(media(env, this)?.inner.lock().wishes.session)
         })
@@ -667,13 +685,11 @@ pub(super) fn register(reg: &mut Registry) {
             "(Ljava/lang/String;I)I",
             |_: &Env, _: Ref, _: Ref, _: i32| INVALID,
         );
-    // No effects of another process take the sound, the loudspeaker never changes, and nobody measures the app.
+    // The loudspeaker never changes, and nobody measures the app.
     nothing(
         reg,
         CLASS,
         &[
-            ("attachAuxEffect", "(I)V"),
-            ("_setAuxEffectSendLevel", "(F)V"),
             ("native_enableDeviceCallback", "(Z)V"),
             ("native_getMetrics", "()Landroid/os/PersistableBundle;"),
             ("native_getMetadata", "(ZZLandroid/os/Parcel;)Z"),
