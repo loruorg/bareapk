@@ -44,21 +44,9 @@ pub(super) fn commit(env: &Env, text: &str) -> Result<bool, Thrown> {
     })
 }
 
-/// Writes text as a person does on a keyboard on the screen: where the Enter key has an action, a new line does that. Returns
-/// what no field took.
-pub(super) fn write(env: &Env, text: &str) -> Result<String, Thrown> {
-    let mut rest = text;
-    while let Some((line, next)) = rest.split_once('\n') {
-        if !with(env, |_, info| Ok(action(env, info)?.is_some()))? {
-            break;
-        }
-        if !line.is_empty() && !commit(env, line)? {
-            return Ok(rest.to_owned());
-        }
-        enter(env)?;
-        rest = next;
-    }
-    Ok(if rest.is_empty() || commit(env, rest)? { String::new() } else { rest.to_owned() })
+/// If the Enter key of a keyboard on the screen does something else than a new line in the field with the focus.
+pub(super) fn has_action(env: &Env) -> Result<bool, Thrown> {
+    with(env, |_, info| Ok(action(env, info)?.is_some()))
 }
 
 /// Shows text that the input method of the host has not finished.

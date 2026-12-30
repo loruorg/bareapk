@@ -360,7 +360,7 @@ impl Engine for Runtime {
             }
             Request::Text { text } => {
                 self.focus(true);
-                self.text(text)?;
+                self.text(&text)?;
                 Reply::Done
             }
             Request::Keyboard { down, code, meta, text } => {

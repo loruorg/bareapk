@@ -284,7 +284,7 @@ impl Runtime {
             return Ok(());
         }
         match (code, text) {
-            (0, Some(text)) => self.text(text),
+            (0, Some(text)) => self.write(&text),
             (0, None) => Ok(()),
             _ => self.key_down(code, meta),
         }
@@ -314,16 +314,39 @@ impl Runtime {
         }
     }
 
-    /// Text goes to the editor that has the focus, as from an input method. Without an editor, keys are pressed.
-    pub(super) fn text(&self, text: String) -> Result<(), Failure> {
+    /// Text goes to the editor that has the focus, as from a keyboard on the screen. Where the Enter key of that has an action,
+    /// a new line does the action.
+    pub(super) fn text(&self, text: &str) -> Result<(), Failure> {
+        let mut rest = text;
+        while let Some((line, next)) = rest.split_once('\n') {
+            if !self.on_main(editor::has_action)? {
+                break;
+            }
+            if !line.is_empty() {
+                self.write(line)?;
+            }
+            // The app sees the text with its next frame, as between two keys of a person. One that always moves has seen it
+            // after this time too.
+            let _ = self.wait_for_idle(50, 500);
+            self.on_main(editor::enter)?;
+            rest = next;
+            if rest.is_empty() {
+                return Ok(());
+            }
+            let _ = self.wait_for_idle(50, 500);
+        }
+        self.write(rest)
+    }
+
+    /// Without an editor, keys are pressed.
+    fn write(&self, text: &str) -> Result<(), Failure> {
         let strokes = {
-            let text = text.clone();
+            let text = text.to_owned();
             self.on_main(move |env| {
-                let rest = editor::write(env, &text)?;
-                if rest.is_empty() {
+                if editor::commit(env, &text)? {
                     return Ok(Some(Vec::new()));
                 }
-                Ok(keys::virtual_map(env).strokes(&rest.encode_utf16().collect::<Vec<_>>()))
+                Ok(keys::virtual_map(env).strokes(&text.encode_utf16().collect::<Vec<_>>()))
             })?
         };
         let Some(strokes) = strokes else {
