@@ -1,7 +1,10 @@
 //! Blur with the shape of a normal distribution.
 
+use std::ops::Range;
+
 use crate::raster::Pool;
-use crate::raster::simd::kernels;
+use crate::raster::blit::Px;
+use crate::raster::simd::{kernels, small_to_int};
 
 /// Rows of numbers with `C` channels each.
 #[derive(Clone, Debug, Default)]
@@ -214,22 +217,28 @@ impl<'a, const C: usize> Enlarged<'a, C> {
         Enlarged { plane, columns }
     }
 
-    /// The row at the height `y` of the plane. Outside of it everything is zero.
-    pub fn row(&self, y: f32, out: &mut [[f32; C]]) {
+    /// The row of the plane at the height `y`, times `scale`, with one empty column on both sides, so that the border needs no
+    /// checks. Outside of the plane everything is zero.
+    fn between(&self, y: f32, scale: f32) -> Vec<[f32; C]> {
         let v = y - 0.5;
         let top = v.floor();
         let k = v - top;
-        // One empty column on both sides, so that the border needs no checks.
         let mut mid = vec![[0.0f32; C]; self.plane.width + 2];
         for (y, k) in [(top as i64, 1.0 - k), (top as i64 + 1, k)] {
             if y >= 0 && (y as usize) < self.plane.height && k > 0.0 {
                 add_scaled(
                     mid[1..=self.plane.width].as_flattened_mut(),
                     self.plane.row(y as usize).as_flattened(),
-                    k,
+                    k * scale,
                 );
             }
         }
+        mid
+    }
+
+    /// The row at the height `y` of the plane.
+    pub fn row(&self, y: f32, out: &mut [[f32; C]]) {
+        let mid = self.between(y, 1.0);
         for (o, (i, k)) in out.iter_mut().zip(&self.columns) {
             let (a, b) = (mid[*i as usize], mid[*i as usize + 1]);
             *o = std::array::from_fn(|c| a[c] + (b[c] - a[c]) * k);
@@ -237,7 +246,90 @@ impl<'a, const C: usize> Enlarged<'a, C> {
     }
 }
 
+impl Enlarged<'_, 4> {
+    /// The row at the height `y` of the plane as bytes.
+    pub fn pixels(&self, y: f32, out: &mut [Px]) {
+        enlarge(&self.between(y, 255.0), &self.columns, out);
+    }
+}
+
+/// Adds the average of each block of `each` pixels to a row of a smaller plane. `columns` has the pixel for each column, and
+/// `k` is the weight of one pixel. Blocks in `plain` lie in the row without gaps.
+pub(crate) fn add_blocks(
+    to: &mut [[f32; 4]],
+    from: &[Px],
+    (columns, plain): (&[Option<i32>], Range<usize>),
+    each: usize,
+    k: f32,
+) {
+    if let Some(Some(first)) = columns.get(plain.start * each)
+        && !plain.is_empty()
+    {
+        sum_blocks(&mut to[plain.clone()], &from[*first as usize..], each, k);
+    }
+    for (i, (o, block)) in to.iter_mut().zip(columns.chunks(each)).enumerate() {
+        if plain.contains(&i) {
+            continue;
+        }
+        for x in block.iter().flatten() {
+            let v = from[*x as usize];
+            (0..4).for_each(|c| o[c] += f32::from(v[c]) * k);
+        }
+    }
+}
+
+/// The blocks whose pixels lie next to each other.
+pub(crate) fn plain_blocks(columns: &[Option<i32>], each: usize) -> Range<usize> {
+    let first = |block: usize| *columns.get(block * each).unwrap_or(&None);
+    let is_plain = |block: usize| {
+        let pixels = columns.get(block * each..(block + 1) * each).unwrap_or(&[]);
+        let start = first(block);
+        !pixels.is_empty()
+            && pixels.iter().enumerate().all(|(i, x)| x.is_some() && *x == start.map(|s| s + i as i32))
+    };
+    let count = columns.len() / each;
+    let start = (0..count).find(|b| is_plain(*b)).unwrap_or(count);
+    let follows = |b: &usize| first(*b) == first(start).map(|s| s + ((b - start) * each) as i32);
+    start..start + (start..count).take_while(|b| is_plain(*b) && follows(b)).count()
+}
+
+#[inline(always)]
+fn sum_each<const E: usize>(to: &mut [[f32; 4]], from: &[Px], k: f32) {
+    for (o, block) in to.iter_mut().zip(from.as_chunks::<E>().0) {
+        let mut sum = [0u32; 4];
+        for p in block {
+            for c in 0..4 {
+                sum[c] += u32::from(p[c]);
+            }
+        }
+        for c in 0..4 {
+            o[c] += sum[c] as f32 * k;
+        }
+    }
+}
+
 kernels! {
+    fn sum_blocks(to: &mut [[f32; 4]], from: &[Px], each: usize, k: f32) {
+        match each {
+            1 => sum_each::<1>(to, from, k),
+            2 => sum_each::<2>(to, from, k),
+            4 => sum_each::<4>(to, from, k),
+            8 => sum_each::<8>(to, from, k),
+            16 => sum_each::<16>(to, from, k),
+            32 => sum_each::<32>(to, from, k),
+            _ => sum_each::<64>(to, from, k),
+        }
+    }
+
+    fn enlarge(row: &[[f32; 4]], columns: &[(u32, f32)], out: &mut [Px]) {
+        for (o, (i, k)) in out.iter_mut().zip(columns) {
+            let (a, b) = (row[*i as usize], row[*i as usize + 1]);
+            for c in 0..4 {
+                o[c] = small_to_int(a[c] + (b[c] - a[c]) * k + 0.5).min(255) as u8;
+            }
+        }
+    }
+
     fn add_scaled(to: &mut [f32], from: &[f32], k: f32) {
         for (t, f) in to.iter_mut().zip(from) {
             *t += f * k;
@@ -282,5 +374,17 @@ mod tests {
         let mut row = [[0.0f32; 4]; 8];
         Enlarged::new(&s, (4.0, 4.0), 8).row(2.0, &mut row);
         assert!(row.iter().all(|v| (v[1] - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn blocks_without_gaps_are_found() {
+        let whole: Vec<_> = (0..11).map(Some).collect();
+        assert_eq!(plain_blocks(&whole, 4), 0..2);
+        let clamped: Vec<_> = (-5..20).map(|x: i32| Some(x.clamp(0, 12))).collect();
+        assert_eq!(plain_blocks(&clamped, 4), 2..4);
+        let repeated: Vec<_> = (0..24).map(|x| Some(x % 8)).collect();
+        assert_eq!(plain_blocks(&repeated, 4), 0..2);
+        let decal: Vec<_> = (-4..12).map(|x| (x >= 0).then_some(x)).collect();
+        assert_eq!((plain_blocks(&decal, 4), plain_blocks(&[], 4)), (1..4, 0..0));
     }
 }

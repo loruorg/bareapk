@@ -383,15 +383,23 @@ fn blurred(p: &Placed, sx: f32, sy: f32, edge: TileMode, cx: &Context<'_>) -> Op
     };
     let columns: Vec<Option<i32>> =
         (0..w as i32).map(|x| index(around.left + x, from.left, from.width())).collect();
+    let plain = blur::plain_blocks(&columns, fx);
     let pixels = p.bitmap.read();
     let (stride, size) = (p.bitmap.stride(), info.format.bytes());
     let k = 1.0 / (fx * fy) as f32;
     let width = small.width;
     blur::each_part(cx.pool, &mut small.data, width, |i, row| {
-        let mut line = vec![[0.0f32; 4]; from.width() as usize];
+        let across = from.width() as usize;
+        let mut line = Vec::new();
         for y in i * fy..((i + 1) * fy).min(h) {
             let Some(sy) = index(around.top + y as i32, from.top, from.height()) else { continue };
-            let bytes = &pixels.bytes()[sy as usize * stride..][..line.len() * size];
+            let bytes = &pixels.bytes()[sy as usize * stride..][..across * size];
+            if info.format == PixelFormat::Rgba8888 {
+                let from = bytes.as_chunks::<4>().0;
+                blur::add_blocks(row, from, (&columns, plain.clone()), fx, k * (1.0 / 255.0));
+                continue;
+            }
+            line.resize(across, [0.0f32; 4]);
             for (to, part) in line.chunks_mut(N).zip(bytes.chunks(N * size)) {
                 let mut q = Quad::default();
                 format::load(info.format, part, to.len(), &mut q);
@@ -407,13 +415,19 @@ fn blurred(p: &Placed, sx: f32, sy: f32, edge: TileMode, cx: &Context<'_>) -> Op
     });
     drop(pixels);
     blur::blur(&mut small, sx / fx as f32, sy / fy as f32, cx.pool);
-    let result = Placed::new(out, &info)?;
+    let like = ImageInfo { width: out.width() as u32, height: out.height() as u32, ..info };
+    let result = Placed { bitmap: Bitmap::scratch(like)?, x: out.left, y: out.top };
     let stride = result.bitmap.stride();
     let mut write = result.bitmap.write();
     let grow = blur::Enlarged::new(&small, (px as f32, fx as f32), out.width() as usize);
     blur::each_part(cx.pool, write.bytes_mut(), stride, |y, row| {
+        let y = (py as f32 + y as f32 + 0.5) / fy as f32;
+        if info.format == PixelFormat::Rgba8888 {
+            grow.pixels(y, row.as_chunks_mut::<4>().0);
+            return;
+        }
         let mut line = vec![[0.0f32; 4]; out.width() as usize];
-        grow.row((py as f32 + y as f32 + 0.5) / fy as f32, &mut line);
+        grow.row(y, &mut line);
         let mut q = Quad::default();
         for (part, colors) in row.chunks_mut(N * size).zip(line.chunks(N)) {
             colors.iter().enumerate().for_each(|(i, c)| q.set(i, *c));
@@ -523,6 +537,39 @@ mod tests {
                     let (a, b) = (at(&joined, x, y), at(&single, x, y));
                     let near = [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|d| d.abs() < 0.02);
                     assert!(near, "{x},{y}: {a:?} {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bytes_blur_like_floats() {
+        let area = IRect::new(3, 5, 73, 55);
+        let bytes = Placed::new(area, &ImageInfo::rgba(0, 0)).unwrap();
+        let mut state = 7u32;
+        for p in bytes.bitmap.write().bytes_mut().as_chunks_mut::<4>().0 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let a = (state >> 24) as u8;
+            *p = [a, a / 2, a / 7, a];
+        }
+        let pool = Pool::new(0);
+        let info = ImageInfo::rgba(0, 0).with_format(PixelFormat::RgbaF16);
+        let copy = bytes.shader(TileMode::Decal);
+        let floats = paint(&[(&copy, BlendMode::Src)], None, area, &info, &pool).unwrap();
+        for edge in [TileMode::Decal, TileMode::Clamp, TileMode::Repeat, TileMode::Mirror] {
+            for sigma in [1.2, 6.0, 21.0] {
+                let blur = ImageFilter::Blur { sigma_x: sigma, sigma_y: sigma, edge, input: None };
+                let cx =
+                    Context { matrix: Matrix::IDENTITY, wanted: IRect::new(-20, 0, 90, 70), pool: &pool };
+                let (a, b) = (blur.run(&bytes, &cx).unwrap(), blur.run(&floats, &cx).unwrap());
+                assert_eq!(a.bounds(), b.bounds());
+                for y in (a.y..a.bounds().bottom).step_by(3) {
+                    for x in (a.x..a.bounds().right).step_by(5) {
+                        let (p, q) = (at(&a, x, y), at(&b, x, y));
+                        let near =
+                            [p.r - q.r, p.g - q.g, p.b - q.b, p.a - q.a].iter().all(|d| d.abs() < 0.006);
+                        assert!(near, "{edge:?} {sigma} {x},{y}: {p:?} {q:?}");
+                    }
                 }
             }
         }
