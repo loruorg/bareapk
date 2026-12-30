@@ -329,9 +329,8 @@ fn load_with_base(
     let base = base.filter(|b| !b.is_empty() && b != "about:blank");
     let mime = mime.filter(|m| !m.is_empty()).unwrap_or_else(|| "text/html".into());
     let mime = mime.split(';').next().unwrap_or_default().trim().to_owned();
-    if let Some(url) = base.as_ref().filter(|b| b.starts_with("data:")) {
+    if base.as_ref().is_some_and(|b| b.starts_with("data:")) {
         // As documented, such a base makes this the same as `loadData`.
-        let _ = url;
         return load_data(view, env, data, Some(mime), None);
     }
     let body = data.unwrap_or_default().into_bytes();
@@ -448,18 +447,14 @@ fn scroll_by_page(view: &V, env: &Env, down: bool, whole: bool) -> Result<bool, 
     Ok(to != y)
 }
 
-fn destroy(view: &V, env: &Env) -> Result<(), Thrown> {
-    if view.is_destroyed.swap(true, Ordering::AcqRel) {
-        return Ok(());
-    }
-    if let Some(page) = view.open_page() {
+fn destroy(view: &V, _: &Env) {
+    let was_destroyed = view.is_destroyed.swap(true, Ordering::AcqRel);
+    if let Some(page) = view.open_page().filter(|_| !was_destroyed) {
         page.close();
     }
-    let _ = env;
-    Ok(())
 }
 
-/// Tells an app about something that this engine does not do, once for each method in the list of missing ones.
+/// `saveWebArchive`: the page with all its parts as one file.
 fn archive(view: &V, env: &Env, name: Option<String>, is_folder: bool, callback: Ref) {
     let Some(name) = name else { return };
     let callback = (!callback.is_null()).then(|| env.global(callback));
@@ -705,8 +700,8 @@ fn clients(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
                 page.clear_find();
             }
         })
-        .method("showFindDialog", |view: &V, env: &Env, text: Option<String>, _: bool| {
-            questions::find_dialog(view, env, text)
+        .method("showFindDialog", |view: &V, _: &Env, text: Option<String>, _: bool| {
+            questions::find_dialog(view, text)
         })
         .method("notifyFindDialogDismissed", |view: &V, _: &Env| {
             if let Some(page) = view.open_page() {

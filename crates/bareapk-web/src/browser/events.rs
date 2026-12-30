@@ -263,7 +263,7 @@ impl Core {
                     state.main = None;
                 }
             }
-            "Page.frameNavigated" => self.navigated(&place, &value["frame"], text("type")),
+            "Page.frameNavigated" => self.navigated(&place, &value["frame"]),
             "Page.navigatedWithinDocument" if is_main => {
                 let url = text("url").to_owned();
                 let is_fragment = text("navigationType") == "fragment";
@@ -336,11 +336,10 @@ impl Core {
 
     // --- Going to other documents ---
 
-    fn navigated(&self, place: &Place, frame: &Value, kind: &str) {
+    fn navigated(&self, place: &Place, frame: &Value) {
         if !frame["parentId"].is_null() {
             return;
         }
-        let _ = kind;
         let failed_url = frame["unreachableUrl"].as_str().filter(|u| !u.is_empty());
         let mut url = frame["url"].as_str().unwrap_or_default().to_owned();
         url += frame["urlFragment"].as_str().unwrap_or_default();

@@ -395,8 +395,7 @@ pub(super) fn page_scrolled(view: &View, env: &Env, x: i32, y: i32) -> Result<()
 }
 
 /// The app has scrolled the view. The page follows, if it is not there already.
-fn view_scrolled(view: &V, env: &Env, x: i32, y: i32, _old_x: i32, _old_y: i32) {
-    let _ = env;
+fn view_scrolled(view: &V, _: &Env, x: i32, y: i32, _old_x: i32, _old_y: i32) {
     if let Some(page) = view.open_page() {
         page.scroll_to(x, y);
     }
