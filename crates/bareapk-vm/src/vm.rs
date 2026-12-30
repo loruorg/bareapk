@@ -437,6 +437,7 @@ impl Vm {
             let mapped = vm.map_ahead(Part::Platform, &code.path, &code.key, Some(code.name));
             mapped.map_err(|e| StartError::Platform(format!("the code of the start image: {e}")))?;
         }
+        vm.space.read_ahead();
         vm.first_classes(&env, files, roots).map_err(|_| vm.start_error(&env))?;
         vm.list_ahead(Part::Platform);
         Ok(env)

@@ -96,8 +96,6 @@ pub(super) fn register(reg: &mut Registry) {
     for (class, names) in SOME {
         reg.class(class).ahead(names);
     }
-    // The language of the user only says which fonts are opened early, and here they are opened late.
-    reg.class("android/graphics/Typeface").starts_aside();
     let get = ["native_get", "native_get_int", "native_get_long", "native_get_boolean"];
     reg.class("android/os/SystemProperties").ahead_if(&get, |env, args| {
         let name = env.text_of_argument(args, 0)?;

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io;
 use std::sync::atomic::{AtomicPtr, Ordering::Release};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::range::{Access, Range};
 use super::sys;
@@ -93,6 +93,8 @@ pub struct Space {
     mapped: Mutex<Vec<(usize, usize)>>,
     /// Images with a lock that tells makers to leave them.
     held: Mutex<Vec<File>>,
+    /// Parts of files that code will need soon, see [`read_ahead`](Self::read_ahead).
+    wanted: Mutex<Vec<(u32, u32)>>,
 }
 
 /// A part of the range that becomes usable step by step.
@@ -131,7 +133,6 @@ impl Space {
         for s in &sections {
             let file = &image.expect("only an image has sections").file;
             range.map_file(s.place as usize, file, s.offset, s.length as usize, Access::Copy)?;
-            sys::read_ahead(base.wrapping_add(s.place as usize), s.length as usize);
             // Files go behind this place, each to a place of its own. In front of it everything else is memory.
             if s.place < FILES_START {
                 open_between(&range, free, s.place)?;
@@ -169,6 +170,7 @@ impl Space {
             shared,
             mapped: Mutex::default(),
             held: Mutex::default(),
+            wanted: Mutex::new(sections.iter().map(|s| (s.place, s.length)).collect()),
         };
         if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
             space.continue_meta(classes.place + classes.length)?;
@@ -228,9 +230,29 @@ impl Space {
         }
         for s in &image.head.sections {
             self.range.map_file(s.place as usize, &image.file, s.offset, s.length as usize, Access::Copy)?;
-            sys::read_ahead(self.at(s.place), s.length as usize);
         }
         Ok(())
+    }
+
+    /// Notes a part of a file for [`read_ahead`](Self::read_ahead): start and length.
+    pub fn want(&self, start: u32, len: u32) {
+        self.wanted.lock().unwrap_or_else(|e| e.into_inner()).push((start, len));
+    }
+
+    /// Lets another thread bring the noted parts into the memory of the process. A start needs pages all over them, and each
+    /// one costs a fault, or a read of a slow disk.
+    pub fn read_ahead(self: &Arc<Self>) {
+        let parts = std::mem::take(&mut *self.wanted.lock().unwrap_or_else(|e| e.into_inner()));
+        if parts.is_empty() {
+            return;
+        }
+        let space = self.clone();
+        let work = move || {
+            // SAFETY: the parts are mappings of the range, which lives as long as `space`.
+            parts.iter().for_each(|(start, len)| unsafe { sys::read_ahead(space.at(*start), *len as usize) });
+        };
+        // Without the thread the pages come one by one.
+        let _ = std::thread::Builder::new().name("read ahead".into()).spawn(work);
     }
 
     /// Keeps makers from removing the file of an image as long as this session uses it.

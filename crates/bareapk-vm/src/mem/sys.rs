@@ -208,11 +208,18 @@ pub unsafe fn discard(p: *mut u8, len: usize) {
     }
 }
 
-/// Lets the system read a mapped file in one go. A start needs pages all over it, and a disk is slow with single ones. Nothing
-/// happens for what is in memory already.
-pub fn read_ahead(p: *mut u8, len: usize) {
+/// Brings a part of a mapped file into the memory of the process, in one go. It waits for the disk.
+///
+/// # Safety
+/// `p..p + len` is mapped, and starts at a multiple of [`PAGE`].
+pub unsafe fn read_ahead(p: *mut u8, len: usize) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: this advice changes no memory.
+    if unsafe { libc::madvise(p.cast(), len, libc::MADV_POPULATE_READ) } == 0 {
+        return;
+    }
     #[cfg(unix)]
-    // SAFETY: this advice changes no memory. An error means that the pages come one by one.
+    // SAFETY: the same. Older systems only read the file. An error means that the pages come one by one.
     unsafe {
         libc::madvise(p.cast(), len, libc::MADV_WILLNEED);
     }
