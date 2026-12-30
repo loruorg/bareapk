@@ -93,6 +93,7 @@ pub struct Properties {
     pub reveal: Option<(f32, f32, f32)>,
     pub ambient_color: Color,
     pub spot_color: Color,
+    /// Parts of the content can lie on each other, so that alpha needs a layer. Without it each call gets the alpha.
     pub overlapping: bool,
     pub project_backwards: bool,
     pub projection_receiver: bool,
@@ -132,7 +133,7 @@ impl Default for Properties {
             reveal: None,
             ambient_color: Color::BLACK,
             spot_color: Color::BLACK,
-            overlapping: true,
+            overlapping: false,
             project_backwards: false,
             projection_receiver: false,
             layer: LayerType::None,
@@ -339,9 +340,9 @@ impl Node {
         s.list_changed = true;
     }
 
-    /// The bytes of the content.
+    /// The bytes of the node and its content.
     pub fn size(&self) -> usize {
-        self.state.lock().staged_list.as_ref().map_or(0, |l| l.size())
+        size_of::<Node>() + self.state.lock().staged_list.as_ref().map_or(0, |l| l.size())
     }
 
     pub fn has_list(&self) -> bool {
@@ -548,7 +549,13 @@ impl Node {
             return;
         }
         if p.alpha < 1.0 {
-            // Without overlaps the alpha could go to each call, but the result of a layer is the same.
+            if !p.overlapping {
+                let outer = c.fade;
+                c.fade *= p.alpha;
+                draw_list(c, list, p.outline.path().as_deref());
+                c.fade = outer;
+                return;
+            }
             let bounds = p.clip_to_bounds.then(|| p.bounds());
             c.save_layer(bounds.as_ref(), &LayerPaint { alpha: p.alpha, ..LayerPaint::default() });
             draw_list(c, list, p.outline.path().as_deref());

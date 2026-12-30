@@ -170,3 +170,120 @@ fn errors_name_the_line() {
         fails(&format!("half4 main(float2 p) {{ return {}p.x; }}", "(".repeat(5000))).text.contains("nested")
     );
 }
+
+/// A blur along one axis as apps write it: samples between two pixels, in pairs, inside of an area.
+const BLUR: &str = "
+    uniform shader content;
+    uniform float radius;
+    uniform float2 way;
+    uniform float4 area;
+    uniform shader strength;
+    const float MOST = 60.0;
+
+    half4 look(float2 at, bool inside) {
+        return content.eval(inside ? clamp(at, area.xy + 0.5, area.zw - 0.5) : at);
+    }
+
+    half4 main(float2 p) {
+        float r = floor(radius * strength.eval(p).a + 0.5);
+        float sigma = max(r / 2.0, 1.0);
+        bool inside = all(greaterThanEqual(p, area.xy - 20.0)) && all(lessThanEqual(p, area.zw + 20.0));
+        half4 sum = look(p, inside);
+        float weights = 1.0;
+        for (float i = 1.0; i < MOST; i += 2.0) {
+            if (i < r) {
+                float a = exp(-0.5 * i * i / (sigma * sigma));
+                float b = exp(-0.5 * (i + 1.0) * (i + 1.0) / (sigma * sigma));
+                float2 away = way * (i + b / (a + b));
+                sum += (a + b) * (look(p - away, inside) + look(p + away, inside));
+                weights += 2.0 * (a + b);
+            }
+        }
+        return sum / weights;
+    }";
+
+fn noise(width: u32, height: u32) -> crate::bitmap::Bitmap {
+    let mut state = 1u32;
+    let mut next = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 24) as u8
+    };
+    let bytes: Vec<u8> = (0..width * height)
+        .flat_map(|_| {
+            let a = next() as u16;
+            [next(), next(), next(), 255].map(|c| (c as u16 * a / 255) as u8)
+        })
+        .collect();
+    crate::bitmap::Bitmap::from_bytes(crate::bitmap::ImageInfo::rgba(width, height), &bytes).unwrap()
+}
+
+/// A program for a target that is moved, with a picture in it.
+fn blur(radius: f32, way: [f32; 2], place: (f32, f32), strength: Shader) -> RuntimeEffect {
+    use crate::shader::{Filter, TileMode};
+    let mut e = RuntimeEffect::new(Arc::new(Program::compile(BLUR, Kind::Shader).unwrap()));
+    let content = Shader::Image {
+        bitmap: noise(90, 70),
+        tile: (TileMode::Decal, TileMode::Clamp),
+        filter: Filter::Linear,
+        local: Matrix::translate(place.0, place.1),
+    };
+    e.set("radius", UniformKind::Float, &[radius]).unwrap();
+    e.set("way", UniformKind::Float, &way).unwrap();
+    e.set("area", UniformKind::Float, &[10.0, 12.0, 80.0, 60.0]).unwrap();
+    e.set_child("content", Child::Shader(content)).unwrap();
+    e.set_child("strength", Child::Shader(strength)).unwrap();
+    e
+}
+
+/// The largest difference between the fast way and the program itself, and how many blocks took the fast way.
+fn compare(e: &RuntimeEffect, matrix: &Matrix) -> (f32, usize) {
+    let fast = e.prepare(matrix, &ColorSpace::SRGB, Color::BLACK).unwrap();
+    let mut slow = e.prepare(matrix, &ColorSpace::SRGB, Color::BLACK).unwrap();
+    slow.taps = None;
+    let (mut worst, mut blocks) = (0.0f32, 0);
+    for y in (-30..110).step_by(3) {
+        for x in (-70..130).step_by(29) {
+            let mut at = Coords::default();
+            at.pixels(x, y);
+            let (mut a, mut b) = (Quad::default(), Quad::default());
+            blocks += usize::from(fast.add_samples(&at.mapped(&fast.matrix), N, &mut a));
+            fast.eval(&at, N, &mut a);
+            slow.eval(&at, N, &mut b);
+            for i in 0..N {
+                let far = a.get(i).iter().zip(b.get(i)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                worst = worst.max(far);
+            }
+        }
+    }
+    (worst, blocks)
+}
+
+#[test]
+fn a_blur_in_a_loop_becomes_a_list_of_samples() {
+    let full = || Shader::Color(Color::WHITE, ColorSpace::SRGB);
+    for radius in [0.0, 1.0, 7.4, 31.0, 58.0] {
+        for way in [[1.0, 0.0], [0.0, 1.0], [0.5, 1.0]] {
+            for place in [(0.0, 0.0), (5.0, -3.0), (0.25, 7.5)] {
+                let e = blur(radius, way, place, full());
+                let (worst, blocks) = compare(&e, &Matrix::translate(3.0, -8.0));
+                // Limits that do not lie on pixels of a moved picture need the program.
+                assert!(place.0.fract() != 0.0 || blocks > 150, "{radius} {way:?} {place:?}: {blocks}");
+                assert!(worst < 2e-4, "{radius} {way:?} {place:?}: {worst}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_blur_that_changes_from_pixel_to_pixel_stays_a_program() {
+    use crate::shader::TileMode;
+    use crate::shader::gradient::{Gradient, GradientKind};
+    let kind = GradientKind::Linear { from: crate::geom::pt(0.0, 0.0), to: crate::geom::pt(90.0, 0.0) };
+    let colors = [Color::BLACK, Color::TRANSPARENT];
+    let g = Gradient::new(kind, &colors, &[], ColorSpace::SRGB, TileMode::Clamp).unwrap();
+    let e = blur(30.0, [1.0, 0.0], (0.0, 0.0), Shader::Gradient(Arc::new(g), Matrix::IDENTITY));
+    assert_eq!(compare(&e, &Matrix::IDENTITY), (0.0, 0));
+    // A target that is turned or scaled reads no rows.
+    let e = blur(30.0, [1.0, 0.0], (0.0, 0.0), Shader::Color(Color::WHITE, ColorSpace::SRGB));
+    assert_eq!(compare(&e, &Matrix::scale(0.5, 0.5)).1, 0);
+}

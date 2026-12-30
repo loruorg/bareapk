@@ -6,7 +6,7 @@ use crate::color::{Color, ColorSpace, Xform};
 use crate::geom::{Matrix, Point};
 use crate::raster::blit::Px;
 use crate::raster::format::{self, PixelFormat};
-use crate::raster::lanes::Quad;
+use crate::raster::lanes::{Lanes, N, Quad};
 use crate::raster::simd::kernels;
 
 /// A bitmap whose pixels are locked for reading, with the way to them.
@@ -21,6 +21,8 @@ pub(crate) struct PreparedImage {
     matrix: Matrix,
     tile: (TileMode, TileMode),
     filter: Filter,
+    /// The filter for places between pixels. `filter` leaves it out when there are none.
+    between: Filter,
     xform: Xform,
     /// The colour of bitmaps that have only alpha, premultiplied.
     tint: [f32; 4],
@@ -86,6 +88,7 @@ impl PreparedImage {
             matrix,
             tile,
             filter: if whole { Filter::Nearest } else { filter },
+            between: filter,
             plain: info.format == PixelFormat::Rgba8888
                 && info.alpha != AlphaType::Unpremultiplied
                 && xform.is_none(),
@@ -93,6 +96,68 @@ impl PreparedImage {
             tint: tint.premultiplied(),
             pixels: bitmap.read(),
         })
+    }
+
+    /// The image is read at any place, and not only at the centres of target pixels.
+    pub fn read_anywhere(&mut self) {
+        self.filter = self.between;
+    }
+
+    /// The way to the pixels of the bitmap when it only moves them, and the filter. None for images whose bytes are not the
+    /// colours that a shader gives.
+    pub fn moved(&self) -> Option<(f32, f32, Filter)> {
+        let premultiplied = matches!(self.alpha, AlphaType::Premultiplied | AlphaType::Opaque);
+        let m = &self.matrix;
+        (self.plain && premultiplied && m.is_translate()).then_some((m.0[2], m.0[5], self.filter))
+    }
+
+    /// `out.len()` pixels of a row, also outside of the bitmap. `limits` are the first and the last column that may be read;
+    /// what lies beyond shows them. None when the whole row is transparent.
+    pub fn pixels<'a>(&'a self, x: i32, y: i32, limits: (i32, i32), out: &'a mut [Px]) -> Option<&'a [Px]> {
+        let row = self.row(index(y, self.height, self.tile.1)?);
+        let n = out.len() as i32;
+        let opaque = self.alpha == AlphaType::Opaque;
+        let inside = x >= limits.0.max(0) && x + n - 1 <= limits.1.min(self.width - 1);
+        if inside && !opaque {
+            return Some(&row[x as usize..][..n as usize]);
+        }
+        for (i, p) in out.iter_mut().enumerate() {
+            let x = (x + i as i32).max(limits.0).min(limits.1);
+            *p = index(x, self.width, self.tile.0).map_or([0; 4], |x| row[x]);
+            if opaque && (x >= 0 && x < self.width || self.tile.0 != TileMode::Decal) {
+                p[3] = 255;
+            }
+        }
+        Some(out)
+    }
+
+    /// Reads neighbours of one row, which needs one set of weights for all pixels. False for places that lie otherwise.
+    fn eval_row(&self, p: &Coords, n: usize, out: &mut Quad) -> bool {
+        let premultiplied = matches!(self.alpha, AlphaType::Premultiplied | AlphaType::Opaque);
+        if n < 8 || !self.plain || !premultiplied || !is_row(&p.x, &p.y) {
+            return false;
+        }
+        let (u, v) = match self.filter {
+            Filter::Nearest => (p.x.0[0], p.y.0[0]),
+            Filter::Linear => (p.x.0[0] - 0.5, p.y.0[0] - 0.5),
+        };
+        if !(u.abs() < 1e6 && v.abs() < 1e6) {
+            return false;
+        }
+        let (x, y) = (floor(u), floor(v));
+        let (fx, fy) = match self.filter {
+            Filter::Nearest => (0.0, 0.0),
+            Filter::Linear => (u - x as f32, v - y as f32),
+        };
+        let all = (i32::MIN, i32::MAX);
+        let (mut top, mut bottom) = ([[0; 4]; N + 1], [[0; 4]; N + 1]);
+        const NONE: [Px; N + 1] = [[0; 4]; N + 1];
+        let top = self.pixels(x, y, all, &mut top).unwrap_or(&NONE);
+        let bottom = if fy > 0.0 { self.pixels(x, y + 1, all, &mut bottom).unwrap_or(&NONE) } else { top };
+        let k = 1.0 / 255.0;
+        let weights = [(1.0 - fx) * (1.0 - fy) * k, fx * (1.0 - fy) * k, (1.0 - fx) * fy * k, fx * fy * k];
+        four_of_row(top, bottom, &weights, out);
+        true
     }
 
     #[inline(always)]
@@ -118,6 +183,9 @@ impl PreparedImage {
 
     pub fn eval(&self, at: &Coords, n: usize, out: &mut Quad) {
         let p = at.mapped(&self.matrix);
+        if self.eval_row(&p, n, out) {
+            return;
+        }
         match self.filter {
             Filter::Nearest => {
                 for i in 0..n {
@@ -317,6 +385,37 @@ pub(crate) fn forget_buffers() {
 }
 
 kernels! {
+    /// Whether the places lie in one row, each a pixel after the one before.
+    pub(crate) fn is_row(x: &Lanes, y: &Lanes) -> bool {
+        const NEAR: f32 = 1.0 / 512.0;
+        let mut away = 0u32;
+        for i in 0..N {
+            let far = (x.0[i] - x.0[0] - i as f32).abs() > NEAR;
+            away |= u32::from(far) | u32::from(y.0[i] != y.0[0]);
+        }
+        away == 0
+    }
+
+    /// Each pixel from its four neighbours, all with the same weights.
+    fn four_of_row(top: &[Px], bottom: &[Px], w: &[f32; 4], out: &mut Quad) {
+        let (top, bottom) = (&top[..N + 1], &bottom[..N + 1]);
+        let mut all = [[0.0f32; 4]; N];
+        for i in 0..N {
+            for c in 0..4 {
+                all[i][c] = top[i][c] as f32 * w[0]
+                    + top[i + 1][c] as f32 * w[1]
+                    + bottom[i][c] as f32 * w[2]
+                    + bottom[i + 1][c] as f32 * w[3];
+            }
+        }
+        for i in 0..N {
+            out.r.0[i] = all[i][0];
+            out.g.0[i] = all[i][1];
+            out.b.0[i] = all[i][2];
+            out.a.0[i] = all[i][3];
+        }
+    }
+
     /// Mixes two rows with one weight of eight bits.
     fn mix_rows(out: &mut [Px], a: &[Px], b: &[Px], k: u16) {
         for ((o, a), b) in out.iter_mut().zip(a).zip(b) {
@@ -396,6 +495,30 @@ mod tests {
     fn image(b: &Bitmap, m: Matrix, tile: TileMode, filter: Filter) -> PreparedImage {
         let inv = m.invert().unwrap();
         PreparedImage::new(b, (tile, tile), filter, &inv, &ColorSpace::SRGB, Color::BLACK).unwrap()
+    }
+
+    #[test]
+    fn a_row_is_like_its_pixels() {
+        let b = ramp();
+        for tile in [TileMode::Clamp, TileMode::Repeat, TileMode::Mirror, TileMode::Decal] {
+            for filter in [Filter::Nearest, Filter::Linear] {
+                let mut image = image(&b, Matrix::translate(1.0, 0.0), tile, filter);
+                image.read_anywhere();
+                for (x, y) in [(-9.5, 1.5), (0.25, 0.0), (-30.0, 3.9), (2.5, 9.0), (0.0, -0.5)] {
+                    let mut at = Coords { y: Lanes([y; N]), ..Coords::default() };
+                    at.x.0.iter_mut().enumerate().for_each(|(i, v)| *v = x + i as f32);
+                    let mut row = Quad::default();
+                    assert!(image.eval_row(&at.mapped(&image.matrix), N, &mut row));
+                    for i in 0..N {
+                        let mut one = Quad::default();
+                        let place = Coords { x: Lanes([at.x.0[i]; N]), y: at.y };
+                        image.eval(&place, 1, &mut one);
+                        let near = row.get(i).iter().zip(one.get(0)).all(|(a, b)| (a - b).abs() < 1e-5);
+                        assert!(near, "{tile:?} {filter:?} {x},{y} {i}: {:?} {:?}", row.get(i), one.get(0));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

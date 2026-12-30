@@ -264,3 +264,29 @@ fn a_bitmap_can_be_drawn_on_itself() {
     s.draw(|c| c.draw_bitmap(&copy, 10.0, 10.0, &Paint::default()));
     assert_eq!((argb(&b, 12, 12), argb(&b, 16, 16)), (0xffff0000, 0xffffffff));
 }
+
+#[test]
+fn the_matrix_of_a_pair_of_shaders_works_first() {
+    let picture = Bitmap::new(ImageInfo::rgba(12, 12)).unwrap();
+    Surface::new(&picture).draw(|c| {
+        c.draw_color(Color::from_argb(0xffff_0000), BlendMode::Src);
+        c.draw_rect(&Rect::new(4.0, 4.0, 8.0, 8.0), &Paint::fill(Color::from_argb(0xff00_ff00)));
+    });
+    let image = |bitmap: &Bitmap, local: Matrix| {
+        Arc::new(Shader::Image {
+            bitmap: bitmap.clone(),
+            tile: (TileMode::Clamp, TileMode::Clamp),
+            filter: crate::shader::Filter::Nearest,
+            local,
+        })
+    };
+    let pair = Shader::Compose {
+        dst: image(&white(1, 1), Matrix::IDENTITY),
+        src: image(&picture, Matrix::scale(0.5, 0.5)),
+        mode: BlendMode::SrcOver,
+        local: Matrix::translate(-4.0, -4.0),
+    };
+    let b = draw(6, 6, |c| c.draw_paint(&Paint::with_shader(pair)));
+    let green = |x, y| argb(&b, x, y) == 0xff00_ff00;
+    assert!(green(0, 0) && green(1, 1) && !green(2, 1) && !green(1, 2));
+}

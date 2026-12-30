@@ -8,6 +8,7 @@ use crate::color::Color;
 use crate::filter::ImageFilter;
 use crate::geom::{IRect, Matrix, Rect, pt};
 use crate::path::Path;
+use crate::raster::BlendMode;
 use crate::shader::TileMode;
 
 const RED: Color = Color::new(1.0, 0.0, 0.0, 1.0);
@@ -45,6 +46,22 @@ fn at(b: &Bitmap, x: u32, y: u32) -> u32 {
 }
 
 #[test]
+fn without_overlaps_each_call_gets_the_alpha() {
+    let child = node([0, 0, 50, 50], |rec| {
+        rec.push(Op::Color(RED, BlendMode::SrcOver));
+        rec.push(Op::Color(BLUE, BlendMode::SrcOver));
+    });
+    let root = node([0, 0, 100, 100], |rec| rec.push(Op::Node(child.clone())));
+    for (overlapping, expected) in [(false, 0xff80_40bf), (true, 0xff80_80ff)] {
+        child.update(|p| (p.alpha, p.overlapping) = (0.5, overlapping));
+        let (b, _) = frame(&root);
+        let (got, want) = (at(&b, 20, 20), expected as u32);
+        let near = got.to_be_bytes().iter().zip(want.to_be_bytes()).all(|(a, b)| a.abs_diff(b) <= 1);
+        assert!(near, "{overlapping}: {got:x} {want:x}");
+    }
+}
+
+#[test]
 fn properties_place_and_cut_the_content() {
     let child = block([10, 20, 40, 60], RED);
     let root = node([0, 0, 100, 100], |rec| {
@@ -60,7 +77,7 @@ fn properties_place_and_cut_the_content() {
     assert!(root.sync(0).damage.is_empty());
     child.update(|p| {
         p.translation[0] = 10.0;
-        p.alpha = 0.5;
+        (p.alpha, p.overlapping) = (0.5, true);
     });
     let (b, damage) = frame(&root);
     assert_eq!(damage, IRect::new(15, 20, 55, 60));

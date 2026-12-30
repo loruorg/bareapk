@@ -36,6 +36,6 @@ pub fn clear_caches() {
 pub fn forget_thread_buffers() {
     raster::band::forget_buffers();
     shader::image::forget_buffers();
-    shader::runtime::vm::forget_buffers();
+    shader::runtime::forget_buffers();
     text::shape::forget_buffers();
 }

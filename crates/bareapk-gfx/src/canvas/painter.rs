@@ -83,6 +83,8 @@ pub struct Painter {
     pub(crate) target: Option<Bitmap>,
     /// The lamp for shadows of nodes.
     pub light: Light,
+    /// Factor for the alpha of each call. Layers do not use it, because it is already in what is drawn on them.
+    pub(super) fade: f32,
 }
 
 impl Painter {
@@ -106,6 +108,7 @@ impl Painter {
             layers: 0,
             target: None,
             light: Light::default(),
+            fade: 1.0,
         }
     }
 
@@ -439,12 +442,12 @@ impl Painter {
         Some(match shader {
             Some(s) => {
                 let opaque = p.shader.as_ref().is_some_and(|s| s.is_opaque());
-                Brush::new(s?, opaque, p.color.a, p.color_filter.clone(), mix, space)
+                Brush::new(s?, opaque, p.color.a * self.fade, p.color_filter.clone(), mix, space)
             }
             None => {
                 let c = crate::color::Xform::new(&ColorSpace::SRGB, &space).color(p.color);
                 let c = Prepared::Color(c.premultiplied());
-                Brush::new(c, p.color.is_opaque(), 1.0, p.color_filter.clone(), mix, space)
+                Brush::new(c, p.color.is_opaque(), self.fade, p.color_filter.clone(), mix, space)
             }
         })
     }
