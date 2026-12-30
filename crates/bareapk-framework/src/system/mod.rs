@@ -92,6 +92,24 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
     screen.map(|s| info(env, s)).transpose()
 }
 
+/// `ActivityInfo` of a screen by its `ComponentName`.
+pub(crate) fn activity(env: &Env, component: Ref) -> Result<Option<Ref>, Thrown> {
+    let Some((package, class)) = crate::services::package::component_name(env, component)? else {
+        return Ok(None);
+    };
+    let class = class.replace('.', "/");
+    let screen = SCREENS.iter().find(|s| package == PACKAGE && s.class == class);
+    screen.map(|s| info(env, s)).transpose()
+}
+
+/// Runs `each` for the `ActivityInfo` of the screens that a home screen can start.
+pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
+    ["Files", "Settings"]
+        .iter()
+        .filter_map(|label| SCREENS.iter().find(|s| s.label == *label))
+        .try_for_each(|screen| each(info(env, screen)?))
+}
+
 fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     prepare(env, screen)?;
     let out = env.new_object("android/content/pm/ActivityInfo", "()V", ())?;

@@ -128,9 +128,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             env.new_object_array(env.find_class("android/media/midi/MidiDeviceInfo")?, 0)
         }),
         "country_detector" => service.method("addCountryListener", no).method("removeCountryListener", no),
-        "launcherapps" => {
-            service.method("addOnAppsChangedListener", no).method("removeOnAppsChangedListener", no)
-        }
         "statusbar" => service.method("requestTileServiceListeningState", no),
         // Numbers of sessions whose statistics nobody reads.
         "media_metrics" => service

@@ -70,7 +70,7 @@ pub(super) fn cursor(env: &Env, names: &[String], rows: Vec<Vec<Value>>) -> Resu
             Value::Null => Ok(Ref::NULL),
             Value::Int(n) => env.call_static("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", (n,)),
             Value::Real(n) => env.call_static("java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", (n,)),
-            Value::Blob(bytes) => env.new_array_from::<i8>(bytemuck::cast_slice(&bytes)),
+            Value::Blob(bytes) => env.new_array_from::<i8>(bytemuck::cast_slice(bytes.bytes())),
             other => env.new_string(&other.to_text().text()),
         })?;
         env.call::<()>(cursor, "addRow", "([Ljava/lang/Object;)V", (cells,))?;

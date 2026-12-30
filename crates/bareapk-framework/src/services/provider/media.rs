@@ -19,7 +19,6 @@ use super::documents::{STORAGE, create, mime_of, open_flags};
 use super::rows::{cursor, failed, values_of};
 use super::{Provider, Query, Uri};
 use crate::files;
-use crate::java;
 use crate::session::Session;
 
 /// A second question within this time gets the same rows.
