@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use bareapk_vm::compiled::ahead::Part;
-use bareapk_vm::compiled::{Compiler, Unit};
+use bareapk_vm::compiled::{CodeMemory, Compiler, Unit};
 use bareapk_vm::{Env, Method, Vm};
 
 use crate::ahead::{Made, make_with};
@@ -118,6 +118,9 @@ impl Work {
                 // Nobody listens any more if the thread has ended meanwhile.
                 let _ = done.send(());
             }
+        }
+        if lock(&self.state).threads == 0 {
+            CodeMemory::give_back();
         }
     }
 
