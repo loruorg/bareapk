@@ -154,6 +154,8 @@ public class Sound extends Activity {
         log("rate " + manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE) + " frames "
                 + manager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER) + " music "
                 + manager.isMusicActive() + " native " + AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC));
+        AudioAttributes music = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build();
+        for (AudioDeviceInfo d : manager.getAudioDevicesForAttributes(music)) log("music goes to " + d.getType());
         manager.setMicrophoneMute(true);
         boolean muted = manager.isMicrophoneMute();
         manager.setMicrophoneMute(false);

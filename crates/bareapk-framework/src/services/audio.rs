@@ -272,6 +272,17 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     fn empty(_: &A, env: &Env) -> Result<Ref, Thrown> {
         env.new_object("java/util/ArrayList", "()V", ())
     }
+    /// Every kind of sound goes to the loudspeaker.
+    fn outputs(_: &A, env: &Env) -> Result<Ref, Thrown> {
+        let list = env.new_object("java/util/ArrayList", "()V", ())?;
+        let speaker = env.new_object(
+            "android/media/AudioDeviceAttributes",
+            "(ILjava/lang/String;)V",
+            (media::OUT_SPEAKER, env.new_string("")?),
+        )?;
+        env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (speaker,))?;
+        Ok(list)
+    }
     context
         .service(audio)
         .method("getStreamVolume", A::volume)
@@ -300,6 +311,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isMusicActive", |_: &A, env: &Env, remotely: bool| {
             !remotely && media::mixer(env.vm()).is_group_active(MUSIC)
         })
+        .method("getDevicesForAttributesUnprotected", outputs)
         .method("getCommunicationDevice", |_: &A, _: &Env| media::SPEAKER)
         .method("isSpeakerphoneOn", |a: &A, _: &Env| a.speakerphone.load(Ordering::Relaxed))
         .method("setSpeakerphoneOn", |a: &A, _: &Env, _: Ref, on: bool| {

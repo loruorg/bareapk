@@ -26,7 +26,7 @@ mod tones;
 mod track;
 mod visualizer;
 
-pub(crate) use system::SPEAKER;
+pub(crate) use system::{OUT_SPEAKER, SPEAKER};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
