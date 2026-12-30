@@ -103,8 +103,15 @@ impl Core {
 
     /// The document has its scripts, or it is too late for them.
     pub(super) fn greeted(&self, place: &Place) {
-        if std::mem::take(&mut self.state.lock().is_greeting) {
+        let (was_greeting, ends_early) = {
+            let mut state = self.state.lock();
+            (std::mem::take(&mut state.is_greeting), std::mem::take(&mut state.ends_early))
+        };
+        if was_greeting {
             self.ask_history(place, Instant::now() + SWAP);
+        }
+        if ends_early {
+            self.finished(place);
         }
     }
 
@@ -263,7 +270,7 @@ impl Core {
                     state.main = None;
                 }
             }
-            "Page.frameNavigated" => self.navigated(&place, &value["frame"], text("type")),
+            "Page.frameNavigated" => self.navigated(&place, &value["frame"]),
             "Page.navigatedWithinDocument" if is_main => {
                 let url = text("url").to_owned();
                 let is_fragment = text("navigationType") == "fragment";
@@ -320,27 +327,28 @@ impl Core {
             "Inspector.targetCrashed" => {
                 self.emit(Event::Gone { crashed: true });
             }
-            "Inspector.detached" => {
-                let had = self.state.lock().place.take().is_some();
-                if had && !self.is_closed() {
-                    place.link.remove_page(&place.session);
-                    self.host.count_page(false);
-                    if text("reason") == "target_closed" {
-                        self.emit(Event::Closed);
-                    }
-                }
-            }
+            "Inspector.detached" => self.window_gone(text("reason") == "target_closed"),
             _ => {}
+        }
+    }
+
+    /// The window of the page is no longer in the browser.
+    pub(super) fn window_gone(&self, is_closed: bool) {
+        let Some(place) = self.state.lock().place.take() else { return };
+        place.link.remove_page(&place.session);
+        self.host.count_page(false);
+        if is_closed && !self.is_closed() {
+            self.emit(Event::Closed);
         }
     }
 
     // --- Going to other documents ---
 
-    fn navigated(&self, place: &Place, frame: &Value, kind: &str) {
+    fn navigated(&self, place: &Place, frame: &Value) {
+        self.host.origins.add(frame["securityOrigin"].as_str().unwrap_or_default());
         if !frame["parentId"].is_null() {
             return;
         }
-        let _ = kind;
         let failed_url = frame["unreachableUrl"].as_str().filter(|u| !u.is_empty());
         let mut url = frame["url"].as_str().unwrap_or_default().to_owned();
         url += frame["urlFragment"].as_str().unwrap_or_default();
@@ -383,6 +391,11 @@ impl Core {
     fn finished(&self, place: &Place) {
         let url = {
             let mut state = self.state.lock();
+            if state.is_greeting {
+                // What the document tells about itself comes before its end.
+                state.ends_early = true;
+                return;
+            }
             state.requests.retain(|_, r| !r.is_main_frame);
             if !std::mem::take(&mut state.is_loading) || state.is_error {
                 return;

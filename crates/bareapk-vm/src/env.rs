@@ -85,7 +85,7 @@ impl Env {
         let bytes = if shared.id == 1 { MAIN_JAVA_STACK } else { JAVA_STACK };
         let stack = sys::reserve(bytes)?;
         // SAFETY: the range was reserved in the line above.
-        unsafe { sys::commit(stack, bytes)? };
+        unsafe { sys::commit_late(stack, bytes)? };
         let stack: *mut u32 = stack.cast();
         let (host_low, host_high) = sys::stack_bounds();
         let floor = host_low + NATIVE_RESERVE.min((host_high - host_low) / 4);
@@ -388,9 +388,9 @@ impl Env {
             let text = format!("no {kind} field {name} in {}", class.name());
             return Err(self.throw("java/lang/NoSuchFieldError", &text));
         };
-        if field.letter != letter {
+        if field.letter() != letter {
             let text =
-                format!("field {field:?} has the type {}, not {}", field.letter as char, letter as char);
+                format!("field {field:?} has the type {}, not {}", field.letter() as char, letter as char);
             return Err(self.throw("java/lang/NoSuchFieldError", &text));
         }
         if known.is_none() {

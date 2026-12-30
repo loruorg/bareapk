@@ -69,7 +69,9 @@ impl Drop for MappedFile {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use clean::{is_in_file, release_files};
+pub use clean::{
+    add as note_file_pages, is_in_file, release_files, release_pages, remove as forget_file_pages,
+};
 
 #[cfg(not(target_family = "wasm"))]
 mod clean {
@@ -78,10 +80,12 @@ mod clean {
     /// Start and length of each mapping.
     static ALL: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
+    /// Notes a mapping of a file that somebody else has made. Nobody can write to its pages.
     pub fn add(start: *const u8, len: usize) {
         ALL.lock().unwrap_or_else(PoisonError::into_inner).push((start as usize, len));
     }
 
+    /// Forgets a mapping, before it goes away.
     pub fn remove(start: *const u8, len: usize) {
         let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(i) = all.iter().position(|m| *m == (start as usize, len)) {
@@ -99,16 +103,32 @@ mod clean {
     /// Takes the pages of all mapped files, and of the code of this program, out of the memory of this process. They stay in
     /// the cache of the system. A later use is a page fault without a read of the disk, as long as the system has room.
     pub fn release_files() {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
+        // macOS does not count clean pages of files as memory of a process.
+        #[cfg(any(target_os = "linux", target_os = "android", windows))]
         {
             // A mapping leaves the list before it goes away, so all of them exist as long as the lock is held.
             let all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
             for (start, len) in all.iter().chain(&program()) {
+                #[cfg(not(windows))]
                 // SAFETY: nobody can write to these pages, so the file has the same contents. Other threads that read them
                 // at this moment get them again.
-                unsafe { libc::madvise(*start as *mut _, *len, libc::MADV_DONTNEED) };
+                unsafe {
+                    libc::madvise(*start as *mut _, *len, libc::MADV_DONTNEED);
+                }
+                #[cfg(windows)]
+                // SAFETY: the call takes pages that are not locked out of the working set, which is what it says about its
+                // error. The contents stay.
+                unsafe {
+                    windows_sys::Win32::System::Memory::VirtualUnlock(*start as *const _, *len);
+                }
             }
         }
+    }
+
+    /// The same for a process that has nothing to do. Windows takes all pages of it, and packs those that nobody asks for.
+    pub fn release_pages() {
+        #[cfg(not(windows))]
+        release_files();
         #[cfg(windows)]
         // SAFETY: the call only moves pages from the working set to the lists of the system, which keep their contents.
         unsafe {
@@ -116,7 +136,30 @@ mod clean {
             use windows_sys::Win32::System::Threading::GetCurrentProcess;
             K32EmptyWorkingSet(GetCurrentProcess());
         }
-        // macOS does not count clean pages of files as memory of a process.
+    }
+
+    /// The parts of this program that are never written.
+    #[cfg(windows)]
+    fn program() -> Vec<(usize, usize)> {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::System::Memory::*;
+        // SAFETY: without a name the call gives the start of the program.
+        let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+        let (mut out, mut at) = (Vec::new(), base);
+        loop {
+            // SAFETY: zeros are valid for the structure, and the call fills it.
+            let (found, info) = unsafe {
+                let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+                (VirtualQuery(at as *const _, &mut info, size_of_val(&info)), info)
+            };
+            if found == 0 || info.AllocationBase as usize != base {
+                return out;
+            }
+            if matches!(info.Protect, PAGE_READONLY | PAGE_EXECUTE | PAGE_EXECUTE_READ) {
+                out.push((info.BaseAddress as usize, info.RegionSize));
+            }
+            at = info.BaseAddress as usize + info.RegionSize;
+        }
     }
 
     /// The parts of this program that are never written: its code and its constants without addresses.

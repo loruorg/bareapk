@@ -3,8 +3,7 @@
 //!
 //! The range starts at a multiple of 4 GB. A reference that lies in it finds the start from its own address, and that is
 //! also the condition: [`At::get`] and [`Many::get`] are only for values that are in the range already. The linker writes
-//! a structure to its place in one step and reads it only there, and the types have no `Clone`, so a value does not get out
-//! again by accident.
+//! a structure to its place in one step and reads it only there.
 
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
@@ -17,7 +16,7 @@ const RANGE: usize = 1 << 32;
 
 /// The address of an offset in the range that `inside` lies in.
 #[inline(always)]
-fn resolve<T, I>(inside: &I, offset: u32) -> *const T {
+pub(crate) fn address<T, I>(inside: &I, offset: u32) -> *const T {
     // The space has exposed its whole range, and `inside` lies in it.
     std::ptr::with_exposed_provenance(std::ptr::from_ref(inside).addr() & !(RANGE - 1) | offset as usize)
 }
@@ -73,7 +72,14 @@ impl Tables {
 #[inline(always)]
 pub(crate) fn tables<I>(inside: &I) -> &'static Tables {
     // SAFETY: the space makes this part usable before anything else is in it, and zeros are empty tables.
-    unsafe { &*resolve::<Tables, _>(inside, SESSION_START) }
+    unsafe { &*address::<Tables, _>(inside, SESSION_START) }
+}
+
+/// What an offset in the same range as `inside` leads to. Only for offsets that the runtime wrote for a `T`.
+#[inline(always)]
+pub(crate) fn near<T>(inside: &[impl Sized], offset: u32) -> &'static T {
+    // SAFETY: the callers pass offsets of values that live as long as the runtime.
+    unsafe { &*address::<T, _>(&inside[0], offset) }
 }
 
 /// The offset of something in the range.
@@ -94,9 +100,18 @@ impl<T> At<T> {
     #[inline(always)]
     pub fn get(&self) -> Option<&'static T> {
         // SAFETY: only `of` makes other offsets than zero, from a reference into the same range that lives as long as it.
-        (self.0 != 0).then(|| unsafe { &*resolve::<T, _>(self, self.0) })
+        (self.0 != 0).then(|| unsafe { &*address::<T, _>(self, self.0) })
     }
 }
+
+impl<T> Clone for At<T> {
+    /// Only for values that go to a place in the range.
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for At<T> {}
 
 /// The same for a reference that is made later, once.
 #[repr(transparent)]
@@ -111,7 +126,7 @@ impl<T> Later<T> {
     pub fn get(&self) -> Option<&'static T> {
         let offset = self.0.load(Acquire);
         // SAFETY: as for `At`. The order makes the value complete for whoever sees its offset.
-        (offset != 0).then(|| unsafe { &*resolve::<T, _>(self, offset) })
+        (offset != 0).then(|| unsafe { &*address::<T, _>(self, offset) })
     }
 
     /// Stores a reference if there is none yet, and gives the one that counts.
@@ -119,7 +134,7 @@ impl<T> Later<T> {
         match self.0.compare_exchange(0, offset_of(there), AcqRel, Acquire) {
             Ok(_) => there,
             // SAFETY: another thread has stored it in this same way.
-            Err(other) => unsafe { &*resolve::<T, _>(self, other) },
+            Err(other) => unsafe { &*address::<T, _>(self, other) },
         }
     }
 }
@@ -149,7 +164,7 @@ impl<T> Many<T> {
             return &[];
         }
         // SAFETY: only `of` makes lists with a length, from a list in the same range that lives as long as it.
-        unsafe { std::slice::from_raw_parts(resolve::<T, _>(self, self.start), self.len as usize) }
+        unsafe { std::slice::from_raw_parts(address::<T, _>(self, self.start), self.len as usize) }
     }
 }
 

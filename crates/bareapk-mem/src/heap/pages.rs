@@ -44,7 +44,7 @@ pub struct Page {
 struct State {
     /// How many pages the range has.
     limit: usize,
-    /// Pages below this one are usable.
+    /// Pages below this one have a record.
     ready: usize,
     /// Pages from this one on were never used.
     high: usize,
@@ -216,12 +216,22 @@ impl Pages {
         let high = (records + to * size_of::<Page>()).next_multiple_of(page);
         // SAFETY: both ranges lie in the reservation, and nobody uses them yet.
         let ok = unsafe {
-            pages::commit(low as *mut u8, high - low) && pages::commit(self.address(from), (to - from) * PAGE)
+            pages::commit(low as *mut u8, high - low)
+                && (pages::COMMIT_ON_USE || pages::commit(self.address(from), (to - from) * PAGE))
         };
         if ok {
             s.ready = to;
         }
         ok
+    }
+
+    /// Makes free pages usable if they are not. Those that can have contents are.
+    fn commit(&self, s: &State, at: usize, count: usize) -> bool {
+        if !pages::COMMIT_ON_USE || s.find(Map::Dirty, false, at, at + count) == at + count {
+            return true;
+        }
+        // SAFETY: the pages lie in the reservation. This keeps the contents of those that are usable already.
+        unsafe { pages::commit(self.address(at), count * PAGE) }
     }
 
     /// Takes a run of pages. `align` is in bytes. The second value tells that all of its bytes are zero.
@@ -233,7 +243,7 @@ impl Pages {
         }
         let first = self.base.load(Relaxed) / PAGE;
         let at = s.find_run(count, first, align.div_ceil(PAGE).max(1))?;
-        if !self.make_ready(s, at + count) {
+        if !self.make_ready(s, at + count) || !self.commit(s, at, count) {
             return None;
         }
         if at <= s.low {
@@ -259,7 +269,7 @@ impl Pages {
         if end > s.limit || s.find(Map::Used, true, from, end.min(s.high.max(from))) < end.min(s.high) {
             return false;
         }
-        if !self.make_ready(s, end) {
+        if !self.make_ready(s, end) || !self.commit(s, from, new - count) {
             return false;
         }
         s.high = s.high.max(end);

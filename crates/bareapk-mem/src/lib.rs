@@ -5,9 +5,13 @@
 
 #[cfg(not(target_family = "wasm"))]
 mod code;
+#[cfg(not(target_family = "wasm"))]
+mod cold;
 mod file;
 #[cfg(not(target_family = "wasm"))]
 mod heap;
+#[cfg(not(target_family = "wasm"))]
+mod late;
 #[cfg(not(target_family = "wasm"))]
 mod map;
 #[cfg(not(target_family = "wasm"))]
@@ -23,16 +27,22 @@ mod store;
 
 #[cfg(not(target_family = "wasm"))]
 pub use code::{Code, publish_code, writable};
+#[cfg(not(target_family = "wasm"))]
+pub use cold::{Cold, Touch, on_fault};
 pub use file::MappedFile;
 #[cfg(not(target_family = "wasm"))]
-pub use file::{is_in_file, release_files};
+pub use file::{forget_file_pages, is_in_file, note_file_pages, release_files, release_pages};
 #[cfg(not(target_family = "wasm"))]
 pub use heap::{Allocator, HeapUse, empty_thread_cache, heap_use, trim};
 #[cfg(not(target_family = "wasm"))]
-pub use map::{Part, forget_range, name_range, parts};
+pub use late::{commit_late, forget_late, is_late};
+#[cfg(not(target_family = "wasm"))]
+pub use map::{Part, forget_range, name_range, parts, writable_parts};
 #[cfg(not(target_family = "wasm"))]
 pub use names::{Site, sites, trace_allocations};
 pub use pack::{pack, unpack};
+#[cfg(not(target_family = "wasm"))]
+pub use pages::page_size;
 #[cfg(not(target_family = "wasm"))]
 pub use rest::Rest;
 #[cfg(not(target_family = "wasm"))]

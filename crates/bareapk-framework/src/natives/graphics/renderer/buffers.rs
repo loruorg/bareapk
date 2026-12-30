@@ -9,7 +9,7 @@ use bareapk_gfx::filter::Light;
 use bareapk_gfx::geom::IRect;
 use bareapk_gfx::raster::BlendMode;
 
-use crate::sheet::Sheet;
+use crate::sheet::{Again, Sheet};
 
 /// What a frame draws.
 pub(super) struct Scene {
@@ -26,8 +26,9 @@ pub(super) struct Buffers {
 }
 
 impl Buffers {
-    pub fn clear(&mut self) {
-        self.sheet = None;
+    /// Forgets the picture, and gives it to somebody who shows it for a last time.
+    pub fn take(&mut self) -> Option<Arc<Sheet>> {
+        self.sheet.take()
     }
 
     /// The size of the last picture.
@@ -35,22 +36,41 @@ impl Buffers {
         self.sheet.as_ref().map(|s| (s.width, s.height))
     }
 
-    /// Draws the damaged part. The rest is there from earlier frames.
-    pub fn draw(&mut self, scene: &Scene, (width, height): (u32, u32), damage: IRect) -> Arc<Sheet> {
-        let info = ImageInfo::rgba(width, height);
+    /// Draws the damaged part. The rest is there from earlier frames. A new sheet can use `again` to draw all of it.
+    pub fn draw(
+        &mut self,
+        scene: &Scene,
+        (width, height): (u32, u32),
+        damage: IRect,
+        again: impl FnOnce() -> Again,
+    ) -> Arc<Sheet> {
+        let all = ImageInfo::rgba(width, height).bounds();
         let (sheet, area) = match self.sheet.take().filter(|s| (s.width, s.height) == (width, height)) {
+            Some(sheet) if sheet.is_gone() => (sheet, all),
             Some(sheet) => (sheet, damage),
-            None => (Arc::new(Sheet::new(width, height)), info.bounds()),
+            None => (Arc::new(Sheet::with_again(width, height, again())), all),
         };
-        let mut painter = Painter::new(&info, area);
-        painter.light = scene.light;
-        if !scene.opaque {
-            painter.draw_color(Color::TRANSPARENT, BlendMode::Src);
+        if area == all {
+            sheet.fill(|pixels| scene.draw(pixels, (width, height), all));
+        } else {
+            sheet.draw(area, |pixels| scene.draw(pixels, (width, height), area));
         }
-        scene.nodes.iter().for_each(|node| node.draw(&mut painter));
-        sheet.draw(area, |pixels| Renderer::default().draw(&painter, pixels, info.stride(), &[area]));
         self.sheet = Some(sheet.clone());
         sheet
+    }
+}
+
+impl Scene {
+    /// Draws a part of the scene on the pixels of the whole one.
+    pub fn draw(&self, pixels: &mut [u8], (width, height): (u32, u32), area: IRect) {
+        let info = ImageInfo::rgba(width, height);
+        let mut painter = Painter::new(&info, area);
+        painter.light = self.light;
+        if !self.opaque {
+            painter.draw_color(Color::TRANSPARENT, BlendMode::Src);
+        }
+        self.nodes.iter().for_each(|node| node.draw(&mut painter));
+        Renderer::default().draw(&painter, pixels, info.stride(), &[area]);
     }
 }
 
@@ -92,7 +112,7 @@ mod tests {
             wanted[which] = colors[frame % 3];
             paint(&children[which], wanted[which]);
             let damage = root.sync(0).pixels(all);
-            let picture = buffers.draw(&scene, (32, 8), damage);
+            let picture = buffers.draw(&scene, (32, 8), damage, || Box::new(|_| {}));
             for (i, color) in wanted.iter().enumerate() {
                 let at = (4 * 32 + i * 8 + 4) * 4;
                 let [a, r, g, b] = color.to_argb().to_be_bytes();

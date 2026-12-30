@@ -1,5 +1,6 @@
 //! Native methods of the core libraries.
 
+mod ahead;
 mod annotations;
 mod arrays;
 mod bn;
@@ -17,10 +18,10 @@ mod nio;
 mod paths;
 mod posix;
 mod process;
-mod proxy;
+pub(crate) mod proxy;
 pub(crate) mod reflect;
 mod regex;
-mod runtime;
+pub(crate) mod runtime;
 pub(crate) mod start;
 mod strict;
 mod string;
@@ -63,4 +64,6 @@ pub fn register(reg: &mut Registry) {
     process::register(reg);
     crypto::register(reg);
     net::register(reg);
+    // The last one, because it names what the others have added.
+    ahead::register(reg);
 }

@@ -63,6 +63,12 @@ pub trait Compiler: Send + Sync + 'static {
 
     /// Methods that wait for their code still run in the interpreter, so more threads may be useful.
     fn remind(&self) {}
+
+    /// True while a thread of the compiler has a wish to fulfil. Such a thread reads classes and methods, and the runtime does
+    /// not know it.
+    fn is_at_work(&self) -> bool {
+        false
+    }
 }
 
 /// A number of a site with this bit is an index into [`MachineCode::inlined`]. Without it, the number is the position in the
@@ -405,11 +411,11 @@ impl Env {
         if self.vm().has_too_much_code() {
             self.collect_garbage();
         }
-        let heat = m.heat.fetch_add(1, Relaxed);
+        let heat = m.counter().fetch_add(1, Relaxed);
         // Only one thread sees the number that starts the work.
         if heat < ASKED {
             // Threads can count at the same time, so only one of them sees the mark that it sets itself.
-            if compiler.is_worth(m, heat + 1) && m.heat.fetch_or(ASKED, Relaxed) < ASKED {
+            if compiler.is_worth(m, heat + 1) && m.counter().fetch_or(ASKED, Relaxed) < ASKED {
                 compiler.request(self, m, None);
             }
         } else if heat.is_multiple_of(REMIND) {

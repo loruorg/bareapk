@@ -6,9 +6,10 @@ use std::sync::atomic::Ordering::*;
 use bareapk_dex::access;
 
 use super::frame::{ENTRY, Frame};
+use crate::class::at;
 use crate::class::{Class, Kind, Method, dotted, flag, mflag, mutf8_str, source_name};
 use crate::object::Ref;
-use crate::registry::NativeCode;
+use crate::registry::{Ahead, NativeCode};
 use crate::{Env, Thrown};
 
 /// Finds the code of native methods that no crate has registered, for example in the libraries of an app.
@@ -37,7 +38,7 @@ impl Env {
     #[cold]
     #[inline(never)]
     pub(crate) fn prepare(&self, m: &'static Method) -> Result<(), Thrown> {
-        if m.kind() == Kind::Abstract as u8 || m.is_abstract() && m.native.load(Acquire).is_null() {
+        if m.kind() == Kind::Abstract as u8 || m.is_abstract() && m.native().is_none() {
             let text = format!("abstract method \"{}\"", pretty(m));
             return Err(self.throw("java/lang/AbstractMethodError", &text));
         }
@@ -45,9 +46,27 @@ impl Env {
             let text = format!("Conflicting default method implementations {}", pretty(m));
             return Err(self.throw("java/lang/IncompatibleClassChangeError", &text));
         }
-        // SAFETY: only code that lives as long as the runtime is stored.
-        let native = unsafe { m.native.load(Acquire).as_ref() };
-        if let Some(code) = native {
+        if let Some(maker) = &self.vm().maker
+            && (m.is_native() || m.native().is_some())
+            && m.class().flags & flag::PROXY == 0
+        {
+            match self.vm().registry().entry_of(m).map_or(Ahead::No, |e| e.ahead) {
+                Ahead::No if maker.surveys() && self.vm().registry().entry_of(m).is_some() => {
+                    m.set_code_ahead(self.vm(), |env, m, args| {
+                        env.vm().maker.iter().for_each(|maker| maker.note_call(m));
+                        Ok(env.call_registered(m, args))
+                    });
+                }
+                Ahead::No => return Err(self.refuse(maker, &format!("calls {}", m.full_name()))),
+                Ahead::Runs => {}
+                Ahead::RunsAgain => m.set_code_ahead(self.vm(), |env, m, args| env.call_noted(m, args)),
+                Ahead::RunsIf(needs) => m.set_code_ahead(self.vm(), move |env, m, args| {
+                    needs(env, args).map_or(Ok(()), |what| env.needs_session(&what))?;
+                    Ok(env.call_registered(m, args))
+                }),
+            }
+        }
+        if let Some(code) = m.native() {
             if let Err(text) = code.check(m) {
                 return Err(self.throw("java/lang/InternalError", &text));
             }
@@ -72,8 +91,8 @@ impl Env {
         }
         // Several threads can get here at once, and all store the same.
         m.registers.store(code.registers, Relaxed);
-        m.insns.store(code.insns.as_ptr().cast_mut(), Relaxed);
-        m.tables.store(std::ptr::from_ref(file.tables()).cast_mut(), Relaxed);
+        m.insns.store(at::offset_of(code.insns.as_ptr()), Relaxed);
+        m.tables.store(at::offset_of(file.tables()), Relaxed);
         // The code of a synchronized method enters and leaves the monitor by its own instructions.
         m.kind.store(Kind::Bytecode as u8, Release);
         self.vm().note_prepared(m);
@@ -95,6 +114,18 @@ impl Env {
         Err(self.throw("java/lang/UnsatisfiedLinkError", &text))
     }
 
+    /// Calls a native method of a start image for the first time in this session.
+    pub(crate) fn call_first(&self, m: &Method, args: &[u32]) -> Result<u64, Thrown> {
+        let Some(entry) = self.vm().registry().entry_of(m) else {
+            // The key of the image says that the natives are the same.
+            return Err(self.throw("java/lang/InternalError", &format!("no code for {}", m.full_name())));
+        };
+        let code = entry.code();
+        self.vm().space().set_native(m.native.load(Relaxed), code);
+        // SAFETY: the maker of the image has checked the types, and the arguments are those of this call.
+        Ok(unsafe { code.call(self, m, args.as_ptr()) })
+    }
+
     /// Gives a native method its code, as `RegisterNatives` does. It takes the place of earlier code.
     pub fn set_native(&self, method: &Method, code: NativeCode) -> Result<(), Thrown> {
         let m = self.keep_method(method);
@@ -107,7 +138,10 @@ impl Env {
         }
         // Another thread can be inside of the old code, so that one stays too.
         let code = self.vm().keep(code);
-        m.native.store(std::ptr::from_ref(code).cast_mut(), Release);
+        let Some(at) = self.vm().space().add_native(code) else {
+            return Err(self.throw("java/lang/OutOfMemoryError", "too many native methods"));
+        };
+        m.native.store(at, Release);
         m.kind.store(Kind::Native as u8, Release);
         Ok(())
     }
@@ -131,8 +165,8 @@ impl Env {
             frame.write(Frame {
                 prev: self.frame.get(),
                 method: m,
-                pc: Cell::new(m.insns.load(Relaxed)),
-                tables: m.tables.load(Relaxed),
+                pc: Cell::new(m.insns()),
+                tables: self.at(m.tables.load(Relaxed)).cast(),
                 flags: Cell::new(flags),
                 lock: Cell::new(Ref::NULL),
             });
@@ -174,7 +208,8 @@ impl Env {
             if locked {
                 self.lock_frame(frame, if m.ins > 0 { *args } else { 0 });
             }
-            let out = (*m.native.load(Acquire)).call(self, m, args);
+            let code = m.native().expect("the kind of the method says that it has code");
+            let out = code.call(self, m, args);
             if locked && self.monitor_exit((*frame).lock.get()).is_err() {
                 // The exception says that the code left a monitor that it does not own.
             }

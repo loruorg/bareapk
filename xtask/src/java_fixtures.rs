@@ -14,8 +14,15 @@ use std::time::{Duration, Instant};
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 /// Options for the JVM, so that both sides have the same surroundings.
-const JVM_OPTIONS: [&str; 5] =
-    ["-Duser.language=en", "-Duser.country=US", "-Duser.timezone=UTC", "-Dfile.encoding=UTF-8", "-Xss2m"];
+const JVM_OPTIONS: [&str; 7] = [
+    "-Duser.language=en",
+    "-Duser.country=US",
+    "-Duser.timezone=UTC",
+    "-Dfile.encoding=UTF-8",
+    "-Dstdout.encoding=UTF-8",
+    "-Dline.separator=\n",
+    "-Xss2m",
+];
 
 pub(crate) struct Tools {
     pub java: PathBuf,
