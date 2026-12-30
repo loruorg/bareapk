@@ -153,7 +153,8 @@ impl ApkAssets {
     /// Opens a file by its full name, such as `assets/a.txt` or `res/layout/main.xml`.
     pub fn open_file(&self, name: &str) -> Result<Asset> {
         match &self.files {
-            Files::Archive(archive) => {
+            Files::Archive(opened) => {
+                let archive = &opened.archive;
                 let entry = archive.find(name).ok_or_else(|| Error::not_found("asset", name))?;
                 Ok(Asset { data: archive.read(&entry)?, mapped_at: stored_at(archive, &entry)? })
             }
@@ -174,7 +175,8 @@ impl ApkAssets {
         let folder = folder.trim_end_matches('/');
         let mut out = BTreeMap::new();
         match &self.files {
-            Files::Archive(archive) => {
+            Files::Archive(opened) => {
+                let archive = &opened.archive;
                 let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
                 for entry in archive.entries() {
                     let Some(rest) = archive.name_bytes(&entry).strip_prefix(prefix.as_bytes()) else {
