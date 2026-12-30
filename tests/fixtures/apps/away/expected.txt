@@ -1,0 +1,6 @@
+Away: mode 3
+Away: resume
+Away: stop
+Away: restart
+Away: resume
+Away: stop

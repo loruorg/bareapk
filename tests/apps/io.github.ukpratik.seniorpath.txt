@@ -1,0 +1,74 @@
+# Lessons for engineers, with a map, a search and a record of what was read.
+apk io.github.ukpratik.seniorpath_10011.apk
+sha256 2ee7163c2a9f1e9b2a831415b92dddf759a0ba1aa7c400ceece0e6e02889f88a
+
+> start
+> wait_for text=Start here
+> find text~=lessons ready
+< 124 lessons ready
+> picture home
+
+# A lesson, read to its end.
+> tap text~=Lesson 1: What
+> wait_for text=What broke
+> scroll_to text~=Mark as done
+> tap text~=Mark as done
+> picture done
+> press_key back
+> wait_for text=Start here
+
+> tap text=Progress
+> find text~=lesson
+~ No lessons done yet
+> picture progress
+> scroll_to text=Dark
+> tap text=Dark
+> picture dark
+> scroll_to text=Light
+> tap text=Light
+> scroll_to text=Follow the phone
+> tap text=Follow the phone
+> scroll_to text=Licences and credits
+> tap text=Licences and credits
+> gone text=Theme
+> press_key back
+> scroll_to text=Theme
+
+> tap text=Map
+> wait_for text=Curriculum map
+> tap text=DNS and service discovery
+> wait_for text=What broke
+> press_key back
+> wait_for text=Curriculum map
+
+> tap text=Search
+> type_text {"selector":"class=EditText","text":"retry"}
+> find text~=results
+< "text":"60 results"
+> tap text=Backoff, jitter and retry budgets
+> wait_for text=What broke
+> press_key back
+> wait_for text~=results
+> press_key back
+> tap text=Search
+> tap text=Glossary
+> wait_for text~=ACID
+> press_key back
+
+# What was read stays.
+> stop
+> start
+> tap text=Progress
+> find text~=lesson
+~ No lessons done yet
+> rotate landscape
+> wait_for text=Progress
+> rotate portrait
+> set_theme dark
+> scroll_to text=Theme
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> tap text=Home
+> wait_for text=Start here
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Start here

@@ -182,6 +182,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lengths_have_no_byte_too_much() {
+        let head = |size: usize| element(OCTET_STRING, &[&vec![0; size]])[1..].to_vec();
+        assert_eq!([head(127)[0], head(128)[0], head(255)[0]], [127, 0x81, 0x81]);
+        assert_eq!(head(256)[..3], [0x82, 1, 0]);
+    }
+
+    #[test]
     fn makes_certificates() {
         let authority = Authority::new().unwrap();
         assert!(authority.own.starts_with(&[SEQUENCE, 0x82]));
