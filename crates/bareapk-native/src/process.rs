@@ -502,7 +502,7 @@ impl Process {
 
     /// Notes something that the guest wanted and that does not exist here.
     pub fn note_missing(&self, what: impl Into<String>) {
-        *self.missing.lock().entry(what.into()).or_default() += 1;
+        self.os.count_missing(&mut self.missing.lock(), what.into());
     }
 
     /// Everything that was missing so far, with counts.

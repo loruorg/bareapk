@@ -1,0 +1,42 @@
+# Starts a music player when headphones are plugged in. It has one setting.
+apk ch.blinkenlights.android.vanillaplug_170.apk
+sha256 a9cdbcb3ea96dc49b9bef06be3d824cfabdbb262c09d046875cce0c1f6c5a1a9
+
+> start
+> find text=Headphone detector for Vanilla Music
+< Headphone detector
+> find class=CheckBox
+< "checked":false
+> tap text=Enable headphone detection
+> find class=CheckBox
+< "checked":true
+> picture on
+
+# The setting stays.
+> stop
+> start
+> find class=CheckBox
+< "checked":true
+
+> rotate landscape
+> find class=CheckBox
+< "checked":true
+> rotate portrait
+> set_theme dark
+> find class=CheckBox
+< "checked":true
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> find class=CheckBox
+< "checked":true
+> resize {"width":1600,"height":2560,"density":320}
+> find class=CheckBox
+< "checked":true
+
+> tap text=Enable headphone detection
+> find class=CheckBox
+< "checked":false
+> stop
+> start
+> find class=CheckBox
+< "checked":false

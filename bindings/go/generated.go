@@ -24,6 +24,8 @@ type StartOptions struct {
 	Profile string `json:"profile,omitempty"`
 	// Proxy for all connections: `http://host:port` or `socks5://user:password@host:port`.
 	Proxy string `json:"proxy,omitempty"`
+	// Folder of this computer that the app sees as `/sdcard/Computer`.
+	SharedFolder string `json:"shared_folder,omitempty"`
 	// Split APKs of the same app.
 	Splits []string `json:"splits,omitempty"`
 	// Time zone such as `Europe/Berlin`.

@@ -42,6 +42,22 @@ pub(crate) fn write(os: &Os, path: &str, contents: &[u8]) -> Result<()> {
     done
 }
 
+/// The first bytes of a file, at most `most`.
+pub(crate) fn read_some(os: &Os, path: &str, most: usize) -> Result<Vec<u8>> {
+    let fd = os.open(path, O_CLOEXEC, 0)?;
+    let mut out = vec![0; os.fstat(fd).map_or(0, |s| s.size as usize).min(most)];
+    let mut len = 0;
+    while len < out.len() {
+        match os.read(fd, &mut out[len..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => len += n,
+        }
+    }
+    os.close(fd)?;
+    out.truncate(len);
+    Ok(out)
+}
+
 /// The contents of a file, without a copy where the host has it as a file.
 pub(crate) fn map(os: &Os, path: &str) -> Result<Bytes> {
     if let Some(host) = os.host_path(path)
@@ -50,6 +66,17 @@ pub(crate) fn map(os: &Os, path: &str) -> Result<Bytes> {
         return Ok(data);
     }
     read(os, path).map(Bytes::from)
+}
+
+/// Makes a file with these contents, in place of one that is there.
+pub(crate) fn write(os: &Os, path: &str, mut data: &[u8]) -> Result<()> {
+    let fd = os.open(path, O_CLOEXEC | O_CREAT | O_TRUNC | O_WRONLY, 0o660)?;
+    let mut done = Ok(());
+    while !data.is_empty() && done.is_ok() {
+        done = os.write(fd, data).map(|n| data = &data[n..]);
+    }
+    os.close(fd)?;
+    done
 }
 
 /// The names in a folder. A folder that cannot be read is empty.

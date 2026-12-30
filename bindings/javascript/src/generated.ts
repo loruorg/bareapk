@@ -21,6 +21,8 @@ export interface StartOptions {
   profile?: string;
   /** Proxy for all connections: `http://host:port` or `socks5://user:password@host:port`. */
   proxy?: string;
+  /** Folder of this computer that the app sees as `/sdcard/Computer`. */
+  sharedFolder?: string;
   /** Split APKs of the same app. */
   splits?: readonly string[];
   /** Time zone such as `Europe/Berlin`. */

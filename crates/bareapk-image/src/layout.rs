@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::Result;
 use crate::fs::Kind;
+use crate::package::Abi;
 use crate::tree::Tree;
 
 /// One file to copy.
@@ -103,14 +104,15 @@ pub(crate) fn module(tree: &Tree, name: &str) -> Result<Vec<Copy>> {
 }
 
 /// Names of the native libraries that the folder has: the public ones, and the few that they need.
-pub(crate) fn library_names(tree: &Tree) -> Result<BTreeSet<String>> {
+pub(crate) fn library_names(tree: &Tree, abi: Abi) -> Result<BTreeSet<String>> {
     let text = tree.read("/system/etc/public.libraries.txt")?;
+    let other = if abi == Abi::ArmeabiV7a { "64" } else { "32" };
     let mut names: BTreeSet<String> = LIBRARIES.iter().map(|n| (*n).to_owned()).collect();
     for line in String::from_utf8_lossy(&text).lines() {
         let mut words = line.split_whitespace();
-        // `libclang_rt` is for builds with a sanitizer. Lines can say `32` for libraries of the other word size.
+        // `libclang_rt` is for builds with a sanitizer. Lines can say `32` or `64` for libraries of one word size.
         if let Some(name) = words.next().filter(|n| n.ends_with(".so") && !n.starts_with("libclang_rt"))
-            && words.all(|w| w != "32")
+            && words.all(|w| w != other)
         {
             names.insert(name.to_owned());
         }
@@ -119,12 +121,19 @@ pub(crate) fn library_names(tree: &Tree) -> Result<BTreeSet<String>> {
 }
 
 /// Libraries that lie in the system partition itself. Links into modules are left to [`module_libraries`].
-pub(crate) fn system_libraries(tree: &Tree, names: &BTreeSet<String>, to: &str) -> Result<Vec<Copy>> {
+pub(crate) fn system_libraries(tree: &Tree, names: &BTreeSet<String>, abi: Abi) -> Result<Vec<Copy>> {
+    let (folder, linker) = abi.places();
     let mut out = Vec::new();
+    let from = format!("/system/bin/{linker}");
+    if tree.find_link(&from).is_ok_and(|f| f.kind() == Kind::File) {
+        out.push(Copy { from, to: format!("lib/{abi}/{linker}") });
+    }
     for name in names {
-        let from = format!("/system/lib64/{name}");
+        let from = format!("/system/{folder}/{name}");
         match tree.find_link(&from) {
-            Ok(found) if found.kind() == Kind::File => out.push(Copy { from, to: format!("{to}/{name}") }),
+            Ok(found) if found.kind() == Kind::File => {
+                out.push(Copy { from, to: format!("lib/{abi}/{name}") })
+            }
             Ok(_) => {}
             Err(error) if error.is_missing() => {}
             Err(error) => return Err(error),
@@ -138,11 +147,13 @@ pub(crate) fn module_libraries(
     tree: &Tree,
     module: &str,
     names: &BTreeSet<String>,
-    to: &str,
+    abi: Abi,
 ) -> Result<Vec<Copy>> {
+    let (folder, linker) = abi.places();
+    let to = format!("lib/{abi}");
     let mut out = Vec::new();
-    for dir in ["lib64/bionic", "lib64"] {
-        let dir = format!("/apex/{module}/{dir}");
+    for part in ["/bionic", ""] {
+        let dir = format!("/apex/{module}/{folder}{part}");
         let listed = match tree.list(&dir) {
             Ok(listed) => listed,
             Err(error) if error.is_missing() => continue,
@@ -154,9 +165,9 @@ pub(crate) fn module_libraries(
             }
         }
     }
-    let linker = format!("/apex/{module}/bin/linker64");
-    if module == "com.android.runtime" && tree.exists(&linker)? {
-        out.push(Copy { from: linker, to: format!("{to}/linker64") });
+    let from = format!("/apex/{module}/bin/{linker}");
+    if module == "com.android.runtime" && tree.exists(&from)? {
+        out.push(Copy { from, to: format!("{to}/{linker}") });
     }
     Ok(out)
 }

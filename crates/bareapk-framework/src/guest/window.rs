@@ -52,48 +52,13 @@ impl Window {
 
     /// Shows a picture of any size on the whole surface.
     pub fn present(&self, picture: Picture) {
-        let (width, height) = self.target.size();
-        let picture = if (picture.width as i32, picture.height as i32) == (width, height) {
-            picture
-        } else {
-            scale(&picture, width.max(1) as u32, height.max(1) as u32)
-        };
-        self.target.present(Arc::new(picture));
+        self.target.present_scaled(picture);
     }
 }
 
 /// Bytes of one pixel.
 fn pixel_size(format: i32) -> usize {
     if format == RGB_565 { 2 } else { 4 }
-}
-
-/// Mixes the four nearest pixels.
-fn scale(from: &Picture, width: u32, height: u32) -> Picture {
-    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-    // Positions with 16 bits behind the point, from the middle of each pixel.
-    let places = |to: u32, from: u32| -> Vec<(usize, usize, u32)> {
-        let step = (u64::from(from) << 16) / u64::from(to);
-        let place = |i: u32| {
-            let at = (u64::from(i) * step + step / 2).saturating_sub(1 << 15);
-            let first = (at >> 16) as u32;
-            (first as usize, (first + 1).min(from - 1) as usize, (at >> 8 & 0xff) as u32)
-        };
-        (0..to).map(place).collect()
-    };
-    let (columns, stride) = (places(width, from.width), from.width as usize * 4);
-    for (top, bottom, down) in places(height, from.height) {
-        let (top, bottom) =
-            (&from.pixels[top * stride..][..stride], &from.pixels[bottom * stride..][..stride]);
-        for &(left, right, along) in &columns {
-            for c in 0..4 {
-                let mix = |row: &[u8]| {
-                    u32::from(row[left * 4 + c]) * (256 - along) + u32::from(row[right * 4 + c]) * along
-                };
-                pixels.push(((mix(top) * (256 - down) + mix(bottom) * down) >> 16) as u8);
-            }
-        }
-    }
-    Picture { width, height, pixels }
 }
 
 fn to_picture(pixels: &[u8], width: i32, height: i32, format: i32) -> Picture {
@@ -247,16 +212,6 @@ pub(super) fn register(library: Library) -> Library {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pictures_are_scaled() {
-        let from = Picture { width: 2, height: 1, pixels: vec![0, 0, 0, 255, 200, 100, 40, 255] };
-        let to = scale(&from, 4, 2);
-        assert_eq!((to.width, to.height, to.pixels.len()), (4, 2, 32));
-        let at = |i: usize| <[u8; 4]>::try_from(&to.pixels[i * 4..][..4]).unwrap();
-        assert_eq!((at(0), at(3), at(4)), ([0, 0, 0, 255], [200, 100, 40, 255], at(0)));
-        assert!(at(1)[0] > 30 && at(1)[0] < at(2)[0] && at(2)[0] < 170, "{:?} {:?}", at(1), at(2));
-    }
 
     #[test]
     fn colors_of_two_bytes_become_four() {

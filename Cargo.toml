@@ -15,6 +15,7 @@ authors = ["The BareAPK authors"]
 bareapk-control = { path = "crates/bareapk-control", version = "0.1.0" }
 bareapk-dex = { path = "crates/bareapk-dex", version = "0.1.0" }
 bareapk-apk = { path = "crates/bareapk-apk", version = "0.1.0" }
+bareapk-mem = { path = "crates/bareapk-mem", version = "0.1.0" }
 bareapk-image = { path = "crates/bareapk-image", version = "0.1.0" }
 bareapk-gfx = { path = "crates/bareapk-gfx", version = "0.1.0" }
 bareapk-pdf = { path = "crates/bareapk-pdf", version = "0.1.0" }
@@ -34,6 +35,9 @@ aead = "0.6"
 aes = "0.9"
 aes-gcm = "0.11"
 aes-gcm-siv = "0.12"
+amr-nb = "0.2.5"
+amr-wb = "0.4.4"
+av1oxide = { version = "0.6.2", default-features = false, features = ["std"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.22"
 bytemuck = "1.24"
@@ -77,6 +81,7 @@ p224 = { version = "0.14.0-rc.15", default-features = false, features = ["ecdsa"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 p521 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
+opus-pure = "0.2.7"
 parking_lot = "0.12"
 png = "0.18"
 pulseaudio = "0.3.2"
@@ -86,6 +91,13 @@ rand_core = "0.10"
 read-fonts = "0.47"
 rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15", "std"] }
 rust_h265 = "0.5"
+rusty_aac = "2.3.1"
+rusty_flac = "0.7.1"
+rusty_h264-common = "1.0.0"
+rusty_h264-decoder = "1.0.0"
+rusty_h265 = "1.0.0"
+rusty_mp3 = "1.8.1"
+rusty_vorbis = "0.6.0"
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = "0.1.0-pre.0"
 schemars = "1"
@@ -96,6 +108,8 @@ sha2 = { version = "0.11.3", features = ["oid"] }
 socket2 = { version = "0.6", features = ["all"] }
 spki = "0.8"
 tempfile = "3"
+vp8-decoder = "0.1.3"
+vp9dec = "0.2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
 tokio-stream = "0.1"
 unicode-bidi = "0.3.18"
