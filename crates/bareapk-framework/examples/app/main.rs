@@ -6,6 +6,7 @@
 //! platform folder, from the built-in list or from the list in the file that follows. `--survey` lists the natives that keep
 //! classes of such a list out of the image, and `--no-image` starts without it.
 //!
+//! `--samples FILE` writes the stacks of all threads again and again in the first half of a second.
 //! `--link` links the classes that the app has used for the next run with `--keep`.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
@@ -54,7 +55,7 @@ fn main() -> ExitCode {
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
-    let mut link = false;
+    let (mut link, mut samples) = (false, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -70,6 +71,7 @@ fn main() -> ExitCode {
             "--make-image" => make = true,
             "--survey" => survey = true,
             "--link" => link = true,
+            "--samples" => samples = args.next(),
             "--no-image" => use_image = false,
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
@@ -119,6 +121,9 @@ fn main() -> ExitCode {
             other => println!("$ {command}: {other:?}"),
         }
     }
+    if let Some(file) = samples {
+        write_samples(engine.runtime(), file);
+    }
     let mut is_over = false;
     if steps > 0 {
         is_over = use_app(&engine, &ended, steps, picture.as_deref());
@@ -155,6 +160,20 @@ fn main() -> ExitCode {
     }
     // Threads of the app end with the process.
     std::process::exit(0)
+}
+
+/// Shows where the time of a start goes.
+fn write_samples(runtime: bareapk_framework::Runtime, file: String) {
+    const TIME: Duration = Duration::from_millis(500);
+    const STEP: Duration = Duration::from_micros(300);
+    std::thread::spawn(move || {
+        let (start, mut all) = (Instant::now(), String::new());
+        while start.elapsed() < TIME {
+            all += &format!("=== {}\n{}", start.elapsed().as_micros(), runtime.threads());
+            std::thread::sleep(STEP);
+        }
+        println!("samples {file}: {:?}", std::fs::write(&file, all));
+    });
 }
 
 /// Makes the start image and prints which classes start later, and why.

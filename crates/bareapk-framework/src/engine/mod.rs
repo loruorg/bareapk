@@ -184,6 +184,11 @@ impl Runtime {
         self.vm.plan_app_classes(LEAST)
     }
 
+    /// All threads of the app with what they do and where, for whoever looks for slow or stuck code.
+    pub fn threads(&self) -> String {
+        self.vm.describe_threads()
+    }
+
     /// How many classes of the session were linked in an earlier one.
     pub fn app_classes_used(&self) -> usize {
         self.vm.app_classes_used()
