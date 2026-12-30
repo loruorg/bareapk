@@ -67,7 +67,12 @@ impl Busy {
         result.ok()
     }
 
-    /// No function is called from here on. Waits for the one that runs, unless it is the caller.
+    /// No function is called from here on.
+    pub fn close(&self) {
+        self.state.lock().ended = true;
+    }
+
+    /// The same, and waits for the one that runs, unless it is the caller.
     pub fn end(&self) {
         let mut s = self.state.lock();
         s.ended = true;

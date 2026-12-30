@@ -103,6 +103,7 @@ fn main_argument(name: &str) -> Option<&'static str> {
         "set_locale" => "locale",
         "shell" => "command",
         "picture" | "read_file" => "name",
+        "pixel" => "at",
         _ => return None,
     })
 }
@@ -173,14 +174,23 @@ impl Script {
                     block = Some(Block::File);
                     continue;
                 }
-                "tone" | "image" => {
-                    let wrong = || fail(format!("`{word}` needs a name and two numbers"));
-                    let parts: Vec<&str> = rest.rsplitn(3, ' ').collect();
-                    let [second, first, name] = parts[..] else { return Err(wrong()) };
-                    let number = |text: &str| text.parse::<u32>().map_err(|_| wrong());
-                    let (first, second) = (number(first)?, number(second)?);
-                    let content =
-                        if word == "tone" { make::tone(first, second) } else { make::image(first, second)? };
+                "tone" | "image" | "film" => {
+                    let count = if word == "film" { 3 } else { 2 };
+                    let wrong = || fail(format!("`{word}` needs a name and {count} numbers"));
+                    // The name can have spaces, so the numbers are taken from the end.
+                    let mut parts = rest.rsplitn(count + 1, ' ');
+                    let mut numbers = Vec::new();
+                    for text in parts.by_ref().take(count) {
+                        numbers.push(text.parse::<u32>().map_err(|_| wrong())?);
+                    }
+                    numbers.reverse();
+                    let name = parts.next().ok_or_else(wrong)?;
+                    let content = match (word, &numbers[..]) {
+                        ("tone", &[hertz, millis]) => make::tone(hertz, millis),
+                        ("image", &[width, height]) => make::image(width, height)?,
+                        (_, &[width, height, millis]) => make::film(width, height, millis)?,
+                        _ => return Err(wrong()),
+                    };
                     out.files.push(File { name: name.into(), content: Content::Bytes(content) });
                     continue;
                 }

@@ -1,6 +1,7 @@
 Sound: device 2 out 1
 Sound: device 15 in 1
 Sound: rate 48000 frames 960 music false native 48000
+Sound: muted true false
 Sound: smallest 7056 bad -2
 Sound: state 1 play 1 frames 4410 session true stream 3
 Sound: early 100 head 0

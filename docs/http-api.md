@@ -30,6 +30,6 @@ A request from a web page is refused, also with the token.
 | `GET /v1/actions` | | all actions with JSON schemas |
 
 `POST /v1/apps` also takes `width`, `height`, `density`, `locale`, `time_zone`, `dark`, `system_bars`, `proxy`, `offline`,
-`open_ports`, `activity`, `window` and `splits`.
+`open_ports`, `activity`, `window`, `software_graphics` and `splits`.
 
 An error has the form `{"error": {"kind": "timeout", "message": "..."}}` with a fitting status.

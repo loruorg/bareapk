@@ -62,6 +62,12 @@ public final class StartOptions {
         return this;
     }
 
+    /** Who reaches the servers of the app: `off` nobody, `computer` the programs on this computer through 127.0.0.1, `network` all computers in the network. `open_ports` in the information about the app has their ports. One of off, computer, network. */
+    public StartOptions openPorts(String openPorts) {
+        values.put("open_ports", openPorts);
+        return this;
+    }
+
     /** Name of the profile. Each profile has its own data. */
     public StartOptions profile(String profile) {
         values.put("profile", profile);
@@ -77,6 +83,12 @@ public final class StartOptions {
     /** Folder of this computer that the app sees as `/sdcard/Computer`. */
     public StartOptions sharedFolder(String sharedFolder) {
         values.put("shared_folder", sharedFolder);
+        return this;
+    }
+
+    /** Draw OpenGL on the processor, also when the computer has a graphics card. */
+    public StartOptions softwareGraphics(boolean softwareGraphics) {
+        values.put("software_graphics", softwareGraphics);
         return this;
     }
 

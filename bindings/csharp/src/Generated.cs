@@ -46,6 +46,10 @@ public sealed record StartOptions
     [JsonPropertyName("offline")]
     public bool? Offline { get; init; }
 
+    /// <summary>Who reaches the servers of the app: `off` nobody, `computer` the programs on this computer through 127.0.0.1, `network` all computers in the network. `open_ports` in the information about the app has their ports. One of off, computer, network.</summary>
+    [JsonPropertyName("open_ports")]
+    public string? OpenPorts { get; init; }
+
     /// <summary>Name of the profile. Each profile has its own data.</summary>
     [JsonPropertyName("profile")]
     public string? Profile { get; init; }
@@ -57,6 +61,10 @@ public sealed record StartOptions
     /// <summary>Folder of this computer that the app sees as `/sdcard/Computer`.</summary>
     [JsonPropertyName("shared_folder")]
     public string? SharedFolder { get; init; }
+
+    /// <summary>Draw OpenGL on the processor, also when the computer has a graphics card.</summary>
+    [JsonPropertyName("software_graphics")]
+    public bool? SoftwareGraphics { get; init; }
 
     /// <summary>Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.</summary>
     [JsonPropertyName("sound")]

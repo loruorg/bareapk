@@ -1,0 +1,143 @@
+//! `glGetString`.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
+use super::{Context, fail};
+use crate::api::{Gl, Lent, Memory, Stop};
+use crate::gl;
+
+/// Texts with a zero at their end, whose places never change.
+#[derive(Default)]
+pub struct Strings(HashMap<String, Text>);
+
+enum Text {
+    Own(Box<[u8]>),
+    Lent(Box<dyn Lent>),
+}
+
+impl Strings {
+    /// The address of a text for machine code.
+    pub fn address(&mut self, text: String, memory: &dyn Memory) -> Gl<u64> {
+        let text = match self.0.entry(text) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(place) => {
+                let bytes = [place.key().as_bytes(), &[0]].concat();
+                let lent = memory.lend(&bytes)?;
+                place.insert(lent.map_or_else(|| Text::Own(bytes.into()), Text::Lent))
+            }
+        };
+        Ok(match text {
+            Text::Own(bytes) => bytes.as_ptr() as u64,
+            Text::Lent(lent) => lent.address(),
+        })
+    }
+}
+
+/// Extensions of all contexts from version 2.0 on.
+const EXTENSIONS: &[&str] = &[
+    "GL_OES_EGL_image",
+    "GL_OES_EGL_image_external",
+    "GL_OES_EGL_sync",
+    "GL_OES_compressed_ETC1_RGB8_texture",
+    "GL_OES_depth24",
+    "GL_OES_depth32",
+    "GL_OES_depth_texture",
+    "GL_OES_element_index_uint",
+    "GL_OES_fbo_render_mipmap",
+    "GL_OES_packed_depth_stencil",
+    "GL_OES_rgb8_rgba8",
+    "GL_OES_standard_derivatives",
+    "GL_OES_surfaceless_context",
+    "GL_OES_texture_float",
+    "GL_OES_texture_half_float",
+    "GL_OES_texture_half_float_linear",
+    "GL_OES_texture_npot",
+    "GL_OES_vertex_array_object",
+    "GL_OES_vertex_half_float",
+    "GL_OES_get_program_binary",
+    "GL_OES_mapbuffer",
+    "GL_EXT_blend_minmax",
+    "GL_EXT_color_buffer_half_float",
+    "GL_EXT_discard_framebuffer",
+    "GL_EXT_draw_buffers",
+    "GL_EXT_frag_depth",
+    "GL_EXT_map_buffer_range",
+    "GL_EXT_occlusion_query_boolean",
+    "GL_EXT_read_format_bgra",
+    "GL_EXT_sRGB",
+    "GL_EXT_shader_texture_lod",
+    "GL_EXT_shadow_samplers",
+    "GL_EXT_texture_compression_dxt1",
+    "GL_EXT_texture_compression_s3tc",
+    "GL_EXT_texture_filter_anisotropic",
+    "GL_EXT_texture_format_BGRA8888",
+    "GL_EXT_texture_rg",
+    "GL_EXT_texture_sRGB_decode",
+    "GL_EXT_texture_storage",
+    "GL_EXT_unpack_subimage",
+    "GL_EXT_debug_marker",
+    "GL_ANGLE_instanced_arrays",
+    "GL_EXT_instanced_arrays",
+    "GL_KHR_texture_compression_astc_ldr",
+];
+
+const EXTENSIONS_30: &[&str] =
+    &["GL_OES_EGL_image_external_essl3", "GL_EXT_color_buffer_float", "GL_KHR_debug", "GL_EXT_copy_image"];
+
+const EXTENSIONS_ES1: &[&str] = &[
+    "GL_OES_EGL_image",
+    "GL_OES_EGL_image_external",
+    "GL_OES_blend_equation_separate",
+    "GL_OES_blend_func_separate",
+    "GL_OES_blend_subtract",
+    "GL_OES_byte_coordinates",
+    "GL_OES_compressed_ETC1_RGB8_texture",
+    "GL_OES_draw_texture",
+    "GL_OES_element_index_uint",
+    "GL_OES_fixed_point",
+    "GL_OES_framebuffer_object",
+    "GL_OES_packed_depth_stencil",
+    "GL_OES_point_size_array",
+    "GL_OES_point_sprite",
+    "GL_OES_rgb8_rgba8",
+    "GL_OES_single_precision",
+    "GL_OES_stencil_wrap",
+    "GL_OES_texture_mirrored_repeat",
+    "GL_OES_texture_npot",
+    "GL_OES_vertex_array_object",
+    "GL_EXT_texture_filter_anisotropic",
+    "GL_EXT_texture_format_BGRA8888",
+];
+
+impl Context {
+    pub fn extensions(&self) -> Vec<&'static str> {
+        if self.version < 20 {
+            return EXTENSIONS_ES1.to_vec();
+        }
+        let more = if self.version >= 30 { EXTENSIONS_30 } else { &[] };
+        EXTENSIONS.iter().chain(more).copied().collect()
+    }
+
+    pub(crate) fn text(&self, what: u32) -> Gl<String> {
+        Ok(match what {
+            gl::VENDOR => "BareAPK".into(),
+            gl::RENDERER => self.device.name(),
+            gl::VERSION if self.version < 20 => "OpenGL ES-CM 1.1 BareAPK".into(),
+            gl::VERSION => format!("OpenGL ES {}.{} BareAPK", self.version / 10, self.version % 10),
+            gl::SHADING_LANGUAGE_VERSION if self.version >= 30 => {
+                format!("OpenGL ES GLSL ES {}.{}0", self.version / 10, self.version % 10)
+            }
+            gl::SHADING_LANGUAGE_VERSION if self.version >= 20 => "OpenGL ES GLSL ES 1.00".into(),
+            gl::EXTENSIONS => self.extensions().join(" "),
+            _ => return fail(gl::INVALID_ENUM),
+        })
+    }
+
+    pub(crate) fn text_at(&self, what: u32, index: u32) -> Gl<String> {
+        if what != gl::EXTENSIONS {
+            return fail(gl::INVALID_ENUM);
+        }
+        self.extensions().get(index as usize).map(|e| (*e).to_owned()).ok_or(Stop::Error(gl::INVALID_VALUE))
+    }
+}

@@ -42,6 +42,11 @@ impl CodeMemory {
         CodeMemory::new(Arc::new(Space::new(false)?))
     }
 
+    /// Gives memory that a compiler has freed back to the system.
+    pub fn give_back() {
+        sys::give_back();
+    }
+
     /// The address of a place.
     pub fn address(&self, offset: u32) -> usize {
         self.space.at(offset) as usize

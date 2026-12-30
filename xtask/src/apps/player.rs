@@ -9,6 +9,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 use super::driver::{Driver, Refused};
+use super::screen::{Screen, Wanted};
 use super::script::{Script, Step, What};
 use super::server::Server;
 
@@ -257,6 +258,9 @@ impl<'a> Player<'a> {
                 let label = arguments["name"].as_str().unwrap_or("picture").to_owned();
                 self.picture(&label)
             }
+            "colors" => self.colors(arguments),
+            "pixel" => self.pixel(arguments),
+            "rate" => self.rate(arguments),
             "clear" => self.clear(arguments),
             "scroll_to" => self.scroll_to(arguments),
             "swipe_left" | "swipe_right" | "swipe_up" | "swipe_down" => {
@@ -358,6 +362,56 @@ impl<'a> Player<'a> {
         let file = file.with_extension("views.txt");
         std::fs::write(&file, lines).map_err(|e| format!("{}: {e}", file.display()))?;
         Ok(Value::Null)
+    }
+
+    /// Looks at the screen until it is as the script wants it. `ms` changes the patience.
+    fn look(&mut self, arguments: &Value, test: impl Fn(&Screen) -> Outcome) -> Outcome {
+        let patience = arguments["ms"].as_u64().map_or(PATIENCE, Duration::from_millis);
+        let end = Instant::now() + patience;
+        loop {
+            let answer = self.do_action("screenshot", &json!({}))?;
+            let png =
+                STANDARD.decode(answer["png"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
+            let found = test(&Screen::read(&png)?);
+            if found.is_ok() || Instant::now() >= end {
+                return found;
+            }
+            std::thread::sleep(PAUSE);
+        }
+    }
+
+    /// Waits until the screen has as many colors as an app that draws.
+    fn colors(&mut self, arguments: &Value) -> Outcome {
+        let least = arguments["least"].as_u64().ok_or("it needs `{\"least\":NUMBER}`")?;
+        self.look(arguments, |screen| {
+            let count = screen.colors();
+            if count < least { Err(format!("the screen has {count} colors")) } else { Ok(json!(count)) }
+        })
+    }
+
+    /// Waits until a pixel has a color.
+    fn pixel(&mut self, arguments: &Value) -> Outcome {
+        let wanted = Wanted::read(arguments["at"].as_str().unwrap_or_default())?;
+        self.look(arguments, |screen| screen.has(&wanted).map(|()| Value::Null))
+    }
+
+    /// Counts the pictures of a time, and what they cost: pictures in a second, and milliseconds of the processor for each
+    /// second.
+    fn rate(&mut self, arguments: &Value) -> Outcome {
+        let millis = arguments["ms"].as_u64().unwrap_or(2000).max(1);
+        let least = arguments["least"].as_f64().unwrap_or(1.0);
+        let before = self.do_action("stats", &json!({}))?;
+        std::thread::sleep(Duration::from_millis(millis));
+        let after = self.do_action("stats", &json!({}))?;
+        let gain = |name: &str| after[name].as_f64().unwrap_or(0.0) - before[name].as_f64().unwrap_or(0.0);
+        let seconds = (gain("uptime_ms") / 1000.0).max(0.001);
+        let one = |v: f64| (v / seconds * 10.0).round() / 10.0;
+        let result = json!({
+            "pictures": one(gain("frames")),
+            "cpu_ms": one(gain("cpu_ms")),
+            "private_mb": after["memory_bytes"].as_u64().unwrap_or(0) >> 20,
+        });
+        if one(gain("frames")) < least { Err(format!("too few pictures: {result}")) } else { Ok(result) }
     }
 
     fn views(&mut self) -> Outcome {

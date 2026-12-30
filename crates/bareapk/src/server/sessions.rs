@@ -59,6 +59,9 @@ pub struct StartApp {
     /// Show a window. Without it the app is headless.
     #[serde(default)]
     window: bool,
+    /// Draw OpenGL on the processor, also when the computer has a graphics card.
+    #[serde(default)]
+    software_graphics: bool,
     /// Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.
     sound: Option<bool>,
     /// Let the app hear the microphone of this computer. Without it the app records silence.
@@ -84,6 +87,7 @@ impl StartApp {
             .system_bars(self.system_bars)
             .theme(if self.dark { Theme::Dark } else { Theme::Light })
             .window(self.window)
+            .software_graphics(self.software_graphics)
             .microphone(self.microphone)
             .network(match (self.offline, self.proxy) {
                 (true, _) => Network::Off,

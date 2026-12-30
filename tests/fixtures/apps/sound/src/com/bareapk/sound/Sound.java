@@ -154,6 +154,10 @@ public class Sound extends Activity {
         log("rate " + manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE) + " frames "
                 + manager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER) + " music "
                 + manager.isMusicActive() + " native " + AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC));
+        manager.setMicrophoneMute(true);
+        boolean muted = manager.isMicrophoneMute();
+        manager.setMicrophoneMute(false);
+        log("muted " + muted + " " + manager.isMicrophoneMute());
         log("smallest " + AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
                 + " bad " + AudioTrack.getMinBufferSize(1, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT));
     }
