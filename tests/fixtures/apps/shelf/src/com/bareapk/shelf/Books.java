@@ -4,15 +4,23 @@ import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.ProxyFileDescriptorCallback;
+import android.os.storage.StorageManager;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import android.provider.DocumentsContract.Root;
 import android.provider.DocumentsProvider;
-import java.io.File;
+import android.system.ErrnoException;
+import android.system.OsConstants;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Offers a shelf with books. Its first answer is empty and says that more is coming, as that of a server. */
 public class Books extends DocumentsProvider {
@@ -20,6 +28,8 @@ public class Books extends DocumentsProvider {
         Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS,
         Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED
     };
+    private final Map<String, byte[]> texts = new ConcurrentHashMap<>();
+    private Handler handler;
     private boolean asked;
 
     /** On a phone the file picker is another process, so its questions never come on the main thread. */
@@ -31,6 +41,10 @@ public class Books extends DocumentsProvider {
 
     @Override
     public boolean onCreate() {
+        texts.put("shelf/poem.txt", "Roses are red".getBytes());
+        HandlerThread thread = new HandlerThread("books");
+        thread.start();
+        handler = new Handler(thread.getLooper());
         return true;
     }
 
@@ -81,26 +95,52 @@ public class Books extends DocumentsProvider {
         return id.startsWith(parent + "/");
     }
 
-    private File file(String id) {
-        return new File(getContext().getFilesDir(), id.replace('/', '_'));
-    }
-
     @Override
-    public String createDocument(String parent, String type, String name) throws FileNotFoundException {
+    public String createDocument(String parent, String type, String name) {
         check();
         String id = parent + "/" + name;
-        try {
-            file(id).createNewFile();
-        } catch (IOException e) {
-            throw new FileNotFoundException(e.getMessage());
-        }
+        texts.put(id, new byte[0]);
         return id;
     }
 
+    /** A file whose contents come from here with each read and write, as those of a server do. */
     @Override
     public ParcelFileDescriptor openDocument(String id, String mode, CancellationSignal signal)
             throws FileNotFoundException {
-        int bits = ParcelFileDescriptor.parseMode(mode) | ParcelFileDescriptor.MODE_CREATE;
-        return ParcelFileDescriptor.open(file(id), bits);
+        ProxyFileDescriptorCallback callback = new ProxyFileDescriptorCallback() {
+            @Override
+            public long onGetSize() {
+                return texts.get(id).length;
+            }
+
+            @Override
+            public int onRead(long offset, int size, byte[] data) throws ErrnoException {
+                byte[] text = texts.get(id);
+                if (offset > text.length) {
+                    throw new ErrnoException("read", OsConstants.EINVAL);
+                }
+                int length = Math.min(size, text.length - (int) offset);
+                System.arraycopy(text, (int) offset, data, 0, length);
+                return length;
+            }
+
+            @Override
+            public int onWrite(long offset, int size, byte[] data) {
+                byte[] text = Arrays.copyOf(texts.get(id), (int) offset + size);
+                System.arraycopy(data, 0, text, (int) offset, size);
+                texts.put(id, text);
+                return size;
+            }
+
+            @Override
+            public void onRelease() {
+            }
+        };
+        try {
+            int bits = ParcelFileDescriptor.parseMode(mode);
+            return getContext().getSystemService(StorageManager.class).openProxyFileDescriptor(bits, callback, handler);
+        } catch (IOException e) {
+            throw new FileNotFoundException(e.getMessage());
+        }
     }
 }
