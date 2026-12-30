@@ -23,7 +23,41 @@ pub fn mappings() -> Vec<Mapping> {
         let file = words.skip(3).collect::<Vec<_>>().join(" ");
         let file = file.trim_end_matches(" (deleted)").to_owned();
         let code = second.contains('x');
-        out.push(Mapping { start, size: end - start, file, code, resident: 0, dirty: 0 });
+        let size = end - start;
+        let is_own = second.contains('w') && second.ends_with('p');
+        let promised = if is_own { size as u64 } else { 0 };
+        out.push(Mapping { start, size, file, code, resident: 0, dirty: 0, promised });
     }
     out
+}
+
+/// Start and length of the pages next to each other that a process has for itself.
+pub fn changed_pages(start: usize, len: usize) -> Option<Vec<(usize, usize)>> {
+    use std::os::unix::fs::FileExt;
+    /// Bits of an entry: the page is in memory, it is on the disk, it belongs to a file.
+    const PRESENT: u64 = 1 << 63;
+    const SWAPPED: u64 = 1 << 62;
+    const OF_FILE: u64 = 1 << 61;
+    let page = crate::pages::page_size();
+    let map = std::fs::File::open("/proc/self/pagemap").ok()?;
+    let mut entries = vec![0u8; len / page * 8];
+    map.read_exact_at(&mut entries, (start / page * 8) as u64).ok()?;
+    let own = entries.as_chunks::<8>().0.iter().map(|entry| {
+        let entry = u64::from_ne_bytes(*entry);
+        entry & (PRESENT | SWAPPED) != 0 && entry & OF_FILE == 0
+    });
+    Some(super::runs(start, page, own))
+}
+
+/// Start and length of the private memory in a range that can be read and written, without code.
+pub fn writable_parts(start: usize, len: usize) -> Vec<(usize, usize)> {
+    let text = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    let parts = text.lines().filter_map(|line| {
+        let (range, rest) = line.split_once(' ')?;
+        let (low, high) = range.split_once('-')?;
+        let low = usize::from_str_radix(low, 16).ok()?.max(start);
+        let high = usize::from_str_radix(high, 16).ok()?.min(start + len);
+        (rest.starts_with("rw-p") && low < high).then(|| (low, high - low))
+    });
+    parts.collect()
 }

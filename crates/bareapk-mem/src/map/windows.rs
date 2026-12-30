@@ -1,6 +1,6 @@
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_FREE, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, VirtualQuery,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetMappedFileNameW, K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
@@ -30,7 +30,11 @@ pub fn mappings() -> Vec<Mapping> {
                 if info.State == MEM_COMMIT { count(start, info.RegionSize) } else { (0, 0) };
             let file = if info.Type == MEM_PRIVATE { String::new() } else { file_at(start) };
             let code = info.Protect & code != 0;
-            out.push(Mapping { start, size: info.RegionSize, file, code, resident, dirty });
+            // A view that copies on write needs room for a copy of each page.
+            let copies = info.Protect & (PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY) != 0;
+            let is_own = info.State == MEM_COMMIT && (info.Type == MEM_PRIVATE || copies);
+            let promised = if is_own { info.RegionSize as u64 } else { 0 };
+            out.push(Mapping { start, size: info.RegionSize, file, code, resident, dirty, promised });
         }
         let Some(next) = start.checked_add(info.RegionSize) else { return out };
         at = next;
@@ -76,4 +80,38 @@ fn file_at(address: usize) -> String {
         K32GetMappedFileNameW(GetCurrentProcess(), address as *const _, path.as_mut_ptr(), path.len() as u32)
     };
     if length == 0 { "shared memory".to_owned() } else { String::from_utf16_lossy(&path[..length as usize]) }
+}
+
+/// Start and length of the pages next to each other with other bytes than zero. The system does not say which pages a process
+/// has changed.
+pub fn changed_pages(start: usize, len: usize) -> Option<Vec<(usize, usize)>> {
+    let page = crate::pages::page_size();
+    let is_used = |at: usize| {
+        // SAFETY: the caller passes usable pages of its own. Others can write to them meanwhile, which only makes this answer
+        // old, as it is on each system.
+        let words = unsafe { std::slice::from_raw_parts(at as *const u128, page / 16) };
+        words.iter().any(|word| *word != 0)
+    };
+    Some(super::runs(start, page, (start..start + len).step_by(page).map(is_used)))
+}
+
+/// Start and length of the private memory in a range that can be read and written, without code.
+pub fn writable_parts(start: usize, len: usize) -> Vec<(usize, usize)> {
+    let (mut out, mut at) = (Vec::new(), start);
+    while at < start + len {
+        // SAFETY: zeros are valid for the structure, and the call fills it.
+        let (found, info) = unsafe {
+            let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            (VirtualQuery(at as *const _, &mut info, size_of_val(&info)), info)
+        };
+        if found == 0 {
+            break;
+        }
+        let end = (info.BaseAddress as usize + info.RegionSize).min(start + len);
+        if info.State == MEM_COMMIT && info.Type == MEM_PRIVATE && info.Protect == PAGE_READWRITE {
+            out.push((at, end - at));
+        }
+        at = end;
+    }
+    out
 }

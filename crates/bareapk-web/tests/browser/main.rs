@@ -235,6 +235,7 @@ fn a_page_asks_for_things() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(ends.last().unwrap(), "finished https://own.test/new", "{ends:#?}");
+    assert!(ends.contains(&"title New".to_owned()), "{ends:#?}");
     other.close();
 }
 
@@ -344,6 +345,8 @@ fn storage_must_be_turned_on() {
     s.page.set_settings(Settings { runs_scripts: true, has_storage: true, ..Settings::default() });
     s.show("<script>localStorage.setItem('name', 'kept')</script>");
     assert_eq!(s.evaluate("localStorage.getItem('name')"), "\"kept\"");
+    s.host.clear_storage(None);
+    s.until("localStorage.getItem('name')", "null");
 }
 
 #[test]
@@ -397,4 +400,33 @@ fn a_page_begins_at_its_scale() {
     s.page.set_settings(Settings { initial_scale: 300, ..wide(&base) });
     s.show("<meta name=viewport content='width=device-width'><p>As large as the app wants</p>");
     s.until("visualViewport.scale", "1.5");
+}
+
+#[test]
+fn pages_live_side_by_side() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<title>first</title><script>n = 0; (function next() { n++; requestAnimationFrame(next) })()</script>");
+    let book = Arc::new(Book::default());
+    let other = s.host.open(book.clone());
+    other.set_size(Size { width: 300, height: 200, density: 2.0 });
+    other.set_settings(Settings { runs_scripts: true, ..Settings::default() });
+    other.load(Load::Data {
+        body: "<div id=container></div><script>container.textContent = 'filled'; document.title = 'second'</script>".into(),
+        mime: "text/html".into(),
+        base: None,
+        history: None,
+    });
+    let end = Instant::now() + PATIENCE;
+    while !book.lines.lock().unwrap().iter().any(|l| l == "title second") {
+        assert!(Instant::now() < end, "{:#?}", book.lines.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The first page is not behind the second one, so it still draws.
+    let count = || s.evaluate("n").parse::<u32>().unwrap();
+    let before = count();
+    while count() < before + 5 {
+        assert!(Instant::now() < end, "the first page has stopped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    other.close();
 }

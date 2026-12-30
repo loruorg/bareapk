@@ -1,0 +1,210 @@
+//! A runtime that sleeps. When nothing happens for some time, all threads stand still outside of managed code. Then the
+//! runtime packs its changed pages, and the world stays stopped as for a collection. The first thread that wants to go on
+//! brings all pages back.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
+
+use bareapk_mem::{Cold, Touch};
+use bareapk_os::fault::{self, Action, Context, Fault, Kind};
+
+use crate::thread::Stopped;
+use crate::{Env, Vm};
+
+type OnWake = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+pub(crate) struct Sleep {
+    asleep: AtomicBool,
+    /// Held while the runtime falls asleep or wakes up.
+    turn: Mutex<Option<OnWake>>,
+    cold: OnceLock<Option<Cold>>,
+    pub lent: Lent,
+}
+
+/// Arrays whose address somebody outside of the runtime got: a direct buffer, or code of the app. The kernel can write there
+/// at any time, and such a write would not wake the runtime.
+#[derive(Default)]
+pub(crate) struct Lent {
+    /// Length by offset, in bytes.
+    arrays: Mutex<HashMap<u32, u32>>,
+    /// The last ones, because code of an app asks for the same few arrays all the time.
+    recent: [AtomicU64; 16],
+}
+
+/// The threads have this time to stop. A runtime that works does not sleep.
+const LIMIT: Duration = Duration::from_millis(5);
+/// With more arrays than this, those that are gone leave the list.
+const MANY: usize = 1024;
+
+fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+static FAULTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Gives tables their pages, and brings pages back for code that uses them without a word to the runtime.
+fn on_fault(_: &mut Context<'_>, fault: &Fault) -> Action {
+    if !matches!(fault.kind, Kind::Denied | Kind::Unmapped) {
+        return Action::Pass;
+    }
+    match bareapk_mem::on_fault(fault.address) {
+        None => return Action::Pass,
+        Some(Touch::Closed) => _ = FAULTS.fetch_add(1, Relaxed),
+        Some(Touch::Late | Touch::Done) => {}
+    }
+    Action::Resume
+}
+
+/// Has to come before the first use of a table from [`bareapk_mem::commit_late`].
+pub(crate) fn watch_faults() {
+    fault::add_handler(on_fault);
+}
+
+impl Sleep {
+    pub fn is_asleep(&self) -> bool {
+        self.asleep.load(SeqCst)
+    }
+}
+
+impl Env {
+    /// Notes that code outside of the runtime gets the address of these bytes of an object.
+    pub fn lend(&self, data: *const u8, bytes: usize) {
+        let (vm, offset) = (self.vm(), self.vm().space().offset_of(data));
+        let lent = &vm.sleep.lent;
+        let entry = u64::from(offset) << 32 | bytes as u64;
+        let place = &lent.recent[(offset >> 3) as usize % lent.recent.len()];
+        if place.load(Relaxed) == entry {
+            return;
+        }
+        let mut arrays = locked(&lent.arrays);
+        if arrays.len() >= MANY && arrays.len().is_power_of_two() {
+            arrays.retain(|offset, _| vm.heap().find_object(*offset).is_some());
+        }
+        arrays.insert(offset, bytes as u32);
+        place.store(entry, Relaxed);
+    }
+}
+
+impl Vm {
+    /// Packs the memory of the runtime until a thread wants to run managed code. `on_wake` runs on that thread, before it
+    /// goes on. Returns the bytes before and after, or `None` when nothing was packed.
+    pub fn sleep(&self, on_wake: impl FnOnce() + Send + 'static) -> Option<(usize, usize)> {
+        let mut turn = locked(&self.sleep.turn);
+        if self.sleep.is_asleep() {
+            return None;
+        }
+        // Somebody else who stops the world has work to do.
+        let world = self.threads.world.try_lock().ok()?;
+        let stopped = self.stop_world_soon(world, LIMIT)?;
+        let packed = self.pack(&stopped)?;
+        *turn = Some(Box::new(on_wake));
+        stopped.stay(|| self.sleep.asleep.store(true, SeqCst));
+        Some(packed)
+    }
+
+    /// Packs the changed pages while the world stands still. [`unpack`](Self::unpack) comes before it goes on.
+    pub(crate) fn pack(&self, _: &Stopped<'_>) -> Option<(usize, usize)> {
+        // Only threads that stand still now could give it new work.
+        if self.compiler.get().is_some_and(|compiler| compiler.is_at_work()) {
+            return None;
+        }
+        let cold = self.sleep.cold.get_or_init(|| {
+            watch_faults();
+            Cold::new()
+        });
+        let parts = without(self.space().usable_parts(), &self.sleep.lent.pages(self));
+        // SAFETY: all threads are outside of managed code, and stay there. Pages with bytes that the kernel can know are left
+        // out. The handler above gets the faults of all others.
+        unsafe { cold.as_ref()?.close(parts) }
+    }
+
+    /// Brings the pages back that [`pack`](Self::pack) has packed.
+    pub(crate) fn unpack(&self) {
+        if let Some(cold) = self.sleep.cold.get().and_then(Option::as_ref) {
+            cold.open();
+            cold.forget();
+        }
+    }
+
+    /// Whether the memory of the runtime is packed.
+    pub fn is_packed(&self) -> bool {
+        self.sleep.cold.get().and_then(Option::as_ref).is_some_and(Cold::is_closed)
+    }
+
+    /// How often code in this process has touched the memory of a runtime that sleeps. It works, but it is a mistake: code
+    /// outside of managed state has no business there.
+    pub fn sleep_faults() -> usize {
+        FAULTS.load(Relaxed)
+    }
+
+    /// Ends the sleep, if there is one. Whoever wants to stop the world calls this first.
+    pub(crate) fn wake(&self) {
+        if !self.sleep.is_asleep() {
+            return;
+        }
+        let mut turn = locked(&self.sleep.turn);
+        if !self.sleep.is_asleep() {
+            return;
+        }
+        self.unpack();
+        self.threads.go_on(|| self.sleep.asleep.store(false, SeqCst));
+        let on_wake = turn.take();
+        drop(turn);
+        if let Some(on_wake) = on_wake {
+            on_wake();
+        }
+    }
+}
+
+impl Lent {
+    /// The pages of the arrays that are still there, in order: start and end.
+    fn pages(&self, vm: &Vm) -> Vec<(usize, usize)> {
+        let page = bareapk_mem::page_size();
+        let mut arrays = locked(&self.arrays);
+        arrays.retain(|offset, _| vm.heap().find_object(*offset).is_some());
+        // An entry here would hide that its array has left the list.
+        self.recent.iter().for_each(|place| place.store(0, Relaxed));
+        let pages = arrays.iter().map(|(offset, len)| {
+            let start = vm.space().at(*offset) as usize;
+            (start / page * page, (start + *len as usize).next_multiple_of(page))
+        });
+        let mut pages: Vec<_> = pages.collect();
+        pages.sort_unstable();
+        pages
+    }
+}
+
+/// Parts, as start and length, without some pages, as start and end. Both are in order.
+fn without(parts: Vec<(usize, usize)>, holes: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(parts.len() + holes.len());
+    for (start, len) in parts {
+        let (mut from, end) = (start, start + len);
+        for &(low, high) in holes.iter().filter(|h| h.0 < end && h.1 > start) {
+            if low > from {
+                out.push((from, low - from));
+            }
+            from = from.max(high);
+        }
+        if from < end {
+            out.push((from, end - from));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without;
+
+    #[test]
+    fn holes_cut_parts() {
+        let parts = || vec![(10, 10), (30, 10)];
+        assert_eq!(without(parts(), &[]), parts());
+        assert_eq!(without(parts(), &[(0, 12), (11, 13), (15, 16), (19, 31)]), [(13, 2), (16, 3), (31, 9)]);
+        assert_eq!(without(parts(), &[(10, 20), (25, 26), (39, 50)]), [(30, 9)]);
+        assert_eq!(without(parts(), &[(0, 100)]), []);
+    }
+}

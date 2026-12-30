@@ -3,7 +3,11 @@
 use bareapk_os::abi::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_REALTIME, CLOCK_THREAD_CPUTIME_ID};
 use bareapk_vm::{Env, Registry};
 
+/// The finalizers that run while a start image is made can ask for the time, and the image must not have it.
 fn nanos(env: &Env, clock: i32) -> i64 {
+    if env.vm().makes_start_image() {
+        return 0;
+    }
     // These four clocks exist on every host.
     env.vm().os().clock_gettime(clock).unwrap_or_default()
 }

@@ -28,6 +28,7 @@ mod host;
 mod key;
 mod package;
 pub mod platform;
+pub mod prepare;
 mod runtime;
 mod selector;
 pub mod server;

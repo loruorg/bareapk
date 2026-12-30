@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use super::changed::changed;
 use super::heap::{BlockState, Heap};
 use super::space::{CODE_END, CODE_RUN, HEAP_LIMIT, HEAP_START};
 use super::sys;
@@ -23,6 +24,8 @@ pub struct GcStats {
     pub longest_us: u64,
     /// Bytes in use after the last collection.
     pub live: usize,
+    /// When the last one started.
+    pub(crate) last: Option<Instant>,
 }
 
 const CHUNK: usize = 512;
@@ -43,6 +46,8 @@ struct Marker<'a> {
     /// Offsets of machine code on the stacks, if code is to be freed.
     code: Option<Vec<u32>>,
     clear_soft: bool,
+    /// Small objects of the start image lie in front of this place. They live as long as the runtime.
+    first: u32,
 }
 
 /// Size of an object in bytes, a multiple of 8.
@@ -65,13 +70,37 @@ pub(crate) fn object_size(vm: &Vm, o: u32) -> u32 {
 
 impl<'a> Marker<'a> {
     fn new(vm: &'a Vm, clear_soft: bool) -> Self {
-        Marker { vm, heap: vm.heap(), stack: Vec::new(), found: Vec::new(), code: None, clear_soft }
+        let heap = vm.heap();
+        let first = heap.ahead_end;
+        Marker { vm, heap, stack: Vec::new(), found: Vec::new(), code: None, clear_soft, first }
     }
 
     #[inline(always)]
     fn mark(&mut self, o: u32) {
-        if o != 0 && self.heap.marks.set(o) {
+        // Null is in front of all objects.
+        if o >= self.first && self.heap.marks.set(o) {
             self.stack.push(o);
+        }
+    }
+
+    /// True for an object that nobody has reached so far.
+    fn is_dead(&self, o: u32) -> bool {
+        o >= self.first && !self.heap.marks.get(o)
+    }
+
+    /// Marks what objects of the start image refer to. On a page that this process has not written to, those are other
+    /// objects of the image.
+    fn scan_image(&mut self) {
+        let heap = self.heap;
+        for large in heap.ahead_large() {
+            self.mark(large[0]);
+        }
+        let len = (self.first - HEAP_START) as usize;
+        let whole = || std::iter::once(0..len).collect();
+        let parts = changed(heap.space.at(HEAP_START), len).unwrap_or_else(whole);
+        for part in parts {
+            let (from, to) = (HEAP_START + part.start as u32, HEAP_START + part.end as u32);
+            heap.each_object_between(from, to, |o| self.scan(o));
         }
     }
 
@@ -84,7 +113,7 @@ impl<'a> Marker<'a> {
     /// Marks what an object refers to.
     fn scan(&mut self, o: u32) {
         let class = self.vm.class_at(o);
-        if !self.heap.is_large(o) {
+        if o >= self.first && !self.heap.is_large(o) {
             self.heap.mark_lines(o, object_size(self.vm, o));
         }
         if class.flags & (flag::ARRAY | flag::STRING) != 0 {
@@ -104,7 +133,7 @@ impl<'a> Marker<'a> {
                     }
                 }
             }
-            if referent != 0 && !self.heap.marks.get(referent) {
+            if self.is_dead(referent) {
                 if kind == flag::SOFT && !self.clear_soft { self.mark(referent) } else { self.found.push(o) }
             }
             return;
@@ -191,7 +220,7 @@ impl<'a> Marker<'a> {
         }
         self.mark_if_object(f.lock.get().offset());
         let method = f.method();
-        let is_native = method.insns.load(Relaxed).is_null();
+        let is_native = method.insns().is_null();
         let count = if is_native { method.ins.into() } else { method.registers.load(Relaxed) };
         let called = called || f.flags.get() & CALLED != 0;
         let live = (!is_native).then(|| self.vm.live_registers(method, f.pc_offset(), called));
@@ -255,7 +284,7 @@ impl<'a> Marker<'a> {
                 return true;
             }
             let referent = self.vm.word(*r + known.referent);
-            if referent != 0 && !self.heap.marks.get(referent) {
+            if self.is_dead(referent) {
                 self.vm.set_word(*r + known.referent, 0);
                 self.enqueue(*r);
             }
@@ -270,7 +299,7 @@ impl<'a> Marker<'a> {
         for r in std::mem::take(&mut self.found) {
             let referent = self.vm.word(r + known.referent);
             let is_finalizer = self.vm.class_at(r).flags & flag::REFERENCE == flag::FINALIZER;
-            if is_finalizer && referent != 0 && !self.heap.marks.get(referent) {
+            if is_finalizer && self.is_dead(referent) {
                 self.vm.set_word(r + known.zombie, referent);
                 self.vm.set_word(r + known.referent, 0);
                 self.enqueue(r);
@@ -330,6 +359,8 @@ impl Vm {
         env.ask(crate::thread::POLL_CLEAR);
         let us = start.elapsed().as_micros() as u64;
         let mut stats = self.gc_stats.lock().unwrap_or_else(|e| e.into_inner());
+        self.heap().adapt(start.elapsed(), start.duration_since(stats.last.unwrap_or(self.started)));
+        stats.last = Some(start);
         stats.count += 1;
         stats.paused_us += us;
         stats.longest_us = stats.longest_us.max(us);
@@ -346,15 +377,22 @@ impl Vm {
         heap.begin_marking();
         let mut m = Marker::new(self, clear_soft);
         m.code = self.frees_code().then(Vec::new);
-        for class in self.classes().iter() {
+        // The classes of the image come first in the list, and their objects are in the image.
+        for class in &self.classes()[self.ahead_classes.load(Relaxed)..] {
             m.mark(class.object().offset());
         }
+        m.scan_image();
         self.globals.update(|r| {
             m.mark(r.offset());
             r
         });
         m.mark(self.pending.load(Relaxed));
-        m.scan_thread(env);
+        if let Some(maker) = &self.maker {
+            maker.objects(self).into_iter().for_each(|o| m.mark(o));
+        }
+        if !self.maker.as_ref().is_some_and(|m| m.ignores_stack.load(Relaxed)) {
+            m.scan_thread(env);
+        }
         others.iter().for_each(|t| m.scan_thread(t));
         if let Some(seen) = m.code.take() {
             self.free_code(&seen);

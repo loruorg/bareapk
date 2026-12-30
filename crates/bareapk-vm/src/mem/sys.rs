@@ -34,39 +34,18 @@ pub fn reserve(len: usize) -> io::Result<*mut u8> {
 }
 
 /// Like [`reserve`], at a multiple of `align`, which is a power of two and not smaller than [`PAGE`].
+#[cfg(unix)]
 pub fn reserve_aligned(len: usize, align: usize) -> io::Result<*mut u8> {
-    #[cfg(unix)]
-    {
-        let all = len.checked_add(align).ok_or(io::ErrorKind::InvalidInput)?;
-        let p = reserve(all)?;
-        let skip = p.addr().next_multiple_of(align) - p.addr();
-        // SAFETY: both parts lie in the reservation that was made above, in front of and behind the range that stays.
-        unsafe {
-            if skip > 0 {
-                release(p, skip);
-            }
-            release(p.add(skip + len), align - skip);
-            Ok(p.add(skip))
+    let all = len.checked_add(align).ok_or(io::ErrorKind::InvalidInput)?;
+    let p = reserve(all)?;
+    let skip = p.addr().next_multiple_of(align) - p.addr();
+    // SAFETY: both parts lie in the reservation that was made above, in front of and behind the range that stays.
+    unsafe {
+        if skip > 0 {
+            release(p, skip);
         }
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
-        // A reservation cannot be cut. So look for a place, give it back, and ask for the aligned part of it. Another thread
-        // can take it in between, and then the next try finds another place.
-        for _ in 0..16 {
-            let p = reserve(len.checked_add(align).ok_or(io::ErrorKind::InvalidInput)?)?;
-            let wanted = p.map_addr(|a| a.next_multiple_of(align));
-            // SAFETY: the reservation was made above, and nobody has used it. The new one touches no existing memory.
-            let made = unsafe {
-                release(p, len + align);
-                VirtualAlloc(wanted.cast(), len, MEM_RESERVE, PAGE_NOACCESS)
-            };
-            if !made.is_null() {
-                return Ok(made.cast());
-            }
-        }
-        Err(io::Error::last_os_error())
+        release(p.add(skip + len), align - skip);
+        Ok(p.add(skip))
     }
 }
 
@@ -85,6 +64,17 @@ pub unsafe fn commit(p: *mut u8, len: usize) -> io::Result<()> {
         !VirtualAlloc(p.cast(), len, MEM_COMMIT, PAGE_READWRITE).is_null()
     };
     if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Like [`commit`], for a table of which most pages stay unused. Windows counts them only after their first use.
+///
+/// # Safety
+/// As for [`commit`]. Calls of the system do not use the pages before the program did, and [`release`] ends the use.
+pub unsafe fn commit_late(p: *mut u8, len: usize) -> io::Result<()> {
+    #[cfg(windows)]
+    crate::sleep::watch_faults();
+    // SAFETY: the caller owns the range.
+    if unsafe { bareapk_mem::commit_late(p, len) } { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// Makes reserved pages usable for code that this process writes.
@@ -202,12 +192,56 @@ pub unsafe fn discard(p: *mut u8, len: usize) {
     // SAFETY: the caller owns the range. Pages that are committed again contain zeros.
     let ok = unsafe {
         use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
-        VirtualFree(p.cast(), len, MEM_DECOMMIT) != 0 && commit(p, len).is_ok()
+        VirtualFree(p.cast(), len, MEM_DECOMMIT) != 0
+            && (bareapk_mem::is_late(p as usize) || commit(p, len).is_ok())
     };
     if !ok {
         // SAFETY: the pages are still committed, because the call above changed nothing.
         unsafe { std::ptr::write_bytes(p, 0, len) };
     }
+}
+
+/// The size of the pages of this system.
+pub fn page_size() -> usize {
+    static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        #[cfg(unix)]
+        // SAFETY: the call reads a number.
+        let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        #[cfg(windows)]
+        let size = 4096;
+        size
+    })
+}
+
+/// Tells the system that nobody needs the contents of these pages any more. They stay usable. True if they contain zeros
+/// afterwards, else they can contain anything.
+///
+/// # Safety
+/// `p..p + len` is committed memory that consists of whole pages, and nobody uses it.
+pub unsafe fn forget(p: *mut u8, len: usize) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the caller owns the range. Private anonymous memory reads as zero afterwards.
+    let zeroed = unsafe { libc::madvise(p.cast(), len, libc::MADV_DONTNEED) } == 0;
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: the caller owns the range. The pages no longer count as memory of the process.
+    let zeroed = unsafe {
+        libc::madvise(p.cast(), len, libc::MADV_FREE_REUSABLE);
+        false
+    };
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))))]
+    // SAFETY: the caller owns the range.
+    let zeroed = unsafe {
+        libc::madvise(p.cast(), len, libc::MADV_FREE);
+        false
+    };
+    #[cfg(windows)]
+    // SAFETY: the caller owns the range.
+    let zeroed = unsafe {
+        windows_sys::Win32::System::Memory::DiscardVirtualMemory(p.cast(), len);
+        false
+    };
+    zeroed
 }
 
 /// Ends a reservation.
@@ -223,7 +257,7 @@ pub unsafe fn release(p: *mut u8, len: usize) {
     #[cfg(windows)]
     // SAFETY: the caller gives up the range.
     unsafe {
-        let _ = len;
+        bareapk_mem::forget_late(p, len);
         use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
         VirtualFree(p.cast(), 0, MEM_RELEASE);
     }
@@ -354,6 +388,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn aligned_ranges_belong_to_one_user() {
         let (len, align) = (PAGE * 3, 1 << 32);

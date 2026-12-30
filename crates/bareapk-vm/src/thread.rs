@@ -1,6 +1,7 @@
 //! Java threads are host threads. This file has their states, and how the collector stops them.
 
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering::*};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
@@ -165,6 +166,21 @@ impl Threads {
         self.slots.read().unwrap_or_else(|e| e.into_inner()).iter().flatten().cloned().collect()
     }
 
+    /// Lets all threads go on after [`Stopped::stay`]. `change` happens before one of them notices.
+    pub fn go_on(&self, change: impl FnOnce()) {
+        let _door = self.door.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        change();
+        for thread in self.all() {
+            // SAFETY: a thread goes through the door before its `Env` goes away, and the door is closed.
+            if let Some(env) = unsafe { thread.env.load(Acquire).as_ref() } {
+                env.let_go();
+            }
+        }
+        drop(guard);
+        self.resume.notify_all();
+    }
+
     pub fn has_user_threads(&self, except: u32) -> bool {
         self.all().iter().any(|t| t.id != except && !t.daemon.load(Relaxed))
     }
@@ -182,6 +198,24 @@ pub(crate) struct Stopped<'a> {
 impl Vm {
     /// Stops all other threads. `world` is the guard of [`Threads::world`].
     pub(crate) fn stop_world<'a>(&'a self, me: Option<&Env>, world: MutexGuard<'a, ()>) -> Stopped<'a> {
+        self.wake();
+        let stopped = self.ask_all(me, world);
+        stopped.wait(None);
+        stopped
+    }
+
+    /// The same for work that can also be done later. None when a thread goes on for longer than the limit, as one with a low
+    /// priority does on a busy computer. The others wait for no longer than that.
+    pub(crate) fn stop_world_soon<'a>(
+        &'a self,
+        world: MutexGuard<'a, ()>,
+        limit: Duration,
+    ) -> Option<Stopped<'a>> {
+        let stopped = self.ask_all(None, world);
+        stopped.wait(Some(Instant::now() + limit)).then_some(stopped)
+    }
+
+    fn ask_all<'a>(&'a self, me: Option<&Env>, world: MutexGuard<'a, ()>) -> Stopped<'a> {
         let threads = &self.threads;
         let door = threads.door.lock().unwrap_or_else(|e| e.into_inner());
         let mut others = Vec::new();
@@ -194,20 +228,30 @@ impl Vm {
                 others.push(env);
             }
         }
-        for env in &others {
+        Stopped { threads, others, _door: door, _world: world }
+    }
+}
+
+impl Stopped<'_> {
+    /// Waits until all threads are outside of managed code. False when they are not at the end of the time.
+    fn wait(&self, end: Option<Instant>) -> bool {
+        for env in &self.others {
             let mut spins = 0;
             while env.state.load(SeqCst) == MANAGED {
                 spins += 1;
                 if spins < 200 {
                     std::hint::spin_loop();
-                } else {
-                    // The time limit covers a signal that came between the test and the wait.
-                    let guard = threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
-                    drop(threads.arrived.wait_timeout(guard, Duration::from_micros(200)));
+                    continue;
                 }
+                if end.is_some_and(|end| Instant::now() > end) {
+                    return false;
+                }
+                // The time limit covers a signal that came between the test and the wait.
+                let guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
+                drop(self.threads.arrived.wait_timeout(guard, Duration::from_micros(200)));
             }
         }
-        Stopped { threads, others, _door: door, _world: world }
+        true
     }
 }
 
@@ -215,6 +259,7 @@ impl Vm {
     /// All threads with what they do and where, for reports about a program that does not answer. It works from any host
     /// thread and takes a second at most. A thread that does not stop in this time has no trace.
     pub fn describe_threads(&self) -> String {
+        self.wake();
         const LIMIT: Duration = Duration::from_millis(500);
         let end = Instant::now() + LIMIT;
         let world = loop {
@@ -260,7 +305,7 @@ impl Vm {
         }
         for e in all.iter().filter_map(|t| env(t)) {
             let _guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
-            e.poll.fetch_and(!POLL_STOP, SeqCst);
+            e.let_go();
         }
         self.threads.resume.notify_all();
         out
@@ -276,7 +321,8 @@ pub struct Frozen {
 
 impl Vm {
     /// Stops all threads in managed code, for a session that is paused. A thread that waits or computes in native code goes on
-    /// until it comes back. While this lasts, attaching a thread and every call into the runtime wait.
+    /// until it comes back. While this lasts, attaching a thread and every call into the runtime wait. After a second, the memory
+    /// of the runtime is packed.
     pub fn freeze(self: &Arc<Self>) -> std::io::Result<Frozen> {
         let (end, over) = std::sync::mpsc::channel::<()>();
         let (tell, told) = std::sync::mpsc::channel();
@@ -286,8 +332,17 @@ impl Vm {
             let world = vm.threads.world.lock().unwrap_or_else(|e| e.into_inner());
             let stopped = vm.stop_world(None, world);
             let _ = tell.send(());
-            // The sender only ever goes away.
-            let _ = over.recv();
+            // A short pause is not worth the work, and the compiler can need a moment to end its own. The sender only ever goes
+            // away.
+            let mut tries = 5;
+            while over.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Timeout) {
+                tries -= 1;
+                if tries == 0 || vm.pack(&stopped).is_some() {
+                    let _ = over.recv();
+                    break;
+                }
+            }
+            vm.unpack();
             drop(stopped);
         })?;
         // The thread ends early only after a panic, and then nothing is frozen.
@@ -310,11 +365,28 @@ impl Drop for Stopped<'_> {
     fn drop(&mut self) {
         let guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
         for env in &self.others {
-            env.ask(POLL_CLEAR);
-            env.poll.fetch_and(!POLL_STOP, SeqCst);
+            env.let_go();
         }
         drop(guard);
         self.threads.resume.notify_all();
+    }
+}
+
+impl Stopped<'_> {
+    /// Ends the hold of this thread, but lets the others stand still. `change` happens before one of them notices.
+    pub(crate) fn stay(self, change: impl FnOnce()) {
+        let guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        change();
+        drop(guard);
+        self.threads.resume.notify_all();
+        let Stopped { threads, others, _door, _world } = &mut *std::mem::ManuallyDrop::new(self);
+        let _ = threads;
+        // SAFETY: the value is not dropped, so each field is dropped once, here.
+        unsafe {
+            std::ptr::drop_in_place(others);
+            std::ptr::drop_in_place(_door);
+            std::ptr::drop_in_place(_world);
+        }
     }
 }
 
@@ -328,6 +400,13 @@ impl Drop for Return<'_> {
 }
 
 impl Env {
+    /// Ends the wish that this thread stops. The other wish makes it look at its stack and set the limit of the stack again,
+    /// which [`ask`](Self::ask) has moved.
+    fn let_go(&self) {
+        self.ask(POLL_CLEAR);
+        self.poll.fetch_and(!POLL_STOP, SeqCst);
+    }
+
     /// The number of this thread, from 1.
     pub(crate) fn tid(&self) -> u32 {
         self.shared.id
@@ -387,6 +466,12 @@ impl Env {
             threads.arrived.notify_all();
             let mut guard = threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
             while self.poll.load(SeqCst) & POLL_STOP != 0 {
+                if self.vm().sleep.is_asleep() {
+                    drop(guard);
+                    self.vm().wake();
+                    guard = threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
                 guard = threads.resume.wait(guard).unwrap_or_else(|e| e.into_inner());
             }
         }
@@ -468,6 +553,10 @@ impl Vm {
         // A collection that runs does not know this thread, and could not stop it.
         let door = self.threads.door.lock().unwrap_or_else(|e| e.into_inner());
         shared.env.store(env, Release);
+        if self.sleep.is_asleep() {
+            // SAFETY: the pointer comes from the box above.
+            unsafe { (*env).ask(POLL_STOP) };
+        }
         drop(door);
         CURRENT.with_borrow_mut(|all| all.push((self.id, env)));
         let guard = Attached(env);

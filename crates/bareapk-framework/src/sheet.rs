@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use bareapk_gl::show;
-use parking_lot::{RwLock, RwLockReadGuard};
+use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::screen::Picture;
 
@@ -13,13 +13,22 @@ pub(crate) struct Sheet {
     pub width: u32,
     pub height: u32,
     pixels: RwLock<Pixels>,
+    /// Draws the present picture on transparent pixels.
+    again: Mutex<Option<Again>>,
     /// Changes when somebody has drawn.
     version: AtomicU64,
 }
 
+pub(crate) type Again = Box<dyn Fn(&mut [u8]) + Send>;
+
+/// Packed pixels that need more than this go completely when the picture can be drawn again.
+const SMALL: usize = 64 << 10;
+
 pub(crate) enum Pixels {
     Plain(Vec<u8>),
     Packed(Packed),
+    /// Whoever needs them draws them again.
+    Gone,
 }
 
 pub(crate) struct Packed {
@@ -42,8 +51,8 @@ impl Deref for Look<'_> {
             Look::Copy(pixels) => pixels,
             Look::Shared(guard) => match &**guard {
                 Pixels::Plain(pixels) => pixels,
-                // `Sheet::look` makes a copy in this case.
-                Pixels::Packed(_) => &[],
+                // `Sheet::look` makes a copy in this case, or draws them.
+                Pixels::Packed(_) | Pixels::Gone => &[],
             },
         }
     }
@@ -52,7 +61,8 @@ impl Deref for Look<'_> {
 impl From<Picture> for Sheet {
     fn from(picture: Picture) -> Self {
         let Picture { width, height, pixels } = picture;
-        Sheet { width, height, pixels: RwLock::new(Pixels::Plain(pixels)), version: AtomicU64::new(0) }
+        let pixels = RwLock::new(Pixels::Plain(pixels));
+        Sheet { width, height, pixels, again: Mutex::default(), version: AtomicU64::new(0) }
     }
 }
 
@@ -60,6 +70,25 @@ impl Sheet {
     /// Transparent pixels.
     pub fn new(width: u32, height: u32) -> Self {
         Picture { width, height, pixels: vec![0; Self::bytes(width, height)] }.into()
+    }
+
+    /// Transparent pixels, for a picture that `again` can draw at any time.
+    pub fn with_again(width: u32, height: u32, again: Again) -> Self {
+        let sheet = Self::new(width, height);
+        *sheet.again.lock() = Some(again);
+        sheet
+    }
+
+    /// Nobody can draw the picture again from now on.
+    pub fn settle(&self) {
+        if self.is_gone() {
+            drop(self.open());
+        }
+        *self.again.lock() = None;
+    }
+
+    pub fn is_gone(&self) -> bool {
+        matches!(&*self.pixels.read(), Pixels::Gone)
     }
 
     fn bytes(width: u32, height: u32) -> usize {
@@ -85,22 +114,35 @@ impl Sheet {
             Pixels::Packed(packed) if !packed.looked.swap(true, Ordering::Relaxed) => {
                 Look::Copy(self.unpacked(&packed.bytes))
             }
-            Pixels::Packed(_) => {
+            Pixels::Packed(_) | Pixels::Gone => {
                 drop(guard);
-                self.draw(|_| {});
+                drop(self.open());
                 // It can be packed again meanwhile, and then this is the first look.
                 self.look()
             }
         }
     }
 
+    /// Brings the pixels back. The picture stays the same.
+    fn open(&self) -> RwLockWriteGuard<'_, Pixels> {
+        let mut guard = self.pixels.write();
+        match &*guard {
+            Pixels::Plain(_) => {}
+            Pixels::Packed(packed) => *guard = Pixels::Plain(self.unpacked(&packed.bytes)),
+            Pixels::Gone => {
+                let mut pixels = vec![0; Self::bytes(self.width, self.height)];
+                if let Some(again) = &*self.again.lock() {
+                    again(&mut pixels);
+                }
+                *guard = Pixels::Plain(pixels);
+            }
+        }
+        guard
+    }
+
     /// Lets `f` change the pixels. Nobody sees them before it is done.
     pub fn draw(&self, f: impl FnOnce(&mut [u8])) {
-        let mut guard = self.pixels.write();
-        if let Pixels::Packed(packed) = &*guard {
-            *guard = Pixels::Plain(self.unpacked(&packed.bytes));
-        }
-        if let Pixels::Plain(pixels) = &mut *guard {
+        if let Pixels::Plain(pixels) = &mut *self.open() {
             f(pixels);
             self.version.fetch_add(1, Ordering::Release);
         }
@@ -109,7 +151,7 @@ impl Sheet {
     /// Lets `f` write all of the pixels anew.
     pub fn fill(&self, f: impl FnOnce(&mut [u8])) {
         let mut guard = self.pixels.write();
-        if let Pixels::Packed(_) = &*guard {
+        if !matches!(&*guard, Pixels::Plain(_)) {
             *guard = Pixels::Plain(vec![0; Self::bytes(self.width, self.height)]);
         }
         if let Pixels::Plain(pixels) = &mut *guard {
@@ -118,14 +160,18 @@ impl Sheet {
         }
     }
 
-    /// Packs the pixels if that saves half of the memory. For a time when nothing is drawn.
+    /// Packs the pixels if that saves half of the memory, or drops them if they can be drawn again. For a time when nothing
+    /// is drawn.
     pub fn pack(&self) {
         // Somebody who has the lock uses the picture.
         let Some(mut guard) = self.pixels.try_write() else { return };
         if let Pixels::Plain(pixels) = &*guard {
             let mut out = Vec::new();
-            if bareapk_mem::pack(pixels, &mut out, pixels.len() / 2) {
+            let can_go = self.again.lock().is_some();
+            if bareapk_mem::pack(pixels, &mut out, if can_go { SMALL } else { pixels.len() / 2 }) {
                 *guard = Pixels::Packed(Packed { bytes: out.into(), looked: AtomicBool::new(false) });
+            } else if can_go {
+                *guard = Pixels::Gone;
             }
         }
     }
@@ -169,5 +215,32 @@ mod tests {
         sheet.draw(|p| p[0] = 1);
         let after = sheet.look();
         assert_eq!((after[0], &after[1..]), (1, &before[1..]));
+    }
+
+    #[test]
+    fn a_picture_that_can_be_drawn_again_goes() {
+        let noise = |pixels: &mut [u8]| {
+            let mut seed = 1u32;
+            for p in pixels {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                *p = (seed >> 16) as u8;
+            }
+        };
+        let sheet = Sheet::with_again(200, 200, Box::new(noise));
+        sheet.pack();
+        assert!(!sheet.is_gone(), "empty pixels pack well");
+        sheet.draw(noise);
+        let before = sheet.look().to_vec();
+        sheet.pack();
+        assert!(sheet.is_gone());
+        assert!(sheet.look()[..] == before[..]);
+        sheet.pack();
+        sheet.draw(|p| p[0] ^= 1);
+        assert_eq!((sheet.look()[0], sheet.look()[1]), (before[0] ^ 1, before[1]));
+        sheet.pack();
+        sheet.settle();
+        assert!(sheet.look()[..] == before[..]);
+        sheet.pack();
+        assert!(!sheet.is_gone());
     }
 }

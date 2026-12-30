@@ -10,7 +10,8 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{EngineHost, Event, FrameView, SessionOptions};
+use bareapk_control::{Engine, EngineHost, Event, FrameView, SessionOptions};
+use bareapk_framework::{App, Settings};
 
 /// Far more than an app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -34,7 +35,7 @@ struct Run {
 }
 
 /// Runs an app until it ends, or until it has logged all that is expected and one line more.
-fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
+fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
     let tags: BTreeSet<&str> = expected.iter().filter_map(|l| Some(l.split_once(": ")?.0)).collect();
     let name = apk.file_stem().unwrap().to_string_lossy().into_owned();
     let profile = std::env::temp_dir().join(format!("bareapk-test-app-{name}-{}", std::process::id()));
@@ -45,7 +46,13 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
         ..SessionOptions::new(image, apk, &profile)
     };
     let (tell, told) = channel();
-    let engine = bareapk_framework::start(options, Arc::new(Listener(Mutex::new(tell)))).unwrap();
+    let settings = Settings { start_image, ..Settings::default() };
+    let engine = App::with_settings(options, Arc::new(Listener(Mutex::new(tell))), settings).unwrap();
+    assert_eq!(
+        engine.runtime().has_start_image(),
+        start_image,
+        "the image of this program is in the platform folder"
+    );
     let mut out = Run { lines: Vec::new(), end: "it still ran".into() };
     let start = Instant::now();
     let mut reply = String::new();
@@ -101,16 +108,42 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
     out
 }
 
+/// One test after the other, because each one uses all processors.
+static ONE: Mutex<()> = Mutex::new(());
+
 #[test]
 fn apps_log_what_a_phone_logs() {
+    run_all("apps_log_what_a_phone_logs", false);
+}
+
+#[test]
+fn apps_log_the_same_with_the_start_image() {
+    run_all("apps_log_the_same_with_the_start_image", true);
+}
+
+/// Runs one app with 32-bit code. A process has one window with such addresses, and the first app keeps it.
+fn succeeds_alone(test: &str, app: &str) -> bool {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args([test, "--exact", "--nocapture"]).env("APP", app).env("KIND", SMALL);
+    command.status().unwrap().success()
+}
+
+const SMALL: &str = "armeabi-v7a";
+
+fn run_all(test: &str, start_image: bool) {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return;
     };
+    if start_image {
+        bareapk_framework::make_start_image(&image, None).unwrap();
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
     // One app in place of all, while somebody works on it.
     let only = std::env::var("APP").ok();
+    let only_kind = std::env::var("KIND").ok();
     let mut failed = Vec::new();
     for entry in std::fs::read_dir(root.join("tests/fixtures/apps")).unwrap() {
         let folder = entry.unwrap().path();
@@ -121,8 +154,8 @@ fn apps_log_what_a_phone_logs() {
         }
         let expected: Vec<&str> = expected.lines().collect();
         // An app with C code has a package for each processor type.
-        let kinds: &[&str] = if folder.join("jni").is_dir() { &["", "x86_64", "armeabi-v7a"] } else { &[""] };
-        for kind in kinds {
+        let kinds: &[&str] = if folder.join("jni").is_dir() { &["", "x86_64", SMALL] } else { &[""] };
+        for kind in kinds.iter().filter(|k| only_kind.as_ref().is_none_or(|only| only == *k)) {
             let abi = if kind.is_empty() { "arm64-v8a" } else { kind };
             let name = if kind.is_empty() { name.clone() } else { format!("{name}-{kind}") };
             if folder.join("jni").is_dir() && !image.join("lib").join(abi).is_dir() {
@@ -131,7 +164,14 @@ fn apps_log_what_a_phone_logs() {
             }
             let apk = target.join("fixtures/apps").join(format!("{name}.apk"));
             assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
-            let run = run(&image, &apk, &expected);
+            if *kind == SMALL && only_kind.is_none() {
+                if !succeeds_alone(test, &folder.file_name().unwrap().to_string_lossy()) {
+                    failed.push(name);
+                }
+                continue;
+            }
+            // The image is for sessions with 64-bit code.
+            let run = run(&image, &apk, &expected, start_image && *kind != SMALL);
             if run.lines == expected {
                 continue;
             }
