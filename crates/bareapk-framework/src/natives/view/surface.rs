@@ -12,6 +12,7 @@ use bareapk_gfx::geom::IRect;
 use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::super::graphics::hardware_buffer::{of_object as buffer_of, picture_of};
 use super::super::os::parcel;
 use super::scale::scale;
 use crate::raw::{Words, nothing};
@@ -82,10 +83,20 @@ struct Queue {
 
 type Change = Box<dyn FnOnce() + Send + Sync>;
 
+/// The buffer that a layer gets with a transaction.
+struct NewPicture {
+    layer: Arc<Layer>,
+    /// None takes the present one away.
+    pixels: Option<Bitmap>,
+    /// Hears when the app can draw into the buffer again.
+    released: Option<Global>,
+}
+
 /// The Rust side of a `SurfaceControl.Transaction`.
 #[derive(Default)]
 struct Transaction {
     changes: Mutex<Vec<Change>>,
+    pictures: Mutex<Vec<NewPicture>>,
     /// `TransactionCommittedListener` objects that hear when it is done.
     listeners: Mutex<Vec<Global>>,
 }
@@ -313,6 +324,35 @@ fn write_control(env: &Env, control: Peer<Control>, parcel: Ref) -> Result<(), T
     Ok(())
 }
 
+impl NewPicture {
+    fn show(self, env: &Env) -> Result<(), Thrown> {
+        const FENCE: &str = "android/hardware/SyncFence";
+        match self.pixels {
+            Some(pixels) => {
+                {
+                    // A control without a size of its own has that of its buffer.
+                    let mut state = self.layer.state.lock();
+                    if state.width <= 0 || state.height <= 0 {
+                        (state.width, state.height) = (pixels.width() as i32, pixels.height() as i32);
+                    }
+                }
+                let picture = picture_of(env, &pixels)?;
+                if let Some(target) = Target::new(env.vm(), &self.layer) {
+                    target.present(picture);
+                }
+            }
+            None => {
+                self.layer.clear();
+                screen::of(env.vm()).show(&session(env));
+            }
+        }
+        let Some(released) = self.released else { return Ok(()) };
+        // The screen has a copy of the pixels, so the buffer is free at once.
+        let fence: Ref = env.call_static(FENCE, "createEmpty", "()Landroid/hardware/SyncFence;", ())?;
+        env.call(released.get(env), "accept", "(Ljava/lang/Object;)V", (fence,))
+    }
+}
+
 impl Transaction {
     fn change(&self, control: &Control, change: impl FnOnce(&mut LayerState) + Send + Sync + 'static) {
         let layer = control.0.clone();
@@ -330,6 +370,8 @@ impl Transaction {
     fn apply(&self, env: &Env) -> Result<(), Thrown> {
         let changes = std::mem::take(&mut *self.changes.lock());
         changes.into_iter().for_each(|change| change());
+        let pictures = std::mem::take(&mut *self.pictures.lock());
+        pictures.into_iter().try_for_each(|picture| picture.show(env))?;
         let listeners = std::mem::take(&mut *self.listeners.lock());
         listeners.iter().try_for_each(|l| env.call(l.get(env), "onTransactionCommitted", "()V", ()))
     }
@@ -337,6 +379,8 @@ impl Transaction {
     fn take_from(&self, other: &Self) {
         let changes = std::mem::take(&mut *other.changes.lock());
         self.changes.lock().extend(changes);
+        let pictures = std::mem::take(&mut *other.pictures.lock());
+        self.pictures.lock().extend(pictures);
         let listeners = std::mem::take(&mut *other.listeners.lock());
         self.listeners.lock().extend(listeners);
     }
@@ -380,6 +424,7 @@ fn register_control(reg: &mut Registry) {
         .method("nativeApplyTransaction", "(JZ)V", |env: &Env, t: T, _: bool| t.apply(env))
         .method("nativeClearTransaction", "(J)V", |_: &Env, t: T| {
             t.changes.lock().clear();
+            t.pictures.lock().clear();
             t.listeners.lock().clear();
         })
         .method("nativeMergeTransaction", "(JJ)V", |_: &Env, t: T, other: T| t.take_from(&other))
@@ -424,6 +469,20 @@ fn register_control(reg: &mut Registry) {
         .method("nativeReparent", "(JJJ)V", |_: &Env, t: T, c: C, parent: Option<C>| {
             let (layer, parent) = (c.0.clone(), parent.map(|p| p.0.clone()));
             t.changes.lock().push(Box::new(move || *layer.parent.lock() = parent));
+        })
+        .method(
+            "nativeSetBuffer",
+            "(JJLandroid/hardware/HardwareBuffer;JLjava/util/function/Consumer;)V",
+            |env: &Env, t: T, c: C, buffer: Ref, _fence: i64, released: Ref| {
+                let pixels = buffer.non_null().map(|b| buffer_of(env, b)).transpose()?;
+                let released = released.non_null().map(|r| env.global(r));
+                let pixels = pixels.map(|b| b.bitmap.clone());
+                t.pictures.lock().push(NewPicture { layer: c.0.clone(), pixels, released });
+                Ok::<(), Thrown>(())
+            },
+        )
+        .method("nativeUnsetBuffer", "(JJ)V", |_: &Env, t: T, c: C| {
+            t.pictures.lock().push(NewPicture { layer: c.0.clone(), pixels: None, released: None });
         });
     // Effects of a compositor that the screen of a session does not have, and tools for tests of the platform.
     nothing(
@@ -466,7 +525,6 @@ fn register_control(reg: &mut Registry) {
             ("nativeAddJankDataListener", "(JJ)V"),
             ("nativeRemoveJankDataListener", "(J)V"),
             ("nativeSurfaceFlushJankData", "(J)V"),
-            ("nativeUnsetBuffer", "(JJ)V"),
             ("nativeSetTransformHint", "(JI)V"),
             ("nativeSanitize", "(JII)V"),
             ("nativeSetColorTransform", "(JJ[F[F)V"),
