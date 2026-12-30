@@ -36,12 +36,16 @@ struct Header {
     control_len: u64,
 }
 
-fn header(at: u64) -> Result<Header> {
-    let w: [u64; 7] = user::read(at)?;
+fn header(t: &Thread, at: u64) -> Result<Header> {
+    let word = t.abi().word();
+    let mut w = [0u64; 7];
+    for (i, w) in w.iter_mut().enumerate() {
+        *w = t.read_address(at + word * i as u64)?;
+    }
     Ok(Header {
         name: w[0],
         name_len: w[1] as u32,
-        parts: vectors(w[2], w[3])?,
+        parts: vectors(t, w[2], w[3])?,
         control: w[4],
         control_len: w[5],
     })
@@ -51,45 +55,51 @@ const SCM_RIGHTS: i32 = 1;
 const SCM_CREDENTIALS: i32 = 2;
 
 fn send_message(t: &Thread, fd: i32, at: u64, flags: i32) -> Result<usize> {
-    let h = header(at)?;
+    let h = header(t, at)?;
     let mut bytes = vec![];
     for [at, len] in &h.parts {
         bytes.extend_from_slice(user::input(*at, *len)?);
     }
     let to = if h.name == 0 || h.name_len == 0 { None } else { Some(address(h.name, h.name_len as u64)?) };
     let mut control = vec![];
-    if h.control != 0 && h.control_len >= 16 {
+    // The length in front has the size of an address, and records begin at multiples of it.
+    let word = t.abi().word() as usize;
+    let head = word + 8;
+    if h.control != 0 && h.control_len >= head as u64 {
         let b = user::read_bytes(h.control, h.control_len.min(65536) as usize)?;
         let mut rest = &b[..];
-        while rest.len() >= 16 {
-            let len = u64::from_le_bytes(rest[..8].try_into().unwrap_or([0; 8])) as usize;
+        while rest.len() >= head {
+            let mut len = [0; 8];
+            len[..word].copy_from_slice(&rest[..word]);
+            let len = u64::from_le_bytes(len) as usize;
             let int = |at: usize| i32::from_le_bytes(rest[at..at + 4].try_into().unwrap_or([0; 4]));
-            if len < 16 || len > rest.len() {
+            if len < head || len > rest.len() {
                 return Err(Errno::EINVAL);
             }
-            match (int(8), int(12)) {
+            match (int(word), int(word + 4)) {
                 (SOL_SOCKET, SCM_RIGHTS) => {
-                    control.push(Control::Rights((16..len - 3).step_by(4).map(int).collect()))
+                    control.push(Control::Rights((head..len - 3).step_by(4).map(int).collect()))
                 }
-                (SOL_SOCKET, SCM_CREDENTIALS) if len >= 28 => {
+                (SOL_SOCKET, SCM_CREDENTIALS) if len >= head + 12 => {
                     control.push(Control::Credentials {
-                        pid: int(16),
-                        uid: int(20) as u32,
-                        gid: int(24) as u32,
+                        pid: int(head),
+                        uid: int(head + 4) as u32,
+                        gid: int(head + 8) as u32,
                     });
                 }
                 // Choices for the route of a packet. The host makes them.
                 (IPPROTO_IP | IPPROTO_IPV6 | IPPROTO_UDP, _) => {}
                 _ => return Err(Errno::EINVAL),
             }
-            rest = rest.get(len.next_multiple_of(8)..).unwrap_or(&[]);
+            rest = rest.get(len.next_multiple_of(word)..).unwrap_or(&[]);
         }
     }
     t.os().sendmsg(fd, &bytes, flags, to.as_ref(), &control)
 }
 
 fn receive_message(t: &Thread, fd: i32, at: u64, flags: i32) -> Result<usize> {
-    let h = header(at)?;
+    let h = header(t, at)?;
+    let word = t.abi().word() as usize;
     let room: u64 = h.parts.iter().map(|p| p[1]).sum();
     let mut b = vec![0; room.min(1 << 24) as usize];
     let r = t.os().recvmsg(fd, &mut b, flags)?;
@@ -102,9 +112,9 @@ fn receive_message(t: &Thread, fd: i32, at: u64, flags: i32) -> Result<usize> {
     let name = r.from.as_ref().map_or(vec![], SockAddr::to_bytes);
     if h.name != 0 {
         user::write_bytes(h.name, &name[..name.len().min(h.name_len as usize)])?;
-        user::write(at + 8, name.len() as u32)?;
+        user::write(at + word as u64, name.len() as u32)?;
     }
-    let mut control = vec![];
+    let mut control: Vec<u8> = vec![];
     let mut out_flags = r.flags;
     for c in &r.control {
         let (kind, data): (i32, Vec<u8>) = match c {
@@ -113,7 +123,7 @@ fn receive_message(t: &Thread, fd: i32, at: u64, flags: i32) -> Result<usize> {
                 (SCM_CREDENTIALS, [pid.to_le_bytes(), uid.to_le_bytes(), gid.to_le_bytes()].concat())
             }
         };
-        let len = 16 + data.len();
+        let len = word + 8 + data.len();
         if control.len() + len > h.control_len as usize {
             out_flags |= MSG_CTRUNC;
             if let Control::Rights(fds) = c {
@@ -123,18 +133,18 @@ fn receive_message(t: &Thread, fd: i32, at: u64, flags: i32) -> Result<usize> {
             }
             continue;
         }
-        control.extend((len as u64).to_le_bytes());
+        control.extend(&(len as u64).to_le_bytes()[..word]);
         control.extend(SOL_SOCKET.to_le_bytes());
         control.extend(kind.to_le_bytes());
         control.extend(data);
-        control.resize(control.len().next_multiple_of(8), 0);
+        control.resize(control.len().next_multiple_of(word), 0);
     }
     control.truncate(h.control_len as usize);
     if h.control != 0 {
         user::write_bytes(h.control, &control)?;
     }
-    user::write(at + 40, control.len() as u64)?;
-    user::write(at + 48, out_flags)?;
+    t.write_address(at + 5 * word as u64, control.len() as u64)?;
+    user::write(at + 6 * word as u64, out_flags)?;
     Ok(r.len)
 }
 
@@ -176,10 +186,18 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             208 => {
                 let len =
                     i32::try_from(a[4]).ok().filter(|l| (0..=65536).contains(l)).ok_or(Errno::EINVAL)?;
+                // Time limits are two `long`.
+                if !t.abi().is_wide() && i1 == SOL_SOCKET && matches!(i2, SO_RCVTIMEO | SO_SNDTIMEO) {
+                    let v: Vec<u8> = t.longs::<2>(a[3])?.iter().flat_map(|n| n.to_le_bytes()).collect();
+                    return ok(os.setsockopt(fd, i1, i2, &v));
+                }
                 ok(os.setsockopt(fd, i1, i2, &user::read_bytes(a[3], len as usize)?))
             }
             209 => {
-                let v = os.getsockopt(fd, i1, i2)?;
+                let mut v = os.getsockopt(fd, i1, i2)?;
+                if !t.abi().is_wide() && i1 == SOL_SOCKET && matches!(i2, SO_RCVTIMEO | SO_SNDTIMEO) {
+                    v = v.chunks(8).flat_map(|n| n.iter().take(4).copied()).collect();
+                }
                 let room: i32 = user::read(a[4])?;
                 let n = v.len().min(usize::try_from(room).map_err(|_| Errno::EINVAL)?);
                 user::write_bytes(a[3], &v[..n])?;
@@ -192,7 +210,8 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 // Several messages, each followed by the length that was moved.
                 let mut done = 0u64;
                 while done < a[2].min(1024) {
-                    let at = a[1] + 64 * done;
+                    let word = t.abi().word();
+                    let at = a[1] + 8 * word * done;
                     let flags = if done > 0 { i3 | MSG_DONTWAIT } else { i3 };
                     let r = if number == 269 {
                         send_message(t, fd, at, flags)
@@ -200,7 +219,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                         receive_message(t, fd, at, flags)
                     };
                     match r {
-                        Ok(n) => user::write(at + 56, n as u32)?,
+                        Ok(n) => user::write(at + 7 * word, n as u32)?,
                         Err(e) if done == 0 => return Err(e),
                         Err(_) => break,
                     }

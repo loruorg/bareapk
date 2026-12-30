@@ -81,6 +81,10 @@ impl Host {
     /// Takes a free range, or fails when somebody has a part of it.
     pub fn claim(&mut self, at: usize, len: usize) -> Result<()> {
         let (from, to) = (self.down(at), self.up(at + len));
+        if super::window::contains(from) {
+            super::window::claim(from, to - from);
+            return Ok(());
+        }
         let got =
             self.raw(from, to - from, 0, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE, None)?;
         if got == from {
@@ -192,6 +196,13 @@ impl Host {
     /// Gives back the host pages in which no guest page is left. `table` no longer has the range.
     pub fn unmap(&mut self, table: &Table, at: usize, len: usize) -> Result<()> {
         let free = |from: usize, to: usize| {
+            if super::window::contains(from) {
+                // The window stays reserved.
+                let quiet = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED | libc::MAP_NORESERVE;
+                self.raw(from, to - from, 0, quiet, None)?;
+                super::window::give(from, to - from);
+                return Ok(());
+            }
             // SAFETY: no guest area lies in these host pages any more.
             match unsafe { libc::munmap(from as *mut _, to - from) } {
                 0 => Ok(()),
@@ -251,9 +262,9 @@ impl Host {
     }
 }
 
-/// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes on both sides.
+/// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes behind them.
 pub fn reserve(size: usize, guard: usize) -> Result<usize> {
-    let all = 2 * size + 2 * guard;
+    let all = 2 * size + guard;
     let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
     // SAFETY: a new mapping without permissions changes nothing that exists.
     let p = unsafe { libc::mmap(std::ptr::null_mut(), all, libc::PROT_NONE, flags, -1, 0) };
@@ -261,8 +272,8 @@ pub fn reserve(size: usize, guard: usize) -> Result<usize> {
         return Err(Errno::last());
     }
     let start = p as usize;
-    let base = (start + guard).next_multiple_of(size);
-    let (from, to) = (base - guard, base + size + guard);
+    let base = start.next_multiple_of(size);
+    let (from, to) = (base, base + size + guard);
     // SAFETY: both ranges lie in the mapping from above, and nobody knows it yet.
     unsafe {
         if from > start {
