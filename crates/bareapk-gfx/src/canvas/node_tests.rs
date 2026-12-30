@@ -52,12 +52,12 @@ fn without_overlaps_each_call_gets_the_alpha() {
         rec.push(Op::Color(BLUE, BlendMode::SrcOver));
     });
     let root = node([0, 0, 100, 100], |rec| rec.push(Op::Node(child.clone())));
-    for (overlapping, expected) in [(false, 0xff80_40bf), (true, 0xff80_80ff)] {
+    for (overlapping, expected) in [(false, 0xff80_40bf_u32), (true, 0xff80_80ff)] {
         child.update(|p| (p.alpha, p.overlapping) = (0.5, overlapping));
         let (b, _) = frame(&root);
-        let (got, want) = (at(&b, 20, 20), expected as u32);
-        let near = got.to_be_bytes().iter().zip(want.to_be_bytes()).all(|(a, b)| a.abs_diff(b) <= 1);
-        assert!(near, "{overlapping}: {got:x} {want:x}");
+        let got = at(&b, 20, 20);
+        let near = got.to_be_bytes().iter().zip(expected.to_be_bytes()).all(|(a, b)| a.abs_diff(b) <= 1);
+        assert!(near, "{overlapping}: {got:x} {expected:x}");
     }
 }
 
