@@ -325,7 +325,7 @@ impl Class {
     /// The table that says which lines of other files a class has, as compilers of other languages write it.
     pub(crate) fn source_table(&self) -> Option<String> {
         match system_value(self, b"Ldalvik/annotation/SourceDebugExtension;", "value")? {
-            DexValue::String(i) => Some(dex(self)?.string(i).ok()?.to_string()),
+            DexValue::String(i) => self.dex()?.string(i).ok().map(|s| s.to_string()),
             _ => None,
         }
     }
@@ -338,7 +338,7 @@ impl Field {
 }
 
 impl Method {
-    pub(crate) fn generic_signature(&self) -> String {
+    pub(crate) fn generic_signature(&'static self) -> String {
         signature_text(self.class(), method_set(self))
     }
 }

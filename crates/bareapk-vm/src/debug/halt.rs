@@ -112,7 +112,7 @@ impl Env {
     /// Lets all threads go on that were stopped once.
     pub(super) fn release_all(&self) {
         let debug = &self.vm().debug;
-        let _ = debug.all.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1));
+        let _ = debug.all.try_update(SeqCst, SeqCst, |n| n.checked_sub(1));
         self.vm().threads.all().iter().filter(|t| !debug.is_own(t.id)).for_each(|t| release(t));
         debug.wake();
     }
@@ -137,5 +137,5 @@ impl Env {
 
 pub(super) fn release(thread: &Shared) {
     // A thread that nobody holds stays free.
-    let _ = thread.held.count.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1));
+    let _ = thread.held.count.try_update(SeqCst, SeqCst, |n| n.checked_sub(1));
 }

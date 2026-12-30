@@ -10,6 +10,7 @@ use crate::class::at;
 use crate::class::{Class, Kind, Method, dotted, flag, mflag, mutf8_str, source_name};
 use crate::object::Ref;
 use crate::registry::{Ahead, NativeCode};
+use crate::thread::POLL_DEBUG;
 use crate::{Env, Thrown};
 
 /// Finds the code of native methods that no crate has registered, for example in the libraries of an app.
