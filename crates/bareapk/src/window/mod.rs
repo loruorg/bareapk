@@ -72,8 +72,8 @@ impl EngineHost for Host {
         self.next.present(frame);
     }
 
-    fn rest(&self) {
-        self.next.rest();
+    fn rest(&self) -> bool {
+        self.next.rest()
     }
 }
 

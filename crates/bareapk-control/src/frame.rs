@@ -153,11 +153,17 @@ impl FrameBuffer {
     /// Counts a new picture, and writes it when somebody has looked at the last ones. Only one thread of one process may call
     /// this at a time.
     pub fn show(&self, frame: FrameView<'_>) -> io::Result<()> {
-        if self.is_watched() {
-            return self.write(frame).map(drop);
+        if self.pass() { Ok(()) } else { self.write(frame).map(drop) }
+    }
+
+    /// Counts a new picture when nobody looks. False when somebody does and has to get it. As for [`show`](Self::show),
+    /// there is one caller at a time.
+    pub fn pass(&self) -> bool {
+        let passes = !self.is_watched();
+        if passes {
+            self.long(AT_SHOWN).fetch_add(1, Ordering::SeqCst);
         }
-        self.long(AT_SHOWN).fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        passes
     }
 
     /// Whether somebody has looked a short time ago.
@@ -170,10 +176,11 @@ impl FrameBuffer {
         seen.1.is_some_and(|last| last.elapsed() < WATCHED)
     }
 
-    /// Gives the memory of the pixels back when nobody looks. Only the writer may call this, and not during a write.
-    pub fn rest(&self) {
+    /// Gives the memory of the pixels back. False when somebody looks, and then nothing happens. Only the writer may call
+    /// this, and not during a write.
+    pub fn rest(&self) -> bool {
         if self.is_watched() {
-            return;
+            return false;
         }
         // Readers that copy one of the pictures now see that they are too late.
         self.long(AT_WRITING).fetch_add(2, Ordering::SeqCst);
@@ -182,6 +189,7 @@ impl FrameBuffer {
         self.long(AT_NUMBER + 8).store(0, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         clear_pages(&self.file, HEADER, 2 * self.capacity);
+        true
     }
 
     /// Writes a new picture. Only one thread of one process may call this at a time.
@@ -309,10 +317,10 @@ mod tests {
         assert!(reader.look());
         let frame = reader.read().unwrap();
         assert_eq!((frame.sequence, frame.pixels[0]), (3, 3));
-        writer.rest();
-        assert!(reader.read().is_some(), "somebody looks");
+        assert!(!writer.rest() && !writer.pass(), "somebody looks");
+        assert_eq!(reader.read().map(|f| f.sequence), Some(3));
         std::thread::sleep(WATCHED * 2);
-        writer.rest();
+        assert!(writer.rest());
         assert!(reader.read().is_none());
         assert!(!reader.look());
         show(4);

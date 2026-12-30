@@ -56,10 +56,12 @@ impl<W: Write + Send> EngineHost for ToController<W> {
         }
     }
 
-    fn rest(&self) {
-        if let Some(frames) = &self.frames {
-            frames.rest();
-        }
+    fn pass(&self) -> bool {
+        self.frames.as_ref().is_none_or(FrameBuffer::pass)
+    }
+
+    fn rest(&self) -> bool {
+        self.frames.as_ref().is_none_or(FrameBuffer::rest)
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::ops::Deref;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::{RwLock, RwLockReadGuard};
 
@@ -15,13 +16,18 @@ pub(crate) struct Sheet {
 
 pub(crate) enum Pixels {
     Plain(Vec<u8>),
-    Packed(Box<[u8]>),
+    Packed(Packed),
+}
+
+pub(crate) struct Packed {
+    bytes: Box<[u8]>,
+    looked: AtomicBool,
 }
 
 /// Pixels to look at. Premultiplied RGBA, rows from the top without gaps.
 pub(crate) enum Look<'a> {
     Shared(RwLockReadGuard<'a, Pixels>),
-    /// The picture stays packed, because a look does not mean that it changes soon.
+    /// The picture stays packed, because one look does not mean that more come.
     Copy(Vec<u8>),
 }
 
@@ -73,7 +79,15 @@ impl Sheet {
         let guard = self.pixels.read();
         match &*guard {
             Pixels::Plain(_) => Look::Shared(guard),
-            Pixels::Packed(packed) => Look::Copy(self.unpacked(packed)),
+            Pixels::Packed(packed) if !packed.looked.swap(true, Ordering::Relaxed) => {
+                Look::Copy(self.unpacked(&packed.bytes))
+            }
+            Pixels::Packed(_) => {
+                drop(guard);
+                self.draw(|_| {});
+                // It can be packed again meanwhile, and then this is the first look.
+                self.look()
+            }
         }
     }
 
@@ -81,7 +95,18 @@ impl Sheet {
     pub fn draw(&self, f: impl FnOnce(&mut [u8])) {
         let mut guard = self.pixels.write();
         if let Pixels::Packed(packed) = &*guard {
-            *guard = Pixels::Plain(self.unpacked(packed));
+            *guard = Pixels::Plain(self.unpacked(&packed.bytes));
+        }
+        if let Pixels::Plain(pixels) = &mut *guard {
+            f(pixels);
+        }
+    }
+
+    /// Lets `f` write all of the pixels anew.
+    pub fn fill(&self, f: impl FnOnce(&mut [u8])) {
+        let mut guard = self.pixels.write();
+        if let Pixels::Packed(_) = &*guard {
+            *guard = Pixels::Plain(vec![0; Self::bytes(self.width, self.height)]);
         }
         if let Pixels::Plain(pixels) = &mut *guard {
             f(pixels);
@@ -95,7 +120,7 @@ impl Sheet {
         if let Pixels::Plain(pixels) = &*guard {
             let mut out = Vec::new();
             if bareapk_mem::pack(pixels, &mut out, pixels.len() / 2) {
-                *guard = Pixels::Packed(out.into());
+                *guard = Pixels::Packed(Packed { bytes: out.into(), looked: AtomicBool::new(false) });
             }
         }
     }
@@ -116,9 +141,12 @@ mod tests {
         sheet.draw(|p| p[4000..9000].fill(200));
         let before = sheet.look().to_vec();
         sheet.pack();
-        assert!(matches!(&*sheet.pixels.read(), Pixels::Packed(p) if p.len() < 1000));
+        assert!(matches!(&*sheet.pixels.read(), Pixels::Packed(p) if p.bytes.len() < 1000));
         assert!(sheet.look()[..] == before[..]);
-        assert!(matches!(&*sheet.pixels.read(), Pixels::Packed(_)), "a look changes nothing");
+        assert!(matches!(&*sheet.pixels.read(), Pixels::Packed(_)), "one look changes nothing");
+        assert!(sheet.look()[..] == before[..]);
+        assert!(matches!(&*sheet.pixels.read(), Pixels::Plain(_)), "who looks again comes more often");
+        sheet.pack();
         sheet.draw(|p| p[0] = 1);
         let after = sheet.look();
         assert_eq!((after[0], &after[1..]), (1, &before[1..]));

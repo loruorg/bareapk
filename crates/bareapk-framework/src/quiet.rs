@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bareapk_gfx::geom::IRect;
 use bareapk_mem::Rest;
 use bareapk_vm::Vm;
 
@@ -19,48 +20,51 @@ const SMALL: i64 = 32;
 /// Less garbage than this is not worth a collection.
 const GARBAGE: usize = 1 << 20;
 
-struct Quiet {
+pub(crate) struct Quiet {
     /// A collection, then the rest.
     collect: Rest,
     rest: Rest,
 }
 
-fn of(vm: &Arc<Vm>) -> Arc<Quiet> {
+/// Starts to look after a session, also when its app never shows a picture.
+pub(crate) fn watch(vm: &Arc<Vm>) {
     let own = Arc::downgrade(vm);
-    vm.extension_or(move || {
-        let vm = own.clone();
-        let rest = Rest::after(DAEMONS, move || {
-            if let Some(vm) = vm.upgrade() {
-                give_up(&vm);
-            }
-        });
-        let later = rest.clone();
-        let collect = Rest::after(DELAY, move || {
-            if let Some(vm) = own.upgrade() {
-                collect(&vm);
-            }
-            later.used();
-        });
-        Quiet { collect, rest }
-    })
+    let of = own.clone();
+    let rest = Rest::after(DAEMONS, move || {
+        if let Some(vm) = of.upgrade() {
+            give_up(&vm);
+        }
+    });
+    let later = rest.clone();
+    let collect = Rest::after(DELAY, move || {
+        if let Some(vm) = own.upgrade() {
+            collect(&vm);
+        }
+        later.used();
+    });
+    screen::of(vm).quiet.get_or_init(|| Quiet { collect, rest }).collect.used();
 }
 
-/// Notes that the session works.
-pub(crate) fn busy(vm: &Arc<Vm>) {
-    of(vm).collect.used();
-}
+impl Quiet {
+    /// Notes a picture of `width * height` pixels that differs from the one before in one part.
+    pub fn frame(&self, part: IRect, (width, height): (u32, u32)) {
+        let pixels = i64::from(part.width().max(0)) * i64::from(part.height().max(0));
+        if pixels * SMALL >= i64::from(width) * i64::from(height) { self.collect.used() } else { self.look() }
+    }
 
-/// Notes a frame that has changed `part` of `all` pixels.
-pub(crate) fn frame(vm: &Arc<Vm>, part: i64, all: i64) {
-    let quiet = of(vm);
-    if part * SMALL >= all { quiet.collect.used() } else { quiet.rest.used_a_little(DELAY) }
+    /// Notes that somebody has looked at the screen, which needs memory but is no work of the app.
+    pub fn look(&self) {
+        self.rest.used_a_little(DELAY);
+    }
 }
 
 /// Small apps never fill enough of the heap for a collection, so their dead objects would stay for ever.
 fn collect(vm: &Arc<Vm>) {
     if media::is_playing(vm) {
         // Apps forget to keep their players, and a phone in use collects so rarely that they play to the end.
-        busy(vm);
+        if let Some(quiet) = screen::of(vm).quiet.get() {
+            quiet.collect.used();
+        }
         return;
     }
     if vm.allocated_since_collection() < GARBAGE {
@@ -85,7 +89,12 @@ pub(crate) fn tidy_thread() {
 
 fn give_up(vm: &Vm) {
     // The host first, because it must not get a picture meanwhile.
-    screen::of(vm).rest(session::of(vm).as_deref());
+    let screen = screen::of(vm);
+    if !screen.rest(session::of(vm).as_deref())
+        && let Some(quiet) = screen.quiet.get()
+    {
+        quiet.look();
+    }
     natives::database::release_memory(vm);
     bareapk_gfx::clear_caches();
     bareapk_gfx::bitmap::rest_bitmaps();

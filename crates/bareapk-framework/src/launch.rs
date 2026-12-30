@@ -205,8 +205,7 @@ fn main_thread(
     }
     session.attach(env.vm());
     crate::linker::connect(env.vm(), session);
-    // An app without a picture rests, too.
-    crate::quiet::busy(env.vm());
+    crate::quiet::watch(env.vm());
     let _ = tell.send(Ok(env.vm().clone()));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));

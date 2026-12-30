@@ -200,17 +200,34 @@ impl Target {
 
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Picture) {
+        let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
         if let Some(taker) = self.taker() {
-            self.layer.state.lock().frames += 1;
+            self.count(all, (picture.width, picture.height));
             return taker(Frame::Pixels(Arc::new(picture)));
         }
-        let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
         self.present_part(sheet::finished(picture), all);
+    }
+
+    /// Shows a picture that `fill` writes, in the memory of the last one where that is possible.
+    pub fn present_filled(&self, width: u32, height: u32, fill: impl FnOnce(&mut [u8])) {
+        let last = self.layer.picture().filter(|p| (p.width, p.height) == (width, height));
+        // The layer has one of the two. A renderer that keeps its sheet draws only changes into it.
+        let own = last.filter(|p| Arc::strong_count(p) <= 2);
+        let sheet = own.unwrap_or_else(|| Arc::new(Sheet::new(width, height)));
+        sheet.fill(fill);
+        self.present_part(sheet, IRect::new(0, 0, width as i32, height as i32));
+    }
+
+    fn count(&self, part: IRect, size: (u32, u32)) {
+        self.layer.state.lock().frames += 1;
+        if let Some(quiet) = self.screen.quiet.get() {
+            quiet.frame(part, size);
+        }
     }
 
     /// Shows a picture that differs from the one before only in one part.
     pub fn present_part(&self, picture: Arc<Sheet>, part: IRect) {
-        self.layer.state.lock().frames += 1;
+        self.count(part, (picture.width, picture.height));
         if let Some(taker) = self.taker() {
             // It can keep several pictures, and the next frame is drawn into the same sheet.
             return taker(Frame::Pixels(Arc::new(picture.copy())));
