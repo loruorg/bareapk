@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::cdp::read;
 use super::frames::Packed;
+use super::input::Inputs;
 use super::page::{Core, Own, Place, can_navigate};
 use super::requests::error_of;
 use crate::page::*;
@@ -196,6 +197,7 @@ impl Core {
         let had = {
             let mut state = self.state.lock();
             (state.agent, state.main, state.held) = (None, None, None);
+            state.inputs = Inputs::default();
             state.place.take().is_some()
         };
         if had {
@@ -211,7 +213,11 @@ impl Core {
             "Page.screencastFrame" => self.frame(params),
             "Fetch.requestPaused" => self.paused(params),
             "Runtime.bindingCalled" => self.told(params),
-            "Debugger.paused" => self.stopped(params),
+            "Debugger.paused" => {
+                self.set_stopped(true);
+                self.stopped(params);
+            }
+            "Debugger.resumed" => self.set_stopped(false),
             // It comes for each script, and nobody needs it.
             "Debugger.scriptParsed" => {}
             _ => {
@@ -259,6 +265,9 @@ impl Core {
                 let mut state = self.state.lock();
                 (state.agent, state.main) = (None, None);
                 state.channels.answers.clear();
+                drop(state);
+                // A script that stood still is gone with its page.
+                self.set_stopped(false);
             }
             "Runtime.executionContextDestroyed" => {
                 let id = value["executionContextId"].as_i64();

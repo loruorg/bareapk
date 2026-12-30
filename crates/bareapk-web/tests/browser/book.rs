@@ -136,6 +136,13 @@ impl Client for Book {
 
     fn call(&self, call: ObjectCall, reply: Reply<Result<ScriptValue, String>>) {
         self.write(format!("call {} {} {:?} {}", call.object, call.method, call.arguments, call.origin));
+        if call.method == "slow" {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(40));
+                reply(Ok(ScriptValue::Undefined));
+            });
+            return;
+        }
         reply(match call.method.as_str() {
             "fail" => Err("no good".into()),
             "child" => Ok(ScriptValue::Object { id: 9, methods: vec!["name".into()] }),

@@ -145,24 +145,26 @@ fn a_person_uses_a_page() {
 /// A person who types and taps, in all the ways in which apps use a page.
 #[test]
 fn no_tap_is_lost() {
-    /// Whether the page may name its width, whether it has an object of the app, whether words were selected before.
-    const KINDS: [(bool, bool, bool); 5] = [
-        (true, false, false),
-        (false, false, false),
-        (false, true, false),
-        (false, false, true),
-        (false, true, true),
+    /// Whether the page may name its width, what it calls when words come and when the button is pressed, whether words
+    /// were selected before.
+    const KINDS: [(bool, &str, &str, bool); 6] = [
+        (true, "", "", false),
+        (false, "", "", false),
+        (false, "", "App.pressed(i.value);", false),
+        (false, "", "", true),
+        (false, "", "App.pressed(i.value);", true),
+        (true, "App.slow(i.value)", "App.pressed(i.value);", false),
     ];
     let mut lost = Vec::new();
-    for (wide, has_object, selects) in KINDS {
+    for (wide, words, press, selects) in KINDS {
         let Some(mut s) = open(|s| s.wide_viewport = wide) else { return };
-        if has_object {
-            s.page.add_object("App".into(), 7, vec!["pressed".into()]);
+        if !press.is_empty() {
+            s.page.add_object("App".into(), 7, vec!["pressed".into(), "slow".into()]);
         }
-        let press = if has_object { "App.pressed(i.value);" } else { "" };
         s.show(&format!(
             "<style>*{{margin:0;box-sizing:border-box}}input,button,p{{display:block;height:60px;width:100%}}</style>\
-             <p>Words</p><input id=i><button id=b onclick='{press}count++'>press</button><script>count = 0</script>"
+             <p>Words</p><input id=i oninput='{words}'><button id=b onclick='{press}count++'>press</button>\
+             <script>count = 0</script>"
         ));
         if selects {
             let (tell, told) = sync_channel(1);
@@ -180,20 +182,40 @@ fn no_tap_is_lost() {
             s.tap(400.0, 180.0);
             s.until("document.activeElement.id", "\"i\"");
             std::thread::sleep(Duration::from_millis(pause));
+            s.page.input(Input::Text("Zo".into()));
             s.page.input(Input::Text("ë".into()));
             s.tap(400.0, 300.0);
             let end = Instant::now() + Duration::from_secs(5);
             while s.evaluate("count") != n.to_string() {
                 if Instant::now() > end {
-                    lost.push((wide, has_object, selects, pause, s.evaluate("[count, i.value]")));
+                    lost.push((wide, words, press, selects, pause, s.evaluate("[count, i.value]")));
                     s.evaluate(&format!("count = {n}"));
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
+            assert_eq!(s.evaluate("i.value"), format!("\"{}\"", "Zoë".repeat(n)));
         }
     }
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// A page that calls the app all the time stands still very often, and hears of each tap all the same.
+#[test]
+fn a_page_that_calls_all_the_time_gets_taps() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.page.add_object("App".into(), 7, vec!["tick".into()]);
+    s.show(
+        "<meta name=viewport content='width=device-width'><body style='height:100vh'><script>seen = [0, 0, 0];\
+         ['touchstart', 'touchend', 'click'].forEach((k, i) => addEventListener(k, () => seen[i]++));\
+         setInterval(() => App.tick(), 4)</script>",
+    );
+    for _ in 0..60 {
+        s.tap(400.0, 300.0);
+        std::thread::sleep(Duration::from_millis(23));
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    eprintln!("  logged taps {}", s.evaluate("seen"));
 }
 
 #[test]

@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::cdp::Outcome;
+use super::input::Inputs;
 use super::setup::css_size;
 use super::{Host, Link, Target};
 use crate::page::*;
@@ -124,6 +125,7 @@ pub(super) struct State {
     pub called: Option<(String, Option<ObjectCall>)>,
     /// Calls whose scripts wait.
     pub calls: HashMap<String, Waiting>,
+    pub inputs: Inputs,
     /// Events wait until the scripts for a new document have run.
     pub is_greeting: bool,
     /// The document has finished before they had.
