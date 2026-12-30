@@ -300,6 +300,8 @@ impl Screen {
     /// The present picture, or None before the app has drawn.
     pub fn picture(&self, session: &Session) -> Option<Picture> {
         let (width, height) = size(session);
+        // Nobody changes several layers meanwhile.
+        let _still = self.buffer.lock();
         let pieces: Vec<_> = self.parts(session).iter().map(Part::piece).collect();
         if pieces.is_empty() {
             return None;

@@ -35,6 +35,7 @@ mod pipe;
 mod poll;
 mod proc;
 mod props;
+mod remote;
 mod shm;
 mod stream;
 mod sysinfo;
@@ -61,6 +62,7 @@ pub use net::{
 };
 pub use net::{OpenPort, OpenPorts, PortSink, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
+pub use remote::Remote;
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
 pub use usage::{Usage, usage};
 pub use wait::{Task, deadline_after};

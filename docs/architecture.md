@@ -67,7 +67,7 @@ releases never contain platform files.
 
 ```
 image/
-  image.json            format version, API level, release, ABI list, source packages
+  image.json            format version, number of the file rules, API level, release, ABI list, source packages, parts
   files.json            size and SHA-256 of each file
   framework/*.dex       every DEX file of the boot class path, uncompressed
   framework/boot.json   those files in boot order, each with the path of its JAR on a device
@@ -87,6 +87,9 @@ image/
 ```
 
 The folder appears under its name only when it is complete. `image.json` has `version` 1. A program refuses a larger number.
+`rules` is the number of the rules that choose the files, `RULES` in `bareapk-image`. It grows when the runtime needs files that
+older folders do not have. A start with a smaller number, or without a file or folder that `parts` names, ends with
+`setup_needed` and the command that makes the folder again. The check is one listing of the folder.
 
 ## Object model and heap
 
@@ -126,8 +129,8 @@ tables of an app are unpacked once into the profile and mapped from there. The p
 session empties its caches, packs its pictures and takes the pages of files out of its memory
 (`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. An app with a cursor that blinks rests
 again after 4, 16 and at last every 32 seconds. While the app plays sound there is no collection, because apps forget to keep
-their players. An app that never stops takes the pages of files out of its memory after 5, 20 and then
-every 64 seconds.
+their players. An app that never stops takes the pages of files out of its memory after 3, 5, 8, 16, 32
+and then every 64 seconds.
 
 At the end of a rest the runtime sleeps on Linux (`Vm::sleep`). All threads stand still outside of managed code, as for a
 collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed, and the parts are closed
@@ -305,8 +308,8 @@ touches and keys.
 ## Screens of the system
 
 What belongs to the system of a phone and not to an app is an activity of the package `android` in `system/`: the file
-picker, the list of apps for an intent, permissions, settings, printing to a PDF file, updates that the app brings
-itself, and the home screen. The home screen is the host for widgets (`services/widgets.rs`) and tiles
+picker, the list of apps for an intent, permissions, settings, contacts, the calendar, printing to a PDF file, updates
+that the app brings itself, and the home screen. The home screen is the host for widgets (`services/widgets.rs`) and tiles
 (`services/tiles.rs`), and it switches accessibility services on (`services/accessibility.rs`). `services/bound.rs`
 holds services of the app that the system itself binds.
 

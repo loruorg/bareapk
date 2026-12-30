@@ -1,19 +1,28 @@
 //! The platform folder of a session.
 
+use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use bareapk_control::{Failure, FailureKind};
 use serde::Deserialize;
 
 /// Newest format of the folder that this code reads.
-const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 1;
+/// Number of the file rules that this code needs. A folder with a smaller one has not all files.
+pub const RULES: u32 = 1;
 
 #[derive(Deserialize)]
 struct Info {
     version: u32,
+    #[serde(default)]
+    rules: u32,
     api: u32,
     #[serde(default)]
     abis: Vec<String>,
+    /// The files and folders beside `image.json`.
+    #[serde(default)]
+    parts: Vec<String>,
 }
 
 /// A library that apps name in `uses-library`.
@@ -41,18 +50,38 @@ impl Image {
     pub fn open(folder: &Path) -> Result<Self, Failure> {
         let fail = |text: String| {
             let text = format!("the platform folder {} cannot be used: {text}", folder.display());
-            Failure::new(FailureKind::InvalidRequest, text)
+            Failure::new(FailureKind::SetupNeeded, text)
         };
-        let read = |name: &str| std::fs::read(folder.join(name)).map_err(|e| fail(format!("{name}: {e}")));
-        let info: Info =
-            serde_json::from_slice(&read("image.json")?).map_err(|e| fail(format!("image.json: {e}")))?;
+        let damaged = |name: &str, error: String| {
+            fail(format!("{name}: {error}. Run `bareapk setup` to make the platform files"))
+        };
+        let read = |name: &str| std::fs::read(folder.join(name));
+        let info = read("image.json").map_err(|e| damaged("image.json", e.to_string()))?;
+        let info: Info = serde_json::from_slice(&info).map_err(|e| damaged("image.json", e.to_string()))?;
         if info.version > FORMAT {
-            return Err(fail(format!("it has format {}, and this program reads {FORMAT}", info.version)));
+            let version = info.version;
+            return Err(fail(format!(
+                "it has format {version}, and this program reads {FORMAT}. Install a newer BareAPK"
+            )));
         }
-        let libraries = match folder.join("framework/libraries.json") {
-            path if path.exists() => serde_json::from_slice(&read("framework/libraries.json")?)
-                .map_err(|e| fail(format!("libraries.json: {e}")))?,
-            _ => Vec::new(),
+        let again = format!("Run `bareapk setup --api {}` to make it again", info.api);
+        if info.rules < RULES {
+            return Err(fail(format!("it is from an older BareAPK and has not all files. {again}")));
+        }
+        // One listing costs less than a look at each part.
+        let there = std::fs::read_dir(folder).map_err(|e| fail(e.to_string()))?;
+        let there: Vec<OsString> = there.filter_map(|entry| Some(entry.ok()?.file_name())).collect();
+        let is_gone = |part: &&String| !there.iter().any(|name| name == part.as_str());
+        let gone: Vec<&str> = info.parts.iter().filter(is_gone).map(String::as_str).collect();
+        if !gone.is_empty() {
+            return Err(fail(format!("it is incomplete, without {}. {again}", gone.join(", "))));
+        }
+        let libraries = match read("framework/libraries.json") {
+            Ok(list) => {
+                serde_json::from_slice(&list).map_err(|e| damaged("libraries.json", e.to_string()))?
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(damaged("libraries.json", error.to_string())),
         };
         let offered = bareapk_native::engine::offered().into_iter().map(|abi| abi.name().to_owned());
         let abis = offered.filter(|name| info.abis.contains(name)).collect();
@@ -61,5 +90,35 @@ impl Image {
 
     pub fn path(&self, name: &str) -> PathBuf {
         self.folder.join(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_is_not_complete_names_the_fix() {
+        let folder = std::env::temp_dir().join(format!("bareapk-image-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("etc")).unwrap();
+        let open = |json: &str| {
+            std::fs::write(folder.join("image.json"), json).unwrap();
+            let failure = Image::open(&folder).err();
+            failure.map(|f| (f.kind, f.message.rsplit_once("used: ").unwrap_or_default().1.to_owned()))
+        };
+        let setup = |text: &str| Some((FailureKind::SetupNeeded, text.to_owned()));
+        let old = "it is from an older BareAPK and has not all files. Run `bareapk setup --api 34` to make it again";
+        assert_eq!(open(r#"{"version":1,"api":34}"#), setup(old));
+        let part = "it is incomplete, without fonts. Run `bareapk setup --api 30` to make it again";
+        assert_eq!(open(r#"{"version":1,"rules":1,"api":30,"parts":["etc","fonts"]}"#), setup(part));
+        let new = "it has format 9, and this program reads 1. Install a newer BareAPK";
+        assert_eq!(open(r#"{"version":9,"api":34}"#), setup(new));
+        assert_eq!(open(r#"{"version":1,"rules":1,"api":34,"parts":["etc"]}"#), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let none = Image::open(&folder).err().unwrap();
+        assert!(
+            none.kind == FailureKind::SetupNeeded && none.message.contains("Run `bareapk setup`"),
+            "{none}"
+        );
     }
 }

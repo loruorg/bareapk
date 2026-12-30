@@ -98,6 +98,11 @@ impl Changes {
 }
 
 impl Waiting {
+    /// Whether something waits for the picture with this number.
+    pub fn needs(&self, number: u64) -> bool {
+        self.0.iter().any(|(n, _)| *n <= number)
+    }
+
     /// Those for the pictures up to `number`, as one. None when there are none.
     pub fn take(&mut self, number: u64) -> Option<Changes> {
         let due = self.0.extract_if(.., |(n, _)| *n <= number).map(|(_, changes)| changes);

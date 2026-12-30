@@ -13,6 +13,7 @@ pub(crate) mod shell;
 mod views;
 
 pub(crate) use editor::area as editor_area;
+pub(crate) use shell::{ask_provider, cursor_rows};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};

@@ -69,24 +69,11 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
         "telephony.registry" => {
             service.method("listenWithEventList", no).method("addOnSubscriptionsChangedListener", no)
         }
-        // No app is stopped here to save power.
-        "deviceidle" => service.method("isPowerSaveWhitelistApp", |_: &(), _: &Env| true),
         // This device cannot vibrate.
         "vibrator_manager" => service
             .method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0))
             .method("vibrate", no)
             .method("cancelVibrate", no),
-        // No other app shows widgets.
-        "appwidget" => service
-            .method("getAppWidgetIds", |_: &(), env: &Env| env.new_array::<i32>(0))
-            .method("getAppWidgetIdsForHost", |_: &(), env: &Env| env.new_array::<i32>(0))
-            .method("getInstalledProvidersForProfile", slice)
-            .method("notifyProviderInheritance", no)
-            .method("notifyAppWidgetViewDataChanged", no)
-            .method("updateAppWidgetIds", no)
-            .method("updateAppWidgetProvider", no)
-            .method("partiallyUpdateAppWidgetIds", no)
-            .method("isRequestPinAppWidgetSupported", never),
         "restrictions" => service
             .method("getApplicationRestrictions", |_: &(), env: &Env| {
                 env.new_object("android/os/Bundle", "()V", ())
@@ -135,7 +122,9 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             env.new_object_array(env.find_class("android/media/midi/MidiDeviceInfo")?, 0)
         }),
         "country_detector" => service.method("addCountryListener", no).method("removeCountryListener", no),
-        "statusbar" => service.method("requestTileServiceListeningState", no),
+        "statusbar" => service.method("requestTileServiceListeningState", |_: &(), env: &Env, name: Ref| {
+            super::tiles::tiles(env).listen_again(env, name)
+        }),
         // Numbers of sessions whose statistics nobody reads.
         "media_metrics" => service
             .method("getPlaybackSessionId", |_: &(), _: &Env| "playback")
@@ -171,6 +160,7 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getState", nothing)
             .method("setDiscoveryRequest", no)
             .method("setSelectedRoute", no)
+            .method("isPlaybackActive", never)
             .method("getSystemRoutes", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ())),
         _ => service,
     }

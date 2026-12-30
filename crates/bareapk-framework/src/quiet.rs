@@ -21,9 +21,8 @@ const FEW: u32 = 3;
 const LONGEST: u32 = 5;
 /// The daemons of Java have freed the native objects that a collection has found after this time.
 const DAEMONS: Duration = Duration::from_millis(300);
-/// The first sleep comes this long after the rest.
-const FIRST_NAP: Duration = Duration::from_secs(1);
-/// A runtime that wakes up sleeps again after this time, and after twice as long each further time, up to a minute.
+/// The runtime sleeps this long after the rest. When it wakes up it sleeps again after the same time, and after twice as long
+/// each further time, up to a minute.
 const NAP: Duration = Duration::from_millis(250);
 const LAST_NAP: u32 = 8;
 /// To pack and unpack the memory takes about 50 ms. A sleep of this length is worth it.
@@ -147,7 +146,7 @@ fn check(vm: &Arc<Vm>) {
         vm.forget_sleep();
         let busy = quiet.busy.fetch_add(1, Relaxed) + 1;
         // Windows can only take all pages of a process at once, and that is too slow for one that works.
-        if !cfg!(windows) && (busy == 5 || busy == 20 || busy % 64 == 63) {
+        if !cfg!(windows) && (matches!(busy, 3 | 5 | 8 | 16 | 32) || busy.is_multiple_of(64)) {
             release_files(vm);
         }
         return;
@@ -206,8 +205,7 @@ fn give_up(vm: &Arc<Vm>) {
         bareapk_mem::release_pages();
     }
     if let Some(quiet) = screen.quiet.get() {
-        // The daemons of Java have work after a collection. They would wake the runtime at once.
-        quiet.nap.used_a_little(FIRST_NAP);
+        quiet.nap.used();
     }
 }
 

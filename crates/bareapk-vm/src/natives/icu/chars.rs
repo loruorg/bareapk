@@ -79,7 +79,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("toUpperCase", two, |env: &Env, s: Ref, locale: String| change(env, s, &locale, Case::Upper));
 }
 
-fn is_ignorable(p: &Props, c: u32) -> bool {
+pub(crate) fn is_ignorable(p: &Props, c: u32) -> bool {
     matches!(c, 0..=8 | 0xe..=0x1b | 0x7f..=0x9f) || p.category(c) == cat::FORMAT
 }
 

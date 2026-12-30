@@ -1,0 +1,51 @@
+# Extension to the built-in Android Battery Saver.
+apk s1m.savertuner_13.apk
+sha256 98944fb8ea6b34abe6d5a00c7d8d8d8313b51684b737f463d1f14800fb83c381
+
+> start
+> wait_for text=Profiles
+> tap text=Moderate
+> wait_for text=Successfully applied profile
+> picture moderate
+> shell settings get global battery_saver_constants
+< enable_night_mode=true
+> scroll_to text=Enable vibrations
+> picture config
+> tap text=Enable night mode
+> wait_for_idle
+> shell settings get global battery_saver_constants
+< enable_night_mode=false
+> scroll_to text=Export
+> tap text=Export
+> wait_for text=Battery Saver Constants
+> tap text=Copy
+> get_clipboard
+< enable_night_mode=false
+> scroll_to text=Default
+> tap text=Default
+> wait_for_idle
+> shell settings get global battery_saver_constants
+~ enable_night_mode
+> tap text=High
+> wait_for text=Successfully applied profile
+
+> rotate landscape
+> wait_for text=Profiles
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Profiles
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Profiles
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Profiles
+> picture large
+
+> stop
+> start
+> wait_for text=Profiles
+> shell settings get global battery_saver_constants
+< enable_night_mode=true

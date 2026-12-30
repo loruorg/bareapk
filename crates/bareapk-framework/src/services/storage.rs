@@ -5,6 +5,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use crate::java;
+use crate::natives::os::proxy_files;
 
 /// Where the shared folder is mounted.
 const SHARED: &str = "/storage/emulated/0";
@@ -61,6 +62,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .service(())
         .method("getVolumeList", volumes)
         .method("mkdirs", make_folders)
+        .method("mountProxyFileDescriptorBridge", |_: &(), env: &Env| proxy_files::mount(env))
+        .method("openProxyFileDescriptor", |_: &(), env: &Env, mount: i32, file: i32, mode: i32| {
+            proxy_files::open(env, mount, file, mode)
+        })
         .method("fixupAppDir", |_: &(), _: &Env| {})
         .method("registerListener", |_: &(), _: &Env| {})
         .method("unregisterListener", |_: &(), _: &Env| {})
