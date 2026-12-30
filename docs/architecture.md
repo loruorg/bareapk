@@ -128,6 +128,8 @@ runtime does not fall asleep while a thread or the compiler works. Two rules mak
 - The system can write to a buffer at any time without a fault. So whoever gives the address of an array away calls
   `Env::lend`, and the pages of such arrays stay as they are.
 
+A session that is paused is packed after a second, too.
+
 Windows counts pages that a process may use, also when it never touches them, and has a limit for all processes together.
 So there the allocator asks for pages when it needs them, and large tables get theirs from the handler for memory faults
 (`bareapk_mem::commit_late`).

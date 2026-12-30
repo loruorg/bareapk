@@ -1,6 +1,7 @@
 //! Java threads are host threads. This file has their states, and how the collector stops them.
 
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering::*};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
@@ -320,7 +321,8 @@ pub struct Frozen {
 
 impl Vm {
     /// Stops all threads in managed code, for a session that is paused. A thread that waits or computes in native code goes on
-    /// until it comes back. While this lasts, attaching a thread and every call into the runtime wait.
+    /// until it comes back. While this lasts, attaching a thread and every call into the runtime wait. After a second, the memory
+    /// of the runtime is packed.
     pub fn freeze(self: &Arc<Self>) -> std::io::Result<Frozen> {
         let (end, over) = std::sync::mpsc::channel::<()>();
         let (tell, told) = std::sync::mpsc::channel();
@@ -330,8 +332,17 @@ impl Vm {
             let world = vm.threads.world.lock().unwrap_or_else(|e| e.into_inner());
             let stopped = vm.stop_world(None, world);
             let _ = tell.send(());
-            // The sender only ever goes away.
-            let _ = over.recv();
+            // A short pause is not worth the work, and the compiler can need a moment to end its own. The sender only ever goes
+            // away.
+            let mut tries = 5;
+            while over.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Timeout) {
+                tries -= 1;
+                if tries == 0 || vm.pack(&stopped).is_some() {
+                    let _ = over.recv();
+                    break;
+                }
+            }
+            vm.unpack();
             drop(stopped);
         })?;
         // The thread ends early only after a panic, and then nothing is frozen.

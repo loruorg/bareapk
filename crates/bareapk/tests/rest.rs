@@ -96,6 +96,19 @@ fn nobody_notices_a_rest() {
 }
 
 #[test]
+fn a_pause_packs_too() {
+    let Some(Session { app, _folder }) = start("views", "id=press") else { return };
+    app.pause().unwrap();
+    until("the paused runtime is packed", || app.memory().unwrap().asleep);
+    app.resume().unwrap();
+    app.find("id=press").unwrap().expect("the button is there").tap().unwrap();
+    until("the button does something", || {
+        app.logs(LogLevel::Info, 200).unwrap().iter().any(|line| line.message.starts_with("pressed"))
+    });
+    assert!(!app.memory().unwrap().asleep);
+}
+
+#[test]
 fn a_picture_comes_back() {
     let Some(Session { app, _folder }) = start("hello", "id=open") else { return };
     let before = app.screenshot().unwrap();

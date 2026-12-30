@@ -10,6 +10,7 @@ use std::time::Duration;
 use bareapk_mem::{Cold, Touch};
 use bareapk_os::fault::{self, Action, Context, Fault, Kind};
 
+use crate::thread::Stopped;
 use crate::{Env, Vm};
 
 type OnWake = Box<dyn FnOnce() + Send>;
@@ -97,28 +98,40 @@ impl Vm {
         }
         // Somebody else who stops the world has work to do.
         let world = self.threads.world.try_lock().ok()?;
-        let cold = self.sleep.cold.get_or_init(|| {
-            watch_faults();
-            Cold::new()
-        });
-        let cold = cold.as_ref()?;
         let stopped = self.stop_world_soon(world, LIMIT)?;
-        // Only threads that stand still now could give it new work.
-        if self.compiler.get().is_some_and(|compiler| compiler.is_at_work()) {
-            return None;
-        }
-        let parts = without(self.space().usable_parts(), &self.sleep.lent.pages(self));
-        // SAFETY: all threads are outside of managed code, and stay there. Pages with bytes that the kernel can know are left
-        // out. The handler above gets the faults of all others.
-        let packed = unsafe { cold.close(parts) }?;
+        let packed = self.pack(&stopped)?;
         *turn = Some(Box::new(on_wake));
         stopped.stay(|| self.sleep.asleep.store(true, SeqCst));
         Some(packed)
     }
 
+    /// Packs the changed pages while the world stands still. [`unpack`](Self::unpack) comes before it goes on.
+    pub(crate) fn pack(&self, _: &Stopped<'_>) -> Option<(usize, usize)> {
+        // Only threads that stand still now could give it new work.
+        if self.compiler.get().is_some_and(|compiler| compiler.is_at_work()) {
+            return None;
+        }
+        let cold = self.sleep.cold.get_or_init(|| {
+            watch_faults();
+            Cold::new()
+        });
+        let parts = without(self.space().usable_parts(), &self.sleep.lent.pages(self));
+        // SAFETY: all threads are outside of managed code, and stay there. Pages with bytes that the kernel can know are left
+        // out. The handler above gets the faults of all others.
+        unsafe { cold.as_ref()?.close(parts) }
+    }
+
+    /// Brings the pages back that [`pack`](Self::pack) has packed.
+    pub(crate) fn unpack(&self) {
+        if let Some(cold) = self.sleep.cold.get().and_then(Option::as_ref) {
+            cold.open();
+            cold.forget();
+        }
+    }
+
     /// Whether the memory of the runtime is packed.
-    pub fn is_asleep(&self) -> bool {
-        self.sleep.is_asleep()
+    pub fn is_packed(&self) -> bool {
+        self.sleep.cold.get().and_then(Option::as_ref).is_some_and(Cold::is_closed)
     }
 
     /// How often code in this process has touched the memory of a runtime that sleeps. It works, but it is a mistake: code
@@ -136,14 +149,8 @@ impl Vm {
         if !self.sleep.is_asleep() {
             return;
         }
-        let cold = self.sleep.cold.get().and_then(Option::as_ref);
-        if let Some(cold) = cold {
-            cold.open();
-        }
+        self.unpack();
         self.threads.go_on(|| self.sleep.asleep.store(false, SeqCst));
-        if let Some(cold) = cold {
-            cold.forget();
-        }
         let on_wake = turn.take();
         drop(turn);
         if let Some(on_wake) = on_wake {

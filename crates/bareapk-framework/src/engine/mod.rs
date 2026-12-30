@@ -234,7 +234,7 @@ fn memory(vm: &Vm) -> MemoryReport {
         heap_gaps: heap.gaps as u64,
         heap_free: heap.free as u64,
         rests: count(|q| &q.rests),
-        asleep: vm.is_asleep(),
+        asleep: vm.is_packed(),
         releases: count(|q| &q.releases),
         sites: bareapk_mem::sites().into_iter().map(site).collect(),
     }
@@ -250,6 +250,7 @@ impl Engine for Runtime {
             request,
             Request::Info
                 | Request::Stats
+                | Request::Memory
                 | Request::Logs { .. }
                 | Request::Screenshot { .. }
                 | Request::Shell { .. }
