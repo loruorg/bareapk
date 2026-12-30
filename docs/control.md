@@ -46,7 +46,7 @@ is a pixel of the screen.
 | `swipe` | `from`, `to`, `duration_ms` |
 | `pinch` | `center`, `start_distance`, `end_distance`, `duration_ms` |
 | `scroll` | `x`, `y`, `dx`, `dy` |
-| `press_key` | `key`: `back`, `home`, `enter`, a letter, a digit or a number of `KeyEvent` |
+| `press_key` | `key`: `back`, `home`, `power`, `enter`, a letter, a digit or a number of `KeyEvent` |
 | `type_text` | `text`, `selector` |
 | `open_url` | `url` |
 | `send_intent` | `kind`, `action`, `data`, `mime_type`, `component`, `categories`, `flags`, `extras` |
@@ -69,6 +69,8 @@ is a pixel of the screen.
 The key `home` leaves the app and opens a home screen. It shows the icon of the app, its notifications, widgets, tiles for the
 quick settings and accessibility services, so you can use each of them like any other view. An app without an activity for a
 launcher starts there. If the app is a launcher, `home` opens the app.
+
+The key `power` turns the screen off, and the app stops as on a phone. The next key or touch turns it on again.
 
 The app has the whole screen. Start it with `system_bars` to get the bars of a phone: the time, the network and the battery above,
 and the buttons for back and home below.

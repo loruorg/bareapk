@@ -5,6 +5,7 @@ pub(crate) mod broadcasts;
 mod compat;
 pub(crate) mod pending;
 pub(crate) mod services;
+pub(crate) mod sleep;
 pub(crate) mod stack;
 pub(crate) mod tasks;
 

@@ -12,6 +12,7 @@ use bareapk_control::{Event, ExitReason};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
+use super::sleep;
 use crate::java;
 use crate::natives::os::looper;
 use crate::services::alarm;
@@ -358,9 +359,17 @@ impl Stack {
             (top, resumed)
         };
         if self.unseen.load(Ordering::Relaxed) && top.is_some() {
-            return match resumed {
-                Some((resumed, finishing)) => self.pause(env, resumed, finishing),
-                None => self.stop_all(env),
+            return match (resumed, top) {
+                (Some((resumed, finishing)), _) => self.pause(env, resumed, finishing),
+                // It may turn the screen on. If it does not, it stops as soon as the app is idle.
+                (None, Some((top, State::Waiting))) if sleep::is_asleep(env.vm()) => {
+                    if self.turns_screen_on(env, top)? {
+                        sleep::wake(env, false)
+                    } else {
+                        self.launch(env, top)
+                    }
+                }
+                _ => self.stop_all(env),
             };
         }
         match (top, resumed) {
@@ -372,6 +381,14 @@ impl Stack {
             }
             (None, None) => self.end(env),
         }
+    }
+
+    /// If the manifest says that an activity turns the screen on.
+    fn turns_screen_on(&self, env: &Env, id: u64) -> Result<bool, Thrown> {
+        // `ActivityInfo.FLAG_TURN_SCREEN_ON`.
+        const TURNS_ON: i32 = 0x100_0000;
+        let Some(info) = self.with(id, |r| r.info.clone()) else { return Ok(false) };
+        Ok(env.field::<i32>(info.get(env), "flags")? & TURNS_ON != 0)
     }
 
     /// Sends items to an activity.
@@ -547,6 +564,9 @@ impl Stack {
         let Some(id) = self.find(env, token) else { return Ok(()) };
         if self.with(id, |r| r.state == State::Resumed) != Some(true) {
             return Ok(());
+        }
+        if self.unseen.load(Ordering::Relaxed) {
+            return self.settle(env);
         }
         let (gone, hidden) = {
             let records = self.records.lock();

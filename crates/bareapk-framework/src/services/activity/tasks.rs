@@ -6,7 +6,7 @@ use bareapk_apk::manifest::ComponentKind;
 use bareapk_vm::{Env, Ref, Service, Thrown};
 
 use super::stack::{Stack, StartOptions};
-use super::{open_url, stack};
+use super::{open_url, sleep, stack};
 use crate::java;
 use crate::services::Context;
 use crate::services::package::info;
@@ -251,7 +251,15 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
                 c.stack.set_translucent(env, token, false) == Some(true)
             })
             .method("isImmersive", |_: &C, _: &Env, _: Ref| false)
-            .method("moveActivityTaskToBack", |_: &C, _: &Env, _: Ref| true)
+            .method("moveActivityTaskToBack", |c: &C, env: &Env, _: Ref| {
+                c.stack.open_home(env).map(|()| true)
+            })
+            .method(
+                "setTurnScreenOn",
+                |_: &C, env: &Env, _: Ref, on: bool| {
+                    if on { sleep::wake(env, false) } else { Ok(()) }
+                },
+            )
             // These change nothing on a device with one app and without a list of recent tasks.
             .method("setTaskDescription", |_: &C, _: &Env, _: Ref| {})
             .method("reportSizeConfigurations", |_: &C, _: &Env, _: Ref| {})
@@ -259,7 +267,6 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             .method("overridePendingTransition", |_: &C, _: &Env, _: Ref| {})
             .method("overrideActivityTransition", |_: &C, _: &Env, _: Ref| {})
             .method("setShowWhenLocked", |_: &C, _: &Env, _: Ref| {})
-            .method("setTurnScreenOn", |_: &C, _: &Env, _: Ref| {})
             .build(env)?;
     crate::services::publish(env, service, INTERFACE)
 }

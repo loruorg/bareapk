@@ -15,6 +15,7 @@ impl Key {
     pub const CENTER: Self = Self(23);
     pub const VOLUME_UP: Self = Self(24);
     pub const VOLUME_DOWN: Self = Self(25);
+    pub const POWER: Self = Self(26);
     pub const TAB: Self = Self(61);
     pub const SPACE: Self = Self(62);
     pub const ENTER: Self = Self(66);
@@ -39,6 +40,7 @@ const NAMES: &[(&str, Key)] = &[
     ("center", Key::CENTER),
     ("volume_up", Key::VOLUME_UP),
     ("volume_down", Key::VOLUME_DOWN),
+    ("power", Key::POWER),
     ("tab", Key::TAB),
     ("space", Key::SPACE),
     ("enter", Key::ENTER),

@@ -14,7 +14,7 @@ use crate::natives::view::keys;
 use crate::natives::view::motion::{Coords, Motion, Pointer, Sample, axis};
 use crate::screen;
 use crate::services::accessibility;
-use crate::services::activity::{self, stack};
+use crate::services::activity::{self, sleep, stack};
 use crate::services::window::{self, Touched};
 
 /// `InputDevice.SOURCE_TOUCHSCREEN` and `SOURCE_MOUSE`.
@@ -44,6 +44,7 @@ const META_ON: i32 = 0x1_0000;
 /// `KeyEvent.KEYCODE_*`.
 const KEY_HOME: i32 = 3;
 const KEY_BACK: i32 = 4;
+const KEY_POWER: i32 = 26;
 const ENTER: i32 = 66;
 const NUMPAD_ENTER: i32 = 160;
 /// Number of the touch screen, as the input service has it.
@@ -126,6 +127,9 @@ impl Runtime {
         let id =
             id.ok_or_else(|| Failure::new(FailureKind::InvalidRequest, "a finger has a number below 32"))?;
         if action == PointerAction::Down {
+            if self.wakes()? {
+                return Ok(());
+            }
             activity::touched(&self.vm);
         }
         let new = Finger { id, x: at.0, y: at.1, pressure };
@@ -226,6 +230,15 @@ impl Runtime {
         Ok(())
     }
 
+    /// A touch or a key turns a dark screen on, and does nothing else then.
+    fn wakes(&self) -> Result<bool, Failure> {
+        let is_asleep = sleep::is_asleep(&self.vm);
+        if is_asleep {
+            self.on_main(|env| sleep::wake(env, true))?;
+        }
+        Ok(is_asleep)
+    }
+
     fn focused(&self) -> Result<Arc<Channel>, Failure> {
         let channel = window::windows_of(&self.vm).and_then(|w| w.focused());
         channel.ok_or_else(|| Failure::new(FailureKind::Unsupported, "no window of the app takes keys now"))
@@ -239,6 +252,12 @@ impl Runtime {
             } else {
                 self.on_main(|env| stack(env).open_home(env))
             };
+        }
+        if code == KEY_POWER {
+            return if action == KeyAction::Down { Ok(()) } else { self.on_main(sleep::press) };
+        }
+        if action != KeyAction::Up && self.wakes()? {
+            return Ok(());
         }
         activity::touched(&self.vm);
         if action != KeyAction::Up {

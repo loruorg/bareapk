@@ -1,0 +1,13 @@
+Night: resume true 2
+> {"request":"key","action":"press","code":26}
+Night: SCREEN_OFF false 1
+Night: stop
+> {"request":"key","action":"press","code":26}
+Night: resume true 2
+Night: SCREEN_ON true 2
+Night: USER_PRESENT true 2
+> {"request":"key","action":"press","code":26}
+Night: SCREEN_OFF false 1
+Night: lamp true 2
+Night: SCREEN_ON true 2
+Night: stop

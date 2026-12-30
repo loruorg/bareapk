@@ -8,6 +8,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use super::activity::broadcasts::{self, broadcasts};
+use super::activity::sleep;
 use super::bound;
 use super::enabled::Enabled;
 use super::package::component_name;
@@ -93,7 +94,6 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isDeviceProvisioned", |_: &A, _: &Env| true)
         .method("getCameraDisabled", |_: &A, _: &Env| false)
         .method("getStorageEncryptionStatus", |_: &A, _: &Env| ENCRYPTED)
-        // The person at the computer locks the computer, and an app cannot.
-        .method("lockNow", |_: &A, _: &Env| {})
+        .method("lockNow", |_: &A, env: &Env| sleep::sleep(env))
         .build(env)
 }
