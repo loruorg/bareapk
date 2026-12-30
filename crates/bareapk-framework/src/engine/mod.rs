@@ -38,8 +38,8 @@ pub struct Runtime {
     session: Arc<Session>,
     vm: Arc<Vm>,
     fingers: Arc<input::Fingers>,
-    held: input::Held,
-    hover: input::Hover,
+    held: Arc<input::Held>,
+    hover: Arc<input::Hover>,
 }
 
 impl Runtime {
