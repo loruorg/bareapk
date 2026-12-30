@@ -32,7 +32,7 @@ impl Code {
         if !is_kept(self.options.guest) || self.options.default_nan || !self.is_on() {
             return;
         }
-        let first = self.pc_of(range.start);
+        let begin = self.pc_of(range.start);
         let slot = {
             let mut state = self.state.lock();
             // A place is never used again, because code of a library that is gone can still run.
@@ -40,16 +40,16 @@ impl Code {
             if slot == MOST_LIBRARIES || self.arena(&mut state).is_none() {
                 return;
             }
-            state.slots.push(first);
-            state.arenas.iter().for_each(|a| write_slot(a.base, slot, first));
+            state.slots.push(begin);
+            state.arenas.iter().for_each(|a| write_slot(a.base, slot, begin));
             slot
         };
-        let mut library = Library::new(range.clone(), first, slot, folder, key);
+        let mut library = Library::new(range.clone(), begin, slot, folder, key);
         library.open(|file, head| {
             let (code, tables) = self.map(file, head)?;
             let (_, first) = host::Runtime::new(code as u64, self.options);
             host::write(code, &first);
-            write_slot(code, 0, first);
+            write_slot(code, 0, begin);
             Some((code as u64, tables))
         });
         let mut all = self.libraries.write();
