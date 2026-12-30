@@ -11,7 +11,8 @@ pub const META_START: u32 = 0x0010_0000;
 pub const HEAP_START: u32 = 0x1000_0000;
 /// The heap cannot grow past this offset.
 pub const HEAP_LIMIT: u32 = 0x3c00_0000;
-/// All of what 32 bits can name is reserved, so a damaged reference faults and never reaches other memory.
+/// All of what 32 bits can name is reserved, so a damaged reference faults and never reaches other memory. The range starts
+/// at a multiple of its size, so everything in it finds the start from its own address.
 const RESERVED: usize = 1 << 32;
 /// Room behind the range for the last field of the last object.
 const GUARD: usize = sys::PAGE;
@@ -29,7 +30,7 @@ unsafe impl Sync for Space {}
 
 impl Space {
     pub fn new() -> io::Result<Space> {
-        let base = sys::reserve(RESERVED + GUARD)?;
+        let base = sys::reserve_aligned(RESERVED + GUARD, RESERVED)?;
         Ok(Space { base, meta_next: Mutex::new(META_START), meta_ready: Mutex::new(META_START) })
     }
 
