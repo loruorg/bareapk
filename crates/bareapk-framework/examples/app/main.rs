@@ -7,6 +7,7 @@
 //! platform folder, from the built-in list or from the list in the file that follows. `--survey` lists the natives that keep
 //! classes of such a list out of the image, and `--no-image` starts without it.
 //!
+//! `--jit-log` prints what is compiled and how long that takes.
 //! `--list-code` writes the names of Java methods with machine code to `/tmp/perf-PID.map`, so that `perf` on Linux shows them.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
@@ -58,7 +59,7 @@ fn main() -> ExitCode {
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
-    let mut lists_code = false;
+    let (mut lists_code, mut jit_log) = (false, false);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
     let mut network = Network::default();
     let mut args = std::env::args().skip(1);
@@ -76,6 +77,7 @@ fn main() -> ExitCode {
             "--make-image" => make = true,
             "--survey" => survey = true,
             "--list-code" => lists_code = true,
+            "--jit-log" => jit_log = true,
             "--no-image" => use_image = false,
             "--shared" => shared = args.next().map(std::path::PathBuf::from),
             "--request" => requests.extend(args.next()),
@@ -120,6 +122,11 @@ fn main() -> ExitCode {
     let mut settings = Settings { start_image: use_image && !is_survey, lists_code, ..Settings::default() };
     if methods.is_some() {
         settings.compiler = bareapk_jit::Options::count();
+    }
+    if jit_log {
+        let start = Instant::now();
+        settings.compiler.report =
+            Some(Arc::new(move |r| println!("{:>6} compiled {r}", start.elapsed().as_millis())));
     }
     let engine = match App::with_settings(options, host, settings) {
         Ok(engine) => engine,

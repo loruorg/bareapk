@@ -70,6 +70,19 @@ pub struct Report {
     pub text: String,
 }
 
+impl std::fmt::Display for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.method)?;
+        if let Some(pc) = self.loop_at {
+            write!(f, " loop at {pc}")?;
+        }
+        match &self.result {
+            Ok(size) => write!(f, ": {size} bytes in {:?}", self.time),
+            Err(why) => write!(f, ": {why} in {:?}", self.time),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Options {
     /// Threads that compile at most. With none, nothing is compiled. All but one come only when a computation waits for its code.
