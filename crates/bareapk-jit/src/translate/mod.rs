@@ -38,6 +38,8 @@ pub mod region {
     pub const FIXED: u32 = 4;
     pub const HEAP_BITS: u32 = 5;
     pub const NATIVE: u32 = 6;
+    /// The lengths of arrays, which never change.
+    pub const LENGTH: u32 = 7;
     /// Plus the size of the elements as a power of two.
     pub const ELEMENTS: u32 = 8;
     /// Plus the offset in the object.

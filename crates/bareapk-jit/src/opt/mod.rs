@@ -213,7 +213,7 @@ impl Walk<'_> {
         let ty = self.f.dfg.value_type(value);
         let (base, offset) = self.place(address, offset);
         // Loads of what never changes have no version. The first store is the only one.
-        let version = if region == region::FIXED { 0 } else { versions.of(region) };
+        let version = if matches!(region, region::FIXED | region::LENGTH) { 0 } else { versions.of(region) };
         let value = self.resolve(value);
         self.values.set(Key::Load(Opcode::Load, ty, base, offset, region, version), value);
     }

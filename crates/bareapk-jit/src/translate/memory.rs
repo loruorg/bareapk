@@ -91,8 +91,8 @@ impl Translator<'_> {
 
     fn length(&mut self, array: Value) -> Value {
         let at = self.heap(array);
-        let fixed = self.fixed();
-        self.b.ins().load(I32, fixed, at, layout::ARRAY_LENGTH as i32)
+        let flags = self.flags(region::LENGTH).with_readonly(true);
+        self.b.ins().load(I32, flags, at, layout::ARRAY_LENGTH as i32)
     }
 
     /// Checks an access to an element, and gives its address without the offset of the first one.
@@ -522,9 +522,9 @@ impl Translator<'_> {
                     t.call_checked(n, helper::NEW_ARRAY, &[id, length])
                 });
                 let at = self.heap(made);
-                let fixed = self.flags(region::FIXED);
+                let flags = self.flags(region::LENGTH);
                 // The slow way has written it already.
-                self.b.ins().store(fixed, length, at, layout::ARRAY_LENGTH as i32);
+                self.b.ins().store(flags, length, at, layout::ARRAY_LENGTH as i32);
                 made
             }
         };

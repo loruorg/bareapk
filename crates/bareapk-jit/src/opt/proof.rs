@@ -1,6 +1,7 @@
 //! What is certain about numbers at a point of the code: the conditions of the branches that led there, and the counters of
 //! loops. It answers whether an index lies in an array.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use bareapk_vm::compiled::layout;
@@ -13,8 +14,10 @@ use super::Scoped;
 use super::memory::{flags_of, region_of};
 use crate::translate::region;
 
-/// Steps of a proof. Longer ones are rare.
+/// Conclusions behind each other in a proof. Longer ones are rare.
 const DEEPEST: u32 = 6;
+/// Steps for one question, so that a method with many conditions does not take long.
+const STEPS: u32 = 300;
 /// No array has as many elements, so a small step from an index of one does not overflow.
 const MANY: i64 = 1 << 30;
 
@@ -35,6 +38,8 @@ pub struct Facts {
     /// Comparisons that hold, by their left side.
     orders: Scoped<Value, Vec<(IntCC, Value)>>,
     counters: HashMap<Value, Counter>,
+    /// Steps that are left for the current question.
+    steps: Cell<u32>,
 }
 
 pub type Mark = (usize, usize);
@@ -80,7 +85,7 @@ impl Facts {
                 }
             }
         }
-        Facts { answers: Scoped::new(), orders: Scoped::new(), counters }
+        Facts { answers: Scoped::new(), orders: Scoped::new(), counters, steps: Cell::new(0) }
     }
 
     pub fn mark(&self) -> Mark {
@@ -122,6 +127,7 @@ impl Facts {
 
     /// The answer of a condition, if it is certain.
     pub fn decide(&self, f: &Function, v: Value) -> Option<bool> {
+        self.steps.set(STEPS);
         let v = f.dfg.resolve_aliases(v);
         if let Some(known) = self.answers.get(&v) {
             return Some(*known);
@@ -171,13 +177,20 @@ impl Facts {
         }
     }
 
+    /// Counts a step, and tells if the proof has taken too many.
+    fn is_over(&self, depth: u32) -> bool {
+        let left = self.steps.get().saturating_sub(1);
+        self.steps.set(left);
+        depth > DEEPEST || left == 0
+    }
+
     /// True if `a + k <= b` for certain, as numbers without limits.
     fn is_below(&self, f: &Function, a: Value, b: Value, k: i64, depth: u32) -> bool {
         let [a, b] = [a, b].map(|v| f.dfg.resolve_aliases(v));
         if a == b {
             return k <= 0;
         }
-        if depth > DEEPEST {
+        if self.is_over(depth) {
             return false;
         }
         let deeper = depth + 1;
@@ -237,7 +250,7 @@ impl Facts {
         if is_length(f, v) || constant(f, v).is_some_and(|c| c < MANY) {
             return true;
         }
-        if depth > DEEPEST {
+        if self.is_over(depth) {
             return false;
         }
         if let Some((x, c)) = sum_with_constant(f, v)
@@ -264,7 +277,7 @@ impl Facts {
         if let Some(c) = constant(f, v) {
             return Some(c);
         }
-        if depth > DEEPEST {
+        if self.is_over(depth) {
             return None;
         }
         let deeper = depth + 1;
@@ -325,8 +338,7 @@ fn is_length(f: &Function, v: Value) -> bool {
     let ValueDef::Result(i, 0) = f.dfg.value_def(f.dfg.resolve_aliases(v)) else { return false };
     let InstructionData::Load { opcode: Opcode::Load, offset, .. } = f.dfg.insts[i] else { return false };
     i32::from(offset) == layout::ARRAY_LENGTH as i32
-        && f.dfg.value_type(v) == I32
-        && flags_of(f, i).is_some_and(|flags| flags.readonly() && region_of(f, flags) == Some(region::FIXED))
+        && flags_of(f, i).is_some_and(|flags| region_of(f, flags) == Some(region::LENGTH))
 }
 
 /// What a way into a block gives to one of its parameters.
