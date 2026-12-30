@@ -173,7 +173,8 @@ impl Notifications {
         id: i32,
         object: Ref,
     ) -> Result<(), Thrown> {
-        if !is_allowed(session) {
+        // The buttons of a player need no permission.
+        if !is_allowed(session) && !env.call::<bool>(object, "isMediaNotification", "()Z", ())? {
             return Ok(());
         }
         let object: Ref = env.call(object, "clone", "()Landroid/app/Notification;", ())?;

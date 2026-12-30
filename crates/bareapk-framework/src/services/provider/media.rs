@@ -20,6 +20,7 @@ use super::documents::{STORAGE, create, mime_of, open_flags};
 use super::rows::{answer, cursor, failed, text_of, values_of};
 use super::{Provider, Query, Uri};
 use crate::files;
+use crate::launch::COMPUTER;
 use crate::session::Session;
 use facts::Facts;
 
@@ -34,6 +35,8 @@ pub(super) struct Media {
     session: Arc<Session>,
     base: Mutex<Connection>,
     compared: Mutex<Option<Instant>>,
+    /// Who compares the rows with the files. Others wait for the result.
+    comparing: Mutex<()>,
 }
 
 /// A file that was found.
@@ -74,8 +77,8 @@ fn target(uri: &Uri) -> Option<(&'static str, Option<i64>)> {
         ["video", "media", id] => ("video", Some(number(id)?)),
         ["audio", "media"] => ("audio", None),
         ["audio", "media", id] => ("audio", Some(number(id)?)),
-        ["audio", "albums"] => ("albums", None),
-        ["audio", "albums", id] => ("albums", Some(number(id)?)),
+        ["audio", "albums" | "albumart"] => ("albums", None),
+        ["audio", "albums" | "albumart", id] => ("albums", Some(number(id)?)),
         ["audio", "artists"] => ("artists", None),
         ["audio", "artists", id] => ("artists", Some(number(id)?)),
         ["audio", "genres"] => ("genres", None),
@@ -139,7 +142,12 @@ impl Media {
         // A damaged file loses only the numbers of the rows.
         let base =
             open(&file.to_string_lossy()).or_else(|_| open(":memory:")).map_err(|e| failed(env, &e))?;
-        Ok(Self { session: session.clone(), base: Mutex::new(base), compared: Mutex::default() })
+        Ok(Self {
+            session: session.clone(),
+            base: Mutex::new(base),
+            compared: Mutex::default(),
+            comparing: Mutex::default(),
+        })
     }
 
     fn sql(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Vec<Vec<Value>>, Thrown> {
@@ -149,8 +157,12 @@ impl Media {
 
     /// Brings the rows in line with the files.
     fn compare(&self, env: &Env, always: bool) -> Result<(), Thrown> {
-        let fresh = |at: &Instant| at.elapsed() < FRESH;
-        if !always && self.compared.lock().as_ref().is_some_and(fresh) {
+        let is_fresh = || self.compared.lock().is_some_and(|at| at.elapsed() < FRESH);
+        if !always && is_fresh() {
+            return Ok(());
+        }
+        let _turn = env.blocking(|| self.comparing.lock());
+        if !always && is_fresh() {
             return Ok(());
         }
         let os = env.vm().os().clone();
@@ -179,7 +191,10 @@ impl Media {
         }
         let done = news.into_iter().zip(facts).try_for_each(|((file, id, mime), facts)| match id {
             Some(id) => self.refresh(env, id, file, facts),
-            None => self.add(env, file, &mime, facts, None).map(|_| ()),
+            None => {
+                let owner = self.owner_by_place(&file.path);
+                self.add(env, file, &mime, facts, owner).map(|_| ())
+            }
         });
         if many {
             self.sql(env, "COMMIT", &[])?;
@@ -190,6 +205,12 @@ impl Media {
         }
         *self.compared.lock() = Some(Instant::now());
         Ok(())
+    }
+
+    /// Who has made a file that nobody told about. The user has put files into the folder of the computer. All others are from
+    /// the app, which sees them without a permission.
+    fn owner_by_place(&self, path: &str) -> Option<&str> {
+        (!path.starts_with(COMPUTER)).then(|| self.session.app.package())
     }
 
     fn refresh(&self, env: &Env, id: i64, file: &Found, facts: Facts) -> Result<(), Thrown> {
@@ -290,6 +311,10 @@ impl Media {
         }
         if let Some(owner) = owner_of(uri) {
             out += &format!(" AND {owner}");
+        }
+        if uri.path.first().is_some_and(|volume| volume == "internal") {
+            // A phone has its own sounds there. This one has none.
+            out += " AND 0";
         }
         if !["albums", "artists", "genres", "lists", "thumbnails"].contains(&table) {
             // It stands in front, because old apps close the bracket of the selection to add a `GROUP BY`.
@@ -406,6 +431,9 @@ impl Provider for Media {
             };
             return Ok(Some(format!("vnd.android.cursor.dir/{kind}")));
         };
+        if uri.path.iter().any(|part| part == "albumart") {
+            return Ok(Some("image/jpeg".into()));
+        }
         let rows = self.sql(env, "SELECT mime_type FROM files WHERE _id = ?", &[Value::Int(id)])?;
         Ok(rows.first().map(|r| r[0].to_text().text().into_owned()))
     }
@@ -537,7 +565,7 @@ impl Provider for Media {
             "scan_volume" => self.compare(env, true)?,
             "scan_file" => {
                 let path = argument.unwrap_or_default().replacen("/sdcard/", &format!("{STORAGE}/"), 1);
-                if let Some(id) = self.row_for(env, &path, None)? {
+                if let Some(id) = self.row_for(env, &path, self.owner_by_place(&path))? {
                     let uri = Uri::object(env, &format!("content://media/external_primary/file/{id}"))?;
                     let key = env.new_string("android.intent.extra.STREAM")?;
                     let types = "(Ljava/lang/String;Landroid/os/Parcelable;)V";
@@ -560,6 +588,7 @@ mod tests {
         assert_eq!(of("content://media/external/images/media"), Some(("images", None)));
         assert_eq!(of("content://media/external_primary/audio/media/12"), Some(("audio", Some(12))));
         assert_eq!(of("content://media/external/file/x"), None);
+        assert_eq!(of("content://media/external/audio/albumart/3"), Some(("albums", Some(3))));
         assert_eq!(of("content://media"), None);
         assert_eq!(of("content://media/external/audio/genres/7/members"), Some(("audio", None)));
         let owner = |text: &str| owner_of(&Uri::parse(text));

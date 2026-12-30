@@ -23,9 +23,11 @@ import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
+import android.media.MediaScannerConnection;
 import android.media.UnsupportedSchemeException;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.provider.MediaStore;
@@ -40,11 +42,16 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /** Takes a file apart and decodes it in all ways that the platform has. The first half of it is red, the second one blue. */
@@ -419,6 +426,32 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
         }
         log("thumbnail " + color(getContentResolver().loadThumbnail(uri, new Size(32, 32), null)));
         getContentResolver().delete(uri, null, null);
+
+        // Files that come without a word, and several threads that ask for them at once.
+        File music = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
+        music.mkdirs();
+        ArrayList<File> files = new ArrayList<>();
+        for (int n = 0; n < 6; n++) {
+            File f = new File(music, "own" + n + ".mp4");
+            files.add(f);
+            Files.copy(getAssets().open("colors.mp4"), f.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        MediaScannerConnection.scanFile(this, new String[] {files.get(0).getPath()}, null, null);
+        Thread.sleep(1600);
+        ExecutorService threads = Executors.newFixedThreadPool(4);
+        ArrayList<Future<Integer>> counts = new ArrayList<>();
+        for (int n = 0; n < 4; n++) {
+            counts.add(threads.submit(() -> {
+                try (Cursor c = getContentResolver().query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, columns, "title = 'Two colors'", null, null)) {
+                    return c.getCount();
+                }
+            }));
+        }
+        StringBuilder all = new StringBuilder();
+        for (Future<Integer> f : counts) all.append(' ').append(f.get() > 0);
+        log("asked at once" + all);
+        threads.shutdown();
+        for (File f : files) f.delete();
     }
 
     // A film of what the app draws, as a recorder of the screen makes it.

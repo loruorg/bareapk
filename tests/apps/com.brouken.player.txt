@@ -14,7 +14,8 @@ film video/a.mp4 640 360 4000
 > find id=exo_play_pause
 < "description":"Play"
 
-# Once more, from the start.
+# Once more, from the start. A hint for new users lies over the controls, and the first key takes it away.
+> press_key back
 > tap id=exo_play_pause
 > gone id=exo_play_pause
 > wait_for {"selector":"id=exo_position & text=00:04","timeout_ms":9000}
