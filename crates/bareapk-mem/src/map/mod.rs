@@ -40,7 +40,6 @@ pub struct Part {
 }
 
 /// Start and length of the pages next to each other that are marked, from marks for the pages from `start` on.
-#[cfg(unix)]
 fn runs(start: usize, page: usize, marks: impl Iterator<Item = bool>) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     for (i, _) in marks.enumerate().filter(|(_, own)| *own) {

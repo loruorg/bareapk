@@ -1,6 +1,6 @@
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_FREE, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_WRITECOPY, VirtualQuery,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetMappedFileNameW, K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
@@ -82,12 +82,36 @@ fn file_at(address: usize) -> String {
     if length == 0 { "shared memory".to_owned() } else { String::from_utf16_lossy(&path[..length as usize]) }
 }
 
-/// The system does not say it for pages that it has taken out of the working set.
-pub fn changed_pages(_: usize, _: usize) -> Option<Vec<(usize, usize)>> {
-    None
+/// Start and length of the pages next to each other with other bytes than zero. The system does not say which pages a process
+/// has changed.
+pub fn changed_pages(start: usize, len: usize) -> Option<Vec<(usize, usize)>> {
+    let page = crate::pages::page_size();
+    let is_used = |at: usize| {
+        // SAFETY: the caller passes usable pages of its own. Others can write to them meanwhile, which only makes this answer
+        // old, as it is on each system.
+        let words = unsafe { std::slice::from_raw_parts(at as *const u128, page / 16) };
+        words.iter().any(|word| *word != 0)
+    };
+    Some(super::runs(start, page, (start..start + len).step_by(page).map(is_used)))
 }
 
-/// Nobody asks for it here, because [`changed_pages`] has no answer.
-pub fn writable_parts(_: usize, _: usize) -> Vec<(usize, usize)> {
-    Vec::new()
+/// Start and length of the private memory in a range that can be read and written, without code.
+pub fn writable_parts(start: usize, len: usize) -> Vec<(usize, usize)> {
+    let (mut out, mut at) = (Vec::new(), start);
+    while at < start + len {
+        // SAFETY: zeros are valid for the structure, and the call fills it.
+        let (found, info) = unsafe {
+            let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            (VirtualQuery(at as *const _, &mut info, size_of_val(&info)), info)
+        };
+        if found == 0 {
+            break;
+        }
+        let end = (info.BaseAddress as usize + info.RegionSize).min(start + len);
+        if info.State == MEM_COMMIT && info.Type == MEM_PRIVATE && info.Protect == PAGE_READWRITE {
+            out.push((at, end - at));
+        }
+        at = end;
+    }
+    out
 }

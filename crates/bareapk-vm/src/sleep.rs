@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use bareapk_mem::Cold;
+use bareapk_mem::{Cold, Touch};
 use bareapk_os::fault::{self, Action, Context, Fault, Kind};
 
 use crate::{Env, Vm};
@@ -46,13 +46,11 @@ fn on_fault(_: &mut Context<'_>, fault: &Fault) -> Action {
     if !matches!(fault.kind, Kind::Denied | Kind::Unmapped) {
         return Action::Pass;
     }
-    if bareapk_mem::commit_at(fault.address) {
-        return Action::Resume;
+    match bareapk_mem::on_fault(fault.address) {
+        None => return Action::Pass,
+        Some(Touch::Closed) => _ = FAULTS.fetch_add(1, Relaxed),
+        Some(Touch::Late | Touch::Done) => {}
     }
-    if !bareapk_mem::on_fault(fault.address) {
-        return Action::Pass;
-    }
-    FAULTS.fetch_add(1, Relaxed);
     Action::Resume
 }
 

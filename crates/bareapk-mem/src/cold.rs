@@ -1,7 +1,7 @@
 //! Memory of a session that does nothing. Its changed pages are packed and come back all at once.
 //!
-//! macOS and Windows pack cold pages by themselves when memory gets scarce. Linux does that only where somebody has set it up.
-//! Windows is left out here, because it takes the pages of a resting session out of its working set.
+//! macOS and Windows pack cold pages by themselves when memory gets scarce, but they still count them in full. Linux does it
+//! only where somebody has set it up.
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
 const RUN: usize = 64 << 10;
 /// Less than this is not worth the time.
 const WORTH: usize = 256 << 10;
+
+/// Closed parts lose all of their pages, so noise is copied. Elsewhere it stays where it is.
+const CLOSES_ALL: bool = cfg!(windows);
 
 const OPEN: u32 = 0;
 const CHANGING: u32 = 1;
@@ -37,8 +40,19 @@ struct Inner {
 struct Run {
     start: usize,
     len: usize,
-    /// The end in `bytes`. It starts where the one before ends.
+    /// The end in `bytes`. It starts where the one before ends. Noise has as many bytes there as in its pages.
     end: usize,
+}
+
+/// What a fault was about.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Touch {
+    /// Packed pages came back.
+    Closed,
+    /// A page of a table from [`commit_late`](crate::commit_late) came.
+    Late,
+    /// Another thread has brought the page back in the meantime.
+    Done,
 }
 
 // SAFETY: only the thread that has set the state to `CHANGING` uses `inner`.
@@ -134,19 +148,26 @@ impl Drop for Cold {
     }
 }
 
-/// For the handler of memory faults: brings packed pages back. False when the address does not belong to such a page, else
-/// the instruction can run again.
-pub fn on_fault(address: usize) -> bool {
+/// For the handler of memory faults: brings a page back, or gives a table its page. Then the instruction can run again. None
+/// when the address belongs to nothing of that.
+pub fn on_fault(address: usize) -> Option<Touch> {
+    let mut known = false;
     for place in &ALL {
         // SAFETY: a `Cold` leaves the list before its memory goes away, and its owner uses the pages for longer than that.
         if let Some(cold) = unsafe { place.load(Acquire).as_ref() }
             && cold.has(address)
         {
-            cold.open();
-            return true;
+            if cold.is_closed() {
+                cold.open();
+                return Some(Touch::Closed);
+            }
+            known = true;
         }
     }
-    false
+    if crate::late::commit_at(address) {
+        return Some(Touch::Late);
+    }
+    known.then_some(Touch::Done)
 }
 
 impl Inner {
@@ -178,8 +199,12 @@ impl Inner {
                     self.runs.push(Run { start, len, end: self.bytes.len() });
                     before += len;
                 } else {
-                    // Noise stays where it is.
                     self.bytes.truncate(at);
+                    if CLOSES_ALL {
+                        self.bytes.extend_from_slice(pages);
+                        self.runs.push(Run { start, len, end: self.bytes.len() });
+                        before += len;
+                    }
                 }
             }
         }
@@ -213,7 +238,10 @@ impl Inner {
                 populate(run.start, run.len);
                 // SAFETY: the pages belong to the part and are open now.
                 let pages = unsafe { std::slice::from_raw_parts_mut(run.start as *mut u8, run.len) };
-                if !crate::unpack(&self.bytes[from..run.end], pages) {
+                let bytes = &self.bytes[from..run.end];
+                if bytes.len() == run.len {
+                    pages.copy_from_slice(bytes);
+                } else if !crate::unpack(bytes, pages) {
                     // Somebody has written over the packed bytes.
                     std::process::abort();
                 }
@@ -252,9 +280,18 @@ fn protect(start: usize, len: usize, access: Access) -> bool {
         unsafe { libc::mprotect(start as *mut _, len, how) == 0 }
     }
     #[cfg(windows)]
-    {
-        let _ = (start, len, access);
-        false
+    // SAFETY: as above. Pages that are committed again contain zeros.
+    unsafe {
+        use windows_sys::Win32::System::Memory::*;
+        let (p, mut old) = (start as *mut std::ffi::c_void, 0);
+        match access {
+            Access::Nothing => VirtualFree(p, len, MEM_DECOMMIT) != 0,
+            Access::Read => VirtualProtect(p, len, PAGE_READONLY, &mut old) != 0,
+            Access::Write => {
+                !VirtualAlloc(p, len, MEM_COMMIT, PAGE_READWRITE).is_null()
+                    && VirtualProtect(p, len, PAGE_READWRITE, &mut old) != 0
+            }
+        }
     }
 }
 
@@ -288,7 +325,7 @@ unsafe fn drop_pages(start: usize, len: usize) {
     let _ = (start, len);
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -339,19 +376,20 @@ mod tests {
             // SAFETY: nobody else knows the memory.
             let (from, to) = unsafe { cold.close(parts) }.expect("it is worth it");
             assert!(cold.is_closed() && to < from / 4, "{from} bytes became {to}");
-            assert!(resident(p) <= pages - from);
+            // Closed pages of Windows cannot be read.
+            assert!(cfg!(windows) || resident(p) <= pages - from);
             // SAFETY: as above. It is closed already.
             assert!(unsafe { cold.close(Vec::new()) }.is_none());
-            assert!(!on_fault(p as usize + (1 << 20)), "it lies between the parts");
-            assert!(on_fault(other + 5) && !cold.is_closed());
-            assert!(on_fault(other + 5), "a second thread with the same fault goes on, too");
+            assert_eq!(on_fault(p as usize + (1 << 20)), None, "it lies between the parts");
+            assert_eq!(on_fault(other + 5), Some(Touch::Closed));
+            assert_eq!(on_fault(other + 5), Some(Touch::Done), "a second thread with the same fault goes on");
             cold.forget();
             assert_eq!(sum(p), before);
             // SAFETY: the memory is open again.
             unsafe { p.write(p.read()) };
         }
         drop(cold);
-        assert!(!on_fault(other));
+        assert_eq!(on_fault(other), None);
     }
 
     #[test]

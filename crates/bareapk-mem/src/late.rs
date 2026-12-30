@@ -14,7 +14,7 @@ const UNIT: usize = 64 << 10;
 static ALL: RwLock<Vec<(usize, usize)>> = RwLock::new(Vec::new());
 
 /// Makes reserved pages usable at their first touch. They contain zeros. On Windows, the handler for memory faults has to ask
-/// [`commit_at`], and calls of the system must not use the pages before the program did. False when the system refuses.
+/// [`on_fault`](crate::on_fault), and calls of the system must not use the pages before the program did. False when the system refuses.
 ///
 /// # Safety
 /// `p..p + len` are whole pages of one reservation of the caller. It calls [`forget_late`] before it gives them back.
@@ -44,7 +44,7 @@ pub fn is_late(address: usize) -> bool {
 
 /// For the handler of memory faults: gives an address its page. False when it does not belong to such a table, else the
 /// instruction can run again.
-pub fn commit_at(address: usize) -> bool {
+pub(crate) fn commit_at(address: usize) -> bool {
     // Nobody touches a table while this thread has the lock for writing, so it is never held by the thread with the fault.
     let all = ALL.read().unwrap_or_else(PoisonError::into_inner);
     let table = all.iter().find(|(start, len)| (*start..start + len).contains(&address));

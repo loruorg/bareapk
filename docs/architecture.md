@@ -128,7 +128,9 @@ stays stopped, so the first thread that wants to run managed code brings all pag
 - The system can write to a buffer at any time without a fault. So whoever gives the address of an array away calls
   `Env::lend`, and the pages of such arrays stay as they are.
 
-Windows has no such sleep. It packs pages by itself after a session has given them back.
+Windows counts pages that a process may use, also when it never touches them, and has a limit for all processes together.
+So there the allocator asks for pages when it needs them, and large tables get theirs from the handler for memory faults
+(`bareapk_mem::commit_late`).
 
 A window that rests has no pixels when they do not pack well. Its display list draws them again (`Sheet`).
 
