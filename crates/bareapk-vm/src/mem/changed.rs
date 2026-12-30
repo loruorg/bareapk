@@ -147,8 +147,9 @@ mod tests {
         // SAFETY: nobody changes the file.
         let mut map = unsafe { memmap2::MmapOptions::new().len(len).map_copy(&file).unwrap() };
         let start = map.as_ptr();
+        let says_it = cfg!(any(target_os = "linux", target_vendor = "apple", windows));
         let Some(none) = changed(start, len) else {
-            assert!(!cfg!(any(target_os = "linux", target_vendor = "apple", windows)), "this system says it");
+            assert!(!says_it, "this system can tell");
             return;
         };
         assert_eq!(none, []);

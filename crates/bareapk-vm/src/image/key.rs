@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use super::format::Key;
 use crate::class::{Class, Field, Method};
 use crate::registry::Registry;
+use crate::vm::Options;
 
 /// The file for a key in a folder of start images. Each version of a program has its own, so they do not disturb each other.
 pub(crate) fn image_in(folder: &Path, key: &Key) -> PathBuf {
@@ -19,11 +20,11 @@ pub(crate) fn code_in(folder: &Path, key: &Key) -> PathBuf {
     image_in(folder, key).with_extension("code")
 }
 
-/// The key for the platform in `image`, this program and its natives.
+/// The key for sessions with these options, in this program and with its natives.
 ///
 /// The platform has a list of its files with their digests. The program is named by its length and date, because a digest of
 /// it would take longer than a start.
-pub(crate) fn of(image: &Path, registry: &Registry, target: &str) -> std::io::Result<Key> {
+pub(crate) fn of(options: &Options, registry: &Registry, target: &str) -> std::io::Result<Key> {
     let mut hash = Sha256::new();
     let mut add = |bytes: &[u8]| {
         hash.update((bytes.len() as u64).to_le_bytes());
@@ -37,6 +38,18 @@ pub(crate) fn of(image: &Path, registry: &Registry, target: &str) -> std::io::Re
         add(&(size as u64).to_le_bytes());
     }
     add(&registry.digest().to_le_bytes());
+    // What all apps on one computer have in common. Natives for it have a mark, so it is in the image.
+    let (os, image) = (&options.os, &options.image);
+    let user = os.identity();
+    for number in [user.uid as u64, user.gid as u64, os.cpu_count() as u64] {
+        add(&number.to_le_bytes());
+    }
+    add(&os.getcwd());
+    add(os.uname().machine.as_bytes());
+    for (name, value) in os.environment() {
+        add(name.as_bytes());
+        add(value.as_bytes());
+    }
     // The second names the processors, which are properties of the platform.
     for (name, needed) in [("framework/boot.json", true), ("image.json", false), ("files.json", false)] {
         match std::fs::read(image.join(name)) {

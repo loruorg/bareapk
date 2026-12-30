@@ -59,7 +59,11 @@ const SOME: &[(&str, &[&str])] = &[
         ],
     ),
     ("java/lang/Thread", &["currentThread", "holdsLock", "interrupted", "isInterrupted"]),
-    ("java/lang/VMClassLoader", &["findLoadedClass"]),
+    ("java/lang/VMClassLoader", &["findLoadedClass", "getBootClassPathEntries"]),
+    // The key of an image has the user, the environment and the folder that all sessions start with.
+    ("libcore/io/Linux", &["environ", "getenv", "geteuid", "getgid", "getpwuid", "getuid"]),
+    ("java/io/UnixFileSystem", &["initIDs"]),
+    ("sun/nio/fs/UnixNativeDispatcher", &["getcwd", "init"]),
     (
         "libcore/icu/ICU",
         &[
@@ -92,9 +96,13 @@ const SOME: &[(&str, &[&str])] = &[
         &[
             "bootClassPath",
             "getCurrentInstructionSet",
+            "getNotifyNativeInterval",
+            "getSdkVersionNative",
             "is64Bit",
             "newNonMovableArray",
             "newUnpaddedArray",
+            // Memory of the host that dies with an object counts from the start of a session.
+            "registerNativeAllocation",
             "vmInstructionSet",
             "vmLibrary",
             "vmVersion",
@@ -170,8 +178,12 @@ pub(super) fn register(reg: &mut Registry) {
             of_session(env, args, 1)
         });
     // `System` reads these for its properties.
-    let user = ["environ", "getenv", "geteuid", "getgid", "getpid", "getpwuid", "getuid", "uname"];
-    reg.class("libcore/io/Linux").ahead_if(&user, |env, _| env.needs_other_start("the user or the process"));
+    reg.class("libcore/io/Linux")
+        .ahead_if(&["getpid", "uname"], |env, _| env.needs_other_start("the process"))
+        // The first argument is `this`. These numbers ask for limits and memory.
+        .ahead_if(&["sysconf"], |_, args| {
+            matches!(args.get(1), Some(0x0b | 0x62 | 0x63)).then(|| "a limit of the process".into())
+        });
     reg.class("java/lang/System")
         .ahead_if(&["specialProperties"], |env, _| env.needs_other_start("the properties"));
     reg.class("dalvik/system/VMRuntime")

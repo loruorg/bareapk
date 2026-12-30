@@ -29,7 +29,7 @@ pub(crate) fn open(options: &Options, registry: &Registry) -> Option<Memory> {
     if options.properties.iter().any(|(name, _)| !is_of_session(name)) {
         return None;
     }
-    let key = key::of(&options.image, registry, &images.target).ok()?;
+    let key = key::of(options, registry, &images.target).ok()?;
     let image = format::open(&key::image_in(&images.folder, &key), &key).ok()?;
     let code = image.head.code.map(|c| CodeFile {
         path: key::code_in(&images.folder, &key),

@@ -71,6 +71,11 @@ impl Maker {
         }
     }
 
+    /// The class whose static initializer runs now.
+    fn youngest(&self) -> Option<&'static Class> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner()).last().copied()
+    }
+
     /// True while a class starts that starts again in each session. Whatever it sees now is not for long.
     fn starts_again(&self) -> bool {
         let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -175,7 +180,7 @@ pub fn make(
     if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
         return Ok(None);
     }
-    let key = key::of(&options.image, &natives(), target).map_err(failed)?;
+    let key = key::of(options, &natives(), target).map_err(failed)?;
     let there = format::open(&key::image_in(folder, &key), &key);
     let has_code = |i: &format::ImageFile| i.head.code.is_none() || key::code_in(folder, &key).exists();
     if there.is_ok_and(|mut i| has_code(&i) && i.check_contents().is_ok()) {
@@ -278,8 +283,17 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
 
 /// True for a system property that differs between sessions.
 pub(crate) fn is_of_session(property: &str) -> bool {
-    let names = ["java.io.tmpdir", "java.class.path", "java.library.path"];
-    names.contains(&property) || ["user.", "http"].iter().any(|start| property.starts_with(start))
+    const NAMES: &[&str] = &["java.io.tmpdir", "java.class.path", "java.library.path", "os.arch"];
+    const STARTS: &[&str] = &[
+        "user.language",
+        "user.locale",
+        "user.region",
+        "user.script",
+        "user.timezone",
+        "user.variant",
+        "http",
+    ];
+    NAMES.contains(&property) || STARTS.iter().any(|start| property.starts_with(start))
 }
 
 /// Puts checks in front of the methods that read system properties. The result has the methods, which get their own code
@@ -300,7 +314,16 @@ fn guard_properties(env: &Env) -> Result<Vec<&'static Method>, Thrown> {
         let default = args.get(1).copied().unwrap_or(0);
         Ok(if value.is_null() { default } else { value.offset() }.into())
     };
-    let refuse = |env: &Env, m: &Method| env.needs_session(&m.full_name()).map(|()| 0);
+    // These two take only names out of it that are the same in all sessions.
+    const READERS: [&[u8]; 2] = [b"Ljava/io/File;", b"Ljdk/internal/util/StaticProperty;"];
+    let all = |env: &Env, m: &Method| -> Result<u64, Thrown> {
+        let maker = env.vm().maker.as_ref();
+        if !maker.is_some_and(|m| m.youngest().is_some_and(|c| READERS.contains(&c.desc()))) {
+            env.needs_session(&m.full_name())?;
+        }
+        let all: Ref = env.static_field("java/lang/System", "props")?;
+        Ok(all.offset().into())
+    };
     let methods = [
         ("getProperty", format!("({TEXT}){TEXT}"), NativeCode::raw(move |env, _, args| read(env, args))),
         (
@@ -308,13 +331,7 @@ fn guard_properties(env: &Env) -> Result<Vec<&'static Method>, Thrown> {
             format!("({TEXT}{TEXT}){TEXT}"),
             NativeCode::raw(move |env, _, args| read(env, args)),
         ),
-        (
-            "getProperties",
-            "()Ljava/util/Properties;".into(),
-            NativeCode::raw(move |env, m, _| refuse(env, m)),
-        ),
-        ("getenv", format!("({TEXT}){TEXT}"), NativeCode::raw(move |env, m, _| refuse(env, m))),
-        ("getenv", "()Ljava/util/Map;".into(), NativeCode::raw(move |env, m, _| refuse(env, m))),
+        ("getProperties", "()Ljava/util/Properties;".into(), NativeCode::raw(move |env, m, _| all(env, m))),
     ];
     let mut guarded = Vec::new();
     for (name, descriptor, code) in methods {

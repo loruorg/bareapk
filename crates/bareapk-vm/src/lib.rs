@@ -15,6 +15,7 @@ mod env;
 mod exception;
 mod hash;
 mod hostmem;
+mod hprof;
 pub mod image;
 mod interp;
 mod jni;
