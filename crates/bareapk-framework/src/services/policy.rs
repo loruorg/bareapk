@@ -80,11 +80,7 @@ pub(super) fn identifiers(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             format!("getSerial: The user {uid} does not meet the requirements to access device identifiers.");
         Err(env.throw("java/lang/SecurityException", &text))
     };
-    context
-        .service(())
-        .method("getSerial", serial.clone())
-        .method("getSerialForPackage", serial)
-        .build(env)
+    context.service(()).method("getSerial", serial.clone()).method("getSerialForPackage", serial).build(env)
 }
 
 fn noted(env: &Env, op: i32, package: Ref) -> Result<Ref, Thrown> {

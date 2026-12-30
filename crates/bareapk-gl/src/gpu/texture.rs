@@ -124,7 +124,14 @@ impl CardTexture {
             storage: false,
         };
         let (views, used) = (Held::default(), AtomicU64::new(0));
-        Arc::new_cyclic(|me| Self { me: me.clone(), gpu: gpu.clone(), description, texture: Held::new(texture), views, used })
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            gpu: gpu.clone(),
+            description,
+            texture: Held::new(texture),
+            views,
+            used,
+        })
     }
 
     /// The picture as the interface has it.

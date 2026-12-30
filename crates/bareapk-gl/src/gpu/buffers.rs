@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use super::exit::Held;
 use super::Gpu;
+use super::exit::Held;
 use super::texture::next_number;
 use super::work::{Place, Work};
 use crate::device::Buffer;

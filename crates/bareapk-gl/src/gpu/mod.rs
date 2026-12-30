@@ -23,8 +23,8 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 pub use self::compose::Composer;
-pub use self::present::Presenter;
 use self::exit::Held;
+pub use self::present::Presenter;
 use self::start::Card;
 use self::texture::{CardTexture, next_number};
 use self::work::{Start, Work};

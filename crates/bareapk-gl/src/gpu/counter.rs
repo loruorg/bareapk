@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use super::work::QUESTIONS;
 use super::Gpu;
 use super::exit::{self, Held};
+use super::work::QUESTIONS;
 use crate::device::Counter;
 
 /// One question of the app. Several passes can answer it.
