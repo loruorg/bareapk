@@ -23,7 +23,7 @@ use crate::sheet::{self, Sheet};
 const FLAG_HIDDEN: i32 = 1;
 const NO_WINDOW: &str = "the surface was released";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayerState {
     pub width: i32,
     pub height: i32,
@@ -94,7 +94,8 @@ struct Queue {
     layer: Mutex<Option<Arc<Layer>>>,
 }
 
-type Change = Box<dyn FnOnce() + Send + Sync>;
+/// Changes a layer. True if it looks different after that.
+type Change = Box<dyn FnOnce() -> bool + Send + Sync>;
 
 /// The Rust side of a `SurfaceControl.Transaction`.
 #[derive(Default)]
@@ -358,20 +359,37 @@ fn write_control(env: &Env, control: Peer<Control>, parcel: Ref) -> Result<(), T
 impl Transaction {
     fn change(&self, control: &Control, change: impl FnOnce(&mut LayerState) + Send + Sync + 'static) {
         let layer = control.0.clone();
-        self.changes.lock().push(Box::new(move || change(&mut layer.state.lock())));
+        self.changes.lock().push(Box::new(move || {
+            let mut state = layer.state.lock();
+            let before = state.clone();
+            change(&mut state);
+            *state != before
+        }));
     }
 
     fn order(&self, control: &Control, beside: Option<Weak<Layer>>, z: i32) {
         let layer = control.0.clone();
         self.changes.lock().push(Box::new(move || {
-            layer.state.lock().z = z;
-            *layer.beside.lock() = beside;
+            let old = std::mem::replace(&mut layer.state.lock().z, z);
+            let before = std::mem::replace(&mut *layer.beside.lock(), beside.clone());
+            let id = |beside: Option<Weak<Layer>>| beside.map(|layer| layer.as_ptr());
+            old != z || id(before) != id(beside)
         }));
     }
 
-    fn apply(&self, env: &Env) -> Result<(), Thrown> {
+    /// Makes all changes. True if one of them can be seen.
+    fn change_all(&self) -> bool {
         let changes = std::mem::take(&mut *self.changes.lock());
-        changes.into_iter().for_each(|change| change());
+        changes.into_iter().fold(false, |seen, change| change() | seen)
+    }
+
+    fn apply(&self, env: &Env) -> Result<(), Thrown> {
+        if self.change_all()
+            && let Some(session) = session::of(env.vm())
+        {
+            // No new picture has to follow a surface that moves, appears or goes away.
+            env.blocking(|| screen::of(env.vm()).show(&session));
+        }
         let listeners = std::mem::take(&mut *self.listeners.lock());
         listeners.iter().try_for_each(|l| env.call(l.get(env), "onTransactionCommitted", "()V", ()))
     }
@@ -472,7 +490,10 @@ fn register_control(reg: &mut Registry) {
         )
         .method("nativeReparent", "(JJJ)V", |_: &Env, t: T, c: C, parent: Option<C>| {
             let (layer, parent) = (c.0.clone(), parent.map(|p| p.0.clone()));
-            t.changes.lock().push(Box::new(move || *layer.parent.lock() = parent));
+            t.changes.lock().push(Box::new(move || {
+                let id = |parent: Option<Arc<Layer>>| parent.map(|layer| Arc::as_ptr(&layer));
+                id(std::mem::replace(&mut *layer.parent.lock(), parent.clone())) != id(parent)
+            }));
         });
     // Effects of a compositor that the screen of a session does not have, and tools for tests of the platform.
     nothing(
@@ -628,4 +649,26 @@ fn register_queue(reg: &mut Registry) {
             ),
         ],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transaction_knows_what_can_be_seen() {
+        let control = Control(Layer::sample(1, 0, None, None));
+        let other = Layer::sample(2, 0, None, None);
+        let transaction = Transaction::default();
+        transaction.change(&control, |s| s.visible = true);
+        transaction.order(&control, None, 0);
+        assert!(!transaction.change_all(), "all of it was so before");
+        transaction.change(&control, |s| s.visible = false);
+        transaction.change(&control, |s| s.alpha = 1.0);
+        assert!(transaction.change_all());
+        assert!(control.0.place().is_none());
+        transaction.order(&control, Some(Arc::downgrade(&other)), 0);
+        assert!(transaction.change_all());
+        assert!(!transaction.change_all(), "each change is made once");
+    }
 }
