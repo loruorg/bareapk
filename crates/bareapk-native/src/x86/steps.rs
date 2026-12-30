@@ -43,9 +43,9 @@ impl Expand {
         if let Rm::Reg(r) = i.rm {
             let o = self.get(size, r, T[4]);
             self.put(mov_wide(T[0], o));
-            self.put(three(ADD | width(size), T[1], T[0], v));
             // The flags first, while both operands are there.
             self.alu(alu::ADD, size, T[0], Source::Reg(v), T[5]);
+            self.put(three(ADD | width(size), T[1], T[0], v));
             self.set(size, i.reg, T[0]);
             return self.set(size, r, T[1]);
         }
