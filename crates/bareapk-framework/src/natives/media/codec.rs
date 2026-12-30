@@ -13,7 +13,7 @@ use super::events::Owner;
 use super::format::{Format, Value, buffer_over, new_buffer};
 use super::machine::{Got, Machine, News, Place, Tell, Trouble};
 use super::screen;
-use crate::natives::view::surface;
+use crate::natives::view::surface::{self, new_target};
 use crate::raw::{Words, nothing};
 
 const CLASS: &str = "android/media/MediaCodec";
@@ -254,14 +254,16 @@ fn buffers(env: &Env, this: Ref, input: bool) -> Result<Ref, Thrown> {
     refs.to_array(env.find_class("java/nio/ByteBuffer")?)
 }
 
-/// A decoded picture as an `Image` with three planes.
+/// A picture as an `Image` with three planes. The app writes into those that go to an encoder.
 fn image(env: &Env, this: Ref, input: bool, place: i32) -> Result<Ref, Thrown> {
-    let Some((width, height, mixed)) = with(env, this, |m| m.picture_form())?.filter(|_| !input) else {
-        return Ok(Ref::NULL);
-    };
+    let form = with(env, this, |m| if input { m.input_form() } else { m.picture_form() })?;
+    let Some((width, height, mixed)) = form else { return Ok(Ref::NULL) };
     let n = usize::try_from(place).map_err(|_| bad_argument(env))?;
-    let Some((memory, found)) = with(env, this, |m| m.output(n))? else { return Ok(Ref::NULL) };
-    let bytes = over(env, memory, Some(found))?;
+    let found = with(env, this, |m| {
+        Ok(if input { m.input(n)?.map(|memory| (memory, Info::default())) } else { m.output(n)? })
+    })?;
+    let Some((memory, found)) = found else { return Ok(Ref::NULL) };
+    let bytes = over(env, memory, (!input).then_some(found))?;
     let (light, half) = (width * height, width.div_ceil(2));
     // The kind (planes with brightness and color), their number, the size and the bits, and then for each plane its start, the
     // steps to the next pixel and row, and how many pixels one sample stands for.
@@ -280,7 +282,7 @@ fn image(env: &Env, this: Ref, input: bool, place: i32) -> Result<Ref, Thrown> {
     env.new_object(
         "android/media/MediaCodec$MediaImage",
         "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;ZJIILandroid/graphics/Rect;)V",
-        (bytes, info, true, found.time, 0, 0, Ref::NULL),
+        (bytes, info, !input, found.time, 0, 0, Ref::NULL),
     )
 }
 
@@ -291,6 +293,12 @@ fn set_surface(env: &Env, this: Ref, output: Ref) -> Result<(), Thrown> {
     let target = surface::target_of(env, output).map_err(|_| bad_argument(env))?;
     let turned = codec(env, this)?.own.lock().turned;
     with(env, this, |m| m.set_show(screen::show_on((*target).clone(), turned)))
+}
+
+/// A surface for the pictures that an encoder gets.
+fn input_surface(env: &Env, this: Ref) -> Result<Ref, Thrown> {
+    let target = with(env, this, |m| m.input_surface(env.vm()))?;
+    env.new_object("android/view/Surface", "(J)V", (new_target(env, &target.layer).raw(),))
 }
 
 fn set_parameters(env: &Env, this: Ref, names: Ref, values: Ref) -> Result<(), Thrown> {
@@ -356,6 +364,8 @@ pub(super) fn register(reg: &mut Registry) {
             codec_list::info(env, codec(env, this)?.machine.entry)
         })
         .method("native_setSurface", "(Landroid/view/Surface;)V", set_surface)
+        .method("createInputSurface", "()Landroid/view/Surface;", input_surface)
+        .method("signalEndOfInputStream", "()V", |env: &Env, this: Ref| with(env, this, |m| m.end_input()))
         .method("setParameters", "([Ljava/lang/String;[Ljava/lang/Object;)V", set_parameters)
         .method("native_enableOnFrameRenderedListener", "(Z)V", |env: &Env, this: Ref, on: bool| {
             codec(env, this)?.own.lock().tells_shown = on;

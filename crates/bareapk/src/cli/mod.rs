@@ -122,9 +122,15 @@ struct Run {
     /// Activity to open in place of the main one.
     #[arg(long)]
     activity: Option<String>,
-    /// Show no window.
+    /// Show no window. The app is then silent.
     #[arg(long)]
     headless: bool,
+    /// Play the sound of an app without a window.
+    #[arg(long, conflicts_with = "mute")]
+    sound: bool,
+    /// Play no sound.
+    #[arg(long)]
+    mute: bool,
     /// Folder of this computer that the app sees as /sdcard/Computer.
     #[arg(long, value_name = "FOLDER")]
     share: Option<PathBuf>,
@@ -244,6 +250,9 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     }
     if let Some(activity) = run.activity {
         app = app.activity(activity);
+    }
+    if run.sound || run.mute {
+        app = app.sound(run.sound);
     }
     if let Some(folder) = run.share {
         app = app.shared_folder(folder);

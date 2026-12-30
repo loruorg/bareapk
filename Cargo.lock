@@ -539,6 +539,7 @@ dependencies = [
  "rusty_flac",
  "rusty_h264-common",
  "rusty_h264-decoder",
+ "rusty_h264-encoder",
  "rusty_h265",
  "rusty_mp3",
  "rusty_vorbis",
@@ -3954,6 +3955,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_h264-encoder"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8624804c35dfd5e832a16fb68bde3794d2e21d92d22d4820f6d3d7c7daddb747"
+dependencies = [
+ "rusty_h264-accel",
+ "rusty_h264-common",
+]
+
+[[package]]
 name = "rusty_h265"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5450,6 +5461,12 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "getrandom 0.4.4",
+ "md-5",
+ "p256",
+ "png",
+ "rustls",
+ "rustls-rustcrypto",
  "serde_json",
  "sha2",
 ]

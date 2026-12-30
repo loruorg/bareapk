@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
+use crate::codec::film::{Film, PictureEncoder};
 use crate::codec::{
     BadMedia, Codec, Colors, Pcm, Picture, PictureDecoder, Result, SoundDecoder, SoundEncoder,
     picture_decoder, sound_decoder, sound_encoder,
@@ -36,10 +37,18 @@ pub enum Layout {
     Mixed,
 }
 
+/// What an encoder makes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Encode {
+    /// Sound with this many bits in a second.
+    Sound(u32),
+    Film(Film),
+}
+
 pub struct Setup {
     pub codec: Codec,
-    /// Sound goes in and packets come out, with this many bits in a second.
-    pub encode: Option<u32>,
+    /// Set when sound or pictures go in and packets come out.
+    pub encode: Option<Encode>,
     /// What the decoder must see first.
     pub config: Vec<Vec<u8>>,
     pub rate: u32,
@@ -85,6 +94,11 @@ pub enum Form {
         rate: u32,
         channels: usize,
     },
+    /// Compressed pictures.
+    Film {
+        width: usize,
+        height: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,7 +119,8 @@ pub enum Taken {
 }
 
 struct Packet {
-    place: usize,
+    /// `None` for a picture that came from a surface.
+    place: Option<usize>,
     data: Vec<u8>,
     time: i64,
     flags: u32,
@@ -158,7 +173,11 @@ impl Coder {
     pub fn start(setup: Setup) -> Result<Coder> {
         // An error in the setup shows here, and not later in the thread.
         let work = Work::new(&setup)?;
-        let config = if let Work::Encoder { encoder, .. } = &work { encoder.config() } else { Vec::new() };
+        let config = match &work {
+            Work::Encoder { encoder, .. } => encoder.config(),
+            Work::Film { encoder, .. } => encoder.config(),
+            Work::Sound { .. } | Work::Pictures { .. } => Vec::new(),
+        };
         let places = if setup.codec.is_sound() { SOUNDS } else { PICTURES };
         let state = State {
             running: true,
@@ -191,7 +210,21 @@ impl Coder {
     pub fn queue(&self, place: usize, data: Vec<u8>, time: i64, flags: u32) {
         let mut s = self.0.state.lock();
         s.ended |= flags & flag::END != 0;
-        s.packets.push_back(Packet { place, data, time, flags });
+        s.packets.push_back(Packet { place: Some(place), data, time, flags });
+        drop(s);
+        self.0.changed.notify_all();
+    }
+
+    /// Gives a picture that was drawn on a surface to an encoder: brightness, blue and red without gaps. An empty one is the
+    /// end. Whoever draws waits when the encoder is behind.
+    pub fn draw(&self, picture: Vec<u8>, time: i64) {
+        const AHEAD: usize = 3;
+        let mut s = self.0.state.lock();
+        while s.packets.len() >= AHEAD && s.running && s.failed.is_none() {
+            self.0.changed.wait(&mut s);
+        }
+        let flags = if picture.is_empty() { flag::END } else { 0 };
+        s.packets.push_back(Packet { place: None, data: picture, time, flags });
         drop(s);
         self.0.changed.notify_all();
     }
@@ -281,11 +314,25 @@ impl Coder {
     }
 }
 
-impl Drop for Coder {
-    fn drop(&mut self) {
+impl Coder {
+    /// Ends the work. Whoever waits comes back.
+    pub fn stop(&self) {
         self.0.state.lock().running = false;
         self.0.changed.notify_all();
     }
+}
+
+impl Drop for Coder {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The opposite of [`mixed`]. `light` is the number of pixels.
+fn separate(p: &[u8], light: usize) -> Vec<u8> {
+    let color = p.get(light..).unwrap_or_default().as_chunks::<2>().0;
+    let part = |n: usize| color.iter().map(move |c| c[n]);
+    p.iter().take(light).copied().chain(part(0)).chain(part(1)).collect()
 }
 
 /// The planes with blue and red by turns.
@@ -407,7 +454,7 @@ impl Shared {
                 }
             }
             let mut s = self.state.lock();
-            if s.era == known && !s.ended {
+            if let Some(place) = place.filter(|_| s.era == known && !s.ended) {
                 match &self.setup.tell {
                     Some(tell) => MutexGuard::unlocked(&mut s, || tell(Event::Input(place))),
                     None => s.free.push_back(place),
@@ -481,13 +528,25 @@ enum Work {
         frames: u64,
         told: bool,
     },
+    Film {
+        encoder: Box<PictureEncoder>,
+        told: bool,
+        last: i64,
+    },
 }
 
 impl Work {
     fn new(setup: &Setup) -> Result<Work> {
-        if let Some(bits) = setup.encode {
-            let encoder = sound_encoder(setup.codec, setup.rate, setup.channels, bits)?;
-            return Ok(Work::Encoder { encoder, start: None, frames: 0, told: false });
+        match setup.encode {
+            Some(Encode::Sound(bits)) => {
+                let encoder = sound_encoder(setup.codec, setup.rate, setup.channels, bits)?;
+                return Ok(Work::Encoder { encoder, start: None, frames: 0, told: false });
+            }
+            Some(Encode::Film(film)) => {
+                let encoder = Box::new(PictureEncoder::new(setup.codec, film)?);
+                return Ok(Work::Film { encoder, told: false, last: 0 });
+            }
+            None => (),
         }
         if setup.codec.is_sound() {
             let decoder = sound_decoder(setup.codec, &setup.config, setup.rate, setup.channels);
@@ -602,6 +661,33 @@ impl Work {
                     return Ok(give(info, Content::Nothing, None));
                 }
             }
+            Work::Film { encoder, told, last } => {
+                let (film, headers) = (*encoder.film(), encoder.config());
+                let form = Some(Form::Film { width: film.width, height: film.height });
+                if !packet.data.is_empty() {
+                    let planar = setup.layout == Layout::Planar || packet.place.is_none();
+                    let picture =
+                        if planar { packet.data } else { separate(&packet.data, film.width * film.height) };
+                    let drawn = encoder.encode(&picture)?;
+                    *last = packet.time;
+                    if !std::mem::replace(told, true) {
+                        let first = headers.concat();
+                        let info = Info { size: first.len(), time: packet.time, flags: flag::CONFIG };
+                        if give(info, Content::Sound(Arc::new(first)), form).is_err() {
+                            return Ok(Err(Over));
+                        }
+                    }
+                    let flags = if drawn.key { flag::KEY } else { 0 };
+                    let info = Info { size: drawn.data.len(), time: packet.time, flags };
+                    if give(info, Content::Sound(Arc::new(drawn.data)), form).is_err() {
+                        return Ok(Err(Over));
+                    }
+                }
+                if end {
+                    let info = Info { size: 0, time: packet.time.max(*last), flags: flag::END };
+                    return Ok(give(info, Content::Nothing, None));
+                }
+            }
             Work::Pictures { decoder, errors, last } => {
                 let mut out = Vec::new();
                 if !packet.data.is_empty() {
@@ -710,7 +796,9 @@ mod tests {
 
     #[test]
     fn sound_becomes_packets() {
-        let c = Coder::start(Setup { codec: Codec::AmrNb, encode: Some(12_200), ..setup(None) }).unwrap();
+        let c =
+            Coder::start(Setup { codec: Codec::AmrNb, encode: Some(Encode::Sound(12_200)), ..setup(None) })
+                .unwrap();
         let wait = Some(Duration::from_secs(5));
         let place = c.input(wait).unwrap().unwrap();
         c.queue(place, bytes((0..500).map(|n| n * 50 % 9000)), 7000, flag::END);
@@ -723,6 +811,44 @@ mod tests {
         }
         let end = Info { size: 0, time: 87_000, flags: flag::END };
         assert!(matches!(c.output(wait), Ok(Taken::Output(_, i)) if i == end));
+    }
+
+    #[test]
+    fn pictures_become_packets() {
+        let film = Film { width: 32, height: 16, bits: 100_000, rate: 10.0, key_every: 1.0 };
+        let encode = Some(Encode::Film(film));
+        let mixed = Layout::Mixed;
+        let c = Coder::start(Setup { codec: Codec::H264, encode, layout: mixed, ..setup(None) }).unwrap();
+        let wait = Some(Duration::from_secs(5));
+        assert_eq!(c.config().len(), 2);
+        let place = c.input(wait).unwrap().unwrap();
+        c.queue(place, [vec![100; 512], [50, 200].repeat(128)].concat(), 7, 0);
+        // One picture comes from a surface, and then the end.
+        c.draw([vec![100; 512], vec![50; 128], vec![200; 128]].concat(), 9);
+        c.draw(vec![], 11);
+        assert_eq!(c.output(wait), Ok(Taken::Form(Form::Film { width: 32, height: 16 })));
+        let mut seen = vec![];
+        let mut decoder = picture_decoder(Codec::H264).unwrap();
+        let mut pictures = vec![];
+        while let Ok(Taken::Output(n, info)) = c.output(wait) {
+            seen.push((info.time, info.flags));
+            if let Some(b) = c.bytes(n) {
+                decoder.decode(&b, info.time, &mut pictures).unwrap();
+            }
+            c.release(n, None);
+            if info.flags & flag::END != 0 {
+                break;
+            }
+        }
+        assert_eq!(seen, [(7, flag::CONFIG), (7, flag::KEY), (9, 0), (9, flag::END)]);
+        decoder.finish(&mut pictures).unwrap();
+        // Both ways have the same colors.
+        for p in &pictures {
+            let near =
+                |plane: usize, want: u8| p.planes[plane].data.iter().take(16).all(|v| v.abs_diff(want) < 8);
+            assert!(near(0, 100) && near(1, 50) && near(2, 200), "{:?}", p.planes[1].data[0]);
+        }
+        assert_eq!(pictures.len(), 2);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 mod codec;
 pub(crate) mod codec_list;
+mod drm;
 mod effect;
 mod events;
 pub(crate) mod extractor;
@@ -41,6 +42,7 @@ use crate::screen::Picture;
 pub(super) fn register(reg: &mut Registry) {
     codec::register(reg);
     codec_list::register(reg);
+    drm::register(reg);
     effect::register(reg);
     extractor::register(reg);
     image_reader::register(reg);

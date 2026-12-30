@@ -23,7 +23,6 @@ const MALFORMED: i32 = -10_001;
 const UNSUPPORTED: i32 = -10_002;
 const INVALID_OBJECT: i32 = -10_003;
 const INVALID_PARAMETER: i32 = -10_004;
-const INVALID_OPERATION: i32 = -10_005;
 const IO: i32 = -10_007;
 
 fn status(done: bool) -> i32 {
