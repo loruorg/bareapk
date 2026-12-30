@@ -171,9 +171,22 @@ fn answer(env: &Env, view: &View, wanted: &Request) -> Result<Decision, Thrown> 
         "file" => file(env, object, &wanted.url, values.file_access)?,
         "content" if values.content_access => content(env, object, &wanted.url)?,
         "content" => None,
+        "http" if !allows_cleartext(env, &wanted.url)? => {
+            return Ok(Decision::Fail(LoadError::Cleartext));
+        }
         _ => return Ok(Decision::Continue),
     };
     Ok(found.map_or(Decision::Fail(LoadError::FileNotFound), Decision::Respond))
+}
+
+/// What the network security configuration of the app says about connections without encryption.
+fn allows_cleartext(env: &Env, url: &str) -> Result<bool, Thrown> {
+    const POLICY: &str = "android/security/NetworkSecurityPolicy";
+    let Some((host, _)) = url::host_and_port(url) else { return Ok(true) };
+    let policy: Ref =
+        env.call_static(POLICY, "getInstance", "()Landroid/security/NetworkSecurityPolicy;", ())?;
+    let host = env.new_string(host.trim_matches(['[', ']']))?;
+    env.call(policy, "isCleartextTrafficPermitted", "(Ljava/lang/String;)Z", (host,))
 }
 
 fn read_response(env: &Env, own: Ref) -> Result<Response, Thrown> {
@@ -347,7 +360,7 @@ fn code_of(error: LoadError) -> i32 {
         LoadError::Certificate => -11,
         LoadError::BadUrl => -12,
         LoadError::FileNotFound => -14,
-        LoadError::Unknown | LoadError::Blocked | LoadError::Aborted => -1,
+        LoadError::Unknown | LoadError::Blocked | LoadError::Cleartext | LoadError::Aborted => -1,
     }
 }
 

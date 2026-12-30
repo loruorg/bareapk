@@ -150,6 +150,7 @@ public final class Webkit extends Activity {
         steps.add(this::cookies);
         steps.add(this::storage);
         steps.add(this::network);
+        steps.add(this::server);
         steps.add(this::library);
         steps.add(this::printing);
         steps.add(this::ending);
@@ -494,6 +495,59 @@ public final class Webkit extends Activity {
                 });
             });
         });
+    }
+
+    /** A server of the app itself, as those apps have it whose pages come from {@code localhost}. */
+    private void server() {
+        java.net.ServerSocket server;
+        try {
+            server = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("localhost"));
+        } catch (java.io.IOException e) {
+            say("no server " + e);
+            next();
+            return;
+        }
+        new Thread(() -> serve(server)).start();
+        String url = "http://localhost:" + server.getLocalPort();
+        finished = () -> evaluate("words", words -> {
+            say("server " + web.getTitle() + " " + words);
+            try {
+                server.close();
+            } catch (java.io.IOException e) {
+                say("server stays " + e);
+            }
+            next();
+        });
+        web.loadUrl(url + "/first");
+    }
+
+    private static void serve(java.net.ServerSocket server) {
+        try {
+            while (true) {
+                try (java.net.Socket one = server.accept()) {
+                    java.io.BufferedReader in = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(one.getInputStream(), StandardCharsets.UTF_8));
+                    String line = in.readLine();
+                    String next = line;
+                    while (next != null && !next.isEmpty()) {
+                        next = in.readLine();
+                    }
+                    if (line == null) {
+                        continue;
+                    }
+                    String path = line.split(" ")[1];
+                    byte[] body = (path.equals("/more.js") ? "globalThis.words = 'from ' + location.hostname"
+                            : "<title>" + path + "</title><script src='/more.js'></script>").getBytes(StandardCharsets.UTF_8);
+                    String head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: "
+                            + (path.endsWith(".js") ? "text/javascript" : "text/html")
+                            + "\r\nContent-Length: " + body.length + "\r\n\r\n";
+                    one.getOutputStream().write(head.getBytes(StandardCharsets.UTF_8));
+                    one.getOutputStream().write(body);
+                }
+            }
+        } catch (java.io.IOException e) {
+            // The server was closed.
+        }
     }
 
     private void library() {

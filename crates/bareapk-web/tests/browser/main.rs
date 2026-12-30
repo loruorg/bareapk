@@ -143,6 +143,22 @@ fn a_person_uses_a_page() {
 }
 
 #[test]
+fn no_tap_is_lost() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<style>*{margin:0}</style><input id=i style='display:block;width:200px;height:60px'>\
+         <button id=b style='width:200px;height:60px' onclick='count++'>press</button><script>count = 0</script>",
+    );
+    for n in 1..=15 {
+        s.tap(100.0, 60.0);
+        s.until("document.activeElement.id", "\"i\"");
+        s.page.input(Input::Text("ë".into()));
+        s.tap(100.0, 180.0);
+        s.until("[count, i.value.length]", &format!("[{n},{n}]"));
+    }
+}
+
+#[test]
 fn pictures_come() {
     let Some(mut s) = open(|_| {}) else { return };
     s.show("<style>*{margin:0}</style><body style='background:rgb(10,200,30)'><p style='height:2000px'>");

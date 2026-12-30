@@ -1,7 +1,8 @@
 // Runs in a world of its own in each frame, where scripts of the page cannot see it. It tells the embedder what the
 // protocol has no event for, and answers questions about the document.
 (() => {
-  if (globalThis.bareapk) return;
+  // A new window keeps its worlds when its first page is of the same origin, but it gets another document.
+  if (globalThis.bareapk?.of === document) return;
   const isMain = window === window.top;
   const tell = (kind, value) => globalThis.bareapkTell && bareapkTell(JSON.stringify([kind, value]));
   const later = (work) => {
@@ -506,6 +507,7 @@
   };
 
   globalThis.bareapk = {
+    of: document,
     place,
     tree: () => {
       const parts = [];

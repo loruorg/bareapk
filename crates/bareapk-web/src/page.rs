@@ -64,6 +64,8 @@ pub enum LoadError {
     BadUrl,
     FileNotFound,
     Blocked,
+    /// The app may not use connections that others can read.
+    Cleartext,
     /// The embedder or the page itself stopped it. Nobody is told.
     Aborted,
 }

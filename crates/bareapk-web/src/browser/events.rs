@@ -337,6 +337,7 @@ impl Core {
             state.own = None;
             let is_wanted = state.pending.take().is_some();
             state.asked_by_proxy.clear();
+            state.refused.clear();
             if url == "about:blank" && state.first_entry.is_none() && state.entries.is_empty() && !is_wanted {
                 return;
             }
@@ -409,6 +410,7 @@ impl Core {
 
     /// Reports that the main document could not be loaded, in the order of a phone.
     pub(super) fn navigation_failed(&self, url: &str, text: &str) {
+        let text = &self.words_for(url, text);
         let error = error_of(text);
         if error == LoadError::Aborted {
             return self.gave_up(url);

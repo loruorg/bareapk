@@ -11,6 +11,7 @@ mod events;
 mod find;
 mod frames;
 mod input;
+mod loopback;
 mod page;
 mod pipe;
 mod proxy;
@@ -36,6 +37,7 @@ use crate::worker::Worker;
 use cdp::{Connection, Listener};
 pub(crate) use events::error_page;
 pub use find::{Program, find};
+pub use loopback::Loopback;
 use page::Core;
 pub(crate) use page::Opened;
 pub use service::ServiceLoad;
@@ -73,6 +75,7 @@ pub struct Host {
     /// Work for a later time that does not wait for the browser.
     pub(crate) later: Worker,
     service_load: Mutex<Option<ServiceLoad>>,
+    loopback: Mutex<Option<Arc<dyn Loopback>>>,
     /// The next browser starts without the files that pages have stored.
     forgets: AtomicBool,
     me: Weak<Host>,
@@ -114,6 +117,7 @@ impl Host {
             cookies,
             later: Worker::new("web-later"),
             service_load: Mutex::default(),
+            loopback: Mutex::default(),
             forgets: AtomicBool::new(false),
             me: me.clone(),
         })
@@ -163,10 +167,30 @@ impl Host {
         self.options.lock().proxy.as_deref().map(proxy::Proxy::read)
     }
 
-    /// Pages reach servers without a proxy between.
-    pub(crate) fn has_direct_network(&self) -> bool {
+    /// Whether this computer reaches the server of an address in the same way as the browser does.
+    fn has_direct_way(&self, url: &str) -> bool {
+        let is_inside =
+            || crate::url::host_and_port(url).is_some_and(|(host, _)| crate::url::is_loopback(host));
+        if self.loopback.lock().is_some() && is_inside() {
+            return false;
+        }
         let options = self.options.lock();
         !options.is_offline && options.proxy.is_none()
+    }
+
+    /// The network of the device has changed. Pages feel at once whether there is one. A browser that runs keeps its proxy.
+    pub fn set_network(&self, proxy: Option<String>, is_offline: bool) {
+        {
+            let mut options = self.options.lock();
+            (options.proxy, options.is_offline) = (proxy, is_offline);
+        }
+        let pages: Vec<_> =
+            self.link().map(|link| link.pages.lock().values().cloned().collect()).unwrap_or_default();
+        pages.iter().filter_map(Weak::upgrade).for_each(|page| page.network_changed());
+    }
+
+    fn is_offline(&self) -> bool {
+        self.options.lock().is_offline
     }
 
     /// Makes a page. The browser starts when the page gets something to show.
@@ -331,7 +355,8 @@ impl Host {
         std::fs::create_dir_all(&options.folder)
             .map_err(|e| format!("cannot make the folder {}: {e}", options.folder.display()))?;
         let mut command = std::process::Command::new(&program.path);
-        command.args(arguments(&options)).arg(format!("--user-data-dir={}", options.folder.display()));
+        let relay = self.loopback.lock().as_ref().and_then(|way| way.relay());
+        command.args(arguments(&options, relay)).arg(format!("--user-data-dir={}", options.folder.display()));
         command.stdin(std::process::Stdio::null());
         command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         if let Some(list) = options
@@ -405,7 +430,7 @@ fn stamp_of(program: &Path) -> Option<String> {
     Some(format!("{} {} {}", program.display(), data.len(), time.as_secs()))
 }
 
-fn arguments(options: &Options) -> Vec<String> {
+fn arguments(options: &Options, relay: Option<u16>) -> Vec<String> {
     // Features of a browser for people that a page in an app does not have, or that talk to the maker of the browser.
     const OFF: &str = "--disable-features=IsolateOrigins,site-per-process,Translate,OptimizationHints,MediaRouter,\
         BackForwardCache,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,\
@@ -444,13 +469,26 @@ fn arguments(options: &Options) -> Vec<String> {
     ];
     let mut out: Vec<String> = FIXED.iter().map(|s| s.to_string()).collect();
     out.push(format!("--force-device-scale-factor={}", options.density.max(0.5)));
+    let mut rules: Vec<String> = relay.into_iter().flat_map(loopback::rules).collect();
+    let mut server = None;
     if options.is_offline {
-        out.push("--host-resolver-rules=MAP * ~NOTFOUND".into());
-        out.push("--proxy-server=http://127.0.0.1:9".into());
-        out.push("--proxy-bypass-list=<-loopback>".into());
+        rules.push("MAP * ~NOTFOUND".into());
+        // Addresses without a name need no rule, so they go to a proxy that does not exist.
+        server = Some("http://proxy.bareapk.invalid:9".into());
     } else if let Some(proxy) = &options.proxy {
-        out.push(format!("--proxy-server={}", proxy::Proxy::read(proxy).address));
-        out.push("--proxy-bypass-list=<-loopback>".into());
+        let (address, rule) = proxy::Proxy::read(proxy).arguments();
+        rules.extend(rule);
+        server = Some(address);
+    }
+    if let Some(server) = server {
+        out.push(format!("--proxy-server={server}"));
+        // The device itself is never behind the proxy.
+        if relay.is_none() {
+            out.push("--proxy-bypass-list=<-loopback>".into());
+        }
+    }
+    if !rules.is_empty() {
+        out.push(format!("--host-resolver-rules={}", rules.join(",")));
     }
     // The sandbox of the browser needs rights that a container or a process of the administrator does not have.
     #[cfg(target_os = "linux")]

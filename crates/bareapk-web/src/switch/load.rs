@@ -293,6 +293,7 @@ fn error_text(error: LoadError) -> &'static str {
     match error {
         LoadError::FileNotFound => "net::ERR_FILE_NOT_FOUND",
         LoadError::Blocked => "net::ERR_ACCESS_DENIED",
+        LoadError::Cleartext => "net::ERR_CLEARTEXT_NOT_PERMITTED",
         _ => "net::ERR_FAILED",
     }
 }

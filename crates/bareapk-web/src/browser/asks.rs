@@ -110,7 +110,7 @@ impl Core {
         };
         let client = self.client.clone();
         // A connection of our own would go around the proxy.
-        let may_ask = self.host.has_direct_network();
+        let may_ask = self.host.has_direct_way(&url);
         let ask = move || {
             let der = if may_ask { certificate::read(&url) } else { None }.unwrap_or_default();
             let reply = Box::new(move |goes_on: bool| {

@@ -12,6 +12,10 @@ const NO_STORAGE: &str = "for (const name of ['localStorage', 'sessionStorage'])
     Object.defineProperty(window, name, { get: () => null, enumerable: true, configurable: true })";
 
 impl Core {
+    pub(super) fn network_changed(&self) {
+        self.when_there(|me, place| me.apply_settings(place));
+    }
+
     pub(super) fn apply_size(&self, place: &Place) {
         let (size, is_phone) = {
             let state = self.state.lock();
@@ -51,7 +55,8 @@ impl Core {
         let sizes = json!({ "standard": settings.font_size, "fixed": settings.fixed_font_size });
         place.send("Page.setFontSizes", json!({ "fontSizes": sizes }));
         place.send("Network.setCacheDisabled", json!({ "cacheDisabled": settings.cache == Cache::Never }));
-        let network = json!({ "offline": !settings.is_online, "latency": 0, "downloadThroughput": -1,
+        let is_offline = !settings.is_online || self.host.is_offline();
+        let network = json!({ "offline": is_offline, "latency": 0, "downloadThroughput": -1,
             "uploadThroughput": -1 });
         place.send("Network.emulateNetworkConditions", network);
         self.ask_agent(zoom_script(&settings), |_| {});

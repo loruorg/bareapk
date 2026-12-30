@@ -55,9 +55,9 @@ pub(super) fn error_of(text: &str) -> LoadError {
 fn reason_of(error: LoadError) -> &'static str {
     match error {
         LoadError::NameNotResolved => "NameNotResolved",
-        LoadError::Connect => "ConnectionFailed",
+        LoadError::Connect => "ConnectionRefused",
         LoadError::Timeout => "TimedOut",
-        LoadError::Blocked => "BlockedByClient",
+        LoadError::Blocked | LoadError::Cleartext => "BlockedByClient",
         LoadError::Aborted => "Aborted",
         _ => "Failed",
     }
@@ -326,22 +326,39 @@ impl Core {
             return fail(&place, &id, LoadError::Blocked);
         }
         let me = self.me.clone();
+        let is_refused = is_network && self.host.is_refused(&request.url);
         let (url, headers) = (request.url.clone(), request.headers.clone());
         let is_main_frame = request.is_main_frame;
         let access = (matches!(source, Source::Script)
             && self.access_from_files("Fetch") == Some(Access::All))
         .then(|| open_to(&request));
+        let refuse = {
+            let (me, place, id, url) = (me.clone(), place.clone(), id.clone(), url.clone());
+            move |error| {
+                // The browser has no words of its own for these.
+                let text = match error {
+                    LoadError::FileNotFound => Some("net::ERR_FILE_NOT_FOUND"),
+                    LoadError::Cleartext => Some("net::ERR_CLEARTEXT_NOT_PERMITTED"),
+                    _ => None,
+                };
+                if let (Some(me), Some(text)) = (me.upgrade(), text) {
+                    me.state.lock().refused.insert(url, text);
+                }
+                fail(&place, &id, error);
+            }
+        };
         let reply = Box::new(move |decision| match decision {
             Decision::Respond(mut response) => {
                 response.headers.extend(access.into_iter().flatten());
                 fulfill(&place, &id, &response);
             }
-            Decision::Fail(error) => fail(&place, &id, error),
+            Decision::Fail(error) => refuse(error),
             // Files of the computer are never for a page.
             Decision::Continue if !is_network && !matches!(kind.as_str(), "data" | "blob") => {
-                fail(&place, &id, LoadError::FileNotFound);
+                refuse(LoadError::FileNotFound);
             }
-            Decision::Continue if blocks_network => fail(&place, &id, LoadError::Blocked),
+            Decision::Continue if blocks_network => refuse(LoadError::Blocked),
+            Decision::Continue if is_refused => refuse(LoadError::Connect),
             Decision::Continue => {
                 if let Some(me) = me.upgrade() {
                     me.emit(Event::Resource { url });
@@ -477,14 +494,19 @@ impl Core {
         }
     }
 
+    /// Why an address could not be loaded: in the words of the browser, or in those for what was refused here.
+    pub(super) fn words_for(&self, url: &str, text: &str) -> String {
+        self.state.lock().refused.get(url).map_or(text, |own| *own).to_owned()
+    }
+
     pub(super) fn failed(&self, value: &Value) {
         let id = value["requestId"].as_str().unwrap_or_default();
         let Some(request) = self.state.lock().requests.remove(id) else { return };
         if is_own_icon(&request.url) && !request.is_document {
             return;
         }
-        let text = value["errorText"].as_str().unwrap_or("net::ERR_FAILED");
-        let error = error_of(text);
+        let text = self.words_for(&request.url, value["errorText"].as_str().unwrap_or("net::ERR_FAILED"));
+        let error = error_of(&text);
         if error == LoadError::Aborted || value["canceled"].as_bool() == Some(true) {
             if request.is_main_frame {
                 self.gave_up(&request.url);
@@ -492,9 +514,9 @@ impl Core {
             return;
         }
         if request.is_main_frame {
-            self.navigation_failed(&request.url, text);
+            self.navigation_failed(&request.url, &text);
         } else {
-            self.emit(Event::Error { request, error, text: text.to_owned() });
+            self.emit(Event::Error { request, error, text });
         }
     }
 }

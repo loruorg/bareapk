@@ -47,6 +47,7 @@ Web: found 0 of 2
 > {"request":"pointer","action":"move","id":0,"x":540,"y":1500}
 > {"request":"pointer","action":"up","id":0,"x":540,"y":1500}
 Web: scrolled down
+> {"request":"wait_for_idle","quiet_ms":300,"timeout_ms":9000}
 > {"request":"scroll","x":540,"y":1200,"dx":0,"dy":100}
 > {"request":"wait_for_idle","quiet_ms":300,"timeout_ms":9000}
 > {"request":"pointer","action":"down","id":0,"x":540,"y":446}
@@ -62,6 +63,9 @@ Web: url file:///android_asset/first.html forward true
 Web: http error 404 https://bareapk.test/missing
 Web: started https://bareapk.test/missing
 Web: finished https://bareapk.test/missing title https://bareapk.test/missing progress 100
-Web: error -6 net::ERR_CONNECTION_REFUSED https://127.0.0.1:64999/refused
 Web: started https://127.0.0.1:64999/refused
-Web: finished https://127.0.0.1:64999/refused title https://127.0.0.1:64999/refused progress 100
+Web: error -6 net::ERR_CONNECTION_REFUSED https://127.0.0.1:64999/refused
+Web: finished https://127.0.0.1:64999/refused title of an error progress 100
+Web: started http://plain.test/x
+Web: error -1 net::ERR_CLEARTEXT_NOT_PERMITTED http://plain.test/x
+Web: finished http://plain.test/x title of an error progress 100

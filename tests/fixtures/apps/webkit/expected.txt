@@ -49,6 +49,7 @@ Webkit: storage on 1
 Webkit: deleted 0
 Webkit: on line false true
 Webkit: scripts off quiet
+Webkit: server /first "from localhost"
 Webkit: features truetruefalse
 Webkit: dark 1 false
 Webkit: heard to app https://bareapk.test true true
