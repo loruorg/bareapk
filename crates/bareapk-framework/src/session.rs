@@ -50,8 +50,8 @@ pub(crate) trait Updater: Send + Sync {
     /// Ends this process and starts the new version. All threads that run Java code stop, so none of them can call it.
     fn run(&self, update: Update) -> Result<(), String>;
 
-    /// Ends this process and starts the app as from the home screen.
-    fn restart(&self) -> Result<(), String>;
+    /// Ends the process of this session and starts the app as from the home screen.
+    fn restart(&self, own: &Session) -> Result<(), String>;
 }
 
 pub(crate) struct Session {
@@ -256,7 +256,7 @@ impl Session {
 
     /// Starts the app again after its tests have ended.
     pub fn restart(&self) -> Result<(), String> {
-        self.updater()?.restart()
+        self.updater()?.restart(self)
     }
 
     pub fn run_update(&self, update: Update) -> Result<(), String> {

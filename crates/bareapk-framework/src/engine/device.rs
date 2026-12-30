@@ -132,8 +132,7 @@ impl App {
         let options = &own.session.options;
         beside::keep(&options.profile, &new.package, &new.files)?;
         if own.session.tests.is_some() || loading::is_loaded(&own.vm, &new.package) {
-            self.restart()?;
-            return Ok(());
+            return self.restart(&own.session);
         }
         let fail = |e: Failure| format!("INSTALL_FAILED_INVALID_APK: {}", e.message);
         let image = Image::open(&options.image).map_err(fail)?;
@@ -231,7 +230,7 @@ impl Device for App {
         if !beside::remove(&own.session.options.profile, package).map_err(fail)? {
             return Err("not installed for 0".into());
         }
-        if is_loaded { self.restart() } else { Ok(()) }
+        if is_loaded { self.restart(&own.session) } else { Ok(()) }
     }
 
     fn instrument(&self, asked: Asked) -> Result<Receiver<Report>, String> {

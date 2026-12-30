@@ -84,6 +84,12 @@ impl Known {
         Ok(seen.into_iter().filter_map(known).collect())
     }
 
+    /// If the views of every window on the screen can answer.
+    pub fn are_open(&self, env: &Env) -> Result<bool, Thrown> {
+        let all = windows_of(env.vm()).map(|w| w.seen(env)).transpose()?.unwrap_or_default();
+        Ok(self.shown(env)?.len() == all.len())
+    }
+
     /// The way to the views of a window by its number. The active one is that with the focus.
     pub fn views(&self, env: &Env, id: i32) -> Result<Option<Arc<Global>>, Thrown> {
         if id != ACTIVE {

@@ -147,14 +147,23 @@ impl App {
         Ok(())
     }
 
-    /// Ends the process and starts the app as from the home screen.
-    pub(super) fn restart(&self) -> Result<(), String> {
-        let old = self.runtime();
+    /// Ends the process of a session and starts the app as from the home screen. If another process is on its way already, that
+    /// one is enough.
+    pub(super) fn restart(&self, own: &Session) -> Result<(), String> {
+        let old = {
+            let now = self.keeper.now.lock();
+            let now = now.as_ref().ok_or("the app has not started yet")?;
+            if now.starting || !std::ptr::eq(&*now.runtime.session, own) {
+                return Ok(());
+            }
+            now.runtime.clone()
+        };
         let options = SessionOptions { activity: None, ..old.session.options.clone() };
-        if self.keeper.replace(&old, options, Cause::Restart) {
+        // It says no only when another call was faster, or when the host has no thread left.
+        if self.keeper.replace(&old, options, Cause::Restart) || self.keeper.is_starting() {
             Ok(())
         } else {
-            Err("the app is not running".into())
+            Err("the host refuses a thread for the new process".into())
         }
     }
 }
@@ -193,6 +202,10 @@ impl Keeper {
             now.starts.push(Instant::now());
         }
         self.replace(old, old.session.options.clone(), Cause::Activity(waiting))
+    }
+
+    fn is_starting(&self) -> bool {
+        self.now.lock().as_ref().is_some_and(|now| now.starting)
     }
 
     /// Lets another runtime take the place of one. Gives false if one is being replaced already.
@@ -251,8 +264,8 @@ impl Updater for Link {
         app.update(update.files)
     }
 
-    fn restart(&self) -> Result<(), String> {
-        App::inside(&self.0).ok_or("the session has ended")?.restart()
+    fn restart(&self, own: &Session) -> Result<(), String> {
+        App::inside(&self.0).ok_or("the session has ended")?.restart(own)
     }
 }
 

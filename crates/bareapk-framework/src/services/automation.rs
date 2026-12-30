@@ -2,6 +2,7 @@
 //! does, sends events, takes pictures and runs commands of the shell.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bareapk_control::{Orientation, Request};
 use bareapk_os::Fd;
@@ -11,6 +12,7 @@ use bareapk_vm::{Env, Ref, Service, Thrown};
 use super::accessibility::accessibility;
 use super::inject::{WAIT_FOR_FINISH, inject};
 use crate::java;
+use crate::natives::os::looper::{self, Looper};
 use crate::screen;
 use crate::session::Session;
 
@@ -20,6 +22,8 @@ const WITHOUT_ACCESSIBILITY: i32 = 2;
 /// `UiAutomation.ROTATION_*` that are no rotation: the present one stays, or the device turns again by itself.
 const FREEZE_CURRENT: i32 = -1;
 const UNFREEZE: i32 = -2;
+/// A main thread that is busy for longer opens the windows for the test later.
+const PATIENCE: Duration = Duration::from_millis(500);
 
 struct Automation {
     session: Arc<Session>,
@@ -27,7 +31,20 @@ struct Automation {
 
 impl Automation {
     fn connect(&self, env: &Env, client: Ref, flags: i32) -> Result<(), Thrown> {
-        if flags & WITHOUT_ACCESSIBILITY != 0 { Ok(()) } else { accessibility(env).connect_tool(env, client) }
+        if flags & WITHOUT_ACCESSIBILITY != 0 {
+            return Ok(());
+        }
+        let services = accessibility(env);
+        services.connect_tool(env, client)?;
+        // The windows open their way for services on the main thread. The first question of a test comes right after this call.
+        let is_main = Looper::of_this_thread(env.vm()).zip(looper::main(env.vm()));
+        if !is_main.is_some_and(|(own, main)| Arc::ptr_eq(&own, &main)) {
+            let end = Instant::now() + PATIENCE;
+            while !services.sees_windows(env)? && Instant::now() < end {
+                env.blocking(|| std::thread::sleep(Duration::from_millis(1)));
+            }
+        }
+        Ok(())
     }
 
     fn disconnect(&self, env: &Env) -> Result<(), Thrown> {

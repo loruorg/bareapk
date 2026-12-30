@@ -209,6 +209,11 @@ impl Accessibility {
         self.open(env, TOOL, client)
     }
 
+    /// If each window on the screen has opened its way for services.
+    pub fn sees_windows(&self, env: &Env) -> Result<bool, Thrown> {
+        self.windows.are_open(env)
+    }
+
     pub fn disconnect_tool(&self, env: &Env) -> Result<(), Thrown> {
         self.disconnect(env, TOOL)
     }
