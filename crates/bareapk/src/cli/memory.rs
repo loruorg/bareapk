@@ -74,7 +74,51 @@ fn print(report: &MemoryReport, lines: usize) {
         kilobytes(report.heap_gaps),
         kilobytes(report.heap_free)
     );
+    if report.sites.is_empty() {
+        return;
+    }
+    println!("\nObjects by source file");
+    for (file, bytes) in files(&report.sites).iter().take(lines) {
+        println!("{:>10}  {file}", kilobytes(*bytes));
+    }
+    println!("\nObjects by caller");
     for site in report.sites.iter().take(lines) {
         println!("{:>10}  {}", kilobytes(site.bytes), site.functions.join(" < "));
+    }
+}
+
+/// The memory that each source file of this program has asked for, for itself or through a library.
+fn files(sites: &[bareapk::MemorySite]) -> Vec<(&str, u64)> {
+    let mut all = std::collections::BTreeMap::new();
+    for site in sites {
+        // A function has its place behind it: `new (bareapk-gfx/bitmap.rs:90)`.
+        let places = site.functions.iter().filter_map(|f| f.rsplit_once(" (")?.1.split_once(".rs:"));
+        let file = places.map(|(file, _)| file).find(|file| file.starts_with("bareapk"));
+        *all.entry(file.unwrap_or("unknown")).or_default() += site.bytes;
+    }
+    let mut all: Vec<_> = all.into_iter().collect();
+    all.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use bareapk::MemorySite;
+
+    #[test]
+    fn memory_belongs_to_the_nearest_file_of_the_program() {
+        let site = |functions: &[&str], bytes| MemorySite {
+            functions: functions.iter().map(|f| f.to_string()).collect(),
+            bytes,
+            samples: 1,
+        };
+        let sites = [
+            site(&["new (bareapk-gfx/bitmap.rs:90)", "load (bareapk-apk/zip.rs:3)"], 5),
+            site(&["Vec<T> (bytemuck-1.25.2/allocation.rs:136)", "copy (bareapk-gfx/bitmap.rs:12)"], 3),
+            site(&["build::lookup", "zip (bareapk-apk/zip.rs:8)"], 9),
+            site(&["thread"], 1),
+        ];
+        let expected = [("bareapk-apk/zip", 9), ("bareapk-gfx/bitmap", 8), ("unknown", 1)];
+        assert_eq!(super::files(&sites), expected);
     }
 }
