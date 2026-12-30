@@ -269,7 +269,10 @@ pub struct Sampled {
     /// None for a texture that is not complete. It is black.
     pub texture: Option<Arc<dyn Texture>>,
     pub first_level: u32,
+    /// Levels that the sampler uses.
     pub levels: u32,
+    /// Levels that the shader can name, also when the sampler uses only the first one.
+    pub named_levels: u32,
     /// Where each component comes from. The last two stand for 0 and 1.
     pub order: [Channel; 4],
     /// The stencil of a picture with depth.

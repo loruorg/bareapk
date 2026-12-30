@@ -13,8 +13,9 @@ use super::shader::{Compile, Shader};
 use super::texture::{SoftTexture, own};
 use crate::device::driver::numbers;
 use crate::device::store::Store;
-use crate::device::{Attachment, Buffer, Contents, Draw, Pages, Range, Resources};
+use crate::device::{Attachment, Buffer, Channel, Contents, Draw, Pages, Range, Resources, Texture};
 use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK};
+use crate::pixels::format::Class;
 
 /// A lock on a buffer or on a picture.
 #[allow(dead_code)] // The locks are kept for their end.
@@ -198,6 +199,8 @@ impl<'a> Bound<'a> {
             let all = t.colors.iter().flatten().chain(&t.depth).chain(&t.stencil);
             all.filter_map(|a| own(&a.texture)).map(|t| std::ptr::from_ref(t) as usize).collect()
         });
+        // The extension of version 1.00 for depth gives it as a gray.
+        let gray = linked.shaders.iter().any(|s| s.version < 300);
         for s in r.samplers {
             let sight = s.texture.as_ref().and_then(own).map(|t| {
                 let is_target = targets.contains(&(std::ptr::from_ref(t) as usize)) && locks.has(t);
@@ -215,7 +218,12 @@ impl<'a> Bound<'a> {
                     view: if s.skip_srgb { view.plain() } else { view },
                     first_level: s.first_level,
                     levels: s.levels.max(1),
-                    order: s.order,
+                    named_levels: s.named_levels.max(1),
+                    order: if gray && t.description().format.class() == Class::Depth && !s.stencil {
+                        [Channel::R, Channel::R, Channel::R, Channel::One]
+                    } else {
+                        s.order
+                    },
                     stencil: s.stencil,
                     state: s.state,
                 }

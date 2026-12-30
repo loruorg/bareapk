@@ -80,6 +80,7 @@ pub struct Sight<'a> {
     pub view: View<'a>,
     pub first_level: u32,
     pub levels: u32,
+    pub named_levels: u32,
     pub order: [Channel; 4],
     pub stencil: bool,
     pub state: SamplerState,
@@ -233,6 +234,18 @@ fn place_on_side(side: u32, [x, y, z]: [f32; 3]) -> [f32; 2] {
     }
 }
 
+/// The direction to a place on a side, from -1 to 1. The place can lie behind the edge.
+fn direction(side: u32, s: f32, t: f32) -> [f32; 3] {
+    match side {
+        0 => [1.0, -t, -s],
+        1 => [-1.0, -t, s],
+        2 => [s, 1.0, t],
+        3 => [s, -1.0, -t],
+        4 => [s, -t, 1.0],
+        _ => [-s, -t, -1.0],
+    }
+}
+
 fn compare(test: Compare, reference: f32, stored: f32) -> bool {
     match test {
         Compare::Never => false,
@@ -279,7 +292,7 @@ impl Sight<'_> {
                     let inside = x < l.width
                         && y < l.height
                         && z < l.depth
-                        && (if multi { sample < description.samples } else { wanted < self.levels });
+                        && (if multi { sample < description.samples } else { wanted < self.named_levels });
                     let v = if inside { self.numbers(l, x, y, z, sample) } else { [0; 4] };
                     (0..4).for_each(|c| to[c][i] = v[c]);
                 }
@@ -287,11 +300,11 @@ impl Sight<'_> {
             Look::Size => {
                 for i in 0..4 {
                     let l =
-                        self.view.level(self.first_level + a[LEVEL][i].min(self.levels.saturating_sub(1)));
+                        self.view.level(self.first_level + a[LEVEL][i].min(self.named_levels - 1));
                     [to[0][i], to[1][i], to[2][i]] = [l.width, l.height, l.depth];
                 }
             }
-            Look::Levels => to[0] = [self.levels; 4],
+            Look::Levels => to[0] = [self.named_levels; 4],
             Look::Layers => {
                 let sides = if description.kind == Kind::CubeArray { 6 } else { 1 };
                 to[0] = [description.depth / sides; 4];
@@ -453,7 +466,7 @@ impl Sight<'_> {
         let s = &self.state;
         let [least, most] = s.lod.map(f32::from_bits);
         let level = if level.is_nan() { 0.0 } else { level.max(least).min(most) };
-        if level <= self.turn() {
+        if level <= 0.0 {
             return (self.first_level, s.magnify, 0.0);
         }
         let last = self.levels.saturating_sub(1) as f32;
@@ -468,13 +481,6 @@ impl Sight<'_> {
                 (self.first_level + level as u32, s.minify, level.fract())
             }
         }
-    }
-
-    /// Between a smooth large texture and a rough small one lies a half, so that no line shows.
-    fn turn(&self) -> f32 {
-        let s = &self.state;
-        let differs = s.magnify == Filter::Linear && s.minify == Filter::Nearest && s.levels.is_some();
-        if differs { 0.5 } else { 0.0 }
     }
 
     /// The common case: a flat texture with a byte for each number.
@@ -555,9 +561,15 @@ impl Sight<'_> {
         let (fx, fy) = (x - x0, y - y0);
         let xs = [0, 1].map(|d| wrap(modes[0], x0 as i32 + d, size[0]));
         let ys = [0, 1].map(|d| wrap(modes[1], y0 as i32 + d, size[1]));
+        let whole_cube = spot_is_on_cube(self.kind()) && size[0] == size[1];
         let plane = |z: Option<u32>| -> [f32; 4] {
-            let [a, b, c, d] =
-                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| self.color(&l, spot, xs[i], ys[j], z));
+            let on_side = |i: i32| (0..size[0]).contains(&i);
+            let inside = [x0 as i32, x0 as i32 + 1, y0 as i32, y0 as i32 + 1].into_iter().all(on_side);
+            let [a, b, c, d] = if whole_cube && !inside {
+                self.corners_of_cube(&l, spot, [x0 as i32, y0 as i32])
+            } else {
+                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| self.color(&l, spot, xs[i], ys[j], z))
+            };
             std::array::from_fn(|n| {
                 let (low, high) = (a[n] + (b[n] - a[n]) * fx, c[n] + (d[n] - c[n]) * fx);
                 low + (high - low) * fy
@@ -570,6 +582,31 @@ impl Sight<'_> {
         let fz = z - z.floor();
         let (near, far) = (plane(layer(z.floor() as i32)), plane(layer(z.floor() as i32 + 1)));
         std::array::from_fn(|n| near[n] + (far[n] - near[n]) * fz)
+    }
+
+    /// Four texels of a cube at an edge of a side. Those behind the edge lie on the next side.
+    fn corners_of_cube(&self, l: &Level, spot: &Spot, [x, y]: [i32; 2]) -> [[f32; 4]; 4] {
+        let size = l.width as i32;
+        let (cube, own) = (spot.layer / 6 * 6, spot.layer % 6);
+        let texel = |x: i32, y: i32| {
+            let on_side = |i: i32| (0..size).contains(&i);
+            let (side, x, y) = match (on_side(x), on_side(y)) {
+                (true, true) => (own, x as u32, y as u32),
+                // Three sides meet in a corner, so there is no fourth texel.
+                (false, false) => return None,
+                _ => {
+                    let place = |i: i32| (2 * i + 1) as f32 / size as f32 - 1.0;
+                    let (side, at) = side(direction(own, place(x), place(y)));
+                    let near = |v: f32| ((v * size as f32) as i32).clamp(0, size - 1) as u32;
+                    (side, near(at[0]), near(at[1]))
+                }
+            };
+            Some(self.color(l, spot, Some(x), Some(y), Some(cube + side)))
+        };
+        let four = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].map(|(x, y)| texel(x, y));
+        let known = four.iter().flatten().count().max(1) as f32;
+        let mean = std::array::from_fn(|c| four.iter().flatten().map(|v| v[c]).sum::<f32>() / known);
+        four.map(|v| v.unwrap_or(mean))
     }
 
     /// One component of the four texels that a smooth filter would mix.
@@ -602,5 +639,10 @@ mod tests {
         assert_eq!(side([0.0, -1.0, 0.5]), (3, [0.5, 0.25]));
         assert_eq!(side([0.5, 0.0, -1.0]), (5, [0.25, 0.5]));
         assert_eq!(place_on_side(5, [0.5, 0.0, -1.0]), [0.25, 0.5]);
+        for own in 0..6 {
+            assert_eq!(side(direction(own, 0.5, -0.25)), (own, [0.75, 0.375]));
+        }
+        // Behind the right edge of the first side lies the last one.
+        assert_eq!(side(direction(0, 1.5, 0.0)).0, 5);
     }
 }

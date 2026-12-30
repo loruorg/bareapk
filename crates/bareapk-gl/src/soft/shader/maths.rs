@@ -144,7 +144,8 @@ fn sines(a: &Lanes, quarter: i32) -> Lanes {
         let sine = r + r * s * (-0.166_666_55 + s * (8.332_161e-3 + s * -1.951_529_6e-4));
         let cosine = 1.0 - 0.5 * s + s * s * (0.041_666_646 + s * (-1.388_731_6e-3 + s * 2.443_315_7e-5));
         let value = if n & 1 == 0 { sine } else { cosine };
-        *o = value.to_bits() ^ ((n as u32 & 2) << 30);
+        // Angles with more turns than digits have no sine, but the result stays one.
+        *o = value.clamp(-1.0, 1.0).to_bits() ^ ((n as u32 & 2) << 30);
     }
     out
 }

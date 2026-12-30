@@ -115,6 +115,7 @@ fn sampled(texture: &Arc<dyn Texture>, level: u32, order: [Channel; 4]) -> Sampl
         texture: Some(texture.clone()),
         first_level: level,
         levels: 1,
+        named_levels: 1,
         order,
         stencil: false,
         skip_srgb: false,

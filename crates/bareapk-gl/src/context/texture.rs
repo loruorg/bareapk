@@ -236,6 +236,7 @@ impl Content {
     }
 
     /// The first level and the number of levels that a sampler reads. None when the texture is not complete.
+    /// Levels behind them that do not fit are left out when the sampler does not use them.
     pub fn complete(&self, kind: Kind, state: &device::SamplerState) -> Option<(u32, u32)> {
         let faces = if kind == Kind::Cube { 6 } else { 1 };
         let (base, last) = self.window();
@@ -264,20 +265,15 @@ impl Content {
         if depth && !nearest && first.internal.name != gl::DEPTH_COMPONENT16 {
             return None;
         }
-        if state.levels.is_none() {
-            return Some((base, 1));
-        }
         let chain = Self::full_chain(first.size, kind);
         let count = chain.min(last - base + 1);
         for i in 1..count {
             let half = |v: u32| (v >> i).max(1);
             let depth = if kind == Kind::D3 { half(first.size[2]) } else { first.size[2] };
             let wanted = [half(first.size[0]), half(first.size[1]), depth];
-            for face in 0..faces {
-                let own = self.level(face, base + i)?;
-                if own.size != wanted || own.internal != first.internal {
-                    return None;
-                }
+            let fits = |l: &Level| l.size == wanted && l.internal == first.internal;
+            if !(0..faces).all(|face| self.level(face, base + i).is_some_and(fits)) {
+                return state.levels.is_none().then_some((base, i));
             }
         }
         Some((base, count))

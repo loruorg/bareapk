@@ -75,7 +75,12 @@ impl Gpu {
             });
             let black;
             let (t, first_level, levels, order) = match picture {
-                Some(t) => (t, given.first_level, given.levels, given.order),
+                Some(t) => {
+                    // An app can draw into a level that the shader could name, but that the sampler does not use.
+                    let drawn = is_target(target, t, given.first_level, given.named_levels);
+                    let levels = if drawn { given.levels } else { given.named_levels };
+                    (t, given.first_level, levels, given.order)
+                }
                 None => {
                     black = self.black(s);
                     let Some(t) = black.as_deref() else { continue };
@@ -144,7 +149,7 @@ impl Gpu {
             let mut state = given.state;
             if kind.sampler == wgpu::SamplerBindingType::NonFiltering {
                 (state.magnify, state.minify, state.anisotropy) = (Filter::Nearest, Filter::Nearest, 1);
-                state.levels = Some(Filter::Nearest);
+                state.levels = state.levels.map(|_| Filter::Nearest);
             }
             let key = SamplerKey { state, shadow: s.shadow };
             out.push(BoundSlot { kind, view: t.view(look), sampler: self.sampler(key) });

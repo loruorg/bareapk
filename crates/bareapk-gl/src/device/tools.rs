@@ -267,6 +267,7 @@ impl Tools {
                 texture: Some(s.texture.clone()),
                 first_level: s.level,
                 levels: 1,
+                named_levels: 1,
                 order: if s.opaque {
                     [Channel::R, Channel::G, Channel::B, Channel::One]
                 } else {

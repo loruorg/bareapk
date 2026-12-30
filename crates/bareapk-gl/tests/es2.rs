@@ -545,3 +545,36 @@ fn parts_of_a_cube_can_be_copied_from_the_screen() {
         app.expect(20, 20, [255, 255, 0, 255]);
     });
 }
+
+#[test]
+fn a_cube_takes_its_levels_side_by_side() {
+    everywhere(20, |app| {
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_CUBE_MAP, texture));
+        gl!(app, glTexParameteri(TEXTURE_CUBE_MAP, TEXTURE_MIN_FILTER, NEAREST_MIPMAP_NEAREST));
+        gl!(app, glTexParameteri(TEXTURE_CUBE_MAP, TEXTURE_MAG_FILTER, NEAREST));
+        // Every level is copied from the window for all sides, and the second side is the first one.
+        for (level, blue) in (0..3).zip([0.0f32, 0.4, 0.8]) {
+            for side in [1u32, 0, 3, 2, 5, 4] {
+                app.clear([side as f32 / 5.0, 1.0, blue, 1.0]);
+                let (target, size) = (TEXTURE_CUBE_MAP_POSITIVE_X + side, 4 >> level);
+                gl!(app, glCopyTexImage2D(target, level, RGBA, 3, 5, size, size, 0));
+            }
+        }
+        let vertex = "attribute vec2 at; void main() { gl_Position = vec4(at, 0, 1); }";
+        let fragment = "precision mediump float; uniform samplerCube t; uniform vec3 to;\n\
+            void main() { gl_FragColor = textureCube(t, to, floor(gl_FragCoord.x / 16.0)); }";
+        let p = app.program(vertex, fragment);
+        let (at, to) = (app.attribute(p, "at"), app.uniform(p, "to"));
+        app.floats(at, 2, &[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
+        let sides = [[1.0f32, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+        for (side, [x, y, z]) in (0u8..).zip(sides) {
+            gl!(app, glUniform3f(to, x, y, z));
+            gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+            app.check();
+            for (x, blue) in [(8, 0), (24, 102), (40, 204)] {
+                app.expect(x, 20, [side * 51, 255, blue, 255]);
+            }
+        }
+    });
+}
