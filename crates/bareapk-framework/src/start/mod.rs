@@ -15,6 +15,10 @@ use crate::device::Device;
 use crate::image::Image;
 use crate::launch;
 
+/// Sessions use a start image if there is one, and the program makes it. Not on Windows yet, because a test of the runtime ends
+/// there with an access violation. Tests ask for the image on every system.
+pub const USES_START_IMAGE: bool = !cfg!(windows);
+
 /// The classes that apps need at their start, in the order in which they need them.
 const CLASSES: &str = include_str!("classes.txt");
 
