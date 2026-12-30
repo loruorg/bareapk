@@ -75,8 +75,16 @@ fn every_service_can_be_made() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Name, style, weight and axes of the typefaces in a map.
-fn faces(env: &Env, map: Ref) -> Result<BTreeMap<String, (i32, i32, Vec<i32>)>, Thrown> {
+/// What the platform says about a typeface.
+#[derive(Debug, PartialEq)]
+struct Face {
+    style: i32,
+    weight: i32,
+    axes: Vec<i32>,
+}
+
+/// The typefaces in a map by name.
+fn faces(env: &Env, map: Ref) -> Result<BTreeMap<String, Face>, Thrown> {
     let mut out = BTreeMap::new();
     let entries: Ref = env.call(map, "entrySet", "()Ljava/util/Set;", ())?;
     let entries: Ref = env.call(entries, "toArray", "()[Ljava/lang/Object;", ())?;
@@ -91,7 +99,10 @@ fn faces(env: &Env, map: Ref) -> Result<BTreeMap<String, (i32, i32, Vec<i32>)>, 
         )?;
         let axes = if axes.is_null() { Vec::new() } else { env.read_array::<i32>(axes)?.to_vec() };
         let number = |name: &str| env.call::<i32>(face, name, "()I", ());
-        out.insert(env.string(name)?, (number("getStyle")?, number("getWeight")?, axes));
+        out.insert(
+            env.string(name)?,
+            Face { style: number("getStyle")?, weight: number("getWeight")?, axes },
+        );
     }
     Ok(out)
 }

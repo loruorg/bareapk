@@ -6,6 +6,7 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
+use crate::device::Frame;
 use crate::java;
 use crate::services::window::{Seen, windows_of};
 
@@ -29,12 +30,20 @@ struct Views {
     views: Arc<Global>,
 }
 
+/// What services know of a window.
+#[derive(PartialEq, Eq)]
+struct Told {
+    id: i32,
+    frame: Frame,
+    focused: bool,
+}
+
 #[derive(Default)]
 struct State {
     last: i32,
     list: Vec<Views>,
-    /// Numbers, places and focus of the windows that services heard of last.
-    told: Vec<(i32, (i32, i32, i32, i32), bool)>,
+    /// The windows that services heard of last.
+    told: Vec<Told>,
 }
 
 /// The windows whose views answer services.
@@ -104,7 +113,11 @@ impl Known {
 
     /// If the windows are not those that services know. After this they are.
     pub fn have_changed(&self, env: &Env) -> Result<bool, Thrown> {
-        let now: Vec<_> = self.shown(env)?.iter().map(|s| (s.id, s.seen.frame, s.seen.focused)).collect();
+        let now: Vec<_> = self
+            .shown(env)?
+            .iter()
+            .map(|s| Told { id: s.id, frame: s.seen.frame, focused: s.seen.focused })
+            .collect();
         let mut state = self.0.lock();
         let changed = state.told != now;
         state.told = now;

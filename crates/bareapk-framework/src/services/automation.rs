@@ -57,7 +57,7 @@ impl Automation {
         }
         let rows = picture.pixels.chunks_exact(width as usize * 4);
         let rows = rows.skip(top as usize).take((bottom - top) as usize);
-        let cells = rows.flat_map(|row| row[left as usize * 4..right as usize * 4].chunks_exact(4));
+        let cells = rows.flat_map(|row| row[left as usize * 4..right as usize * 4].as_chunks::<4>().0);
         let colors: Vec<i32> = cells.map(|c| i32::from_be_bytes([c[3], c[0], c[1], c[2]])).collect();
         let config = env.static_field::<Ref>("android/graphics/Bitmap$Config", "ARGB_8888")?;
         let types = "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;";
