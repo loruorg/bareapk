@@ -399,6 +399,7 @@ impl Core {
         };
         self.hold(then);
         self.greet_document(place);
+        self.tell_certificate(place, &url);
         if let Some(why) = why {
             let html = error_page(&url, &why);
             let params = json!({ "frameId": place.target, "html": html });

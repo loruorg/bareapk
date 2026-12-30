@@ -86,6 +86,7 @@ impl Client for Book {
             Event::LoginOffer { realm, account, arguments } => {
                 format!("offer {realm} {account:?} {arguments}")
             }
+            Event::Certificate(der) => format!("secured {:?}", der.map(|der| der.len())),
             Event::Closed => "closed".into(),
             Event::Fullscreen(on) => format!("fullscreen {on}"),
             Event::Progress(_) | Event::Scale(_) | Event::ZoomRange(..) | Event::ContentSize { .. } => return,

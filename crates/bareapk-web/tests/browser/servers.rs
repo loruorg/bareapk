@@ -193,7 +193,10 @@ fn the_embedder_decides_about_certificates() {
     s.book.has_trust.store(true, Relaxed);
     s.page.load(Load::Url { url: url.clone(), headers: Vec::new() });
     s.wait("certificate");
-    s.wait("title safe");
+    s.wait("started");
+    s.wait("secured Some(322)");
+    s.show("safe");
+    s.wait("secured None");
 }
 
 #[test]

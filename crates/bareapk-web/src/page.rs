@@ -181,6 +181,8 @@ pub enum Event {
         account: Option<String>,
         arguments: String,
     },
+    /// The certificate of the server of the document, as DER. None for documents without one.
+    Certificate(Option<Vec<u8>>),
     /// The page closed itself with `window.close()`.
     Closed,
     /// The process of the page ended.

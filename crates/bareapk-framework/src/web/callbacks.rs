@@ -254,6 +254,10 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
                 Ok(vec![v, text(&realm)?, account, text(&arguments)?])
             })
         }
+        Event::Certificate(der) => {
+            let own = der.map_or(Ok(Ref::NULL), |der| questions::der_certificate(env, &der))?;
+            view.set(env, Slot::Certificate, own)
+        }
         Event::Closed => {
             let (client, Some(object)) = (view.get(env, Slot::ChromeClient)?, view.java(env)) else {
                 return Ok(());

@@ -320,7 +320,8 @@ fn certificate(
     env.call(client, "onReceivedSslError", descriptor, (object, handler, error))
 }
 
-fn der_certificate(env: &Env, der: &[u8]) -> Result<Ref, Thrown> {
+/// An `SslCertificate`.
+pub(super) fn der_certificate(env: &Env, der: &[u8]) -> Result<Ref, Thrown> {
     let bytes: Vec<i8> = der.iter().map(|b| *b as i8).collect();
     let stream = env.new_object("java/io/ByteArrayInputStream", "([B)V", (env.new_array_from(&bytes)?,))?;
     let text = "(Ljava/lang/String;)Ljava/security/cert/CertificateFactory;";

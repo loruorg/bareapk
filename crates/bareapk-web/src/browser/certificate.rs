@@ -1,15 +1,37 @@
-//! The certificate of a server that the browser does not trust. The browser itself tells it only after the decision, for
-//! which the embedder wants to see it.
+//! The certificates of servers. The browser tells one only after it has decided to trust it, so that of another server is read
+//! here, for the decision of the embedder.
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, Error, SignatureScheme};
+use serde_json::json;
 
-use crate::url::host_and_port;
+use super::page::{Core, Place};
+use crate::page::Event;
+use crate::url::{host_and_port, origin, scheme};
+
+impl Core {
+    /// Tells what the server of a new document has shown.
+    pub(super) fn tell_certificate(&self, place: &Place, url: &str) {
+        if scheme(url).as_deref() != Some("https") {
+            return self.emit(Event::Certificate(None));
+        }
+        let me = self.me.clone();
+        // A document from memory has none.
+        place.ask("Network.getCertificate", json!({ "origin": origin(url) }), move |outcome| {
+            let first = outcome.ok().and_then(|o| BASE64_STANDARD.decode(o["tableNames"][0].as_str()?).ok());
+            if let Some(me) = me.upgrade() {
+                me.emit(Event::Certificate(first.filter(|der| !der.is_empty())));
+            }
+        });
+    }
+}
 
 const PATIENCE: Duration = Duration::from_secs(4);
 
