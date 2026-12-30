@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use super::frame::{ENTRY, Frame, LOCKED};
+use super::frame::{ENTRY, Frame};
 use crate::Env;
 use crate::class::{Class, Method};
 use crate::object::Ref;
@@ -17,13 +17,11 @@ pub(crate) fn unwind(env: &Env, mut frame: *mut Frame) -> Option<(*mut Frame, *c
     loop {
         // SAFETY: `frame` is the youngest activation of this thread.
         let f = unsafe { &*frame };
-        if let Some(at) = handler(env, f.method(), f.pc_offset(), class, exception) {
+        let (method, pc) = f.place();
+        if let Some((_, at)) = handler(env, method, pc, class, exception) {
             env.exception.set(Ref::NULL);
-            let pc = f.method().insns.load(Relaxed).cast_const().wrapping_add(at as usize);
+            let pc = method.insns.load(Relaxed).cast_const().wrapping_add(at as usize);
             return Some((frame, pc, exception));
-        }
-        if f.flags.get() & LOCKED != 0 && env.monitor_exit(f.lock.get()).is_err() {
-            // Code that left the monitor too often gets the exception about that instead.
         }
         let (prev, last) = (f.prev, f.flags.get() & ENTRY != 0);
         env.pop(frame);
@@ -34,18 +32,19 @@ pub(crate) fn unwind(env: &Env, mut frame: *mut Frame) -> Option<(*mut Frame, *c
     }
 }
 
-fn handler(
+/// The handler of an instruction for an exception: its number in the list, and its address.
+pub(crate) fn handler(
     env: &Env,
     method: &'static Method,
     pc: u32,
     class: &'static Class,
     exception: Ref,
-) -> Option<u32> {
+) -> Option<(u32, u32)> {
     let from = method.class_static();
     let file = from.dex?;
-    for c in method.code()?.catches_at(pc).ok()?? {
+    for (n, c) in (0..).zip(method.code()?.catches_at(pc).ok()??) {
         let c = c.ok()?;
-        let Some(ty) = c.ty else { return Some(c.address) };
+        let Some(ty) = c.ty else { return Some((n, c.address)) };
         let known = file.known_type(ty).or_else(|| {
             // Looking for the class can run code and throw. A class that does not exist catches nothing.
             env.exception.set(Ref::NULL);
@@ -54,7 +53,7 @@ fn handler(
             found
         });
         if known.is_some_and(|k| class.is_subclass_of(k)) {
-            return Some(c.address);
+            return Some((n, c.address));
         }
     }
     None

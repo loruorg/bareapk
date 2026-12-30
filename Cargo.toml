@@ -39,6 +39,9 @@ chacha20 = { version = "0.10", features = ["cipher"] }
 chacha20poly1305 = "0.11"
 cipher = "0.5"
 clap = { version = "4", features = ["derive"] }
+cranelift-codegen = "0.139"
+cranelift-frontend = "0.139"
+cranelift-native = "0.139"
 crc32fast = "1.5"
 des = "0.9"
 digest = "0.11"
