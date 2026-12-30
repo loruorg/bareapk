@@ -265,7 +265,8 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - Files of the app never reach the browser by their path. Every request of a page comes to the embedder first, which
   answers `file:`, `content:` and what `shouldInterceptRequest` wants. A `file:` request that nobody answers fails.
 - A script that calls an object of the app stops at a `debugger` statement until the answer is there. This works in every
-  frame and changes nothing about the rules of the page.
+  frame and changes nothing about the rules of the page. In that time the browser throws input away, and it would run other
+  scripts in the middle of the one that waits. So input, scripts and messages of the app wait in `browser/input.rs`.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
 - An app must never wait for a browser that it may not need. So the version in the user agent comes from the list of installed
   packages, from folder names, or from the last start (`web/browser.version`), never from a start of the program.
