@@ -1,0 +1,339 @@
+fk violation
+PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(a REFERENCES p); INSERT INTO c VALUES(5);
+----
+ERROR FOREIGN KEY constraint failed
+====
+or abort fail rollback
+CREATE TABLE t(a UNIQUE); INSERT INTO t VALUES(3); INSERT OR FAIL INTO t VALUES(1),(3),(4);
+----
+ERROR UNIQUE constraint failed: t.a
+====
+trigger raise
+CREATE TABLE t(a); CREATE TRIGGER x BEFORE INSERT ON t WHEN new.a<0 BEGIN SELECT RAISE(ABORT,'negative'); END; INSERT INTO t VALUES(1); INSERT INTO t VALUES(-1);
+----
+ERROR negative
+====
+view not modifiable
+CREATE TABLE t(a); CREATE VIEW v AS SELECT * FROM t; INSERT INTO v VALUES(1);
+----
+ERROR cannot modify v because it is a view
+====
+fk error
+PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(p REFERENCES p); INSERT INTO c VALUES(1);
+----
+ERROR FOREIGN KEY constraint failed
+====
+fk error delete
+PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(p REFERENCES p); INSERT INTO p VALUES(1); INSERT INTO c VALUES(1); INSERT INTO c VALUES(NULL); DELETE FROM p;
+----
+ERROR FOREIGN KEY constraint failed
+====
+fk mismatch
+PRAGMA foreign_keys=ON; CREATE TABLE p(id); CREATE TABLE c(p REFERENCES p(id)); INSERT INTO c VALUES(1);
+----
+ERROR foreign key mismatch - "c" referencing "p"
+====
+fk no table
+PRAGMA foreign_keys=ON; CREATE TABLE c(p REFERENCES nix(id)); INSERT INTO c VALUES(NULL); INSERT INTO c VALUES(1);
+----
+ERROR no such table: main.nix
+====
+upsert no target
+CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2) ON CONFLICT(a) DO NOTHING;
+----
+ERROR ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint
+====
+insert or fail keeps
+CREATE TABLE t(a UNIQUE); BEGIN; INSERT INTO t VALUES(1); INSERT OR ROLLBACK INTO t VALUES(2),(1);
+----
+ERROR UNIQUE constraint failed: t.a
+====
+not null
+CREATE TABLE t(a NOT NULL, b); INSERT INTO t(b) VALUES(1);
+----
+ERROR NOT NULL constraint failed: t.a
+====
+check named
+CREATE TABLE t(a, CONSTRAINT pos CHECK(a>0)); INSERT INTO t VALUES(NULL); INSERT INTO t VALUES(0);
+----
+ERROR CHECK constraint failed: pos
+====
+check text
+CREATE TABLE t(a, b, CHECK( a > b )); INSERT INTO t VALUES(1,2);
+----
+ERROR CHECK constraint failed: a > b
+====
+unique error multi
+CREATE TABLE t(a,b,UNIQUE(a,b)); INSERT INTO t VALUES(1,2),(1,NULL),(1,NULL); INSERT INTO t VALUES(1,2);
+----
+ERROR UNIQUE constraint failed: t.a, t.b
+====
+pk error
+CREATE TABLE t(a INTEGER PRIMARY KEY); INSERT INTO t VALUES(1),(1);
+----
+ERROR UNIQUE constraint failed: t.a
+====
+rowid error
+CREATE TABLE t(a); INSERT INTO t(rowid,a) VALUES(1,1); INSERT INTO t(rowid,a) VALUES(1,1);
+----
+ERROR UNIQUE constraint failed: t.rowid
+====
+mismatch
+CREATE TABLE t(a INTEGER PRIMARY KEY); INSERT INTO t VALUES('x');
+----
+ERROR datatype mismatch
+====
+strict type
+CREATE TABLE t(a FOO) STRICT;
+----
+ERROR unknown datatype for t.a: "FOO"
+====
+generated update
+CREATE TABLE t(a,b AS (a)); UPDATE t SET b=1;
+----
+ERROR cannot UPDATE generated column "b"
+====
+without rowid no rowid
+CREATE TABLE t(a PRIMARY KEY) WITHOUT ROWID; SELECT rowid FROM t;
+----
+ERROR no such column: rowid
+====
+without rowid no pk
+CREATE TABLE t(a) WITHOUT ROWID;
+----
+ERROR PRIMARY KEY missing on table t
+====
+autoincrement wrong
+CREATE TABLE t(a INT PRIMARY KEY AUTOINCREMENT);
+----
+ERROR AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY
+====
+alter drop pk
+CREATE TABLE t(a PRIMARY KEY,b); ALTER TABLE t DROP COLUMN a;
+----
+ERROR cannot drop PRIMARY KEY column: "a"
+====
+alter drop indexed
+CREATE TABLE t(a,b); CREATE INDEX i ON t(b); ALTER TABLE t DROP COLUMN b;
+----
+ERROR error in index i after drop column: no such column: b
+====
+drop errors
+DROP TABLE nix;
+----
+ERROR no such table: nix
+====
+drop if exists
+DROP TABLE IF EXISTS nix; DROP VIEW IF EXISTS nix; DROP INDEX IF EXISTS nix; DROP TRIGGER IF EXISTS nix; CREATE TABLE t(a UNIQUE); DROP INDEX sqlite_autoindex_t_1;
+----
+ERROR index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped
+====
+drop view as table
+CREATE VIEW v AS SELECT 1; DROP TABLE v;
+----
+ERROR use DROP VIEW to delete view v
+====
+exists errors
+CREATE TABLE t(a); CREATE TABLE IF NOT EXISTS t(b); CREATE TABLE t(a);
+----
+ERROR table t already exists
+====
+index exists
+CREATE TABLE t(a); CREATE INDEX i ON t(a); CREATE INDEX IF NOT EXISTS i ON t(a); CREATE INDEX i ON t(a);
+----
+ERROR index i already exists
+====
+index no column
+CREATE TABLE t(a); CREATE INDEX i ON t(b);
+----
+ERROR no such column: b
+====
+duplicate column
+CREATE TABLE t(a,A);
+----
+ERROR duplicate column name: A
+====
+two pks
+CREATE TABLE t(a PRIMARY KEY,b PRIMARY KEY);
+----
+ERROR table "t" has more than one primary key
+====
+reserved
+CREATE TABLE sqlite_x(a);
+----
+ERROR object name reserved for internal use: sqlite_x
+====
+syntax 1
+SELECT * FRM t;
+----
+ERROR near "FRM": syntax error
+====
+syntax 2
+SELECT
+----
+ERROR incomplete input
+====
+syntax 3
+SELECT 1 +;
+----
+ERROR near ";": syntax error
+====
+syntax 4
+CREATE TABLE t(a,);
+----
+ERROR near ")": syntax error
+====
+syntax 5
+SELECT 'abc;
+----
+ERROR unrecognized token: "'abc;"
+====
+syntax 6
+SELECT 1 LIMIT 1 UNION SELECT 2;
+----
+ERROR LIMIT clause should come after UNION not before
+====
+no such column
+CREATE TABLE t(a); SELECT b FROM t;
+----
+ERROR no such column: b
+====
+no such column 2
+CREATE TABLE t(a); SELECT x.a FROM t;
+----
+ERROR no such column: x.a
+====
+no such function
+SELECT nix(1);
+----
+ERROR no such function: nix
+====
+wrong args
+SELECT substr('a');
+----
+ERROR wrong number of arguments to function substr()
+====
+ambiguous
+CREATE TABLE t(a); CREATE TABLE u(a); SELECT a FROM t,u;
+----
+ERROR ambiguous column name: a
+====
+misuse agg
+CREATE TABLE t(a); SELECT a FROM t WHERE count(*)>1;
+----
+ERROR misuse of aggregate: count()
+====
+misuse agg 2
+CREATE TABLE t(a); SELECT sum(max(a)) FROM t;
+----
+ERROR misuse of aggregate: max()
+====
+values count
+CREATE TABLE t(a,b); INSERT INTO t VALUES(1);
+----
+ERROR table t has 2 columns but 1 values were supplied
+====
+values count 2
+CREATE TABLE t(a,b); INSERT INTO t(a) VALUES(1,2);
+----
+ERROR 2 values for 1 columns
+====
+no column named
+CREATE TABLE t(a,b); INSERT INTO t(c) VALUES(1);
+----
+ERROR table t has no column named c
+====
+compound count
+SELECT 1 UNION SELECT 1,2;
+----
+ERROR SELECTs to the left and right of UNION do not have the same number of result columns
+====
+order range
+SELECT 1 ORDER BY 2;
+----
+ERROR 1st ORDER BY term out of range - should be between 1 and 1
+====
+group range
+CREATE TABLE t(a); SELECT a FROM t GROUP BY 3;
+----
+ERROR 1st GROUP BY term out of range - should be between 1 and 1
+====
+in select columns
+SELECT 1 IN (SELECT 1,2);
+----
+ERROR sub-select returns 2 columns - expected 1
+====
+scalar columns
+SELECT (SELECT 1,2);
+----
+ERROR sub-select returns 2 columns - expected 1
+====
+having no group
+CREATE TABLE t(a); SELECT a FROM t HAVING a>1;
+----
+ERROR HAVING clause on a non-aggregate query
+====
+transaction errors
+BEGIN; BEGIN;
+----
+ERROR cannot start a transaction within a transaction
+====
+commit error
+COMMIT;
+----
+ERROR cannot commit - no transaction is active
+====
+rollback error
+ROLLBACK;
+----
+ERROR cannot rollback - no transaction is active
+====
+savepoint error
+RELEASE x;
+----
+ERROR no such savepoint: x
+====
+no collation
+CREATE TABLE t(a); SELECT * FROM t ORDER BY a COLLATE nix;
+----
+ERROR no such collation sequence: nix
+====
+json error
+SELECT json('{a');
+----
+ERROR malformed JSON
+====
+json path error
+SELECT json_extract('{}','a');
+----
+ERROR JSON path error near 'a'
+====
+json object odd
+SELECT json_object('a');
+----
+ERROR json_object() requires an even number of arguments
+====
+window errors
+SELECT sum(1) OVER (ORDER BY 1 ROWS BETWEEN -1 PRECEDING AND CURRENT ROW);
+----
+ERROR frame starting offset must be a non-negative integer
+====
+window misuse
+CREATE TABLE t(a); SELECT a FROM t WHERE row_number() OVER ()=1;
+----
+ERROR misuse of window function row_number()
+====
+window no over
+SELECT row_number();
+----
+ERROR misuse of window function row_number()
+====
+window name
+SELECT sum(1) OVER w;
+----
+ERROR no such window: w
+====
+cte circular
+WITH a AS (SELECT * FROM b), b AS (SELECT * FROM a) SELECT * FROM a;
+----
+ERROR circular reference: a

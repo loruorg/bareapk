@@ -32,6 +32,7 @@ pub struct Stubs {
 #[derive(Default)]
 struct Cells {
     pieces: Vec<Box<[AtomicU64]>>,
+    /// Words of the last piece that are taken.
     used: usize,
 }
 
@@ -81,15 +82,16 @@ impl Shared {
         })
     }
 
-    /// The address of a new word that is zero.
-    pub fn new_cell(&self) -> usize {
+    /// The address of new words that are zero, up to eight of them.
+    pub fn new_cells(&self, count: usize) -> usize {
         const PIECE: usize = 512;
         let mut cells = lock(&self.cells);
-        if cells.used.is_multiple_of(PIECE) {
+        if cells.pieces.is_empty() || PIECE - cells.used < count {
             cells.pieces.push((0..PIECE).map(|_| AtomicU64::new(0)).collect());
+            cells.used = 0;
         }
-        let n = cells.used % PIECE;
-        cells.used += 1;
+        let n = cells.used;
+        cells.used += count;
         cells.pieces.last().map_or(0, |p| std::ptr::from_ref(&p[n]) as usize)
     }
 

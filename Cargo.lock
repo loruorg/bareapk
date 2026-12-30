@@ -292,6 +292,7 @@ dependencies = [
  "bareapk-apk",
  "bareapk-control",
  "bareapk-gfx",
+ "bareapk-jit",
  "bareapk-native",
  "bareapk-os",
  "bareapk-pdf",
@@ -400,6 +401,15 @@ dependencies = [
  "bareapk-gfx",
  "hayro-interpret",
  "krilla",
+]
+
+[[package]]
+name = "bareapk-sql"
+version = "0.1.0"
+dependencies = [
+ "icu_normalizer",
+ "icu_properties",
+ "parking_lot",
 ]
 
 [[package]]

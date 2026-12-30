@@ -339,7 +339,8 @@ pub(super) fn register(reg: &mut Registry) {
             if same { old } else { new_target(env, &layer).raw() }
         })
         .method("nativeRelease", "(J)V", |_: &Env, target: S| target.free())
-        .method("nativeDestroy", "(J)V", |_: &Env, target: S| target.free())
+        // The object lives until `nativeRelease`, which follows at once.
+        .method("nativeDestroy", "(J)V", |_: &Env, _: S| {})
         .method("nativeIsValid", "(J)Z", |_: &Env, _: S| true)
         .method("nativeIsConsumerRunningBehind", "(J)Z", |_: &Env, _: S| false)
         .method("nativeGetWidth", "(J)I", |_: &Env, target: S| target.size().0)

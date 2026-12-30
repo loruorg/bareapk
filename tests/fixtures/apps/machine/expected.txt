@@ -1,0 +1,52 @@
+Machine: en-US density 420 api 34 portrait
+Machine: asset first.txt: 14 bytes, 3 read 'one', starts with o
+Machine: asset second.txt: 5 bytes, 3 read 'fou', starts with f
+Machine: no asset 0x0
+Machine: files files
+Machine: package com.bareapk.machine
+Machine: empty poll -3
+Machine: pipe x events 1 data
+Machine: poll -2
+Machine: poll 7 same 1 events 1 more
+Machine: removed 1 0
+Machine: woken poll -1
+Machine: frame 1 1
+Machine: start
+Machine: resume
+Machine: input
+Machine: window
+Machine: window 1080x2400
+Machine: buffer 1080x2400 format 1 wide 1
+Machine: before ff2040c0 at 100,100
+Machine: content rect
+Machine: window redraw
+Machine: focus
+> {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}
+> {"request":"pointer","action":"down","id":0,"x":157,"y":530}
+Machine: touch 0 of 1 at 157,530 finger 0 source 1002
+> {"request":"pointer","action":"down","id":1,"x":300,"y":400}
+Machine: touch 5 of 2 at 157,530 finger 0 source 1002
+> {"request":"pointer","action":"up","id":0,"x":157,"y":530}
+Machine: touch 6 of 2 at 157,530 finger 0 source 1002
+> {"request":"pointer","action":"up","id":1,"x":300,"y":400}
+Machine: touch 1 of 1 at 300,400 finger 1 source 1002
+> {"request":"key","action":"press","code":66}
+Machine: key 66 down
+Machine: key 66 up
+> {"request":"rotate","orientation":"landscape"}
+Machine: configuration
+Machine: now 914 wide
+> {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}
+Machine: window resized
+Machine: content rect
+Machine: window redraw
+> {"request":"key","action":"press","code":4}
+Machine: key 4 down
+Machine: key 4 up
+Machine: pause
+Machine: focus lost
+Machine: window gone
+Machine: stop
+Machine: input
+Machine: destroy
+Machine: end

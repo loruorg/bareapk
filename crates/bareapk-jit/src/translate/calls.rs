@@ -90,9 +90,14 @@ impl Translator<'_> {
             let method = self.table_entry(class, m);
             return Ok(self.heap(method));
         }
-        // The last answer is in a cell: the class in the low half, the method in the high half.
-        let cell = self.shared.new_cell();
-        let cell = self.constant(cell as i64);
+        // Four cells have the last answers: the class in the low half, the method in the high half. Bits of the number of the
+        // class choose the cell. Classes lie at multiples of eight, and most are some hundred bytes long.
+        let cells = self.shared.new_cells(4);
+        let cells = self.constant(cells as i64);
+        let part = self.b.ins().ushr_imm_s(class, 2);
+        let part = self.b.ins().band_imm_s(part, 3 << 3);
+        let part = self.b.ins().uextend(I64, part);
+        let cell = self.b.ins().iadd(cells, part);
         let known = self.b.ins().load(I64, MemFlagsData::trusted().with_volatile(true), cell, 0);
         let of = self.b.ins().ireduce(I32, known);
         let same = self.b.ins().icmp(IntCC::Equal, of, class);

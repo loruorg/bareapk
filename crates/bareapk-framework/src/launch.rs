@@ -174,6 +174,10 @@ fn main_thread(session: &Arc<Session>, os: Arc<Os>, tell: &SyncSender<Result<Arc
             return;
         }
     };
+    if let Err(error) = bareapk_jit::install(env.vm(), bareapk_jit::Options::default()) {
+        // The interpreter runs everything on processors that the compiler does not know.
+        eprintln!("no compiler for Java code: {error}");
+    }
     session.attach(env.vm());
     crate::linker::connect(env.vm(), session);
     let _ = tell.send(Ok(env.vm().clone()));

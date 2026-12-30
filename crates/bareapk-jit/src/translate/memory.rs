@@ -357,7 +357,7 @@ impl Translator<'_> {
             Some(fits) => self.guard(fits, |t| t.throw(n, helper::CHECK_CAST, &[index, object])),
             None => {
                 // The last class that passed is in a cell.
-                let cell = self.constant(self.shared.new_cell() as i64);
+                let cell = self.constant(self.shared.new_cells(1) as i64);
                 let flags = MemFlagsData::trusted().with_volatile(true);
                 let known = self.b.ins().load(I32, flags, cell, 0);
                 let differs = self.b.ins().icmp(IntCC::NotEqual, known, word);

@@ -1,0 +1,498 @@
+joins
+CREATE TABLE a(x,y); CREATE TABLE b(x,z); INSERT INTO a VALUES(1,2),(2,3),(3,4); INSERT INTO b VALUES(1,'p'),(3,'q'),(5,'r'); SELECT * FROM a JOIN b USING(x); SELECT * FROM a LEFT JOIN b ON a.x=b.x ORDER BY 1; SELECT * FROM a RIGHT JOIN b ON a.x=b.x ORDER BY b.x; SELECT * FROM a FULL JOIN b ON a.x=b.x ORDER BY a.x,b.x; SELECT * FROM a NATURAL JOIN b;
+----
+1|2|p
+3|4|q
+1|2|1|p
+2|3||
+3|4|3|q
+1|2|1|p
+3|4|3|q
+||5|r
+||5|r
+1|2|1|p
+2|3||
+3|4|3|q
+1|2|p
+3|4|q
+====
+aggregates
+CREATE TABLE a(x,y); INSERT INTO a VALUES(1,2),(1,3),(3,4),(NULL,7); SELECT x,count(*),sum(y),avg(y),min(y),max(y),total(y),group_concat(y,'-') FROM a GROUP BY x HAVING count(*)>0 ORDER BY x; SELECT count(DISTINCT x) FROM a; SELECT x, count(*) FILTER (WHERE y>2) FROM a GROUP BY x ORDER BY 1; SELECT x,max(y),y FROM a;
+----
+|1|7|7.0|7|7|7.0|7
+1|2|5|2.5|2|3|5.0|2-3
+3|1|4|4.0|4|4|4.0|4
+2
+|1
+1|1
+3|1
+|7|7
+====
+window rank
+CREATE TABLE a(x,y); INSERT INTO a VALUES(1,2),(1,3),(3,4),(3,9); SELECT y,rank() OVER w,dense_rank() OVER w,ntile(2) OVER w,percent_rank() OVER w,cume_dist() OVER w FROM a WINDOW w AS (ORDER BY x) ORDER BY y;
+----
+2|1|1|1|0.0|0.5
+3|1|1|1|0.0|0.5
+4|3|2|2|0.666666666666667|1.0
+9|3|2|2|0.666666666666667|1.0
+====
+window lag lead
+CREATE TABLE a(x,y); INSERT INTO a VALUES(1,2),(1,3),(3,4),(3,9); SELECT y,lag(y) OVER (ORDER BY y),lead(y,1,0) OVER (ORDER BY y),first_value(y) OVER (ORDER BY y),last_value(y) OVER (ORDER BY y),nth_value(y,2) OVER (ORDER BY y) FROM a;
+----
+2||3|2|2|
+3|2|4|2|3|3
+4|3|9|2|4|3
+9|4|0|2|9|3
+====
+window frame
+CREATE TABLE a(x,y); INSERT INTO a VALUES(1,2),(2,3),(3,4),(4,9); SELECT x,sum(y) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING),sum(y) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW),sum(y) OVER (ORDER BY x GROUPS BETWEEN UNBOUNDED PRECEDING AND 1 FOLLOWING) FROM a;
+----
+1|5||5
+2|9|2|9
+3|16|3|18
+4|13|4|18
+====
+cte
+WITH c(n) AS (SELECT 1 UNION ALL SELECT 2) SELECT sum(n) FROM c;
+----
+3
+====
+recursive cte
+WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<10) SELECT sum(n),count(*) FROM c;
+----
+55|10
+====
+recursive tree
+CREATE TABLE n(id INTEGER PRIMARY KEY,p,name); INSERT INTO n VALUES(1,NULL,'root'),(2,1,'a'),(3,1,'b'),(4,2,'c'); WITH RECURSIVE t(id,path) AS (SELECT id,name FROM n WHERE p IS NULL UNION ALL SELECT n.id,t.path||'/'||n.name FROM n JOIN t ON n.p=t.id ORDER BY 2) SELECT path FROM t;
+----
+root
+root/a
+root/a/c
+root/b
+====
+temp table
+CREATE TEMP TABLE t(a); INSERT INTO t VALUES(3); SELECT * FROM temp.t; CREATE TEMP VIEW v AS SELECT * FROM t; SELECT * FROM v; CREATE TEMP TRIGGER g AFTER INSERT ON t BEGIN UPDATE t SET a=9; END; INSERT INTO t VALUES(1); SELECT * FROM t; SELECT name FROM sqlite_temp_master ORDER BY 1;
+----
+3
+3
+9
+9
+g
+t
+v
+====
+math
+SELECT ceil(1.2),floor(-1.2),pow(2,10),sqrt(16),ln(1),mod(7,3),pi()>3.14,trunc(2.9),sin(0),degrees(pi());
+----
+2.0|-2.0|1024.0|4.0|0.0|1.0|1|2.0|0.0|180.0
+====
+case between in
+SELECT CASE 5 WHEN 5 THEN 'a' ELSE 'b' END, 5 BETWEEN 1 AND 5, 3 IN (1,2,3), 3 NOT IN (1,NULL), (1,2)<(1,3), (1,2)=(1,2), 1 IS NOT NULL, 1 IS DISTINCT FROM NULL;
+----
+a|1|1||1|1|1|1
+====
+affinity
+CREATE TABLE t(i INT,x TEXT,r REAL,n NUMERIC,b BLOB); INSERT INTO t VALUES('12',12,'1','1.0','a'),('ab',1.5,5,'0x1',1); SELECT i,typeof(i),x,typeof(x),r,typeof(r),n,typeof(n),b,typeof(b) FROM t; SELECT '10'<9, 10<'9', i<x FROM t;
+----
+12|integer|12|text|1.0|real|1|integer|a|text
+ab|text|1.5|text|5.0|real|0x1|text|1|integer
+0|1|0
+0|1|0
+====
+compound
+SELECT 1 UNION SELECT 2 UNION ALL SELECT 2 EXCEPT SELECT 1 ORDER BY 1; SELECT 1 INTERSECT SELECT 1; VALUES(1,2),(3,4);
+----
+2
+1
+1|2
+3|4
+====
+subqueries
+CREATE TABLE a(x); CREATE TABLE b(y); INSERT INTO a VALUES(1),(2),(3); INSERT INTO b VALUES(2),(3); SELECT x,(SELECT max(y) FROM b WHERE y<=x) FROM a; SELECT x FROM a WHERE EXISTS(SELECT 1 FROM b WHERE y=x); SELECT x FROM a WHERE x NOT IN (SELECT y FROM b); SELECT * FROM (SELECT x*2 z FROM a) WHERE z>2;
+----
+1|
+2|2
+3|3
+2
+3
+1
+4
+6
+====
+nulls order
+CREATE TABLE t(a); INSERT INTO t VALUES(1),(NULL),(3); SELECT a IS NULL FROM t ORDER BY a DESC NULLS FIRST; SELECT a FROM t ORDER BY a NULLS LAST LIMIT 1 OFFSET 1; SELECT a FROM t ORDER BY -a LIMIT 1,1;
+----
+1
+0
+0
+3
+3
+====
+delete limit
+CREATE TABLE t(a); INSERT INTO t VALUES(1),(2),(3); DELETE FROM t WHERE rowid IN (SELECT rowid FROM t ORDER BY a LIMIT 1); SELECT rowid,oid,_rowid_,* FROM t;
+----
+2|2|2|2
+3|3|3|3
+====
+string dq
+CREATE TABLE t(a); INSERT INTO t VALUES("text"); SELECT * FROM t WHERE a="text"; SELECT [a],`a`,"a" FROM t;
+----
+text
+text|text|text
+====
+check constraint
+CREATE TABLE t(a CHECK(a>0), b, CONSTRAINT q CHECK(b<a)); INSERT INTO t VALUES(5,1); SELECT * FROM t; INSERT INTO t VALUES(1,5);
+----
+5|1
+ERROR CHECK constraint failed: q
+====
+not null
+CREATE TABLE t(a NOT NULL ON CONFLICT REPLACE DEFAULT 5,b NOT NULL); INSERT INTO t VALUES(NULL,1); SELECT * FROM t; INSERT INTO t(b) VALUES(NULL);
+----
+5|1
+ERROR NOT NULL constraint failed: t.b
+====
+blobs
+CREATE TABLE t(b); INSERT INTO t VALUES(zeroblob(100000)),(randomblob(5000)); SELECT length(b),typeof(b) FROM t; SELECT quote(x'00ff'),x'41'||'b';
+----
+100000|blob
+5000|blob
+X'00FF'|Ab
+====
+group by expr
+CREATE TABLE t(a,b); INSERT INTO t VALUES(1,1),(2,2),(3,3); SELECT a%2 k,sum(b) FROM t GROUP BY k ORDER BY 2 DESC; SELECT DISTINCT a%2 FROM t ORDER BY 1; SELECT a FROM t GROUP BY a HAVING sum(b)>1;
+----
+1|4
+0|2
+0
+1
+2
+3
+====
+string agg order
+CREATE TABLE t(a); INSERT INTO t VALUES('c'),('a'),('b'); SELECT group_concat(a,',' ORDER BY a),string_agg(a,'+' ORDER BY a DESC) FROM t;
+----
+a,b,c|c+b+a
+====
+materialized nested
+CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); WITH x AS MATERIALIZED (SELECT * FROM t), y AS NOT MATERIALIZED (SELECT a FROM x) SELECT * FROM y,x WHERE y.a=x.a; SELECT (SELECT count(*) FROM t WHERE a>o.a) FROM t o;
+----
+1|1|2
+3|3|4
+1
+0
+====
+room invalidation
+CREATE TEMP TABLE room_table_modification_log(table_id INTEGER PRIMARY KEY, invalidated INTEGER NOT NULL DEFAULT 0); CREATE TABLE u(a); INSERT OR IGNORE INTO room_table_modification_log VALUES(0,0); CREATE TEMP TRIGGER IF NOT EXISTS `room_table_modification_trigger_u_INSERT` AFTER INSERT ON `u` BEGIN UPDATE room_table_modification_log SET invalidated = 1 WHERE table_id = 0 AND invalidated = 0; END; INSERT INTO u VALUES(1); SELECT * FROM room_table_modification_log WHERE invalidated = 1;
+----
+0|1
+====
+android metadata
+CREATE TABLE android_metadata (locale TEXT); INSERT INTO android_metadata VALUES('en_US'); SELECT locale FROM android_metadata UNION SELECT NULL ORDER BY locale DESC LIMIT 1;
+----
+en_US
+====
+affinity compare
+CREATE TABLE t(i INTEGER,t TEXT,n,r REAL); INSERT INTO t VALUES('1',1,1,1),('x',2.5,'1','1.5'); SELECT typeof(i),typeof(t),typeof(n),typeof(r),i,t,n,r FROM t; SELECT i='1',t=1,n='1',n=1,r='1',t=i,n=t FROM t; SELECT count(*) FROM t WHERE t IN (1,2.5); SELECT count(*) FROM t WHERE i IN ('1'); SELECT count(*) FROM t WHERE n IN ('1');
+----
+integer|text|integer|real|1|1|1|1.0
+text|text|text|real|x|2.5|1|1.5
+1|1|0|1|1|1|0
+0|0|1|0|0|0|0
+2
+1
+1
+====
+null logic
+SELECT NULL AND 0,NULL AND 1,NULL OR 1,NULL OR 0,NOT NULL,NULL IS NULL,NULL=NULL,NULL IN (1),1 IN (1,NULL),1 IN (2,NULL),1 NOT IN (2,NULL),NULL IN (),1 IS NOT NULL,NULL IS NOT 1,1 IS TRUE,0 IS FALSE,NULL IS NOT TRUE,5 IS TRUE,NULL BETWEEN 1 AND 2,3 BETWEEN 4 AND NULL;
+----
+0||1|||1|||1|||0|1|1|1|1|1|1||0
+====
+row values
+SELECT (1,2)=(1,2),(1,2)<(1,3),(1,NULL)=(1,2),(1,2)<>(1,NULL),(2,1)>(1,NULL),(1,2) IN (SELECT 1,2),(1,2) IS (1,2),(1,2) BETWEEN (1,1) AND (1,3); CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT * FROM t WHERE (a,b)>(1,2); UPDATE t SET (a,b)=(b,a); SELECT * FROM t; UPDATE t SET (a,b)=(SELECT 7,8) WHERE a=2; SELECT * FROM t;
+----
+1|1|||1|1|1|1
+3|4
+2|1
+4|3
+7|8
+4|3
+====
+case
+SELECT CASE 1 WHEN 1 THEN 'a' ELSE 'b' END,CASE WHEN 0 THEN 1 END,CASE NULL WHEN NULL THEN 1 ELSE 2 END,CASE 'a' WHEN 'A' COLLATE NOCASE THEN 1 END,iif(1,2,3),iif(0,2,3);
+----
+a||2|1|2|3
+====
+windows 1
+CREATE TABLE t(g,x); INSERT INTO t VALUES('a',1),('a',2),('a',2),('b',5),('b',NULL),('a',4); SELECT g,x,sum(x) OVER w,count(*) OVER w,avg(x) OVER (PARTITION BY g),min(x) OVER w,max(x) OVER (PARTITION BY g ORDER BY x DESC),group_concat(x) OVER w FROM t WINDOW w AS (PARTITION BY g ORDER BY x);
+----
+a|1|1|1|2.25|1|4|1
+a|2|5|3|2.25|1|4|1,2,2
+a|2|5|3|2.25|1|4|1,2,2
+a|4|9|4|2.25|1|4|1,2,2,4
+b|||1|5.0||5|
+b|5|5|2|5.0|5|5|5
+====
+windows 2
+CREATE TABLE t(x); INSERT INTO t VALUES(1),(2),(3),(4),(5),(6); SELECT x,sum(x) OVER (ROWS 2 PRECEDING),sum(x) OVER (ORDER BY x DESC ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING),first_value(x) OVER (ORDER BY x ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING),last_value(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW),nth_value(x,2) OVER (ORDER BY x),ntile(4) OVER (ORDER BY x),lag(x,2,'none') OVER (ORDER BY x),lead(x) OVER () FROM t;
+----
+6|6|21||5|2|4|4|
+5|11|15|6|6|2|3|3|6
+4|15|10|5|5|2|2|2|5
+3|12|6|4|4|2|2|1|4
+2|9|3|3|3|2|1|none|3
+1|6|1|2|2||1|none|2
+====
+windows 3
+CREATE TABLE t(a,b); INSERT INTO t VALUES(1,1),(1,2),(2,3),(2,4),(3,5); SELECT a,sum(b),sum(sum(b)) OVER (ORDER BY a),rank() OVER (ORDER BY count(*) DESC) FROM t GROUP BY a; SELECT a,b,sum(b) FILTER (WHERE b>1) OVER (ORDER BY b) FROM t; SELECT * FROM (SELECT a,b,row_number() OVER (PARTITION BY a ORDER BY b DESC) rn FROM t) WHERE rn=1; SELECT DISTINCT a,count(*) OVER (PARTITION BY a) FROM t;
+----
+1|3|3|1
+2|7|10|1
+3|5|15|3
+1|1|
+1|2|2
+2|3|5
+2|4|9
+3|5|14
+1|2|1
+2|4|1
+3|5|1
+1|2
+2|2
+3|1
+====
+windows 4
+CREATE TABLE t(a,b); INSERT INTO t VALUES(1,1),(2,1),(3,2),(4,2),(5,3); SELECT a,sum(a) OVER (ORDER BY b GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW),sum(a) OVER (ORDER BY b GROUPS 1 PRECEDING EXCLUDE GROUP),sum(a) OVER (ORDER BY b GROUPS 1 PRECEDING EXCLUDE TIES),sum(a) OVER (ORDER BY b RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING),count(*) OVER (ORDER BY b DESC RANGE BETWEEN 1 PRECEDING AND CURRENT ROW),row_number() OVER (ORDER BY b DESC,a) FROM t;
+----
+1|3||1|10|4|4
+2|3||2|10|4|5
+3|10|3|6|15|3|2
+4|10|3|7|15|3|3
+5|12|7|12|12|1|1
+====
+windows order
+CREATE TABLE t(a,b); INSERT INTO t VALUES(3,1),(1,2),(2,3); SELECT a,row_number() OVER (ORDER BY b),row_number() OVER (ORDER BY a) FROM t; SELECT a,row_number() OVER (ORDER BY a) FROM t LIMIT 2;
+----
+3|1|3
+1|2|1
+2|3|2
+1|1
+2|2
+====
+cte 1
+WITH a AS (SELECT 1 x UNION SELECT 2), b(y) AS (SELECT x+1 FROM a) SELECT * FROM a,b; WITH RECURSIVE f(a,b) AS (VALUES(0,1) UNION ALL SELECT b,a+b FROM f LIMIT 10) SELECT a FROM f; WITH RECURSIVE c(x) AS (SELECT 1 UNION SELECT (x*2)%7 FROM c) SELECT x FROM c; WITH t AS MATERIALIZED (SELECT 5 AS v) SELECT v FROM t;
+----
+1|2
+1|3
+2|2
+2|3
+0
+1
+1
+2
+3
+5
+8
+13
+21
+34
+1
+2
+4
+5
+====
+cte recursive order
+CREATE TABLE org(n PRIMARY KEY, b); INSERT INTO org VALUES('Alice',NULL),('Bob','Alice'),('Cindy','Alice'),('Dave','Bob'),('Emma','Bob'),('Fred','Cindy'),('Gail','Cindy'); WITH RECURSIVE u(n,l) AS (VALUES('Alice',0) UNION ALL SELECT org.n,u.l+1 FROM org JOIN u ON org.b=u.n ORDER BY 2 DESC) SELECT substr('..........',1,l*3)||n FROM u; WITH RECURSIVE u(n,l) AS (VALUES('Alice',0) UNION ALL SELECT org.n,u.l+1 FROM org JOIN u ON org.b=u.n ORDER BY 2) SELECT n FROM u;
+----
+Alice
+...Bob
+......Dave
+......Emma
+...Cindy
+......Fred
+......Gail
+Alice
+Bob
+Cindy
+Dave
+Emma
+Fred
+Gail
+====
+subqueries
+CREATE TABLE a(x,y); CREATE TABLE b(x,z); INSERT INTO a VALUES(1,1),(2,2),(3,3); INSERT INTO b VALUES(1,10),(1,11),(3,30); SELECT x,(SELECT count(*) FROM b WHERE b.x=a.x),(SELECT max(z) FROM b WHERE b.x=a.x) FROM a; SELECT x FROM a WHERE EXISTS(SELECT 1 FROM b WHERE b.x=a.x); SELECT x FROM a WHERE x NOT IN (SELECT x FROM b); SELECT * FROM (SELECT x,sum(z) s FROM b GROUP BY x) q JOIN a USING(x); SELECT (SELECT z FROM b WHERE b.x=a.x ORDER BY z DESC LIMIT 1) FROM a; SELECT a.x,q.m FROM a LEFT JOIN (SELECT x,max(z) m FROM b GROUP BY x) q ON q.x=a.x;
+----
+1|2|11
+2|0|
+3|1|30
+1
+3
+2
+1|21|1
+3|30|3
+11
+
+30
+1|11
+2|
+3|30
+====
+left joins
+CREATE TABLE a(x); CREATE TABLE b(x,y); CREATE TABLE c(y,z); INSERT INTO a VALUES(1),(2),(3); INSERT INTO b VALUES(1,1),(2,2); INSERT INTO c VALUES(1,'c'); SELECT * FROM a LEFT JOIN b ON a.x=b.x LEFT JOIN c ON b.y=c.y; SELECT * FROM a LEFT JOIN b ON a.x=b.x WHERE b.x IS NULL; SELECT * FROM a LEFT JOIN b ON a.x=b.x AND a.x>1; SELECT * FROM a LEFT JOIN (b JOIN c ON b.y=c.y) ON a.x=b.x; SELECT * FROM a LEFT JOIN b ON a.x=b.x WHERE b.y=2; SELECT count(b.x),count(*) FROM a LEFT JOIN b USING(x);
+----
+1|1|1|1|c
+2|2|2||
+3||||
+3||
+1||
+2|2|2
+3||
+1|1|1|1|c
+2||||
+3||||
+2|2|2
+2|3
+====
+right joins
+CREATE TABLE a(x,p); CREATE TABLE b(x,q); CREATE TABLE c(x,r); INSERT INTO a VALUES(1,'a1'),(2,'a2'); INSERT INTO b VALUES(2,'b2'),(3,'b3'); INSERT INTO c VALUES(3,'c3'),(4,'c4'); SELECT * FROM a RIGHT JOIN b USING(x); SELECT * FROM a FULL JOIN b USING(x) ORDER BY x; SELECT * FROM a FULL JOIN b USING(x) FULL JOIN c USING(x) ORDER BY 1; SELECT * FROM a RIGHT JOIN b ON a.x=b.x WHERE a.x IS NULL; SELECT a.x,b.x FROM a FULL JOIN b ON a.x=b.x WHERE b.x>1;
+----
+2|a2|b2
+3||b3
+1|a1|
+2|a2|b2
+3||b3
+1|a1||
+2|a2|b2|
+3||b3|c3
+4|||c4
+||3|b3
+2|2
+|3
+====
+union order
+SELECT 3 a UNION ALL SELECT 1 UNION ALL SELECT 2 ORDER BY a DESC LIMIT 2; SELECT 1 UNION SELECT 1.0; SELECT 'b' UNION SELECT 'a' UNION SELECT 'b'; SELECT 1 UNION ALL SELECT 1 UNION SELECT 1; SELECT 1 INTERSECT SELECT 2; SELECT 2 EXCEPT SELECT 1; SELECT x FROM (SELECT 1 x UNION ALL SELECT 2 UNION ALL SELECT 3) WHERE x>1 ORDER BY x DESC; VALUES(1,2),(3,4) UNION ALL SELECT 5,6;
+----
+3
+2
+1.0
+a
+b
+1
+2
+3
+2
+1|2
+3|4
+5|6
+====
+limits
+CREATE TABLE t(a); INSERT INTO t VALUES(1),(2),(3),(4),(5); SELECT a FROM t LIMIT 2; SELECT a FROM t LIMIT 2 OFFSET 3; SELECT a FROM t LIMIT 1,2; SELECT a FROM t LIMIT -1 OFFSET 4; SELECT a FROM t ORDER BY a DESC LIMIT 0; SELECT a FROM t LIMIT (SELECT 1); SELECT a FROM t ORDER BY -a LIMIT 2; SELECT a FROM t LIMIT 'x';
+----
+1
+2
+4
+5
+2
+3
+5
+1
+5
+4
+ERROR datatype mismatch
+====
+group stuff
+CREATE TABLE t(a,b,c); INSERT INTO t VALUES(1,2,3),(1,5,6),(2,1,9),(2,NULL,1),(NULL,1,1); SELECT a,b,count(*) FROM t GROUP BY a; SELECT a,max(b),c FROM t GROUP BY a; SELECT a,min(b),c FROM t GROUP BY a; SELECT a AS k,sum(b) FROM t GROUP BY k HAVING sum(b)>1; SELECT count(*),count(b),sum(b) FROM t WHERE a>5; SELECT a FROM t WHERE a>5 GROUP BY a; SELECT a+1,count(*) FROM t GROUP BY a+1 ORDER BY 2 DESC,1; SELECT group_concat(b,';') FROM t; SELECT group_concat(DISTINCT a) FROM t; SELECT group_concat(b ORDER BY b DESC) FROM t; SELECT max(a,b) FROM t; SELECT avg(b),total(b),sum(b*1.0) FROM t; SELECT 1 FROM t GROUP BY 1; SELECT count(*) FROM t GROUP BY a,b ORDER BY a,b;
+----
+|1|1
+1|2|2
+2|1|2
+|1|1
+1|5|6
+2|1|9
+|1|1
+1|2|3
+2|1|9
+1|7
+0|0|
+2|2
+3|2
+|1
+2;5;1;1
+1,2
+5,2,1,1
+2
+5
+2
+
+
+2.25|9.0|9.0
+1
+1
+1
+1
+1
+1
+====
+order nulls
+CREATE TABLE t(a,b); INSERT INTO t VALUES(NULL,1),(2,2),(1,3),(NULL,4); SELECT b FROM t ORDER BY a; SELECT b FROM t ORDER BY a DESC; SELECT b FROM t ORDER BY a NULLS LAST; SELECT b FROM t ORDER BY a DESC NULLS FIRST; CREATE INDEX i ON t(a DESC,b); SELECT b FROM t ORDER BY a DESC,b; SELECT b FROM t ORDER BY a,b DESC; SELECT b FROM t WHERE a>0 ORDER BY a DESC;
+----
+1
+4
+3
+2
+2
+3
+1
+4
+3
+2
+1
+4
+1
+4
+2
+3
+2
+3
+1
+4
+4
+1
+3
+2
+2
+3
+====
+quoted
+CREATE TABLE "a b"("c d",[e f],`g`); INSERT INTO "a b" VALUES(1,2,3); SELECT "c d",[e f],`g`,"nix" FROM "a b"; SELECT "a b"."c d" FROM [a b]; SELECT 'x' "alias x"; CREATE TABLE 'q'('r'); SELECT r FROM q;
+----
+1|2|3|nix
+1
+x
+====
+comments
+SELECT 1 -- c
+, 2 /* x */ ,3; /* end
+----
+1|2|3
+====
+wr
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 REAL) WITHOUT ROWID; CREATE INDEX t1_i0 ON t1(b1,b1+1); INSERT INTO t1 VALUES(1,3),(2,1),(3,2); SELECT * FROM t1;
+----
+1|3.0
+2|1.0
+3|2.0
+====
+wr2
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 REAL) WITHOUT ROWID; CREATE INDEX t1_i0 ON t1(b1); INSERT INTO t1 VALUES(1,3),(2,1),(3,2); SELECT * FROM t1;
+----
+2|1.0
+3|2.0
+1|3.0
+====
+wr3
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 BLOB) WITHOUT ROWID; CREATE INDEX t1_i0 ON t1(b1); INSERT INTO t1 VALUES(1,3),(2,1),(3,2); SELECT * FROM t1;
+----
+2|1
+3|2
+1|3
