@@ -139,6 +139,8 @@ pub struct Process {
     /// Called with the code when the guest ends the process.
     on_exit: Mutex<Option<OnExit>>,
     pub(crate) system_calls: AtomicU64,
+    /// Why the program ends itself, for the crash report.
+    abort_message: Mutex<Option<String>>,
 }
 
 /// The parts of the session that the guest program starts with.
@@ -158,7 +160,7 @@ impl Process {
         let process = Process::new(os)?;
         let mut program = Builder::new(EM_AARCH64);
         program.interpreter = Some(LINKER.to_owned());
-        program.needed = ["libc.so", "libdl.so"].map(str::to_owned).to_vec();
+        program.needed = ["libc.so", "libdl.so", "libdl_android.so"].map(str::to_owned).to_vec();
         program.needed.extend(start.needed.iter().cloned());
         program.code = [hlt(gate::START), RET].concat();
         process.os.add_file(PROGRAM, program.build(), 0o755)?;
@@ -206,6 +208,7 @@ impl Process {
             missing: Mutex::default(),
             on_exit: Mutex::new(None),
             system_calls: AtomicU64::new(0),
+            abort_message: Mutex::new(None),
             os,
         });
         for n in [gate::RETURN, gate::START, gate::PARK] {
@@ -490,6 +493,15 @@ impl Process {
     /// Runs all guest code in the interpreter from now on.
     pub fn interpret_only(&self) {
         self.engine.interpret_only();
+    }
+
+    /// Notes why the program is about to end itself. Only the first reason counts.
+    pub(crate) fn set_abort_message(&self, text: &str) {
+        self.abort_message.lock().get_or_insert_with(|| text.to_owned());
+    }
+
+    pub(crate) fn abort_message(&self) -> Option<String> {
+        self.abort_message.lock().clone()
     }
 
     /// Number of system calls that guest code has made.

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering, Ordering::*};
 use crate::class::{Class, Field, Method, flag};
 use crate::hash::Map;
 use crate::interp::frame::{Frame, Region};
+use crate::jni::Locals;
 use crate::mem::handles::{Global, Weak};
 use crate::mem::heap::Bump;
 use crate::mem::sys;
@@ -61,6 +62,7 @@ pub struct Env {
     /// The `java.lang.Thread` object.
     pub(crate) peer: Cell<Ref>,
     rooted: RefCell<Vec<*const RefCell<Vec<Ref>>>>,
+    pub(crate) locals: Locals,
     fields: RefCell<Map<FieldKey, (&'static Field, Box<str>)>>,
     vm: Arc<Vm>,
 }
@@ -94,6 +96,7 @@ impl Env {
             shared,
             peer: Cell::new(Ref::NULL),
             rooted: RefCell::default(),
+            locals: Locals::default(),
             fields: RefCell::default(),
             vm,
         })
@@ -282,6 +285,7 @@ impl Env {
             for list in &*self.rooted.as_ptr() {
                 (*(**list).as_ptr()).iter().for_each(|r| f(*r));
             }
+            (*self.locals.0.as_ptr()).iter().for_each(|r| f(*r));
         }
     }
 

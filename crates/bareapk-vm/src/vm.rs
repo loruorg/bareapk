@@ -484,7 +484,8 @@ impl Vm {
         self.exit.set(Box::new(f)).is_ok()
     }
 
-    pub(crate) fn exit(&self, code: i32) {
+    /// Ends the process as `System.exit` does.
+    pub fn exit(&self, code: i32) {
         match self.exit.get() {
             Some(f) => f(code),
             None => std::process::exit(code),

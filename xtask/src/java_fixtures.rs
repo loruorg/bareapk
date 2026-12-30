@@ -15,14 +15,14 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const JVM_OPTIONS: [&str; 5] =
     ["-Duser.language=en", "-Duser.country=US", "-Duser.timezone=UTC", "-Dfile.encoding=UTF-8", "-Xss2m"];
 
-struct Tools {
-    java: PathBuf,
+pub(crate) struct Tools {
+    pub java: PathBuf,
     d8: PathBuf,
     platform: PathBuf,
 }
 
 impl Tools {
-    fn find() -> Result<Tools> {
+    pub fn find() -> Result<Tools> {
         let folder = |name: &str, what: &str| {
             std::env::var_os(name)
                 .map(PathBuf::from)
@@ -41,7 +41,7 @@ impl Tools {
     }
 }
 
-fn execute(command: &mut Command) -> Result<Output> {
+pub(crate) fn execute(command: &mut Command) -> Result<Output> {
     let out = command.output().map_err(|e| format!("cannot run {}: {e}", command.get_program().display()))?;
     if !out.status.success() {
         let text = String::from_utf8_lossy(&out.stderr);
@@ -104,7 +104,8 @@ fn class_files(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn make_dex(tools: &Tools, classes: &Path, out: &Path) -> Result<()> {
+/// Makes `programs.dex` in `out` from the classes of a folder.
+pub(crate) fn make_dex(tools: &Tools, classes: &Path, out: &Path) -> Result<()> {
     let mut files = Vec::new();
     class_files(classes, &mut files)?;
     let made = out.join("dex");
