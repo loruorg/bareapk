@@ -54,6 +54,7 @@ Words that only the scripts have:
 | `gone SELECTOR` | waits until no view fits |
 | `scroll_to SELECTOR` | scrolls the largest list until the view is there |
 | `swipe_left SELECTOR` | a finger over the view, also `swipe_right`, `swipe_up`, `swipe_down` |
+| `tap_in {"selector":"id=board","x":0.5,"y":0.8}` | taps a part of a view that draws its parts itself |
 | `clear SELECTOR` | taps a text field and deletes its text |
 | `set_theme dark`, `set_theme light` | |
 | `picture NAME` | writes the screen and its views to `target/apps` |

@@ -247,6 +247,7 @@ impl<'a> Player<'a> {
                 self.picture(&label)
             }
             "clear" => self.clear(arguments),
+            "tap_in" => self.tap_in(arguments),
             "scroll_to" => self.scroll_to(arguments),
             "swipe_left" | "swipe_right" | "swipe_up" | "swipe_down" => {
                 let node = self.do_action("wait_for", arguments)?;
@@ -340,6 +341,15 @@ impl<'a> Player<'a> {
 
     fn views(&mut self) -> Outcome {
         self.do_action("view_tree", &json!({}))
+    }
+
+    /// Taps a point of a view that draws its parts itself, such as the board of a game. `x` and `y` go from 0 to 1.
+    fn tap_in(&mut self, arguments: &Value) -> Outcome {
+        let node = self.do_action("wait_for", &json!({ "selector": arguments["selector"] }))?;
+        let [left, top, right, bottom] = bounds(&node);
+        let part = |name: &str| arguments[name].as_f64().ok_or(format!("it needs `{name}` from 0 to 1"));
+        let (x, y) = (left + (right - left) * part("x")?, top + (bottom - top) * part("y")?);
+        self.do_action("tap_at", &json!({ "x": x, "y": y }))
     }
 
     /// Taps a text field and deletes what is in it.
