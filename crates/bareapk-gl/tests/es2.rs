@@ -504,7 +504,7 @@ fn a_structure_of_samplers_goes_to_a_function() {
             vec4 second(T t) { return read(t.own[1]) * t.scale; }\n\
             void main() { gl_FragColor = read(s) + second(t); }";
         let p = app.program(vertex, fragment);
-        for (unit, (name, color)) in [("s.map", RED), ("t.own[1].map", BLUE)].into_iter().enumerate() {
+        for (unit, (name, color)) in [("s.map", R), ("t.own[1].map", BLUE)].into_iter().enumerate() {
             let texture = app.object("glGenTextures");
             gl!(app, glActiveTexture(TEXTURE0 + unit as u32));
             gl!(app, glBindTexture(TEXTURE_2D, texture));
