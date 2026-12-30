@@ -1,7 +1,7 @@
 //! Places where the platform talks to drivers, developer tools and the security module of a phone. A session has none of
 //! them, and says so.
 
-use bareapk_vm::{Env, Ref, Registry};
+use bareapk_vm::{Env, Ref, Registry, Thrown};
 
 use crate::raw::nothing;
 
@@ -74,7 +74,7 @@ pub(super) fn register(reg: &mut Registry) {
         "(J)J",
         |_: &Env, _manager: i64| -1i64,
     );
-    nothing(reg, "org/apache/harmony/dalvik/ddmc/DdmServer", &[("nativeSendChunk", "(I[BII)V")]);
+    reg.class("org/apache/harmony/dalvik/ddmc/DdmServer").method("nativeSendChunk", "(I[BII)V", send_chunk);
     nothing(
         reg,
         "org/apache/harmony/dalvik/ddmc/DdmVmInternal",
@@ -119,4 +119,11 @@ pub(super) fn register(reg: &mut Registry) {
         .method("getContext", "()Ljava/lang/String;", |_: &Env| APP_CONTEXT)
         .method("getPidContext", "(I)Ljava/lang/String;", |_: &Env, _process: i32| APP_CONTEXT)
         .method("native_restorecon", "(Ljava/lang/String;I)Z", |_: &Env, _path: Ref, _flags: i32| true);
+}
+
+/// The platform tells the debugger something, for example that a view has changed.
+fn send_chunk(env: &Env, kind: i32, data: Ref, from: i32, count: i32) -> Result<(), Thrown> {
+    let bytes = env.array_range::<i8>(data, from, count)?.to_vec();
+    env.vm().send_to_debugger(env, kind, &bytes.iter().map(|b| *b as u8).collect::<Vec<_>>());
+    Ok(())
 }

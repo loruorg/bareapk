@@ -33,10 +33,14 @@ struct State {
 impl Vm {
     /// Lets the methods of the app's file use their code as soon as the classes that it names are there. `is_there` tells
     /// which ones are.
-    pub(super) fn wait_for_classes(&self, units: &'static [Unit], is_there: impl Fn(u32) -> bool) {
+    pub(super) fn wait_for_classes(
+        &self,
+        units: impl Iterator<Item = &'static Unit>,
+        is_there: impl Fn(u32) -> bool,
+    ) {
         let mut state = self.kept.state.lock().unwrap_or_else(|e| e.into_inner());
         self.kept.is_used.store(true, Release);
-        for unit in units.iter().filter(|u| u.size.load(Relaxed) != 0) {
+        for unit in units.filter(|u| u.size.load(Relaxed) != 0) {
             let number = unit.number(self);
             let missing: Vec<u32> = self.names_of(unit).iter().copied().filter(|id| !is_there(*id)).collect();
             if missing.is_empty() {

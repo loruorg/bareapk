@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering::*;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::class::{Class, Method, flag};
-use crate::mem::collect::object_size;
+use crate::mem::mark::object_size;
 use crate::object::{ARRAY_LENGTH, CLASS_WORD, LOCK_WORD, Ref, array_data, shift_of};
 use crate::{Env, Registry, Thrown};
 
@@ -255,6 +255,9 @@ pub(super) fn arraycopy(
             2 => std::ptr::copy(p.cast::<u32>(), q.cast(), n),
             _ => std::ptr::copy(p.cast::<u64>(), q.cast(), n),
         }
+    }
+    if a.letter == b'L' {
+        env.note_refs(to);
     }
     Ok(())
 }

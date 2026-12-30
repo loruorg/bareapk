@@ -11,6 +11,7 @@ mod api;
 mod array;
 mod class;
 pub mod compiled;
+mod debug;
 mod env;
 mod exception;
 mod hash;

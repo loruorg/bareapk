@@ -75,5 +75,10 @@ pub const CLASS_COMPONENT: i32 = offset_of!(Class, component) as i32;
 /// The offsets of the methods in the table, 32 bits each.
 pub const CLASS_TABLE: i32 = VTABLE as i32;
 
+/// The byte that notes a store of a reference is this far from the start of the memory, plus the place of the object shifted
+/// to the right by [`CARD_SHIFT`].
+pub const CARDS_START: u32 = space::CARDS_START;
+pub const CARD_SHIFT: u32 = space::CARD_SHIFT;
+
 /// Objects start here, and each bit of the table at [`ENV_STARTS`] stands for 8 bytes from here on.
 pub const HEAP_START: u32 = space::HEAP_START;

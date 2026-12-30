@@ -189,6 +189,10 @@ pub(super) fn register(reg: &mut Registry) {
         .ahead_if(&["access", "lstat", "open", "readlink", "realpath", "stat"], |env, args| {
             of_session(env, args, 1)
         });
+    // The thread that asks is running, in the maker and in each session.
+    reg.class("java/lang/Thread").ahead_if(&["nativeGetStatus"], |env, args| {
+        (args.first() != Some(&env.peer.get().offset())).then(|| "another thread".into())
+    });
     // `System` reads these for its properties.
     reg.class("libcore/io/Linux")
         .ahead_if(&["getpid", "uname"], |env, _| env.needs_other_start("the process"))
@@ -200,9 +204,11 @@ pub(super) fn register(reg: &mut Registry) {
         .ahead_if(&["specialProperties"], |env, _| env.needs_other_start("the properties"));
     reg.class("dalvik/system/VMRuntime")
         .ahead_if(&["classPath", "properties"], |env, _| env.needs_other_start("the properties"));
-    // The libraries of the platform are in this program.
-    reg.class("java/lang/Runtime").ahead_if(&["nativeLoad"], |_, args| {
-        (args.get(1) != Some(&0)).then(|| "the loader of an app".into())
+    // The libraries of the platform are in this program. Its classes give their loader as null or as the object for it.
+    reg.class("java/lang/Runtime").ahead_if(&["nativeLoad"], |env, args| {
+        let loader = Ref::from_offset(args.get(1).copied().unwrap_or(0));
+        let is_boot = loader.is_null() || env.loader_of_object(loader).is_ok_and(|l| l.is_boot());
+        (!is_boot).then(|| "the loader of an app".into())
     });
     // An image cannot keep a mapping, and the maker makes sure that none stays.
     reg.class("sun/nio/ch/FileChannelImpl").ahead(&["initIDs", "map0", "position0", "unmap0"]);

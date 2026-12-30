@@ -79,6 +79,8 @@ pub mod driver {
     pub const DEPTH_RANGE: u32 = 0;
     /// Two divided by the size of the viewport, and the largest size of a point.
     pub const POINT: u32 = 16;
+    /// The number of the instance, for points, whose vertices are instances for the card.
+    pub const INSTANCE: u32 = 28;
     /// For each sampler: how it repeats in three directions, whether it uses smaller levels, their lowest and highest
     /// number, and the number of texels of a buffer.
     pub const TEXTURES: u32 = 32;
@@ -112,7 +114,8 @@ pub fn lower(linked: &Linked, stage: Stage, options: &Options) -> Lowered<Module
         return Ok(pass::build(linked));
     }
     let shader = linked.shader(stage).ok_or("the program has no such shader")?;
-    module::Builder::new(linked, shader, options).build()
+    let code = shader.code.get(stage)?;
+    module::Builder::new(linked, shader, &code, options).build()
 }
 
 #[cfg(test)]

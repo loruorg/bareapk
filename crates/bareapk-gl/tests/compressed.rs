@@ -81,7 +81,7 @@ fn decoders_agree_with_the_card() {
     let Some(card) = common::card() else {
         return eprintln!("no graphics card, so there is nothing to compare with");
     };
-    let own: Arc<dyn Device> = Arc::new(soft::open(Settings { threads: Some(1), interpret: false }));
+    let own: Arc<dyn Device> = Arc::new(soft::open(Settings { threads: Some(1), ..Settings::default() }));
     let (mut wrong, mut known) = (Vec::new(), 0);
     for case in all {
         let mut own = App::new(own.clone(), 30, SIZE.0, SIZE.1);

@@ -1,41 +1,73 @@
 //! Buffers. Their bytes are in the memory of the processor. A back end with memory of its own keeps a copy.
 
+use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::any::Any;
 use std::ops::Range;
+use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-/// Bytes that start at a multiple of 16, for atomic numbers in them.
-#[derive(Default)]
+use super::store::Store;
+
+/// Bytes that start at a multiple of 16, for atomic numbers in them. Those that nobody has written yet are zero, and cost no
+/// memory when there are many.
 pub struct Pages {
-    blocks: Vec<u128>,
+    at: NonNull<u8>,
     len: usize,
 }
 
+// SAFETY: this owns its bytes, and changes them only through a mutable reference.
+unsafe impl Send for Pages {}
+// SAFETY: as above.
+unsafe impl Sync for Pages {}
+
 impl Pages {
     pub fn new(len: usize) -> Option<Self> {
-        let count = len.div_ceil(16);
-        let mut blocks = Vec::new();
-        blocks.try_reserve_exact(count).ok()?;
-        blocks.resize(count, 0);
-        Some(Self { blocks, len })
+        let layout = Self::layout(len)?;
+        if len == 0 {
+            return Some(Self::default());
+        }
+        // SAFETY: the layout has a size.
+        let at = NonNull::new(unsafe { alloc_zeroed(layout) })?;
+        Some(Self { at, len })
+    }
+
+    fn layout(len: usize) -> Option<Layout> {
+        Layout::from_size_align(len, align_of::<u128>()).ok()
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &bytemuck::cast_slice(&self.blocks)[..self.len]
+        // SAFETY: the memory has as many bytes, and all of them have a value from the start.
+        unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len) }
     }
 
     pub fn bytes_mut(&mut self) -> &mut [u8] {
-        &mut bytemuck::cast_slice_mut(&mut self.blocks)[..self.len]
+        // SAFETY: as above.
+        unsafe { std::slice::from_raw_parts_mut(self.at.as_ptr(), self.len) }
+    }
+}
+
+impl Default for Pages {
+    fn default() -> Self {
+        Self { at: NonNull::<u128>::dangling().cast(), len: 0 }
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        if let Some(layout) = Self::layout(self.len).filter(|l| l.size() > 0) {
+            // SAFETY: the memory was asked for with the same layout.
+            unsafe { dealloc(self.at.as_ptr(), layout) };
+        }
     }
 }
 
 /// What is in a buffer.
 #[derive(Default)]
 pub struct Contents {
-    pages: Pages,
+    pages: Store,
     /// Changes with the bytes.
     pub version: u64,
     /// Bytes that the back end does not have yet.
@@ -50,7 +82,7 @@ impl Contents {
     }
 
     pub fn len(&self) -> usize {
-        self.pages.len
+        self.pages.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -102,7 +134,7 @@ impl Buffer {
 
     /// Gives the buffer new bytes, all of them zero. False when there is no memory.
     pub fn allocate(&self, len: usize) -> bool {
-        let Some(pages) = Pages::new(len) else { return false };
+        let Some(pages) = Store::new(len) else { return false };
         let mut own = self.contents.write();
         let version = own.version + 1;
         *own = Contents { pages, version, dirty: 0..len, stale: false };
@@ -110,11 +142,25 @@ impl Buffer {
     }
 
     pub fn read(&self) -> RwLockReadGuard<'_, Contents> {
-        self.contents.read()
+        let own = self.contents.read();
+        if own.pages.is_open() {
+            return own;
+        }
+        drop(own);
+        RwLockWriteGuard::downgrade(self.write())
     }
 
     pub fn write(&self) -> RwLockWriteGuard<'_, Contents> {
-        self.contents.write()
+        let mut own = self.contents.write();
+        own.pages.open();
+        own
+    }
+
+    /// Packs the bytes until somebody needs them. Nobody may have their address.
+    pub fn rest(&self) {
+        if let Some(mut own) = self.contents.try_write() {
+            own.pages.pack();
+        }
     }
 
     /// What the back end keeps, which it makes when it first asks.
@@ -140,5 +186,10 @@ mod tests {
         drop(own);
         assert!(!buffer.allocate(usize::MAX / 2));
         assert_eq!(buffer.read().len(), 20);
+        assert!(buffer.allocate(1 << 16));
+        buffer.write().change(0..1 << 16)[1 << 15] = 9;
+        buffer.rest();
+        assert!(!buffer.contents.read().pages.is_open());
+        assert_eq!((buffer.read().bytes()[1 << 15], buffer.read().len()), (9, 1 << 16));
     }
 }

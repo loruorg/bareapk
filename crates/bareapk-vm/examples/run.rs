@@ -13,10 +13,10 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use bareapk_os::{HostFolder, Mount};
+use bareapk_os::{HostFolder, Mount, NetworkPolicy};
 use bareapk_vm::{Env, Options, Ref, Registry, StartImages, Thrown, Vm};
 
-const USAGE: &str = "usage: run --image DIR [--heap MB] [--jit off|on|all] [--jit-log] [--explain TEXT] [--ahead FILE] [--missing] [--classes FILE] [--start-images FOLDER] [--watch SECONDS] [-Dkey=value] app.dex[:more.dex] Main [arguments]";
+const USAGE: &str = "usage: run --image DIR [--heap MB] [--jit off|on|all] [--jit-log] [--explain TEXT] [--ahead FILE] [--missing] [--classes FILE] [--start-images FOLDER] [--watch SECONDS] [--offline] [-Dkey=value] app.dex[:more.dex] Main [arguments]";
 
 /// The compiler for `--jit`, or None for `off`.
 fn compiler(mode: &str, log: bool, explain: Option<String>) -> Option<bareapk_jit::Options> {
@@ -60,7 +60,7 @@ fn make_image(image: &str, list: &str, folder: &str) -> Result<(), Box<dyn std::
     let mut options = Options::new(image, bareapk_vm::plain_os(image.as_ref(), Vec::new())?);
     options.start_images = Some(StartImages { folder: folder.into(), target: String::new() });
     let start = std::time::Instant::now();
-    let made = bareapk_vm::image::make::make(&options, natives, &list, None)?;
+    let made = bareapk_vm::image::make::make(&options, natives, &list, &[], None)?;
     let Some(made) = made else {
         println!("the image is there already");
         return Ok(());
@@ -134,6 +134,7 @@ fn main() -> ExitCode {
     let (mut heap, mut missing, mut check, mut stats, mut unwritten, mut properties) =
         (512, false, false, false, false, Vec::new());
     let mut watch: Option<u64> = None;
+    let mut offline = false;
     let (mut classes, mut new_image, mut start_images) = (None, None, None);
     let (mut jit, mut jit_log, mut explain, mut ahead) = ("on".to_string(), false, None, None);
     let mut args = std::env::args().skip(1).peekable();
@@ -146,6 +147,7 @@ fn main() -> ExitCode {
             "--explain" => explain = args.next(),
             "--ahead" => ahead = args.next(),
             "--missing" => missing = true,
+            "--offline" => offline = true,
             "--check" => check = true,
             "--stats" => stats = true,
             "--unwritten" => unwritten = true,
@@ -196,6 +198,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if offline {
+        os.set_network_policy(NetworkPolicy::Off);
+    }
     let mut options = Options::new(image, os);
     options.heap_max = heap << 20;
     options.properties = properties;
