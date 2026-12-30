@@ -1,6 +1,6 @@
 ---
 title: Performance
-description: How fast BareAPK starts, draws, and runs the Java and machine code of apps, and how to measure it on your computer.
+description: How fast BareAPK starts, draws, and runs the Java and machine code of apps, how much memory a session takes, and how to measure it on your computer.
 order: 60
 ---
 
@@ -101,6 +101,25 @@ On an Apple M4 Max, where the code of the app is copied, the same parts take 0.8
 A call from Java into a library of the app and back takes 75 ns on the Ryzen, and so does a call from the library into
 Java. The C library and the linker of Android are ready after 11 ms.
 
+## Memory of a session
+
+50 open source apps ran one after the other on a Ryzen 9 8945HX under Linux, without a network and with the start image of
+`bareapk prepare`. Six seconds after the first picture nobody had touched the app. Private memory is what no other process
+shares.
+
+| | Median | Mean |
+|---|---|---|
+| Private memory | 5 MB | 9.7 MB |
+| Resident memory | 10 MB | 20.6 MB |
+
+The mean is higher because a few apps still work at that time, such as games and apps with a large library of their own.
+
+When an app shows no new pictures, the session gives up its caches and packs its Java heap. This happens about four seconds
+after the start, and a touch brings everything back. 50 sessions of the same small app, side by side, take 185 MB together, or
+3.7 MB each. While nobody uses them, none of their threads runs.
+
+On macOS and Windows a session does not pack its heap.
+
 ## Measure it yourself
 
 The fonts come from a platform image, so make one first with `bareapk image`. Then run this in the repository:
@@ -111,6 +130,8 @@ BAREAPK_IMAGE=/path/to/image cargo run --release -p bareapk-gfx --example bench
 
 The program prints the time of a frame for several thread counts, then the time of the single operations. With the name of
 a PNG file as the first argument it also writes the last frame, so you can see what was measured.
+
+`bareapk memory APP.apk --offline` starts an app and lists what its memory is used for, six seconds after the first picture.
 
 For Java code, build the test programs, and run `Speed` with the argument `time`:
 
