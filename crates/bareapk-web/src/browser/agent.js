@@ -522,6 +522,13 @@
     }
     return document.scrollingElement;
   };
+  /** What moves when somebody scrolls the page. Some pages keep the document still and let its body scroll. */
+  const mainScroller = () => {
+    const root = document.scrollingElement || document.documentElement, body = document.body;
+    const moves = (e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1;
+    if (!body || body === root || moves(root) || !moves(body)) return root;
+    return ["auto", "scroll"].includes(getComputedStyle(body).overflowY) ? body : root;
+  };
   const setField = (field, text) => {
     field.focus();
     if (field.isContentEditable) {
@@ -560,11 +567,12 @@
       const root = { id: 0, role: "Group", text: document.title, children: parts };
       const size = document.documentElement;
       root.bounds = [0, 0, innerWidth, innerHeight];
-      root.scroll = size.scrollHeight > innerHeight + 1 || size.scrollWidth > innerWidth + 1;
+      root.scroll = size.scrollHeight > innerHeight + 1 || size.scrollWidth > innerWidth + 1
+        || mainScroller() !== document.scrollingElement;
       return strip(root);
     },
     act: (id, action, value) => {
-      const element = id ? elementOf(id) : document.scrollingElement;
+      const element = id ? elementOf(id) : mainScroller();
       if (!element) return null;
       const page = (sign) => {
         const box = scrollParent(element);

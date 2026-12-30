@@ -177,6 +177,22 @@ fn keys_without_a_use_come_back() {
     assert_eq!(s.evaluate("i.value"), "\"y\"");
 }
 
+/// Some pages keep the document still, and their body scrolls.
+#[test]
+fn a_long_page_scrolls_from_the_tree() {
+    let Some(mut s) = open(|_| {}) else { return };
+    let still = "html{height:100%;overflow:hidden}body{height:100%;overflow:auto}";
+    for (style, place) in [("", "scrollY"), (still, "document.body.scrollTop")] {
+        s.show(&format!("<style>body{{margin:0}}{style}</style><p style='height:4000px'>long</p>"));
+        let (tell, told) = sync_channel(1);
+        s.page.tree(Box::new(move |t| drop(tell.send(t))));
+        let tree = told.recv_timeout(PATIENCE).unwrap();
+        assert!(tree[0].is_scrollable, "{style}");
+        s.page.act(tree[0].id, NodeAction::ScrollForward);
+        s.until(&format!("{place} > 100"), "true");
+    }
+}
+
 /// The embedder is asked about links, and never about what it has ordered itself.
 #[test]
 fn orders_are_no_questions() {
