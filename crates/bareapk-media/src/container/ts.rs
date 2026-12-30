@@ -408,7 +408,7 @@ impl File {
                 });
                 let (width, height) = size.unwrap_or_default();
                 track.picture = Some(Pictures { width, height, ..Pictures::default() });
-                track.config = headers.iter().map(|u| [&[0, 0, 0, 1], *u].concat()).collect();
+                track.config = headers.iter().map(|u| [&[0, 0, 0, 1][..], *u].concat()).collect();
             }
             Kind::Aac | Kind::Mp3 => {
                 // The header of the first frame lies in the block, and not in the packet.
@@ -557,7 +557,7 @@ pub(super) mod tests {
             // What is missing in the last packet becomes a field in front of the content.
             let missing = room - take;
             out.push(if missing > 0 { 0x30 } else { 0x10 } | *count & 15);
-            *count += 1;
+            *count = count.wrapping_add(1);
             if missing > 0 {
                 out.push(missing as u8 - 1);
                 if missing > 1 {
