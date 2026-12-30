@@ -20,6 +20,12 @@ public final class StartOptions {
         return this;
     }
 
+    /** Port on 127.0.0.1 where `adb` can connect to the device. 0 takes a free one, and `adb` in the information about the app has the address. */
+    public StartOptions adbPort(int adbPort) {
+        values.put("adb_port", adbPort);
+        return this;
+    }
+
     /** Dark theme. */
     public StartOptions dark(boolean dark) {
         values.put("dark", dark);

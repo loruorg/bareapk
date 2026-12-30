@@ -194,7 +194,7 @@ impl FileSystem for MemoryFs {
     fn open(&self, os: &Os, path: &str, flags: i32, mode: u32) -> Result<Box<dyn FileObject>> {
         let node = match self.node(path) {
             Err(Errno::ENOENT) if flags & O_CREAT != 0 => {
-                let node = Node::new(Body::File(Arc::default()), mode, os.identity.uid, os.identity.gid);
+                let node = Node::new(Body::File(Arc::default()), mode, os.caller().uid, os.caller().gid);
                 self.change(os, path, |names, name| {
                     names.insert(name.to_owned(), node.clone());
                     Ok(())
@@ -222,7 +222,7 @@ impl FileSystem for MemoryFs {
     }
 
     fn mkdir(&self, os: &Os, path: &str, mode: u32) -> Result<()> {
-        let node = Node::new(Body::Dir(BTreeMap::new()), mode, os.identity.uid, os.identity.gid);
+        let node = Node::new(Body::Dir(BTreeMap::new()), mode, os.caller().uid, os.caller().gid);
         self.change(os, path, |names, name| {
             names.insert(name.to_owned(), node);
             Ok(())
@@ -278,7 +278,7 @@ impl FileSystem for MemoryFs {
     }
 
     fn symlink(&self, os: &Os, target: &str, path: &str) -> Result<()> {
-        let node = Node::new(Body::Link(target.to_owned()), 0o777, os.identity.uid, os.identity.gid);
+        let node = Node::new(Body::Link(target.to_owned()), 0o777, os.caller().uid, os.caller().gid);
         self.change(os, path, |names, name| {
             names.insert(name.to_owned(), node);
             Ok(())
@@ -286,7 +286,7 @@ impl FileSystem for MemoryFs {
     }
 
     fn mknod(&self, os: &Os, path: &str, mode: u32) -> Result<()> {
-        let node = Node::new(Body::Special(mode & S_IFMT), mode & 0o7777, os.identity.uid, os.identity.gid);
+        let node = Node::new(Body::Special(mode & S_IFMT), mode & 0o7777, os.caller().uid, os.caller().gid);
         self.change(os, path, |names, name| {
             names.insert(name.to_owned(), node);
             Ok(())
@@ -296,7 +296,8 @@ impl FileSystem for MemoryFs {
     fn chmod(&self, os: &Os, path: &str, mode: u32) -> Result<()> {
         let node = self.node(path)?;
         let mut info = node.info.write();
-        if os.identity.uid != 0 && info.uid != os.identity.uid {
+        let uid = os.caller().uid;
+        if uid != 0 && info.uid != uid {
             return Err(Errno::EPERM);
         }
         info.mode = mode;

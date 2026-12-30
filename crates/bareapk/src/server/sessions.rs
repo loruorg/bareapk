@@ -49,6 +49,9 @@ pub struct StartApp {
     activity: Option<String>,
     /// Folder of this computer that the app sees as `/sdcard/Computer`.
     shared_folder: Option<PathBuf>,
+    /// Port on 127.0.0.1 where `adb` can connect to the device. 0 takes a free one, and `adb` in the information about the
+    /// app has the address.
+    adb_port: Option<u16>,
     /// Show a window. Without it the app is headless.
     #[serde(default)]
     window: bool,
@@ -90,6 +93,9 @@ impl StartApp {
         }
         if let Some(folder) = self.shared_folder {
             app = app.shared_folder(folder);
+        }
+        if let Some(port) = self.adb_port {
+            app = app.adb(port);
         }
         app
     }

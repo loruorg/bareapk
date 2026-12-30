@@ -51,7 +51,7 @@ public sealed record View
     public IReadOnlyList<View> Children { get; init; } = [];
 }
 
-/// <summary>State of an app.</summary>
+/// <summary>State of an app. <c>Adb</c> is the address for <c>adb connect</c>, if the app was started with a port for it.</summary>
 public sealed record Info(
     string Package,
     string Label,
@@ -64,7 +64,8 @@ public sealed record Info(
     string Orientation,
     bool Paused,
     string? Abi,
-    int ApiLevel);
+    int ApiLevel,
+    string? Adb);
 
 /// <summary>What an app uses.</summary>
 public sealed record Stats(long MemoryBytes, long ResidentBytes, long JavaHeapBytes, long CpuMs, long UptimeMs, long Frames, long JankyFrames, int Threads);

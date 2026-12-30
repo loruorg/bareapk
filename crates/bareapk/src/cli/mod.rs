@@ -134,6 +134,9 @@ struct Run {
     /// Folder of this computer that the app sees as /sdcard/Computer.
     #[arg(long, value_name = "FOLDER")]
     share: Option<PathBuf>,
+    /// Let adb connect to the app on this port of 127.0.0.1. Without a number it takes a free one.
+    #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "0")]
+    adb: Option<u16>,
     /// Print the log of the app from this level: verbose, debug, info, warn, error.
     #[arg(long, value_name = "LEVEL", value_parser = level)]
     log: Option<LogLevel>,
@@ -199,7 +202,7 @@ pub fn run() -> Result<ExitCode> {
         }
         Command::Session => {
             bareapk_mem::prepare_process();
-            bareapk::session::serve(std::io::stdin(), std::io::stdout(), bareapk_framework::start)?;
+            bareapk::session::serve(std::io::stdin(), std::io::stdout(), bareapk::engine::start)?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -257,7 +260,13 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     if let Some(folder) = run.share {
         app = app.shared_folder(folder);
     }
+    if let Some(port) = run.adb {
+        app = app.adb(port);
+    }
     let app = app.start()?;
+    if let Some(address) = app.info()?.adb {
+        eprintln!("adb connect {address}");
+    }
     for event in app.events() {
         match event {
             Event::Log(line) if run.log.is_some_and(|level| line.level >= level) => {

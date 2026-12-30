@@ -18,6 +18,10 @@ public sealed record StartOptions
     [JsonPropertyName("activity")]
     public string? Activity { get; init; }
 
+    /// <summary>Port on 127.0.0.1 where `adb` can connect to the device. 0 takes a free one, and `adb` in the information about the app has the address.</summary>
+    [JsonPropertyName("adb_port")]
+    public int? AdbPort { get; init; }
+
     /// <summary>Dark theme.</summary>
     [JsonPropertyName("dark")]
     public bool? Dark { get; init; }

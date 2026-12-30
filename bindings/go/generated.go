@@ -10,6 +10,8 @@ type StartOptions struct {
 	Apk string `json:"apk"`
 	// Activity to open in place of the main one.
 	Activity string `json:"activity,omitempty"`
+	// Port on 127.0.0.1 where `adb` can connect to the device. 0 takes a free one, and `adb` in the information about the app has the address.
+	AdbPort *int `json:"adb_port,omitempty"`
 	// Dark theme.
 	Dark *bool `json:"dark,omitempty"`
 	// Dots per inch.

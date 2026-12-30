@@ -216,6 +216,14 @@ impl AppBuilder {
         self
     }
 
+    /// Lets `adb` connect to the device on this port of 127.0.0.1. 0 takes a free one, and [`App::info`] has the address.
+    /// Only the `adb` keys of the current user may connect.
+    #[must_use]
+    pub fn adb(mut self, port: u16) -> Self {
+        self.options.adb_port = Some(port);
+        self
+    }
+
     /// The options that [`start`](Self::start) uses.
     pub fn options(&self) -> Result<SessionOptions> {
         let mut options = self.options.clone();
