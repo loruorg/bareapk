@@ -23,6 +23,8 @@ export interface StartOptions {
   proxy?: string;
   /** Folder of this computer that the app sees as `/sdcard/Computer`. */
   sharedFolder?: string;
+  /** Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent. */
+  sound?: boolean;
   /** Split APKs of the same app. */
   splits?: readonly string[];
   /** Show the bars of a phone: time and battery above, the buttons for back and home below. */

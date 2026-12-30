@@ -50,6 +50,10 @@ public sealed record StartOptions
     [JsonPropertyName("shared_folder")]
     public string? SharedFolder { get; init; }
 
+    /// <summary>Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.</summary>
+    [JsonPropertyName("sound")]
+    public bool? Sound { get; init; }
+
     /// <summary>Split APKs of the same app.</summary>
     [JsonPropertyName("splits")]
     public IReadOnlyList<string>? Splits { get; init; }

@@ -68,6 +68,12 @@ public final class StartOptions {
         return this;
     }
 
+    /** Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent. */
+    public StartOptions sound(boolean sound) {
+        values.put("sound", sound);
+        return this;
+    }
+
     /** Split APKs of the same app. */
     public StartOptions splits(List<String> splits) {
         values.put("splits", splits);
