@@ -221,6 +221,7 @@ pub(crate) fn register(f: &mut Functions) {
                 least,
                 most: Some(most),
                 deterministic: true,
+                pattern: None,
                 gives_json: json,
                 body: Body::Aggregate(Arc::new(make)),
             });

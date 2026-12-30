@@ -132,7 +132,6 @@ pub(crate) struct Trigger {
     /// The database with the table.
     pub db: usize,
     pub create: CreateTrigger,
-    pub sql: String,
 }
 
 /// The content of one database.
@@ -399,7 +398,6 @@ impl Table {
         Ok(())
     }
 
-    #[expect(clippy::type_complexity, reason = "the list lives only while a table is made")]
     fn set_primary_key(
         &mut self,
         terms: &[OrderTerm],
@@ -430,7 +428,6 @@ impl Table {
         Ok(())
     }
 
-    #[expect(clippy::type_complexity, reason = "the list lives only while a table is made")]
     fn drop_rowid(&mut self, keys: &mut Vec<(Vec<OrderTerm>, OnConflict, bool, bool)>) -> Result<()> {
         if self.autoincrement {
             return Err(Error::sql("AUTOINCREMENT not allowed on WITHOUT ROWID tables"));
@@ -665,12 +662,7 @@ pub(crate) struct SchemaRow {
 
 impl Schema {
     /// Makes the schema from the rows of its table.
-    pub fn load(
-        rows: &[SchemaRow],
-        name: &str,
-        db: usize,
-        make_virtual: &dyn Fn(&CreateVirtual) -> Result<Arc<dyn VirtualTable>>,
-    ) -> Result<Schema> {
+    pub fn load(rows: &[SchemaRow], name: &str, db: usize, core: &crate::exec::Core) -> Result<Schema> {
         let mut schema = Schema::default();
         schema.put_table(Table::of_schema(name));
         let broken = |row: &SchemaRow, why: String| {
@@ -690,7 +682,7 @@ impl Schema {
                 }
                 Some(Statement::CreateView(create)) => schema.put_table(Table::of_view(*create, sql)),
                 Some(Statement::CreateVirtual(create)) => {
-                    let module = make_virtual(&create)?;
+                    let module = crate::virt::connect(core, &create, db)?;
                     schema.put_table(Table::of_virtual(&create, sql, module));
                 }
                 _ => return Err(broken(row, String::new())),
@@ -738,7 +730,7 @@ impl Schema {
             let Some(Statement::CreateTrigger(create)) = parsed.statement else {
                 return Err(broken(row, String::new()));
             };
-            schema.put_trigger(Trigger { name: row.name.clone(), db, create: *create, sql });
+            schema.put_trigger(Trigger { name: row.name.clone(), db, create: *create });
         }
         Ok(schema)
     }

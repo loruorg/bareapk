@@ -244,7 +244,7 @@ pub(crate) struct Select {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum InsertSource {
-    Select(Select),
+    Select(Box<Select>),
     Default,
 }
 

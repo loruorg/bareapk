@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, OnConflict, Result};
 use crate::exec::{Core, Exec};
 use crate::parse::ast::CreateVirtual;
 use crate::schema::{Column, Table, TableKind};
@@ -15,6 +15,8 @@ pub(crate) enum OfferKind {
     /// The value says if the bound itself is in the range.
     Low(bool),
     High(bool),
+    /// `MATCH`
+    Match,
 }
 
 /// A condition that a table can use to find its rows.
@@ -46,6 +48,8 @@ pub(crate) type Each<'e> = dyn FnMut(&mut Exec<'_>, i64, &mut Vec<Value>) -> Res
 /// Changes that a table writes to the file at the end of a transaction.
 pub(crate) trait Pending: Send + std::any::Any {
     fn write(&mut self, core: &mut Core) -> Result<()>;
+
+    fn any(&mut self) -> &mut dyn std::any::Any;
 }
 
 /// A row that `INSERT` or `UPDATE` gives to a table.
@@ -82,17 +86,25 @@ pub(crate) trait VirtualTable: Send + Sync {
     }
 
     /// Removes the row `old` and adds the row `new`. Gives the number of the new one.
-    fn change(&self, x: &mut Exec<'_>, db: usize, old: Option<i64>, new: Option<NewRow>) -> Result<i64> {
-        let _ = (x, db, old, new);
+    fn change(
+        &self,
+        x: &mut Exec<'_>,
+        db: usize,
+        old: Option<i64>,
+        new: Option<NewRow>,
+        action: Option<OnConflict>,
+    ) -> Result<i64> {
+        let _ = (x, db, old, new, action);
         Err(Error::sql("table may not be modified"))
     }
 }
 
 /// Makes the module for a `CREATE VIRTUAL TABLE`.
-pub(crate) fn connect(create: &CreateVirtual, db: &str) -> Result<Arc<dyn VirtualTable>> {
-    let _ = db;
+pub(crate) fn connect(core: &Core, create: &CreateVirtual, db: usize) -> Result<Arc<dyn VirtualTable>> {
     match create.module.as_str() {
-        "fts3" | "fts4" => Ok(Arc::new(crate::fts::Fts::connect(create)?)),
+        "fts1" | "fts2" | "fts3" | "fts4" => {
+            Ok(Arc::new(crate::fts::Fts::connect(create)?.with_columns(core, db, create)))
+        }
         other => Err(Error::sql(format!("no such module: {other}"))),
     }
 }

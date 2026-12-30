@@ -181,7 +181,7 @@ impl Parser<'_> {
             self.expect_sign(")")?;
             return Ok(Expr::InList { expr, list, not });
         }
-        let select = Box::new(Select::of_table(self.from_table()?));
+        let select = Box::new(Select::of_table(self.table_item()?));
         Ok(Expr::InSelect { expr, select, not })
     }
 

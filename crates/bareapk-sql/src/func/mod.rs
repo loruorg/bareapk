@@ -73,6 +73,8 @@ pub(crate) struct Function {
     pub most: Option<usize>,
     /// The same arguments always give the same result.
     pub deterministic: bool,
+    /// `LIKE` and `GLOB` of this crate, whose patterns can use an index with this order.
+    pub pattern: Option<Collation>,
     /// The result is JSON, so other JSON functions do not put it in quotes.
     pub gives_json: bool,
     pub body: Body,
@@ -105,6 +107,7 @@ impl Functions {
         date::register(&mut own);
         json_functions::register(&mut own);
         aggregate::register(&mut own);
+        crate::fts::register(&mut own);
         for (name, function) in [
             ("row_number", WindowFunction::RowNumber),
             ("rank", WindowFunction::Rank),
@@ -129,6 +132,7 @@ impl Functions {
                 least,
                 most: Some(most),
                 deterministic: true,
+                pattern: None,
                 gives_json: false,
                 body: Body::Window(function),
             });
@@ -154,6 +158,11 @@ impl Functions {
             least,
             most: Some(most).filter(|m| *m != usize::MAX),
             deterministic: true,
+            pattern: match name {
+                "like" => Some(Collation::NoCase),
+                "glob" => Some(Collation::Binary),
+                _ => None,
+            },
             gives_json: false,
             body: Body::Scalar(Arc::new(body)),
         });
@@ -189,10 +198,6 @@ impl Functions {
         exact
             .or_else(|| all.iter().rev().find(fits))
             .ok_or_else(|| Error::sql(format!("wrong number of arguments to function {name}()")))
-    }
-
-    pub fn exists(&self, name: &str) -> bool {
-        self.all.contains_key(&name.to_ascii_lowercase())
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Arc<Function>> {

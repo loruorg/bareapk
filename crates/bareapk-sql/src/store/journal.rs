@@ -100,12 +100,15 @@ pub(crate) fn write<'a>(
     Ok(Some(file))
 }
 
-/// Ends the journal. This is the moment at which a change counts.
-pub(crate) fn finish(vfs: &dyn Vfs, path: &str, mode: JournalMode, file: &dyn File) -> Result<()> {
+/// Ends the journal. This is the moment at which a change counts, so it must reach the disk before the answer.
+pub(crate) fn finish(vfs: &dyn Vfs, path: &str, mode: JournalMode, sync: u8, file: &dyn File) -> Result<()> {
     match mode {
         JournalMode::Truncate => file.set_len(0)?,
         JournalMode::Persist => file.write(0, &[0; HEADER])?,
-        _ => vfs.delete(path)?,
+        _ => return Ok(vfs.delete(path)?),
+    }
+    if sync > 1 {
+        file.sync()?;
     }
     Ok(())
 }

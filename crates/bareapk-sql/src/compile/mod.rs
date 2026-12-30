@@ -23,8 +23,6 @@ use crate::exec::plan::{AggregateCall, Query, WindowStep};
 use crate::parse::ast::{Cte, Select, Window};
 use crate::value::{Affinity, Collation, Value};
 
-pub(crate) use from::Draft;
-
 /// An expression and what comparisons need to know about it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Typed {

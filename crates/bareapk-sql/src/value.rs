@@ -401,13 +401,6 @@ impl Value {
             Value::Text(_) | Value::Blob(_) => Some(self.to_real() != 0.0),
         }
     }
-
-    pub(crate) fn bytes_len(&self) -> usize {
-        match self {
-            Value::Text(t) | Value::Blob(t) => t.len(),
-            _ => 0,
-        }
-    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,6 @@
 //! Dates and times.
 
 use super::{Context, Functions};
-use crate::error::Result;
 use crate::number;
 use crate::value::Value;
 

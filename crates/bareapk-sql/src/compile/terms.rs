@@ -43,6 +43,8 @@ pub(super) enum ConstraintKind {
     Many(KeyValue, f64),
     Low(Bound),
     High(Bound),
+    /// `MATCH`, only for virtual tables.
+    Match(Ex),
 }
 
 /// The tables that an expression needs.
@@ -113,7 +115,7 @@ pub(super) fn rejects_null(ex: &Ex, draft: &Draft) -> bool {
         Ex::And(sides) => rejects_null(&sides.0, draft) || rejects_null(&sides.1, draft),
         Ex::Or(sides) => rejects_null(&sides.0, draft) && rejects_null(&sides.1, draft),
         Ex::IsTruth(inner, true, false) => rejects_null(inner, draft),
-        Ex::Call(call) if matches!(call.function.name.as_str(), "like" | "glob") => {
+        Ex::Call(call) if matches!(call.function.name.as_str(), "like" | "glob" | "match") => {
             call.args.iter().any(strict)
         }
         other => strict(other),
@@ -235,11 +237,15 @@ pub(super) fn constraints(
             add(&set.values[0], ConstraintKind::Many(key, count), needs, &how, true);
         }
         Ex::Call(call) if matches!(call.function.body, Body::Scalar(_)) && call.args.len() == 2 => {
-            let collation = match call.function.name.as_str() {
-                "like" => Collation::NoCase,
-                "glob" => Collation::Binary,
-                _ => return,
-            };
+            if call.function.name == "match" {
+                let needs = mask(&call.args[0], drafts);
+                if matches!(call.args[1], Ex::Slot(_)) && needs & own == 0 {
+                    let kind = ConstraintKind::Match(call.args[0].clone());
+                    add(&call.args[1], kind, needs, &Comparison::default(), true);
+                }
+                return;
+            }
+            let Some(collation) = call.function.pattern.clone() else { return };
             let (Ex::Const(Value::Text(pattern)), target @ Ex::Slot(_)) = (&call.args[0], &call.args[1])
             else {
                 return;
@@ -308,7 +314,7 @@ pub(super) fn implies(terms: &[&Ex], filter: &[Ex]) -> bool {
                 (Ex::IsNull(inner, true), Ex::Between(b)) => b.value == **inner && !b.not,
                 (Ex::IsNull(inner, true), Ex::In(i)) => i.values[0] == **inner && !i.not,
                 (Ex::IsNull(inner, true), Ex::Call(c)) => {
-                    matches!(c.function.name.as_str(), "like" | "glob") && c.args.get(1) == Some(&**inner)
+                    c.function.pattern.is_some() && c.args.get(1) == Some(&**inner)
                 }
                 _ => false,
             }

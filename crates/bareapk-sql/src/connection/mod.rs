@@ -194,6 +194,7 @@ impl Connection {
             least: args.unwrap_or(0),
             most: args,
             deterministic,
+            pattern: None,
             gives_json: false,
             body,
         });
@@ -240,11 +241,7 @@ impl Connection {
     }
 
     fn begin_reading(&mut self) -> Result<()> {
-        for i in 0..self.core.dbs.len() {
-            if let Err(e) = self.core.dbs[i].pager.begin_read() {
-                return Err(e);
-            }
-        }
+        self.core.dbs.iter_mut().try_for_each(|db| db.pager.begin_read())?;
         self.core.refresh()
     }
 

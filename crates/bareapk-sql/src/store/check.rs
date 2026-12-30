@@ -100,10 +100,9 @@ impl<'a> Check<'a> {
             };
             used += cell.size() + 2;
             ranges.push((cell.at, cell.at + cell.size()));
-            if head.kind.is_table() {
-                if low.is_some_and(|l| cell.rowid <= l) || high.is_some_and(|h| cell.rowid > h) {
-                    self.say(format!("{place}Rowid {} out of order", cell.rowid));
-                }
+            let is_outside = low.is_some_and(|l| cell.rowid <= l) || high.is_some_and(|h| cell.rowid > h);
+            if head.kind.is_table() && is_outside {
+                self.say(format!("{place}Rowid {} out of order", cell.rowid));
             }
             if cell.overflow != 0 {
                 let mut next = cell.overflow;
@@ -115,13 +114,8 @@ impl<'a> Check<'a> {
                 }
             }
             if !head.kind.is_leaf() && depth < MAX_DEPTH {
-                let below = self.node(
-                    root,
-                    cell.child,
-                    depth + 1,
-                    low,
-                    Some(cell.rowid).filter(|_| head.kind.is_table()),
-                )?;
+                let below =
+                    self.node(root, cell.child, depth + 1, low, head.kind.is_table().then_some(cell.rowid))?;
                 if i > 0 && below != height {
                     self.say(format!("{place}Child page depth differs"));
                 }

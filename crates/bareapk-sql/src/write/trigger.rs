@@ -131,7 +131,7 @@ fn run(
     std::mem::swap(&mut x.frame, &mut frame);
     x.depth += 1;
     let (changes, rowid) = (x.core.changes, x.core.last_rowid);
-    let params = std::mem::replace(&mut x.params, &[]);
+    let params = std::mem::take(&mut x.params);
     let result = (|| {
         if let Some(when) = &program.plan.when
             && when.test(x)? != Some(true)

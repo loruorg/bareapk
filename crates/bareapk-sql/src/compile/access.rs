@@ -268,7 +268,7 @@ impl TableInfo {
 
     /// Makes an index at run time, if that is better than to look at all rows again and again.
     fn lookup(&self, draft: &Draft, available: Mask, out: &mut Vec<Candidate>) {
-        if matches!(draft.hint, Some(_)) {
+        if draft.hint.is_some() {
             return;
         }
         let is_equal = |c: &Constraint| {
@@ -296,7 +296,6 @@ impl TableInfo {
         });
     }
 
-    #[expect(clippy::too_many_arguments, reason = "all that the planner knows about a table")]
     fn table_ways(
         &self,
         table: &Table,
@@ -309,15 +308,13 @@ impl TableInfo {
     ) {
         let rowid = Ex::Slot(draft.slots.end - 1);
         let rowid_step = Step { ex: rowid.clone(), part: KeyPart::default(), is_fixed: false };
-        if table.has_rowid() {
-            if !matches!(draft.hint, Some(IndexHint::Use(_))) {
-                let mut scan = self.scan(self.rows * 3.0);
-                (scan.steps, scan.is_unique) = (vec![rowid_step.clone()], true);
-                out.push(scan);
-                self.rowid_ways(&rowid, &rowid_step, available, out);
-                if let Some(any) = self.any_way(draft, own, terms, available) {
-                    out.push(any);
-                }
+        if table.has_rowid() && !matches!(draft.hint, Some(IndexHint::Use(_))) {
+            let mut scan = self.scan(self.rows * 3.0);
+            (scan.steps, scan.is_unique) = (vec![rowid_step.clone()], true);
+            out.push(scan);
+            self.rowid_ways(&rowid, &rowid_step, available, out);
+            if let Some(any) = self.any_way(draft, own, terms, available) {
+                out.push(any);
             }
         }
         for (i, info) in self.indexes.iter().enumerate() {
@@ -376,6 +373,7 @@ impl TableInfo {
                 }
                 ConstraintKind::Low(_) => low = low.or(Some(i)),
                 ConstraintKind::High(_) => high = high.or(Some(i)),
+                ConstraintKind::Match(_) => {}
             }
         }
         if low.is_some() || high.is_some() {
@@ -544,6 +542,7 @@ impl TableInfo {
                 ConstraintKind::Equal(KeyValue::One(_)) => OfferKind::Equal,
                 ConstraintKind::Low(b) => OfferKind::Low(b.inclusive),
                 ConstraintKind::High(b) => OfferKind::High(b.inclusive),
+                ConstraintKind::Match(_) => OfferKind::Match,
                 _ => continue,
             };
             let column = if slot == draft.slots.end - 1 { None } else { Some(column) };
@@ -574,7 +573,6 @@ impl TableInfo {
         way: &Way,
         table: &Table,
         draft: &Draft,
-        own: usize,
         terms: &[Term],
         reverse: bool,
         caches: &mut impl FnMut() -> usize,
@@ -616,7 +614,7 @@ impl TableInfo {
                         let place = *index;
                         info.indexes = self.indexes.iter().take(place + 1).map(IndexInfo::copy).collect();
                     }
-                    paths.push(info.path(&best.way, table, draft, own, terms, false, caches)?);
+                    paths.push(info.path(&best.way, table, draft, terms, false, caches)?);
                 }
                 Path::Any(paths)
             }
@@ -628,7 +626,9 @@ impl TableInfo {
     /// The value that a constraint compares with.
     pub fn value_of(&self, constraint: usize) -> Result<Ex> {
         match &self.constraints[constraint].kind {
-            ConstraintKind::Equal(KeyValue::One(ex) | KeyValue::Is(ex)) => Ok(ex.clone()),
+            ConstraintKind::Equal(KeyValue::One(ex) | KeyValue::Is(ex)) | ConstraintKind::Match(ex) => {
+                Ok(ex.clone())
+            }
             ConstraintKind::Low(Bound { value: Some(ex), .. })
             | ConstraintKind::High(Bound { value: Some(ex), .. }) => Ok(ex.clone()),
             _ => Err(Error::corrupt()),
@@ -666,7 +666,6 @@ impl TableInfo {
         Ok(Lookup { cache: caches(), keys: out, parts })
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the parts of a path")]
     fn index_path(
         &self,
         info: &IndexInfo,

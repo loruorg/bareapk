@@ -51,7 +51,8 @@ impl Insert {
                     Value::Int(rowid) => Some(rowid),
                     _ => None,
                 };
-                x.core.last_rowid = module.change(x, self.db, None, Some(NewRow { rowid, values }))?;
+                x.core.last_rowid =
+                    module.change(x, self.db, None, Some(NewRow { rowid, values }), self.action)?;
                 count_change(x);
             }
             return Ok(());

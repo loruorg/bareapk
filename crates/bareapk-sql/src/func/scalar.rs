@@ -65,7 +65,7 @@ pub(crate) fn quote(value: &Value) -> String {
             if text.parse() == Ok(*r) {
                 return text;
             }
-            String::from_utf8_lossy(&format("%!.20e", &[value.clone()])).into_owned()
+            String::from_utf8_lossy(&format("%!.20e", std::slice::from_ref(value))).into_owned()
         }
         Value::Text(t) => format!("'{}'", t.text().replace('\'', "''")),
         Value::Blob(b) => format!("X'{}'", hex(b.bytes())),

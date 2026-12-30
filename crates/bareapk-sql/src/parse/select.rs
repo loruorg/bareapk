@@ -193,7 +193,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn from(&mut self) -> Result<Vec<FromItem>> {
-        let mut out = vec![self.from_item()?];
+        let mut out = vec![self.source_item()?];
         loop {
             let mut join = Join::Inner;
             let mut natural = false;
@@ -223,7 +223,7 @@ impl Parser<'_> {
                 }
                 self.expect("JOIN")?;
             }
-            let mut item = self.from_item()?;
+            let mut item = self.source_item()?;
             (item.join, item.natural) = (join, natural);
             if self.eat("ON")? {
                 item.on = Some(self.expr()?);
@@ -237,9 +237,9 @@ impl Parser<'_> {
         }
     }
 
-    fn from_item(&mut self) -> Result<FromItem> {
+    fn source_item(&mut self) -> Result<FromItem> {
         if !self.is_sign("(") {
-            let mut item = self.from_table()?;
+            let mut item = self.table_item()?;
             item.alias = self.alias(&["NOT"])?;
             let hint = self.index_hint()?;
             if let Source::Table { hint: own, .. } = &mut item.source {
@@ -260,7 +260,7 @@ impl Parser<'_> {
     }
 
     /// `schema.table`, with the arguments of a table function.
-    pub(super) fn from_table(&mut self) -> Result<FromItem> {
+    pub(super) fn table_item(&mut self) -> Result<FromItem> {
         let (schema, name) = self.full_table_name()?;
         let mut args = None;
         if self.eat_sign("(")? {

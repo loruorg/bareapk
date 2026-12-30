@@ -217,19 +217,11 @@ impl Cursor {
         let cell = top.head.cell(&top.page, top.at, pager.usable)?;
         let local = &top.page[cell.start..cell.start + cell.local];
         if cell.overflow == 0 {
-            // The borrow checker does not see that this return ends the borrow of `self`.
-            let top = self.levels.last().ok_or_else(Error::corrupt)?;
-            return Ok(&top.page[cell.start..cell.start + cell.local]);
+            return Ok(local);
         }
         let most = record::needed(local, columns).unwrap_or(cell.payload).min(cell.payload);
         read_long(pager, &top.page, &cell, most, &mut self.long)?;
         Ok(&self.long)
-    }
-
-    /// The size of the payload without a look at it.
-    pub fn payload_len(&self, usable: usize) -> Result<usize> {
-        let Some(top) = self.levels.last().filter(|_| self.valid) else { return Err(Error::corrupt()) };
-        Ok(top.head.cell(&top.page, top.at, usable)?.payload)
     }
 
     /// Compares the current entry with a key.

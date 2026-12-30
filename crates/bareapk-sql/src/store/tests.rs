@@ -214,7 +214,7 @@ fn readers_keep_what_they_saw() {
     btree::insert_row(&mut one, 1, 2, &record(&["b".into()])).unwrap();
     one.commit().unwrap();
     assert_eq!(count(&mut two), 1);
-    assert_eq!(one.checkpoint(true, true).unwrap().0, true);
+    assert!(one.checkpoint(true, true).unwrap().0);
     assert_eq!(two.begin_write().unwrap_err().code, crate::code::BUSY_SNAPSHOT);
     two.end();
     two.begin_read().unwrap();

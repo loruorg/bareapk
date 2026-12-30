@@ -181,7 +181,7 @@ impl Parser<'_> {
             while self.eat_all(&["ON", "CONFLICT"])? {
                 upserts.push(self.upsert()?);
             }
-            InsertSource::Select(select)
+            InsertSource::Select(Box::new(select))
         };
         let returning = self.returning()?;
         Ok(Insert {

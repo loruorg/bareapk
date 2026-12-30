@@ -7,7 +7,6 @@ use std::sync::atomic::AtomicBool;
 use super::plan::Program;
 use crate::error::{Error, OnConflict, Result, code};
 use crate::func::Functions;
-use crate::parse::ast::CreateVirtual;
 use crate::schema::{Schema, SchemaRow, Table, lower, same};
 use crate::store::cursor::Cursor;
 use crate::store::pager::{Pager, header};
@@ -185,8 +184,7 @@ impl Core {
     pub fn load(&mut self, i: usize) -> Result<()> {
         let rows = self.schema_rows(i)?;
         let db = &self.dbs[i];
-        let make = |create: &CreateVirtual| virt::connect(create, &db.name);
-        let mut schema = Schema::load(&rows, db.schema_name(), i, &make)?;
+        let mut schema = Schema::load(&rows, db.schema_name(), i, self)?;
         let db = &mut self.dbs[i];
         if db.pager.count() > 0 {
             schema.cookie = u32_at(&db.pager.page(1)?, header::SCHEMA_COOKIE);

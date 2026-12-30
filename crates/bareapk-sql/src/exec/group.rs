@@ -67,10 +67,10 @@ impl AggregateCall {
             return Ok(false);
         }
         let args = self.args.iter().map(|a| a.eval(x)).collect::<Result<Vec<_>>>()?;
-        if let Some(parts) = &self.distinct {
-            if !own.seen.insert(Key { values: args[..1].to_vec(), parts: parts.clone() }) {
-                return Ok(false);
-            }
+        if let Some(parts) = &self.distinct
+            && !own.seen.insert(Key { values: args[..1].to_vec(), parts: parts.clone() })
+        {
+            return Ok(false);
         }
         if self.order.is_empty() {
             aggregate.step(&args)?;

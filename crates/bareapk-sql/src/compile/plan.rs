@@ -254,10 +254,8 @@ impl Compiler<'_> {
                     }
                 }
             }
-            for i in 0..all.len() {
-                if all[i].mask == 0 {
-                    all[i].mask = terms::mask(&all[i].ex, &drafts);
-                }
+            for term in all.iter_mut().filter(|t| t.mask == 0) {
+                term.mask = terms::mask(&term.ex, &drafts);
             }
         }
         for i in 0..drafts.len() {
@@ -318,7 +316,6 @@ impl Compiler<'_> {
     }
 
     /// Makes the steps of the plan.
-    #[expect(clippy::too_many_arguments, reason = "everything that the planner has found")]
     fn levels(
         &mut self,
         drafts: Vec<Draft>,
@@ -376,18 +373,17 @@ impl Compiler<'_> {
             }
             checks.sort_by(terms::by_cost);
             filter.sort_by(terms::by_cost);
-            let place = (*i, place == 0, backward[place]);
+            let place = (place == 0, backward[place]);
             let level = self.level(draft, place, &infos[*i], candidate, &terms, (checks, filter), &needed)?;
             plan.levels.push(level);
         }
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "everything that the planner has found")]
     fn level(
         &mut self,
         draft: Draft,
-        (own, is_first, reverse): (usize, bool, bool),
+        (is_first, reverse): (bool, bool),
         info: &TableInfo,
         candidate: &Candidate,
         terms: &[Term],
@@ -431,7 +427,7 @@ impl Compiler<'_> {
                 Input::Rows { query: std::sync::Arc::new(query), cache: self.cache(), lookup: None }
             }
             DraftInput::Table { db, table } => {
-                let path = info.path(&candidate.way, table, &draft, own, terms, reverse, &mut new_cache)?;
+                let path = info.path(&candidate.way, table, &draft, terms, reverse, &mut new_cache)?;
                 self.size.caches += caches.len();
                 self.fields(&mut level, table, &path, &draft, needed)?;
                 Input::Table { db: *db, table: table.clone(), path }
@@ -619,7 +615,9 @@ fn constraint_slots(constraint: &terms::Constraint, see: &mut dyn FnMut(usize)) 
         ConstraintKind::Equal(KeyValue::Many(set, _)) | ConstraintKind::Many(KeyValue::Many(set, _), _) => {
             Ex::In(Box::new((**set).clone())).slots(see);
         }
-        ConstraintKind::Many(KeyValue::One(ex) | KeyValue::Is(ex), _) => ex.slots(see),
+        ConstraintKind::Many(KeyValue::One(ex) | KeyValue::Is(ex), _) | ConstraintKind::Match(ex) => {
+            ex.slots(see)
+        }
         ConstraintKind::Low(bound) | ConstraintKind::High(bound) => {
             bound.value.iter().for_each(|v| v.slots(see))
         }

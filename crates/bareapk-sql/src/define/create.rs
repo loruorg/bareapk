@@ -24,7 +24,7 @@ fn text_from(sql: &str, from: usize) -> &str {
 
 impl Core {
     /// The error if a table or an index has the name already. Gives false if that is no error.
-    fn is_free(&self, db: usize, name: &str, if_not_exists: bool, is_view: bool) -> Result<bool> {
+    fn is_free(&self, db: usize, name: &str, if_not_exists: bool) -> Result<bool> {
         self.check_name(name)?;
         let schema = &self.dbs[db].schema;
         if let Some(table) = schema.table(name) {
@@ -32,7 +32,6 @@ impl Core {
                 return Ok(false);
             }
             let kind = if table.is_view() { "view" } else { "table" };
-            let _ = is_view;
             return Err(Error::sql(format!("{kind} {} already exists", quote_name(name))));
         }
         if schema.index(name).is_some() {
@@ -43,7 +42,7 @@ impl Core {
 
     pub(super) fn create_table(&mut self, create: &CreateTable, sql: &str) -> Result<()> {
         let db = self.new_place(create.schema.as_deref(), create.temporary)?;
-        if !self.is_free(db, &create.name, create.if_not_exists, false)? {
+        if !self.is_free(db, &create.name, create.if_not_exists)? {
             return Ok(());
         }
         self.begin_write(db)?;
@@ -74,7 +73,6 @@ impl Core {
             table.indexes[i] = Arc::new(index);
         }
         let needs_sequence = table.autoincrement && self.dbs[db].schema.table("sqlite_sequence").is_none();
-        let name = table.name.clone();
         let table = Arc::new(table);
         // Expressions of the table are looked at only now, because they can use its columns.
         crate::write::writer::check(self, db, &table)?;
@@ -86,7 +84,6 @@ impl Core {
             };
             self.add_table(db, Table::of_create(&create, sql.to_owned())?)?;
         }
-        let _ = name;
         self.bump_cookie(db)
     }
 
@@ -235,7 +232,7 @@ impl Core {
 
     pub(super) fn create_view(&mut self, create: &CreateView, sql: &str) -> Result<()> {
         let db = self.new_place(create.schema.as_deref(), create.temporary)?;
-        if !self.is_free(db, &create.name, create.if_not_exists, true)? {
+        if !self.is_free(db, &create.name, create.if_not_exists)? {
             return Ok(());
         }
         let mut found = 0;
@@ -260,7 +257,7 @@ impl Core {
         let wanted = create.table_schema.as_deref().or(create.schema.as_deref());
         let (table_db, table) = self.find_table(wanted, &create.table, None).ok_or_else(|| {
             let schema = wanted.unwrap_or(if create.temporary { "temp" } else { "main" });
-            Core::no_table(Some(schema).filter(|_| !create.temporary || wanted.is_some()), &create.table)
+            Core::no_table((!create.temporary || wanted.is_some()).then_some(schema), &create.table)
         })?;
         let db = if create.temporary { crate::exec::core::TEMP } else { home.unwrap_or(table_db) };
         if self.dbs[db].schema.triggers.contains_key(&name.to_ascii_lowercase()) {
@@ -285,17 +282,17 @@ impl Core {
         self.begin_write(db)?;
         let sql = format!("CREATE TRIGGER {}", text_from(sql, create.text_from));
         self.add_schema_row(db, "trigger", name, &table.name, 0, Some(&sql))?;
-        let trigger = Trigger { name: name.clone(), db: table_db, create: create.clone(), sql };
+        let trigger = Trigger { name: name.clone(), db: table_db, create: create.clone() };
         Arc::make_mut(&mut self.dbs[db].schema).put_trigger(trigger);
         self.bump_cookie(db)
     }
 
     pub(super) fn create_virtual(&mut self, create: &CreateVirtual, sql: &str) -> Result<()> {
         let db = self.new_place(create.schema.as_deref(), false)?;
-        if !self.is_free(db, &create.name, create.if_not_exists, false)? {
+        if !self.is_free(db, &create.name, create.if_not_exists)? {
             return Ok(());
         }
-        let module = crate::virt::connect(create, &self.dbs[db].name)?;
+        let module = crate::virt::connect(self, create, db)?;
         self.begin_write(db)?;
         let sql = format!("CREATE VIRTUAL TABLE {}", text_from(sql, create.text_from));
         self.add_schema_row(db, "table", &create.name, &create.name, 0, Some(&sql))?;

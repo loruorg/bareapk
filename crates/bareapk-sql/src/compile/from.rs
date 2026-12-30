@@ -77,7 +77,7 @@ impl Compiler<'_> {
         for (i, item) in items.iter().enumerate() {
             let first_source = self.scope()?.sources.len();
             let place = Place { item, is_first: i == 0, is_only: items.len() == 1, has_right };
-            self.from_item(place, out)?;
+            self.source_item(place, out)?;
             self.join_names(item, first_source)?;
             let is_outer = matches!(item.join, Join::Left | Join::Right | Join::Full);
             let mut on = Vec::new();
@@ -155,20 +155,20 @@ impl Compiler<'_> {
         Ok(equal)
     }
 
-    fn from_item(&mut self, place: Place<'_>, out: &mut Tables) -> Result<()> {
+    fn source_item(&mut self, place: Place<'_>, out: &mut Tables) -> Result<()> {
         let item = place.item;
         match &item.source {
             FromSource::Table { schema, name, args, hint } => {
                 if schema.is_none()
                     && let Some(entry) = self.find_cte(name)
                 {
-                    return self.from_cte(place, name, entry, out);
+                    return self.with_table(place, name, entry, out);
                 }
-                self.from_table(place, (schema.as_deref(), name), args.as_deref(), hint.clone(), out)
+                self.table_item(place, (schema.as_deref(), name), args.as_deref(), hint.clone(), out)
             }
             FromSource::Select(select) => {
                 let alias = item.alias.clone().unwrap_or_default();
-                self.from_select(place, select, &[], (&alias, "SUBQUERY"), None, out)
+                self.query_table(place, select, &[], (&alias, "SUBQUERY"), None, out)
             }
             FromSource::Join(items) => {
                 // Its tables keep their names, so it is a part of this query if no outer join is around it.
@@ -176,13 +176,13 @@ impl Compiler<'_> {
                 if item.join == Join::Inner && !place.has_right && (place.is_first || !has_outer) {
                     return self.from(items, out);
                 }
-                self.from_nested_join(item, items, out)
+                self.nested_join(item, items, out)
             }
         }
     }
 
     /// `a LEFT JOIN (b JOIN c)`: the inner join is a query, and its columns keep the names of their tables.
-    fn from_nested_join(&mut self, item: &FromItem, items: &[FromItem], out: &mut Tables) -> Result<()> {
+    fn nested_join(&mut self, item: &FromItem, items: &[FromItem], out: &mut Tables) -> Result<()> {
         self.scopes.push(Scope::default());
         let mut inner = Tables::default();
         let names = self
@@ -247,7 +247,7 @@ impl Compiler<'_> {
         result
     }
 
-    fn from_cte(
+    fn with_table(
         &mut self,
         place: Place<'_>,
         name: &str,
@@ -272,7 +272,7 @@ impl Compiler<'_> {
                     || cte.uses > 1 && cte.materialized.is_none();
                 if !keep {
                     return self.inside_cte((frame, i), |c| {
-                        c.from_select(
+                        c.query_table(
                             place,
                             &cte.select,
                             &cte.columns,
@@ -304,7 +304,7 @@ impl Compiler<'_> {
         self.add_source(&alias, &columns, &cte.columns, slots, &cte.name)
     }
 
-    fn from_table(
+    fn table_item(
         &mut self,
         place: Place<'_>,
         (schema, name): (Option<&str>, &str),
@@ -333,7 +333,7 @@ impl Compiler<'_> {
             let home = self.home.replace(db);
             // Queries around the view are not visible in it.
             let result =
-                self.from_select(place, &view.select, &view.columns, (&alias, &table.name), Some(0), out);
+                self.query_table(place, &view.select, &view.columns, (&alias, &table.name), Some(0), out);
             self.home = home;
             self.ctes = ctes;
             self.views.pop();
@@ -477,7 +477,7 @@ impl Compiler<'_> {
 
     /// Adds a query as a table. If it is simple, its tables become tables of this query. `jump` says how many scopes the
     /// query sees, if not all.
-    fn from_select(
+    fn query_table(
         &mut self,
         place: Place<'_>,
         select: &Select,

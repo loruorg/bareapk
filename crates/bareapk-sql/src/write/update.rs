@@ -130,7 +130,13 @@ impl Update {
             old.push(Value::Int(rowid));
             let mut new = self.new_values(x, &old, values)?;
             let new_rowid = new.pop().map_or(rowid, |v| v.to_int());
-            module.change(x, self.db, Some(rowid), Some(NewRow { rowid: Some(new_rowid), values: new }))?;
+            module.change(
+                x,
+                self.db,
+                Some(rowid),
+                Some(NewRow { rowid: Some(new_rowid), values: new }),
+                self.action,
+            )?;
             count_change(x);
         }
         Ok(())

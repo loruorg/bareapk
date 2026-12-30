@@ -42,16 +42,17 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-image` | downloads a platform package from Google and makes an image: GPT, super, sparse, ext4, EROFS, APEX | `apk` (ZIP) |
 | `bareapk-gfx` | 2D drawing, paths, text (fonts, shaping, bidi, line breaks), picture files, display lists | |
 | `bareapk-media` | audio and video containers, decoders, mixing | |
+| `bareapk-sql` | SQL database that reads and writes SQLite 3 files: journals, planner, full-text search, JSON | |
 | `bareapk-os` | the Linux that guests see: descriptors, path mapping, files, pipes, sockets, epoll, shared memory, clocks, `/proc` | |
 | `bareapk-vm` | object model, heap, class linker, interpreter, threads, `java.*` natives | `dex`, `os` |
 | `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
 | `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm`, `os` |
 | `bareapk-gl` | EGL and OpenGL ES for guests | `gfx` |
-| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `os`, `native`, `apk`, `gfx`, `gl`, `media` |
+| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `os`, `native`, `apk`, `gfx`, `gl`, `media`, `sql` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
 
-`dex`, `apk`, `image`, `gfx` and `media` have no knowledge of the runtime and also build for `wasm32-unknown-unknown`.
+`dex`, `apk`, `image`, `gfx`, `media` and `sql` have no knowledge of the runtime and also build for `wasm32-unknown-unknown`.
 
 ## Platform image
 

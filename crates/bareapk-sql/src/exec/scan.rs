@@ -186,6 +186,9 @@ impl Lookup {
     }
 }
 
+/// Rows that a statement keeps.
+type Kept = Arc<Vec<Vec<Value>>>;
+
 struct Scan<'l> {
     level: &'l Level,
     db: usize,
@@ -242,13 +245,7 @@ impl Scan<'_> {
     }
 
     /// Reads the whole table and makes an index on some columns.
-    #[expect(clippy::type_complexity, reason = "an index and its rows")]
-    fn row_index(
-        &self,
-        x: &mut Exec<'_>,
-        lookup: &Lookup,
-        cache: usize,
-    ) -> Result<(Arc<RowIndex>, Arc<Vec<Vec<Value>>>)> {
+    fn row_index(&self, x: &mut Exec<'_>, lookup: &Lookup, cache: usize) -> Result<(Arc<RowIndex>, Kept)> {
         if let (Some(index), Some(rows)) =
             (x.frame.caches[lookup.cache].as_index(), x.frame.caches[cache].as_rows())
         {
@@ -327,7 +324,8 @@ impl Scan<'_> {
         accept: &mut Accept<'_>,
         next: &mut Next<'_>,
     ) -> Result<bool> {
-        let (mut low, mut high, mut backward) = (i64::MIN, i64::MAX, false);
+        let (mut low, mut high) = (i64::MIN, i64::MAX);
+        let backward;
         match path {
             Path::Rowid(key, reverse) => {
                 let mut values = key_values(x, key, Affinity::Integer)?;
@@ -425,7 +423,6 @@ impl Scan<'_> {
     }
 
     /// Adds the next value of the key, for each value that it can have, and then reads the entries.
-    #[expect(clippy::too_many_arguments, reason = "the state of a loop that is a recursion")]
     fn with_key(
         &self,
         x: &mut Exec<'_>,
@@ -455,7 +452,6 @@ impl Scan<'_> {
         Ok(true)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the state of a loop that is a recursion")]
     fn entries(
         &self,
         x: &mut Exec<'_>,
@@ -518,7 +514,6 @@ impl Scan<'_> {
         Ok(true)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the state of a loop that is a recursion")]
     #[inline]
     fn entry(
         &self,

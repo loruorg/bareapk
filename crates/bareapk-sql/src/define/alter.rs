@@ -160,12 +160,7 @@ impl Core {
                     let head = sql.to_ascii_uppercase().find(" ON ").unwrap_or(0);
                     out.extend(column_places(sql, name).into_iter().filter(|p| *p < head));
                 }
-                let trigger = crate::schema::Trigger {
-                    name: create.name.clone(),
-                    db,
-                    create: *create,
-                    sql: String::new(),
-                };
+                let trigger = crate::schema::Trigger { name: create.name.clone(), db, create: *create };
                 compiler.in_trigger = true;
                 let _ = compiler.trigger(&own, &trigger);
                 // Columns after `SET` and in the list of an `INSERT` belong to the table of their statement.

@@ -344,6 +344,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bareapk-sql"
+version = "0.1.0"
+dependencies = [
+ "icu_normalizer",
+ "icu_properties",
+ "parking_lot",
+]
+
+[[package]]
 name = "bareapk-vm"
 version = "0.1.0"
 dependencies = [

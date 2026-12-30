@@ -273,12 +273,7 @@ impl Compiler<'_> {
         }
         let scope = self.scope()?;
         scope.use_aliases = true;
-        scope.aliases = core
-            .columns
-            .iter()
-            .any(|c| matches!(c, ResultColumn::Expr { alias: Some(_), .. }))
-            .then(|| aliases(&core.columns, &outputs))
-            .unwrap_or_default();
+        scope.aliases = aliases(&core.columns, &outputs);
         let mut wheres = Vec::new();
         if let Some(filter) = &core.filter {
             self.expr(filter)?.ex.split_and(&mut wheres);

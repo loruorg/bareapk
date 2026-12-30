@@ -221,7 +221,7 @@ impl Writer {
         };
         // What removes rows comes last, so that another constraint can still stop everything.
         all.sort_by_key(|(index, own)| {
-            (upsert_of(*index).is_none() && action.unwrap_or(*own) == OnConflict::Replace)
+            upsert_of(*index).is_none() && action.unwrap_or(*own) == OnConflict::Replace
         });
         for (index, default) in all {
             let Some(other) = self.same_key(x, index, row)? else { continue };

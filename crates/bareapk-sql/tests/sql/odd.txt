@@ -1,0 +1,6473 @@
+random 0
+CREATE TABLE t1(a1 INT, b1 BLOB);
+INSERT INTO t1 VALUES(0.5,'A');
+INSERT INTO t1 VALUES(5,NULL);
+INSERT INTO t1 VALUES(NULL,5);
+INSERT INTO t1 VALUES(5,4);
+INSERT INTO t1 VALUES(2,'0.5');
+INSERT INTO t1 VALUES(2,4);
+CREATE INDEX t1_i0 ON t1(a1 DESC,b1,b1+1);
+CREATE INDEX t1_i1 ON t1(b1,a1) WHERE b1 IS NOT NULL;
+CREATE TABLE t2(a2 VARCHAR(10), b2 REAL);
+INSERT INTO t2 VALUES(NULL,7);
+INSERT INTO t2 VALUES(4,2);
+INSERT INTO t2 VALUES(1,0);
+INSERT INTO t2 VALUES(-2,3);
+INSERT INTO t2 VALUES(1,0);
+INSERT INTO t2 VALUES(-3,0);
+INSERT INTO t2 VALUES(NULL,4.3);
+INSERT INTO t2 VALUES(0,1.7);
+INSERT INTO t2 VALUES(NULL,3);
+INSERT INTO t2 VALUES(3,2);
+INSERT INTO t2 VALUES('1',3);
+INSERT INTO t2 VALUES(1,NULL);
+INSERT INTO t2 VALUES(-1.8,'a');
+CREATE INDEX t2_i0 ON t2(b2,a2);
+CREATE TABLE t3(a3 REAL, b3 TEXT, c3 );
+CREATE INDEX t3_i0 ON t3(b3 DESC,c3,a3,c3+1);
+CREATE INDEX t3_i1 ON t3(c3);
+CREATE INDEX t3_i2 ON t3(b3 DESC);
+SELECT x1.a3,x0.a1 FROM t1 AS x0 LEFT JOIN t3 AS x1 ON x0.b1 = x1.c3 AND x1.c3 <> x1.b3 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e213 WHERE e213.b1 = x0.a1) INTERSECT SELECT x0.a1,x0.a1 FROM t1 AS x0 ORDER BY 1,2;
+SELECT CAST(6 AS INTEGER),nullif(coalesce(x0.b2,coalesce(x1.n,x0.b2)),x1.n) FROM t2 AS x0 LEFT JOIN (SELECT c3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x1 ON x0.a2 >= NULL JOIN t1 AS x2 ON EXISTS (SELECT 1 FROM t3 AS e90 WHERE e90.a3 = x0.b2) ORDER BY 2 DESC,1 DESC;
+SELECT x0.c3,count(*),count(x0.b3),min(nullif(x0.c3,x0.c3)) FROM t3 AS x0 WHERE x0.c3 <> 4 GROUP BY x0.c3;
+SELECT x0.c3,count(*),avg(x0.b3) FROM t3 AS x0 GROUP BY x0.c3 HAVING max(x0.a3)>1;
+SELECT CASE WHEN length(NULL) > (x1.g = x0.b2) THEN 7 ELSE NULL END,(substr((2 || x0.b2),-2,1) || 0),-(min(CASE WHEN x1.n IN ('A',4,'b') THEN 1 ELSE x0.a2 END,min(x0.b2,x0.b2))) FROM t2 AS x0 JOIN (SELECT b1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x1 ON x0.b2 = x1.n ORDER BY x1.g,x0.a2;
+SELECT nullif(CASE WHEN x1.a1 LIKE '%b' THEN CAST(x1.a1 AS INTEGER) ELSE coalesce(4,x1.b1) END,substr(nullif(x0.b3,x0.a3),-2,2)),(x1.b1 & -('b')) FROM t3 AS x0 CROSS JOIN t1 AS x1 WHERE x1.a1 < 4 ORDER BY x0.b3,x1.b1;
+SELECT DISTINCT x0.a2,(x0.a2 IS NOT NULL) FROM t2 AS x0 JOIN t3 AS x1 ON x0.b2 = x1.c3 ORDER BY 1,2 DESC;
+SELECT CASE WHEN (x0.a1 IS NOT 3 OR x0.a1 IS NOT 5) THEN CASE WHEN x0.a1 <= x0.b1 THEN (SELECT min(s790.b2) FROM t2 AS s790) ELSE (x0.b1 | x0.a1) END ELSE x0.a1 END,x0.a1 FROM t1 AS x0 WHERE x0.b1 <> NULL ORDER BY 2 DESC,1;
+SELECT sum(5.0) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.a1 <= x1.a2, t2 AS x2 WHERE (x1.b2 IS NOT 9 OR x0.a1 > NULL);
+SELECT x0.a3,total(x0.c3),avg(0),min(DISTINCT min(x0.c3,x0.a3)) FROM t3 AS x0 WHERE x0.c3 IN (1,2,7) GROUP BY x0.a3;
+SELECT (x0.a3 IN (-1.9,NULL,NULL)),CAST(substr(coalesce(x0.a3,x0.c3),3,1) AS REAL) FROM t3 AS x0 WHERE x0.b3 <= 3.3 ORDER BY 1,2 DESC;
+SELECT x0.b2,avg(substr(x0.b2,2,3)) FROM (SELECT a2,b2 FROM t2) AS x0 WHERE x0.a2 <> NULL GROUP BY x0.b2;
+SELECT DISTINCT x1.b1,x1.a1,(max((x1.b1 || x0.a1),x1.a1) / (SELECT min(s396.b2) FROM t2 AS s396)) FROM (SELECT a1,b1 FROM t1 WHERE EXISTS (SELECT 1 FROM t3 AS e861 WHERE e861.a3 = b1)) AS x0 JOIN t1 AS x1 ON x0.b1 = x1.a1 AND x1.b1 IN (5,'a') WHERE x1.a1 > x1.b1 ORDER BY 3 DESC,2,1 LIMIT 5;
+SELECT x2.b2,x0.a1 FROM t1 AS x0 FULL JOIN t2 AS x1 ON x0.a1 <= 8 JOIN t2 AS x2 ON x1.a2 = x2.b2 AND x2.a2 <= 1 WHERE (EXISTS (SELECT 1 FROM t3 AS e103 WHERE e103.a3 = x1.b2) OR substr(x1.a2,2,2) = x1.a2) EXCEPT SELECT x0.b2,x0.a2 FROM t2 AS x0 ORDER BY 1,2;
+SELECT (0.8 * hex(x0.a2)),((SELECT total(s844.b1) FROM t1 AS s844 WHERE x0.b2 LIKE 'a*') - x0.b2),x0.b2 FROM t2 AS x0 WHERE x0.b2 <> -2;
+SELECT x0.a2,x0.b2, sum(x0.a2) OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2) FROM t2 AS x0 WHERE x0.a2 IN (2.3,NULL,'a');
+SELECT x0.a3 FROM t3 AS x0 CROSS JOIN t2 AS x1 WHERE x0.a3 > x0.b3 ORDER BY 1 DESC;
+SELECT x0.b2,total(max(x0.b2,x0.b2)),count(x0.b2),total(DISTINCT (1.3 & '0.5')) FROM t2 AS x0 GROUP BY x0.b2 HAVING count(*)>1 ORDER BY 1,2,3,4;
+SELECT CAST(x1.a1 AS INTEGER) FROM t3 AS x0 RIGHT JOIN (SELECT a1,b1 FROM t1 WHERE CASE WHEN a1 <= b1 THEN b1 ELSE b1 END > a1) AS x1 ON x0.a3 = x1.b1 AND NOT (x1.a1 = -1.7) LEFT JOIN t1 AS x2 ON x0.a3 = x2.b1 WHERE x2.b1 IN (0,NULL,0,-0.9) ORDER BY 1;
+SELECT DISTINCT x0.b2,max(CAST(substr(x0.a2,0,2) AS TEXT),(SELECT sum(s241.a2) FROM t2 AS s241)) FROM t2 AS x0 WHERE (x0.a2 <> -0.8 AND x0.a2 < 5) ORDER BY 2 DESC,1 DESC;
+SELECT x0.a1,x0.b1, rank() OVER (PARTITION BY x0.b1 ORDER BY x0.a1,x0.b1) FROM t1 AS x0 WHERE (x0.a1 IS NULL) > min(('1' % 1.9),CASE WHEN x0.a1 IS x0.a1 THEN x0.b1 ELSE x0.b1 END);
+SELECT x0.b1 FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.a1 = x1.b2 WHERE (x1.b2 IS NULL AND CAST(x0.b1 AS TEXT) <= quote(x1.a2));
+SELECT nullif(x0.c3,substr('',-2,3)),0,substr(nullif(min(x0.b3,x0.a3),x0.a3),1,0) FROM t3 AS x0 WHERE EXISTS (SELECT 1 FROM t2 AS e394 WHERE e394.a2 = x0.b3) ORDER BY x0.a3,x0.b3;
+SELECT DISTINCT (SELECT max(s867.a3) FROM t3 AS s867 WHERE (x0.a1 = s867.a3 OR s867.c3 IN (NULL))),(x0.a1 < 5) FROM (SELECT a1,b1 FROM t1) AS x0, (SELECT a2,b2 FROM t2) AS x1 WHERE EXISTS (SELECT 1 FROM t3 AS e958 WHERE e958.a3 = x1.b2) ORDER BY 2 DESC,1;
+SELECT x0.a3,x0.b3,x0.c3, max(x0.b3) OVER (PARTITION BY x0.c3 ORDER BY x0.a3,x0.b3,x0.c3) FROM t3 AS x0 WHERE (x0.b3 >= NULL AND x0.b3 IS 5);
+UPDATE OR IGNORE t2 SET b2 = a2 WHERE (a2 = NULL) <= substr(CASE WHEN b2 <= b2 THEN -0.9 ELSE a2 END,2,3);
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET b1 = coalesce(a1,min(b1,b1)) WHERE EXISTS (SELECT 1 FROM t2 AS e506 WHERE e506.a2 = b1);
+SELECT * FROM t1;
+DELETE FROM t3 WHERE NOT (c3 <> NULL);
+SELECT * FROM t3;
+DELETE FROM t2 WHERE b2 = 4.0;
+SELECT * FROM t2;
+UPDATE OR IGNORE t2 SET b2 = CASE WHEN (a2 = a2 OR b2 >= 2.3) THEN (SELECT min(s158.b2) FROM t2 AS s158 WHERE b2 >= 4.5) ELSE (b2 - b2) END WHERE a2 < 6;
+SELECT * FROM t2;
+UPDATE OR IGNORE t3 SET b3 = +(c3) WHERE EXISTS (SELECT 1 FROM t1 AS e763 WHERE e763.b1 = c3);
+SELECT * FROM t3;
+PRAGMA integrity_check;
+----
+|
+|.0|-2.0
+|.0|-2.0
+845.0
+0.0|-7.0|7.0
+27.2|-2.0|2.0
+24.8|0.0|0.0
+1.6|-3.0|3.0
+24.8|0.0|0.0
+1.6|0.0|0.0
+0.0|-4.3|4.3
+24.0|-1.7|1.7
+0.0|-3.0|3.0
+26.4|-2.0|2.0
+24.8|-3.0|3.0
+1.6|0.0|a
+0.0|0.0|3|0.0
+2.0|4.0|2|0.0
+3.0|9.0|3|0.0
+2.0|4
+2.0|3
+3.0|1
+0.0|1
+|1
+1.7|0
+a|-
+3.0|-
+0.0|-
+|5|1
+A
+5
+4
+|7.0
+4|2.0
+1|0.0
+-2|3.0
+1|0.0
+-3|0.0
+|4.3
+0|1.7
+|3.0
+3|2.0
+1|3.0
+1|
+-1.8|a
+0.5|A
+5|
+|5
+5|4
+2|0.5
+2|4
+|7.0
+4|2.0
+1|0.0
+-2|3.0
+1|0.0
+-3|0.0
+|4.3
+0|1.7
+|3.0
+3|2.0
+1|3.0
+1|
+-1.8|a
+|7.0
+4|7.0
+1|7.0
+-2|7.0
+1|7.0
+-3|7.0
+|4.3
+0|7.0
+|3.0
+3|7.0
+1|7.0
+1|7.0
+-1.8|7.0
+ok
+====
+random 1
+CREATE TABLE t1(a1 TEXT, b1 VARCHAR(10), c1 TEXT);
+INSERT INTO t1 VALUES(2,9,3);
+INSERT INTO t1 VALUES(NULL,NULL,4);
+INSERT INTO t1 VALUES(2,4,NULL);
+INSERT INTO t1 VALUES(NULL,5,8);
+INSERT INTO t1 VALUES(NULL,-1.7,2.5);
+INSERT INTO t1 VALUES(0,'1',4);
+INSERT INTO t1 VALUES(3.7,1.4,NULL);
+INSERT INTO t1 VALUES('0.5',4,'A');
+INSERT INTO t1 VALUES(NULL,2,-0.8);
+INSERT INTO t1 VALUES(NULL,'x y',3);
+INSERT INTO t1 VALUES(NULL,0,3);
+INSERT INTO t1 VALUES(4,-3,'A');
+INSERT INTO t1 VALUES(2,-1,-0.8);
+INSERT INTO t1 VALUES(0,6,'');
+CREATE INDEX t1_i0 ON t1(a1,c1);
+CREATE INDEX t1_i1 ON t1(b1);
+CREATE INDEX t1_i2 ON t1(c1,b1,a1) WHERE c1 IS NOT NULL;
+CREATE TABLE t2(a2 NUMERIC, b2 INT, c2 NUMERIC);
+INSERT INTO t2 VALUES(4,4,0);
+INSERT INTO t2 VALUES(0,0.6,5);
+INSERT INTO t2 VALUES(1,1,NULL);
+INSERT INTO t2 VALUES(NULL,2,NULL);
+INSERT INTO t2 VALUES(-2,3,2);
+CREATE INDEX t2_i0 ON t2(a2,b2) WHERE a2 IS NOT NULL;
+SELECT DISTINCT 'A',x1.b2,4 FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.a1 = x1.c2 AND x1.c2 = 9;
+SELECT x0.a1,x0.b1,x0.c1, sum(x0.c1) OVER (PARTITION BY x0.a1 ORDER BY x0.a1,x0.b1,x0.c1) FROM t1 AS x0 WHERE x0.c1 <= 'x y';
+SELECT DISTINCT coalesce(x1.a1,substr(x1.c1,3,2)),coalesce(x1.b1,CAST('' AS TEXT)),nullif((EXISTS (SELECT 1 FROM t2 AS e181 WHERE e181.b2 = x1.a1)),x0.a1),substr(CAST(CASE WHEN x0.a1 IN (2) THEN x1.c1 ELSE x0.b1 END AS NUMERIC),1,3) FROM t1 AS x0 JOIN t1 AS x1 ON x0.a1 = x1.a1 WHERE x0.a1 > x0.c1 ORDER BY 3,2,1 DESC,4 DESC;
+SELECT DISTINCT x0.b2,lower(CASE WHEN (x0.a2 IN (6,5) OR x0.c2 > x0.c2) THEN x0.c2 ELSE hex(NULL) END),x0.b2 FROM t2 AS x0 WHERE x0.b2 = 4;
+SELECT x0.a1,x2.a2 FROM t1 AS x0 CROSS JOIN t2 AS x1 CROSS JOIN t2 AS x2 WHERE x0.a1 IS x2.a2 UNION ALL SELECT x1.c1,x1.a1 FROM t2 AS x0 CROSS JOIN t1 AS x1;
+SELECT x0.a1,x0.b1 FROM t1 AS x0 WHERE x0.c1 IS NOT NULL UNION SELECT x0.b2,x0.c2 FROM t2 AS x0 ORDER BY 1,2;
+SELECT sum(length(4)),count(x0.c2),min(coalesce(x0.b2,4)) FROM (SELECT a2,b2,c2 FROM t2 WHERE c2 > a2) AS x0 WHERE x0.c2 IS NOT NULL ORDER BY 1,2,3;
+SELECT x2.a2,max(DISTINCT x0.b2) FROM t2 AS x0 JOIN t2 AS x1 ON x0.b2 IN (NULL,NULL,2,NULL), t2 AS x2 WHERE x1.a2 IS 3 GROUP BY x2.a2;
+SELECT substr(x0.c2,-1,2),coalesce(substr(x0.b2,3,1),x0.c2),x0.c2 FROM t2 AS x0 WHERE x0.a2 IN (-1,'0.5',-1,-3);
+SELECT x0.a2,x0.b2,x0.c2,x1.a2,x1.b2,x1.c2,x2.a2,x2.b2,x2.c2, min(x2.c2) OVER (PARTITION BY x2.a2 ORDER BY x0.a2,x0.b2,x0.c2,x1.a2,x1.b2,x1.c2,x2.a2,x2.b2,x2.c2) FROM t2 AS x0 JOIN t2 AS x1 ON NOT (x0.c2 LIKE 'a%') RIGHT JOIN (SELECT a2,b2,c2 FROM t2 WHERE b2 < 2) AS x2 ON x0.b2 = x2.b2 AND x2.c2 <= x2.b2;
+SELECT avg(min(x0.b2,NULL)),total(max('2',x0.a2)) FROM t2 AS x0 WHERE (x0.a2 = '0.5' AND x0.b2 = x0.a2) ORDER BY 1,2;
+SELECT x0.g,coalesce(CASE WHEN (x0.g IN (NULL,3,NULL,NULL) OR x0.g = 5) THEN (SELECT total(s842.c1) FROM t1 AS s842 WHERE NOT EXISTS (SELECT 1 FROM t2 AS e995 WHERE e995.c2 = x0.g)) ELSE (SELECT total(s618.c2) FROM t2 AS s618 WHERE s618.c2 > x0.g) END,5) FROM (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x0 WHERE NOT (x0.g >= x0.g);
+SELECT x0.b1,nullif(substr((x0.a1 IN (0,'2',3,8)),-1,1),coalesce((x0.b1 < NULL),(x0.b1 + 5))),x0.b1,NULL FROM t1 AS x0 ORDER BY 4,2 DESC,3,1 LIMIT 5 OFFSET 2;
+SELECT x1.a1,x1.c1,total(DISTINCT (x0.b2 % x0.a2)),min('ab') FROM t2 AS x0 LEFT JOIN t1 AS x1 ON x0.a2 = x1.a1 RIGHT JOIN (SELECT c2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x2 ON x1.b1 = x2.n AND (x2.g >= 3.8 OR x2.g <= x2.g) WHERE EXISTS (SELECT 1 FROM t2 AS e336 WHERE e336.a2 = x1.b1) GROUP BY x1.a1,x1.c1 HAVING count(*)>1;
+SELECT DISTINCT (SELECT min(s309.c2) FROM t2 AS s309),((x0.a1 IS '') | x0.c1),(SELECT max(s558.a2) FROM t2 AS s558 WHERE x0.b1 IN (SELECT c1 FROM t1 WHERE c1 IS NULL)),CAST(upper('b') AS REAL) FROM t1 AS x0 WHERE (x0.a1 <> x0.c1 OR EXISTS (SELECT 1 FROM t2 AS e415 WHERE e415.c2 = x0.c1));
+SELECT x0.a1,x0.b1,x0.c1,x1.a1,x1.b1,x1.c1,x2.a2,x2.b2,x2.c2, sum(x0.a1) OVER (PARTITION BY x2.b2 ORDER BY x0.a1,x0.b1,x0.c1,x1.a1,x1.b1,x1.c1,x2.a2,x2.b2,x2.c2) FROM t1 AS x0, t1 AS x1 JOIN (SELECT a2,b2,c2 FROM t2 WHERE b2 IS NOT NULL) AS x2 ON x0.c1 = x2.c2 AND 1 = 2 WHERE x1.b1 <> 5;
+SELECT x0.a2,x0.b2,x0.c2, count(x0.a2) OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2,x0.c2) FROM t2 AS x0;
+SELECT DISTINCT coalesce(substr(max(0,x0.b2),3,2),CASE WHEN 5 < x0.a2 THEN coalesce(2.6,3) ELSE (SELECT sum(s718.a1) FROM t1 AS s718 WHERE x0.b2 IN (0)) END),x0.b2,x0.a2,-0.8 FROM t2 AS x0 WHERE x0.b2 <= x0.b2;
+SELECT x0.b2,count(*),count(*),total((SELECT max(s125.a2) FROM t2 AS s125)) FROM t2 AS x0 LEFT JOIN t2 AS x1 ON x0.b2 = x1.b2 AND x1.b2 = -0.6 JOIN t1 AS x2 ON x1.a2 = x2.b1 AND x2.c1 IS NULL WHERE x1.a2 IS 1 GROUP BY x0.b2 ORDER BY 1,2,3,4;
+SELECT x0.a2,x0.b2,x0.c2, sum(x0.b2) OVER (PARTITION BY x0.a2 ORDER BY x0.a2,x0.b2,x0.c2) FROM t2 AS x0 WHERE x0.c2 NOT IN (SELECT c2 FROM t2 WHERE c2 IN ('0.5'));
+SELECT x0.a1,count(*),sum(DISTINCT CAST(x0.c1 AS INTEGER)) FROM t1 AS x0 WHERE x0.a1 IS x0.c1 GROUP BY x0.a1 HAVING count(*)>1 ORDER BY 1,2,3;
+SELECT x0.b1,x0.c1 FROM t1 AS x0 UNION SELECT x0.b1,x0.c1 FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.a1 = x1.c1 AND x1.b1 IN (SELECT b2 FROM t2 WHERE (b2 = b2 OR b2 <> 9)) ORDER BY 1,2;
+SELECT max(CASE WHEN x1.a2 NOT IN (SELECT c2 FROM t2) THEN x2.g ELSE x0.c1 END,x1.c2),CAST(CASE WHEN x1.a2 = x0.a1 THEN (x0.a1 % x0.c1) ELSE (x0.a1 - x1.a2) END AS REAL),4,CAST(x1.b2 AS NUMERIC) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.b1 = x1.b2 JOIN (SELECT c2 AS g FROM t2 UNION SELECT c2 FROM t2) AS x2 ON x1.b2 = x2.g AND x2.g <= NULL WHERE x0.b1 IN (6,'2',NULL);
+SELECT CASE WHEN x0.a1 IS NOT NULL THEN CAST((SELECT count(*) FROM t2 AS s326) AS REAL) ELSE +(x0.a1) END,((NOT EXISTS (SELECT 1 FROM t2 AS e448 WHERE e448.a2 = x0.a1) OR x0.c1 > 1)),(x0.c1 || x0.a1) FROM t1 AS x0 WHERE x0.b1 IS 6;
+SELECT DISTINCT substr(2,-2,3),(SELECT min(s943.c2) FROM t2 AS s943),CAST(CAST(substr(x0.c2,-1,2) AS TEXT) AS REAL),(SELECT total(s171.c1) FROM t1 AS s171 WHERE s171.b1 IN ('',2)) FROM t2 AS x0 JOIN (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x1 ON x0.c2 = x1.g JOIN t2 AS x2 ON x0.c2 NOT IN (SELECT a1 FROM t1 WHERE a1 < a1) ORDER BY 4,1,3 DESC,2;
+DELETE FROM t1 WHERE NOT (b1 <> 'A');
+SELECT * FROM t1;
+UPDATE OR IGNORE t1 SET c1 = b1 WHERE a1 GLOB '?';
+SELECT * FROM t1;
+UPDATE OR IGNORE t1 SET b1 = b1 WHERE a1 < 4.3;
+SELECT * FROM t1;
+DELETE FROM t2 WHERE ((b2 <= 0 OR a2 LIKE '_') AND a2 <> 5);
+SELECT * FROM t2;
+DELETE FROM t1 WHERE c1 = '0.5';
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET b2 = (SELECT total(s681.c2) FROM t2 AS s681) WHERE b2 NOT BETWEEN 9 AND '1';
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+A||4
+||4|4
+|-1.7|2.5|6.5
+|0|3|9.5
+|2|-0.8|8.7
+|5|8|16.7
+|x y|3|19.7
+0|1|4|4
+0|6||4.0
+0.5|4|A|0.0
+2|-1|-0.8|-0.8
+2|9|3|2.2
+4|-3|A|0.0
+0|1|0|6
+0|6|0|6
+2|-1|1|-0.
+2|4|1|
+2|9|1|3
+4||4
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+0|0
+0|0
+0|0
+0|0
+0|0
+0|0
+0|0
+0|0
+0|0
+0|0
+4|4
+4|4
+4|4
+4|4
+4|4
+-0.8|
+2.5|
+3|
+3|
+4|
+8|
+|0
+4|0
+A|0.5
+|2
+-0.8|2
+3|2
+|3.7
+A|4
+-0.8|
+2.5|
+3|
+3|
+4|
+8|
+|0
+4|0
+A|0.5
+|2
+-0.8|2
+3|2
+|3.7
+A|4
+-0.8|
+2.5|
+3|
+3|
+4|
+8|
+|0
+4|0
+A|0.5
+|2
+-0.8|2
+3|2
+|3.7
+A|4
+-0.8|
+2.5|
+3|
+3|
+4|
+8|
+|0
+4|0
+A|0.5
+|2
+-0.8|2
+3|2
+|3.7
+A|4
+-0.8|
+2.5|
+3|
+3|
+4|
+8|
+|0
+4|0
+A|0.5
+|2
+-0.8|2
+3|2
+|3.7
+A|4
+|
+|-1.7
+|0
+|2
+|5
+|x y
+0.6|5
+1|
+2|
+3|2
+4|0
+0|1
+0|6
+0.5|4
+2|-1
+2|9
+4|-3
+2|2|0.6
+||||||0|0.6|5|5
+||||||1|1||
+|0.0
+4|1|4|
+6|1|6|
+9|1|9|
+-3|0|-3|
+1.4|0|1.4|
+0|4|0.0|ab
+0|3||0.0
+0|4||0.0
+0|0||0.0
+0|0.6|5|1
+1|1||1
+|2||0
+-2|3|2|1
+4|4|0|1
+|4|4|-0.8
+6|0.6|0|-0.8
+|1|1|-0.8
+|2||-0.8
+|3|-2|-0.8
+|2||2
+-2|3|2|3
+0|0.6|5|0.6
+1|1||1
+4|4|0|4
+|4
+-1|-0.8
+-1.7|2.5
+-3|A
+0|3
+1|4
+1.4|
+2|-0.8
+4|
+4|A
+5|8
+6|
+9|3
+x y|3
+5.0|0|0
+2|9|3
+||4
+2|4|
+|5|8
+|-1.7|2.5
+0|1|4
+3.7|1.4|
+0.5|4|A
+|2|-0.8
+|x y|3
+|0|3
+4|-3|A
+2|-1|-0.8
+0|6|
+2|9|9
+||4
+2|4|4
+|5|8
+|-1.7|2.5
+0|1|1
+3.7|1.4|
+0.5|4|A
+|2|-0.8
+|x y|3
+|0|3
+4|-3|-3
+2|-1|-1
+0|6|6
+2|9|9
+||4
+2|4|4
+|5|8
+|-1.7|2.5
+0|1|1
+3.7|1.4|
+0.5|4|A
+|2|-0.8
+|x y|3
+|0|3
+4|-3|-3
+2|-1|-1
+0|6|6
+|2|
+-2|3|2
+2|9|9
+||4
+2|4|4
+|5|8
+|-1.7|2.5
+0|1|1
+3.7|1.4|
+0.5|4|A
+|2|-0.8
+|x y|3
+|0|3
+4|-3|-3
+2|-1|-1
+0|6|6
+|2|
+-2|2|2
+ok
+====
+random 2
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 );
+INSERT INTO t1 VALUES(1,'2');
+INSERT INTO t1 VALUES(3,4.4);
+INSERT INTO t1 VALUES(5,1.6);
+INSERT INTO t1 VALUES(7,'1');
+INSERT INTO t1 VALUES(9,-0.0);
+INSERT INTO t1 VALUES(11,3);
+INSERT INTO t1 VALUES(13,0.1);
+INSERT INTO t1 VALUES(15,2);
+INSERT INTO t1 VALUES(17,1);
+INSERT INTO t1 VALUES(19,3);
+CREATE INDEX t1_i0 ON t1(a1 DESC,b1+1) WHERE a1 IS NOT NULL;
+CREATE TABLE t2(a2 INTEGER PRIMARY KEY, b2 );
+INSERT INTO t2 VALUES(1,5);
+INSERT INTO t2 VALUES(3,4.3);
+INSERT INTO t2 VALUES(5,-1.8);
+INSERT INTO t2 VALUES(7,2.6);
+INSERT INTO t2 VALUES(9,4);
+INSERT INTO t2 VALUES(11,4);
+INSERT INTO t2 VALUES(13,4);
+INSERT INTO t2 VALUES(15,NULL);
+CREATE INDEX t2_i0 ON t2(a2,b2,b2+1);
+CREATE INDEX t2_i1 ON t2(a2 DESC,b2);
+SELECT x0.a2,count(*),min(CASE WHEN NOT EXISTS (SELECT 1 FROM t2 AS e496 WHERE e496.b2 = x1.b1) THEN x0.b2 ELSE x1.b1 END),avg(DISTINCT (x0.a2 IN (2))) FROM (SELECT a2,b2 FROM t2) AS x0 LEFT JOIN (SELECT a1,b1 FROM t1 WHERE a1 GLOB 'a%') AS x1 ON NOT EXISTS (SELECT 1 FROM t1 AS e6 WHERE e6.a1 = x1.a1) GROUP BY x0.a2;
+SELECT min(1),total(x0.a1),max(min(x0.b1,x0.a1)) FROM t1 AS x0 WHERE x0.b1 IS NOT NULL ORDER BY 1,2,3;
+SELECT coalesce(substr((x1.b2 * x0.b2),3,3),(x0.b2 >= x0.b2)),min(x1.b2,x1.b2) FROM t2 AS x0, t2 AS x1;
+SELECT DISTINCT x1.b2,coalesce(x1.b2,nullif(lower(5),x0.b1)),CAST(x0.b1 AS TEXT) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.a1 = x1.a2 AND (x1.b2 <> x1.a2 OR x1.b2 IN (NULL,'',2.6,4)) WHERE x0.b1 IS NOT x0.b1 ORDER BY 3 DESC,2 DESC,1 DESC;
+SELECT x1.a2,x0.b1 FROM t1 AS x0 CROSS JOIN t2 AS x1 WHERE x0.b1 <> -1 INTERSECT SELECT x0.a1,x1.a1 FROM t1 AS x0 JOIN t1 AS x1 ON x0.b1 NOT BETWEEN 1 AND 2;
+SELECT sum(-(x1.b2)),min((SELECT min(s485.b1) FROM t1 AS s485 WHERE (x0.a1 IN (3,4) OR s485.a1 > s485.a1))),avg(DISTINCT (0 * x0.b1)) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.b1 = x1.a2 AND (x1.a2 = 0 OR x1.b2 = 5) WHERE x1.b2 > x0.a1;
+SELECT '1',CAST(((EXISTS (SELECT 1 FROM t1 AS e290 WHERE e290.a1 = x0.b2) AND x1.b1 < x1.b1)) AS REAL),nullif(coalesce(x0.b2,x1.a1),substr(coalesce(x1.a1,x1.b1),1,0)) FROM t2 AS x0 LEFT JOIN t1 AS x1 ON x0.a2 = x1.a1 AND (x1.b1 <= NULL AND x1.a1 <> x1.b1) WHERE x1.a1 IS NOT 4;
+SELECT x0.a1,x0.b1,x1.a1,x1.b1, sum(x0.b1) OVER (PARTITION BY x1.b1 ORDER BY x0.a1,x0.b1,x1.a1,x1.b1) FROM t1 AS x0, t1 AS x1 WHERE (x1.b1 IS '' OR (NOT EXISTS (SELECT 1 FROM t1 AS e722 WHERE e722.a1 = x1.a1) OR x1.b1 = 7));
+SELECT x0.b1,max(CAST(4 AS NUMERIC)) FROM t1 AS x0 JOIN t1 AS x1 ON x0.b1 = x1.a1 AND x1.b1 IN (3.6,3,-3) LEFT JOIN t2 AS x2 ON x0.b1 = x2.a2 WHERE x0.a1 IS -1.6 GROUP BY x0.b1 HAVING min(x2.b2) IS NOT NULL;
+SELECT x0.b1,x0.b1 FROM t1 AS x0 WHERE x0.b1 >= 3 UNION ALL SELECT x1.b1,x1.b1 FROM t1 AS x0, t1 AS x1 ORDER BY 1,2;
+SELECT x1.b1,x0.b1 FROM t1 AS x0 LEFT JOIN t1 AS x1 ON (NOT EXISTS (SELECT 1 FROM t2 AS e120 WHERE e120.b2 = x1.b1) OR x1.b1 IS NOT x1.a1) WHERE NOT (x0.a1 <= coalesce(x1.a1,x1.b1)) EXCEPT SELECT x0.a2,x0.a2 FROM t2 AS x0 ORDER BY 1,2;
+SELECT nullif(CASE WHEN x0.a1 IS NOT NULL THEN CASE WHEN x0.a1 <= x0.a1 THEN x0.a1 ELSE 1 END ELSE CASE WHEN x0.b1 < 4 THEN x0.a1 ELSE x0.a1 END END,CASE WHEN x0.b1 IS NOT 5 THEN max(7,x0.b1) ELSE (SELECT count(*) FROM t1 AS s360 WHERE (x0.a1 NOT LIKE 'ab' AND s360.a1 <> s360.b1)) END) FROM (SELECT a1,b1 FROM t1 WHERE a1 NOT BETWEEN 'ab' AND 3.5) AS x0 WHERE (x0.a1 NOT LIKE '%b' OR (x0.b1 > 5 OR x0.b1 <= x0.a1));
+SELECT x0.a2,x0.b2,x1.a2,x1.b2, dense_rank() OVER (PARTITION BY x1.b2 ORDER BY x0.a2,x0.b2,x1.a2,x1.b2) FROM t2 AS x0 LEFT JOIN t2 AS x1 ON EXISTS (SELECT 1 FROM t1 AS e361 WHERE e361.b1 = x0.b2);
+SELECT x0.g FROM (SELECT b2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 UNION ALL SELECT x0.a2 FROM t2 AS x0;
+SELECT sum(x0.g),avg(coalesce(x0.g,x0.g)) FROM (SELECT b2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 WHERE x0.n IS NOT NULL ORDER BY 1,2;
+SELECT x0.a2,x0.b2,x1.a1,x1.b1, max(x1.a1) OVER (PARTITION BY x1.b1 ORDER BY x0.a2,x0.b2,x1.a1,x1.b1) FROM t2 AS x0, t1 AS x1 WHERE x1.b1 <> 2;
+SELECT x0.b2,avg(DISTINCT (SELECT max(s58.a1) FROM t1 AS s58)) FROM t2 AS x0 JOIN t1 AS x1 ON (x0.a2 = 3.1 OR (x0.b2 BETWEEN 0 AND 5 AND x1.b1 > x0.a2)) WHERE x0.b2 IS 1.5 GROUP BY x0.b2;
+SELECT x0.a2,avg(DISTINCT substr(x0.a2,-2,3)),count(*) FROM t2 AS x0 WHERE x0.b2 IS NOT 7 GROUP BY x0.a2 HAVING count(*)>1 ORDER BY 1,2,3;
+SELECT x2.a2,x2.a2,abs((x2.a2 > 4.2)),x2.a2 FROM (SELECT b1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0, t2 AS x1 LEFT JOIN t2 AS x2 ON x1.b2 = x2.a2 WHERE x1.a2 NOT BETWEEN 0 AND 2 ORDER BY x0.g,x2.a2;
+SELECT DISTINCT x0.a1 FROM t1 AS x0 WHERE (x0.a1 < '2' OR (x0.a1 = -1.6 AND x0.a1 LIKE 'ab')) ORDER BY 1;
+SELECT (x0.a1 <> NULL),x0.b1,(substr(coalesce(x0.a1,2),1,1) * coalesce((x0.b1 & x0.a1),(x0.b1 * 0))) FROM t1 AS x0 WHERE NOT (((x0.a1 >= 8 OR x0.b1 NOT BETWEEN 1 AND 'b') OR EXISTS (SELECT 1 FROM t1 AS e173 WHERE e173.a1 = x0.b1))) ORDER BY 2,1 DESC,3;
+SELECT count(DISTINCT (x2.a1 <= '1')),max(DISTINCT CAST(x0.a2 AS INTEGER)),max(nullif(x0.a2,x0.b2)) FROM t2 AS x0, (SELECT a1,b1 FROM t1 WHERE (a1 NOT BETWEEN 3 AND 1 OR (a1 = '' OR a1 <> b1))) AS x1 CROSS JOIN t1 AS x2 WHERE x1.b1 GLOB '1%';
+SELECT x0.b1,x0.b1,substr(x0.a1,-2,2) FROM t1 AS x0 WHERE x0.b1 = 5 ORDER BY 3 DESC,1 DESC,2 DESC;
+SELECT x1.b1,substr(x1.b1,-2,3) FROM t2 AS x0 LEFT JOIN t1 AS x1 ON x0.a2 IS 3.8 WHERE x1.a1 GLOB '1%';
+SELECT x0.b2,substr(x0.b2,0,1),avg(x0.a2),sum(x0.a2),count(*) FROM t2 AS x0 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e438 WHERE e438.a1 = x0.b2) GROUP BY x0.b2,substr(x0.b2,0,1) HAVING count(*)>1;
+UPDATE OR IGNORE t1 SET b1 = nullif((SELECT sum(s289.a2) FROM t2 AS s289),substr(a1,2,2)) WHERE (a1 >= 2 OR NOT EXISTS (SELECT 1 FROM t1 AS e598 WHERE e598.b1 = a1));
+SELECT * FROM t1;
+DELETE FROM t2 WHERE b2 NOT LIKE '1%';
+SELECT * FROM t2;
+DELETE FROM t1 WHERE b1 = a1;
+SELECT * FROM t1;
+UPDATE OR IGNORE t1 SET b1 = b1 WHERE EXISTS (SELECT 1 FROM t2 AS e160 WHERE e160.b2 = a1);
+SELECT * FROM t1;
+DELETE FROM t2 WHERE a2 <= a2;
+SELECT * FROM t2;
+UPDATE OR IGNORE t2 SET b2 = b2 WHERE (a2 <= coalesce(a2,NULL) AND b2 > 9);
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+1|1|5|0.0
+3|1|4.3|0.0
+5|1|-1.8|0.0
+7|1|2.6|0.0
+9|1|4|0.0
+11|1|4|0.0
+13|1|4|0.0
+15|1||0.0
+1|100.0|7
+|5
+.5|4.3
+.0|-1.8
+.0|2.6
+|4
+|4
+|4
+1|
+.5|5
+.49|4.3
+.74|-1.8
+.18|2.6
+.2|4
+.2|4
+.2|4
+1|
+.0|5
+.74|4.3
+24|-1.8
+.68|2.6
+.2|4
+.2|4
+.2|4
+1|
+.0|5
+.18|4.3
+.68|-1.8
+76|2.6
+.4|4
+.4|4
+.4|4
+1|
+|5
+.2|4.3
+.2|-1.8
+.4|2.6
+|4
+|4
+|4
+1|
+|5
+.2|4.3
+.2|-1.8
+.4|2.6
+|4
+|4
+|4
+1|
+|5
+.2|4.3
+.2|-1.8
+.4|2.6
+|4
+|4
+|4
+1|
+|5
+|4.3
+|-1.8
+|2.6
+|4
+|4
+|4
+|
+1|1
+1|3
+3|1
+3|3
+7|1
+7|3
+9|1
+9|3
+11|1
+11|3
+13|1
+13|3
+||
+1||5
+1|0.0|4.3
+1|0.0|-1.8
+1|0.0|2.6
+1|0.0|4
+1|0.0|4
+1|0.0|4
+1|0.0|
+0.0|0.0
+0.0|0.0
+0.0|0.0
+0.0|0.0
+0.0|0.0
+0.0|0.0
+0.0|0.0
+0.0|0.0
+0.0|0.0
+0.0|0.0
+0.1|0.1
+0.1|0.1
+0.1|0.1
+0.1|0.1
+0.1|0.1
+0.1|0.1
+0.1|0.1
+0.1|0.1
+0.1|0.1
+0.1|0.1
+1|1
+1|1
+1|1
+1|1
+1|1
+1|1
+1|1
+1|1
+1|1
+1|1
+1.6|1.6
+1.6|1.6
+1.6|1.6
+1.6|1.6
+1.6|1.6
+1.6|1.6
+1.6|1.6
+1.6|1.6
+1.6|1.6
+1.6|1.6
+2|2
+2|2
+2|2
+2|2
+2|2
+2|2
+2|2
+2|2
+2|2
+2|2
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+3|3
+4.4|4.4
+4.4|4.4
+4.4|4.4
+4.4|4.4
+4.4|4.4
+4.4|4.4
+4.4|4.4
+4.4|4.4
+4.4|4.4
+4.4|4.4
+4.4|4.4
+1|1
+1|1
+1|1
+1|1
+1|1
+1|1
+1|1
+1|1
+1|1
+1|1
+1|1
+2|2
+2|2
+2|2
+2|2
+2|2
+2|2
+2|2
+2|2
+2|2
+2|2
+2|2
+0.0|0.1
+0.0|1
+0.0|2
+0.0|3
+0.1|1
+0.1|2
+0.1|3
+1|3
+1.6|0.0
+1.6|0.1
+1.6|1
+1.6|2
+1.6|3
+1.6|1
+2|1
+2|3
+3|0.1
+3|1
+3|2
+4.4|0.0
+4.4|0.1
+4.4|1
+4.4|1.6
+4.4|2
+4.4|3
+4.4|1
+1|0.0
+1|0.1
+1|1
+1|2
+1|3
+2|0.0
+2|0.1
+2|1
+2|1.6
+2|2
+2|3
+2|4.4
+2|1
+1
+3
+5
+7
+9
+11
+13
+15
+17
+19
+1|5|||1
+3|4.3|||2
+5|-1.8|||3
+7|2.6|||4
+9|4|||5
+11|4|||6
+13|4|||7
+15||||8
+
+-1.8
+2.6
+4
+4.3
+5
+1
+3
+5
+7
+9
+11
+13
+15
+14.1|2.82
+1|5|9|0.0|9
+3|4.3|9|0.0|9
+5|-1.8|9|0.0|9
+7|2.6|9|0.0|9
+9|4|9|0.0|9
+11|4|9|0.0|9
+13|4|9|0.0|9
+15||9|0.0|9
+1|5|13|0.1|13
+3|4.3|13|0.1|13
+5|-1.8|13|0.1|13
+7|2.6|13|0.1|13
+9|4|13|0.1|13
+11|4|13|0.1|13
+13|4|13|0.1|13
+15||13|0.1|13
+1|5|17|1|17
+3|4.3|17|1|17
+5|-1.8|17|1|17
+7|2.6|17|1|17
+9|4|17|1|17
+11|4|17|1|17
+13|4|17|1|17
+15||17|1|17
+1|5|5|1.6|5
+3|4.3|5|1.6|5
+5|-1.8|5|1.6|5
+7|2.6|5|1.6|5
+9|4|5|1.6|5
+11|4|5|1.6|5
+13|4|5|1.6|5
+15||5|1.6|5
+1|5|11|3|11
+1|5|19|3|19
+3|4.3|11|3|19
+3|4.3|19|3|19
+5|-1.8|11|3|19
+5|-1.8|19|3|19
+7|2.6|11|3|19
+7|2.6|19|3|19
+9|4|11|3|19
+9|4|19|3|19
+11|4|11|3|19
+11|4|19|3|19
+13|4|11|3|19
+13|4|19|3|19
+15||11|3|19
+15||19|3|19
+1|5|3|4.4|3
+3|4.3|3|4.4|3
+5|-1.8|3|4.4|3
+7|2.6|3|4.4|3
+9|4|3|4.4|3
+11|4|3|4.4|3
+13|4|3|4.4|3
+15||3|4.4|3
+1|5|7|1|7
+3|4.3|7|1|7
+5|-1.8|7|1|7
+7|2.6|7|1|7
+9|4|7|1|7
+11|4|7|1|7
+13|4|7|1|7
+15||7|1|7
+1|5|1|2|1
+3|4.3|1|2|1
+5|-1.8|1|2|1
+7|2.6|1|2|1
+9|4|1|2|1
+11|4|1|2|1
+13|4|1|2|1
+15||1|2|1
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+1
+|1.6|5
+|4.4|0
+|2|0
+0||
+4||11.0|33|3
+1|64
+3|64
+5|64
+7|64
+9|64
+11|64
+13|64
+15|64
+17|64
+19|64
+15|
+1|64
+3|64
+5|64
+7|64
+9|64
+11|64
+13|64
+15|64
+17|64
+19|64
+1|64
+3|64
+5|64
+7|64
+9|64
+11|64
+13|64
+15|64
+17|64
+19|64
+ok
+====
+random 3
+CREATE TABLE t1(a1 BLOB, b1 TEXT, c1 BLOB);
+INSERT INTO t1 VALUES(5.0,3,0);
+INSERT INTO t1 VALUES(9,NULL,NULL);
+INSERT INTO t1 VALUES(2,NULL,1.7);
+INSERT INTO t1 VALUES(4,4.8,'ab');
+CREATE INDEX t1_i0 ON t1(a1);
+CREATE INDEX t1_i1 ON t1(b1) WHERE b1 > 1;
+CREATE TABLE t2(a2 INTEGER, b2 INTEGER);
+INSERT INTO t2 VALUES(1.9,-1.9);
+INSERT INTO t2 VALUES(4.8,'a');
+INSERT INTO t2 VALUES(NULL,'0.5');
+INSERT INTO t2 VALUES('ab',0.4);
+INSERT INTO t2 VALUES(0,'1');
+INSERT INTO t2 VALUES(3.2,2);
+CREATE INDEX t2_i0 ON t2(b2,a2);
+CREATE INDEX t2_i1 ON t2(a2,b2);
+CREATE INDEX t2_i2 ON t2(a2,b2);
+SELECT x1.b1 FROM (SELECT a1,b1,c1 FROM t1) AS x0 JOIN t1 AS x1 ON (x1.b1 > 3.6 OR x0.c1 >= NULL) WHERE ((SELECT max(s557.a2) FROM t2 AS s557 WHERE s557.a2 >= -1.8) & (x1.b1 % x1.b1)) <= NULL UNION SELECT x0.a2 FROM t2 AS x0 ORDER BY 1;
+SELECT DISTINCT substr(min(x0.c1,substr(x0.b1,-2,2)),3,3) FROM t1 AS x0 WHERE (x0.a1 GLOB '1%' AND ((x0.a1 IN (NULL) AND x0.c1 <= x0.b1) OR x0.b1 >= 1.0));
+SELECT DISTINCT CAST((x0.g NOT IN (SELECT b1 FROM t1 WHERE b1 NOT LIKE 'a%')) AS TEXT),CAST((x0.g IS NOT x0.g) AS REAL),(min(x0.g,min(x0.g,x0.g)) % substr((SELECT sum(s990.a2) FROM t2 AS s990 WHERE (s990.a2 <= 4 OR s990.b2 IS NOT x0.g)),2,1)),1 FROM (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x0 WHERE x0.g IN (4.6,0);
+SELECT x1.a2,min((x1.a2 IN (NULL))) FROM t2 AS x0 JOIN (SELECT a2,b2 FROM t2 WHERE a2 <> NULL) AS x1 ON x0.b2 = x1.a2 WHERE x0.b2 NOT IN (SELECT a2 FROM t2 WHERE a2 IN (-3)) GROUP BY x1.a2 HAVING min(x1.b2) IS NOT NULL;
+SELECT x0.a1,x0.b1,x0.c1,x1.a2,x1.b2, count(x1.a2) OVER (PARTITION BY x1.b2 ORDER BY x0.a1,x0.b1,x0.c1,x1.a2,x1.b2) FROM t1 AS x0, t2 AS x1 WHERE (x0.c1 > x0.b1 OR x1.a2 < 2.5);
+SELECT min(DISTINCT x1.c1) FROM t1 AS x0 JOIN t1 AS x1 ON x0.a1 >= 'A' WHERE x0.c1 GLOB 'ab' ORDER BY 1;
+SELECT x0.b2,x0.a2,count(coalesce(x0.a2,x1.a2)),avg(DISTINCT 0),count(coalesce(x0.a2,8)) FROM t2 AS x0 JOIN t2 AS x1 ON x1.b2 NOT IN (SELECT c1 FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 AS e801 WHERE e801.a2 = c1)), (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x2 GROUP BY x0.b2,x0.a2 ORDER BY 1,2,3,4,5;
+SELECT x0.a1,x1.a2,sum(x1.a2),total(CASE WHEN x0.b1 IS NOT NULL THEN x0.b1 ELSE x0.a1 END),sum(x0.b1) FROM t1 AS x0, t2 AS x1 WHERE x0.c1 IS NOT x0.c1 GROUP BY x0.a1,x1.a2 HAVING count(*)>1 ORDER BY 1,2,3,4,5;
+SELECT lower(x0.b2),CAST(x0.b2 AS INTEGER),(x0.a2 * nullif(x0.b2,4)),max(x0.b2,x0.b2) FROM t2 AS x0;
+SELECT CASE WHEN x0.a2 IN (-0.5) THEN max((SELECT total(s479.c1) FROM t1 AS s479 WHERE s479.a1 = 2),x1.a2) ELSE nullif(lower(x0.a2),(x0.b2 IS NOT 5)) END FROM t2 AS x0 LEFT JOIN t2 AS x1 ON x0.b2 = x1.b2 WHERE x0.a2 <= x0.b2 ORDER BY x1.a2,x0.a2;
+SELECT DISTINCT NULL,NULL,CAST(abs(x0.a2) AS NUMERIC) FROM (SELECT a2,b2 FROM t2 WHERE a2 <= b2) AS x0 RIGHT JOIN t2 AS x1 ON x0.b2 = x1.b2 WHERE x1.a2 IS '0.5' ORDER BY 3,2 DESC,1 LIMIT 1;
+SELECT ((x0.a2 < 3 AND x0.a2 > 1)) FROM t2 AS x0 JOIN t2 AS x1 ON x0.a2 = x1.a2 AND NOT (x1.a2 IS NULL) ORDER BY x0.b2,x1.a2;
+SELECT min(CASE WHEN NOT EXISTS (SELECT 1 FROM t1 AS e329 WHERE e329.b1 = x0.b2) THEN x1.a2 ELSE x0.b2 END) FROM t2 AS x0 LEFT JOIN t2 AS x1 ON x0.b2 = x1.a2 AND x1.b2 >= '2' WHERE (NOT EXISTS (SELECT 1 FROM t2 AS e750 WHERE e750.b2 = x0.a2) OR x1.a2 IS 'b') ORDER BY 1;
+SELECT count(*),count(*) FROM t2 AS x0 WHERE x0.a2 < NULL;
+SELECT x0.b1 FROM (SELECT a1,b1,c1 FROM t1 WHERE coalesce(a1,3) <> b1) AS x0 JOIN t1 AS x1 ON x0.b1 = x1.b1 WHERE x0.c1 = x0.c1 ORDER BY x1.c1,x0.b1;
+SELECT x0.n,(SELECT min(s599.b2) FROM t2 AS s599),substr(abs((SELECT max(s433.a2) FROM t2 AS s433 WHERE (s433.b2 IS s433.a2 OR s433.b2 <> x0.n))),2,3),substr(CAST(x1.b2 AS TEXT),-1,1) FROM (SELECT c1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 JOIN t2 AS x1 ON x0.n = x1.a2 AND x1.b2 <> 'A' WHERE x1.a2 > '0.5' ORDER BY 1 DESC,2,3 DESC,4 DESC;
+SELECT x0.a1,x0.b1,x0.c1, count(x0.a1) OVER (PARTITION BY x0.c1 ORDER BY x0.a1,x0.b1,x0.c1) FROM t1 AS x0 WHERE (x0.c1 > 'ab' AND x0.b1 NOT IN (SELECT a2 FROM t2 WHERE a2 IS NULL));
+SELECT upper(x1.c1),upper(x0.b2),x1.c1,nullif(max(x0.a2,x1.b1),x1.c1) FROM t2 AS x0 CROSS JOIN t1 AS x1 WHERE ((x1.a1 <> x0.a2 OR x0.a2 <= 5) OR x0.a2 <> -2);
+SELECT +(coalesce(substr(1.7,2,1),CASE WHEN x0.a2 <= NULL THEN x0.b2 ELSE x0.a2 END)),x0.b2,(x0.b2 | x0.a2),x0.b2 FROM (SELECT a2,b2 FROM t2 WHERE coalesce(a2,b2) <= a2) AS x0 WHERE x0.b2 IN (3) ORDER BY x0.a2,x0.b2;
+SELECT 9,substr(substr((SELECT total(s628.b2) FROM t2 AS s628 WHERE s628.b2 = NULL),-2,0),-2,1) FROM t1 AS x0 JOIN t1 AS x1 ON x0.b1 = x1.b1 AND x1.a1 IN ('',NULL,3) WHERE x1.b1 IN (3,1.0,'2','1') ORDER BY x0.b1,x1.a1;
+SELECT DISTINCT nullif((x0.g || coalesce(x0.g,x0.g)),CAST(4 AS NUMERIC)),x0.g,length(CAST(x0.g AS TEXT)),(SELECT total(s466.c1) FROM t1 AS s466 WHERE x0.g >= s466.c1) FROM (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x0 ORDER BY 2,4 DESC,3 DESC,1 DESC;
+SELECT DISTINCT x0.c1,CASE WHEN (x0.a1 <> NULL OR (x0.c1 IS NULL AND x0.c1 <= x0.b1)) THEN 'A' ELSE x0.a1 END,((CASE WHEN x0.c1 IS NOT NULL THEN x0.a1 ELSE 7 END || x0.c1) | x0.c1) FROM (SELECT a1,b1,c1 FROM t1) AS x0 WHERE x0.b1 = -1.5 ORDER BY 3 DESC,2,1;
+SELECT x0.g,x0.n, dense_rank() OVER (PARTITION BY x0.g ORDER BY x0.g,x0.n) FROM (SELECT b2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0;
+SELECT x0.a2,count(*) FROM t2 AS x0 LEFT JOIN (SELECT a2,b2 FROM t2) AS x1 ON x0.b2 = x1.b2 AND (x1.a2 IS x1.b2 AND x1.a2 IN (2.3,5,NULL,'2')) LEFT JOIN t1 AS x2 ON x1.b2 = x2.c1 AND x2.c1 <> 'x y' WHERE x0.b2 = 5 GROUP BY x0.a2 HAVING max(x0.a2)>1;
+UPDATE OR IGNORE t1 SET c1 = NULL WHERE a1 = 3;
+SELECT * FROM t1;
+DELETE FROM t2 WHERE b2 IS NULL;
+SELECT * FROM t2;
+DELETE FROM t2 WHERE b2 IS a2;
+SELECT * FROM t2;
+DELETE FROM t1 WHERE c1 <= b1;
+SELECT * FROM t1;
+DELETE FROM t2 WHERE a2 <= 'ab';
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET c1 = (SELECT sum(s905.a2) FROM t2 AS s905) WHERE b1 NOT IN (SELECT b2 FROM t2 WHERE b2 <= b2);
+SELECT * FROM t1;
+PRAGMA integrity_check;
+----
+0
+1.9
+3.2
+4.8
+ab
+1|0.0||1
+2||1.7|1.9|-1.9|1
+4|4.8|ab|1.9|-1.9|2
+5.0|3|0|1.9|-1.9|3
+9|||1.9|-1.9|4
+4|4.8|ab|ab|0.4|1
+4|4.8|ab||0.5|0
+2||1.7|0|1|1
+4|4.8|ab|0|1|2
+5.0|3|0|0|1|3
+9|||0|1|4
+4|4.8|ab|3.2|2|1
+4|4.8|ab|4.8|a|1
+
+-1.9|-1|-3.61|-1.9
+a|0|0.0|a
+0.5|0||0.5
+0.4|0|0.0|0.4
+1|1|0|1
+2|2|6.4|2
+0
+4.8
+1
+0
+0
+0
+0
+
+0|0
+3
+4.8
+0|-1.9|0|3
+|-1.9||
+1.7|-1.9|1.7|
+AB|-1.9|ab|4.8
+0|A|0|3
+|A||
+1.7|A|1.7|
+AB|A|ab|4.8
+0|0.4|0|ab
+|0.4||
+1.7|0.4|1.7|
+AB|0.4|ab|
+0|1|0|3
+|1||
+1.7|1|1.7|
+AB|1|ab|4.8
+0|2|0|3
+|2||
+1.7|2|1.7|
+AB|2|ab|4.8
+|||0.0
+00|0|1|0.0
+1.71.7|1.7|3|1.7
+abab|ab|2|1.7
+-1.9|1|1
+0.4|1|1
+0.5|1|1
+1|1|1
+2|1|1
+a|1|1
+5.0|3|0
+9||
+2||1.7
+4|4.8|ab
+1.9|-1.9
+4.8|a
+|0.5
+ab|0.4
+0|1
+3.2|2
+1.9|-1.9
+4.8|a
+|0.5
+ab|0.4
+0|1
+3.2|2
+9||
+2||1.7
+4|4.8|ab
+|0.5
+9||
+2||1.7
+4|4.8|
+ok
+====
+random 4
+CREATE TABLE t1(a1 VARCHAR(10) COLLATE NOCASE, b1 INTEGER, c1 VARCHAR(10), d1 INT);
+INSERT INTO t1 VALUES('ab',0,'','1');
+INSERT INTO t1 VALUES(NULL,'0.5',5,3);
+INSERT INTO t1 VALUES(3,'0.5',1,3);
+INSERT INTO t1 VALUES(6,-0.1,NULL,2);
+INSERT INTO t1 VALUES(2,4,2,'A');
+INSERT INTO t1 VALUES('A',0,-1.6,1);
+INSERT INTO t1 VALUES(NULL,NULL,1,'x y');
+INSERT INTO t1 VALUES(NULL,-1.6,5,NULL);
+INSERT INTO t1 VALUES(NULL,5,NULL,2);
+INSERT INTO t1 VALUES(5,4,4.5,0);
+INSERT INTO t1 VALUES('ab',5,1.4,9);
+INSERT INTO t1 VALUES(NULL,NULL,4.4,1);
+CREATE INDEX t1_i0 ON t1(d1,a1);
+CREATE INDEX t1_i1 ON t1(c1,b1);
+CREATE TABLE t2(a2 TEXT, b2 BLOB, c2 TEXT, d2 VARCHAR(10));
+INSERT INTO t2 VALUES('a',NULL,0.7,-1.1);
+INSERT INTO t2 VALUES(5,2,2,'0.5');
+INSERT INTO t2 VALUES(3,3,NULL,'x y');
+INSERT INTO t2 VALUES(NULL,'0.5',NULL,0.8);
+INSERT INTO t2 VALUES('0.5',2,7,4);
+CREATE INDEX t2_i0 ON t2(b2) WHERE b2 > 1;
+CREATE INDEX t2_i1 ON t2(c2) WHERE c2 IS NOT NULL;
+SELECT x0.c2,x0.b2,max(x0.a2),max('0.5'),sum(1) FROM t2 AS x0 GROUP BY x0.c2,x0.b2 HAVING min(x0.d2) IS NOT NULL;
+SELECT DISTINCT (SELECT total(s574.d2) FROM t2 AS s574 WHERE s574.c2 NOT IN (SELECT c2 FROM t2 WHERE c2 >= 3)) FROM t1 AS x0 CROSS JOIN t1 AS x1 LEFT JOIN t2 AS x2 ON x1.b1 IN ('a',3,0) WHERE x0.d1 <> NULL ORDER BY 1 DESC;
+SELECT x0.a2,x0.b2,x0.c2,x0.d2, sum(x0.d2) OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2) FROM (SELECT a2,b2,c2,d2 FROM t2) AS x0 WHERE x0.b2 >= x0.b2;
+SELECT count(*),sum(DISTINCT (x0.d1 - '0.5')),max(DISTINCT (x0.b1 || x0.b1)) FROM (SELECT a1,b1,c1,d1 FROM t1 WHERE c1 >= b1) AS x0;
+SELECT total(x1.b1),total((x0.c2 + x0.d2)),max(DISTINCT x0.c2) FROM t2 AS x0 CROSS JOIN t1 AS x1 WHERE (x0.b2 <= 8 OR substr(3,-1,3) = substr(x0.a2,-2,3));
+SELECT x0.a2,x0.b2,x0.c2,x0.d2,x1.a2,x1.b2,x1.c2,x1.d2,x2.a2,x2.b2,x2.c2,x2.d2, rank() OVER (PARTITION BY x1.b2 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2,x1.a2,x1.b2,x1.c2,x1.d2,x2.a2,x2.b2,x2.c2,x2.d2) FROM t2 AS x0 LEFT JOIN t2 AS x1 ON x0.c2 = x1.b2 LEFT JOIN t2 AS x2 ON x2.d2 < NULL;
+SELECT DISTINCT CASE WHEN x1.b1 >= '0.5' THEN CASE WHEN x0.d1 <> x0.d1 THEN x1.a1 ELSE x0.a1 END ELSE (SELECT min(s229.d1) FROM t1 AS s229) END,substr(nullif(substr(x0.a1,-2,1),x0.c1),1,0),CAST(x0.c1 AS INTEGER),x1.c1 FROM t1 AS x0 JOIN t1 AS x1 ON x1.a1 IS NULL;
+SELECT DISTINCT x0.n,(x0.g NOT IN (SELECT d2 FROM t2)),CAST(min(length(x0.g),nullif(x0.n,x0.g)) AS NUMERIC),(substr(nullif(x0.g,x0.n),2,3) * substr(CAST(4 AS TEXT),3,1)) FROM (SELECT d2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 WHERE (x0.g GLOB 'a%' OR x0.n IS NOT x0.n);
+SELECT x0.a1,x1.n FROM (SELECT a1,b1,c1,d1 FROM t1) AS x0 LEFT JOIN (SELECT d2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x1 ON x0.c1 = x1.n AND x1.n > x1.n WHERE x0.c1 >= -3 UNION SELECT x0.b1,x0.d1 FROM (SELECT a1,b1,c1,d1 FROM t1) AS x0;
+SELECT DISTINCT coalesce(((x1.g = 'b' OR x0.n <= 9)),x0.n),max(coalesce(nullif(x0.n,x0.n),x1.g),x1.g) FROM (SELECT d1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 JOIN (SELECT d1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x1 ON x0.n = x1.n WHERE x0.n IS x0.n;
+SELECT x1.d2,x1.c2 FROM t1 AS x0 JOIN t2 AS x1 ON x0.c1 = x1.c2 AND x1.a2 NOT LIKE 'a*' WHERE x0.c1 IS NULL ORDER BY 1,2;
+SELECT DISTINCT (SELECT max(s927.a1) FROM t1 AS s927 WHERE x0.b1 <= 3),hex((x0.c1 NOT BETWEEN NULL AND 1.0)),x0.a1,max((x0.d1 <> x0.d1),-((x0.b1 IN ('0.5',0.3,2)))) FROM t1 AS x0 WHERE (x0.b1 NOT IN (SELECT c1 FROM t1 WHERE c1 IS c1) AND (x0.b1 IS NOT x0.c1 AND x0.a1 > 1)) ORDER BY 3 DESC,4 DESC,1 DESC,2 DESC;
+SELECT x0.c2,x0.b2,max(min(2,x0.a2)) FROM t2 AS x0 GROUP BY x0.c2,x0.b2 ORDER BY 1,2,3;
+SELECT x1.a1 FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.d1 = x1.b1 WHERE x0.d1 <> NULL ORDER BY 1 DESC;
+SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM t1 AS e747 WHERE e747.b1 = x1.c2) THEN x0.d1 ELSE 1 END,x1.a2,count(*) FROM t1 AS x0 JOIN (SELECT a2,b2,c2,d2 FROM t2 WHERE a2 > c2) AS x1 ON x0.a1 = x1.c2 JOIN (SELECT a2,b2,c2,d2 FROM t2 WHERE d2 IN (4)) AS x2 ON x2.b2 IS NULL WHERE x1.c2 >= x0.d1 GROUP BY CASE WHEN NOT EXISTS (SELECT 1 FROM t1 AS e747 WHERE e747.b1 = x1.c2) THEN x0.d1 ELSE 1 END,x1.a2 ORDER BY 1,2,3;
+SELECT min(typeof(x0.c1)) FROM t1 AS x0 FULL JOIN (SELECT d2 AS g FROM t2 UNION SELECT d2 FROM t2) AS x1 ON x0.b1 IN (1.3) WHERE x0.a1 IN (SELECT b1 FROM t1 WHERE b1 NOT BETWEEN NULL AND '2');
+SELECT x0.a1,x0.b1,x0.c1,x0.d1,x1.a2,x1.b2,x1.c2,x1.d2,x2.a2,x2.b2,x2.c2,x2.d2, sum(x1.a2) OVER (PARTITION BY x0.b1 ORDER BY x0.a1,x0.b1,x0.c1,x0.d1,x1.a2,x1.b2,x1.c2,x1.d2,x2.a2,x2.b2,x2.c2,x2.d2) FROM t1 AS x0 JOIN t2 AS x1 ON x0.d1 = x1.b2 AND x1.d2 <= 0 LEFT JOIN (SELECT a2,b2,c2,d2 FROM t2 WHERE ((a2 < 0 AND c2 IS 1) AND NOT (NOT EXISTS (SELECT 1 FROM t1 AS e577 WHERE e577.c1 = d2)))) AS x2 ON (NOT (0 > x2.b2) OR x2.a2 IN (SELECT d1 FROM t1));
+SELECT max(x0.b1,substr(CAST(x0.c1 AS REAL),2,3)),substr(substr(CASE WHEN x0.d1 > 6 THEN x0.c1 ELSE x0.b1 END,3,3),2,2),((SELECT count(*) FROM t1 AS s136) || '0.5'),(SELECT sum(s983.a2) FROM t2 AS s983 WHERE NOT (s983.b2 IN (SELECT c1 FROM t1))) FROM t1 AS x0;
+SELECT coalesce((x0.a1 * CAST(x0.c1 AS REAL)),nullif(upper(x0.a1),x0.b1)),CAST(x0.b1 AS INTEGER) FROM t1 AS x0 ORDER BY x0.b1,x0.c1;
+SELECT sum(DISTINCT nullif(x1.d1,x0.d1)) FROM t1 AS x0 JOIN t1 AS x1 ON x0.c1 = x1.c1 ORDER BY 1;
+SELECT CASE WHEN (x0.g > x0.g AND EXISTS (SELECT 1 FROM t2 AS e58 WHERE e58.a2 = x0.g)) THEN x0.g ELSE CAST(abs(4) AS REAL) END,max(x0.g,CAST(substr(x0.g,2,3) AS NUMERIC)) FROM (SELECT d2 AS g FROM t2 UNION SELECT d2 FROM t2) AS x0 WHERE (x0.g <> x0.g OR x0.g NOT BETWEEN 1 AND 4) ORDER BY 2 DESC,1 DESC;
+SELECT x0.d1,total(min(x0.b1,x0.b1)),total(DISTINCT x0.a1) FROM t1 AS x0 WHERE EXISTS (SELECT 1 FROM t1 AS e867 WHERE e867.b1 = x0.c1) GROUP BY x0.d1;
+SELECT count(*),avg(DISTINCT (x1.a2 + NULL)),min(DISTINCT 3) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.a1 NOT LIKE '%b' WHERE (x0.d1 LIKE '1%' AND x1.b2 = -2);
+SELECT min(DISTINCT nullif(x0.d2,x0.c2)) FROM t2 AS x0 WHERE x0.b2 IS x0.d2 ORDER BY 1;
+SELECT DISTINCT abs(x0.a2),(SELECT max(s207.a1) FROM t1 AS s207 WHERE x0.a2 <= 4),nullif(x0.b2,max(CASE WHEN x0.c2 IS NOT x0.c2 THEN x0.a2 ELSE x0.c2 END,x0.a2)) FROM (SELECT a2,b2,c2,d2 FROM t2 WHERE b2 IS 1.7) AS x0 ORDER BY 2 DESC,3 DESC,1 DESC LIMIT 6;
+UPDATE OR IGNORE t1 SET d1 = a1 WHERE c1 IS NOT NULL;
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET b2 = c2 WHERE b2 < -1.3;
+SELECT * FROM t2;
+DELETE FROM t2 WHERE d2 IS NOT NULL;
+SELECT * FROM t2;
+DELETE FROM t2 WHERE a2 < b2;
+SELECT * FROM t2;
+UPDATE OR IGNORE t2 SET b2 = (d2 <> 4.8) WHERE a2 BETWEEN '1' AND NULL;
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET d1 = b1 WHERE NOT (a1 > 1);
+SELECT * FROM t1;
+PRAGMA integrity_check;
+----
+|3|3|0.5|1
+|0.5||0.5|1
+0.7||a|0.5|1
+2|2|5|0.5|1
+7|2|0.5|0.5|1
+0.5|2|7|4|4
+5|2|2|0.5|4.5
+3|3||x y|0.0
+|0.5||0.8|0.8
+5|2.5|44
+51.9|162.0|7
+|0.5||0.8|||||||||1
+0.5|2|7|4|||||||||2
+3|3||x y|||||||||3
+5|2|2|0.5|||||||||4
+a||0.7|-1.1|||||||||5
+ab||0|5
+||5|5
+3||1|5
+6|||5
+2||2|5
+A||-1|5
+||1|5
+|||5
+5||4|5
+ab||1|5
+||4|5
+0||0|1
+0||5|1
+0||1|1
+0|||1
+0||2|1
+0||-1|1
+0||1|1
+0|||1
+0||4|1
+0||4|1
+0||0|5
+0||5|5
+0||1|5
+0|||5
+0||2|5
+0||-1|5
+0||1|5
+0|||5
+0||4|5
+0||4|5
+ab||0|
+||5|
+3||1|
+6|||
+2||2|
+A||-1|
+||1|
+|||
+5||4|
+ab||1|
+||4|
+0||0|4.4
+0||5|4.4
+0||1|4.4
+0|||4.4
+0||2|4.4
+0||-1|4.4
+0||1|4.4
+0|||4.4
+0||4|4.4
+0||4|4.4
+|
+|1
+|x y
+-1.6|
+-0.1|2
+0|1
+0.5|3
+4|0
+4|A
+5|2
+5|9
+2|
+3|
+5|
+ab|
+1|
+1|0
+1|9
+1|A
+1|x y
+1|1
+1|2
+1|3
+|3|2
+|0.5|
+0.7||2
+2|2|2
+7|2|2
+text
+.0||120.5|
+.0||120.5|
+.0||120.5|
+|1|120.5|
+.0||120.5|
+1.6||120.5|
+||120.5|
+.0|6|120.5|
+||120.5|
+.5||120.5|
+.4||120.5|
+||120.5|
+|
+|
+|-1
+6|0
+0.0|0
+0.0|0
+3.0|0
+|0
+4.0|4
+22.5|4
+|5
+0.0|5
+3.0
+4.0|x y
+4.0|0.8
+4.0|0.5
+4.0|-1.1
+|-1.6|0.0
+1|0.0|0.0
+3|0.5|0.0
+0||
+
+ab|0||ab
+|0.5|5|
+3|0.5|1|3
+6|-0.1||2
+2|4|2|2
+A|0|-1.6|A
+||1|
+|-1.6|5|
+|5||2
+5|4|4.5|5
+ab|5|1.4|ab
+||4.4|
+a||0.7|-1.1
+5|2|2|0.5
+3|3||x y
+|0.5||0.8
+0.5|2|7|4
+ab|0||ab
+|0.5|5|
+3|0.5|1|3
+6|-0.1||2
+2|4|2|2
+A|0|-1.6|A
+||1|
+|-1.6|5|
+|5||2
+5|4|4.5|5
+ab|5|1.4|ab
+||4.4|
+ok
+====
+random 5
+CREATE TABLE t1(a1 INTEGER, b1 REAL, c1 INTEGER, d1 );
+INSERT INTO t1 VALUES(0.7,NULL,0,0);
+CREATE INDEX t1_i0 ON t1(c1 DESC,a1);
+CREATE TABLE t2(a2 INTEGER PRIMARY KEY, b2 VARCHAR(10) COLLATE NOCASE, c2 ) WITHOUT ROWID;
+INSERT INTO t2 VALUES(1,3,2);
+INSERT INTO t2 VALUES(3,NULL,-3);
+INSERT INTO t2 VALUES(5,'b',-0.5);
+INSERT INTO t2 VALUES(7,0,1);
+INSERT INTO t2 VALUES(9,3,3);
+CREATE INDEX t2_i0 ON t2(a2 DESC,c2);
+CREATE INDEX t2_i1 ON t2(b2) WHERE b2 > 1;
+CREATE INDEX t2_i2 ON t2(a2,b2,c2);
+CREATE TABLE t3(a3 , b3 BLOB, c3 NUMERIC, d3 );
+INSERT INTO t3 VALUES('0.5',3.3,2,8);
+CREATE INDEX t3_i0 ON t3(c3,b3,d3);
+CREATE INDEX t3_i1 ON t3(d3,b3,a3);
+CREATE INDEX t3_i2 ON t3(b3);
+SELECT x0.a3,CASE WHEN x0.b3 < NULL THEN x0.a3 ELSE x0.c3 END,min(substr(x0.c3,-2,2)) FROM t3 AS x0 WHERE x0.d3 NOT BETWEEN 4 AND 4 GROUP BY x0.a3,CASE WHEN x0.b3 < NULL THEN x0.a3 ELSE x0.c3 END HAVING min(x0.d3) IS NOT NULL;
+SELECT x0.a2,x0.b2,x0.c2,x1.a2,x1.b2,x1.c2, dense_rank() OVER (PARTITION BY x1.c2 ORDER BY x0.a2,x0.b2,x0.c2,x1.a2,x1.b2,x1.c2) FROM t2 AS x0 JOIN t2 AS x1 ON x0.b2 = x1.b2 WHERE NOT EXISTS (SELECT 1 FROM t3 AS e385 WHERE e385.d3 = x0.b2);
+SELECT x0.d3 FROM t3 AS x0 WHERE x0.c3 IS NULL ORDER BY 1;
+SELECT count((x0.b2 < NULL)),sum(substr(x1.a2,-2,0)),avg(abs(x2.a1)) FROM t2 AS x0 JOIN t2 AS x1 ON x0.c2 = x1.c2 AND x1.b2 <> x1.c2 LEFT JOIN (SELECT a1,b1,c1,d1 FROM t1 WHERE (a1 <= d1 AND NOT EXISTS (SELECT 1 FROM t2 AS e488 WHERE e488.c2 = b1))) AS x2 ON NOT EXISTS (SELECT 1 FROM t3 AS e798 WHERE e798.c3 = x2.b1) WHERE EXISTS (SELECT 1 FROM t1 AS e751 WHERE e751.c1 = x0.b2);
+SELECT x1.a3,hex(coalesce(nullif(x0.a1,x0.a1),x1.d3)) FROM t1 AS x0 CROSS JOIN t3 AS x1 WHERE x1.a3 > x1.a3 ORDER BY 2 DESC,1;
+SELECT x0.b1,x0.b1,min(nullif(x0.c1,'a')) FROM t1 AS x0 JOIN t2 AS x1 ON (x1.b2 IS '1' OR NOT EXISTS (SELECT 1 FROM t2 AS e140 WHERE e140.c2 = x0.c1)) GROUP BY x0.b1,x0.b1 ORDER BY 1,2,3;
+SELECT x0.a3,x0.b3,x0.c3,x0.d3, min(x0.b3) OVER (PARTITION BY x0.d3 ORDER BY x0.a3,x0.b3,x0.c3,x0.d3) FROM t3 AS x0;
+SELECT x0.d3,x0.a3,count(*),count(*),avg(DISTINCT coalesce(x0.c3,x0.b3)) FROM t3 AS x0 WHERE NOT ((x0.d3 NOT BETWEEN 7 AND 5 OR x0.a3 IS NOT NULL)) GROUP BY x0.d3,x0.a3;
+SELECT DISTINCT CAST(x0.b2 AS TEXT),substr(coalesce(x0.a2,x0.b2),0,0),4 FROM t2 AS x0 WHERE (x0.c2 > x0.a2 OR x0.a2 <> x0.a2);
+SELECT total(x0.c3) FROM (SELECT a3,b3,c3,d3 FROM t3 WHERE d3 > 3) AS x0 WHERE x0.a3 = 1.1 ORDER BY 1;
+SELECT sum(CAST(x0.c3 AS TEXT)),min(DISTINCT coalesce(0,x0.a3)),count(typeof(4)) FROM t3 AS x0 WHERE x0.b3 IN (NULL,0,-1,-2);
+SELECT min(substr(min(x0.c1,x0.c1),2,3),0),-(min((NOT EXISTS (SELECT 1 FROM t1 AS e351 WHERE e351.d1 = x0.a1)),substr(x0.b1,3,2))),(NOT EXISTS (SELECT 1 FROM t3 AS e705 WHERE e705.b3 = x0.a1)),x0.c1 FROM t1 AS x0 WHERE x0.d1 = NULL ORDER BY x0.b1,x0.a1;
+SELECT count(*),sum(DISTINCT CAST(x0.d1 AS TEXT)),avg(DISTINCT nullif(x0.b1,x0.c1)) FROM t1 AS x0 WHERE x0.d1 IN ('x y',2,-1.2,1.0);
+SELECT ((x1.c1 <= -1.0 OR (x0.d3 = x0.b3 AND x0.c3 <> 1.2))),'a',nullif((3 & substr(x0.c3,0,1)),x0.b3) FROM t3 AS x0 JOIN t1 AS x1 ON x0.a3 = x1.b1 AND (x1.d1 IN (NULL) AND x1.c1 < '') WHERE x0.c3 >= NULL ORDER BY x1.c1,x0.b3;
+SELECT DISTINCT nullif(nullif(coalesce(x0.a2,x0.b2),x0.a2),'0.5'),x0.a2,CAST((SELECT max(s451.a2) FROM t2 AS s451 WHERE s451.c2 NOT BETWEEN 4 AND 0) AS NUMERIC) FROM t2 AS x0 LEFT JOIN t3 AS x1 ON x0.a2 IS NOT NULL WHERE x0.c2 BETWEEN 4.3 AND 'b' ORDER BY 3 DESC,2,1 DESC LIMIT 3 OFFSET 1;
+SELECT sum(DISTINCT x0.a3),count(4),max(DISTINCT nullif(x0.a3,x0.a3)) FROM (SELECT a3,b3,c3,d3 FROM t3 WHERE c3 >= 0) AS x0 WHERE x0.b3 >= x0.d3 ORDER BY 1,2,3;
+SELECT sum(x1.b3) FROM t3 AS x0 JOIN t3 AS x1 ON x0.a3 = x1.d3 WHERE x1.d3 = NULL;
+SELECT DISTINCT x1.b3 FROM t3 AS x0 LEFT JOIN t3 AS x1 ON (x1.b3 >= x0.b3 OR x1.c3 <> x1.a3) ORDER BY 1 LIMIT 0 OFFSET 0;
+SELECT x0.a2,x0.b2,x0.c2,x1.a3,x1.b3,x1.c3,x1.d3,x2.a2,x2.b2,x2.c2, dense_rank() OVER (PARTITION BY x2.c2 ORDER BY x0.a2,x0.b2,x0.c2,x1.a3,x1.b3,x1.c3,x1.d3,x2.a2,x2.b2,x2.c2) FROM (SELECT a2,b2,c2 FROM t2 WHERE a2 >= a2) AS x0, t3 AS x1 LEFT JOIN t2 AS x2 ON x1.b3 = x2.a2 AND x2.a2 IS NOT 1 WHERE (x2.c2 LIKE '%b' AND x2.a2 IN (4));
+SELECT (nullif(CAST(x0.d1 AS INTEGER),CASE WHEN x1.c2 <= x1.b2 THEN x0.a1 ELSE x0.a1 END) || typeof(CAST(x1.c2 AS NUMERIC))),((SELECT total(s151.d1) FROM t1 AS s151 WHERE (s151.b1 < 4 AND x0.b1 IS NOT x0.a1)) / 5) FROM t1 AS x0 JOIN t2 AS x1 ON x0.c1 NOT LIKE '1%' WHERE ((x1.c2 IS x0.b1 AND x1.c2 IS x0.c1) AND (NOT EXISTS (SELECT 1 FROM t3 AS e473 WHERE e473.c3 = x1.b2) AND x1.c2 IS NULL));
+SELECT lower(coalesce(length(5),coalesce(x0.a1,x0.b1))),(x0.d1 IS NOT NULL),upper(x0.d1),(nullif(CAST(0 AS REAL),nullif(x0.c1,x0.b1)) & nullif((x0.a1 | x0.c1),x0.d1)) FROM t1 AS x0 WHERE NOT (x0.b1 < 1) ORDER BY 3,1,2,4 DESC;
+SELECT DISTINCT CAST((x1.a3 <> '2') AS TEXT),NULL,x1.b3 FROM t1 AS x0 LEFT JOIN t3 AS x1 ON x0.d1 = x1.c3 AND (x1.d3 IS x1.b3 OR x1.d3 IN ('b',9,-1,'a')) WHERE (x1.c3 IS NOT 1.7 AND NOT EXISTS (SELECT 1 FROM t2 AS e635 WHERE e635.a2 = x0.c1)) ORDER BY 3 DESC,1,2 DESC LIMIT 1;
+SELECT max(+(x0.b3),coalesce(nullif(3.1,x0.b3),x1.a1)) FROM t3 AS x0 LEFT JOIN t1 AS x1 ON x0.a3 = x1.c1 WHERE x0.b3 IS NULL ORDER BY 1;
+SELECT CAST(CAST(x0.c3 AS NUMERIC) AS TEXT) FROM t3 AS x0;
+SELECT CASE WHEN x0.d3 <= -1.4 THEN (SELECT total(s98.d3) FROM t3 AS s98 WHERE x0.a3 NOT BETWEEN -1.9 AND 0.7) ELSE CASE WHEN x0.b3 < x0.a3 THEN CASE WHEN x0.a3 <= 8 THEN x0.a3 ELSE x0.b3 END ELSE substr(x0.d3,1,3) END END,substr(nullif(('a' || x0.d3),min(x0.b3,NULL)),1,3) FROM t3 AS x0 WHERE x0.b3 >= x0.b3;
+DELETE FROM t2 WHERE ((a2 = b2 OR (EXISTS (SELECT 1 FROM t3 AS e151 WHERE e151.d3 = c2) OR c2 IN (0,3.5))) AND CAST('x y' AS INTEGER) <> a2);
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET c1 = b1 WHERE (d1 IS NOT 2 AND b1 <= 1);
+SELECT * FROM t1;
+UPDATE OR IGNORE t3 SET c3 = c3 WHERE a3 < '0.5';
+SELECT * FROM t3;
+DELETE FROM t2 WHERE c2 IS 4;
+SELECT * FROM t2;
+DELETE FROM t2 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e322 WHERE e322.d1 = a2);
+SELECT * FROM t2;
+DELETE FROM t3 WHERE c3 >= '0.5';
+SELECT * FROM t3;
+PRAGMA integrity_check;
+----
+0.5|2|2
+5|b|-0.5|5|b|-0.5|1
+7|0|1|7|0|1|1
+1|3|2|1|3|2|1
+9|3|3|1|3|2|2
+1|3|2|9|3|3|1
+9|3|3|9|3|3|2
+0|0.0|
+||0
+0.5|3.3|2|8|3.3
+3||4
+0.0
+||0
+0||
+|0|
+
+||
+2
+3.3|a8
+1|3|2
+3||-3
+5|b|-0.5
+7|0|1
+9|3|3
+0.7||0|0
+0.5|3.3|2|8
+1|3|2
+3||-3
+5|b|-0.5
+7|0|1
+9|3|3
+ok
+====
+random 6
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 , c1 BLOB);
+INSERT INTO t1 VALUES(1,2.8,4);
+INSERT INTO t1 VALUES(3,1,2);
+INSERT INTO t1 VALUES(5,0,2);
+INSERT INTO t1 VALUES(7,2,6);
+INSERT INTO t1 VALUES(9,2,4);
+INSERT INTO t1 VALUES(11,7,5);
+INSERT INTO t1 VALUES(13,'0.5','0.5');
+INSERT INTO t1 VALUES(15,'A',0.6);
+INSERT INTO t1 VALUES(17,NULL,-3);
+INSERT INTO t1 VALUES(19,-3,3);
+INSERT INTO t1 VALUES(21,0,0);
+CREATE TABLE t2(a2 , b2 TEXT COLLATE NOCASE, c2 INT, d2 BLOB);
+INSERT INTO t2 VALUES(NULL,3,'','0.5');
+INSERT INTO t2 VALUES(0,0,2,1);
+INSERT INTO t2 VALUES(3,-1.1,'0.5',1);
+INSERT INTO t2 VALUES('A',NULL,NULL,3.0);
+INSERT INTO t2 VALUES(5,-1,-1.2,2.2);
+INSERT INTO t2 VALUES('ab',3,3,5);
+INSERT INTO t2 VALUES(5,'ab',3.4,6);
+CREATE INDEX t2_i0 ON t2(c2);
+ANALYZE;
+SELECT DISTINCT x0.d2 FROM (SELECT a2,b2,c2,d2 FROM t2 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e694 WHERE e694.a1 = b2)) AS x0 WHERE (x0.d2 IS x0.d2 OR x0.a2 < (EXISTS (SELECT 1 FROM t1 AS e971 WHERE e971.c1 = x0.b2)));
+SELECT total(DISTINCT (x1.g > '0.5')),min(DISTINCT length(x1.n)) FROM t1 AS x0, (SELECT d2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x1 WHERE x0.b1 >= 5;
+SELECT count(*) FROM t1 AS x0 ORDER BY 1;
+SELECT CASE WHEN x0.d2 <> NULL THEN x1.c1 ELSE CASE WHEN (x1.a1 <> 5 AND x0.b2 IN (5)) THEN 'ab' ELSE CAST(x1.a1 AS INTEGER) END END FROM t2 AS x0 JOIN t1 AS x1 ON x0.c2 = x1.c1 WHERE x1.b1 GLOB 'ab' ORDER BY 1 LIMIT 3;
+SELECT x0.n,x2.b1,count(CAST(x1.c1 AS REAL)),max((x1.c1 GLOB '_')),avg(coalesce(4,x0.g)) FROM (SELECT d2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 LEFT JOIN t1 AS x1 ON x0.n = x1.c1 AND x1.b1 >= NULL CROSS JOIN t1 AS x2 GROUP BY x0.n,x2.b1 HAVING count(*)>1;
+SELECT substr(CAST(max(x1.d2,x1.c2) AS TEXT),-2,3),CASE WHEN x1.c2 IS NOT -2 THEN nullif((4 | x1.d2),x1.a2) ELSE (SELECT total(s850.d2) FROM t2 AS s850) END,+((substr(x1.b2,-2,0) / x0.g)) FROM (SELECT d2 AS g FROM t2 UNION SELECT d2 FROM t2) AS x0 JOIN t2 AS x1 ON x0.g = x1.a2 WHERE (x1.b2 NOT LIKE 'ab' AND x1.a2 IN (4,NULL)) ORDER BY 1 DESC,2 DESC,3 LIMIT 1 OFFSET 0;
+SELECT x1.a2 FROM t2 AS x0 CROSS JOIN t2 AS x1 WHERE EXISTS (SELECT 1 FROM t1 AS e514 WHERE e514.a1 = x1.c2) UNION ALL SELECT x2.b1 FROM t1 AS x0 CROSS JOIN t1 AS x1 LEFT JOIN t1 AS x2 ON ((x1.a1 = x1.b1 OR x0.a1 = 3) OR NOT (x2.c1 IN (1,NULL,0,'1'))) ORDER BY 1;
+SELECT avg(x0.c1),min((x0.a1 / 3.5)) FROM (SELECT a1,b1,c1 FROM t1 WHERE (a1 >= 'x y' AND b1 = b1)) AS x0;
+SELECT substr(x0.c2,2,1),nullif(max(x0.d2,max(x1.g,5)),x0.a2),CAST((SELECT count(*) FROM t1 AS s844 WHERE (s844.a1 <= 'x y' AND s844.b1 = 0)) AS INTEGER) FROM t2 AS x0 LEFT JOIN (SELECT d2 AS g FROM t2 UNION SELECT d2 FROM t2) AS x1 ON x0.a2 = x1.g WHERE x0.b2 <= 0 ORDER BY 2 DESC,1 DESC,3 DESC LIMIT 1 OFFSET 2;
+SELECT x0.a1,x0.b1,x0.c1, min(x0.b1) OVER (PARTITION BY x0.a1 ORDER BY x0.a1,x0.b1,x0.c1) FROM t1 AS x0;
+SELECT DISTINCT coalesce(x0.c1,x0.a1),nullif(((x0.c1 IS -2) | x0.a1),0) FROM t1 AS x0 WHERE NOT (x0.a1 IS 'A');
+SELECT x0.n,x2.b1 FROM (SELECT d2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 CROSS JOIN t1 AS x1 JOIN t1 AS x2 ON x1.a1 = x2.a1 AND x2.a1 <> x2.a1 WHERE x0.n IS x0.n INTERSECT SELECT x0.b1,x1.d2 FROM t1 AS x0 JOIN t2 AS x1 ON x0.a1 > 7;
+SELECT DISTINCT coalesce((SELECT count(*) FROM t1 AS s116 WHERE x0.a2 IN (4.1,3)),x0.b2),3,3,x0.a2 FROM t2 AS x0 WHERE (x0.b2 >= NULL AND x0.b2 IS x0.c2) ORDER BY 4,2,3 DESC,1 DESC LIMIT 4;
+SELECT (((4 % 5) + coalesce(x1.a1,x2.c2)) + CASE WHEN x2.c2 <= x0.b2 THEN CASE WHEN x0.a2 BETWEEN -0.7 AND 1.5 THEN 1 ELSE x0.d2 END ELSE (x0.a2 <= x0.d2) END) FROM t2 AS x0 FULL JOIN t1 AS x1 ON x0.b2 = x1.b1, t2 AS x2 WHERE x2.d2 GLOB '?' ORDER BY 1 DESC;
+SELECT x1.d2 FROM (SELECT c1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 LEFT JOIN t2 AS x1 ON x1.b2 IN (-0.4,'0.5',5,3) WHERE x1.d2 < x1.a2 UNION ALL SELECT x0.d2 FROM t2 AS x0;
+SELECT coalesce(substr(x0.a1,0,2),'1') FROM (SELECT a1,b1,c1 FROM t1) AS x0 WHERE (x0.b1 < 4 AND x0.a1 IN (1,3,NULL,0)) ORDER BY 1;
+SELECT x0.a2,max((x0.a2 < NULL)),count(*) FROM t2 AS x0 JOIN t2 AS x1 ON x0.d2 = x1.b2 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e512 WHERE e512.c1 = x0.a2) GROUP BY x0.a2 ORDER BY 1,2,3;
+SELECT count((SELECT max(s100.a2) FROM t2 AS s100)),max(CAST(x0.b1 AS REAL)),count(*) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.a1 = x1.a2 AND x1.c2 BETWEEN 4 AND -0.3 CROSS JOIN t1 AS x2 ORDER BY 1,2,3;
+SELECT min((SELECT total(s214.c1) FROM t1 AS s214 WHERE x0.a2 >= 3)) FROM (SELECT a2,b2,c2,d2 FROM t2 WHERE c2 > 2) AS x0 CROSS JOIN t2 AS x1 JOIN (SELECT a2,b2,c2,d2 FROM t2 WHERE b2 NOT LIKE 'a%') AS x2 ON x0.d2 = x2.d2 AND x2.c2 < x2.c2 WHERE (((3.0 IS -2.0 OR x2.c2 IS NOT NULL) AND x0.b2 < NULL) AND CAST(x0.c2 AS REAL) = CAST(x1.d2 AS NUMERIC));
+SELECT min(hex(x0.g),x0.g),3 FROM (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x0;
+SELECT x0.b2 FROM t2 AS x0 UNION SELECT x0.d2 FROM t2 AS x0 LEFT JOIN t1 AS x1 ON x0.c2 < (x1.c1 | x0.d2) ORDER BY 1;
+SELECT quote('ab') FROM t1 AS x0 JOIN t2 AS x1 ON x1.c2 < x0.b1 CROSS JOIN t2 AS x2 WHERE x2.a2 < 0.3;
+SELECT min(max(x1.b1,x1.c1),((x0.a1 >= 3.2) | '2')) FROM t1 AS x0 JOIN t1 AS x1 ON x0.b1 = x1.b1 AND x1.b1 IS NOT NULL WHERE (NOT EXISTS (SELECT 1 FROM t2 AS e97 WHERE e97.a2 = x0.a1) OR x0.a1 = 5) ORDER BY 1 DESC;
+SELECT DISTINCT substr(substr(substr(-2,2,0),-1,1),-2,1),coalesce(x0.a2,(SELECT min(s644.c1) FROM t1 AS s644 WHERE (s644.a1 IN (-2) AND x0.a2 >= NULL))),substr(substr(typeof(x0.b2),-1,2),-1,2) FROM t2 AS x0 WHERE x0.b2 <= 0.2;
+DELETE FROM t1 WHERE a1 IS NULL;
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET d2 = nullif(CAST(d2 AS NUMERIC),substr(c2,3,1)) WHERE a2 BETWEEN 'ab' AND 0;
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET c1 = coalesce(substr(1,-1,0),min(a1,c1)) WHERE a1 NOT BETWEEN 2 AND 3;
+SELECT * FROM t1;
+DELETE FROM t2 WHERE d2 <> 1;
+SELECT * FROM t2;
+DELETE FROM t2 WHERE coalesce(a2,a2) <= 1;
+SELECT * FROM t2;
+UPDATE OR IGNORE t2 SET b2 = (coalesce(0.1,d2) * min(5,b2)) WHERE a2 IS NULL;
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+1
+3.0
+2.2
+6
+0.0|1
+11
+1||0||4.0
+1|-3|0||4.0
+1|0|0||4.0
+1|1|0||4.0
+1|2|0||4.0
+1|2.8|0||4.0
+1|7|0||4.0
+1|0.5|0||4.0
+1|A|0||4.0
+2|0|0||4.0
+2|2|0||4.0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+-3
+-3
+-3
+-3
+-3
+-3
+-3
+-3
+-3
+-3
+-3
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2.8
+2.8
+2.8
+2.8
+2.8
+2.8
+2.8
+2.8
+2.8
+2.8
+2.8
+7
+7
+7
+7
+7
+7
+7
+7
+7
+7
+7
+0.5
+0.5
+0.5
+0.5
+0.5
+0.5
+0.5
+0.5
+0.5
+0.5
+0.5
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+ab
+ab
+ab
+ab
+ab
+ab
+ab
+|
+||2
+1|2.8|4|2.8
+3|1|2|1
+5|0|2|0
+7|2|6|2
+9|2|4|2
+11|7|5|7
+13|0.5|0.5|0.5
+15|A|0.6|A
+17||-3|
+19|-3|3|-3
+21|0|0|0
+4|1
+2|3
+2|5
+6|7
+4|9
+5|11
+0.5|13
+0.6|15
+-3|17
+3|19
+0|21
+13.4
+13
+12
+12
+11
+10.5
+9.5
+8.4
+8
+7.5
+7.4
+7.4
+7.4
+7.4
+7
+7
+7
+7
+6.5
+6
+6
+6
+5.5
+5.0
+4.5
+4.5
+4.5
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+5
+5
+5
+5
+5
+5
+5
+5
+5
+0.5
+1
+1
+3.0
+2.2
+5
+6
+1
+3
+121|7.0|121
+
+-3|3
+0|3
+0.6|3
+2|3
+3|3
+4|3
+5|3
+6|3
+0.5|3
+
+1
+2.2
+3.0
+5
+6
+-1
+-1.1
+0
+0.5
+3
+ab
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+'ab'
+3
+3
+3
+3
+3
+3
+3
+3
+2
+2
+2
+0
+0
+|0|t
+|3|t
+|5|t
+1|2.8|4
+3|1|2
+5|0|2
+7|2|6
+9|2|4
+11|7|5
+13|0.5|0.5
+15|A|0.6
+17||-3
+19|-3|3
+21|0|0
+|3||0.5
+0|0|2|1
+3|-1.1|0.5|1
+A|||3.0
+5|-1|-1.2|2.2
+ab|3|3|5
+5|ab|3.4|6
+1|2.8|
+3|1|2
+5|0|
+7|2|
+9|2|
+11|7|
+13|0.5|
+15|A|
+17||
+19|-3|
+21|0|
+0|0|2|1
+3|-1.1|0.5|1
+3|-1.1|0.5|1
+3|-1.1|0.5|1
+ok
+====
+random 7
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 TEXT, c1 INTEGER);
+INSERT INTO t1 VALUES(1,3,7);
+INSERT INTO t1 VALUES(3,4,4);
+INSERT INTO t1 VALUES(5,'1',1);
+CREATE INDEX t1_i0 ON t1(b1,c1,a1);
+CREATE INDEX t1_i1 ON t1(b1,a1) WHERE b1 > 1;
+CREATE TABLE t2(a2 NUMERIC, b2 BLOB, c2 TEXT);
+INSERT INTO t2 VALUES('b',3,2);
+INSERT INTO t2 VALUES(1,0,NULL);
+INSERT INTO t2 VALUES(NULL,1,'x y');
+INSERT INTO t2 VALUES(0.9,2.8,1.2);
+CREATE INDEX t2_i0 ON t2(b2,c2,c2+1) WHERE b2 IS NOT NULL;
+CREATE INDEX t2_i1 ON t2(b2,c2+1);
+CREATE INDEX t2_i2 ON t2(c2,c2+1) WHERE c2 IS NOT NULL;
+SELECT x0.c2,x0.c2,count(DISTINCT x0.a2),avg(CASE WHEN x0.a2 <> x0.a2 THEN 1 ELSE x0.c2 END),count(nullif(x0.b2,NULL)) FROM t2 AS x0 WHERE (x0.b2 IS NOT 'b' AND x0.b2 NOT LIKE '%b') GROUP BY x0.c2,x0.c2 HAVING count(*)>1 ORDER BY 1,2,3,4,5;
+SELECT x0.a1,x0.b1,x0.c1,x1.a2,x1.b2,x1.c2,x2.a1,x2.b1,x2.c1, dense_rank() OVER (PARTITION BY x2.a1 ORDER BY x0.a1,x0.b1,x0.c1,x1.a2,x1.b2,x1.c2,x2.a1,x2.b1,x2.c1) FROM t1 AS x0 JOIN t2 AS x1 ON x0.b1 = x1.c2 CROSS JOIN t1 AS x2 WHERE x0.c1 IN (SELECT c2 FROM t2);
+SELECT avg(DISTINCT upper(x0.b1)),max(x1.a1),sum(DISTINCT (SELECT min(s348.c2) FROM t2 AS s348 WHERE s348.a2 <> NULL)) FROM t1 AS x0 JOIN t1 AS x1 ON x0.a1 = x1.b1 AND x1.a1 IN (2) JOIN t1 AS x2 ON (x0.b1 GLOB 'a*' OR x2.c1 IN (1.6,4.1));
+SELECT DISTINCT x0.a1 FROM t1 AS x0 ORDER BY 1 DESC;
+SELECT x0.g,x0.g FROM (SELECT c2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0, t2 AS x1 INTERSECT SELECT x0.a2,x0.c2 FROM t2 AS x0;
+SELECT DISTINCT ((x0.b2 & x0.b2) % abs(CASE WHEN x0.a2 >= 4 THEN x0.b2 ELSE x0.c2 END)),x0.a2,'a',(x0.c2 IN (NULL,-1.7)) FROM (SELECT a2,b2,c2 FROM t2) AS x0 WHERE (coalesce(2,'0.5') + (x0.c2 / x0.b2)) = substr((SELECT max(s994.a2) FROM t2 AS s994 WHERE s994.b2 IS NOT NULL),3,1);
+SELECT abs(x1.b1),CASE WHEN x1.b1 IS x1.c1 THEN x2.a1 ELSE substr((SELECT max(s737.a1) FROM t1 AS s737 WHERE s737.b1 IS x0.b1),-1,3) END,quote(x1.b1) FROM t1 AS x0 JOIN (SELECT a1,b1,c1 FROM t1 WHERE a1 NOT BETWEEN 2.4 AND 7) AS x1 ON x0.a1 NOT BETWEEN 0 AND 8 LEFT JOIN (SELECT a1,b1,c1 FROM t1 WHERE c1 < a1) AS x2 ON x0.c1 = x2.b1 AND x2.c1 IS NOT 1 WHERE NULL <= CASE WHEN x2.b1 IS NOT 'A' THEN x1.c1 ELSE substr(NULL,1,0) END ORDER BY 1 DESC,2,3;
+SELECT x1.c2,coalesce(3,x1.a2),nullif(x1.b2,nullif(x0.b1,-2)) FROM t1 AS x0 JOIN t2 AS x1 ON x0.b1 <> x0.a1 WHERE x1.a2 GLOB '1%' ORDER BY x0.a1,x0.c1;
+SELECT x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1, sum(x0.a2) OVER (PARTITION BY x0.c2 ORDER BY x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1) FROM t2 AS x0 CROSS JOIN (SELECT a1,b1,c1 FROM t1 WHERE c1 = b1) AS x1 WHERE EXISTS (SELECT 1 FROM t2 AS e539 WHERE e539.c2 = x0.b2);
+SELECT (x1.c2 || (x1.b2 IS x1.c2)),CAST(nullif(x0.c2,x0.a2) AS TEXT) FROM (SELECT a2,b2,c2 FROM t2 WHERE (b2 = b2 AND NOT (b2 <= 2))) AS x0 FULL JOIN t2 AS x1 ON x0.a2 = x1.b2 ORDER BY 2,1;
+SELECT typeof(CASE WHEN x0.b1 >= x0.b1 THEN x0.b1 ELSE coalesce(x1.a2,x1.a2) END),coalesce(CAST(x0.a1 AS INTEGER),NULL),(x1.b2 || x0.b1) FROM t1 AS x0 FULL JOIN (SELECT a2,b2,c2 FROM t2 WHERE b2 NOT IN (SELECT a2 FROM t2 WHERE (a2 NOT IN (SELECT b1 FROM t1 WHERE b1 <> 5) AND a2 = 'x y'))) AS x1 ON x0.a1 = x1.a2 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e799 WHERE e799.b1 = x0.c1) ORDER BY 2,1 DESC,3 DESC;
+SELECT avg(x0.c1),count(*),count(CASE WHEN x0.a1 > 8 THEN x0.b1 ELSE x0.c1 END) FROM (SELECT a1,b1,c1 FROM t1 WHERE ((c1 IN (SELECT c1 FROM t1) AND b1 IS 2) OR (b1 = 7 OR a1 IN (NULL,1,2,0.4)))) AS x0 WHERE x0.b1 IS NOT 'a';
+SELECT x1.a2,x0.c1,count(*) FROM t1 AS x0, t2 AS x1 WHERE nullif(nullif('b',x1.b2),(x1.c2 || x0.a1)) <> CASE WHEN x0.a1 < 1 THEN coalesce(x0.c1,3) ELSE min(x0.b1,x0.c1) END GROUP BY x1.a2,x0.c1;
+SELECT (x1.c2 & CAST(CASE WHEN x1.b2 IN (-3) THEN x1.a2 ELSE x0.b2 END AS REAL)),nullif(x0.b2,nullif(x1.c2,substr(4,2,3))),(SELECT total(s255.c2) FROM t2 AS s255 WHERE s255.a2 = -1) FROM t2 AS x0, t2 AS x1 WHERE x1.c2 = 4;
+SELECT (SELECT total(s879.c1) FROM t1 AS s879 WHERE 2.4 < s879.a1),CAST((x0.a2 - (EXISTS (SELECT 1 FROM t2 AS e205 WHERE e205.c2 = x2.a2))) AS INTEGER),x0.a2,5 FROM t2 AS x0, t1 AS x1 RIGHT JOIN t2 AS x2 ON x2.b2 > 'ab' WHERE (NOT EXISTS (SELECT 1 FROM t1 AS e174 WHERE e174.a1 = x1.a1)) < CAST(x1.a1 AS NUMERIC) ORDER BY 1 DESC,4 DESC,3 DESC,2 DESC LIMIT 2 OFFSET 2;
+SELECT total(x1.b2),total((x0.c2 IN (3,NULL))) FROM t2 AS x0, t2 AS x1;
+SELECT x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1,x2.a1,x2.b1,x2.c1, dense_rank() OVER (PARTITION BY x1.c1 ORDER BY x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1,x2.a1,x2.b1,x2.c1) FROM t2 AS x0 LEFT JOIN t1 AS x1 ON x0.b2 = x1.a1 AND (x1.c1 < NULL AND x1.c1 < x1.c1) JOIN t1 AS x2 ON (x2.b1 IS NOT x1.b1 OR (x2.b1 <= x1.a1 OR x0.c2 > '0.5')) WHERE (x0.b2 >= 3 AND x1.b1 IS NOT NULL);
+SELECT total(max(x2.a1,x2.a1)),max(DISTINCT CAST(x1.b1 AS NUMERIC)) FROM t1 AS x0 CROSS JOIN t1 AS x1 RIGHT JOIN t1 AS x2 ON x1.a1 = x2.c1 AND x2.b1 = x2.b1 WHERE x2.b1 LIKE '?';
+SELECT x0.a2,CAST(x0.b2 AS NUMERIC),total(DISTINCT '2'),count(*) FROM t2 AS x0 WHERE '0.5' IS substr(hex(3),0,3) GROUP BY x0.a2,CAST(x0.b2 AS NUMERIC);
+SELECT (SELECT total(s496.c1) FROM t1 AS s496 WHERE x0.a1 <= NULL),lower(substr((x0.b1 = 3.7),1,3)) FROM t1 AS x0 WHERE (x0.a1 IN (SELECT b1 FROM t1) AND x0.c1 NOT BETWEEN NULL AND 0) ORDER BY x0.a1,x0.b1;
+SELECT x0.a1,total(DISTINCT (x0.a1 & 2.8)),avg(substr(x1.a2,-1,1)) FROM t1 AS x0 JOIN t2 AS x1 ON x0.b1 = x1.c2 AND x1.c2 < -3 WHERE x0.a1 = 2 GROUP BY x0.a1 ORDER BY 1,2,3;
+SELECT CAST(max(CASE WHEN x0.g <> x0.g THEN x0.g ELSE x0.g END,max(x0.g,x0.g)) AS TEXT),+(coalesce(substr('',0,3),0)),0.4,substr(3,-1,2) FROM (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x0 WHERE (x0.g IS NOT x0.g AND CASE WHEN NOT (x0.g IS NOT x0.g) THEN x0.g ELSE x0.g END <= x0.g) ORDER BY x0.g;
+SELECT max(CAST(0.4 AS INTEGER)) FROM t2 AS x0 WHERE (EXISTS (SELECT 1 FROM t2 AS e489 WHERE e489.a2 = x0.a2) OR x0.a2 >= 4) ORDER BY 1;
+SELECT 'ab',x0.a2,(x2.b1 + x0.a2),lower(((x2.a1 < 1 AND EXISTS (SELECT 1 FROM t2 AS e735 WHERE e735.a2 = x0.c2)))) FROM t2 AS x0 LEFT JOIN t1 AS x1 ON x1.b1 LIKE 'a*', t1 AS x2 WHERE x1.c1 <= x0.b2 ORDER BY x1.c1,x0.c2;
+SELECT x0.b2 FROM t2 AS x0 WHERE (x0.a2 IS NOT 7 AND x0.b2 > -1) INTERSECT SELECT x1.b1 FROM t2 AS x0 FULL JOIN t1 AS x1 ON x0.b2 = x1.a1 ORDER BY 1;
+DELETE FROM t1 WHERE a1 <= a1;
+SELECT * FROM t1;
+UPDATE OR IGNORE t1 SET b1 = coalesce((NOT EXISTS (SELECT 1 FROM t2 AS e780 WHERE e780.a2 = a1)),c1) WHERE c1 NOT IN (SELECT a2 FROM t2 WHERE a2 IS NULL);
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET c2 = b2 WHERE c2 >= '1';
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET c1 = (c1 <= '2') WHERE EXISTS (SELECT 1 FROM t2 AS e458 WHERE e458.c2 = c1);
+SELECT * FROM t1;
+UPDATE OR IGNORE t1 SET b1 = a1 WHERE c1 = 4;
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET c2 = NULL WHERE b2 IN (4.2);
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+||
+5
+3
+1
+|
+1.20|
+20|
+x y0|
+|1.2
+|2
+text||
+real||
+null||
+text|1|03
+7.0|1|1
+|1|1
+|4|1
+|7|1
+0.9|1|1
+0.9|4|1
+0.9|7|1
+1|1|1
+1|4|1
+1|7|1
+b|1|1
+b|4|1
+b|7|1
+27.2|0.0
+0.0|
+0.0|0
+0.0|0
+0
+b|3|3
+1|0|
+|1|1
+0.9|2.8|2.8
+b|3|3
+1|0|
+|1|1
+0.9|2.8|2.8
+ok
+====
+random 8
+CREATE TABLE t1(a1 REAL, b1 TEXT COLLATE NOCASE);
+INSERT INTO t1 VALUES(NULL,4);
+INSERT INTO t1 VALUES(NULL,4);
+INSERT INTO t1 VALUES('2',1.5);
+INSERT INTO t1 VALUES(0,NULL);
+INSERT INTO t1 VALUES(NULL,2);
+INSERT INTO t1 VALUES('x y',-1);
+INSERT INTO t1 VALUES(9,'ab');
+INSERT INTO t1 VALUES(3,'a');
+INSERT INTO t1 VALUES(0.4,NULL);
+INSERT INTO t1 VALUES(3,'b');
+INSERT INTO t1 VALUES(-1,0.4);
+INSERT INTO t1 VALUES(-2,7);
+CREATE INDEX t1_i0 ON t1(b1);
+CREATE TABLE t2(a2 BLOB, b2 VARCHAR(10) COLLATE NOCASE, c2 BLOB);
+INSERT INTO t2 VALUES(0,4,1);
+INSERT INTO t2 VALUES(2.6,5,1.7);
+INSERT INTO t2 VALUES(7,8,'1');
+INSERT INTO t2 VALUES(2,'x y',2.3);
+INSERT INTO t2 VALUES(3.7,-0.6,'A');
+INSERT INTO t2 VALUES(4.9,2,-0.3);
+INSERT INTO t2 VALUES(NULL,-2,'a');
+INSERT INTO t2 VALUES('x y',6,'b');
+INSERT INTO t2 VALUES(1,4.8,'1');
+INSERT INTO t2 VALUES(3,'b',4.6);
+CREATE INDEX t2_i0 ON t2(c2);
+CREATE TABLE t3(a3 TEXT, b3 );
+INSERT INTO t3 VALUES(NULL,'x y');
+INSERT INTO t3 VALUES(NULL,2);
+INSERT INTO t3 VALUES(1.5,3.6);
+CREATE INDEX t3_i0 ON t3(b3,b3+1);
+CREATE INDEX t3_i1 ON t3(b3,a3,b3+1) WHERE b3 > 1;
+CREATE INDEX t3_i2 ON t3(b3);
+SELECT x0.a2,x0.b2,x0.c2, sum(x0.c2) OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2,x0.c2) FROM t2 AS x0 WHERE x0.c2 IN (0,'x y',9);
+SELECT DISTINCT x0.a3 FROM t3 AS x0 WHERE (x0.b3 = '' OR ((x0.a3 NOT BETWEEN 7 AND NULL OR x0.a3 > x0.a3) AND x0.b3 <= 7)) ORDER BY 1;
+SELECT 1,coalesce(coalesce(3,(x1.b1 IN (6,2.3,1,2))),min(max(3,x1.b1),(x0.b3 + NULL))) FROM t3 AS x0, t1 AS x1 WHERE NULL = CASE WHEN x1.a1 IS x0.a3 THEN x0.b3 ELSE length(x0.b3) END ORDER BY x0.b3,x0.a3;
+SELECT DISTINCT CASE WHEN min(x1.b2,x0.a2) <= upper(-1.6) THEN (x1.c2 <= x0.b2) ELSE (x1.c2 NOT BETWEEN 1 AND 1) END,x1.a2,x0.a2,nullif(min(CAST(-2 AS TEXT),x1.a2),(SELECT max(s435.a3) FROM t3 AS s435 WHERE s435.b3 IN (SELECT c2 FROM t2))) FROM (SELECT a2,b2,c2 FROM t2 WHERE a2 = 3) AS x0, t2 AS x1 WHERE (x1.b2 NOT LIKE 'ab' AND x1.b2 IS NOT NULL) ORDER BY 2,4 DESC,1 DESC,3;
+SELECT DISTINCT length(substr(x1.b1,0,1)),coalesce(CAST((SELECT min(s782.c2) FROM t2 AS s782 WHERE NOT EXISTS (SELECT 1 FROM t2 AS e998 WHERE e998.a2 = s782.a2)) AS INTEGER),max(hex(x0.a3),min(x1.a1,0.5))) FROM t3 AS x0 JOIN t1 AS x1 ON x0.a3 = x1.a1;
+SELECT x1.a3,total((5 & x1.b3)),min(DISTINCT x1.a3) FROM t2 AS x0 CROSS JOIN t3 AS x1 JOIN t1 AS x2 ON x1.b3 IS NOT x1.a3 WHERE x2.b1 NOT BETWEEN NULL AND 8 GROUP BY x1.a3 HAVING max(x0.a2)>1;
+SELECT CASE WHEN x0.b3 NOT IN (SELECT a3 FROM t3) THEN '2' ELSE nullif(3,x1.b3) END,x1.a3,+(x0.a3) FROM t3 AS x0 JOIN t3 AS x1 ON x0.a3 = x1.a3 AND x1.b3 BETWEEN -1.4 AND 8 WHERE x1.a3 NOT IN (SELECT a3 FROM t3) ORDER BY x0.a3,x1.b3;
+SELECT x1.a2,max(x1.a2),count(DISTINCT min(x0.g,'x y')) FROM (SELECT b3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x0 CROSS JOIN t2 AS x1 LEFT JOIN t1 AS x2 ON x0.g = x2.b1 WHERE x1.b2 <> 'x y' GROUP BY x1.a2 ORDER BY 1,2,3;
+SELECT x1.c2,min(x2.a3),min(x0.c2),max(max('0.5',x1.a2)) FROM t2 AS x0 RIGHT JOIN t2 AS x1 ON x0.b2 = x1.a2 LEFT JOIN (SELECT a3,b3 FROM t3) AS x2 ON x0.a2 = x2.b3 AND x2.a3 > -1.1 GROUP BY x1.c2;
+SELECT (SELECT max(s801.a2) FROM t2 AS s801 WHERE x0.b1 <> 4),max((SELECT count(*) FROM t3 AS s692),CAST(CAST(x2.a1 AS INTEGER) AS NUMERIC)) FROM t1 AS x0, t1 AS x1 LEFT JOIN (SELECT a1,b1 FROM t1 WHERE a1 BETWEEN 2.8 AND NULL) AS x2 ON x1.a1 IS NOT -1.7 WHERE x2.b1 NOT IN (SELECT a3 FROM t3 WHERE a3 > a3) ORDER BY x0.a1,x0.b1;
+SELECT quote(substr(max(NULL,x0.g),1,3)),substr((SELECT sum(s752.a1) FROM t1 AS s752 WHERE s752.a1 >= 1.6),-1,2) FROM (SELECT c2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 WHERE x0.g IS NOT NULL ORDER BY 1,2 DESC LIMIT 5 OFFSET 0;
+SELECT min(x1.a1,0),lower((SELECT total(s585.b1) FROM t1 AS s585 WHERE x0.a1 NOT IN (SELECT a2 FROM t2 WHERE (a2 = 3 OR a2 IN (NULL,5))))),x1.a1,(SELECT sum(s100.a3) FROM t3 AS s100 WHERE s100.b3 IS NOT NULL) FROM t1 AS x0 CROSS JOIN (SELECT a1,b1 FROM t1 WHERE b1 > 9) AS x1;
+SELECT total(x0.g) FROM (SELECT b3 AS g FROM t3 UNION SELECT b3 FROM t3) AS x0 WHERE x0.g < x0.g;
+SELECT CASE WHEN x0.b1 > 3.2 THEN max(length(x1.c2),nullif('0.5',x1.c2)) ELSE x0.a1 END FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.a1 = x1.b2 AND x1.a2 IS NULL WHERE x0.b1 = x1.c2 ORDER BY 1 DESC;
+SELECT DISTINCT x0.b3,x0.a3,((x0.a3 = x0.a3) / coalesce(x0.a3,CAST(x0.b3 AS INTEGER))) FROM t3 AS x0 WHERE x0.a3 IS NOT NULL;
+SELECT typeof(((x0.a2 <= x1.b1 AND x0.a2 NOT IN (SELECT a1 FROM t1)))) FROM t2 AS x0 CROSS JOIN t1 AS x1;
+SELECT x0.a2,x0.b2,x0.c2, count(x0.b2) OVER (PARTITION BY x0.c2 ORDER BY x0.a2,x0.b2,x0.c2) FROM t2 AS x0 WHERE x0.c2 IS NOT 0;
+SELECT x0.b3,x0.a3 FROM t3 AS x0 WHERE x0.a3 < x0.b3 INTERSECT SELECT x0.g,x0.n FROM (SELECT b3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x0 JOIN t3 AS x1 ON x0.n = x1.b3 ORDER BY 1,2;
+SELECT x0.b1,total(x1.b1),avg((x0.a1 < 4.9)),sum(length(x0.a1)) FROM (SELECT a1,b1 FROM t1 WHERE b1 IS NOT NULL) AS x0 JOIN t1 AS x1 ON x0.b1 = x1.a1 AND x1.b1 <= 0.6 WHERE x1.b1 <= 1.9 GROUP BY x0.b1 ORDER BY 1,2,3,4;
+SELECT max(x1.b2) FROM t3 AS x0 JOIN t2 AS x1 ON x1.c2 IN (0);
+SELECT x0.g,avg(substr(3.1,0,0)) FROM (SELECT b1 AS g FROM t1 UNION SELECT b1 FROM t1) AS x0 WHERE CASE WHEN (x0.g IN (5) OR EXISTS (SELECT 1 FROM t2 AS e279 WHERE e279.a2 = x0.g)) THEN (x0.g % x0.g) ELSE x0.g END <= 0 GROUP BY x0.g ORDER BY 1,2;
+SELECT x2.c2,min(x0.g) FROM (SELECT b3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x0 LEFT JOIN t3 AS x1 ON x0.n = x1.a3 AND x1.a3 IS NOT NULL JOIN t2 AS x2 ON x1.a3 = x2.b2 WHERE x1.a3 IS NOT 4 GROUP BY x2.c2 HAVING count(*)>1;
+SELECT total(min(4,x1.a3)),total(0),avg(DISTINCT substr(x1.b3,2,3)) FROM (SELECT a2,b2,c2 FROM t2 WHERE a2 IN (5)) AS x0 FULL JOIN t3 AS x1 ON x0.c2 = x1.a3 WHERE x0.c2 >= 3;
+SELECT 3,x1.b3,(EXISTS (SELECT 1 FROM t2 AS e553 WHERE e553.b2 = x2.a1)),CAST((CASE WHEN NOT (x0.c2 IN (SELECT b3 FROM t3 WHERE b3 <> '1')) THEN x2.b1 ELSE 1 END | (SELECT min(s186.b3) FROM t3 AS s186 WHERE s186.a3 = s186.a3)) AS REAL) FROM t2 AS x0 RIGHT JOIN t3 AS x1 ON x1.b3 IS 4, t1 AS x2 WHERE x2.a1 IS NOT 3 ORDER BY 2 DESC,3 DESC,4 DESC,1 DESC;
+SELECT x0.a2,x0.a2 FROM t2 AS x0 WHERE x0.a2 <= x0.c2 EXCEPT SELECT x0.b1,x1.g FROM t1 AS x0 CROSS JOIN (SELECT b1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x1;
+UPDATE OR IGNORE t2 SET b2 = 1 WHERE c2 > -2;
+SELECT * FROM t2;
+UPDATE OR IGNORE t2 SET b2 = substr((a2 % a2),-1,0) WHERE b2 IS '';
+SELECT * FROM t2;
+DELETE FROM t2 WHERE b2 = 3;
+SELECT * FROM t2;
+UPDATE OR IGNORE t3 SET b3 = 2 WHERE b3 > 2;
+SELECT * FROM t3;
+UPDATE OR IGNORE t3 SET b3 = nullif(a3,b3) WHERE (((a3 < b3 AND b3 > 3) AND b3 IS 4) OR b3 <> a3);
+SELECT * FROM t3;
+UPDATE OR IGNORE t1 SET b1 = 3 WHERE b1 <> a1;
+SELECT * FROM t1;
+PRAGMA integrity_check;
+----
+1.5
+1||3|
+1|0|3|0
+1|1|3|1
+1|2|3|2
+1|2.6|3|2.6
+1|3|3|3
+1|3.7|3|3.7
+1|4.9|3|4.9
+1|7|3|7
+1|x y|3|-2
+|0.0|
+1.5|30.0|1.5
+||3
+0|0|3
+1|1|3
+2.6|2.6|3
+3|3|3
+3.7|3.7|3
+4.9|4.9|3
+7|7|3
+x y|x y|3
+-0.3|||0.5
+1|||0.5
+1.7|||0.5
+2.3|||0.5
+4.6|||0.5
+1|||0.5
+A|||0.5
+a|||
+b||2.3|x y
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+x y|
+NULL|0
+NULL|0
+NULL|0
+NULL|0
+NULL|0
+0|0.0|3.0|1.5
+0|0.0|9.0|1.5
+0|0.0|3.0|1.5
+0|0.0|3.0|1.5
+0|0.0|9.0|1.5
+0|0.0|3.0|1.5
+0|17.9|3.0|1.5
+0|17.9|9.0|1.5
+0|17.9|3.0|1.5
+0|17.9|3.0|1.5
+0|17.9|9.0|1.5
+0|17.9|3.0|1.5
+0|0.0|3.0|1.5
+0|0.0|9.0|1.5
+0|0.0|3.0|1.5
+0|17.9|3.0|1.5
+0|17.9|9.0|1.5
+0|17.9|3.0|1.5
+0|17.9|3.0|1.5
+0|17.9|9.0|1.5
+0|17.9|3.0|1.5
+0|0.0|3.0|1.5
+0|0.0|9.0|1.5
+0|0.0|3.0|1.5
+0|17.9|3.0|1.5
+0|17.9|9.0|1.5
+0|17.9|3.0|1.5
+0|0.0|3.0|1.5
+0|0.0|9.0|1.5
+0|0.0|3.0|1.5
+0|17.9|3.0|1.5
+0|17.9|9.0|1.5
+0|17.9|3.0|1.5
+0|17.9|3.0|1.5
+0|17.9|9.0|1.5
+0|17.9|3.0|1.5
+0.0
+3.6|1.5|0.666666666666667
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+integer
+4.9|2|-0.3|1
+0|4|1|1
+2.6|5|1.7|1
+2|x y|2.3|1
+3|b|4.6|1
+1|4.8|1|1
+7|8|1|2
+3.7|-0.6|A|1
+|-2|a|1
+x y|6|b|1
+-1|0.4|0.0|3
+
+0.0|0.0|
+3|x y|1|3.0
+3|x y|1|3.0
+3|x y|1|3.0
+3|x y|0|3.0
+3|x y|0|3.0
+3|x y|0|3.0
+3|x y|0|3.0
+3|x y|0|3.0
+3|x y|0|3.0
+3|x y|0|3.0
+3|3.6|1|3.0
+3|3.6|1|3.0
+3|3.6|1|3.0
+3|3.6|0|3.0
+3|3.6|0|3.0
+3|3.6|0|3.0
+3|3.6|0|3.0
+3|3.6|0|3.0
+3|3.6|0|3.0
+3|3.6|0|3.0
+3|2|1|3.0
+3|2|1|3.0
+3|2|1|3.0
+3|2|0|3.0
+3|2|0|3.0
+3|2|0|3.0
+3|2|0|3.0
+3|2|0|3.0
+3|2|0|3.0
+3|2|0|3.0
+0|0
+1|1
+2|2
+3|3
+3.7|3.7
+7|7
+0|1|1
+2.6|1|1.7
+7|1|1
+2|1|2.3
+3.7|1|A
+4.9|1|-0.3
+|1|a
+x y|1|b
+1|1|1
+3|1|4.6
+0|1|1
+2.6|1|1.7
+7|1|1
+2|1|2.3
+3.7|1|A
+4.9|1|-0.3
+|1|a
+x y|1|b
+1|1|1
+3|1|4.6
+0|1|1
+2.6|1|1.7
+7|1|1
+2|1|2.3
+3.7|1|A
+4.9|1|-0.3
+|1|a
+x y|1|b
+1|1|1
+3|1|4.6
+|2
+|2
+1.5|2
+|2
+|2
+1.5|1.5
+|4
+|4
+2.0|3
+0.0|
+|2
+x y|3
+9.0|3
+3.0|3
+0.4|
+3.0|3
+-1.0|3
+-2.0|3
+ok
+====
+random 9
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 INTEGER, c1 NUMERIC);
+INSERT INTO t1 VALUES(1,3,1);
+INSERT INTO t1 VALUES(3,NULL,-2);
+INSERT INTO t1 VALUES(5,4,0);
+INSERT INTO t1 VALUES(7,NULL,0);
+INSERT INTO t1 VALUES(9,1,NULL);
+INSERT INTO t1 VALUES(11,4.1,4);
+INSERT INTO t1 VALUES(13,'',7);
+INSERT INTO t1 VALUES(15,6,'0.5');
+INSERT INTO t1 VALUES(17,4.6,NULL);
+INSERT INTO t1 VALUES(19,0,2);
+INSERT INTO t1 VALUES(21,'x y',1);
+INSERT INTO t1 VALUES(23,0.7,4);
+INSERT INTO t1 VALUES(25,4.1,1);
+INSERT INTO t1 VALUES(27,5,4.1);
+CREATE TABLE t2(a2 INTEGER, b2 VARCHAR(10), c2 TEXT COLLATE NOCASE, d2 );
+INSERT INTO t2 VALUES(2.4,4,3,2);
+CREATE INDEX t2_i0 ON t2(a2) WHERE a2 IS NOT NULL;
+CREATE TABLE t3(a3 INTEGER PRIMARY KEY, b3 INTEGER);
+INSERT INTO t3 VALUES(1,7);
+INSERT INTO t3 VALUES(3,'ab');
+INSERT INTO t3 VALUES(5,2);
+INSERT INTO t3 VALUES(7,NULL);
+INSERT INTO t3 VALUES(9,-1.4);
+INSERT INTO t3 VALUES(11,4.8);
+INSERT INTO t3 VALUES(13,1);
+INSERT INTO t3 VALUES(15,'ab');
+ANALYZE;
+SELECT DISTINCT min(CAST(typeof(x0.a3) AS TEXT),(NULL - x0.b3)),coalesce(x0.b3,(CAST(x0.a3 AS NUMERIC) * x0.a3)),coalesce(max(x0.a3,CAST(x0.b3 AS NUMERIC)),coalesce(CASE WHEN x0.a3 <= x0.a3 THEN x0.a3 ELSE x0.a3 END,min(x0.a3,x0.a3))),coalesce((2.5 & (SELECT min(s852.c1) FROM t1 AS s852 WHERE x0.a3 IS 1.6)),x0.b3) FROM t3 AS x0;
+SELECT (SELECT sum(s60.a2) FROM t2 AS s60 WHERE s60.d2 BETWEEN 3 AND 3),((x0.c2 IS NOT x1.g OR x1.g >= x0.b2)),'x y' FROM t2 AS x0 FULL JOIN (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x1 ON x0.a2 = x1.g JOIN t3 AS x2 ON x0.a2 = x2.a3 AND x2.a3 IN (2,0) WHERE x0.c2 IS NOT 4 ORDER BY x0.c2,x2.a3;
+SELECT avg(DISTINCT nullif(x1.b3,x0.d2)),avg(3.3),max((x1.a3 IN (4,'b',NULL,2))) FROM (SELECT a2,b2,c2,d2 FROM t2) AS x0 JOIN t3 AS x1 ON x0.d2 IN (NULL) WHERE x0.a2 >= 1;
+SELECT DISTINCT substr(x0.c2,2,3) FROM t2 AS x0 WHERE x0.a2 = 2.8 ORDER BY 1 DESC LIMIT 4 OFFSET 3;
+SELECT DISTINCT x0.a1,2,max(x0.c1,nullif(CASE WHEN x1.a3 IN (3) THEN x0.c1 ELSE x0.c1 END,x1.a3)),'' FROM t1 AS x0 LEFT JOIN t3 AS x1 ON x0.b1 = x1.a3 WHERE (x0.a1 <= 'A' OR x0.a1 IN ('',8,1)) ORDER BY 2 DESC,1,3 DESC,4 DESC;
+SELECT x0.a3,x0.b3, sum(x0.b3) OVER (PARTITION BY x0.a3 ORDER BY x0.a3,x0.b3) FROM t3 AS x0;
+SELECT x0.a2,x0.b2,x0.c2,x0.d2,x1.a2,x1.b2,x1.c2,x1.d2, max(x0.d2) OVER (PARTITION BY x1.b2 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2,x1.a2,x1.b2,x1.c2,x1.d2) FROM t2 AS x0, t2 AS x1 WHERE x0.a2 IS 'b';
+SELECT x1.a3 FROM (SELECT a1,b1,c1 FROM t1 WHERE b1 = c1) AS x0 LEFT JOIN t3 AS x1 ON x0.a1 IS 3 WHERE (SELECT total(s332.b3) FROM t3 AS s332 WHERE x0.a1 > -2) < CAST(max(x0.a1,5) AS NUMERIC) UNION SELECT x0.c1 FROM t1 AS x0;
+SELECT x1.d2 FROM t2 AS x0, t2 AS x1, t1 AS x2 INTERSECT SELECT x0.b1 FROM t1 AS x0;
+SELECT ((x0.n = x0.n) + (x0.g <= x1.a3)),CAST(substr(CAST(x0.g AS REAL),3,2) AS TEXT),x0.n,nullif(CAST(CASE WHEN x0.n <> 0 THEN x0.g ELSE x0.g END AS INTEGER),-(CASE WHEN x0.g < 'x y' THEN x1.b3 ELSE x1.a3 END)) FROM (SELECT c1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 JOIN t3 AS x1 ON x0.g IN (2,4,3.2) WHERE x0.g = 2;
+SELECT x1.b1,x0.b2 FROM t2 AS x0 LEFT JOIN t1 AS x1 ON CASE WHEN x0.b2 BETWEEN -1.0 AND 1 THEN 0 ELSE 8 END = coalesce(-2,x1.c1) UNION ALL SELECT x0.d2,x1.a3 FROM t2 AS x0 LEFT JOIN t3 AS x1 ON x0.d2 = x1.a3;
+SELECT max((x2.b1 IS 0)) FROM t3 AS x0 JOIN (SELECT d2 AS g FROM t2 UNION SELECT d2 FROM t2) AS x1 ON x0.b3 = x1.g LEFT JOIN t1 AS x2 ON x0.a3 <= x1.g;
+SELECT x0.a2,x0.b2,x0.c2,x0.d2,x1.a1,x1.b1,x1.c1,x2.a3,x2.b3, sum(x0.a2) OVER (PARTITION BY x1.c1 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2,x1.a1,x1.b1,x1.c1,x2.a3,x2.b3) FROM t2 AS x0 CROSS JOIN t1 AS x1 JOIN t3 AS x2 ON x0.d2 = x2.a3 AND x2.a3 NOT BETWEEN 3 AND NULL WHERE (x0.a2 IS -1 OR (x0.b2 = 2.0 AND x1.c1 NOT IN (SELECT c1 FROM t1 WHERE c1 <= c1)));
+SELECT x0.b3,count(*) FROM t3 AS x0 WHERE x0.a3 IS NOT NULL GROUP BY x0.b3 ORDER BY 1,2;
+SELECT x0.a2,x0.b2,x0.c2,x0.d2,x1.a1,x1.b1,x1.c1, max(x0.d2) OVER (PARTITION BY x0.c2 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2,x1.a1,x1.b1,x1.c1) FROM t2 AS x0 RIGHT JOIN t1 AS x1 ON ((x0.b2 IS NOT 5 AND x0.c2 GLOB '1%') OR (x1.a1 NOT IN (SELECT b2 FROM t2 WHERE NOT (1 = b2)) AND x1.c1 IS NULL)) WHERE x0.b2 = x1.c1;
+SELECT x0.a3,count(*),max(DISTINCT (x0.a3 <> x0.b3)),min(DISTINCT CAST(x0.b3 AS TEXT)) FROM t3 AS x0 WHERE x0.b3 = 3 GROUP BY x0.a3;
+SELECT x1.d2,count(DISTINCT CAST(0 AS NUMERIC)) FROM (SELECT c1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 JOIN t2 AS x1 ON x1.a2 = x1.c2 WHERE x0.g >= x0.g GROUP BY x1.d2 HAVING min(x1.d2) IS NOT NULL ORDER BY 1,2;
+SELECT x0.a3,x0.b3,x1.a1,x1.b1,x1.c1, rank() OVER (PARTITION BY x1.b1 ORDER BY x0.a3,x0.b3,x1.a1,x1.b1,x1.c1) FROM t3 AS x0 LEFT JOIN t1 AS x1 ON x0.b3 = x1.b1 AND x1.b1 <> 9 WHERE x0.b3 < x0.b3;
+SELECT sum(DISTINCT nullif(3.1,x1.b3)),min(DISTINCT CAST(x1.a3 AS TEXT)),min(3.2) FROM t2 AS x0 JOIN t3 AS x1 ON x1.b3 IS NOT x0.b2, t3 AS x2 WHERE NOT (x0.c2 < '0.5');
+SELECT DISTINCT (x0.c2 / 3) FROM (SELECT a2,b2,c2,d2 FROM t2) AS x0 LEFT JOIN t1 AS x1 ON x0.c2 >= x0.c2 ORDER BY 1 LIMIT 4 OFFSET 0;
+SELECT x0.a1,x0.b1,x0.c1,x1.a1,x1.b1,x1.c1,x2.a2,x2.b2,x2.c2,x2.d2, max(x2.b2) OVER (PARTITION BY x2.a2 ORDER BY x0.a1,x0.b1,x0.c1,x1.a1,x1.b1,x1.c1,x2.a2,x2.b2,x2.c2,x2.d2) FROM t1 AS x0 CROSS JOIN t1 AS x1 JOIN (SELECT a2,b2,c2,d2 FROM t2 WHERE b2 <> 4) AS x2 ON x0.b1 = x2.c2 WHERE (x0.c1 <> 1.5 OR ((x2.c2 LIKE 'ab' OR x1.c1 <> x0.a1) OR x2.c2 IS NOT NULL));
+SELECT x0.b3,x0.b3,avg(nullif(x0.a3,3.7)),min(DISTINCT (x0.b3 >= x0.b3)),sum('1') FROM (SELECT a3,b3 FROM t3) AS x0 WHERE x0.a3 BETWEEN 1.0 AND 7 GROUP BY x0.b3,x0.b3 HAVING count(*)>1 ORDER BY 1,2,3,4,5;
+SELECT CAST(nullif(upper(x0.b1),x0.b1) AS NUMERIC) FROM t1 AS x0 ORDER BY 1;
+SELECT min(DISTINCT CAST(x1.b3 AS TEXT)),avg(substr(3,1,3)),max(-(x0.b1)) FROM (SELECT a1,b1,c1 FROM t1) AS x0 JOIN t3 AS x1 ON x0.b1 = x1.b3 WHERE x0.a1 = 2.9;
+SELECT x0.b2,x2.b2,count(*),max(min(x0.c2,x0.d2)),max(DISTINCT (x2.d2 >= -3)) FROM t2 AS x0 JOIN t2 AS x1 ON x1.d2 <= 2 JOIN t2 AS x2 ON NOT EXISTS (SELECT 1 FROM t2 AS e78 WHERE e78.d2 = x2.c2) GROUP BY x0.b2,x2.b2 HAVING count(*)>1;
+DELETE FROM t2 WHERE c2 IS b2;
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET c1 = c1 WHERE b1 IN (3,0.3,0,1.0);
+SELECT * FROM t1;
+UPDATE OR IGNORE t3 SET b3 = a3 WHERE (a3 IS 0) = b3;
+SELECT * FROM t3;
+UPDATE OR IGNORE t3 SET b3 = a3 WHERE b3 NOT IN (SELECT d2 FROM t2);
+SELECT * FROM t3;
+DELETE FROM t2 WHERE a2 > '';
+SELECT * FROM t2;
+DELETE FROM t1 WHERE c1 IS a1;
+SELECT * FROM t1;
+PRAGMA integrity_check;
+----
+|7|7|7
+|ab|3|ab
+|2|5|2
+|49|7|
+|-1.4|9|-1.4
+|4.8|11|4.8
+|1|13|1
+|ab|15|ab
+||
+1|2|1|
+3|2|-2|
+5|2|0|
+7|2|0|
+9|2||
+11|2|4|
+13|2|7|
+15|2|0.5|
+17|2||
+19|2|2|
+21|2|1|
+23|2|4|
+25|2|1|
+27|2|4.1|
+1|7|7
+3|ab|0.0
+5|2|2
+7||
+9|-1.4|-1.4
+11|4.8|4.8
+13|1|1
+15|ab|0.0
+
+-2
+0
+0.5
+1
+2
+4
+4.1
+7
+1|0|1|2
+2|0|1|2
+2|0|1|2
+2|0|1|2
+2|0|1|2
+2|0|1|2
+2|0|1|2
+2|0|1|2
+|4
+2|
+0
+|1
+-1.4|1
+1|1
+2|1
+4.8|1
+7|1
+ab|2
+3.1|1|3.2
+1
+
+
+
+0
+0
+0.7
+1
+3
+4
+4.1
+4.1
+4.6
+5
+6
+||
+2.4|4|3|2
+1|3|1
+3||-2
+5|4|0
+7||0
+9|1|
+11|4.1|4
+13||7
+15|6|0.5
+17|4.6|
+19|0|2
+21|x y|1
+23|0.7|4
+25|4.1|1
+27|5|4.1
+1|7
+3|ab
+5|2
+7|
+9|-1.4
+11|4.8
+13|1
+15|ab
+1|1
+3|3
+5|2
+7|
+9|9
+11|11
+13|13
+15|15
+2.4|4|3|2
+3||-2
+5|4|0
+7||0
+9|1|
+11|4.1|4
+13||7
+15|6|0.5
+17|4.6|
+19|0|2
+21|x y|1
+23|0.7|4
+25|4.1|1
+27|5|4.1
+ok
+====
+random 10
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 BLOB, c1 INT);
+INSERT INTO t1 VALUES(1,'2',NULL);
+INSERT INTO t1 VALUES(3,2.3,-0.6);
+CREATE INDEX t1_i0 ON t1(b1);
+CREATE INDEX t1_i1 ON t1(c1 DESC,a1 DESC);
+CREATE TABLE t2(a2 TEXT, b2 , c2 VARCHAR(10), d2 NUMERIC);
+INSERT INTO t2 VALUES(NULL,NULL,5,5);
+INSERT INTO t2 VALUES(NULL,'0.5',0,3.2);
+INSERT INTO t2 VALUES(3,'A',NULL,4.1);
+INSERT INTO t2 VALUES(-1.4,1.2,NULL,1);
+INSERT INTO t2 VALUES(2.8,'x y',4.2,0);
+INSERT INTO t2 VALUES('2',0,3,8);
+INSERT INTO t2 VALUES(NULL,3,2,1.3);
+INSERT INTO t2 VALUES('',NULL,'b',4.4);
+INSERT INTO t2 VALUES('b',0,4,2);
+INSERT INTO t2 VALUES(4.7,0.7,5,'a');
+INSERT INTO t2 VALUES(3.4,-1.8,'b',NULL);
+INSERT INTO t2 VALUES('A',NULL,1,4.8);
+INSERT INTO t2 VALUES(3,1,1,NULL);
+INSERT INTO t2 VALUES(-0.8,NULL,3,'');
+CREATE INDEX t2_i0 ON t2(b2 DESC,c2,d2,d2+1) WHERE b2 IS NOT NULL;
+CREATE INDEX t2_i1 ON t2(d2 DESC,a2,b2);
+CREATE INDEX t2_i2 ON t2(a2) WHERE a2 > 1;
+CREATE TABLE t3(a3 INTEGER PRIMARY KEY, b3 BLOB);
+INSERT INTO t3 VALUES(1,2.1);
+INSERT INTO t3 VALUES(3,7);
+CREATE INDEX t3_i0 ON t3(b3 DESC);
+CREATE INDEX t3_i1 ON t3(b3,a3);
+CREATE INDEX t3_i2 ON t3(a3);
+ANALYZE;
+SELECT x0.a1,x0.c1,total(x0.c1) FROM t1 AS x0 WHERE x0.b1 IN (2) GROUP BY x0.a1,x0.c1 ORDER BY 1,2,3;
+SELECT x2.a1,(SELECT max(s698.a1) FROM t1 AS s698),substr(x2.b1,3,3),coalesce((SELECT sum(s768.a3) FROM t3 AS s768 WHERE s768.b3 IN (7)),x2.a1) FROM t3 AS x0 JOIN t2 AS x1 ON (x1.d2 > -0.9 AND x1.b2 >= 2.6) JOIN t1 AS x2 ON x0.b3 IN (0) ORDER BY x1.c2,x2.c1;
+SELECT (SELECT total(s564.b3) FROM t3 AS s564 WHERE (EXISTS (SELECT 1 FROM t2 AS e968 WHERE e968.d2 = x0.b2) OR EXISTS (SELECT 1 FROM t2 AS e919 WHERE e919.d2 = x0.b2))) FROM t2 AS x0, t1 AS x1 WHERE x0.b2 < NULL;
+SELECT max((x0.n + x0.g)),count(DISTINCT nullif(x0.n,NULL)),avg(DISTINCT nullif(x0.g,x0.n)) FROM (SELECT d2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 WHERE ((x0.g <> x0.n AND x0.g <= 3.5) OR (EXISTS (SELECT 1 FROM t1 AS e60 WHERE e60.b1 = x0.n) OR x0.g = 4)) ORDER BY 1,2,3;
+SELECT CASE WHEN x0.d2 NOT LIKE '?' THEN ((SELECT total(s816.b3) FROM t3 AS s816 WHERE x0.b2 = s816.b3) || x0.c2) ELSE nullif(x2.b3,x0.b2) END,x0.b2,x1.b1 FROM t2 AS x0 FULL JOIN t1 AS x1 ON x0.a2 = x1.b1 AND NOT EXISTS (SELECT 1 FROM t1 AS e563 WHERE e563.b1 = x1.a1), t3 AS x2 WHERE x0.c2 NOT BETWEEN 3 AND 5;
+SELECT coalesce((SELECT min(s244.b3) FROM t3 AS s244 WHERE x0.a3 = x0.b3),(nullif(0.6,'2') - x1.c1)) FROM t3 AS x0 LEFT JOIN t1 AS x1 ON CASE WHEN x1.b1 IN (2,NULL) THEN NULL ELSE x1.c1 END <> upper(x0.a3) LEFT JOIN t2 AS x2 ON x1.c1 = x2.b2 WHERE x2.c2 <> 1 ORDER BY 1;
+SELECT x0.g,x0.g,total(DISTINCT x0.g),count(*) FROM (SELECT b3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x0 JOIN (SELECT b3 AS g FROM t3 UNION SELECT b3 FROM t3) AS x1 ON x0.g = x1.g WHERE x0.g NOT BETWEEN 3 AND -0.7 GROUP BY x0.g,x0.g ORDER BY 1,2,3,4;
+SELECT max(3.9),total(DISTINCT +(x1.g)),total((SELECT min(s386.c1) FROM t1 AS s386)) FROM t2 AS x0 JOIN (SELECT b3 AS g FROM t3 UNION SELECT b3 FROM t3) AS x1 ON x0.b2 = x1.g WHERE EXISTS (SELECT 1 FROM t3 AS e971 WHERE e971.a3 = x0.a2);
+SELECT x0.a1,min(x0.b1) FROM t1 AS x0 GROUP BY x0.a1 HAVING max(x0.a1)>1;
+SELECT (x0.d2 < x2.c1),x1.d2,count(coalesce(x0.b2,4.7)),count(coalesce(x2.c1,'a')) FROM (SELECT a2,b2,c2,d2 FROM t2) AS x0 JOIN (SELECT a2,b2,c2,d2 FROM t2 WHERE EXISTS (SELECT 1 FROM t1 AS e280 WHERE e280.b1 = a2)) AS x1 ON x1.d2 IN ('A',NULL,-1.0) CROSS JOIN t1 AS x2 GROUP BY (x0.d2 < x2.c1),x1.d2 HAVING max(x0.a2)>1;
+SELECT x0.a3,x0.b3,total(x0.a3) FROM t3 AS x0 LEFT JOIN t3 AS x1 ON (x0.a3 > 5 AND x0.a3 = 8) WHERE ((SELECT sum(s780.a1) FROM t1 AS s780 WHERE x0.a3 IS x0.a3) || CAST(x0.b3 AS REAL)) <> (nullif(3,x0.a3) * max(0,x0.a3)) GROUP BY x0.a3,x0.b3 HAVING min(x1.b3) IS NOT NULL;
+SELECT x0.b2,x0.d2 FROM t2 AS x0 WHERE x0.b2 IN ('1') EXCEPT SELECT x0.b3,x0.b3 FROM t3 AS x0;
+SELECT 3.4,x1.a3,substr(x1.a3,-1,2) FROM t3 AS x0, t3 AS x1 WHERE EXISTS (SELECT 1 FROM t2 AS e145 WHERE e145.a2 = x1.b3) ORDER BY 1,3,2 DESC LIMIT 0;
+SELECT x0.a3,x0.b3, sum(x0.b3) OVER (PARTITION BY x0.a3 ORDER BY x0.a3,x0.b3) FROM t3 AS x0;
+SELECT substr(length(x0.c2),0,2),(SELECT min(s685.c1) FROM t1 AS s685 WHERE (s685.b1 IS 'b' AND s685.b1 = 3)),x0.a2,CAST(max(CAST(x0.b2 AS REAL),NULL) AS REAL) FROM t2 AS x0 CROSS JOIN t3 AS x1 WHERE x1.a3 < 5 ORDER BY 4,2,1,3 DESC LIMIT 4;
+SELECT total((-1.7 || NULL)),count(DISTINCT coalesce(x0.a2,x0.c2)) FROM (SELECT a2,b2,c2,d2 FROM t2) AS x0 WHERE x0.d2 < 3;
+SELECT x2.b2,(SELECT min(s606.d2) FROM t2 AS s606 WHERE x0.g <> 2),count(*) FROM (SELECT d2 AS g FROM t2 UNION SELECT d2 FROM t2) AS x0 LEFT JOIN t1 AS x1 ON x0.g = x1.a1 LEFT JOIN t2 AS x2 ON x1.c1 IN (7,5,9,NULL) WHERE x2.c2 LIKE '%b' GROUP BY x2.b2,(SELECT min(s606.d2) FROM t2 AS s606 WHERE x0.g <> 2) ORDER BY 1,2,3;
+SELECT nullif((x1.a1 / nullif(x2.c2,1)),4),nullif(CAST(x1.a1 AS REAL),(x2.a2 >= x2.b2)),x2.d2,min(((x2.d2 + x2.b2) + x0.b3),x2.d2) FROM (SELECT a3,b3 FROM t3 WHERE a3 = a3) AS x0 CROSS JOIN t1 AS x1 JOIN t2 AS x2 ON (x0.a3 GLOB '?' AND x0.b3 < 3) WHERE x2.b2 IS NOT NULL;
+SELECT CAST(x0.b3 AS TEXT) FROM t3 AS x0 WHERE EXISTS (SELECT 1 FROM t3 AS e175 WHERE e175.a3 = x0.b3);
+SELECT x1.a1,x2.b2,count(x2.d2),total(substr(x1.c1,0,0)),count((SELECT sum(s195.a2) FROM t2 AS s195 WHERE NOT (s195.b2 <> 0))) FROM t3 AS x0 JOIN (SELECT a1,b1,c1 FROM t1) AS x1 ON x0.a3 = x1.c1 AND x1.b1 IN (NULL,4,'') LEFT JOIN t2 AS x2 ON x1.b1 <= x2.c2 WHERE x2.c2 >= 1 GROUP BY x1.a1,x2.b2 HAVING max(x0.a3)>1;
+SELECT CAST(x0.b1 AS INTEGER),(SELECT max(s924.a2) FROM t2 AS s924 WHERE s924.a2 GLOB '?'),x0.c1,(CASE WHEN NOT EXISTS (SELECT 1 FROM t3 AS e677 WHERE e677.b3 = x0.a1) THEN nullif(x0.b1,x0.a1) ELSE max(x0.b1,x0.b1) END & (SELECT min(s724.b3) FROM t3 AS s724 WHERE EXISTS (SELECT 1 FROM t2 AS e995 WHERE e995.b2 = x0.a1))) FROM t1 AS x0 ORDER BY 3,4 DESC,2 DESC,1 DESC;
+SELECT x0.b3,coalesce(x1.b2,nullif((x0.a3 <> x0.b3),min(NULL,2))),-((SELECT total(s936.c1) FROM t1 AS s936 WHERE x0.b3 BETWEEN NULL AND '')),(SELECT total(s349.b3) FROM t3 AS s349) FROM t3 AS x0 CROSS JOIN t2 AS x1 ORDER BY x1.b2,x1.c2;
+SELECT DISTINCT (SELECT count(*) FROM t1 AS s74 WHERE s74.b1 >= 5),CAST((SELECT count(*) FROM t2 AS s913 WHERE s913.a2 IS NULL) AS NUMERIC),CASE WHEN x0.c1 GLOB '?' THEN x0.c1 ELSE 1 END FROM t1 AS x0 WHERE (nullif(-1,x0.c1) IS max(x0.a1,1) OR x0.b1 IS 'a');
+SELECT x0.b2 FROM t2 AS x0 WHERE EXISTS (SELECT 1 FROM t3 AS e428 WHERE e428.a3 = x0.d2) UNION SELECT x0.d2 FROM (SELECT a2,b2,c2,d2 FROM t2 WHERE b2 = d2) AS x0 ORDER BY 1;
+SELECT x0.a2,x0.b2,x0.c2,x0.d2,x1.a1,x1.b1,x1.c1,x2.a2,x2.b2,x2.c2,x2.d2, sum(x1.b1) OVER (PARTITION BY x2.b2 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2,x1.a1,x1.b1,x1.c1,x2.a2,x2.b2,x2.c2,x2.d2) FROM t2 AS x0 JOIN t1 AS x1 ON x0.c2 = x1.a1 AND x1.c1 <= 'ab' LEFT JOIN (SELECT a2,b2,c2,d2 FROM t2) AS x2 ON x1.a1 = 3;
+UPDATE OR IGNORE t1 SET c1 = (SELECT total(s933.b3) FROM t3 AS s933) WHERE c1 IS 4;
+SELECT * FROM t1;
+DELETE FROM t1 WHERE a1 IN (NULL,3,'a',NULL);
+SELECT * FROM t1;
+DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 AS e170 WHERE e170.b2 = c1);
+SELECT * FROM t1;
+UPDATE OR IGNORE t1 SET b1 = CAST(b1 AS TEXT) WHERE 0.8 <= +(-(a1));
+SELECT * FROM t1;
+DELETE FROM t3 WHERE EXISTS (SELECT 1 FROM t1 AS e171 WHERE e171.a1 = b3);
+SELECT * FROM t3;
+DELETE FROM t2 WHERE NOT (((c2 IN (5,4) AND b2 IN (3.2,NULL,0)) OR EXISTS (SELECT 1 FROM t3 AS e351 WHERE e351.b3 = b2)));
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+4.2|1|1.625
+0.00|0.5|
+0.00|0.5|
+0.02|3|
+0.02|3|
+0.0b||
+0.0b||
+2.1|-1.8|
+7|-1.8|
+0.01||
+0.01||
+2.1|1|
+7|1|
+2.1|2.1|2.1|1
+7|7|7.0|1
+|0.0|0.0
+3|2.3
+1|2.1|2.1
+3|7|7
+||3|
+||3|
+||-1.4|
+||-1.4|
+0.0|4
+|3.0|3.2|3.2
+|3.0|4.1|4.1
+|3.0|1|1
+0.714285714285714|3.0|0|0
+1|3.0|8|8
+1|3.0|1.3|1.3
+0|3.0|2|2
+0|3.0|a|2.8
+|3.0||
+3|3.0||
+|1.0|3.2|3.2
+|1.0|4.1|4.1
+||1|1
+0.238095238095238|1.0|0|0
+0||8|8
+0|1.0|1.3|1.3
+0||2|2
+0||a|2.8
+|||
+1|||
+2|b||2
+2|b|-0.6|2
+2.1|1|0.0|9.1
+7|1|0.0|9.1
+2.1|1|0.0|9.1
+7|1|0.0|9.1
+2.1|1|0.0|9.1
+7|1|0.0|9.1
+2.1|1|0.0|9.1
+7|1|0.0|9.1
+2.1|-1.8|0.0|9.1
+7|-1.8|0.0|9.1
+2.1|0|0.0|9.1
+7|0|0.0|9.1
+2.1|0|0.0|9.1
+7|0|0.0|9.1
+2.1|0.7|0.0|9.1
+7|0.7|0.0|9.1
+2.1|1|0.0|9.1
+7|1|0.0|9.1
+2.1|1.2|0.0|9.1
+7|1.2|0.0|9.1
+2.1|3|0.0|9.1
+7|3|0.0|9.1
+2.1|0.5|0.0|9.1
+7|0.5|0.0|9.1
+2.1|A|0.0|9.1
+7|A|0.0|9.1
+2.1|x y|0.0|9.1
+7|x y|0.0|9.1
+1.2
+-0.8||3||3|2.3|-0.6|||5|5|2.3
+-0.8||3||3|2.3|-0.6|||b|4.4|4.6
+-0.8||3||3|2.3|-0.6|-0.8||3||6.9
+-0.8||3||3|2.3|-0.6|A||1|4.8|9.2
+2|0|3|8|3|2.3|-0.6|||5|5|11.5
+2|0|3|8|3|2.3|-0.6|||b|4.4|13.8
+2|0|3|8|3|2.3|-0.6|-0.8||3||16.1
+2|0|3|8|3|2.3|-0.6|A||1|4.8|18.4
+-0.8||3||3|2.3|-0.6|3.4|-1.8|b||2.3
+2|0|3|8|3|2.3|-0.6|3.4|-1.8|b||4.6
+-0.8||3||3|2.3|-0.6|2|0|3|8|2.3
+-0.8||3||3|2.3|-0.6|b|0|4|2|4.6
+2|0|3|8|3|2.3|-0.6|2|0|3|8|6.9
+2|0|3|8|3|2.3|-0.6|b|0|4|2|9.2
+-0.8||3||3|2.3|-0.6|4.7|0.7|5|a|2.3
+2|0|3|8|3|2.3|-0.6|4.7|0.7|5|a|4.6
+-0.8||3||3|2.3|-0.6|3|1|1||2.3
+2|0|3|8|3|2.3|-0.6|3|1|1||4.6
+-0.8||3||3|2.3|-0.6|-1.4|1.2||1|2.3
+2|0|3|8|3|2.3|-0.6|-1.4|1.2||1|4.6
+-0.8||3||3|2.3|-0.6||3|2|1.3|2.3
+2|0|3|8|3|2.3|-0.6||3|2|1.3|4.6
+-0.8||3||3|2.3|-0.6||0.5|0|3.2|2.3
+2|0|3|8|3|2.3|-0.6||0.5|0|3.2|4.6
+-0.8||3||3|2.3|-0.6|3|A||4.1|2.3
+2|0|3|8|3|2.3|-0.6|3|A||4.1|4.6
+-0.8||3||3|2.3|-0.6|2.8|x y|4.2|0|2.3
+2|0|3|8|3|2.3|-0.6|2.8|x y|4.2|0|4.6
+1|2|
+3|2.3|-0.6
+1|2|
+1|2|
+1|2|
+1|2.1
+3|7
+||5|5
+3|A||4.1
+-1.4|1.2||1
+b|0|4|2
+4.7|0.7|5|a
+ok
+====
+random 11
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 BLOB, c1 ) WITHOUT ROWID;
+INSERT INTO t1 VALUES(1,5,6);
+INSERT INTO t1 VALUES(3,1.1,0);
+INSERT INTO t1 VALUES(5,'1',NULL);
+INSERT INTO t1 VALUES(7,4,'');
+CREATE TABLE t2(a2 INTEGER PRIMARY KEY, b2 TEXT COLLATE NOCASE, c2 BLOB);
+INSERT INTO t2 VALUES(1,NULL,'a');
+INSERT INTO t2 VALUES(3,NULL,1);
+CREATE TABLE t3(a3 REAL, b3 REAL);
+CREATE INDEX t3_i0 ON t3(b3,a3);
+CREATE INDEX t3_i1 ON t3(b3);
+SELECT x0.a3,x0.b3, sum(x0.a3) OVER (PARTITION BY x0.b3 ORDER BY x0.a3,x0.b3) FROM t3 AS x0;
+SELECT x0.a3,x0.a3,NULL,x0.b3 FROM t3 AS x0 WHERE x0.b3 IS NOT NULL ORDER BY 2 DESC,1 DESC,4,3;
+SELECT x0.a1,x0.b1,x0.c1,x1.a2,x1.b2,x1.c2, rank() OVER (PARTITION BY x1.c2 ORDER BY x0.a1,x0.b1,x0.c1,x1.a2,x1.b2,x1.c2) FROM (SELECT a1,b1,c1 FROM t1) AS x0 LEFT JOIN (SELECT a2,b2,c2 FROM t2 WHERE a2 < 5) AS x1 ON x0.a1 IS NOT NULL WHERE x1.b2 IN ('x y',5);
+SELECT x0.g,x0.n, max(x0.g) OVER (PARTITION BY x0.n ORDER BY x0.g,x0.n) FROM (SELECT c1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 WHERE EXISTS (SELECT 1 FROM t1 AS e729 WHERE e729.b1 = x0.g);
+SELECT x0.c2,x0.c2,min(substr((x0.a2 + x0.a2),3,2),coalesce(x0.a2,nullif(x0.a2,x0.c2))) FROM t2 AS x0 WHERE x0.c2 IS NOT NULL;
+SELECT x0.c1,(max(coalesce(9,x0.b1),x0.a1) || ((SELECT sum(s787.a2) FROM t2 AS s787 WHERE 0 <= x0.b1) | (x0.b1 NOT LIKE '1%'))),x0.c1,x0.c1 FROM t1 AS x0 ORDER BY 4,3 DESC,1 DESC,2;
+SELECT x1.a3,x2.b3,total(DISTINCT x2.a3),count(*) FROM (SELECT a2,b2,c2 FROM t2) AS x0 JOIN t3 AS x1 ON x0.b2 < x1.a3 LEFT JOIN (SELECT a3,b3 FROM t3 WHERE a3 IS NULL) AS x2 ON x0.a2 = x2.b3 WHERE ((x0.b2 <= x0.b2 OR EXISTS (SELECT 1 FROM t3 AS e601 WHERE e601.a3 = x2.a3)) AND x0.c2 IN (4,1)) GROUP BY x1.a3,x2.b3;
+SELECT -0.5 FROM t3 AS x0, t3 AS x1 JOIN (SELECT a2,b2,c2 FROM t2 WHERE ((a2 IN ('ab',NULL) OR a2 <> 0.5) OR c2 = NULL)) AS x2 ON (x0.a3 IS x2.a2 OR x2.a2 <> 0) WHERE x2.c2 <> 4.2 ORDER BY 1 DESC;
+SELECT x0.b2,(x0.c2 BETWEEN NULL AND 4),max(x0.b2),min(DISTINCT x0.c2) FROM t2 AS x0 WHERE x0.c2 IN (1,'b') GROUP BY x0.b2,(x0.c2 BETWEEN NULL AND 4);
+SELECT count(DISTINCT CASE WHEN x0.a1 = x0.a1 THEN x0.a1 ELSE x0.c1 END),max(max(x0.a1,x0.a1)),max(hex(x0.b1)) FROM t1 AS x0 WHERE x0.b1 NOT BETWEEN '2' AND 1;
+SELECT x2.b3,count(DISTINCT x2.b3),min(coalesce(x0.c1,x1.g)),total(DISTINCT lower(0.8)) FROM t1 AS x0 LEFT JOIN (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x1 ON x0.a1 IN (3,2,1) CROSS JOIN t3 AS x2 WHERE x2.a3 IS NOT x1.g GROUP BY x2.b3 HAVING max(x0.a1)>1;
+SELECT nullif((x0.a3 IS NOT NULL),CAST(substr(5,-2,3) AS NUMERIC)),coalesce(substr(CAST(x1.a1 AS REAL),-2,3),x0.b3),CASE WHEN (2 / x1.c1) < +(NULL) THEN nullif(CAST(3 AS NUMERIC),(SELECT max(s807.a2) FROM t2 AS s807)) ELSE nullif(nullif(x1.c1,x1.a1),'A') END FROM t3 AS x0 LEFT JOIN t1 AS x1 ON (x1.b1 >= 'a' OR -2 > x1.a1) ORDER BY x1.c1,x0.b3;
+SELECT DISTINCT x0.b1,x0.c1,-(x0.b1),(x0.c1 > 0) FROM (SELECT a1,b1,c1 FROM t1 WHERE NOT (b1 IS NOT 8)) AS x0 ORDER BY 4 DESC,3,2 DESC,1;
+SELECT coalesce((SELECT max(s724.a3) FROM t3 AS s724),(coalesce(x2.b2,x1.c2) - CAST(-0.3 AS INTEGER))),upper(CAST((x1.c2 < x0.c1) AS TEXT)) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.c1 BETWEEN 0.3 AND 4 LEFT JOIN t2 AS x2 ON x1.b2 = x2.c2 AND x2.b2 <= 5 WHERE x0.b1 > 1.8;
+SELECT (x0.g * ((x0.g >= 0 OR x0.g IS NOT NULL))),min(substr(max(x0.n,'b'),2,3),(x0.n & length(3))),0,CAST(substr(CASE WHEN x0.n < -1.1 THEN x0.g ELSE x0.g END,-2,3) AS NUMERIC) FROM (SELECT b3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x0;
+SELECT count(*),count(x0.c1) FROM t1 AS x0 WHERE x0.b1 IS NOT 9;
+SELECT DISTINCT (SELECT count(*) FROM t1 AS s605 WHERE s605.b1 > x0.a3),(SELECT count(*) FROM t1 AS s544),hex(1) FROM t3 AS x0 ORDER BY 3,1,2 DESC;
+SELECT 4 FROM (SELECT c1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 LEFT JOIN t3 AS x1 ON x0.n = x1.a3 AND x1.b3 <> x1.a3 ORDER BY x1.b3,x1.a3;
+SELECT x0.b3,(CAST(0 AS REAL) <> min(x0.b3,3)) FROM t3 AS x0 CROSS JOIN t2 AS x1 ORDER BY 2 DESC,1 DESC;
+SELECT x0.g, rank() OVER (PARTITION BY x0.g ORDER BY x0.g) FROM (SELECT c2 AS g FROM t2 UNION SELECT c2 FROM t2) AS x0 WHERE x0.g <> -0.7;
+SELECT x0.a2,x0.b2,x0.c2, max(x0.a2) OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2,x0.c2) FROM (SELECT a2,b2,c2 FROM t2 WHERE NOT (a2 LIKE '?')) AS x0;
+SELECT length(coalesce(CAST(2 AS NUMERIC),nullif(x1.a3,x1.a3))),'ab',CASE WHEN (x1.b3 >= x0.a2 AND 'a' <= 0.4) THEN 'x y' ELSE x0.b2 END,(substr((x1.a3 IS NOT 'A'),1,2) | CASE WHEN x0.c2 IN (-0.4,1.8) THEN '' ELSE coalesce(x0.b2,x1.b3) END) FROM t2 AS x0 JOIN t3 AS x1 ON x0.b2 > 4 WHERE x0.a2 >= 0;
+SELECT DISTINCT x1.a3,typeof(max(max(x0.c2,x0.b2),(SELECT min(s902.c2) FROM t2 AS s902 WHERE s902.c2 = 'A'))),x0.c2,(SELECT min(s156.c1) FROM t1 AS s156 WHERE EXISTS (SELECT 1 FROM t2 AS e687 WHERE e687.a2 = s156.b1)) FROM t2 AS x0 LEFT JOIN t3 AS x1 ON (NULL = 4) IS -(x0.c2) ORDER BY 2 DESC,4 DESC,3 DESC,1 LIMIT 4;
+SELECT (x0.a2 - -(x0.a2)),((x0.a2 IS x0.c2) - nullif(substr(3,0,2),CAST(x0.b2 AS REAL))),x0.c2,x0.c2 FROM t2 AS x0 ORDER BY 1,3,4 DESC,2 LIMIT 2 OFFSET 3;
+SELECT nullif(substr(substr(x2.c1,-2,3),1,2),min(CASE WHEN x1.c2 IN (-0.7,3,3.8) THEN x0.c1 ELSE x1.b2 END,CAST(x2.a1 AS TEXT))),coalesce(x2.b1,(x0.b1 IN (SELECT c1 FROM t1))),CASE WHEN x0.a1 <> 1 THEN max((x1.a2 <> x1.a2),substr(1,-1,1)) ELSE CASE WHEN x2.b1 IS NULL THEN x1.c2 ELSE CAST(x0.b1 AS TEXT) END END,CAST(substr(x1.b2,1,2) AS NUMERIC) FROM t1 AS x0 JOIN t2 AS x1 ON x1.b2 < x0.c1, t1 AS x2 WHERE x2.a1 BETWEEN 5 AND 5 ORDER BY 2 DESC,3 DESC,1,4 DESC;
+DELETE FROM t1 WHERE a1 IS NOT 3;
+SELECT * FROM t1;
+DELETE FROM t2 WHERE b2 >= b2;
+SELECT * FROM t2;
+DELETE FROM t3 WHERE a3 <= NULL;
+SELECT * FROM t3;
+UPDATE OR IGNORE t2 SET b2 = min((a2 IN (0.6)),CAST(5 AS NUMERIC)) WHERE ((a2 BETWEEN 3.8 AND 3 AND (a2 BETWEEN 0 AND 5 AND c2 IN (NULL,4,-2))) OR a2 GLOB '1%');
+SELECT * FROM t2;
+UPDATE OR IGNORE t3 SET b3 = b3 WHERE a3 <= b3;
+SELECT * FROM t3;
+UPDATE OR IGNORE t2 SET b2 = CASE WHEN (a2 IN (-0.8,0) OR b2 IN (SELECT c1 FROM t1)) THEN b2 ELSE c2 END WHERE a2 NOT BETWEEN 3 AND 1;
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+a|a|1
+1|1|3
+|94||
+0|94|0|0
+6|95|6|6
+|95||
+|||1
+4|7|35
+|
+|
+|
+4|3
+4
+4
+4
+4
+1|1
+a|1
+1||a|1
+3||1|3
+|null|a|
+|null|1|
+3|1.1|0
+1||a
+3||1
+1||a
+3||1
+1|a|a
+3|1|1
+ok
+====
+random 12
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 NUMERIC);
+INSERT INTO t1 VALUES(1,-1);
+INSERT INTO t1 VALUES(3,4.4);
+INSERT INTO t1 VALUES(5,0.2);
+INSERT INTO t1 VALUES(7,NULL);
+INSERT INTO t1 VALUES(9,2);
+INSERT INTO t1 VALUES(11,2);
+INSERT INTO t1 VALUES(13,7);
+INSERT INTO t1 VALUES(15,4);
+INSERT INTO t1 VALUES(17,3);
+INSERT INTO t1 VALUES(19,4);
+CREATE INDEX t1_i0 ON t1(a1);
+CREATE TABLE t2(a2 INTEGER, b2 INT);
+INSERT INTO t2 VALUES(3,NULL);
+INSERT INTO t2 VALUES(4,'ab');
+INSERT INTO t2 VALUES(2.9,NULL);
+INSERT INTO t2 VALUES(NULL,3.5);
+INSERT INTO t2 VALUES(0,NULL);
+INSERT INTO t2 VALUES('2',5);
+INSERT INTO t2 VALUES(4,'ab');
+INSERT INTO t2 VALUES(0,5);
+INSERT INTO t2 VALUES(-1.8,'A');
+INSERT INTO t2 VALUES(4,NULL);
+CREATE INDEX t2_i0 ON t2(a2);
+CREATE INDEX t2_i1 ON t2(b2);
+CREATE TABLE t3(a3 VARCHAR(10), b3 INTEGER, c3 TEXT, d3 INT);
+INSERT INTO t3 VALUES('a',-1.0,'x y','');
+INSERT INTO t3 VALUES(2.5,'2',3,-1.2);
+INSERT INTO t3 VALUES(5,1,'ab',1.8);
+INSERT INTO t3 VALUES(-2,NULL,NULL,NULL);
+INSERT INTO t3 VALUES(NULL,'1',-3,2.8);
+SELECT max(CASE WHEN x1.a2 NOT IN (SELECT d3 FROM t3) THEN x1.b2 ELSE x1.a2 END),total(max(x1.a2,NULL)) FROM (SELECT d3 AS g FROM t3 UNION SELECT d3 FROM t3) AS x0 LEFT JOIN t2 AS x1 ON x0.g = x1.b2 AND x1.a2 < '1' WHERE EXISTS (SELECT 1 FROM t2 AS e351 WHERE e351.b2 = x0.g);
+SELECT x0.a2,x0.b2,x1.a1,x1.b1,x2.a3,x2.b3,x2.c3,x2.d3, count(x0.b2) OVER (PARTITION BY x1.a1 ORDER BY x0.a2,x0.b2,x1.a1,x1.b1,x2.a3,x2.b3,x2.c3,x2.d3) FROM t2 AS x0 CROSS JOIN t1 AS x1 CROSS JOIN t3 AS x2 WHERE x1.a1 NOT IN (SELECT a3 FROM t3);
+SELECT x0.b2,x0.a2 FROM (SELECT a2,b2 FROM t2) AS x0 WHERE x0.a2 <= x0.a2 INTERSECT SELECT x0.d3,x0.d3 FROM t3 AS x0 LEFT JOIN (SELECT b2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x1 ON x0.d3 = x1.n;
+SELECT DISTINCT (SELECT count(*) FROM t2 AS s425),x1.g,coalesce(x1.n,(CAST(x0.a1 AS INTEGER) - CASE WHEN x0.b1 > x0.b1 THEN '2' ELSE x1.g END)),abs('A') FROM t1 AS x0 RIGHT JOIN (SELECT b1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x1 ON x0.b1 = x1.n WHERE x1.n IS NULL ORDER BY 1 DESC,3 DESC,2 DESC,4;
+SELECT x0.a3,x0.b3,x0.c3,x0.d3,x1.a2,x1.b2,x2.a3,x2.b3,x2.c3,x2.d3, rank() OVER (PARTITION BY x0.d3 ORDER BY x0.a3,x0.b3,x0.c3,x0.d3,x1.a2,x1.b2,x2.a3,x2.b3,x2.c3,x2.d3) FROM t3 AS x0 JOIN t2 AS x1 ON x1.a2 <= 'A' LEFT JOIN t3 AS x2 ON x0.d3 = x2.b3 AND x2.b3 > 3.1 WHERE x2.b3 > NULL;
+SELECT x1.b2 FROM (SELECT a2,b2 FROM t2 WHERE a2 IS a2) AS x0 LEFT JOIN t2 AS x1 ON x0.a2 IS NULL WHERE x1.a2 IS NOT NULL UNION ALL SELECT x0.a2 FROM (SELECT a2,b2 FROM t2 WHERE a2 IS NOT NULL) AS x0 JOIN (SELECT a3,b3,c3,d3 FROM t3) AS x1 ON x0.b2 = x1.b3;
+SELECT x0.a2,x0.b2, dense_rank() OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2) FROM t2 AS x0 WHERE x0.b2 = NULL;
+SELECT x0.a1,x0.b1,x1.a1,x1.b1,x2.a3,x2.b3,x2.c3,x2.d3, dense_rank() OVER (PARTITION BY x1.b1 ORDER BY x0.a1,x0.b1,x1.a1,x1.b1,x2.a3,x2.b3,x2.c3,x2.d3) FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.b1 = x1.a1 AND x1.a1 >= 9, t3 AS x2;
+SELECT nullif(((SELECT total(s896.b1) FROM t1 AS s896) % substr(x0.b2,1,0)),(x0.a2 + x0.a2)),2.4,substr(x0.a2,1,0) FROM t2 AS x0 WHERE (substr(x0.b2,1,3) / substr(x0.a2,1,2)) < coalesce(hex(1),substr('2',2,3)) ORDER BY 3,2 DESC,1 LIMIT 0;
+SELECT x2.d3,sum(min(x2.d3,5)) FROM t2 AS x0 JOIN t1 AS x1 ON x0.a2 = x1.a1 FULL JOIN t3 AS x2 ON x2.b3 IS NOT NULL WHERE x2.d3 IS NOT 2 GROUP BY x2.d3 HAVING count(*)>1 ORDER BY 1,2;
+SELECT x0.b2,coalesce(x0.a2,'b'),min('2',x1.a1),max((SELECT total(s476.b1) FROM t1 AS s476),nullif(x0.b2,(SELECT total(s822.b2) FROM t2 AS s822 WHERE s822.a2 <> x0.a2))) FROM t2 AS x0 LEFT JOIN (SELECT a1,b1 FROM t1) AS x1 ON x0.b2 = x1.b1 AND x1.b1 > x1.a1 WHERE NOT EXISTS (SELECT 1 FROM t2 AS e315 WHERE e315.b2 = x1.a1) ORDER BY 4 DESC,1 DESC,3 DESC,2 LIMIT 5 OFFSET 2;
+SELECT min(substr((x0.a3 + x0.b3),2,0),x0.b3),hex(-3),x0.c3 FROM (SELECT a3,b3,c3,d3 FROM t3 WHERE a3 BETWEEN 1.3 AND 4) AS x0 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e747 WHERE e747.b1 = x0.d3) ORDER BY 1 DESC,2 DESC,3;
+SELECT x0.n,x0.g,total(x0.n),count(DISTINCT x0.g) FROM (SELECT b2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 CROSS JOIN t1 AS x1 WHERE NOT EXISTS (SELECT 1 FROM t3 AS e951 WHERE e951.b3 = x1.a1) GROUP BY x0.n,x0.g;
+SELECT x0.b1,CASE WHEN (NOT EXISTS (SELECT 1 FROM t2 AS e818 WHERE e818.b2 = x0.b1) AND (x0.a1 IN ('2','x y') AND x1.a2 IN (-1.3,2,4,-1.6))) THEN ((x1.b2 >= x1.a2) | typeof(4.5)) ELSE x1.a2 END FROM (SELECT a1,b1 FROM t1 WHERE b1 BETWEEN NULL AND 3.6) AS x0 LEFT JOIN t2 AS x1 ON x0.b1 = x1.a2 WHERE x0.a1 NOT LIKE 'a*' ORDER BY 1,2;
+SELECT DISTINCT -0.8,x1.a3,(x1.a3 - nullif(upper(x1.a3),x0.n)) FROM (SELECT b2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 JOIN t3 AS x1 ON x0.n = x1.a3 AND (x1.c3 NOT IN (SELECT c3 FROM t3) OR x1.b3 IN (-1.2,5)) WHERE x0.n IS NOT -3 ORDER BY 1 DESC,3,2 DESC LIMIT 5;
+SELECT min(x0.c3) FROM t3 AS x0 LEFT JOIN (SELECT d3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x1 ON x0.b3 <= NULL JOIN t2 AS x2 ON x0.a3 = x2.b2 AND x2.a2 IN (3.2) ORDER BY 1;
+SELECT x1.a3,(CAST(x2.a1 AS REAL) || CASE WHEN x0.d3 IS 2 THEN CAST(x2.a1 AS INTEGER) ELSE nullif(5,x1.b3) END),hex(substr(substr(x0.a3,2,1),3,3)) FROM t3 AS x0 JOIN t3 AS x1 ON NOT ((x0.a3 IN (3) AND -1.7 = x1.d3)) LEFT JOIN t1 AS x2 ON x0.a3 = x2.a1 AND 'A' < x2.a1 WHERE x0.c3 = NULL ORDER BY 3,1,2 LIMIT 2 OFFSET 0;
+SELECT (SELECT max(s253.a1) FROM t1 AS s253 WHERE x0.b1 IS s253.a1),CASE WHEN x0.a1 > 0 THEN x0.b1 ELSE x0.a1 END FROM t1 AS x0 WHERE (x0.b1 > -1.6 OR NOT EXISTS (SELECT 1 FROM t2 AS e379 WHERE e379.a2 = x0.a1));
+SELECT nullif((SELECT sum(s267.a3) FROM t3 AS s267 WHERE x0.g < '2'),NULL) FROM (SELECT b1 AS g FROM t1 UNION SELECT b1 FROM t1) AS x0 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e978 WHERE e978.b1 = x0.g) ORDER BY x0.g;
+SELECT count(x0.b1) FROM (SELECT a1,b1 FROM t1) AS x0, (SELECT d3 AS g FROM t3 UNION SELECT d3 FROM t3) AS x1 WHERE (x1.g NOT BETWEEN 2 AND 3 OR x0.a1 IN (NULL,1)) ORDER BY 1;
+SELECT CASE WHEN x0.a2 <= x0.a2 THEN NULL ELSE x0.a2 END,min(DISTINCT +(x0.a2)),total(DISTINCT x0.a2) FROM t2 AS x0 WHERE x0.b2 IN (-0.8,4.0) GROUP BY CASE WHEN x0.a2 <= x0.a2 THEN NULL ELSE x0.a2 END ORDER BY 1,2,3;
+SELECT avg(nullif(x0.b2,x0.a2)) FROM t2 AS x0 ORDER BY 1;
+SELECT x0.d3 FROM t3 AS x0 CROSS JOIN t2 AS x1 JOIN t2 AS x2 ON x0.d3 = x2.b2 WHERE x0.d3 IN (SELECT a1 FROM t1 WHERE a1 < '1') UNION SELECT x0.a1 FROM t1 AS x0;
+SELECT NULL,x0.a1,x0.a1,(x0.b1 % (SELECT min(s399.d3) FROM t3 AS s399 WHERE x0.a1 > x0.b1)) FROM t1 AS x0 WHERE x0.a1 >= x0.b1;
+DELETE FROM t1 WHERE a1 LIKE 'ab';
+SELECT * FROM t1;
+DELETE FROM t3 WHERE b3 = NULL;
+SELECT * FROM t3;
+UPDATE OR IGNORE t3 SET d3 = d3 WHERE c3 IS '';
+SELECT * FROM t3;
+UPDATE OR IGNORE t1 SET b1 = min(b1,b1) WHERE a1 <> -0.9;
+SELECT * FROM t1;
+UPDATE OR IGNORE t3 SET b3 = b3 WHERE c3 <= 3.1;
+SELECT * FROM t3;
+UPDATE OR IGNORE t1 SET b1 = b1 WHERE EXISTS (SELECT 1 FROM t2 AS e928 WHERE e928.a2 = a1);
+SELECT * FROM t1;
+PRAGMA integrity_check;
+----
+|0.0
+
+ab
+
+
+5
+ab
+5
+A
+
+1|-1||||1|-3|2.8|1
+1|-1|||-2||||2
+1|-1|||2.5|2|3|-1.2|3
+1|-1|||5|1|ab|1.8|4
+1|-1|||a|-1|x y||5
+3|4.4||||1|-3|2.8|6
+3|4.4|||-2||||7
+3|4.4|||2.5|2|3|-1.2|8
+3|4.4|||5|1|ab|1.8|9
+3|4.4|||a|-1|x y||10
+5|0.2||||1|-3|2.8|11
+5|0.2|||-2||||12
+5|0.2|||2.5|2|3|-1.2|13
+5|0.2|||5|1|ab|1.8|14
+5|0.2|||a|-1|x y||15
+7|||||1|-3|2.8|16
+7||||-2||||17
+7||||2.5|2|3|-1.2|18
+7||||5|1|ab|1.8|19
+7||||a|-1|x y||20
+9|2||||1|-3|2.8|21
+9|2|||-2||||22
+9|2|||2.5|2|3|-1.2|23
+9|2|||5|1|ab|1.8|24
+9|2|||a|-1|x y||25
+11|2||||1|-3|2.8|26
+11|2|||-2||||27
+11|2|||2.5|2|3|-1.2|28
+11|2|||5|1|ab|1.8|29
+11|2|||a|-1|x y||30
+13|7||||1|-3|2.8|31
+13|7|||-2||||32
+13|7|||2.5|2|3|-1.2|33
+13|7|||5|1|ab|1.8|34
+13|7|||a|-1|x y||35
+15|4||||1|-3|2.8|36
+15|4|||-2||||37
+15|4|||2.5|2|3|-1.2|38
+15|4|||5|1|ab|1.8|39
+15|4|||a|-1|x y||40
+17|3||||1|-3|2.8|41
+17|3|||-2||||42
+17|3|||2.5|2|3|-1.2|43
+17|3|||5|1|ab|1.8|44
+17|3|||a|-1|x y||45
+19|4||||1|-3|2.8|46
+19|4|||-2||||47
+19|4|||2.5|2|3|-1.2|48
+19|4|||5|1|ab|1.8|49
+19|4|||a|-1|x y||50
+A|-1.8||A
+3.5|b||25.6
+5|0||
+5|2||
+|0||
+2|2D33|3
+1|3.5|9.0|1
+1|A|9.0|1
+2|5|18.0|1
+2|ab|18.0|1
+4||36.0|0
+
+|-1
+|4.4
+|0.2
+|
+|2
+|2
+7|7
+|4
+3|3
+|4
+
+29
+2.25
+1
+3
+5
+7
+9
+11
+13
+15
+17
+19
+|1|1|0.0
+|5|5|0.0
+|9|9|0.0
+|11|11|0.0
+|13|13|0.0
+|15|15|0.0
+|17|17|0.0
+|19|19|0.0
+1|-1
+3|4.4
+5|0.2
+7|
+9|2
+11|2
+13|7
+15|4
+17|3
+19|4
+a|-1|x y|
+2.5|2|3|-1.2
+5|1|ab|1.8
+-2|||
+|1|-3|2.8
+a|-1|x y|
+2.5|2|3|-1.2
+5|1|ab|1.8
+-2|||
+|1|-3|2.8
+1|-1
+3|4.4
+5|0.2
+7|
+9|2
+11|2
+13|7
+15|4
+17|3
+19|4
+a|-1|x y|
+2.5|2|3|-1.2
+5|1|ab|1.8
+-2|||
+|1|-3|2.8
+1|-1
+3|4.4
+5|0.2
+7|
+9|2
+11|2
+13|7
+15|4
+17|3
+19|4
+ok
+====
+random 13
+CREATE TABLE t1(a1 REAL, b1 REAL, c1 , d1 );
+INSERT INTO t1 VALUES(1,'','2',3);
+CREATE INDEX t1_i0 ON t1(c1,d1) WHERE c1 IS NOT NULL;
+CREATE INDEX t1_i1 ON t1(d1,c1,a1);
+CREATE TABLE t2(a2 INTEGER PRIMARY KEY, b2 INT, c2 VARCHAR(10));
+INSERT INTO t2 VALUES(1,NULL,5);
+INSERT INTO t2 VALUES(3,5,5);
+INSERT INTO t2 VALUES(5,0.5,-0.6);
+INSERT INTO t2 VALUES(7,2,-2);
+INSERT INTO t2 VALUES(9,4,1.5);
+INSERT INTO t2 VALUES(11,NULL,'');
+INSERT INTO t2 VALUES(13,3,0);
+INSERT INTO t2 VALUES(15,5,NULL);
+CREATE INDEX t2_i0 ON t2(b2) WHERE b2 IS NOT NULL;
+CREATE INDEX t2_i1 ON t2(b2,a2,c2);
+ANALYZE;
+SELECT DISTINCT nullif(x0.a1,(x0.c1 & 2)),((x0.a1 <> x0.d1 OR x0.c1 = NULL)) FROM (SELECT a1,b1,c1,d1 FROM t1) AS x0 WHERE x0.b1 = x0.b1 ORDER BY 1 DESC,2;
+SELECT DISTINCT min(x0.a1,CAST(min(NULL,7) AS REAL)),CASE WHEN NOT (x0.a1 IN ('0.5',NULL)) THEN 2 ELSE substr(nullif(x0.a1,x1.c1),1,0) END FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.b1 = x1.c1 AND x1.d1 = 8 WHERE x1.c1 NOT IN (SELECT a1 FROM t1) ORDER BY 1,2 DESC;
+SELECT DISTINCT x0.a2,(SELECT sum(s94.a1) FROM t1 AS s94) FROM (SELECT a2,b2,c2 FROM t2) AS x0, t1 AS x1, t2 AS x2 WHERE x0.a2 <= 2.9 ORDER BY 2 DESC,1 DESC;
+SELECT count(*),count(DISTINCT x1.b1) FROM t2 AS x0 JOIN (SELECT a1,b1,c1,d1 FROM t1) AS x1 ON x0.c2 = x1.d1 AND x1.a1 <= x1.b1;
+SELECT DISTINCT x1.c2,(nullif(coalesce(x1.c2,3),5) * upper(coalesce(x1.b2,x0.a2))),x1.a2,CASE WHEN x0.a2 = 1 THEN min(coalesce(1.5,x1.a2),x1.a2) ELSE (x0.b2 * x1.a2) END FROM (SELECT a2,b2,c2 FROM t2) AS x0 JOIN t2 AS x1 ON NOT (x1.a2 = 1) WHERE (x1.a2 IN (SELECT d1 FROM t1 WHERE d1 IS NOT d1) AND NOT EXISTS (SELECT 1 FROM t2 AS e89 WHERE e89.b2 = x1.b2));
+SELECT x1.a1,substr(x2.c2,1,0),sum(substr(3,-2,1)),sum(max(x0.a1,2)) FROM t1 AS x0 FULL JOIN t1 AS x1 ON x0.c1 = x1.a1 AND x1.b1 IN (6,6,3,'A') LEFT JOIN t2 AS x2 ON x0.a1 = x2.c2 AND x2.c2 < 2.5 WHERE x1.d1 = x0.c1 GROUP BY x1.a1,substr(x2.c2,1,0) HAVING max(x0.a1)>1;
+SELECT DISTINCT (x1.d1 = x0.c2),max(substr((x1.c1 NOT BETWEEN 7 AND 0.9),-1,3),lower((x0.c2 | 5))) FROM t2 AS x0 LEFT JOIN t1 AS x1 ON (x0.a2 <= 'A' OR x0.b2 <> 3) WHERE x1.a1 IS NULL ORDER BY 1,2 DESC;
+SELECT substr(1.4,0,2),coalesce((substr(-3,2,3) - typeof(x0.g)),(x0.n + -1)),max(nullif(x0.g,nullif(x1.b2,x0.g)),'a') FROM (SELECT d1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 LEFT JOIN t2 AS x1 ON coalesce(0,x0.n) IS x1.b2 WHERE x1.b2 > NULL ORDER BY 3,2,1 DESC;
+SELECT DISTINCT max((SELECT sum(s2.a2) FROM t2 AS s2 WHERE x0.a1 IN (3,6,0)),x0.d1) FROM t1 AS x0 FULL JOIN t1 AS x1 ON x0.a1 < x1.a1 WHERE (x0.b1 > -1.0 OR x1.b1 > x1.b1);
+SELECT x0.g, dense_rank() OVER (PARTITION BY x0.g ORDER BY x0.g) FROM (SELECT c2 AS g FROM t2 UNION SELECT c2 FROM t2) AS x0 WHERE NOT (x0.g >= x0.g);
+SELECT count(DISTINCT nullif(x0.a2,x0.b2)) FROM t2 AS x0 LEFT JOIN t2 AS x1 ON x1.c2 NOT IN (SELECT c2 FROM t2) WHERE x1.a2 IN (-2) ORDER BY 1;
+SELECT x0.c2,x0.c2,count(*),avg(DISTINCT hex(x0.a2)),min((x0.b2 = 'a')) FROM t2 AS x0 GROUP BY x0.c2,x0.c2 ORDER BY 1,2,3,4,5;
+SELECT x1.a1,x0.c1 FROM t1 AS x0 FULL JOIN t1 AS x1 ON x0.b1 IS NOT NULL CROSS JOIN t2 AS x2 WHERE x0.c1 <= x1.a1 INTERSECT SELECT x0.c2,x0.c2 FROM t2 AS x0;
+SELECT x1.c1 FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.b1 = x1.a1 AND x1.b1 > x1.b1 WHERE x0.d1 < x1.d1 INTERSECT SELECT x1.b2 FROM (SELECT c2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 JOIN t2 AS x1 ON x0.g > x1.b2 ORDER BY 1;
+SELECT x0.b2,(SELECT total(s462.d1) FROM t1 AS s462 WHERE s462.c1 NOT IN (SELECT b1 FROM t1)),count(x0.b2),min(DISTINCT 1),total(nullif(x0.b2,x0.b2)) FROM t2 AS x0 WHERE x0.a2 IS NOT NULL GROUP BY x0.b2,(SELECT total(s462.d1) FROM t1 AS s462 WHERE s462.c1 NOT IN (SELECT b1 FROM t1)) ORDER BY 1,2,3,4,5;
+SELECT x0.a2,x0.b2,x0.c2, count(x0.c2) OVER (PARTITION BY x0.a2 ORDER BY x0.a2,x0.b2,x0.c2) FROM t2 AS x0;
+SELECT x0.g,x0.n, sum(x0.g) OVER (PARTITION BY x0.n ORDER BY x0.g,x0.n) FROM (SELECT d1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 WHERE x0.g IS NULL;
+SELECT DISTINCT 2.7,substr((CAST(x0.a2 AS REAL) | 3),2,2),(SELECT min(s504.d1) FROM t1 AS s504 WHERE s504.c1 <= 'x y'),(SELECT sum(s841.a1) FROM t1 AS s841 WHERE x0.a2 NOT IN (SELECT c2 FROM t2 WHERE c2 <= c2)) FROM t2 AS x0 JOIN t2 AS x1 ON x0.a2 NOT IN (SELECT d1 FROM t1 WHERE d1 BETWEEN 1.0 AND 6) WHERE x1.b2 IS 0 ORDER BY 1 DESC,2,4 DESC,3 DESC;
+SELECT DISTINCT CASE WHEN (x0.c1 IS NULL OR x0.d1 IS x0.b1) THEN x0.a1 ELSE x0.c1 END,(SELECT max(s276.a1) FROM t1 AS s276 WHERE s276.b1 IS NOT x0.a1) FROM t1 AS x0;
+SELECT x0.c1,count(*),total(x0.d1) FROM t1 AS x0 GROUP BY x0.c1 HAVING count(*)>1 ORDER BY 1,2,3;
+SELECT x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1,x1.d1, min(x1.c1) OVER (PARTITION BY x0.a2 ORDER BY x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1,x1.d1) FROM t2 AS x0 LEFT JOIN t1 AS x1 ON CASE WHEN x1.c1 IN (1) THEN x1.d1 ELSE x0.c2 END = CAST(x1.a1 AS REAL) WHERE x0.b2 IS NULL;
+SELECT +(nullif(NULL,CAST(x1.b2 AS INTEGER))) FROM t2 AS x0, t2 AS x1 WHERE (x1.a2 IS NOT 1 AND x0.b2 IS CAST(x1.a2 AS TEXT)) ORDER BY 1 DESC;
+SELECT coalesce(length(x1.c2),x1.b2),x1.b2,x1.c2 FROM (SELECT d1 AS g FROM t1 UNION SELECT d1 FROM t1) AS x0 LEFT JOIN t2 AS x1 ON x0.g = x1.c2 AND x1.a2 <= x1.c2 WHERE x1.c2 NOT LIKE '_' ORDER BY x1.c2,x1.a2;
+SELECT DISTINCT x1.c1 FROM t1 AS x0 JOIN t1 AS x1 ON x0.d1 = x1.b1 WHERE x1.a1 NOT BETWEEN 3 AND -0.7;
+SELECT DISTINCT ((x0.d1 IS NOT NULL AND (x0.b1 IN (SELECT a2 FROM t2) AND x0.d1 IN (5,4,NULL)))),(('A' < 4 OR x0.b1 > x0.b1)) FROM t1 AS x0 WHERE EXISTS (SELECT 1 FROM t1 AS e368 WHERE e368.c1 = x0.a1) ORDER BY 1,2;
+DELETE FROM t2 WHERE b2 >= a2;
+SELECT * FROM t2;
+UPDATE OR IGNORE t2 SET c2 = b2 WHERE NOT (a2 <= CAST(a2 AS NUMERIC));
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET d1 = b1 WHERE d1 IN (SELECT b2 FROM t2 WHERE b2 >= b2);
+SELECT * FROM t1;
+UPDATE OR IGNORE t1 SET d1 = d1 WHERE (NOT EXISTS (SELECT 1 FROM t2 AS e759 WHERE e759.c2 = d1) OR b1 NOT BETWEEN 2 AND 5);
+SELECT * FROM t1;
+DELETE FROM t1 WHERE (b1 IS NOT b1 AND c1 <= NULL);
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET b2 = min(substr(b2,-2,3),coalesce(c2,c2)) WHERE a2 = 5;
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+1.0|1
+1|1.0
+0|0
+
+0
+||1|3135.0|0
+||1|3131.0|
+-0.6|-0.6|1|35.0|0
+-2|-2|1|37.0|0
+0|0|1|3133.0|0
+1.5|1.5|1|39.0|0
+5|5|2|32.0|0
+|3.0|0|1|0.0
+0.5|3.0|1|1|0.0
+2|3.0|1|1|0.0
+3|3.0|1|1|0.0
+4|3.0|1|1|0.0
+5|3.0|2|1|0.0
+1||5|1
+3|5|5|1
+5|0.5|-0.6|1
+7|2|-2|1
+9|4|1.5|1
+11|||1
+13|3|0|1
+15|5||0
+2|1.0
+1||5|||||
+11|||||||
+
+
+
+1||5
+5|0.5|-0.6
+7|2|-2
+9|4|1.5
+11||
+13|3|0
+15|5|
+1||5
+5|0.5|-0.6
+7|2|-2
+9|4|1.5
+11||
+13|3|0
+15|5|
+1.0||2|
+1.0||2|
+1.0||2|
+1||5
+5|-0.6|-0.6
+7|2|-2
+9|4|1.5
+11||
+13|3|0
+15|5|
+ok
+====
+random 14
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 TEXT, c1 INT);
+INSERT INTO t1 VALUES(1,3.6,1);
+INSERT INTO t1 VALUES(3,NULL,6);
+INSERT INTO t1 VALUES(5,4,4);
+INSERT INTO t1 VALUES(7,NULL,NULL);
+INSERT INTO t1 VALUES(9,NULL,1.4);
+INSERT INTO t1 VALUES(11,'1',NULL);
+INSERT INTO t1 VALUES(13,2.1,2);
+INSERT INTO t1 VALUES(15,0,'A');
+INSERT INTO t1 VALUES(17,9,0);
+INSERT INTO t1 VALUES(19,NULL,NULL);
+INSERT INTO t1 VALUES(21,1,NULL);
+INSERT INTO t1 VALUES(23,NULL,'A');
+INSERT INTO t1 VALUES(25,'x y',4);
+CREATE TABLE t2(a2 REAL, b2 INTEGER, c2 NUMERIC, d2 TEXT);
+INSERT INTO t2 VALUES(3,'',0,'2');
+INSERT INTO t2 VALUES(3,1,1,9);
+INSERT INTO t2 VALUES(NULL,5,NULL,'1');
+INSERT INTO t2 VALUES(2,NULL,1,'x y');
+INSERT INTO t2 VALUES(5,'A',4,2.4);
+INSERT INTO t2 VALUES(0,1,NULL,4);
+SELECT CAST(CASE WHEN x0.g <= x1.g THEN substr('2',-1,1) ELSE (x2.b2 = 1) END AS INTEGER),x2.d2 FROM (SELECT d2 AS g FROM t2 UNION SELECT d2 FROM t2) AS x0 CROSS JOIN (SELECT c1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x1 JOIN t2 AS x2 ON x0.g > 0 WHERE x2.b2 GLOB '%b' ORDER BY 2,1 DESC;
+SELECT (x0.b1 IS NOT NULL) FROM (SELECT a1,b1,c1 FROM t1) AS x0 FULL JOIN t2 AS x1 ON x0.b1 = x1.b2;
+SELECT (SELECT total(s776.c1) FROM t1 AS s776 WHERE (NOT EXISTS (SELECT 1 FROM t2 AS e343 WHERE e343.d2 = x0.b1) AND x0.b1 IS NOT 3.0)) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x1.a2 IS NOT x1.c2, t1 AS x2 WHERE x0.c1 BETWEEN 1 AND -3 ORDER BY 1 LIMIT 0 OFFSET 1;
+SELECT x1.a2,x1.a2 FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.a1 = x1.d2 WHERE (x1.a2 NOT IN (SELECT b1 FROM t1) OR (x0.b1 < '2' OR x1.c2 <> x0.a1)) EXCEPT SELECT x1.a2,x1.a2 FROM t2 AS x0 LEFT JOIN t2 AS x1 ON nullif(3,x1.a2) < CAST(x0.a2 AS REAL) LEFT JOIN (SELECT a2,b2,c2,d2 FROM t2) AS x2 ON x1.a2 = x2.d2 AND (x2.c2 IN (SELECT c1 FROM t1) AND x2.b2 IS 4.0) ORDER BY 1,2;
+SELECT x0.b2,x0.b2 FROM t2 AS x0 WHERE (x0.d2 >= -1.1 AND x0.a2 > x0.a2) UNION SELECT x1.c1,x2.a2 FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.c1 > 5 LEFT JOIN t2 AS x2 ON x2.c2 < 0;
+SELECT x0.a1,x0.b1,x0.c1, max(x0.a1) OVER (PARTITION BY x0.b1 ORDER BY x0.a1,x0.b1,x0.c1) FROM t1 AS x0 WHERE x0.b1 IN (9,1.8,1,'b');
+SELECT x0.a1,substr(NULL,1,2),min((x0.c1 + x0.a1)) FROM t1 AS x0 JOIN t2 AS x1 ON NOT (x1.b2 <> x1.c2) WHERE x0.b1 < 'ab' GROUP BY x0.a1,substr(NULL,1,2);
+SELECT x0.a1 FROM t1 AS x0 WHERE coalesce((x0.b1 <= NULL),x0.a1) = CAST(x0.a1 AS INTEGER) ORDER BY 1 DESC;
+SELECT x0.a2,x0.b2,x0.c2,x0.d2, sum(x0.a2) OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2) FROM t2 AS x0 WHERE ((x0.a2 IS NOT 1.8 OR NOT EXISTS (SELECT 1 FROM t2 AS e533 WHERE e533.c2 = x0.d2)) AND 2 <> 5);
+SELECT x1.a2,sum(CAST(x0.b1 AS TEXT)),count((SELECT max(s771.a2) FROM t2 AS s771 WHERE (0 IS s771.d2 AND s771.a2 <= -0.4))),avg(DISTINCT nullif(1,x0.a1)) FROM (SELECT a1,b1,c1 FROM t1) AS x0 LEFT JOIN t2 AS x1 ON x0.a1 = x1.b2 AND x1.d2 > 5 WHERE x1.c2 IS NOT NULL GROUP BY x1.a2 HAVING max(x0.a1)>1;
+SELECT x1.b1,sum(min(4.1,x1.c1)),min(coalesce(x0.a1,x0.c1)),avg(coalesce(x1.a1,x1.b1)) FROM t1 AS x0 CROSS JOIN t1 AS x1 WHERE x0.a1 IS NOT NULL GROUP BY x1.b1 ORDER BY 1,2,3,4;
+SELECT 0.6 FROM t2 AS x0 LEFT JOIN t1 AS x1 ON EXISTS (SELECT 1 FROM t2 AS e740 WHERE e740.d2 = x1.c1) WHERE EXISTS (SELECT 1 FROM t1 AS e712 WHERE e712.b1 = x0.b2) ORDER BY 1 DESC;
+SELECT DISTINCT nullif(nullif(nullif(x1.b2,x1.b2),substr(x1.a2,2,2)),((SELECT min(s967.d2) FROM t2 AS s967) | CAST(x1.a2 AS REAL))),quote((SELECT min(s667.c1) FROM t1 AS s667)),max(coalesce(x1.b2,9),(x1.a2 < -1)) FROM (SELECT d2 AS g FROM t2 UNION SELECT d2 FROM t2) AS x0 CROSS JOIN t2 AS x1;
+SELECT min('x y') FROM (SELECT a1,b1,c1 FROM t1 WHERE c1 IS NULL) AS x0 WHERE x0.a1 < 2 ORDER BY 1;
+SELECT x0.a2,x0.b2,x0.c2,x0.d2,x1.a1,x1.b1,x1.c1, sum(x0.d2) OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2,x1.a1,x1.b1,x1.c1) FROM t2 AS x0 LEFT JOIN t1 AS x1 ON x0.c2 = x1.b1 AND x1.c1 > 'A' WHERE x0.c2 GLOB 'ab';
+SELECT x0.b2,x0.d2,count(DISTINCT -(x0.a2)),sum(DISTINCT (x0.b2 | x0.a2)) FROM t2 AS x0 GROUP BY x0.b2,x0.d2 HAVING count(*)>1;
+SELECT x0.a2,min((x0.b2 <> x0.d2),CAST((SELECT sum(s207.a2) FROM t2 AS s207) AS REAL)),5,(NOT (x0.c2 IN (SELECT c1 FROM t1))) FROM t2 AS x0 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e185 WHERE e185.b1 = x0.b2) ORDER BY x0.d2,x0.b2;
+SELECT DISTINCT x1.b2,nullif(x2.d2,-(x2.c2)),CASE WHEN x2.c2 GLOB '_' THEN NULL ELSE 1 END,x1.c2 FROM t1 AS x0 JOIN t2 AS x1 ON x0.c1 = x1.b2 AND x1.b2 = 0 RIGHT JOIN t2 AS x2 ON (x1.d2 BETWEEN 'b' AND 3 AND (x2.b2 NOT IN (SELECT b1 FROM t1) AND NOT (x2.a2 IS 'ab')));
+SELECT x0.a2,x0.b2,x0.c2,x0.d2,x1.a1,x1.b1,x1.c1, count(x0.c2) OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2,x1.a1,x1.b1,x1.c1) FROM t2 AS x0 LEFT JOIN t1 AS x1 ON (x0.b2 = '1' OR x0.d2 <= 'A');
+SELECT max((NULL - x0.c1)),count(1),max(min(-0.7,x0.b1)) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON (x1.b2 NOT BETWEEN 3 AND -0.7 OR (x1.a2 <= x0.b1 OR x1.a2 IS NOT NULL));
+SELECT x1.b1,x2.d2 FROM t2 AS x0 RIGHT JOIN t1 AS x1 ON x1.a1 IS x1.c1 LEFT JOIN (SELECT a2,b2,c2,d2 FROM t2 WHERE a2 IS NOT NULL) AS x2 ON x1.b1 = x2.a2 AND x2.c2 >= 1 WHERE x1.a1 <= 1 UNION SELECT x1.g,x0.c2 FROM t2 AS x0 LEFT JOIN (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x1 ON x0.c2 = x1.g ORDER BY 1,2;
+SELECT x1.b1,x0.c1 FROM t1 AS x0, t1 AS x1 WHERE x0.c1 NOT BETWEEN 1 AND 4 EXCEPT SELECT x0.a2,x0.c2 FROM t2 AS x0;
+SELECT x0.a1,x0.b1,x0.c1,x1.a2,x1.b2,x1.c2,x1.d2,x2.a2,x2.b2,x2.c2,x2.d2, rank() OVER (PARTITION BY x0.c1 ORDER BY x0.a1,x0.b1,x0.c1,x1.a2,x1.b2,x1.c2,x1.d2,x2.a2,x2.b2,x2.c2,x2.d2) FROM t1 AS x0, t2 AS x1 JOIN t2 AS x2 ON x0.b1 = x2.a2 WHERE x1.a2 IN (SELECT c2 FROM t2 WHERE c2 <> -1);
+SELECT x0.b2 FROM t2 AS x0, t1 AS x1 CROSS JOIN t2 AS x2 WHERE x0.c2 IN (SELECT c1 FROM t1) UNION ALL SELECT x0.c1 FROM t1 AS x0 ORDER BY 1;
+SELECT ((x2.c1 IS NOT NULL AND (x0.b1 IS NOT NULL OR x0.a1 BETWEEN 4 AND 'a'))),x1.a2,coalesce(nullif((x0.c1 | 0),NULL),(x2.a1 = 'ab')) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.c1 = x1.c2 AND x1.b2 = x1.d2 JOIN t1 AS x2 ON x1.d2 = x2.b1 WHERE x1.a2 <> NULL ORDER BY 3 DESC,2,1 DESC LIMIT 1 OFFSET 1;
+UPDATE OR IGNORE t1 SET b1 = (2 * a1) WHERE (a1 IS 5 OR b1 LIKE 'ab');
+SELECT * FROM t1;
+DELETE FROM t2 WHERE a2 IS '2';
+SELECT * FROM t2;
+UPDATE OR IGNORE t2 SET d2 = max(d2,c2) WHERE c2 < c2;
+SELECT * FROM t2;
+DELETE FROM t2 WHERE c2 GLOB 'ab';
+SELECT * FROM t2;
+DELETE FROM t2 WHERE a2 IS NOT c2;
+SELECT * FROM t2;
+UPDATE OR IGNORE t2 SET c2 = (SELECT max(s723.a1) FROM t1 AS s723 WHERE s723.c1 >= 'A') WHERE d2 IN (SELECT b1 FROM t1 WHERE b1 <= 3);
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+1
+0
+1
+0
+0
+1
+1
+1
+1
+1
+0
+1
+1
+0
+1
+0
+0
+0
+0
+3.0|3.0
+|
+0|
+1|
+1.4|
+2|
+4|
+6|
+A|
+11|1||11
+21|1||21
+17|9|0|17
+1||2
+5||9
+11||
+13||15
+15||15
+17||17
+21||
+25
+23
+21
+19
+17
+15
+13
+11
+9
+7
+5
+3
+1
+2.0||1|x y|2.0
+0.0|1||4|0.0
+3.0|1|1|9|3.0
+|5||1|
+3.0||0|2|3.0
+5.0|A|4|2.4|5.0
+|124.8|1|12.2
+0|53.3|1|15.0
+1||1|16.0
+2.1|26|1|13.0
+3.6|13|1|1.0
+4|52|1|5.0
+9|0|1|17.0
+x y|52|1|25.0
+0.6
+0.6
+0.6
+0.6
+0.6
+0.6
+0.6
+0.6
+|0|
+|0|1
+|0|
+|0|9
+|0|A
+
+|1|5|
+3.0|1|5|0
+5.0|1|5|0
+2.0||5|0
+|2|1|
+|9|1|
+|1|1|
+|x y|1|
+|2.4|1|
+|4|1|
+2.0||1|x y||||1
+0.0|1||4|1|3.6|1|0
+0.0|1||4|3||6|0
+0.0|1||4|5|4|4|0
+0.0|1||4|7|||0
+0.0|1||4|9||1.4|0
+0.0|1||4|11|1||0
+0.0|1||4|13|2.1|2|0
+0.0|1||4|15|0|A|0
+0.0|1||4|17|9|0|0
+0.0|1||4|19|||0
+0.0|1||4|21|1||0
+0.0|1||4|23||A|0
+0.0|1||4|25|x y|4|0
+3.0|1|1|9|1|3.6|1|1
+3.0|1|1|9|3||6|2
+3.0|1|1|9|5|4|4|3
+3.0|1|1|9|7|||4
+3.0|1|1|9|9||1.4|5
+3.0|1|1|9|11|1||6
+3.0|1|1|9|13|2.1|2|7
+3.0|1|1|9|15|0|A|8
+3.0|1|1|9|17|9|0|9
+3.0|1|1|9|19|||10
+3.0|1|1|9|21|1||11
+3.0|1|1|9|23||A|12
+3.0|1|1|9|25|x y|4|13
+|5||1|1|3.6|1|0
+|5||1|3||6|0
+|5||1|5|4|4|0
+|5||1|7|||0
+|5||1|9||1.4|0
+|5||1|11|1||0
+|5||1|13|2.1|2|0
+|5||1|15|0|A|0
+|5||1|17|9|0|0
+|5||1|19|||0
+|5||1|21|1||0
+|5||1|23||A|0
+|5||1|25|x y|4|0
+3.0||0|2|1|3.6|1|1
+3.0||0|2|3||6|2
+3.0||0|2|5|4|4|3
+3.0||0|2|7|||4
+3.0||0|2|9||1.4|5
+3.0||0|2|11|1||6
+3.0||0|2|13|2.1|2|7
+3.0||0|2|15|0|A|8
+3.0||0|2|17|9|0|9
+3.0||0|2|19|||10
+3.0||0|2|21|1||11
+3.0||0|2|23||A|12
+3.0||0|2|25|x y|4|13
+5.0|A|4|2.4|1|3.6|1|1
+5.0|A|4|2.4|3||6|2
+5.0|A|4|2.4|5|4|4|3
+5.0|A|4|2.4|7|||4
+5.0|A|4|2.4|9||1.4|5
+5.0|A|4|2.4|11|1||6
+5.0|A|4|2.4|13|2.1|2|7
+5.0|A|4|2.4|15|0|A|8
+5.0|A|4|2.4|17|9|0|9
+5.0|A|4|2.4|19|||10
+5.0|A|4|2.4|21|1||11
+5.0|A|4|2.4|23||A|12
+5.0|A|4|2.4|25|x y|4|13
+|78|-0.7
+|
+0|0
+1|1
+4|4
+3.6|
+|0
+|6
+|A
+0|0
+0|6
+0|A
+1|0
+1|6
+1|A
+2.1|0
+2.1|6
+2.1|A
+3.6|0
+3.6|6
+3.6|A
+4|0
+4|6
+4|A
+9|0
+9|6
+9|A
+x y|0
+x y|6
+x y|A
+15|0|A|0.0|1||4|0.0|1||4|1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+0
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1.4
+2
+4
+4
+6
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+1|3.6|1
+3||6
+5|10|4
+7||
+9||1.4
+11|1|
+13|2.1|2
+15|0|A
+17|9|0
+19||
+21|1|
+23||A
+25|x y|4
+3.0||0|2
+3.0|1|1|9
+|5||1
+5.0|A|4|2.4
+0.0|1||4
+3.0||0|2
+3.0|1|1|9
+|5||1
+5.0|A|4|2.4
+0.0|1||4
+3.0||0|2
+3.0|1|1|9
+|5||1
+5.0|A|4|2.4
+0.0|1||4
+|5||1
+|5|23|1
+ok
+====
+random 15
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 REAL, c1 INTEGER, d1 INTEGER);
+INSERT INTO t1 VALUES(1,2,-0.4,3);
+INSERT INTO t1 VALUES(3,NULL,4,8);
+INSERT INTO t1 VALUES(5,-0.4,1,2);
+INSERT INTO t1 VALUES(7,3,'a',-1);
+INSERT INTO t1 VALUES(9,2,NULL,'a');
+INSERT INTO t1 VALUES(11,3,'ab',1.4);
+INSERT INTO t1 VALUES(13,4.9,'A',4);
+INSERT INTO t1 VALUES(15,2.6,0.6,NULL);
+INSERT INTO t1 VALUES(17,'a',1.3,1);
+INSERT INTO t1 VALUES(19,5,'ab',NULL);
+CREATE INDEX t1_i0 ON t1(b1,d1) WHERE b1 IS NOT NULL;
+CREATE INDEX t1_i1 ON t1(a1 DESC,b1,c1 DESC);
+CREATE INDEX t1_i2 ON t1(a1,b1);
+CREATE TABLE t2(a2 INTEGER PRIMARY KEY, b2 NUMERIC, c2 BLOB);
+INSERT INTO t2 VALUES(1,0,'1');
+INSERT INTO t2 VALUES(3,2,NULL);
+INSERT INTO t2 VALUES(5,5,5);
+INSERT INTO t2 VALUES(7,2,5);
+INSERT INTO t2 VALUES(9,'A',4.6);
+CREATE INDEX t2_i0 ON t2(a2,c2,b2);
+CREATE INDEX t2_i1 ON t2(b2,c2,a2);
+SELECT coalesce(0.4,x0.c2),x0.a2,max(x0.a2),total(DISTINCT coalesce(x0.c2,5)),max(DISTINCT 4.1) FROM t2 AS x0 WHERE x0.a2 < 2.4 GROUP BY coalesce(0.4,x0.c2),x0.a2 ORDER BY 1,2,3,4,5;
+SELECT DISTINCT x1.b2,(CAST(nullif(x1.c2,x1.c2) AS NUMERIC) + CAST(CASE WHEN x1.a2 NOT LIKE 'a*' THEN x1.a2 ELSE -1.0 END AS TEXT)),(x1.a2 <= NULL),substr(substr(NULL,0,1),2,3) FROM t2 AS x0, t2 AS x1 WHERE x0.b2 IN (0,1.0);
+SELECT x0.c1 FROM t1 AS x0 ORDER BY 1;
+SELECT upper((coalesce(1,x0.b2) / 2)) FROM t2 AS x0 LEFT JOIN t2 AS x1 ON x0.a2 = x1.a2;
+SELECT x0.a2,x0.b2,x0.c2, min(x0.b2) OVER (PARTITION BY x0.c2 ORDER BY x0.a2,x0.b2,x0.c2) FROM t2 AS x0 WHERE x0.c2 < 0;
+SELECT x0.c1 FROM t1 AS x0 LEFT JOIN t1 AS x1 ON NOT ((x1.c1 < x1.a1 AND x0.d1 IS NOT 3.7)) JOIN t1 AS x2 ON x1.b1 = 3 WHERE x1.b1 NOT LIKE '?' INTERSECT SELECT x0.b2 FROM (SELECT a2,b2,c2 FROM t2) AS x0;
+SELECT x0.a2 FROM t2 AS x0 WHERE (substr(-3,-2,3) <> (x0.c2 | x0.c2) OR NOT EXISTS (SELECT 1 FROM t2 AS e829 WHERE e829.c2 = x0.b2)) UNION SELECT x0.c1 FROM (SELECT a1,b1,c1,d1 FROM t1) AS x0;
+SELECT total(substr(x0.c2,-1,2)),min(x0.c2) FROM t2 AS x0 WHERE x0.b2 >= x0.c2;
+SELECT x0.c2 FROM t2 AS x0 CROSS JOIN t2 AS x1 WHERE x1.a2 > 0.3 UNION SELECT x0.c2 FROM t2 AS x0 ORDER BY 1;
+SELECT max(DISTINCT coalesce(x2.b1,x0.c1)) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.b1 = x1.a2 CROSS JOIN (SELECT a1,b1,c1,d1 FROM t1 WHERE b1 IS b1) AS x2 WHERE (x0.a1 IS 4.1 AND x2.a1 <> 4.4) ORDER BY 1;
+SELECT x0.g,x0.n,sum(('b' + x0.g)),min(2),max(abs(x0.g)) FROM (SELECT c2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 WHERE (NOT EXISTS (SELECT 1 FROM t2 AS e783 WHERE e783.c2 = x0.g)) IS (SELECT total(s490.c2) FROM t2 AS s490 WHERE x0.n IS 2) GROUP BY x0.g,x0.n HAVING min(x0.n) IS NOT NULL ORDER BY 1,2,3,4,5;
+SELECT min(x0.a2),sum(DISTINCT x0.a2),sum(DISTINCT (x0.a2 IS x0.c2)) FROM (SELECT a2,b2,c2 FROM t2 WHERE NOT ((a2 <> c2 AND NOT EXISTS (SELECT 1 FROM t1 AS e279 WHERE e279.b1 = c2)))) AS x0 WHERE x0.b2 < 0 ORDER BY 1,2,3;
+SELECT x0.b2,min(x1.a1),max(substr(-1.5,2,2)),count((x0.a2 < 'b')) FROM t2 AS x0 JOIN (SELECT a1,b1,c1,d1 FROM t1) AS x1 ON (x1.b1 <= x0.c2 OR 5 <> 5) WHERE x1.d1 = x1.c1 GROUP BY x0.b2;
+SELECT x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1,x1.d1,x2.a2,x2.b2,x2.c2, max(x2.b2) OVER (PARTITION BY x1.a1 ORDER BY x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1,x1.d1,x2.a2,x2.b2,x2.c2) FROM t2 AS x0, t1 AS x1 LEFT JOIN t2 AS x2 ON x1.a1 = x2.b2 AND x2.b2 LIKE '%b';
+SELECT DISTINCT coalesce((SELECT total(s637.d1) FROM t1 AS s637),CAST(coalesce(x0.g,x0.g) AS INTEGER)),min(x0.g,upper((x0.g <> ''))),(nullif(x0.g,x0.g) | x0.g) FROM (SELECT c2 AS g FROM t2 UNION SELECT c2 FROM t2) AS x0 WHERE x0.g < 2 ORDER BY 1,3,2 DESC;
+SELECT x0.a2,x0.b2,x0.c2,x1.a2,x1.b2,x1.c2, min(x0.c2) OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2,x0.c2,x1.a2,x1.b2,x1.c2) FROM (SELECT a2,b2,c2 FROM t2 WHERE (NOT EXISTS (SELECT 1 FROM t1 AS e810 WHERE e810.c1 = c2) AND b2 <= b2)) AS x0, (SELECT a2,b2,c2 FROM t2 WHERE b2 <= 1) AS x1 WHERE x1.a2 < x0.c2;
+SELECT max(max(+(2),'x y'),(x0.d1 | NULL)),x0.a1 FROM t1 AS x0 ORDER BY x0.a1,x0.d1;
+SELECT DISTINCT typeof(substr(+(x1.b2),0,3)),CAST((x1.a2 = 5) AS TEXT) FROM t2 AS x0 LEFT JOIN t2 AS x1 ON x0.a2 = x1.b2 AND x1.b2 < 0 WHERE x0.c2 IS NOT -1 ORDER BY 2 DESC,1 LIMIT 1;
+SELECT x0.a2,x0.b2,x0.c2,x1.a2,x1.b2,x1.c2, min(x1.c2) OVER (PARTITION BY x1.b2 ORDER BY x0.a2,x0.b2,x0.c2,x1.a2,x1.b2,x1.c2) FROM t2 AS x0 CROSS JOIN t2 AS x1 WHERE ((x1.a2 IS x0.b2 AND NOT (x0.c2 IN (NULL,4.2,5,2))) AND (x0.b2 IS NULL OR x1.a2 IN (1,4,NULL)));
+SELECT sum(x0.c2),avg((x0.c2 IS NOT 9)),count(DISTINCT upper(x0.b2)) FROM t2 AS x0 ORDER BY 1,2,3;
+SELECT x0.c2,x0.a2,max(substr(NULL,0,1)),count(DISTINCT substr(x0.c2,1,1)),min(min(x0.c2,x0.b2)) FROM t2 AS x0 WHERE x0.b2 < 1 GROUP BY x0.c2,x0.a2;
+SELECT x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1,x1.d1, dense_rank() OVER (PARTITION BY x1.b1 ORDER BY x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1,x1.d1) FROM (SELECT a2,b2,c2 FROM t2) AS x0 LEFT JOIN t1 AS x1 ON x0.a2 = x1.c1 AND x1.b1 <= x1.a1;
+SELECT 'a',x0.c1 FROM (SELECT a1,b1,c1,d1 FROM t1) AS x0 JOIN t1 AS x1 ON x0.a1 = x1.c1 AND x1.d1 IS NOT NULL CROSS JOIN (SELECT d1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x2 ORDER BY 1 DESC,2 DESC LIMIT 4;
+SELECT x0.g,x0.g,count(*) FROM (SELECT d1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 WHERE (x0.g <= 2.5 OR x0.n NOT LIKE '_') GROUP BY x0.g,x0.g HAVING min(x0.n) IS NOT NULL;
+SELECT (x0.g = 8),CAST(CASE WHEN x1.g LIKE 'a%' THEN x0.g ELSE x1.n END AS NUMERIC),(SELECT min(s855.c2) FROM t2 AS s855 WHERE x0.g NOT BETWEEN 3.8 AND 1) FROM (SELECT d1 AS g FROM t1 UNION SELECT d1 FROM t1) AS x0, (SELECT d1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x1 WHERE x1.g <= x0.g ORDER BY 3,2 DESC,1 DESC LIMIT 0;
+DELETE FROM t2 WHERE NOT (NOT EXISTS (SELECT 1 FROM t1 AS e872 WHERE e872.c1 = a2));
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET b1 = (coalesce(a1,d1) + max(c1,c1)) WHERE b1 IS NOT 1;
+SELECT * FROM t1;
+UPDATE OR IGNORE t1 SET b1 = a1 WHERE CASE WHEN d1 <= '' THEN coalesce(2.1,c1) ELSE b1 END < CASE WHEN d1 IS NOT NULL THEN 9 ELSE hex(d1) END;
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET c2 = CAST(nullif(a2,c2) AS TEXT) WHERE ((a2 <> NULL OR b2 >= 0.4) AND NOT (a2 IS 4));
+SELECT * FROM t2;
+DELETE FROM t1 WHERE b1 > 0;
+SELECT * FROM t1;
+DELETE FROM t2 WHERE b2 >= 'A';
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+0.4|1|1|1.0|4.1
+0|||
+2|||
+5|||
+A|||
+
+-0.4
+0.6
+1
+1.3
+4
+A
+a
+ab
+ab
+0
+0
+0
+0
+0
+A
+
+-0.4
+0.6
+1
+1.3
+3
+4
+5
+7
+9
+A
+a
+ab
+11.0|4.6
+
+4.6
+5
+1
+
+4.6|1|4.6|2|4.6
+1|1|1|2|1.0
+||
+1|0|1|1|2.0|-0.4|3||||
+3|2||1|2.0|-0.4|3||||
+5|5|5|1|2.0|-0.4|3||||
+7|2|5|1|2.0|-0.4|3||||
+9|A|4.6|1|2.0|-0.4|3||||
+1|0|1|3||4|8||||
+3|2||3||4|8||||
+5|5|5|3||4|8||||
+7|2|5|3||4|8||||
+9|A|4.6|3||4|8||||
+1|0|1|5|-0.4|1|2||||
+3|2||5|-0.4|1|2||||
+5|5|5|5|-0.4|1|2||||
+7|2|5|5|-0.4|1|2||||
+9|A|4.6|5|-0.4|1|2||||
+1|0|1|7|3.0|a|-1||||
+3|2||7|3.0|a|-1||||
+5|5|5|7|3.0|a|-1||||
+7|2|5|7|3.0|a|-1||||
+9|A|4.6|7|3.0|a|-1||||
+1|0|1|9|2.0||a||||
+3|2||9|2.0||a||||
+5|5|5|9|2.0||a||||
+7|2|5|9|2.0||a||||
+9|A|4.6|9|2.0||a||||
+1|0|1|11|3.0|ab|1.4||||
+3|2||11|3.0|ab|1.4||||
+5|5|5|11|3.0|ab|1.4||||
+7|2|5|11|3.0|ab|1.4||||
+9|A|4.6|11|3.0|ab|1.4||||
+1|0|1|13|4.9|A|4||||
+3|2||13|4.9|A|4||||
+5|5|5|13|4.9|A|4||||
+7|2|5|13|4.9|A|4||||
+9|A|4.6|13|4.9|A|4||||
+1|0|1|15|2.6|0.6|||||
+3|2||15|2.6|0.6|||||
+5|5|5|15|2.6|0.6|||||
+7|2|5|15|2.6|0.6|||||
+9|A|4.6|15|2.6|0.6|||||
+1|0|1|17|a|1.3|1||||
+3|2||17|a|1.3|1||||
+5|5|5|17|a|1.3|1||||
+7|2|5|17|a|1.3|1||||
+9|A|4.6|17|a|1.3|1||||
+1|0|1|19|5.0|ab|||||
+3|2||19|5.0|ab|||||
+5|5|5|19|5.0|ab|||||
+7|2|5|19|5.0|ab|||||
+9|A|4.6|19|5.0|ab|||||
+7|2|5|1|0|1|5
+5|5|5|1|0|1|5
+9|A|4.6|1|0|1|4.6
+|1
+|3
+|5
+|7
+|9
+|11
+|13
+|15
+|17
+|19
+null|
+15.6|1.0|4
+1|1||1|0
+3|2||||||1
+5|5|5|||||2
+7|2|5|||||3
+9|A|4.6|||||4
+1|0|1|5|-0.4|1|2|1
+a|-0.4
+a|-0.4
+a|-0.4
+a|-0.4
+-1|-1|1
+1|1|1
+1.4|1.4|1
+2|2|1
+3|2|
+5|5|5
+7|2|5
+9|A|4.6
+1|0.6|-0.4|3
+3|7.0|4|8
+5|6.0|1|2
+7|7.0|a|-1
+9|||a
+11|11.0|ab|1.4
+13|13.0|A|4
+15|15.6|0.6|
+17|18.3|1.3|1
+19|19.0|ab|
+1|1.0|-0.4|3
+3|3.0|4|8
+5|5.0|1|2
+7|7.0|a|-1
+9|||a
+11|11.0|ab|1.4
+13|13.0|A|4
+15|15.0|0.6|
+17|17.0|1.3|1
+19|19.0|ab|
+3|2|3
+5|5|
+7|2|7
+9|A|9
+9|||a
+3|2|3
+5|5|
+7|2|7
+ok
+====
+random 16
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 INTEGER, c1 VARCHAR(10));
+INSERT INTO t1 VALUES(1,-1.8,5);
+INSERT INTO t1 VALUES(3,'1','0.5');
+INSERT INTO t1 VALUES(5,'x y',3);
+CREATE TABLE t2(a2 INTEGER PRIMARY KEY, b2 BLOB, c2 TEXT);
+INSERT INTO t2 VALUES(1,2.6,5);
+INSERT INTO t2 VALUES(3,-2,5);
+INSERT INTO t2 VALUES(5,0,NULL);
+INSERT INTO t2 VALUES(7,NULL,'b');
+INSERT INTO t2 VALUES(9,NULL,2);
+INSERT INTO t2 VALUES(11,3.2,3);
+INSERT INTO t2 VALUES(13,NULL,8);
+CREATE INDEX t2_i0 ON t2(b2,c2,c2+1) WHERE b2 IS NOT NULL;
+CREATE INDEX t2_i1 ON t2(a2);
+CREATE TABLE t3(a3 INTEGER PRIMARY KEY, b3 INTEGER, c3 , d3 REAL) WITHOUT ROWID;
+INSERT INTO t3 VALUES(1,'ab',-1,'b');
+INSERT INTO t3 VALUES(3,'b',NULL,0);
+INSERT INTO t3 VALUES(5,NULL,NULL,NULL);
+INSERT INTO t3 VALUES(7,'a',5,3);
+INSERT INTO t3 VALUES(9,NULL,4.3,2.2);
+INSERT INTO t3 VALUES(11,4,5,'1');
+INSERT INTO t3 VALUES(13,'x y',NULL,4.5);
+INSERT INTO t3 VALUES(15,2,-1,-2.0);
+INSERT INTO t3 VALUES(17,0,NULL,3);
+INSERT INTO t3 VALUES(19,2,'2',2);
+INSERT INTO t3 VALUES(21,0.8,4,'a');
+INSERT INTO t3 VALUES(23,'1',3,5);
+CREATE INDEX t3_i0 ON t3(a3);
+SELECT x1.a3,count(*),min(DISTINCT +(x0.a3)) FROM t3 AS x0, t3 AS x1 GROUP BY x1.a3 ORDER BY 1,2,3;
+SELECT ('1' / ((x0.b3 * x0.c3) % x0.c3)),max(max(coalesce(x0.b3,x0.d3),CAST(x0.d3 AS TEXT)),x0.a3),substr((x0.b3 IS NOT x0.c3),0,3),x0.b3 FROM t3 AS x0 WHERE (x0.a3 <= x0.a3 OR x0.d3 IN (4,5)) ORDER BY 1 DESC,3,2,4 DESC LIMIT 3 OFFSET 2;
+SELECT x0.c1 FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.b1 = x1.c2 WHERE x1.b2 >= 4 UNION SELECT x1.c1 FROM t2 AS x0 LEFT JOIN t1 AS x1 ON x1.a1 >= x0.c2;
+SELECT x0.d3 FROM t3 AS x0 CROSS JOIN t1 AS x1 WHERE x0.c3 <> 0 UNION SELECT x0.d3 FROM (SELECT a3,b3,c3,d3 FROM t3 WHERE NOT ((b3 IS b3 OR a3 >= 2))) AS x0;
+SELECT DISTINCT length((EXISTS (SELECT 1 FROM t2 AS e223 WHERE e223.b2 = x0.a3))),x0.a3,x0.a3 FROM t3 AS x0 WHERE x0.d3 IS NOT 6 ORDER BY 2,1,3 LIMIT 0;
+SELECT min((x0.c2 <= -1.6)),count(*) FROM t2 AS x0;
+SELECT x0.a1,x0.b1,x0.c1,x1.g,x2.a3,x2.b3,x2.c3,x2.d3, min(x2.a3) OVER (PARTITION BY x2.c3 ORDER BY x0.a1,x0.b1,x0.c1,x1.g,x2.a3,x2.b3,x2.c3,x2.d3) FROM t1 AS x0 CROSS JOIN (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x1 FULL JOIN t3 AS x2 ON x0.a1 = x2.b3 AND x2.c3 IS NOT x2.c3 WHERE x0.c1 NOT BETWEEN NULL AND -1;
+SELECT coalesce(((x1.a2 IS NOT 'A' OR x1.c2 >= '')),0),substr(min(x1.b2,x0.b2),2,1),nullif(CASE WHEN 2 <> x1.a2 THEN CAST(x1.b2 AS REAL) ELSE CAST(4 AS REAL) END,coalesce(x0.c2,(x0.a2 IN (3)))) FROM t2 AS x0 LEFT JOIN t2 AS x1 ON x0.a2 = x1.b2 AND x1.c2 IS NOT NULL WHERE NOT EXISTS (SELECT 1 FROM t3 AS e463 WHERE e463.b3 = x1.b2) ORDER BY x1.b2,x0.a2;
+SELECT (x0.c2 >= x1.c2),total((NULL <> x0.b2)),total(0),total(CASE WHEN x1.a2 >= 'b' THEN NULL ELSE x0.a2 END) FROM t2 AS x0 JOIN (SELECT a2,b2,c2 FROM t2) AS x1 ON NOT EXISTS (SELECT 1 FROM t2 AS e101 WHERE e101.c2 = x1.b2) WHERE (x1.a2 IN (SELECT c3 FROM t3) AND x1.b2 <= 'ab') GROUP BY (x0.c2 >= x1.c2) HAVING min(x1.c2) IS NOT NULL ORDER BY 1,2,3,4;
+SELECT x1.b2,(quote(coalesce(x1.a2,NULL)) | CAST((SELECT count(*) FROM t3 AS s366 WHERE (s366.d3 = NULL OR s366.b3 >= 1)) AS NUMERIC)),(x0.a2 IN (1,4.5,NULL)) FROM t2 AS x0 RIGHT JOIN (SELECT a2,b2,c2 FROM t2 WHERE (b2 IN (-3,3,'ab',NULL) AND b2 <= 0)) AS x1 ON x0.c2 = x1.b2 WHERE (x1.a2 IN (5,NULL,1,0.8) OR EXISTS (SELECT 1 FROM t1 AS e244 WHERE e244.b1 = x0.b2)) ORDER BY 2 DESC,3,1;
+SELECT DISTINCT '0.5',x0.b3 FROM t3 AS x0 WHERE (NOT ((x0.a3 >= 5 OR x0.c3 IS 4)) OR x0.d3 NOT LIKE '_');
+SELECT x1.d3,(x1.b3 = NULL) FROM t3 AS x0, t3 AS x1 WHERE coalesce(x1.c3,min(x1.b3,x0.a3)) = substr((SELECT total(s297.d3) FROM t3 AS s297 WHERE s297.c3 <> x0.b3),-1,2) ORDER BY 2,1 DESC;
+SELECT abs(x1.b3),x2.a3,count(*) FROM t2 AS x0, t3 AS x1 LEFT JOIN t3 AS x2 ON x1.b3 IS 4 WHERE x1.a3 IS NOT NULL GROUP BY abs(x1.b3),x2.a3 HAVING max(x0.a2)>1;
+SELECT (SELECT count(*) FROM t3 AS s831 WHERE (x0.b1 IN (-2,6,-3,0) OR x0.b1 IS NOT 5)),(x0.a1 > 4) FROM t1 AS x0, t1 AS x1 JOIN t2 AS x2 ON x1.c1 = x2.c2 AND x2.b2 NOT BETWEEN 'a' AND 'a' WHERE x1.c1 <= x1.c1 ORDER BY 1,2 DESC;
+SELECT count(*),avg(x0.c3) FROM t3 AS x0 WHERE x0.a3 <= 4;
+SELECT DISTINCT x0.b3,CASE WHEN x0.b3 NOT BETWEEN 0.0 AND 3 THEN nullif(CASE WHEN x0.a3 < x0.b3 THEN x0.c3 ELSE x0.d3 END,substr(x0.a3,0,3)) ELSE min(nullif(x0.b3,x0.a3),1) END,min(4.6,max(coalesce(x0.d3,x0.b3),(x0.c3 * x0.a3))),CASE WHEN x0.d3 IS NOT 'b' THEN CAST(x0.b3 AS INTEGER) ELSE x0.d3 END FROM t3 AS x0 WHERE CASE WHEN x0.a3 <> 0 THEN (x0.c3 < x0.b3) ELSE x0.c3 END <= NULL ORDER BY 1,4,3,2 DESC;
+SELECT coalesce(x0.a3,x0.b3),max(x0.b3),count(x0.b3),count(*) FROM t3 AS x0 JOIN (SELECT d3 AS g FROM t3 UNION SELECT d3 FROM t3) AS x1 ON x0.c3 = x1.g WHERE x0.c3 IN (-3,3) GROUP BY coalesce(x0.a3,x0.b3) ORDER BY 1,2,3,4;
+SELECT x0.b2,x0.b2,count(*) FROM (SELECT a2,b2,c2 FROM t2 WHERE substr(c2,0,0) <= CAST(c2 AS TEXT)) AS x0 GROUP BY x0.b2,x0.b2 HAVING min(x0.c2) IS NOT NULL ORDER BY 1,2,3;
+SELECT coalesce(5,((SELECT sum(s544.a2) FROM t2 AS s544 WHERE s544.a2 NOT IN (SELECT b2 FROM t2 WHERE b2 IS 'ab')) * max(x0.b3,x0.c3))),CAST(hex((x0.b3 || x0.c3)) AS INTEGER) FROM t3 AS x0 JOIN (SELECT a1,b1,c1 FROM t1 WHERE c1 = 2.4) AS x1 ON x1.a1 IN (NULL) WHERE x0.c3 IN (SELECT a3 FROM t3 WHERE a3 <= 1);
+SELECT x0.a2,nullif(x0.c2,5),sum(DISTINCT x0.b2),min(DISTINCT nullif(2,x0.a2)) FROM t2 AS x0 GROUP BY x0.a2,nullif(x0.c2,5) HAVING max(x0.a2)>1;
+SELECT NULL FROM t2 AS x0 LEFT JOIN t3 AS x1 ON x0.b2 = x1.c3 ORDER BY 1;
+SELECT (SELECT count(*) FROM t2 AS s978 WHERE (s978.a2 IS NULL AND x0.b1 IN ('a',0.3,3.7,2))),x1.b2,x0.a1 FROM (SELECT a1,b1,c1 FROM t1 WHERE c1 = 4.4) AS x0 JOIN t2 AS x1 ON x0.a1 = x1.a2, t3 AS x2 ORDER BY 3 DESC,2,1;
+SELECT min((SELECT min(s575.c2) FROM t2 AS s575 WHERE s575.b2 BETWEEN 4.2 AND 8),x0.c2),(x2.a2 >= x2.a2),nullif((SELECT count(*) FROM t3 AS s939 WHERE (s939.b3 IN (SELECT b3 FROM t3) OR x0.a2 IS NULL)),CASE WHEN x1.a1 LIKE '_' THEN x1.b1 ELSE x0.a2 END),coalesce((SELECT total(s90.d3) FROM t3 AS s90 WHERE (NOT (s90.c3 IN (-1.7)) AND x0.a2 IS s90.b3)),CAST(coalesce(x2.a2,x1.a1) AS INTEGER)) FROM t2 AS x0, t1 AS x1 CROSS JOIN t2 AS x2 WHERE x2.a2 <= x1.c1 ORDER BY 2 DESC,1,3 DESC,4;
+SELECT DISTINCT 5,x0.b2,x0.c2 FROM t2 AS x0 WHERE x0.b2 IS NOT x0.b2;
+SELECT sum(DISTINCT nullif(x0.d3,x0.a3)) FROM t3 AS x0 WHERE x0.b3 <> NULL ORDER BY 1;
+DELETE FROM t1 WHERE (a1 NOT LIKE '?' AND b1 < NULL);
+SELECT * FROM t1;
+UPDATE OR IGNORE t3 SET d3 = c3 WHERE (nullif(a3,d3) <> ('0.5' + b3) OR b3 <> NULL);
+SELECT * FROM t3;
+DELETE FROM t1 WHERE b1 <= 'b';
+SELECT * FROM t1;
+DELETE FROM t3 WHERE b3 IS NULL;
+SELECT * FROM t3;
+UPDATE OR IGNORE t3 SET d3 = max(length(c3),coalesce(d3,5)) WHERE a3 IS NOT 4;
+SELECT * FROM t3;
+UPDATE OR IGNORE t2 SET c2 = CAST(CAST(c2 AS REAL) AS INTEGER) WHERE c2 IN (SELECT a3 FROM t3 WHERE a3 >= a3);
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+1|12|1
+3|12|1
+5|12|1
+7|12|1
+9|12|1
+11|12|1
+13|12|1
+15|12|1
+17|12|1
+19|12|1
+21|12|1
+23|12|1
+|2.0|0|2
+|-2.0|1|2
+|1.0|1|4
+
+0.5
+3
+-2.0
+1.0
+2.0
+2.2
+3.0
+5.0
+a
+b
+0|7
+1|-1.8|5|0.5|||||
+1|-1.8|5|3|||||
+1|-1.8|5|5|||||
+3|1|0.5|0.5|||||
+3|1|0.5|3|||||
+3|1|0.5|5|||||
+5|x y|3|0.5|||||
+5|x y|3|3|||||
+5|x y|3|5|||||
+1||4.0
+1||4.0
+1||4.0
+1||4.0
+1||4.0
+1||4.0
+1||4.0
+|0.0|0.0|54.0
+0|0.0|0.0|20.0
+1|0.0|0.0|24.0
+0.5|ab
+0.5|b
+0.5|a
+0.5|
+0.5|4
+0.5|x y
+0.5|2
+0.5|0
+0.5|1
+2.0|
+2.0|
+2.0|
+2.0|
+2.0|
+2.0|
+2.0|
+2.0|
+2.0|
+2.0|
+||14
+0.0||35
+0.8||7
+1||7
+2||14
+4|1|7
+4|3|7
+4|5|7
+4|7|7
+4|9|7
+4|11|7
+4|13|7
+4|15|7
+4|17|7
+4|19|7
+4|21|7
+4|23|7
+12|1
+12|1
+12|1
+12|0
+12|0
+12|0
+12|0
+12|0
+12|0
+2|-1.0
+23|1|1|1
+||3
+-2|-2|1
+2.6|2.6|1
+3.2|3.2|1
+3|5|-2|2
+5||0|2
+7|b||2
+9|2||2
+11|3|3.2|2
+13|8||2
+
+
+
+
+
+
+
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|0.0
+|1|10|5.0
+|1|10|5.0
+|1|10|5.0
+|1|10|5.0
+|1|10|5.0
+
+1|-1.8|5
+3|1|0.5
+5|x y|3
+1|ab|-1|-1.0
+3|b||
+5|||
+7|a|5|5.0
+9||4.3|2.2
+11|4|5|5.0
+13|x y||
+15|2|-1|-1.0
+17|0||
+19|2|2|2.0
+21|0.8|4|4.0
+23|1|3|3.0
+5|x y|3
+1|ab|-1|-1.0
+3|b||
+7|a|5|5.0
+11|4|5|5.0
+13|x y||
+15|2|-1|-1.0
+17|0||
+19|2|2|2.0
+21|0.8|4|4.0
+23|1|3|3.0
+1|ab|-1|2.0
+3|b||
+7|a|5|5.0
+11|4|5|5.0
+13|x y||
+15|2|-1|2.0
+17|0||
+19|2|2|2.0
+21|0.8|4|4.0
+23|1|3|3.0
+1|2.6|5
+3|-2|5
+5|0|
+7||b
+9||2
+11|3.2|3
+13||8
+ok
+====
+random 17
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 INT, c1 TEXT) WITHOUT ROWID;
+INSERT INTO t1 VALUES(1,7,4.2);
+INSERT INTO t1 VALUES(3,NULL,2.8);
+INSERT INTO t1 VALUES(5,NULL,-0.5);
+INSERT INTO t1 VALUES(7,'0.5',7);
+INSERT INTO t1 VALUES(9,0,NULL);
+INSERT INTO t1 VALUES(11,4,'ab');
+INSERT INTO t1 VALUES(13,NULL,4);
+INSERT INTO t1 VALUES(15,3.8,4);
+INSERT INTO t1 VALUES(17,1.0,4);
+INSERT INTO t1 VALUES(19,1.7,1.1);
+INSERT INTO t1 VALUES(21,'a',-1.6);
+INSERT INTO t1 VALUES(23,1,NULL);
+INSERT INTO t1 VALUES(25,'0.5',0.8);
+CREATE INDEX t1_i0 ON t1(c1) WHERE c1 > 1;
+CREATE INDEX t1_i1 ON t1(a1,b1) WHERE a1 IS NOT NULL;
+CREATE TABLE t2(a2 INTEGER PRIMARY KEY, b2 TEXT, c2 INT);
+INSERT INTO t2 VALUES(1,NULL,4);
+INSERT INTO t2 VALUES(3,4,NULL);
+INSERT INTO t2 VALUES(5,1,NULL);
+INSERT INTO t2 VALUES(7,1,4.0);
+INSERT INTO t2 VALUES(9,'ab','2');
+INSERT INTO t2 VALUES(11,NULL,3);
+INSERT INTO t2 VALUES(13,8,5);
+CREATE INDEX t2_i0 ON t2(b2,a2,c2);
+CREATE INDEX t2_i1 ON t2(a2,b2,c2);
+CREATE INDEX t2_i2 ON t2(a2 DESC,c2 DESC);
+CREATE TABLE t3(a3 INT, b3 TEXT);
+INSERT INTO t3 VALUES(NULL,0);
+INSERT INTO t3 VALUES(0,2);
+INSERT INTO t3 VALUES(NULL,4);
+INSERT INTO t3 VALUES(NULL,0);
+INSERT INTO t3 VALUES(-1.0,9);
+INSERT INTO t3 VALUES('b',0.1);
+INSERT INTO t3 VALUES(NULL,NULL);
+INSERT INTO t3 VALUES(NULL,4);
+INSERT INTO t3 VALUES(2.8,7);
+INSERT INTO t3 VALUES(NULL,2.0);
+INSERT INTO t3 VALUES('A',1.3);
+INSERT INTO t3 VALUES(NULL,3);
+INSERT INTO t3 VALUES('a',3);
+SELECT x0.a3,x0.b3,x1.a3,x1.b3, max(x1.b3) OVER (PARTITION BY x0.a3 ORDER BY x0.a3,x0.b3,x1.a3,x1.b3) FROM t3 AS x0 LEFT JOIN t3 AS x1 ON x0.a3 = x1.a3 AND (x1.b3 = -1 AND x1.a3 > x1.a3);
+SELECT 5,x0.a3,-0.8,nullif((nullif(x1.b3,'b') & CASE WHEN NOT EXISTS (SELECT 1 FROM t1 AS e828 WHERE e828.c1 = x0.b3) THEN 2 ELSE 'A' END),abs((SELECT count(*) FROM t3 AS s339 WHERE x0.a3 = s339.b3))) FROM t3 AS x0, t3 AS x1 WHERE x0.b3 >= 0.3;
+SELECT x1.c2,x0.c2 FROM t2 AS x0 JOIN t2 AS x1 ON x0.c2 = x1.a2 WHERE x1.c2 <= x1.c2 UNION SELECT x0.a3,x0.a3 FROM t3 AS x0 ORDER BY 1,2;
+SELECT coalesce(CAST(quote(1.8) AS TEXT),x0.b2),max(x0.a2,2),(SELECT max(s597.a2) FROM t2 AS s597) FROM t2 AS x0 LEFT JOIN t3 AS x1 ON x0.a2 = x1.b3 WHERE x1.a3 = -1.8 ORDER BY 2,3 DESC,1 DESC LIMIT 6 OFFSET 0;
+SELECT (EXISTS (SELECT 1 FROM t3 AS e221 WHERE e221.b3 = x0.a1)),CASE WHEN x0.c1 <= (SELECT min(s965.c2) FROM t2 AS s965 WHERE 'ab' < x0.b1) THEN '0.5' ELSE substr(upper(x0.c1),2,3) END FROM t1 AS x0 ORDER BY 1 DESC,2 LIMIT 1;
+SELECT x0.a3,x0.a3 FROM t3 AS x0 WHERE x0.a3 IS NULL INTERSECT SELECT x0.n,x0.g FROM (SELECT b3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x0;
+SELECT count(*) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON (x1.a2 = 3 AND x1.b2 <> 4) WHERE x0.a1 IN (-1.8,'b',4.8);
+SELECT x0.b2,x0.a2 FROM t2 AS x0 WHERE x0.c2 BETWEEN 5 AND 5 UNION SELECT x0.a3,x0.a3 FROM t3 AS x0;
+SELECT DISTINCT abs(lower(x1.c1)),(SELECT count(*) FROM t1 AS s827 WHERE (s827.c1 IN (3,9,'0.5') OR x0.b1 IS NOT '0.5')),nullif((+(1) / CAST(x0.a1 AS INTEGER)),x0.c1) FROM t1 AS x0 CROSS JOIN t1 AS x1;
+SELECT x0.a2,x0.b2,x0.c2, max(x0.b2) OVER (PARTITION BY x0.c2 ORDER BY x0.a2,x0.b2,x0.c2) FROM t2 AS x0 WHERE nullif((SELECT sum(s914.a2) FROM t2 AS s914),x0.b2) > typeof(NULL);
+SELECT x0.a1 FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.b1 = CAST(3 AS INTEGER) INTERSECT SELECT x1.b2 FROM t2 AS x0 CROSS JOIN t2 AS x1;
+SELECT x0.a3,coalesce(lower((x0.a3 BETWEEN -2 AND 1.3)),quote((x0.b3 NOT BETWEEN 0 AND NULL))),(((SELECT max(s235.a1) FROM t1 AS s235 WHERE x0.b3 <> x0.b3) | CAST(x0.a3 AS INTEGER)) & max(lower(2),(SELECT sum(s206.a1) FROM t1 AS s206 WHERE (s206.c1 IN (NULL) OR 'b' IS -1)))) FROM t3 AS x0 ORDER BY 3 DESC,1 DESC,2 LIMIT 5 OFFSET 3;
+SELECT sum(substr(x2.c1,3,1)),max(CASE WHEN x1.c2 <= 7 THEN x2.c1 ELSE x1.b2 END),min(DISTINCT CASE WHEN x0.a2 NOT LIKE '?' THEN x0.b2 ELSE NULL END) FROM t2 AS x0 JOIN t2 AS x1 ON x0.b2 = x1.b2, (SELECT a1,b1,c1 FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e197 WHERE e197.b1 = b1)) AS x2 WHERE x0.b2 <> x1.b2;
+SELECT x0.b1,max(substr(x0.c1,-2,3)) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x1.c2 IS NULL WHERE x1.b2 <= 1.6 GROUP BY x0.b1 HAVING count(*)>1 ORDER BY 1,2;
+SELECT count(DISTINCT x2.b2),count(*) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON (SELECT max(s152.a1) FROM t1 AS s152) < CASE WHEN x1.c2 IN (5) THEN x1.b2 ELSE x1.c2 END, t2 AS x2 WHERE x0.b1 IN (-0.7,'2','a');
+SELECT min(nullif(coalesce(x0.a3,x0.a3),+(0)),((x0.b3 = NULL OR x0.a3 IN ('b',1)))),min(x0.b3,length(+(x0.a3))) FROM t3 AS x0 LEFT JOIN (SELECT c2 AS g FROM t2 UNION SELECT c2 FROM t2) AS x1 ON x0.b3 IS NOT 4.4 JOIN t1 AS x2 ON x0.a3 >= NULL WHERE x1.g LIKE '?' ORDER BY 2,1;
+SELECT coalesce(substr(0,-2,2),min(x0.b1,x0.a1)),6 FROM t1 AS x0, t3 AS x1 WHERE EXISTS (SELECT 1 FROM t1 AS e729 WHERE e729.b1 = x0.b1) ORDER BY 1,2;
+SELECT DISTINCT min(x0.b3,(x0.b3 <= 9)),(SELECT count(*) FROM t3 AS s389) FROM t3 AS x0 ORDER BY 1 DESC,2 DESC;
+SELECT x0.a3,'ab',min((NULL % x0.b3)),avg(x0.a3),sum(DISTINCT coalesce(x0.b3,-3)) FROM t3 AS x0 WHERE ((x0.b3 = -1.7 AND NOT EXISTS (SELECT 1 FROM t2 AS e388 WHERE e388.c2 = x0.b3)) AND (x0.a3 IN ('b','2') OR x0.a3 IS NULL)) GROUP BY x0.a3,'ab' HAVING max(x0.a3)>1 ORDER BY 1,2,3,4,5;
+SELECT x0.a1,x0.b1,x0.c1, max(x0.a1) OVER (PARTITION BY x0.b1 ORDER BY x0.a1,x0.b1,x0.c1) FROM t1 AS x0 WHERE (x0.c1 <= 7 OR (x0.b1 < -1.6 OR x0.a1 < x0.a1));
+SELECT abs(0),sum((x0.a3 - x0.b3)) FROM (SELECT a3,b3 FROM t3) AS x0 WHERE x0.b3 = x0.a3 GROUP BY abs(0) ORDER BY 1,2;
+SELECT x0.a2,max(hex(x0.c2)),max(max(x0.a2,x0.c2)),avg(DISTINCT x0.c2) FROM t2 AS x0 WHERE NOT EXISTS (SELECT 1 FROM t2 AS e213 WHERE e213.b2 = x0.b2) GROUP BY x0.a2;
+SELECT min(max(x2.a3,x1.b1)),avg(DISTINCT nullif(0.1,x1.b1)) FROM t3 AS x0 LEFT JOIN (SELECT a1,b1,c1 FROM t1 WHERE (NOT EXISTS (SELECT 1 FROM t3 AS e147 WHERE e147.a3 = a1) AND c1 > 'a')) AS x1 ON x0.a3 = x1.b1 CROSS JOIN t3 AS x2;
+SELECT DISTINCT CAST(x0.a3 AS REAL),1 FROM t3 AS x0 WHERE NOT (x0.b3 <> 'A') ORDER BY 1,2 DESC;
+SELECT x0.a1,x0.b1,x0.c1,x1.a2,x1.b2,x1.c2,x2.g,x2.n, min(x0.c1) OVER (PARTITION BY x0.b1 ORDER BY x0.a1,x0.b1,x0.c1,x1.a2,x1.b2,x1.c2,x2.g,x2.n) FROM t1 AS x0 CROSS JOIN t2 AS x1 LEFT JOIN (SELECT c1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x2 ON x1.a2 = x2.n WHERE x2.n IN (9);
+DELETE FROM t3 WHERE a3 IS NULL;
+SELECT * FROM t3;
+DELETE FROM t3 WHERE b3 IS NOT 'b';
+SELECT * FROM t3;
+UPDATE OR IGNORE t2 SET b2 = a2 WHERE b2 IS NULL;
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET c1 = quote((c1 <> 5)) WHERE (NOT EXISTS (SELECT 1 FROM t1 AS e333 WHERE e333.c1 = c1)) <> substr((a1 <= 0),-1,0);
+SELECT * FROM t1;
+DELETE FROM t1 WHERE (b1 > a1 OR b1 <> 5);
+SELECT * FROM t1;
+DELETE FROM t3 WHERE b3 = 'ab';
+SELECT * FROM t3;
+PRAGMA integrity_check;
+----
+||||
+|0|||
+|0|||
+|2.0|||
+|3|||
+|4|||
+|4|||
+-1|9|||
+0|2|||
+2.8|7|||
+A|1.3|||
+a|3|||
+b|0.1|||
+5|0|-0.8|0
+5|0|-0.8|
+5|0|-0.8|0
+5|0|-0.8|0
+5|0|-0.8|0
+5|0|-0.8|0
+5|0|-0.8|
+5|0|-0.8|0
+5|0|-0.8|
+5|0|-0.8|
+5|0|-0.8|0
+5|0|-0.8|
+5|0|-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5|-1|-0.8|
+5|-1|-0.8|2
+5|-1|-0.8|
+5|-1|-0.8|
+5|-1|-0.8|
+5|-1|-0.8|
+5|-1|-0.8|
+5|-1|-0.8|
+5|-1|-0.8|2
+5|-1|-0.8|2
+5|-1|-0.8|
+5|-1|-0.8|2
+5|-1|-0.8|2
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5|2.8|-0.8|
+5||-0.8|
+5||-0.8|2
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|2
+5||-0.8|2
+5||-0.8|
+5||-0.8|2
+5||-0.8|2
+5|A|-0.8|
+5|A|-0.8|2
+5|A|-0.8|
+5|A|-0.8|
+5|A|-0.8|
+5|A|-0.8|
+5|A|-0.8|
+5|A|-0.8|
+5|A|-0.8|2
+5|A|-0.8|2
+5|A|-0.8|
+5|A|-0.8|2
+5|A|-0.8|2
+5||-0.8|
+5||-0.8|2
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|
+5||-0.8|2
+5||-0.8|2
+5||-0.8|
+5||-0.8|2
+5||-0.8|2
+5|a|-0.8|
+5|a|-0.8|2
+5|a|-0.8|
+5|a|-0.8|
+5|a|-0.8|
+5|a|-0.8|
+5|a|-0.8|
+5|a|-0.8|
+5|a|-0.8|2
+5|a|-0.8|2
+5|a|-0.8|
+5|a|-0.8|2
+5|a|-0.8|2
+|
+-1|-1
+0|0
+2.8|2.8
+A|A
+a|a
+b|b
+1|
+0
+|
+-1|-1
+0|0
+2.8|2.8
+8|13
+A|A
+a|a
+b|b
+4.2|13|1
+2.8|13|1
+0.5|13|1
+7.0|13|1
+|13|1
+0.0|13|1
+4.0|13|1
+1.1|13|1
+1.6|13|1
+0.8|13|1
+4.2|13|0
+2.8|13|0
+0.5|13|0
+7.0|13|0
+|13|0
+0.0|13|0
+4.0|13|0
+1.1|13|0
+1.6|13|0
+0.8|13|0
+4.2|0|0
+2.8|0|0
+0.5|0|0
+7.0|0|0
+|0|0
+0.0|0|0
+4.0|0|0
+1.1|0|0
+1.6|0|0
+0.8|0|0
+2.8|0|
+0|1|
+-1|1|
+|NULL|
+|NULL|
+||
+|4
+0.5|7
+1|4
+4|7
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+0|6
+1|13
+|13
+3||2.8|3
+5||-0.5|5
+13||4|13
+7|0.5|7|7
+25|0.5|0.8|25
+17|1|4|17
+19|1.7|1.1|19
+15|3.8|4|15
+1|7|4.2|1
+21|a|-1.6|21
+1|34|4|4.0
+11|33|11|3.0
+|0.1
+0|2
+-1|9
+b|0.1
+2.8|7
+A|1.3
+a|3
+1|1|4
+3|4|
+5|1|
+7|1|4
+9|ab|2
+11|11|3
+13|8|5
+1|7|1
+3||1
+5||1
+7|0.5|1
+9|0|NULL
+11|4|1
+13||1
+15|3.8|1
+17|1|1
+19|1.7|1
+21|a|1
+23|1|NULL
+25|0.5|1
+3||1
+5||1
+13||1
+ok
+====
+random 18
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 BLOB, c1 BLOB) WITHOUT ROWID;
+INSERT INTO t1 VALUES(1,4,1);
+INSERT INTO t1 VALUES(3,3.4,-0.1);
+INSERT INTO t1 VALUES(5,1,NULL);
+INSERT INTO t1 VALUES(7,5,4);
+CREATE INDEX t1_i0 ON t1(c1);
+CREATE INDEX t1_i1 ON t1(a1);
+CREATE TABLE t2(a2 INTEGER PRIMARY KEY, b2 , c2 INT);
+INSERT INTO t2 VALUES(1,1,4);
+INSERT INTO t2 VALUES(3,'b',NULL);
+INSERT INTO t2 VALUES(5,'',4);
+INSERT INTO t2 VALUES(7,4.5,'1');
+INSERT INTO t2 VALUES(9,'0.5','a');
+INSERT INTO t2 VALUES(11,2,4);
+INSERT INTO t2 VALUES(13,4,3);
+INSERT INTO t2 VALUES(15,2,-0.0);
+INSERT INTO t2 VALUES(17,NULL,5);
+INSERT INTO t2 VALUES(19,NULL,1);
+CREATE INDEX t2_i0 ON t2(c2,a2,b2);
+CREATE TABLE t3(a3 INTEGER, b3 REAL);
+INSERT INTO t3 VALUES(NULL,5);
+INSERT INTO t3 VALUES(5,4);
+INSERT INTO t3 VALUES(NULL,'x y');
+INSERT INTO t3 VALUES(3,2);
+INSERT INTO t3 VALUES(1,5);
+INSERT INTO t3 VALUES(5,2.8);
+INSERT INTO t3 VALUES('1',0.9);
+SELECT substr(coalesce(substr(x0.c2,0,0),substr(3,3,3)),0,3),coalesce((SELECT min(s230.c1) FROM t1 AS s230 WHERE x0.b2 GLOB 'a*'),CAST(CAST(x0.c2 AS TEXT) AS REAL)),x0.c2 FROM t2 AS x0 WHERE x0.b2 IN (SELECT a2 FROM t2 WHERE NOT EXISTS (SELECT 1 FROM t3 AS e968 WHERE e968.b3 = a2));
+SELECT DISTINCT x0.c1,4,min(-1.1,x1.b2),substr(CAST(x1.a2 AS NUMERIC),-2,3) FROM t1 AS x0 CROSS JOIN t2 AS x1 WHERE x0.c1 <= x1.a2;
+SELECT x1.c1,max(substr(x1.b1,3,0),x0.a3),x1.a1 FROM t3 AS x0 JOIN t1 AS x1 ON x0.b3 = x1.c1 AND x1.c1 = NULL WHERE x1.a1 < '2' ORDER BY 1 DESC,3 DESC,2;
+SELECT (SELECT total(s43.c2) FROM t2 AS s43 WHERE NOT (s43.b2 > s43.b2)) FROM t2 AS x0 LEFT JOIN t3 AS x1 ON x0.c2 = x1.a3 WHERE x0.b2 NOT IN (SELECT a3 FROM t3 WHERE a3 < NULL);
+SELECT x0.a1,x0.b1,x0.c1, sum(x0.c1) OVER (PARTITION BY x0.b1 ORDER BY x0.a1,x0.b1,x0.c1) FROM t1 AS x0 WHERE (x0.a1 NOT IN (SELECT a2 FROM t2) AND x0.a1 >= NULL);
+SELECT DISTINCT x1.c2,coalesce((CASE WHEN x1.b2 NOT LIKE 'a%' THEN x1.b2 ELSE '0.5' END & '2'),x0.a3) FROM t3 AS x0 LEFT JOIN t2 AS x1 ON NOT EXISTS (SELECT 1 FROM t2 AS e555 WHERE e555.c2 = x1.c2) WHERE x1.b2 <= 'ab' ORDER BY 2,1 DESC LIMIT 0;
+SELECT DISTINCT substr(coalesce(abs(x0.b3),x0.b3),3,1),x0.b3,nullif(substr(x0.a3,-2,2),x0.b3),9 FROM t3 AS x0 WHERE x0.a3 IS NOT 3;
+SELECT x0.a3,x0.a3,avg(DISTINCT (x0.b3 || -1)) FROM (SELECT a3,b3 FROM t3 WHERE NOT EXISTS (SELECT 1 FROM t2 AS e349 WHERE e349.a2 = b3)) AS x0 WHERE ((x0.a3 IN (SELECT b1 FROM t1 WHERE b1 BETWEEN 6 AND '2') AND x0.a3 <> x0.a3) OR x0.b3 <> '1') GROUP BY x0.a3,x0.a3 ORDER BY 1,2,3;
+SELECT (SELECT count(*) FROM t1 AS s695),coalesce((SELECT max(s4.a1) FROM t1 AS s4 WHERE x0.a2 IS NULL),nullif(CAST(x0.c2 AS REAL),typeof(3))),CAST((SELECT sum(s779.a2) FROM t2 AS s779 WHERE s779.a2 NOT BETWEEN 'ab' AND '0.5') AS INTEGER) FROM t2 AS x0 WHERE (x0.c2 = -2 AND x0.c2 >= 3.5);
+SELECT x0.a3,coalesce(x0.a3,x0.a3),count(CASE WHEN x0.b3 IN (2.0,NULL,0,'1') THEN x0.a3 ELSE x0.b3 END),min(max(x0.b3,x0.b3)) FROM t3 AS x0 WHERE x0.b3 < x0.a3 GROUP BY x0.a3,coalesce(x0.a3,x0.a3);
+SELECT x0.c2,x0.c2,count(*) FROM t2 AS x0 LEFT JOIN (SELECT c1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x1 ON x0.a2 = x1.g AND NOT (x1.g >= 4) GROUP BY x0.c2,x0.c2;
+SELECT x0.a1,x0.a1,sum(DISTINCT CAST(x1.c2 AS TEXT)),avg(DISTINCT x0.b1),total(DISTINCT substr(x1.a2,-2,2)) FROM t1 AS x0 JOIN t2 AS x1 ON nullif(x0.c1,x0.b1) IS x0.a1 WHERE x0.c1 < x1.c2 GROUP BY x0.a1,x0.a1 HAVING max(x0.a1)>1;
+SELECT x0.b3,total(x0.a3) FROM t3 AS x0 LEFT JOIN t3 AS x1 ON x0.b3 IS NOT NULL GROUP BY x0.b3;
+SELECT x2.b1 FROM (SELECT a1,b1,c1 FROM t1 WHERE c1 NOT IN (SELECT a2 FROM t2)) AS x0 JOIN t2 AS x1 ON x0.a1 = x1.c2 AND (x1.c2 IN (NULL) AND x1.b2 IS NOT x1.c2) CROSS JOIN t1 AS x2 WHERE (NOT (x0.a1 = NULL) OR (x0.a1 < x1.b2 AND x0.a1 NOT IN (SELECT b3 FROM t3 WHERE (NOT EXISTS (SELECT 1 FROM t3 AS e708 WHERE e708.b3 = b3) OR b3 NOT IN (SELECT c2 FROM t2))))) UNION ALL SELECT x0.a3 FROM t3 AS x0;
+SELECT sum(coalesce('0.5',x1.b3)) FROM t1 AS x0 JOIN t3 AS x1 ON x0.c1 = x1.a3 WHERE (x0.c1 GLOB '%b' AND NOT (x1.a3 IN (NULL))) ORDER BY 1;
+SELECT max(-1.0,x0.b3),count(hex(x0.a3)),min((x0.b3 LIKE '?')) FROM t3 AS x0 WHERE x0.a3 NOT IN (SELECT a3 FROM t3 WHERE a3 > 4) GROUP BY max(-1.0,x0.b3) ORDER BY 1,2,3;
+SELECT substr(min(x1.c1,x0.c2),0,0),x1.b1,NULL,((x1.b1 * CAST(x0.a2 AS NUMERIC)) * upper(x0.a2)) FROM t2 AS x0 JOIN t1 AS x1 ON x0.a2 = x1.b1 AND NOT EXISTS (SELECT 1 FROM t3 AS e533 WHERE e533.b3 = x1.b1) WHERE EXISTS (SELECT 1 FROM t2 AS e453 WHERE e453.b2 = x1.c1) ORDER BY 1 DESC,3 DESC,4,2;
+SELECT count(*) FROM t2 AS x0 JOIN t2 AS x1 ON x0.a2 = x1.b2 CROSS JOIN t2 AS x2 WHERE x1.a2 < 1.9 ORDER BY 1;
+SELECT CAST(substr(substr(x0.b2,0,1),-2,0) AS INTEGER),x1.a3 FROM (SELECT a2,b2,c2 FROM t2 WHERE ((b2 <> 4.9 OR b2 IS a2) OR c2 > 4)) AS x0 RIGHT JOIN t3 AS x1 ON x0.c2 <> '0.5' JOIN t1 AS x2 ON x0.b2 = x2.b1 AND x2.b1 NOT LIKE '1%' WHERE NOT (x0.b2 IS NOT 2);
+SELECT DISTINCT coalesce(x0.a2,(SELECT sum(s671.a3) FROM t3 AS s671 WHERE x0.a2 <= 2.9)) FROM t2 AS x0 WHERE x0.b2 BETWEEN NULL AND 0;
+SELECT x0.a2,x1.b2,avg('ab'),count(*) FROM t2 AS x0 JOIN t2 AS x1 ON x0.c2 = x1.a2 GROUP BY x0.a2,x1.b2 HAVING max(x0.a2)>1 ORDER BY 1,2,3,4;
+SELECT x0.b1,x0.a1,substr(upper(x0.b1),2,1),x0.b1 FROM t1 AS x0 WHERE x0.c1 >= x0.c1 ORDER BY 4,1,2,3 DESC;
+SELECT DISTINCT (SELECT total(s748.b3) FROM t3 AS s748),x1.g,nullif(CASE WHEN x0.b1 IN ('A',1,5,1) THEN hex(x0.a1) ELSE (x0.b1 || x0.a1) END,x0.a1) FROM t1 AS x0 LEFT JOIN (SELECT b3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x1 ON x0.b1 = x1.n AND x1.g > NULL WHERE x0.a1 >= 2.1;
+SELECT substr(CASE WHEN (x0.g NOT IN (SELECT a2 FROM t2 WHERE (a2 < -3 AND a2 <= a2)) AND x0.n IN ('x y','A',1.1,3)) THEN (SELECT max(s180.a2) FROM t2 AS s180 WHERE s180.b2 <> s180.c2) ELSE CAST(x1.b3 AS REAL) END,-1,3),(SELECT min(s957.c2) FROM t2 AS s957 WHERE NOT EXISTS (SELECT 1 FROM t2 AS e273 WHERE e273.c2 = s957.a2)) FROM (SELECT b3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x0 CROSS JOIN t3 AS x1 WHERE x0.g GLOB 'ab' ORDER BY 2,1 DESC LIMIT 4;
+SELECT x0.b3,sum(x0.b3),total(nullif(x0.a3,NULL)),count(*) FROM t3 AS x0 WHERE quote(x0.a3) = ((x0.b3 >= x0.a3 OR x0.a3 IN ('b',NULL,1.4))) GROUP BY x0.b3 HAVING max(x0.a3)>1 ORDER BY 1,2,3,4;
+UPDATE OR IGNORE t3 SET b3 = a3 WHERE b3 BETWEEN 2 AND NULL;
+SELECT * FROM t3;
+DELETE FROM t1 WHERE b1 LIKE '1%';
+SELECT * FROM t1;
+UPDATE OR IGNORE t1 SET b1 = c1 WHERE a1 NOT LIKE '%b';
+SELECT * FROM t1;
+UPDATE OR IGNORE t3 SET b3 = b3 WHERE (min(b3,'a') = CAST(a3 AS REAL) OR (NOT EXISTS (SELECT 1 FROM t1 AS e2 WHERE e2.b1 = b3) AND a3 < 8));
+SELECT * FROM t3;
+UPDATE OR IGNORE t1 SET b1 = (b1 <> c1) WHERE (a1 <= 9 OR a1 IS NOT 3.6);
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET c2 = hex(CASE WHEN c2 > 0.9 THEN a2 ELSE 1 END) WHERE length(1.8) IS a2;
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+|4.0|4
+-0.1|4|-1.1|1
+-0.1|4|-1.1|3
+-0.1|4|-1.1|5
+-0.1|4|-1.1|7
+-0.1|4|-1.1|9
+-0.1|4|-1.1|11
+-0.1|4|-1.1|13
+-0.1|4|-1.1|15
+-0.1|4||17
+-0.1|4||19
+1|4|-1.1|1
+1|4|-1.1|3
+1|4|-1.1|5
+1|4|-1.1|7
+1|4|-1.1|9
+1|4|-1.1|11
+1|4|-1.1|13
+1|4|-1.1|15
+1|4||17
+1|4||19
+4|4|-1.1|5
+4|4|-1.1|7
+4|4|-1.1|9
+4|4|-1.1|11
+4|4|-1.1|13
+4|4|-1.1|15
+4|4||17
+4|4||19
+16.0
+16.0
+16.0
+16.0
+16.0
+16.0
+16.0
+16.0
+16.0
+16.0
+16.0
+16.0
+16.0
+0|5.0||9
+0|4.0|5|9
+0|x y||9
+0|5.0|1|9
+8|2.8|5|9
+9|0.9|1|9
+||0.0
+1|1|0.9
+3|3|2.0
+5|5|3.4
+1|1|1|0.9
+3|3|1|2.0
+5|5|2|2.8
+||1
+0|0|1
+1|1|2
+3|3|1
+4|4|3
+5|5|1
+a|a|1
+0.9|7.0
+2.0|21.0
+2.8|35.0
+4.0|35.0
+5.0|7.0
+x y|0.0
+
+5
+
+3
+1
+5
+1
+
+0.9|1|0
+2.0|1|0
+5.0|1|0
+10
+7|1|0.0|1
+13|b|0.0|1
+17||0.0|1
+19|1|0.0|1
+3.4|3|.|3.4
+4|1||4
+5|7||5
+19.7||3.43
+19.7||35
+19.7||37
+|5.0
+5|4.0
+|x y
+3|2.0
+1|5.0
+5|2.8
+1|0.9
+1|4|1
+3|3.4|-0.1
+7|5|4
+1|1|1
+3|-0.1|-0.1
+7|4|4
+|5.0
+5|4.0
+|x y
+3|2.0
+1|5.0
+5|2.8
+1|0.9
+1|0|1
+3|0|-0.1
+7|0|4
+1|1|4
+3|b|31
+5||4
+7|4.5|1
+9|0.5|a
+11|2|4
+13|4|3
+15|2|0
+17||5
+19||1
+ok
+====
+random 19
+CREATE TABLE t1(a1 INTEGER PRIMARY KEY, b1 INT, c1 , d1 INT) WITHOUT ROWID;
+INSERT INTO t1 VALUES(1,6,5,NULL);
+INSERT INTO t1 VALUES(3,-0.4,0,7);
+INSERT INTO t1 VALUES(5,3,0,'');
+INSERT INTO t1 VALUES(7,2,1.2,'a');
+INSERT INTO t1 VALUES(9,-2,-1.9,'a');
+INSERT INTO t1 VALUES(11,-1.6,'A',2.5);
+CREATE INDEX t1_i0 ON t1(d1 DESC,b1,a1 DESC);
+CREATE INDEX t1_i1 ON t1(c1);
+CREATE TABLE t2(a2 BLOB, b2 NUMERIC);
+INSERT INTO t2 VALUES(-2,1.1);
+INSERT INTO t2 VALUES(8,NULL);
+INSERT INTO t2 VALUES(-1.3,0);
+INSERT INTO t2 VALUES(6,-0.3);
+INSERT INTO t2 VALUES(2.9,0);
+INSERT INTO t2 VALUES(2,5);
+INSERT INTO t2 VALUES(1.5,1);
+INSERT INTO t2 VALUES('a',3);
+INSERT INTO t2 VALUES(5,NULL);
+INSERT INTO t2 VALUES('a','A');
+INSERT INTO t2 VALUES(NULL,2.3);
+CREATE INDEX t2_i0 ON t2(b2,b2+1) WHERE b2 > 1;
+CREATE INDEX t2_i1 ON t2(a2,b2+1);
+ANALYZE;
+SELECT x1.b2 FROM t2 AS x0, t2 AS x1 WHERE x1.a2 > nullif('ab',substr(x1.b2,-2,0)) UNION SELECT x1.g FROM t1 AS x0 JOIN (SELECT d1 AS g FROM t1 UNION SELECT d1 FROM t1) AS x1 ON x0.d1 = x1.g AND (x1.g > x1.g OR x1.g > x1.g);
+SELECT x1.a2,max(x1.a2,x0.b2),sum(DISTINCT x0.a2),min(x1.a2),min(DISTINCT x2.a2) FROM t2 AS x0 LEFT JOIN t2 AS x1 ON (EXISTS (SELECT 1 FROM t2 AS e153 WHERE e153.b2 = x0.b2) OR x0.a2 < 7) LEFT JOIN t2 AS x2 ON x0.b2 BETWEEN 1 AND 5.0 WHERE (x1.a2 = 4 OR (x1.b2 = x0.b2 AND x0.b2 IN (2,4.0,NULL))) GROUP BY x1.a2,max(x1.a2,x0.b2);
+SELECT x1.g FROM t2 AS x0 LEFT JOIN (SELECT b2 AS g FROM t2 UNION SELECT b2 FROM t2) AS x1 ON x0.a2 = x1.g AND x1.g IS x1.g WHERE x0.b2 < 4 UNION ALL SELECT x2.c1 FROM t2 AS x0 CROSS JOIN t2 AS x1, t1 AS x2;
+SELECT x1.b1,x1.b1 FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.c1 = x1.c1 WHERE x0.c1 NOT BETWEEN NULL AND 'x y' INTERSECT SELECT x0.b1,x0.a1 FROM t1 AS x0;
+SELECT hex(((x0.g = x1.a1 OR x1.d1 >= 0))) FROM (SELECT d1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 LEFT JOIN t1 AS x1 ON x0.g = 4.3 WHERE x1.a1 >= -2 ORDER BY 1;
+SELECT x0.a2,x0.b2,x1.a2,x1.b2, dense_rank() OVER (PARTITION BY x1.b2 ORDER BY x0.a2,x0.b2,x1.a2,x1.b2) FROM t2 AS x0 JOIN t2 AS x1 ON x0.b2 = x1.a2 AND x1.a2 IN (3,1,'A',1) WHERE substr(coalesce(x1.a2,x0.b2),2,0) IS CASE WHEN x1.a2 <> 3 THEN min(x0.a2,x1.a2) ELSE max(x0.b2,x1.b2) END;
+SELECT nullif(coalesce(CASE WHEN x1.b2 IN (2.9,3) THEN x1.a2 ELSE x1.b2 END,x1.a2),(SELECT max(s503.a2) FROM t2 AS s503)) FROM t2 AS x0 RIGHT JOIN t2 AS x1 ON x0.b2 = x1.b2 AND x1.a2 BETWEEN 4 AND 0;
+SELECT x0.g, count(x0.g) OVER (PARTITION BY x0.g ORDER BY x0.g) FROM (SELECT b2 AS g FROM t2 UNION SELECT b2 FROM t2) AS x0;
+SELECT x0.g,(SELECT max(s672.a2) FROM t2 AS s672 WHERE s672.b2 >= 1),substr(x0.g,-2,3),x0.g FROM (SELECT b2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 WHERE x0.n IS NOT -1 ORDER BY 4 DESC,2,3,1;
+SELECT sum(DISTINCT coalesce(5,x0.b2)),count(*) FROM (SELECT a2,b2 FROM t2 WHERE NOT EXISTS (SELECT 1 FROM t2 AS e453 WHERE e453.a2 = a2)) AS x0 WHERE x0.b2 IN (5);
+SELECT x2.b2,CASE WHEN ((x2.b2 IS NOT NULL OR x1.a1 > 1) AND EXISTS (SELECT 1 FROM t2 AS e725 WHERE e725.a2 = x1.b1)) THEN CAST(+(x1.b1) AS NUMERIC) ELSE (SELECT sum(s411.a2) FROM t2 AS s411) END FROM (SELECT a2,b2 FROM t2 WHERE b2 IN (-1.1,1.6,'1','')) AS x0 JOIN t1 AS x1 ON x0.b2 IS NOT '' RIGHT JOIN t2 AS x2 ON x1.c1 = x2.a2 WHERE x2.a2 BETWEEN 1 AND 2 ORDER BY 2,1;
+SELECT x0.a1,x0.b1,x0.c1,x0.d1, rank() OVER (PARTITION BY x0.b1 ORDER BY x0.a1,x0.b1,x0.c1,x0.d1) FROM t1 AS x0;
+SELECT x0.b1,max(x1.b1),count(*),count(DISTINCT nullif(x0.b1,3)) FROM t1 AS x0 JOIN t1 AS x1 ON x0.a1 = x1.b1 AND (x1.c1 LIKE '_' OR x1.b1 > x1.a1) WHERE x0.c1 > x1.b1 GROUP BY x0.b1 HAVING count(*)>1;
+SELECT x2.g,x0.c1 FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.b1 = x1.a2 AND x1.b2 IS x1.b2 JOIN (SELECT b2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x2 ON x0.d1 > 8 WHERE x0.a1 >= 4 UNION ALL SELECT x0.c1,x0.d1 FROM t1 AS x0;
+SELECT x0.d1,x1.a2,sum(-1.2) FROM t1 AS x0, t2 AS x1 WHERE x1.a2 <> NULL GROUP BY x0.d1,x1.a2 ORDER BY 1,2,3;
+SELECT x0.a1,x0.b1,x0.c1,x0.d1,x1.a2,x1.b2,x2.a2,x2.b2, min(x0.c1) OVER (PARTITION BY x0.a1 ORDER BY x0.a1,x0.b1,x0.c1,x0.d1,x1.a2,x1.b2,x2.a2,x2.b2) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.c1 = x1.a2 JOIN t2 AS x2 ON x0.d1 = x2.b2 AND NOT (x2.b2 IN (5,0,'',6));
+SELECT CAST(0 AS INTEGER) FROM t2 AS x0 LEFT JOIN t2 AS x1 ON x0.a2 = x1.b2 AND x1.a2 >= x1.b2 WHERE EXISTS (SELECT 1 FROM t1 AS e350 WHERE e350.c1 = x1.b2) ORDER BY 1;
+SELECT min(x2.c1,x2.a1),x2.b1,avg(x2.d1) FROM t2 AS x0 JOIN (SELECT d1 AS g FROM t1 UNION SELECT d1 FROM t1) AS x1 ON x0.a2 = x1.g AND NOT EXISTS (SELECT 1 FROM t1 AS e564 WHERE e564.b1 = x1.g) LEFT JOIN t1 AS x2 ON EXISTS (SELECT 1 FROM t1 AS e988 WHERE e988.b1 = x2.d1) GROUP BY min(x2.c1,x2.a1),x2.b1 HAVING count(*)>1 ORDER BY 1,2,3;
+SELECT x0.a2,x0.b2, dense_rank() OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2) FROM t2 AS x0 WHERE NULL > coalesce(coalesce(x0.a2,x0.a2),substr(1,1,0));
+SELECT x1.c1,count(DISTINCT x1.d1) FROM t2 AS x0 FULL JOIN t1 AS x1 ON (x1.c1 IS x0.b2 AND EXISTS (SELECT 1 FROM t2 AS e832 WHERE e832.a2 = x0.b2)) GROUP BY x1.c1;
+SELECT x0.b2 FROM (SELECT a2,b2 FROM t2) AS x0 JOIN t1 AS x1 ON x1.a1 <= 2 JOIN t2 AS x2 ON x0.b2 = x2.a2 WHERE x2.b2 IN (NULL,4,3) UNION ALL SELECT x1.d1 FROM t1 AS x0 LEFT JOIN t1 AS x1 ON NOT EXISTS (SELECT 1 FROM t2 AS e311 WHERE e311.a2 = x1.a1) ORDER BY 1;
+SELECT (SELECT max(s772.a2) FROM t2 AS s772 WHERE (NOT EXISTS (SELECT 1 FROM t1 AS e318 WHERE e318.a1 = s772.b2) AND x0.a1 > 3.6)),CASE WHEN x0.a1 <> -2 THEN x0.d1 ELSE x0.d1 END,CASE WHEN x1.a1 > (x0.c1 / x0.b1) THEN coalesce(CAST(x1.a1 AS REAL),CAST('A' AS REAL)) ELSE x0.c1 END FROM t1 AS x0, t1 AS x1 WHERE x0.b1 BETWEEN 3.9 AND 4 ORDER BY 2 DESC,3,1 DESC;
+SELECT x0.a1,x0.b1,x0.c1,x0.d1, rank() OVER (PARTITION BY x0.c1 ORDER BY x0.a1,x0.b1,x0.c1,x0.d1) FROM t1 AS x0 WHERE x0.a1 IS 3;
+SELECT DISTINCT 2,nullif(substr(typeof(x0.a2),2,2),x0.b2),x0.a2,x0.a2 FROM (SELECT a2,b2 FROM t2 WHERE max(b2,b2) IS nullif(a2,b2)) AS x0 WHERE x0.b2 NOT LIKE 'a*' ORDER BY 3,2,1 DESC,4;
+UPDATE OR IGNORE t2 SET b2 = (SELECT total(s408.b2) FROM t2 AS s408 WHERE s408.a2 > NULL) WHERE a2 <= NULL;
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET d1 = substr(b1,0,2) WHERE (CASE WHEN b1 NOT BETWEEN -0.0 AND 0.4 THEN b1 ELSE a1 END + d1) <> substr(c1,3,0);
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET b2 = '1' WHERE a2 IS NULL;
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET b1 = 4 WHERE NOT EXISTS (SELECT 1 FROM t2 AS e528 WHERE e528.b2 = d1);
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET b2 = a2 WHERE a2 IS NOT NULL;
+SELECT * FROM t2;
+DELETE FROM t2 WHERE a2 <= 'ab';
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+-1.9
+0
+0
+1.2
+5
+A
+1.1
+8
+0
+-0.3
+0
+5
+1
+
+5
+A
+2.3
+|0
+-0.3|1
+0|1
+1|1
+1.1|1
+2.3|1
+3|1
+5|1
+A|1
+A|a|A|A
+5|a|5|5
+3|a|3|3
+2.3|a|.3|2.3
+1.1|a|.1|1.1
+1|a|1|1
+0|a|0|0
+-0.3|a|.3|-0.3
+|a||
+|0
+1|22.1
+5|22.1
+9|-2|-1.9|a|1
+11|-1.6|A|2.5|1
+3|-0.4|0|7|1
+7|2|1.2|a|1
+5|3|0||1
+1|6|5||1
+|0
+-0.3|0
+0|0
+1|0
+1.1|0
+2.3|0
+3|0
+5|0
+A|0
+|1.2
+-0.3|1.2
+0|1.2
+1|1.2
+1.1|1.2
+2.3|1.2
+3|1.2
+5|1.2
+A|1.2
+|-1.9
+-0.3|-1.9
+0|-1.9
+1|-1.9
+1.1|-1.9
+2.3|-1.9
+3|-1.9
+5|-1.9
+A|-1.9
+5|
+0|7
+0|
+1.2|a
+-1.9|a
+A|2.5
+||
+|0
+-1.9|1
+0|2
+1.2|1
+5|0
+A|1
+
+
+
+
+
+
+2.5
+2.5
+2.5
+2.5
+2.5
+2.5
+7
+7
+7
+7
+7
+7
+a
+a
+a
+a
+a
+a
+a
+a
+a
+a
+a
+a
+3|-0.4|0|7|1
+-2|1.1
+8|
+-1.3|0
+6|-0.3
+2.9|0
+2|5
+1.5|1
+a|3
+5|
+a|A
+|2.3
+1|6|5|
+3|-0.4|0|-
+5|3|0|3
+7|2|1.2|2
+9|-2|-1.9|-
+11|-1.6|A|-
+-2|1.1
+8|
+-1.3|0
+6|-0.3
+2.9|0
+2|5
+1.5|1
+a|3
+5|
+a|A
+|1
+1|4|5|
+3|4|0|-
+5|3|0|3
+7|4|1.2|2
+9|4|-1.9|-
+11|4|A|-
+-2|-2
+8|8
+-1.3|-1.3
+6|6
+2.9|2.9
+2|2
+1.5|1.5
+a|a
+5|5
+a|a
+|1
+|1
+ok
+====
+random 20
+CREATE TABLE t1(a1 TEXT, b1 , c1 INTEGER);
+INSERT INTO t1 VALUES(-1.1,5,NULL);
+INSERT INTO t1 VALUES(0,'ab','A');
+INSERT INTO t1 VALUES(8,5,'x y');
+INSERT INTO t1 VALUES(5,0.4,-3);
+INSERT INTO t1 VALUES(2,8,'b');
+INSERT INTO t1 VALUES(2,5,0);
+CREATE INDEX t1_i0 ON t1(a1 DESC,b1 DESC);
+CREATE TABLE t2(a2 , b2 , c2 TEXT);
+CREATE INDEX t2_i0 ON t2(c2 DESC);
+SELECT x0.a1,sum(CAST(x0.a1 AS TEXT)),min(DISTINCT x0.b1) FROM (SELECT a1,b1,c1 FROM t1 WHERE c1 >= 4) AS x0 WHERE (CAST(x0.b1 AS INTEGER) = (x0.b1 - x0.b1) OR (NOT EXISTS (SELECT 1 FROM t1 AS e902 WHERE e902.c1 = x0.b1) AND x0.a1 IS NOT '1')) GROUP BY x0.a1 ORDER BY 1,2,3;
+SELECT CASE WHEN x0.a1 <> (NOT EXISTS (SELECT 1 FROM t1 AS e348 WHERE e348.a1 = x1.c2)) THEN x0.c1 ELSE x0.a1 END,(SELECT max(s488.a1) FROM t1 AS s488 WHERE NOT (s488.a1 IN (NULL,5))),x1.a2 FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.c1 = x1.c2 AND x1.c2 < x1.b2 WHERE x1.a2 <= x1.b2 ORDER BY 1,2,3 DESC;
+SELECT total(DISTINCT x1.b2),count(*) FROM (SELECT a2,b2,c2 FROM t2 WHERE a2 NOT LIKE '1%') AS x0 CROSS JOIN t2 AS x1;
+SELECT x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1, dense_rank() OVER (PARTITION BY x1.a1 ORDER BY x0.a2,x0.b2,x0.c2,x1.a1,x1.b1,x1.c1) FROM t2 AS x0 LEFT JOIN t1 AS x1 ON x0.a2 = x1.b1 WHERE x0.a2 IS NOT '';
+SELECT x0.a2,x0.b2,x0.c2, min(x0.a2) OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2,x0.c2) FROM (SELECT a2,b2,c2 FROM t2 WHERE a2 LIKE '%b') AS x0 WHERE NOT ((x0.c2 <= 3 AND EXISTS (SELECT 1 FROM t2 AS e337 WHERE e337.b2 = x0.a2)));
+SELECT max(min(NULL,x0.c1),CAST(NULL AS TEXT)),(x0.c1 > x0.b1),CAST((x0.a1 || nullif('a',x0.b1)) AS INTEGER),substr((x0.b1 = 0),-2,2) FROM t1 AS x0 WHERE x0.a1 IS x0.c1;
+SELECT coalesce(CAST((NOT (NOT EXISTS (SELECT 1 FROM t1 AS e252 WHERE e252.c1 = x0.b1))) AS NUMERIC),(nullif(1.9,x0.a1) * max(x0.b1,x0.a1))) FROM t1 AS x0 ORDER BY 1 DESC;
+SELECT x2.a1,sum(8),total(x0.a1) FROM (SELECT a1,b1,c1 FROM t1) AS x0 JOIN t1 AS x1 ON x0.b1 = x1.c1 AND x1.a1 IS NULL LEFT JOIN t1 AS x2 ON x1.a1 = x2.c1 AND x2.b1 <= 5 WHERE (x2.c1 = x1.a1 AND x1.c1 IS NOT NULL) GROUP BY x2.a1;
+SELECT x0.a1,x0.b1,x0.c1,x1.a1,x1.b1,x1.c1, sum(x0.b1) OVER (PARTITION BY x0.a1 ORDER BY x0.a1,x0.b1,x0.c1,x1.a1,x1.b1,x1.c1) FROM t1 AS x0, t1 AS x1 WHERE ((x1.c1 IS 8 OR NULL > x0.c1) AND (x0.c1 IN (2.4) AND (x1.a1 <> x1.a1 OR x1.a1 IN (NULL,1.6,'x y',-2))));
+SELECT x1.n,min(DISTINCT coalesce(x1.n,x0.b2)),avg(DISTINCT (x0.a2 <> 3.2)),total(DISTINCT quote(x1.n)) FROM t2 AS x0 LEFT JOIN (SELECT c2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x1 ON x0.a2 = x1.g AND x1.n BETWEEN 5 AND -1.7 WHERE x0.c2 NOT BETWEEN -2 AND 5 GROUP BY x1.n ORDER BY 1,2,3,4;
+SELECT (x1.c1 IS NOT NULL),substr(x1.b1,0,2) FROM t1 AS x0 CROSS JOIN (SELECT a1,b1,c1 FROM t1 WHERE b1 <= c1) AS x1 WHERE x0.c1 >= 'b' ORDER BY 1,2 DESC;
+SELECT substr(CASE WHEN x0.a1 IN ('',0,'') THEN nullif(x0.b1,x0.a1) ELSE x1.g END,0,3) FROM t1 AS x0 LEFT JOIN (SELECT c1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x1 ON x0.b1 = x1.g AND x1.g = 1.6 WHERE x0.a1 < 8 ORDER BY 1 DESC LIMIT 1;
+SELECT max(DISTINCT max(x0.c1,x0.a1)),count(DISTINCT (x1.c2 || x0.b1)) FROM t1 AS x0 CROSS JOIN t2 AS x1 WHERE x0.c1 IS -0.9 ORDER BY 1,2;
+SELECT x0.c1 FROM (SELECT a1,b1,c1 FROM t1) AS x0 UNION SELECT x0.n FROM (SELECT c2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x0 LEFT JOIN t1 AS x1 ON x0.n = x1.b1 AND (x1.c1 IS NOT NULL OR x1.a1 IS NOT 3);
+SELECT x0.a2,CASE WHEN x0.c2 > x0.a2 THEN x0.b2 ELSE 'x y' END FROM (SELECT a2,b2,c2 FROM t2 WHERE c2 IN (NULL,2.7,0.9)) AS x0 WHERE x0.c2 > x0.a2 ORDER BY x0.b2,x0.c2;
+SELECT max((x0.a2 > x0.a2)),min(max(x1.c2,x1.c2)) FROM t2 AS x0 CROSS JOIN t2 AS x1 ORDER BY 1,2;
+SELECT x0.c2 FROM (SELECT a2,b2,c2 FROM t2 WHERE c2 <= c2) AS x0 CROSS JOIN t1 AS x1 WHERE x1.a1 IN (0,1,-1,5) UNION ALL SELECT x0.b2 FROM t2 AS x0 ORDER BY 1;
+SELECT x0.b2,x0.a2,avg(CAST(x0.c2 AS INTEGER)),min(DISTINCT (x0.a2 <= 1)) FROM t2 AS x0 GROUP BY x0.b2,x0.a2;
+SELECT x0.a2,(SELECT count(*) FROM t2 AS s37) FROM t2 AS x0 ORDER BY 2,1 DESC;
+SELECT +(substr(x0.c1,3,3)),x0.c1,coalesce(coalesce((x0.b1 || 'a'),x0.b1),substr(CAST(x0.b1 AS NUMERIC),0,0)),(SELECT min(s709.c1) FROM t1 AS s709 WHERE (x0.b1 <= s709.b1 AND s709.c1 IN (3,NULL,0.8))) FROM t1 AS x0 WHERE x0.c1 IS NULL;
+SELECT (x0.c2 = nullif(x0.b2,-0.4)),abs(x0.c2),x1.b2 FROM t2 AS x0 JOIN t2 AS x1 ON x0.c2 = x1.a2 WHERE x1.c2 > 0 ORDER BY 3 DESC,1,2 DESC;
+SELECT x0.g,max(CASE WHEN x0.g NOT BETWEEN '' AND 3.1 THEN x0.g ELSE 0 END),min(nullif('1',x0.g)) FROM (SELECT c1 AS g FROM t1 UNION SELECT c1 FROM t1) AS x0 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e622 WHERE e622.a1 = x0.g) GROUP BY x0.g HAVING min(x0.g) IS NOT NULL ORDER BY 1,2,3;
+SELECT x0.c2,x0.b2 FROM t2 AS x0 CROSS JOIN t1 AS x1 UNION SELECT x0.b2,x0.c2 FROM t2 AS x0 ORDER BY 1,2;
+SELECT x0.a2,x0.b2,x0.c2, count(x0.a2) OVER (PARTITION BY x0.b2 ORDER BY x0.a2,x0.b2,x0.c2) FROM t2 AS x0 WHERE x0.b2 <= x0.c2;
+UPDATE OR IGNORE t2 SET c2 = (a2 < NULL) WHERE (((a2 = 2.7 AND a2 IN (1.4,5)) OR b2 BETWEEN 0 AND 1.1) AND b2 = 'b');
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET b1 = NULL WHERE (a1 > c1 AND (c1 >= 8 AND c1 > a1));
+SELECT * FROM t1;
+DELETE FROM t1 WHERE c1 IN (-1,'2',7,2);
+SELECT * FROM t1;
+DELETE FROM t2 WHERE b2 <= 3;
+SELECT * FROM t2;
+DELETE FROM t2 WHERE a2 IN (NULL,0,3,3);
+SELECT * FROM t2;
+UPDATE OR IGNORE t2 SET c2 = (NULL % NULL) WHERE c2 IS NULL;
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+0|0|ab
+2|2|8
+8|8|5
+0.0|0
+0
+0
+0
+0
+0
+0
+1|8
+1|8
+1|5
+1|5
+ab
+|0
+
+-3
+0
+A
+b
+x y
+|
+||5a|
+-3|-3|1
+A|A|1
+b|b|1
+x y|x y|1
+-1.1|5|
+0|ab|A
+8|5|x y
+5|0.4|-3
+2|8|b
+2|5|0
+-1.1|5|
+0|ab|A
+8|5|x y
+5|0.4|-3
+2|8|b
+2|5|0
+ok
+====
+random 21
+CREATE TABLE t1(a1 INT, b1 REAL, c1 BLOB, d1 );
+INSERT INTO t1 VALUES(NULL,-2,'2',5);
+INSERT INTO t1 VALUES(NULL,4,7,2.7);
+INSERT INTO t1 VALUES(NULL,'A',NULL,NULL);
+INSERT INTO t1 VALUES(1.9,0,'A',9);
+INSERT INTO t1 VALUES(0,1,3,NULL);
+INSERT INTO t1 VALUES(9,5,0,1);
+INSERT INTO t1 VALUES('x y',NULL,'',1);
+INSERT INTO t1 VALUES(NULL,5,0,'b');
+CREATE INDEX t1_i0 ON t1(c1,b1);
+CREATE TABLE t2(a2 INTEGER, b2 INTEGER, c2 INTEGER, d2 VARCHAR(10));
+INSERT INTO t2 VALUES('A',NULL,NULL,2.2);
+CREATE INDEX t2_i0 ON t2(c2,b2,a2) WHERE c2 IS NOT NULL;
+CREATE INDEX t2_i1 ON t2(a2,d2);
+CREATE TABLE t3(a3 BLOB, b3 VARCHAR(10));
+INSERT INTO t3 VALUES(0,5);
+CREATE INDEX t3_i0 ON t3(b3,a3);
+CREATE INDEX t3_i1 ON t3(a3,b3);
+CREATE INDEX t3_i2 ON t3(a3,b3);
+SELECT x0.d1 FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x1.c2 IN ('2','ab',2,NULL) WHERE x0.c1 > x1.c2 ORDER BY 1;
+SELECT DISTINCT x0.d1,x0.c1 FROM (SELECT a1,b1,c1,d1 FROM t1) AS x0 WHERE x0.d1 IN (2,2.7,-2);
+SELECT DISTINCT coalesce(coalesce((SELECT min(s917.d2) FROM t2 AS s917),x1.c1),nullif(coalesce(x1.c1,x1.d1),x1.d1)) FROM (SELECT a2,b2,c2,d2 FROM t2) AS x0 JOIN t1 AS x1 ON x0.b2 = x1.d1 AND x1.b1 NOT IN (SELECT a2 FROM t2 WHERE a2 GLOB '_'), (SELECT a2,b2,c2,d2 FROM t2 WHERE a2 IN (-0.7,'ab',NULL,1.8)) AS x2 ORDER BY 1 DESC;
+SELECT DISTINCT 1.2 FROM t1 AS x0 WHERE x0.c1 IS NOT 3;
+SELECT DISTINCT CAST((x0.d1 NOT LIKE '%b') AS TEXT),length(typeof(CASE WHEN x1.d2 IN ('1',2) THEN x0.a1 ELSE x1.d2 END)) FROM t1 AS x0, t2 AS x1 ORDER BY 2,1 DESC LIMIT 3;
+SELECT x0.a3,x1.a1,count(DISTINCT nullif(x2.a2,x1.a1)),avg(CAST(5 AS INTEGER)) FROM t3 AS x0 JOIN (SELECT a1,b1,c1,d1 FROM t1) AS x1 ON (x1.a1 <> x1.a1 OR x0.a3 IS NOT 1) LEFT JOIN t2 AS x2 ON x2.a2 IS NOT NULL WHERE (x1.d1 IS x0.b3 AND x2.b2 IN ('ab',NULL)) GROUP BY x0.a3,x1.a1 ORDER BY 1,2,3,4;
+SELECT x0.a3,x0.b3,x1.a1,x1.b1,x1.c1,x1.d1, max(x1.d1) OVER (PARTITION BY x1.b1 ORDER BY x0.a3,x0.b3,x1.a1,x1.b1,x1.c1,x1.d1) FROM t3 AS x0 JOIN t1 AS x1 ON x0.b3 = x1.b1 WHERE x0.b3 >= x1.b1;
+SELECT x0.a1,x0.b1,x0.c1,x0.d1,x1.a1,x1.b1,x1.c1,x1.d1,x2.a2,x2.b2,x2.c2,x2.d2, max(x1.d1) OVER (PARTITION BY x2.a2 ORDER BY x0.a1,x0.b1,x0.c1,x0.d1,x1.a1,x1.b1,x1.c1,x1.d1,x2.a2,x2.b2,x2.c2,x2.d2) FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.d1 = x1.c1 JOIN t2 AS x2 ON x1.b1 = x2.b2;
+SELECT x0.a3,x0.b3, max(x0.a3) OVER (PARTITION BY x0.b3 ORDER BY x0.a3,x0.b3) FROM t3 AS x0 WHERE x0.a3 >= x0.a3;
+SELECT (SELECT max(s97.a1) FROM t1 AS s97),'0.5' FROM t2 AS x0 LEFT JOIN t2 AS x1 ON x0.d2 NOT BETWEEN 'A' AND 5 WHERE x1.a2 LIKE '?' ORDER BY 1,2;
+SELECT (x0.a3 % x2.a3),max(substr(x0.b3,0,2)),count(*),count(DISTINCT x2.b3) FROM t3 AS x0 LEFT JOIN t3 AS x1 ON x0.b3 IN (0,5,3,0.6) JOIN t3 AS x2 ON nullif(x0.b3,x1.a3) <= CASE WHEN x2.a3 IS x2.b3 THEN x1.b3 ELSE x0.b3 END WHERE NOT ((x2.a3 NOT LIKE 'a*' AND x2.a3 IS NOT NULL)) GROUP BY (x0.a3 % x2.a3);
+SELECT x0.a2,x0.b2,x0.c2,x0.d2,x1.a2,x1.b2,x1.c2,x1.d2, sum(x1.a2) OVER (PARTITION BY x1.b2 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2,x1.a2,x1.b2,x1.c2,x1.d2) FROM t2 AS x0 JOIN (SELECT a2,b2,c2,d2 FROM t2) AS x1 ON x0.b2 = x1.c2 WHERE (x0.a2 BETWEEN 4.8 AND 3.0 AND EXISTS (SELECT 1 FROM t3 AS e703 WHERE e703.b3 = x1.b2));
+SELECT DISTINCT x2.d1,nullif(x1.c2,nullif(x0.c1,coalesce(x2.b1,x1.b2))) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x0.a1 = x1.a2 JOIN t1 AS x2 ON x1.c2 = x2.b1 AND x2.c1 NOT BETWEEN 3.2 AND NULL WHERE coalesce(0.4,substr(x0.b1,0,0)) > x2.c1;
+SELECT x0.a2,x2.d2 FROM t2 AS x0, (SELECT a2,b2,c2,d2 FROM t2 WHERE (c2 NOT IN (SELECT a3 FROM t3) OR c2 IS NULL)) AS x1 LEFT JOIN t2 AS x2 ON x2.d2 IS 6 WHERE x1.c2 < x2.b2 UNION ALL SELECT x1.a2,x1.a2 FROM t3 AS x0 LEFT JOIN t2 AS x1 ON x0.a3 = x1.a2 AND x1.d2 >= 'a' ORDER BY 1,2;
+SELECT DISTINCT x0.c2,-1.8,x0.d2 FROM (SELECT a2,b2,c2,d2 FROM t2 WHERE d2 IS NOT a2) AS x0 WHERE (x0.a2 <> '' OR NOT EXISTS (SELECT 1 FROM t1 AS e220 WHERE e220.b1 = x0.d2));
+SELECT x0.a1,x0.c1 FROM t1 AS x0 WHERE x0.d1 < x0.c1 UNION SELECT x0.d1,x1.a1 FROM t1 AS x0, t1 AS x1, (SELECT a1,b1,c1,d1 FROM t1) AS x2;
+SELECT count(*),total(DISTINCT CASE WHEN x1.a3 IS NOT NULL THEN x1.a3 ELSE x1.b3 END),avg((x0.c1 IN (NULL))) FROM t1 AS x0 LEFT JOIN t3 AS x1 ON x0.b1 = x1.b3 WHERE x0.a1 IN (SELECT a2 FROM t2 WHERE a2 IS NOT 3);
+SELECT coalesce((substr(x0.a1,-1,2) & CASE WHEN x0.a1 IS NOT 6 THEN NULL ELSE 9 END),quote((SELECT total(s235.d2) FROM t2 AS s235 WHERE x0.a1 IS 1))),max(CAST(x0.d1 AS INTEGER),CASE WHEN x0.c1 < 1 THEN x0.d1 ELSE coalesce(x0.c1,-3) END),substr(2,1,0),hex(1) FROM t1 AS x0 WHERE x0.a1 IN (SELECT a1 FROM t1 WHERE NOT (a1 NOT BETWEEN 3 AND 2.0)) ORDER BY x0.b1,x0.a1;
+SELECT (x1.c1 IS NOT x1.c1),(coalesce(x1.a1,x1.c1) IS 0),CAST(x0.b3 AS REAL) FROM t3 AS x0 LEFT JOIN (SELECT a1,b1,c1,d1 FROM t1) AS x1 ON x0.a3 = x1.b1 AND (x1.a1 = 0 OR x1.d1 IN (SELECT a3 FROM t3 WHERE a3 IN (SELECT c2 FROM t2 WHERE c2 = NULL))) WHERE x1.a1 NOT LIKE '_' ORDER BY 3,1 DESC,2 DESC;
+SELECT x0.a2,x0.b2,x0.c2,x0.d2,x1.a3,x1.b3, max(x1.b3) OVER (PARTITION BY x1.a3 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2,x1.a3,x1.b3) FROM t2 AS x0 JOIN t3 AS x1 ON x0.a2 = x1.a3 WHERE x0.d2 IS NOT x0.b2;
+SELECT x0.a3,avg(substr(x0.a3,0,1)),total(NULL),avg((x0.b3 * 4)) FROM t3 AS x0 WHERE x0.a3 IS NOT 5 GROUP BY x0.a3 HAVING max(x0.a3)>1;
+SELECT x0.b3,x2.a3 FROM t3 AS x0 JOIN t3 AS x1 ON x0.b3 = x1.a3 FULL JOIN t3 AS x2 ON x0.b3 = x2.a3 WHERE (x0.a3 NOT IN (SELECT a3 FROM t3) AND (SELECT total(s225.d2) FROM t2 AS s225) < x0.b3) UNION ALL SELECT x1.d1,x1.b1 FROM t3 AS x0, t1 AS x1 ORDER BY 1,2;
+SELECT x1.b2 FROM (SELECT a3,b3 FROM t3 WHERE (NOT (b3 GLOB 'a%') OR b3 = a3)) AS x0 LEFT JOIN t2 AS x1 ON x0.b3 = x1.a2 AND x1.a2 IS x1.b2 INTERSECT SELECT x0.b3 FROM (SELECT a3,b3 FROM t3 WHERE (a3 NOT BETWEEN 2 AND '' OR a3 = a3)) AS x0;
+SELECT DISTINCT (x1.n <= '1'),(x1.g * nullif(min(x0.a2,x0.a2),(4 % x0.d2))),nullif(CASE WHEN x0.a2 IS NOT 5 THEN -2 ELSE x0.c2 END,substr(x0.c2,-2,2)),CASE WHEN x0.b2 NOT IN (SELECT d2 FROM t2 WHERE 1 <= 1) THEN x0.a2 ELSE 1 END FROM t2 AS x0 LEFT JOIN (SELECT b3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x1 ON x0.c2 > x0.a2 WHERE x1.g IS x0.d2;
+SELECT x0.b3,(x0.a3 IS NOT NULL),(SELECT min(s494.d1) FROM t1 AS s494 WHERE x0.a3 IS NOT 9) FROM t3 AS x0 WHERE (((x0.b3 <> NULL OR x0.b3 > 2) OR (x0.b3 NOT IN (SELECT a2 FROM t2) AND x0.a3 IN (NULL,1))) OR x0.b3 IS NOT x0.a3) ORDER BY 2,3 DESC,1 LIMIT 3 OFFSET 1;
+DELETE FROM t2 WHERE d2 NOT BETWEEN 4.6 AND 'A';
+SELECT * FROM t2;
+UPDATE OR IGNORE t3 SET b3 = nullif(a3,a3) WHERE NOT ((b3 > a3 AND a3 <> 1.8));
+SELECT * FROM t3;
+UPDATE OR IGNORE t3 SET b3 = nullif(CAST(-3 AS TEXT),(a3 % a3)) WHERE (b3 >= 0 OR a3 IN (4.3,'A'));
+SELECT * FROM t3;
+UPDATE OR IGNORE t2 SET c2 = (SELECT count(*) FROM t2 AS s264) WHERE b2 IS 8;
+SELECT * FROM t2;
+DELETE FROM t2 WHERE d2 BETWEEN NULL AND -1;
+SELECT * FROM t2;
+UPDATE OR IGNORE t3 SET b3 = nullif(coalesce(a3,a3),nullif(b3,b3)) WHERE (SELECT min(s622.d2) FROM t2 AS s622 WHERE s622.b2 >= 0) < substr(substr(0.7,0,1),-2,0);
+SELECT * FROM t3;
+PRAGMA integrity_check;
+----
+2.7|7
+1.2
+1|4
+0|4
+|4
+0|5||5.0|0|b|b
+0|5|9|5.0|0|1|b
+0|5|0
+|
+|-1.8|2.2
+|
+|0
+|1.9
+|7
+|9
+|2
+|x y
+1|
+1|0
+1|1.9
+1|9
+1|x y
+1.9|A
+2.7|
+2.7|0
+2.7|1.9
+2.7|9
+2.7|x y
+5|
+5|0
+5|1.9
+5|9
+5|x y
+9|
+9|0
+9|1.9
+9|9
+9|x y
+b|
+b|0
+b|1.9
+b|9
+b|x y
+x y|
+0|0.0|
+|1.0
+|A
+1|
+1|5.0
+2.7|4.0
+5|-2.0
+9|0.0
+b|5.0
+0|5
+0|-3
+0|-3
+ok
+====
+random 22
+CREATE TABLE t1(a1 INTEGER, b1 BLOB);
+INSERT INTO t1 VALUES(0,4.8);
+INSERT INTO t1 VALUES(3.0,4);
+CREATE TABLE t2(a2 INTEGER, b2 NUMERIC, c2 INT, d2 );
+INSERT INTO t2 VALUES(2,8,NULL,1.9);
+INSERT INTO t2 VALUES(3,'b',-1.6,3);
+INSERT INTO t2 VALUES('2',1,9,NULL);
+INSERT INTO t2 VALUES(3.0,0,'b',-2);
+INSERT INTO t2 VALUES(NULL,'A',7,NULL);
+INSERT INTO t2 VALUES(0.4,-1,0,8);
+CREATE INDEX t2_i0 ON t2(b2,d2+1);
+CREATE INDEX t2_i1 ON t2(c2,d2+1) WHERE c2 IS NOT NULL;
+SELECT DISTINCT (SELECT sum(s193.a2) FROM t2 AS s193 WHERE (x0.a1 IS NOT s193.d2 OR NOT EXISTS (SELECT 1 FROM t1 AS e512 WHERE e512.b1 = s193.a2))),(SELECT total(s724.b1) FROM t1 AS s724 WHERE x0.b1 <> 4),min((x0.a1 - x0.b1),x1.g) FROM t1 AS x0 CROSS JOIN (SELECT d2 AS g, count(*) AS n FROM t2 GROUP BY 1) AS x1 WHERE x0.a1 > x1.g;
+SELECT x0.c2,x1.a1,sum(DISTINCT CAST(x0.c2 AS NUMERIC)),avg(substr(2,0,0)),total(coalesce(0,x2.c2)) FROM t2 AS x0 CROSS JOIN t1 AS x1 LEFT JOIN t2 AS x2 ON x1.b1 = x1.b1 WHERE ((x0.c2 IS 0.7 OR EXISTS (SELECT 1 FROM t2 AS e646 WHERE e646.d2 = x2.b2))) IS coalesce(x0.b2,'ab') GROUP BY x0.c2,x1.a1 ORDER BY 1,2,3,4,5;
+SELECT x0.b1 FROM t1 AS x0 WHERE (x0.a1 LIKE '%b' OR (EXISTS (SELECT 1 FROM t1 AS e496 WHERE e496.a1 = x0.a1) AND x0.a1 IS NOT 'b')) UNION SELECT x0.a2 FROM t2 AS x0, t2 AS x1;
+SELECT x0.c2,count(DISTINCT x0.d2) FROM t2 AS x0 LEFT JOIN t1 AS x1 ON x0.c2 = x1.a1 WHERE x0.b2 = -((4 * x0.a2)) GROUP BY x0.c2 HAVING max(x0.a2)>1;
+SELECT x0.c2,1 FROM t2 AS x0 LEFT JOIN t1 AS x1 ON x0.c2 = x1.b1 AND x1.b1 IS NULL JOIN t2 AS x2 ON x1.b1 >= NULL WHERE x2.c2 IS NULL ORDER BY x1.b1,x0.a2;
+SELECT x1.a2,count(x1.a2),sum(DISTINCT (NOT EXISTS (SELECT 1 FROM t2 AS e837 WHERE e837.d2 = x2.c2))),count(*) FROM (SELECT a1,b1 FROM t1) AS x0 JOIN t2 AS x1 ON x1.b2 <> 0 CROSS JOIN t2 AS x2 GROUP BY x1.a2 HAVING max(x0.a1)>1;
+SELECT x0.a2,x0.b2,x0.c2,x0.d2,x1.a2,x1.b2,x1.c2,x1.d2,x2.a1,x2.b1, dense_rank() OVER (PARTITION BY x0.c2 ORDER BY x0.a2,x0.b2,x0.c2,x0.d2,x1.a2,x1.b2,x1.c2,x1.d2,x2.a1,x2.b1) FROM t2 AS x0 LEFT JOIN t2 AS x1 ON x0.d2 = x1.d2, t1 AS x2 WHERE ((x1.c2 * '0.5') + CAST(x0.a2 AS INTEGER)) IS coalesce(CASE WHEN x0.d2 IN (NULL) THEN x1.c2 ELSE x1.b2 END,typeof(x1.a2));
+SELECT x0.a1,x0.b1,x1.a2,x1.b2,x1.c2,x1.d2,x2.a2,x2.b2,x2.c2,x2.d2, sum(x1.b2) OVER (PARTITION BY x2.b2 ORDER BY x0.a1,x0.b1,x1.a2,x1.b2,x1.c2,x1.d2,x2.a2,x2.b2,x2.c2,x2.d2) FROM t1 AS x0 JOIN t2 AS x1 ON x1.c2 IS NOT 1 LEFT JOIN t2 AS x2 ON x1.b2 = x2.a2 AND x2.d2 < x2.c2 WHERE x2.c2 > x1.a2;
+SELECT x1.b2,count(*) FROM t1 AS x0, t2 AS x1 WHERE (NOT (x1.b2 <= x1.a2) OR (NOT EXISTS (SELECT 1 FROM t1 AS e991 WHERE e991.a1 = x1.d2) OR (x1.d2 IS 0 OR x1.c2 = x0.b1))) GROUP BY x1.b2 HAVING min(x1.d2) IS NOT NULL;
+SELECT total(CASE WHEN x0.b1 IN (3.7,-3,4) THEN x2.b1 ELSE x0.a1 END),count(*) FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.b1 = x1.b1 AND x1.a1 NOT BETWEEN 'x y' AND NULL LEFT JOIN (SELECT a1,b1 FROM t1) AS x2 ON x0.b1 = x2.b1 AND x2.b1 NOT LIKE 'a%' WHERE x2.a1 LIKE '%b';
+SELECT '0.5',coalesce(-3,x1.a1),(substr(CASE WHEN NOT EXISTS (SELECT 1 FROM t2 AS e10 WHERE e10.d2 = x1.a1) THEN x0.a1 ELSE 0 END,-1,1) - CASE WHEN (NOT EXISTS (SELECT 1 FROM t2 AS e613 WHERE e613.c2 = x1.a1) OR x0.a1 = x0.a1) THEN x0.b1 ELSE (x0.a1 | x1.a1) END) FROM t1 AS x0, t1 AS x1 ORDER BY 1,3 DESC,2 DESC;
+SELECT coalesce(substr(CAST(x0.a1 AS NUMERIC),1,3),x1.g) FROM t1 AS x0 JOIN (SELECT b1 AS g FROM t1 UNION SELECT b1 FROM t1) AS x1 ON x0.b1 = x1.g WHERE CASE WHEN x0.b1 IS NOT 4 THEN x0.a1 ELSE (SELECT min(s565.d2) FROM t2 AS s565 WHERE EXISTS (SELECT 1 FROM t1 AS e370 WHERE e370.a1 = s565.c2)) END <= (SELECT total(s457.b1) FROM t1 AS s457 WHERE x0.b1 BETWEEN 4 AND 1);
+SELECT CASE WHEN x0.a2 <> '' THEN x0.a2 ELSE ((x0.d2 % x0.b2) * (-3 * x0.d2)) END,((x0.a2 > x0.d2 AND x0.b2 <> x0.d2)) FROM t2 AS x0 WHERE x0.b2 < NULL ORDER BY 2,1 DESC LIMIT 5 OFFSET 3;
+SELECT CASE WHEN x2.b1 IN (1,NULL) THEN x1.b2 ELSE 3 END,min(4,(x1.b2 / 'a')),coalesce(((x0.b2 + x2.a1) * x1.b2),(x0.b2 LIKE '1%')),4.1 FROM t2 AS x0 JOIN t2 AS x1 ON x0.b2 = x1.d2 AND (x1.b2 IN (7) OR x1.b2 IS NOT x1.d2) LEFT JOIN t1 AS x2 ON x1.c2 = x2.b1 AND x2.b1 > x2.b1 ORDER BY 3 DESC,4,2 DESC,1 DESC;
+SELECT total(x1.a2),avg(coalesce(x1.c2,NULL)),count(DISTINCT CAST(x1.d2 AS REAL)) FROM t1 AS x0 JOIN t2 AS x1 ON x0.b1 = x1.c2 WHERE x1.b2 <> '';
+SELECT substr(substr((SELECT min(s757.b1) FROM t1 AS s757 WHERE s757.a1 = s757.b1),3,0),3,1),CAST(coalesce(CAST(x0.a1 AS INTEGER),nullif(-1.8,x1.a1)) AS INTEGER),typeof(x1.b1) FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.b1 >= x1.a1 ORDER BY 2,3 DESC,1;
+SELECT DISTINCT max(NULL,(x2.b1 = '2')) FROM t1 AS x0 LEFT JOIN (SELECT b1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x1 ON x0.a1 = x1.n AND x1.n NOT LIKE '1%', t1 AS x2 WHERE (x0.a1 >= x1.n OR (x0.b1 IS x2.a1 OR NOT EXISTS (SELECT 1 FROM t1 AS e75 WHERE e75.a1 = x0.b1))) ORDER BY 1 DESC LIMIT 5 OFFSET 1;
+SELECT x0.a1,x0.b1,x1.a1,x1.b1, max(x1.b1) OVER (PARTITION BY x0.a1 ORDER BY x0.a1,x0.b1,x1.a1,x1.b1) FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x1.b1 < 5 WHERE x0.a1 > x0.b1;
+SELECT x0.a1,x0.b1,x1.a1,x1.b1,x2.g,x2.n, max(x1.b1) OVER (PARTITION BY x0.b1 ORDER BY x0.a1,x0.b1,x1.a1,x1.b1,x2.g,x2.n) FROM t1 AS x0 CROSS JOIN t1 AS x1 JOIN (SELECT b1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x2 ON x1.b1 = x2.g;
+SELECT DISTINCT x0.b1,substr(x1.g,1,0) FROM t1 AS x0 JOIN (SELECT b1 AS g FROM t1 UNION SELECT b1 FROM t1) AS x1 ON x0.a1 = x1.g CROSS JOIN t1 AS x2 WHERE (x1.g <= x0.b1 OR x0.a1 > 2.1);
+SELECT x0.a1,x0.b1,x1.a1,x1.b1, max(x0.b1) OVER (PARTITION BY x0.a1 ORDER BY x0.a1,x0.b1,x1.a1,x1.b1) FROM t1 AS x0 JOIN t1 AS x1 ON x0.a1 = x1.b1 WHERE EXISTS (SELECT 1 FROM t1 AS e938 WHERE e938.a1 = x1.a1);
+SELECT length(x1.c2),1,+(-(x0.d2)),x1.b2 FROM t2 AS x0 JOIN t2 AS x1 ON x0.d2 = x1.b2 AND (NOT (x1.c2 >= 5) OR x1.a2 < x1.a2);
+SELECT x1.c2 FROM t2 AS x0 CROSS JOIN t2 AS x1 WHERE coalesce(x1.d2,x0.d2) = x0.a2 ORDER BY 1 LIMIT 3;
+SELECT x2.b1,'1',avg(substr(x2.a1,1,1)),max((x2.a1 % NULL)),max(DISTINCT x2.a1) FROM (SELECT b1 AS g, count(*) AS n FROM t1 GROUP BY 1) AS x0 LEFT JOIN t1 AS x1 ON x0.g LIKE '%b' CROSS JOIN t1 AS x2 WHERE ((x1.b1 BETWEEN 4.0 AND NULL) IS CASE WHEN x2.a1 IN (3,NULL) THEN NULL ELSE x0.n END OR x2.a1 >= x1.a1) GROUP BY x2.b1,'1' ORDER BY 1,2,3,4,5;
+SELECT x0.b1,(SELECT max(s475.a2) FROM t2 AS s475 WHERE s475.c2 IS NULL),coalesce((nullif(x0.b1,2.2) | x0.a1),(SELECT min(s181.b1) FROM t1 AS s181 WHERE x0.b1 IN (NULL,NULL))),nullif(x0.a1,upper(x0.b1)) FROM t1 AS x0 WHERE x0.b1 IS x0.b1 ORDER BY x0.b1,x0.a1;
+UPDATE OR IGNORE t1 SET b1 = b1 WHERE a1 = '0.5';
+SELECT * FROM t1;
+DELETE FROM t2 WHERE c2 NOT BETWEEN 2.1 AND NULL;
+SELECT * FROM t2;
+DELETE FROM t1 WHERE b1 = 2;
+SELECT * FROM t1;
+UPDATE OR IGNORE t1 SET b1 = ((b1 BETWEEN 4 AND '1' AND a1 > b1)) WHERE b1 > 'a';
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET d2 = b2 WHERE d2 < 4;
+SELECT * FROM t2;
+DELETE FROM t2 WHERE d2 > 4;
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+10.4|8.8|-4.8
+10.4|0.0|-2
+10.4|0.0|-1
+9|0|9|0.0|0.0
+9|3|9|0.0|0.0
+b|0|0|0.0|0.0
+b|3|0|0.0|0.0
+
+0.4
+2
+3
+4
+4.8
+|0|1|12
+0.4|12|1|12
+2|24|1|24
+3|12|1|12
+-1|2
+0|2
+8|2
+b|2
+0.0|0
+0.5|-3|-1
+0.5|-3|-4
+0.5|-3|-4.8
+0.5|-3|-4.8
+0
+3||0|4.1
+0.0||0
+|0|real
+|0|integer
+|3|real
+|3|integer
+3|4|0|4.8|4.8|1|4.8
+3|4|3|4|4|1|4.8
+0|4.8|0|4.8|4.8|1|4.8
+0|4.8|3|4|4|1|4.8
+-1.6
+-1.6
+7
+4|1|3.0||3
+4|2|7|3
+4.8|2|4|0
+0|4.8
+3|4
+2|8||1.9
+2|1|9|
+3|0|b|-2
+|A|7|
+0|4.8
+3|4
+0|4.8
+3|4
+2|8||8
+2|1|9|
+3|0|b|0
+|A|7|
+2|1|9|
+3|0|b|0
+|A|7|
+ok
+====
+random 23
+CREATE TABLE t1(a1 INTEGER, b1 VARCHAR(10));
+INSERT INTO t1 VALUES(5,NULL);
+INSERT INTO t1 VALUES('0.5','ab');
+INSERT INTO t1 VALUES(4.8,2.6);
+INSERT INTO t1 VALUES(NULL,-0.7);
+INSERT INTO t1 VALUES(2,'a');
+CREATE INDEX t1_i0 ON t1(b1);
+CREATE INDEX t1_i1 ON t1(b1) WHERE b1 IS NOT NULL;
+CREATE TABLE t2(a2 INTEGER PRIMARY KEY, b2 , c2 TEXT) WITHOUT ROWID;
+CREATE TABLE t3(a3 INTEGER PRIMARY KEY, b3 , c3 REAL, d3 INTEGER);
+INSERT INTO t3 VALUES(1,NULL,0,-0.5);
+INSERT INTO t3 VALUES(3,NULL,4,5);
+INSERT INTO t3 VALUES(5,6,NULL,0.4);
+INSERT INTO t3 VALUES(7,1,3,2.9);
+INSERT INTO t3 VALUES(9,NULL,2,'1');
+INSERT INTO t3 VALUES(11,9,4.9,4.9);
+INSERT INTO t3 VALUES(13,'x y',2,'2');
+INSERT INTO t3 VALUES(15,1,1,'b');
+INSERT INTO t3 VALUES(17,3,'ab',4);
+INSERT INTO t3 VALUES(19,-1,1.3,0);
+INSERT INTO t3 VALUES(21,NULL,NULL,'a');
+INSERT INTO t3 VALUES(23,3.0,-2,3);
+SELECT count(*),total(x1.c2),min(min(x2.c2,x1.a2)) FROM (SELECT d3 AS g FROM t3 UNION SELECT d3 FROM t3) AS x0 CROSS JOIN t2 AS x1 JOIN t2 AS x2 ON x1.b2 = x2.b2 AND (x2.c2 IN (5) OR EXISTS (SELECT 1 FROM t2 AS e63 WHERE e63.b2 = x2.a2)) ORDER BY 1,2,3;
+SELECT total(DISTINCT min(x0.a3,x0.b3)) FROM t3 AS x0 ORDER BY 1;
+SELECT x0.a1,CASE WHEN x0.b1 = 'A' THEN nullif(CAST(NULL AS INTEGER),2) ELSE 5 END FROM t1 AS x0 WHERE x0.a1 <= 1.2 ORDER BY 2 DESC,1 DESC;
+SELECT sum(CAST(x1.b1 AS NUMERIC)),avg(DISTINCT x0.d3) FROM t3 AS x0 LEFT JOIN t1 AS x1 ON x0.c3 = x1.b1 AND x1.a1 IS x1.a1 WHERE x1.b1 < 'b';
+SELECT x0.b3,avg((x1.b1 % 'ab')) FROM (SELECT a3,b3,c3,d3 FROM t3) AS x0 LEFT JOIN t1 AS x1 ON x0.d3 = x1.a1 GROUP BY x0.b3 ORDER BY 1,2;
+SELECT x0.g,x1.a1,x1.b1, rank() OVER (PARTITION BY x1.b1 ORDER BY x0.g,x1.a1,x1.b1) FROM (SELECT b1 AS g FROM t1 UNION SELECT b1 FROM t1) AS x0, t1 AS x1 WHERE x1.a1 = x1.b1;
+SELECT count(x0.a1) FROM t1 AS x0;
+SELECT x1.b2,x0.d3 FROM t3 AS x0, t2 AS x1 UNION ALL SELECT x0.n,x2.d3 FROM (SELECT d3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x0, t2 AS x1 JOIN t3 AS x2 ON x1.c2 = x2.b3 AND (x2.c3 <> x2.c3 OR x2.b3 IS NULL) ORDER BY 1,2;
+SELECT x0.a3,NULL,((SELECT count(*) FROM t3 AS s737 WHERE x0.a3 IS NOT s737.d3) - (SELECT min(s348.c2) FROM t2 AS s348 WHERE s348.c2 > s348.c2)),coalesce(x0.d3,0) FROM (SELECT a3,b3,c3,d3 FROM t3 WHERE c3 < -1.8) AS x0 WHERE x0.c3 > 'A';
+SELECT (x0.b1 <= 1.7),2.4,upper(nullif(x0.a1,(x0.a1 = 0.7))) FROM t1 AS x0 WHERE x0.a1 <= 1;
+SELECT DISTINCT x0.a1,x1.a1,min(((NOT EXISTS (SELECT 1 FROM t2 AS e502 WHERE e502.c2 = x0.a1) OR NOT EXISTS (SELECT 1 FROM t3 AS e475 WHERE e475.d3 = x0.a1))),x0.b1),CAST(((x0.a1 < x0.b1) || x1.a1) AS REAL) FROM t1 AS x0 LEFT JOIN t1 AS x1 ON x0.a1 = x1.b1 AND x1.a1 IS NULL ORDER BY 2,3 DESC,4 DESC,1;
+SELECT x0.b1 FROM (SELECT a1,b1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 AS e693 WHERE e693.c2 = b1)) AS x0 UNION SELECT x0.d3 FROM t3 AS x0 CROSS JOIN t1 AS x1 ORDER BY 1;
+SELECT nullif(x0.g,nullif(CAST(x0.g AS REAL),(SELECT sum(s74.a2) FROM t2 AS s74 WHERE s74.b2 IS s74.c2))),('1' / CAST(2.2 AS TEXT)) FROM (SELECT b1 AS g FROM t1 UNION SELECT b1 FROM t1) AS x0 WHERE (x0.g < 'x y' OR CAST(x0.g AS NUMERIC) <= (x0.g IS 1.2)) ORDER BY 2,1;
+SELECT substr(0.2,2,3),coalesce(CAST((SELECT max(s186.a3) FROM t3 AS s186 WHERE NOT EXISTS (SELECT 1 FROM t1 AS e47 WHERE e47.b1 = s186.b3)) AS NUMERIC),(CASE WHEN x0.a1 IS NULL THEN x1.a2 ELSE x0.a1 END * quote(x1.b2))) FROM t1 AS x0 LEFT JOIN t2 AS x1 ON (x0.a1 <= -3 AND NOT EXISTS (SELECT 1 FROM t3 AS e743 WHERE e743.a3 = x0.b1)) WHERE (x0.a1 >= 0 OR x1.c2 IS NOT '') ORDER BY x1.c2,x0.a1;
+SELECT x0.c3,x0.a3 FROM t3 AS x0 INTERSECT SELECT x0.a3,x0.b3 FROM t3 AS x0;
+SELECT x1.b2,sum(DISTINCT 2) FROM t3 AS x0, t2 AS x1 WHERE NOT (NOT EXISTS (SELECT 1 FROM t3 AS e384 WHERE e384.c3 = x1.c2)) GROUP BY x1.b2 HAVING min(x1.c2) IS NOT NULL;
+SELECT NULL FROM t2 AS x0 JOIN t1 AS x1 ON x0.b2 = x1.b1 LEFT JOIN (SELECT d3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x2 ON (x2.g IS '2' AND x0.a2 < 3.4) WHERE x0.a2 <= x2.g;
+SELECT count(x0.a1) FROM (SELECT a1,b1 FROM t1) AS x0 ORDER BY 1;
+SELECT DISTINCT ((x1.c3 = x0.g AND x1.c3 <= 0)) FROM (SELECT d3 AS g, count(*) AS n FROM t3 GROUP BY 1) AS x0 JOIN t3 AS x1 ON x0.n > x1.a3 WHERE x0.g = x0.g ORDER BY 1;
+SELECT max(x0.c3,x0.b3),total(nullif(x0.a3,1)) FROM t3 AS x0 WHERE x0.a3 < 1.5 GROUP BY max(x0.c3,x0.b3) ORDER BY 1,2;
+SELECT x1.c2,sum(x1.c2) FROM t2 AS x0 CROSS JOIN t2 AS x1 WHERE x0.c2 IS NOT NULL GROUP BY x1.c2 ORDER BY 1,2;
+SELECT x1.a1,x0.a3 FROM t3 AS x0 JOIN t1 AS x1 ON (x1.b1 IN (2.3,NULL,'A',0) AND x0.b3 = x1.b1) WHERE x1.a1 >= 3 ORDER BY 2 DESC,1 LIMIT 2;
+SELECT x0.c2 FROM t2 AS x0 UNION SELECT x0.a1 FROM t1 AS x0 LEFT JOIN t2 AS x1 ON x1.a2 <> 'a' ORDER BY 1;
+SELECT DISTINCT CAST(-1 AS REAL),NULL FROM (SELECT a2,b2,c2 FROM t2 WHERE EXISTS (SELECT 1 FROM t1 AS e381 WHERE e381.b1 = b2)) AS x0 LEFT JOIN t2 AS x1 ON x0.b2 > x0.b2 WHERE x1.c2 NOT LIKE '%b' ORDER BY 2,1 DESC;
+SELECT x0.a3,x0.b3,x0.c3,x0.d3,x1.a3,x1.b3,x1.c3,x1.d3,x2.a1,x2.b1, min(x0.a3) OVER (PARTITION BY x1.b3 ORDER BY x0.a3,x0.b3,x0.c3,x0.d3,x1.a3,x1.b3,x1.c3,x1.d3,x2.a1,x2.b1) FROM t3 AS x0 RIGHT JOIN (SELECT a3,b3,c3,d3 FROM t3 WHERE b3 BETWEEN 3.6 AND '') AS x1 ON x0.d3 = x1.c3 LEFT JOIN t1 AS x2 ON x0.a3 = x2.b1 AND x2.a1 IS NOT NULL WHERE x0.d3 > x2.a1;
+UPDATE OR IGNORE t1 SET b1 = nullif(a1,a1) WHERE b1 <> 3;
+SELECT * FROM t1;
+DELETE FROM t2 WHERE b2 <= (SELECT sum(s573.a1) FROM t1 AS s573 WHERE b2 = s573.b1);
+SELECT * FROM t2;
+UPDATE OR IGNORE t1 SET b1 = a1 WHERE b1 >= b1;
+SELECT * FROM t1;
+UPDATE OR IGNORE t1 SET b1 = CAST(CAST(a1 AS INTEGER) AS TEXT) WHERE (a1 IS 0 AND ((b1 < 4 OR a1 BETWEEN 9 AND NULL) AND (a1 IN (5,NULL,'a',0) OR b1 > '')));
+SELECT * FROM t1;
+UPDATE OR IGNORE t2 SET b2 = b2 WHERE a2 < c2;
+SELECT * FROM t2;
+DELETE FROM t2 WHERE a2 LIKE 'a*';
+SELECT * FROM t2;
+PRAGMA integrity_check;
+----
+0|0.0|
+30.0
+0.5|5
+0|4.0
+|
+-1|
+1|
+3|
+6|
+9|
+x y|
+4
+0|2.4|0.5
+||1|
+0.5||1|
+2||1|
+4.8||1|
+5|||
+-0.5
+0
+0.4
+1
+2
+2.9
+3
+4
+4.9
+5
+a
+b
+-0.7|0.454545454545455
+2.6|0.454545454545455
+a|0.454545454545455
+ab|0.454545454545455
+.2|23
+.2|23
+.2|23
+.2|23
+.2|23
+4
+|0.0
+
+0.5
+2
+4.8
+5
+5|
+0.5|
+4.8|
+|
+2|
+5|
+0.5|
+4.8|
+|
+2|
+5|
+0.5|
+4.8|
+|
+2|
+ok

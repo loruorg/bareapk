@@ -197,7 +197,7 @@ pub(crate) fn is_used(x: &mut Exec<'_>, writer: &Writer) -> bool {
     links(x, writer).is_some()
 }
 
-fn each<'l>(all: &'l [Result<Arc<Link>>]) -> impl Iterator<Item = Result<&'l Arc<Link>>> {
+fn each(all: &[Result<Arc<Link>>]) -> impl Iterator<Item = Result<&Arc<Link>>> {
     all.iter().map(|l| l.as_ref().map_err(Clone::clone))
 }
 

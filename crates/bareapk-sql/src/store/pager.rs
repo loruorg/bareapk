@@ -569,10 +569,6 @@ impl Pager {
         self.savepoints.len() - 1
     }
 
-    pub fn savepoint_count(&self) -> usize {
-        self.savepoints.len()
-    }
-
     /// Undoes everything since a savepoint, which stays.
     pub fn rollback_to(&mut self, savepoint: usize) {
         self.edition += 1;
@@ -735,7 +731,7 @@ impl Pager {
         let result = write_pages(file, self.page_size, pages.iter().map(|(n, p)| (*n, &**p)), self.count)
             .and_then(|()| if self.sync > 0 { Ok(file.sync()?) } else { Ok(()) })
             .and_then(|()| match &journal {
-                Some(journal) => journal::finish(&*self.vfs, &path, self.mode, &**journal),
+                Some(journal) => journal::finish(&*self.vfs, &path, self.mode, self.sync, &**journal),
                 None => Ok(()),
             });
         if result.is_err() && journal.is_some() {
@@ -890,7 +886,7 @@ impl Pager {
             write_pages(&*file, other.page_size, new.iter().map(|(n, p)| (*n, &**p)), pages)?;
             file.sync()?;
             if let Some(journal) = journal {
-                journal::finish(&*self.vfs, &path, self.mode, &*journal)?;
+                journal::finish(&*self.vfs, &path, self.mode, self.sync, &*journal)?;
             }
             self.shared.lock().version += 1;
             self.changed.clear();

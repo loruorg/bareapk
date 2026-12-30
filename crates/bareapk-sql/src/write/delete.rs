@@ -52,7 +52,7 @@ impl Delete {
             let module = x.core.virtual_module(table)?;
             for (key, _) in found_keys(x, &self.find, None)? {
                 let RowKey::Rowid(rowid) = key else { continue };
-                module.change(x, self.db, Some(rowid), None)?;
+                module.change(x, self.db, Some(rowid), None, None)?;
                 count_change(x);
             }
             return Ok(());
