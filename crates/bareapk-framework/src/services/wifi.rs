@@ -64,8 +64,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getVerboseLoggingLevel", |_: &(), _: &Env| 0)
         // An app cannot switch the network of the host. `setWifiEnabled` says so with false, as since Android 10.
         .method("setWifiEnabled", |_: &(), _: &Env| false)
-        // `ScanResult.WIFI_STANDARD_LEGACY` to `WIFI_STANDARD_11AC`, as the connection says.
-        .method("isWifiStandardSupported", |_: &(), _: &Env, standard: i32| (1..=5).contains(&standard))
+        // `ScanResult.WIFI_STANDARD_LEGACY`, `WIFI_STANDARD_11N` and `WIFI_STANDARD_11AC`.
+        .method("isWifiStandardSupported", |_: &(), _: &Env, standard: i32| [1, 4, 5].contains(&standard))
         .method("is5GHzBandSupported", |_: &(), _: &Env| true)
         .method("is6GHzBandSupported", |_: &(), _: &Env| false)
         .method("getSupportedFeatures", |_: &(), _: &Env| 0i64)
