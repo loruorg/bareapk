@@ -315,8 +315,7 @@ impl Window {
             };
             Box::new(draw) as Again
         };
-        let picture = self.buffers.lock().draw(&scene, size, damage, again);
-        target.present_part(picture, damage);
+        target.present_in_place(damage, || self.buffers.lock().draw(&scene, size, damage, again));
         true
     }
 }

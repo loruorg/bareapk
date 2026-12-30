@@ -16,7 +16,7 @@ use parking_lot::Mutex;
 use super::super::os::parcel;
 use super::scale::scale;
 use super::transaction::{
-    Changes, Transaction, Waiting, apply_waiting, gather, merge_with_picture, move_waiting,
+    Changes, Done, Transaction, Waiting, apply_waiting, gather, merge_with_picture, move_waiting,
 };
 use crate::raw::{Words, nothing};
 use crate::screen::{self, Content, Picture, Screen};
@@ -281,6 +281,31 @@ impl Target {
         self.show(Content::Memory(picture.clone()), Some((&picture, part)));
     }
 
+    /// Shows a picture that `draw` makes in the memory of the last one. When other layers change with it, nobody sees the screen
+    /// before both are done.
+    pub fn present_in_place(&self, part: IRect, draw: impl FnOnce() -> Arc<Sheet>) {
+        let is_alone = !self.layer.waiting.lock().needs(self.next_number());
+        if is_alone || self.taker().is_some() || self.layer.listener.lock().is_some() {
+            return self.present_part(draw(), part);
+        }
+        self.count();
+        let done = self.screen.together(|| {
+            let content = Content::Memory(draw());
+            self.place(content)
+        });
+        self.screen.show(&self.session);
+        if let Some((_, done)) = done {
+            done.tell();
+        }
+    }
+
+    /// Gives the layer its picture and does what waits for it.
+    fn place(&self, content: Content) -> Option<(bool, Done)> {
+        self.layer.keep(content);
+        let number = self.layer.state.lock().frames;
+        self.layer.waiting.lock().take(number).map(Changes::place)
+    }
+
     /// Shows a picture that OpenGL has drawn. The screen scales it when it has another size than the surface.
     pub fn present_drawn(&self, frame: Drawn) {
         self.count();
@@ -293,11 +318,7 @@ impl Target {
 
     /// Gives the layer a new picture, together with the transactions that wait for it.
     fn show(&self, content: Content, change: Option<(&Arc<Sheet>, IRect)>) {
-        let number = self.layer.state.lock().frames;
-        let done = self.screen.together(|| {
-            self.layer.keep(content);
-            self.layer.waiting.lock().take(number).map(Changes::place)
-        });
+        let done = self.screen.together(|| self.place(content));
         let listener = self.layer.listener.lock().clone();
         match (listener, change, &done) {
             // The picture is not on the screen by itself.
