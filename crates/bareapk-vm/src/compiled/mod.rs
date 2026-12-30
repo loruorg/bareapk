@@ -24,6 +24,7 @@ mod bridge;
 pub(crate) mod evict;
 pub mod feedback;
 pub mod helper;
+pub(crate) mod kept;
 pub mod layout;
 mod lookup;
 mod memory;
@@ -34,7 +35,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
 use evict::Links;
-pub use feedback::{Probe, Seen};
+pub use feedback::{Path, Probe, Seen};
 pub use lookup::{FieldPlace, Source, TypeFacts, facts, is_exact};
 pub use memory::CodeMemory;
 
@@ -62,6 +63,12 @@ pub trait Compiler: Send + Sync + 'static {
 
     /// Methods that wait for their code still run in the interpreter, so more threads may be useful.
     fn remind(&self) {}
+
+    /// True while a thread of the compiler has a wish to fulfil. Such a thread reads classes and methods, and the runtime does
+    /// not know it.
+    fn is_at_work(&self) -> bool {
+        false
+    }
 }
 
 /// A number of a site with this bit is an index into [`MachineCode::inlined`]. Without it, the number is the position in the
@@ -160,6 +167,9 @@ pub struct Unit {
     probes_count: AtomicU32,
     /// The word in which the code counts, or zero. See [`feedback`].
     counter: AtomicU32,
+    /// In the file of an app, the numbers of the app's classes that the code names, see [`kept`].
+    names: AtomicU32,
+    names_count: AtomicU32,
     /// The unit of the platform's or the app's file that the method had before, or zero.
     before: u32,
     /// How often the method had code before.
@@ -262,6 +272,8 @@ impl Vm {
             probes: zero(),
             probes_count: zero(),
             counter: zero(),
+            names: zero(),
+            names_count: zero(),
             before,
             version,
             misses: zero(),

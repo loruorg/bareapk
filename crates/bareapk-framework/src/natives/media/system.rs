@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_vm::{Env, Ref, Registry, Thrown};
 
-use super::{ERROR, INVALID_OPERATION, OUTPUT_FRAMES, OUTPUT_LATENCY_MS, SUCCESS, new_number, stream_for};
+use super::{
+    ERROR, INVALID_OPERATION, OUTPUT_FRAMES, OUTPUT_LATENCY_MS, SUCCESS, microphone, new_number, stream_for,
+};
 use crate::java;
 use crate::raw::nothing;
 
@@ -99,6 +101,11 @@ pub(super) fn register(reg: &mut Registry) {
         .method("newAudioSessionId", "()I", number)
         .method("newAudioPlayerId", "()I", number)
         .method("newAudioRecorderId", "()I", number)
+        .method("isMicrophoneMuted", "()Z", |env: &Env| microphone::is_muted(env.vm()))
+        .method("muteMicrophone", "(Z)I", |env: &Env, on: bool| {
+            microphone::set_muted(env.vm(), on);
+            SUCCESS
+        })
         .method("listAudioPorts", "(Ljava/util/ArrayList;[I)I", list_ports)
         .method("listAudioPatches", "(Ljava/util/ArrayList;[I)I", |env: &Env, _: Ref, generation: Ref| {
             env.elements::<i32>(generation)?.set(0, 1);
@@ -172,11 +179,9 @@ pub(super) fn register(reg: &mut Registry) {
             ("isBluetoothVariableLatencyEnabled", "()Z"),
             ("isCallScreeningModeSupported", "()Z"),
             ("isHapticPlaybackSupported", "()Z"),
-            ("isMicrophoneMuted", "()Z"),
             ("isSourceActive", "(I)Z"),
             ("isStreamActiveRemotely", "(II)Z"),
             ("isUltrasoundSupported", "()Z"),
-            ("muteMicrophone", "(Z)I"),
             ("native_get_offload_support", "(IIIII)I"),
             ("native_register_dynamic_policy_callback", "()V"),
             ("native_register_recording_callback", "()V"),

@@ -8,7 +8,7 @@ use crate::{Env, Registry, Thrown};
 
 /// The address for an object and an offset. Without an object the offset is an address.
 #[inline(always)]
-fn place(env: &Env, o: Ref, offset: i64) -> *mut u8 {
+pub(super) fn place(env: &Env, o: Ref, offset: i64) -> *mut u8 {
     if o.is_null() { offset as usize as *mut u8 } else { env.at(o.offset()).wrapping_offset(offset as isize) }
 }
 

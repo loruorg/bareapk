@@ -1,14 +1,14 @@
 //! `IAudioService`: volumes, modes and who may play. The sound itself does not come here.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
 use super::activity::broadcasts::{self, broadcasts, put_int};
-use crate::natives::media;
+use crate::natives::media::{self, microphone};
 
 /// Highest volumes of the streams `AudioManager.STREAM_*`, in their order. They start there, because the computer has a volume
 /// of its own.
@@ -28,6 +28,9 @@ fn loss(gain: i32) -> i32 {
 
 /// `AudioManager.RINGER_MODE_NORMAL`.
 const RINGER_NORMAL: i32 = 2;
+/// `AudioManager.SCO_AUDIO_STATE_*`: the sound of a headset for calls.
+const HEADSET_OFF: i32 = 0;
+const HEADSET_FAILED: i32 = -1;
 /// `AudioManager.AUDIOFOCUS_*`.
 const GRANTED: i32 = 1;
 const GAIN: i32 = 1;
@@ -47,6 +50,8 @@ struct Audio {
     mode: AtomicI32,
     /// `IAudioModeDispatcher`s, which hear of a new mode.
     mode_listeners: Mutex<Vec<Arc<Global>>>,
+    /// What the app has chosen. The device has no other loudspeaker.
+    speakerphone: AtomicBool,
     players: AtomicI32,
     /// `AudioAttributes.ALLOW_CAPTURE_BY_*`.
     capture: AtomicI32,
@@ -172,6 +177,24 @@ impl Audio {
         })
     }
 
+    fn mute_microphone(&self, env: &Env, on: bool) -> Result<(), Thrown> {
+        if !microphone::set_muted(env.vm(), on) || !broadcasts::exist(env.vm()) {
+            return Ok(());
+        }
+        broadcasts(env).send_system(env, "android.media.action.MICROPHONE_MUTE_CHANGED", |_| Ok(()))
+    }
+
+    /// There is no headset, so an app that waits for one hears at once that it failed.
+    fn start_headset(&self, env: &Env) -> Result<(), Thrown> {
+        if !broadcasts::exist(env.vm()) {
+            return Ok(());
+        }
+        broadcasts(env).send_system(env, "android.media.ACTION_SCO_AUDIO_STATE_UPDATED", |intent| {
+            put_int(env, intent, "android.media.extra.SCO_AUDIO_STATE", HEADSET_FAILED)?;
+            put_int(env, intent, "android.media.extra.SCO_AUDIO_PREVIOUS_STATE", HEADSET_OFF)
+        })
+    }
+
     /// Gives the volume of a stream to the mixer.
     fn apply(&self, env: &Env, stream: i32) {
         let part = self.volume(env, stream) as f32 / highest(stream) as f32;
@@ -250,6 +273,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         ringer: AtomicI32::new(RINGER_NORMAL),
         mode: AtomicI32::new(0),
         mode_listeners: Mutex::default(),
+        speakerphone: AtomicBool::new(false),
         players: AtomicI32::new(0),
         // Everybody may, as long as the app does not say something else.
         capture: AtomicI32::new(1),
@@ -277,7 +301,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isHomeSoundEffectEnabled", |_: &A, _: &Env| false)
         .method("isStreamAffectedByMute", |_: &A, _: &Env| true)
         .method("isMasterMute", |_: &A, _: &Env| false)
-        .method("isMicrophoneMuted", |_: &A, _: &Env| false)
+        .method("isMicrophoneMuted", |_: &A, env: &Env| microphone::is_muted(env.vm()))
+        .method("setMicrophoneMute", A::mute_microphone)
         .method("isVolumeFixed", |_: &A, _: &Env| false)
         .method("getRingerModeExternal", ringer)
         .method("getRingerModeInternal", ringer)
@@ -296,13 +321,21 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             !remotely && media::mixer(env.vm()).is_group_active(MUSIC)
         })
         .method("getCommunicationDevice", |_: &A, _: &Env| media::SPEAKER)
-        .method("isSpeakerphoneOn", |_: &A, _: &Env| false)
+        .method("isSpeakerphoneOn", |a: &A, _: &Env| a.speakerphone.load(Ordering::Relaxed))
+        .method("setSpeakerphoneOn", |a: &A, _: &Env, _: Ref, on: bool| {
+            a.speakerphone.store(on, Ordering::Relaxed);
+        })
+        .method("setBluetoothScoOn", quiet)
+        .method("startBluetoothSco", A::start_headset)
+        .method("stopBluetoothSco", quiet)
         .method("isBluetoothScoOn", |_: &A, _: &Env| false)
         .method("isBluetoothA2dpOn", |_: &A, _: &Env| false)
         .method("isAudioServerRunning", |_: &A, _: &Env| true)
         .method("isSpatializerAvailable", |_: &A, _: &Env| false)
         .method("isSpatializerEnabled", |_: &A, _: &Env| false)
         .method("getSpatializerImmersiveAudioLevel", |_: &A, _: &Env| 0)
+        .method("canBeSpatialized", |_: &A, _: &Env| false)
+        .method("isHeadTrackerAvailable", |_: &A, _: &Env| false)
         // Numbers for players and recorders, by which they report what they do.
         .method("trackPlayer", next)
         .method("trackRecorder", next)
@@ -338,7 +371,17 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             // A new one says that the sound comes from the loudspeaker. The computer changes its own without a word.
             env.new_object("android/media/AudioRoutesInfo", "()V", ())
         })
-        // The device has one loudspeaker and one microphone, which never change, no surround sound, and no sounds for keys.
+        // The device has one loudspeaker and one microphone, which never change, no surround sound, no motor, and no sounds for
+        // keys or a camera.
+        .method("hasHapticChannels", |_: &A, _: &Env| false)
+        .method("getVibrateSetting", |_: &A, _: &Env| 0)
+        .method("setVibrateSetting", quiet)
+        .method("shouldVibrate", |_: &A, _: &Env| false)
+        .method("isCameraSoundForced", |_: &A, _: &Env| false)
+        .method("isCallScreeningModeSupported", |_: &A, _: &Env| false)
+        .method("unregisterAudioFocusClient", quiet)
+        .method("registerPreferredMixerAttributesDispatcher", quiet)
+        .method("unregisterPreferredMixerAttributesDispatcher", quiet)
         .method("isUltrasoundSupported", |_: &A, _: &Env| false)
         .method("isHotwordStreamSupported", |_: &A, _: &Env| false)
         .method("isVolumeControlUsingVolumeGroups", |_: &A, _: &Env| false)

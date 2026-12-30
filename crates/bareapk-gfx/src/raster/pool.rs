@@ -88,7 +88,12 @@ impl Pool {
 
     /// Calls `work` once for each number below `count`, on several threads, and waits for all.
     pub fn run(&self, count: usize, work: &(dyn Fn(usize) + Sync)) {
-        if self.threads == 0 || count <= 1 {
+        self.run_with(self.threads, count, work);
+    }
+
+    /// The same with at most this many threads beside the caller. To wake a thread for little work costs more than it saves.
+    pub fn run_with(&self, helpers: usize, count: usize, work: &(dyn Fn(usize) + Sync)) {
+        if self.threads == 0 || helpers == 0 || count <= 1 {
             (0..count).for_each(work);
             return;
         }
@@ -102,7 +107,7 @@ impl Pool {
             done: AtomicUsize::new(0),
             failed: AtomicUsize::new(0),
         });
-        let wanted = (count - 1).min(self.threads);
+        let wanted = (count - 1).min(self.threads).min(helpers);
         let new = {
             let mut state = self.shared.lock();
             state.jobs.push(job.clone());

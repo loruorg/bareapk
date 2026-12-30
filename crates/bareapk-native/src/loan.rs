@@ -3,7 +3,7 @@
 //! For a guest with 64 bits every address is good. One with 32 bits needs an address in its window, so there is an allocator
 //! for small blocks there. Blocks have sizes that are powers of two, and a free one goes to the next that wants its size.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use bareapk_os::abi::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
 use bareapk_os::{Os, Result};
@@ -62,7 +62,12 @@ pub struct Loan(Kind);
 
 enum Kind {
     Own(Box<[u8]>),
-    Window { process: Arc<Process>, at: usize, len: usize },
+    /// Functions of the host keep loans, and the process keeps those functions. So a loan does not keep the process.
+    Window {
+        process: Weak<Process>,
+        at: usize,
+        len: usize,
+    },
 }
 
 impl Loan {
@@ -91,7 +96,10 @@ impl Loan {
 impl Drop for Loan {
     fn drop(&mut self) {
         if let Kind::Window { process, at, len } = &self.0 {
-            process.pool.give(process.os(), *at, *len);
+            // The memory of a process that is gone went with it.
+            if let Some(process) = process.upgrade() {
+                process.pool.give(process.os(), *at, *len);
+            }
         }
     }
 }
@@ -105,7 +113,7 @@ impl Process {
         let at = self.pool.take(self.os(), bytes.len())?;
         // SAFETY: the block has room for the bytes, and nobody else has it.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
-        Ok(Loan(Kind::Window { process: self.clone(), at, len: bytes.len() }))
+        Ok(Loan(Kind::Window { process: Arc::downgrade(self), at, len: bytes.len() }))
     }
 
     /// The same for a text, with a zero at its end.

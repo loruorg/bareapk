@@ -51,7 +51,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-vm` | object model, heap, class linker, interpreter, threads, `java.*` natives | `dex`, `os` |
 | `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
 | `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm`, `os` |
-| `bareapk-gl` | EGL and OpenGL ES for guests | `gfx` |
+| `bareapk-gl` | EGL and OpenGL ES: the state, GLSL, a back end for graphics cards and one for processors, scenes for windows | |
 | `bareapk-web` | web pages for `WebView`: a small engine for pages without scripts, and a browser of the host for all others | `gfx` |
 | `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `media`, `sql`, `web` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
@@ -117,8 +117,23 @@ tables of an app are unpacked once into the profile and mapped from there. The p
 `bareapk_mem::Rest` does work when something was not used for a while. When an app shows at most 6 pictures in 2 seconds, a
 session collects garbage, empties its caches, packs its pictures and takes the pages of files out of its memory
 (`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. An app with a cursor that blinks rests
-again after 4, 8 and then each 16 seconds. While the app plays sound there is no collection, because apps forget to keep
-their players. An app that never stops takes the pages of files out of its memory every 3 seconds.
+again after 4, 16 and at last every 32 seconds. While the app plays sound there is no collection, because apps forget to keep
+their players. An app that never stops takes the pages of files out of its memory after 3, 12 and then
+every 48 seconds.
+
+At the end of a rest the runtime sleeps on Linux (`Vm::sleep`). All threads stand still outside of managed code, as for a
+collection. Then the changed pages of class data and of the Java heap are packed, and the parts are closed
+(`bareapk_mem::Cold`). The world stays stopped, so the first thread that wants to run managed code brings all pages back before
+it goes on. The runtime does not fall asleep while a thread or the compiler works. Two rules make it safe:
+
+- Code in `Env::blocking` does not use memory of the runtime. If it does, the fault brings the pages back, and the test
+  `drowsy` fails.
+- The system can write to a buffer at any time without a fault. So whoever gives the address of an array away calls
+  `Env::lend`, and the pages of such arrays stay as they are.
+
+A session that is paused is packed after a second, too.
+
+A window that rests has no pixels when they do not pack well. Its display list draws them again (`Sheet`).
 
 `bareapk memory APP.apk --code` prints what the memory of an app is used for.
 
@@ -219,7 +234,25 @@ that the image has libraries for.
 `android.graphics` natives record display lists (`bareapk-gfx`). The render thread of the session rasterizes damaged
 tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. A window
 has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tiles end one second after the last frame.
-OpenGL ES runs on `wgpu`, which uses Metal, Direct3D 12 or Vulkan.
+
+OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
+
+- One front end keeps the whole state, checks every call, and turns GLSL ES into modules of `naga`. It calls a back end
+  (trait `Device`) only with work that makes sense.
+- The back end `gpu` uses `wgpu`: Metal, Direct3D 12 or Vulkan. The back end `soft` runs on the processor when no graphics
+  card is there. It turns a shader into steps for four pixels at once. Cranelift compiles the steps, and an interpreter runs
+  them on every other processor. Both give the same bits.
+- `wgpu` has no geometry shaders, no tessellation, no wide lines and no command that keeps the outputs of vertices. For these
+  draws the processor runs all shaders before the pixels, and the card gets triangles that are ready.
+- The first row of a picture is the lowest one in every back end, as OpenGL has it. Each back end turns its pictures only
+  where they leave it.
+- Java methods (`crates/bareapk-framework/src/gl`) and functions of `libEGL.so` and `libGLESv*.so` lead to one table of
+  functions, found by name at the first call. The device starts with the first context. An app that never makes one has no
+  device, no thread and no table.
+- `eglSwapBuffers` gives a layer a picture that stays on the graphics card. The screen puts all layers together on the card,
+  in the order of their windows. A window shows the result directly. Without a window it is read once, into the frame file.
+  Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.
+- `eglSwapBuffers` waits like every producer (`Target::wait_for_buffer`): one picture is on the screen and one is in line.
 
 ## Web pages
 
@@ -292,7 +325,8 @@ same result, and tests compare them with single instructions and random programs
 - Android's own linker and C library are guest code. They know namespaces, symbol versions, packed relocations and
   thread-local storage exactly as apps expect them, and `dlopen` maps a library out of the APK.
 - `libandroid.so`, `libEGL.so` and other libraries that need more of a phone than the image has are made when a program opens
-  them. They have the names of the originals, and their functions are Rust code or are reported as missing.
+  them. They have the names of the originals, and their functions are Rust code or are reported as missing. Large libraries
+  find a function by its name when it is first called (`HostLibrary::rest`).
 - A guest address is an address of the host process, and a guest thread is a thread of the host. A wrong access becomes a
   signal for the guest, so crash handlers of apps work.
 

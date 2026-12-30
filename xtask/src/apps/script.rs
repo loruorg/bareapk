@@ -73,14 +73,14 @@ impl Content {
 
 /// A `tone` with a frequency and a length, or an `image` with a width and a height.
 fn made(kind: &str, numbers: &str) -> Result<Vec<u8>, String> {
-    let wrong = || format!("`{kind}` needs two numbers");
-    let (first, second) = numbers.trim().split_once(' ').ok_or_else(wrong)?;
-    let number = |text: &str| text.trim().parse::<u32>().map_err(|_| wrong());
-    let (first, second) = (number(first)?, number(second)?);
-    match kind {
-        "tone" => Ok(make::tone(first, second)),
-        "image" => make::image(first, second),
-        _ => Err(format!("nothing makes `{kind}`, only `tone` and `image`")),
+    let all: Result<Vec<u32>, _> = numbers.split_whitespace().map(str::parse).collect();
+    match (kind, &all.unwrap_or_default()[..]) {
+        ("tone", &[hertz, millis]) => Ok(make::tone(hertz, millis)),
+        ("image", &[width, height]) => make::image(width, height),
+        ("film", &[width, height, millis]) => make::film(width, height, millis),
+        ("tone" | "image", _) => Err(format!("`{kind}` needs two numbers")),
+        ("film", _) => Err("`film` needs three numbers".into()),
+        _ => Err(format!("nothing makes `{kind}`, only `tone`, `image` and `film`")),
     }
 }
 
@@ -168,6 +168,7 @@ fn main_argument(name: &str) -> Option<&'static str> {
         "set_locale" => "locale",
         "shell" => "command",
         "picture" | "read_file" => "name",
+        "pixel" => "at",
         _ => return None,
     })
 }
@@ -233,12 +234,13 @@ impl Script {
                     block = Some(Block::File);
                     continue;
                 }
-                "tone" | "image" => {
-                    let parts: Vec<&str> = rest.rsplitn(3, ' ').collect();
-                    let [second, first, name] = parts[..] else {
-                        return Err(fail(format!("`{word}` needs a name and two numbers")));
-                    };
-                    let content = made(word, &format!("{first} {second}")).map_err(fail)?;
+                "tone" | "image" | "film" => {
+                    let count = if word == "film" { 3 } else { 2 };
+                    // The name can have spaces, so the numbers are taken from the end.
+                    let at = rest.rmatch_indices(' ').nth(count - 1).map(|(at, _)| at);
+                    let at = at.ok_or_else(|| fail(format!("`{word}` needs a name and {count} numbers")))?;
+                    let (name, numbers) = rest.split_at(at);
+                    let content = made(word, numbers).map_err(fail)?;
                     out.files.push(File { name: name.into(), content: Content::Bytes(content) });
                     continue;
                 }

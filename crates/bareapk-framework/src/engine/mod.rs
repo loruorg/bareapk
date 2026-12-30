@@ -15,6 +15,7 @@ pub(crate) use editor::area as editor_area;
 pub(crate) use shell::{ask_provider, cursor_rows};
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
@@ -28,11 +29,12 @@ use parking_lot::Mutex;
 
 use crate::device::State;
 use crate::launch::{self, Started};
+use crate::natives::media;
 use crate::natives::os::looper;
-use crate::screen;
 use crate::services::activity::{self, broadcasts};
 use crate::services::{clipboard, location, notification, traffic};
 use crate::session::Session;
+use crate::{guest, screen};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -112,6 +114,8 @@ impl Runtime {
     /// The end of a process whose session goes on: none of its threads runs again. Their memory stays, as they cannot end.
     fn retire(&self) {
         self.session.retire();
+        media::silence(&self.vm);
+        guest::end(&self.vm);
         if let Ok(frozen) = self.vm.freeze() {
             std::mem::forget(frozen);
         }
@@ -212,13 +216,17 @@ impl Runtime {
 }
 
 /// What the memory of this process is used for.
-fn memory() -> MemoryReport {
+fn memory(vm: &Vm) -> MemoryReport {
+    let screen = screen::of(vm);
+    let count =
+        |f: fn(&crate::quiet::Quiet) -> &AtomicU32| screen.quiet.get().map_or(0, |q| f(q).load(Relaxed));
     let heap = bareapk_mem::heap_use();
     let part = |p: bareapk_mem::Part| MemoryPart {
         name: p.name,
         size: p.size,
         resident: p.resident,
         dirty: p.dirty,
+        promised: p.promised,
     };
     let site = |s: bareapk_mem::Site| MemorySite { functions: s.functions, bytes: s.bytes, samples: s.notes };
     MemoryReport {
@@ -226,6 +234,9 @@ fn memory() -> MemoryReport {
         heap_objects: heap.objects as u64,
         heap_gaps: heap.gaps as u64,
         heap_free: heap.free as u64,
+        rests: count(|q| &q.rests),
+        asleep: vm.is_packed(),
+        releases: count(|q| &q.releases),
         sites: bareapk_mem::sites().into_iter().map(site).collect(),
     }
 }
@@ -240,6 +251,7 @@ impl Engine for Runtime {
             request,
             Request::Info
                 | Request::Stats
+                | Request::Memory
                 | Request::Logs { .. }
                 | Request::Screenshot { .. }
                 | Request::Shell { .. }
@@ -253,7 +265,7 @@ impl Engine for Runtime {
         let reply = match request {
             Request::Info => Reply::Info(self.info()),
             Request::Stats => Reply::Stats(self.stats()),
-            Request::Memory => Reply::Memory(memory()),
+            Request::Memory => Reply::Memory(memory(&self.vm)),
             Request::Logs { level, limit } => {
                 Reply::Logs { lines: self.session.log.last(level, limit as usize) }
             }

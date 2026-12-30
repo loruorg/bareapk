@@ -65,6 +65,12 @@ impl Space {
         Ok(Space { base, meta_next: Mutex::new(META_START), meta_ready: Mutex::new(META_START), shared })
     }
 
+    /// Start and length of the memory that the runtime writes to, without code and without the memory of guests.
+    pub fn usable_parts(&self) -> Vec<(usize, usize)> {
+        let end = if self.shared { HEAP_LIMIT } else { CODE_START };
+        bareapk_mem::writable_parts(self.at(META_START) as usize, (end - META_START) as usize)
+    }
+
     /// What classes name by number.
     pub fn tables(&self) -> &'static Tables {
         // SAFETY: `new` has made the part usable, and it lives as long as everything that uses it.

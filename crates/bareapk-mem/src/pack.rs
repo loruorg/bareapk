@@ -7,6 +7,8 @@ const TAIL: usize = 12;
 const LAST: usize = 5;
 const FARTHEST: usize = 0xffff;
 const BITS: u32 = 12;
+/// Bytes that are copied at once.
+const STEP: usize = 16;
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
@@ -115,7 +117,16 @@ fn unpack_parts(packed: &[u8], out: &mut [u8]) -> Option<()> {
         let token = usize::from(*packed.get(from)?);
         from += 1;
         let plain = length(&mut from, token >> 4)?;
-        out.get_mut(to..to.checked_add(plain)?)?.copy_from_slice(packed.get(from..from.checked_add(plain)?)?);
+        // Most pieces are short. A copy of a fixed size takes one instruction, and what it writes too much comes again.
+        if plain <= STEP
+            && let Some(piece) = packed.get(from..).and_then(|p| p.first_chunk::<STEP>())
+            && let Some(place) = out.get_mut(to..).and_then(|o| o.first_chunk_mut::<STEP>())
+        {
+            *place = *piece;
+        } else {
+            let piece = packed.get(from..from.checked_add(plain)?)?;
+            out.get_mut(to..to.checked_add(plain)?)?.copy_from_slice(piece);
+        }
         (from, to) = (from + plain, to + plain);
         if from == packed.len() {
             return (to == out.len()).then_some(());
@@ -127,8 +138,16 @@ fn unpack_parts(packed: &[u8], out: &mut [u8]) -> Option<()> {
         if distance == 0 || distance > to {
             return None;
         }
-        // The source can reach into the target. Each round doubles what is there.
         let source = to - distance;
+        if distance >= STEP && end + STEP <= out.len() {
+            for at in (to..end).step_by(STEP) {
+                let piece: [u8; STEP] = *out[at - distance..].first_chunk()?;
+                *out[at..].first_chunk_mut()? = piece;
+            }
+            to = end;
+            continue;
+        }
+        // The source can reach into the target. Each round doubles what is there.
         while to < end {
             let n = (to - source).min(end - to);
             out.copy_within(source..source + n, to);

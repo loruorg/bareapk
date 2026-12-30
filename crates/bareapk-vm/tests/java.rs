@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bareapk_jit::Options as Jit;
 use bareapk_jit::ahead::Made;
+use bareapk_jit::{Options as Jit, Refused, Report};
 use bareapk_vm::compiled::ahead::Part;
 use bareapk_vm::{Env, Options, Ref, Thrown, Vm};
 
@@ -27,6 +27,8 @@ struct Mode {
     ahead: Option<usize>,
     /// A thread collects garbage all the time, and the process keeps little code.
     is_harried: bool,
+    /// The runtime falls asleep all the time.
+    is_drowsy: bool,
 }
 
 type Failed = Box<dyn std::error::Error>;
@@ -42,7 +44,7 @@ fn temporary() -> PathBuf {
 fn use_code(
     env: &Env,
     part: Part,
-    make: impl FnOnce(&Path, &[u8; 32]) -> Result<Made, bareapk_jit::Refused>,
+    make: impl FnOnce(&Path, &[u8; 32]) -> Result<Made, Refused>,
 ) -> Result<Made, Failed> {
     let (path, key) = (temporary(), [part as u8 + 1; 32]);
     let made = make(&path, &key)?;
@@ -83,17 +85,33 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     if let Some(seed) = mode.ahead {
         make_ahead(&env, seed).map_err(|e| e.to_string())?;
     }
+    // A method that the compiler cannot do stays with the interpreter, so the output alone does not show a mistake.
+    let broken: Arc<Mutex<Vec<String>>> = Arc::default();
     if let Some(jit) = &mode.jit {
-        bareapk_jit::install(env.vm(), jit.clone()).map_err(|e| e.to_string())?;
+        let list = broken.clone();
+        let report = move |r: Report| {
+            if let Err(Refused::Failed(why)) = &r.result
+                && why.contains("panicked")
+            {
+                list.lock().unwrap().push(r.method);
+            }
+        };
+        let jit = Jit { report: Some(Arc::new(report)), ..jit.clone() };
+        bareapk_jit::install(env.vm(), jit).map_err(|e| e.to_string())?;
     }
     let harrier = mode.is_harried.then(|| Harrier::start(env.vm()));
-    let result = call_main(&env, name);
+    let lullaby = mode.is_drowsy.then(|| Lullaby::start(env.vm()));
+    let result = loader(&env).and_then(|l| call_main(&env, l, name));
     if let Err(t) = result {
         let e = env.catch(t);
         return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
     }
     env.vm().wait_for_threads(&env);
-    env.blocking(|| drop(harrier));
+    env.blocking(|| drop((harrier, lullaby)));
+    let broken = std::mem::take(&mut *broken.lock().unwrap());
+    if !broken.is_empty() {
+        return Err(format!("\nmissing: machine code of {}", broken.join(", ")));
+    }
     let missing: Vec<String> = env.vm().missing().into_iter().map(|(n, _)| n).collect();
     if missing.is_empty() {
         Ok(out.text())
@@ -132,14 +150,55 @@ impl Drop for Harrier {
     }
 }
 
-fn call_main(env: &Env, name: &str) -> Result<(), Thrown> {
+/// Puts the runtime to sleep all the time until it is dropped.
+struct Lullaby {
+    is_done: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// How often a runtime has slept.
+static SLEEPS: AtomicUsize = AtomicUsize::new(0);
+
+impl Lullaby {
+    fn start(vm: &Arc<Vm>) -> Lullaby {
+        let is_done = Arc::new(AtomicBool::new(false));
+        let (vm, done) = (vm.clone(), is_done.clone());
+        let work = move || {
+            // The program gets three quarters of the time.
+            let mut pause = Duration::from_millis(5);
+            while !done.load(Relaxed) {
+                std::thread::sleep(pause);
+                let start = Instant::now();
+                let woken = || _ = SLEEPS.fetch_add(1, Relaxed);
+                if let Some((before, after)) = vm.sleep(woken) {
+                    assert!(after < before);
+                }
+                pause = (start.elapsed() * 3).max(Duration::from_millis(5));
+            }
+        };
+        Lullaby { is_done, thread: Some(std::thread::spawn(work)) }
+    }
+}
+
+impl Drop for Lullaby {
+    fn drop(&mut self) {
+        self.is_done.store(true, Relaxed);
+        self.thread.take().into_iter().for_each(|t| t.join().unwrap());
+    }
+}
+
+/// A class loader for the programs.
+fn loader(env: &Env) -> Result<Ref, Thrown> {
     let boot: Ref =
         env.call_static("java/lang/BootClassLoader", "getInstance", "()Ljava/lang/BootClassLoader;", ())?;
-    let loader = env.new_object(
+    env.new_object(
         "dalvik/system/PathClassLoader",
         "(Ljava/lang/String;Ljava/lang/ClassLoader;)V",
         (env.new_string("/data/app/test/programs.dex")?, boot),
-    )?;
+    )
+}
+
+fn call_main(env: &Env, loader: Ref, name: &str) -> Result<(), Thrown> {
     let thread: Ref = env.call_static("java/lang/Thread", "currentThread", "()Ljava/lang/Thread;", ())?;
     env.call::<()>(thread, "setContextClassLoader", "(Ljava/lang/ClassLoader;)V", (loader,))?;
     let class = env.find_class_in(loader, name)?;
@@ -259,6 +318,17 @@ fn harried() {
     check(&format!("harried, seed {seed}"), mode);
 }
 
+/// A runtime can fall asleep at any moment, and nobody notices.
+#[cfg(target_os = "linux")]
+#[test]
+fn drowsy() {
+    check("drowsy", Mode { jit: Some(Jit::default()), is_drowsy: true, ..Mode::default() });
+    let (sleeps, faults) = (SLEEPS.load(Relaxed), Vm::sleep_faults());
+    eprintln!("{sleeps} times asleep");
+    assert_eq!(faults, 0, "code outside of managed state has used memory of the runtime");
+    assert!(sleeps > 100 || places().is_none());
+}
+
 /// What the compiler has made in a session, with all that it has learned, does the same in the file for the next one.
 #[test]
 fn kept() {
@@ -271,16 +341,21 @@ fn kept() {
     let env = Vm::start(options, registry()).unwrap();
     let keeper = bareapk_jit::install(env.vm(), Jit { wait: true, young: 0, ..Jit::default() }).unwrap();
     let want = std::fs::read_to_string(folder.join(format!("{NAME}.expected"))).unwrap();
+    let loader = env.global(loader(&env).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t)))));
     let run = || {
         out.0.lock().unwrap().clear();
-        call_main(&env, NAME).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
+        call_main(&env, loader.get(&env), NAME).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
         assert_eq!(out.text(), want);
     };
     run();
     assert!(keeper.has_news(env.vm()));
-    let made = use_code(&env, Part::App, |path, key| keeper.save(&env, path, key)).unwrap();
+    let notes = keeper.notes(env.vm());
+    let find = |name: &str| env.link_class(loader.get(&env), name);
+    let make = |path: &Path, key: &_| bareapk_jit::ahead::make_kept(&env, &find, &notes, path, key);
+    let made = use_code(&env, Part::App, make).unwrap();
     assert!(made.methods > 30, "{made:?}");
     assert!(!keeper.has_news(env.vm()));
+    assert_eq!(keeper.notes(env.vm()), notes);
     let seen = env.vm().seen_ahead(Part::App);
     assert!(
         seen.iter().any(|(_, calls)| calls.iter().any(|(_, classes)| !classes.is_empty())),

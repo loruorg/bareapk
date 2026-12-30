@@ -108,6 +108,7 @@ pub fn string_critical(c: &mut Call<'_>) -> Answer {
     match string(c)? {
         Text::Wide(t) => {
             tell_copy(c, false)?;
+            c.env.lend(t.as_ptr().cast(), size_of_val(t));
             Ok(t.as_ptr() as u64)
         }
         Text::Narrow(_) => string_chars(c),
@@ -198,8 +199,9 @@ fn primitive_array(c: &Call<'_>) -> Result<(*mut u8, usize, usize), Trouble> {
 
 /// The elements themselves: arrays do not move, so guest code can work on them without a copy.
 pub fn array_elements(c: &mut Call<'_>) -> Answer {
-    let (data, ..) = primitive_array(c)?;
+    let (data, bytes, _) = primitive_array(c)?;
     tell_copy(c, false)?;
+    c.env.lend(data, bytes);
     Ok(data as u64)
 }
 

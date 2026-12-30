@@ -6,18 +6,16 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use bareapk_vm::compiled::ahead::Part;
-use bareapk_vm::compiled::{Compiler, Unit};
+use bareapk_vm::compiled::{CodeMemory, Compiler, Unit};
 use bareapk_vm::{Env, Method, Vm};
 
-use crate::ahead::{Made, make_with};
 use crate::compile::{Cells, Shared, lock};
-use crate::{Options, Refused, Report};
+use crate::{Options, Refused, Report, profile};
 
 /// Cranelift walks through large methods by recursion.
 const STACK: usize = 16 << 20;
@@ -26,6 +24,8 @@ const IDLE: Duration = Duration::from_millis(500);
 /// A wish is urgent when the interpreter has noted its method this many times more often than it takes to be compiled. Then
 /// it runs all the time, and nothing else is as useful as its code.
 const URGENT: u32 = 4;
+/// A method has much of the time if one of this many notes is about it.
+const MUCH: u32 = 10;
 
 impl Options {
     /// How often a method must be seen before it is compiled.
@@ -38,7 +38,7 @@ impl Options {
 }
 
 pub fn install(vm: &Arc<Vm>, options: Options) -> Result<Keeper, Refused> {
-    let shared = Shared::new(vm, Cells::Run(vm.code_memory().clone()), options.rounds)?;
+    let shared = Shared::new(vm, Cells::Run(vm.code_memory().clone()), options.rounds, true)?;
     let work = Arc::new(Work {
         shared,
         options,
@@ -119,6 +119,9 @@ impl Work {
                 let _ = done.send(());
             }
         }
+        if lock(&self.state).threads == 0 {
+            CodeMemory::give_back();
+        }
     }
 
     fn fulfil(&self, vm: &Vm, method: &'static Method, loop_at: Option<u32>) {
@@ -144,8 +147,7 @@ impl Work {
         let urgent = |w: &Wish| {
             w.done.is_some() || w.method.times_noted() / URGENT >= self.options.threshold(w.method, false)
         };
-        if state.threads > 0
-            && (state.threads >= self.options.threads || !state.wishes.iter().any(urgent)) {
+        if state.threads > 0 && (state.threads >= self.options.threads || !state.wishes.iter().any(urgent)) {
             return true;
         }
         let work = self.clone();
@@ -191,6 +193,11 @@ impl Compiler for Jit {
         self.work.staff();
     }
 
+    fn is_at_work(&self) -> bool {
+        let state = lock(&self.work.state);
+        !state.wishes.is_empty() || state.threads > state.idle
+    }
+
     fn period(&self) -> i32 {
         self.work.options.period
     }
@@ -202,8 +209,10 @@ impl Compiler for Jit {
         if self.work.options.seed != 0 && scatter(method.number() ^ self.work.options.seed) & 1 != 0 {
             return false;
         }
-        let is_young = self.work.notes.fetch_add(1, Relaxed) < self.work.options.young;
-        heat >= self.work.options.threshold(method, is_young)
+        let notes = self.work.notes.fetch_add(1, Relaxed) + 1;
+        // A young program that spends its time in few methods is no app that starts.
+        let is_much = heat.saturating_mul(MUCH) >= notes;
+        heat >= self.work.options.threshold(method, notes < self.work.options.young && !is_much)
     }
 }
 
@@ -233,20 +242,15 @@ impl Keeper {
         new > known.len() / PART
     }
 
-    /// Writes a file for [`Part::App`] with the code of all methods that the app has compiled now or before. `key` is what
-    /// the code depends on: the app, the start images of the platform and of the app, and [`target`](crate::ahead::target).
-    /// It takes about as long as the compiler has worked in all sessions so far, so it is work for an idle moment.
-    pub fn save(&self, env: &Env, path: &Path, key: &[u8; 32]) -> Result<Made, Refused> {
-        /// The user can do something else meanwhile.
-        const THREADS: usize = 1;
-        let vm = env.vm();
+    /// The methods that the compiler has worked for in this session and in those before it, with all that their code has seen,
+    /// for [`make_kept`](crate::ahead::make_kept).
+    pub fn notes(&self, vm: &Vm) -> String {
         let mut methods = lock(&self.work.made).clone();
         methods.extend(vm.methods_ahead(Part::App).into_iter().map(|m| (m.number(), m)));
-        let methods: Vec<_> = methods.into_values().collect();
         let mut seen = self.work.shared.all_seen();
         for (method, calls) in vm.seen_ahead(Part::App) {
             seen.entry(method).or_insert_with(|| Arc::new(calls.into_iter().collect()));
         }
-        make_with(env, Part::App, &methods, seen, THREADS, path, key)
+        profile::write(vm, &methods.into_values().collect::<Vec<_>>(), &seen)
     }
 }
