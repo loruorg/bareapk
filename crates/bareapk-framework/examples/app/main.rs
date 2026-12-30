@@ -132,7 +132,12 @@ fn main() -> ExitCode {
         settings.compiler.report = Some(Arc::new(move |r| {
             let at = r.loop_at.map_or(String::new(), |pc| format!(" loop at {pc}"));
             let result = r.result.map_or_else(|e| e.to_string(), |size| format!("{size} bytes"));
-            println!("{:>6} compiled {}{at}: {result} in {:?}", start.elapsed().as_millis(), r.method, r.time);
+            println!(
+                "{:>6} compiled {}{at}: {result} in {:?}",
+                start.elapsed().as_millis(),
+                r.method,
+                r.time
+            );
         }));
     }
     let engine = match App::with_settings(options, host, settings) {
