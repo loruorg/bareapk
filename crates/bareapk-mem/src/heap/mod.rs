@@ -268,6 +268,10 @@ fn alloc_large(size: usize, align: usize, zero: bool) -> *mut u8 {
             if size >= ZEROS && (p as usize).is_multiple_of(crate::pages::page_size()) {
                 let whole = size / crate::pages::page_size() * crate::pages::page_size();
                 crate::pages::discard(p, whole);
+                if crate::pages::COMMIT_ON_USE && !crate::pages::commit(p, whole) {
+                    free_large(p);
+                    return null_mut();
+                }
                 std::ptr::write_bytes(p.add(whole), 0, size - whole);
             } else {
                 std::ptr::write_bytes(p, 0, size);

@@ -20,6 +20,8 @@ const GUARD: usize = 1 << 16;
 /// The part for guests, as distances from the start.
 const FIRST: usize = 0x4000_0000;
 const LAST: usize = 0xe000_0000;
+/// The last page and those before it belong to the kernel of the guest, also when there is a runtime.
+const KERNEL: usize = SIZE - (1 << 16);
 
 static BASE: AtomicU64 = AtomicU64::new(0);
 /// A Java runtime has the parts at both ends.
@@ -55,7 +57,7 @@ pub fn take_ends() -> Result<u64> {
 /// Nobody uses them any more.
 pub unsafe fn give_ends() {
     let base = base() as usize;
-    for (from, to) in [(0, FIRST), (LAST, SIZE)] {
+    for (from, to) in [(0, FIRST), (LAST, KERNEL)] {
         // SAFETY: the range lies in the window, and the caller promises that it is in no use.
         unsafe { super::host::close(base + from, to - from) };
     }
