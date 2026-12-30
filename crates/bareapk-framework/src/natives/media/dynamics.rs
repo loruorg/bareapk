@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use bareapk_media::mixer::{Band, Curve, Press, Side};
+use bareapk_media::mixer::{Band, Press, Side, Slope};
 
 const CHANNELS: i32 = 0x10;
 const INPUT: i32 = 0x20;
@@ -90,13 +90,13 @@ impl Parameters {
         let press = |w: Vec<u32>| {
             let [attack, release, ratio, threshold, knee, gate, expansion, before, gain] =
                 std::array::from_fn(|n| float(w[n + 2]));
-            let curve = Curve { attack, release, ratio, threshold, knee, gate, expansion, gain };
+            let curve = Slope { attack, release, ratio, threshold, knee, gate, expansion, gain };
             Press { until: float(w[1]), gain: before, curve: (w[0] != 0).then_some(curve) }
         };
         let limit = self.read(&[LIMIT, side]);
         let has_limit = self.read(&[PLAN])[8] != 0 && limit[0] != 0 && limit[1] != 0;
         let [attack, release, ratio, threshold, gain] = std::array::from_fn(|n| float(limit[n + 3]));
-        let curve = Curve {
+        let curve = Slope {
             attack,
             release,
             ratio,

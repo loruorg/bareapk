@@ -27,7 +27,7 @@ pub struct Band {
 
 /// How levels are pressed together. Levels are in decibels, times in milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Curve {
+pub struct Slope {
     pub attack: f32,
     pub release: f32,
     pub ratio: f32,
@@ -47,7 +47,7 @@ pub struct Press {
     /// Before the level is measured.
     pub gain: f32,
     /// `None` when the band stays as it is.
-    pub curve: Option<Curve>,
+    pub curve: Option<Slope>,
 }
 
 /// The settings for one side.
@@ -59,14 +59,14 @@ pub struct Side {
     pub press: Vec<Press>,
     pub after: Vec<Band>,
     /// The limiter with the number of its group. Limiters of one group do the same.
-    pub limit: Option<(i32, Curve)>,
+    pub limit: Option<(i32, Slope)>,
 }
 
 fn factor(decibels: f32) -> f32 {
     10f32.powf(decibels / 20.0)
 }
 
-impl Curve {
+impl Slope {
     /// The change for a level, both in decibels.
     fn change(&self, level: f32) -> f32 {
         let (over, half) = (level - self.threshold, self.knee.max(0.0) / 2.0);
@@ -123,8 +123,8 @@ struct Work {
     before: [f32; TONES],
     after: [f32; TONES],
     /// The tones of each compressor, and the level that it follows.
-    press: Vec<(std::ops::Range<usize>, Curve, f32)>,
-    limit: Option<(i32, Curve, f32)>,
+    press: Vec<(std::ops::Range<usize>, Slope, f32)>,
+    limit: Option<(i32, Slope, f32)>,
 }
 
 impl Work {
@@ -278,7 +278,7 @@ impl Dynamics {
 mod tests {
     use super::*;
 
-    const LIMIT: Curve = Curve {
+    const LIMIT: Slope = Slope {
         attack: 1.0,
         release: 60.0,
         ratio: 10.0,
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn loud_bands_are_pressed() {
-        let curve = Some(Curve { ratio: 4.0, gain: 3.0, ..LIMIT });
+        let curve = Some(Slope { ratio: 4.0, gain: 3.0, ..LIMIT });
         let press = vec![
             Press { until: 1000.0, gain: 0.0, curve },
             Press { until: 20_000.0, gain: 9.0, curve: None },
@@ -348,13 +348,13 @@ mod tests {
     fn a_limiter_keeps_both_sides_together() {
         let side = |curve| Side { limit: Some((0, curve)), ..Side::default() };
         near(levels(&side(LIMIT), [(-10.0, 400.0), (-40.0, 400.0)]), [-19.0, -49.0]);
-        let gate = Curve { gate: -50.0, expansion: 2.0, ..LIMIT };
+        let gate = Slope { gate: -50.0, expansion: 2.0, ..LIMIT };
         near(levels(&side(gate), [(-60.0, 400.0), (-60.0, 400.0)]), [-70.0, -70.0]);
     }
 
     #[test]
     fn a_curve_bends_at_the_threshold() {
-        let curve = Curve { knee: 10.0, ratio: 2.0, ..LIMIT };
+        let curve = Slope { knee: 10.0, ratio: 2.0, ..LIMIT };
         let wanted = [(-30.0, 0.0), (-25.0, 0.0), (-20.0, -0.625), (-15.0, -2.5), (0.0, -10.0)];
         for (level, change) in wanted {
             assert!((curve.change(level) - change).abs() < 1e-3, "{level}: {}", curve.change(level));
