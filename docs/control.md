@@ -21,6 +21,7 @@ A selector describes a view:
 | `class=Button` | the class name, with or without its Java package |
 | `class=Button & text=Save` | both at the same time |
 | `class=Button & nth=2` | the second view that fits |
+| `checked=false` | a switch or box that is off |
 | `Save` | the text or the content description |
 
 When several views fit, the first one of the top window counts. Views without a size are never found.

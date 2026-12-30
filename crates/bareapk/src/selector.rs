@@ -4,7 +4,8 @@ use bareapk_control::{Failure, FailureKind, ViewNode};
 ///
 /// Fields are `text`, `desc`, `hint`, `id` and `class`. `=` compares the whole value, `~=` looks for a part of it and
 /// ignores case. An `id` can leave out the package, a `class` can leave out the Java package. Parts are joined with `&`.
-/// Text without a field matches the text or the description. A part `nth=2` takes the second view that fits.
+/// Text without a field matches the text or the description. A part `nth=2` takes the second view that fits. `checked=true`
+/// and `checked=false` find switches and boxes by their state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selector {
     parts: Vec<Part>,
@@ -28,6 +29,7 @@ enum Field {
     Hint,
     Id,
     Class,
+    Checked,
 }
 
 impl std::str::FromStr for Selector {
@@ -63,6 +65,7 @@ fn part(source: &str) -> Result<Part, Failure> {
             "hint" => Field::Hint,
             "id" => Field::Id,
             "class" => Field::Class,
+            "checked" if matches!(value.trim(), "true" | "false") => Field::Checked,
             _ => return None,
         };
         Some(Part { field, contains, value: value.trim().to_owned() })
@@ -117,6 +120,7 @@ impl Part {
                 .id
                 .as_deref()
                 .is_some_and(|id| self.test(id) || id.rsplit('/').next().is_some_and(|id| self.test(id))),
+            Field::Checked => node.checkable && node.checked.to_string() == self.value,
             Field::Class => {
                 self.test(&node.class)
                     || node.class.rsplit(['.', '$']).next().is_some_and(|class| self.test(class))
@@ -163,9 +167,14 @@ mod tests {
             ("class=Button & id=save", true),
             ("class=TextView & id=save", false),
             ("hint~=a", false),
+            ("checked=true", false),
+            ("checked=false", false),
         ] {
             assert_eq!(text.parse::<Selector>().unwrap().matches(&node()), fits, "{text}");
         }
+        let switch = ViewNode { checkable: true, checked: true, ..node() };
+        let fits = |text: &str| text.parse::<Selector>().unwrap().matches(&switch);
+        assert!(fits("class=Button & checked=true") && !fits("checked=false"));
         assert!("text=".parse::<Selector>().is_err());
         assert!("".parse::<Selector>().is_err());
     }
