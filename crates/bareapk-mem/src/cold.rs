@@ -279,25 +279,24 @@ impl Inner {
         // Nobody begins a new watch before the notes of this one are read.
         let watch = WATCHES.lock().unwrap_or_else(PoisonError::into_inner);
         let is_watched = self.watch == Some(*watch);
-        let mut own: Vec<Own> = Vec::new();
-        for &(start, len) in &self.parts {
-            // First the protection, so that no change comes after the list.
-            if !protect(start, len, Access::Read) {
-                return None;
-            }
-            // Pages of two parts never share a piece.
-            let first = own.len();
-            map::own_pages(start, len, |at, is_written| {
-                let (piece, bit) = (at / PIECE * PIECE, 1 << (at % PIECE / page));
-                if own.len() == first || own.last().is_some_and(|last| last.start != piece) {
-                    own.push(Own { start: piece, pages: 0, written: 0 });
-                }
-                if let Some(last) = own.last_mut() {
-                    last.pages |= bit;
-                    last.written |= if is_written { bit } else { 0 };
-                }
-            })?;
+        // First the protection, so that no change comes after the list.
+        if !self.parts.iter().all(|&(start, len)| protect(start, len, Access::Read)) {
+            return None;
         }
+        let mut own: Vec<Own> = Vec::new();
+        let mut last = (0, 0);
+        map::own_pages(&self.parts, |part, at, is_written| {
+            let (piece, bit) = (at / PIECE * PIECE, 1 << (at % PIECE / page));
+            // Pages of two parts never share a piece.
+            let is_next = std::mem::replace(&mut last, (part, piece)) != (part, piece);
+            if own.is_empty() || is_next {
+                own.push(Own { start: piece, pages: 0, written: 0 });
+            }
+            if let Some(own) = own.last_mut() {
+                own.pages |= bit;
+                own.written |= if is_written { bit } else { 0 };
+            }
+        })?;
         Some((own, is_watched))
     }
 

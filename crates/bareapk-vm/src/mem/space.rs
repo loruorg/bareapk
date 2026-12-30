@@ -304,11 +304,14 @@ impl Space {
     /// Start and length of the memory that the runtime writes to, without code and without the memory of guests.
     pub fn usable_parts(&self) -> Vec<(usize, usize)> {
         let end = if self.shared { GUESTS_START } else { CODE_START };
-        let part = |from, to| bareapk_mem::writable_parts(self.at(from) as usize, (to - from) as usize);
         let changes = self.changes.load(Acquire);
         let mut usable = self.usable.lock().unwrap_or_else(|e| e.into_inner());
         if usable.0 != changes {
-            let parts = [part(META_START, end), part(CELLS_START, CELLS_END)].concat();
+            // One question for both, because the answer lists all of the process.
+            let len = (CELLS_END - META_START) as usize;
+            let mut parts = bareapk_mem::writable_parts(self.at(META_START) as usize, len);
+            let (end, cells) = (self.at(end) as usize, self.at(CELLS_START) as usize);
+            parts.retain(|(start, _)| *start < end || *start >= cells);
             *usable = (changes, parts);
         }
         usable.1.clone()

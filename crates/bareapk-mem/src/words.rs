@@ -31,6 +31,44 @@ impl Room {
     }
 }
 
+/// A bit for each word that is not zero.
+#[inline(always)]
+fn used_words(line: &[u8; LINE]) -> u16 {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: each processor of this kind has SSE2, and the four reads lie in the line.
+    unsafe {
+        use std::arch::x86_64::*;
+        let from = line.as_ptr().cast::<__m128i>();
+        let empty = |i| _mm_cmpeq_epi32(_mm_loadu_si128(from.add(i)), _mm_setzero_si128());
+        let halves = [_mm_packs_epi32(empty(0), empty(1)), _mm_packs_epi32(empty(2), empty(3))];
+        !(_mm_movemask_epi8(_mm_packs_epi16(halves[0], halves[1])) as u16)
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: each processor of this kind has NEON, and the four reads lie in the line.
+    unsafe {
+        use std::arch::aarch64::*;
+        const BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        let from = line.as_ptr().cast::<u32>();
+        let used = |i: usize| {
+            let words = vld1q_u32(from.add(i * 4));
+            vmovn_u32(vtstq_u32(words, words))
+        };
+        let halves = [vcombine_u16(used(0), used(1)), vcombine_u16(used(2), used(3))];
+        let all = vcombine_u8(vmovn_u16(halves[0]), vmovn_u16(halves[1]));
+        let marks = vandq_u8(all, vld1q_u8(BITS.as_ptr()));
+        u16::from(vaddv_u8(vget_low_u8(marks))) | u16::from(vaddv_u8(vget_high_u8(marks))) << 8
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    used_words_portable(line)
+}
+
+/// The same for each processor.
+#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+fn used_words_portable(line: &[u8; LINE]) -> u16 {
+    let words = line.as_chunks::<4>().0.iter().enumerate();
+    words.fold(0, |bits, (i, word)| bits | u16::from(*word != [0; 4]) << i)
+}
+
 fn hash(two: u64) -> usize {
     (two.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - BITS)) as usize
 }
@@ -120,20 +158,30 @@ pub fn pack(data: &[u8], out: &mut Vec<u8>, most: usize, room: &mut Room) -> boo
     let most = out.len() + most;
     let mut n = 0;
     for (line, mask) in lines.iter().zip(room.masks.as_flattened_mut().as_chunks_mut::<2>().0) {
-        let mut bits = 0u32;
-        if line.as_chunks::<16>().0.iter().fold(0, |all, part| all | u128::from_ne_bytes(*part)) != 0 {
-            let to: &mut [Word; WORDS] = room.kept[n..].first_chunk_mut().expect("the room has a line more");
-            let mut k = 0;
-            for (i, word) in line.as_chunks::<4>().0.iter().enumerate() {
-                // Each word is written, and only one that is not zero counts. So there is no jump that is hard to foresee.
-                to[k % WORDS] = *word;
-                let counts = u32::from_ne_bytes(*word) != 0;
-                bits |= u32::from(counts) << i;
-                k += usize::from(counts);
-            }
-            n += k;
+        let bits = used_words(line);
+        *mask = bits.to_le_bytes();
+        if bits == 0 {
+            continue;
         }
-        *mask = (bits as u16).to_le_bytes();
+        let to: &mut [Word; WORDS] = room.kept[n..].first_chunk_mut().expect("the room has a line more");
+        let mut k = 0;
+        for (part, shift) in line.as_chunks::<4>().0.as_chunks::<4>().0.iter().zip([0, 4, 8, 12]) {
+            match bits >> shift & 15 {
+                0 => {}
+                15 => {
+                    to[k..k + 4].copy_from_slice(part);
+                    k += 4;
+                }
+                some => {
+                    for (i, word) in part.iter().enumerate() {
+                        // Each word is written, and only one that is not zero counts.
+                        to[k % WORDS] = *word;
+                        k += usize::from(some >> i & 1);
+                    }
+                }
+            }
+        }
+        n += k;
     }
     let at = out.len();
     out.extend_from_slice(&[0; 4]);
@@ -168,19 +216,88 @@ fn unpack_parts(packed: &[u8], lines: &mut [[u8; LINE]], room: &mut Room) -> Opt
             continue;
         }
         let kept: &[Word; WORDS] = room.kept.get(from..)?.first_chunk()?;
-        if bits == u16::MAX {
-            line.copy_from_slice(kept.as_flattened());
-        } else {
-            let mut k = 0;
-            for (i, word) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let counts = u32::from(bits) >> i & 1;
-                *word = (u32::from_ne_bytes(kept[k % WORDS]) & counts.wrapping_neg()).to_ne_bytes();
-                k += counts as usize;
+        let mut k = 0;
+        for (part, shift) in line.as_chunks_mut::<4>().0.as_chunks_mut::<4>().0.iter_mut().zip([0, 4, 8, 12]) {
+            match bits >> shift & 15 {
+                0 => *part = [[0; 4]; 4],
+                15 => {
+                    part.copy_from_slice(&kept[k..k + 4]);
+                    k += 4;
+                }
+                some => {
+                    for (i, word) in part.iter_mut().enumerate() {
+                        let counts = u32::from(some >> i & 1);
+                        *word = (u32::from_ne_bytes(kept[k % WORDS]) & counts.wrapping_neg()).to_ne_bytes();
+                        k += counts as usize;
+                    }
+                }
             }
         }
-        from += bits.count_ones() as usize;
+        from += k;
     }
     (from == n).then_some(())
+}
+
+/// Bytes that go into one piece of a large array.
+const PIECE: usize = 64 << 10;
+/// In place of the length of a piece that did not get smaller.
+const PLAIN: u32 = u32::MAX;
+
+/// Like [`pack`], for arrays of any length, such as pictures. Pieces of noise stay as they are.
+#[must_use]
+pub fn pack_words(data: &[u8], out: &mut Vec<u8>, most: usize) -> bool {
+    let (start, mut room) = (out.len(), Room::new(PIECE));
+    let mut last = Vec::new();
+    for piece in data.chunks(PIECE) {
+        let mut whole = piece;
+        if !piece.len().is_multiple_of(LINE) {
+            last.extend_from_slice(piece);
+            last.resize(piece.len().next_multiple_of(LINE), 0);
+            whole = &last;
+        }
+        let at = out.len();
+        out.extend_from_slice(&[0; 4]);
+        let len = if pack(whole, out, piece.len() / 8 * 7, &mut room) {
+            (out.len() - at - 4) as u32
+        } else {
+            out.truncate(at + 4);
+            out.extend_from_slice(piece);
+            PLAIN
+        };
+        out[at..at + 4].copy_from_slice(&len.to_le_bytes());
+        if out.len() - start > most {
+            return false;
+        }
+    }
+    true
+}
+
+/// Fills `out` with what [`pack_words`] has packed. False when the bytes are damaged or stand for another length.
+#[must_use]
+pub fn unpack_words(packed: &[u8], out: &mut [u8]) -> bool {
+    let (mut rest, mut room) = (packed, Room::new(PIECE));
+    let mut whole = Vec::new();
+    for piece in out.chunks_mut(PIECE) {
+        let Some((len, next)) = rest.split_first_chunk::<4>() else { return false };
+        let len = u32::from_le_bytes(*len);
+        let count = if len == PLAIN { piece.len() } else { len as usize };
+        let Some((bytes, next)) = next.split_at_checked(count) else { return false };
+        rest = next;
+        if len == PLAIN {
+            piece.copy_from_slice(bytes);
+        } else if piece.len().is_multiple_of(LINE) {
+            if !unpack(bytes, piece, &mut room) {
+                return false;
+            }
+        } else {
+            whole.resize(piece.len().next_multiple_of(LINE), 0);
+            if !unpack(bytes, &mut whole, &mut room) {
+                return false;
+            }
+            piece.copy_from_slice(&whole[..piece.len()]);
+        }
+    }
+    rest.is_empty()
 }
 
 /// The opposite of [`search`]. Returns how many words it has written, or None for damaged bytes.
@@ -284,6 +401,39 @@ mod tests {
                 })
                 .collect();
             there_and_back(&mixed);
+        }
+    }
+
+    #[test]
+    fn processors_find_the_same_words() {
+        let mut line = [0u8; LINE];
+        for i in 0..5000u32 {
+            for (n, word) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let hash = (i * 16 + n as u32).wrapping_mul(0x9e37_79b1);
+                // One byte is enough, and it can be each of the four.
+                *word = if hash >> 30 == 0 { (1u32 << (hash >> 5 & 31)).to_ne_bytes() } else { [0; 4] };
+            }
+            assert_eq!(used_words(&line), used_words_portable(&line), "{line:?}");
+        }
+        assert_eq!([used_words(&[0; LINE]), used_words(&[255; LINE])], [0, u16::MAX]);
+    }
+
+    #[test]
+    fn arrays_of_any_length_come_back() {
+        for len in [0, 1, 3, 64, 100, 65_536, 65_537, 200_000] {
+            // Noise in the middle stays as it is.
+            let mut data: Vec<u8> = (0..len).map(|i| (i / 300) as u8).collect();
+            let middle = len / 4..len * 3 / 4;
+            data[middle.clone()].copy_from_slice(&noise(middle.len(), 3));
+            let (mut packed, mut out) = (vec![5], vec![1; len]);
+            assert!(pack_words(&data, &mut packed, usize::MAX));
+            assert!(unpack_words(&packed[1..], &mut out) && out == data, "{len} bytes");
+            assert!(packed.len() < len + 200);
+            if len > 0 {
+                assert!(!unpack_words(&packed[1..packed.len() - 1], &mut out));
+                assert!(!pack_words(&data, &mut Vec::new(), 3));
+            }
+            assert!(!unpack_words(&packed, &mut out));
         }
     }
 
