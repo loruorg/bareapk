@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 
-use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
 use bareapk_vm::{Env, Options, Registry, Thrown, Value, Vm};
 
@@ -242,6 +242,8 @@ fn main_thread(
         // The interpreter runs everything on processors that the compiler does not know.
         eprintln!("no compiler for Java code: {error}");
     }
+    let with = if env.vm().has_start_image() { "with the start image" } else { "without a start image" };
+    session.log.write(0, LogLevel::Info, "BareAPK".into(), format!("The session begins {with}"));
     session.attach(env.vm());
     crate::linker::connect(env.vm(), session);
     crate::quiet::watch(env.vm());
