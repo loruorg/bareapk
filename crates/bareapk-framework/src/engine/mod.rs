@@ -1,11 +1,15 @@
 //! Answers the requests of a controller.
 
+mod editor;
+mod host;
 mod idle;
 pub(crate) mod input;
 mod intents;
 mod picture;
 pub(crate) mod shell;
 mod views;
+
+pub(crate) use editor::area as editor_area;
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -168,13 +172,40 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::Key { action, code, meta } => {
+                self.focus(true);
                 self.key(action, code, meta)?;
                 Reply::Done
             }
             Request::Text { text } => {
+                self.focus(true);
                 self.text(text)?;
                 Reply::Done
             }
+            Request::Keyboard { down, code, meta, text } => {
+                self.keyboard(down, code, meta, text)?;
+                Reply::Done
+            }
+            Request::Compose { text } => {
+                self.on_main(move |env| editor::compose(env, &text))?;
+                Reply::Done
+            }
+            Request::Hover { at } => {
+                self.hover(at);
+                Reply::Done
+            }
+            Request::Focus { focused } => {
+                self.focus(focused);
+                Reply::Done
+            }
+            Request::Visible { visible } => {
+                self.visible(visible)?;
+                Reply::Done
+            }
+            Request::Redraw => {
+                self.redraw();
+                Reply::Done
+            }
+            Request::Icon { size } => return self.icon(size),
             Request::Screenshot { raw } => return self.screenshot(raw),
             Request::ViewTree => Reply::ViewTree { windows: self.on_main(views::tree)? },
             Request::SetPermission { permission, granted } => {

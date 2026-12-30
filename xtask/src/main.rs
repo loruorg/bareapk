@@ -5,6 +5,7 @@ mod apps;
 mod bindings;
 mod java_fixtures;
 mod native_fixtures;
+mod no_c;
 mod profile;
 mod survey;
 mod version;
@@ -34,6 +35,7 @@ const COMMANDS: &[Command] = &[
         "Build the guest programs of tests/fixtures/native with the NDK. Names pick some.",
         native_fixtures::run,
     ),
+    ("no-c", "Fail when a dependency compiles C on a system that the project builds for.", no_c::run),
     (
         "profile",
         "Find the methods of the platform that apps use most, for code ahead of time: `profile FOLDER [JOBS]`.",

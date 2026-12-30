@@ -36,6 +36,8 @@ pub struct Space {
     base: *mut u8,
     meta_next: Mutex<u32>,
     meta_ready: Mutex<u32>,
+    /// Guest code with addresses of 32 bits lives in the range too.
+    shared: bool,
 }
 
 // SAFETY: the pointer names a reservation that lives as long as the value. Users synchronize its contents.
@@ -44,14 +46,19 @@ unsafe impl Send for Space {}
 unsafe impl Sync for Space {}
 
 impl Space {
-    pub fn new() -> io::Result<Space> {
+    /// `shared` lets guest code with addresses of 32 bits have the part of the range that the runtime does not use.
+    pub fn new(shared: bool) -> io::Result<Space> {
         let base = reserve()?;
+        // SAFETY: the range has the size and the place that the window needs, and `drop` ends the use.
+        if shared && let Err(e) = unsafe { bareapk_os::window::adopt(base.addr()) } {
+            return Err(io::Error::other(format!("a second runtime for 32-bit code in one program: {e}")));
+        }
         // References between structures in the range are offsets, and become pointers again from this address.
         base.expose_provenance();
         let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
         // SAFETY: the part lies in the reservation, and nobody else uses it.
         unsafe { sys::commit(base.add(SESSION_START as usize), tables)? };
-        Ok(Space { base, meta_next: Mutex::new(META_START), meta_ready: Mutex::new(META_START) })
+        Ok(Space { base, meta_next: Mutex::new(META_START), meta_ready: Mutex::new(META_START), shared })
     }
 
     /// What classes name by number.
@@ -147,6 +154,9 @@ fn reserve() -> io::Result<*mut u8> {
 
 impl Drop for Space {
     fn drop(&mut self) {
+        if self.shared {
+            bareapk_os::window::leave(self.base.addr());
+        }
         // SAFETY: the runtime that owns the space is gone, and with it all references.
         unsafe { sys::release(self.base, RESERVED + GUARD) }
     }

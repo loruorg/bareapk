@@ -276,7 +276,7 @@ impl Window {
             return false;
         }
         let picture = self.buffers.lock().draw(&scene, (width as u32, height as u32), damage);
-        target.present(picture);
+        target.present_part(picture, damage);
         true
     }
 }

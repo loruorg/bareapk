@@ -117,7 +117,7 @@ fn pass_gate(cpu: &mut Cpu, gates: &Range<u64>) -> Option<Stop> {
 }
 
 /// Runs a part of the interpreter that may fault.
-fn guarded<T>(f: impl FnMut() -> T, start: T) -> Result<T, Fault> {
+pub(crate) fn guarded<T>(f: impl FnMut() -> T, start: T) -> Result<T, Fault> {
     let (mut f, mut out) = (f, start);
     // SAFETY: the interpreter owns nothing across an access to guest memory.
     unsafe { fault::guard(|| out = f()) }?;

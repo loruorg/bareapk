@@ -1,0 +1,585 @@
+//! The thread of the window: turns what the host says into orders for the app, and what the app says into the window.
+
+use std::{
+    sync::{Arc, mpsc},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use bareapk_control::{
+    Engine, EngineHost, Event, Failure, FailureKind, KeyAction, PointerAction, Reply, Request, SessionInfo,
+    SessionOptions, Theme,
+};
+use winit::{
+    application::ApplicationHandler,
+    dpi::{LogicalPosition, LogicalSize, PhysicalSize},
+    event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
+    monitor::MonitorHandle,
+    window::{Fullscreen, Window, WindowId},
+};
+
+use super::{
+    Host, Note, Opened, RunSession, Shared,
+    awake::Awake,
+    clipboard::Clipboard,
+    drops, icon,
+    keys::{self, Modifiers, Shortcut},
+    links,
+    orders::Orders,
+    pointer::Pointers,
+    saved::{File, Saved},
+    show::Screen,
+    view::{View, first_size},
+};
+
+/// `KeyEvent.KEYCODE_BACK`.
+const BACK: i32 = 4;
+/// A window whose app draws nothing appears after this time.
+const PATIENCE: Duration = Duration::from_millis(1500);
+/// The app hears of a new size when it has not changed for this time, because it can start again for each.
+const SETTLE: Duration = Duration::from_millis(80);
+/// A pinch with the wheel ends after this time without a step.
+const PINCH_END: Duration = Duration::from_millis(250);
+/// The change of size for one step of the wheel.
+const PINCH_STEP: f64 = 0.12;
+/// How long the app may take to save its state when the window closes.
+const LAST_WORD: Duration = Duration::from_secs(3);
+/// The part of the height of the host's screen that a new window may fill.
+const ROOM: f64 = 0.88;
+const FASTEST: f32 = 120.0;
+
+pub struct App {
+    options: SessionOptions,
+    controller: Arc<dyn EngineHost>,
+    session: Option<RunSession>,
+    proxy: EventLoopProxy<Note>,
+    shared: Shared,
+    thread: Option<JoinHandle<()>>,
+    opened: Option<Opened>,
+    window: Option<Arc<Window>>,
+    file: File,
+    saved: Saved,
+    pointers: Pointers,
+    modifiers: Modifiers,
+    clipboard: Clipboard,
+    awake: Awake,
+    engine: Option<Arc<dyn Engine>>,
+    info: Option<SessionInfo>,
+    /// When the window appears without a picture.
+    appear: Option<Instant>,
+    /// When the app hears of the size of the window.
+    resize: Option<Instant>,
+    end_pinch: Option<Instant>,
+    hidden: bool,
+    result: Option<Result<(), Failure>>,
+}
+
+impl App {
+    pub fn new(
+        options: SessionOptions,
+        controller: Arc<dyn EngineHost>,
+        session: RunSession,
+        proxy: EventLoopProxy<Note>,
+    ) -> Self {
+        let file = File::in_profile(&options.profile);
+        let saved = file.read();
+        let view = View {
+            window: (0, 0),
+            scale: 1.0,
+            zoom: saved.zoom.unwrap_or(1.0),
+            fixed: options.fixed_screen,
+            screen: (options.display.width, options.display.height),
+        };
+        Self {
+            options,
+            controller,
+            session: Some(session),
+            proxy,
+            shared: Shared { screen: Arc::new(Screen::new(view)), orders: Arc::new(Orders::default()) },
+            thread: None,
+            opened: None,
+            window: None,
+            file,
+            saved,
+            pointers: Pointers::default(),
+            modifiers: Modifiers::default(),
+            clipboard: Clipboard::default(),
+            awake: Awake::default(),
+            engine: None,
+            info: None,
+            appear: None,
+            resize: None,
+            end_pinch: None,
+            hidden: false,
+            result: None,
+        }
+    }
+
+    /// How the session ended.
+    pub fn result(mut self) -> Result<(), Failure> {
+        self.finish();
+        self.result.unwrap_or(Ok(()))
+    }
+
+    fn order(&self, order: Request) {
+        self.shared.orders.give(order);
+    }
+
+    /// Starts the session, which does not wait for the window.
+    fn start(&mut self, size: PhysicalSize<u32>, monitor: Option<&MonitorHandle>) {
+        let Some(session) = self.session.take() else { return };
+        let mut options = self.options.clone();
+        if let Some(rate) = monitor.and_then(MonitorHandle::refresh_rate_millihertz) {
+            options.display.refresh_rate = (rate as f32 / 1000.0).clamp(30.0, FASTEST);
+        }
+        if !options.fixed_screen {
+            let view = self.shared.screen.view();
+            (options.display.width, options.display.height) = (size.width.max(1), size.height.max(1));
+            options.display.density = view.density();
+            options.orientation = Default::default();
+        }
+        let (tell, opened) = mpsc::channel();
+        self.opened = Some(tell);
+        let host = Host {
+            next: Arc::clone(&self.controller),
+            screen: Arc::clone(&self.shared.screen),
+            window: self.proxy.clone(),
+        };
+        let (note, proxy) = (self.proxy.clone(), self.proxy.clone());
+        let work = move || {
+            let ready = move |engine: &Arc<dyn Engine>| {
+                let _ = proxy.send_event(Note::Ready(Arc::clone(engine)));
+                let gone = || Failure::new(FailureKind::Ended, "the window was closed");
+                opened.recv().unwrap_or_else(|_| Err(gone()))
+            };
+            let result = session(options, Arc::new(host), Box::new(ready));
+            let _ = note.send_event(Note::Over(result));
+        };
+        match thread::Builder::new().name("session".into()).spawn(work) {
+            Ok(thread) => self.thread = Some(thread),
+            Err(error) => {
+                let text = format!("the host gives no thread for the app: {error}");
+                self.result = Some(Err(Failure::new(FailureKind::Internal, text)));
+            }
+        }
+    }
+
+    fn open(&mut self, events: &ActiveEventLoop) -> Result<(), String> {
+        let monitor = events.primary_monitor().or_else(|| events.available_monitors().next());
+        let scale = monitor.as_ref().map_or(1.0, MonitorHandle::scale_factor);
+        let room = monitor.as_ref().map_or((1280.0, 800.0), |m| {
+            let size = m.size().to_logical::<f64>(scale);
+            (size.width, size.height * ROOM)
+        });
+        let turned = matches!(
+            self.options.orientation,
+            bareapk_control::Orientation::Landscape | bareapk_control::Orientation::ReverseLandscape
+        );
+        let usual = first_size(self.options.display, turned, self.options.fixed_screen, room);
+        let (width, height) = self.saved.size.unwrap_or(usual);
+        let size = LogicalSize::new(width, height);
+        self.shared.screen.change(|v| v.scale = scale);
+        self.start(size.to_physical(scale), monitor.as_ref());
+
+        let theme = match self.options.theme {
+            Theme::Light => winit::window::Theme::Light,
+            Theme::Dark => winit::window::Theme::Dark,
+        };
+        let mut attributes = Window::default_attributes()
+            .with_title(self.first_title())
+            .with_inner_size(size)
+            .with_min_inner_size(LogicalSize::new(120.0, 120.0))
+            .with_theme(Some(theme))
+            .with_maximized(self.saved.maximized)
+            .with_visible(false);
+        if let Some((x, y)) = self.saved.place.filter(|at| is_on_a_monitor(events, *at)) {
+            attributes = attributes.with_position(LogicalPosition::new(x, y));
+        }
+        let window = Arc::new(events.create_window(attributes).map_err(|error| error.to_string())?);
+        self.shared.screen.open(&window)?;
+        self.window = Some(Arc::clone(&window));
+        self.appear = Some(Instant::now() + PATIENCE);
+        let (real, scale) = (window.inner_size(), window.scale_factor());
+        self.shared.screen.change(|v| (v.window, v.scale) = ((real.width, real.height), scale));
+        self.settle();
+        self.order(Request::Redraw);
+        Ok(())
+    }
+
+    /// The name of the app is not known before it runs.
+    fn first_title(&self) -> String {
+        let name = self.options.apks.first().and_then(|apk| apk.file_stem());
+        name.map_or_else(|| "BareAPK".to_owned(), |n| n.to_string_lossy().into_owned())
+    }
+
+    fn view(&self) -> View {
+        self.shared.screen.view()
+    }
+
+    fn give_input(&mut self, work: impl FnOnce(&mut Pointers, &View, &mut dyn FnMut(Request))) {
+        let view = self.view();
+        let orders = &self.shared.orders;
+        work(&mut self.pointers, &view, &mut |request| orders.give(request));
+    }
+
+    /// Dots per inch of the app's screen now.
+    fn density(&self) -> u32 {
+        let view = self.view();
+        if view.fixed { self.options.display.density } else { view.density() }
+    }
+
+    /// The window has a new size, scale or zoom. A screen that follows it changes after a moment.
+    fn resized(&mut self, change: impl FnOnce(&mut View)) {
+        if self.shared.screen.change(change) {
+            self.order(Request::Redraw);
+        }
+        self.resize = Some(Instant::now() + SETTLE);
+    }
+
+    fn settle(&mut self) {
+        self.resize = None;
+        let view = self.view();
+        let (width, height) = view.window;
+        if !view.fixed && width > 0 && height > 0 {
+            self.order(Request::Resize { width, height, density: view.density() });
+        }
+    }
+
+    /// The app has another size than the window, because it wants to be held in another way.
+    fn follow(&mut self, width: u32, height: u32) {
+        let Some(window) = &self.window else { return };
+        let view = self.view();
+        let turned = (width > height) != (view.window.0 > view.window.1);
+        let free = window.fullscreen().is_none() && !window.is_maximized();
+        if turned && free && self.resize.is_none() {
+            let _ = window.request_inner_size(PhysicalSize::new(view.window.1, view.window.0));
+        }
+    }
+
+    fn key(&mut self, events: &ActiveEventLoop, event: &winit::event::KeyEvent) {
+        let down = event.state == ElementState::Pressed;
+        let full = self.window.as_ref().and_then(|w| w.fullscreen());
+        if down && let Some(shortcut) = keys::shortcut(event, self.modifiers, full.as_ref()) {
+            if !event.repeat || matches!(shortcut, Shortcut::Zoom(_)) {
+                self.shortcut(events, shortcut);
+            }
+            return;
+        }
+        let text = if down { keys::text(event, self.modifiers) } else { None };
+        let code = keys::code(event);
+        if code == 0 && text.is_none() {
+            return;
+        }
+        self.order(Request::Keyboard { down, code, meta: self.modifiers.meta, text });
+    }
+
+    fn shortcut(&mut self, events: &ActiveEventLoop, shortcut: Shortcut) {
+        let Some(window) = self.window.clone() else { return };
+        match shortcut {
+            Shortcut::FullScreen => {
+                let full = window.fullscreen().is_none();
+                window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
+            }
+            Shortcut::LeaveFullScreen => window.set_fullscreen(None),
+            Shortcut::Rotate => {
+                let size = window.inner_size();
+                let _ = window.request_inner_size(PhysicalSize::new(size.height, size.width));
+            }
+            Shortcut::Scaling => {
+                self.resized(|v| v.fixed = !v.fixed);
+            }
+            Shortcut::Zoom(steps) => {
+                self.resized(|v| v.zoom_by(steps));
+                self.saved.zoom = Some(self.view().zoom);
+            }
+            Shortcut::Close => self.close(events),
+        }
+    }
+
+    fn wheel(&mut self, delta: MouseScrollDelta) {
+        let density = self.density();
+        if self.modifiers.ctrl && !cfg!(target_os = "macos") {
+            let steps = match delta {
+                MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                MouseScrollDelta::PixelDelta(by) => by.y / 60.0,
+            };
+            self.give_input(|p, view, mut give| p.pinch(view, density, steps * PINCH_STEP, &mut give));
+            self.end_pinch = Some(Instant::now() + PINCH_END);
+            return;
+        }
+        self.give_input(|p, view, mut give| match delta {
+            MouseScrollDelta::LineDelta(x, y) => p.wheel(view, (x.into(), y.into()), &mut give),
+            MouseScrollDelta::PixelDelta(by) => p.glide(view, density, (by.x, by.y), &mut give),
+        });
+    }
+
+    fn mouse(&mut self, state: ElementState, button: MouseButton) {
+        let down = state == ElementState::Pressed;
+        match button {
+            MouseButton::Left => self.give_input(|p, view, mut give| p.button(view, down, &mut give)),
+            MouseButton::Right | MouseButton::Back if down => {
+                self.order(Request::Key { action: KeyAction::Press, code: BACK, meta: 0 });
+            }
+            _ => {}
+        }
+    }
+
+    fn happened(&mut self, event: Event) {
+        match event {
+            Event::Resized { width, height } => self.follow(width, height),
+            Event::OpenUrl { url } => links::open(&url),
+            Event::Clipboard => {
+                if let Some(engine) = self.engine.clone() {
+                    self.clipboard.take_from(engine);
+                }
+            }
+            Event::KeepAwake { on } => self.awake.want(on, !self.hidden),
+            Event::Editor { area } => {
+                let Some(window) = &self.window else { return };
+                window.set_ime_allowed(area.is_some());
+                if let Some(area) = area {
+                    let (view, place) = (self.view(), self.view().place());
+                    let ratio = view.ratio().max(f64::MIN_POSITIVE);
+                    let at = |pixels: i32, start: u32| f64::from(pixels) / ratio + f64::from(start);
+                    let position =
+                        winit::dpi::PhysicalPosition::new(at(area.left, place.left), at(area.top, place.top));
+                    let size = |pixels: i32| (f64::from(pixels) / ratio).max(1.0);
+                    let size = PhysicalSize::new(size(area.right - area.left), size(area.bottom - area.top));
+                    window.set_ime_cursor_area(position, size);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ready(&mut self, engine: Arc<dyn Engine>) {
+        if let (Some(window), Ok((Reply::Info(info), _))) = (&self.window, engine.handle(Request::Info)) {
+            if !info.label.is_empty() {
+                window.set_title(&info.label);
+            }
+            self.info = Some(info);
+        }
+        if let Err(error) = self.shared.orders.follow(Arc::clone(&engine)) {
+            let text = format!("the host gives no thread for input: {error}");
+            self.result = Some(Err(Failure::new(FailureKind::Internal, text)));
+        }
+        self.engine = Some(engine);
+    }
+
+    fn appear(&mut self) {
+        self.appear = None;
+        if let Some(window) = &self.window {
+            window.set_visible(true);
+        }
+        self.find_icon();
+    }
+
+    /// The icon comes after the first picture, so that nobody waits for it.
+    fn find_icon(&mut self) {
+        let (Some(info), Some(engine)) = (self.info.take(), self.engine.clone()) else { return };
+        let (profile, window) = (self.options.profile.clone(), self.proxy.clone());
+        thread::spawn(move || {
+            if let Some(icon) = icon::find(&profile, &info, &engine) {
+                // A window that is gone needs no icon.
+                let _ = window.send_event(Note::Icon(icon));
+            }
+        });
+    }
+
+    /// The user has dropped a file on the window: an app opens, everything else goes to the shared folder.
+    fn dropped(&mut self, file: std::path::PathBuf) {
+        if drops::is_app(&file) {
+            self.controller.event(Event::OpenApp { path: file });
+        } else if let Some(folder) = self.options.shared_folder.clone() {
+            let controller = Arc::clone(&self.controller);
+            thread::spawn(move || {
+                if let Err(error) = drops::share(&file, &folder) {
+                    let text = format!("Cannot copy {} to the shared folder: {error}", file.display());
+                    controller.event(Event::Toast { text });
+                }
+            });
+        }
+    }
+
+    /// The user closes the window. The app saves its state while nobody sees it.
+    fn close(&mut self, events: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            window.set_visible(false);
+        }
+        events.exit();
+    }
+
+    fn remember(&mut self) {
+        let Some(window) = &self.window else { return };
+        let scale = window.scale_factor();
+        self.saved.maximized = window.is_maximized();
+        if window.fullscreen().is_none() && !self.saved.maximized && !self.hidden {
+            let size = window.inner_size().to_logical::<f64>(scale);
+            self.saved.size = Some((size.width, size.height)).filter(|(w, h)| *w >= 1.0 && *h >= 1.0);
+            let place = window.outer_position().ok().map(|p| p.to_logical::<f64>(scale));
+            self.saved.place = place.map(|p| (p.x, p.y)).or(self.saved.place);
+        }
+        self.file.write(&self.saved);
+    }
+
+    /// Ends the session and waits until it has saved its state.
+    fn finish(&mut self) {
+        self.remember();
+        // A session that waits for a window hears that none comes.
+        self.opened = None;
+        self.shared.orders.close();
+        self.shared.screen.close();
+        self.window = None;
+        let Some(thread) = self.thread.take() else { return };
+        if let Some(engine) = self.engine.take()
+            && !thread.is_finished()
+        {
+            let stop = thread::Builder::new().spawn(move || engine.handle(Request::Stop));
+            // Without a thread for the order, the end of the process stops the app.
+            drop(stop);
+        }
+        let end = Instant::now() + LAST_WORD;
+        while !thread.is_finished() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn set_hidden(&mut self, hidden: bool) {
+        if std::mem::replace(&mut self.hidden, hidden) != hidden {
+            self.awake.seen(!hidden);
+            self.order(Request::Visible { visible: !hidden });
+        }
+    }
+}
+
+/// Whether the title bar of a window at this place can be reached.
+fn is_on_a_monitor(events: &ActiveEventLoop, (x, y): (f64, f64)) -> bool {
+    events.available_monitors().any(|m| {
+        let (at, size) = (m.position(), m.size());
+        let scale = m.scale_factor();
+        let (at, size) = (at.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
+        (at.x - 100.0..at.x + size.width - 60.0).contains(&x)
+            && (at.y - 10.0..at.y + size.height - 60.0).contains(&y)
+    })
+}
+
+impl ApplicationHandler<Note> for App {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.window.is_some() || self.session.is_none() {
+            return;
+        }
+        let opened = self.open(events);
+        let failed = opened.map_err(|error| {
+            let text =
+                format!("cannot open a window here: {error}. Use --headless to run the app without one");
+            Failure::new(FailureKind::Unsupported, text)
+        });
+        if let Some(tell) = &self.opened {
+            // The session is gone when nobody listens, and says why by itself.
+            let _ = tell.send(failed.clone());
+        }
+        if self.result.is_some() {
+            events.exit();
+        }
+    }
+
+    fn user_event(&mut self, events: &ActiveEventLoop, note: Note) {
+        match note {
+            Note::Happened(event) => self.happened(event),
+            Note::Ready(engine) => self.ready(engine),
+            Note::Shown => self.appear(),
+            Note::Icon(icon) => {
+                if let Some(window) = &self.window {
+                    icon::show(window, &icon);
+                }
+            }
+            Note::Over(result) => {
+                self.result = Some(result);
+                events.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => self.close(events),
+            WindowEvent::Resized(size) => {
+                self.set_hidden(size.width == 0 || size.height == 0);
+                if !self.hidden {
+                    self.resized(|v| v.window = (size.width, size.height));
+                }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => self.resized(|v| v.scale = scale_factor),
+            WindowEvent::Occluded(hidden) => {
+                let minimized = self.window.as_ref().and_then(|w| w.is_minimized()).unwrap_or(false);
+                self.set_hidden(hidden && minimized);
+            }
+            WindowEvent::DroppedFile(file) => self.dropped(file),
+            WindowEvent::RedrawRequested => self.order(Request::Redraw),
+            WindowEvent::Focused(focused) => {
+                if focused {
+                    self.clipboard.give_to(&self.shared.orders);
+                } else {
+                    self.give_input(|p, _, mut give| p.cancel(&mut give));
+                }
+                self.order(Request::Focus { focused });
+            }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = Modifiers::from(&modifiers),
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => self.key(events, &event),
+            WindowEvent::Ime(Ime::Preedit(text, _)) => self.order(Request::Compose { text }),
+            WindowEvent::Ime(Ime::Commit(text)) => self.order(Request::Text { text }),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.give_input(|p, view, mut give| p.moved(view, position.x, position.y, &mut give));
+            }
+            WindowEvent::CursorLeft { .. } => self.give_input(|p, _, mut give| p.left(&mut give)),
+            WindowEvent::MouseInput { state, button, .. } => self.mouse(state, button),
+            WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
+            WindowEvent::PinchGesture { delta, phase, .. } => {
+                let density = self.density();
+                self.give_input(|p, view, mut give| match phase {
+                    TouchPhase::Started | TouchPhase::Moved => p.pinch(view, density, delta, &mut give),
+                    TouchPhase::Ended | TouchPhase::Cancelled => p.end_pinch(density, &mut give),
+                });
+            }
+            WindowEvent::Touch(touch) => {
+                let action = match touch.phase {
+                    TouchPhase::Started => PointerAction::Down,
+                    TouchPhase::Moved => PointerAction::Move,
+                    TouchPhase::Ended => PointerAction::Up,
+                    TouchPhase::Cancelled => PointerAction::Cancel,
+                };
+                let force = touch.force.map_or(1.0, |f| f.normalized()).clamp(0.0, 1.0);
+                let at = (touch.location.x, touch.location.y);
+                self.give_input(|p, view, mut give| p.touch(view, action, touch.id, at, force, &mut give));
+            }
+            _ => {}
+        }
+    }
+
+    fn new_events(&mut self, _: &ActiveEventLoop, _: StartCause) {
+        let now = Instant::now();
+        let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
+        if due(self.appear) {
+            self.appear();
+        }
+        if due(self.resize) {
+            self.settle();
+        }
+        if due(self.end_pinch) {
+            self.end_pinch = None;
+            let density = self.density();
+            self.give_input(|p, _, mut give| p.end_pinch(density, &mut give));
+        }
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        let next = [self.appear, self.resize, self.end_pinch].into_iter().flatten().min();
+        events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        // The menu of macOS can end the process after this call.
+        self.finish();
+    }
+}

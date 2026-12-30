@@ -39,7 +39,7 @@ impl CodeMemory {
 
     /// Memory without a runtime, for tests of a compiler.
     pub fn alone() -> io::Result<CodeMemory> {
-        CodeMemory::new(Arc::new(Space::new()?))
+        CodeMemory::new(Arc::new(Space::new(false)?))
     }
 
     /// The address of a place.
