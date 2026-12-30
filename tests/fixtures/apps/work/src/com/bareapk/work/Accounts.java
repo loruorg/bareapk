@@ -3,6 +3,7 @@ package com.bareapk.work;
 import android.accounts.AbstractAccountAuthenticator;
 import android.accounts.Account;
 import android.accounts.AccountAuthenticatorResponse;
+import android.accounts.AccountManager;
 import android.app.Service;
 import android.content.Intent;
 import android.os.Bundle;
@@ -48,7 +49,9 @@ public class Accounts extends Service {
 
             @Override
             public Bundle hasFeatures(AccountAuthenticatorResponse response, Account account, String[] features) {
-                return null;
+                Bundle result = new Bundle();
+                result.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, account.name.equals(features[0]));
+                return result;
             }
         }.getIBinder();
     }

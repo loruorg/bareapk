@@ -1,5 +1,7 @@
 //! `IAccountManager`: the accounts of the app, kept in the profile. The app's own authenticator adds and checks them.
 
+mod questions;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -74,8 +76,7 @@ fn refuse(env: &Env, response: Ref, code: i32, text: &str) -> Result<(), Thrown>
     env.call(response, "onError", "(ILjava/lang/String;)V", (code, env.new_string(text)?))
 }
 
-/// `AccountManager.ERROR_CODE_UNSUPPORTED_OPERATION` and `ERROR_CODE_BAD_ARGUMENTS`.
-const UNSUPPORTED: i32 = 6;
+/// `AccountManager.ERROR_CODE_BAD_ARGUMENTS`.
 const BAD_ARGUMENTS: i32 = 7;
 
 impl Accounts {
@@ -314,28 +315,10 @@ fn token(
     })
 }
 
-/// Accounts that have features. An authenticator would have to be asked about each one, and with none wanted there is
-/// nothing to ask.
-fn with_features(a: &A, env: &Env, response: Ref, kind: Option<String>, features: Ref) -> Result<(), Thrown> {
-    if !features.is_null() && !env.elements::<Ref>(features)?.is_empty() {
-        env.vm().note_missing("features of accounts");
-        return refuse(env, response, UNSUPPORTED, "features are not supported");
-    }
-    let out = env.new_object("android/os/Bundle", "()V", ())?;
-    let types = "(Ljava/lang/String;[Landroid/os/Parcelable;)V";
-    env.call::<()>(
-        out,
-        "putParcelableArray",
-        types,
-        (env.new_string("accounts")?, a.list(env, kind.as_deref())?),
-    )?;
-    answer(env, response, out)
-}
-
 fn remove_and_tell(a: &A, env: &Env, response: Ref, account: Ref) -> Result<(), Thrown> {
     let removed = a.remove(env, account)?;
     let out = bundle(env, &[])?;
-    put_flag(env, out, "booleanResult", removed)?;
+    put_flag(env, out, questions::RESULT, removed)?;
     answer(env, response, out)
 }
 
@@ -410,7 +393,11 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("addAccount", start_adding)
         .method("addAccountAsUser", start_adding)
         .method("getAuthToken", token)
-        .method("getAccountsByFeatures", with_features)
+        .method("getAccountsByFeatures", questions::with_features)
+        .method("hasFeatures", questions::has_features)
+        .method("confirmCredentialsAsUser", questions::confirm)
+        .method("updateCredentials", questions::update)
+        .method("editProperties", questions::edit)
         .method("accountAuthenticated", |_: &A, _: &Env| true)
         .method("hasAccountAccess", |_: &A, _: &Env| true)
         .method("someUserHasAccount", |a: &A, env: &Env, account: Ref| {

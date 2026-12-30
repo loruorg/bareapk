@@ -176,6 +176,13 @@ public class Work extends Activity {
                 + periods.get(0).extras.getString("why"));
         ContentResolver.removePeriodicSync(account, AUTHORITY, regular);
         log("periods " + ContentResolver.getPeriodicSyncs(account, AUTHORITY).size());
+
+        AccountManager accounts = AccountManager.get(this);
+        accounts.addAccountExplicitly(new Account("you", "com.bareapk.work"), null, null);
+        String[] features = {"you"};
+        Account[] found = accounts.getAccountsByTypeAndFeatures("com.bareapk.work", features, null, null).getResult();
+        log("features " + found.length + " " + found[0].name + " "
+                + accounts.hasFeatures(account, features, null, null).getResult());
     }
 
     /** Answers each request with the text `hello`, or with 404. */
