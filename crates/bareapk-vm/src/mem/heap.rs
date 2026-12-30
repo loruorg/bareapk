@@ -254,6 +254,11 @@ impl Heap {
         self.max
     }
 
+    /// Bytes that were handed out since the last collection, counted in blocks.
+    pub fn since(&self) -> usize {
+        self.since.load(Relaxed)
+    }
+
     /// Bytes in use, counted in whole blocks since the last collection.
     pub fn used(&self) -> usize {
         self.live.load(Relaxed) + self.since.load(Relaxed)

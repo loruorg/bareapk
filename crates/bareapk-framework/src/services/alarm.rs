@@ -142,7 +142,7 @@ impl Alarms {
         if !list.runs {
             let own = self.clone();
             // Without a thread the alarm would be lost in silence, and the system is out of memory anyway.
-            let thread = std::thread::Builder::new().name("alarms".into()).spawn(move || own.run());
+            let thread = bareapk_mem::spawn("alarms", bareapk_mem::STACK, move || own.run());
             list.runs = thread.is_ok();
         }
         self.changed.notify_all();

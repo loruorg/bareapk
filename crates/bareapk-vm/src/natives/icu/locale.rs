@@ -12,7 +12,7 @@ pub(super) fn register(reg: &mut Registry) {
         Ok::<_, Thrown>(format!("{}.{}", v[0], v[1]))
     };
     let cldr_version = |env: &Env| {
-        let p = &icu(env)?.package;
+        let p = icu(env)?.package;
         let text = Bundle::open(p, "", "supplementalData").and_then(|b| b.root().get("cldrVersion")?.text());
         // At least two numbers, as ICU writes versions.
         Ok::<_, Thrown>(text.map(|t| if t.contains('.') { t } else { format!("{t}.0") }).unwrap_or_default())
@@ -24,7 +24,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("getCldrVersion", string, cldr_version)
         .method("getDefaultLocale", string, |env: &Env| env.vm().default_locale())
         .method("getAvailableLocalesNative", "()[Ljava/lang/String;", |env: &Env| {
-            let index = Bundle::open(&icu(env)?.package, "", "res_index");
+            let index = Bundle::open(icu(env)?.package, "", "res_index");
             let names =
                 index.and_then(|b| b.root().get("InstalledLocales")).into_iter().flat_map(|n| n.iter());
             let names: Vec<String> = names.map(|(k, _)| String::from_utf8_lossy(k).into_owned()).collect();
@@ -100,7 +100,7 @@ fn parts(tag: &str) -> (String, String, String, String) {
 }
 
 fn version(env: &Env, key: &str) -> Result<Option<String>, Thrown> {
-    let p = &icu(env)?.package;
+    let p = icu(env)?.package;
     let full = Bundle::open(p, "", "icuver").and_then(|b| b.root().get(key)?.text());
     // "72.1.0.0" is shown as "72.1".
     let short = full.map(|t| t.splitn(3, '.').take(2).collect::<Vec<_>>().join("."));
@@ -111,7 +111,7 @@ fn display(env: &Env, by: &str, folder: &str, table: &str, code: String) -> Resu
     if code.is_empty() {
         return Ok(code);
     }
-    let name = find_text(&icu(env)?.package, folder, by, &[table, &code]);
+    let name = find_text(icu(env)?.package, folder, by, &[table, &code]);
     // A code without a name stands for itself.
     Ok(name.unwrap_or(code))
 }

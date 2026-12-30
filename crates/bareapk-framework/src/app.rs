@@ -44,6 +44,8 @@ pub(crate) struct InstalledApp {
     switches: RwLock<BTreeMap<String, i32>>,
     /// Milliseconds since 1970.
     pub installed_at: i64,
+    /// The resources that Java code opens next. As long as they are here, it does not read them again.
+    _resources: Vec<Arc<ApkAssets>>,
 }
 
 /// `PackageManager.COMPONENT_ENABLED_STATE_ENABLED`.
@@ -145,9 +147,13 @@ impl InstalledApp {
         );
         let mut all = vec![Arc::new(framework.map_err(refused)?)];
         for part in &parts {
-            let apk = ApkAssets::from_archive(part.archive.clone(), None, Usage::default());
+            let apk = match own_file(part, files) {
+                Some(file) => ApkAssets::open(file, None, Usage::default()),
+                None => ApkAssets::from_archive(part.archive.clone(), None, Usage::default()),
+            };
             all.push(Arc::new(apk.map_err(refused)?));
         }
+        let resources = all.clone();
         assets.set_apks(all);
         assets.set_config(*config);
         let mut manifest = Manifest::read(&mut assets, 1).map_err(refused)?;
@@ -196,6 +202,7 @@ impl InstalledApp {
             decisions: RwLock::new(decisions),
             switches: RwLock::new(read_switches(profile)),
             installed_at: installed_at.map_or(0, |t| t.as_millis() as i64),
+            _resources: resources,
         })
     }
 
@@ -313,7 +320,7 @@ fn unpack(parts: &[Part], abi: &str, all: bool, profile: &Path) -> Result<Option
     let mut sum = crc32_more(0, abi.as_bytes());
     for part in parts {
         for library in native::libraries(&part.archive, abi) {
-            if all || !part.archive.is_mappable(library.entry, 4096).map_err(refused)? {
+            if all || !part.archive.is_mappable(&library.entry, 4096).map_err(refused)? {
                 sum = crc32_more(sum, library.name.as_bytes());
                 sum = crc32_more(sum, &library.entry.crc32.to_le_bytes());
                 wanted.push((&part.archive, library));
@@ -337,22 +344,25 @@ fn unpack(parts: &[Part], abi: &str, all: bool, profile: &Path) -> Result<Option
     let partial = folder.join(format!("partial-{}", std::process::id()));
     std::fs::create_dir_all(&partial).map_err(&fail)?;
     for (archive, library) in wanted {
-        let content = archive.read(library.entry).map_err(refused)?;
+        let content = archive.read(&library.entry).map_err(refused)?;
         std::fs::write(partial.join(library.name), &content).map_err(&fail)?;
     }
     std::fs::rename(&partial, &done).map_err(&fail)?;
     Ok(Some(done))
 }
 
+/// The file of a part that does not lie in an archive.
+fn own_file<'a>(part: &Part, files: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    files.iter().find(|f| f.file_name().is_some_and(|n| n.to_string_lossy() == part.file))
+}
+
 /// Puts parts that lie in an archive into the profile, because the device needs a file for each.
 fn place(parts: &[Part], files: &[PathBuf], profile: &Path, dir: &str) -> Result<Vec<InstalledApk>, Failure> {
-    let own_file =
-        |part: &Part| files.iter().find(|f| f.file_name().is_some_and(|n| n.to_string_lossy() == part.file));
     let fail = no_room(profile);
     let mut out = Vec::new();
     for part in parts {
         let name = part.installed_name();
-        let file = match own_file(part) {
+        let file = match own_file(part, files) {
             Some(file) => file.clone(),
             None => {
                 let folder = profile.join("app").join(part.version_code.to_string());

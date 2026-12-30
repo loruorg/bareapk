@@ -54,10 +54,11 @@ pub struct Archive {
     entries: std::sync::Arc<Index>,
 }
 
+/// Where the entries are. An entry is read when somebody asks for it, because an APK can have many thousands.
 #[derive(Debug)]
 struct Index {
-    entries: Vec<Entry>,
-    /// Open addressing table over `entries`, 0 is free, else index + 1.
+    count: usize,
+    /// Open addressing table with the places of the entries in the directory, plus one. 0 is free.
     slots: Vec<u32>,
 }
 
@@ -98,8 +99,9 @@ impl Archive {
         self.directory_at
     }
 
-    pub fn entries(&self) -> &[Entry] {
-        &self.entries.entries
+    /// All entries in the order of the central directory.
+    pub fn entries(&self) -> Entries<'_> {
+        Entries { archive: self, at: 0, left: self.entries.count }
     }
 
     /// Name of an entry of this archive. Names are bytes; Android expects UTF-8 but does not check.
@@ -112,12 +114,14 @@ impl Archive {
         String::from_utf8_lossy(self.name_bytes(entry))
     }
 
-    pub fn find(&self, name: &str) -> Option<&Entry> {
+    pub fn find(&self, name: &str) -> Option<Entry> {
         self.find_bytes(name.as_bytes())
     }
 
-    pub fn find_bytes(&self, name: &[u8]) -> Option<&Entry> {
-        self.entries.find(&self.directory, name)
+    pub fn find_bytes(&self, name: &[u8]) -> Option<Entry> {
+        let at = self.entries.find(&self.directory, name)?;
+        // All entries were read once when the archive was opened.
+        Entry::read(&self.directory, at).ok().map(|(entry, _)| entry)
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -192,6 +196,22 @@ impl Archive {
         }
     }
 
+    /// The contents of an entry that stays in use for long. They are mapped where the system can do that, also when they are
+    /// compressed.
+    pub fn map(&self, entry: &Entry) -> Result<Bytes> {
+        if entry.method == Method::Stored {
+            return self.raw(entry);
+        }
+        #[cfg(target_family = "wasm")]
+        return self.read(entry);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let len = usize::try_from(entry.len).unwrap_or(usize::MAX);
+            let unpack = || self.read(entry).map(Vec::from);
+            bareapk_mem::unpacked(&self.name(entry), entry.crc32, len, unpack).map(Bytes::from_owner)
+        }
+    }
+
     /// The contents of an entry, compared with their checksum.
     pub fn read_checked(&self, entry: &Entry) -> Result<Bytes> {
         let data = self.read(entry)?;
@@ -206,7 +226,7 @@ impl Archive {
     }
 
     pub fn read_name(&self, name: &str) -> Result<Bytes> {
-        self.read(self.find(name).ok_or_else(|| Error::not_found("ZIP entry", name))?)
+        self.read(&self.find(name).ok_or_else(|| Error::not_found("ZIP entry", name))?)
     }
 
     /// Whether the contents can be mapped in place: stored, and on a multiple of `align` bytes.
@@ -215,16 +235,48 @@ impl Archive {
     }
 
     /// Stored entries that miss their alignment: `.so` files need `page` bytes, others need 4.
-    pub fn misaligned(&self, page: u64) -> Result<Vec<&Entry>> {
+    pub fn misaligned(&self, page: u64) -> Result<Vec<Entry>> {
         let mut out = Vec::new();
-        for entry in self.entries().iter().filter(|e| e.method == Method::Stored && e.len > 0) {
-            let align = if self.name_bytes(entry).ends_with(b".so") { page } else { 4 };
-            if !self.content_at(entry)?.is_multiple_of(align) {
+        for entry in self.entries().filter(|e| e.method == Method::Stored && e.len > 0) {
+            let align = if self.name_bytes(&entry).ends_with(b".so") { page } else { 4 };
+            if !self.content_at(&entry)?.is_multiple_of(align) {
                 out.push(entry);
             }
         }
         Ok(out)
     }
+}
+
+/// The entries of an archive, one after the other.
+#[derive(Clone, Debug)]
+pub struct Entries<'a> {
+    archive: &'a Archive,
+    at: usize,
+    left: usize,
+}
+
+impl Iterator for Entries<'_> {
+    type Item = Entry;
+
+    fn next(&mut self) -> Option<Entry> {
+        self.left = self.left.checked_sub(1)?;
+        // All entries were read once when the archive was opened.
+        let (entry, next) = Entry::read(&self.archive.directory, self.at).ok()?;
+        self.at = next;
+        Some(entry)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+impl ExactSizeIterator for Entries<'_> {}
+
+/// Why an entry of the central directory cannot be read.
+enum Flaw {
+    Cut,
+    Signature,
 }
 
 impl Index {
@@ -233,89 +285,91 @@ impl Index {
             |n: usize| Error::malformed(WHAT, format!("central directory ends in entry {n} of {count}"));
         // Each entry takes at least CENTRAL_LEN bytes, so the count of a damaged file cannot reserve too much.
         let count = usize::try_from(count).unwrap_or(usize::MAX);
-        if count > directory.len() / CENTRAL_LEN {
+        if count > directory.len() / CENTRAL_LEN || directory.len() >= u32::MAX as usize {
             return Err(cut(directory.len() / CENTRAL_LEN));
         }
-        let mut entries = Vec::with_capacity(count);
+        let mut index = Self { count, slots: vec![0; (count * 4 / 3 + 1).next_power_of_two()] };
         let mut at = 0;
         for n in 0..count {
-            let header = directory.get(at..at + CENTRAL_LEN).ok_or_else(|| cut(n))?;
-            if le::u32(header, 0) != Some(CENTRAL) {
-                return Err(Error::malformed(
-                    WHAT,
-                    format!("entry {n} of the central directory has no signature"),
-                ));
-            }
-            let field16 = |o| le::u16(header, o).unwrap_or_default();
-            let field32 = |o| le::u32(header, o).unwrap_or_default();
-            let (name_len, extra_len, comment_len) = (field16(28), field16(30), field16(32));
-            let extra_at = at + CENTRAL_LEN + usize::from(name_len);
-            let next = extra_at + usize::from(extra_len) + usize::from(comment_len);
-            if next > directory.len() {
-                return Err(cut(n));
-            }
-            let raw_method = field16(10);
-            let mut entry = Entry {
-                name_at: (at + CENTRAL_LEN) as u32,
-                name_len,
-                flags: field16(8),
-                method: if raw_method == 8 { Method::Deflated } else { Method::Stored },
-                raw_method,
-                crc32: field32(16),
-                compressed_len: field32(20).into(),
-                len: field32(24).into(),
-                header_at: field32(42).into(),
-                modified: field32(12),
-            };
-            entry.read_zip64(&directory[extra_at..extra_at + usize::from(extra_len)]);
+            let (entry, next) = Entry::read(directory, at).map_err(|flaw| match flaw {
+                Flaw::Cut => cut(n),
+                Flaw::Signature => {
+                    Error::malformed(WHAT, format!("entry {n} of the central directory has no signature"))
+                }
+            })?;
             if entry.header_at >= directory_at {
                 return Err(Error::malformed(WHAT, format!("entry {n} starts behind the central directory")));
             }
-            entries.push(entry);
+            index.add(directory, at)?;
             at = next;
         }
-        let mut index = Self { slots: vec![0; (entries.len() * 2).next_power_of_two().max(2)], entries };
-        index.fill(directory)?;
         Ok(index)
     }
 
-    fn fill(&mut self, directory: &[u8]) -> Result<()> {
+    /// The slot of a name, or the free one where it belongs. The table is never full.
+    fn slot(&self, directory: &[u8], name: &[u8]) -> usize {
         let mask = self.slots.len() - 1;
-        for n in 0..self.entries.len() {
-            let name = name_of(directory, &self.entries[n]);
-            let mut slot = hash(name) & mask;
-            while self.slots[slot] != 0 {
-                if name_of(directory, &self.entries[self.slots[slot] as usize - 1]) == name {
-                    let name = String::from_utf8_lossy(name).into_owned();
-                    return Err(Error::malformed(WHAT, format!("two entries have the name {name}")));
-                }
-                slot = (slot + 1) & mask;
-            }
-            self.slots[slot] = n as u32 + 1;
+        let mut slot = hash(name) & mask;
+        while self.slots[slot] != 0 && name_at(directory, self.slots[slot] as usize - 1) != name {
+            slot = (slot + 1) & mask;
         }
+        slot
+    }
+
+    fn add(&mut self, directory: &[u8], at: usize) -> Result<()> {
+        let name = name_at(directory, at);
+        let slot = self.slot(directory, name);
+        if self.slots[slot] != 0 {
+            let name = String::from_utf8_lossy(name).into_owned();
+            return Err(Error::malformed(WHAT, format!("two entries have the name {name}")));
+        }
+        self.slots[slot] = at as u32 + 1;
         Ok(())
     }
 
-    fn find(&self, directory: &[u8], name: &[u8]) -> Option<&Entry> {
-        let mask = self.slots.len() - 1;
-        let mut slot = hash(name) & mask;
-        while self.slots[slot] != 0 {
-            let entry = &self.entries[self.slots[slot] as usize - 1];
-            if name_of(directory, entry) == name {
-                return Some(entry);
-            }
-            slot = (slot + 1) & mask;
-        }
-        None
+    fn find(&self, directory: &[u8], name: &[u8]) -> Option<usize> {
+        (self.slots[self.slot(directory, name)] as usize).checked_sub(1)
     }
 }
 
-fn name_of<'a>(directory: &'a [u8], entry: &Entry) -> &'a [u8] {
-    let at = entry.name_at as usize;
-    directory.get(at..at + usize::from(entry.name_len)).unwrap_or_default()
+/// The name of the entry at a place of the directory.
+fn name_at(directory: &[u8], at: usize) -> &[u8] {
+    let len = usize::from(le::u16(directory, at + 28).unwrap_or_default());
+    directory.get(at + CENTRAL_LEN..at + CENTRAL_LEN + len).unwrap_or_default()
 }
 
 impl Entry {
+    /// The entry at a place of the central directory, and the place of the next one.
+    fn read(directory: &[u8], at: usize) -> std::result::Result<(Self, usize), Flaw> {
+        let header = directory.get(at..at + CENTRAL_LEN).ok_or(Flaw::Cut)?;
+        if le::u32(header, 0) != Some(CENTRAL) {
+            return Err(Flaw::Signature);
+        }
+        let field16 = |o| le::u16(header, o).unwrap_or_default();
+        let field32 = |o| le::u32(header, o).unwrap_or_default();
+        let (name_len, extra_len, comment_len) = (field16(28), field16(30), field16(32));
+        let extra_at = at + CENTRAL_LEN + usize::from(name_len);
+        let next = extra_at + usize::from(extra_len) + usize::from(comment_len);
+        if next > directory.len() {
+            return Err(Flaw::Cut);
+        }
+        let raw_method = field16(10);
+        let mut entry = Self {
+            name_at: (at + CENTRAL_LEN) as u32,
+            name_len,
+            flags: field16(8),
+            method: if raw_method == 8 { Method::Deflated } else { Method::Stored },
+            raw_method,
+            crc32: field32(16),
+            compressed_len: field32(20).into(),
+            len: field32(24).into(),
+            header_at: field32(42).into(),
+            modified: field32(12),
+        };
+        entry.read_zip64(&directory[extra_at..extra_at + usize::from(extra_len)]);
+        Ok((entry, next))
+    }
+
     /// Takes the 64-bit sizes from the extra field, for each 32-bit field that is full.
     fn read_zip64(&mut self, mut extra: &[u8]) {
         while let (Some(tag), Some(len)) = (le::u16(extra, 0), le::u16(extra, 2)) {

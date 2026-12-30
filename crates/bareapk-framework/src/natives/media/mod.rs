@@ -93,6 +93,11 @@ impl std::ops::Deref for Sound {
     }
 }
 
+/// True while the app plays a sound.
+pub(crate) fn is_playing(vm: &Vm) -> bool {
+    vm.known_extension::<Sound>().is_some_and(|sound| sound.is_active())
+}
+
 impl AsRef<Mixer> for Sound {
     fn as_ref(&self) -> &Mixer {
         &self.0

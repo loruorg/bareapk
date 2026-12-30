@@ -229,36 +229,7 @@ pub unsafe fn release(p: *mut u8, len: usize) {
     }
 }
 
-/// The lowest and highest address of the stack of this thread.
-pub fn stack_bounds() -> (usize, usize) {
-    #[cfg(target_vendor = "apple")]
-    // SAFETY: both calls only read facts about the calling thread.
-    unsafe {
-        let me = libc::pthread_self();
-        let high = libc::pthread_get_stackaddr_np(me) as usize;
-        (high - libc::pthread_get_stacksize_np(me), high)
-    }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    // SAFETY: `attr` is filled by the first call before the others read it, and destroyed once.
-    unsafe {
-        let mut attr = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
-        if libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr()) != 0 {
-            let here = std::ptr::from_ref(&attr) as usize;
-            return (here.saturating_sub(0x4_0000), here + 0x1000);
-        }
-        let (mut low, mut size) = (std::ptr::null_mut(), 0);
-        libc::pthread_attr_getstack(attr.as_ptr(), &mut low, &mut size);
-        libc::pthread_attr_destroy(attr.as_mut_ptr());
-        (low as usize, low as usize + size)
-    }
-    #[cfg(windows)]
-    {
-        let (mut low, mut high) = (0, 0);
-        // SAFETY: the call writes two integers.
-        unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits(&mut low, &mut high) };
-        (low, high)
-    }
-}
+pub use bareapk_mem::stack_bounds;
 
 /// Number of words that hold the registers which a function must preserve.
 const SAVED: usize = 24;
