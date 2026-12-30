@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering::*;
 
-use bareapk_os::Os;
+use bareapk_os::{Os, abi::CLOCK_THREAD_CPUTIME_ID};
 
 use crate::class::dexfile::DexFile;
 use crate::class::loader::descriptor_of;
@@ -223,7 +223,9 @@ fn vm_debug(reg: &mut Registry) {
         .method("getRuntimeStatsInternal", "()[Ljava/lang/String;", |env: &Env| {
             env.new_string_array(&runtime_stats(env))
         })
-        .method("threadCpuTimeNanos", "()J", |_: &Env| -1i64)
+        .method("threadCpuTimeNanos", "()J", |env: &Env| {
+            env.vm().os().clock_gettime(CLOCK_THREAD_CPUTIME_ID).unwrap_or(-1)
+        })
         .method("dumpHprofData", "(Ljava/lang/String;I)V", dump_heap);
 }
 
