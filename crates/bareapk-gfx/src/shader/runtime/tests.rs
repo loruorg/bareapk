@@ -13,9 +13,18 @@ fn run(e: &RuntimeEffect, points: &[(f32, f32)]) -> Vec<[f32; 4]> {
         at.x.0[i] = p.0;
         at.y.0[i] = p.1;
     }
-    let mut q = Quad::default();
-    e.eval(&at, points.len(), &mut q);
-    (0..points.len()).map(|i| q.get(i)).collect()
+    let colors = || {
+        let mut q = Quad::default();
+        e.eval(&at, points.len(), &mut q);
+        (0..points.len()).map(|i| q.get(i)).collect::<Vec<_>>()
+    };
+    let slow = colors();
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        e.program.warm.finish(&e.program.code, e.program.bank.len());
+        assert_eq!(slow, colors(), "machine code gives other colours");
+    }
+    slow
 }
 
 /// The value of an expression of the position `p`, as the first four numbers.
@@ -279,7 +288,8 @@ fn a_blur_in_a_loop_becomes_a_list_of_samples() {
                 // too many different pixels.
                 let program = place.0.fract() != 0.0 || way[0] * way[1] != 0.0;
                 assert!(program || blocks > 300, "{radius} {way:?} {place:?}: {blocks}");
-                assert!(worst < 2e-4, "{radius} {way:?} {place:?}: {worst}");
+                // A quarter of the smallest step of a pixel.
+                assert!(worst < 1e-3, "{radius} {way:?} {place:?}: {worst}");
             }
         }
     }
@@ -297,4 +307,21 @@ fn a_blur_that_changes_from_pixel_to_pixel_stays_a_program() {
     // A target that is turned or scaled reads no rows.
     let e = blur(30.0, [1.0, 0.0], (0.0, 0.0), Shader::Color(Color::WHITE, ColorSpace::SRGB));
     assert_eq!(compare(&e, &Matrix::scale(0.5, 0.5)).1, 0);
+}
+
+#[test]
+fn a_program_that_reads_its_own_pixel_is_known() {
+    let in_place = |body: &str| {
+        let text = format!("uniform shader content; uniform float k; half4 main(float2 p) {{ {body} }}");
+        Program::compile(&text, Kind::Shader).unwrap().reads_in_place("content")
+    };
+    assert!(in_place("return content.eval(p) * k;"));
+    assert!(in_place("float2 q = p; half4 c = content.eval(q); if (c.a > k) { c = -c; } return c;"));
+    assert!(in_place("return half4(k);"));
+    assert!(!in_place("return content.eval(p + 1.0);"));
+    assert!(!in_place("return content.eval(p.yx);"));
+    assert!(!in_place("float2 q = p; q.x += k; return content.eval(q);"));
+    assert!(!in_place(
+        "half4 c = half4(0); for (int i = 0; i < 90; i++) { c += content.eval(p); p.x += k; } return c;"
+    ));
 }

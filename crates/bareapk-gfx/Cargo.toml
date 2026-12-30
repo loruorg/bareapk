@@ -33,5 +33,10 @@ rust_h265.workspace = true
 unicode-bidi.workspace = true
 zune-jpeg.workspace = true
 
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-native.workspace = true
+
 [lints]
 workspace = true

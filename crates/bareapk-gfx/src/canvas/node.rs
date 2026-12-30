@@ -591,6 +591,14 @@ impl Node {
         let bounds = p.bounds();
         if let Some(e) = &p.effect {
             let wanted = c.local_clip().round_out();
+            let [dx, dy] = [2, 5].map(|i| c.matrix().0[i]);
+            if c.matrix().is_translate() && dx.fract() == 0.0 && dy.fract() == 0.0 && !p.stretch.is_active() {
+                if let Some((shader, changed)) = c.filtered_shader(&bitmap, e, wanted) {
+                    drawn.shader = Some(Arc::new(shader));
+                    c.draw_rect(&changed.to_rect(), &drawn);
+                }
+                return;
+            }
             if let Some(placed) = c.filtered(&bitmap, e, wanted) {
                 let r = placed.bounds().to_rect();
                 if p.stretch.is_active() {

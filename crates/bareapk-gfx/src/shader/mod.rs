@@ -56,6 +56,8 @@ pub enum Shader {
     Runtime(Arc<RuntimeEffect>, Matrix),
     /// A shader whose colours go through a filter.
     Filtered(Arc<Shader>, Arc<ColorFilter>),
+    /// A shader in the place of a picture with its colours. They have the range that pixels have.
+    Pixels(Arc<Shader>),
 }
 
 impl Shader {
@@ -70,6 +72,7 @@ impl Shader {
                     && tile.1 != TileMode::Decal
             }
             Shader::Filtered(s, f) => s.is_opaque() && f.keeps_opaque(),
+            Shader::Pixels(s) => s.is_opaque(),
             Shader::Compose { .. } | Shader::Runtime(..) => false,
         }
     }
@@ -86,7 +89,7 @@ impl Shader {
                 *dst = Arc::new(dst.with_local(m));
                 *src = Arc::new(src.with_local(m));
             }
-            Shader::Filtered(inner, _) => *inner = Arc::new(inner.with_local(m)),
+            Shader::Filtered(inner, _) | Shader::Pixels(inner) => *inner = Arc::new(inner.with_local(m)),
         }
         s
     }
@@ -121,6 +124,7 @@ impl Shader {
             }
             Shader::Runtime(e, local) => Shader::Runtime(Arc::new(e.detached(target)?), *local),
             Shader::Filtered(s, f) => Shader::Filtered(Arc::new(s.detached(target)?), f.clone()),
+            Shader::Pixels(s) => Shader::Pixels(Arc::new(s.detached(target)?)),
         })
     }
 
@@ -160,6 +164,7 @@ impl Shader {
             Shader::Filtered(s, f) => {
                 Prepared::Filtered(Box::new(s.prepare_part(m, outer, space, color)?), f.clone(), *space)
             }
+            Shader::Pixels(s) => Prepared::Pixels(Box::new(s.prepare_part(m, outer, space, color)?)),
         })
     }
 }
@@ -173,6 +178,7 @@ pub(crate) enum Prepared {
     Compose(Box<(Prepared, Prepared)>, BlendMode),
     Runtime(Box<PreparedEffect>),
     Filtered(Box<Prepared>, Arc<ColorFilter>, ColorSpace),
+    Pixels(Box<Prepared>),
 }
 
 impl Prepared {
@@ -194,7 +200,7 @@ impl Prepared {
                 both.0.read_anywhere();
                 both.1.read_anywhere();
             }
-            Prepared::Filtered(s, ..) => s.read_anywhere(),
+            Prepared::Filtered(s, ..) | Prepared::Pixels(s) => s.read_anywhere(),
             // A program has done this for its own children.
             Prepared::Color(_) | Prepared::Gradient(_) | Prepared::Runtime(_) => {}
         }
@@ -216,6 +222,10 @@ impl Prepared {
             Prepared::Filtered(s, f, space) => {
                 s.eval(at, n, out);
                 f.apply(out, n, space);
+            }
+            Prepared::Pixels(s) => {
+                s.eval(at, n, out);
+                out.clamp01(n);
             }
         }
     }
