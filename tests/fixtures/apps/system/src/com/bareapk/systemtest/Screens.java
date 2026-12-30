@@ -190,6 +190,7 @@ public class Screens extends Activity {
         try (OutputStream out = resolver.openOutputStream(uri)) {
             Bitmap.createBitmap(3, 2, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out);
         }
+        log("not complete " + count(collection) + " " + count(MediaStore.setIncludePending(collection)));
         values.clear();
         values.put(MediaStore.MediaColumns.IS_PENDING, 0);
         log("updated " + resolver.update(uri, values, null, null));
@@ -203,10 +204,52 @@ public class Screens extends Activity {
                 log(text.toString());
             }
         }
+        values.clear();
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/Trip");
+        resolver.update(uri, values, null, null);
+        try (Cursor rows = resolver.query(uri, new String[] {"relative_path", "bucket_display_name", "_data"}, null, null, null)) {
+            rows.moveToFirst();
+            log("moved to " + rows.getString(0) + " " + rows.getString(1) + " " + (new java.io.File(rows.getString(2)).length() > 10));
+        }
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, "Music");
+        try {
+            resolver.update(uri, values, null, null);
+        } catch (IllegalArgumentException e) {
+            log("a picture stays out of Music");
+        }
         log("type " + resolver.getType(uri) + " deleted " + resolver.delete(uri, null, null));
         try (Cursor rows = resolver.query(collection, null, null, null, null)) {
             log("images " + rows.getCount());
         }
+        sound(resolver);
+    }
+
+    private int count(Uri uri) {
+        try (Cursor rows = getContentResolver().query(uri, null, null, null, null)) {
+            return rows.getCount();
+        }
+    }
+
+    // One second of silence, whose length only the file knows.
+    private void sound(ContentResolver resolver) throws IOException {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, "quiet.wav");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, "Music/Silence");
+        Uri uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values);
+        java.nio.ByteBuffer wave = java.nio.ByteBuffer.allocate(44 + 16000).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        wave.put("RIFF".getBytes()).putInt(36 + 16000).put("WAVEfmt ".getBytes()).putInt(16).putShort((short) 1)
+                .putShort((short) 1).putInt(8000).putInt(16000).putShort((short) 2).putShort((short) 16)
+                .put("data".getBytes()).putInt(16000);
+        try (OutputStream out = resolver.openOutputStream(uri)) {
+            out.write(wave.array());
+        }
+        String[] columns = {"title", "duration", "album", "artist", "is_music"};
+        try (Cursor rows = resolver.query(uri, columns, null, null, null)) {
+            rows.moveToFirst();
+            log("sound " + rows.getString(0) + " " + rows.getInt(1) + " " + rows.getString(2) + " " + rows.getString(3) + " "
+                    + rows.getInt(4));
+        }
+        log("albums " + count(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI) + " deleted " + resolver.delete(uri, null, null));
     }
 
     private void accounts() {

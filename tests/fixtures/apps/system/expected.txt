@@ -71,10 +71,15 @@ Screens: resolves true
 Screens: nobody
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a media >/dev/null"}
 < "code":0
+Screens: not complete 1 2
 Screens: updated 1
 Screens: image dot.png 3 2 Test image/png 0 Pictures/Test/
+Screens: moved to DCIM/Trip/ Trip true
+Screens: a picture stays out of Music
 Screens: type image/png deleted 1
 Screens: images 1
+Screens: sound quiet 1000 Silence <unknown> 1
+Screens: albums 1 deleted 1
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a accounts >/dev/null"}
 < "code":0
 Screens: added true false

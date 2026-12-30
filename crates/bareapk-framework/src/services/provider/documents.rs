@@ -72,7 +72,7 @@ fn missing(env: &Env, what: &str) -> Thrown {
 }
 
 /// A name that no file in the folder has yet: `a.txt`, `a (1).txt` and so on.
-fn free_name(os: &Os, folder: &str, name: &str) -> String {
+pub(super) fn free_name(os: &Os, folder: &str, name: &str) -> String {
     let (stem, end) = match name.rsplit_once('.') {
         Some((stem, end)) if !stem.is_empty() => (stem, format!(".{end}")),
         _ => (name, String::new()),
@@ -82,14 +82,20 @@ fn free_name(os: &Os, folder: &str, name: &str) -> String {
     names.into_iter().find(|n| os.stat(format!("{folder}/{n}")).is_err()).unwrap_or_default()
 }
 
-/// Makes an empty file or a folder and gives its path.
-pub(crate) fn create(env: &Env, folder: &str, mime: &str, name: &str) -> Result<String, Thrown> {
-    let os = env.vm().os();
+/// The name of a file as a folder can have it, with the usual ending for its type.
+pub(super) fn full_name(env: &Env, mime: &str, name: &str) -> Result<String, Thrown> {
     let clean: String = name.chars().map(|c| if "/\\\0".contains(c) { '_' } else { c }).collect();
     let mut name = if clean.is_empty() { "document".to_owned() } else { clean };
     if mime != FOLDER && !mime.is_empty() && mime_of(env, &name)? != mime {
         name += &ending_of(env, mime)?;
     }
+    Ok(name)
+}
+
+/// Makes an empty file or a folder and gives its path.
+pub(crate) fn create(env: &Env, folder: &str, mime: &str, name: &str) -> Result<String, Thrown> {
+    let os = env.vm().os();
+    let name = full_name(env, mime, name)?;
     let path = format!("{folder}/{}", free_name(os, folder, &name));
     let done = if mime == FOLDER {
         os.mkdirat(AT_FDCWD, &path, 0o770)

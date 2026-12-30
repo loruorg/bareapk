@@ -69,6 +69,11 @@ impl Orientation {
         self.0 <= 1
     }
 
+    /// Degrees to the right that turn a picture upright.
+    pub fn degrees(self) -> u16 {
+        u16::from(self.turns().0) * 90
+    }
+
     /// Width and height change places.
     pub fn swaps(self) -> bool {
         self.0 >= 5

@@ -5,6 +5,7 @@ pub(super) const VERSION: &str = "1400:1";
 
 pub(super) const IMAGE: i64 = 1;
 pub(super) const AUDIO: i64 = 2;
+pub(super) const VIDEO: i64 = 3;
 
 /// `MediaStore.Files.FileColumns.MEDIA_TYPE_*`.
 pub(super) fn media_type(mime: &str) -> i64 {
@@ -12,7 +13,7 @@ pub(super) fn media_type(mime: &str) -> i64 {
         ("image", _) => IMAGE,
         ("audio", "mpegurl" | "x-mpegurl" | "x-scpls") => 4,
         ("audio", _) => AUDIO,
-        ("video", _) => 3,
+        ("video", _) => VIDEO,
         ("application", "x-subrip") | ("text", "vtt") => 5,
         ("text", _) => 6,
         ("application", kind) => {
@@ -23,7 +24,7 @@ pub(super) fn media_type(mime: &str) -> i64 {
     }
 }
 
-/// Columns that an app may set. The others come from the file.
+/// Columns that an app may set. What the file says itself takes their place when the file is read again.
 pub(super) const WRITABLE: [&str; 24] = [
     "title",
     "description",
@@ -68,15 +69,22 @@ CREATE TABLE IF NOT EXISTS files (
     exposure_time TEXT, f_number TEXT, iso INTEGER, color_standard INTEGER, color_transfer INTEGER, color_range INTEGER,
     parent INTEGER, format INTEGER, storage_id INTEGER, generation_added INTEGER DEFAULT 1,
     generation_modified INTEGER DEFAULT 1, download_uri TEXT, referer_uri TEXT,
-    album_id INTEGER, artist_id INTEGER,
+    album_id INTEGER, artist_id INTEGER, genre_id INTEGER,
     title_key TEXT AS (lower(title)), album_key TEXT AS (lower(album)), artist_key TEXT AS (lower(artist)),
     _count INTEGER
 );
 CREATE INDEX IF NOT EXISTS files_type ON files(media_type);
+CREATE INDEX IF NOT EXISTS files_generation ON files(generation_modified);
 CREATE TABLE IF NOT EXISTS thumbnails (_id INTEGER PRIMARY KEY, _data TEXT, image_id INTEGER, video_id INTEGER, kind INTEGER,
     width INTEGER, height INTEGER);
 CREATE TABLE IF NOT EXISTS lists (_id INTEGER PRIMARY KEY, name TEXT, _data TEXT, date_added INTEGER, date_modified INTEGER,
     audio_id INTEGER, playlist_id INTEGER, genre_id INTEGER, play_order INTEGER);
+";
+
+/// A column that databases of older versions lack.
+pub(super) const NEW_COLUMN: [&str; 2] = ["genre_id", "ALTER TABLE files ADD COLUMN genre_id INTEGER"];
+
+pub(super) const VIEWS: &str = "
 CREATE VIEW IF NOT EXISTS images AS SELECT * FROM files WHERE media_type = 1;
 CREATE VIEW IF NOT EXISTS audio AS SELECT * FROM files WHERE media_type = 2;
 CREATE VIEW IF NOT EXISTS video AS SELECT * FROM files WHERE media_type = 3;
@@ -86,6 +94,8 @@ CREATE VIEW IF NOT EXISTS albums AS SELECT album_id AS _id, album_id, album, alb
     FROM files WHERE media_type = 2 AND is_music = 1 GROUP BY album_id;
 CREATE VIEW IF NOT EXISTS artists AS SELECT artist_id AS _id, artist, artist_key, count(*) AS number_of_tracks,
     count(DISTINCT album_id) AS number_of_albums FROM files WHERE media_type = 2 AND is_music = 1 GROUP BY artist_id;
+CREATE VIEW IF NOT EXISTS genres AS SELECT genre_id AS _id, genre AS name FROM files
+    WHERE media_type = 2 AND genre_id IS NOT NULL GROUP BY genre_id;
 ";
 
 #[cfg(test)]

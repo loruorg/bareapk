@@ -53,6 +53,7 @@ impl Settings {
                     ("screen_brightness_mode", "0"),
                     ("screen_off_timeout", "2147483647"),
                     ("sound_effects_enabled", "1"),
+                    ("vibrate_when_ringing", "0"),
                 ]),
                 table(&[
                     ("accessibility_enabled", "0"),
