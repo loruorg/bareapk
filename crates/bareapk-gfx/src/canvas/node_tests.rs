@@ -387,7 +387,7 @@ impl Dice {
 
     fn call(&mut self, picture: &Bitmap) -> Op {
         let layer = |p: LayerPaint| Arc::new(p);
-        match self.roll(16) {
+        match self.roll(17) {
             0 | 1 => Op::Rect(self.rect(), self.paint()),
             2 => Op::Circle(pt(self.place(), self.place()), 1.0 + self.roll(20) as f32, self.paint()),
             3 => Op::Oval(self.rect(), self.paint()),
@@ -408,6 +408,14 @@ impl Dice {
                 Op::Bitmap { bitmap: picture.clone(), src: from, dst: to, paint: Arc::default() }
             }
             14 => Op::SaveLayer(None, layer(LayerPaint { alpha: 0.5, ..LayerPaint::default() })),
+            15 => {
+                let to = self.rect();
+                let side = |low: f32, high: f32| {
+                    vec![(0.0, low), (5.0, low + 1.0), (11.0, high - 1.0), (16.0, high)]
+                };
+                let grid = Grid { columns: side(to.left, to.right), rows: side(to.top, to.bottom) };
+                Op::BitmapGrid { bitmap: picture.clone(), grid: Arc::new(grid), paint: Arc::default() }
+            }
             _ => {
                 let blur =
                     ImageFilter::Blur { sigma_x: 1.5, sigma_y: 1.5, edge: TileMode::Decal, input: None };

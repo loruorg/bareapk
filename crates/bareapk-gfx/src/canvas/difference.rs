@@ -254,6 +254,17 @@ fn reach(op: &Op) -> Option<Rect> {
         }
         Op::Bitmap { dst, .. } => Some(dst.sorted()),
         Op::BitmapMatrix(b, m, _) => Some(mapped(m, &b.info().bounds().to_rect())),
+        Op::BitmapGrid { grid, .. } => {
+            let low = |cells: &[(f32, f32)]| cells.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+            let high = |cells: &[(f32, f32)]| cells.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+            let (columns, rows) = (&grid.columns, &grid.rows);
+            if columns.len() < 2 || rows.len() < 2 {
+                // It has no cells.
+                return Some(Rect::EMPTY);
+            }
+            Some(Rect::new(low(columns), low(rows), high(columns), high(rows)))
+        }
+        Op::BitmapMesh { mesh, .. } => Some(around_points(&mesh.0)),
         _ => None,
     }
 }
