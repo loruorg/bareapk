@@ -7,10 +7,12 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
+use crate::natives::media;
 
-/// Highest volumes of the streams `AudioManager.STREAM_*`, in their order, and what they have at the start.
+/// Highest volumes of the streams `AudioManager.STREAM_*`, in their order. They start there, because the computer has a volume
+/// of its own.
 const HIGHEST: [i32; 12] = [5, 7, 7, 15, 7, 7, 15, 7, 15, 15, 15, 15];
-const START: [i32; 12] = [4, 5, 5, 10, 6, 5, 10, 5, 10, 10, 10, 10];
+const MUSIC: usize = 3;
 /// The voice of a call cannot be turned off.
 const LOWEST_CALL: i32 = 1;
 
@@ -47,6 +49,24 @@ struct Audio {
     focus: Mutex<Vec<Focus>>,
 }
 
+/// How loud a stream is at a part of its highest volume. The ear hears equal steps in decibels.
+fn loudness(part: f32) -> f32 {
+    /// Volume in percent and decibels, as phones have it for music.
+    const CURVE: [(f32, f32); 5] = [(0.0, -80.0), (1.0, -58.0), (20.0, -40.0), (60.0, -17.0), (100.0, 0.0)];
+    if part <= 0.0 {
+        return 0.0;
+    }
+    let part = (part * 100.0).min(100.0);
+    let at = CURVE.partition_point(|(p, _)| *p < part).max(1);
+    let ((p0, d0), (p1, d1)) = (CURVE[at - 1], CURVE[at]);
+    10f32.powf((d0 + (d1 - d0) * (part - p0) / (p1 - p0)) / 20.0)
+}
+
+/// The loudest volume of a stream.
+pub(crate) fn highest(stream: i32) -> i32 {
+    HIGHEST[index(stream)]
+}
+
 fn index(stream: i32) -> usize {
     usize::try_from(stream).ok().filter(|s| *s < HIGHEST.len()).unwrap_or(3)
 }
@@ -70,10 +90,26 @@ impl Audio {
         if self.muted.lock()[at] { 0 } else { self.volumes.lock()[at] }
     }
 
-    fn set_volume(&self, _env: &Env, stream: i32, volume: i32) {
+    fn set_volume(&self, env: &Env, stream: i32, volume: i32) {
         let at = index(stream);
         self.volumes.lock()[at] = volume.clamp(lowest(stream), HIGHEST[at]);
         self.muted.lock()[at] = false;
+        self.apply(env, stream);
+    }
+
+    fn mute(&self, env: &Env, stream: i32, change: impl FnOnce(bool) -> bool) {
+        {
+            let mut muted = self.muted.lock();
+            let m = &mut muted[index(stream)];
+            *m = change(*m);
+        }
+        self.apply(env, stream);
+    }
+
+    /// Gives the volume of a stream to the mixer.
+    fn apply(&self, env: &Env, stream: i32) {
+        let part = self.volume(env, stream) as f32 / highest(stream) as f32;
+        media::mixer(env.vm()).set_level(index(stream), loudness(part));
     }
 
     /// `AudioManager.ADJUST_*`: 1 louder, -1 softer, -100 off, 100 on, 101 the other of both.
@@ -84,12 +120,9 @@ impl Audio {
                 let now = self.volumes.lock()[at];
                 self.set_volume(env, stream, now + how);
             }
-            -100 => self.muted.lock()[at] = true,
-            100 => self.muted.lock()[at] = false,
-            101 => {
-                let mut muted = self.muted.lock();
-                muted[at] = !muted[at];
-            }
+            -100 => self.mute(env, stream, |_| true),
+            100 => self.mute(env, stream, |_| false),
+            101 => self.mute(env, stream, |now| !now),
             _ => {}
         }
     }
@@ -146,7 +179,7 @@ impl Audio {
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type A = Audio;
     let audio = Audio {
-        volumes: Mutex::new(START),
+        volumes: Mutex::new(HIGHEST),
         muted: Mutex::default(),
         ringer: AtomicI32::new(RINGER_NORMAL),
         mode: AtomicI32::new(0),
@@ -180,7 +213,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("setMode", |a: &A, _: &Env, mode: i32| a.mode.store(mode, Ordering::Relaxed))
         .method("requestAudioFocus", A::request)
         .method("abandonAudioFocus", A::abandon)
-        .method("isMusicActive", |_: &A, _: &Env| false)
+        .method("isMusicActive", |_: &A, env: &Env, remotely: bool| {
+            !remotely && media::mixer(env.vm()).is_group_active(MUSIC)
+        })
         .method("isSpeakerphoneOn", |_: &A, _: &Env| false)
         .method("isBluetoothScoOn", |_: &A, _: &Env| false)
         .method("isBluetoothA2dpOn", |_: &A, _: &Env| false)
@@ -211,7 +246,8 @@ mod tests {
 
     #[test]
     fn streams_have_their_range() {
-        assert!(START.iter().zip(HIGHEST).all(|(start, highest)| *start > 0 && *start <= highest));
+        assert_eq!((loudness(0.0), loudness(1.0)), (0.0, 1.0));
+        assert!((1..=15).all(|n| loudness(n as f32 / 15.0) > loudness((n - 1) as f32 / 15.0)));
         assert_eq!([index(3), index(-1), index(99), index(11)], [3, 3, 3, 11]);
         assert_eq!([lowest(0), lowest(3)], [1, 0]);
     }

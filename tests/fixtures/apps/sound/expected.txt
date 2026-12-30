@@ -1,0 +1,24 @@
+Sound: device 2 out 1
+Sound: device 15 in 1
+Sound: rate 48000 frames 960 music false native 48000
+Sound: smallest 7056 bad -2
+Sound: state 1 play 1 frames 4410 session true stream 3
+Sound: early 100 head 0
+Sound: wrote 44100 in ok music true
+Sound: marker true periods true
+Sound: stamp true true
+Sound: paused true same true
+Sound: flushed 0
+Sound: stopped 1 0 underruns true
+Sound: released 0
+Sound: clip 2 wrote 4410 1
+Sound: loop 0 bad -2
+Sound: head 0 in ok
+Sound: reload 0
+Sound: speed 2.0 1.0
+Sound: fast 44100 in ok left 0
+Sound: too fast
+Sound: shape 0.0 to 1.0
+Sound: record 1280 state 1
+Sound: read 4800 in ok state 3
+Sound: done
