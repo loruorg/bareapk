@@ -220,10 +220,11 @@ impl Core {
         }
         let link = host.start()?;
         let (width, height) = css_size(self.state.lock().size);
+        // Each page has a window of its own. Pages behind others in one window would be hidden and slow.
         let made = link.connection.call(
             None,
             "Target.createTarget",
-            json!({ "url": "about:blank", "width": width, "height": height }),
+            json!({ "url": "about:blank", "width": width, "height": height, "newWindow": true }),
         )?;
         let target = made["targetId"].as_str().unwrap_or_default().to_owned();
         let session = link.session_of(&target).ok_or("the browser made no page")?;
