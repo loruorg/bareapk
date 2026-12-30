@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::hash::Map;
 use crate::natives::icu::Icu;
+use crate::natives::icu::chars::is_ignorable;
 use crate::natives::icu::data::{Data, Package};
 use crate::natives::icu::props::{Props, category as cat};
 
@@ -318,7 +319,9 @@ fn binary_set(p: &Props, name: &str) -> Option<Set> {
 
 /// The tests of `java.lang.Character` by name.
 fn java_set(p: &Props, name: &str) -> Option<Set> {
-    let letters = (1 << (cat::OTHER_LETTER + 1)) - 2;
+    let letters: u32 = (1 << (cat::OTHER_LETTER + 1)) - 2;
+    let starts = letters | 1 << cat::CURRENCY | 1 << cat::CONNECTOR;
+    let goes_on = 1 << cat::DECIMAL | 1 << cat::LETTER_NUMBER | 1 << cat::SPACING | 1 << cat::NONSPACING;
     let test: Box<dyn Fn(u32) -> bool + '_> = match name {
         "LowerCase" => Box::new(|c| p.case_type(c) == 1),
         "UpperCase" => Box::new(|c| p.case_type(c) == 2),
@@ -330,6 +333,16 @@ fn java_set(p: &Props, name: &str) -> Option<Set> {
         "Ideographic" => Box::new(|c| p.is_ideographic(c)),
         "Defined" => Box::new(|c| p.category(c) != cat::UNASSIGNED),
         "Mirrored" => Box::new(|c| p.is_mirrored(c)),
+        "JavaIdentifierStart" => Box::new(move |c| p.is_in(c, starts)),
+        "JavaIdentifierPart" => Box::new(move |c| p.is_in(c, starts | goes_on) || is_ignorable(p, c)),
+        "UnicodeIdentifierStart" => Box::new(move |c| p.is_in(c, letters | 1 << cat::LETTER_NUMBER)),
+        "UnicodeIdentifierPart" => {
+            let wanted = letters | goes_on | 1 << cat::CONNECTOR;
+            Box::new(move |c| p.is_in(c, wanted) || is_ignorable(p, c))
+        }
+        "IdentifierIgnorable" => Box::new(|c| is_ignorable(p, c)),
+        "ValidCodePoint" => Box::new(|_| true),
+        "SupplementaryCodePoint" => Box::new(|c| c > 0xffff),
         "ISOControl" => Box::new(|c| c < 0x20 || (0x7f..0xa0).contains(&c)),
         "SpaceChar" => Box::new(|c| p.is_in(c, 0x7000)),
         "Whitespace" => Box::new(|c| {

@@ -1,6 +1,6 @@
 //! The file picker: opens, makes and chooses files and folders of the shared storage and of the places that the app offers.
 
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_vm::{Env, Global, Ref, Thrown};
@@ -134,7 +134,8 @@ pub(super) fn back(env: &Env, activity: Ref) -> Result<bool, Thrown> {
         pickers.retain(|picker| picker.strong_count() > 0);
         pickers.iter().filter_map(Weak::upgrade).find(|state| state.screen.get(env) == activity)
     };
-    let Some(own) = own.filter(|state| state.way.lock().len() > 1) else { return Ok(false) };
+    let is_deeper = |state: &Arc<State>| state.way.lock().len() > state.first.load(Relaxed);
+    let Some(own) = own.filter(is_deeper) else { return Ok(false) };
     own.way.lock().pop();
     own.show(env).map(|()| true)
 }
@@ -147,6 +148,8 @@ struct State {
     button: OnceLock<Global>,
     /// The folder that is shown, after those that lead to it.
     way: Mutex<Vec<Place>>,
+    /// How many folders `way` had at the start. There the back key closes the screen.
+    first: AtomicUsize,
     /// The authority and the name of a place that opens when the places are known.
     wanted: Mutex<Option<(String, String)>>,
     lines: Mutex<Vec<Line>>,
@@ -241,6 +244,7 @@ impl State {
                         && let Some(Line::Folder(place)) = own.root(root.clone())
                     {
                         own.way.lock().push(place);
+                        own.first.fetch_add(1, Relaxed);
                         return own.show(env);
                     }
                     lines.extend(roots.into_iter().filter_map(|r| own.root(r)));
@@ -398,6 +402,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
         screen: env.global(activity),
         list: OnceLock::new(),
         button: OnceLock::new(),
+        first: AtomicUsize::new(way.len()),
         way: Mutex::new(way),
         wanted: Mutex::new(wanted),
         lines: Mutex::default(),
