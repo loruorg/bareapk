@@ -84,6 +84,8 @@ struct Shared {
 /// A file that is ready to play. It ends when it is dropped.
 pub struct Player {
     shared: Arc<Shared>,
+    /// The file belongs to the threads that read it, and reading can take long.
+    streams: Vec<Stream>,
     duration: Option<i64>,
     tags: Tags,
     mime: &'static str,
@@ -113,7 +115,7 @@ impl Player {
             return Err(BadMedia(format!("there is no decoder for {}", kinds.join(", "))));
         }
         let duration = file.tracks().iter().filter_map(|t| t.duration).max();
-        let (tags, mime) = (file.tags(), file.mime());
+        let (tags, mime, streams) = (file.tags(), file.mime(), file.tracks().to_vec());
         let state = State {
             playing: false,
             looping: false,
@@ -144,7 +146,7 @@ impl Player {
             tell: options.tell,
             shown: AtomicBool::new(false),
         };
-        Ok(Player { shared: Arc::new(shared), duration, tags, mime })
+        Ok(Player { shared: Arc::new(shared), streams, duration, tags, mime })
     }
 
     /// In microseconds.
@@ -161,8 +163,8 @@ impl Player {
     }
 
     /// All streams of the file.
-    pub fn streams(&self) -> Vec<Stream> {
-        self.shared.file.lock().tracks().to_vec()
+    pub fn streams(&self) -> &[Stream] {
+        &self.streams
     }
 
     /// The numbers of the streams that play: sound and pictures.
@@ -250,7 +252,7 @@ impl Player {
     /// Plays another stream of sound from here on, such as another language. False when there is no such stream.
     pub fn choose_sound(&self, number: usize) -> bool {
         let known = |s: &Stream| s.sound.is_some() && s.codec.is_some();
-        let stream = self.shared.file.lock().tracks().get(number).filter(|s| known(s)).cloned();
+        let stream = self.streams.get(number).filter(|s| known(s)).cloned();
         let (Some(stream), Some(sound)) = (stream, &self.shared.sound) else { return false };
         if sound.lock().0 == number {
             return true;

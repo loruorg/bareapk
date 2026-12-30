@@ -30,6 +30,8 @@ public class Player extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private File sound;
     private long started;
+    /** The player of the last step. Without this, a collection could take it away. */
+    private MediaPlayer kept;
 
     private static void log(String text) {
         Log.i("Player", text);
@@ -249,7 +251,7 @@ public class Player extends Activity {
                 }
             }
         }).start();
-        MediaPlayer p = new MediaPlayer();
+        MediaPlayer p = kept = new MediaPlayer();
         int[] most = new int[1];
         p.setDataSource("http://127.0.0.1:" + server.getLocalPort() + "/tone.wav");
         p.setOnBufferingUpdateListener((m, percent) -> most[0] = Math.max(most[0], percent));
@@ -271,7 +273,7 @@ public class Player extends Activity {
     }
 
     private void live(ServerSocket server) throws IOException {
-        MediaPlayer p = new MediaPlayer();
+        MediaPlayer p = kept = new MediaPlayer();
         p.setDataSource("http://127.0.0.1:" + server.getLocalPort() + "/live.wav");
         long asked = System.nanoTime();
         p.setOnErrorListener((m, what, extra) -> {
@@ -310,7 +312,7 @@ public class Player extends Activity {
         r.stop();
         r.release();
         part = Files.readAllBytes(file.toPath());
-        MediaPlayer p = new MediaPlayer();
+        MediaPlayer p = kept = new MediaPlayer();
         p.setDataSource("http://127.0.0.1:" + server.getLocalPort() + "/film/list.m3u8");
         p.setOnErrorListener((m, what, extra) -> {
             log("list error " + what + " " + extra);

@@ -329,6 +329,23 @@ pub fn stack_pointer() -> usize {
     sp
 }
 
+/// Gives memory that the program has freed back to the system. The allocators of some systems keep it for the next time.
+pub fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: the function only looks at memory that is free.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: as above. Null stands for all zones, and zero for as much as possible.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

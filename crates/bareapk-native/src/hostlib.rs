@@ -48,12 +48,19 @@ pub struct HostLibrary {
     name: String,
     functions: BTreeMap<String, HostFunction>,
     pointers: BTreeMap<String, Vec<u8>>,
+    /// Functions that nobody has written.
+    names: Vec<String>,
 }
 
 impl HostLibrary {
     /// `name` is that of the file, such as `libEGL.so`.
     pub fn new(name: &str) -> HostLibrary {
-        HostLibrary { name: name.to_owned(), functions: BTreeMap::new(), pointers: BTreeMap::new() }
+        HostLibrary {
+            name: name.to_owned(),
+            functions: BTreeMap::new(),
+            pointers: BTreeMap::new(),
+            names: Vec::new(),
+        }
     }
 
     /// Adds a function. It takes its arguments from the thread, with [`Thread::argument`] and [`Thread::float_argument`], and
@@ -64,6 +71,12 @@ impl HostLibrary {
         f: impl Fn(&mut Thread) -> Result<(), Exit> + Send + Sync + 'static,
     ) -> HostLibrary {
         self.functions.insert(name.to_owned(), Box::new(f));
+        self
+    }
+
+    /// Adds functions without code, for a library that the image may not have. A call is reported and returns zero.
+    pub fn names(mut self, names: impl IntoIterator<Item = String>) -> HostLibrary {
+        self.names.extend(names);
         self
     }
 
@@ -140,7 +153,7 @@ impl Process {
         for name in HOSTED {
             let library = given.remove(name).unwrap_or_else(|| HostLibrary::new(name));
             let original = self.original(name);
-            if original.is_there() || !library.functions.is_empty() {
+            if original.is_there() || !library.functions.is_empty() || !library.names.is_empty() {
                 self.add_library(library, move |p| p.names_of(&original))?;
             }
         }
@@ -254,13 +267,13 @@ impl Process {
     }
 
     fn make_library(&self, library: HostLibrary, original: Exports) -> Result<Vec<u8>, NativeError> {
-        let HostLibrary { name, functions, pointers } = library;
+        let HostLibrary { name, functions, pointers, names } = library;
         let abi = self.abi();
         let mut b = Builder::new(abi.machine());
         b.soname = Some(name.clone());
         b.needed = vec!["libc.so".to_owned()];
-        let missing: Vec<String> =
-            original.functions.into_iter().filter(|f| !functions.contains_key(f)).collect();
+        let all: BTreeSet<String> = original.functions.into_iter().chain(names).collect();
+        let missing: Vec<String> = all.into_iter().filter(|f| !functions.contains_key(f)).collect();
         let names = Arc::new(missing);
         let library = name.clone();
         let known = names.clone();

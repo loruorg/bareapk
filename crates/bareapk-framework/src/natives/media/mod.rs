@@ -14,6 +14,7 @@ pub(crate) mod microphone;
 pub(crate) mod muxer;
 mod player;
 mod policy;
+mod profiles;
 mod record;
 mod recorder;
 mod retriever;
@@ -28,13 +29,15 @@ mod visualizer;
 pub(crate) use system::SPEAKER;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
-use bareapk_media::mixer::Mixer;
+use bareapk_media::mixer::{GROUPS, Mixer};
 use bareapk_media::pcm::{Sample, places_for};
 use bareapk_native::user;
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
+use parking_lot::Mutex;
 
 use crate::natives::graphics::bitmap::{self, NewBitmap};
 use crate::raw::nothing;
@@ -49,6 +52,7 @@ pub(super) fn register(reg: &mut Registry) {
     image_reader::register(reg);
     muxer::register(reg);
     policy::register(reg);
+    profiles::register(reg);
     player::register(reg);
     record::register(reg);
     recorder::register(reg);
@@ -78,30 +82,79 @@ pub(crate) const OUTPUT_FRAMES: i32 = 960;
 pub(crate) const OUTPUT_LATENCY_MS: i32 = 40;
 
 /// The mixer of a session. It makes a sound only when the session has one.
-pub(crate) struct Sound(Mixer);
+pub(crate) struct Sound {
+    mixer: Mixer,
+    /// Players that open a file while the app waits for them.
+    waiting: AtomicUsize,
+    /// When a player had news for the app the last time.
+    told: Mutex<Option<Instant>>,
+}
+
+/// An app that has heard of its player starts it in this time.
+const FRESH: Duration = Duration::from_secs(2);
+
+/// A player that the app waits for, as long as this exists.
+struct Waiting(Arc<Sound>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Sound {
+    fn wait(self: &Arc<Self>) -> Waiting {
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        Waiting(self.clone())
+    }
+
+    fn note_news(&self) {
+        *self.told.lock() = Some(Instant::now());
+    }
+
+    /// True while something plays, or will soon.
+    fn is_in_use(&self) -> bool {
+        self.mixer.is_active()
+            || self.waiting.load(Ordering::Relaxed) > 0
+            || self.told.lock().is_some_and(|t| t.elapsed() < FRESH)
+    }
+}
 
 pub(crate) fn mixer(vm: &Vm) -> Arc<Sound> {
     let audible = crate::session::of(vm).is_some_and(|s| s.options.sound.unwrap_or(s.options.window));
-    vm.extension_or(|| Sound(Mixer::new(audible)))
+    vm.extension_or(|| Sound {
+        mixer: Mixer::new(audible),
+        waiting: AtomicUsize::new(0),
+        told: Mutex::default(),
+    })
 }
 
 impl std::ops::Deref for Sound {
     type Target = Mixer;
 
     fn deref(&self) -> &Mixer {
-        &self.0
+        &self.mixer
     }
 }
 
-/// True while the app plays something, or waits for the first part of it.
+/// True while the app plays a sound, or waits for a player.
 pub(crate) fn is_playing(vm: &Vm) -> bool {
-    vm.known_extension::<Sound>().is_some_and(|sound| sound.is_active()) || player::is_at_work(vm)
+    vm.known_extension::<Sound>().is_some_and(|sound| sound.is_in_use())
 }
 
 impl AsRef<Mixer> for Sound {
     fn as_ref(&self) -> &Mixer {
-        &self.0
+        &self.mixer
     }
+}
+
+/// Nobody hears this runtime any more, and it hears nothing. Its threads still get the time that a sound takes, so that none
+/// waits for ever.
+pub(crate) fn silence(vm: &Vm) {
+    if let Some(sound) = vm.known_extension::<Sound>() {
+        (0..GROUPS).for_each(|group| sound.set_level(group, 0.0));
+    }
+    microphone::set_muted(vm, true);
 }
 
 /// A `PlaybackParams` object.

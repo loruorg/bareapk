@@ -5,6 +5,7 @@
 #include <android/configuration.h>
 #include <android/log.h>
 #include <android_native_app_glue.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <string.h>
 #include <unistd.h>
@@ -139,12 +140,27 @@ static void on_frame(int64_t time, void* data) {
     LOG("frame %d %d", ++*frames, time > 0);
 }
 
+// Libraries that few apps use. A program that links with one of them does not start without it.
+static void rare_libraries(JavaVM* vm) {
+    static const char* const names[] = {
+        "libamidi.so", "libbinder_ndk.so", "libneuralnetworks.so", "libsync.so", "libOpenMAXAL.so", "libnativehelper.so"};
+    int found = 0;
+    void* last = NULL;
+    for (int i = 0; i < 6; i++) found += (last = dlopen(names[i], RTLD_NOW)) != NULL;
+    jint (*runtimes)(JavaVM**, jsize, jsize*) = last ? dlsym(last, "JNI_GetCreatedJavaVMs") : NULL;
+    JavaVM* own = NULL;
+    jsize count = 0;
+    jint answer = runtimes ? runtimes(&own, 1, &count) : -9;
+    LOG("libraries %d runtimes %d %d same %d", found, answer, count, own == vm);
+}
+
 void android_main(struct android_app* app) {
     app->onAppCmd = on_command;
     app->onInputEvent = on_input;
     describe(app->config);
     read_assets(app->activity->assetManager);
     LOG("files %s", strrchr(app->activity->internalDataPath, '/') + 1);
+    rare_libraries(app->activity->vm);
     pthread_t thread;
     pthread_create(&thread, NULL, ask_java, app->activity);
     pthread_join(thread, NULL);
