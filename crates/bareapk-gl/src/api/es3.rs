@@ -98,7 +98,7 @@ pub const FUNCTIONS: &[Function] = &[
             return Err(gl::INVALID_ENUM.into());
         }
         let size = c.buffer_parameter(a.u(0), gl::BUFFER_SIZE)?;
-        c.map_buffer(a.u(0), 0, size, gl::MAP_WRITE_BIT)
+        c.map_buffer(a.u(0), 0, size, gl::MAP_WRITE_BIT, a.memory())
     }),
     function("glGetBufferPointerv", "iip", 'v', |c, a| {
         if a.u(1) != gl::BUFFER_MAP_POINTER {
@@ -126,7 +126,9 @@ pub const FUNCTIONS: &[Function] = &[
     function("glFramebufferTextureLayer", "iiiii", 'v', |c, a| {
         done(c.framebuffer_layer(a.u(0), a.u(1), a.u(2), a.i(3), Some(a.i(4))))
     }),
-    function("glMapBufferRange", "illi", 'p', |c, a| c.map_buffer(a.u(0), a.l(1), a.l(2), a.u(3))),
+    function("glMapBufferRange", "illi", 'p', |c, a| {
+        c.map_buffer(a.u(0), a.l(1), a.l(2), a.u(3), a.memory())
+    }),
     function("glFlushMappedBufferRange", "ill", 'v', |c, a| done(c.flush_mapped(a.u(0), a.l(1), a.l(2)))),
     function("glBindVertexArray", "i", 'v', |c, a| done(c.bind_vertex_array(a.u(0)))),
     function("glDeleteVertexArrays", "ip", 'v', |c, a| {
@@ -190,7 +192,7 @@ pub const FUNCTIONS: &[Function] = &[
     }),
     function("glGetStringi", "ii", 'p', |c, a| {
         let text = c.text_at(a.u(0), a.u(1))?;
-        Ok(c.strings.address(text))
+        c.strings.address(text, a.memory())
     }),
     function("glCopyBufferSubData", "iilll", 'v', |c, a| {
         done(c.copy_buffer(a.u(0), a.u(1), [a.l(2), a.l(3), a.l(4)]))

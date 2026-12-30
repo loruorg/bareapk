@@ -322,7 +322,7 @@ pub const FUNCTIONS: &[Function] = &[
     }),
     function("glGetString", "i", 'p', |c, a| {
         let text = c.text(a.u(0))?;
-        Ok(c.strings.address(text))
+        c.strings.address(text, a.memory())
     }),
     function("glGetTexParameterfv", "iip", 'v', |c, a| {
         put_settings(a, 2, true, &c.get_texture_parameter(a.u(0), a.u(1))?)

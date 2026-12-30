@@ -1,24 +1,36 @@
 //! `glGetString`.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use super::{Context, fail};
-use crate::api::{Gl, Stop};
+use crate::api::{Gl, Lent, Memory, Stop};
 use crate::gl;
 
 /// Texts with a zero at their end, whose places never change.
 #[derive(Default)]
-pub struct Strings(HashMap<String, Box<[u8]>>);
+pub struct Strings(HashMap<String, Text>);
+
+enum Text {
+    Own(Box<[u8]>),
+    Lent(Box<dyn Lent>),
+}
 
 impl Strings {
     /// The address of a text for machine code.
-    pub fn address(&mut self, text: String) -> u64 {
-        let bytes = self.0.entry(text).or_insert_with_key(|text| {
-            let mut bytes = text.as_bytes().to_vec();
-            bytes.push(0);
-            bytes.into()
-        });
-        bytes.as_ptr() as u64
+    pub fn address(&mut self, text: String, memory: &dyn Memory) -> Gl<u64> {
+        let text = match self.0.entry(text) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(place) => {
+                let bytes = [place.key().as_bytes(), &[0]].concat();
+                let lent = memory.lend(&bytes)?;
+                place.insert(lent.map_or_else(|| Text::Own(bytes.into()), Text::Lent))
+            }
+        };
+        Ok(match text {
+            Text::Own(bytes) => bytes.as_ptr() as u64,
+            Text::Lent(lent) => lent.address(),
+        })
     }
 }
 

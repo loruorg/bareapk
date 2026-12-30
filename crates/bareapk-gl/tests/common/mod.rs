@@ -360,6 +360,17 @@ fn card() -> Option<&'static Arc<Gpu>> {
     CARD.get_or_init(|| bareapk_gl::gpu::open(std::env::var("BAREAPK_GL").ok().as_deref())).as_ref()
 }
 
+/// Says what the card has found wrong when a scene fails. One wrong command stops all of its batch.
+struct Report<'a>(&'a Gpu);
+
+impl Drop for Report<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("the card says: {:#?}", self.0.take_errors());
+        }
+    }
+}
+
 /// Runs a scene on every back end of this computer.
 pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
     watch();
@@ -377,6 +388,7 @@ pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
         Some(gpu) => {
             let mut app = App::new(Arc::new(gpu.clone()), version, 64, 48);
             eprintln!("on {}", app.name);
+            let _report = Report(gpu);
             scene(&mut app);
             app.check();
             // The scenes share the card, so a wrong call of another one can show here.

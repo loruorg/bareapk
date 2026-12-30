@@ -1,4 +1,4 @@
-//! The bits of the A64 instructions that 32-bit Arm code becomes.
+//! The bits of the A64 instructions that the code of other processors becomes.
 #![allow(clippy::too_many_arguments)]
 
 use crate::a64::decode::logical_immediate;
@@ -33,6 +33,7 @@ pub const AND: u32 = 0x0a00_0000;
 pub const BIC: u32 = 0x0a20_0000;
 pub const ORR: u32 = 0x2a00_0000;
 pub const EOR: u32 = 0x4a00_0000;
+pub const ORN: u32 = 0x2a20_0000;
 pub const ANDS: u32 = 0x6a00_0000;
 // Three registers without a shift.
 pub const ADC: u32 = 0x1a00_0000;
@@ -49,6 +50,7 @@ pub const RORV: u32 = 0x1ac0_2c00;
 pub const RBIT: u32 = 0x5ac0_0000;
 pub const REV16: u32 = 0x5ac0_0400;
 pub const REV: u32 = 0x5ac0_0800;
+pub const REV_WIDE: u32 = 0xdac0_0c00;
 pub const CLZ: u32 = 0x5ac0_1000;
 // Products with a sum.
 pub const MADD: u32 = 0x1b00_0000;
@@ -56,6 +58,9 @@ pub const MSUB: u32 = 0x1b00_8000;
 pub const SMADDL: u32 = 0x9b20_0000;
 pub const SMSUBL: u32 = 0x9b20_8000;
 pub const UMADDL: u32 = 0x9ba0_0000;
+/// The upper half of a product of 64 bits.
+pub const SMULH: u32 = 0x9b40_7c00;
+pub const UMULH: u32 = 0x9bc0_7c00;
 
 /// An operation of two registers, the second one shifted.
 pub const fn shifted(op: u32, rd: u8, rn: u8, rm: u8, s: Shift, amount: u8) -> u32 {
@@ -78,11 +83,6 @@ pub const fn mov(rd: u8, rm: u8) -> u32 {
     three(ORR, rd, ZR, rm)
 }
 
-/// `rd = rn + rm` with 64 bits, where only the lower half of `rm` counts.
-pub const fn add_low(rd: u8, rn: u8, rm: u8) -> u32 {
-    0x8b20_4000 | r(rd, rn, rm)
-}
-
 /// `rd = rn - rm` with 64 bits, where the lower half of `rm` counts with its sign.
 pub const fn sub_signed(rd: u8, rn: u8, rm: u8) -> u32 {
     0xcb20_c000 | r(rd, rn, rm)
@@ -90,7 +90,7 @@ pub const fn sub_signed(rd: u8, rn: u8, rm: u8) -> u32 {
 
 /// A sum with a constant of 12 bits, or of 12 bits with 12 zeros behind them. `op` is one of the four sums.
 pub const fn sum_imm(op: u32, rd: u8, rn: u8, v: u32) -> Option<u32> {
-    let base = op & 0x6000_0000 | 0x1100_0000;
+    let base = op & 0xe000_0000 | 0x1100_0000;
     if v < 4096 {
         Some(base | r(rd, rn, 0) | v << 10)
     } else if v & 0xfff == 0 && v < 1 << 24 {
@@ -125,6 +125,20 @@ pub fn logic_imm(op: u32, rd: u8, rn: u8, v: u32) -> Option<u32> {
     Some(op & 0x6000_0000 | 0x1200_0000 | r(rd, rn, 0) | immr << 16 | imms << 10)
 }
 
+/// The same for 32 or 64 bits, as `op` says.
+pub fn logic_imm_any(op: u32, rd: u8, rn: u8, v: u64) -> Option<u32> {
+    if op & WIDE == 0 || v >> 32 == v & 0xffff_ffff {
+        // A pattern that repeats is the same for both sizes.
+        return logic_imm(op, rd, rn, v as u32).map(|w| w | op & WIDE);
+    }
+    let ones = v.count_ones();
+    let run = u64::MAX.checked_shr(64 - ones)?;
+    let turn = (0..64).find(|n| v.rotate_right(*n) == run)?;
+    let immr = (64 - turn) % 64;
+    debug_assert_eq!(logical_immediate(1, immr, ones - 1, true), Some(v));
+    Some(op & 0xe000_0000 | 0x1240_0000 | r(rd, rn, 0) | immr << 16 | (ones - 1) << 10)
+}
+
 pub const fn ubfm(rd: u8, rn: u8, immr: u8, imms: u8) -> u32 {
     0x5300_0000 | r(rd, rn, 0) | (immr as u32) << 16 | (imms as u32) << 10
 }
@@ -151,6 +165,25 @@ pub const fn bfi(rd: u8, rn: u8, lsb: u8, width: u8) -> u32 {
     bfm(rd, rn, (32 - lsb) % 32, width - 1)
 }
 
+/// The three with registers of 64 bits.
+pub const fn ubfx_wide(rd: u8, rn: u8, lsb: u8, width: u8) -> u32 {
+    0xd340_0000 | r(rd, rn, 0) | (lsb as u32) << 16 | (lsb as u32 + width as u32 - 1) << 10
+}
+
+pub const fn sbfx_wide(rd: u8, rn: u8, lsb: u8, width: u8) -> u32 {
+    0x9340_0000 | r(rd, rn, 0) | (lsb as u32) << 16 | (lsb as u32 + width as u32 - 1) << 10
+}
+
+pub const fn bfi_wide(rd: u8, rn: u8, lsb: u8, width: u8) -> u32 {
+    0xb340_0000 | r(rd, rn, 0) | ((64 - lsb as u32) % 64) << 16 | (width as u32 - 1) << 10
+}
+
+/// `n` places to the right of `hi:lo`.
+pub const fn extract(wide: bool, rd: u8, hi: u8, lo: u8, n: u8) -> u32 {
+    let word = if wide { 0x93c0_0000 } else { 0x1380_0000 };
+    word | r(rd, hi, lo) | (n as u32) << 10
+}
+
 /// `rd = rm` turned to the right.
 pub const fn ror(rd: u8, rm: u8, n: u8) -> u32 {
     0x1380_0000 | r(rd, rm, rm) | (n as u32) << 10
@@ -174,6 +207,30 @@ pub const fn csel(rd: u8, rn: u8, rm: u8, cond: u8) -> u32 {
     0x1a80_0000 | r(rd, rn, rm) | (cond as u32) << 12
 }
 
+pub const fn csinc(rd: u8, rn: u8, rm: u8, cond: u8) -> u32 {
+    csel(rd, rn, rm, cond) | 1 << 10
+}
+
+/// One when the condition is true, else zero.
+pub const fn cset(rd: u8, cond: u8) -> u32 {
+    csinc(rd, ZR, ZR, cond ^ 1)
+}
+
+/// Compares with a small constant, or with its negative, if a condition is true. Else the flags become `nzcv`.
+pub const fn compare_if(wide: bool, negative: bool, rn: u8, imm: u8, nzcv: u8, cond: u8) -> u32 {
+    let word = if negative { 0x3a40_0800 } else { 0x7a40_0800 } | (wide as u32) << 31;
+    word | (imm as u32) << 16 | (cond as u32) << 12 | (rn as u32) << 5 | nzcv as u32
+}
+
+/// Compares 64 bits with the lower half of a register and its sign.
+pub const fn compare_signed(rn: u8, rm: u8) -> u32 {
+    0xeb20_c000 | r(ZR, rn, rm)
+}
+
+pub const fn mov_wide(rd: u8, rm: u8) -> u32 {
+    mov(rd, rm) | WIDE
+}
+
 pub const fn read_system(rt: u8, reg: u16) -> u32 {
     0xd530_0000 | (reg as u32 & 0x7fff) << 5 | rt as u32
 }
@@ -183,6 +240,8 @@ pub const fn write_system(rt: u8, reg: u16) -> u32 {
 }
 
 pub const DMB: u32 = 0xd503_3bbf;
+pub const DMB_LOAD: u32 = 0xd503_39bf;
+pub const DMB_STORE: u32 = 0xd503_3abf;
 pub const CLREX: u32 = 0xd503_3f5f;
 pub const YIELD: u32 = 0xd503_203f;
 
@@ -200,6 +259,27 @@ pub fn constant(rd: u8, v: u32, out: &mut impl FnMut(u32)) {
     } else {
         out(0x5280_0000 | low << 5 | rd as u32);
         out(0x72a0_0000 | high << 5 | rd as u32);
+    }
+}
+
+/// The shortest way to a constant of 64 bits.
+pub fn constant_wide(rd: u8, v: u64, out: &mut impl FnMut(u32)) {
+    if v >> 32 == 0 {
+        return constant(rd, v as u32, out);
+    }
+    let part = |n: u32| (v >> (16 * n)) as u32 & 0xffff;
+    let (zeros, ones) =
+        (0..4).fold((0, 0), |(z, o), n| (z + (part(n) == 0) as u32, o + (part(n) == 0xffff) as u32));
+    // Parts that the first instruction gives already.
+    let usual = if ones > zeros { 0xffff } else { 0 };
+    let first = (0..4).find(|n| part(*n) != usual).unwrap_or(0);
+    let start =
+        if usual == 0 { 0xd280_0000 | part(first) << 5 } else { 0x9280_0000 | (part(first) ^ 0xffff) << 5 };
+    out(start | first << 21 | rd as u32);
+    for n in first + 1..4 {
+        if part(n) != usual {
+            out(0xf280_0000 | n << 21 | part(n) << 5 | rd as u32);
+        }
     }
 }
 
@@ -232,6 +312,29 @@ pub const fn mem_index(size: u8, op: u8, rt: u8, rn: u8, rm: u8) -> u32 {
     0x3820_6800 | (size as u32) << 30 | (op as u32) << 22 | r(rt, rn, rm)
 }
 
+/// The same where `rm` counts elements when `scaled`.
+pub const fn mem_index_by(size: u8, op: u8, rt: u8, rn: u8, rm: u8, scaled: bool) -> u32 {
+    mem_index(size, op, rt, rn, rm) | (scaled as u32) << 12
+}
+
+/// A load that no later access may overtake, and a store that comes behind all earlier ones.
+pub const fn load_acquire(size: u8, rt: u8, rn: u8) -> u32 {
+    0x38bf_c000 | (size as u32) << 30 | r(rt, rn, 0)
+}
+
+pub const fn store_release(size: u8, rt: u8, rn: u8) -> u32 {
+    0x089f_fc00 | (size as u32) << 30 | r(rt, rn, 0)
+}
+
+/// Stores a register below the stack pointer of x86-64 and moves that, and the opposite.
+pub const fn push(rt: u8) -> u32 {
+    0xf81f_8c00 | r(rt, 4, 0)
+}
+
+pub const fn pop(rt: u8) -> u32 {
+    0xf840_8400 | r(rt, 4, 0)
+}
+
 /// Two words at once. `None` when the distance does not fit.
 pub const fn pair(load: bool, rt: u8, rt2: u8, rn: u8, imm: i32) -> Option<u32> {
     if imm % 4 != 0 || imm < -256 || imm > 252 {
@@ -260,6 +363,26 @@ pub const fn store_exclusive(size: u8, pair: bool, rs: u8, rt: u8, rt2: u8, rn: 
 /// An exchange with memory in one step.
 pub const fn swap(size: u8, rs: u8, rt: u8, rn: u8) -> u32 {
     0x3820_8000 | (size as u32) << 30 | 3 << 22 | r(rt, rn, rs)
+}
+
+/// An operation on memory in one step, which gives the old value: 0 adds, 1 clears bits, 2 turns them around, 3 sets them.
+pub const fn fetch(op: u32, size: u8, rs: u8, rt: u8, rn: u8) -> u32 {
+    0x38e0_0000 | (size as u32) << 30 | op << 12 | r(rt, rn, rs)
+}
+
+/// Writes `rt` when the memory has the value of `rs`, which gets the old one.
+pub const fn compare_and_swap(size: u8, rs: u8, rt: u8, rn: u8) -> u32 {
+    0x08e0_fc00 | (size as u32) << 30 | r(rt, rn, rs)
+}
+
+/// The same with pairs of registers.
+pub const fn compare_and_swap_pair(wide: bool, rs: u8, rt: u8, rn: u8) -> u32 {
+    0x0860_fc00 | (wide as u32) << 30 | r(rt, rn, rs)
+}
+
+/// The checksum with the polynomial of Castagnoli, with a number of the size.
+pub const fn checksum(size: u8, rd: u8, rn: u8, rm: u8) -> u32 {
+    0x1ac0_5000 | ((size == 3) as u32) << 31 | (size as u32) << 10 | r(rd, rn, rm)
 }
 
 #[cfg(test)]

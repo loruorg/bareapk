@@ -1,12 +1,12 @@
 //! `libEGL.so` and the libraries of OpenGL ES for the machine code of apps.
 
 use std::collections::HashMap;
-use std::ffi::CString;
+use std::collections::hash_map::Entry;
 use std::sync::{Arc, OnceLock};
 
 use bareapk_gl::api::{self, Args, Function};
 use bareapk_gl::egl::{DISPLAY, Done, Stopped, constants as egl};
-use bareapk_native::{Exit, Thread, user};
+use bareapk_native::{Exit, Loan, Thread, user};
 use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
@@ -23,7 +23,7 @@ pub(super) struct Tables {
     /// Functions that `eglGetProcAddress` has given, by their names.
     functions: Mutex<HashMap<String, u64>>,
     /// Texts with the zero that C wants.
-    texts: Mutex<HashMap<&'static str, CString>>,
+    texts: Mutex<HashMap<&'static str, Loan>>,
 }
 
 /// No library of the platform has more functions of OpenGL.
@@ -83,7 +83,8 @@ fn call(gl: &Gl, function: &'static Function, t: &mut Thread) -> Result<(), Exit
         };
         *value = read.map_err(|at| fault(function.name, format!("no arguments at {at:#x}")))?;
     }
-    let memory = AppMemory { word: t.abi().word() as usize };
+    // An app with 64 bits sees all memory of this program.
+    let memory = AppMemory { word: t.abi().word() as usize, lender: (!is_wide).then(|| t.process().clone()) };
     let args = Args::new(&values[..function.args.len()], &[], &memory);
     match gl.egl.call(function, &args) {
         Ok(v) if function.result == 'i' => t.give(v as u32 as u64),
@@ -206,8 +207,16 @@ fn query_string(gl: &Gl, t: &mut Thread) -> Answer {
         return Ok(0);
     }
     let mut texts = gl.guest.texts.lock();
-    let text = texts.entry(text).or_insert_with(|| CString::new(text).unwrap_or_default());
-    Ok(text.as_ptr() as u64)
+    let text = match texts.entry(text) {
+        Entry::Occupied(known) => known.into_mut(),
+        Entry::Vacant(place) => {
+            let Ok(lent) = t.process().lend_text(text) else {
+                return Ok(gl.egl.answer(Err(egl::BAD_ALLOC)));
+            };
+            place.insert(lent)
+        }
+    };
+    Ok(text.address())
 }
 
 /// `eglGetProcAddress`: also functions that no library exports.

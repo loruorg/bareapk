@@ -9,7 +9,7 @@ mod es31;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-pub use args::{Args, Gl, Memory, Stop};
+pub use args::{Args, Gl, Lent, Memory, Stop};
 
 use crate::context::Context;
 

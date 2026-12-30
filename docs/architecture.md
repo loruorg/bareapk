@@ -111,10 +111,11 @@ Files that nobody changes are opened as `bareapk_mem::MappedFile`, so that all s
 tables of an app are unpacked once into the profile and mapped from there. The program on Linux has a fixed place above
 4 GB, because the correction of its addresses would cost each session 2 MB.
 
-`bareapk_mem::Rest` does work when something was not used for a while. When the screen stands still for 2 seconds, a
+`bareapk_mem::Rest` does work when something was not used for a while. When an app shows at most 6 pictures in 2 seconds, a
 session collects garbage, empties its caches, packs its pictures and takes the pages of files out of its memory
-(`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. A small change such as a cursor that
-blinks does not end the rest. While the app plays sound there is no collection, because apps forget to keep their players.
+(`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. An app with a cursor that blinks rests
+again after 4, 8 and then each 16 seconds. While the app plays sound there is no collection, because apps forget to keep
+their players. An app that never stops takes the pages of files out of its memory every 3 seconds.
 
 `bareapk memory APP.apk --code` prints what the memory of an app is used for.
 
@@ -250,11 +251,13 @@ arrive in `bareapk-os`.
 | Guest ABI | on x86-64 hosts | on arm64 hosts | elsewhere |
 |---|---|---|---|
 | `arm64-v8a` | translated | copied | interpreted |
-| `x86_64` (planned) | direct | not offered | not offered |
-| `armeabi-v7a` (planned) | translated | translated | interpreted |
+| `x86_64` | direct on Linux, translated on macOS and Windows | translated | interpreted |
+| `armeabi-v7a` | translated | translated | interpreted |
 
-The session offers only the ABIs that it can run, best first. The interpreter for a guest ABI is complete and portable.
-Translated and copied code must give the same result, and tests compare them with single instructions and random programs.
+The platform image has the libraries of one ABI at first, and `bareapk setup --abi` adds those of another one. The session
+offers the ABIs that the image has, best first, and an app gets the first one that it has code for. An app without machine
+code starts no guest. The interpreter for a guest ABI is complete and portable. Translated and copied code must give the
+same result, and tests compare them with single instructions and random programs.
 
 - A block runs in the interpreter first. After 20 runs it is translated together with the blocks that it jumps to. All
   threads share the translations.
@@ -270,6 +273,43 @@ Translated and copied code must give the same result, and tests compare them wit
   function by its name when it is first called (`HostLibrary::rest`).
 - A guest address is an address of the host process, and a guest thread is a thread of the host. A wrong access becomes a
   signal for the guest, so crash handlers of apps work.
+
+### Other processors than arm64
+
+There is one set of engines, and it runs instructions of arm64. For 32-bit Arm and x86-64, a front end (`front`, `a32`,
+`x86` in `bareapk-native`) reads the code of the guest and expands each instruction into some of arm64 that do the same.
+What arm64 cannot say, such as a condition for some instructions or a call of the kernel, is a step of its own. Interpreter,
+translator and copier work on the expanded code, so a new guest ABI needs a front end and nothing else.
+
+- The registers of the guest have fixed registers of arm64. The rest of those holds what the code needs beside them.
+- The front end follows the flags through a whole run of code, and computes only those that somebody reads.
+- x86-64 keeps the order of loads and of stores for other threads, and arm64 does not. So on arm64 hosts, loads and stores
+  of x86-64 guests outside of the stack are those with an order. An access that crosses a border which these must not cross
+  gets barriers from then on.
+- A test on Linux runs each x86-64 instruction on the processor and in expanded form, and compares registers, flags and
+  memory. The expected results for 32-bit Arm come from `qemu-arm`.
+
+### x86-64 code on x86-64 Linux
+
+The code of the app runs where it lies, without any change. The kernel hands a system call of guest code back as a signal
+(Syscall User Dispatch), and `bareapk-os` answers it. The thread register of the guest is the `fs` register while guest
+code runs. The way in and out of guest code changes it, and so does the handler of signals. Kernels before 5.11 lack this,
+and processors without AVX and `FSGSBASE` do too. There the code is translated.
+
+### Guests with 32-bit addresses
+
+A guest of 32-bit Arm lives in a window of 4 GB of the address space. The window starts at a multiple of its size, so the
+lower half of an address of the process is the address that the guest knows. The heap of the Java runtime has the lowest and
+the highest part of the same window. So the elements of an array lie where guest code can reach them, and JNI gives their
+address without a copy.
+
+- Memory of the session that a guest wants to read comes from `Process::lend`, which puts it into the window when that is
+  necessary. Pixels of bitmaps and buffers are copied there while the guest has them locked.
+- A host function writes addresses with `Thread::write_address`, and reads arguments of 64 bits in their order with
+  `Thread::arguments`, because they take two registers.
+- The newest 32-bit C library for Arm that Google gives away is that of Android 7. It has no namespaces for libraries, so
+  the libraries of the app are found through `LD_LIBRARY_PATH`.
+- One process can have one session with a Java runtime and a 32-bit guest at a time.
 
 ## Sessions and control
 

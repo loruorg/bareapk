@@ -11,11 +11,12 @@ mod window;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use bareapk_gl::api::Memory;
+use bareapk_gl::api::{Lent, Memory, Stop};
 use bareapk_gl::device::Device;
 use bareapk_gl::egl::Egl;
+use bareapk_gl::gl::OUT_OF_MEMORY;
 use bareapk_gl::{gpu, soft};
-use bareapk_native::user;
+use bareapk_native::{Loan, Process, user};
 use bareapk_os::fault;
 use bareapk_vm::{Global, Vm};
 use parking_lot::Mutex;
@@ -70,10 +71,24 @@ const LONGEST_TEXT: usize = 1 << 24;
 struct AppMemory {
     /// Bytes of an address.
     word: usize,
+    /// Gives memory to machine code that does not see all of this program.
+    lender: Option<Arc<Process>>,
+}
+
+struct Lease(Loan);
+
+impl Lent for Lease {
+    fn address(&self) -> u64 {
+        self.0.address()
+    }
+
+    fn read(&self) -> Option<Vec<u8>> {
+        self.0.read().ok()
+    }
 }
 
 /// Memory for calls from Java.
-const JAVA_MEMORY: AppMemory = AppMemory { word: 8 };
+static JAVA_MEMORY: AppMemory = AppMemory { word: 8, lender: None };
 
 impl Memory for AppMemory {
     fn read(&self, at: u64, len: usize) -> Option<&[u8]> {
@@ -90,5 +105,11 @@ impl Memory for AppMemory {
 
     fn word(&self) -> usize {
         self.word
+    }
+
+    fn lend(&self, bytes: &[u8]) -> Result<Option<Box<dyn Lent>>, Stop> {
+        let Some(process) = &self.lender else { return Ok(None) };
+        let lent = process.lend(bytes.to_vec()).map_err(|_| Stop::Error(OUT_OF_MEMORY))?;
+        Ok(Some(Box::new(Lease(lent))))
     }
 }

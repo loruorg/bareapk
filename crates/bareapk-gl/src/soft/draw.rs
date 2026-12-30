@@ -277,6 +277,8 @@ struct Painter<'a> {
     read: Vec<(usize, Varying)>,
     /// The tests come before the shader.
     early: bool,
+    /// The shader gives the depth, so nobody knows it before.
+    own_depth: bool,
     passed: u64,
 }
 
@@ -287,12 +289,13 @@ fn at(plane: &Plane, x: &Floats, y: &Floats) -> Floats {
 impl<'a> Painter<'a> {
     fn new(scene: &'a Scene<'a>, samples: &'a [(i64, i64)]) -> Self {
         let (mut read, mut memory, mut early, mut machine) = (Vec::new(), 0, true, Machine::default());
+        let own_depth = scene.shader.is_some_and(|s| s.code.outputs.has(output::DEPTH));
         if let Some(s) = scene.shader {
             let c = &s.code;
             read = scene.varyings.iter().copied().enumerate().filter(|(_, v)| c.inputs.has(v.at)).collect();
             memory = s.memory();
             let decides = c.discards
-                || c.outputs.has(output::DEPTH)
+                || own_depth
                 || c.outputs.has(output::COVERAGE)
                 || scene.d.raster.alpha_to_coverage
                 || s.acts;
@@ -308,6 +311,7 @@ impl<'a> Painter<'a> {
             machine,
             read,
             early,
+            own_depth,
             passed: 0,
         }
     }
@@ -344,7 +348,9 @@ impl<'a> Painter<'a> {
         }
         let tests = &scene.tests[usize::from(!shape.front)];
         // Pixels that fail before the shader do not need it. Those that the shader decides about get the real test later.
-        tests.run(x, y, &mut coverage, &z, self.early);
+        if self.early || !self.own_depth {
+            tests.run(x, y, &mut coverage, &z, self.early);
+        }
         if is_empty(&coverage) {
             return;
         }

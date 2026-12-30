@@ -16,6 +16,18 @@ pub trait Memory {
     fn word(&self) -> usize {
         8
     }
+    /// A copy of some bytes for an app that does not see the memory of this program. None when it does.
+    fn lend(&self, _bytes: &[u8]) -> Gl<Option<Box<dyn Lent>>> {
+        Ok(None)
+    }
+}
+
+/// Bytes that belong to this program and that the app can read and write, until this is dropped.
+pub trait Lent: Send + Sync {
+    /// The address, as the functions of [`Memory`] take it.
+    fn address(&self) -> u64;
+    /// The bytes as the app has left them.
+    fn read(&self) -> Option<Vec<u8>>;
 }
 
 /// Why a function ended early.

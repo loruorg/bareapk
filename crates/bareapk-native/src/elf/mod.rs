@@ -32,6 +32,15 @@ fn relative(machine: u16) -> u64 {
     }
 }
 
+/// The kind of a relocation that writes the address of a symbol.
+fn address_of(machine: u16) -> u64 {
+    match machine {
+        EM_X86_64 => 6,
+        EM_ARM => 21,
+        _ => 0x401,
+    }
+}
+
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
@@ -396,6 +405,32 @@ mod tests {
         let Some(Symbol::At(v)) = l.symbol("variable") else { panic!() };
         assert_eq!(read::<2>(v), Some([7, 7]));
         assert_eq!(l.symbol("function_40"), None);
+    }
+
+    #[test]
+    fn a_library_of_32_bits_has_the_same_parts() {
+        let mut b = Builder::new(EM_ARM);
+        b.needed = vec!["libdl.so".into()];
+        b.code = vec![0; 64];
+        b.functions = (0..8).map(|i| (format!("function_{i}"), i * 8)).collect();
+        b.data = vec![0; 16];
+        b.pointers = vec![(0, 8)];
+        b.imports = vec![("dlopen".into(), 12)];
+        b.objects = vec![("pointer".into(), 0, 4)];
+        let file = b.build();
+        let h = Header::parse(&file).unwrap();
+        assert_eq!((h.machine, h.class.wide, h.loads().count()), (EM_ARM, false, 2));
+        let l = Loaded::at(file.as_ptr() as u64).unwrap();
+        let Some(Symbol::At(first)) = l.symbol("function_0") else { panic!() };
+        assert_eq!(l.symbol("function_7"), Some(Symbol::At(first + 56)));
+        // It wants this one and does not have it.
+        assert_eq!(l.symbol("dlopen"), None);
+        let e = exports::read(&file).unwrap();
+        assert_eq!(
+            (e.functions.len(), e.wanted, e.needed),
+            (8, vec!["dlopen".into()], vec!["libdl.so".into()])
+        );
+        assert!(e.variables[0].target.is_some());
     }
 
     #[test]

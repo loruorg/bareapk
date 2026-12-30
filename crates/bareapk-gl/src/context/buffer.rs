@@ -1,12 +1,13 @@
 //! Buffer objects.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 
 use super::{Context, fail};
-use crate::api::{Args, Gl, Stop};
-use crate::device;
+use crate::api::{Args, Gl, Lent, Memory, Stop};
+use crate::device::{self, Buffer};
 use crate::gl;
 use crate::limits;
 
@@ -21,11 +22,33 @@ pub struct Info {
 }
 
 /// Bytes that the app reads and writes by itself.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Mapped {
     pub offset: u64,
     pub length: u64,
     pub access: u32,
+    /// The copy that the app works on, when it cannot see the buffer itself.
+    copy: Option<Arc<dyn Lent>>,
+}
+
+impl Mapped {
+    /// The address of the first byte for the app.
+    fn address(&self, data: &Buffer) -> u64 {
+        match &self.copy {
+            Some(copy) => copy.address(),
+            None => data.read().bytes().as_ptr() as u64 + self.offset,
+        }
+    }
+
+    /// Takes over what the app has changed in a part of the mapped bytes.
+    fn take(&self, data: &Buffer, part: Range<usize>) {
+        let mut contents = data.write();
+        let to = self.offset as usize + part.start..self.offset as usize + part.end;
+        let bytes = contents.change(to.clone());
+        if let Some(new) = self.copy.as_ref().and_then(|c| c.read()).filter(|new| new.len() >= part.end) {
+            bytes[to].copy_from_slice(&new[part]);
+        }
+    }
 }
 
 impl Default for BufferObject {
@@ -310,7 +333,14 @@ impl Context {
     }
 
     /// Gives the address of the bytes.
-    pub(crate) fn map_buffer(&mut self, target: u32, offset: i64, length: i64, access: u32) -> Gl<u64> {
+    pub(crate) fn map_buffer(
+        &mut self,
+        target: u32,
+        offset: i64,
+        length: i64,
+        access: u32,
+        memory: &dyn Memory,
+    ) -> Gl<u64> {
         let object = self.bound_buffer(target)?;
         let (Ok(offset), Ok(length)) = (u64::try_from(offset), u64::try_from(length)) else {
             return fail(gl::INVALID_VALUE);
@@ -334,8 +364,10 @@ impl Context {
             return fail(gl::INVALID_OPERATION);
         }
         self.bring_back(&object.data);
-        info.mapped = Some(Mapped { offset, length, access });
-        Ok(object.data.read().bytes().as_ptr() as u64 + offset)
+        let lend = |bytes: &[u8]| memory.lend(&bytes[offset as usize..(offset + length) as usize]);
+        let copy = lend(object.data.read().bytes())?.map(Arc::from);
+        let mapped = info.mapped.insert(Mapped { offset, length, access, copy });
+        Ok(mapped.address(&object.data))
     }
 
     pub(crate) fn flush_mapped(&mut self, target: u32, offset: i64, length: i64) -> Gl<()> {
@@ -343,7 +375,7 @@ impl Context {
         if offset < 0 || length < 0 {
             return fail(gl::INVALID_VALUE);
         }
-        let mapped = object.info.lock().mapped;
+        let mapped = object.info.lock().mapped.clone();
         let Some(m) = mapped.filter(|m| m.access & gl::MAP_FLUSH_EXPLICIT_BIT != 0) else {
             return fail(gl::INVALID_OPERATION);
         };
@@ -351,8 +383,7 @@ impl Context {
         if offset.checked_add(length).is_none_or(|end| end > m.length) {
             return fail(gl::INVALID_VALUE);
         }
-        let start = (m.offset + offset) as usize;
-        object.data.write().change(start..start + length as usize);
+        m.take(&object.data, offset as usize..(offset + length) as usize);
         Ok(())
     }
 
@@ -361,7 +392,7 @@ impl Context {
         let mapped = object.info.lock().mapped.take();
         let Some(m) = mapped else { return fail(gl::INVALID_OPERATION) };
         if m.access & gl::MAP_WRITE_BIT != 0 && m.access & gl::MAP_FLUSH_EXPLICIT_BIT == 0 {
-            object.data.write().change(m.offset as usize..(m.offset + m.length) as usize);
+            m.take(&object.data, 0..m.length as usize);
         }
         Ok(1)
     }
@@ -381,16 +412,16 @@ impl Context {
             gl::BUFFER_SIZE => object.data.read().len() as i64,
             gl::BUFFER_USAGE => info.usage.into(),
             gl::BUFFER_MAPPED => info.mapped.is_some().into(),
-            gl::BUFFER_ACCESS_FLAGS => info.mapped.map_or(0, |m| m.access.into()),
-            gl::BUFFER_MAP_LENGTH => info.mapped.map_or(0, |m| m.length as i64),
-            _ => info.mapped.map_or(0, |m| m.offset as i64),
+            gl::BUFFER_ACCESS_FLAGS => info.mapped.as_ref().map_or(0, |m| m.access.into()),
+            gl::BUFFER_MAP_LENGTH => info.mapped.as_ref().map_or(0, |m| m.length as i64),
+            _ => info.mapped.as_ref().map_or(0, |m| m.offset as i64),
         })
     }
 
     /// The address that `glMapBufferRange` gave, or 0.
     pub(crate) fn buffer_pointer(&mut self, target: u32) -> Gl<u64> {
         let object = self.bound_buffer(target)?;
-        let mapped = object.info.lock().mapped;
-        Ok(mapped.map_or(0, |m| object.data.read().bytes().as_ptr() as u64 + m.offset))
+        let info = object.info.lock();
+        Ok(info.mapped.as_ref().map_or(0, |m| m.address(&object.data)))
     }
 }

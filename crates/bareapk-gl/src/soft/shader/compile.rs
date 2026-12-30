@@ -15,7 +15,7 @@ use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
-use super::code::{Call, Code, LOOK_ARGUMENTS, Lanes, One, Reg, Step, TRUE, Two};
+use super::code::{Call, Code, LOOK_ARGUMENTS, Lanes, OFFSET, One, Reg, SLOPE_X, Step, TRUE, Two};
 use super::frame::{AtomicCall, Frame, Part};
 use super::memory::Executable;
 
@@ -503,8 +503,15 @@ impl Compiler<'_> {
     fn look(&mut self, n: u32) {
         let call = &self.code.calls[n as usize];
         for (i, r) in call.arguments.iter().enumerate() {
-            if let Some(r) = r {
-                self.put(i as i32, *r);
+            match r {
+                Some(r) => _ = self.put(i as i32, *r),
+                // These are read only when the shader gives them.
+                None if (SLOPE_X..OFFSET).contains(&i) => {}
+                // The room has what an earlier call left there.
+                None => {
+                    let (slot, none) = (self.slot(), self.constant([0; 4]));
+                    self.b.ins().stack_store(I64, none, slot, i as i32 * SIZE);
+                }
             }
         }
         let (answer, mask) = (LOOK_ARGUMENTS as i32, LOOK_ARGUMENTS as i32 + 4);
