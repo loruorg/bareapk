@@ -9,7 +9,7 @@
 //!
 //! `--samples FILE` writes the stacks of all threads again and again in the first half of a second.
 //! `--link` makes the image of the app for the next run with `--keep`.
-//! `--jit-log` prints what is compiled during the run.
+//! `--jit-log` prints what is compiled and how long that takes.
 //! `--list-code` writes the names of Java methods with machine code to `/tmp/perf-PID.map`, so that `perf` on Linux shows them.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
@@ -130,16 +130,8 @@ fn main() -> ExitCode {
     }
     if jit_log {
         let start = Instant::now();
-        settings.compiler.report = Some(Arc::new(move |r| {
-            let at = r.loop_at.map_or(String::new(), |pc| format!(" loop at {pc}"));
-            let result = r.result.map_or_else(|e| e.to_string(), |size| format!("{size} bytes"));
-            println!(
-                "{:>6} compiled {}{at}: {result} in {:?}",
-                start.elapsed().as_millis(),
-                r.method,
-                r.time
-            );
-        }));
+        settings.compiler.report =
+            Some(Arc::new(move |r| println!("{:>6} compiled {r}", start.elapsed().as_millis())));
     }
     let engine = match App::with_settings(options, host, settings) {
         Ok(engine) => engine,

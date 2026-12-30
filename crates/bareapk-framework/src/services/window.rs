@@ -377,9 +377,10 @@ impl Windows {
         Ok(config)
     }
 
-    /// An activity is about to be made again.
-    pub fn hold(&self, env: &Env, token: Ref) {
+    /// An activity is about to be made again. The answer says if it has a window now.
+    pub fn hold(&self, env: &Env, token: Ref) -> bool {
         self.held.lock().push(Arc::new(env.global(token)));
+        self.list.lock().iter().any(|w| w.token.get(env) == token)
     }
 
     /// An activity was made again. Its windows hear what they missed.

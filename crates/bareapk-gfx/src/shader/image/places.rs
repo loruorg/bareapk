@@ -58,7 +58,9 @@ impl PreparedImage {
         let bytes = self.pixels.bytes();
         if is_mask {
             let four = cells.four(|at| bytes.get(at).map_or(0, |alpha| u32::from(*alpha)));
-            mix_mask(&four, &cells.x, &cells.y, &self.tint, out);
+            // Without a filter it does not count where in its pixel a place is.
+            let (x, y) = if size.reach == 0 { (zero, zero) } else { (cells.x, cells.y) };
+            mix_mask(&four, &x, &y, &self.tint, out);
             return true;
         }
         let (pixels, _) = bytes.as_chunks::<4>();

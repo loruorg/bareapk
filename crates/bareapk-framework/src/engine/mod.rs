@@ -269,6 +269,7 @@ impl Runtime {
             abi: app.abi.clone(),
             api_level: self.session.device.api,
             adb: None,
+            open_ports: crate::services::network::shown_ports(self.vm.os().open_ports()),
             start_image: self.vm.has_start_image(),
             app_image: self.vm.has_app_image(),
         }

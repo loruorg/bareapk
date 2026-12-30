@@ -85,10 +85,14 @@ impl<'a> Names<'a> {
     }
 
     pub fn string(&self, source: &Source, index: u32) -> Text {
-        if self.is_kept {
-            let place = || source.string_place(index).map_or(Text::Unknown, Text::At);
-            return source.kept_string(index).map_or_else(place, Text::Known);
+        let known = if self.is_kept { source.kept_string(index) } else { source.string(index) };
+        known.map_or_else(|| source.string_place(index).map_or(Text::Unknown, Text::At), Text::Known)
+    }
+
+    /// Looks up what a method names and nobody has asked for yet. The maker of a file has done that before.
+    pub fn look_ahead(&self, method: &'static Method) {
+        if !self.is_kept {
+            self.vm.look_ahead(method);
         }
-        source.string(index).map_or(Text::Unknown, Text::Known)
     }
 }

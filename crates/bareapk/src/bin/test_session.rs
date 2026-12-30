@@ -165,6 +165,7 @@ impl Engine for TestApp {
                     abi: None,
                     api_level: 34,
                     adb: None,
+                    open_ports: vec![],
                     start_image: false,
                     app_image: false,
                 })
