@@ -17,6 +17,7 @@
 //! Blocking calls sleep in the calling host thread. [`Task::interrupt`] and [`Os::interrupt_fd`] end them with `EINTR`.
 
 pub mod abi;
+mod actor;
 mod clock;
 mod config;
 mod errno;
@@ -45,6 +46,7 @@ use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
+pub use actor::{Actor, act_as};
 pub use clock::{NANOS, Time};
 pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig};
 pub use errno::{Errno, Result};
