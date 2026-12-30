@@ -60,7 +60,6 @@ pub(crate) struct PaintPeer(pub Mutex<State>);
 
 impl PaintPeer {
     /// How shapes are drawn.
-    #[allow(dead_code)] // The natives of the canvas call it.
     pub fn paint(&self) -> Paint {
         self.0.lock().draw.clone()
     }
@@ -163,6 +162,20 @@ impl State {
 
     pub fn font_style(&self) -> (f32, f32, f32, bool, bool) {
         (self.size, self.scale_x, self.skew_x, self.fake_bold, self.linear || !self.hinting)
+    }
+
+    /// The part of the width of a text that lies left of its point: `Paint.Align`.
+    pub fn align(&self) -> f32 {
+        match self.align {
+            1 => 0.5,
+            2 => 1.0,
+            _ => 0.0,
+        }
+    }
+
+    /// Whether letters have a line below them, and one through them.
+    pub fn lines(&self) -> (bool, bool) {
+        (self.kept & flag::UNDERLINE != 0, self.kept & flag::STRIKE_THRU != 0)
     }
 
     fn is_same_for_measuring(&self, o: &Self) -> bool {

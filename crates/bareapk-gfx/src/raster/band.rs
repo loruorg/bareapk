@@ -156,10 +156,11 @@ impl Worker {
                     });
                 }
                 Item::Aside(bounds) => {
-                    let r = bounds.intersect(&area).union(&IRect::EMPTY);
+                    let r = bounds.intersect(&area);
+                    let r = if r.is_empty() { IRect::EMPTY } else { r };
                     aside.push((r, take(layers.last_mut().unwrap_or(base), r)));
                 }
-                Item::Back(_) => {
+                Item::Back => {
                     if let Some((r, pixels)) = aside.pop() {
                         put_below(layers.last_mut().unwrap_or(base), r, &pixels);
                     }
@@ -325,7 +326,7 @@ fn first_visible(scene: &Scene, area: IRect) -> usize {
     for (i, item) in scene.items.iter().enumerate() {
         match item {
             Item::Push { .. } | Item::Aside(_) => depth += 1,
-            Item::Pop { .. } | Item::Back(_) => depth -= 1,
+            Item::Pop { .. } | Item::Back => depth -= 1,
             Item::Draw { bounds, clip: 0, geom, brush } if depth == 0 => {
                 let covers = match geom {
                     Geom::All => bounds.contains(&area),

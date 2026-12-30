@@ -3,6 +3,7 @@
 mod animation;
 pub(crate) mod content;
 mod crypto;
+pub(crate) mod graphics;
 mod network;
 pub(crate) mod os;
 pub(crate) mod text;
@@ -19,5 +20,6 @@ pub(crate) fn register(reg: &mut Registry) {
     text::register(reg);
     content::register(reg);
     crypto::register(reg);
+    graphics::register(reg);
     view::register(reg);
 }

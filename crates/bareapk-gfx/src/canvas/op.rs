@@ -42,6 +42,8 @@ pub enum Op {
     /// The flag takes the shape away instead of keeping it.
     ClipRect(Rect, bool),
     ClipPath(Arc<Path>, bool),
+    /// See [`Painter::reset_clip`].
+    ResetClip,
     /// Fills the clip.
     Fill(Arc<Paint>),
     Color(Color, BlendMode),
@@ -122,6 +124,7 @@ impl Op {
             Op::SetMatrix(_) => "setMatrix",
             Op::ClipRect(..) => "clipRect",
             Op::ClipPath(..) => "clipPath",
+            Op::ResetClip => "resetClip",
             Op::Fill(_) => "drawPaint",
             Op::Color(..) => "drawColor",
             Op::Rect(..) => "drawRect",
@@ -156,6 +159,7 @@ impl Op {
                 | Op::SetMatrix(_)
                 | Op::ClipRect(..)
                 | Op::ClipPath(..)
+                | Op::ResetClip
                 | Op::ZOrder(_)
         )
     }
@@ -197,6 +201,7 @@ impl Op {
             Op::ClipPath(p, difference) => {
                 c.clip_path(p, *difference);
             }
+            Op::ResetClip => c.reset_clip(),
             Op::Fill(p) => c.draw_paint(p),
             Op::Color(color, mode) => c.draw_color(*color, *mode),
             Op::Rect(r, p) => c.draw_rect(r, p),
@@ -350,6 +355,7 @@ impl Recorder {
                 let (m, clip) = &mut self.stack[top];
                 *clip = clip.intersect(&m.map_rect(&p.bounds()));
             }
+            Op::ResetClip => self.stack[top].1 = Recorder::new(self.size.0, self.size.1).stack[0].1,
             Op::Node(_) => self.list.nodes.push((self.list.ops.len(), self.stack[top].0)),
             Op::Live(_) => self.list.live = true,
             Op::Picture(p) => self.list.live |= p.live,

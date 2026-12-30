@@ -75,26 +75,27 @@ fn boundary(_: &Env, r: R, to: Peer<PathPeer>) -> bool {
 }
 
 fn text(_: &Env, r: R) -> String {
-    let rects = r.0.lock().rects().map(|r| format!("({},{},{},{})", r.left, r.top, r.right, r.bottom));
+    let region = r.0.lock();
+    let rects = region.rects().map(|r| format!("({},{},{},{})", r.left, r.top, r.right, r.bottom));
     format!("SkRegion({})", rects.collect::<String>())
 }
 
-/// Reads a vector of numbers, four for each rectangle.
-fn read_parcel(env: &Env, from: Ref) -> Result<Option<R>, Thrown> {
+/// Reads a vector of numbers, four for each rectangle. 0 when there is no region.
+fn read_parcel(env: &Env, from: Ref) -> Result<i64, Thrown> {
     if from.is_null() {
-        return Ok(None);
+        return Ok(0);
     }
     let parcel = parcel::of_object(env, from)?;
     let count = parcel.read_i32();
     if count < 0 || count % 4 != 0 {
-        return Ok(None);
+        return Ok(0);
     }
     let mut region = Region::default();
     for _ in 0..count / 4 {
         let [left, top, right, bottom] = std::array::from_fn(|_| parcel.read_i32());
         region = region.op_rect(IRect::new(left, top, right, bottom), RegionOp::Union);
     }
-    Ok(Some(new(env, region)))
+    Ok(new(env, region).raw())
 }
 
 fn write_parcel(env: &Env, r: R, to: Ref) -> Result<bool, Thrown> {
