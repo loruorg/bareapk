@@ -15,6 +15,7 @@ const STARTED_FOR_OTHERS: &[&str] = &["java/lang/VMClassLoader"];
 
 pub(crate) mod app;
 pub mod app_make;
+mod aside;
 pub mod format;
 pub(crate) mod journal;
 mod key;

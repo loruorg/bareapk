@@ -57,6 +57,7 @@ impl Env {
                         Ok(env.call_registered(m, args))
                     });
                 }
+                Ahead::No if self.vm().registry().entry_of(m).is_some() && maker.allows(m) => {}
                 Ahead::No => return Err(self.refuse(maker, &format!("calls {}", m.full_name()))),
                 Ahead::Runs => {}
                 Ahead::RunsAgain => m.set_code_ahead(self.vm(), |env, m, args| env.call_noted(m, args)),

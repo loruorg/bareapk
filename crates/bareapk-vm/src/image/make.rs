@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::*;
 use std::sync::{Arc, Mutex};
 
+use super::aside::{Aside, forget_starts};
 use super::format::{self, Key, Kind, Refused};
 use super::journal::{Journal, is_direct_buffer};
 use super::key;
@@ -37,6 +38,7 @@ pub(crate) struct Maker {
     /// The classes whose static initializers run now, the oldest first.
     running: Mutex<Vec<&'static Class>>,
     pub journal: Journal,
+    pub(super) aside: Aside,
     proxies: Mutex<Vec<Proxy>>,
     /// Natives without a mark with the classes that call them, if this only looks for such calls.
     survey: Option<Mutex<BTreeMap<String, BTreeSet<String>>>>,
@@ -51,11 +53,15 @@ impl Maker {
     }
 
     /// Notes that a static initializer starts. The error says why it must not.
-    pub fn enter(&self, class: &'static Class) -> Result<(), String> {
-        if self.refused.lock().unwrap_or_else(|e| e.into_inner()).contains_key(class.desc()) {
+    pub fn enter(&self, class: &'static Class, is_aside: bool) -> Result<(), String> {
+        let on_the_way = self.aside.note_start(class);
+        if !on_the_way && self.refused.lock().unwrap_or_else(|e| e.into_inner()).contains_key(class.desc()) {
             let why = format!("needs {}", class.name());
             self.refuse_running(&why);
             return Err(why);
+        }
+        if is_aside {
+            self.aside.begin(class);
         }
         self.running.lock().unwrap_or_else(|e| e.into_inner()).push(class);
         Ok(())
@@ -103,11 +109,16 @@ impl Maker {
     }
 
     /// Notes that the youngest static initializer has ended. `failed` has its exception.
-    pub fn leave(&self, failed: Option<String>) {
-        if let Some(why) = failed {
+    pub fn leave(&self, class: &'static Class, failed: Option<String>) {
+        if let Some(why) = failed.filter(|_| !self.aside.is_on_the_way(class)) {
             self.refuse_running(&why);
         }
         self.running.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    }
+
+    /// Notes a native without a mark that code calls now. False if nobody may call it.
+    pub fn allows(&self, native: &'static Method) -> bool {
+        self.aside.note_native(native)
     }
 }
 
@@ -123,8 +134,8 @@ impl Env {
     /// differs between sessions. In a session it does nothing.
     pub(crate) fn needs_session(&self, what: &str) -> Result<(), Thrown> {
         match &self.vm().maker {
-            Some(maker) => Err(self.refuse(maker, &format!("needs {what}"))),
-            None => Ok(()),
+            Some(maker) if !maker.aside.is_on() => Err(self.refuse(maker, &format!("needs {what}"))),
+            _ => Ok(()),
         }
     }
 
@@ -211,27 +222,34 @@ pub fn make(
     }
     let mut maker = Maker::default();
     loop {
+        let first = maker.aside.first.clone();
         let before = maker.refused.get_mut().unwrap_or_else(|e| e.into_inner()).len();
         let memory = Memory::new(options)?;
         let tables = memory.tables;
         let env = Vm::begin(options.clone(), Arc::new(natives()), memory, Some(maker))?;
         let result = run(&env, list);
-        let refused = &env.vm().maker.as_ref().expect("it was given above").refused;
-        let refused = refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let this = env.vm().maker.as_ref().expect("it was given above");
+        let mut refused = this.refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Err(thrown) = result {
             // Without these classes there is no image.
             let text = env.describe(env.catch(thrown));
             let why: Vec<String> = refused.iter().map(|(c, why)| format!("{}: {why}", dotted(c))).collect();
             return Err(MakeError::Native(format!("{text}\n{}", why.join("\n"))));
         }
-        if refused.len() == before {
+        let next = this.aside.first_of_next();
+        if refused.len() == before && next == first {
+            let left = this.aside.leftovers(&env).into_iter();
+            refused.extend(left.map(|(class, why)| (class.desc().to_vec(), why)));
+        }
+        if refused.len() == before && next == first {
             // What the initializers left on the stack would keep objects alive.
             sys::clear_dead_stack();
             let made = write(&env, tables, folder, &key, code, &refused)?;
             remove_old(folder, "image");
             return Ok(Some(made));
         }
-        maker = Maker { refused: Mutex::new(refused), ..Maker::default() };
+        let aside = Aside { first: next, ..Aside::default() };
+        maker = Maker { refused: Mutex::new(refused), aside, ..Maker::default() };
     }
 }
 
@@ -281,6 +299,14 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
     env.store_at(thread, CLASS_WORD, known.thread.id as i32, Relaxed);
     env.peer.set(thread);
     let guarded = guard_properties(env)?;
+    for name in vm.maker.iter().flat_map(|m| &m.aside.first) {
+        // Most of them need a session. The maker notes why.
+        if let Some(class) = env.load(vm.boot_loader(), name)?
+            && let Err(t) = env.initialize(class)
+        {
+            env.catch(t);
+        }
+    }
     for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let (name, start) = line.strip_prefix('-').map_or((line, true), |name| (name, false));
         // A platform can lack classes that another one has.
@@ -297,9 +323,9 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
             env.catch(t);
         }
     }
-    for name in STARTED_FOR_OTHERS {
-        forget_start(env, env.find_class_static(name)?);
-    }
+    let others: Result<Vec<_>, _> =
+        STARTED_FOR_OTHERS.iter().map(|name| env.find_class_static(name)).collect();
+    forget_starts(vm, &others?);
     for m in guarded {
         m.native.store(0, Relaxed);
         m.kind.store(crate::class::Kind::Slow as u8, Release);
@@ -357,18 +383,6 @@ fn run_finalizers(env: &Env) -> Result<(), Thrown> {
         }
     }
     Ok(())
-}
-
-/// Lets a class be as if it had never started.
-fn forget_start(env: &Env, class: &'static Class) {
-    let (vm, object) = (env.vm(), class.object().offset());
-    for at in (vm.static_base()..class.mirror_size).step_by(4) {
-        vm.set_word(object + at, 0);
-    }
-    class.quick_size.store(0, Relaxed);
-    class.status.store(Status::Linked as u8, Release);
-    let files = (1..).map_while(|n| vm.dex_file(n));
-    files.for_each(|f| f.tables().forget_statics(class));
 }
 
 /// True for a system property that differs between sessions.

@@ -30,13 +30,17 @@ impl Env {
         if class.status() == Status::Initializing {
             return Ok(());
         }
-        maker.enter(class).map_err(|why| self.throw("java/lang/InternalError", &why))?;
+        let is_aside = class.loader().is_boot() && self.vm().registry().is_aside(class.desc());
+        maker.enter(class, is_aside).map_err(|why| self.throw("java/lang/InternalError", &why))?;
         let Err(thrown) = self.initialize_now(class) else {
-            maker.leave(None);
+            maker.leave(class, None);
+            maker.end_aside(self.vm(), class);
             return Ok(());
         };
         let exception = self.catch(thrown);
-        maker.leave(Some(self.describe(exception).lines().next().unwrap_or_default().to_owned()));
+        let why = self.describe(exception).lines().next().unwrap_or_default().to_owned();
+        maker.leave(class, Some(why));
+        maker.end_aside(self.vm(), class);
         Err(self.throw_object(exception))
     }
 
