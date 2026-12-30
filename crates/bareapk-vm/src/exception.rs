@@ -196,26 +196,6 @@ impl Env {
         self.describe(e)
     }
 
-    /// The methods that are active on this thread, the youngest first, with positions in their code.
-    pub(crate) fn frames(&self) -> impl Iterator<Item = (&'static Method, u32)> + '_ {
-        let mut frame = self.frame.get();
-        let mut inlined = None;
-        std::iter::from_fn(move || {
-            // SAFETY: the frames of this thread are valid until their methods return.
-            let f: &Frame = unsafe { frame.as_ref()? };
-            let Some((unit, site)) = f.compiled(self.base) else {
-                frame = f.prev;
-                return Some(f.place(self.base));
-            };
-            let (place, caller) = unit.place(self.base, inlined.unwrap_or(site));
-            inlined = caller;
-            if caller.is_none() {
-                frame = f.prev;
-            }
-            Some(place)
-        })
-    }
-
     /// The method that called the current native method, not counting reflection and hidden methods.
     pub(crate) fn caller(&self, skip: usize) -> Option<&'static Method> {
         self.frames().map(|f| f.0).filter(|m| m.access & mflag::HIDDEN == 0).nth(skip)

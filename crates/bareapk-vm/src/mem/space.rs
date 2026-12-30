@@ -16,6 +16,10 @@ pub const CODE_START: u32 = 0xe000_0000;
 /// Machine code that this process makes starts here.
 pub const CODE_RUN: u32 = 0xe800_0000;
 pub const CODE_END: u32 = 0xf000_0000;
+/// Words that machine code writes: first those of code that was made ahead of time, then those of code of this process.
+pub const CELLS_START: u32 = 0xf000_0000;
+pub const CELLS_RUN: u32 = 0xf080_0000;
+pub const CELLS_END: u32 = 0xf100_0000;
 /// All of what 32 bits can name is reserved, so a damaged reference faults and never reaches other memory.
 const RESERVED: usize = 1 << 32;
 /// Room behind the range for the last field of the last object.

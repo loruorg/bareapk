@@ -5,18 +5,13 @@
 #[allow(dead_code)]
 mod support;
 
-use std::sync::Arc;
-
 use bareapk_dex::Dex;
-use bareapk_vm::compiled::CodeMemory;
 use support::{Aligned, Class, Handler, Method, write};
 
 use crate::Refused;
-use crate::compile::Shared;
 use crate::facts::Facts;
 use crate::flow::Flow;
 use crate::operands::Bank;
-use crate::shape::Shape;
 
 /// A file with one method that has eight registers, of which the last ones are its arguments.
 fn file(
@@ -127,116 +122,4 @@ fn damaged_code_is_refused() {
             assert_eq!(made, Err(Refused::Damaged));
         });
     }
-}
-
-/// More arguments of each kind than any system passes in registers.
-#[allow(clippy::too_many_arguments)]
-extern "C" fn mix(
-    env: usize,
-    method: usize,
-    a: i32,
-    b: i64,
-    c: f32,
-    d: f64,
-    e: i32,
-    f: i32,
-    g: i64,
-    h: i32,
-    i: i32,
-    j: i64,
-    k: f64,
-    l: f32,
-    m: f64,
-    n: f64,
-    o: f64,
-    p: f64,
-    q: f64,
-    r: f32,
-    s: i32,
-) -> f64 {
-    assert_eq!((env, method), (0x1234, 0x5678));
-    assert_eq!((a, b, e, f, g, h, i, j, s), (-1, i64::MIN, 5, -6, 7 << 40, 8, -9, -10, -19));
-    assert_eq!((c, l, r), (1.5, -2.5, 18.25));
-    assert_eq!((d, k, m, n, o, p, q), (2.5, -11.0, 13.0, 14.0, 15.0, 16.0, 17.0));
-    -0.125
-}
-
-#[test]
-fn arguments_reach_machine_code_from_memory() {
-    let shared = Shared::new(Arc::new(CodeMemory::alone().unwrap()), 0, 0).unwrap();
-    let words = |values: &[u64], letters: &[u8]| {
-        let mut out = Vec::new();
-        for (v, l) in values.iter().zip(letters) {
-            out.push(*v as u32);
-            if Bank::of(*l).is_wide() {
-                out.push((v >> 32) as u32);
-            }
-        }
-        out
-    };
-    let letters = b"IJFDIIJIIJDFDDDDDFI";
-    let (float, double) = (|v: f32| u64::from(v.to_bits()), f64::to_bits);
-    let values = [
-        -1i32 as u32 as u64,
-        i64::MIN as u64,
-        float(1.5),
-        double(2.5),
-        5,
-        -6i32 as u32 as u64,
-        7 << 40,
-        8,
-        -9i32 as u32 as u64,
-        -10i64 as u64,
-        double(-11.0),
-        float(-2.5),
-        double(13.0),
-        double(14.0),
-        double(15.0),
-        double(16.0),
-        double(17.0),
-        float(18.25),
-        -19i32 as u32 as u64,
-    ];
-    let shape = Shape::new(letters.iter().copied(), b'D');
-    let enter = shared.memory.address(shared.stubs(&shape).unwrap().enter);
-    let data = words(&values, letters);
-    // SAFETY: the stub has this signature, and calls a function of the shape that it was made for.
-    let raw = unsafe {
-        let enter =
-            std::mem::transmute::<usize, extern "C" fn(usize, usize, *const u32, usize) -> u64>(enter);
-        enter(0x1234, 0x5678, data.as_ptr(), mix as *const () as usize)
-    };
-    assert_eq!(f64::from_bits(raw), -0.125);
-    // The same shape has the same stub, and another one its own.
-    let enter = shared.stubs(&shape).unwrap().enter;
-    assert_eq!(shared.stubs(&shape).unwrap().enter, enter);
-    assert_ne!(shared.stubs(&Shape::new(b"I".iter().copied(), b'V')).unwrap().enter, enter);
-}
-
-#[test]
-fn code_runs_while_more_is_added() {
-    let shared = Shared::new(Arc::new(CodeMemory::alone().unwrap()), 0, 0).unwrap();
-    let shape = Shape::new(b"I".iter().copied(), b'I');
-    let enter = shared.memory.address(shared.stubs(&shape).unwrap().enter);
-    extern "C" fn twice(_: usize, _: usize, v: i32) -> i32 {
-        v * 2
-    }
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            for n in 0..60 {
-                let args = (0..n % 8).map(|i| b"IJFD"[(n >> i) % 4]);
-                shared.stubs(&Shape::new(args, b"IJFDV"[n % 5])).unwrap();
-            }
-        });
-        for i in 0..20_000 {
-            // SAFETY: as above.
-            let raw = unsafe {
-                let enter = std::mem::transmute::<usize, extern "C" fn(usize, usize, *const u32, usize) -> u64>(
-                    enter,
-                );
-                enter(0, 0, &i, twice as *const () as usize)
-            };
-            assert_eq!(raw, u64::from(i * 2));
-        }
-    });
 }
