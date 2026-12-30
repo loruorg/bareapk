@@ -43,21 +43,21 @@ pub unsafe fn close(at: usize, len: usize) {
     unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) };
 }
 
-/// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes behind them.
+/// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes on both sides.
 pub fn reserve(size: usize, guard: usize) -> Result<usize> {
     for _ in 0..16 {
         // SAFETY: a reservation changes nothing that exists, and it is given back at once.
         let found = unsafe {
-            let p = VirtualAlloc(null(), 2 * size + guard, MEM_RESERVE, PAGE_NOACCESS);
+            let p = VirtualAlloc(null(), 2 * size + 2 * guard, MEM_RESERVE, PAGE_NOACCESS);
             if p.is_null() {
                 return Err(Errno::ENOMEM);
             }
             VirtualFree(p, 0, MEM_RELEASE);
             p as usize
         };
-        let base = found.next_multiple_of(size);
+        let base = (found + guard).next_multiple_of(size);
         // SAFETY: a reservation fails when somebody has taken a part of the range in the meantime.
-        let p = unsafe { VirtualAlloc(base as *const _, size + guard, MEM_RESERVE, PAGE_NOACCESS) };
+        let p = unsafe { VirtualAlloc((base - guard) as *const _, size + 2 * guard, MEM_RESERVE, PAGE_NOACCESS) };
         if !p.is_null() {
             return Ok(base);
         }

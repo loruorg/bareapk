@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use crate::errno::{Errno, Result};
 
 const SIZE: usize = 1 << 32;
-/// Closed memory behind the window. A small distance from its last address does not leave both.
+/// Closed memory before and behind the window. A small distance from an address in it stays in the three.
 const GUARD: usize = 1 << 16;
 /// The part for guests, as distances from the start.
 const FIRST: usize = 0x4000_0000;

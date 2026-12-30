@@ -10,6 +10,7 @@ use bareapk_os::{Os, Result};
 use parking_lot::Mutex;
 
 use crate::process::Process;
+use crate::user;
 
 /// Memory that is asked for at once.
 const CHUNK: usize = 1 << 16;
@@ -65,6 +66,19 @@ enum Kind {
 }
 
 impl Loan {
+    /// How many bytes it has.
+    pub fn size(&self) -> usize {
+        match &self.0 {
+            Kind::Own(b) => b.len(),
+            Kind::Window { len, .. } => *len,
+        }
+    }
+
+    /// The bytes as they are now. Guest code can change them.
+    pub fn read(&self) -> Result<Vec<u8>> {
+        user::read_bytes(self.address(), self.size())
+    }
+
     /// The address, as one of this program. The guest gets it like every address, see [`Thread::give`](crate::Thread::give).
     pub fn address(&self) -> u64 {
         match &self.0 {
@@ -95,7 +109,7 @@ impl Process {
     }
 
     /// The same for a text, with a zero at its end.
-    pub(crate) fn lend_text(self: &Arc<Process>, text: &str) -> Result<Loan> {
+    pub fn lend_text(self: &Arc<Process>, text: &str) -> Result<Loan> {
         self.lend([text.as_bytes(), &[0]].concat())
     }
 }

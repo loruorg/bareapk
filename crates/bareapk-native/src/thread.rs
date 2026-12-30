@@ -8,7 +8,7 @@ use bareapk_os::{Errno, Os, Task};
 use parking_lot::Mutex;
 
 use crate::a64::interp::memory::MISALIGNED_ATOMIC;
-use crate::abi::{Abi, Writer};
+use crate::abi::{Abi, Argument, Writer};
 use crate::cpu::{Cpu, Stop};
 use crate::elf::Symbol;
 use crate::engine::Engine;
@@ -211,9 +211,9 @@ impl Thread {
     }
 
     /// Calls a guest function with integer arguments, and returns its result. Everything else in the registers is as before
-    /// when it comes back. Arguments of 64 bits need [`call_with`](Self::call_with) when the guest has 32.
-    pub fn call(&mut self, function: u64, arguments: &[u64]) -> Result<u64, Exit> {
-        self.call_with(function, |w| arguments.iter().for_each(|a| w.integer(*a))).map(|cpu| cpu.x[0])
+    /// when it comes back.
+    pub fn call<A: Copy + Into<Argument>>(&mut self, function: u64, arguments: &[A]) -> Result<u64, Exit> {
+        self.call_with(function, |w| arguments.iter().for_each(|a| w.put((*a).into()))).map(|cpu| cpu.x[0])
     }
 
     /// Calls a guest function whose arguments `setup` gives. Returns the registers at the return of the function.

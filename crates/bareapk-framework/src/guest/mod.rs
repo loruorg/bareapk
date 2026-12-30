@@ -2,6 +2,10 @@
 //!
 //! Guest code names objects such as a looper or a window with an address. Those are keys of tables here, so a wrong one is
 //! no danger: the function does nothing, or gives the answer for an error.
+//!
+//! A guest can have 32 bits. So it gets addresses from [`Thread::lend`], writes of addresses go through
+//! [`Thread::write_address`], and a function with an argument of 64 bits reads all of them in their order from
+//! [`Thread::arguments`].
 
 mod activity;
 mod assets;
@@ -9,6 +13,7 @@ mod buffer;
 mod configuration;
 mod graphics;
 mod input;
+mod lent;
 mod looper;
 mod misc;
 mod vulkan;
@@ -17,7 +22,7 @@ mod window;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
 
-use bareapk_native::{Exit, HostLibrary, Objects, Thread, user};
+use bareapk_native::{Exit, HostLibrary, Loan, Objects, Thread, user};
 use bareapk_vm::{Env, Registry, Vm};
 use parking_lot::Mutex;
 
@@ -48,6 +53,10 @@ pub(crate) struct Guest {
     surfaces: window::Windows,
     buffers: Objects<buffer::Buffer>,
     input: input::Tables,
+    numbers: lent::Numbers,
+    pixels: lent::Pixels,
+    /// Something to point at for managers without any state.
+    manager: OnceLock<Loan>,
     /// By the address of what the app knows.
     activities: Mutex<HashMap<u64, Arc<activity::Activity>>>,
 }
@@ -102,6 +111,9 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
         surfaces: window::Windows::default(),
         buffers: Objects::default(),
         input: input::Tables::default(),
+        numbers: lent::Numbers::default(),
+        pixels: lent::Pixels::default(),
+        manager: OnceLock::new(),
         activities: Mutex::default(),
     });
     let _ = vm.extension::<Slot>().0.set(guest.clone());

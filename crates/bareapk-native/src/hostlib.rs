@@ -14,6 +14,7 @@ use parking_lot::RwLock;
 use crate::abi::{Abi, Reader};
 use crate::elf::Builder;
 use crate::elf::exports::{self, Exports};
+use crate::loan::Loan;
 use crate::process::{HostFunction, NativeError, Process};
 use crate::thread::{Exit, Thread};
 
@@ -264,6 +265,16 @@ impl Process {
 
 /// Arguments and results of functions of the host.
 impl Thread {
+    /// All arguments in their order, for functions whose numbers with and without a point follow each other.
+    pub fn arguments(&self) -> Reader {
+        Reader::direct(self.abi(), &self.cpu, 0)
+    }
+
+    /// Makes a copy of some bytes that guest code can read.
+    pub fn lend(&self, bytes: Vec<u8>) -> bareapk_os::Result<Loan> {
+        self.process().lend(bytes)
+    }
+
     /// An argument that is an integer or an address. `i` counts these only.
     pub fn argument(&self, i: usize) -> u64 {
         match self.abi().arguments().get(i) {

@@ -19,7 +19,7 @@ use bareapk_os::Os;
 use bareapk_vm::{Attached, Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
-use crate::abi::Abi;
+use crate::abi::{Abi, Argument};
 use crate::cpu::Cpu;
 use crate::hostlib::HostLibrary;
 use crate::loan::Loan;
@@ -315,18 +315,18 @@ impl Jni {
 
     /// Calls a guest function on the calling thread, for example a callback that a library has left. `arguments` can have
     /// references from `java`.
-    pub fn call(
+    pub fn call<A: Into<Argument>>(
         &self,
         env: &Env,
         function: u64,
-        arguments: impl FnOnce(Java<'_>) -> Vec<u64>,
+        arguments: impl FnOnce(Java<'_>) -> Vec<A>,
     ) -> Result<u64, Thrown> {
         let Some(process) = self.process() else {
             return Err(env.throw("java/lang/IllegalStateException", "no machine code runs"));
         };
         let before = env.locals().len();
         let arguments = arguments(Java { env, rt: &self.rt });
-        let setup = |w: &mut Writer<'_>| arguments.iter().for_each(|a| w.integer(*a));
+        let setup = |w: &mut Writer<'_>| arguments.into_iter().for_each(|a| w.put(a.into()));
         let result = run(process, env, function, setup, None);
         env.locals().truncate(before);
         result.map(|r| r.first)
