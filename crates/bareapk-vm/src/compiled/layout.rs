@@ -32,7 +32,7 @@ pub const FRAME_SIZE: u32 = size_of::<Frame>() as u32;
 pub const FRAME_PREV: i32 = offset_of!(Frame, prev) as i32;
 /// 64 bits: the number of the site.
 pub const FRAME_SITE: i32 = offset_of!(Frame, pc) as i32;
-/// The address of the [`CompiledCode`](super::CompiledCode) plus [`FRAME_IS_CODE`]. For a native method, the address of
+/// The number of the [`Unit`](super::Unit) plus [`FRAME_IS_CODE`]. For a native method, the address of
 /// the method.
 pub const FRAME_CODE: i32 = offset_of!(Frame, method) as i32;
 pub const FRAME_IS_CODE: i64 = COMPILED as i64;
@@ -42,7 +42,7 @@ const _: () = assert!(offset_of!(Frame, lock) == offset_of!(Frame, flags) + 4);
 /// The registers of an activation of the interpreter or the arguments of a native method, 32 bits each.
 pub const FRAME_REGISTERS: i32 = size_of::<Frame>() as i32;
 
-/// In a method: the address of its machine code, or zero.
+/// In a method, 32 bits: the offset of its machine code, or zero.
 pub const METHOD_ENTRY: i32 = offset_of!(Method, compiled) as i32;
 /// In a native method: the address of its [`NativeCode`].
 pub const METHOD_NATIVE: i32 = offset_of!(Method, native) as i32;
@@ -61,6 +61,9 @@ pub const CLASS_SUPERS: i32 = offset_of!(Class, display) as i32;
 pub const CLASS_COMPONENT: i32 = offset_of!(Class, component) as i32;
 /// The offsets of the methods in the table, 32 bits each.
 pub const CLASS_TABLE: i32 = VTABLE as i32;
+
+/// Machine code that was made ahead of time starts here.
+pub const CODE_START: u32 = space::CODE_START;
 
 /// Objects start here, and each bit of [`Vm::starts`](crate::Vm::starts) stands for 8 bytes from here on.
 pub const HEAP_START: u32 = space::HEAP_START;

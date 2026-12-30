@@ -36,6 +36,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 
 | Crate | Contents | Uses |
 |---|---|---|
+| `bareapk-mem` | the allocator of the process, names for its memory | |
 | `bareapk-control` | requests, events and screen frames between a session and its controller, and the `Engine` trait | |
 | `bareapk-dex` | DEX parsing, class and code access, verifier facts, disassembler | |
 | `bareapk-apk` | ZIP, binary XML, `resources.arsc`, manifest, signatures, split archives | |
@@ -97,6 +98,11 @@ The folder appears under its name only when it is complete. `image.json` has `ve
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
 - The heap range starts at an offset that small integers, colours and resource IDs do not hit.
+
+## Memory of the process
+
+A session has one allocator on every system, `bareapk_mem::Allocator`. A thread keeps at most a few free objects, and free
+pages go back to the system after 100 ms. Huge pages are off, because a session has many small areas.
 
 ## Threads
 

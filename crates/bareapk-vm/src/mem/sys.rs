@@ -12,7 +12,17 @@ pub fn reserve(len: usize) -> io::Result<*mut u8> {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
         // SAFETY: a new mapping at an address that the system chooses touches no existing memory.
         let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_NONE, flags, -1, 0) };
-        if p == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(p.cast()) }
+        if p == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        // Tables here are large and have few entries. A huge page would cost 2 MB for the first byte that is written. A
+        // kernel without huge pages answers with an error, and then there is nothing to turn off.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        // SAFETY: the advice is about the mapping that was made above, and changes no contents.
+        unsafe {
+            libc::madvise(p, len, libc::MADV_NOHUGEPAGE);
+        }
+        Ok(p.cast())
     }
     #[cfg(windows)]
     {
@@ -38,6 +48,45 @@ pub unsafe fn commit(p: *mut u8, len: usize) -> io::Result<()> {
         !VirtualAlloc(p.cast(), len, MEM_COMMIT, PAGE_READWRITE).is_null()
     };
     if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Makes reserved pages usable for code that this process writes.
+///
+/// # Safety
+/// As for [`commit`]. On systems of Apple the pages come from [`replace_with_code`].
+pub unsafe fn commit_code(p: *mut u8, len: usize) -> io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    let ok = !p.is_null() && len != 0;
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    // SAFETY: the caller owns the range.
+    let ok =
+        unsafe { libc::mprotect(p.cast(), len, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC) } == 0;
+    #[cfg(windows)]
+    // SAFETY: the caller owns the range.
+    let ok = unsafe {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_EXECUTE_READWRITE, VirtualAlloc};
+        !VirtualAlloc(p.cast(), len, MEM_COMMIT, PAGE_EXECUTE_READWRITE).is_null()
+    };
+    if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Puts memory for code in the place of a part of a reservation. False if another thread took the place meanwhile.
+///
+/// # Safety
+/// `p..p + len` consists of whole pages of one reservation, and nobody uses it.
+#[cfg(target_vendor = "apple")]
+pub unsafe fn replace_with_code(p: *mut u8, len: usize) -> bool {
+    let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT;
+    // SAFETY: the caller gives up the range. The new mapping goes to a free place, so it touches no existing memory.
+    unsafe {
+        libc::munmap(p.cast(), len);
+        let got = libc::mmap(p.cast(), len, all, flags, -1, 0);
+        if got != p.cast() && got != libc::MAP_FAILED {
+            libc::munmap(got, len);
+        }
+        got == p.cast()
+    }
 }
 
 /// Gives the contents of committed pages back to the system. They stay usable and contain zeros.
