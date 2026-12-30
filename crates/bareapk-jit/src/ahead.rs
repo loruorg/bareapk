@@ -41,12 +41,15 @@ pub fn target() -> Result<String, Refused> {
 /// Looks up everything that methods name, so that their code finds it at its place. That links classes and makes strings, so
 /// it comes before the maker of a start image writes down where things are. No static initializer runs.
 pub fn prepare(env: &Env, methods: &[&'static Method]) {
+    prepare_for(env, methods, Extent::Usual);
+}
+
+fn prepare_for(env: &Env, methods: &[&'static Method], extent: Extent) {
     let mut seen: HashSet<u32> = methods.iter().map(|m| m.number()).collect();
     let mut now = methods.to_vec();
     // Methods that become a part of others count too, and those inside of them.
     for _ in 0..crate::plan::DEEPEST {
-        // Those that become a part of code only in a session have looked up what they need when they ran.
-        let small = |m: &&'static Method| m.code_units() <= Extent::Usual.units();
+        let small = |m: &&'static Method| m.code_units() <= extent.units();
         let found: Vec<_> = now.iter().flat_map(|m| env.resolve_all(m)).filter(small).collect();
         now = found.into_iter().filter(|m| seen.insert(m.number())).collect();
     }
@@ -70,7 +73,7 @@ pub fn make(
 /// something else meanwhile.
 pub fn make_kept(env: &Env, loader: Ref, notes: &str, path: &Path, key: &[u8; 32]) -> Result<Made, Refused> {
     let listed = profile::read(env, loader, notes);
-    prepare(env, &listed.methods);
+    prepare_for(env, &listed.methods, Extent::Much);
     make_with(env, Part::App, &listed.methods, listed.seen, 1, path, key)
 }
 
