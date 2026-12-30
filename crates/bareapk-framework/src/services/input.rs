@@ -50,7 +50,12 @@ fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, 
     text("setDescriptor", "bareapk-touch-screen")?;
     // Every device has a map of its keys, also one without keys.
     let map = keys::object(env, Arc::default())?;
-    env.call::<Ref>(builder, "setKeyCharacterMap", &format!("(Landroid/view/KeyCharacterMap;){BUILDER}"), (map,))?;
+    env.call::<Ref>(
+        builder,
+        "setKeyCharacterMap",
+        &format!("(Landroid/view/KeyCharacterMap;){BUILDER}"),
+        (map,),
+    )?;
     let (width, height) = session.device.state().size();
     for (axis, most) in [(0, width as f32), (1, height as f32), (2, 1.0)] {
         let range = (axis, SOURCE_TOUCH, 0.0f32, most, 0.0f32, 0.0f32, 0.0f32);

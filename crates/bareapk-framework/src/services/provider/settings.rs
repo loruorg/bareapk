@@ -176,7 +176,7 @@ impl Settings {
         let table = parts.next().unwrap_or_default();
         let known = NAMES.iter().find(|n| **n == table);
         let known = known.ok_or_else(|| env.throw_argument(&format!("Bad root path: {table}")))?;
-        Ok((known, parts.next()))
+        Ok((*known, parts.next()))
     }
 
     /// Answers a question to a table with a `Cursor`.
