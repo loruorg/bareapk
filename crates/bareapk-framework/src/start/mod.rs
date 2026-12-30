@@ -100,7 +100,9 @@ fn maker_options(session: &SessionOptions) -> Result<Options, Failure> {
         config.mounts.push(Mount::host(at, HostFolder::read_only(image.path(from))));
     }
     let failed = |text: String| Failure::new(FailureKind::Internal, text);
-    let os = Os::new(config).map_err(|e| failed(format!("cannot prepare the files: {}", e.message())))?;
+    let no_files = |e: bareapk_os::Errno| failed(format!("cannot prepare the files: {}", e.message()));
+    let os = Os::new(config).map_err(no_files)?;
+    os.use_null_streams().map_err(no_files)?;
     Ok(Options::new(&session.image, os))
 }
 
