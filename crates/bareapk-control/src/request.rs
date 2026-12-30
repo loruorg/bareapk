@@ -445,6 +445,12 @@ pub struct MemoryReport {
     pub heap_gaps: u64,
     /// Free pages of the allocator that did not go back to the system yet.
     pub heap_free: u64,
+    /// How often the session has given its memory up because nothing happened.
+    pub rests: u32,
+    /// The memory of Java is packed until the app has something to do.
+    pub asleep: bool,
+    /// How often a session that works has only given the pages of files back.
+    pub releases: u32,
     /// Code that has memory of the allocator, the most first. Empty without [`SessionOptions::trace_memory`].
     ///
     /// [`SessionOptions::trace_memory`]: crate::SessionOptions::trace_memory
@@ -463,6 +469,9 @@ pub struct MemoryPart {
     pub resident: u64,
     /// Changed pages that only this session has.
     pub dirty: u64,
+    /// What the system has to have for the session, also when nobody has touched it. Windows has a limit for the sum of all
+    /// processes. macOS does not say it.
+    pub promised: u64,
 }
 
 /// Code that has memory of the allocator.
