@@ -186,6 +186,7 @@ impl Session {
     }
 
     fn show(&mut self, html: &str) {
+        self.seen = self.book.lines.lock().unwrap().len();
         self.page.load(Load::Data {
             body: html.into(),
             mime: "text/html".into(),
@@ -253,6 +254,14 @@ fn scripts_call_objects_and_wait() {
     assert_eq!(s.evaluate("(() => { try { App.fail() } catch (e) { return e.message } })()"), "\"no good\"");
     assert_eq!(s.evaluate("App.child().name()"), "\"child nine\"");
     s.until("window.inner", "0.5");
+    // Each call gets its own answer, also right after a new document came.
+    for _ in 0..10 {
+        s.show(
+            "<script>window.all = []; for (let i = 0; i < 12; i++) all.push(App.add(...Array(i)))</script>",
+        );
+        let wanted: Vec<String> = (0..12).map(|i| format!("{i}.5")).collect();
+        assert_eq!(s.evaluate("all"), format!("[{}]", wanted.join(",")));
+    }
     let start = Instant::now();
     assert_eq!(
         s.evaluate("(() => { let x = 0; for (let i = 0; i < 100; i++) x += App.add(i); return x })()"),

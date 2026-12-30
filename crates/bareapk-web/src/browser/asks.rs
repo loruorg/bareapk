@@ -137,9 +137,12 @@ impl Core {
                     arguments,
                     origin: message[5].as_str().unwrap_or_default().to_owned(),
                 };
-                self.state.lock().called = Some((message[1].to_string(), Some(call)));
+                self.state.lock().called =
+                    Some((message[1].as_str().unwrap_or_default().to_owned(), Some(call)));
             }
-            "again" => self.state.lock().called = Some((message[1].to_string(), None)),
+            "again" => {
+                self.state.lock().called = Some((message[1].as_str().unwrap_or_default().to_owned(), None))
+            }
             "message" => {
                 let port = message[1].as_u64().unwrap_or_default();
                 let bytes = message[3].as_str().and_then(|t| BASE64_STANDARD.decode(t).ok());
@@ -208,7 +211,7 @@ impl Core {
             return place.send("Debugger.resume", json!({}));
         };
         self.state.lock().calls.entry(id.clone()).or_default().frame = Some(frame);
-        let Some(call) = call else { return self.deliver(&id) };
+        let Some(call) = call else { return self.deliver(&id, true) };
         let me = self.me.clone();
         let reply = Box::new(move |result: Result<ScriptValue, String>| {
             let packed = match result {
@@ -217,14 +220,15 @@ impl Core {
             };
             if let Some(me) = me.upgrade() {
                 me.state.lock().calls.entry(id.clone()).or_default().answer = Some(packed.to_string());
-                me.deliver(&id);
+                me.deliver(&id, false);
             }
         });
         self.client.call(call, reply);
     }
 
-    /// Gives a script that has stopped the answer to its call, if both are there.
-    fn deliver(&self, id: &str) {
+    /// Gives a script that has stopped the answer to its call, if both are there. After an answer that did not arrive, the
+    /// script goes on only when the next one has, so that no order for it is left over.
+    fn deliver(&self, id: &str, is_again: bool) {
         let (place, frame, answer) = {
             let mut state = self.state.lock();
             let Some(call) = state.calls.get_mut(id).filter(|c| c.answer.is_some() && c.frame.is_some())
@@ -235,16 +239,22 @@ impl Core {
             let Some(place) = state.place.clone() else { return };
             (place, frame, answer)
         };
-        let expression = format!("box.answer={}", Value::String(answer));
+        let expression =
+            format!("box.id==={}&&(box.answer={},true)", Value::String(id.to_owned()), Value::String(answer));
         let params = json!({ "callFrameId": frame, "expression": expression, "silent": true });
-        let (me, id) = (self.me.clone(), id.to_owned());
+        let (me, id, next) = (self.me.clone(), id.to_owned(), place.clone());
         place.ask("Debugger.evaluateOnCallFrame", params, move |outcome| {
-            // After an error the script asks again.
-            if let Some(me) = me.upgrade().filter(|_| outcome.is_ok()) {
+            let has_arrived = outcome.is_ok_and(|o| o["result"]["value"].as_bool() == Some(true));
+            if let Some(me) = me.upgrade().filter(|_| has_arrived) {
                 me.state.lock().calls.remove(&id);
             }
+            if is_again {
+                next.send("Debugger.resume", json!({}));
+            }
         });
-        place.send("Debugger.resume", json!({}));
+        if !is_again {
+            place.send("Debugger.resume", json!({}));
+        }
     }
 
     fn agent_told(&self, kind: &str, value: &Value) {

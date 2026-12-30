@@ -13,10 +13,10 @@ pub(super) fn decode(body: &[u8], mime: &str, default: &str) -> String {
         return String::from_utf8_lossy(rest).into_owned();
     }
     let wide = |body: &[u8], little: bool| {
-        let unit = |p: &[u8]| {
-            if little { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) }
+        let unit = |p: &[u8; 2]| {
+            if little { u16::from_le_bytes(*p) } else { u16::from_be_bytes(*p) }
         };
-        String::from_utf16_lossy(&body.chunks_exact(2).map(unit).collect::<Vec<_>>())
+        String::from_utf16_lossy(&body.as_chunks::<2>().0.iter().map(unit).collect::<Vec<_>>())
     };
     if let Some(rest) = body.strip_prefix(b"\xff\xfe") {
         return wide(rest, true);

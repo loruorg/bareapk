@@ -265,14 +265,16 @@ fn load_data(
     let data = data.unwrap_or_default();
     let mime = mime.filter(|m| !m.is_empty()).unwrap_or_else(|| "text/html".into());
     let is_packed = encoding.is_some_and(|e| e.eq_ignore_ascii_case("base64"));
-    let data = if is_packed { data } else { without_fragment(&data) };
+    let data = if is_packed { data } else { escaped(view, data) };
     let mark = if is_packed { ";base64" } else { "" };
     view.load(env, Load::Url { url: format!("data:{mime}{mark},{data}"), headers: Vec::new() })
 }
 
-/// A `#` in the text would end the document. Pages mean the character, as in old versions of the platform.
-fn without_fragment(data: &str) -> String {
-    data.replace('#', "%23")
+/// A `#` begins the fragment of the address, so what follows is no part of the document. Apps for versions before Android 10
+/// did not know that.
+fn escaped(view: &View, data: String) -> String {
+    const Q: i32 = 29;
+    if view.web.session.app.manifest.target_sdk < Q { data.replace('#', "%23") } else { data }
 }
 
 fn load_with_base(

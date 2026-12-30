@@ -50,7 +50,7 @@ impl Switch {
         };
         let kind = url::scheme(address).unwrap_or_default();
         match kind.as_str() {
-            "data" => match url::read_data(address) {
+            "data" => match url::read_data(url::split_fragment(address).0) {
                 Some((mime, body)) => Got::Document { body, mime },
                 None => Got::Failed(LoadError::BadUrl, "net::ERR_INVALID_URL".into()),
             },

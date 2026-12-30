@@ -87,7 +87,7 @@ mod tests {
         let (tell, told) = channel();
         let say = |n: u32| {
             let tell = tell.clone();
-            move || drop(tell.send(n))
+            move || tell.send(n).unwrap()
         };
         worker.run_at(Instant::now() + Duration::from_millis(60), say(3));
         worker.run(say(1));

@@ -32,8 +32,9 @@
   };
   let calls = 0;
   const ask = (message) => {
-    const box = { answer: null };
-    const id = ++calls + Math.random();
+    const id = ++calls + "-" + Math.random().toString(36).slice(2);
+    // The embedder names the call with its answer, because a late answer could reach the next call.
+    const box = { answer: null, id };
     send(JSONText(["call", id, ...message]));
     debugger;
     // Right after a change of the page, the browser can go on before the answer is there. The call is not made again.
