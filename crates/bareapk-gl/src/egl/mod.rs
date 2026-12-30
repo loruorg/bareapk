@@ -1,6 +1,6 @@
 //! EGL 1.5: connects OpenGL ES with windows.
 //!
-//! The device starts with the first context, or ahead of it. Before that, an app can ask for configurations without any cost.
+//! The device starts with the first context. Before that, an app can ask for configurations without any cost.
 
 mod config;
 #[allow(non_upper_case_globals)] // The names are those of EGL.
@@ -32,7 +32,7 @@ pub type Opener = Box<dyn Fn() -> Option<Arc<dyn Device>> + Send + Sync>;
 /// All that apps have names for. A session has one.
 pub struct Egl {
     open: Opener,
-    device: Mutex<Option<Started>>,
+    device: Mutex<Option<Arc<dyn Device>>>,
     /// How often the display was initialized without an end. Android counts, so one part of an app cannot end the display of
     /// another one.
     users: Mutex<u32>,
@@ -41,12 +41,6 @@ pub struct Egl {
     syncs: Mutex<HashMap<u64, objects::Sync>>,
     images: Arc<Images>,
     next: AtomicU64,
-}
-
-struct Started {
-    device: Arc<dyn Device>,
-    /// An app has asked for it. Before that it is only there to save time.
-    is_used: bool,
 }
 
 /// A context and the place where it waits while no thread uses it.
@@ -89,33 +83,25 @@ impl Egl {
     pub fn device(&self) -> Done<Arc<dyn Device>> {
         let mut own = self.device.lock();
         if own.is_none() {
-            *own = self.start();
+            *own = (self.open)();
         }
-        let started = own.as_mut().ok_or(egl::BAD_ALLOC)?;
-        started.is_used = true;
-        Ok(started.device.clone())
-    }
-
-    fn start(&self) -> Option<Started> {
-        (self.open)().map(|device| Started { device, is_used: false })
-    }
-
-    /// Starts the device before somebody asks for it. The driver of a graphics card takes a tenth of a second for that.
-    pub fn start_ahead(&self) {
-        let mut own = self.device.lock();
-        if own.is_none() {
-            *own = self.start();
-        }
-    }
-
-    /// Ends a device that was started ahead and that nobody has asked for since.
-    pub fn rest(&self) {
-        self.device.lock().take_if(|started| !started.is_used);
+        own.clone().ok_or(egl::BAD_ALLOC)
     }
 
     /// The device, if an app has started it.
     pub fn running_device(&self) -> Option<Arc<dyn Device>> {
-        self.device.lock().as_ref().filter(|started| started.is_used).map(|started| started.device.clone())
+        self.device.lock().clone()
+    }
+
+    /// Gives up memory that comes back with the next frame. The owner calls it when the app has shown nothing for some time.
+    pub fn rest(&self) {
+        let surfaces: Vec<_> = self.surfaces.lock().values().cloned().collect();
+        surfaces.iter().for_each(|s| s.rest());
+        let contexts: Vec<_> = self.contexts.lock().values().cloned().collect();
+        contexts.iter().for_each(|c| c.shared.rest());
+        if let Some(device) = self.running_device() {
+            device.rest();
+        }
     }
 
     pub fn images(&self) -> &Arc<Images> {

@@ -4,7 +4,7 @@ use super::STEPS;
 use crate::device::Rect;
 
 /// Whole numbers that are not negative on the inside: `a * x + b * y + c`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Edge {
     pub a: i64,
     pub b: i64,
@@ -31,7 +31,8 @@ pub type Plane = [f32; 3];
 /// A shape on the screen.
 #[derive(Clone, Debug)]
 pub struct Shape {
-    pub edges: Vec<Edge>,
+    /// A triangle has a last one that everything is inside of.
+    pub edges: [Edge; 4],
     pub bounds: Rect,
     /// The pixel that all planes count from.
     pub origin: (i32, i32),
@@ -81,9 +82,9 @@ pub fn triangle(
     }
     // The inside is always on the left of the edges.
     let edges = if area > 0 {
-        [Edge::between(p, q), Edge::between(q, r), Edge::between(r, p)]
+        [Edge::between(p, q), Edge::between(q, r), Edge::between(r, p), Edge::default()]
     } else {
-        [Edge::between(q, p), Edge::between(r, q), Edge::between(p, r)]
+        [Edge::between(q, p), Edge::between(r, q), Edge::between(p, r), Edge::default()]
     };
     let bounds = bounds(&points);
     let origin = (bounds.x, bounds.y);
@@ -114,7 +115,7 @@ pub fn triangle(
         });
     }
     Some(Shape {
-        edges: edges.to_vec(),
+        edges,
         bounds,
         origin,
         z: plane(corners.map(|c| c[2])),
@@ -153,7 +154,7 @@ pub fn line(
     if forward == (along == 1) {
         points.reverse();
     }
-    let edges = (0..4).map(|i| Edge::between(points[i], points[(i + 1) % 4])).collect();
+    let edges = [0, 1, 2, 3].map(|i| Edge::between(points[i], points[(i + 1) % 4]));
     let bounds = bounds(&points);
     let origin = (bounds.x, bounds.y);
     let start = [origin.0 as f32, origin.1 as f32][along] + 0.5;
@@ -197,7 +198,7 @@ pub fn point(corner: [f32; 4], numbers: &[f32], flat: &[bool], size: f32, planes
     planes.extend(numbers.iter().zip(flat).map(|(n, flat)| smooth(n, flat)));
     let (sx, sy) = (bounds.x as f32 + 0.5 - left, bounds.y as f32 + 0.5 - low);
     Shape {
-        edges: (0..4).map(|i| Edge::between(points[i], points[(i + 1) % 4])).collect(),
+        edges: [0, 1, 2, 3].map(|i| Edge::between(points[i], points[(i + 1) % 4])),
         bounds,
         origin: (bounds.x, bounds.y),
         z: same(corner[2]),

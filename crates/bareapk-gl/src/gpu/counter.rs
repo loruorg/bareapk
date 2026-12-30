@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use super::Gpu;
 use super::work::QUESTIONS;
+use super::{Gpu, exit};
 use crate::device::Counter;
 
 /// One question of the app. Several passes can answer it.
@@ -51,7 +51,7 @@ impl Counters {
 
     /// A place for the next answer. None when the batch has too many.
     pub fn next_question(&mut self, counter: &Arc<dyn Counter>) -> Option<u32> {
-        let any: &dyn std::any::Any = counter.as_ref();
+        let any: &dyn std::any::Any = crate::soft::moved_counter(counter).unwrap_or(counter).as_ref();
         let counter: &CardCounter = any.downcast_ref()?;
         if self.used >= QUESTIONS {
             return None;
@@ -111,6 +111,7 @@ impl CardCounter {
 
 impl Counter for CardCounter {
     fn result(&self, wait: bool) -> Option<u64> {
+        let _open = exit::enter();
         let parts = self.parts.lock().clone();
         let is_open = |s: &State| matches!(s, State::Collecting);
         if parts.iter().any(|(a, _)| is_open(&a.state.lock())) {

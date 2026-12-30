@@ -319,7 +319,10 @@ fn main_thread(start: Start) {
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     crate::engine::samples::note_main_thread(env)?;
     for step in &STEPS {
-        (step.run)(env)?;
+        (step.run)(env).inspect_err(|_| {
+            let what = format!("The class library is not prepared, the step \"{}\" failed", step.name);
+            session.log.write(0, LogLevel::Error, "BareAPK".into(), what);
+        })?;
     }
     // This one keeps a property in `java.lang.System`, so each session does it.
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;

@@ -8,7 +8,7 @@ use bareapk_vm::{Env, Thrown};
 
 /// A call that prepares the class library.
 pub(crate) struct Step {
-    /// By this name an image says that it has the step.
+    /// For the log, when the step fails.
     pub name: &'static str,
     pub run: fn(&Env) -> Result<(), Thrown>,
 }

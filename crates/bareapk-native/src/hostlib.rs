@@ -55,8 +55,6 @@ pub struct HostLibrary {
     rest: Option<Rest>,
     /// Functions that nobody has written.
     names: Vec<String>,
-    /// Hears that the guest opens the library.
-    opened: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl HostLibrary {
@@ -68,7 +66,6 @@ impl HostLibrary {
             pointers: BTreeMap::new(),
             rest: None,
             names: Vec::new(),
-            opened: None,
         }
     }
 
@@ -92,13 +89,6 @@ impl HostLibrary {
         f: impl Fn(&mut Thread, usize, &str) -> Result<bool, Exit> + Send + Sync + 'static,
     ) -> HostLibrary {
         self.rest = Some(Box::new(f));
-        self
-    }
-
-    /// Runs `f` once, when the guest opens the library: for work that takes long and that its functions will need. The guest
-    /// waits for `f`.
-    pub fn opened(mut self, f: impl FnOnce() + Send + 'static) -> HostLibrary {
-        self.opened = Some(Box::new(f));
         self
     }
 
@@ -295,10 +285,7 @@ impl Process {
     }
 
     fn make_library(&self, library: HostLibrary, original: Exports) -> Result<Vec<u8>, NativeError> {
-        let HostLibrary { name, functions, pointers, rest, names, opened } = library;
-        if let Some(opened) = opened {
-            opened();
-        }
+        let HostLibrary { name, functions, pointers, rest, names } = library;
         let abi = self.abi();
         let mut b = Builder::new(abi.machine());
         b.soname = Some(name.clone());

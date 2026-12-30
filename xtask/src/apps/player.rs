@@ -31,6 +31,8 @@ pub struct Places {
     /// Where pictures go, with the name of the app as their first part.
     pub out: PathBuf,
     pub name: String,
+    /// Options for each start of the app, beside those of the script.
+    pub start: Value,
 }
 
 pub struct Player<'a> {
@@ -291,7 +293,8 @@ impl<'a> Player<'a> {
             Some(server) => all["proxy"] = json!(format!("http://{}", server.address)),
             None => all["offline"] = json!(true),
         }
-        for (name, value) in options.as_object().into_iter().flatten() {
+        for (name, value) in [&self.places.start, options].into_iter().filter_map(Value::as_object).flatten()
+        {
             all[name] = value.clone();
         }
         let from = self.driver.event_count();

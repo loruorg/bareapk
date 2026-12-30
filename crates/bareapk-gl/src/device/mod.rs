@@ -8,6 +8,7 @@
 mod buffer;
 pub mod driver;
 mod state;
+pub mod store;
 pub mod tools;
 pub mod vertices;
 
@@ -81,18 +82,7 @@ pub trait Texture: Any + Send + Sync {
     fn copy(&self, to: Region, from: &Arc<dyn Texture>, at: Region);
     /// Shows the pixels of the first level as red, green, blue and alpha, with the highest row first, and says how many bytes
     /// lie between two rows. `opaque` makes alpha 255. This is only for pictures of windows.
-    fn look(&self, opaque: bool, see: &mut dyn FnMut(&[u8], usize)) {
-        let d = self.description();
-        let size = [d.width, d.height, 1];
-        let below = self.read(Region { level: 0, at: [0; 3], size });
-        let row = d.width as usize * 4;
-        let mut out = Vec::with_capacity(below.len());
-        below.chunks_exact(row.max(1)).rev().for_each(|r| out.extend(r));
-        if opaque {
-            out.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
-        }
-        see(&out, row);
-    }
+    fn look(&self, opaque: bool, see: &mut dyn FnMut(&[u8], usize));
     /// Makes the levels after `first`, up to and with `last`, each from the one before.
     fn make_levels(&self, first: u32, last: u32);
 }
@@ -463,8 +453,10 @@ pub trait Device: Send + Sync {
     fn flush(&self);
     /// Waits for all work.
     fn finish(&self);
-    /// The content of a target is not needed any more.
+    /// The app does not need these pictures any more. Their pixels can be anything from now on.
     fn discard(&self, _target: &Target, _colors: u8, _depth: bool, _stencil: bool) {}
+    /// Gives up memory that comes back by itself, because nobody has drawn for some time.
+    fn rest(&self) {}
     /// Texts about commands that the system below has refused. Each of them is a fault of this crate.
     fn take_errors(&self) -> Vec<String> {
         Vec::new()

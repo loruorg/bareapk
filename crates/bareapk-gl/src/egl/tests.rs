@@ -1,9 +1,7 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use super::constants as egl;
 use super::{DISPLAY, Egl};
-use crate::soft;
 
 /// Without a device, everything works that needs no context.
 fn without_device() -> Egl {
@@ -29,27 +27,6 @@ fn a_display_starts_and_ends() {
     e.terminate(DISPLAY).unwrap();
     assert_eq!(e.configs(DISPLAY), Err(egl::NOT_INITIALIZED));
     assert_eq!(e.terminate(DISPLAY), Ok(()));
-}
-
-#[test]
-fn a_device_ahead_goes_away_without_use() {
-    let starts = Arc::new(AtomicU32::new(0));
-    let count = starts.clone();
-    let e = Egl::new(Box::new(move || {
-        count.fetch_add(1, Relaxed);
-        Some(Arc::new(soft::open(soft::Settings::default())))
-    }));
-    e.start_ahead();
-    e.start_ahead();
-    assert_eq!(starts.load(Relaxed), 1);
-    assert!(e.running_device().is_none(), "no app has asked for it");
-    e.rest();
-    assert!(e.device().is_ok());
-    assert_eq!(starts.load(Relaxed), 2);
-    e.rest();
-    assert!(e.running_device().is_some(), "an app has asked for it");
-    assert!(e.device().is_ok());
-    assert_eq!(starts.load(Relaxed), 2);
 }
 
 #[test]

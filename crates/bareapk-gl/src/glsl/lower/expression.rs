@@ -169,7 +169,8 @@ impl Writer<'_, '_> {
             firsts.push(first);
         }
         let shader = self.m.shader;
-        let f = &shader.functions[id as usize];
+        let code = self.m.code;
+        let f = &code.functions[id as usize];
         let (mut values, mut back) = (Vec::new(), Vec::new());
         for (p, a) in f.parameters.iter().zip(args) {
             let v = &shader.variables[*p as usize];
