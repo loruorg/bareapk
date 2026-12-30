@@ -2,8 +2,7 @@
 //!
 //! Each APK of a folder is used for some steps while the interpreter counts what runs. Each app has the same weight. The
 //! list has the methods in which nearly all of the time goes and those that many apps run, first those that nearly all apps
-//! use. The counts of each app
-//! stay in `target/profile`. When the folder is that one, no app runs again.
+//! use. The counts of each app stay in `target/profile`. When the folder is that one, no app runs again.
 //!
 //! A second run of each app, with the compiler, writes what calls have seen into a file with the end `.notes`. A call for which
 //! nearly all apps have the same one or two classes gets a line with them, so that the code made ahead reaches their methods
