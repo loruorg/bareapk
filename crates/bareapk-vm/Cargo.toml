@@ -13,14 +13,35 @@ keywords = ["android", "dalvik", "vm", "interpreter", "runtime"]
 categories = ["emulators", "virtualization"]
 
 [dependencies]
+aead.workspace = true
+aes.workspace = true
+aes-gcm.workspace = true
+aes-gcm-siv.workspace = true
 bareapk-dex.workspace = true
 bareapk-os.workspace = true
 bytemuck.workspace = true
+chacha20.workspace = true
+chacha20poly1305.workspace = true
+cipher.workspace = true
 crc32fast.workspace = true
+des.workspace = true
+digest.workspace = true
+ecdsa.workspace = true
+elliptic-curve.workspace = true
 libm.workspace = true
+md-5.workspace = true
 memmap2.workspace = true
 miniz_oxide.workspace = true
 num-bigint.workspace = true
+p224 = { workspace = true, features = ["ecdh"] }
+p256 = { workspace = true, features = ["ecdh"] }
+p384 = { workspace = true, features = ["ecdh"] }
+p521 = { workspace = true, features = ["ecdh"] }
+rand_core.workspace = true
+rsa = { workspace = true, features = ["hazmat"] }
+sha1.workspace = true
+sha2.workspace = true
+x25519-dalek.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

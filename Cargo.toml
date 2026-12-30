@@ -27,14 +27,25 @@ bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
 bareapk-ffi = { path = "crates/bareapk-ffi", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
 
+aead = "0.6"
+aes = "0.9"
+aes-gcm = "0.11"
+aes-gcm-siv = "0.12"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.22"
 bytemuck = "1.24"
 bytes = "1.10"
+chacha20 = { version = "0.10", features = ["cipher"] }
+chacha20poly1305 = "0.11"
+cipher = "0.5"
 clap = { version = "4", features = ["derive"] }
 crc32fast = "1.5"
+des = "0.9"
+digest = "0.11"
 directories = "6"
 dsa = { version = "0.7", default-features = false, features = ["pkcs8"] }
+ecdsa = { version = "0.17", features = ["algorithm", "der"] }
+elliptic-curve = "0.14"
 getrandom = "0.4"
 gif = "0.14"
 harfrust = "0.16"
@@ -47,9 +58,11 @@ kurbo = "0.13"
 libc = "0.2.180"
 libm = "0.2.15"
 linesweeper = "0.5"
+md-5 = "0.11"
 memmap2 = "0.9.9"
 num-bigint = "0.4.6"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
+p224 = { version = "0.14.0-rc.15", default-features = false, features = ["ecdsa"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 p521 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
@@ -57,6 +70,7 @@ parking_lot = "0.12"
 png = "0.18"
 polling = "3"
 quick-xml = "0.43"
+rand_core = "0.10"
 read-fonts = "0.47"
 rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15", "std"] }
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
@@ -74,6 +88,7 @@ tokio-stream = "0.1"
 unicode-bidi = "0.3.18"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 windows-sys = "0.61.2"
+x25519-dalek = { version = "3", default-features = false }
 zune-jpeg = "0.5.19"
 
 [workspace.lints.rust]
