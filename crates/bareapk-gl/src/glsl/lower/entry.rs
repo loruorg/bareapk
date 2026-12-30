@@ -92,7 +92,7 @@ impl<'a> Builder<'a> {
 }
 
 impl Writer<'_, '_> {
-    fn argument(&mut self, ty: Handle<Ty>, binding: Binding) -> H {
+    pub(super) fn argument(&mut self, ty: Handle<Ty>, binding: Binding) -> H {
         let index = self.function.arguments.len() as u32;
         self.function.arguments.push(FunctionArgument { name: None, ty, binding: Some(binding) });
         self.push(Expression::FunctionArgument(index))

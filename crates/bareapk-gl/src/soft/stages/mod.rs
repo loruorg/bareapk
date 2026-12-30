@@ -126,7 +126,9 @@ fn run(
                 // The last run also stands for those that are missing.
                 let of = |i: usize| i.min(runs.len() - 1);
                 for c in 0..3 {
-                    inputs[input::GROUP as usize + c] = [0, 1, 2, 3].map(|i| runs[of(i)].starts[c]);
+                    let starts = [0, 1, 2, 3].map(|i| runs[of(i)].starts[c]);
+                    inputs[input::GROUP as usize + c] = starts;
+                    inputs[lower::STARTS as usize * 4 + c] = starts;
                     inputs[input::LOCAL as usize + c] = [0, 1, 2, 3].map(|i| runs[of(i)].ids[c]);
                     inputs[input::GLOBAL as usize + c] = [0, 1, 2, 3].map(|i| runs[of(i)].place[c].to_bits());
                 }

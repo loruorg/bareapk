@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use naga::{BinaryOperator as Op, BuiltIn, Expression, Statement};
 
 use super::Lowered;
+use super::entry::plain_location;
 use super::function::{H, Writer};
 use super::memory::{Memory, Spot};
 use crate::glsl::Stage;
@@ -22,6 +23,9 @@ pub const STAGES: u32 = 3;
 pub const GIVEN: u32 = 0;
 pub const MADE: u32 = 1;
 pub const PATCH: u32 = 2;
+
+/// The attribute of a vertex shader that says where its memory starts in the three buffers, behind all of the app.
+pub const STARTS: u32 = 31;
 
 /// Places in a vertex. The variables of the shader come behind them.
 pub const POSITION: u32 = 0;
@@ -146,7 +150,13 @@ impl Writer<'_, '_> {
     /// The numbers that the driver gives to each run.
     pub fn staged_inputs(&mut self) {
         let three = Shape::vector(Scalar::Uint, 3);
-        let starts = self.builtin_argument(BuiltIn::WorkGroupId, three);
+        let starts = if self.m.shader.stage == Stage::Vertex {
+            // A vertex shader has no groups.
+            let ty = self.m.ty(&Type::Value(three));
+            self.argument(ty, plain_location(STARTS))
+        } else {
+            self.builtin_argument(BuiltIn::WorkGroupId, three)
+        };
         for i in [GIVEN, MADE, PATCH] {
             let start = self.push(Expression::AccessIndex { base: starts, index: i });
             let to = self.own(Own::Start(i));
