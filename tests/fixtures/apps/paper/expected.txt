@@ -14,6 +14,6 @@ Paper: pages 2 595 419
 < "code":0
 Paper: job Second ISO_A5
 Paper: start
-> {"request": "shell", "command": "input keyevent BACK"}
+> {"request": "shell", "command": "uiautomator dump /tmp/w.xml >/dev/null; input keyevent BACK"}
 < "code":0
 Paper: finish false true
