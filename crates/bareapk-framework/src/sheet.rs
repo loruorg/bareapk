@@ -152,10 +152,14 @@ impl Sheet {
         guard
     }
 
-    /// What each row shows. `look` keeps others from drawing meanwhile.
+    /// What each row shows.
     pub fn covers(&self, look: &Look<'_>) -> Arc<Vec<Cover>> {
         let mut covers = self.covers.lock();
-        let stale = std::mem::replace(&mut covers.stale, 0..0);
+        let stale = covers.stale.clone();
+        // A copy does not keep others from drawing, so these rows can be newer than it.
+        if matches!(look, Look::Shared(_)) {
+            covers.stale = 0..0;
+        }
         let width = self.width as usize;
         if !stale.is_empty() && width > 0 {
             let rows = Arc::make_mut(&mut covers.rows);
