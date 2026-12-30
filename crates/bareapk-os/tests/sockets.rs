@@ -161,6 +161,28 @@ fn tcp_inside_the_session() {
 }
 
 #[test]
+fn a_connection_without_waiting_is_on_its_way_first() {
+    let s = session();
+    let l = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.bind(l, &inet("127.0.0.1:8080")).unwrap();
+    s.listen(l, 10).unwrap();
+    let ready = |fd| {
+        let mut p = [PollFd { fd, events: POLLOUT as i16, revents: 0 }];
+        s.poll(&mut p, Some(Duration::ZERO)).unwrap();
+        p[0].revents as u32
+    };
+    let c = s.socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+    assert_eq!(s.connect(c, &inet("127.0.0.1:8080")), Err(Errno::EINPROGRESS));
+    assert_eq!((ready(c), error(&s, c)), (POLLOUT, 0));
+    assert_eq!(s.connect(c, &inet("127.0.0.1:8080")), Ok(()));
+    assert_eq!(s.connect(c, &inet("127.0.0.1:8080")), Err(Errno::EISCONN));
+    let d = s.socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+    assert_eq!(s.connect(d, &inet("127.0.0.1:9")), Err(Errno::EINPROGRESS));
+    assert_eq!(ready(d), POLLOUT | POLLERR | POLLHUP);
+    assert_eq!(error(&s, d), Errno::ECONNREFUSED as i32);
+}
+
+#[test]
 fn a_socket_that_does_not_linger_cuts_off() {
     let s = session();
     let l = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
