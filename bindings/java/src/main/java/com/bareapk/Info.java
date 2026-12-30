@@ -2,7 +2,8 @@ package com.bareapk;
 
 /**
  * State of an app. The activity and the ABI can be null. {@code adb} is the address for {@code adb connect}, or null if the
- * app was started without a port for it.
+ * app was started without a port for it. {@code startImage} says that the app began with the start image of the platform,
+ * which makes its start faster.
  */
 public record Info(
         String packageName,
@@ -17,7 +18,8 @@ public record Info(
         boolean paused,
         String abi,
         int apiLevel,
-        String adb) {
+        String adb,
+        boolean startImage) {
     static Info read(Object value) {
         return new Info(
                 Json.text(value, "package"),
@@ -32,6 +34,7 @@ public record Info(
                 Json.bool(value, "paused"),
                 Json.text(value, "abi"),
                 Json.integer(value, "api_level"),
-                Json.text(value, "adb"));
+                Json.text(value, "adb"),
+                Json.bool(value, "start_image"));
     }
 }

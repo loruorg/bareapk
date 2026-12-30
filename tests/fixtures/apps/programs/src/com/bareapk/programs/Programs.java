@@ -63,8 +63,10 @@ public class Programs extends Activity {
             log("su: " + e.getMessage());
         }
         File file = new File(getFilesDir(), "out.txt");
-        new ProcessBuilder("sh", "-c", "seq 3").redirectOutput(file).start().waitFor();
-        log("file " + file.length());
+        Process redirected = new ProcessBuilder("sh", "-c", "seq 3").redirectOutput(file).start();
+        redirected.waitFor();
+        // The file belongs to the app, so the process has no stream that would close it.
+        log("file " + file.length() + " " + redirected.getInputStream().getClass().getSimpleName());
         Process prop = Runtime.getRuntime().exec("getprop ro.build.version.sdk");
         log("sdk " + read(prop.getInputStream()));
     }

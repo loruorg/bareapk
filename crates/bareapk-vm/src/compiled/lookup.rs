@@ -100,7 +100,7 @@ impl Source {
 
     /// The string of an index. It stays at its place.
     pub fn string(&self, index: u32) -> Option<u32> {
-        Some(self.file.string_slot(index)?.load(Acquire)).filter(|s| *s != 0)
+        Some(self.file.tables().string(index)?.load(Acquire)).filter(|s| *s != 0)
     }
 
     /// The place of the word with the string of an index, if all sessions have it at the same one.
@@ -110,9 +110,7 @@ impl Source {
 
     /// The method of an index, if it fits the kind of the call.
     pub fn target(&self, index: u32, how: u32) -> Option<&'static Method> {
-        let slot = self.file.tables().methods.get(index as usize)?;
-        // SAFETY: only methods of the runtime are stored, and they live as long as it.
-        let m: &'static Method = unsafe { slot.load(Acquire).as_ref()? };
+        let m = self.file.tables().method(index)?.get()?;
         if m.is_static() != (how == call::STATIC) {
             return None;
         }
@@ -133,20 +131,18 @@ impl Source {
 
     /// The field of an index, if plain code may access it in this way.
     pub fn field(&self, index: u32, is_static: bool, write: bool) -> Option<FieldPlace> {
-        let slot = self.file.tables().fields.get(index as usize)?;
-        // SAFETY: only fields of the runtime are stored, and they live as long as it.
-        let f = unsafe { slot.load(Acquire).as_ref()? };
+        let f = self.file.tables().field(index)?.field()?;
         // Writing a final field of another class throws.
-        let foreign = f.access & access::FINAL != 0 && !std::ptr::eq(f.class(), self.method.class());
+        let foreign = f.is_final() && !std::ptr::eq(f.class(), self.method.class());
         if f.is_static() != is_static || write && foreign {
             return None;
         }
-        let class = crate::class::resolve::field_class(f);
+        let class = f.class_static();
         Some(FieldPlace {
             class,
             inside: f.offset,
             offset: f.offset + if is_static { class.object().offset() } else { 0 },
-            letter: f.letter,
+            letter: f.letter(),
             volatile: f.is_volatile(),
             start: (is_static && !class.is_initialized()).then_some(class.id),
         })
@@ -159,7 +155,7 @@ impl crate::Vm {
         let classes = self.classes().clone();
         let all = classes.into_iter().filter(|c| c.dex().is_some()).flat_map(|c| c.methods());
         // Rust code takes the place of the bytecode of some.
-        all.filter(|m| m.code_off != 0 && !m.is_native() && m.native.load(Relaxed).is_null()).collect()
+        all.filter(|m| m.code_off != 0 && !m.is_native() && m.native().is_none()).collect()
     }
 }
 
@@ -178,8 +174,7 @@ impl crate::Vm {
         descriptor: &str,
     ) -> Option<&'static Method> {
         let method = class.find_own_method(name, descriptor)?;
-        (method.code_off != 0 && !method.is_native() && method.native.load(Relaxed).is_null())
-            .then_some(method)
+        (method.code_off != 0 && !method.is_native() && method.native().is_none()).then_some(method)
     }
 }
 
@@ -225,8 +220,7 @@ impl Env {
                         .and_then(|m| if call == Call::Super { self.select_super(from, m) } else { Ok(m) });
                     found.and_then(|m| {
                         // A native method gets its code here if the runtime has it.
-                        let has_code =
-                            !m.is_abstract() && (!m.is_native() || !m.native.load(Acquire).is_null());
+                        let has_code = !m.is_abstract() && (!m.is_native() || m.native().is_some());
                         if m.kind() == Kind::Slow as u8 && has_code {
                             self.prepare(m)?;
                         }
@@ -292,7 +286,7 @@ impl Method {
 
     /// How often the interpreter has noted the method. It goes on while the method waits for the compiler.
     pub fn heat(&self) -> u32 {
-        self.heat.load(Relaxed)
+        self.counter().load(Relaxed)
     }
 
     /// The same without the mark that somebody has asked for code.
@@ -302,7 +296,7 @@ impl Method {
 
     /// Lets the interpreter count from the start again.
     pub(super) fn forget_heat(&self) {
-        self.heat.store(0, Relaxed);
+        self.counter().store(0, Relaxed);
     }
 
     /// The offset of its machine code, if it has any.

@@ -4,6 +4,9 @@
 //! prints what was compiled, and `--explain TEXT` also the machine code of methods whose name has the text. `--ahead FILE`
 //! first makes the file with machine code for the platform and uses it.
 //!
+//! `--classes FILE` writes the names of the platform's classes that the program used. `--make-image LIST FOLDER` makes a start
+//! image from such a list, and `--start-images FOLDER` uses it.
+//!
 //! With `--unwritten` it names the native methods that nobody has written in the DEX files of the image that follow:
 //! `run --image DIR --unwritten core-oj core-libart`.
 
@@ -11,9 +14,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use bareapk_os::{HostFolder, Mount};
-use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Options, Ref, Registry, StartImages, Thrown, Vm};
 
-const USAGE: &str = "usage: run --image DIR [--heap MB] [--jit off|on|all] [--jit-log] [--explain TEXT] [--ahead FILE] [--missing] [--watch SECONDS] [-Dkey=value] app.dex[:more.dex] Main [arguments]";
+const USAGE: &str = "usage: run --image DIR [--heap MB] [--jit off|on|all] [--jit-log] [--explain TEXT] [--ahead FILE] [--missing] [--classes FILE] [--start-images FOLDER] [--watch SECONDS] [-Dkey=value] app.dex[:more.dex] Main [arguments]";
 
 /// The compiler for `--jit`, or None for `off`.
 fn compiler(mode: &str, log: bool, explain: Option<String>) -> Option<bareapk_jit::Options> {
@@ -51,6 +54,26 @@ fn natives() -> Registry {
         |_: &Env, _: Ref, _: i32, _: i32| {},
     );
     registry
+}
+
+/// Makes a start image and prints what is not in it.
+fn make_image(image: &str, list: &str, folder: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let list = std::fs::read_to_string(list)?;
+    let mut options = Options::new(image, bareapk_vm::plain_os(image.as_ref(), Vec::new())?);
+    options.start_images = Some(StartImages { folder: folder.into(), target: String::new() });
+    let start = std::time::Instant::now();
+    let made = bareapk_vm::image::make::make(&options, natives, &list, None)?;
+    let Some(made) = made else {
+        println!("the image is there already");
+        return Ok(());
+    };
+    for (class, why) in &made.refused {
+        println!("{class}: {why}");
+    }
+    println!("{} classes, {} started, {} not started", made.classes, made.started, made.refused.len());
+    println!("classes {}, tables {}, heap {} bytes", made.class_bytes, made.table_bytes, made.heap_bytes);
+    println!("made {} in {:?}", made.file.display(), start.elapsed());
+    Ok(())
 }
 
 /// Makes the machine code of the platform and lets the runtime use it.
@@ -113,6 +136,7 @@ fn main() -> ExitCode {
     let (mut heap, mut missing, mut check, mut stats, mut unwritten, mut properties) =
         (512, false, false, false, false, Vec::new());
     let mut watch: Option<u64> = None;
+    let (mut classes, mut new_image, mut start_images) = (None, None, None);
     let (mut jit, mut jit_log, mut explain, mut ahead) = ("on".to_string(), false, None, None);
     let mut args = std::env::args().skip(1).peekable();
     while let Some(a) = args.next_if(|a| a.starts_with('-')) {
@@ -127,6 +151,9 @@ fn main() -> ExitCode {
             "--check" => check = true,
             "--stats" => stats = true,
             "--unwritten" => unwritten = true,
+            "--classes" => classes = args.next(),
+            "--make-image" => new_image = args.next(),
+            "--start-images" => start_images = args.next(),
             "--watch" => watch = args.next().and_then(|v| v.parse().ok()),
             _ => match a.strip_prefix("-D").and_then(|p| p.split_once('=')) {
                 Some((k, v)) => properties.push((k.to_string(), v.to_string())),
@@ -139,6 +166,15 @@ fn main() -> ExitCode {
     }
     if let (true, Some(image)) = (unwritten, &image) {
         return list_unwritten(image, args.collect());
+    }
+    if let (Some(list), Some(image)) = (&new_image, &image) {
+        return match make_image(image, list, &args.next().unwrap_or_default()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let (Some(image), Some(path), Some(class)) = (image, args.next(), args.next()) else {
         eprintln!("{USAGE}");
@@ -166,6 +202,8 @@ fn main() -> ExitCode {
     options.heap_max = heap << 20;
     options.properties = properties;
     options.class_path = path.clone();
+    options.start_images =
+        start_images.map(|folder| StartImages { folder: folder.into(), target: String::new() });
     let start = std::time::Instant::now();
     let env = match Vm::start(options, natives()) {
         Ok(env) => env,
@@ -186,7 +224,8 @@ fn main() -> ExitCode {
         eprintln!("warning: no compiler: {e}");
     }
     if stats {
-        eprintln!("started in {:?}", start.elapsed());
+        let with = if env.vm().has_start_image() { " with a start image" } else { "" };
+        eprintln!("started in {:?}{with}", start.elapsed());
     }
     if check {
         // Entries without a method, then methods of the core classes without an entry.
@@ -214,6 +253,11 @@ fn main() -> ExitCode {
     env.vm().wait_for_threads(&env);
     if stats {
         eprintln!("ran for {:?}, {:?}", start.elapsed(), env.vm().gc_stats());
+    }
+    if let Some(file) = classes
+        && let Err(e) = std::fs::write(&file, env.vm().used_classes())
+    {
+        eprintln!("error: cannot write {file}: {e}");
     }
     if missing {
         for (name, count) in env.vm().missing() {

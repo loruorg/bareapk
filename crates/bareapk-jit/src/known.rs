@@ -20,6 +20,8 @@ pub enum Op {
     TrailingZeros,
     ReverseBytes,
     CharAt,
+    /// Adds one character to a string builder.
+    AppendChar,
     GetClass,
     /// `Thread.currentThread`.
     CurrentThread,
@@ -63,6 +65,23 @@ fn of_unsafe(name: &str) -> Option<Op> {
 }
 
 impl Op {
+    /// The operation for a method of `VarHandle`, by the letter of the type of its values, and how many values it takes. Each
+    /// one has the strongest order, which all of them allow.
+    pub fn of_variable(name: &str, letter: u8) -> Option<(Op, usize)> {
+        if !matches!(letter, b'I' | b'J' | b'L') {
+            return None;
+        }
+        Some(match name {
+            "get" | "getVolatile" | "getAcquire" | "getOpaque" => (Op::ReadVolatile(letter), 0),
+            "set" | "setVolatile" | "setRelease" | "setOpaque" => (Op::WriteVolatile(letter), 1),
+            "getAndSet" | "getAndSetAcquire" | "getAndSetRelease" => (Op::GetAndSet(letter), 1),
+            "getAndAdd" | "getAndAddAcquire" | "getAndAddRelease" if letter != b'L' => (Op::GetAndAdd(letter), 1),
+            "compareAndSet" => (Op::CompareAndSet(letter), 2),
+            name if name.starts_with("weakCompareAndSet") => (Op::CompareAndSet(letter), 2),
+            _ => return None,
+        })
+    }
+
     /// The operation for a method of the core library that does exactly the same.
     pub fn of(method: &Method) -> Option<Op> {
         let class = method.class();
@@ -77,7 +96,7 @@ impl Op {
         }
         let name = full.strip_prefix(b"Ljava/lang/")?;
         // Only these classes have such methods, so the names of most methods need no look.
-        if !matches!(name, b"Math;" | b"StrictMath;" | b"Float;" | b"Double;" | b"Integer;" | b"Long;" | b"String;" | b"Object;" | b"System;" | b"Thread;" | b"ref/Reference;")
+        if !matches!(name, b"Math;" | b"StrictMath;" | b"Float;" | b"Double;" | b"Integer;" | b"Long;" | b"String;" | b"Object;" | b"System;" | b"Thread;" | b"ref/Reference;" | b"AbstractStringBuilder;")
             || !class.is_from_platform()
         {
             return None;
@@ -96,6 +115,7 @@ impl Op {
             (b"Integer;" | b"Long;", "numberOfTrailingZeros", _) => Op::TrailingZeros,
             (b"Integer;" | b"Long;", "reverseBytes", _) => Op::ReverseBytes,
             (b"String;", "charAt", "(I)C") => Op::CharAt,
+            (b"AbstractStringBuilder;", "append", "(C)Ljava/lang/AbstractStringBuilder;") => Op::AppendChar,
             (b"Object;", "getClass", "()Ljava/lang/Class;") => Op::GetClass,
             (b"Object;" | b"System;", "identityHashCode", _) => Op::IdentityHash,
             (b"Thread;", "currentThread", _) => Op::CurrentThread,
@@ -106,6 +126,6 @@ impl Op {
 
     /// True if the operation never calls anything on its normal way.
     pub fn is_quiet(self) -> bool {
-        self != Op::CharAt
+        !matches!(self, Op::CharAt | Op::AppendChar)
     }
 }

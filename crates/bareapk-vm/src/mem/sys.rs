@@ -34,39 +34,18 @@ pub fn reserve(len: usize) -> io::Result<*mut u8> {
 }
 
 /// Like [`reserve`], at a multiple of `align`, which is a power of two and not smaller than [`PAGE`].
+#[cfg(unix)]
 pub fn reserve_aligned(len: usize, align: usize) -> io::Result<*mut u8> {
-    #[cfg(unix)]
-    {
-        let all = len.checked_add(align).ok_or(io::ErrorKind::InvalidInput)?;
-        let p = reserve(all)?;
-        let skip = p.addr().next_multiple_of(align) - p.addr();
-        // SAFETY: both parts lie in the reservation that was made above, in front of and behind the range that stays.
-        unsafe {
-            if skip > 0 {
-                release(p, skip);
-            }
-            release(p.add(skip + len), align - skip);
-            Ok(p.add(skip))
+    let all = len.checked_add(align).ok_or(io::ErrorKind::InvalidInput)?;
+    let p = reserve(all)?;
+    let skip = p.addr().next_multiple_of(align) - p.addr();
+    // SAFETY: both parts lie in the reservation that was made above, in front of and behind the range that stays.
+    unsafe {
+        if skip > 0 {
+            release(p, skip);
         }
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
-        // A reservation cannot be cut. So look for a place, give it back, and ask for the aligned part of it. Another thread
-        // can take it in between, and then the next try finds another place.
-        for _ in 0..16 {
-            let p = reserve(len.checked_add(align).ok_or(io::ErrorKind::InvalidInput)?)?;
-            let wanted = p.map_addr(|a| a.next_multiple_of(align));
-            // SAFETY: the reservation was made above, and nobody has used it. The new one touches no existing memory.
-            let made = unsafe {
-                release(p, len + align);
-                VirtualAlloc(wanted.cast(), len, MEM_RESERVE, PAGE_NOACCESS)
-            };
-            if !made.is_null() {
-                return Ok(made.cast());
-            }
-        }
-        Err(io::Error::last_os_error())
+        release(p.add(skip + len), align - skip);
+        Ok(p.add(skip))
     }
 }
 
@@ -119,11 +98,17 @@ pub unsafe fn commit_code(p: *mut u8, len: usize) -> io::Result<()> {
 }
 
 /// Puts the first `len` bytes of a file with code in the place of a part of a reservation. `signature` bytes behind them tell
-/// macOS that the code may run.
+/// macOS that the code may run. With `copies`, other systems read the file into memory of the process.
 ///
 /// # Safety
 /// `p..p + len` consists of whole pages of one reservation, nobody uses it, and nobody changes the file.
-pub unsafe fn map_code(p: *mut u8, len: usize, file: &std::fs::File, signature: usize) -> io::Result<()> {
+pub unsafe fn map_code(
+    p: *mut u8,
+    len: usize,
+    file: &std::fs::File,
+    signature: usize,
+    copies: bool,
+) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -146,9 +131,10 @@ pub unsafe fn map_code(p: *mut u8, len: usize, file: &std::fs::File, signature: 
         }
         #[cfg(not(target_vendor = "apple"))]
         let _ = signature;
+        let maps = !copies || cfg!(target_vendor = "apple");
         let (all, flags) = (libc::PROT_READ | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_FIXED);
         // SAFETY: the caller owns the range.
-        if unsafe { libc::mmap(p.cast(), len, all, flags, file.as_raw_fd(), 0) } != libc::MAP_FAILED {
+        if maps && unsafe { libc::mmap(p.cast(), len, all, flags, file.as_raw_fd(), 0) } != libc::MAP_FAILED {
             return Ok(());
         }
         // Some file systems have no files that run. Then the process gets a copy.
@@ -158,7 +144,7 @@ pub unsafe fn map_code(p: *mut u8, len: usize, file: &std::fs::File, signature: 
     #[cfg(not(target_vendor = "apple"))]
     {
         use std::io::{Read, Seek, SeekFrom};
-        let _ = signature;
+        let _ = (signature, copies);
         // SAFETY: the caller owns the range.
         unsafe { commit_code(p, len)? };
         let mut from = file;
@@ -220,6 +206,49 @@ pub unsafe fn discard(p: *mut u8, len: usize) {
         // SAFETY: the pages are still committed, because the call above changed nothing.
         unsafe { std::ptr::write_bytes(p, 0, len) };
     }
+}
+
+/// The size of the pages of this system.
+pub fn page_size() -> usize {
+    static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        #[cfg(unix)]
+        // SAFETY: the call reads a number.
+        let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        #[cfg(windows)]
+        let size = 4096;
+        size
+    })
+}
+
+/// Tells the system that nobody needs the contents of these pages any more. They stay usable. True if they contain zeros
+/// afterwards, else they can contain anything.
+///
+/// # Safety
+/// `p..p + len` is committed memory that consists of whole pages, and nobody uses it.
+pub unsafe fn forget(p: *mut u8, len: usize) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the caller owns the range. Private anonymous memory reads as zero afterwards.
+    let zeroed = unsafe { libc::madvise(p.cast(), len, libc::MADV_DONTNEED) } == 0;
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: the caller owns the range. The pages no longer count as memory of the process.
+    let zeroed = unsafe {
+        libc::madvise(p.cast(), len, libc::MADV_FREE_REUSABLE);
+        false
+    };
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))))]
+    // SAFETY: the caller owns the range.
+    let zeroed = unsafe {
+        libc::madvise(p.cast(), len, libc::MADV_FREE);
+        false
+    };
+    #[cfg(windows)]
+    // SAFETY: the caller owns the range.
+    let zeroed = unsafe {
+        windows_sys::Win32::System::Memory::DiscardVirtualMemory(p.cast(), len);
+        false
+    };
+    zeroed
 }
 
 /// Ends a reservation.
@@ -366,6 +395,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn aligned_ranges_belong_to_one_user() {
         let (len, align) = (PAGE * 3, 1 << 32);

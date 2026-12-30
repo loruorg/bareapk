@@ -5,7 +5,7 @@ Programs: piped HELLO|THERE code 0
 Programs: waits false alive true
 Programs: killed 137
 Programs: su: Cannot run program "su": error=2, No such file or directory
-Programs: file 6
+Programs: file 6 NullInputStream
 Programs: sdk 34
 Programs: event 256 a
 Programs: event 8 a

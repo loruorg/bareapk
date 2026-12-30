@@ -1,114 +1,244 @@
 //! A DEX file that classes are loaded from, with tables for what its indexes stand for.
 
-use std::path::Path;
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
-use std::sync::{Arc, OnceLock};
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU32, Ordering::*};
 
-use bareapk_dex::Dex;
+use bareapk_dex::{Dex, Error};
 
+use super::at::Later;
 use super::{Class, Field, Method};
+use crate::mem::space::{HEAP_START, Space};
 use crate::mem::sys;
 
-/// An index of the instruction formats has 16 bits, so each table has at most this many entries that code can name.
-const SMALL: usize = 0x1_0000;
-
-/// Answers for the indexes of one file. All start as zero, which means that nobody has asked yet. The tables have fixed
-/// places after each other, so the interpreter needs one pointer for all of them.
-#[repr(C)]
+/// What the indexes of one file stand for. All entries start as zero, which means that nobody has asked yet.
+///
+/// The entries of fields follow this structure, and those of methods lie in front of it, the first one last. So the
+/// interpreter needs one address for both. Behind the fields come the types, prototypes and strings, and the rows of the
+/// class table by type. All of it lies in the range of the runtime and has no addresses.
+#[repr(C, align(64))]
 pub(crate) struct Tables {
-    /// Offset of a plain instance field in its object.
-    pub instance: [AtomicU32; SMALL],
-    /// Place of a plain static field of an initialized class, from the start of the range.
-    pub statics: [AtomicU32; SMALL],
-    pub methods: [AtomicPtr<Method>; SMALL],
-    pub fields: [AtomicPtr<Field>; SMALL],
-    pub types: [AtomicPtr<Class>; SMALL],
-    pub protos: [AtomicU32; SMALL],
-    /// The strings of the file, because a file can have more of them than of the others.
-    pub strings: AtomicPtr<AtomicU32>,
+    methods: u32,
+    fields: u32,
+    types: List<Later<Class>>,
+    protos: List<AtomicU32>,
+    strings: List<AtomicU32>,
+    /// The class of each type plus one, or zero.
+    defs: List<AtomicU16>,
+    /// Not zero when the list above is complete.
+    defs_ready: AtomicU32,
 }
 
-/// Bytes that nobody changes as long as the runtime lives.
-pub enum Bytes {
-    Mapped(bareapk_mem::MappedFile),
-    /// A part of a mapped file that starts at a multiple of 4.
-    Part(Arc<bareapk_mem::MappedFile>, std::ops::Range<usize>),
-    Unpacked(bareapk_mem::Unpacked),
-    /// Words, so the start is aligned.
-    Owned(Vec<u32>, usize),
+type AtomicU16 = std::sync::atomic::AtomicU16;
+
+/// A list at some bytes behind the structure.
+#[repr(C)]
+struct List<T> {
+    start: u32,
+    len: u32,
+    of: PhantomData<T>,
 }
 
-impl Bytes {
-    pub fn map(path: &Path) -> std::io::Result<Bytes> {
-        // Files of the image and of installed apps do not change while they are open.
-        bareapk_mem::MappedFile::open(path).map(Bytes::Mapped)
+/// What code needs of a field.
+#[repr(C)]
+pub(crate) struct FieldEntry {
+    /// For a plain instance field, its offset in the object. For a plain static field of an initialized class, its place in
+    /// the range. Those are never below the start of the heap, which no offset reaches.
+    place: AtomicU32,
+    field: Later<Field>,
+}
+
+impl FieldEntry {
+    /// The offset of an instance field, or zero.
+    #[inline(always)]
+    pub fn instance(&self) -> u32 {
+        let place = self.place.load(Relaxed);
+        if place < HEAP_START { place } else { 0 }
     }
 
-    pub fn copy(bytes: &[u8]) -> Bytes {
-        let mut words = vec![0u32; bytes.len().div_ceil(4)];
-        bytemuck::cast_slice_mut(&mut words)[..bytes.len()].copy_from_slice(bytes);
-        Bytes::Owned(words, bytes.len())
+    /// The place of a static field, or zero.
+    #[inline(always)]
+    pub fn fixed(&self) -> u32 {
+        let place = self.place.load(Acquire);
+        if place >= HEAP_START { place } else { 0 }
     }
 
-    pub fn get(&self) -> &[u8] {
-        match self {
-            Bytes::Mapped(m) => m,
-            Bytes::Part(m, range) => &m[range.clone()],
-            Bytes::Unpacked(b) => b.as_ref(),
-            Bytes::Owned(w, len) => &bytemuck::cast_slice(w)[..*len],
+    pub fn set_place(&self, place: u32) {
+        self.place.store(place, Release);
+    }
+
+    pub fn field(&self) -> Option<&'static Field> {
+        self.field.get()
+    }
+
+    pub fn set_field(&self, field: &'static Field) {
+        self.field.set(field);
+    }
+}
+
+const HEAD: usize = size_of::<Tables>();
+
+impl Tables {
+    /// The empty head for a file, the bytes in front of it, and the bytes from its start to the end of the last table.
+    fn plan(dex: &Dex<'_>) -> (Tables, usize, usize) {
+        let (methods, fields) = (dex.method_count(), dex.field_count());
+        let before = (methods as usize * 4).next_multiple_of(align_of::<Tables>());
+        let mut end = HEAD + fields as usize * size_of::<FieldEntry>();
+        let mut list = |count: u32, size: usize| {
+            let start = end as u32;
+            end = (end + count as usize * size).next_multiple_of(4);
+            (start, count)
+        };
+        let (types, protos, strings) =
+            (list(dex.type_count(), 4), list(dex.proto_count(), 4), list(dex.string_count(), 4));
+        let defs = list(dex.type_count(), 2);
+        let head = Tables {
+            methods,
+            fields,
+            types: types.into(),
+            protos: protos.into(),
+            strings: strings.into(),
+            defs: defs.into(),
+            defs_ready: AtomicU32::new(0),
+        };
+        (head, before, end)
+    }
+
+    /// Makes the tables of a file, with room for each of its indexes.
+    fn new(space: &Space, dex: &Dex<'_>) -> std::io::Result<&'static Tables> {
+        let (head, before, end) = Tables::plan(dex);
+        let memory = space.add_zeros(before + end)?;
+        // SAFETY: the memory is new and starts at a page, and there is room for the structure behind the methods. Zeros are
+        // valid for all lists.
+        unsafe {
+            let p = memory.add(before).cast::<Tables>();
+            p.write(head);
+            Ok(&*p)
         }
+    }
+
+    /// The tables of a file in a start image that has those of the files in front of it up to `next`. None if they are for
+    /// another file.
+    fn ahead(space: &Space, dex: &Dex<'_>, next: &mut u32, end: u32) -> Option<&'static Tables> {
+        let (head, before, len) = Tables::plan(dex);
+        let place = *next + before as u32;
+        *next = u32::try_from((*next as usize + before + len).next_multiple_of(sys::PAGE)).ok()?;
+        if *next > end {
+            return None;
+        }
+        // SAFETY: the section of the image has these bytes, and any contents are valid.
+        let there: &'static Tables = unsafe { &*space.at(place).cast() };
+        let counts = |t: &Tables| [t.methods, t.fields, t.types.len, t.protos.len, t.strings.len, t.defs.len];
+        let starts = |t: &Tables| [t.types.start, t.protos.start, t.strings.start, t.defs.start];
+        (counts(there) == counts(&head) && starts(there) == starts(&head)).then_some(there)
+    }
+
+    /// An address at some bytes from this structure, in the same block of memory.
+    #[inline(always)]
+    fn near<T>(&self, bytes: isize) -> *const T {
+        // The space has exposed its whole range.
+        std::ptr::with_exposed_provenance(std::ptr::from_ref(self).addr().wrapping_add_signed(bytes))
+    }
+
+    #[inline(always)]
+    fn entry<T>(&self, list: &List<T>, index: u32) -> Option<&'static T> {
+        // SAFETY: `new` made room for `len` entries there, and the tables live as long as the runtime.
+        (index < list.len).then(|| unsafe {
+            &*self.near::<T>(list.start as isize + index as isize * size_of::<T>() as isize)
+        })
+    }
+
+    /// Forgets the places of the static fields of a class, so that code asks for them again and starts the class.
+    pub fn forget_statics(&self, class: &Class) {
+        for entry in (0..self.fields).filter_map(|i| self.field(i)) {
+            if entry.fixed() != 0 && entry.field().is_some_and(|f| f.class() == class) {
+                entry.set_place(0);
+            }
+        }
+    }
+
+    pub fn method(&self, index: u32) -> Option<&'static Later<Method>> {
+        // SAFETY: the index is in the table.
+        (index < self.methods).then(|| unsafe { self.method_unchecked(index) })
+    }
+
+    pub fn field(&self, index: u32) -> Option<&'static FieldEntry> {
+        // SAFETY: as above.
+        (index < self.fields).then(|| unsafe { self.field_unchecked(index) })
+    }
+
+    pub fn ty(&self, index: u32) -> Option<&'static Later<Class>> {
+        self.entry(&self.types, index)
+    }
+
+    pub fn proto(&self, index: u32) -> Option<&'static AtomicU32> {
+        self.entry(&self.protos, index)
+    }
+
+    pub fn string(&self, index: u32) -> Option<&'static AtomicU32> {
+        self.entry(&self.strings, index)
+    }
+
+    /// # Safety
+    /// The file has a method with this index.
+    #[inline(always)]
+    pub unsafe fn method_unchecked(&self, index: u32) -> &'static Later<Method> {
+        debug_assert!(index < self.methods);
+        // SAFETY: `new` made room for the entry, and the tables live as long as the runtime.
+        unsafe { &*self.near((index as isize + 1) * -4) }
+    }
+
+    /// # Safety
+    /// The file has a field with this index.
+    #[inline(always)]
+    pub unsafe fn field_unchecked(&self, index: u32) -> &'static FieldEntry {
+        debug_assert!(index < self.fields);
+        // SAFETY: as above.
+        unsafe { &*self.near(HEAD as isize + index as isize * size_of::<FieldEntry>() as isize) }
+    }
+}
+
+impl<T> From<(u32, u32)> for List<T> {
+    fn from((start, len): (u32, u32)) -> List<T> {
+        List { start, len, of: PhantomData }
     }
 }
 
 pub struct DexFile {
-    /// Borrows from `bytes`, which is never moved or freed before the runtime.
+    /// Its bytes lie in the memory range of the runtime, and stay there.
     pub(crate) dex: Dex<'static>,
     /// The path that apps see.
     pub(crate) location: String,
     /// The number in the session, from 1. Zero until the runtime has the file.
     number: AtomicU32,
-    tables: *mut Tables,
-    strings: Box<[AtomicU32]>,
-    /// The class of each type index plus one, or zero.
-    class_defs: OnceLock<Box<[u16]>>,
-    _bytes: std::sync::Arc<Bytes>,
+    tables: &'static Tables,
 }
 
-// SAFETY: the tables are atomic and the rest does not change.
-unsafe impl Send for DexFile {}
-// SAFETY: as above.
-unsafe impl Sync for DexFile {}
-
 impl DexFile {
-    /// Opens each DEX file of a container.
-    pub fn open(bytes: Bytes, location: &str) -> Result<Vec<DexFile>, bareapk_dex::Error> {
-        let bytes = std::sync::Arc::new(bytes);
-        // SAFETY: each file that is made here holds the bytes, and hands out borrows only for its own lifetime.
-        let data: &'static [u8] = unsafe { std::mem::transmute::<&[u8], &'static [u8]>(bytes.get()) };
-        let all = Dex::parse_all(data)?;
-        let mut files = Vec::with_capacity(all.len());
-        for dex in all {
-            let size = size_of::<Tables>().next_multiple_of(sys::PAGE);
-            let no_memory =
-                |_| bareapk_dex::Error::Invalid { what: "no memory for the tables of a file", offset: 0 };
-            let tables = sys::reserve(size).map_err(no_memory)?;
-            // SAFETY: the range was reserved in the line above. Zeros are valid for each table.
-            unsafe { sys::commit_late(tables, size).map_err(no_memory)? };
-            bareapk_mem::name_range(tables, size, "tables of DEX files");
-            let (tables, strings) = (tables.cast::<Tables>(), zeros(dex.string_count() as usize));
-            // SAFETY: the tables were made above. The boxed strings stay where they are when the box moves.
-            unsafe { &*tables }.strings.store(strings.as_ptr().cast_mut(), Relaxed);
-            files.push(DexFile {
-                dex,
-                location: location.to_string(),
-                number: AtomicU32::new(0),
-                tables,
-                strings,
-                class_defs: OnceLock::new(),
-                _bytes: bytes.clone(),
-            });
-        }
-        Ok(files)
+    /// Opens each DEX file of a container that lies in the range.
+    pub(crate) fn open(space: &Space, data: &'static [u8], location: &str) -> Result<Vec<DexFile>, Error> {
+        Dex::parse_all(data)?.into_iter().map(|dex| DexFile::new(space, dex, location)).collect()
+    }
+
+    pub(crate) fn new(space: &Space, dex: Dex<'static>, location: &str) -> Result<DexFile, Error> {
+        let no_memory = |_| Error::Invalid { what: "no memory for the tables of a file", offset: 0 };
+        Ok(DexFile::with(Tables::new(space, &dex).map_err(no_memory)?, dex, location))
+    }
+
+    /// The boot files with the tables that a start image has between `next` and `end`. None if it is not for these files.
+    pub(crate) fn ahead(
+        space: &Space,
+        files: Vec<(Dex<'static>, String)>,
+        mut next: u32,
+        end: u32,
+    ) -> Option<Vec<DexFile>> {
+        let with = |(dex, location): (Dex<'static>, String)| {
+            Some(DexFile::with(Tables::ahead(space, &dex, &mut next, end)?, dex, &location))
+        };
+        files.into_iter().map(with).collect()
+    }
+
+    fn with(tables: &'static Tables, dex: Dex<'static>, location: &str) -> DexFile {
+        DexFile { dex, location: location.to_string(), number: AtomicU32::new(0), tables }
     }
 
     pub(crate) fn number(&self) -> u32 {
@@ -120,29 +250,28 @@ impl DexFile {
     }
 
     #[inline(always)]
-    pub(crate) fn tables(&self) -> &Tables {
-        // SAFETY: the tables live as long as the file and are only accessed by atomics.
-        unsafe { &*self.tables }
-    }
-
-    /// The place for the resolved string of an index.
-    pub(crate) fn string_slot(&self, index: u32) -> Option<&AtomicU32> {
-        self.strings.get(index as usize)
+    pub(crate) fn tables(&self) -> &'static Tables {
+        self.tables
     }
 
     /// The row in the class table for a type.
     pub(crate) fn class_def_of(&self, ty: u32) -> Option<u32> {
-        let table = self.class_defs.get_or_init(|| {
-            let mut t = vec![0u16; self.dex.type_count() as usize].into_boxed_slice();
-            // The first definition counts, so later ones are written first.
-            for i in (0..self.dex.class_count().min(0xffff)).rev() {
-                if let Some(slot) = self.dex.class_def_type(i).ok().and_then(|ty| t.get_mut(ty as usize)) {
-                    *slot = i as u16 + 1;
+        let t = self.tables;
+        if t.defs_ready.load(Acquire) == 0 {
+            // The first definition counts, so later ones are written first. Threads that do this at the same time write the
+            // same, but one could still see what the other replaces later. So only one does it at a time.
+            static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            if t.defs_ready.load(Acquire) == 0 {
+                for i in (0..self.dex.class_count().min(0xffff)).rev() {
+                    if let Some(slot) = self.dex.class_def_type(i).ok().and_then(|ty| t.entry(&t.defs, ty)) {
+                        slot.store(i as u16 + 1, Relaxed);
+                    }
                 }
+                t.defs_ready.store(1, Release);
             }
-            t
-        });
-        table.get(ty as usize)?.checked_sub(1).map(u32::from)
+        }
+        t.entry(&t.defs, ty)?.load(Relaxed).checked_sub(1).map(u32::from)
     }
 
     /// The row in the class table for a descriptor.
@@ -150,26 +279,7 @@ impl DexFile {
         self.class_def_of(self.dex.find_type(descriptor)?)
     }
 
-    pub(crate) fn type_slot(&self, index: u32) -> Option<&AtomicPtr<Class>> {
-        self.tables().types.get(index as usize)
-    }
-
     pub(crate) fn known_type(&self, index: u32) -> Option<&'static Class> {
-        // SAFETY: only classes of the runtime are stored, and they live as long as it.
-        unsafe { self.type_slot(index)?.load(Acquire).as_ref() }
-    }
-}
-
-/// Zeros that the system makes when they are touched, because most files have many strings that nobody asks for.
-fn zeros(n: usize) -> Box<[AtomicU32]> {
-    let words = Box::into_raw(vec![0u32; n].into_boxed_slice());
-    // SAFETY: `AtomicU32` has the size, alignment and bit patterns of `u32`, and the box is the only owner.
-    unsafe { Box::from_raw(words as *mut [AtomicU32]) }
-}
-
-impl Drop for DexFile {
-    fn drop(&mut self) {
-        // SAFETY: the tables were reserved with this size, and nobody can use them after the file is gone.
-        unsafe { sys::release(self.tables.cast(), size_of::<Tables>().next_multiple_of(sys::PAGE)) }
+        self.tables.ty(index)?.get()
     }
 }
