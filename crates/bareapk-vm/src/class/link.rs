@@ -637,7 +637,8 @@ pub(crate) fn primitive(env: &Env, loader: &'static Loader, letter: u8) -> Resul
 #[derive(Clone, Copy)]
 pub(crate) struct ArrayParents {
     pub object: &'static Class,
-    pub interfaces: &'static [&'static Class],
+    /// Not in the memory for class data, where an address would get into the start image.
+    pub interfaces: [&'static Class; 2],
     pub implements: &'static [Implements],
 }
 

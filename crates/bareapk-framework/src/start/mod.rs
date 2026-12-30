@@ -127,18 +127,22 @@ mod tests {
         other.time_zone = Some("Asia/Kathmandu".into());
         other.theme = Theme::Dark;
         other.display.density = 213;
-        let files = [("one", one), ("other", other)].map(|(name, session)| {
+        let make = |name: &str, session: &SessionOptions| {
             let images = StartImages { folder: base.join(name), target: code::target() };
             // The threads of the compiler take their methods in another order each time, so the code differs. The image must
             // not, and what the compiler looks up is in it.
-            let made = make_in(&session, CLASSES, images, &|env, path, key| {
-                code::make(env, path, key).map(|_| None)
-            });
+            let made =
+                make_in(session, CLASSES, images, &|env, path, key| code::make(env, path, key).map(|_| None));
             let made = made.unwrap().unwrap();
             assert!(made.started > 500, "{} classes started", made.started);
             std::fs::read(made.file).unwrap()
+        };
+        // At the same time, so that they do not get the same addresses one after the other.
+        let [a, b] = &std::thread::scope(|s| {
+            let first = s.spawn(|| make("one", &one));
+            let second = make("other", &other);
+            [first.join().unwrap(), second]
         });
-        let [a, b] = &files;
         let differs = a.chunks(8).zip(b.chunks(8)).position(|(x, y)| x != y);
         assert_eq!(differs.map(|n| format!("{:#x}", n * 8)), None, "the first difference in the file");
         assert_eq!(a.len(), b.len());
