@@ -64,25 +64,29 @@ impl Core {
 
     /// The first page of a new window that is of the same origin as its opener gets the worlds of the empty document before
     /// it, and the browser runs no scripts for it. In all other cases the worlds of the old document have gone by now.
-    pub(super) fn greet_document(&self, place: &Place) {
-        let (agent, main, zoom, scripts) = {
+    /// `then` follows when the document can tell about itself.
+    pub(super) fn greet_document(&self, place: &Place, then: impl FnOnce(&Core, &Place) + Send + 'static) {
+        let world = {
             let state = self.state.lock();
-            let Some(agent) = state.agent else { return };
-            let scripts: Vec<String> =
-                state.scripts.values().map(|(s, origins)| for_origins(s, origins)).collect();
-            (agent, state.main, zoom_script(&state.settings), scripts)
+            state.agent.map(|agent| {
+                let scripts = state.scripts.values().map(|(s, origins)| for_origins(s, origins));
+                (agent, state.main, zoom_script(&state.settings), scripts.collect::<Vec<_>>())
+            })
         };
-        let run = |script: &str, world: i64| {
-            place.send(
-                "Runtime.evaluate",
-                json!({ "expression": script, "contextId": world, "silent": true }),
-            );
-        };
-        run(AGENT, agent);
-        run(&zoom, agent);
-        if let Some(main) = main {
-            scripts.iter().for_each(|script| run(script, main));
+        let Some((agent, main, zoom, scripts)) = world else { return then(self, place) };
+        let run =
+            |script: &str, world: i64| json!({ "expression": script, "contextId": world, "silent": true });
+        for script in scripts {
+            if let Some(main) = main {
+                place.send("Runtime.evaluate", run(&script, main));
+            }
         }
+        let (me, next) = (self.me.clone(), place.clone());
+        place.ask("Runtime.evaluate", run(&format!("{AGENT};{zoom}"), agent), move |_| {
+            if let Some(me) = me.upgrade() {
+                then(&me, &next);
+            }
+        });
     }
 
     /// Registers the scripts that run before those of each new document.

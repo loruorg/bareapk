@@ -92,11 +92,13 @@ impl Core {
 
     /// Reads the history and reports it before `then`.
     pub(super) fn read_history(&self, place: &Place, then: Vec<Event>) {
-        {
-            let mut state = self.state.lock();
-            state.held.get_or_insert_with(VecDeque::new).extend(then);
-        }
+        self.hold(then);
         self.ask_history(place, Instant::now() + SWAP);
+    }
+
+    /// Keeps all events back until the history is known.
+    fn hold(&self, first: Vec<Event>) {
+        self.state.lock().held.get_or_insert_with(VecDeque::new).extend(first);
     }
 
     fn ask_history(&self, place: &Place, end: Instant) {
@@ -357,8 +359,8 @@ impl Core {
                 if state.is_error { vec![visited] } else { vec![started, visited, Event::Progress(30)] };
             (then, state.is_error.then(|| std::mem::take(&mut state.error)))
         };
-        self.read_history(place, then);
-        self.greet_document(place);
+        self.hold(then);
+        self.greet_document(place, |me, place| me.ask_history(place, Instant::now() + SWAP));
         if let Some(why) = why {
             let html = error_page(&url, &why);
             let params = json!({ "frameId": place.target, "html": html });
