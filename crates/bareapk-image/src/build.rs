@@ -11,6 +11,7 @@ use crate::fs::Kind;
 use crate::layout::{self, Copy};
 use crate::package::{OpenPackage, PackageFile};
 use crate::progress::report;
+use crate::resources::Resources;
 use crate::tree::{Found, Tree};
 use crate::write::{BootDex, Info, Library, Source, Writer, read_json};
 use crate::{Error, Event, Progress, Result, apex, classpath};
@@ -104,6 +105,7 @@ struct Job<'a> {
     shared: Vec<Library>,
     /// The DEX files that were written for a JAR.
     dex: HashMap<String, Vec<String>>,
+    resources: Resources,
 }
 
 impl<'a> Job<'a> {
@@ -130,6 +132,7 @@ impl<'a> Job<'a> {
             boot: BTreeMap::new(),
             shared: Vec::new(),
             dex: HashMap::new(),
+            resources: Resources::default(),
         })
     }
 
@@ -279,6 +282,9 @@ impl<'a> Job<'a> {
                 self.writer.write(&file, &dex)?;
                 files.push(file);
             }
+            if dir == "framework" {
+                self.resources.add(&Archive::new(data)?)?;
+            }
             self.dex.insert(jar, files);
         }
         Ok(())
@@ -357,6 +363,9 @@ impl<'a> Job<'a> {
                 continue;
             }
             shared.insert(library.name.clone(), library);
+        }
+        if let Some(data) = std::mem::take(&mut self.resources).finish() {
+            self.writer.write("framework/resources.jar", &data)?;
         }
         self.writer.write_json("framework/boot.json", &boot)?;
         self.writer.write_json("framework/libraries.json", &shared.into_values().collect::<Vec<_>>())

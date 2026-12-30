@@ -36,6 +36,7 @@ fn session(image: &Path, programs: &Path, out: &Printed) -> Result<Arc<Os>, bare
     let mut config = OsConfig::default();
     for (at, path) in [
         ("/system/etc", image.join("etc")),
+        ("/system/framework", image.join("framework")),
         ("/apex/com.android.i18n/etc/icu", image.join("icu")),
         ("/apex/com.android.tzdata/etc/tz", image.join("tz/tz")),
         ("/apex/com.android.tzdata/etc/icu", image.join("tz/icu")),
@@ -108,8 +109,22 @@ fn difference(want: &str, got: &str) -> String {
     }
 }
 
-/// Lines of a failed program to show.
-const TAIL: usize = 16;
+/// The start of an exception and of each of its causes, and what is missing.
+fn shorten(text: &str) -> String {
+    let start = text.find("\nuncaught ").or(text.find("\nmissing: ")).map_or(0, |i| i + 1);
+    let mut out = String::new();
+    let mut left = 0;
+    for line in text[start..].lines() {
+        if !line.starts_with('\t') {
+            left = 9;
+        }
+        if left > 0 {
+            out += &format!("  {line}\n");
+            left -= 1;
+        }
+    }
+    out
+}
 
 struct Outcome {
     name: String,
@@ -127,10 +142,7 @@ fn run_all(image: &Path, folder: &Path, names: &[String]) -> Vec<Outcome> {
             let problem = match run(image, folder, name) {
                 Ok(got) if got == want => None,
                 Ok(got) => Some(difference(&want, &got)),
-                Err(text) => {
-                    let tail: Vec<&str> = text.lines().rev().take(TAIL).collect();
-                    Some(tail.into_iter().rev().map(|l| format!("  {l}\n")).collect())
-                }
+                Err(text) => Some(shorten(&text)),
             };
             results.lock().unwrap().push(Outcome { name: name.clone(), time: start.elapsed(), problem });
         }
