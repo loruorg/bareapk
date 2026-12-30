@@ -1,7 +1,9 @@
 package com.bareapk.codec;
 
 import android.app.Activity;
+import android.content.ContentValues;
 import android.content.res.AssetFileDescriptor;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -10,6 +12,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.ImageWriter;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -19,22 +22,36 @@ import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.media.MediaPlayer;
+import android.media.MediaRecorder;
+import android.media.MediaScannerConnection;
 import android.media.UnsupportedSchemeException;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.provider.MediaStore;
 import android.util.Log;
+import android.util.Size;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /** Takes a file apart and decodes it in all ways that the platform has. The first half of it is red, the second one blue. */
@@ -65,7 +82,10 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
                 save();
                 read();
                 film();
+                written();
                 drawn();
+                recorded();
+                library();
                 protection();
                 log("done");
             } catch (Throwable t) {
@@ -250,9 +270,11 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
 
             @Override
             public void onOutputBufferAvailable(MediaCodec c, int i, MediaCodec.BufferInfo info) {
-                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) end.countDown();
+                boolean last = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                 if (info.size > 0) outputs[0]++;
                 c.releaseOutputBuffer(i, System.nanoTime() + 5_000_000);
+                // The other thread stops the codec after this.
+                if (last) end.countDown();
             }
 
             @Override
@@ -378,6 +400,149 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
         }
         i.close();
         pixels.close();
+        thread.quit();
+    }
+
+    private static ByteBuffer part(Image i, int n) {
+        return i.getPlanes()[n].getBuffer();
+    }
+
+    // The library of the phone knows what a film says about itself, and has a picture of it.
+    private void library() throws Exception {
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, "library.mp4");
+        v.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+        v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+        try (InputStream in = getAssets().open("colors.mp4"); OutputStream out = getContentResolver().openOutputStream(uri)) {
+            byte[] part = new byte[8192];
+            for (int n; (n = in.read(part)) > 0;) out.write(part, 0, n);
+        }
+        v.clear();
+        v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+        getContentResolver().update(uri, v, null, null);
+        String[] columns = {MediaStore.Video.Media.TITLE, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.WIDTH, MediaStore.Video.Media.ALBUM};
+        try (Cursor c = getContentResolver().query(uri, columns, null, null, null)) {
+            c.moveToFirst();
+            log("library " + c.getString(0) + " " + c.getLong(1) + " " + c.getInt(2) + " " + c.getString(3));
+        }
+        log("thumbnail " + color(getContentResolver().loadThumbnail(uri, new Size(32, 32), null)));
+        getContentResolver().delete(uri, null, null);
+
+        // Files that come without a word, and several threads that ask for them at once.
+        File music = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
+        music.mkdirs();
+        ArrayList<File> files = new ArrayList<>();
+        for (int n = 0; n < 6; n++) {
+            File f = new File(music, "own" + n + ".mp4");
+            files.add(f);
+            Files.copy(getAssets().open("colors.mp4"), f.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        MediaScannerConnection.scanFile(this, new String[] {files.get(0).getPath()}, null, null);
+        Thread.sleep(1600);
+        ExecutorService threads = Executors.newFixedThreadPool(4);
+        ArrayList<Future<Integer>> counts = new ArrayList<>();
+        for (int n = 0; n < 4; n++) {
+            counts.add(threads.submit(() -> {
+                try (Cursor c = getContentResolver().query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, columns, "title = 'Two colors'", null, null)) {
+                    return c.getCount();
+                }
+            }));
+        }
+        StringBuilder all = new StringBuilder();
+        for (Future<Integer> f : counts) all.append(' ').append(f.get() > 0);
+        log("asked at once" + all);
+        threads.shutdown();
+        for (File f : files) f.delete();
+    }
+
+    // A film of what the app draws, as a recorder of the screen makes it.
+    private void recorded() throws Exception {
+        File file = new File(getCacheDir(), "recorded.mp4");
+        MediaRecorder r = new MediaRecorder(this);
+        r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+        r.setVideoSize(80, 48);
+        r.setVideoFrameRate(20);
+        r.setVideoEncodingBitRate(300_000);
+        r.setOrientationHint(90);
+        r.setOutputFile(file.getPath());
+        try {
+            r.getSurface();
+        } catch (IllegalStateException e) {
+            log("no surface yet");
+        }
+        r.prepare();
+        Surface surface = r.getSurface();
+        r.start();
+        for (int n = 0; n < 5; n++) {
+            Canvas canvas = surface.lockCanvas(null);
+            canvas.drawColor(Color.rgb(200, 0, 0));
+            surface.unlockCanvasAndPost(canvas);
+            Thread.sleep(60);
+        }
+        r.stop();
+        r.release();
+        MediaExtractor e = new MediaExtractor();
+        e.setDataSource(file.getPath());
+        e.selectTrack(0);
+        int pictures = 0;
+        for (; e.getSampleTime() >= 0; e.advance()) pictures++;
+        MediaFormat f = e.getTrackFormat(0);
+        long millis = f.getLong(MediaFormat.KEY_DURATION) / 1000;
+        log("recorded " + e.getTrackCount() + " track " + f.getInteger(MediaFormat.KEY_WIDTH) + "x" + f.getInteger(MediaFormat.KEY_HEIGHT)
+                + " turned " + f.getInteger(MediaFormat.KEY_ROTATION) + " pictures " + pictures + " "
+                + (millis > 200 && millis < 3000 ? "ok" : millis));
+        e.release();
+    }
+
+    // Pictures that the app writes itself, and those of one surface that go on to the next.
+    private void written() throws Exception {
+        HandlerThread thread = new HandlerThread("writer");
+        thread.start();
+        ImageReader pixels = ImageReader.newInstance(20, 10, PixelFormat.RGBA_8888, 2);
+        ImageWriter w = ImageWriter.newInstance(pixels.getSurface(), 2);
+        CountDownLatch released = new CountDownLatch(1);
+        w.setOnImageReleasedListener(x -> released.countDown(), new Handler(thread.getLooper()));
+        Image i = w.dequeueInputImage();
+        part(i, 0).put(new byte[] {1, 2, 3, 4});
+        i.setTimestamp(123_456_789);
+        w.queueInputImage(i);
+        Image read = pixels.acquireNextImage();
+        byte[] four = new byte[4];
+        part(read, 0).get(four);
+        log("written " + w.getFormat() + " " + read.getWidth() + "x" + read.getHeight() + " " + Arrays.toString(four) + " "
+                + read.getTimestamp() + " " + released.await(5, TimeUnit.SECONDS));
+        w.dequeueInputImage();
+        w.dequeueInputImage().close();
+        w.dequeueInputImage();
+        try {
+            w.dequeueInputImage();
+        } catch (IllegalStateException e) {
+            log("two at a time");
+        }
+        w.close();
+        read.close();
+        pixels.close();
+
+        ImageReader first = ImageReader.newInstance(8, 4, ImageFormat.YUV_420_888, 1);
+        ImageReader last = ImageReader.newInstance(8, 4, ImageFormat.YUV_420_888, 1);
+        w = ImageWriter.newInstance(first.getSurface(), 1, ImageFormat.YUV_420_888);
+        ImageWriter next = ImageWriter.newInstance(last.getSurface(), 1);
+        for (int n = 1; n <= 2; n++) {
+            i = w.dequeueInputImage();
+            for (int p = 0; p < 3; p++) part(i, p).put(0, (byte) (10 * n + p));
+            i.setTimestamp(n * 1001);
+            w.queueInputImage(i);
+            read = first.acquireNextImage();
+            part(read, 1).put(0, (byte) 77);
+            next.queueInputImage(read);
+            read = last.acquireNextImage();
+            log("sent on " + part(read, 0).get(0) + " " + part(read, 1).get(0) + " " + part(read, 2).get(0) + " at " + read.getTimestamp());
+            read.close();
+        }
+        for (AutoCloseable c : new AutoCloseable[] {w, next, first, last}) c.close();
         thread.quit();
     }
 

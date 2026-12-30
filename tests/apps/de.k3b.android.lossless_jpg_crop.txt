@@ -1,0 +1,82 @@
+# Cuts JPEG pictures without encoding them again.
+apk de.k3b.android.lossless_jpg_crop_10.apk
+sha256 db5dd1d14c8168745618192001cce445f75b4344ad5577675bba740444e73345
+file Pictures/photo.jpg
+|= /9j/4AAQSkZJRgABAQAASABIAAD/wAARCADwAUADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUF
+|= BAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlq
+|= c3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEA
+|= AwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYk
+|= NOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6
+|= wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwAEBAQEBAQGBAQGCQYGBgkMCQkJCQwPDAwMDAwPEg8PDw8PDxISEhISEhISFRUV
+|= FRUVGRkZGRkcHBwcHBwcHBwc/9sAQwEEBQUHBwcMBwcMHRQQFB0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0d
+|= /90ABAAU/9oADAMBAAIRAxEAPwDymiiivgz+sAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigC1RRRX9hH+foUUUUAFFFFABRRRQAUUU
+|= UAFFFFABRRRQAUUUUAFFFFABRRRQB//Q8pooor4M/rAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAtUUUV/YR/n6FFFFABRRRQAUUU
+|= UAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAf/0fKaKKK+DP6wCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKALVFFFf2Ef5+hRRRQAUUU
+|= UAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFAH/9Lymiiivgz+sAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigC1RRRX9hH+foUUU
+|= UAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQB//T8pooor4M/rAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAtUUUV/YR/
+|= n6FFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAf/1PKaKKK+DP6wCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKALVFF
+|= Ff2Ef5+hRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFAH/9Xymiiivgz+sAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiii
+|= gC1RRRX9hH+foUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQB//W8portKK+H5D6D/iNH/UB/wCVP/tDi6K7SijkD/iNH/UB/wCVP/tD
+|= i6K7SijkD/iNH/UB/wCVP/tDi6K7SijkD/iNH/UB/wCVP/tDi6K7SijkD/iNH/UB/wCVP/tDi6K7SijkD/iNH/UB/wCVP/tDi6K7SijkD/iNH/UB/wCV
+|= P/tDi6K7SijkD/iNH/UB/wCVP/tDi6K7SijkD/iNH/UB/wCVP/tDi6K7SijkD/iNH/UB/wCVP/tDlaK+xKK+j/4jh/1L/wDyr/8Acz5v/Uf/AKiP/Jf/
+|= ALY+O6K+xKKP+I4f9S//AMq//cw/1H/6iP8AyX/7Y+O6K+xKKP8AiOH/AFL/APyr/wDcw/1H/wCoj/yX/wC2PjuivsSij/iOH/Uv/wDKv/3MP9R/+oj/
+|= AMl/+2PjuivsSij/AIjh/wBS/wD8q/8A3MP9R/8AqI/8l/8Atj47or7Eoo/4jh/1L/8Ayr/9zD/Uf/qI/wDJf/tj47or7Eoo/wCI4f8AUv8A/Kv/ANzD
+|= /Uf/AKiP/Jf/ALY+O6K+xKKP+I4f9S//AMq//cw/1H/6iP8AyX/7Y+O6K+xKKP8AiOH/AFL/APyr/wDcw/1H/wCoj/yX/wC2PjuivsSij/iOH/Uv/wDK
+|= v/3MP9R/+oj/AMl/+2P/1+dooor4s/DwooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigD6aooor8DP66CiiigAooooAKKKKACiiigAooo
+|= oAKKKKACiiigAooooAKKKKAP/9DnaKKK+LPw8KKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooA+mqKKK/Az+ugooooAKKKKACiiigAooo
+|= oAKKKKACiiigAooooAKKKKACiiigD//R52iiiviz8PCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAPpqiiivwM/roKKKKACiiigAooo
+|= oAKKKKACiiigAooooAKKKKACiiigAooooA//0udooor4s/DwooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigD6aooor8DP66CiiigAooo
+|= oAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAP/9PnaKKK+LPw8KKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooA+mqKKK/Az+ugooo
+|= oAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigD//U52iiiviz8PCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAPpqiiivwM/
+|= roKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooA//1edooor4s/DwooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigD6aoo
+|= or8DP66CiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAP/9k=
+
+> start
+> wait_for text=Select picture
+> tap text=Files
+> wait_for_idle
+> picture files
+> tap text~=Computer
+> tap text~=Pictures
+> tap text~=photo.jpg
+> wait_for desc=More options
+> wait_for_idle
+> picture crop
+> tap desc=More options
+> wait_for_idle
+> picture menu
+> press_key back
+> tap desc~=Rotate
+> tap text=90
+> tap desc=Save as
+> wait_for class=EditText
+> picture save
+> tap text=Pictures/
+> tap text=OK
+! "event":"toast"
+! "event":"ended"
+
+# The new picture is there, and the app opens it.
+> start
+> shell ls /sdcard/Pictures
+< photo_llcrop.jpg
+> tap text=Files
+> tap text=Pictures/
+> tap text=photo_llcrop.jpg
+> wait_for desc=More options
+> picture again
+
+> rotate landscape
+> wait_for desc=Save as
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for desc=Save as
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for desc=Save as
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for desc=Save as
+> picture large

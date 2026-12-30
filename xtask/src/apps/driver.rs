@@ -101,13 +101,16 @@ impl Driver {
         let message = json!({ "id": id, "method": method, "params": params });
         let input = self.input.as_mut().ok_or_else(|| gone("the driver has ended"))?;
         writeln!(input, "{message}").map_err(|_| gone("the driver has ended"))?;
-        let answer = self.shared.wait(PATIENCE, |state| {
+        // An action can wait longer by its own wish.
+        let wished = params["arguments"]["timeout_ms"].as_u64().map_or(Duration::ZERO, Duration::from_millis);
+        let patience = PATIENCE + wished;
+        let answer = self.shared.wait(patience, |state| {
             let at = state.answers.iter().position(|a| a["id"] == id)?;
             Some(state.answers.swap_remove(at))
         });
         let mut answer = answer.ok_or_else(|| Refused {
             kind: "timeout".into(),
-            message: format!("no answer to `{method}` after {} s", PATIENCE.as_secs()),
+            message: format!("no answer to `{method}` after {} s", patience.as_secs()),
         })?;
         if let Some(error) = answer.get("error") {
             let text = |name: &str| error[name].as_str().unwrap_or_default().to_owned();

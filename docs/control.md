@@ -48,7 +48,7 @@ is a pixel of the screen.
 | `swipe` | `from`, `to`, `duration_ms` |
 | `pinch` | `center`, `start_distance`, `end_distance`, `duration_ms` |
 | `scroll` | `x`, `y`, `dx`, `dy` |
-| `press_key` | `key`: `back`, `home`, `enter`, a letter, a digit or a number of `KeyEvent` |
+| `press_key` | `key`: `back`, `home`, `power`, `enter`, a letter, a digit or a number of `KeyEvent` |
 | `type_text` | `text`, `selector`. A new line does what the Enter key of the field does, such as a search |
 | `open_url` | `url` |
 | `send_intent` | `kind`, `action`, `data`, `mime_type`, `component`, `categories`, `flags`, `extras` |
@@ -72,8 +72,26 @@ The key `home` leaves the app and opens a home screen. It shows the icon of the 
 quick settings and accessibility services, so you can use each of them like any other view. An app without an activity for a
 launcher starts there. If the app is a launcher, `home` opens the app.
 
+The key `power` turns the screen off, and the app stops as on a phone. The next key or touch turns it on again.
+
 The app has the whole screen. Start it with `system_bars` to get the bars of a phone: the time, the network and the battery above,
 and the buttons for back and home below.
+
+## Contacts, messages and calendar
+
+They belong to the profile and are empty at first, except for one calendar. A person enters contacts and events on the home
+screen, below `On this device`, and an app can open the same screens. A script can use the command `content` of the action
+`shell`:
+
+```sh
+content insert --uri content://com.android.calendar/events --bind calendar_id:i:1 --bind title:s:Lunch \
+  --bind dtstart:l:1767265200000 --bind dtend:l:1767268800000 --bind eventTimezone:s:Europe/Berlin
+```
+
+Below the same heading is `Files` when the app has a `DocumentsProvider`. It shows the files that the app offers to others, such as those of a server.
+
+A person needs a row in `content://com.android.contacts/raw_contacts` and one in `content://com.android.contacts/data` for each
+name and number.
 
 ## Events
 
@@ -105,6 +123,7 @@ event `open_ports` and the field `open_ports` in the answer of `info` have the p
 | `missing_abi` | the app has machine code only for a processor type whose libraries are not installed. The field `abi` names it, and `bareapk setup --abi TYPE` gets them |
 | `timeout` | the view did not come, or the app did not become quiet |
 | `unsupported` | BareAPK cannot do this yet |
+| `setup_needed` | the Android platform files are missing, incomplete, or from an older BareAPK. `bareapk setup` makes them |
 | `ended` | the app has ended. The message has the stack trace of a crash |
 | `internal` | a mistake in BareAPK. Please [report it](https://github.com/loruorg/bareapk/issues) |
 

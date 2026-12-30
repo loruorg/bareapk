@@ -1,0 +1,24 @@
+# A multiplayer adventure with classic 2D graphics.
+apk org.stendhalgame.client_1049000.apk
+sha256 a050908bab97157e292d6e12e7884b4c4ba433ad894ed8ca705d9e0b3909355d
+
+> start
+> wait_for text=CONNECT
+> picture start
+> tap text=SETTINGS
+> wait_for text=Client URL
+> picture settings
+> tap text=Orientation
+> wait_for text=CANCEL
+> picture orientation
+> tap text=CANCEL
+> tap text=Play title screen music.
+> find id=checkbox
+~ "checked":true
+> stop
+> start
+> wait_for text=SETTINGS
+> tap text=SETTINGS
+> wait_for text=Client URL
+> find id=checkbox
+~ "checked":true

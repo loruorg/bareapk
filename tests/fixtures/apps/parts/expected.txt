@@ -10,6 +10,9 @@ Parts: single onResume
 Parts: single onNewIntent
 Parts: single onResume
 Parts: steps onResume 3
+Parts: services missing
+Parts: types audio/x-wav image/png mp3
+Parts: charsets true true
 Parts: started .Counter
 Parts: bound true
 Parts: service onCreate
@@ -34,6 +37,7 @@ Parts: clip copied true
 Parts: preferences 2 ü<&>
 Parts: file true
 Parts: permission false
+Parts: getSerial: The user 10100 does not meet the requirements to access device identifiers.
 Parts: shared /storage/emulated/0/Android/data/com.bareapk.parts/files/notes true mounted
 Parts: volume 15 of 15
 Parts: changed content://com.bareapk.parts/list/5
@@ -51,5 +55,9 @@ Parts: jobs left 0
 Parts: steps onPause
 Parts: permissions 5 android.permission.CAMERA android.permission.RECORD_AUDIO 0 -1
 Parts: steps onResume 4
+Parts: page
+Parts: steps onPause
+Parts: steps onResume 5
+Parts: page
 Parts: steps onPause
 Parts: steps onDestroy

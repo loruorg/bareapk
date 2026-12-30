@@ -21,6 +21,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let empty = |_: &(), env: &Env| env.new_object("android/os/Bundle", "()V", ());
     context
         .service(())
+        .method("isQuietModeEnabled", |_: &(), _: &Env| false)
         .method("getUserInfo", |_: &(), env: &Env| info(env))
         .method("getPrimaryUser", |_: &(), env: &Env| info(env))
         .method("getUsers", users)

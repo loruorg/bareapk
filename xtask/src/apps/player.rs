@@ -23,6 +23,9 @@ const PAUSE: Duration = Duration::from_millis(50);
 const MOST_ANSWER: usize = 4000;
 /// Swipes until a list must have ended.
 const MOST_SWIPES: usize = 40;
+/// Milliseconds of a swipe.
+const FAST: u64 = 200;
+const SLOW: u64 = 900;
 
 /// Folders of one run.
 pub struct Places {
@@ -48,6 +51,8 @@ pub struct Player<'a> {
     from: usize,
     /// Events until the last start of the app.
     started: usize,
+    /// The views of the step before, as `story` has them.
+    views: String,
     /// Each request with its answer.
     pub story: String,
 }
@@ -122,11 +127,13 @@ impl<'a> Player<'a> {
             last: Default::default(),
             from: 0,
             started: 0,
+            views: String::new(),
             story: String::new(),
         }
     }
 
-    /// Does all steps. An error names the line that failed, or with `go_on` each line that failed.
+    /// Does all steps. An error names the line that failed, or with `go_on` each line that failed. Then the story also has
+    /// the views after each step.
     pub fn play(&mut self, script: &Script, go_on: bool) -> Result<(), String> {
         /// One fault can lead to many others.
         const MOST_FAULTS: usize = 12;
@@ -137,8 +144,13 @@ impl<'a> Player<'a> {
             if has_ended {
                 continue;
             }
-            let Err(why) = self.step(step) else { continue };
+            let done = self.step(step);
+            if go_on && matches!(step.what, What::Do { .. }) {
+                self.tell_views();
+            }
+            let Err(why) = done else { continue };
             has_ended = why.ends_with("(ended)") || why.ends_with("(not_found)");
+            self.story += &format!("    FAILED: {why}\n");
             faults.push(format!("line {}: {}: {why}", step.line, step.text));
             if !go_on || faults.len() == MOST_FAULTS {
                 break;
@@ -146,6 +158,18 @@ impl<'a> Player<'a> {
             let _ = self.picture(&format!("failed-{}", step.line));
         }
         if faults.is_empty() { Ok(()) } else { Err(faults.join("\n    ")) }
+    }
+
+    /// Writes the views into the story, if they are not those of the step before.
+    fn tell_views(&mut self) {
+        self.settle();
+        let Ok(views) = self.views() else { return };
+        let mut lines = String::new();
+        views.as_array().into_iter().flatten().for_each(|window| describe(window, 2, &mut lines));
+        if lines != self.views {
+            self.story += &lines;
+            self.views = lines;
+        }
     }
 
     fn step(&mut self, step: &Step) -> Result<(), String> {
@@ -264,10 +288,11 @@ impl<'a> Player<'a> {
             "pixel" => self.pixel(arguments),
             "rate" => self.rate(arguments),
             "clear" => self.clear(arguments),
+            "tap_in" => self.tap_in(arguments),
             "scroll_to" => self.scroll_to(arguments),
             "swipe_left" | "swipe_right" | "swipe_up" | "swipe_down" => {
                 let node = self.do_action("wait_for", arguments)?;
-                self.swipe(&node, name.trim_start_matches("swipe_"))
+                self.swipe(&node, name.trim_start_matches("swipe_"), FAST)
             }
             _ => self.do_action(name, arguments),
         }
@@ -421,6 +446,15 @@ impl<'a> Player<'a> {
         self.do_action("view_tree", &json!({}))
     }
 
+    /// Taps a point of a view that draws its parts itself, such as the board of a game. `x` and `y` go from 0 to 1.
+    fn tap_in(&mut self, arguments: &Value) -> Outcome {
+        let node = self.do_action("wait_for", &json!({ "selector": arguments["selector"] }))?;
+        let [left, top, right, bottom] = bounds(&node);
+        let part = |name: &str| arguments[name].as_f64().ok_or(format!("it needs `{name}` from 0 to 1"));
+        let (x, y) = (left + (right - left) * part("x")?, top + (bottom - top) * part("y")?);
+        self.do_action("tap_at", &json!({ "x": x, "y": y }))
+    }
+
     /// Taps a text field and deletes what is in it.
     fn clear(&mut self, arguments: &Value) -> Outcome {
         const ROUNDS: usize = 3;
@@ -448,7 +482,7 @@ impl<'a> Player<'a> {
         Err("the text does not go away".into())
     }
 
-    fn swipe(&mut self, node: &Value, direction: &str) -> Outcome {
+    fn swipe(&mut self, node: &Value, direction: &str, millis: u64) -> Outcome {
         let [left, top, right, bottom] = bounds(node);
         let (x, y) = ((left + right) / 2.0, (top + bottom) / 2.0);
         let (near, far) = (0.2, 0.8);
@@ -460,7 +494,7 @@ impl<'a> Player<'a> {
             "up" => ([x, down(far)], [x, down(near)]),
             _ => ([x, down(near)], [x, down(far)]),
         };
-        self.do_action("swipe", &json!({ "from": from, "to": to, "duration_ms": 200 }))
+        self.do_action("swipe", &json!({ "from": from, "to": to, "duration_ms": millis }))
     }
 
     /// Moves a list a little, so that a view at its edge is there as a whole.
@@ -476,7 +510,8 @@ impl<'a> Player<'a> {
 
     /// Scrolls the largest list to its end, then to its start, until the view is there.
     fn scroll_to(&mut self, arguments: &Value) -> Outcome {
-        for direction in ["up", "down"] {
+        // A fast swipe can go past the view, a slow one cannot.
+        for (direction, millis) in [("up", FAST), ("down", FAST), ("up", SLOW), ("down", SLOW)] {
             let mut before = Value::Null;
             for _ in 0..MOST_SWIPES {
                 let found = self.do_action("find", arguments)?;
@@ -492,7 +527,7 @@ impl<'a> Player<'a> {
                     break;
                 }
                 let list = list.ok_or("it is not there, and nothing scrolls")?;
-                self.swipe(&list, direction)?;
+                self.swipe(&list, direction, millis)?;
                 self.settle();
                 before = windows;
             }

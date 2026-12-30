@@ -69,7 +69,8 @@ fn properties_place_and_cut_the_content() {
         rec.push(Op::Node(child.clone()));
     });
     let (b, damage) = frame(&root);
-    assert_eq!(damage, IRect::new(0, 0, 100, 100));
+    // Nothing else of the root can paint.
+    assert_eq!(damage, IRect::new(15, 20, 45, 60));
     assert_eq!(
         (at(&b, 15, 20), at(&b, 14, 20), at(&b, 44, 59), at(&b, 45, 59)),
         (0xffff0000, 0xffffffff, 0xffff0000, 0xffffffff)
@@ -99,6 +100,22 @@ fn properties_place_and_cut_the_content() {
     child.update(|p| p.reveal = Some((15.0, 20.0, 5.0)));
     let (b, _) = frame(&root);
     assert_eq!((at(&b, 30, 40), at(&b, 30, 50)), (0xffff0000, 0xffffffff));
+}
+
+#[test]
+fn equal_content_is_a_change_without_damage() {
+    let content = || {
+        let mut rec = Recorder::new(50, 50);
+        rec.push(Op::Rect(Rect::new(0.0, 0.0, 9.0, 9.0), fill(RED)));
+        Some(rec.finish())
+    };
+    let root = node([0, 0, 50, 50], |_| {});
+    root.set_list(content());
+    let look = |changes: Changes| (changes.touched, changes.damage.is_empty());
+    assert_eq!(look(root.sync(0)), (true, false));
+    assert_eq!(look(root.sync(0)), (false, true));
+    root.set_list(content());
+    assert_eq!(look(root.sync(0)), (true, true));
 }
 
 #[test]
@@ -386,7 +403,7 @@ impl Dice {
 
     fn call(&mut self, picture: &Bitmap) -> Op {
         let layer = |p: LayerPaint| Arc::new(p);
-        match self.roll(16) {
+        match self.roll(17) {
             0 | 1 => Op::Rect(self.rect(), self.paint()),
             2 => Op::Circle(pt(self.place(), self.place()), 1.0 + self.roll(20) as f32, self.paint()),
             3 => Op::Oval(self.rect(), self.paint()),
@@ -407,6 +424,14 @@ impl Dice {
                 Op::Bitmap { bitmap: picture.clone(), src: from, dst: to, paint: Arc::default() }
             }
             14 => Op::SaveLayer(None, layer(LayerPaint { alpha: 0.5, ..LayerPaint::default() })),
+            15 => {
+                let to = self.rect();
+                let side = |low: f32, high: f32| {
+                    vec![(0.0, low), (5.0, low + 1.0), (11.0, high - 1.0), (16.0, high)]
+                };
+                let grid = Grid { columns: side(to.left, to.right), rows: side(to.top, to.bottom) };
+                Op::BitmapGrid { bitmap: picture.clone(), grid: Arc::new(grid), paint: Arc::default() }
+            }
             _ => {
                 let blur =
                     ImageFilter::Blur { sigma_x: 1.5, sigma_y: 1.5, edge: TileMode::Decal, input: None };
@@ -444,17 +469,14 @@ fn a_new_recording_damages_what_looks_different() {
             calls.iter().for_each(|op| recorder.push(op.clone()));
             root.set_list(Some(recorder.finish()));
             let damage = root.sync(0).pixels(all);
-            let draw = |to: &Bitmap, part: IRect| {
-                let mut c = Painter::new(&info, part);
-                c.draw_color(Color::WHITE, BlendMode::Src);
-                root.draw(&mut c);
-                c.draw_on(to, part);
-            };
-            if !damage.is_empty() {
-                draw(&shown, damage);
+            // A new target gets everything once.
+            if step == 0 {
+                draw_part(&root, &shown, all);
+            } else if !damage.is_empty() {
+                draw_part(&root, &shown, damage);
             }
             let whole = Bitmap::new(info).unwrap();
-            draw(&whole, all);
+            draw_part(&root, &whole, all);
             spared += usize::from(damage != all);
             let (a, b) = (shown.read(), whole.read());
             for (i, (a, b)) in a.bytes().iter().zip(b.bytes()).enumerate() {
@@ -465,6 +487,107 @@ fn a_new_recording_damages_what_looks_different() {
         }
     }
     assert!(spared > 300, "only {spared} of 1000 frames drew less than all");
+}
+
+/// Draws a part of a tree on what is there.
+fn draw_part(root: &Arc<Node>, to: &Bitmap, part: IRect) {
+    let mut c = Painter::new(to.info(), part);
+    c.draw_color(Color::WHITE, BlendMode::Src);
+    root.draw(&mut c);
+    c.draw_on(to, part);
+}
+
+impl Dice {
+    fn change(&mut self, p: &mut Properties) {
+        match self.roll(10) {
+            0..=2 => p.translation = [self.roll(30) as f32 - 15.0, self.roll(30) as f32 * 0.5, 0.0],
+            3 => p.rotation = self.roll(90) as f32,
+            4 => p.scale = [0.3 + self.roll(12) as f32 * 0.1; 2],
+            5 => (p.alpha, p.overlapping) = (self.roll(5) as f32 * 0.25, true),
+            6 => p.clip_to_bounds = self.roll(2) == 0,
+            7 => {
+                p.elevation = self.roll(3) as f32 * 3.0;
+                let rect = Rect::new(0.0, 0.0, 20.0, 20.0);
+                p.outline = Outline::Round { rect, radius: 4.0, alpha: 1.0 };
+            }
+            8 => {
+                let edge = TileMode::Decal;
+                let blur = ImageFilter::Blur { sigma_x: 1.5, sigma_y: 1.5, edge, input: None };
+                p.effect = (self.roll(3) == 0).then(|| Arc::new(blur));
+            }
+            _ => p.layer = [LayerType::None, LayerType::Hardware][self.roll(2) as usize],
+        }
+    }
+
+    /// Records a node with the children that have it as their parent.
+    fn record(&mut self, at: usize, nodes: &[Arc<Node>], parents: &[usize], picture: &Bitmap) {
+        let mut recorder = Recorder::new(100, 100);
+        for child in (1..nodes.len()).filter(|c| parents[*c] == at) {
+            (0..self.roll(4)).for_each(|_| recorder.push(self.call(picture)));
+            let is_raised = self.roll(3) == 0;
+            if is_raised {
+                recorder.push(Op::ZOrder(true));
+            }
+            if self.roll(8) > 0 {
+                recorder.push(Op::Node(nodes[child].clone()));
+            }
+            if is_raised {
+                recorder.push(Op::ZOrder(false));
+            }
+        }
+        (0..self.roll(4)).for_each(|_| recorder.push(self.call(picture)));
+        nodes[at].set_list(Some(recorder.finish()));
+    }
+}
+
+#[test]
+fn a_changed_tree_damages_what_looks_different() {
+    const NODES: usize = 8;
+    let picture = Bitmap::new(ImageInfo::rgba(16, 16)).unwrap();
+    picture.erase(GREEN);
+    let info = ImageInfo::rgba(100, 100);
+    let all = IRect::new(0, 0, 100, 100);
+    let mut spared = 0;
+    for seed in 0..60 {
+        let mut dice = Dice(seed * 104_729 + 7);
+        let nodes: Vec<_> = (0..NODES).map(|_| Node::new("test")).collect();
+        let mut parents: Vec<_> = (0..NODES).map(|i| dice.roll(i.max(1) as u32) as usize).collect();
+        for (i, n) in nodes.iter().enumerate() {
+            let [x, y] = if i == 0 { [0, 0] } else { [0, 1].map(|_| dice.roll(40) as i32) };
+            let size = if i == 0 { 100 } else { 15 + dice.roll(40) as i32 };
+            n.update(|p| [p.left, p.top, p.right, p.bottom] = [x, y, x + size, y + size]);
+            dice.record(i, &nodes, &parents, &picture);
+        }
+        let shown = Bitmap::new(info).unwrap();
+        for step in 0..20 {
+            let at = dice.roll(NODES as u32) as usize;
+            match dice.roll(6) {
+                0 | 1 => dice.record(at, &nodes, &parents, &picture),
+                // It goes to another node.
+                2 if at > 0 => {
+                    let old = std::mem::replace(&mut parents[at], dice.roll(at as u32) as usize);
+                    [old, parents[at]].iter().for_each(|n| dice.record(*n, &nodes, &parents, &picture));
+                }
+                _ => nodes[at.max(1)].update(|p| dice.change(p)),
+            }
+            let damage = nodes[0].sync(0).pixels(all);
+            if step == 0 {
+                draw_part(&nodes[0], &shown, all);
+            } else if !damage.is_empty() {
+                draw_part(&nodes[0], &shown, damage);
+            }
+            let whole = Bitmap::new(info).unwrap();
+            draw_part(&nodes[0], &whole, all);
+            spared += usize::from(damage != all);
+            let (a, b) = (shown.read(), whole.read());
+            for (i, (a, b)) in a.bytes().iter().zip(b.bytes()).enumerate() {
+                let (x, y) = (i / 4 % 100, i / 400);
+                // Blurs of blurs add up in another order for a part.
+                assert!(a.abs_diff(*b) <= 4, "seed {seed}, step {step}, {x},{y}: {a} {b}, damage {damage:?}");
+            }
+        }
+    }
+    assert!(spared > 300, "only {spared} of 1200 frames drew less than all");
 }
 
 #[test]

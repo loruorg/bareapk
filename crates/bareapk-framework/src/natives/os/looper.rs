@@ -17,6 +17,8 @@ use bareapk_os::{EpollEvent, Errno, Fd, Os};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
+use crate::quiet;
+
 /// Events as `MessageQueue.OnFileDescriptorEventListener` and `ALooper` have them.
 const INPUT: i32 = 1;
 const OUTPUT: i32 = 2;
@@ -27,6 +29,9 @@ const POLL_IN: u32 = 0x1;
 const POLL_OUT: u32 = 0x4;
 const POLL_ERR: u32 = 0x8;
 const POLL_HUP: u32 = 0x10;
+
+/// A thread that waits for longer than this gives up what it keeps for itself.
+pub(crate) const LONG: Duration = Duration::from_secs(1);
 
 type Post = Box<dyn FnOnce(&Env) -> Result<(), Thrown> + Send>;
 
@@ -226,7 +231,17 @@ impl Looper {
         let now = Instant::now();
         *self.asleep.lock() = Some((now, timeout.and_then(|t| now.checked_add(t))));
         // An interruption is like a wake: the caller looks at its messages and comes back.
-        let count = blocking(&mut || self.os.epoll_wait(self.epoll, &mut events, timeout).unwrap_or(0));
+        let count = blocking(&mut || {
+            let first = timeout.map_or(LONG, |timeout| timeout.min(LONG));
+            match self.os.epoll_wait(self.epoll, &mut events, Some(first)) {
+                Ok(0) if timeout != Some(first) => {
+                    quiet::tidy_thread();
+                    let rest = timeout.map(|timeout| timeout - first);
+                    self.os.epoll_wait(self.epoll, &mut events, rest).unwrap_or(0)
+                }
+                count => count.unwrap_or(0),
+            }
+        });
         *self.asleep.lock() = None;
         self.polling.store(false, Ordering::Relaxed);
         let mut found = Found { ready: Vec::new(), woken: false };

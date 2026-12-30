@@ -24,6 +24,7 @@ Then come files that the app finds in `/sdcard/Computer`, the pages of servers, 
 file notes/one.txt
 | First line
 tone music/a.wav 440 2000
+song music/b.flac 440 2000 Title / Artist / Album
 image photo.png 640 480
 film video/b.mp4 320 180 5000
 serve /feed.xml application/xml
@@ -31,8 +32,6 @@ serve /feed.xml application/xml
 serve POST https://api.example.org/items application/json 201
 | {"id": 7}
 header ETag: "a"
-serve https://media.example.org/film.mp4 video/mp4
-film 320 180 5000
 mail rose@example.org Secret-1
 letter
 | From: Tulip <tulip@example.org>
@@ -42,13 +41,14 @@ letter
 allow java.net.UnknownHostException
 ```
 
-`tone` makes a sound with a frequency and a length in milliseconds, `image` a picture with a width and a height, and `film` a
-video with sound that has all three. Without a name they are the content of the page before them.
+`tone` makes a sound with a frequency and a length in milliseconds, `song` the same with texts and a cover, `image` a picture with a width and a height, and `film` a
+video with sound that has all three. A page can have them too, with `|~ tone 440 2000`, `|~ image 640 480` or
+`|~ film 640 480 2000` as its content. `|= iVBORw0K` adds bytes in Base64.
 
 `mail` makes a mailbox at the host `mail.` and the part after the `@`: POP3 on port 995, or 110 without encryption, and SMTP on
 port 465 or 587. `requests` shows what the app has sent.
 
-The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A `wss://` address is a WebSocket that sends each line as a message. A page without a host belongs to `{server}`. With a question in its address (`/list?page=2`) it answers only requests that have each part of it. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
+The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A `wss://` address is a WebSocket that sends each line as a message. `serve ftp://files.example/docs/a.txt` is a file of a server that the app can also change. A page without a host belongs to `{server}`. With a question in its address (`/list?page=2`) it answers only requests that have each part of it. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
 
 The steps:
 
@@ -69,6 +69,7 @@ Words that only the scripts have:
 | `gone SELECTOR` | waits until no view fits |
 | `scroll_to SELECTOR` | scrolls the largest list until the view is there |
 | `swipe_left SELECTOR` | a finger over the view, also `swipe_right`, `swipe_up`, `swipe_down` |
+| `tap_in {"selector":"id=board","x":0.5,"y":0.8}` | taps a part of a view that draws its parts itself |
 | `clear SELECTOR` | taps a text field and deletes its text |
 | `set_theme dark`, `set_theme light` | |
 | `picture NAME` | writes the screen and its views to `target/apps` |
@@ -80,6 +81,6 @@ Words that only the scripts have:
 | `requests` | what the web server was asked: first line and body of each request |
 | `wait {"ms":500}` | only for apps that show something for a fixed time |
 
-`target/apps` also gets the log of each app and, in `*.steps.txt`, each request with its answer.
+`target/apps` also gets the log of each app and, in `*.steps.txt`, each request with its answer. With `--go-on`, the views follow each step there.
 
 A script checks what a phone would show. It fails too when the log has an exception that no `allow` line names.

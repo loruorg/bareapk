@@ -300,10 +300,11 @@ impl Builder<'_> {
                 writer.samplers.insert(*p, *slot);
             }
             let index = writer.function.arguments.len() as u32;
-            let base = writer.m.ty(&v.ty);
             match passing(&v.ty, v.storage) {
+                // A structure of samplers has no members here, and there are no types without members.
                 Passing::Nothing => {}
                 Passing::Value => {
+                    let base = writer.m.ty(&v.ty);
                     writer.function.arguments.push(FunctionArgument { name: None, ty: base, binding: None });
                     let value = writer.push(Expression::FunctionArgument(index));
                     let own = writer.local(&v.ty);
@@ -311,6 +312,7 @@ impl Builder<'_> {
                     writer.locals.insert(*p, own);
                 }
                 Passing::Pointer(_) => {
+                    let base = writer.m.ty(&v.ty);
                     let ty = writer.m.insert(TypeInner::Pointer { base, space: AddressSpace::Function });
                     writer.function.arguments.push(FunctionArgument { name: None, ty, binding: None });
                     let pointer = writer.push(Expression::FunctionArgument(index));

@@ -4,6 +4,7 @@
 
 mod authority;
 mod driver;
+mod ftp;
 mod mail;
 mod make;
 mod player;
@@ -252,21 +253,14 @@ impl Work<'_> {
         let shared = folder.join("shared");
         std::fs::create_dir_all(&shared).map_err(|e| format!("{}: {e}", shared.display()))?;
         let mut pages = script.pages.clone();
-        for page in &mut pages {
-            if let Content::Text(text) = &mut page.content {
-                *text = fill(text);
-            }
-        }
+        pages.iter_mut().for_each(|page| page.content = Content::Bytes(page.content.filled(fill)));
         // Without servers a script gets no network at all, so it means the same on each computer.
         let start = || Server::start(pages, script.mailbox.clone(), &self.authority);
         let server = script.has_server().then(start).transpose()?;
         for file in &script.files {
             let path = shared.join(&file.name);
             let parent = path.parent().unwrap_or(&shared);
-            let content = match &file.content {
-                Content::Text(text) => fill(text).into_bytes(),
-                Content::Bytes(bytes) => bytes.clone(),
-            };
+            let content = file.content.filled(fill);
             std::fs::create_dir_all(parent)
                 .and_then(|()| std::fs::write(&path, content))
                 .map_err(|e| format!("{}: {e}", path.display()))?;

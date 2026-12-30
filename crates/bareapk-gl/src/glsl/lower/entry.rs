@@ -534,12 +534,24 @@ impl Writer<'_, '_> {
                 } else {
                     self.push(Expression::AccessIndex { base: value, index: i })
                 };
-                let value = self.wide_color(value, shape);
+                let mut value = self.wide_color(value, shape);
+                if self.m.options.tinted >> at & 1 != 0 && shape.scalar == Scalar::Float {
+                    value = self.tint(value)?;
+                }
                 let ty = Type::vector(shape.scalar, 4);
                 self.add_output(out, &ty, value, plain_location(at));
             }
         }
         Ok(())
+    }
+
+    fn tint(&mut self, color: H) -> Lowered<H> {
+        let four = Type::vector(Scalar::Float, 4);
+        let zero = self.constant(&four, &[0; 4]);
+        let one = self.constant(&four, &[1.0f32.to_bits(); 4]);
+        let color = self.math(naga::MathFunction::Clamp, &[color, zero, one]);
+        let by = self.load_spot(&Spot::Memory(Memory::driver(driver::TINT, four.clone())), &four)?;
+        Ok(self.binary(Op::Multiply, color, by))
     }
 
     /// A color with four numbers. The systems below want as many as the format has.

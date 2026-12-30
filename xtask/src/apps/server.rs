@@ -11,8 +11,9 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use sha1::{Digest, Sha1};
 
 use super::authority::Authority;
+use super::ftp::{self, Ftp};
 use super::mail::{self, Mailbox};
-use super::script::Page;
+use super::script::{Page, Scheme};
 
 /// A name that the pages without one have. No real server can have it.
 pub const HOST: &str = "server.test";
@@ -29,6 +30,7 @@ struct World {
     pages: Vec<Page>,
     /// The hosts with `https` pages.
     secure: HashMap<String, Arc<ServerConfig>>,
+    files: Ftp,
     /// The host of the mail server, and what it has.
     mailbox: Option<(String, Mailbox)>,
     requests: Mutex<Vec<String>>,
@@ -42,15 +44,21 @@ impl Server {
         if let Some((host, _)) = &mailbox {
             secure.insert(host.clone(), authority.server(host)?);
         }
-        for page in pages.iter().filter(|p| p.is_secure) {
+        for page in pages.iter().filter(|p| p.scheme == Scheme::Https) {
             if !secure.contains_key(&page.host) {
                 secure.insert(page.host.clone(), authority.server(&page.host)?);
             }
         }
+        let mut files = Ftp::default();
+        let (shared, pages): (Vec<Page>, Vec<Page>) =
+            pages.into_iter().partition(|p| p.scheme == Scheme::Ftp);
+        for file in shared {
+            files.add(&file.host, &file.path, file.content.filled(str::to_owned));
+        }
         let fail = |e: std::io::Error| format!("the server: {e}");
         let listener = TcpListener::bind("127.0.0.1:0").map_err(fail)?;
         let address = listener.local_addr().map_err(fail)?;
-        let world = Arc::new(World { pages, secure, mailbox, requests: Mutex::default() });
+        let world = Arc::new(World { pages, secure, files, mailbox, requests: Mutex::default() });
         let own = Arc::clone(&world);
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
@@ -90,11 +98,21 @@ impl World {
             lines.first().and_then(|l| l.strip_prefix("CONNECT ")?.split(' ').next()).unwrap_or_default();
         let (host, port) = target.rsplit_once(':').unwrap_or((target, ""));
         let host = host.to_owned();
+        let is_command = port == ftp::PORT && self.files.has(&host);
+        if is_command || self.files.expects(port) {
+            client.write_all(b"HTTP/1.1 200 OK\r\n\r\n")?;
+            if !is_command {
+                self.files.take(port, client);
+                return Ok(());
+            }
+            client.set_read_timeout(None)?;
+            return self.files.serve(&host, client, |request| self.note(request));
+        }
         if let Some((own, mailbox)) = &self.mailbox
             && let Some((protocol, is_secure)) = mail::protocol(port).filter(|_| *own == host)
         {
             client.write_all(b"HTTP/1.1 200 OK\r\n\r\n")?;
-            let keep = |letter| self.requests.lock().unwrap_or_else(PoisonError::into_inner).push(letter);
+            let keep = |letter| self.note(letter);
             return match self.secure.get(&host).filter(|_| is_secure) {
                 Some(config) => {
                     let connection = ServerConnection::new(config.clone()).map_err(std::io::Error::other)?;
@@ -115,6 +133,10 @@ impl World {
             }
             None => self.serve(&host, "http", client),
         }
+    }
+
+    fn note(&self, request: String) {
+        self.requests.lock().unwrap_or_else(PoisonError::into_inner).push(request);
     }
 
     /// Answers requests until the client closes the connection.
@@ -143,11 +165,11 @@ impl World {
             let mut words = first.split_whitespace();
             let (method, path) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
             let entry = format!("{method} {scheme}://{host}{path} {}", String::from_utf8_lossy(&body));
-            self.requests.lock().unwrap_or_else(PoisonError::into_inner).push(entry.trim_end().to_owned());
+            self.note(entry.trim_end().to_owned());
             if let Some(key) = socket_key
                 && let Some(page) = self.page(host, method, path).filter(|p| p.is_socket)
             {
-                return talk(stream, &key, &String::from_utf8_lossy(page.content.bytes()));
+                return talk(stream, &key, &String::from_utf8_lossy(&page.content.filled(str::to_owned)));
             }
             let answer = self.answer(host, method, path);
             std::thread::sleep(LATENCY);
@@ -172,17 +194,18 @@ impl World {
         let Some(page) = self.page(host, method, path) else {
             return b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec();
         };
+        let content = page.content.filled(str::to_owned);
         let mut out = format!(
             "HTTP/1.1 {} Page\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
             page.status,
             page.mime_type,
-            page.content.bytes().len()
+            content.len()
         );
         page.headers.iter().for_each(|header| out += &format!("{header}\r\n"));
         out += "\r\n";
         let mut out = out.into_bytes();
         if method != "HEAD" {
-            out.extend(page.content.bytes());
+            out.extend(content);
         }
         out
     }

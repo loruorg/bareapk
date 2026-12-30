@@ -12,6 +12,7 @@ pub(crate) mod shell;
 mod views;
 
 pub(crate) use editor::area as editor_area;
+pub(crate) use shell::{ask_provider, cursor_rows};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -123,25 +124,16 @@ impl Runtime {
 
     /// Tells what the app does while it does not answer, as a phone does.
     fn report_silence(&self) {
-        let (all, main) = self.stacks();
-        self.log_error(format!("ANR in {}{all}", self.session.app.package()));
-        self.session.host.event(Event::NotResponding { trace: main });
+        let threads = self.vm.describe_threads();
+        self.log_error(format!("ANR in {}\n{threads}", self.session.app.package()));
+        // The first thread is the main one, and each begins with its name in quotes.
+        let main = threads.split_inclusive('\n').enumerate();
+        let main = main.take_while(|(n, line)| *n == 0 || !line.starts_with('"')).map(|(_, line)| line);
+        self.session.host.event(Event::NotResponding { trace: main.collect() });
     }
 
     fn log_error(&self, text: String) {
         self.session.log.write(0, LogLevel::Error, "ActivityManager".to_owned(), text);
-    }
-
-    /// The calls that all threads are in, as lines for the log, and those of the main thread.
-    fn stacks(&self) -> (String, String) {
-        let Some(stacks) = self.vm.stacks() else {
-            return (": a thread does not stop, so there are no stacks".to_owned(), String::new());
-        };
-        let trace = |lines: &[String]| lines.iter().map(|line| format!("\n\tat {line}")).collect::<String>();
-        let busy = stacks.iter().filter(|stack| !stack.lines.is_empty());
-        let all = busy.map(|stack| format!("\n\"{}\"{}", stack.name, trace(&stack.lines))).collect();
-        let main = stacks.first().map(|main| trace(&main.lines)).unwrap_or_default();
-        (all, main.trim_start().to_owned())
     }
 
     /// Lets no code of the app run. The last picture stays.

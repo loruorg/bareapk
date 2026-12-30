@@ -24,7 +24,7 @@ Programs: network asked, login page false
 > {"request": "shell", "command": "settings put system a 'b c'; am start -n com.bareapk.programs/.Programs -a X --ei n 7 -f 0x20000000"}
 < Starting: Intent { act=X flg=0x20000000 cmp=com.bareapk.programs/.Programs (has extras) }
 Programs: intent X 7 b c
-> {"request": "shell", "command": "kill -3 $(pidof com.bareapk.programs); logcat -d -s ActivityManager -v raw | grep -c '^.main.$'"}
+> {"request": "shell", "command": "kill -3 $(pidof com.bareapk.programs); logcat -d -s ActivityManager -v raw | grep -c '^.main. 1 '"}
 < "code":0,"output":"1\n"
 > {"request": "shell", "command": "logcat -d -s Programs -v raw | tail -1"}
 < "output":"intent X 7 b c\n"

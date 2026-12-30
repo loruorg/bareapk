@@ -1,0 +1,11 @@
+# Draws functions of two numbers in space.
+apk io.github.nvlad1.function3danimator_26.apk
+sha256 addb21a55a290c6623d71f7fded60039f8d631d9edba3fcbb551a80d6ab4e755
+
+> start
+> colors {"least":20,"ms":10000}
+> picture start
+> swipe {"from":[540, 1300],"to":[800, 900],"duration_ms":400}
+> wait {"ms":500}
+> picture turned
+> rate {"ms":2000,"least":20}

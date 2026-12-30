@@ -173,7 +173,7 @@ impl<'a> Args<'a> {
 
     /// Writes a text with a zero at its end into `room` bytes, and its length without the zero.
     pub fn put_text(&self, i: usize, room: i32, length: usize, text: &str) -> Gl<()> {
-        let room = room.max(0) as usize;
+        let Ok(room) = usize::try_from(room) else { return Err(Stop::Error(crate::gl::INVALID_VALUE)) };
         let len = text.len().min(room.saturating_sub(1));
         if room > 0 && !self.is_null(i) {
             let mut bytes = text.as_bytes()[..len].to_vec();

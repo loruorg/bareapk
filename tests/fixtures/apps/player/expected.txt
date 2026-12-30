@@ -11,7 +11,7 @@ Player: repeats true true ok
 Player: paused false true
 Player: again at 0
 Player: error -38 0
-Player: object 200
+Player: object 1000
 Player: first is over, second plays true
 Player: second is over in ok
 Player: web 3000 playing true

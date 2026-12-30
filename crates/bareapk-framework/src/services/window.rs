@@ -10,6 +10,7 @@ use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::activity::sleep;
 use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
@@ -35,6 +36,7 @@ const FLAG_NOT_FOCUSABLE: i32 = 0x8;
 const FLAG_NOT_TOUCHABLE: i32 = 0x10;
 const FLAG_NOT_TOUCH_MODAL: i32 = 0x20;
 const FLAG_KEEP_SCREEN_ON: i32 = 0x80;
+const FLAG_TURN_SCREEN_ON: i32 = 0x20_0000;
 const FLAG_WATCH_OUTSIDE_TOUCH: i32 = 0x4_0000;
 /// `TYPE_BASE_APPLICATION`: the window of an activity itself.
 const BASE: i32 = 1;
@@ -323,6 +325,9 @@ impl Windows {
             let current = self.report_config(env, window)?;
             let text = "(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)V";
             env.call::<()>(config, "setConfiguration", text, (current, current))?;
+        }
+        if visible && self.with(env, window, |w| w.style.flags & FLAG_TURN_SCREEN_ON != 0)? {
+            sleep::wake(env, false)?;
         }
         let mut result = 0;
         let params = params.get(env);
@@ -705,10 +710,16 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getAnimationScales", |_: &M, env: &Env| env.new_array_from(&[1.0f32, 1.0, 1.0]))
         .method("getDefaultDisplayRotation", |m: &M, _: &Env| m.state().rotation())
         .method("watchRotation", |m: &M, _: &Env| m.state().rotation())
+        .method("getImeDisplayId", |_: &M, _: &Env| 0)
+        // There is one display, so a window of its own has the configuration that it had.
+        .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
         .method("removeRotationWatcher", |_: &M, _: &Env| {})
         .method("registerProposedRotationListener", |m: &M, _: &Env| m.state().rotation())
         .method("attachWindowContextToDisplayArea", M::configuration)
         .method("attachToDisplayContent", M::configuration)
+        // Windows of other programs are not behind these, so there is nothing to blur.
+        .method("registerCrossWindowBlurEnabledListener", |_: &M, _: &Env| false)
+        .method("unregisterCrossWindowBlurEnabledListener", |_: &M, _: &Env| {})
         .method("useBLAST", |_: &M, _: &Env| true)
         .method("hasNavigationBar", |_: &M, _: &Env| true)
         .method("isKeyguardLocked", |_: &M, _: &Env| false)

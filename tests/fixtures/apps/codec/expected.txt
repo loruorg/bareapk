@@ -20,6 +20,15 @@ Codecs: nothing null
 Codecs: canvas 20x10 10 200 30 20 true
 Codecs: one at a time
 Codecs: film true 10 packets 1 key 64x48 red, 64x48 blue
+Codecs: written 1 20x10 [1, 2, 3, 4] 123456789 true
+Codecs: two at a time
+Codecs: sent on 10 77 12 at 1001
+Codecs: sent on 20 77 22 at 2002
 Codecs: drawn 3 packets true 80x48 green true
+Codecs: no surface yet
+Codecs: recorded 1 track 80x48 turned 90 pictures 5 ok
+Codecs: library Two colors 1000 64 Movies
+Codecs: thumbnail 32x24 blue
+Codecs: asked at once true true true true
 Codecs: no protection false
 Codecs: done
