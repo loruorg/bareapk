@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 
-use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
 use bareapk_vm::{Env, Options, Registry, Thrown, Value, Vm};
 
@@ -146,7 +146,9 @@ fn kernel(
         let uid = config.identity.uid;
         config.mounts.push(Mount::host("/storage/emulated/0/Computer", HostFolder::shared(folder, uid)));
     }
-    Os::new(config).map_err(|e| fail("the session", e))
+    let os = Os::new(config).map_err(|e| fail("the session", e))?;
+    os.use_null_streams().map_err(|e| fail("the standard streams", e))?;
+    Ok(os)
 }
 
 /// All native methods of a session.
@@ -227,6 +229,7 @@ fn main_thread(
     let mut options = Options::new(session.options.image.clone(), os);
     options.heap_max = HEAP;
     options.unpacked_dex = Some(session.options.profile.join("app").join("dex"));
+    options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&session.options.image));
     let env = match Vm::start(options, registry()) {
         Ok(env) => env,
@@ -240,6 +243,8 @@ fn main_thread(
         // The interpreter runs everything on processors that the compiler does not know.
         eprintln!("no compiler for Java code: {error}");
     }
+    let with = if env.vm().has_start_image() { "with the start image" } else { "without a start image" };
+    session.log.write(0, LogLevel::Info, "BareAPK".into(), format!("The session begins {with}"));
     session.attach(env.vm());
     crate::linker::connect(env.vm(), session);
     crate::quiet::watch(env.vm());
@@ -250,6 +255,8 @@ fn main_thread(
     let reason = match run(&env, session) {
         // The main looper never ends by itself.
         Ok(()) => ExitReason::Finished { code: 0 },
+        // Another process has taken the place of this one, or nobody has the app any more.
+        Err(_) if env.vm().is_over() => return,
         Err(thrown) => ExitReason::Crashed { trace: env.describe(env.catch(thrown)) },
     };
     session.end(reason);

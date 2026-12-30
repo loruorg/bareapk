@@ -215,6 +215,12 @@ impl Env {
 
     #[cold]
     #[inline(never)]
+    pub(crate) fn throw_null_lock(&self) -> Thrown {
+        self.throw_null("Attempt to do a synchronize operation on a null object")
+    }
+
+    #[cold]
+    #[inline(never)]
     pub(crate) fn throw_division(&self) -> Thrown {
         self.throw("java/lang/ArithmeticException", "divide by zero")
     }
