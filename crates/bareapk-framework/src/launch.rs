@@ -1,14 +1,14 @@
 //! Starts a session: the files and properties of the device, the runtime, and the main thread of the app.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, SessionOptions};
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
 use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
 
-use crate::app::InstalledApp;
+use crate::app::{Chosen, InstalledApp};
 use crate::device::Device;
 use crate::image::Image;
 use crate::session::{Log, Session};
@@ -107,14 +107,14 @@ fn host_time_zone() -> Option<String> {
 fn kernel(
     options: &SessionOptions,
     image: &Image,
-    app: &InstalledApp,
+    app: &Chosen,
     device: &Device,
     begin: Option<&Begin>,
 ) -> Result<Arc<Os>, Failure> {
     let layout = AndroidLayout {
         image: options.image.clone(),
         profile: options.profile.clone(),
-        package: app.package().to_owned(),
+        package: app.package.clone(),
         app_dir: app.dir.clone(),
         apks: app
             .apks
@@ -132,20 +132,26 @@ fn kernel(
             config.process_name.clone_from(&waiting.process);
         }
     }
-    for library in &app.libraries {
-        // The image has the classes without the JAR around them. The runtime opens both forms.
-        if let [file] = &library.files[..] {
-            config.mounts.push(Mount::host(library.jar.clone(), HostFolder::read_only(image.path(file))));
-        }
-    }
-    if let Some(folder) = &app.unpacked {
-        config.mounts.push(Mount::host(app.library_dir(), HostFolder::read_only(folder)));
-    }
     if let Some(folder) = &options.shared_folder {
         let uid = config.identity.uid;
         config.mounts.push(Mount::host("/storage/emulated/0/Computer", HostFolder::shared(folder, uid)));
     }
     Os::new(config).map_err(|e| fail("the session", e))
+}
+
+/// Files that are known only after the manifest was read: libraries of the platform that the app names, and its own ones that
+/// an installer unpacks.
+fn add_libraries(os: &Os, image: &Image, app: &InstalledApp) -> bareapk_os::Result<()> {
+    for library in &app.libraries {
+        // The image has the classes without the JAR around them. The runtime opens both forms.
+        if let [file] = &library.files[..] {
+            os.mount(Mount::host(library.jar.clone(), HostFolder::read_only(image.path(file))))?;
+        }
+    }
+    if let Some(folder) = &app.unpacked {
+        os.mount(Mount::host(app.library_dir(), HostFolder::read_only(folder)))?;
+    }
+    Ok(())
 }
 
 pub(crate) struct Started {
@@ -178,7 +184,7 @@ pub(crate) fn start(
     begin: Option<Begin>,
 ) -> Result<Started, Failure> {
     // The next process of an app begins when the one before it ends, not when somebody asked for the first one.
-    let timeline = Timeline::new(options.asked_at.filter(|_| begin.is_none()));
+    let timeline = Arc::new(Timeline::new(options.asked_at.filter(|_| begin.is_none())));
     if options.trace_memory {
         bareapk_mem::trace_allocations();
     }
@@ -194,37 +200,65 @@ pub(crate) fn start(
         std::fs::read_to_string(crate::services::locale::file(&options.profile)).unwrap_or_default();
     device.change(|state| state.app_locales = app_locales);
     let config = device.state().config(image.api);
-    let app =
-        InstalledApp::install(&options.apks, &options.profile, &image, &config, options.grant_permissions)?;
+    let chosen = Chosen::open(&options.apks, &options.profile, &image, &config)?;
     timeline.end(Part::Files);
     let network = crate::services::network::policy(&options.network)?;
-    let os = kernel(&options, &image, &app, &device, begin.as_ref())?;
+    let os = kernel(&options, &image, &chosen, &device, begin.as_ref())?;
     os.set_network_policy(network);
     timeline.end(Part::Kernel);
-    let session = Session::new(options, host, app, device, os.clone(), begin, timeline);
 
+    // The runtime starts while this thread reads the app.
     let (tell, told) = sync_channel(1);
-    let own = session.clone();
-    bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(&own, os, compiler, &tell))
+    let (give, given) = sync_channel(1);
+    let start = Start {
+        image: options.image.clone(),
+        os: os.clone(),
+        compiler,
+        timeline: timeline.clone(),
+        given,
+        tell,
+    };
+    bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(start))
         .map_err(|e| internal(format!("no main thread: {e}")))?;
+    let app = InstalledApp::install(
+        chosen,
+        &options.apks,
+        &options.profile,
+        &image,
+        &config,
+        options.grant_permissions,
+    )?;
+    add_libraries(&os, &image, &app)
+        .map_err(|e| internal(format!("cannot prepare the libraries of the app: {}", e.message())))?;
+    timeline.end(Part::App);
+    let session = Session::new(options, host, app, device, os, begin, timeline);
+    // A runtime that could not start has ended its thread, and says why below.
+    let _ = give.send(session.clone());
     let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
     Ok(Started { session, vm })
 }
 
-fn main_thread(
-    session: &Arc<Session>,
+/// What the main thread needs, before the session is complete.
+struct Start {
+    image: PathBuf,
     os: Arc<Os>,
     compiler: bareapk_jit::Options,
-    tell: &SyncSender<Result<Arc<Vm>, Failure>>,
-) {
+    timeline: Arc<Timeline>,
+    /// Nothing comes when the app cannot be read.
+    given: Receiver<Arc<Session>>,
+    tell: SyncSender<Result<Arc<Vm>, Failure>>,
+}
+
+fn main_thread(start: Start) {
+    let Start { image, os, compiler, timeline, given, tell } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
-    let mut options = Options::new(session.options.image.clone(), os);
+    let mut options = Options::new(image, os);
     options.heap_max = HEAP;
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);
     crate::register(&mut registry);
-    session.timeline.end(Part::Natives);
+    timeline.end(Part::Natives);
     let env = match Vm::start(options, registry) {
         Ok(env) => env,
         Err(error) => {
@@ -237,15 +271,16 @@ fn main_thread(
         // The interpreter runs everything on processors that the compiler does not know.
         eprintln!("no compiler for Java code: {error}");
     }
+    timeline.end(Part::Runtime);
+    let Ok(session) = given.recv() else { return };
     session.attach(env.vm());
-    crate::linker::connect(env.vm(), session);
+    crate::linker::connect(env.vm(), &session);
     crate::quiet::watch(env.vm());
-    session.timeline.end(Part::Runtime);
     let _ = tell.send(Ok(env.vm().clone()));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));
     session.host.event(Event::Started { package: session.app.package().to_owned() });
-    let reason = match run(&env, session) {
+    let reason = match run(&env, &session) {
         // The main looper never ends by itself.
         Ok(()) => ExitReason::Finished { code: 0 },
         Err(thrown) => ExitReason::Crashed { trace: env.describe(env.catch(thrown)) },

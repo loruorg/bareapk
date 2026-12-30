@@ -109,15 +109,19 @@ fn folder_text(seed: &str) -> String {
     text + "=="
 }
 
-impl InstalledApp {
-    /// Reads and checks the files of an app, and chooses the parts for this device.
-    pub fn install(
-        files: &[PathBuf],
-        profile: &Path,
-        image: &Image,
-        config: &Config,
-        grant_all: bool,
-    ) -> Result<Self, Failure> {
+/// The parts of an app for this device. That is all that the kernel of the session needs, so the runtime can start while the
+/// rest of the app is read.
+pub(crate) struct Chosen {
+    parts: Vec<Part>,
+    pub package: String,
+    pub apks: Vec<InstalledApk>,
+    pub dir: String,
+    pub abi: Option<String>,
+}
+
+impl Chosen {
+    /// Opens the files of an app and chooses the parts for this device.
+    pub fn open(files: &[PathBuf], profile: &Path, image: &Image, config: &Config) -> Result<Self, Failure> {
         let bundle = Bundle::open(files).map_err(refused)?;
         let mut abis: Vec<&str> = image.abis.iter().map(String::as_str).collect();
         // The libraries for old 32-bit Arm processors run on newer ones.
@@ -144,6 +148,28 @@ impl InstalledApp {
                 return Err(refused(text));
             }
         };
+        let (package, version) = (parts[0].package.clone(), parts[0].version_code as u32);
+        let dir = format!(
+            "/data/app/~~{}/{package}-{}",
+            folder_text(&package),
+            folder_text(&format!("{package}/{version}"))
+        );
+        let apks = place(&parts, files, profile, &dir)?;
+        Ok(Self { parts, package, apks, dir, abi })
+    }
+}
+
+impl InstalledApp {
+    /// Reads and checks an app.
+    pub fn install(
+        chosen: Chosen,
+        files: &[PathBuf],
+        profile: &Path,
+        image: &Image,
+        config: &Config,
+        grant_all: bool,
+    ) -> Result<Self, Failure> {
+        let Chosen { parts, apks, dir, abi, .. } = chosen;
         let mut assets = AssetManager::new();
         let framework = ApkAssets::open(
             image.path("framework-res.apk"),
@@ -169,13 +195,6 @@ impl InstalledApp {
         // An APK without a signature runs too: developers try their builds here. It has no certificates then.
         let signature = sign::signers(&parts[0].archive, image.api).ok();
 
-        let dir = format!(
-            "/data/app/~~{}/{}-{}",
-            folder_text(&manifest.package),
-            manifest.package,
-            folder_text(&format!("{}/{}", manifest.package, manifest.version_code))
-        );
-        let apks = place(&parts, files, profile, &dir)?;
         let extract = manifest.application.extract_native_libs.unwrap_or(true);
         let unpacked = match &abi {
             Some(abi) => unpack(&parts, abi, extract, profile)?,

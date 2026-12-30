@@ -48,7 +48,7 @@ pub(crate) struct Session {
     pub device: Device,
     pub os: Arc<Os>,
     pub log: Arc<Log>,
-    pub timeline: Timeline,
+    pub timeline: Arc<Timeline>,
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
     jni: OnceLock<Arc<Jni>>,
@@ -67,7 +67,7 @@ impl Session {
         device: Device,
         os: Arc<Os>,
         begin: Option<Begin>,
-        timeline: Timeline,
+        timeline: Arc<Timeline>,
     ) -> Arc<Self> {
         let is_update = begin.as_ref().is_some_and(|b| b.waiting.is_none());
         let (log, waiting) = match begin {

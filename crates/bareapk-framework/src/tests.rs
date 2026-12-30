@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bareapk_control::{EngineHost, Event, FrameView, SessionOptions};
 use bareapk_vm::{Attached, Options, Registry, Vm};
 
-use crate::app::InstalledApp;
+use crate::app::{Chosen, InstalledApp};
 use crate::device::Device;
 use crate::image::Image;
 use crate::session::Session;
@@ -31,7 +31,8 @@ fn runtime() -> Option<Attached> {
     let folder = Image::open(&options.image).unwrap();
     let device = Device::new(&options, folder.api);
     let config = device.state().config(folder.api);
-    let app = InstalledApp::install(&options.apks, &profile, &folder, &config, true).unwrap();
+    let chosen = Chosen::open(&options.apks, &profile, &folder, &config).unwrap();
+    let app = InstalledApp::install(chosen, &options.apks, &profile, &folder, &config, true).unwrap();
     let os = bareapk_vm::plain_os(image.as_ref(), Vec::new()).unwrap();
     let session = Session::new(
         options,
@@ -40,7 +41,7 @@ fn runtime() -> Option<Attached> {
         device,
         os.clone(),
         None,
-        crate::timeline::Timeline::new(None),
+        Arc::new(crate::timeline::Timeline::new(None)),
     );
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);

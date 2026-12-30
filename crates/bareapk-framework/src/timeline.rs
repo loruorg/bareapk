@@ -12,14 +12,17 @@ use parking_lot::Mutex;
 pub(crate) enum Part {
     /// The process, the program and the message with the options.
     Process,
-    /// The platform folder and the APKs: archives, resources, manifest, signature, libraries.
+    /// The platform folder, the archives of the app and their choice.
     Files,
     /// Files, properties and identity of the device.
     Kernel,
     /// The tables of native methods.
     Natives,
-    /// The runtime of Java, up to its first class of the app.
+    /// The runtime of Java.
     Runtime,
+    /// Resources, manifest, signature and libraries of the app. Another thread reads them while the runtime starts, so of
+    /// the two the one that is done first hides behind the other.
+    App,
     /// What the first process of a phone does for all others.
     Zygote,
     /// `ActivityThread` up to the call that asks what to run.
@@ -44,6 +47,7 @@ impl Part {
             Part::Kernel => "kernel",
             Part::Natives => "natives",
             Part::Runtime => "runtime",
+            Part::App => "app",
             Part::Zygote => "zygote",
             Part::Attach => "attach",
             Part::Application => "application",
