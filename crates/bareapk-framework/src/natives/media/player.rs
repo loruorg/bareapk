@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 
 use super::events::Listener;
 use super::source::{Callback, Download, File, headers};
-use super::{effect, new_number, screen, system};
+use super::{effect, events, new_number, screen, system};
 use crate::natives::os::parcel;
 use crate::natives::view::surface::{self, Target};
 use crate::raw::nothing;
@@ -462,6 +462,7 @@ fn seek(env: &Env, this: Ref, ms: i64, mode: i32) -> Result<(), Thrown> {
     let Some(player) = inner.player.clone().filter(|_| able) else {
         drop(inner);
         media.refuse();
+        events::deliver(env);
         return Ok(());
     };
     drop(inner);
@@ -479,6 +480,7 @@ fn duration(env: &Env, this: Ref) -> Result<i32, Thrown> {
     let media = media(env, this)?;
     let Some(player) = media.player() else {
         media.refuse();
+        events::deliver(env);
         return Ok(-1);
     };
     Ok(player.duration().map_or(-1, |d| (d / 1000) as i32))
@@ -648,6 +650,7 @@ fn tell(f: impl Fn(&Media) + Send + Sync + 'static) -> impl Fn(&Env, Ref) -> Res
     move |env, this| {
         let media = media(env, this)?;
         env.blocking(|| f(&media));
+        events::deliver(env);
         Ok(())
     }
 }

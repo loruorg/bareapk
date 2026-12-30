@@ -3,14 +3,16 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::io;
-use std::sync::atomic::{AtomicPtr, Ordering::Release};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::Acquire, Ordering::Release};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use bareapk_mem::Mapped;
 
 use super::range::{Access, Range};
 use super::sys;
 use crate::class::at::Tables;
 use crate::class::{Class, METHOD_SIZE};
-use crate::image::format::{self, ALIGN, ImageFile, Kind};
+use crate::image::format::{self, ALIGN, ImageFile, Kind, Section};
 use crate::registry::NativeCode;
 
 /// Class data starts here. Lower offsets are never mapped, so a null reference that slips through faults.
@@ -95,6 +97,12 @@ pub struct Space {
     held: Mutex<Vec<File>>,
     /// Mapped files whose pages can come from another thread, and how many of them are in its hands.
     areas: Mutex<(Vec<Area>, usize)>,
+    /// The parts of start images.
+    images: Mutex<Vec<Mapped>>,
+    /// Counts what changes the list of usable parts.
+    changes: AtomicU32,
+    /// That list, and the count when it was made. To ask the system for it takes longer than to pack a small app.
+    usable: Mutex<(u32, Vec<(usize, usize)>)>,
 }
 
 /// A mapped file in the range, or a part of it.
@@ -169,6 +177,7 @@ impl Space {
         name(SESSION_START, FILES_START, "tables of the runtime");
         name(FILES_START, rest, "tables of DEX files");
         name(CODE_RUN, CODE_END, "machine code of Java methods");
+        name(CELLS_START, CELLS_END, "cells of machine code");
         // References between structures in the range are offsets, and become pointers again from this address.
         base.expose_provenance();
         let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
@@ -189,6 +198,9 @@ impl Space {
             mapped: Mutex::default(),
             held: Mutex::default(),
             areas: Mutex::default(),
+            images: Mutex::new(image.and_then(|i| mapped(base, i)).into_iter().collect()),
+            changes: AtomicU32::new(1),
+            usable: Mutex::default(),
         };
         sections.iter().for_each(|s| space.note_area(s.place, s.length, Source::StartImage));
         if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
@@ -219,6 +231,7 @@ impl Space {
             return Err(io::Error::other("the place for class data is not free"));
         }
         self.range.open(start as usize, (heads + rest) as usize)?;
+        self.note_change();
         *self.heads.lock().unwrap_or_else(|e| e.into_inner()) = Some(Grown::between(start, start + heads));
         *self.meta.lock().unwrap_or_else(|e| e.into_inner()) =
             Grown::between(start + heads, start + heads + rest);
@@ -250,6 +263,8 @@ impl Space {
         for s in &image.head.sections {
             self.range.map_file(s.place as usize, &image.file, s.offset, s.length as usize, Access::Copy)?;
         }
+        self.images().extend(mapped(self.base, image));
+        self.note_change();
         Ok(())
     }
 
@@ -339,7 +354,19 @@ impl Space {
     /// Start and length of the memory that the runtime writes to, without code and without the memory of guests.
     pub fn usable_parts(&self) -> Vec<(usize, usize)> {
         let end = if self.shared { GUESTS_START } else { CODE_START };
-        bareapk_mem::writable_parts(self.at(META_START) as usize, (end - META_START) as usize)
+        let part = |from, to| bareapk_mem::writable_parts(self.at(from) as usize, (to - from) as usize);
+        let changes = self.changes.load(Acquire);
+        let mut usable = self.usable.lock().unwrap_or_else(|e| e.into_inner());
+        if usable.0 != changes {
+            let parts = [part(META_START, end), part(CELLS_START, CELLS_END)].concat();
+            *usable = (changes, parts);
+        }
+        usable.1.clone()
+    }
+
+    /// The start images, whose pages come back from their files.
+    pub fn images(&self) -> MutexGuard<'_, Vec<Mapped>> {
+        self.images.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// What classes name by number.
@@ -383,13 +410,22 @@ impl Space {
     /// Like [`commit`](Self::commit), for a table of which most pages stay unused.
     pub fn commit_late(&self, offset: u32, len: u32) -> io::Result<()> {
         // SAFETY: as in `commit`.
-        unsafe { sys::commit_late(self.at(offset), len as usize) }
+        let done = unsafe { sys::commit_late(self.at(offset), len as usize) };
+        self.note_change();
+        done
     }
 
     /// Makes a part of the object range usable.
     pub fn commit(&self, offset: u32, len: u32) -> io::Result<()> {
         // SAFETY: the callers pass whole pages of the object range.
-        unsafe { sys::commit(self.at(offset), len as usize) }
+        let done = unsafe { sys::commit(self.at(offset), len as usize) };
+        self.note_change();
+        done
+    }
+
+    /// Says that other parts are usable now.
+    pub(crate) fn note_change(&self) {
+        self.changes.fetch_add(1, Release);
     }
 
     fn files_limit(&self) -> u32 {
@@ -418,13 +454,17 @@ impl Space {
         let skip = (offset % sys::PAGE as u64) as usize;
         let place = self.file_place(skip + len)?;
         self.range.map_file(place as usize, file, offset - skip as u64, skip + len, Access::Read)?;
-        let start = self.at(place).cast_const();
-        // Their pages can leave the session while it rests.
-        bareapk_mem::note_file_pages(start, skip + len);
-        self.mapped.lock().unwrap_or_else(|e| e.into_inner()).push((start.addr(), skip + len));
+        self.note_change();
+        self.note_mapped(self.at(place), skip + len);
         self.note_area(place, (skip + len) as u32, Source::Dex);
         // SAFETY: the mapping has this many bytes behind its start, and stays as long as the runtime.
         Ok(unsafe { std::slice::from_raw_parts(self.at(place).add(skip), len) })
+    }
+
+    /// Notes pages of a file that nobody writes to. They can leave the session while it rests.
+    pub fn note_mapped(&self, start: *const u8, len: usize) {
+        bareapk_mem::note_file_pages(start, len);
+        self.mapped.lock().unwrap_or_else(|e| e.into_inner()).push((start.addr(), len));
     }
 
     /// Memory of its own for bytes that no file has as they are. `fill` writes them.
@@ -450,6 +490,7 @@ impl Space {
         self.range.open(place as usize, whole)?;
         // SAFETY: the part was free, and nobody else has it now.
         unsafe { sys::commit(self.at(place), whole)? };
+        self.note_change();
         Ok(self.at(place))
     }
 
@@ -465,6 +506,7 @@ impl Space {
             }
             // SAFETY: the pages lie in the part for these words, and nobody uses them yet.
             unsafe { sys::commit(self.at(at), more as usize).ok()? };
+            self.note_change();
             part.ready += more;
         }
         self.set_native(at, code);
@@ -542,6 +584,7 @@ impl Space {
             if let Err(e) = done {
                 panic!("no memory for class data: {e}");
             }
+            self.note_change();
             part.ready = to;
         }
         part.next = end;
@@ -556,6 +599,13 @@ impl Drop for Space {
         }
         bareapk_mem::forget_range(self.base, RESERVED);
     }
+}
+
+/// Where the sections of an image are. None if the system has no more descriptors, which costs only memory.
+fn mapped(base: *mut u8, image: &ImageFile) -> Option<Mapped> {
+    let part = |s: &Section| (base as usize + s.place as usize, s.length as usize, s.offset);
+    let parts = image.head.sections.iter().filter(|s| s.length > 0).map(part).collect();
+    Some(Mapped { file: image.file.try_clone().ok()?, parts })
 }
 
 /// Opens a part of the range for memory, but not the place for the objects of an app. A file can go there later.

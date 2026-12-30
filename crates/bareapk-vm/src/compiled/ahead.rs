@@ -334,9 +334,15 @@ impl Vm {
             // SAFETY: this part of the range is for this file and its cells, and nobody uses it before `ahead` is set.
             let work = || unsafe {
                 let signature = head.name.length as usize - head.contents;
-                sys::map_code(to, head.contents, &file, signature, self.listing.is_some())?;
+                if sys::map_code(to, head.contents, &file, signature, self.listing.is_some())? {
+                    self.space().note_mapped(to, head.contents);
+                }
                 self.space().note_area(part.code().start, head.contents as u32, part.source());
-                if cells > 0 { sys::commit(self.space().at(part.cells().start), cells) } else { Ok(()) }
+                if cells > 0 {
+                    sys::commit(self.space().at(part.cells().start), cells)?;
+                    self.space().note_change();
+                }
+                Ok::<_, std::io::Error>(())
             };
             if let Err(e) = work() {
                 failed = Some(e);

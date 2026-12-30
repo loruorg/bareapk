@@ -692,6 +692,7 @@ dependencies = [
  "digest 0.11.3",
  "ecdsa",
  "elliptic-curve",
+ "hashbrown 0.17.2",
  "libc",
  "libm",
  "md-5",

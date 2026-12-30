@@ -1,6 +1,8 @@
 package com.bareapk.sound;
 
 import android.app.Activity;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
@@ -15,6 +17,7 @@ import android.media.PlaybackParams;
 import android.media.VolumeShaper;
 import android.media.audiofx.BassBoost;
 import android.media.audiofx.EnvironmentalReverb;
+import android.media.audiofx.DynamicsProcessing;
 import android.media.audiofx.Equalizer;
 import android.media.audiofx.LoudnessEnhancer;
 import android.media.audiofx.PresetReverb;
@@ -23,6 +26,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Surface;
 import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -99,6 +103,15 @@ public class Sound extends Activity {
         } catch (IllegalArgumentException x) {
             log("no such band");
         }
+        DynamicsProcessing.Config.Builder c = new DynamicsProcessing.Config.Builder(
+                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, true, 2, true, 2, false, 0, true);
+        DynamicsProcessing d = new DynamicsProcessing(0, player.getAudioSessionId(), c.build());
+        d.setPreEqBandAllChannelsTo(1, new DynamicsProcessing.EqBand(true, 20000, 4.5f));
+        d.setInputGainbyChannel(1, -3);
+        d.setEnabled(true);
+        log("dynamics " + d.getChannelCount() + " " + d.getPreEqBandByChannelIndex(0, 1).getGain() + " " + d.getInputGainByChannelIndex(1)
+                + " " + d.getMbcByChannelIndex(0).getBandCount() + " " + d.getLimiterByChannelIndex(1).isInUse() + " " + d.getEnabled());
+        d.release();
         e.release();
         l.release();
         b.release();
@@ -139,11 +152,47 @@ public class Sound extends Activity {
                     + (millis > 200 && millis < 3000 ? "ok" : millis));
             m.release();
         }
+        film();
         try {
             new MediaRecorder(this).start();
         } catch (IllegalStateException e) {
             log("not prepared");
         }
+    }
+
+    /** Sound and pictures in one file, with a pause. */
+    private void film() throws Exception {
+        File f = new File(getCacheDir(), "film.mp4");
+        MediaRecorder r = new MediaRecorder(this);
+        r.setAudioSource(MediaRecorder.AudioSource.MIC);
+        r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+        r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+        r.setVideoSize(64, 48);
+        r.setOutputFile(f.getPath());
+        r.prepare();
+        Surface surface = r.getSurface();
+        r.start();
+        for (int n = 0; n < 6; n++) {
+            Canvas canvas = surface.lockCanvas(null);
+            canvas.drawColor(Color.BLUE);
+            surface.unlockCanvasAndPost(canvas);
+            Thread.sleep(60);
+            if (n == 2) {
+                r.pause();
+                Thread.sleep(400);
+                r.resume();
+            }
+        }
+        r.stop();
+        r.release();
+        MediaMetadataRetriever m = new MediaMetadataRetriever();
+        m.setDataSource(f.getPath());
+        long millis = Long.parseLong(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+        log("film " + m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) + " "
+                + m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) + " " + (millis > 200 && millis < 3000 ? "ok" : millis));
+        m.release();
     }
 
     private void devices() {
@@ -154,6 +203,8 @@ public class Sound extends Activity {
         log("rate " + manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE) + " frames "
                 + manager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER) + " music "
                 + manager.isMusicActive() + " native " + AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC));
+        AudioAttributes music = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build();
+        for (AudioDeviceInfo d : manager.getAudioDevicesForAttributes(music)) log("music goes to " + d.getType());
         manager.setMicrophoneMute(true);
         boolean muted = manager.isMicrophoneMute();
         manager.setMicrophoneMute(false);

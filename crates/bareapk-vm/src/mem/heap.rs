@@ -21,6 +21,8 @@ pub const LARGE: u32 = 0x2000;
 const LARGE_UNIT: u32 = 0x1000;
 /// The heap grows by this much. It is a multiple of the page size of each system.
 const CHUNK: u32 = 0x10_0000;
+/// So many blocks get their pages at once.
+const TOGETHER: usize = 4;
 
 /// What a block is used for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -171,6 +173,8 @@ impl Large {
 /// The parts that need a lock. Threads take it once for each block, not for each object.
 struct Blocks {
     clean: Vec<u32>,
+    /// How many blocks at the end of `clean` have got their pages. A block that was only made clean has none.
+    ready: usize,
     free: Vec<u32>,
     holes: Vec<u32>,
     /// Small objects grow up from the start of the range and large ones down from its end.
@@ -306,6 +310,7 @@ impl Heap {
             states: (0..count).map(|i| AtomicU8::new(state(i) as u8)).collect(),
             blocks: Mutex::new(Blocks {
                 clean: Vec::new(),
+                ready: 0,
                 free: Vec::new(),
                 holes: Vec::new(),
                 low: ahead_end.next_multiple_of(page),
@@ -564,7 +569,18 @@ impl Heap {
                 self.set_state(*block, BlockState::Clean);
             }
             b.low += CHUNK;
+            b.ready = 0;
         }
+        if b.ready == 0 {
+            // New pages come faster together than with a fault for each.
+            let first = *b.clean.last()?;
+            let next = b.clean.iter().rev().take(TOGETHER).enumerate();
+            let count = next.take_while(|(i, block)| **block == first + *i as u32 * BLOCK).count();
+            if bareapk_mem::populate(self.space.at(first) as usize, count * BLOCK as usize) {
+                b.ready = count;
+            }
+        }
+        b.ready = b.ready.saturating_sub(1);
         b.clean.pop()
     }
 
@@ -590,11 +606,13 @@ impl Heap {
                 b.high -= grow;
                 let start = b.high;
                 b.large.give(start, grow);
-                // The merged range can start with pages that were used before.
                 let at = b.large.take(len)?;
                 drop(b);
-                // SAFETY: as above.
-                unsafe { std::ptr::write_bytes(self.space.at(at), 0, len as usize) };
+                // The merged range can go on with pages that were used before.
+                if at < start || at + len > start + grow {
+                    // SAFETY: as above.
+                    unsafe { std::ptr::write_bytes(self.space.at(at), 0, len as usize) };
+                }
                 at
             }
         };
@@ -859,11 +877,46 @@ impl Heap {
         self.set_trigger(self.live.load(Relaxed));
     }
 
+    /// Start and length of the memory between the objects that nobody has taken, in order. Whoever gets it writes zeros first.
+    /// The world stands still, and no collection runs.
+    pub fn dead_parts(&self) -> Vec<(usize, usize)> {
+        let b = self.lock();
+        let mut blocks: Vec<(u32, bool)> = b.holes.iter().map(|block| (*block, false)).collect();
+        blocks.extend(b.free.iter().map(|block| (*block, true)));
+        blocks.sort_unstable();
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        for (block, is_empty) in blocks {
+            let at = self.space.at(block) as usize;
+            if is_empty {
+                out.push((at, BLOCK as usize));
+                continue;
+            }
+            for (i, used) in self.lines_of(block).iter().enumerate() {
+                let (mut free, first) = (!used.load(Relaxed), i * 64);
+                while free != 0 {
+                    let from = free.trailing_zeros() as usize;
+                    let count = (free >> from).trailing_ones() as usize;
+                    let start = at + (first + from) * LINE as usize;
+                    match out.last_mut() {
+                        Some((last, len)) if *last + *len == start => *len += count * LINE as usize,
+                        _ => out.push((start, count * LINE as usize)),
+                    }
+                    free = if from + count == 64 { 0 } else { free & !0 << (from + count) };
+                }
+            }
+        }
+        out
+    }
+
     /// Gives pages back to the system that no object uses: those of empty blocks, and whole pages between objects. No
     /// collection runs meanwhile.
     pub fn trim(&self) {
         let mut b = self.lock();
         let b = &mut *b;
+        for block in b.clean.iter().rev().take(std::mem::take(&mut b.ready)) {
+            // SAFETY: the block is empty.
+            unsafe { sys::forget(self.space.at(*block), BLOCK as usize) };
+        }
         // Threads take blocks out of these lists under the lock, so nobody uses the ones that are in them.
         b.free.retain(|block| {
             // SAFETY: the block is empty.

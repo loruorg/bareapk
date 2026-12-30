@@ -16,6 +16,8 @@ use crate::engine::Settings;
 use crate::image::Image;
 use crate::session::{Log, Session};
 
+/// Where an app finds the folder of the computer that the user shares with it.
+pub(crate) const COMPUTER: &str = "/storage/emulated/0/Computer";
 /// As the main thread of a device, with room for deep views.
 const MAIN_STACK: usize = 64 << 20;
 /// The Java heap of an app that asks for a large one, and that of all others, as on a phone with 8 GB.
@@ -149,7 +151,7 @@ fn kernel(
     }
     if let Some(folder) = &options.shared_folder {
         let uid = config.identity.uid;
-        config.mounts.push(Mount::host("/storage/emulated/0/Computer", HostFolder::shared(folder, uid)));
+        config.mounts.push(Mount::host(COMPUTER, HostFolder::shared(folder, uid)));
     }
     let os = Os::new(config).map_err(|e| fail("the session", e))?;
     os.use_null_streams().map_err(|e| fail("the standard streams", e))?;
