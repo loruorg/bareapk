@@ -132,7 +132,7 @@ fn main() -> ExitCode {
         println!("picture {file}: {saved:?}");
     }
     if let Some(file) = classes {
-        let saved = std::fs::write(&file, engine.used_classes());
+        let saved = std::fs::write(&file, engine.runtime().used_classes());
         println!("classes {file}: {saved:?}");
     }
     if missing {
