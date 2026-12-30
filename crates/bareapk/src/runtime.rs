@@ -201,6 +201,13 @@ impl AppBuilder {
         self
     }
 
+    /// Lets the app hear the microphone of the host, when it has the permission for one. Without this it records silence.
+    #[must_use]
+    pub fn microphone(mut self, microphone: bool) -> Self {
+        self.options.microphone = microphone;
+        self
+    }
+
     /// Keeps the size and density of the screen in a window and scales the picture. Without this the screen follows the
     /// window, so that each pixel of the app is one of the host.
     #[must_use]

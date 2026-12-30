@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
 use bareapk_media::container::Source;
-use bareapk_native::Thread;
+use bareapk_native::{Argument, Thread, user};
 use parking_lot::Mutex;
 
-use super::{Guest, Library};
+use super::{Guest, Library, signed};
 
 /// The functions of the app and their word.
 #[derive(Clone, Copy, Default)]
@@ -38,17 +38,25 @@ impl Guest {
         if f.read == 0 {
             return None;
         }
-        let size =
-            if f.size == 0 { None } else { u64::try_from(t.call(f.size, &[f.word]).ok()? as i64).ok() };
+        let size = match f.size {
+            0 => None,
+            function => {
+                let size = t.call(function, &[f.word]).ok()?;
+                u64::try_from(signed(t, size)).ok()
+            }
+        };
         let (wishes, wished) = channel::<Wish>();
         let started = self.worker(t, "media source", move |t| {
             for (at, count, answer) in wished {
-                let mut part = vec![0; count];
-                let arguments = [f.word, at, part.as_mut_ptr() as u64, count as u64];
+                let Ok(place) = t.lend(vec![0; count]) else { return };
+                let arguments =
+                    [f.word.into(), Argument::Long(at), place.address().into(), (count as u64).into()];
                 let Ok(read) = t.call(f.read, &arguments) else { return };
-                part.truncate(usize::try_from(read as i64).unwrap_or(0));
+                let read = signed(t, read);
+                let size = usize::try_from(read).unwrap_or(0).min(count);
+                let part = user::read_bytes(place.address(), size).ok().filter(|_| read >= -1);
                 // Nobody waits any more when the reader has given up.
-                let _ = answer.send((read as i64 >= -1).then_some(part));
+                let _ = answer.send(part);
             }
         });
         started.then(|| Arc::new(Reader { wishes: Mutex::new(wishes), size }) as Arc<dyn Source>)

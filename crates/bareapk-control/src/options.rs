@@ -115,6 +115,9 @@ pub struct SessionOptions {
     /// silent.
     #[serde(default)]
     pub sound: Option<bool>,
+    /// Let the app hear the microphone of the host, when it has the permission for one. Without it the app records silence.
+    #[serde(default)]
+    pub microphone: bool,
     /// Grant every permission that the app asks for in its manifest.
     #[serde(default = "yes")]
     pub grant_permissions: bool,
@@ -154,6 +157,7 @@ impl SessionOptions {
             follow_theme: false,
             host_notifications: false,
             sound: None,
+            microphone: false,
             grant_permissions: true,
             shared_folder: None,
             trace_memory: false,

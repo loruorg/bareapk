@@ -7,17 +7,20 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bareapk_os::abi::*;
-use bareapk_os::{Errno, Os, fault};
+use bareapk_os::{Errno, Fd, Os, fault};
 use parking_lot::{Condvar, Mutex, RwLock};
 
 use crate::abi::{Abi, LEAVE};
 use crate::cpu::Cpu;
 use crate::elf::{Builder, Header, Loaded, Symbol};
 use crate::engine::Shared;
+use crate::keeper::{self, Keeper};
 use crate::signal::Signals;
 use crate::thread::{Exit, Thread, ThreadLink};
 use crate::user;
@@ -149,6 +152,7 @@ pub struct Process {
     os: Arc<Os>,
     abi: Abi,
     pub(crate) engine: Shared,
+    keeper: Option<Keeper>,
     /// The code of the C library, whose allocator tags addresses on arm64. Start and end.
     tagging: RwLock<[u64; 2]>,
     functions: Functions,
@@ -214,6 +218,16 @@ pub struct Start {
     pub interpret_only: bool,
     /// Translates all guest code before it runs for the first time. For tests, because it is slow too.
     pub translate_all: bool,
+    /// Where translations of libraries stay from session to session. Only the user and the app may write there, because the
+    /// files have machine code.
+    pub code_folder: Option<PathBuf>,
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // It ends when there is no process any more.
+        self.engine.wake_writer();
+    }
 }
 
 impl Process {
@@ -264,6 +278,9 @@ impl Process {
         let cpu = process.load_program(path, start)?;
         let mut main = Thread::new(process.clone(), process.os.task(), cpu);
         let exit = main.run();
+        if process.keeper.is_some() {
+            keeper::save(&process);
+        }
         Ok((process, exit))
     }
 
@@ -278,10 +295,14 @@ impl Process {
         let stubs =
             unsafe { os.mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)? } as u64;
         os.memory().set_name(stubs as usize, size, "[anon:host functions]");
+        let engine = Shared::new(abi, stubs..stubs + size as u64, start);
+        let keeps = engine.keeps() && !start.interpret_only;
+        let keeper = start.code_folder.as_deref().filter(|_| keeps).and_then(Keeper::new);
         let process = Arc::new(Process {
             signals: Signals::default(),
             abi,
-            engine: Shared::new(abi, stubs..stubs + size as u64, start),
+            engine,
+            keeper,
             tagging: RwLock::default(),
             functions: Functions::default(),
             next_function: AtomicU16::new(gate::FIRST),
@@ -309,6 +330,9 @@ impl Process {
         }
         if start.translate_all {
             process.engine.translate_all();
+        }
+        if process.keeper.is_some() {
+            keeper::start(&process);
         }
         for n in [gate::RETURN, gate::START, gate::PARK] {
             process.write_stub(n)?;
@@ -424,6 +448,9 @@ impl Process {
                     let offset = (s.offset - slack) as i64;
                     let len = (s.filesz + slack) as usize;
                     os.mmap(at as usize, len, s.prot(), MAP_PRIVATE | MAP_FIXED, fd, offset)?;
+                    if s.prot() & PROT_EXEC != 0 {
+                        self.loaded(fd, offset as u64, at..at + len as u64)?;
+                    }
                 }
                 let page_end = file_end.next_multiple_of(4096);
                 if s.memsz > s.filesz && s.prot() & PROT_WRITE != 0 && s.filesz > 0 {
@@ -669,16 +696,26 @@ impl Process {
         self.linker.get().is_some_and(|[from, to]| (*from..*to).contains(&at))
     }
 
-    /// Notes where the code of the C library is.
-    pub(crate) fn loaded(&self, path: &str, at: u64, len: u64) {
+    /// The guest has mapped code of a file.
+    pub(crate) fn loaded(&self, fd: Fd, offset: u64, range: Range<u64>) -> bareapk_os::Result<()> {
+        let path = self.os.file(fd)?.path();
         let platform = path.starts_with("/system/") || path.starts_with("/apex/");
-        if !platform || !path.ends_with("/libc.so") {
-            return;
+        let is_c_library = platform && path.ends_with("/libc.so");
+        if is_c_library {
+            self.engine.watch_library(range.clone());
+            if cfg!(target_arch = "x86_64") && self.abi == Abi::Arm64 {
+                *self.tagging.write() = [range.start, range.end];
+            }
         }
-        self.engine.watch_library(at..at + len);
-        if cfg!(target_arch = "x86_64") && self.abi == Abi::Arm64 {
-            *self.tagging.write() = [at, at + len];
+        if let Some(keeper) = &self.keeper {
+            keeper.open(&self.engine, &self.os.fstat(fd)?, offset, range, is_c_library);
         }
+        Ok(())
+    }
+
+    /// Pieces of code that this session has translated itself.
+    pub fn translations(&self) -> usize {
+        self.engine.translations()
     }
 
     pub(crate) fn tagging(&self) -> [u64; 2] {

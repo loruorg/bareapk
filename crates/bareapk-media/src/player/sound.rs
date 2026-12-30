@@ -4,9 +4,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use parking_lot::Mutex;
+
 use super::{Shared, State};
-use crate::codec::{Codec, Pcm, sound_decoder};
-use crate::container::{BadMedia, Result, Seek};
+use crate::codec::{Codec, Pcm, SoundDecoder, sound_decoder};
+use crate::container::{BadMedia, Result, Seek, Sound, Track as Stream};
 use crate::mixer::{Format, Options, Track};
 use crate::pcm::{Sample, places_for};
 
@@ -26,17 +28,41 @@ fn track_for(shared: &Shared, pcm: &Pcm) -> Arc<Track> {
     let options = Options { format, frames, group: shared.group, listener: None };
     let track = (*shared.mixer).as_ref().stream(options);
     track.set_session(shared.session.load(Ordering::Relaxed));
+    let (to, level) = shared.send.lock().clone();
+    track.set_send(to);
+    track.set_send_level(level);
     *slot = Some(track.clone());
     track
 }
 
+/// The stream that is heard, and its decoder.
+struct Heard {
+    number: usize,
+    stream: Stream,
+    facts: Sound,
+    /// Frames at the start that nobody should hear.
+    delay: u32,
+    decoder: Box<dyn SoundDecoder>,
+}
+
+fn make(stream: &Stream) -> Result<Box<dyn SoundDecoder>> {
+    let (facts, codec) = (stream.sound.unwrap_or_default(), stream.codec.unwrap_or(Codec::Pcm(Sample::I16)));
+    sound_decoder(codec, &stream.config, facts.rate, facts.channels)
+}
+
+impl Heard {
+    fn new(chosen: &Mutex<(usize, Stream)>) -> Result<Heard> {
+        let (number, stream) = chosen.lock().clone();
+        let facts = stream.sound.unwrap_or_default();
+        // The decoder of Opus takes these frames away itself.
+        let delay = if stream.codec == Some(Codec::Opus) { 0 } else { facts.delay };
+        Ok(Heard { number, facts, delay, decoder: make(&stream)?, stream })
+    }
+}
+
 pub fn run(shared: &Shared) -> Result<()> {
-    let Some((n, stream)) = &shared.sound else { return Ok(()) };
-    let facts = stream.sound.unwrap_or_default();
-    let codec = stream.codec.unwrap_or(Codec::Pcm(Sample::I16));
-    let mut decoder = sound_decoder(codec, &stream.config, facts.rate, facts.channels)?;
-    // The decoder of Opus takes these frames away itself.
-    let delay = if codec == Codec::Opus { 0 } else { facts.delay };
+    let Some(chosen) = &shared.sound else { return Ok(()) };
+    let mut heard = Heard::new(chosen)?;
     let mut known = 0;
     let mut frames = 0u64;
     let mut errors = 0;
@@ -58,6 +84,9 @@ pub fn run(shared: &Shared) -> Result<()> {
             }
         };
         if let Some(time) = target {
+            if chosen.lock().0 != heard.number {
+                heard = Heard::new(chosen)?;
+            }
             left.clear();
             (frames, fresh) = (0, true);
             // With pictures the start is where they can begin.
@@ -67,13 +96,13 @@ pub fn run(shared: &Shared) -> Result<()> {
                 }
                 _ => time,
             };
-            let found = shared.file.lock().seek(*n, time, Seek::Before)?;
-            decoder.reset();
+            let found = shared.file.lock().seek(heard.number, time, Seek::Before)?;
+            heard.decoder.reset();
             // What lies between the start of the packet and the wanted time.
             let early = found.map_or(0, |f| time.saturating_sub(f).max(0));
-            skip = (early as i128 * i128::from(facts.rate) / 1_000_000) as usize;
+            skip = (early as i128 * i128::from(heard.facts.rate) / 1_000_000) as usize;
             if time == 0 {
-                skip += delay as usize;
+                skip += heard.delay as usize;
             }
             let mut s = shared.state.lock();
             if s.jump == known {
@@ -83,14 +112,14 @@ pub fn run(shared: &Shared) -> Result<()> {
             drop(s);
         }
         if left.is_empty() {
-            let packet = shared.file.lock().read(*n)?;
+            let packet = shared.file.lock().read(heard.number)?;
             let Some(packet) = packet else {
                 let again = shared.pictures.is_none() && shared.state.lock().looping && frames > 0;
                 if again {
                     // The start follows without a gap.
-                    shared.file.lock().seek(*n, 0, Seek::Before)?;
-                    decoder.reset();
-                    skip = delay as usize;
+                    shared.file.lock().seek(heard.number, 0, Seek::Before)?;
+                    heard.decoder.reset();
+                    skip = heard.delay as usize;
                     shared.state.lock().clock.mark(frames, 0);
                     continue;
                 }
@@ -103,7 +132,7 @@ pub fn run(shared: &Shared) -> Result<()> {
                 continue;
             };
             let mut pcm = Pcm::default();
-            match decoder.decode(&packet.data, &mut pcm) {
+            match heard.decoder.decode(&packet.data, &mut pcm) {
                 Ok(()) => errors = 0,
                 // One damaged packet is a short noise. Many are another kind of file.
                 Err(e) => {
@@ -111,7 +140,7 @@ pub fn run(shared: &Shared) -> Result<()> {
                     if errors > 20 {
                         return Err(e);
                     }
-                    decoder = sound_decoder(codec, &stream.config, facts.rate, facts.channels)?;
+                    heard.decoder = make(&heard.stream)?;
                 }
             }
             if pcm.channels == 0 || pcm.samples.is_empty() {

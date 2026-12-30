@@ -2,6 +2,8 @@
 //!
 //! It has the form of arm64. The other types keep their registers in the same places, see [`Abi`](crate::Abi).
 
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
 /// Registers of one guest thread. The translators know the offsets of the fields, so the layout is fixed.
 #[repr(C, align(16))]
 #[derive(Clone, Default)]
@@ -28,8 +30,10 @@ pub struct Cpu {
     pub(crate) control: [u32; 2],
     /// The table of this thread with the translations of jump targets.
     pub(crate) targets: u64,
-    /// The stack of the host when translated code begins, and how far calls of the guest may move it.
-    pub(crate) stack: [u64; 2],
+    /// The stack of the host when translated code for x86-64 begins, and how far calls of the guest may move it. The limit is
+    /// higher than each address when another thread wants attention, so that the code needs to look at one number only.
+    pub(crate) stack: u64,
+    pub(crate) limit: u64,
     /// Where the interpreter puts results that nobody wants, and why it has stopped.
     pub(crate) lost: u64,
     pub(crate) stopped: Stop,
@@ -44,6 +48,8 @@ pub const V: u32 = 1 << 28;
 
 /// Bits of FPCR that have an effect here: alternative half precision, default NaN, flush to zero, rounding mode.
 pub const FPCR_MASK: u32 = 1 << 26 | 1 << 25 | 1 << 24 | 3 << 22;
+/// The rules of x86 for a NaN: a new one has the sign, and of two, the first one is the result.
+pub const FPCR_AH: u32 = 1 << 1;
 pub const FPCR_DN: u32 = 1 << 25;
 pub const FPCR_FZ: u32 = 1 << 24;
 /// Bits of FPSR: saturation, input denormal, inexact, underflow, overflow, division by zero, invalid.
@@ -55,6 +61,19 @@ pub const FPSR_OFC: u32 = 1 << 2;
 pub const FPSR_DZC: u32 = 1 << 1;
 pub const FPSR_IOC: u32 = 1;
 pub const FPSR_MASK: u32 = FPSR_QC | 0x9f;
+
+/// Makes a thread leave translated code.
+///
+/// # Safety
+/// The state exists. Its thread can use it at the same time.
+pub(crate) unsafe fn call_back(cpu: *mut Cpu) {
+    // SAFETY: both are aligned, and all threads use them as atomic numbers while guest code runs.
+    let (flag, limit) = unsafe {
+        (AtomicU32::from_ptr(&raw mut (*cpu).attention), AtomicU64::from_ptr(&raw mut (*cpu).limit))
+    };
+    flag.store(1, Ordering::SeqCst);
+    limit.store(u64::MAX, Ordering::SeqCst);
+}
 
 impl Cpu {
     /// Register 31 is zero.

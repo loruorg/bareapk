@@ -1,7 +1,8 @@
 // Runs in a world of its own in each frame, where scripts of the page cannot see it. It tells the embedder what the
 // protocol has no event for, and answers questions about the document.
 (() => {
-  if (globalThis.bareapk) return;
+  // A new window keeps its worlds when its first page is of the same origin, but it gets another document.
+  if (globalThis.bareapk?.of === document) return;
   const isMain = window === window.top;
   const tell = (kind, value) => globalThis.bareapkTell && bareapkTell(JSON.stringify([kind, value]));
   const later = (work) => {
@@ -47,6 +48,40 @@
       target.addEventListener("resize", placeLater, { passive: true });
     }
   }
+
+  // --- The first scale ---
+
+  /** True when the document leaves it to the view at which scale it begins. */
+  const leavesScale = () => {
+    const names = document.querySelector("meta[name=viewport i]")?.content ?? "";
+    const width = /(?:^|[,;\s])width\s*=\s*([^,;\s]+)/i.exec(names)?.[1];
+    return !/initial-scale\s*=/i.test(names) && (!width || width.toLowerCase() === "device-width");
+  };
+
+  // --- Larger and smaller text ---
+
+  let zoomSheet = null;
+  let width = null;
+  /**
+   * Text has another size only on pages for phones, and those can name their width. This keeps a page as wide as its view.
+   * The last such element counts.
+   */
+  const keepWidth = (isOn) => {
+    width?.remove();
+    width = null;
+    if (!isOn || !isMain) return;
+    width = document.createElement("meta");
+    width.name = "viewport";
+    width.content = "width=device-width, initial-scale=1, minimum-scale=1";
+    const put = () => { if (width) (document.head ?? document.documentElement)?.append(width); };
+    if (document.head) put();
+    if (document.readyState !== "loading") return;
+    const waiting = new MutationObserver(() => {
+      if (document.head) { waiting.disconnect(); put(); }
+    });
+    waiting.observe(document, { childList: true, subtree: true });
+    document.addEventListener("DOMContentLoaded", put, { once: true });
+  };
 
   // --- Title and icons ---
 
@@ -129,7 +164,51 @@
   for (const kind of ["focusin", "focusout", "input", "change", "keyup"]) {
     addEventListener(kind, () => setTimeout(readField), { capture: true, passive: true });
   }
-  document.addEventListener("selectionchange", fieldSoon, { capture: true, passive: true });
+
+  // --- Selected words ---
+
+  let isTaken = false;
+  /** The word with which the selection began. */
+  let firstWord = null;
+  addEventListener("touchstart", (event) => {
+    // The page has its turn first.
+    setTimeout(() => { isTaken = event.defaultPrevented; });
+  }, { capture: true, passive: true });
+  const wordAt = (x, y) => {
+    const range = document.caretRangeFromPoint(x, y);
+    const text = range?.startContainer;
+    if (text?.nodeType !== Node.TEXT_NODE) return null;
+    const parent = text.parentElement;
+    if (!parent || parent.closest("a[href],button") || getComputedStyle(parent).userSelect === "none") return null;
+    const words = new Intl.Segmenter(undefined, { granularity: "word" }).segment(text.data);
+    const word = words.containing(Math.min(range.startOffset, text.length - 1));
+    if (!word?.isWordLike) return null;
+    range.setStart(text, word.index);
+    range.setEnd(text, word.index + word.segment.length);
+    // The caret goes to the nearest text, which can be far away.
+    const isHere = [...range.getClientRects()].some(
+      (box) => x >= box.left - 8 && x <= box.right + 8 && y >= box.top - 8 && y <= box.bottom + 8);
+    return isHere ? range : null;
+  };
+
+  let selected = "null";
+  const readSelection = () => {
+    const selection = getSelection();
+    let now = null;
+    if (!selection.isCollapsed && !fieldOf(document.activeElement)) {
+      const text = selection.toString();
+      const box = selection.getRangeAt(0).getBoundingClientRect();
+      if (text.trim()) now = { text, bounds: toView(box) };
+    }
+    const state = JSON.stringify(now);
+    if (state !== selected) {
+      selected = state;
+      tell("selected", now);
+    }
+  };
+  const selectionLater = later(readSelection);
+  addEventListener("scroll", () => { if (selected !== "null") selectionLater(); }, { capture: true, passive: true });
+  document.addEventListener("selectionchange", () => { fieldSoon(); selectionLater(); }, { capture: true, passive: true });
   addEventListener("compositionstart", () => { composing = describeField()?.range ?? null; }, true);
   addEventListener("compositionupdate", (event) => {
     if (composing) composing = [composing[0], composing[0] + event.data.length];
@@ -427,6 +506,7 @@
   };
 
   globalThis.bareapk = {
+    of: document,
     place,
     tree: () => {
       const parts = [];
@@ -488,6 +568,34 @@
       if (globalThis.Highlight) CSS.highlights.clear();
       document.getElementById("bareapk-find")?.remove();
     },
+    isTouchFree: () => !isTaken,
+    selectAt: (x, y) => {
+      const word = wordAt(x, y);
+      if (!word) return false;
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(word);
+      firstWord = word.cloneRange();
+      return true;
+    },
+    selectTo: (x, y) => {
+      const to = document.caretRangeFromPoint(x, y);
+      if (!to || !firstWord || fieldOf(to.startContainer)) return;
+      const [first, selection] = [firstWord, getSelection()];
+      const start = first.comparePoint(to.startContainer, to.startOffset);
+      if (start < 0) {
+        selection.setBaseAndExtent(first.endContainer, first.endOffset, to.startContainer, to.startOffset);
+      } else if (start > 0) {
+        selection.setBaseAndExtent(first.startContainer, first.startOffset, to.startContainer, to.startOffset);
+      } else {
+        selection.setBaseAndExtent(first.startContainer, first.startOffset, first.endContainer, first.endOffset);
+      }
+    },
+    selectAll: () => {
+      const field = fieldOf(document.activeElement);
+      if (field && !field.isContentEditable) field.select(); else document.execCommand("selectAll");
+    },
+    clearSelection: () => getSelection().empty(),
     composed: () => {
       const state = composing && describeField();
       return state ? state.text.slice(...composing) : null;
@@ -503,18 +611,19 @@
       selectIn(field, Math.max(state.range[0] - before, 0), Math.min(state.range[1] + after, state.text.length));
       document.execCommand("delete");
     },
-    // The percentage counts for all text, whatever sizes the page names.
-    textZoom: (percent) => {
-      const root = document.documentElement;
-      if (!root) return;
-      if (percent === 100) root.style.removeProperty("text-size-adjust");
-      else root.style.setProperty("text-size-adjust", percent + "%", "important");
-      if (!root.getAttribute("style")) root.removeAttribute("style");
+    /** The percentage counts for all text, whatever the page says about it. */
+    textZoom: (percent, keepsWidth) => {
+      const others = document.adoptedStyleSheets.filter((sheet) => sheet !== zoomSheet);
+      zoomSheet = percent === 100 ? null : new CSSStyleSheet();
+      zoomSheet?.replaceSync(`* { text-size-adjust: ${percent}% !important }`);
+      document.adoptedStyleSheets = zoomSheet ? [...others, zoomSheet] : others;
+      keepWidth(keepsWidth && percent !== 100);
     },
   };
 
   const ready = () => {
     if (isMain) {
+      tell("scale", leavesScale());
       watch();
       readTitle();
       readIcons();

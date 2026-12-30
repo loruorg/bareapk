@@ -121,6 +121,10 @@ struct Run {
     /// Time zone, for example Europe/Berlin.
     #[arg(long, value_name = "ZONE")]
     time_zone: Option<String>,
+    /// Say that you have read Google's licence and accept it. When the app needs the libraries for another processor type,
+    /// BareAPK then gets them without a question.
+    #[arg(long)]
+    accept_license: bool,
     /// Give the app no network.
     #[arg(long, conflicts_with = "proxy")]
     offline: bool,
@@ -142,6 +146,9 @@ struct Run {
     /// Show the notifications of the app as notifications of this computer.
     #[arg(long, conflicts_with = "headless")]
     notifications: bool,
+    /// Let the app hear the microphone of this computer. Without it the app records silence.
+    #[arg(long)]
+    microphone: bool,
     /// Folder of this computer that the app sees as /sdcard/Computer.
     #[arg(long, value_name = "FOLDER")]
     share: Option<PathBuf>,
@@ -254,7 +261,8 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             (false, Some(url)) => Network::Proxy { url },
             (false, None) => Network::Host,
         })
-        .window(!run.headless);
+        .window(!run.headless)
+        .microphone(run.microphone);
     for split in run.splits {
         app = app.split(split);
     }
@@ -290,7 +298,16 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             }
         }
         _ => {}
-    })?;
+    });
+    let reason = match reason {
+        // The user can get the libraries for the processor type of the app at once.
+        Err(failure) if setup::can_add(&failure, run.accept_license) => {
+            eprintln!("{failure}.");
+            setup::add(runtime, &failure, run.accept_license)?;
+            return again();
+        }
+        other => other?,
+    };
     Ok(match reason {
         ExitReason::Stopped => ExitCode::SUCCESS,
         ExitReason::Finished { code } => u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from),
@@ -299,6 +316,14 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             ExitCode::FAILURE
         }
     })
+}
+
+/// Runs the same command in another process, because one process can have only one session.
+fn again() -> Result<ExitCode> {
+    let failed = |error| Failure::new(FailureKind::Internal, format!("cannot start the app again: {error}"));
+    let mut command = std::process::Command::new(std::env::current_exe().map_err(failed)?);
+    let status = command.args(std::env::args_os().skip(1)).status().map_err(failed)?;
+    Ok(status.code().and_then(|code| u8::try_from(code).ok()).map_or(ExitCode::FAILURE, ExitCode::from))
 }
 
 /// Starts the engine and says how `adb` reaches it.

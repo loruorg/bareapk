@@ -1,5 +1,7 @@
 //! A page in the browser: each document and each part of one that it asks for, and why it did not get it.
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -53,9 +55,9 @@ pub(super) fn error_of(text: &str) -> LoadError {
 fn reason_of(error: LoadError) -> &'static str {
     match error {
         LoadError::NameNotResolved => "NameNotResolved",
-        LoadError::Connect => "ConnectionFailed",
+        LoadError::Connect => "ConnectionRefused",
         LoadError::Timeout => "TimedOut",
-        LoadError::Blocked => "BlockedByClient",
+        LoadError::Blocked | LoadError::Cleartext => "BlockedByClient",
         LoadError::Aborted => "Aborted",
         _ => "Failed",
     }
@@ -130,7 +132,97 @@ fn is_shown(mime: &str) -> bool {
         || mime.is_empty()
 }
 
+/// What a document from a file may read with a script.
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    None,
+    Files,
+    All,
+}
+
+/// Where a request comes from.
+enum Source {
+    Page,
+    /// A script of a document from a file.
+    Script,
+    /// The embedder, with the body of a form. The browser only knows that it should go to the address.
+    Post(Vec<u8>),
+}
+
+/// The browser asks a server whether a script may send this request.
+fn asks_first(request: &Request) -> bool {
+    let asks = |(name, _): &(String, String)| name.eq_ignore_ascii_case("access-control-request-method");
+    request.method == "OPTIONS" && request.headers.iter().any(asks)
+}
+
+/// Headers with which a script may read the answer to its request.
+fn open_to(request: &Request) -> Headers {
+    let find = |name: &str| {
+        request.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone())
+    };
+    let mut out = vec![
+        ("Access-Control-Allow-Origin".into(), find("origin").unwrap_or_else(|| "*".into())),
+        ("Access-Control-Allow-Credentials".into(), "true".into()),
+        (
+            "Access-Control-Allow-Methods".into(),
+            find("access-control-request-method").unwrap_or_else(|| "*".into()),
+        ),
+    ];
+    if let Some(names) = find("access-control-request-headers") {
+        out.push(("Access-Control-Allow-Headers".into(), names));
+    }
+    out
+}
+
+/// A request of a service worker.
+pub(super) fn asked(place: Place, params: &RawValue, load: Option<super::ServiceLoad>) {
+    let Some(paused) = read::<Paused>(params) else { return };
+    let request = Request {
+        url: paused.request.url,
+        method: paused.request.method,
+        headers: headers_of(&paused.request.headers),
+        ..Request::default()
+    };
+    let id = paused.request_id;
+    let is_script =
+        |(name, value): &(String, String)| name.eq_ignore_ascii_case("service-worker") && value == "script";
+    if place.session.is_empty() && !request.headers.iter().any(is_script) {
+        // The page that wants this was asked before.
+        return place.send("Fetch.continueRequest", json!({ "requestId": id }));
+    }
+    let is_network = matches!(scheme(&request.url).as_deref(), Some("http" | "https"));
+    let reply = Box::new(move |decision| match decision {
+        Decision::Respond(response) => fulfill(&place, &id, &response),
+        Decision::Fail(error) => fail(&place, &id, error),
+        // Files of the computer are never for a page.
+        Decision::Continue if !is_network => fail(&place, &id, LoadError::FileNotFound),
+        Decision::Continue => place.send("Fetch.continueRequest", json!({ "requestId": id })),
+    });
+    match load {
+        Some(load) => load(request, reply),
+        None => reply(Decision::Continue),
+    }
+}
+
 impl Core {
+    /// None for documents that are no files, and for requests that are not from scripts.
+    fn access_from_files(&self, kind: &str) -> Option<Access> {
+        let state = self.state.lock();
+        if !matches!(kind, "XHR" | "Fetch" | "Preflight") || scheme(&state.url).as_deref() != Some("file") {
+            return None;
+        }
+        Some(match &state.settings {
+            s if s.universal_access_from_files => Access::All,
+            s if s.file_access_from_files => Access::Files,
+            _ => Access::None,
+        })
+    }
+
+    /// A request for a document ends without one, and nobody waits for it.
+    fn nothing_comes(&self) {
+        self.state.lock().pending = None;
+    }
+
     pub(super) fn paused(&self, params: &RawValue) {
         let Some(paused) = read::<Paused>(params) else { return };
         let Some(place) = self.state.lock().place.clone() else { return };
@@ -152,12 +244,28 @@ impl Core {
             has_gesture: false,
             is_document,
         };
+        let access = self.access_from_files(&paused.resource_type);
+        if access == Some(Access::None) && scheme(&request.url).as_deref() == Some("file") {
+            return fail(&place, &paused.request_id, LoadError::Blocked);
+        }
+        if access == Some(Access::All) && asks_first(&request) {
+            let response = Response { status: 204, headers: open_to(&request), ..Response::default() };
+            return fulfill(&place, &paused.request_id, &response);
+        }
         let own = if is_main_frame && !is_redirect { self.state.lock().own.take() } else { None };
         let id = paused.request_id;
         if !is_main_frame {
-            return self.load(place, id, request, Headers::new());
+            let source = if access.is_some() { Source::Script } else { Source::Page };
+            return self.load(place, id, request, Headers::new(), source);
         }
-        self.state.lock().is_error = false;
+        {
+            let mut state = self.state.lock();
+            state.is_error = false;
+            // The browser writes addresses in its own way, and redirects lead to others.
+            if let Some(pending) = &mut state.pending {
+                pending.clone_from(&request.url);
+            }
+        }
         match own {
             Some(Own::Data(document)) => {
                 self.emit(Event::Resource { url: request.url.clone() });
@@ -168,20 +276,14 @@ impl Core {
                 self.state.lock().own = Some(Own::Entry(entry));
                 match document {
                     Some(document) => fulfill(&place, &id, &from_memory(&document)),
-                    None => self.load(place, id, request, Headers::new()),
+                    None => self.load(place, id, request, Headers::new(), Source::Page),
                 }
             }
-            Some(Own::Url { headers }) => self.load(place, id, request, headers),
+            Some(Own::Url { headers }) => self.load(place, id, request, headers, Source::Page),
             Some(Own::Post(body)) => {
-                use base64::Engine;
-                let mut headers = request.headers;
-                headers.retain(|(n, _)| !n.eq_ignore_ascii_case("content-type"));
-                headers.push(("Content-Type".into(), "application/x-www-form-urlencoded".into()));
-                self.emit(Event::Resource { url: request.url });
-                let body = base64::prelude::BASE64_STANDARD.encode(body);
-                let params = json!({ "requestId": id, "method": "POST", "postData": body,
-                    "headers": header_list(&headers) });
-                place.send("Fetch.continueRequest", params);
+                let form = ("Content-Type".into(), "application/x-www-form-urlencoded".into());
+                let request = Request { method: "POST".into(), ..request };
+                self.load(place, id, request, vec![form], Source::Post(body));
             }
             // The page goes there by itself, so the embedder is asked first. A form that is sent is not its business.
             None if request.method == "GET" => {
@@ -190,24 +292,24 @@ impl Core {
                 let reply = Box::new(move |is_taken| {
                     if is_taken {
                         if let Some(me) = me.upgrade() {
-                            me.state.lock().is_loading = false;
+                            me.nothing_comes();
                         }
                         return fail(&place, &id, LoadError::Aborted);
                     }
                     if let Some(me) = me.upgrade() {
-                        me.state.lock().is_loading = true;
+                        me.state.lock().pending = Some(request.url.clone());
                         me.emit(Event::Progress(10));
-                        me.load(place, id, request, Headers::new());
+                        me.load(place, id, request, Headers::new(), Source::Page);
                     }
                 });
                 self.client.takes_over(asked, reply);
             }
-            None => self.load(place, id, request, Headers::new()),
+            None => self.load(place, id, request, Headers::new(), Source::Page),
         }
     }
 
     /// Lets the embedder answer a request, or the network.
-    fn load(&self, place: Place, id: String, mut request: Request, extra: Headers) {
+    fn load(&self, place: Place, id: String, mut request: Request, extra: Headers, source: Source) {
         if !extra.is_empty() {
             request.headers.retain(|(n, _)| !extra.iter().any(|(e, _)| e.eq_ignore_ascii_case(n)));
             request.headers.extend(extra.iter().cloned());
@@ -224,16 +326,39 @@ impl Core {
             return fail(&place, &id, LoadError::Blocked);
         }
         let me = self.me.clone();
+        let is_refused = is_network && self.host.is_refused(&request.url);
         let (url, headers) = (request.url.clone(), request.headers.clone());
         let is_main_frame = request.is_main_frame;
+        let access = (matches!(source, Source::Script)
+            && self.access_from_files("Fetch") == Some(Access::All))
+        .then(|| open_to(&request));
+        let refuse = {
+            let (me, place, id, url) = (me.clone(), place.clone(), id.clone(), url.clone());
+            move |error| {
+                // The browser has no words of its own for these.
+                let text = match error {
+                    LoadError::FileNotFound => Some("net::ERR_FILE_NOT_FOUND"),
+                    LoadError::Cleartext => Some("net::ERR_CLEARTEXT_NOT_PERMITTED"),
+                    _ => None,
+                };
+                if let (Some(me), Some(text)) = (me.upgrade(), text) {
+                    me.state.lock().refused.insert(url, text);
+                }
+                fail(&place, &id, error);
+            }
+        };
         let reply = Box::new(move |decision| match decision {
-            Decision::Respond(response) => fulfill(&place, &id, &response),
-            Decision::Fail(error) => fail(&place, &id, error),
+            Decision::Respond(mut response) => {
+                response.headers.extend(access.into_iter().flatten());
+                fulfill(&place, &id, &response);
+            }
+            Decision::Fail(error) => refuse(error),
             // Files of the computer are never for a page.
             Decision::Continue if !is_network && !matches!(kind.as_str(), "data" | "blob") => {
-                fail(&place, &id, LoadError::FileNotFound);
+                refuse(LoadError::FileNotFound);
             }
-            Decision::Continue if blocks_network => fail(&place, &id, LoadError::Blocked),
+            Decision::Continue if blocks_network => refuse(LoadError::Blocked),
+            Decision::Continue if is_refused => refuse(LoadError::Connect),
             Decision::Continue => {
                 if let Some(me) = me.upgrade() {
                     me.emit(Event::Resource { url });
@@ -242,8 +367,12 @@ impl Core {
                 if !extra.is_empty() {
                     params["headers"] = header_list(&headers);
                 }
+                if let Source::Post(body) = source {
+                    params["method"] = "POST".into();
+                    params["postData"] = BASE64_STANDARD.encode(body).into();
+                }
                 // The answer of a document is looked at too, for downloads.
-                params["interceptResponse"] = is_main_frame.into();
+                params["interceptResponse"] = (is_main_frame || access.is_some()).into();
                 place.send("Fetch.continueRequest", params);
             }
         });
@@ -263,7 +392,17 @@ impl Core {
         let is_main_frame = paused.frame_id == place.target;
         let status = paused.response_status_code.unwrap_or_default();
         if !is_main_frame {
-            return go_on();
+            if self.access_from_files(&paused.resource_type) != Some(Access::All) {
+                return go_on();
+            }
+            let mut headers: Headers =
+                paused.response_headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
+            headers.retain(|(n, _)| !n.to_ascii_lowercase().starts_with("access-control-allow-"));
+            let request = Request { headers: headers_of(&paused.request.headers), ..Request::default() };
+            headers.extend(open_to(&request));
+            let params = json!({ "requestId": paused.request_id, "responseCode": status.max(200),
+                "responseHeaders": header_list(&headers) });
+            return place.send("Fetch.continueResponse", params);
         }
         if (301..=308).contains(&status) && status != 304 {
             // The browser does not report where a redirect leads if it cannot go there.
@@ -271,7 +410,7 @@ impl Core {
                 .filter(|to| scheme(to).is_some_and(|s| !can_navigate(to) && s != "data" && s != "about"));
             if let Some(to) = to {
                 fail(place, &paused.request_id, LoadError::Aborted);
-                self.state.lock().is_loading = false;
+                self.nothing_comes();
                 let request = Request {
                     url: to.to_owned(),
                     method: "GET".into(),
@@ -291,7 +430,7 @@ impl Core {
         if (200..300).contains(&status) && (is_attached || !is_shown(&mime)) {
             let length = find("content-length").and_then(|l| l.parse().ok()).unwrap_or(-1);
             fail(place, &paused.request_id, LoadError::Aborted);
-            self.state.lock().is_loading = false;
+            self.nothing_comes();
             return self.emit(Event::Download {
                 url: paused.request.url.clone(),
                 disposition: disposition.to_owned(),
@@ -309,7 +448,7 @@ impl Core {
             let found = headers.iter().flatten().find(|(n, _)| n.eq_ignore_ascii_case(name));
             found.map(|(_, v)| v.clone()).unwrap_or_default()
         };
-        self.state.lock().is_loading = false;
+        self.nothing_comes();
         self.emit(Event::Download {
             url: url.to_owned(),
             disposition: find("content-disposition"),
@@ -355,21 +494,29 @@ impl Core {
         }
     }
 
+    /// Why an address could not be loaded: in the words of the browser, or in those for what was refused here.
+    pub(super) fn words_for(&self, url: &str, text: &str) -> String {
+        self.state.lock().refused.get(url).map_or(text, |own| *own).to_owned()
+    }
+
     pub(super) fn failed(&self, value: &Value) {
         let id = value["requestId"].as_str().unwrap_or_default();
         let Some(request) = self.state.lock().requests.remove(id) else { return };
         if is_own_icon(&request.url) && !request.is_document {
             return;
         }
-        let text = value["errorText"].as_str().unwrap_or("net::ERR_FAILED");
-        let error = error_of(text);
+        let text = self.words_for(&request.url, value["errorText"].as_str().unwrap_or("net::ERR_FAILED"));
+        let error = error_of(&text);
         if error == LoadError::Aborted || value["canceled"].as_bool() == Some(true) {
+            if request.is_main_frame {
+                self.gave_up(&request.url);
+            }
             return;
         }
         if request.is_main_frame {
-            self.navigation_failed(&request.url, text);
+            self.navigation_failed(&request.url, &text);
         } else {
-            self.emit(Event::Error { request, error, text: text.to_owned() });
+            self.emit(Event::Error { request, error, text });
         }
     }
 }
@@ -395,7 +542,6 @@ fn fail(place: &Place, id: &str, error: LoadError) {
 }
 
 fn fulfill(place: &Place, id: &str, response: &Response) {
-    use base64::Engine;
     let mut headers = response.headers.clone();
     if let Some(mime) = &response.mime {
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
@@ -405,7 +551,7 @@ fn fulfill(place: &Place, id: &str, response: &Response) {
     }
     let status = if (100..=599).contains(&response.status) { response.status } else { 200 };
     let mut params = json!({ "requestId": id, "responseCode": status, "responseHeaders": header_list(&headers),
-        "body": base64::prelude::BASE64_STANDARD.encode(&response.body) });
+        "body": BASE64_STANDARD.encode(&response.body) });
     if !response.reason.is_empty() {
         params["responsePhrase"] = response.reason.clone().into();
     }

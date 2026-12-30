@@ -45,6 +45,14 @@ The window keeps these keys for itself:
 | Shift+Command+M | Ctrl+Shift+M | Scale the picture, or let the app follow the window |
 | Command+W | Alt+F4 | Close |
 
+## Sound
+
+The app plays through the loudspeaker of your system. `--mute` turns that off. With `--headless` the app is silent unless you
+add `--sound`.
+
+An app that records gets silence. With `--microphone` it hears the microphone of your computer, if it has the permission to
+record.
+
 ## Clipboard and files
 
 The app and your system have one clipboard. The app sees your text when its window gets the focus.
