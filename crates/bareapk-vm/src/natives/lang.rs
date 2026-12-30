@@ -276,6 +276,10 @@ struct LastLine(std::sync::Mutex<(String, u64)>);
 /// Equal lines after each other become one with their number, as the log of a phone has them. Some code of the platform writes
 /// the same line for each character of a text.
 fn log(env: &Env, level: u16, text: Option<String>, error: Ref) {
+    if env.vm().makes_start_image() {
+        // Only finalizers come here then, with complaints about files that nobody has closed.
+        return;
+    }
     let level = char::from_u32(level.into()).unwrap_or('?');
     let line = format!("{level} System: {}", text.unwrap_or_default());
     let last = env.vm().extension::<LastLine>();
