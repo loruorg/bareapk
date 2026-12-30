@@ -8,6 +8,7 @@ mod formats;
 mod icc;
 mod ico;
 mod isobmff;
+mod moving;
 mod sample;
 mod target;
 
@@ -22,6 +23,7 @@ pub use animated::{Animation, Frame};
 pub use encode::{EncodeFormat, encode};
 pub use extras::{Insets, NinePatchFile, Orientation};
 pub use isobmff::{StillDecoder, set_still_decoder};
+pub use moving::{After, Look, Moving, Shape};
 pub use target::{Target, decode_to, redraw};
 
 /// The kind of a picture file.

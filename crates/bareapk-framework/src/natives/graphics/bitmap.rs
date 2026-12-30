@@ -15,6 +15,9 @@ use super::paint::{PaintRef, paint_or_default};
 use super::peers::SpacePeer;
 use super::streams::JavaOutput;
 
+/// The number of `Bitmap.Config.HARDWARE`.
+pub(super) const HARDWARE: i32 = 7;
+
 /// `Bitmap.Config`, by the numbers of the platform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Config {
@@ -31,7 +34,7 @@ impl Config {
             // 4444 is out of use. The platform gives 8888 in its place.
             4 | 5 => PixelFormat::Rgba8888,
             6 => PixelFormat::RgbaF16,
-            7 => return Self::Hardware,
+            HARDWARE => return Self::Hardware,
             8 => PixelFormat::Rgba1010102,
             _ => return Self::Unknown,
         })
@@ -43,7 +46,7 @@ impl Config {
     }
 }
 
-fn number_of(format: PixelFormat) -> i32 {
+pub(super) fn number_of(format: PixelFormat) -> i32 {
     match format {
         PixelFormat::Alpha8 => 1,
         PixelFormat::Rgb565 => 3,
@@ -336,7 +339,7 @@ fn register_facts(reg: &mut Registry) {
         .method("nativeConfig", "(J)I", |_: &Env, b: B| {
             let state = b.0.lock();
             let format = state.bitmap.as_ref().map(|b| b.info().format);
-            if state.hardware { 7 } else { format.map_or(0, number_of) }
+            if state.hardware { HARDWARE } else { format.map_or(0, number_of) }
         })
         .method("nativeGenerationId", "(J)I", |_: &Env, b: B| b.get().map_or(0, |b| b.generation() as i32))
         .method("nativeIsPremultiplied", "(J)Z", |_: &Env, b: B| {

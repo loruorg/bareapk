@@ -3,8 +3,10 @@
 mod animator;
 pub(crate) mod bitmap;
 pub(crate) mod canvas;
+mod decode;
 mod filters;
 mod gainmap;
+mod image_decoder;
 mod matrix;
 mod nine_patch;
 mod node;
@@ -27,8 +29,10 @@ pub(super) fn register(reg: &mut Registry) {
     animator::register(reg);
     bitmap::register(reg);
     canvas::register(reg);
+    decode::register(reg);
     filters::register(reg);
     gainmap::register(reg);
+    image_decoder::register(reg);
     matrix::register(reg);
     nine_patch::register(reg);
     node::register(reg);

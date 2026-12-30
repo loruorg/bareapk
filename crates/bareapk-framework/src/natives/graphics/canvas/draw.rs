@@ -28,6 +28,14 @@ impl CanvasPeer {
     }
 }
 
+impl CanvasPeer {
+    /// Draws a bitmap that no object of Java has.
+    pub fn draw_picture(&self, bitmap: Bitmap, x: f32, y: f32, paint: PaintRef) {
+        let paint = Arc::new(self.paint(paint_or_default(paint)));
+        self.op(at_place(bitmap, x, y, paint));
+    }
+}
+
 fn rounded(env: &Env, rect: Rect, radii: Ref) -> Result<RRect, Thrown> {
     let radii = points(&floats_at(env, radii, 0, 8)?);
     Ok(RRect::with_radii(rect, std::array::from_fn(|i| radii[i])))

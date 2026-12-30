@@ -2,7 +2,7 @@
 
 mod apk_assets;
 pub(crate) mod asset_manager;
-mod assets;
+pub(crate) mod assets;
 mod strings;
 mod theme;
 mod xml;
