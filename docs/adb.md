@@ -35,7 +35,8 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 | `adb push`, `pull`, `sync` | shared files are in `/sdcard`, files of the app in `/data/data/<package>` after `adb root` |
 | `adb forward` | to TCP ports and Unix sockets of the app |
 | `adb reverse` | a port of the app leads to your computer, for example to a development server |
-| `adb install`, `install-multiple` | another version of the running app |
+| `adb install`, `install-multiple` | another version of the running app, and packages with tests for it |
+| `adb uninstall` | a package that came with `adb install` beside the app |
 | `adb root`, `adb unroot` | |
 
 The shell has `am`, `pm`, `input`, `settings`, `dumpsys`, `screencap`, `uiautomator`, `wm`, `monkey`, `content` and the usual
@@ -44,3 +45,20 @@ file and text commands. Debuggers cannot attach to Java code yet.
 `adb install` ends the app and starts the new version with the same data. The new version needs the same package name and
 signature as the app that you started. An older version needs `-d`, unless the app is debuggable. The new version runs until the
 session ends. The next `bareapk run` starts the file that you name.
+
+## Tests
+
+Install the package with the tests beside the app, and run them:
+
+```sh
+adb install app-debug-androidTest.apk
+adb shell pm list instrumentation
+adb shell am instrument -w com.example.notes.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+`-e NAME VALUE` gives the tests an argument, for example `-e class com.example.notes.LoginTest`, and `-r` prints every value for
+programs that read them. The app starts again with the tests in its process. When they are done, it starts as before.
+
+A package comes beside the app if it has tests or if a person cannot open it from the home screen. It stays in the profile until
+`adb uninstall`. All packages of a session share one process and one user, so tools that bring their own tests, and control the app
+from outside with `UiAutomation`, can run too.
