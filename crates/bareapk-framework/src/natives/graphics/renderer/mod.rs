@@ -22,6 +22,7 @@ use super::texture::{self, LayerPeer};
 use super::vector::VectorAnimatorPeer;
 use crate::natives::view::surface::target_of;
 use crate::raw::nothing;
+use crate::timeline::Part;
 
 /// The Rust side of a `HardwareRenderer`.
 struct WindowPeer(Arc<Window>);
