@@ -1,4 +1,4 @@
-# TODO-APPSA
+# Compares the prices of two offers of different sizes.
 apk com.mablanco.pricegrab_18.apk
 sha256 c4943fd8ab803d90f5a34a0665769cae70ca2695e87a34cc6ef7974813c28c75
 

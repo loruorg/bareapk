@@ -1,0 +1,74 @@
+# Saves links and notes on the owner's own bookmark server.
+apk com.dimtion.shaarlier_33.apk
+sha256 a986228e548e72559d44e74393fe1c3399716086ab412ff7d88b205b0d3d278e
+
+serve https://links.example.org/api/v1/info application/json
+| {"global_counter":2,"private_counter":1,"settings":{"title":"Links","header_link":"?","timezone":"UTC","enabled_plugins":[],"default_private_links":false}}
+serve https://links.example.org/api/v1/tags application/json
+| [{"name":"garden","occurrences":2},{"name":"gate","occurrences":1}]
+serve https://links.example.org/api/v1/links application/json
+| []
+serve POST https://links.example.org/api/v1/links application/json 201
+| {"id":3,"url":"https://garden.example.org/","shorturl":"abc123","title":"Roses","description":"Red ones","tags":["garden"],"private":false,"created":"2026-01-02T03:04:05+00:00","updated":""}
+serve https://garden.example.org/ text/html
+| <html><head><title>Roses</title><meta name="description" content="Red ones"><meta property="og:description" content="Red ones"></head><body>Bloom</body></html>
+
+> start
+> tap text=ADD ACCOUNT
+> wait_for text=New account
+> type_text {"selector":"id=urlShaarliView","text":"https://links.example.org"}
+> type_text {"selector":"id=restapiView","text":"secret-0815"}
+> type_text {"selector":"id=shortNameView","text":"Home"}
+> tap text=Default account
+> picture account
+> scroll_to id=tryConfButton
+> tap text=TRY AND SAVE
+> wait_for text=MANAGE ACCOUNTS
+> requests
+< GET https://links.example.org/api/v1/info
+> tap text=MANAGE ACCOUNTS
+> wait_for text=Home
+> picture accounts
+> press_key back
+
+# A link of another app. The app shows a dialog for it.
+> send_intent {"action":"android.intent.action.SEND","mime_type":"text/plain","extras":{"android.intent.extra.TEXT":"https://garden.example.org/"}}
+> wait_for text=https://garden.example.org/
+> type_text {"selector":"id=title","text":"Roses"}
+> type_text {"selector":"id=description","text":"Red ones"}
+> type_text {"selector":"id=tags","text":"gar"}
+> wait_for text=garden
+> tap text=garden
+> tap text=Private
+> picture share
+> tap desc=Share a link
+! "event":"toast","text":"Your link have been shared"
+> requests
+< \"title\":\"Roses\"
+
+# The settings and the account stay.
+> tap text=New links are private by default
+> stop
+> start
+> find text=New links are private by default
+< "checked":true
+> tap text=MANAGE ACCOUNTS
+> wait_for text=Home
+> press_key back
+
+> rotate landscape
+> wait_for text=MANAGE ACCOUNTS
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=MANAGE ACCOUNTS
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=MANAGE ACCOUNTS
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=MANAGE ACCOUNTS
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+> wait_for text=MANAGE ACCOUNTS

@@ -1,8 +1,7 @@
-# TODO-APPSA
+# The Icelandic words and keys for a keyboard app. Alone it has one page, with a link and a button that opens the store.
 apk com.anysoftkeyboard.languagepack.icelandic_6158.apk
 sha256 07bb511f04dbeb2b619449ccd9ae9a68f211cad2eb8858c5c265d9ff387f8bc0
 
-# A pack for a keyboard app. Alone it has one page, with a link and a button that opens the store.
 > start
 > wait_for text=Icelandic for AnySoftKeyboard
 > wait_for text~=Thank you for installing Icelandic
