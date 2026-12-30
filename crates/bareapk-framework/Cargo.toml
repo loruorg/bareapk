@@ -13,6 +13,15 @@ keywords = ["android", "framework", "binder", "services", "runtime"]
 categories = ["emulators"]
 
 [dependencies]
+bareapk-apk.workspace = true
+bareapk-control.workspace = true
+bareapk-os.workspace = true
+bareapk-vm.workspace = true
+bytes.workspace = true
+parking_lot.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

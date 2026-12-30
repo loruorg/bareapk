@@ -1,0 +1,242 @@
+//! `IActivityTaskManager` starts activities, and `IActivityClientController` hears what they did.
+
+use std::sync::Arc;
+
+use bareapk_apk::manifest::ComponentKind;
+use bareapk_vm::{Env, Ref, Service, Thrown};
+
+use super::stack::{Stack, StartOptions};
+use super::{open_url, stack};
+use crate::java;
+use crate::services::Context;
+use crate::services::package::info;
+use crate::session::Session;
+
+/// Results of `startActivity`.
+const NOT_RESOLVED: i32 = -91;
+const SUCCESS: i32 = 0;
+const TASK: i32 = 1;
+
+struct Tasks {
+    session: Arc<Session>,
+    stack: Arc<Stack>,
+    controller: bareapk_vm::Global,
+}
+
+impl Tasks {
+    #[allow(clippy::too_many_arguments)] // The interface has them.
+    fn start(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        _package: Option<String>,
+        _feature: Option<String>,
+        intent: Ref,
+        mime: Option<String>,
+        result_to: Ref,
+        result_who: Option<String>,
+        request_code: i32,
+    ) -> Result<i32, Thrown> {
+        self.start_one(env, intent, mime, StartOptions { result_to, result_who, request_code })
+    }
+
+    fn start_one(
+        &self,
+        env: &Env,
+        intent: Ref,
+        mime: Option<String>,
+        options: StartOptions,
+    ) -> Result<i32, Thrown> {
+        let packages = crate::services::find(env, "package")?;
+        let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
+        let mime = java::text(env, mime.as_deref())?;
+        let found: Ref =
+            env.call(packages, "resolveIntent", text, (intent, mime, info::get::META_DATA, 0))?;
+        if !found.is_null() {
+            let activity: Ref = env.field(found, "activityInfo")?;
+            return self.stack.start(env, intent, activity, options);
+        }
+        // No other app is there. An address goes to the host, which has a browser and other programs.
+        let action = java::text_field(env, intent, "mAction")?;
+        let data: Ref = env.field(intent, "mData")?;
+        let shows =
+            matches!(action.as_deref(), Some("android.intent.action.VIEW" | "android.intent.action.SENDTO"));
+        if shows && !data.is_null() {
+            let url: Ref = env.call(data, "toString", "()Ljava/lang/String;", ())?;
+            let url = env.string(url)?;
+            if ["http:", "https:", "mailto:"].iter().any(|scheme| url.starts_with(scheme)) {
+                open_url(&self.session, url);
+                return Ok(SUCCESS);
+            }
+        }
+        Ok(NOT_RESOLVED)
+    }
+
+    #[allow(clippy::too_many_arguments)] // The interface has them.
+    fn start_all(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        _package: Option<String>,
+        _feature: Option<String>,
+        intents: Ref,
+        _types: Ref,
+        result_to: Ref,
+    ) -> Result<i32, Thrown> {
+        let mut result = SUCCESS;
+        for intent in env.elements::<Ref>(intents)?.iter() {
+            result = self.start_one(
+                env,
+                intent,
+                None,
+                StartOptions { result_to, result_who: None, request_code: -1 },
+            )?;
+        }
+        Ok(result)
+    }
+
+    fn device_info(&self, env: &Env) -> Result<Ref, Thrown> {
+        let out = env.new_object("android/content/pm/ConfigurationInfo", "()V", ())?;
+        env.set_field(out, "reqTouchScreen", 3)?;
+        env.set_field(out, "reqKeyboardType", 1)?;
+        env.set_field(out, "reqNavigation", 1)?;
+        env.set_field(out, "reqGlEsVersion", 0x3_0002)?;
+        Ok(out)
+    }
+
+    fn no_tasks(&self, env: &Env) -> Result<Ref, Thrown> {
+        env.new_object("java/util/ArrayList", "()V", ())
+    }
+}
+
+pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    let controller = make_controller(env, context.session)?;
+    let stack = stack(env);
+    stack.set_controller(env, controller);
+    let value = Tasks { session: context.session.clone(), stack, controller: env.global(controller) };
+    Service::new(context.class, "android/os/Binder", &[context.interface], value)
+        .method("startActivity", Tasks::start)
+        .method("startActivityAsUser", Tasks::start)
+        .method("startActivities", Tasks::start_all)
+        .method("getActivityClientController", |t: &Tasks, env: &Env| t.controller.get(env))
+        .method("getDeviceConfigurationInfo", Tasks::device_info)
+        .method("getLockTaskModeState", |_: &Tasks, _: &Env| 0)
+        .method("isInLockTaskMode", |_: &Tasks, _: &Env| false)
+        .method("getTasks", Tasks::no_tasks)
+        .method("getAppTasks", Tasks::no_tasks)
+        .build(env)
+}
+
+struct Controller {
+    session: Arc<Session>,
+    stack: Arc<Stack>,
+}
+
+impl Controller {
+    fn caller(&self, env: &Env, token: Ref) -> Result<Ref, Thrown> {
+        let Some(class) = self.stack.caller_of(env, token) else { return Ok(Ref::NULL) };
+        let (package, class) = (env.new_string(self.session.app.package())?, env.new_string(&class)?);
+        env.new_object(
+            "android/content/ComponentName",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            (package, class),
+        )
+    }
+
+    fn caller_package(&self, env: &Env, token: Ref) -> Option<String> {
+        self.stack.caller_of(env, token).map(|_| self.session.app.package().to_owned())
+    }
+
+    fn finish(&self, env: &Env, token: Ref, code: i32, data: Ref, _task: i32) -> Result<bool, Thrown> {
+        self.stack.finish(env, token, code, data)
+    }
+
+    fn back(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        self.stack.finish(env, token, 0, Ref::NULL).map(|_| ())
+    }
+
+    fn up(
+        &self,
+        env: &Env,
+        token: Ref,
+        intent: Ref,
+        _mime: Ref,
+        code: i32,
+        data: Ref,
+    ) -> Result<bool, Thrown> {
+        self.stack.finish(env, token, code, data)?;
+        let component: Ref = env.field(intent, "mComponent")?;
+        let Some((_, class)) = crate::services::package::component_name(env, component)? else {
+            return Ok(false);
+        };
+        let Some(parent) = self.session.app.component(ComponentKind::Activity, &class) else {
+            return Ok(false);
+        };
+        let info = info::component(env, &self.session, parent, info::get::META_DATA)?;
+        // The parent comes to the front, and everything above it goes.
+        env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (0x0400_0000,))?;
+        self.stack.start(env, intent, info, StartOptions { request_code: -1, ..StartOptions::default() })?;
+        Ok(true)
+    }
+}
+
+fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
+    type C = Controller;
+    const INTERFACE: &str = "android/app/IActivityClientController";
+    let value = C { session: session.clone(), stack: stack(env) };
+    let service =
+        Service::new("com/bareapk/service/activity_client", "android/os/Binder", &[INTERFACE], value)
+            .method("activityIdle", |c: &C, env: &Env, token: Ref| c.stack.idle(env, token))
+            .method("activityResumed", |_: &C, _: &Env, _: Ref| {})
+            .method("activityTopResumedStateLost", |_: &C, _: &Env| {})
+            .method("activityPaused", |c: &C, env: &Env, token: Ref| c.stack.paused(env, token))
+            .method("activityStopped", |c: &C, env: &Env, token: Ref, saved: Ref| {
+                c.stack.stopped(env, token, saved)
+            })
+            .method("activityDestroyed", |c: &C, env: &Env, token: Ref| c.stack.destroyed(env, token))
+            .method("activityRelaunched", |_: &C, _: &Env, _: Ref| {})
+            .method("finishActivity", C::finish)
+            .method("finishActivityAffinity", |c: &C, env: &Env, token: Ref| {
+                c.stack.finish_affinity(env, token)
+            })
+            .method("onBackPressed", C::back)
+            .method("navigateUpTo", C::up)
+            .method("shouldUpRecreateTask", |_: &C, _: &Env, _: Ref| false)
+            .method("isTopOfTask", |c: &C, env: &Env, token: Ref| c.stack.is_top(env, token))
+            .method("willActivityBeVisible", |c: &C, env: &Env, token: Ref| {
+                c.stack.class_of(env, token).is_some()
+            })
+            .method(
+                "getTaskForActivity",
+                |c: &C, env: &Env, token: Ref, only_root: bool| {
+                    if !only_root || c.stack.is_root(env, token) { TASK } else { -1 }
+                },
+            )
+            .method("getDisplayId", |_: &C, _: &Env, _: Ref| 0)
+            .method("getCallingActivity", C::caller)
+            .method("getCallingPackage", C::caller_package)
+            .method("getLaunchedFromUid", |_: &C, env: &Env, _: Ref| env.vm().os().getuid() as i32)
+            .method("getLaunchedFromPackage", |c: &C, _: &Env, _: Ref| c.session.app.package().to_owned())
+            .method("setRequestedOrientation", |c: &C, env: &Env, token: Ref, orientation: i32| {
+                c.stack.set_orientation(env, token, orientation);
+            })
+            .method("getRequestedOrientation", |c: &C, env: &Env, token: Ref| c.stack.orientation(env, token))
+            .method("convertToTranslucent", |c: &C, env: &Env, token: Ref| {
+                c.stack.set_translucent(env, token, true) == Some(false)
+            })
+            .method("convertFromTranslucent", |c: &C, env: &Env, token: Ref| {
+                c.stack.set_translucent(env, token, false) == Some(true)
+            })
+            .method("isImmersive", |_: &C, _: &Env, _: Ref| false)
+            .method("moveActivityTaskToBack", |_: &C, _: &Env, _: Ref| true)
+            // These change nothing on a device with one app and without a list of recent tasks.
+            .method("setTaskDescription", |_: &C, _: &Env, _: Ref| {})
+            .method("reportSizeConfigurations", |_: &C, _: &Env, _: Ref| {})
+            .method("reportActivityFullyDrawn", |_: &C, _: &Env, _: Ref| {})
+            .method("overridePendingTransition", |_: &C, _: &Env, _: Ref| {})
+            .method("overrideActivityTransition", |_: &C, _: &Env, _: Ref| {})
+            .method("setShowWhenLocked", |_: &C, _: &Env, _: Ref| {})
+            .method("setTurnScreenOn", |_: &C, _: &Env, _: Ref| {})
+            .build(env)?;
+    crate::services::publish(env, service, INTERFACE)
+}

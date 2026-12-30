@@ -1,0 +1,585 @@
+//! Descriptions of the app as Java objects: `PackageInfo`, `ApplicationInfo`, `ActivityInfo` and the others.
+
+use bareapk_apk::manifest::{Attributes, Component, ComponentKind, Match, MetaData, Pattern, attr};
+use bareapk_apk::res::kind;
+use bareapk_vm::{Env, Ref, Thrown};
+
+use crate::java;
+use crate::session::Session;
+
+/// Flags of `PackageManager.get*Info`.
+pub(crate) mod get {
+    pub const ACTIVITIES: i64 = 0x1;
+    pub const RECEIVERS: i64 = 0x2;
+    pub const SERVICES: i64 = 0x4;
+    pub const PROVIDERS: i64 = 0x8;
+    pub const INSTRUMENTATION: i64 = 0x10;
+    pub const RESOLVED_FILTER: i64 = 0x40;
+    pub const META_DATA: i64 = 0x80;
+    pub const GIDS: i64 = 0x100;
+    pub const DISABLED: i64 = 0x200;
+    pub const PERMISSIONS: i64 = 0x1000;
+    pub const CONFIGURATIONS: i64 = 0x4000;
+    pub const DEFAULT_ONLY: i64 = 0x1_0000;
+    pub const SIGNATURES: i64 = 0x40;
+    pub const SIGNING_CERTIFICATES: i64 = 0x0800_0000;
+    pub const URI_PATTERNS: i64 = 0x800;
+}
+
+/// Bits of `ApplicationInfo.flags`.
+mod app_flag {
+    pub const DEBUGGABLE: i32 = 1 << 1;
+    pub const HAS_CODE: i32 = 1 << 2;
+    pub const ALLOW_TASK_REPARENTING: i32 = 1 << 5;
+    pub const ALLOW_CLEAR_USER_DATA: i32 = 1 << 6;
+    pub const TEST_ONLY: i32 = 1 << 8;
+    pub const SMALL: i32 = 1 << 9;
+    pub const NORMAL: i32 = 1 << 10;
+    pub const LARGE: i32 = 1 << 11;
+    pub const RESIZEABLE: i32 = 1 << 12;
+    pub const DENSITIES: i32 = 1 << 13;
+    pub const VM_SAFE_MODE: i32 = 1 << 14;
+    pub const ALLOW_BACKUP: i32 = 1 << 15;
+    pub const KILL_AFTER_RESTORE: i32 = 1 << 16;
+    pub const RESTORE_ANY_VERSION: i32 = 1 << 17;
+    pub const XLARGE: i32 = 1 << 19;
+    pub const LARGE_HEAP: i32 = 1 << 20;
+    pub const RTL: i32 = 1 << 22;
+    pub const INSTALLED: i32 = 1 << 23;
+    pub const GAME: i32 = 1 << 25;
+    pub const FULL_BACKUP_ONLY: i32 = 1 << 26;
+    pub const CLEARTEXT: i32 = 1 << 27;
+    pub const EXTRACT_LIBS: i32 = 1 << 28;
+    pub const HARDWARE: i32 = 1 << 29;
+}
+
+/// Bits of `ApplicationInfo.privateFlags`.
+mod private_flag {
+    pub const HAS_DOMAIN_URLS: i32 = 1 << 4;
+    pub const DEVICE_PROTECTED: i32 = 1 << 5;
+    pub const DIRECT_BOOT: i32 = 1 << 6;
+    pub const RESIZEABLE: i32 = 1 << 10;
+    pub const UNRESIZEABLE: i32 = 1 << 11;
+    pub const RESIZEABLE_BY_SDK: i32 = 1 << 12;
+    pub const ISOLATED_SPLITS: i32 = 1 << 15;
+    pub const AUDIO_CAPTURE: i32 = 1 << 27;
+    pub const LEGACY_STORAGE: i32 = 1 << 29;
+}
+
+pub(crate) const GAME_CATEGORY: i32 = 0;
+
+fn bits(a: &Attributes, list: &[(u32, bool, i32)]) -> i32 {
+    list.iter().filter(|(id, default, _)| a.bool(*id).unwrap_or(*default)).map(|(_, _, bit)| bit).sum()
+}
+
+/// The label, icon and other parts that every item of a package has.
+fn item(
+    env: &Env,
+    out: Ref,
+    name: &str,
+    package: &str,
+    a: &Attributes,
+    meta: &[MetaData],
+    flags: i64,
+) -> Result<(), Thrown> {
+    java::set_text(env, out, "name", Some(name))?;
+    java::set_text(env, out, "packageName", Some(package))?;
+    let label = a.resource(attr::LABEL);
+    env.set_field(out, "labelRes", label as i32)?;
+    if label == 0 {
+        java::set_text(env, out, "nonLocalizedLabel", a.text(attr::LABEL).as_deref())?;
+    }
+    for (field, id) in [("icon", attr::ICON), ("logo", attr::LOGO), ("banner", attr::BANNER)] {
+        env.set_field(out, field, a.resource(id) as i32)?;
+    }
+    if flags & get::META_DATA != 0 && !meta.is_empty() {
+        env.set_field(out, "metaData", bundle(env, meta)?)?;
+    }
+    Ok(())
+}
+
+/// A `Bundle` of `<meta-data>`.
+pub(crate) fn bundle(env: &Env, meta: &[MetaData]) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/os/Bundle", "()V", ())?;
+    for one in meta {
+        let key = env.new_string(&one.name)?;
+        let data = one.value.data;
+        match (&one.text, one.value.kind) {
+            (Some(text), _) => {
+                let text = env.new_string(text)?;
+                env.call::<()>(out, "putString", "(Ljava/lang/String;Ljava/lang/String;)V", (key, text))?;
+            }
+            (None, kind::INT_BOOLEAN) => {
+                env.call::<()>(out, "putBoolean", "(Ljava/lang/String;Z)V", (key, data != 0))?;
+            }
+            (None, kind::FLOAT) => {
+                env.call::<()>(out, "putFloat", "(Ljava/lang/String;F)V", (key, f32::from_bits(data)))?;
+            }
+            (None, _) if one.value.is_int() || one.is_resource() => {
+                env.call::<()>(out, "putInt", "(Ljava/lang/String;I)V", (key, data as i32))?;
+            }
+            // The platform knows no other kinds here and leaves them out.
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn application(env: &Env, session: &Session, flags: i64) -> Result<Ref, Thrown> {
+    let app = &session.app;
+    let (m, a) = (&app.manifest, &app.manifest.application.attributes);
+    let out = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
+    let class = m.application.name.as_deref();
+    item(env, out, class.unwrap_or_default(), &m.package, a, &m.application.meta_data, flags)?;
+    let text = |field: &str, value: Option<&str>| java::set_text(env, out, field, value);
+    let int = |field: &str, value: i32| env.set_field(out, field, value);
+    text("name", class)?;
+    text("className", class)?;
+    text("processName", Some(&m.application.process))?;
+    text("taskAffinity", Some(&affinity(&m.package, a, &m.package).unwrap_or_default()))?;
+    text("permission", m.application.permission.as_deref())?;
+    text("backupAgentName", m.application.backup_agent.as_deref())?;
+    text("appComponentFactory", m.application.component_factory.as_deref())?;
+    text("manageSpaceActivityName", a.name(attr::MANAGE_SPACE_ACTIVITY))?;
+    int("theme", a.resource(attr::THEME) as i32)?;
+    int("descriptionRes", a.resource(attr::DESCRIPTION) as i32)?;
+    let round = a.resource(attr::ROUND_ICON) as i32;
+    int("roundIconRes", round)?;
+    int("iconRes", a.resource(attr::ICON) as i32)?;
+    int("networkSecurityConfigRes", a.resource(attr::NETWORK_SECURITY_CONFIG) as i32)?;
+    int("fullBackupContent", a.resource(attr::FULL_BACKUP_CONTENT) as i32)?;
+    int("dataExtractionRulesRes", a.resource(attr::DATA_EXTRACTION_RULES) as i32)?;
+    int("uiOptions", a.int(attr::UI_OPTIONS).unwrap_or(0))?;
+    int("category", a.int(attr::APP_CATEGORY).unwrap_or(-1))?;
+    int("flags", application_flags(session))?;
+    int("privateFlags", application_private_flags(session))?;
+    int("uid", env.vm().os().getuid() as i32)?;
+    int("targetSdkVersion", m.target_sdk)?;
+    int("minSdkVersion", m.min_sdk)?;
+    int("compileSdkVersion", m.compile_sdk)?;
+    int("versionCode", m.version_code as i32)?;
+    env.set_field(out, "longVersionCode", m.version_code)?;
+    env.set_field(out, "enabled", m.application.enabled)?;
+    text("seInfo", Some("default:targetSdkVersion=34"))?;
+    text("seInfoUser", Some(":complete"))?;
+
+    let base = &app.apks[0].path;
+    for field in ["sourceDir", "publicSourceDir"] {
+        text(field, Some(base))?;
+    }
+    for field in ["scanSourceDir", "scanPublicSourceDir"] {
+        text(field, Some(&app.dir))?;
+    }
+    if app.apks.len() > 1 {
+        let splits = &app.apks[1..];
+        let names: Vec<&str> = splits.iter().map(|s| s.split.as_deref().unwrap_or_default()).collect();
+        let paths: Vec<&str> = splits.iter().map(|s| s.path.as_str()).collect();
+        env.set_field(out, "splitNames", env.new_string_array(&names)?)?;
+        env.set_field(out, "splitSourceDirs", env.new_string_array(&paths)?)?;
+        env.set_field(out, "splitPublicSourceDirs", env.new_string_array(&paths)?)?;
+    }
+    let abi = app.abi.as_deref();
+    let folder = match abi {
+        Some("arm64-v8a") => "arm64",
+        Some("armeabi-v7a" | "armeabi") => "arm",
+        Some(other) => other,
+        None => "arm64",
+    };
+    text("nativeLibraryRootDir", Some(&format!("{}/lib", app.dir)))?;
+    text("nativeLibraryDir", Some(&format!("{}/lib/{folder}", app.dir)))?;
+    env.set_field(out, "nativeLibraryRootRequiresIsa", true)?;
+    text("primaryCpuAbi", abi)?;
+    for field in ["dataDir", "credentialProtectedDataDir"] {
+        text(field, Some(&app.data_dir()))?;
+    }
+    text("deviceProtectedDataDir", Some(&format!("/data/user_de/0/{}", m.package)))?;
+    let jars: Vec<&str> =
+        app.libraries.iter().filter(|l| !l.files.is_empty()).map(|l| l.jar.as_str()).collect();
+    if !jars.is_empty() {
+        env.set_field(out, "sharedLibraryFiles", env.new_string_array(&jars)?)?;
+    }
+    let storage = env.static_field::<Ref>("android/os/storage/StorageManager", "UUID_DEFAULT")?;
+    env.set_field(out, "storageUuid", storage)?;
+    Ok(out)
+}
+
+fn application_flags(session: &Session) -> i32 {
+    use app_flag as f;
+    let m = &session.app.manifest;
+    let (a, screens) = (&m.application.attributes, &m.screens);
+    let newer = |sdk| m.target_sdk >= sdk;
+    let game = a.bool(attr::IS_GAME).unwrap_or(false) || a.int(attr::APP_CATEGORY) == Some(GAME_CATEGORY);
+    let extract = m.application.extract_native_libs.unwrap_or(true);
+    f::INSTALLED
+        | if m.application.debuggable { f::DEBUGGABLE } else { 0 }
+        | if m.application.has_code { f::HAS_CODE } else { 0 }
+        | if game { f::GAME } else { 0 }
+        | if extract { f::EXTRACT_LIBS } else { 0 }
+        | bits(
+            a,
+            &[
+                (attr::ALLOW_TASK_REPARENTING, false, f::ALLOW_TASK_REPARENTING),
+                (attr::ALLOW_CLEAR_USER_DATA, true, f::ALLOW_CLEAR_USER_DATA),
+                (attr::TEST_ONLY, false, f::TEST_ONLY),
+                (attr::VM_SAFE_MODE, false, f::VM_SAFE_MODE),
+                (attr::ALLOW_BACKUP, true, f::ALLOW_BACKUP),
+                (attr::KILL_AFTER_RESTORE, true, f::KILL_AFTER_RESTORE),
+                (attr::RESTORE_ANY_VERSION, false, f::RESTORE_ANY_VERSION),
+                (attr::FULL_BACKUP_ONLY, false, f::FULL_BACKUP_ONLY),
+                (attr::LARGE_HEAP, false, f::LARGE_HEAP),
+                (attr::SUPPORTS_RTL, false, f::RTL),
+                (attr::USES_CLEARTEXT_TRAFFIC, !newer(28), f::CLEARTEXT),
+                (attr::HARDWARE_ACCELERATED, newer(14), f::HARDWARE),
+            ],
+        )
+        | bits(
+            screens,
+            &[
+                (attr::SMALL_SCREENS, newer(4), f::SMALL),
+                (attr::NORMAL_SCREENS, true, f::NORMAL),
+                (attr::LARGE_SCREENS, newer(4), f::LARGE),
+                (attr::XLARGE_SCREENS, newer(9), f::XLARGE),
+                (attr::RESIZEABLE, newer(4), f::RESIZEABLE),
+                (attr::ANY_DENSITY, newer(4), f::DENSITIES),
+            ],
+        )
+}
+
+fn application_private_flags(session: &Session) -> i32 {
+    use private_flag as f;
+    let m = &session.app.manifest;
+    let a = &m.application.attributes;
+    let resizeable = match a.bool(attr::RESIZEABLE_ACTIVITY) {
+        Some(true) => f::RESIZEABLE,
+        Some(false) => f::UNRESIZEABLE,
+        None if m.target_sdk >= 24 => f::RESIZEABLE_BY_SDK,
+        None => 0,
+    };
+    let urls = m.activities.iter().flat_map(|c| &c.filters);
+    let has_urls = urls.into_iter().any(|f| f.auto_verify);
+    resizeable
+        | if has_urls { f::HAS_DOMAIN_URLS } else { 0 }
+        | bits(
+            a,
+            &[
+                (attr::DEFAULT_TO_DEVICE_PROTECTED_STORAGE, false, f::DEVICE_PROTECTED),
+                (attr::DIRECT_BOOT_AWARE, false, f::DIRECT_BOOT),
+                (attr::ALLOW_AUDIO_PLAYBACK_CAPTURE, m.target_sdk >= 29, f::AUDIO_CAPTURE),
+                (attr::REQUEST_LEGACY_EXTERNAL_STORAGE, m.target_sdk < 29, f::LEGACY_STORAGE),
+            ],
+        )
+        | if m.attributes.bool(attr::ISOLATED_SPLITS).unwrap_or(false) { f::ISOLATED_SPLITS } else { 0 }
+}
+
+/// The task that activities belong to. An empty text in the manifest means none.
+pub(crate) fn affinity(package: &str, a: &Attributes, default: &str) -> Option<String> {
+    match a.get(attr::TASK_AFFINITY) {
+        None => Some(default.to_owned()),
+        Some(value) => match value.text.as_deref() {
+            None | Some("") => None,
+            Some(name) if name.starts_with(':') => Some(format!("{package}{name}")),
+            Some(name) => Some(name.to_owned()),
+        },
+    }
+}
+
+/// `ActivityInfo` for activities and receivers, `ServiceInfo` or `ProviderInfo`.
+pub(crate) fn component(env: &Env, session: &Session, c: &Component, flags: i64) -> Result<Ref, Thrown> {
+    let m = &session.app.manifest;
+    let class = match c.kind {
+        ComponentKind::Activity | ComponentKind::Receiver => "android/content/pm/ActivityInfo",
+        ComponentKind::Service => "android/content/pm/ServiceInfo",
+        ComponentKind::Provider => "android/content/pm/ProviderInfo",
+    };
+    let out = env.new_object(class, "()V", ())?;
+    let a = &c.attributes;
+    item(env, out, &c.name, &m.package, a, &c.meta_data, flags)?;
+    env.set_field(out, "applicationInfo", application(env, session, flags)?)?;
+    java::set_text(env, out, "processName", Some(&c.process))?;
+    java::set_text(env, out, "splitName", c.split.as_deref())?;
+    env.set_field(out, "enabled", c.enabled)?;
+    env.set_field(out, "exported", c.exported)?;
+    env.set_field(out, "descriptionRes", a.resource(attr::DESCRIPTION) as i32)?;
+    env.set_field(out, "directBootAware", a.bool(attr::DIRECT_BOOT_AWARE).unwrap_or(false))?;
+    match c.kind {
+        ComponentKind::Activity | ComponentKind::Receiver => activity(env, session, c, out)?,
+        ComponentKind::Service => service(env, c, out)?,
+        ComponentKind::Provider => provider(env, c, out, flags)?,
+    }
+    Ok(out)
+}
+
+fn activity(env: &Env, session: &Session, c: &Component, out: Ref) -> Result<(), Thrown> {
+    let m = &session.app.manifest;
+    let (a, app) = (&c.attributes, &m.application.attributes);
+    let int = |field: &str, value: i32| env.set_field(out, field, value);
+    java::set_text(env, out, "permission", c.permission.as_deref())?;
+    java::set_text(env, out, "targetActivity", c.target.as_deref())?;
+    let task = affinity(&m.package, app, &m.package).unwrap_or_default();
+    java::set_text(env, out, "taskAffinity", affinity(&m.package, a, &task).as_deref())?;
+    java::set_text(
+        env,
+        out,
+        "parentActivityName",
+        a.name(attr::PARENT_ACTIVITY_NAME)
+            .map(|n| if n.starts_with('.') { format!("{}{n}", m.package) } else { n.to_owned() })
+            .as_deref(),
+    )?;
+    int("theme", a.resource(attr::THEME) as i32)?;
+    int("launchMode", a.int(attr::LAUNCH_MODE).unwrap_or(0))?;
+    int("documentLaunchMode", a.int(attr::DOCUMENT_LAUNCH_MODE).unwrap_or(0))?;
+    int("maxRecents", a.int(attr::MAX_RECENTS).unwrap_or(16))?;
+    // Before Android 13 the platform recreated activities for these changes only when they did not say otherwise.
+    let mut changes = a.int(attr::CONFIG_CHANGES).unwrap_or(0);
+    if a.int(attr::RECREATE_ON_CONFIG_CHANGES).unwrap_or(0) & 1 == 0 {
+        changes |= 1;
+    }
+    if a.int(attr::RECREATE_ON_CONFIG_CHANGES).unwrap_or(0) & 2 == 0 {
+        changes |= 2;
+    }
+    int("configChanges", changes)?;
+    int("softInputMode", a.int(attr::WINDOW_SOFT_INPUT_MODE).unwrap_or(0))?;
+    int("screenOrientation", a.int(attr::SCREEN_ORIENTATION).unwrap_or(-1))?;
+    int("uiOptions", a.int(attr::UI_OPTIONS).or_else(|| app.int(attr::UI_OPTIONS)).unwrap_or(0))?;
+    int("persistableMode", a.int(attr::PERSISTABLE_MODE).unwrap_or(0))?;
+    int("lockTaskLaunchMode", a.int(attr::LOCK_TASK_MODE).unwrap_or(0))?;
+    int("colorMode", a.int(attr::COLOR_MODE).unwrap_or(0))?;
+    int("rotationAnimation", a.int(attr::ROTATION_ANIMATION).unwrap_or(-1))?;
+    let resizeable = a.bool(attr::RESIZEABLE_ACTIVITY).or_else(|| app.bool(attr::RESIZEABLE_ACTIVITY));
+    // `RESIZE_MODE_RESIZEABLE`, `..._VIA_SDK_VERSION`, `..._UNRESIZEABLE`.
+    int(
+        "resizeMode",
+        match resizeable {
+            Some(true) => 2,
+            Some(false) => 0,
+            None if m.target_sdk >= 24 => 1,
+            None => 0,
+        },
+    )?;
+    let hardware = app.bool(attr::HARDWARE_ACCELERATED).unwrap_or(m.target_sdk >= 14);
+    int(
+        "flags",
+        bits(
+            a,
+            &[
+                (attr::MULTIPROCESS, false, 0x1),
+                (attr::FINISH_ON_TASK_LAUNCH, false, 0x2),
+                (attr::CLEAR_TASK_ON_LAUNCH, false, 0x4),
+                (attr::ALWAYS_RETAIN_TASK_STATE, false, 0x8),
+                (attr::STATE_NOT_NEEDED, false, 0x10),
+                (attr::EXCLUDE_FROM_RECENTS, false, 0x20),
+                (attr::ALLOW_TASK_REPARENTING, app.bool(attr::ALLOW_TASK_REPARENTING).unwrap_or(false), 0x40),
+                (attr::NO_HISTORY, false, 0x80),
+                (attr::FINISH_ON_CLOSE_SYSTEM_DIALOGS, false, 0x100),
+                (attr::HARDWARE_ACCELERATED, hardware, 0x200),
+                (attr::SHOW_FOR_ALL_USERS, false, 0x400),
+                (attr::IMMERSIVE, false, 0x800),
+                (attr::RELINQUISH_TASK_IDENTITY, false, 0x1000),
+                (attr::AUTO_REMOVE_FROM_RECENTS, false, 0x2000),
+                (attr::RESUME_WHILE_PAUSING, false, 0x4000),
+                (attr::DIRECT_BOOT_AWARE, false, 0x8_0000),
+                (attr::SUPPORTS_PICTURE_IN_PICTURE, false, 0x40_0000),
+                (attr::SHOW_WHEN_LOCKED, false, 0x80_0000),
+                (attr::TURN_SCREEN_ON, false, 0x100_0000),
+                (attr::PREFER_MINIMAL_POST_PROCESSING, false, 0x200_0000),
+            ],
+        ),
+    )
+}
+
+fn service(env: &Env, c: &Component, out: Ref) -> Result<(), Thrown> {
+    let a = &c.attributes;
+    java::set_text(env, out, "permission", c.permission.as_deref())?;
+    env.set_field(out, "mForegroundServiceType", a.int(attr::FOREGROUND_SERVICE_TYPE).unwrap_or(0))?;
+    env.set_field(
+        out,
+        "flags",
+        bits(
+            a,
+            &[
+                (attr::STOP_WITH_TASK, false, 0x1),
+                (attr::ISOLATED_PROCESS, false, 0x2),
+                (attr::EXTERNAL_SERVICE, false, 0x4),
+                (attr::USE_APP_ZYGOTE, false, 0x8),
+                (attr::ALLOW_SHARED_ISOLATED_PROCESS, false, 0x10),
+            ],
+        ),
+    )
+}
+
+/// A `PatternMatcher`.
+pub(crate) fn pattern(env: &Env, pattern: &Pattern) -> Result<Ref, Thrown> {
+    let kind = match pattern.kind {
+        Match::Literal => 0,
+        Match::Prefix => 1,
+        Match::Glob => 2,
+        Match::Advanced => 3,
+        Match::Suffix => 4,
+    };
+    let text = env.new_string(&pattern.text)?;
+    env.new_object("android/os/PatternMatcher", "(Ljava/lang/String;I)V", (text, kind))
+}
+
+fn provider(env: &Env, c: &Component, out: Ref, flags: i64) -> Result<(), Thrown> {
+    let a = &c.attributes;
+    java::set_text(env, out, "authority", Some(&c.authorities.join(";")))?;
+    java::set_text(env, out, "readPermission", c.read_permission.as_deref())?;
+    java::set_text(env, out, "writePermission", c.write_permission.as_deref())?;
+    env.set_field(out, "grantUriPermissions", c.grant_uri)?;
+    env.set_field(out, "multiprocess", a.bool(attr::MULTIPROCESS).unwrap_or(false))?;
+    env.set_field(out, "initOrder", a.int(attr::INIT_ORDER).unwrap_or(0))?;
+    env.set_field(out, "isSyncable", a.bool(attr::SYNCABLE).unwrap_or(false))?;
+    if flags & get::URI_PATTERNS != 0 && !c.grants.is_empty() {
+        let list = java::array(env, "android/os/PatternMatcher", &c.grants, |g| pattern(env, &g.path))?;
+        env.set_field(out, "uriPermissionPatterns", list)?;
+    }
+    if !c.path_permissions.is_empty() {
+        let list = java::array(env, "android/content/pm/PathPermission", &c.path_permissions, |p| {
+            let kind = match p.path.kind {
+                Match::Literal => 0,
+                Match::Prefix => 1,
+                Match::Glob => 2,
+                Match::Advanced => 3,
+                Match::Suffix => 4,
+            };
+            let text = env.new_string(&p.path.text)?;
+            let (read, write) = (java::text(env, p.read.as_deref())?, java::text(env, p.write.as_deref())?);
+            let descriptor = "(Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;)V";
+            env.new_object("android/content/pm/PathPermission", descriptor, (text, kind, read, write))
+        })?;
+        env.set_field(out, "pathPermissions", list)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn package(env: &Env, session: &Session, flags: i64) -> Result<Ref, Thrown> {
+    let app = &session.app;
+    let m = &app.manifest;
+    let out = env.new_object("android/content/pm/PackageInfo", "()V", ())?;
+    java::set_text(env, out, "packageName", Some(&m.package))?;
+    java::set_text(env, out, "versionName", m.version_name.as_deref())?;
+    env.set_field(out, "versionCode", m.version_code as i32)?;
+    env.set_field(out, "versionCodeMajor", (m.version_code >> 32) as i32)?;
+    env.set_field(out, "applicationInfo", application(env, session, flags)?)?;
+    env.set_field(out, "firstInstallTime", app.installed_at)?;
+    env.set_field(out, "lastUpdateTime", app.installed_at)?;
+    env.set_field(out, "installLocation", m.attributes.int(attr::INSTALL_LOCATION).unwrap_or(-1))?;
+    env.set_field(out, "compileSdkVersion", m.compile_sdk)?;
+    java::set_text(env, out, "sharedUserId", m.shared_user.as_deref())?;
+    if app.apks.len() > 1 {
+        let names: Vec<&str> = app.apks[1..].iter().map(|s| s.split.as_deref().unwrap_or_default()).collect();
+        env.set_field(out, "splitNames", env.new_string_array(&names)?)?;
+        env.set_field(out, "splitRevisionCodes", env.new_array::<i32>(names.len())?)?;
+    }
+    for (flag, field, class, list) in [
+        (get::ACTIVITIES, "activities", "android/content/pm/ActivityInfo", &m.activities),
+        (get::RECEIVERS, "receivers", "android/content/pm/ActivityInfo", &m.receivers),
+        (get::SERVICES, "services", "android/content/pm/ServiceInfo", &m.services),
+        (get::PROVIDERS, "providers", "android/content/pm/ProviderInfo", &m.providers),
+    ] {
+        let shown: Vec<_> = list.iter().filter(|c| c.enabled || flags & get::DISABLED != 0).collect();
+        if flags & flag != 0 && !shown.is_empty() {
+            env.set_field(
+                out,
+                field,
+                java::array(env, class, shown, |c| component(env, session, c, flags))?,
+            )?;
+        }
+    }
+    if flags & get::PERMISSIONS != 0 {
+        let names: Vec<&str> = m.permissions.iter().map(|p| p.name.as_str()).collect();
+        if !names.is_empty() {
+            env.set_field(out, "requestedPermissions", env.new_string_array(&names)?)?;
+            // `REQUESTED_PERMISSION_REQUIRED` and `REQUESTED_PERMISSION_GRANTED`.
+            let states: Vec<i32> =
+                names.iter().map(|n| 1 | if app.has_permission(n) { 2 } else { 0 }).collect();
+            env.set_field(out, "requestedPermissionsFlags", env.new_array_from(&states)?)?;
+        }
+        if !m.defined_permissions.is_empty() {
+            let list = java::array(env, "android/content/pm/PermissionInfo", &m.defined_permissions, |p| {
+                permission(env, &m.package, p, flags)
+            })?;
+            env.set_field(out, "permissions", list)?;
+        }
+    }
+    if flags & get::GIDS != 0 {
+        let groups: Vec<i32> = env.vm().os().identity().groups.iter().map(|g| *g as i32).collect();
+        env.set_field(out, "gids", env.new_array_from(&groups)?)?;
+    }
+    if flags & get::CONFIGURATIONS != 0 && !m.features.is_empty() {
+        let list = java::array(env, "android/content/pm/FeatureInfo", &m.features, |f| {
+            feature(env, f.name.as_deref(), f.version, f.gl_es, i32::from(f.required))
+        })?;
+        env.set_field(out, "reqFeatures", list)?;
+    }
+    if flags & (get::SIGNATURES | get::SIGNING_CERTIFICATES) != 0 {
+        signing(env, session, out, flags)?;
+    }
+    Ok(out)
+}
+
+fn signing(env: &Env, session: &Session, out: Ref, flags: i64) -> Result<(), Thrown> {
+    let Some(signature) = &session.app.signature else { return Ok(()) };
+    let make = |der: &bareapk_apk::Bytes| {
+        let bytes: Vec<i8> = der.iter().map(|b| *b as i8).collect();
+        env.new_object("android/content/pm/Signature", "([B)V", (env.new_array_from(&bytes)?,))
+    };
+    let array = |list: Vec<&bareapk_apk::Bytes>| java::array(env, "android/content/pm/Signature", list, make);
+    let present: Vec<_> = signature.signers.iter().filter_map(|s| s.first()).collect();
+    if flags & get::SIGNATURES != 0 {
+        // Old code compares with the first key that the app ever had.
+        let first = signature.lineage.first().map_or_else(|| present.clone(), |c| vec![c]);
+        env.set_field(out, "signatures", array(first)?)?;
+    }
+    if flags & get::SIGNING_CERTIFICATES != 0 {
+        let scheme = match signature.scheme {
+            bareapk_apk::sign::SignatureScheme::V1 => 1,
+            bareapk_apk::sign::SignatureScheme::V2 => 2,
+            _ => 3,
+        };
+        let past =
+            if signature.lineage.is_empty() { Ref::NULL } else { array(signature.lineage.iter().collect())? };
+        let details = env.new_object(
+            "android/content/pm/SigningDetails",
+            "([Landroid/content/pm/Signature;ILandroid/util/ArraySet;[Landroid/content/pm/Signature;)V",
+            (array(present)?, scheme, Ref::NULL, past),
+        )?;
+        let info = env.new_object(
+            "android/content/pm/SigningInfo",
+            "(Landroid/content/pm/SigningDetails;)V",
+            (details,),
+        )?;
+        env.set_field(out, "signingInfo", info)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn permission(
+    env: &Env,
+    package: &str,
+    p: &bareapk_apk::manifest::Permission,
+    flags: i64,
+) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/content/pm/PermissionInfo", "()V", ())?;
+    item(env, out, &p.name, package, &p.attributes, &[], flags)?;
+    env.set_field(out, "protectionLevel", p.protection)?;
+    java::set_text(env, out, "group", p.group.as_deref())?;
+    env.set_field(out, "descriptionRes", p.attributes.resource(attr::DESCRIPTION) as i32)?;
+    Ok(out)
+}
+
+/// A `FeatureInfo`.
+pub(crate) fn feature(
+    env: &Env,
+    name: Option<&str>,
+    version: i32,
+    gl_es: i32,
+    flags: i32,
+) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/content/pm/FeatureInfo", "()V", ())?;
+    java::set_text(env, out, "name", name)?;
+    env.set_field(out, "version", version)?;
+    env.set_field(out, "reqGlEsVersion", gl_es)?;
+    env.set_field(out, "flags", flags)?;
+    Ok(out)
+}

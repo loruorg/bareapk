@@ -16,7 +16,7 @@ struct Bound<T> {
     code: Code<T>,
 }
 
-/// Functions that can serve a method: `Fn(&T, &Env, A, B, ...) -> R` with up to eight arguments.
+/// Functions that can serve a method: `Fn(&T, &Env, A, B, ...) -> R` with up to 14 arguments.
 pub trait ServiceFn<T, Types> {
     #[doc(hidden)]
     fn letters() -> (u8, Vec<u8>);
@@ -51,6 +51,12 @@ service_fn!(A 0 B 1 C 2 D 3 E 4);
 service_fn!(A 0 B 1 C 2 D 3 E 4 G 5);
 service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6);
 service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7);
+service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8);
+service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8 K 9);
+service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8 K 9 L 10);
+service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8 K 9 L 10 M 11);
+service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8 K 9 L 10 M 11 N 12);
+service_fn!(A 0 B 1 C 2 D 3 E 4 G 5 H 6 I 7 J 8 K 9 L 10 M 11 N 12 O 13);
 
 /// Builds an object that implements interfaces with a Rust value behind it.
 ///
@@ -150,6 +156,8 @@ impl<T: Send + Sync + 'static> Dispatch for Table<T> {
         let name = method.name();
         match self.bound.iter().find(|b| b.name == name && fits(b, method.shorty())) {
             Some(b) => (b.code)(&self.value, env, call).map(|raw| Value::from_raw(method.shorty()[0], raw)),
+            // `IInterface` has this method, and a service in the same process is its own binder.
+            None if name == "asBinder" && call.is_empty() => Ok(Value::Ref(call.this())),
             None => {
                 env.vm().note_missing(&method.full_name());
                 Ok(Value::zero(method.shorty()[0]))

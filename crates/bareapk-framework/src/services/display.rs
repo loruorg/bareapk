@@ -1,0 +1,94 @@
+//! `IDisplayManager`: the one screen of the device.
+
+use std::sync::Arc;
+
+use bareapk_vm::{Env, Ref, Service, Thrown};
+
+use super::Context;
+use crate::java;
+use crate::session::Session;
+
+const DEFAULT_DISPLAY: i32 = 0;
+const TYPE_INTERNAL: i32 = 1;
+const STATE_ON: i32 = 2;
+/// `FLAG_SUPPORTS_PROTECTED_BUFFERS`, `FLAG_SECURE`, `FLAG_TRUSTED`.
+const FLAGS: i32 = 1 | 2 | 1 << 7;
+/// `ColorSpace.Named.SRGB`.
+const SRGB: i32 = 0;
+
+struct Displays(Arc<Session>);
+
+/// `DisplayInfo` of the screen as it is held now.
+pub(crate) fn info(env: &Env, session: &Session) -> Result<Ref, Thrown> {
+    let state = session.device.state();
+    let (width, height) = state.size();
+    let (short, long) = (width.min(height), width.max(height));
+    let out = env.new_object("android/view/DisplayInfo", "()V", ())?;
+    let int = |name: &str, value: i32| env.set_field(out, name, value);
+    let float = |name: &str, value: f32| env.set_field(out, name, value);
+    int("displayId", DEFAULT_DISPLAY)?;
+    int("type", TYPE_INTERNAL)?;
+    int("flags", FLAGS)?;
+    int("state", STATE_ON)?;
+    env.ignore(int("committedState", STATE_ON));
+    java::set_text(env, out, "name", Some("Built-in Screen"))?;
+    java::set_text(env, out, "uniqueId", Some("local:0"))?;
+    for name in ["appWidth", "logicalWidth"] {
+        int(name, width)?;
+    }
+    for name in ["appHeight", "logicalHeight"] {
+        int(name, height)?;
+    }
+    for name in ["smallestNominalAppWidth", "smallestNominalAppHeight"] {
+        int(name, short)?;
+    }
+    for name in ["largestNominalAppWidth", "largestNominalAppHeight"] {
+        int(name, long)?;
+    }
+    int("logicalDensityDpi", state.display.density as i32)?;
+    float("physicalXDpi", state.display.density as f32)?;
+    float("physicalYDpi", state.display.density as f32)?;
+    int("rotation", state.rotation())?;
+    int("modeId", 1)?;
+    int("defaultModeId", 1)?;
+    let rate = state.display.refresh_rate;
+    env.ignore(float("renderFrameRate", rate));
+    let (native_width, native_height) = (state.display.width as i32, state.display.height as i32);
+    let mode = java::array(env, "android/view/Display$Mode", [()], |()| {
+        env.new_object("android/view/Display$Mode", "(IIIF)V", (1, native_width, native_height, rate))
+    })?;
+    env.set_field(out, "supportedModes", mode)?;
+    env.set_field(out, "supportedColorModes", env.new_array_from(&[0i32])?)?;
+    env.set_field(out, "presentationDeadlineNanos", (1e9 / f64::from(rate)) as i64)?;
+    float("brightnessMinimum", 0.0)?;
+    float("brightnessMaximum", 1.0)?;
+    float("brightnessDefault", 0.5)?;
+    Ok(out)
+}
+
+impl Displays {
+    fn info(&self, env: &Env, id: i32) -> Result<Ref, Thrown> {
+        if id == DEFAULT_DISPLAY { info(env, &self.0) } else { Ok(Ref::NULL) }
+    }
+
+    fn size(&self, env: &Env) -> Result<Ref, Thrown> {
+        let display = self.0.device.state().display;
+        env.new_object("android/graphics/Point", "(II)V", (display.width as i32, display.height as i32))
+    }
+}
+
+pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    let value = Displays(context.session.clone());
+    Service::new(context.class, "android/os/Binder", &[context.interface], value)
+        .method("getDisplayInfo", Displays::info)
+        .method("getDisplayIds", |_: &Displays, env: &Env| env.new_array_from(&[DEFAULT_DISPLAY]))
+        .method("getStableDisplaySize", Displays::size)
+        .method("getPreferredWideGamutColorSpaceId", |_: &Displays, _: &Env| SRGB)
+        .method("getBrightness", |_: &Displays, _: &Env| 0.5f32)
+        .method("isUidPresentOnDisplay", |_: &Displays, _: &Env| true)
+        .method("isMinimalPostProcessingRequested", |_: &Displays, _: &Env| false)
+        // The screen never changes by itself. Changes reach the app with its configuration.
+        .method("registerCallback", |_: &Displays, _: &Env| {})
+        .method("registerCallbackWithEventMask", |_: &Displays, _: &Env| {})
+        .build(env)
+}

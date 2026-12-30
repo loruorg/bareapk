@@ -238,6 +238,17 @@ dependencies = [
 [[package]]
 name = "bareapk-framework"
 version = "0.1.0"
+dependencies = [
+ "bareapk-apk",
+ "bareapk-control",
+ "bareapk-os",
+ "bareapk-vm",
+ "bytes",
+ "parking_lot",
+ "quick-xml",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "bareapk-gfx"

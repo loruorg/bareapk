@@ -1,0 +1,363 @@
+//! `IPackageManager` and `IPermissionManager`: what is installed, and what may use what.
+//!
+//! The device has two packages: the platform, called `android`, and the app of the session.
+
+pub(crate) mod info;
+mod intents;
+
+use std::sync::Arc;
+
+use bareapk_apk::manifest::ComponentKind;
+use bareapk_vm::{Env, Ref, Service, Thrown};
+
+use super::Context;
+use crate::java;
+use crate::session::Session;
+use info::get;
+use intents::Intents;
+
+const GRANTED: i32 = 0;
+const DENIED: i32 = -1;
+/// Results of `checkSignatures`.
+const SIGNATURE_MATCH: i32 = 0;
+const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
+
+/// What the device can do, as `PackageManager.FEATURE_*`.
+const FEATURES: [&str; 17] = [
+    "android.hardware.audio.output",
+    "android.hardware.faketouch",
+    "android.hardware.ram.normal",
+    "android.hardware.screen.landscape",
+    "android.hardware.screen.portrait",
+    "android.hardware.touchscreen",
+    "android.hardware.touchscreen.multitouch",
+    "android.hardware.touchscreen.multitouch.distinct",
+    "android.hardware.touchscreen.multitouch.jazzhand",
+    "android.hardware.wifi",
+    "android.software.activities_on_secondary_displays",
+    "android.software.app_compat_overrides",
+    "android.software.cant_save_state",
+    "android.software.file_based_encryption",
+    "android.software.input_methods",
+    "android.software.print",
+    "android.software.verified_boot",
+];
+/// OpenGL ES 3.2.
+const GL_ES: i32 = 0x3_0002;
+
+pub(crate) struct Packages {
+    session: Arc<Session>,
+    intents: Intents,
+}
+
+/// Package and class of a `ComponentName`.
+pub(crate) fn component_name(env: &Env, name: Ref) -> Result<Option<(String, String)>, Thrown> {
+    let Some(name) = name.non_null() else { return Ok(None) };
+    let package = java::text_field(env, name, "mPackage")?.unwrap_or_default();
+    Ok(Some((package, java::text_field(env, name, "mClass")?.unwrap_or_default())))
+}
+
+impl Packages {
+    fn is_app(&self, name: &str) -> bool {
+        name == self.session.app.package()
+    }
+
+    fn package_info(&self, env: &Env, name: String, flags: i64) -> Result<Ref, Thrown> {
+        if self.is_app(&name) { info::package(env, &self.session, flags) } else { Ok(Ref::NULL) }
+    }
+
+    fn application_info(&self, env: &Env, name: String, flags: i64) -> Result<Ref, Thrown> {
+        if self.is_app(&name) {
+            info::application(env, &self.session, flags)
+        } else if name == "android" {
+            platform(env, self.session.device.api)
+        } else {
+            Ok(Ref::NULL)
+        }
+    }
+
+    fn component_info(&self, env: &Env, kind: ComponentKind, name: Ref, flags: i64) -> Result<Ref, Thrown> {
+        let Some((package, class)) = component_name(env, name)? else { return Ok(Ref::NULL) };
+        let found = self.session.app.component(kind, &class).filter(|_| self.is_app(&package));
+        found.map_or(Ok(Ref::NULL), |c| info::component(env, &self.session, c, flags))
+    }
+
+    fn activity_info(&self, env: &Env, name: Ref, flags: i64) -> Result<Ref, Thrown> {
+        self.component_info(env, ComponentKind::Activity, name, flags)
+    }
+
+    fn receiver_info(&self, env: &Env, name: Ref, flags: i64) -> Result<Ref, Thrown> {
+        self.component_info(env, ComponentKind::Receiver, name, flags)
+    }
+
+    fn service_info(&self, env: &Env, name: Ref, flags: i64) -> Result<Ref, Thrown> {
+        self.component_info(env, ComponentKind::Service, name, flags)
+    }
+
+    fn provider_info(&self, env: &Env, name: Ref, flags: i64) -> Result<Ref, Thrown> {
+        self.component_info(env, ComponentKind::Provider, name, flags)
+    }
+
+    fn uid(&self, env: &Env, name: String, _flags: i64) -> i32 {
+        match name.as_str() {
+            "android" => 1000,
+            _ if self.is_app(&name) => env.vm().os().getuid() as i32,
+            _ => -1,
+        }
+    }
+
+    fn packages_for_uid(&self, env: &Env, uid: i32) -> Result<Ref, Thrown> {
+        match uid {
+            1000 => env.new_string_array(&["android"]),
+            _ if uid == env.vm().os().getuid() as i32 => env.new_string_array(&[self.session.app.package()]),
+            _ => Ok(Ref::NULL),
+        }
+    }
+
+    fn name_for_uid(&self, env: &Env, uid: i32) -> Option<String> {
+        match uid {
+            1000 => Some("android.uid.system:1000".into()),
+            _ if uid == env.vm().os().getuid() as i32 => Some(self.session.app.package().to_owned()),
+            _ => None,
+        }
+    }
+
+    fn installed_packages(&self, env: &Env, flags: i64) -> Result<Ref, Thrown> {
+        let list = java::list(env, [()], |()| info::package(env, &self.session, flags))?;
+        java::slice(env, list)
+    }
+
+    fn installed_applications(&self, env: &Env, flags: i64) -> Result<Ref, Thrown> {
+        let list = java::list(env, [()], |()| info::application(env, &self.session, flags))?;
+        java::slice(env, list)
+    }
+
+    fn query(
+        &self,
+        env: &Env,
+        kind: ComponentKind,
+        intent: Ref,
+        kind_text: Option<String>,
+        flags: i64,
+    ) -> Result<Ref, Thrown> {
+        let found = self.intents.query(env, &self.session, kind, intent, kind_text.as_deref(), flags)?;
+        let list = java::list(env, found, |m| m.resolve_info(env, &self.session, flags))?;
+        java::slice(env, list)
+    }
+
+    fn query_activities(
+        &self,
+        env: &Env,
+        intent: Ref,
+        mime: Option<String>,
+        flags: i64,
+    ) -> Result<Ref, Thrown> {
+        self.query(env, ComponentKind::Activity, intent, mime, flags)
+    }
+
+    fn query_receivers(
+        &self,
+        env: &Env,
+        intent: Ref,
+        mime: Option<String>,
+        flags: i64,
+    ) -> Result<Ref, Thrown> {
+        self.query(env, ComponentKind::Receiver, intent, mime, flags)
+    }
+
+    fn query_services(
+        &self,
+        env: &Env,
+        intent: Ref,
+        mime: Option<String>,
+        flags: i64,
+    ) -> Result<Ref, Thrown> {
+        self.query(env, ComponentKind::Service, intent, mime, flags)
+    }
+
+    fn query_providers(
+        &self,
+        env: &Env,
+        intent: Ref,
+        mime: Option<String>,
+        flags: i64,
+    ) -> Result<Ref, Thrown> {
+        self.query(env, ComponentKind::Provider, intent, mime, flags)
+    }
+
+    fn resolve(
+        &self,
+        env: &Env,
+        kind: ComponentKind,
+        intent: Ref,
+        mime: Option<String>,
+        flags: i64,
+    ) -> Result<Ref, Thrown> {
+        let found = self.intents.query(env, &self.session, kind, intent, mime.as_deref(), flags)?;
+        found.first().map_or(Ok(Ref::NULL), |m| m.resolve_info(env, &self.session, flags))
+    }
+
+    fn resolve_activity(
+        &self,
+        env: &Env,
+        intent: Ref,
+        mime: Option<String>,
+        flags: i64,
+    ) -> Result<Ref, Thrown> {
+        // The platform looks only for activities that accept intents without a name.
+        self.resolve(env, ComponentKind::Activity, intent, mime, flags | get::DEFAULT_ONLY)
+    }
+
+    fn resolve_service(
+        &self,
+        env: &Env,
+        intent: Ref,
+        mime: Option<String>,
+        flags: i64,
+    ) -> Result<Ref, Thrown> {
+        self.resolve(env, ComponentKind::Service, intent, mime, flags)
+    }
+
+    fn resolve_provider(&self, env: &Env, authority: String, flags: i64) -> Result<Ref, Thrown> {
+        let providers = &self.session.app.manifest.providers;
+        let found = providers.iter().find(|p| p.authorities.contains(&authority));
+        found.map_or(Ok(Ref::NULL), |c| info::component(env, &self.session, c, flags))
+    }
+
+    /// Providers of a process, which the app makes when it starts.
+    fn query_content_providers(
+        &self,
+        env: &Env,
+        process: Option<String>,
+        _uid: i32,
+        flags: i64,
+    ) -> Result<Ref, Thrown> {
+        let list = self.providers_of(env, process.as_deref(), flags)?;
+        java::slice(env, list)
+    }
+
+    fn providers_of(&self, env: &Env, process: Option<&str>, flags: i64) -> Result<Ref, Thrown> {
+        providers_of(env, &self.session, process, flags)
+    }
+
+    fn check_signatures(&self, _env: &Env, first: String, second: String) -> i32 {
+        match (self.is_app(&first), self.is_app(&second)) {
+            (true, true) => SIGNATURE_MATCH,
+            _ => SIGNATURE_UNKNOWN_PACKAGE,
+        }
+    }
+
+    fn features(&self, env: &Env) -> Result<Ref, Thrown> {
+        let gl = [None];
+        let names = FEATURES.iter().copied().map(Some).chain(gl);
+        let list = java::list(env, names, |name| {
+            info::feature(env, name, 0, if name.is_none() { GL_ES } else { 0 }, 0)
+        })?;
+        java::slice(env, list)
+    }
+
+    fn has_feature(&self, _env: &Env, name: String, version: i32) -> bool {
+        version <= 0 && FEATURES.contains(&name.as_str())
+    }
+
+    fn check_permission(&self, _env: &Env, name: String, package: String) -> i32 {
+        if self.is_app(&package) && self.session.app.has_permission(&name) { GRANTED } else { DENIED }
+    }
+
+    fn library_names(&self, env: &Env) -> Result<Ref, Thrown> {
+        let names: Vec<&str> = self.session.app.libraries.iter().map(|l| l.name.as_str()).collect();
+        env.new_string_array(&names)
+    }
+
+    /// `null` says that nobody knows who installed the app, as for one that came from a computer.
+    fn install_source(&self, env: &Env, package: String) -> Result<Ref, Thrown> {
+        if !self.is_app(&package) {
+            return Ok(Ref::NULL);
+        }
+        let text =
+            "(Ljava/lang/String;Landroid/content/pm/SigningInfo;Ljava/lang/String;Ljava/lang/String;)V";
+        env.new_object(
+            "android/content/pm/InstallSourceInfo",
+            text,
+            (Ref::NULL, Ref::NULL, Ref::NULL, Ref::NULL),
+        )
+    }
+}
+
+/// `ProviderInfo` of the providers of a process, those that start first in front.
+pub(crate) fn providers_of(
+    env: &Env,
+    session: &Session,
+    process: Option<&str>,
+    flags: i64,
+) -> Result<Ref, Thrown> {
+    use bareapk_apk::manifest::attr::INIT_ORDER;
+    let all = session.app.manifest.providers.iter();
+    let mut own: Vec<_> = all.filter(|p| p.enabled && process.is_none_or(|name| p.process == name)).collect();
+    own.sort_by_key(|p| std::cmp::Reverse(p.attributes.int(INIT_ORDER).unwrap_or(0)));
+    java::list(env, own, |p| info::component(env, session, p, flags))
+}
+
+/// The package of the platform, which some code asks for its version or resources.
+fn platform(env: &Env, api: u32) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
+    for field in ["packageName", "processName"] {
+        java::set_text(env, out, field, Some("android"))?;
+    }
+    for field in ["sourceDir", "publicSourceDir"] {
+        java::set_text(env, out, field, Some("/system/framework/framework-res.apk"))?;
+    }
+    java::set_text(env, out, "dataDir", Some("/data/system"))?;
+    env.set_field(out, "uid", 1000)?;
+    // `FLAG_SYSTEM`, `FLAG_HAS_CODE`, `FLAG_PERSISTENT`, `FLAG_INSTALLED`.
+    env.set_field(out, "flags", 1 | 1 << 2 | 1 << 3 | 1 << 23)?;
+    env.set_field(out, "targetSdkVersion", api as i32)?;
+    Ok(out)
+}
+
+pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    let value = Packages { session: context.session.clone(), intents: Intents::default() };
+    let service = Service::new(context.class, "android/os/Binder", &[context.interface], value)
+        .method("getPackageInfo", Packages::package_info)
+        .method("getApplicationInfo", Packages::application_info)
+        .method("getActivityInfo", Packages::activity_info)
+        .method("getReceiverInfo", Packages::receiver_info)
+        .method("getServiceInfo", Packages::service_info)
+        .method("getProviderInfo", Packages::provider_info)
+        .method("isPackageAvailable", |p: &Packages, _: &Env, name: String| p.is_app(&name))
+        .method("getPackageUid", Packages::uid)
+        .method("getPackagesForUid", Packages::packages_for_uid)
+        .method("getNameForUid", Packages::name_for_uid)
+        .method(
+            "getTargetSdkVersion",
+            |p: &Packages, _: &Env, name: String| {
+                if p.is_app(&name) { p.session.app.manifest.target_sdk } else { -1 }
+            },
+        )
+        .method("getInstalledPackages", Packages::installed_packages)
+        .method("getInstalledApplications", Packages::installed_applications)
+        .method("queryIntentActivities", Packages::query_activities)
+        .method("queryIntentReceivers", Packages::query_receivers)
+        .method("queryIntentServices", Packages::query_services)
+        .method("queryIntentContentProviders", Packages::query_providers)
+        .method("resolveIntent", Packages::resolve_activity)
+        .method("resolveService", Packages::resolve_service)
+        .method("resolveContentProvider", Packages::resolve_provider)
+        .method("queryContentProviders", Packages::query_content_providers)
+        .method("checkSignatures", Packages::check_signatures)
+        .method("getSystemAvailableFeatures", Packages::features)
+        .method("hasSystemFeature", Packages::has_feature)
+        .method("checkPermission", Packages::check_permission)
+        .method("getSystemSharedLibraryNames", Packages::library_names)
+        .method("getInstallSourceInfo", Packages::install_source)
+        .method("getInstallReason", |_: &Packages, _: &Env| 0)
+        .method("isInstantApp", |_: &Packages, _: &Env| false)
+        .method("isSafeMode", |_: &Packages, _: &Env| false)
+        // Everything is as the manifest says.
+        .method("getComponentEnabledSetting", |_: &Packages, _: &Env| 0)
+        .method("getApplicationEnabledSetting", |_: &Packages, _: &Env| 0)
+        .method("notifyPackageUse", |_: &Packages, _: &Env| {})
+        .method("getServicesSystemSharedLibraryPackageName", |_: &Packages, _: &Env| "android.ext.services")
+        .method("getSharedSystemSharedLibraryPackageName", |_: &Packages, _: &Env| "android.ext.shared");
+    service.build(env)
+}

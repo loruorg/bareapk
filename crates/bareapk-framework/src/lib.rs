@@ -1,1 +1,34 @@
 //! Native methods and system services of the Android framework, written in Rust for BareAPK.
+
+mod app;
+mod device;
+mod engine;
+mod files;
+mod image;
+mod java;
+mod launch;
+mod natives;
+mod raw;
+mod services;
+mod session;
+#[cfg(test)]
+mod tests;
+mod text;
+
+use std::sync::Arc;
+
+use bareapk_control::{Engine, EngineHost, Failure, SessionOptions};
+use bareapk_vm::Registry;
+
+pub use engine::Runtime;
+
+/// Adds the natives of the framework to a runtime that has not started yet.
+pub fn register(reg: &mut Registry) {
+    natives::register(reg);
+}
+
+/// Starts an app. The call returns when its runtime exists and its main thread runs. `host` gets everything that happens
+/// from then on.
+pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure> {
+    Ok(Arc::new(Runtime::start(options, host)?))
+}
