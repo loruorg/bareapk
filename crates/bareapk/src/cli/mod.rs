@@ -267,11 +267,8 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             (false, Some(url)) => Network::Proxy { url },
             (false, None) => Network::Host,
         })
-<<<<<<< HEAD
         .open_ports(run.open_ports)
-=======
         .software_graphics(run.software_graphics)
->>>>>>> origin/main
         .window(!run.headless)
         .microphone(run.microphone);
     for split in run.splits {
