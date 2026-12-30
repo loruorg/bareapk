@@ -178,6 +178,12 @@ impl crate::Vm {
         all.filter(|(_, count)| *count > 0).collect()
     }
 
+    /// True if the image of an app can have code for the method: it belongs to the app, or to a class of the start image.
+    pub fn can_have_code_ahead(&self, method: &Method) -> bool {
+        let class = method.class();
+        class.id < self.space().image_end() || !class.loader().is_boot()
+    }
+
     /// The method that a class declares with bytecode of its own, if it has one.
     pub fn bytecode_of(
         &self,
