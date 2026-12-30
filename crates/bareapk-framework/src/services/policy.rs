@@ -24,21 +24,12 @@ impl Permissions {
         found.map_or(Ok(Ref::NULL), |p| info::permission(env, &m.package, p, flags.into()))
     }
 
-    fn change(&self, name: String, granted: bool) {
-        let mut all = self.0.app.granted.write();
-        if granted {
-            all.insert(name);
-        } else {
-            all.remove(&name);
-        }
-    }
-
     fn grant(&self, _: &Env, _package: Ref, name: String) {
-        self.change(name, true);
+        self.0.app.set_permission(name, true);
     }
 
     fn revoke(&self, _: &Env, _package: Ref, name: String) {
-        self.change(name, false);
+        self.0.app.set_permission(name, false);
     }
 }
 

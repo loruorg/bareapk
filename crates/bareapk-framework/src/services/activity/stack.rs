@@ -65,7 +65,6 @@ struct Record {
     intent: Arc<Global>,
     /// `ActivityInfo`.
     info: Arc<Global>,
-    launch_mode: i32,
     no_history: bool,
     state: State,
     finishing: bool,
@@ -157,10 +156,6 @@ impl Stack {
     pub fn visible_class(&self) -> Option<String> {
         let records = self.records.lock();
         records.list.iter().rev().find(|r| r.state == State::Resumed).map(|r| r.class.clone())
-    }
-
-    pub fn count(&self) -> i32 {
-        self.records.lock().list.iter().filter(|r| !r.finishing).count() as i32
     }
 
     pub fn is_root(&self, env: &Env, token: Ref) -> bool {
@@ -259,7 +254,7 @@ impl Stack {
             self.settle(env)?;
             return Ok(START_DELIVERED_TO_TOP);
         }
-        self.add(env, intent, info, class, mode, flags, result_to)?;
+        self.add(env, intent, info, class, flags, result_to)?;
         self.settle(env)?;
         Ok(START_SUCCESS)
     }
@@ -271,7 +266,6 @@ impl Stack {
         intent: Ref,
         info: Ref,
         class: String,
-        launch_mode: i32,
         flags: i32,
         result_to: Option<ResultTo>,
     ) -> Result<(), Thrown> {
@@ -285,7 +279,6 @@ impl Stack {
             class,
             intent: Arc::new(env.global(copy)),
             info: Arc::new(env.global(info)),
-            launch_mode,
             no_history: flags & FLAG_NO_HISTORY != 0 || info_flags & 0x80 != 0,
             state: State::Waiting,
             finishing: false,
@@ -573,11 +566,6 @@ impl Stack {
         }
         self.settle(env)?;
         Ok(true)
-    }
-
-    /// The launch mode of the top activity, for tests and tools.
-    pub fn top_mode(&self) -> Option<i32> {
-        self.top().and_then(|id| self.with(id, |r| r.launch_mode))
     }
 
     /// Opens the first activity of the session.

@@ -40,7 +40,7 @@ fn size(env: &Env, descriptor: Ref) -> Result<i32, Thrown> {
     // Memory from `memfd_create` has a file size in place of the request.
     let size = match os.ioctl(fd, ASHMEM_GET_SIZE, 0, &mut []) {
         Ok(size) if size > 0 => i64::from(size),
-        _ => os.fstat(fd).map(|s| s.size as i64).unwrap_or(-1),
+        _ => os.fstat(fd).map(|s| s.size).unwrap_or(-1),
     };
     Ok(i32::try_from(size).unwrap_or(-1))
 }

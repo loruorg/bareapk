@@ -1,5 +1,9 @@
 //! Answers the requests of a controller.
 
+mod input;
+mod picture;
+mod views;
+
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;
@@ -12,7 +16,8 @@ use bareapk_vm::{Env, Thrown, Vm};
 
 use crate::launch::{self, Started};
 use crate::natives::os::looper;
-use crate::services::activity;
+use crate::screen;
+use crate::services::{activity, clipboard};
 use crate::session::Session;
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
@@ -22,13 +27,14 @@ const PATIENCE: Duration = Duration::from_secs(10);
 pub struct Runtime {
     session: Arc<Session>,
     vm: Arc<Vm>,
+    fingers: input::Fingers,
 }
 
 impl Runtime {
     /// Starts an app, as [`start`](crate::start) does.
     pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Self, Failure> {
         let Started { session, vm } = launch::start(options, host)?;
-        Ok(Self { session, vm })
+        Ok(Self { session, vm, fingers: Default::default() })
     }
 
     /// Runs code on the main thread of the app and waits for its result.
@@ -86,6 +92,7 @@ impl Runtime {
             java_heap_bytes: self.vm.gc_stats().live as u64,
             cpu_ms: nanos(bareapk_os::abi::CLOCK_PROCESS_CPUTIME_ID) as u64 / 1_000_000,
             uptime_ms: os.monotonic_nanos() as u64 / 1_000_000,
+            frames: screen::of(&self.vm).frames(),
             threads: crate::files::list(os, "/proc/self/task").len() as u32,
             ..Stats::default()
         }
@@ -102,6 +109,41 @@ impl Engine for Runtime {
             Request::Stats => Reply::Stats(self.stats()),
             Request::Logs { level, limit } => {
                 Reply::Logs { lines: self.session.log.last(level, limit as usize) }
+            }
+            Request::Pointer { action, id, x, y, pressure } => {
+                self.pointer(action, id, (x, y), pressure)?;
+                Reply::Done
+            }
+            Request::Scroll { x, y, dx, dy } => {
+                self.scroll((x, y), (dx, dy))?;
+                Reply::Done
+            }
+            Request::Key { action, code, meta } => {
+                self.key(action, code, meta)?;
+                Reply::Done
+            }
+            Request::Text { text } => {
+                self.text(text)?;
+                Reply::Done
+            }
+            Request::Screenshot { raw } => return self.screenshot(raw),
+            Request::ViewTree => Reply::ViewTree { windows: self.on_main(views::tree)? },
+            Request::SetPermission { permission, granted } => {
+                self.session.app.set_permission(permission, granted);
+                Reply::Done
+            }
+            Request::SetBattery { percent, charging } => {
+                self.session
+                    .device
+                    .change(|s| (s.battery_percent, s.charging) = (percent.min(100), charging));
+                Reply::Done
+            }
+            Request::GetClipboard => {
+                Reply::Clipboard { text: self.on_main(|env| clipboard::of(env.vm()).text(env))? }
+            }
+            Request::SetClipboard { text } => {
+                self.on_main(move |env| clipboard::of(env.vm()).set_text(env, &text))?;
+                Reply::Done
             }
             Request::Stop => {
                 self.session.end(ExitReason::Stopped);

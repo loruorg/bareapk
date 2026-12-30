@@ -82,7 +82,7 @@ fn load_fd(
     let fd: i32 = env.field(descriptor, "descriptor")?;
     let os = env.vm().os();
     let read = || {
-        let size = os.fstat(fd)?.size as i64;
+        let size = os.fstat(fd)?.size;
         let len = if len < 0 { size - offset } else { len.min(size - offset) };
         let mut data = vec![0; usize::try_from(len).unwrap_or(0)];
         let mut done = 0;

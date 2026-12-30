@@ -3,6 +3,7 @@
 mod binder;
 mod clock;
 mod debug;
+mod hooks;
 pub(crate) mod looper;
 mod memory;
 pub(crate) mod parcel;
@@ -15,6 +16,7 @@ pub(super) fn register(reg: &mut Registry) {
     binder::register(reg);
     clock::register(reg);
     debug::register(reg);
+    hooks::register(reg);
     looper::register(reg);
     memory::register(reg);
     parcel::register(reg);

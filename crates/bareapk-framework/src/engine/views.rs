@@ -1,0 +1,132 @@
+//! The views on the screen, as assistive technology sees them.
+
+use bareapk_control::{Bounds, ViewNode};
+use bareapk_vm::{Env, Ref, Thrown};
+
+use crate::java;
+
+/// `AccessibilityNodeProvider.HOST_VIEW_ID`.
+const HOST: i32 = -1;
+/// `View.NO_ID`.
+const NO_ID: i32 = -1;
+/// Deeper trees come only from views that contain themselves.
+const MOST_DEPTH: usize = 400;
+
+/// Runs `each` for the root view of every window, the oldest first.
+pub(super) fn each_root(env: &Env, each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
+    let class = "android/view/WindowManagerGlobal";
+    let global: Ref = env.call_static(class, "getInstance", "()Landroid/view/WindowManagerGlobal;", ())?;
+    java::for_each(env, env.field(global, "mViews")?, each)
+}
+
+pub(super) fn tree(env: &Env) -> Result<Vec<ViewNode>, Thrown> {
+    let mut out = Vec::new();
+    each_root(env, |root| {
+        if env.call::<bool>(root, "isShown", "()Z", ())? {
+            out.push(view(env, root, 0)?);
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+fn view(env: &Env, object: Ref, depth: usize) -> Result<ViewNode, Thrown> {
+    const INFO: &str = "Landroid/view/accessibility/AccessibilityNodeInfo;";
+    let text = "()Landroid/view/accessibility/AccessibilityNodeProvider;";
+    let provider: Ref = env.call(object, "getAccessibilityNodeProvider", text, ())?;
+    let mut node = if provider.is_null() {
+        let info: Ref = env.call(object, "createAccessibilityNodeInfo", &format!("(){INFO}"), ())?;
+        node(env, info)?
+    } else {
+        virtual_node(env, provider, HOST, depth)?.unwrap_or_default()
+    };
+    node.id = resource_name(env, object)?;
+    let group = env.find_class("android/view/ViewGroup")?;
+    if depth < MOST_DEPTH && env.class_of(object).is_subclass_of(group) {
+        let count: i32 = env.call(object, "getChildCount", "()I", ())?;
+        for n in 0..count {
+            let child: Ref = env.call(object, "getChildAt", "(I)Landroid/view/View;", (n,))?;
+            // `View.VISIBLE`.
+            if !child.is_null() && env.call::<i32>(child, "getVisibility", "()I", ())? == 0 {
+                node.children.push(view(env, child, depth + 1)?);
+            }
+        }
+    }
+    Ok(node)
+}
+
+/// A node that no view stands for, for example a part of a web page.
+fn virtual_node(env: &Env, provider: Ref, id: i32, depth: usize) -> Result<Option<ViewNode>, Thrown> {
+    let text = "(I)Landroid/view/accessibility/AccessibilityNodeInfo;";
+    let info: Ref = env.call(provider, "createAccessibilityNodeInfo", text, (id,))?;
+    if info.is_null() {
+        return Ok(None);
+    }
+    let mut out = node(env, info)?;
+    let name: Ref = env.call(info, "getViewIdResourceName", "()Ljava/lang/String;", ())?;
+    out.id = java::string(env, name)?;
+    let count: i32 = env.call(info, "getChildCount", "()I", ())?;
+    for n in 0..count.min(if depth < MOST_DEPTH { i32::MAX } else { 0 }) {
+        // The high half is the number of the part, the low half that of the view.
+        let child = (env.call::<i64>(info, "getChildId", "(I)J", (n,))? >> 32) as i32;
+        if child != HOST {
+            out.children.extend(virtual_node(env, provider, child, depth + 1)?);
+        }
+    }
+    Ok(Some(out))
+}
+
+fn node(env: &Env, info: Ref) -> Result<ViewNode, Thrown> {
+    if info.is_null() {
+        return Ok(ViewNode::default());
+    }
+    let is = |name: &str| env.call::<bool>(info, name, "()Z", ());
+    let text = |name: &str| java::string(env, env.call(info, name, "()Ljava/lang/CharSequence;", ())?);
+    let rect = env.new_object("android/graphics/Rect", "()V", ())?;
+    env.call::<()>(info, "getBoundsInScreen", "(Landroid/graphics/Rect;)V", (rect,))?;
+    let edge = |name: &str| env.field::<i32>(rect, name);
+    Ok(ViewNode {
+        class: text("getClassName")?.unwrap_or_default(),
+        id: None,
+        text: text("getText")?,
+        hint: text("getHintText")?,
+        description: text("getContentDescription")?,
+        bounds: Bounds {
+            left: edge("left")?,
+            top: edge("top")?,
+            right: edge("right")?,
+            bottom: edge("bottom")?,
+        },
+        clickable: is("isClickable")?,
+        focusable: is("isFocusable")?,
+        focused: is("isFocused")?,
+        enabled: is("isEnabled")?,
+        checkable: is("isCheckable")?,
+        checked: is("isChecked")?,
+        selected: is("isSelected")?,
+        scrollable: is("isScrollable")?,
+        editable: is("isEditable")?,
+        password: is("isPassword")?,
+        children: Vec::new(),
+    })
+}
+
+/// `package:id/name`, or None for a view without a number or with one that no resource has.
+fn resource_name(env: &Env, view: Ref) -> Result<Option<String>, Thrown> {
+    let id: i32 = env.call(view, "getId", "()I", ())?;
+    if id == NO_ID {
+        return Ok(None);
+    }
+    let resources: Ref = env.call(view, "getResources", "()Landroid/content/res/Resources;", ())?;
+    if resources.is_null() {
+        return Ok(None);
+    }
+    match env.call::<Ref>(resources, "getResourceName", "(I)Ljava/lang/String;", (id,)) {
+        Ok(name) => java::string(env, name),
+        Err(thrown) => {
+            // `Resources.NotFoundException`: views can have numbers that the app made up.
+            env.catch(thrown);
+            Ok(None)
+        }
+    }
+}

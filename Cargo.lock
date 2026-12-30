@@ -241,10 +241,12 @@ version = "0.1.0"
 dependencies = [
  "bareapk-apk",
  "bareapk-control",
+ "bareapk-gfx",
  "bareapk-os",
  "bareapk-vm",
  "bytes",
  "parking_lot",
+ "png",
  "quick-xml",
  "serde",
  "serde_json",

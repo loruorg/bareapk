@@ -13,7 +13,6 @@ struct Info {
     version: u32,
     api: u32,
     #[serde(default)]
-    release: String,
     abis: Vec<String>,
 }
 
@@ -33,7 +32,6 @@ pub(crate) struct Library {
 pub(crate) struct Image {
     folder: PathBuf,
     pub api: u32,
-    pub release: String,
     /// Processor types that this host can run with the libraries of the folder, best first.
     pub abis: Vec<String>,
     pub libraries: Vec<Library>,
@@ -60,7 +58,7 @@ impl Image {
         let own = if cfg!(target_arch = "x86_64") { "x86_64" } else { "arm64-v8a" };
         let mut abis: Vec<String> = info.abis.into_iter().filter(|a| a == own || a == "arm64-v8a").collect();
         abis.sort_by_key(|a| a != own);
-        Ok(Self { folder: folder.to_owned(), api: info.api, release: info.release, abis, libraries })
+        Ok(Self { folder: folder.to_owned(), api: info.api, abis, libraries })
     }
 
     pub fn path(&self, name: &str) -> PathBuf {

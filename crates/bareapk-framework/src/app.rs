@@ -152,6 +152,15 @@ impl InstalledApp {
     pub fn has_permission(&self, name: &str) -> bool {
         self.granted.read().contains(name)
     }
+
+    pub fn set_permission(&self, name: String, granted: bool) {
+        let mut all = self.granted.write();
+        if granted {
+            all.insert(name);
+        } else {
+            all.remove(&name);
+        }
+    }
 }
 
 /// Puts parts that lie in an archive into the profile, because the device needs a file for each.

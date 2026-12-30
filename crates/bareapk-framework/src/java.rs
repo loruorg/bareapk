@@ -68,11 +68,24 @@ pub(crate) fn empty_slice(env: &Env) -> Result<Ref, Thrown> {
     slice(env, list)
 }
 
-/// The elements of a `java.util.List`.
-pub(crate) fn list_items(env: &Env, list: Ref) -> Result<Vec<Ref>, Thrown> {
+/// Runs `each` for the elements of a `java.util.List`. Null counts as an empty list.
+pub(crate) fn for_each(
+    env: &Env,
+    list: Ref,
+    mut each: impl FnMut(Ref) -> Result<(), Thrown>,
+) -> Result<(), Thrown> {
     if list.is_null() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let count: i32 = env.call(list, "size", "()I", ())?;
-    (0..count).map(|n| env.call(list, "get", "(I)Ljava/lang/Object;", (n,))).collect()
+    (0..count).try_for_each(|n| each(env.call(list, "get", "(I)Ljava/lang/Object;", (n,))?))
+}
+
+/// The text of a `CharSequence` or any other object, or None for null.
+pub(crate) fn string(env: &Env, object: Ref) -> Result<Option<String>, Thrown> {
+    if object.is_null() {
+        return Ok(None);
+    }
+    let text: Ref = env.call(object, "toString", "()Ljava/lang/String;", ())?;
+    text.non_null().map(|t| env.string(t)).transpose()
 }

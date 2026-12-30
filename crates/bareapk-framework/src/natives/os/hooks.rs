@@ -1,0 +1,75 @@
+//! Places where the platform talks to drivers, developer tools and the security module of a phone. A session has none of
+//! them, and says so.
+
+use bareapk_vm::{Env, Ref, Registry};
+
+use crate::raw::nothing;
+
+/// The context of an ordinary app, as `/proc/self/attr/current` has it.
+const APP_CONTEXT: &str = "u:r:untrusted_app:s0:c512,c768";
+
+pub(super) fn register(reg: &mut Registry) {
+    const TEXT: &str = "(Ljava/lang/String;)V";
+    nothing(
+        reg,
+        "android/os/GraphicsEnvironment",
+        &[
+            ("hintActivityLaunch", "()V"),
+            ("getShouldUseAngle", "(Ljava/lang/String;)Z"),
+            ("isDebuggable", "()Z"),
+            ("nativeToggleAngleAsSystemDriver", "(Z)V"),
+            ("setAngleInfo", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V"),
+            ("setDebugLayers", TEXT),
+            ("setDebugLayersGLES", TEXT),
+            ("setDriverPathAndSphalLibraries", "(Ljava/lang/String;Ljava/lang/String;)V"),
+            ("setGpuStats", "(Ljava/lang/String;Ljava/lang/String;JJLjava/lang/String;I)V"),
+            ("setInjectLayersPrSetDumpable", "()Z"),
+            ("setLayerPaths", "(Ljava/lang/ClassLoader;Ljava/lang/String;)V"),
+        ],
+    );
+    // A manager of 0 means that the device takes no hints, which apps expect.
+    nothing(
+        reg,
+        "android/os/PerformanceHintManager",
+        &[
+            ("nativeAcquireManager", "()J"),
+            ("nativeCloseSession", "(J)V"),
+            ("nativeCreateSession", "(J[IJ)J"),
+            ("nativeReportActualWorkDuration", "(JJ)V"),
+            ("nativeSendHint", "(JI)V"),
+            ("nativeSetThreads", "(J[I)V"),
+            ("nativeUpdateTargetWorkDuration", "(JJ)V"),
+        ],
+    );
+    reg.class("android/os/PerformanceHintManager").method(
+        "nativeGetPreferredUpdateRateNanos",
+        "(J)J",
+        |_: &Env, _manager: i64| -1i64,
+    );
+    nothing(reg, "org/apache/harmony/dalvik/ddmc/DdmServer", &[("nativeSendChunk", "(I[BII)V")]);
+    nothing(
+        reg,
+        "org/apache/harmony/dalvik/ddmc/DdmVmInternal",
+        &[("setThreadNotifyEnabled", "(Z)V"), ("setRecentAllocationsTrackingEnabled", "(Z)V")],
+    );
+    // No warning about old libraries: those of the app load, or the error is an exception.
+    nothing(reg, "android/app/Activity", &[("getDlWarning", "()Ljava/lang/String;")]);
+    nothing(
+        reg,
+        "android/os/SELinux",
+        &[
+            ("getFileContext", "(Ljava/lang/String;)Ljava/lang/String;"),
+            ("getFileContext", "(Ljava/io/FileDescriptor;)Ljava/lang/String;"),
+            ("getPeerContext", "(Ljava/io/FileDescriptor;)Ljava/lang/String;"),
+            ("fileSelabelLookup", "(Ljava/lang/String;)Ljava/lang/String;"),
+            ("setFSCreateContext", "(Ljava/lang/String;)Z"),
+            ("setFileContext", "(Ljava/lang/String;Ljava/lang/String;)Z"),
+        ],
+    );
+    reg.class("android/os/SELinux")
+        .method("isSELinuxEnabled", "()Z", |_: &Env| true)
+        .method("isSELinuxEnforced", "()Z", |_: &Env| true)
+        .method("getContext", "()Ljava/lang/String;", |_: &Env| APP_CONTEXT)
+        .method("getPidContext", "(I)Ljava/lang/String;", |_: &Env, _process: i32| APP_CONTEXT)
+        .method("native_restorecon", "(Ljava/lang/String;I)Z", |_: &Env, _path: Ref, _flags: i32| true);
+}
