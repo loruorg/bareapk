@@ -141,15 +141,12 @@ fn factory(env: &Env) -> Result<Ref, Thrown> {
         "getStatics" => handler(env, statics),
         "getServiceWorkerController" => {
             let own = env.global(super::background::service_workers(env)?);
-            handler(env, move |env, name, arguments| match name {
+            handler(env, move |env, name, _| match name {
                 "getServiceWorkerWebSettings" => {
                     let text = "()Landroid/webkit/ServiceWorkerWebSettings;";
                     pass_on(env, env.call(own.get(env), name, text, ())?)
                 }
-                _ => {
-                    let _ = arguments;
-                    Ok(missing(env, "ServiceWorkerController", name))
-                }
+                _ => Ok(missing(env, "ServiceWorkerController", name)),
             })
         }
         "setSupportLibraryVersion" => Ok(Ref::NULL),

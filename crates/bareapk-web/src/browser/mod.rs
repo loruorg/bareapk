@@ -12,6 +12,7 @@ mod find;
 mod frames;
 mod input;
 mod loopback;
+mod origins;
 mod page;
 mod pipe;
 mod proxy;
@@ -45,6 +46,8 @@ use page::Core;
 pub(crate) use page::Opened;
 pub use service::ServiceLoad;
 
+/// The first start reads a large program from the disk, on a computer that may be busy with other things.
+const FIRST_START: Duration = Duration::from_secs(90);
 /// How long the browser stays after the last page is gone.
 const REST: Duration = Duration::from_secs(10);
 
@@ -79,6 +82,8 @@ pub struct Host {
     cookies: Arc<Jar>,
     /// Work for a later time that does not wait for the browser.
     pub(crate) later: Worker,
+    /// Where pages came from that may have stored something.
+    origins: origins::Origins,
     service_load: Mutex<Option<ServiceLoad>>,
     loopback: Mutex<Option<Arc<dyn Loopback>>>,
     /// The next browser starts without the files that pages have stored.
@@ -113,7 +118,9 @@ pub(crate) struct Link {
 
 impl Host {
     pub fn new(options: Options, cookies: Arc<Jar>) -> Arc<Self> {
+        let origins = origins::Origins::open(options.folder.with_extension("origins"));
         Arc::new_cyclic(|me| Self {
+            origins,
             options: Mutex::new(options),
             program: OnceLock::new(),
             work: Mutex::default(),
@@ -142,6 +149,11 @@ impl Host {
             Some(program)
         };
         self.program.get_or_init(find).as_ref()
+    }
+
+    /// The origins of all pages that this host has shown, also in earlier sessions.
+    pub fn origins(&self) -> Vec<String> {
+        self.origins.all()
     }
 
     fn version_file(&self) -> PathBuf {
@@ -248,14 +260,29 @@ impl Host {
     /// Forgets what pages have stored, except cookies: those of one origin, or all.
     pub fn clear_storage(&self, origin: Option<&str>) {
         const KINDS: &str = "cache_storage,file_systems,indexeddb,local_storage,service_workers,websql";
-        match self.link() {
-            Some(link) => {
-                let origin = origin.map_or("*", |o| o.trim_end_matches('/'));
-                let params = json!({ "origin": origin, "storageTypes": KINDS });
-                link.connection.send(None, "Storage.clearDataForOrigin", params, None::<fn(cdp::Outcome)>);
+        // The browser does it only for the session of a page.
+        let page = self.link().and_then(|link| {
+            let session = link.pages.lock().keys().next().cloned()?;
+            Some((link, session))
+        });
+        match page {
+            Some((link, session)) => {
+                // There is no name for all origins together.
+                let origins = match origin {
+                    Some(one) => vec![one.trim_end_matches('/').to_owned()],
+                    None => self.origins.all(),
+                };
+                for origin in origins {
+                    let params = json!({ "origin": origin, "storageTypes": KINDS });
+                    let none = None::<fn(cdp::Outcome)>;
+                    link.connection.send(Some(&session), "Storage.clearDataForOrigin", params, none);
+                }
             }
             // The next browser starts without it. It cannot tell the origins apart before that.
-            None if origin.is_none() => self.forgets.store(true, Ordering::Release),
+            None if origin.is_none() => {
+                self.forgets.store(true, Ordering::Release);
+                self.run(Host::stop);
+            }
             None => {}
         }
     }
@@ -394,7 +421,7 @@ impl Host {
             }
         });
         made.map_err(|e| format!("cannot read from the browser: {e}"))?;
-        let version = link.connection.call(None, "Browser.getVersion", json!({}))?;
+        let version = link.connection.call_within(FIRST_START, None, "Browser.getVersion", json!({}))?;
         let product = version["product"].as_str().unwrap_or_default();
         let version = product.rsplit('/').next().unwrap_or_default().to_owned();
         self.keep_version(&version);
@@ -628,6 +655,13 @@ impl Listener for Link {
                         self.sessions.lock().insert(new.target_info.target_id, new.session_id);
                         self.announced.notify_all();
                     }
+                }
+            }
+            // A script has closed a window. The page itself hears nothing then.
+            "Target.detachedFromTarget" => {
+                let Some(value) = cdp::read::<Value>(params) else { return };
+                if let Some(page) = value["sessionId"].as_str().and_then(|session| self.page(session)) {
+                    page.window_gone(true);
                 }
             }
             "Browser.downloadWillBegin" => {

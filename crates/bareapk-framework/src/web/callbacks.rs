@@ -93,6 +93,7 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
             {
                 let mut known = view.known.lock();
                 (known.url, known.title, known.touch_icon) = (Some(url.clone()), None, None);
+                known.wanted = None;
                 (known.is_loading, known.progress) = (true, known.progress.min(99));
             }
             let parameters = format!("{TEXT}Landroid/graphics/Bitmap;");
@@ -115,7 +116,12 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
             tell(env, view, Slot::Client, "onPageCommitVisible", TEXT, |v| Ok(vec![v, text(&url)?]))
         }
         Event::Finished { url } => {
-            view.known.lock().is_loading = false;
+            {
+                let mut known = view.known.lock();
+                known.is_loading = false;
+                // The end of a load that brought nothing.
+                known.wanted.take_if(|wanted| *wanted == url);
+            }
             tell(env, view, Slot::Client, "onPageFinished", TEXT, |v| Ok(vec![v, text(&url)?]))
         }
         Event::Progress(percent) => {

@@ -67,8 +67,7 @@ fn refresh(env: &Env, view: &View) {
     }
 }
 
-fn class_of(role: Role, is_multiline: bool) -> &'static str {
-    let _ = is_multiline;
+fn class_of(role: Role) -> &'static str {
     match role {
         Role::Group | Role::Link | Role::Cell | Role::Row | Role::ListItem | Role::Frame => {
             "android.view.View"
@@ -137,7 +136,7 @@ fn fill(env: &Env, info: Ref, view: Ref, id: i32, node: &Node, place: (i32, i32)
         env.call(context, "getPackageName", "()Ljava/lang/String;", ())?
     };
     env.call::<()>(info, "setPackageName", "(Ljava/lang/CharSequence;)V", (package,))?;
-    put_text(env, info, "setClassName", Some(class_of(node.role, false)))?;
+    put_text(env, info, "setClassName", Some(class_of(node.role)))?;
     let [left, top, right, bottom] = node.bounds;
     let edges = (left + place.0, top + place.1, right + place.0, bottom + place.1);
     let rect = env.new_object("android/graphics/Rect", "(IIII)V", edges)?;
