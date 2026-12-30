@@ -94,7 +94,7 @@ impl Program for CardProgram {
 
 /// The program of this back end behind the interface.
 pub fn own(program: &Arc<dyn Program>) -> Option<&CardProgram> {
-    let any: &dyn std::any::Any = &**program;
+    let any: &dyn std::any::Any = &**crate::soft::moved_program(program).unwrap_or(program);
     any.downcast_ref()
 }
 
@@ -111,15 +111,7 @@ impl CardProgram {
             captures: OnceLock::new(),
             has_flat,
         };
-        // Errors of the shaders belong to the link, not to the first draw.
-        let options = Options { gpu: true, ..Options::default() };
-        for shader in &own.linked.shaders {
-            // The processor runs the shaders of programs that have more of them than the card knows.
-            if shader.stage < Stage::Fragment && has_middle(&own.linked) {
-                continue;
-            }
-            own.module(shader.stage, &options)?;
-        }
+        // Modules come with the first draw, because apps link many programs that they never use.
         if has_middle(&own.linked) {
             own.captures()?;
         }
@@ -164,6 +156,8 @@ impl CardProgram {
             return known.clone().ok_or_else(|| "the card has refused this combination before".into());
         }
         let made = self.make_pipeline(key);
+        // Other settings rarely need another module.
+        self.linked.forget_code();
         let kept = made.as_ref().ok().cloned();
         self.pipelines.lock().insert(key.clone(), kept);
         made
@@ -273,6 +267,7 @@ impl CardProgram {
             Some(e) => Err(format!("the card refuses a compute shader: {e}")),
             None => Ok((next_number(), made)),
         };
+        self.linked.forget_code();
         self.compute.lock().insert(key, made.as_ref().ok().cloned());
         made
     }

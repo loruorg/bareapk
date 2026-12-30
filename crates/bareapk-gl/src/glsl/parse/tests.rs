@@ -15,7 +15,8 @@ fn in_main(text: &str) -> Result<Shader, Failure> {
 /// The value of a constant expression.
 fn value(text: &str) -> Vec<f32> {
     let shader = in_main(&format!("return; float x = float({text}); x;")).unwrap();
-    let body = shader.functions[shader.main as usize].body.as_ref().unwrap();
+    let code = shader.code.get(shader.stage).unwrap();
+    let body = code.functions[shader.main as usize].body.as_ref().unwrap();
     let Statement::Declare(_, Some(e)) = &body[1] else { panic!("{body:?}") };
     let ExprKind::Constant(v) = &e.kind else { panic!("{text} is no constant: {e:?}") };
     v.iter().map(|v| f32::from_bits(*v)).collect()

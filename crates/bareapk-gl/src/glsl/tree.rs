@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::builtin::{Function as Builtin, Variable as Known};
 use super::types::{Shape, Type};
-use super::{Failure, Stage};
+use super::{Failure, Kept, Stage};
 
 pub type VariableId = u32;
 pub type FunctionId = u32;
@@ -14,10 +14,8 @@ pub struct Shader {
     pub stage: Stage,
     pub version: u32,
     pub variables: Vec<Variable>,
-    pub functions: Vec<Function>,
+    pub code: Kept,
     pub main: FunctionId,
-    /// Values for global variables that are no constants, in their order.
-    pub start: Vec<(VariableId, Expr)>,
     /// Sizes of a group of a compute shader.
     pub local_size: [u32; 3],
     /// `layout(early_fragment_tests) in`

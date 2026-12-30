@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::code::{BUFFERS, Lanes, TRUE, input, output};
 use super::frame::{Frame, Part};
-use super::{Machine, Shader};
+use super::{Compile, Machine, PATIENCE, Shader};
 use crate::glsl::link::{Wishes, link};
 use crate::glsl::lower::{Options, lower};
 use crate::glsl::{Stage, compile};
@@ -22,13 +22,12 @@ fn numbers(count: usize) -> Vec<f32> {
 /// Runs four of a shader and gives the first color.
 fn run(shader: &Shader, inputs: &[Lanes; input::COUNT], uniforms: &mut [f32]) -> ([Lanes; 4], Lanes) {
     let mut outputs = [[0; 4]; output::COUNT];
-    let mut memory = vec![[0; 4]; shader.memory()];
+    let mut machine = Machine::default();
+    let mut memory = vec![[0; 4]; shader.prepare(&mut machine)];
     let mut parts = [Part::EMPTY; BUFFERS];
     parts[0] = Part { at: uniforms.as_mut_ptr().cast(), len: uniforms.len() as u64 * 4 };
     let calls = shader.code.calls.as_ptr();
     let frame = Frame::new(inputs.as_ptr(), outputs.as_mut_ptr(), memory.as_mut_ptr(), parts.as_ptr(), calls);
-    let mut machine = Machine::default();
-    shader.prepare(&mut machine);
     // SAFETY: all addresses are those of memory with the right size, which lives through the call.
     assert_eq!(unsafe { shader.run(&mut machine, &frame, 0) }, 0);
     ([0, 1, 2, 3].map(|i| outputs[i]), outputs[output::GONE as usize])
@@ -64,10 +63,13 @@ fn colors(global: &str, text: &str) -> ([Lanes; 4], Lanes) {
     if let Some(at) = place {
         uniforms[at] = f32::from_bits(3);
     }
-    let (slow, fast) = (Shader::new(&module, true).unwrap(), Shader::new(&module, false).unwrap());
+    let (slow, fast) =
+        (Shader::new(&module, Compile::Never).unwrap(), Shader::new(&module, Compile::WhenWorth).unwrap());
     let result = run(&slow, &inputs, &mut uniforms.clone());
+    assert!(fast.compiled().is_none(), "nobody has used the shader");
+    fast.expect(PATIENCE);
     if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
-        assert!(fast.is_compiled(), "the compiler refuses the shader");
+        assert!(fast.compiled().is_some(), "the compiler refuses the shader");
     }
     let other = run(&fast, &inputs, &mut uniforms);
     assert_eq!(result, other, "compiled code gives another color for\n{fragment}\n{:#?}", slow.code.steps);
@@ -200,8 +202,9 @@ fn groups_wait_for_each_other() {
     let shader = Arc::new(compile(text, Stage::Compute, 320).unwrap());
     let linked = link(vec![shader], &Wishes::default()).unwrap();
     let module = lower(&linked, Stage::Compute, &Options::default()).unwrap();
-    for interpret in [true, false] {
-        let shader = Shader::new(&module, interpret).unwrap();
+    for compile in [Compile::Never, Compile::Always, Compile::WhenWorth] {
+        let shader = Shader::new(&module, compile).unwrap();
+        shader.expect(1);
         assert_eq!((shader.code.local_size, shader.code.barriers), ([8, 1, 1], 1));
         let (mut sums, mut shared) = ([0u32; 9], vec![0u32; shader.code.shared as usize / 4]);
         let mut parts = [Part::EMPTY; BUFFERS];
@@ -214,8 +217,8 @@ fn groups_wait_for_each_other() {
                 inputs[input::LIVE as usize] = [TRUE; 4];
                 inputs[input::LOCAL as usize] = [0, 1, 2, 3].map(|i| g * 4 + i);
                 let mut machine = Machine::default();
-                shader.prepare(&mut machine);
-                (inputs, vec![[0; 4]; shader.memory()], machine)
+                let memory = vec![[0; 4]; shader.prepare(&mut machine)];
+                (inputs, memory, machine)
             })
             .collect();
         let mut from = 0;
@@ -239,6 +242,6 @@ fn groups_wait_for_each_other() {
                 break;
             }
         }
-        assert_eq!(sums, [36, 136, 236, 336, 436, 536, 636, 736, 8], "interpret: {interpret}");
+        assert_eq!(sums, [36, 136, 236, 336, 436, 536, 636, 736, 8], "{compile:?}");
     }
 }
