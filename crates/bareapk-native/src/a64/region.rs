@@ -1,31 +1,45 @@
 //! A piece of guest code that is translated at once: blocks that are connected by direct jumps.
+//!
+//! The code of 32-bit Arm guests comes here too, as instructions of arm64 that do the same. See `a32::region`, which makes such
+//! regions.
+
+use std::ops::Range;
 
 use super::decode::decode_at;
 use super::inst::*;
 use super::uses::Uses;
 
 /// Instructions in a region at most.
-const MOST: usize = 384;
-const MOST_BLOCKS: usize = 64;
+pub const MOST: usize = 384;
+pub const MOST_BLOCKS: usize = 64;
+/// Set in the address of a block that is only a part of an instruction, so no other region can go there.
+pub const INNER: u64 = 1 << 63;
 
+#[derive(Default)]
 pub struct Block {
+    /// The address, by which jumps name it.
     pub pc: u64,
     /// Place of its first instruction in the region.
     pub first: usize,
     pub len: usize,
     /// How many loops it lies in, as far as jumps back tell.
     pub depth: u32,
+    /// The target of the jump at its end, when that is known.
+    pub jump: Option<u64>,
+    /// The jump is a call.
+    pub call: bool,
+    /// Where it goes on when it does not jump.
+    pub next: Option<u64>,
+    /// The memory from which the code comes.
+    pub bytes: Range<u64>,
 }
 
-impl Block {
-    pub fn end(&self) -> u64 {
-        self.pc + 4 * self.len as u64
-    }
-}
-
+#[derive(Default)]
 pub struct Region {
-    /// In the order of their addresses.
+    /// In the order of their code.
     pub blocks: Vec<Block>,
+    /// The addresses of the blocks in their order, with the places in `blocks`.
+    places: Vec<(u64, usize)>,
     pub code: Vec<Inst>,
     /// The instructions as the program has them.
     pub raw: Vec<u32>,
@@ -37,10 +51,16 @@ pub struct Region {
     /// For each block: its successors in the region, and whether it can leave the region with flags that matter.
     edges: Vec<([Option<usize>; 2], bool)>,
     pub entry: u64,
+    /// The code is that of a guest with 32 bits. Then one address can belong to more than one instruction.
+    pub is_small: bool,
+    /// Registers that have nothing at the start and at the end: general ones and vectors.
+    pub temporary: (u32, u32),
+    /// Operations without an instruction of arm64, for [`Inst::Rare`].
+    pub rare: Vec<crate::a32::op::Op>,
 }
 
 /// Where a block goes: the target of its jump, and the next address if it can go on there.
-pub fn successors(inst: &Inst, pc: u64) -> (Option<u64>, Option<u64>) {
+fn successors(inst: &Inst, pc: u64) -> (Option<u64>, Option<u64>) {
     let to = |offset: i32| Some(pc.wrapping_add(offset as i64 as u64));
     let next = Some(pc + 4);
     match *inst {
@@ -151,76 +171,75 @@ impl Region {
                 pc += 4;
             }
         }
-        let mut r = Region {
-            blocks: vec![],
-            code: vec![],
-            raw: vec![],
-            pcs: vec![],
-            uses: vec![],
-            flags_live: vec![],
-            edges: vec![],
-            entry,
-        };
+        let mut r = Region { entry, ..Region::default() };
         for (&pc, &(raw, i)) in &code {
             let fresh = match r.blocks.last() {
                 None => true,
                 Some(b) => {
-                    b.end() != pc || starts.contains(&pc) || r.code.last().is_some_and(Inst::ends_block)
+                    b.bytes.end != pc || starts.contains(&pc) || r.code.last().is_some_and(Inst::ends_block)
                 }
             };
             if fresh {
-                r.blocks.push(Block { pc, first: r.code.len(), len: 0, depth: 0 });
+                r.blocks.push(Block { pc, first: r.code.len(), bytes: pc..pc, ..Block::default() });
             }
             if let Some(b) = r.blocks.last_mut() {
                 b.len += 1;
+                b.bytes.end = pc + 4;
+                (b.jump, b.next) = successors(&i, pc);
+                if let Inst::Bl { offset } = i {
+                    (b.jump, b.call) = (Some(pc.wrapping_add(offset as i64 as u64)), true);
+                }
             }
-            r.code.push(i);
-            r.pcs.push(pc);
-            r.raw.push(raw);
-            r.uses.push(Uses::of(&i));
+            r.push(i, raw, pc);
         }
-        r.find_loops();
-        r.edges = r.blocks.iter().map(|b| r.edges_of(b, tagging, &runnable)).collect();
-        r.find_flags();
+        r.finish(|to| !flags_dead_at(to, tagging, &runnable));
         r
     }
 
-    pub fn block_at(&self, pc: u64) -> Option<usize> {
-        self.blocks.binary_search_by_key(&pc, |b| b.pc).ok()
+    /// A region without code for a guest of 32-bit Arm.
+    pub fn small(entry: u64, temporary: (u32, u32)) -> Region {
+        Region { entry, is_small: true, temporary, ..Region::default() }
     }
 
-    /// The last instruction of a block and its address.
-    pub fn last(&self, b: &Block) -> (&Inst, u64) {
-        (&self.code[b.first + b.len - 1], b.end() - 4)
+    /// Adds an instruction at the end. The caller counts it in its block.
+    pub fn push(&mut self, i: Inst, raw: u32, pc: u64) {
+        self.uses.push(Uses::of(&i));
+        self.code.push(i);
+        self.raw.push(raw);
+        self.pcs.push(pc);
     }
 
-    fn edges_of(
-        &self,
-        b: &Block,
-        tagging: [u64; 2],
-        runnable: &impl Fn(u64) -> bool,
-    ) -> ([Option<usize>; 2], bool) {
-        let (last, pc) = self.last(b);
-        let (jump, on) = successors(last, pc);
-        let mut leaves = false;
-        let mut look = |to: Option<u64>| {
-            let to = to?;
-            let inside = self.block_at(to);
-            if inside.is_none() {
-                leaves |= !flags_dead_at(to, tagging, runnable);
-            }
-            inside
-        };
-        let to = [look(jump), look(on)];
-        if (jump, on) == (None, None) {
-            leaves = match last {
-                Inst::Bl { offset } => {
-                    !flags_dead_at(pc.wrapping_add(*offset as i64 as u64), tagging, runnable)
+    /// Follows the edges when all blocks are there. `reads_flags` tells for an address outside whether the code there reads the
+    /// flags before it writes them.
+    pub fn finish(&mut self, reads_flags: impl Fn(u64) -> bool) {
+        self.places = self.blocks.iter().enumerate().map(|(k, b)| (b.pc, k)).collect();
+        self.places.sort_unstable();
+        self.find_loops();
+        let edges = self.blocks.iter().map(|b| {
+            let mut leaves = (b.jump, b.next) == (None, None);
+            let mut look = |to: Option<u64>| {
+                let inside = self.block_at(to?);
+                // Nobody knows what a function has done to the flags when it is back.
+                if b.call || inside.is_none() {
+                    leaves |= reads_flags(to?);
                 }
-                _ => true,
+                inside.filter(|_| !b.call)
             };
-        }
-        (to, leaves)
+            let to = [look(b.jump), look(b.next)];
+            (to, leaves)
+        });
+        self.edges = edges.collect();
+        self.find_flags();
+    }
+
+    pub fn block_at(&self, pc: u64) -> Option<usize> {
+        let at = self.places.binary_search_by_key(&pc, |p| p.0).ok()?;
+        Some(self.places[at].1)
+    }
+
+    /// The block to which block `k` jumps back.
+    pub fn loop_of(&self, k: usize) -> Option<usize> {
+        self.block_at(self.blocks[k].jump?).filter(|to| *to <= k)
     }
 
     /// Moves each instruction that sets the flags behind the instructions that do not care, so that the flags of the host
@@ -251,18 +270,10 @@ impl Region {
     }
 
     fn find_loops(&mut self) {
-        let mut spans = vec![];
-        for b in &self.blocks {
-            let (last, pc) = self.last(b);
-            if let (Some(to), _) = successors(last, pc)
-                && to <= pc
-                && self.block_at(to).is_some()
-            {
-                spans.push((to, pc));
-            }
-        }
-        for b in &mut self.blocks {
-            b.depth = spans.iter().filter(|(from, to)| (*from..=*to).contains(&b.pc)).count().min(4) as u32;
+        let jumps = (0..self.blocks.len()).filter(|k| !self.blocks[*k].call);
+        let spans: Vec<_> = jumps.filter_map(|k| Some(self.loop_of(k)?..=k)).collect();
+        for (k, b) in self.blocks.iter_mut().enumerate() {
+            b.depth = spans.iter().filter(|s| s.contains(&k)).count().min(4) as u32;
         }
     }
 

@@ -413,6 +413,12 @@ impl Asm {
         self.byte(by);
     }
 
+    /// Collects the bits of `from` that `mask` has, or puts the lowest bits of `from` to the places in `mask`. Neither touches
+    /// the flags.
+    pub fn bits(&mut self, collect: bool, to: u8, from: u8, mask: u8) {
+        self.vex(if collect { Pp::F3 } else { Pp::F2 }, 2, false, false, 0xf5, to, from, Rm::Reg(mask), 0);
+    }
+
     /// Copies AH into the whole of RAX. With a prefix the number of AH would mean another register.
     pub fn ah_to_rax(&mut self) {
         self.code.extend_from_slice(&[0x0f, 0xb6, 0xc4]);

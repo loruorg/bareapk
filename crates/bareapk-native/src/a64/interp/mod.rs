@@ -116,7 +116,7 @@ pub fn execute(cpu: &mut Cpu, inst: &Inst) -> Flow {
             return Flow::Stop(Stop::Host(imm));
         }
         Inst::Brk { imm } => return Flow::Stop(Stop::Break(imm)),
-        Inst::Undefined => return Flow::Stop(Stop::Undefined),
+        Inst::Undefined | Inst::Rare(_) => return Flow::Stop(Stop::Undefined),
         Inst::Nop => {}
         Inst::Yield => std::hint::spin_loop(),
         Inst::Clrex => cpu.exclusive_size = 0,

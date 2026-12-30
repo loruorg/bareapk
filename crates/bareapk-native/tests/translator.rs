@@ -108,7 +108,7 @@ fn singles(group: Group, count: usize) {
 fn singles_with(group: Group, count: usize, no_registers: bool) {
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x9876_5432_1234_5671);
     let mut r = Random(seed ^ (group as u64) << 8);
-    let (shared, mut engine) = (Shared::new(no_registers), Engine::default());
+    let (shared, mut engine) = (Shared::new(0..0, false, no_registers), Engine::default());
     if !shared.translates() {
         eprintln!("SKIPPED: this processor cannot run translated code");
         return;

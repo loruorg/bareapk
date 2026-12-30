@@ -265,18 +265,18 @@ pub fn fault(thread: &mut Thread, f: &Fault) -> std::result::Result<(), Exit> {
 }
 
 pub fn illegal(thread: &mut Thread) -> std::result::Result<(), Exit> {
-    let address = thread.cpu.pc;
+    let address = thread.code_address();
     raise(thread, Info { signal: SIGILL, code: 1, address, value: 0 }, true)
 }
 
 pub fn trap(thread: &mut Thread) -> std::result::Result<(), Exit> {
-    let address = thread.cpu.pc;
+    let address = thread.code_address();
     raise(thread, Info { signal: SIGTRAP, code: 1, address, value: 0 }, true)
 }
 
 /// An atomic access that crosses a border.
 pub fn misaligned(thread: &mut Thread) -> std::result::Result<(), Exit> {
-    let address = thread.cpu.pc;
+    let address = thread.code_address();
     raise(thread, Info { signal: SIGBUS, code: 1, address, value: 0 }, true)
 }
 
@@ -322,20 +322,21 @@ pub fn report(thread: &Thread, info: &Info) -> String {
         s.push('\n');
     }
     if info.signal == SIGILL
-        && let Ok(raw) = user::read::<u32>(if thread.abi().is_wide() { c.pc } else { c.pc & !1 })
+        && let Ok(raw) =
+            user::read::<u32>(if thread.abi().is_wide() { c.pc } else { thread.code_address() & !1 })
     {
         s += &format!("    instruction {raw:08x}\n");
     }
-    let sp = thread.abi().sp(c);
+    let (sp, pc) = (thread.abi().sp(c), thread.code_address());
     let sp = if thread.abi().is_wide() { sp } else { sp as u32 as u64 };
-    s += &format!("    sp  {sp:016x}  pc  {:016x}  nzcv {:x}\nbacktrace:\n", c.pc, c.nzcv >> 28);
+    s += &format!("    sp  {sp:016x}  pc  {:016x}  nzcv {:x}\nbacktrace:\n", pc, c.nzcv >> 28);
     // A function without a frame of its own comes back to the address in the link register, or on top of the stack.
     let (mut frame, back) = match thread.abi() {
         Abi::Arm64 => (c.x[29], c.x[30]),
         Abi::X86_64 => (c.x[5], user::read(sp).unwrap_or(0)),
         Abi::Arm32 => (0, c.x[14]),
     };
-    let mut all = vec![c.pc, back];
+    let mut all = vec![pc, back];
     while all.len() < 32 {
         let Ok([next, lr]) = user::read::<[u64; 2]>(frame) else { break };
         if lr == 0 || next <= frame {

@@ -780,6 +780,8 @@ pub enum Inst {
     },
 
     /// Not an instruction, or one that `HWCAP` does not promise.
+    /// An operation of another processor, by its number in the region. Only the front ends for those make it.
+    Rare(u16),
     Undefined,
 }
 

@@ -37,6 +37,8 @@ pub mod reason {
 
 #[derive(Clone, Copy, Default)]
 pub struct Options {
+    /// The guest is one of 32-bit Arm.
+    pub is_small: bool,
     /// Leaves the registers of the guest in memory where the host allows both. That is slow, and tests every form of
     /// operand.
     pub no_registers: bool,
@@ -224,7 +226,10 @@ impl Code {
 
     /// Translates the code at `pc`. `None` when the system gives no memory for code.
     pub fn translate(&self, pc: u64, tagging: [u64; 2], runnable: impl Fn(u64) -> bool) -> Option<u64> {
-        let mut region = Box::new(Region::build(pc, tagging, runnable));
+        let mut region = Box::new(match self.options.is_small {
+            true => crate::a32::region::build(pc, bareapk_os::window::base(), runnable),
+            false => Region::build(pc, tagging, runnable),
+        });
         if region.code.is_empty() {
             return None;
         }
@@ -268,7 +273,9 @@ impl Code {
     /// The guest code in a range is no longer what it was. True when there was a translation of it.
     pub fn invalidate(&self, range: Range<u64>) -> bool {
         let mut state = self.state.lock();
-        let hit = |i: &Installed| i.region.blocks.iter().any(|b| b.pc < range.end && range.start < b.end());
+        let hit = |i: &Installed| {
+            i.region.blocks.iter().any(|b| b.bytes.start < range.end && range.start < b.bytes.end)
+        };
         let gone: Vec<u64> = state.regions.iter().filter(|(_, i)| hit(i)).map(|(k, _)| *k).collect();
         if gone.is_empty() {
             return false;

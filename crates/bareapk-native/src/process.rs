@@ -210,6 +210,8 @@ pub struct Start {
     pub arguments: Vec<String>,
     /// Never translates guest code. For comparisons, because it is slow.
     pub interpret_only: bool,
+    /// Translates all guest code before it runs for the first time. For tests, because it is slow too.
+    pub translate_all: bool,
 }
 
 impl Process {
@@ -301,6 +303,9 @@ impl Process {
         process.engine.prepare(&process.os);
         if start.interpret_only {
             process.engine.interpret_only();
+        }
+        if start.translate_all {
+            process.engine.translate_all();
         }
         for n in [gate::RETURN, gate::START, gate::PARK] {
             process.write_stub(n)?;

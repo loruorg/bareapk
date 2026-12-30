@@ -78,11 +78,6 @@ pub const fn mov(rd: u8, rm: u8) -> u32 {
     three(ORR, rd, ZR, rm)
 }
 
-/// `rd = rn + rm` with 64 bits, where only the lower half of `rm` counts.
-pub const fn add_low(rd: u8, rn: u8, rm: u8) -> u32 {
-    0x8b20_4000 | r(rd, rn, rm)
-}
-
 /// `rd = rn - rm` with 64 bits, where the lower half of `rm` counts with its sign.
 pub const fn sub_signed(rd: u8, rn: u8, rm: u8) -> u32 {
     0xcb20_c000 | r(rd, rn, rm)

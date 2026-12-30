@@ -9,7 +9,7 @@ use std::mem::offset_of;
 use super::super::code::{Options, TARGETS, Translation, reason};
 use super::super::cpu::Cpu;
 use super::super::inst::*;
-use super::super::region::{Region, best, successors};
+use super::super::region::{Region, best};
 use super::asm::*;
 use super::consts::Consts;
 use super::run::Recovery;
@@ -26,6 +26,9 @@ const GENERAL: [u8; 11] = [RBX, RSI, RDI, 12, 13, 14, 15, 8, 9, 10, 11];
 const KEPT: usize = if cfg!(windows) { 7 } else { 5 };
 const VECTOR: [u8; 13] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
+/// The places of N, Z, C and V in the form that `lahf` and `seto` give.
+const HOST_FLAGS: u64 = 1 << 15 | 1 << 14 | 1 << 8 | 1;
+
 /// A way out of a region: go on at an address.
 const LINK: u32 = 1 << 16;
 /// The registers of the host have nothing yet that belongs to the guest.
@@ -39,6 +42,8 @@ pub struct Runtime {
     pub leave: u64,
     /// `extern "C" fn(*mut Cpu, *const Inst) -> u32`: runs one instruction. Not zero when it did not work.
     pub helper: u64,
+    /// The same with an operation of a guest with 32 bits.
+    pub rare: u64,
 }
 
 /// How the host flags stand for the guest's.
@@ -102,7 +107,11 @@ pub struct Emit<'a> {
     /// The state in memory has them.
     memory_flags: bool,
     pub(super) upper: [Upper; 32],
+    /// A temporary register whose value is the sum of two others and was not computed. All its readers are accesses to
+    /// memory, which add these themselves.
+    pub(super) sum: Option<(u8, u8, u8)>,
     index: usize,
+    block: usize,
     pub(super) pc: u64,
     blocks: Vec<Label>,
     cold: Vec<Cold>,
@@ -143,7 +152,9 @@ pub fn translate(region: &Region, base: u64, runtime: Runtime, consts: &Consts) 
         host_flags: None,
         memory_flags: true,
         upper: [Upper::Unknown; 32],
+        sum: None,
         index: 0,
+        block: 0,
         pc: region.entry,
         blocks: vec![],
         cold: vec![],
@@ -184,28 +195,22 @@ impl Emit<'_> {
         self.blocks = region.blocks.iter().map(|_| self.a.label()).collect();
         // The entry: a look at the flag for attention, and all registers.
         self.check_attention(region.entry, false);
-        self.load_all(u32::MAX, u32::MAX);
+        self.load_all(!region.temporary.0, !region.temporary.1);
         let entry = region.block_at(region.entry).unwrap_or(0);
         if entry != 0 {
             let l = self.blocks[entry];
             self.a.jmp(l);
         }
-        let mut heads = vec![];
-        for b in &region.blocks {
-            let (last, pc) = region.last(b);
-            if let (Some(to), _) = successors(last, pc)
-                && to <= pc
-            {
-                heads.push(to);
-            }
-        }
+        let heads: Vec<usize> = (0..region.blocks.len()).filter_map(|k| region.loop_of(k)).collect();
         for (k, b) in region.blocks.iter().enumerate() {
             let l = self.blocks[k];
             self.a.bind(l);
             self.host_flags = None;
             self.memory_flags = true;
             self.upper = [Upper::Unknown; 32];
-            if heads.contains(&b.pc) {
+            self.sum = None;
+            self.block = k;
+            if heads.contains(&k) {
                 self.check_attention(b.pc, true);
             }
             for i in b.first..b.first + b.len {
@@ -213,8 +218,7 @@ impl Emit<'_> {
                 self.one(i + 1 == b.first + b.len);
             }
             // A block that ends without a jump goes on behind it.
-            let (last, pc) = region.last(b);
-            if let (_, Some(next)) = successors(last, pc)
+            if let Some(next) = b.next
                 && region.blocks.get(k + 1).is_none_or(|n| n.pc != next)
             {
                 let l = self.target(next);
@@ -240,7 +244,14 @@ impl Emit<'_> {
         if !self.memory_flags && (may_repeat || (later && (last || !keeps))) {
             self.save_flags();
         }
-        if u.reads_flags && self.host_flags.is_none() {
+        if let Inst::Rare(n) = i {
+            return self.rare(n as usize);
+        }
+        if self.is_only_address(&i) {
+            return;
+        }
+        // The flags as a number come from the memory at once.
+        if u.reads_flags && self.host_flags.is_none() && !matches!(i, Inst::Mrs { .. }) {
             self.restore_flags();
         }
         let done = self.integer(&i) || self.memory(&i) || self.float(&i) || self.vector(&i);
@@ -255,6 +266,9 @@ impl Emit<'_> {
             self.host_flags = None;
         }
         self.track_upper(&i, done);
+        if self.sum.is_some_and(|s| u.writes >> s.0 & 1 != 0) {
+            self.sum = None;
+        }
         if last && u.writes_flags && self.region.flags_live[self.index] {
             self.save_flags();
         }
@@ -284,7 +298,7 @@ impl Emit<'_> {
                 matches!(op, Add | Sub | Mul | Mla | Mls | CmEq | CmGe | CmGt)
                     && !self.runtime.options.default_nan
             }
-            Inst::FmovToInt { .. } | Inst::FmovFromInt { .. } => true,
+            Inst::FmovToInt { .. } | Inst::FmovFromInt { .. } | Inst::Mrs { reg: sysreg::NZCV, .. } => true,
             _ => false,
         }
     }
@@ -409,6 +423,12 @@ impl Emit<'_> {
         }
     }
 
+    /// Stores what the region has changed and what matters behind it.
+    fn store_lasting(&mut self) {
+        let (general, vector) = self.region.temporary;
+        self.store_all(self.dirty & !general, self.dirty_v & !vector);
+    }
+
     // Flags.
 
     /// The host flags now stand for the guest's.
@@ -440,6 +460,28 @@ impl Emit<'_> {
         self.a.setcc(Cc::O, RAX);
         self.a.store(1, field!(host_flags), RAX);
         self.memory_flags = true;
+    }
+
+    /// The flags as the program reads them: four bits at the upper end.
+    pub(super) fn read_flags(&mut self, rt: u8) {
+        if !self.memory_flags {
+            self.save_flags();
+        }
+        self.a.movzx(1, RAX, field!(host_flags));
+        self.a.mov_imm(RCX, HOST_FLAGS);
+        self.a.bits(true, RAX, RAX, RCX);
+        self.a.rorx(false, RAX, Rm::Reg(RAX), 4);
+        self.put(rt, RAX);
+    }
+
+    pub(super) fn write_flags(&mut self, rt: u8) {
+        self.copy(false, rt, RAX);
+        self.a.shift_imm(false, Sh::Shr, Rm::Reg(RAX), 28);
+        self.a.mov_imm(RCX, HOST_FLAGS);
+        self.a.bits(false, RAX, RAX, RCX);
+        self.a.add_al(0x7f);
+        self.a.sahf();
+        self.set_flags(Kind::Add);
     }
 
     fn restore_flags(&mut self) {
@@ -546,6 +588,15 @@ impl Emit<'_> {
 
     // Ways out.
 
+    /// Where the jump at the end of this block goes.
+    pub(super) fn goal(&mut self) -> Label {
+        // A jump without a target does not exist. The interpreter would find out what is wrong.
+        match self.region.blocks[self.block].jump {
+            Some(to) => self.target(to),
+            None => self.exit(self.pc, reason::INTERPRET),
+        }
+    }
+
     /// The label of the block at `pc`, or of a way out to it.
     pub(super) fn target(&mut self, pc: u64) -> Label {
         match self.region.block_at(pc) {
@@ -584,7 +635,7 @@ impl Emit<'_> {
 
     /// Jumps to the guest address in RAX.
     pub(super) fn jump_rax(&mut self) {
-        self.store_all(self.dirty, self.dirty_v);
+        self.store_lasting();
         // Instructions have 4 bytes and entries 16.
         self.a.mov(false, RCX, Rm::Reg(RAX));
         self.a.shift_imm(false, Sh::Shl, Rm::Reg(RCX), 2);
@@ -598,6 +649,70 @@ impl Emit<'_> {
         self.a.store(3, field!(pc), RAX);
         self.a.mov_imm(RAX, reason::LOOKUP as u64);
         self.a.jmp_to(self.runtime.leave);
+    }
+
+    /// Runs an operation that has no instructions here.
+    fn rare(&mut self, number: usize) {
+        if !self.memory_flags {
+            self.save_flags();
+        }
+        self.store_lasting();
+        let op = &raw const self.region.rare[number] as u64;
+        self.call(self.runtime.rare, op);
+        self.load_all(!self.region.temporary.0, !self.region.temporary.1);
+        // Loads do not change the flags of the test.
+        let failed = self.exit_at(self.index);
+        self.a.jcc(Cc::Ne, failed);
+        (self.host_flags, self.memory_flags) = (None, true);
+        self.upper = [Upper::Unknown; 32];
+    }
+
+    /// True when the instruction adds two registers for the accesses behind it and nothing else, so that they can do it.
+    fn is_only_address(&mut self, i: &Inst) -> bool {
+        let region = self.region;
+        let Inst::AddReg { sf: true, sub: false, flags: false, rd, rn, rm, shift: Shift::Lsl, amount: 0 } =
+            *i
+        else {
+            return false;
+        };
+        if self.sum.is_some_and(|s| s.0 == rd) {
+            self.sum = None;
+        }
+        if region.temporary.0 >> rd & 1 == 0 || [rn, rm].iter().any(|r| *r == 31 || *r == rd) {
+            return false;
+        }
+        let block = &region.blocks[self.block];
+        // One of both has another value from here on.
+        let mut changed = false;
+        for k in self.index + 1..block.first + block.len {
+            let u = &region.uses[k];
+            if u.reads >> rd & 1 != 0 {
+                let fits = match region.code[k] {
+                    Inst::LoadImm { op, rt, rn: base, index: Index::Offset, .. } => {
+                        base == rd && (op != Access::Store || rt != rd)
+                    }
+                    // The first load of the two must not change the address of the second.
+                    Inst::Pair { load: true, rt, rn: base, index: Index::Offset, .. } => {
+                        base == rd && ![rd, rn, rm].contains(&rt)
+                    }
+                    Inst::Pair { load: false, rt, rt2, rn: base, index: Index::Offset, .. } => {
+                        base == rd && ![rt, rt2].contains(&rd)
+                    }
+                    Inst::FLoadImm { rn: base, index: Index::Offset, .. }
+                    | Inst::FPair { rn: base, index: Index::Offset, .. } => base == rd,
+                    _ => false,
+                };
+                if !fits || changed {
+                    return false;
+                }
+            }
+            changed |= u.writes & (1 << rn | 1 << rm) != 0;
+            if u.writes >> rd & 1 != 0 {
+                break;
+            }
+        }
+        self.sum = Some((rd, rn, rm));
+        true
     }
 
     /// Lets the interpreter run instruction `index`. Everything it may need goes to memory.
@@ -615,19 +730,24 @@ impl Emit<'_> {
             self.a.mov_imm(RAX, pc);
             self.a.store(3, field!(pc), RAX);
         }
-        self.a.mxcsr(true, control(0));
-        self.a.mxcsr(false, control(1));
-        let (first, second) = if cfg!(windows) { (RCX, RDX) } else { (RDI, RSI) };
-        self.a.lea(true, first, Rm::Mem(RBP, None, -BIAS));
-        self.a.mov_imm(second, &raw const *i as u64);
-        self.a.mov_imm(RAX, self.runtime.helper);
-        self.a.call_rm(Rm::Reg(RAX));
-        self.a.mxcsr(false, control(0));
-        self.a.test(false, Rm::Reg(RAX), RAX);
+        self.call(self.runtime.helper, &raw const *i as u64);
         self.load_all(!kept | u.writes, u32::MAX);
         // Loads do not change the flags of the test.
         let failed = self.exit_at(index);
         self.a.jcc(Cc::Ne, failed);
+    }
+
+    /// Calls a function with the state and one more address. The host flags tell whether the result is zero.
+    fn call(&mut self, function: u64, with: u64) {
+        self.a.mxcsr(true, control(0));
+        self.a.mxcsr(false, control(1));
+        let (first, second) = if cfg!(windows) { (RCX, RDX) } else { (RDI, RSI) };
+        self.a.lea(true, first, Rm::Mem(RBP, None, -BIAS));
+        self.a.mov_imm(second, with);
+        self.a.mov_imm(RAX, function);
+        self.a.call_rm(Rm::Reg(RAX));
+        self.a.mxcsr(false, control(0));
+        self.a.test(false, Rm::Reg(RAX), RAX);
     }
 
     fn exit_at(&mut self, index: usize) -> Label {
@@ -653,7 +773,7 @@ impl Emit<'_> {
         while let Some(x) = self.exits.pop() {
             self.a.bind(x.label);
             if x.what & EMPTY == 0 {
-                self.store_all(self.dirty, self.dirty_v);
+                self.store_lasting();
             }
             let what = x.what & !EMPTY;
             if what == LINK {

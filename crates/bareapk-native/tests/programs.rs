@@ -61,10 +61,20 @@ struct Run {
     missing: Vec<(String, u64)>,
 }
 
+/// How guest code runs that no processor of the host can run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    /// What runs often is translated.
+    Usual,
+    Interpreted,
+    Translated,
+}
+
 /// Runs a program and collects what it prints.
-fn run(abi: Abi, name: &str, arguments: &[&str]) -> Option<Run> {
+fn run(abi: Abi, name: &str, arguments: &[&str], how: How) -> Option<Run> {
     let (image, folder) = (session::image_for(abi)?, built(abi)?);
-    let dir = std::env::temp_dir().join(format!("bareapk-program-{}-{abi:?}-{name}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("bareapk-program-{}-{abi:?}-{how:?}-{name}", std::process::id()));
     let layout = AndroidLayout {
         image,
         profile: dir.clone(),
@@ -97,6 +107,8 @@ fn run(abi: Abi, name: &str, arguments: &[&str]) -> Option<Run> {
         abi,
         environment: vec![("LD_LIBRARY_PATH".into(), "/data/local/tmp".into())],
         arguments: arguments.iter().map(|a| a.to_string()).collect(),
+        interpret_only: how == How::Interpreted,
+        translate_all: how == How::Translated,
         ..Start::default()
     };
     let path = format!("/data/local/tmp/{name}");
@@ -120,13 +132,13 @@ fn run(abi: Abi, name: &str, arguments: &[&str]) -> Option<Run> {
 }
 
 fn compare(name: &str, exit: Exit) {
-    compare_as(Abi::Arm64, name, exit);
+    compare_as(Abi::Arm64, name, exit, How::Usual);
 }
 
 /// The same for another processor type.
-fn compare_as(abi: Abi, name: &str, exit: Exit) {
+fn compare_as(abi: Abi, name: &str, exit: Exit, how: How) {
     let begin = Instant::now();
-    let Some(r) = run(abi, name, &[]) else { return };
+    let Some(r) = run(abi, name, &[], how) else { return };
     let expected = expected(abi, name).replace("\r\n", "\n");
     if let Exit::Signal { report, number } = &r.exit
         && !matches!(exit, Exit::Signal { number: n, .. } if n == *number)
@@ -142,7 +154,7 @@ fn compare_as(abi: Abi, name: &str, exit: Exit) {
         (a, b) => assert_eq!(a, b),
     }
     assert_eq!(r.missing, vec![], "{name}");
-    eprintln!("{abi:?} {name}: {:?}", begin.elapsed());
+    eprintln!("{abi:?} {how:?} {name}: {:?}", begin.elapsed());
 }
 
 #[test]
@@ -196,60 +208,67 @@ fn bench() {
 }
 
 macro_rules! programs {
-    ($module:ident, $abi:expr) => {
+    ($module:ident, $abi:expr, $how:expr) => {
         mod $module {
             use super::*;
 
             #[test]
             fn basic() {
-                compare_as($abi, "basic", Exit::Process(7));
+                compare_as($abi, "basic", Exit::Process(7), $how);
             }
 
             #[test]
             fn floats() {
-                compare_as($abi, "floats", Exit::Process(0));
+                compare_as($abi, "floats", Exit::Process(0), $how);
             }
 
             #[test]
             fn threads() {
-                compare_as($abi, "threads", Exit::Process(0));
+                compare_as($abi, "threads", Exit::Process(0), $how);
             }
 
             #[test]
             fn signals() {
-                compare_as($abi, "signals", Exit::Signal { number: 6, report: "".into() });
+                compare_as($abi, "signals", Exit::Signal { number: 6, report: "".into() }, $how);
             }
 
             #[test]
             fn cxx() {
-                compare_as($abi, "cxx", Exit::Process(0));
+                compare_as($abi, "cxx", Exit::Process(0), $how);
             }
 
             #[test]
             fn linux() {
-                compare_as($abi, "linux", Exit::Process(0));
+                compare_as($abi, "linux", Exit::Process(0), $how);
             }
 
             #[test]
             fn loader() {
-                compare_as($abi, "loader", Exit::Process(0));
+                compare_as($abi, "loader", Exit::Process(0), $how);
             }
 
             #[test]
             fn bench() {
-                compare_as($abi, "bench", Exit::Process(0));
+                compare_as($abi, "bench", Exit::Process(0), $how);
             }
         }
     };
 }
 
-programs!(x86_64, Abi::X86_64);
-programs!(arm32, Abi::Arm32);
+programs!(x86_64, Abi::X86_64, How::Usual);
+programs!(arm32, Abi::Arm32, How::Usual);
+programs!(arm32_interpreted, Abi::Arm32, How::Interpreted);
+programs!(arm32_translated, Abi::Arm32, How::Translated);
 
 /// Random instructions of both instruction sets of 32-bit Arm.
 #[test]
 fn arm32_instructions() {
-    compare_as(Abi::Arm32, "arm32", Exit::Process(0));
+    compare_as(Abi::Arm32, "arm32", Exit::Process(0), How::Interpreted);
+}
+
+#[test]
+fn arm32_instructions_translated() {
+    compare_as(Abi::Arm32, "arm32", Exit::Process(0), How::Translated);
 }
 
 /// Prints the times of the parts, for `docs/performance.md`: `cargo test --release -- --ignored speed --nocapture`.
@@ -258,7 +277,7 @@ fn arm32_instructions() {
 fn speed() {
     let scale = std::env::var("SCALE").unwrap_or_else(|_| "20".into());
     for abi in Abi::ALL {
-        if let Some(r) = run(abi, "bench", &[&scale]) {
+        if let Some(r) = run(abi, "bench", &[&scale], How::Usual) {
             println!("{}\n{}", abi.name(), r.output);
         }
     }

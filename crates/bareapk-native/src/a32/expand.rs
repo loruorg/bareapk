@@ -37,22 +37,24 @@ pub enum Item {
     Word(u32),
     /// Skips this many items when the condition is not true.
     Unless(u8, u16),
-    Goto(u32),
-    GotoIf(u8, u32),
+    Goto(u64),
+    /// Goes to a function that comes back.
+    Call(u64),
+    GotoIf(u8, u64),
     /// Goes to an address when a register is zero, or when it is not.
     GotoIfZero {
         rn: u8,
         nonzero: bool,
-        to: u32,
+        to: u64,
     },
     /// Goes to the address in a register.
     GotoReg(u8),
     /// Asks the kernel, and goes on at the address.
-    Service(u32),
+    Service(u64),
     Undefined,
     Breakpoint,
     /// The code behind this may be new.
-    NewCode(u32),
+    NewCode(u64),
     /// Something rare, for which there is a function.
     Rare(Op),
 }
@@ -60,7 +62,7 @@ pub enum Item {
 /// Expanded code: items with the addresses of the instructions that they come from.
 #[derive(Default, Debug)]
 pub struct Code {
-    pub items: Vec<(Item, u32)>,
+    pub items: Vec<(Item, u64)>,
 }
 
 pub struct Expand {
@@ -98,14 +100,14 @@ pub fn expand(lines: &[Line], live: u8) -> Code {
     if let Some(l) = lines.last()
         && (!l.op.ends_block() || l.cond < 14)
     {
-        e.push(Item::Goto(l.next()));
+        e.push(Item::Goto(l.next_key()));
     }
     e.code
 }
 
 impl Expand {
     pub(super) fn push(&mut self, item: Item) {
-        self.code.items.push((item, self.line.pc));
+        self.code.items.push((item, self.line.key()));
     }
 
     pub(super) fn put(&mut self, word: u32) {
@@ -130,7 +132,7 @@ impl Expand {
             return self.operation(l.op);
         }
         match l.op {
-            Op::Branch { to, link: None } => self.push(Item::GotoIf(l.cond, to)),
+            Op::Branch { to, link: None } => self.push(Item::GotoIf(l.cond, to.into())),
             _ => {
                 let at = self.code.items.len();
                 self.push(Item::Unless(l.cond, 0));
@@ -162,12 +164,13 @@ impl Expand {
                 let at = self.place(rn, 0);
                 self.put(swap(if byte { 0 } else { 2 }, rt2, rt, at));
             }
-            Op::Branch { to, link } => {
-                if let Some(l) = link {
+            Op::Branch { to, link } => match link {
+                Some(l) => {
                     self.constant(14, l);
+                    self.push(Item::Call(to.into()));
                 }
-                self.push(Item::Goto(to));
-            }
+                None => self.push(Item::Goto(to.into())),
+            },
             Op::BranchReg { rm, link } => {
                 let mut to = self.get(rm, reg::NEXT);
                 if let Some(l) = link {
@@ -180,11 +183,11 @@ impl Expand {
                 self.push(Item::GotoReg(to));
             }
             Op::BranchZero { rn, nonzero, to } => {
-                self.push(Item::GotoIfZero { rn, nonzero, to });
-                self.push(Item::Goto(self.line.next()));
+                self.push(Item::GotoIfZero { rn, nonzero, to: to.into() });
+                self.push(Item::Goto(self.line.next_key()));
             }
             Op::Table { half, rn, rm } => self.table(half, rn, rm),
-            Op::Service => self.push(Item::Service(self.line.next())),
+            Op::Service => self.push(Item::Service(self.line.next_key())),
             Op::Undefined => self.push(Item::Undefined),
             Op::Breakpoint => self.push(Item::Breakpoint),
             Op::Nop => {}
@@ -192,7 +195,7 @@ impl Expand {
             Op::Barrier => self.put(DMB),
             Op::BarrierCode => {
                 self.put(DMB);
-                self.push(Item::NewCode(self.line.next()));
+                self.push(Item::NewCode(self.line.next_key()));
             }
             Op::ReadThread { rt } => self.put(read_system(rt, sysreg::TPIDR_EL0)),
             Op::ReadCounter { rt, rt2 } => {
@@ -465,7 +468,7 @@ impl Expand {
             a = T[2];
             self.add(a, rn, imm);
         }
-        self.put(add_low(T[2], reg::BASE, a));
+        self.put(three(ADD | WIDE, T[2], reg::BASE, a));
         T[2]
     }
 
@@ -554,7 +557,7 @@ impl Expand {
         if imm == 0 {
             self.put(mem_index(size, op, t, reg::BASE, at));
         } else {
-            self.put(add_low(T[2], reg::BASE, at));
+            self.put(three(ADD | WIDE, T[2], reg::BASE, at));
             self.put(words::mem(size, op, t, T[2], imm).unwrap_or(0));
         }
         self.back(rn, offset, mode);
@@ -578,7 +581,7 @@ impl Expand {
         };
         let (at, imm) = self.address(rn, offset, mode, |v| pair(load, 0, 1, 0, v).is_some());
         // The new base stays in its register, so the place needs another one.
-        self.put(add_low(T[3], reg::BASE, at));
+        self.put(three(ADD | WIDE, T[3], reg::BASE, at));
         self.put(pair(load, rt, rt2, T[3], imm).unwrap_or(0));
         self.back(rn, offset, mode);
     }

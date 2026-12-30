@@ -2,7 +2,7 @@
 
 use super::super::code::{TARGETS, Translation, reason};
 use super::super::inst::*;
-use super::super::region::{Region, successors};
+use super::super::region::{INNER, Region};
 use super::super::uses::Uses;
 use super::asm::{self, *};
 use super::fields;
@@ -51,6 +51,7 @@ struct Emit<'a> {
     places: Vec<Place>,
     links: Vec<(u64, u64)>,
     index: usize,
+    block: usize,
     pc: u64,
 }
 
@@ -71,11 +72,17 @@ pub fn translate(region: &Region, base: u64, leave: u64, clears: bool) -> Transl
         places: Vec::with_capacity(region.code.len()),
         links: vec![],
         index: 0,
+        block: 0,
         pc: region.entry,
     };
     e.run();
-    let entries =
-        region.blocks.iter().zip(&e.blocks).map(|(b, l)| (b.pc, 4 * e.labels[l.0 as usize])).collect();
+    let entries = region
+        .blocks
+        .iter()
+        .zip(&e.blocks)
+        .filter(|(b, _)| b.pc & INNER == 0)
+        .map(|(b, l)| (b.pc, 4 * e.labels[l.0 as usize]))
+        .collect();
     Translation {
         code: e.code.iter().flat_map(|w| w.to_le_bytes()).collect(),
         links: e.links,
@@ -121,20 +128,13 @@ impl Emit<'_> {
     fn run(&mut self) {
         let region = self.region;
         self.blocks = region.blocks.iter().map(|_| self.label()).collect();
-        let mut heads = vec![];
-        for b in &region.blocks {
-            let (last, pc) = region.last(b);
-            if let (Some(to), _) = successors(last, pc)
-                && to <= pc
-            {
-                heads.push(to);
-            }
-        }
+        let heads: Vec<usize> = (0..region.blocks.len()).filter_map(|k| region.loop_of(k)).collect();
         for (k, b) in region.blocks.iter().enumerate() {
             let l = self.blocks[k];
             self.bind(l);
             self.held = [NOTHING; 2];
-            if heads.contains(&b.pc) {
+            self.block = k;
+            if heads.contains(&k) {
                 self.check_attention(b.pc);
             }
             for i in b.first..b.first + b.len {
@@ -142,8 +142,7 @@ impl Emit<'_> {
                 self.one();
             }
             // A block that ends without a jump goes on behind it.
-            let (last, pc) = region.last(b);
-            if let (_, Some(next)) = successors(last, pc)
+            if let Some(next) = b.next
                 && region.blocks.get(k + 1).is_none_or(|n| n.pc != next)
             {
                 let l = self.target(next);
@@ -166,6 +165,15 @@ impl Emit<'_> {
             self.leave(what);
         }
         self.finish();
+    }
+
+    /// Where the jump at the end of this block goes.
+    fn goal(&mut self) -> Label {
+        // A jump without a target does not exist. The interpreter would find out what is wrong.
+        match self.region.blocks[self.block].jump {
+            Some(to) => self.target(to),
+            None => self.exit(self.pc, reason::INTERPRET),
+        }
     }
 
     /// The label of the block at `pc`, or of a way out to it.
@@ -250,28 +258,39 @@ impl Emit<'_> {
                 let base = if page { self.pc & !0xfff } else { self.pc };
                 self.set(rd, base.wrapping_add(offset as u64));
             }
-            Inst::B { offset } => {
-                let l = self.target(to(offset));
+            Inst::B { .. } => {
+                let l = self.goal();
                 self.jump_to(jump(0), l);
             }
-            Inst::Bl { offset } => {
+            Inst::Bl { .. } => {
                 self.set(30, self.pc + 4);
-                let l = self.target(to(offset));
+                let l = self.goal();
                 self.jump_to(jump(0), l);
             }
-            Inst::BCond { cond, offset } => {
-                let l = self.target(to(offset));
+            Inst::BCond { cond, .. } => {
+                let l = self.goal();
                 self.jump_to(0x5400_0000 | cond as u32, l);
             }
-            Inst::Cbz { rt, offset, .. } => {
-                let l = self.target(to(offset));
+            Inst::Cbz { rt, .. } => {
+                let l = self.goal();
                 let r = self.read(rt, T0);
                 self.jump_to(raw & 0xff00_0000 | r as u32, l);
             }
-            Inst::Tbz { rt, offset, .. } => {
-                let l = self.target(to(offset));
+            Inst::Tbz { rt, .. } => {
+                let l = self.goal();
                 let r = self.read(rt, T0);
                 self.jump_to(raw & 0xfff8_0000 | r as u32, l);
+            }
+            // An instruction of a guest with 32 bits may have done something before its jump, so it cannot run again.
+            Inst::Br { rn } if self.region.is_small => {
+                let (stop, r) = (self.label(), self.read(rn, T0));
+                self.put(load(T1, SP, frame::ATTENTION));
+                self.put(load_word(T1, T1, 0));
+                self.jump_to(jump_if_set(false, T1), stop);
+                self.jump_indirect(rn, false);
+                self.bind(stop);
+                self.put(copy(T0, r));
+                self.leave(reason::LOOKUP);
             }
             Inst::Br { rn } => {
                 self.check_attention(self.pc);
@@ -279,7 +298,7 @@ impl Emit<'_> {
             }
             Inst::Ret { rn } => self.jump_indirect(rn, false),
             Inst::Blr { rn } => self.jump_indirect(rn, true),
-            Inst::Svc { .. } | Inst::Brk { .. } | Inst::Hlt { .. } | Inst::Undefined => {
+            Inst::Svc { .. } | Inst::Brk { .. } | Inst::Hlt { .. } | Inst::Rare(_) | Inst::Undefined => {
                 self.leave_to_interpreter();
             }
             Inst::Cache { op: Cache::Instructions, .. } => self.leave_to_interpreter(),

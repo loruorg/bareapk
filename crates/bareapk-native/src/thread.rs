@@ -147,6 +147,11 @@ impl Thread {
         self.process.abi()
     }
 
+    /// The address of the instruction that comes next. The program counter of 32-bit Arm has more than that.
+    pub(crate) fn code_address(&self) -> u64 {
+        self.abi().address(self.cpu.pc)
+    }
+
     pub fn tid(&self) -> i32 {
         self.link.task.tid()
     }

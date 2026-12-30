@@ -15,6 +15,7 @@ use super::super::interp::{Flow, execute};
 use super::super::region::Region;
 use super::Consts;
 use super::emit::{BIAS, Kind, Place, Runtime as Addresses};
+use crate::a32::op::Op;
 
 /// Kinds of translations of the same code. The second is for threads whose FPCR asks for the default NaN as the only result.
 pub const KINDS: usize = 2;
@@ -48,7 +49,8 @@ impl Runtime {
         bytes.extend([0x48, 0xb9]);
         bytes.extend((leave_code as *const () as u64).to_le_bytes());
         bytes.extend([0xff, 0xe1]);
-        let addresses = Addresses { options, leave, helper: helper as *const () as u64 };
+        let addresses =
+            Addresses { options, leave, helper: helper as *const () as u64, rare: rare as *const () as u64 };
         (Runtime { consts, addresses }, bytes)
     }
 }
@@ -174,6 +176,16 @@ fn flags_of(control: u32) -> u32 {
 extern "C" fn helper(cpu: *mut Cpu, inst: *const Inst) -> u32 {
     // SAFETY: translated code passes the state it runs on, and an instruction of its region, which lives as long.
     unsafe { (execute(&mut *cpu, &*inst) != Flow::Next) as u32 }
+}
+
+/// Runs an operation of a guest with 32 bits for which there is only a function.
+extern "C" fn rare(cpu: *mut Cpu, op: *const Op) -> u32 {
+    // SAFETY: as in `helper`.
+    let (cpu, op) = unsafe { (&mut *cpu, &*op) };
+    cpu.nzcv = from_host(cpu.host_flags);
+    let done = crate::a32::rare::run(cpu, op);
+    cpu.host_flags = to_host(cpu.nzcv);
+    !done as u32
 }
 
 /// The state after a fault of the interpreter that translated code has called.

@@ -190,22 +190,22 @@ impl Emit<'_> {
             Inst::Data2 { sf, op, rd, rn, rm } => return self.data2(sf, op, rd, rn, rm),
             Inst::Data3 { sf, op, rd, rn, rm, ra } => self.data3(sf, op, rd, rn, rm, ra),
 
-            Inst::B { offset } => {
-                let l = self.target(self.pc.wrapping_add(offset as i64 as u64));
+            Inst::B { .. } => {
+                let l = self.goal();
                 self.a.jmp(l);
             }
-            Inst::Bl { offset } => {
+            Inst::Bl { .. } => {
                 self.link_register();
-                let l = self.target(self.pc.wrapping_add(offset as i64 as u64));
+                let l = self.goal();
                 self.a.jmp(l);
             }
-            Inst::BCond { cond, offset } => {
+            Inst::BCond { cond, .. } => {
                 let t = self.test(cond);
-                let l = self.target(self.pc.wrapping_add(offset as i64 as u64));
+                let l = self.goal();
                 self.jump_if(t, l);
             }
-            Inst::Cbz { sf, nonzero, rt, offset } => {
-                let l = self.target(self.pc.wrapping_add(offset as i64 as u64));
+            Inst::Cbz { sf, nonzero, rt, .. } => {
+                let l = self.goal();
                 if rt == 31 {
                     if !nonzero {
                         self.a.jmp(l);
@@ -218,8 +218,8 @@ impl Emit<'_> {
                 }
                 self.a.jcc(if nonzero { Cc::Ne } else { Cc::E }, l);
             }
-            Inst::Tbz { nonzero, rt, bit, offset } => {
-                let l = self.target(self.pc.wrapping_add(offset as i64 as u64));
+            Inst::Tbz { nonzero, rt, bit, .. } => {
+                let l = self.goal();
                 if rt == 31 {
                     if !nonzero {
                         self.a.jmp(l);
@@ -269,6 +269,8 @@ impl Emit<'_> {
             } => {
                 return false;
             }
+            Inst::Mrs { rt, reg: sysreg::NZCV } => self.read_flags(rt),
+            Inst::Msr { rt, reg: sysreg::NZCV } => self.write_flags(rt),
             // The control and flag registers of the vector unit are not in memory now.
             Inst::Mrs { .. } | Inst::Msr { .. } => self.leave_to_interpreter(),
             _ => return false,

@@ -262,6 +262,12 @@ impl Uses {
             | Inst::Clrex
             | Inst::Barrier(_)
             | Inst::Undefined => {}
+            // It can do everything.
+            Inst::Rare(_) => {
+                (u.reads, u.writes) = (u32::MAX, u32::MAX);
+                (u.v_reads, u.v_writes) = (u32::MAX, u32::MAX);
+                (u.reads_flags, u.writes_flags) = (true, true);
+            }
         }
         if keeps_old(i) {
             u.v_reads |= u.v_writes;

@@ -465,7 +465,7 @@ impl Expand {
         if rn == 15 {
             return self.push(Item::Undefined);
         }
-        self.put(add_low(T[2], BASE, rn));
+        self.put(three(ADD | WIDE, T[2], BASE, rn));
         let size = if !bit(raw, 23) {
             self.whole_structures(raw, load, d)
         } else {

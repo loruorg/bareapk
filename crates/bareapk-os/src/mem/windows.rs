@@ -57,7 +57,8 @@ pub fn reserve(size: usize, guard: usize) -> Result<usize> {
         };
         let base = (found + guard).next_multiple_of(size);
         // SAFETY: a reservation fails when somebody has taken a part of the range in the meantime.
-        let p = unsafe { VirtualAlloc((base - guard) as *const _, size + 2 * guard, MEM_RESERVE, PAGE_NOACCESS) };
+        let p =
+            unsafe { VirtualAlloc((base - guard) as *const _, size + 2 * guard, MEM_RESERVE, PAGE_NOACCESS) };
         if !p.is_null() {
             return Ok(base);
         }

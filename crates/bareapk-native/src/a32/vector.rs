@@ -392,7 +392,7 @@ impl Expand {
             let imm = if up { size } else { -size };
             let at = if rn == 15 {
                 self.constant(T[2], (self.line.here() & !3).wrapping_add(imm as u32));
-                self.put(add_low(T[2], reg::BASE, T[2]));
+                self.put(three(ADD | WIDE, T[2], reg::BASE, T[2]));
                 T[2]
             } else {
                 self.place(rn, imm)
@@ -409,7 +409,7 @@ impl Expand {
         let start = if up { 0 } else { -size };
         let at = if rn == 15 {
             self.constant(T[2], self.line.here() & !3);
-            self.put(add_low(T[2], reg::BASE, T[2]));
+            self.put(three(ADD | WIDE, T[2], reg::BASE, T[2]));
             T[2]
         } else {
             self.place(rn, start)
