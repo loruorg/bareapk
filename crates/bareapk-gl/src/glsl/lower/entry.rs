@@ -99,6 +99,13 @@ impl Writer<'_, '_> {
     }
 
     pub(super) fn builtin_argument(&mut self, builtin: BuiltIn, shape: Shape) -> H {
+        // An entry point can have each of them only once.
+        let known = self.function.arguments.iter().position(|a| a.binding == Some(Binding::BuiltIn(builtin)));
+        let is_known =
+            |e: &Expression| matches!(e, Expression::FunctionArgument(n) if known == Some(*n as usize));
+        if let Some((handle, _)) = self.function.expressions.iter().find(|(_, e)| is_known(e)) {
+            return handle;
+        }
         let ty = self.m.ty(&Type::Value(shape));
         self.argument(ty, Binding::BuiltIn(builtin))
     }
