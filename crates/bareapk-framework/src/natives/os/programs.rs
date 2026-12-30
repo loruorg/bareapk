@@ -97,13 +97,14 @@ fn start(
     let mut own = Vec::new();
     for i in 0..3 {
         if i == 2 && same_error {
+            fds.set(i, -1);
             own.push(os.dup(own[1]).map_err(fail)?);
             continue;
         }
         let (inner, outer) = stream(&os, fds.get(i), i == 0).map_err(fail)?;
-        if let Some(outer) = outer {
-            fds.set(i, outer);
-        }
+        // Java makes a stream for each number that it finds, and closes it when the program ends. A file that it gave itself
+        // is not for that.
+        fds.set(i, outer.unwrap_or(-1));
         own.push(inner);
     }
     let streams = Streams::of_files(&os, own[0], own[1], own[2]);
