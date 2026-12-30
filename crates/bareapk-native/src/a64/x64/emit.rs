@@ -3,16 +3,21 @@
 //! A region has one assignment of guest registers to host registers. It is loaded at the entry and stored at every way out, so
 //! at any instruction the state of the guest is known: what the region writes is in host registers, the rest is in memory.
 //! RBP points at the state, RAX, RCX, RDX and XMM0 to XMM2 are free for one instruction.
+//!
+//! Five registers of the guest have a place in the host for all regions, see [`fixed`]. They stay there from one region to the
+//! next, and what the state in memory has for them is old. A region that needs such a place for something else puts the
+//! register into memory at its entry, and back at every way out.
 
 use std::mem::offset_of;
 
-use super::super::code::{Options, TARGETS, Translation, reason};
+use super::super::code::{Options, Translation};
 use super::super::cpu::Cpu;
 use super::super::inst::*;
 use super::super::region::{Flow, Region, Set, Ways, best};
 use super::asm::*;
 use super::consts::Consts;
 use super::run::Recovery;
+use crate::abi::Abi;
 
 /// RBP points this far into the state, so that the general registers need one byte for their distance.
 pub const BIAS: i32 = 128;
@@ -26,6 +31,35 @@ const GENERAL: [u8; 11] = [RBX, RSI, RDI, 12, 13, 14, 15, 8, 9, 10, 11];
 const KEPT: usize = if cfg!(windows) { 7 } else { 5 };
 const VECTOR: [u8; 13] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
+/// Host registers with a fixed meaning. Functions of the host keep them on every system.
+const HOMES: [u8; 5] = [RBX, 12, 13, 14, 15];
+
+const fn at_home(guest: [u8; 5]) -> [(u8, u8); 5] {
+    let mut all = [(0, 0); 5];
+    let mut k = 0;
+    while k < 5 {
+        all[k] = (guest[k], HOMES[k]);
+        k += 1;
+    }
+    all
+}
+
+/// The registers of the guest that stay in one register of the host, as pairs: those that calls and returns use most.
+pub fn fixed(options: Options) -> &'static [(u8, u8)] {
+    use crate::a32::expand::reg::BASE;
+    // Stack pointer, two arguments, one register that functions keep, and the frame.
+    static ARM64: [(u8, u8); 5] = at_home([31, 0, 1, 19, 29]);
+    static ARM32: [(u8, u8); 5] = at_home([BASE, 13, 0, 1, 4]);
+    // `rsp`, `rax`, `rdi`, `rsi` and `rbx`.
+    static X86_64: [(u8, u8); 5] = at_home([4, 0, 7, 6, 3]);
+    match options.guest {
+        _ if options.no_registers => &[],
+        Abi::Arm64 => &ARM64,
+        Abi::Arm32 => &ARM32,
+        Abi::X86_64 => &X86_64,
+    }
+}
+
 /// The places of N, Z, C and V in the form that `lahf` and `seto` give.
 const HOST_FLAGS: u64 = 1 << 15 | 1 << 14 | 1 << 8 | 1;
 
@@ -38,12 +72,17 @@ const EMPTY: u32 = 1 << 17;
 #[derive(Clone, Copy)]
 pub struct Runtime {
     pub options: Options,
+    /// The start of the code memory. The rest of these lie there.
+    pub head: u64,
     /// Leaves translated code with the reason in EAX.
     pub leave: u64,
-    /// `extern "C" fn(*mut Cpu, *const Inst) -> u32`: runs one instruction. Not zero when it did not work.
+    /// Loads the registers with a fixed place, and goes to the address in RAX.
+    pub enter: u64,
+    /// The address of `extern "C" fn(*mut Cpu, *const Inst) -> u32`, which runs one instruction. Not zero when it did not work.
     pub helper: u64,
-    /// The same with an operation of a front end.
+    /// The same with an operation of a front end, and with a function of the C library.
     pub rare: u64,
+    pub function: u64,
     /// The processor has no AVX and nothing else from the years after it, and maybe no AES.
     pub is_old: bool,
     pub has_aes: bool,
@@ -83,8 +122,9 @@ pub enum Upper {
 
 /// What a function of the host gets beside the state.
 enum With {
-    /// The address of a rare operation.
+    /// The address of a rare operation, or of a function of the C library.
     Rare(u64),
+    Function(u64),
     /// The number of an instruction in the region.
     Inst(usize),
 }
@@ -114,6 +154,9 @@ pub struct Emit<'a> {
     vector: [Option<u8>; 32],
     /// The registers of the guest that have one of the host.
     held: Set,
+    /// Those of them that are at the place that they have in all regions, and the pairs of registers that lost it here.
+    settled: u32,
+    evicted: Vec<(u8, u8)>,
     flow: Flow,
     /// What must be stored on a way out from here.
     written: Set,
@@ -157,17 +200,27 @@ macro_rules! field {
     };
 }
 
-/// Translates a region to the address `base`.
-pub fn translate(region: &Region, base: u64, runtime: Runtime, consts: &Consts) -> Translation {
+mod exit;
+
+/// Translates a region to the address `base`. `library` has the address of its library, and where the code finds that.
+pub fn translate(
+    region: &Region,
+    base: u64,
+    runtime: Runtime,
+    consts: &Consts,
+    library: Option<(u64, u64)>,
+) -> Translation {
     let (general_weights, vector_weights) = region.weights();
     let mut e = Emit {
-        a: Asm::new(base, runtime.is_old),
+        a: Asm::new(base, runtime.head, runtime.is_old),
         region,
         consts,
         runtime,
         general: [None; 32],
         vector: [None; 32],
         held: Set::default(),
+        settled: 0,
+        evicted: vec![],
         flow: region.flow(),
         written: Set::default(),
         host_flags: None,
@@ -186,10 +239,9 @@ pub fn translate(region: &Region, base: u64, runtime: Runtime, consts: &Consts) 
         places: vec![],
         links: vec![],
     };
+    e.a.library = library;
     let count = |most: usize| if runtime.options.no_registers { 0 } else { most };
-    for (g, h) in best(&general_weights, count(GENERAL.len())).iter().zip(GENERAL) {
-        e.general[*g as usize] = Some(h);
-    }
+    e.place_general(&general_weights, best(&general_weights, count(GENERAL.len())));
     // The last one is for longer forms on older processors.
     let vectors = VECTOR.len() - runtime.is_old as usize;
     for (g, h) in best(&vector_weights, count(vectors)).iter().zip(VECTOR) {
@@ -204,9 +256,12 @@ pub fn translate(region: &Region, base: u64, runtime: Runtime, consts: &Consts) 
     for ((at, _), i) in e.helped.iter().zip(&helped) {
         e.a.code[*at..at + 8].copy_from_slice(&(&raw const *i as u64).to_le_bytes());
     }
+    let mut places = std::mem::take(&mut e.a.places);
+    places.helped = e.helped.iter().map(|(at, index)| (*at as u32, region.raw[*index])).collect();
     e.places.shrink_to_fit();
     Translation {
         code: e.a.code,
+        places,
         links: e.links,
         entries: vec![(region.entry, 0)],
         recovery: Recovery {
@@ -214,6 +269,7 @@ pub fn translate(region: &Region, base: u64, runtime: Runtime, consts: &Consts) 
             general: e.general,
             vector: e.vector,
             held: e.held,
+            settled: e.settled,
             _helped: helped,
         },
     }
@@ -225,7 +281,10 @@ impl Emit<'_> {
         self.blocks = region.blocks.iter().map(|_| self.a.label()).collect();
         // The entry: a look at the flag for attention, and all registers.
         self.check_attention(region.entry, false);
-        let load = self.flow.load & !region.temporary;
+        for (g, h) in self.evicted.clone() {
+            self.a.store(3, home(g), h);
+        }
+        let load = self.flow.load & !region.temporary & !Set(self.settled, 0);
         self.load_all(load.0, load.1);
         let entry = region.block_at(region.entry).unwrap_or(0);
         if entry != 0 {
@@ -365,6 +424,8 @@ impl Emit<'_> {
             Inst::MoveWide { op, .. } => op != MoveWide::Movk,
             Inst::AddImm { flags: false, .. } | Inst::Adr { .. } | Inst::Nop => true,
             Inst::AddReg { flags: false, sub: false, shift: Shift::Lsl, amount: 0..=3, .. } => true,
+            Inst::AddExt { flags: false, sub: false, amount: 0..=3, .. } => true,
+            Inst::Data2 { op: Data2::Lslv | Data2::Lsrv | Data2::Asrv, .. } => !self.a.old,
             Inst::LogicReg { op: Logic::Orr, invert: false, rn: 31, amount: 0, .. } => true,
             Inst::LoadImm { .. } | Inst::LoadLit { .. } | Inst::Pair { .. } => true,
             Inst::LoadReg { ext: Extend::Uxtx | Extend::Sxtx | Extend::Uxtw | Extend::Sxtw, .. } => true,
@@ -394,12 +455,37 @@ impl Emit<'_> {
 
     // Registers.
 
+    /// Gives registers of the host to the `best` ones of the guest.
+    fn place_general(&mut self, weights: &[u32; 32], best: Vec<u8>) {
+        let homes = fixed(self.runtime.options);
+        let (at_home, others): (Vec<u8>, Vec<u8>) =
+            best.into_iter().partition(|g| homes.iter().any(|h| h.0 == *g));
+        let mut free = GENERAL.into_iter().filter(|h| homes.iter().all(|x| x.1 != *h));
+        // Homes whose owner is not among the best, the least used one first.
+        let mut lost: Vec<(u8, u8)> = homes.iter().copied().filter(|h| !at_home.contains(&h.0)).collect();
+        lost.sort_by_key(|h| std::cmp::Reverse(weights[h.0 as usize]));
+        for g in others {
+            let place = free.next().or_else(|| {
+                // To leave and to come back takes two accesses to memory.
+                let f = lost.pop_if(|f| weights[g as usize] > weights[f.0 as usize].saturating_add(3))?;
+                self.evicted.push(f);
+                Some(f.1)
+            });
+            self.general[g as usize] = place;
+        }
+        for (g, h) in homes {
+            if !self.evicted.contains(&(*g, *h)) {
+                self.general[*g as usize] = Some(*h);
+                self.settled |= 1 << g;
+            }
+        }
+    }
+
     /// Where a guest register is: 31 is the stack pointer.
     pub(super) fn place(&self, r: u8) -> Rm {
         match self.general[r as usize] {
             Some(h) => Rm::Reg(h),
-            None if r == 31 => field!(sp),
-            None => Rm::Mem(RBP, None, 8 * r as i32 - BIAS),
+            None => home(r),
         }
     }
 
@@ -469,6 +555,14 @@ impl Emit<'_> {
         }
     }
 
+    /// Copies a vector register of the guest to one of the host.
+    pub(super) fn vcopy(&mut self, r: u8, to: u8) {
+        match self.vplace(r) {
+            Rm::Reg(h) => self.a.vmov(to, h),
+            m => self.a.vload(4, to, m),
+        }
+    }
+
     pub(super) fn vtarget(&self, r: u8, free: u8) -> u8 {
         self.vector[r as usize].unwrap_or(free)
     }
@@ -485,8 +579,7 @@ impl Emit<'_> {
             if set >> r & 1 != 0
                 && let Some(h) = self.general[r as usize]
             {
-                let from = if r == 31 { field!(sp) } else { Rm::Mem(RBP, None, 8 * r as i32 - BIAS) };
-                self.a.mov(true, h, from);
+                self.a.mov(true, h, home(r));
             }
             if set_v >> r & 1 != 0
                 && let Some(h) = self.vector[r as usize]
@@ -501,8 +594,7 @@ impl Emit<'_> {
             if set >> r & 1 != 0
                 && let Some(h) = self.general[r as usize]
             {
-                let to = if r == 31 { field!(sp) } else { Rm::Mem(RBP, None, 8 * r as i32 - BIAS) };
-                self.a.store(3, to, h);
+                self.a.store(3, home(r), h);
             }
             if set_v >> r & 1 != 0
                 && let Some(h) = self.vector[r as usize]
@@ -512,15 +604,23 @@ impl Emit<'_> {
         }
     }
 
-    /// Stores what the region has changed and what matters behind it.
-    fn store_lasting(&mut self) {
+    /// Brings all registers to the places where other regions expect them.
+    fn hand_over(&mut self) {
         let set = self.lasting();
         self.store_all(set.0, set.1);
+        self.settle_all();
+    }
+
+    /// The registers that lost their place in this region get it back.
+    fn settle_all(&mut self) {
+        for (g, h) in self.evicted.clone() {
+            self.a.mov(true, h, home(g));
+        }
     }
 
     /// Registers that must be stored on a way out from here.
     fn lasting(&self) -> Set {
-        self.written & self.held & !self.region.temporary
+        self.written & self.held & !self.region.temporary & !Set(self.settled, 0)
     }
 
     // Flags.
@@ -710,301 +810,6 @@ impl Emit<'_> {
         }
     }
 
-    // Ways out.
-
-    /// Where the jump at the end of this block goes.
-    pub(super) fn goal(&mut self) -> Label {
-        // A jump without a target does not exist. The interpreter would find out what is wrong.
-        match self.region.blocks[self.block].jump {
-            Some(to) => self.target(to),
-            None => self.exit(self.pc, reason::INTERPRET),
-        }
-    }
-
-    /// The label of the block at `pc`, or of a way out to it.
-    pub(super) fn target(&mut self, pc: u64) -> Label {
-        match self.region.block_at(pc) {
-            Some(k) => self.blocks[k],
-            None => self.exit(pc, LINK),
-        }
-    }
-
-    fn exit(&mut self, pc: u64, what: u32) -> Label {
-        let stores = self.lasting();
-        if let Some(e) = self.exits.iter().find(|e| (e.pc, e.what, e.stores) == (pc, what, stores)) {
-            return e.label;
-        }
-        let label = self.a.label();
-        self.exits.push(Exit { label, pc, what, stores });
-        label
-    }
-
-    /// Ends the region here: the interpreter runs this instruction.
-    pub(super) fn leave_to_interpreter(&mut self) {
-        let l = self.exit_at(self.index);
-        self.a.jmp(l);
-    }
-
-    /// Leaves when another thread wants it. `loaded` tells whether the registers are in the host already.
-    fn check_attention(&mut self, pc: u64, loaded: bool) {
-        self.a.alu_imm(false, Alu::Cmp, field!(attention), 0);
-        let l = self.exit(pc, if loaded { reason::ATTENTION } else { reason::ATTENTION | EMPTY });
-        self.a.jcc(Cc::Ne, l);
-    }
-
-    /// The guest address behind the call at the end of this block, when that is a call.
-    pub(super) fn back(&self) -> Option<u64> {
-        self.region.blocks[self.block].back
-    }
-
-    /// Goes to the guest address in RAX.
-    pub(super) fn jump_rax(&mut self) {
-        self.store_lasting();
-        self.look_up(|e| e.a.jmp_rm(Rm::Mem(RCX, None, 8)));
-    }
-
-    /// Finds the translation for the guest address in RAX, and goes there with `go` when it is known.
-    fn look_up(&mut self, go: impl FnOnce(&mut Self)) {
-        // Instructions have 4 bytes and entries 16.
-        self.a.mov(false, RCX, Rm::Reg(RAX));
-        self.a.shift_imm(false, Sh::Shl, Rm::Reg(RCX), 2);
-        self.a.alu_imm(false, Alu::And, Rm::Reg(RCX), ((TARGETS - 1) << 4) as i32);
-        self.a.alu(true, Alu::Add, RCX, field!(targets));
-        self.a.alu(true, Alu::Cmp, RAX, Rm::Mem(RCX, None, 0));
-        let miss = self.a.label();
-        self.a.jcc(Cc::Ne, miss);
-        go(self);
-        self.a.bind(miss);
-        self.a.store(3, field!(pc), RAX);
-        self.a.mov_imm(RAX, reason::LOOKUP as u64);
-        self.a.jmp_to(self.runtime.leave);
-    }
-
-    // Calls. A call of the guest is one of the host too, so that the processor can tell where the return goes. The stack of
-    // the host has the guest address behind the call, and the place in the code. When a return finds another address there,
-    // everything on the stack is worthless.
-
-    /// Makes room for a call when the guest has gone very deep.
-    fn make_room(&mut self) {
-        let enough = self.a.label();
-        self.a.alu(true, Alu::Cmp, RSP, stack(1));
-        self.a.jcc(Cc::A, enough);
-        self.a.mov(true, RSP, stack(0));
-        self.a.bind(enough);
-    }
-
-    /// Calls the code at a label. The guest goes on at `back`.
-    pub(super) fn call(&mut self, to: Label, back: u64) {
-        self.make_room();
-        self.a.mov_imm(RCX, back);
-        self.a.push(RCX);
-        self.a.call(to);
-        self.come_back(back);
-    }
-
-    /// Calls the guest address in RAX.
-    pub(super) fn call_rax(&mut self, back: u64) {
-        self.store_lasting();
-        self.make_room();
-        self.look_up(|e| {
-            e.a.mov_imm(RDX, back);
-            e.a.push(RDX);
-            e.a.call_rm(Rm::Mem(RCX, None, 8));
-            e.come_back(back);
-        });
-    }
-
-    /// Behind a call: nothing of the guest is in registers of the host.
-    fn come_back(&mut self, back: u64) {
-        self.a.lea(true, RSP, Rm::Mem(RSP, None, 8));
-        self.link(back);
-    }
-
-    /// Returns to the guest address in RAX.
-    pub(super) fn return_to_rax(&mut self) {
-        self.store_lasting();
-        let other = self.a.label();
-        self.a.alu(true, Alu::Cmp, RAX, Rm::Mem(RSP, None, 8));
-        self.a.jcc(Cc::Ne, other);
-        self.a.ret();
-        self.a.bind(other);
-        self.a.mov(true, RSP, stack(0));
-        self.look_up(|e| e.a.jmp_rm(Rm::Mem(RCX, None, 8)));
-    }
-
-    /// A jump to another region.
-    fn link(&mut self, pc: u64) {
-        let after = self.a.here();
-        // At first the jump goes to the code behind it, which asks for the connection.
-        let site = self.a.jmp_patchable(after);
-        let next = self.a.here();
-        let at = (site - self.a.base) as usize;
-        self.a.code[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
-        debug_assert_eq!(next, site + 4);
-        self.links.push((site, pc));
-        self.a.mov_imm(RAX, pc);
-        self.a.store(3, field!(pc), RAX);
-        self.a.mov_imm(RAX, reason::LOOKUP as u64);
-        self.a.jmp_to(self.runtime.leave);
-    }
-
-    /// Runs an operation that has no instructions here.
-    fn rare(&mut self, number: usize) {
-        if !self.memory_flags {
-            self.save_flags();
-        }
-        self.store_lasting();
-        // It can fault in the memory of the guest.
-        self.a.mov_imm(RAX, self.pc);
-        self.a.store(3, field!(pc), RAX);
-        self.call_host(self.runtime.rare, With::Rare(&raw const self.region.rare[number] as u64));
-        self.load_all(!self.region.temporary.0, !self.region.temporary.1);
-        // Loads do not change the flags of the test.
-        let failed = self.exit_at(self.index);
-        self.a.jcc(Cc::Ne, failed);
-        (self.host_flags, self.memory_flags) = (None, true);
-        self.upper = [Upper::Unknown; 32];
-    }
-
-    /// True when the instruction adds two registers for the accesses behind it and nothing else, so that they can do it.
-    fn is_only_address(&mut self, i: &Inst) -> bool {
-        let region = self.region;
-        let Inst::AddReg { sf: true, sub: false, flags: false, rd, rn, rm, shift: Shift::Lsl, amount: 0 } =
-            *i
-        else {
-            return false;
-        };
-        if self.sum.is_some_and(|s| s.0 == rd) {
-            self.sum = None;
-        }
-        if region.temporary.0 >> rd & 1 == 0 || [rn, rm].iter().any(|r| *r == 31 || *r == rd) {
-            return false;
-        }
-        let block = &region.blocks[self.block];
-        // One of both has another value from here on.
-        let mut changed = false;
-        for k in self.index + 1..block.first + block.len {
-            let u = &region.uses[k];
-            if u.reads >> rd & 1 != 0 {
-                let fits = match region.code[k] {
-                    Inst::LoadImm { op, rt, rn: base, index: Index::Offset, .. } => {
-                        base == rd && (op != Access::Store || rt != rd)
-                    }
-                    // The first load of the two must not change the address of the second.
-                    Inst::Pair { load: true, rt, rn: base, index: Index::Offset, .. } => {
-                        base == rd && ![rd, rn, rm].contains(&rt)
-                    }
-                    Inst::Pair { load: false, rt, rt2, rn: base, index: Index::Offset, .. } => {
-                        base == rd && ![rt, rt2].contains(&rd)
-                    }
-                    Inst::FLoadImm { rn: base, index: Index::Offset, .. }
-                    | Inst::FPair { rn: base, index: Index::Offset, .. } => base == rd,
-                    _ => false,
-                };
-                if !fits || changed {
-                    return false;
-                }
-            }
-            changed |= u.writes & (1 << rn | 1 << rm) != 0;
-            if u.writes >> rd & 1 != 0 {
-                break;
-            }
-        }
-        self.sum = Some((rd, rn, rm));
-        true
-    }
-
-    /// Lets the interpreter run instruction `index`. Everything it may need goes to memory.
-    fn call_helper(&mut self, index: usize) {
-        let i = &self.region.code[index];
-        let u = self.region.uses[index];
-        let faults = super::super::uses::touches_memory(i);
-        let kept: u32 = (0..32)
-            .filter(|r| self.general[*r].is_some_and(|h| GENERAL[..KEPT].contains(&h)))
-            .fold(0, |m, r| m | 1 << r);
-        let needed = if faults { u32::MAX } else { u.reads | !kept };
-        let written = self.flow.written[index];
-        self.store_all(written.0 & needed, written.1);
-        if faults || matches!(i, Inst::Mrs { .. }) {
-            let pc = self.region.pcs[index];
-            self.a.mov_imm(RAX, pc);
-            self.a.store(3, field!(pc), RAX);
-        }
-        self.call_host(self.runtime.helper, With::Inst(index));
-        self.load_all(!kept | u.writes, u32::MAX);
-        // Loads do not change the flags of the test.
-        let failed = self.exit_at(index);
-        self.a.jcc(Cc::Ne, failed);
-    }
-
-    /// Calls a function of the host with the state and one more address. The host flags tell whether the result is zero.
-    fn call_host(&mut self, function: u64, with: With) {
-        self.a.mxcsr(true, control(0));
-        self.a.mxcsr(false, control(1));
-        let (first, second) = if cfg!(windows) { (RCX, RDX) } else { (RDI, RSI) };
-        self.a.lea(true, first, Rm::Mem(RBP, None, -BIAS));
-        match with {
-            With::Rare(at) => self.a.mov_imm(second, at),
-            // Its place is known when all of them are.
-            With::Inst(index) => {
-                let at = self.a.mov_whole(second);
-                self.helped.push((at, index));
-            }
-        }
-        self.a.mov_imm(RAX, function);
-        // Functions on Windows may write to 32 bytes above the address for their return.
-        let room = if cfg!(windows) { 32 } else { 0 };
-        if room != 0 {
-            self.a.lea(true, RSP, Rm::Mem(RSP, None, -room));
-        }
-        self.a.call_rm(Rm::Reg(RAX));
-        if room != 0 {
-            self.a.lea(true, RSP, Rm::Mem(RSP, None, room));
-        }
-        self.a.mxcsr(false, control(0));
-        self.a.test(false, Rm::Reg(RAX), RAX);
-    }
-
-    fn exit_at(&mut self, index: usize) -> Label {
-        let pc = self.region.pcs[index];
-        let now = std::mem::replace(&mut self.written, self.flow.written[index]);
-        let label = self.exit(pc, reason::INTERPRET);
-        self.written = now;
-        label
-    }
-
-    /// A label for the case that the fast code of this instruction is not good enough. The interpreter runs it then, and the
-    /// code goes on at `back`.
-    pub(super) fn slow(&mut self, back: Label) -> Label {
-        let label = self.a.label();
-        self.cold.push(Cold { label, back, index: self.index });
-        label
-    }
-
-    fn finish_cold(&mut self) {
-        for c in std::mem::take(&mut self.cold) {
-            self.a.bind(c.label);
-            self.places.push(Place { at: self.a.code.len() as u32, index: c.index as u32, flags: None });
-            self.call_helper(c.index);
-            self.a.jmp(c.back);
-        }
-        while let Some(x) = self.exits.pop() {
-            self.a.bind(x.label);
-            if x.what & EMPTY == 0 {
-                self.store_all(x.stores.0, x.stores.1);
-            }
-            let what = x.what & !EMPTY;
-            if what == LINK {
-                self.link(x.pc);
-                continue;
-            }
-            self.a.mov_imm(RAX, x.pc);
-            self.a.store(3, field!(pc), RAX);
-            self.a.mov_imm(RAX, what as u64);
-            self.a.jmp_to(self.runtime.leave);
-        }
-    }
-
     /// Follows which vector registers have zeros above their scalar.
     fn track_upper(&mut self, i: &Inst, done: bool) {
         let u = self.region.uses[self.index];
@@ -1047,9 +852,14 @@ impl Emit<'_> {
     }
 }
 
-/// The stack of the host at the start, and its end for calls of the guest.
-fn stack(which: i32) -> Rm {
-    Rm::Mem(RBP, None, offset_of!(Cpu, stack) as i32 + 8 * which - BIAS)
+/// Where the state in memory has a general register. 31 is the stack pointer.
+pub fn home(r: u8) -> Rm {
+    if r == 31 { field!(sp) } else { Rm::Mem(RBP, None, 8 * r as i32 - BIAS) }
+}
+
+/// The stack of the host at the start.
+fn stack() -> Rm {
+    Rm::Mem(RBP, None, offset_of!(Cpu, stack) as i32 - BIAS)
 }
 
 /// Instructions whose translation needs a processor with AVX2 and what came with it: products with one rounding, numbers of
