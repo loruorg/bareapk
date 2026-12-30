@@ -159,7 +159,7 @@ impl Host {
         *self.service_load.lock() = load;
     }
 
-    pub(crate) fn proxy(&self) -> Option<proxy::Proxy> {
+    fn proxy(&self) -> Option<proxy::Proxy> {
         self.options.lock().proxy.as_deref().map(proxy::Proxy::read)
     }
 

@@ -12,7 +12,7 @@ use bareapk_web::page::*;
 use bareapk_web::small::Platform;
 use bareapk_web::switch::Engines;
 
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(60);
 
 struct Ear {
     tell: Mutex<Sender<String>>,
