@@ -7,7 +7,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use bareapk_os::abi::{O_CLOEXEC, O_RDONLY};
+use bareapk_os::SockAddr;
+use bareapk_os::abi::{AF_UNIX, O_CLOEXEC, O_RDONLY, SOCK_CLOEXEC, SOCK_STREAM};
 use parking_lot::RwLock;
 
 use crate::elf::exports::{self, Exports};
@@ -123,6 +124,29 @@ impl Process {
             self.add_library(&name, BTreeMap::new(), Exports { functions: wanted, ..Exports::default() })?;
         }
         Ok(())
+    }
+
+    /// The library through which the C library finds the service for name lookups. Without it, `getaddrinfo` would send its own
+    /// questions to a name server.
+    pub(crate) fn add_name_service(&self) -> Result<(), NativeError> {
+        let open = self.add_function(Box::new(|t| {
+            let os = t.os().clone();
+            let opened = os.socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0).and_then(|fd| {
+                let to = SockAddr::unix_path("/dev/socket/dnsproxyd");
+                os.connect(fd, &to).map(|()| fd).inspect_err(|_| {
+                    let _ = os.close(fd);
+                })
+            });
+            t.give(opened.unwrap_or(-1) as i64 as u64);
+            Ok(())
+        }))?;
+        let start: HostFunction = Box::new(move |t| {
+            // The argument is the place for the address of the function.
+            let _ = crate::user::write(t.argument(0), open);
+            Ok(())
+        });
+        let functions = BTreeMap::from([("netdClientInitDnsOpenProxy".to_owned(), start)]);
+        self.add_library("libnetd_client.so", functions, Exports::default())
     }
 
     /// The names of a library in the image.

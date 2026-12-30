@@ -217,6 +217,7 @@ impl Process {
             process.write_stub(n)?;
         }
         process.describe_processor()?;
+        process.add_name_service()?;
         process.os.add_file("/linkerconfig/ld.config.txt", LINKER_CONFIG.into(), 0o644)?;
         Ok(process)
     }

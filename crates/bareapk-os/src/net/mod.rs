@@ -8,6 +8,7 @@ mod interfaces;
 mod local;
 mod options;
 mod policy;
+mod system;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,6 +24,7 @@ use crate::file::{FileObject, OpenFile, next_inode};
 pub use address::{SockAddr, UnixAddr};
 pub use interfaces::Interface;
 pub use policy::{Lookup, NetworkPolicy, Proxy, ProxyKind};
+pub use system::{LogLine, LogSink};
 
 pub(crate) use local::LocalNames;
 use local::{Endpoint, Flavor, UnixSocket};
@@ -55,6 +57,7 @@ pub(crate) struct Net {
     pub policy: policy::PolicyState,
     pub reactor: Mutex<std::sync::Weak<host::Reactor>>,
     pub known: interfaces::Known,
+    pub system: system::Sockets,
 }
 
 /// One message on its way through a socket.
