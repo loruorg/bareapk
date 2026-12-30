@@ -5,7 +5,10 @@
 #[allow(dead_code)]
 mod support;
 
+use std::sync::Arc;
+
 use bareapk_dex::Dex;
+use bareapk_vm::compiled::CodeMemory;
 use support::{Aligned, Class, Handler, Method, write};
 
 use crate::Refused;
@@ -160,7 +163,7 @@ extern "C" fn mix(
 
 #[test]
 fn arguments_reach_machine_code_from_memory() {
-    let shared = Shared::new(0, 0).unwrap();
+    let shared = Shared::new(Arc::new(CodeMemory::alone().unwrap()), 0, 0).unwrap();
     let words = |values: &[u64], letters: &[u8]| {
         let mut out = Vec::new();
         for (v, l) in values.iter().zip(letters) {
@@ -195,7 +198,7 @@ fn arguments_reach_machine_code_from_memory() {
         -19i32 as u32 as u64,
     ];
     let shape = Shape::new(letters.iter().copied(), b'D');
-    let enter = shared.stubs(&shape).unwrap().enter;
+    let enter = shared.memory.address(shared.stubs(&shape).unwrap().enter);
     let data = words(&values, letters);
     // SAFETY: the stub has this signature, and calls a function of the shape that it was made for.
     let raw = unsafe {
@@ -205,15 +208,16 @@ fn arguments_reach_machine_code_from_memory() {
     };
     assert_eq!(f64::from_bits(raw), -0.125);
     // The same shape has the same stub, and another one its own.
+    let enter = shared.stubs(&shape).unwrap().enter;
     assert_eq!(shared.stubs(&shape).unwrap().enter, enter);
     assert_ne!(shared.stubs(&Shape::new(b"I".iter().copied(), b'V')).unwrap().enter, enter);
 }
 
 #[test]
 fn code_runs_while_more_is_added() {
-    let shared = Shared::new(0, 0).unwrap();
+    let shared = Shared::new(Arc::new(CodeMemory::alone().unwrap()), 0, 0).unwrap();
     let shape = Shape::new(b"I".iter().copied(), b'I');
-    let enter = shared.stubs(&shape).unwrap().enter;
+    let enter = shared.memory.address(shared.stubs(&shape).unwrap().enter);
     extern "C" fn twice(_: usize, _: usize, v: i32) -> i32 {
         v * 2
     }

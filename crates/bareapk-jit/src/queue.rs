@@ -14,7 +14,7 @@ use crate::{Options, Refused, Report};
 const STACK: usize = 16 << 20;
 
 pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
-    let shared = Arc::new(Shared::new(vm.object_class(), vm.starts())?);
+    let shared = Arc::new(Shared::new(vm.code_memory().clone(), vm.object_class(), vm.starts())?);
     let jit = Jit { shared, queue: Arc::default(), threads: Mutex::default(), options };
     if vm.set_compiler(jit) { Ok(()) } else { Err(Refused::Failed("the runtime has a compiler already".into())) }
 }

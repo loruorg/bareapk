@@ -15,6 +15,7 @@ authors = ["The BareAPK authors"]
 bareapk-control = { path = "crates/bareapk-control", version = "0.1.0" }
 bareapk-dex = { path = "crates/bareapk-dex", version = "0.1.0" }
 bareapk-apk = { path = "crates/bareapk-apk", version = "0.1.0" }
+bareapk-mem = { path = "crates/bareapk-mem", version = "0.1.0" }
 bareapk-image = { path = "crates/bareapk-image", version = "0.1.0" }
 bareapk-gfx = { path = "crates/bareapk-gfx", version = "0.1.0" }
 bareapk-pdf = { path = "crates/bareapk-pdf", version = "0.1.0" }

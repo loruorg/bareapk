@@ -203,11 +203,11 @@ impl Env {
         std::iter::from_fn(move || {
             // SAFETY: the frames of this thread are valid until their methods return.
             let f: &Frame = unsafe { frame.as_ref()? };
-            let Some((code, site)) = f.compiled() else {
+            let Some((unit, site)) = f.compiled(self.base) else {
                 frame = f.prev;
-                return Some(f.place());
+                return Some(f.place(self.base));
             };
-            let (place, caller) = code.place(inlined.unwrap_or(site));
+            let (place, caller) = unit.place(self.base, inlined.unwrap_or(site));
             inlined = caller;
             if caller.is_none() {
                 frame = f.prev;

@@ -232,7 +232,7 @@ impl Translator<'_> {
         all.extend(args);
         // Other threads give methods their code at any time.
         let flags = MemFlagsData::trusted().with_volatile(true);
-        let entry = self.b.ins().load(I64, flags, callee, layout::METHOD_ENTRY);
+        let entry = self.b.ins().load(I32, flags, callee, layout::METHOD_ENTRY);
         let (fast, slow, next) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
         self.b.set_cold_block(slow);
         let result = (shape.result != b'V').then(|| self.b.append_block_param(next, type_of(shape.result)));
@@ -240,7 +240,8 @@ impl Translator<'_> {
         for block in [fast, slow] {
             self.b.switch_to_block(block);
             self.b.seal_block(block);
-            let to = if block == fast { entry } else { self.constant(stub as i64) };
+            let to = if block == fast { entry } else { self.int(stub) };
+            let to = self.heap(to);
             let call = self.b.ins().call_indirect(signature, to, &all);
             let made = self.b.inst_results(call).first().map(|v| (*v).into());
             self.b.ins().jump(next, made.as_slice());
