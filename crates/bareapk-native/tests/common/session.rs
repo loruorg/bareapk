@@ -32,13 +32,9 @@ pub fn image() -> Option<PathBuf> {
     image
 }
 
-/// The same when it has the libraries for a processor type that this host can run.
+/// The same when it has the libraries for a processor type.
 pub fn image_for(abi: Abi) -> Option<PathBuf> {
     let image = image()?;
-    if !bareapk_native::engine::runs(abi) {
-        eprintln!("SKIPPED: this computer cannot run {}", abi.name());
-        return None;
-    }
     if !image.join("lib").join(abi.name()).is_dir() {
         eprintln!("SKIPPED: the platform folder has no libraries for {}", abi.name());
         return None;
