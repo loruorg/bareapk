@@ -334,6 +334,41 @@ fn key(_: &(), env: &Env, _package: Ref, _as_system: bool, event: Ref) -> Result
     env.call::<bool>(target.get(env), "sendMediaButton", types, (package, event)).map(|_| ())
 }
 
+/// Changes the volume of a stream, or that of the sound that plays now when no stream is named.
+fn adjust(env: &Env, stream: i32, how: i32) -> Result<(), Thrown> {
+    /// `AudioManager.STREAM_MUSIC`. Negative numbers name no stream.
+    const MUSIC: i32 = 3;
+    let stream = if stream < 0 { MUSIC } else { stream };
+    let audio = super::find(env, "audio")?;
+    env.call(
+        audio,
+        "adjustStreamVolume",
+        "(IIILjava/lang/String;)V",
+        (stream, how, 0, env.new_string("android")?),
+    )
+}
+
+/// A key for the volume that no view of the app has used.
+fn volume_key(
+    _: &(),
+    env: &Env,
+    _package: Ref,
+    _op_package: Ref,
+    _as_system: bool,
+    event: Ref,
+    stream: i32,
+) -> Result<(), Thrown> {
+    // `KeyEvent.ACTION_DOWN`, `KEYCODE_VOLUME_*` and `AudioManager.ADJUST_*`.
+    let is_down = env.call::<i32>(event, "getAction", "()I", ())? == 0;
+    let how = match env.call::<i32>(event, "getKeyCode", "()I", ())? {
+        24 => 1,
+        25 => -1,
+        164 if env.call::<i32>(event, "getRepeatCount", "()I", ())? == 0 => 101,
+        _ => return Ok(()),
+    };
+    if is_down { adjust(env, stream, how) } else { Ok(()) }
+}
+
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     fn quiet(_: &(), _: &Env) {}
     context
@@ -341,6 +376,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("createSession", create)
         .method("getSessions", active)
         .method("dispatchMediaKeyEvent", key)
+        .method("dispatchVolumeKeyEvent", volume_key)
+        .method("dispatchAdjustVolume", |_: &(), env: &Env, _: Ref, _: Ref, stream: i32, how: i32| {
+            adjust(env, stream, how)
+        })
         .method("isTrusted", |_: &(), _: &Env| true)
         .method("isGlobalPriorityActive", |_: &(), _: &Env| false)
         // No other app has sessions that could start or end.
