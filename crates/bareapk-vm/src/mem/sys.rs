@@ -12,7 +12,17 @@ pub fn reserve(len: usize) -> io::Result<*mut u8> {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
         // SAFETY: a new mapping at an address that the system chooses touches no existing memory.
         let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_NONE, flags, -1, 0) };
-        if p == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(p.cast()) }
+        if p == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        // Tables here are large and have few entries. A huge page would cost 2 MB for the first byte that is written. A
+        // kernel without huge pages answers with an error, and then there is nothing to turn off.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        // SAFETY: the advice is about the mapping that was made above, and changes no contents.
+        unsafe {
+            libc::madvise(p, len, libc::MADV_NOHUGEPAGE);
+        }
+        Ok(p.cast())
     }
     #[cfg(windows)]
     {
