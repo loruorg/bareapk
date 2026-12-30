@@ -78,7 +78,12 @@ pub(super) fn register(reg: &mut Registry) {
         .method("getAvailableCharsetNames", "()[Ljava/lang/String;", |env: &Env| {
             let icu = icu(env)?;
             let usable = icu.aliases.converters().iter().filter(|c| Kind::open(&icu.package, c).is_some());
-            let names: Vec<String> = usable.filter_map(|c| Some(icu.aliases.java_names(c)?.0)).collect();
+            let names = usable.filter_map(|c| Some(icu.aliases.java_names(c)?.0));
+            // A few names in the tables lead to a converter that is not in the package.
+            let opens = |name: &String| {
+                icu.aliases.converter(name).is_some_and(|c| Kind::open(&icu.package, c).is_some())
+            };
+            let names: Vec<String> = names.filter(opens).collect();
             env.new_string_array(&names)
         })
         .method("getAveBytesPerChar", "(J)F", |_: &Env, c: Peer<Converter>| {
