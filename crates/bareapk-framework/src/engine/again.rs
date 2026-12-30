@@ -298,4 +298,13 @@ impl EngineHost for Relay {
             self.host.present(frame);
         }
     }
+
+    fn pass(&self) -> bool {
+        // Nobody looks at a process that is over.
+        self.is_over() || self.host.pass()
+    }
+
+    fn rest(&self) -> bool {
+        self.is_over() || self.host.rest()
+    }
 }
