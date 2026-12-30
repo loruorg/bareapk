@@ -72,7 +72,7 @@ fn play(vm: &Arc<Vm>, steps: &[Step]) -> bool {
             }
             fingers[finger] = Some(point.path).filter(|_| action != PointerAction::Up);
             let (x, y) = (point.x, point.y);
-            let request = Request::Pointer { action, pointer: finger as u32, x, y, pressure: 1.0 };
+            let request = Request::Pointer { action, id: finger as u32, x, y, pressure: 1.0 };
             if engine.handle(request).is_err() {
                 return false;
             }
