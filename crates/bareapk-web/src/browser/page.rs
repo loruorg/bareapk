@@ -218,7 +218,10 @@ impl Core {
             return Ok(place.clone());
         }
         let link = host.start()?;
+        // The browser never draws a tiny window, and a view can load a page before it has a size. The page gets the right one.
+        const LEAST: (u32, u32) = (400, 600);
         let (width, height) = css_size(self.state.lock().size);
+        let (width, height) = (width.max(LEAST.0), height.max(LEAST.1));
         // Each page has a window of its own. Pages behind others in one window would be hidden and slow.
         let made = link.connection.call(
             None,
