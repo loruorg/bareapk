@@ -4,6 +4,7 @@ pub mod aac;
 mod amr;
 mod ebml;
 mod flac;
+mod hls;
 mod id3;
 mod midi;
 mod mkv;
@@ -11,6 +12,7 @@ mod mp3;
 mod mp4;
 pub(crate) mod ogg;
 mod reader;
+mod ts;
 mod wav;
 pub mod write;
 
@@ -114,8 +116,11 @@ pub trait Container: Send {
 
 /// Opens a file of any kind. An error means that the kind is not known, or that the file is damaged.
 pub fn open(source: Arc<dyn Source>) -> Result<Box<dyn Container>> {
-    let mut r = Reader::new(source);
+    let mut r = Reader::new(source.clone());
     let mut head = r.up_to(0, 4096)?;
+    if hls::is_here(&head) {
+        return Ok(Box::new(hls::Film::open(source)?));
+    }
     // Text and pictures can come before the sound.
     let start = id3::length(&head);
     if start > 0 {
@@ -141,6 +146,9 @@ pub fn open(source: Arc<dyn Source>) -> Result<Box<dyn Container>> {
     }
     if head.starts_with(b"#!AMR") {
         return Ok(Box::new(amr::File::open(r)?));
+    }
+    if ts::is_here(&head) {
+        return Ok(Box::new(ts::File::open(r)?));
     }
     if midi::is_here(&head) {
         return Ok(Box::new(midi::File::open(r)?));

@@ -391,6 +391,10 @@ impl Source for Later {
     fn size(&self) -> Option<u64> {
         self.get().ok()?.size()
     }
+
+    fn other(&self, address: &str) -> io::Result<Arc<dyn Source>> {
+        self.get()?.other(address)
+    }
 }
 
 fn set_address(

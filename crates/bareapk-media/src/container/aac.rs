@@ -6,7 +6,7 @@ use crate::codec::Codec;
 
 pub const RATES: [u32; 13] =
     [96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8000, 7350];
-const HEAD: usize = 7;
+pub const HEAD: usize = 7;
 
 /// Kind, rate and channels, as the first two bytes of the header for a decoder.
 fn config(h: &[u8]) -> Option<([u8; 2], u32, usize)> {
@@ -23,6 +23,22 @@ fn frame(h: &[u8]) -> Option<usize> {
     }
     let size = usize::from(h[3] & 3) << 11 | usize::from(h[4]) << 3 | usize::from(h[5]) >> 5;
     (size > HEAD).then_some(size)
+}
+
+fn head(h: &[u8]) -> usize {
+    if h[1] & 1 == 0 { HEAD + 2 } else { HEAD }
+}
+
+/// A frame at the start of some bytes: its size, the size of its header, and how long it lasts in microseconds.
+pub fn measure(h: &[u8]) -> Option<(usize, usize, i64)> {
+    let size = frame(h)?;
+    Some((size, head(h), 1_024_000_000 / i64::from(config(h)?.1)))
+}
+
+/// What a decoder must see first, the rate and the channels of such a frame.
+pub fn facts(h: &[u8]) -> Option<(Vec<Vec<u8>>, u32, usize)> {
+    frame(h)?;
+    config(h).map(|(bytes, rate, channels)| (vec![bytes.to_vec()], rate, channels))
 }
 
 /// Several frames follow each other.
@@ -96,8 +112,7 @@ impl Container for File {
         let packet = self.frames.read(&mut self.reader)?;
         // The decoder has the facts of the header already.
         Ok(packet.map(|mut p| {
-            let head = if p.data[1] & 1 == 0 { HEAD + 2 } else { HEAD };
-            p.data.drain(..head.min(p.data.len()));
+            p.data.drain(..head(&p.data).min(p.data.len()));
             p
         }))
     }

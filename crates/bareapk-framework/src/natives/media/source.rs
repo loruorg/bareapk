@@ -131,6 +131,10 @@ pub(super) struct Download {
     vm: Weak<Vm>,
     connection: Global,
     size: Option<u64>,
+    /// What other files of the same film are opened with.
+    service: Global,
+    address: String,
+    headers: String,
     /// Number and content of the pieces that were read last. The content can end before the piece does.
     pieces: Mutex<Vec<(u64, Vec<u8>)>>,
 }
@@ -140,13 +144,16 @@ impl Download {
     pub fn new(env: &Env, service: Ref, address: &str, headers: &str) -> Result<Download, Thrown> {
         let text = "()Landroid/media/IMediaHTTPConnection;";
         let connection = env.call::<Ref>(service, "makeHTTPConnection", text, ())?;
-        let (address, headers) = (env.new_string(address)?, env.new_string(headers)?);
+        let texts = (env.new_string(address)?, env.new_string(headers)?);
         let text = "(Ljava/lang/String;Ljava/lang/String;)Landroid/os/IBinder;";
-        env.call::<Ref>(connection, "connect", text, (address, headers))?;
+        env.call::<Ref>(connection, "connect", text, texts)?;
         Ok(Download {
             vm: Arc::downgrade(env.vm()),
             connection: env.global(connection),
             size: None,
+            service: env.global(service),
+            address: address.to_owned(),
+            headers: headers.to_owned(),
             pieces: Mutex::default(),
         })
     }
@@ -154,9 +161,13 @@ impl Download {
     /// Asks the server for the start and the length.
     pub fn begin(&mut self) -> io::Result<()> {
         self.read_at(0, &mut [0])?;
-        let size =
-            with_java(&self.vm, |env| env.call::<i64>(self.connection.get(env), "getSize", "()J", ()))?;
-        self.size = u64::try_from(size).ok();
+        let (size, address) = with_java(&self.vm, |env| {
+            let connection = self.connection.get(env);
+            let address = env.call::<Ref>(connection, "getUri", "()Ljava/lang/String;", ())?;
+            Ok((env.call::<i64>(connection, "getSize", "()J", ())?, env.string(address)?))
+        })?;
+        // The server may have sent us to another place.
+        (self.size, self.address) = (u64::try_from(size).ok(), address);
         Ok(())
     }
 
@@ -213,6 +224,42 @@ impl Source for Download {
     fn size(&self) -> Option<u64> {
         self.size
     }
+
+    fn other(&self, address: &str) -> io::Result<Arc<dyn Source>> {
+        let address = join(&self.address, address);
+        let mut file =
+            with_java(&self.vm, |env| Download::new(env, self.service.get(env), &address, &self.headers))?;
+        file.begin()?;
+        Ok(Arc::new(file))
+    }
+}
+
+/// The address of a file that another one names. An empty one is the same file.
+fn join(base: &str, address: &str) -> String {
+    let is_whole = address.split(['/', '?']).next().is_some_and(|first| first.ends_with(':'));
+    if is_whole || address.is_empty() {
+        return if is_whole { address } else { base }.to_owned();
+    }
+    let (kind, rest) = base.split_once("://").unwrap_or(("http", base));
+    if address.starts_with("//") {
+        return format!("{kind}:{address}");
+    }
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    let (server, folder) = path.split_once('/').unwrap_or((path, ""));
+    if address.starts_with('/') {
+        return format!("{kind}://{server}{address}");
+    }
+    let mut parts: Vec<&str> = folder.split('/').collect();
+    parts.pop();
+    let (own, question) = address.find('?').map_or((address, ""), |at| address.split_at(at));
+    for part in own.split('/') {
+        match part {
+            "." => (),
+            ".." => _ = parts.pop(),
+            name => parts.push(name),
+        }
+    }
+    format!("{kind}://{server}/{}{question}", parts.join("/"))
 }
 
 impl Drop for Download {
@@ -243,4 +290,26 @@ pub(super) fn register(reg: &mut Registry) {
         ("native_readAt", "(JI)I"),
     ];
     nothing(reg, "android/media/MediaHTTPConnection", &methods);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join;
+
+    #[test]
+    fn addresses_can_be_relative() {
+        let base = "https://a.example:80/x/y/list.m3u8?t=1/2";
+        for (address, whole) in [
+            ("", base),
+            ("one.ts", "https://a.example:80/x/y/one.ts"),
+            ("../z/./one.ts?k=../1", "https://a.example:80/x/z/one.ts?k=../1"),
+            ("/one.ts", "https://a.example:80/one.ts"),
+            ("//b.example/one.ts", "https://b.example/one.ts"),
+            ("http://c.example/a:b", "http://c.example/a:b"),
+            ("../../../one:1.ts", "https://a.example:80/one:1.ts"),
+        ] {
+            assert_eq!(join(base, address), whole);
+        }
+        assert_eq!(join("http://a.example", "one"), "http://a.example/one");
+    }
 }

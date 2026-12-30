@@ -11,6 +11,10 @@ pub trait Source: Send + Sync {
     fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<usize>;
     /// `None` when nobody knows it, as with a live stream.
     fn size(&self) -> Option<u64>;
+    /// Opens another file by its address, which can be relative to this one. An empty address is this file as it is now.
+    fn other(&self, address: &str) -> io::Result<Arc<dyn Source>> {
+        Err(io::Error::other(format!("{address} cannot be opened from here")))
+    }
 }
 
 impl Source for Vec<u8> {

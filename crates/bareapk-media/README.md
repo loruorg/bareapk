@@ -4,7 +4,7 @@ Reads, plays, records and writes media files, in pure Rust. BareAPK uses it for 
 
 | | Reads | Writes |
 |---|---|---|
-| Files | MP4, 3GP, MKV, WebM, Ogg, MP3, AAC, FLAC, WAV, AMR, MIDI | MP4, 3GP, WebM, Ogg |
+| Files | MP4, 3GP, MKV, WebM, MPEG-TS, HLS, Ogg, MP3, AAC, FLAC, WAV, AMR, MIDI | MP4, 3GP, WebM, Ogg |
 | Sound | AAC (LC, HE), MP3, Vorbis, Opus, FLAC, AMR-NB, AMR-WB, PCM | AAC-LC, Opus, AMR-NB |
 | Pictures | H.264, H.265, VP8, VP9, AV1 | H.264 (baseline) |
 

@@ -52,6 +52,16 @@ fn frame(h: &[u8]) -> Option<usize> {
     header(h).map(|h| h.size)
 }
 
+/// A frame at the start of some bytes: its size, and how long it lasts in microseconds. The decoder sees its header.
+pub fn measure(h: &[u8]) -> Option<(usize, usize, i64)> {
+    header(h).map(|h| (h.size, 0, i64::from(h.length) * 1_000_000 / i64::from(h.rate)))
+}
+
+/// What a decoder must see first, the rate and the channels of such a frame.
+pub fn facts(h: &[u8]) -> Option<(Vec<Vec<u8>>, u32, usize)> {
+    header(h).map(|h| (Vec::new(), h.rate, h.channels))
+}
+
 /// The place of the first frame that has others behind it.
 pub fn find(head: &[u8]) -> Option<usize> {
     (0..head.len().saturating_sub(HEAD)).find(|at| {
