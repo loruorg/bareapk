@@ -253,6 +253,17 @@ impl SystemFonts {
         self.typefaces.get(name)
     }
 
+    /// The families of all typefaces, each one once.
+    pub fn families(&self) -> Vec<Arc<FontFamily>> {
+        let mut out: Vec<Arc<FontFamily>> = Vec::new();
+        for family in self.typefaces.values().flat_map(|t| t.fonts.families()) {
+            if !out.iter().any(|own| Arc::ptr_eq(own, family)) {
+                out.push(family.clone());
+            }
+        }
+        out
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.typefaces.keys().map(String::as_str)
     }

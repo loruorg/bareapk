@@ -88,10 +88,13 @@ struct State {
 
 /// The fonts of a file, each one with the characters of its glyphs, so that readers can search and copy text.
 #[derive(Default)]
-struct Fonts(HashMap<u32, Option<(Font, HashMap<u32, char>)>>);
+struct Fonts(HashMap<u32, Option<Embedded>>);
+
+/// A font and the characters of its glyphs.
+type Embedded = (Font, HashMap<u32, char>);
 
 impl Fonts {
-    fn get(&mut self, face: &Face) -> Option<&(Font, HashMap<u32, char>)> {
+    fn get(&mut self, face: &Face) -> Option<&Embedded> {
         self.0
             .entry(face.id())
             .or_insert_with(|| {
@@ -113,11 +116,11 @@ struct Sheet<'a, 's> {
 }
 
 fn normal(v: f32) -> NormalizedF32 {
-    NormalizedF32::new(v.max(0.0).min(1.0)).unwrap_or(NormalizedF32::ONE)
+    NormalizedF32::new(v.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ONE)
 }
 
 fn pdf_color(c: Color) -> rgb::Color {
-    let byte = |v: f32| (v.max(0.0).min(1.0) * 255.0).round() as u8;
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     rgb::Color::new(byte(c.r), byte(c.g), byte(c.b))
 }
 
@@ -268,7 +271,7 @@ fn shape_of(op: &Op) -> Option<(Path, Arc<Paint>)> {
             };
             match mode {
                 PointMode::Points => points.chunks(1).for_each(&mut lines),
-                PointMode::Lines => points.chunks_exact(2).for_each(&mut lines),
+                PointMode::Lines => points.as_chunks::<2>().0.iter().for_each(|pair| lines(pair)),
             }
             let line = Paint { style: Style::Stroke, ..(**p).clone() };
             return Some((path, Arc::new(line)));

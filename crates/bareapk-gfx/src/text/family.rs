@@ -76,6 +76,14 @@ impl FontEntry {
         FontEntry { style, origin: Origin::File { path, index, variations }, face: OnceLock::new() }
     }
 
+    /// The file, the number in it, and the place on the axes. `None` for fonts from memory.
+    pub fn place(&self) -> Option<(&std::path::Path, u32, &[Variation])> {
+        match &self.origin {
+            Origin::Ready => None,
+            Origin::File { path, index, variations } => Some((path, *index, variations)),
+        }
+    }
+
     /// `None` when the file is missing or broken.
     pub fn face(&self) -> Option<&Arc<Face>> {
         self.face
