@@ -192,8 +192,7 @@ impl AssetManager {
             member.fitting.clear();
             for (number, spec) in package_of(&self.apks, member).specs() {
                 member.fitting.resize_with(usize::from(number), Vec::new);
-                let fitting =
-                    spec.variants.iter().enumerate().filter(|(_, v)| v.config.matches(&self.config));
+                let fitting = spec.variants().enumerate().filter(|(_, v)| v.config.matches(&self.config));
                 member.fitting[usize::from(number) - 1] = fitting.map(|(n, _)| n as u16).collect();
             }
         }
@@ -218,15 +217,15 @@ impl AssetManager {
             wanted.density = density;
         }
 
-        let mut best: Option<(usize, &Variant, usize)> = None;
+        let mut best: Option<(usize, Variant<'_>, usize)> = None;
         let mut flags = 0;
         for (n, member) in members.iter().enumerate() {
             let package = package_of(&self.apks, member);
             let Some(spec) = package.spec(type_index) else { continue };
             flags |= spec.flags(entry);
             let mut consider = |variant| {
-                let variant: &Variant = variant;
-                if let Some((_, old, _)) = best {
+                let variant: Variant = variant;
+                if let Some((_, old, _)) = &best {
                     let equal = || package.usage.loader && variant.config == old.config;
                     if any_config || !(variant.config.is_better_than(&old.config, &wanted) || equal()) {
                         return;
@@ -237,11 +236,11 @@ impl AssetManager {
                 }
             };
             if any_config {
-                spec.variants.iter().for_each(&mut consider);
+                spec.variants().for_each(&mut consider);
             } else if other_density {
-                spec.variants.iter().filter(|v| v.config.matches(&wanted)).for_each(&mut consider);
+                spec.variants().filter(|v| v.config.matches(&wanted)).for_each(&mut consider);
             } else if let Some(fitting) = member.fitting.get(usize::from(type_index)) {
-                fitting.iter().filter_map(|v| spec.variants.get(usize::from(*v))).for_each(&mut consider);
+                fitting.iter().filter_map(|v| spec.variant(usize::from(*v))).for_each(&mut consider);
             }
         }
         let (member, variant, at) = best?;
@@ -448,7 +447,7 @@ impl AssetManager {
         for package in self.all_packages(without_system) {
             for (number, config) in package.configs() {
                 if !without_mipmaps || package.type_name(number).as_deref() != Some("mipmap") {
-                    out.insert(*config);
+                    out.insert(config);
                 }
             }
         }

@@ -96,8 +96,7 @@ impl OpenPackage {
         let zip = Archive::open(path)?;
         let prefix = zip
             .entries()
-            .iter()
-            .find_map(|e| zip.name(e).strip_suffix("source.properties").map(str::to_owned))
+            .find_map(|e| zip.name(&e).strip_suffix("source.properties").map(str::to_owned))
             .ok_or_else(|| {
                 Error::unsupported("package", format!("{} has no source.properties", path.display()))
             })?;

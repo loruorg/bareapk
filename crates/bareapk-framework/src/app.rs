@@ -304,7 +304,7 @@ fn unpack(parts: &[Part], abi: &str, all: bool, profile: &Path) -> Result<Option
     let mut sum = crc32_more(0, abi.as_bytes());
     for part in parts {
         for library in native::libraries(&part.archive, abi) {
-            if all || !part.archive.is_mappable(library.entry, 4096).map_err(refused)? {
+            if all || !part.archive.is_mappable(&library.entry, 4096).map_err(refused)? {
                 sum = crc32_more(sum, library.name.as_bytes());
                 sum = crc32_more(sum, &library.entry.crc32.to_le_bytes());
                 wanted.push((&part.archive, library));
@@ -328,7 +328,7 @@ fn unpack(parts: &[Part], abi: &str, all: bool, profile: &Path) -> Result<Option
     let partial = folder.join(format!("partial-{}", std::process::id()));
     std::fs::create_dir_all(&partial).map_err(&fail)?;
     for (archive, library) in wanted {
-        let content = archive.read(library.entry).map_err(refused)?;
+        let content = archive.read(&library.entry).map_err(refused)?;
         std::fs::write(partial.join(library.name), &content).map_err(&fail)?;
     }
     std::fs::rename(&partial, &done).map_err(&fail)?;

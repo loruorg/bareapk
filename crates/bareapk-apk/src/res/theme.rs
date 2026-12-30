@@ -9,10 +9,10 @@ use super::xml::Parser;
 
 const MOST_ATTRIBUTES: usize = 20;
 
-/// Values of attributes that styles gave. Sorted by attribute.
+/// Values of attributes that styles gave. Sorted by attribute. Clones share them.
 #[derive(Clone, Debug, Default)]
 pub struct Theme {
-    entries: Vec<ThemeEntry>,
+    entries: Arc<[ThemeEntry]>,
     flags: u32,
 }
 
@@ -54,7 +54,7 @@ impl Theme {
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.entries = Arc::default();
     }
 
     /// Adds the attributes of a style. Without `force`, attributes that have a value keep it.
@@ -68,7 +68,7 @@ impl Theme {
             if !is_id(entry.key) {
                 // The resource is an array or an attribute.
                 out.extend(old.copied());
-                self.entries = out;
+                self.entries = out.into();
                 return None;
             }
             while let Some(before) = old.next_if(|e| e.key < entry.key) {
@@ -85,13 +85,13 @@ impl Theme {
             }
         }
         out.extend(old.copied());
-        self.entries = out;
+        self.entries = out.into();
         Some(())
     }
 
     /// Makes the theme again from styles, after the assets changed.
     pub fn rebase(&mut self, assets: &mut AssetManager, styles: &[(u32, bool)]) {
-        self.entries.clear();
+        self.clear();
         for (style, force) in styles {
             // A style that is gone gives nothing, as on a device.
             let _ = self.apply(assets, *style, *force);
@@ -138,7 +138,7 @@ impl Theme {
     /// numbers are changed to those of this one.
     pub fn copy_from(&mut self, assets: &AssetManager, source: &Self, source_assets: &AssetManager) {
         self.flags = source.flags;
-        self.entries.clear();
+        let mut entries = Vec::with_capacity(source.entries.len());
         let mut cookies: HashMap<Cookie, Cookie> = HashMap::new();
         let mut packages: HashMap<(Cookie, u8), u8> = HashMap::new();
         for (from, apk) in source_assets.apks().iter().enumerate() {
@@ -157,7 +157,7 @@ impl Theme {
             let package = packages.get(&(cookie, (id >> 24) as u8))?;
             Some(id & 0x00ff_ffff | u32::from(*package) << 24)
         };
-        for entry in &source.entries {
+        for entry in &*source.entries {
             let mut new = *entry;
             let reference = matches!(
                 entry.value.kind,
@@ -177,9 +177,10 @@ impl Theme {
                 let Some(key) = owner.and_then(|owner| renumber(owner, entry.key)) else { continue };
                 new.key = key;
             }
-            self.entries.push(new);
+            entries.push(new);
         }
-        self.entries.sort_by_key(|e| e.key);
+        entries.sort_by_key(|e: &ThemeEntry| e.key);
+        self.entries = entries.into();
     }
 
     fn style_bag(&self, assets: &mut AssetManager, attribute: u32, fallback: u32) -> (Option<Arc<Bag>>, u32) {

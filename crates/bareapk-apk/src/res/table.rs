@@ -60,17 +60,23 @@ pub struct Package {
 /// A type such as `string` or `layout`.
 #[derive(Debug)]
 pub(super) struct TypeSpec {
-    /// For each entry, in which parts of the configuration its values differ.
-    flags: Bytes,
+    /// The whole table.
+    data: Bytes,
+    /// Place in the table. For each entry it says in which parts of the configuration its values differ.
+    flags: Option<u32>,
     entry_count: u32,
-    pub variants: Vec<Variant>,
+    /// Places in the table. A platform has thousands of variants, so each is read when somebody asks for it.
+    variants: Vec<u32>,
 }
 
 /// The entries of a type for one configuration.
-#[derive(Debug)]
-pub(super) struct Variant {
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Variant<'a> {
     pub config: Config,
-    data: Bytes,
+    table: &'a Bytes,
+    /// Place in the table.
+    at: usize,
+    data: &'a [u8],
     flags: u8,
     entry_count: u32,
     offsets: usize,
@@ -200,6 +206,7 @@ impl Package {
         if !children.complete {
             return Err(bad("a chunk is damaged".into()));
         }
+        out.specs.iter_mut().flatten().for_each(|spec| spec.variants.shrink_to_fit());
         Ok(out)
     }
 
@@ -219,28 +226,20 @@ impl Package {
         if self.specs[slot].is_none() {
             let flags = chunk.body()..chunk.body() + count as usize * 4;
             // Some packers cut the flags off. Then nobody knows how the values vary, and the platform reads zeros.
-            let flags = if flags.end <= chunk.end() { data.slice(flags) } else { Bytes::new() };
-            self.specs[slot] = Some(TypeSpec { flags, entry_count: count, variants: Vec::new() });
+            let flags = (flags.end <= chunk.end()).then_some(flags.start as u32);
+            let (data, variants) = (data.clone(), Vec::new());
+            self.specs[slot] = Some(TypeSpec { data, flags, entry_count: count, variants });
         }
         Ok(())
     }
 
     fn add_variant(&mut self, data: &Bytes, chunk: &Chunk) -> Result<(), String> {
-        let data = data.slice(chunk.at..chunk.end());
-        let (id, flags) = (data.get(8).copied().unwrap_or(0), data.get(9).copied().unwrap_or(0));
+        let id = data[chunk.at..].get(8).copied().unwrap_or(0);
         let bad = |detail: &str| format!("type {id}: {detail}");
-        let field = |o| le::u32(&data, o).ok_or_else(|| bad("header is cut off"));
-        let (entry_count, entries) = (field(12)?, field(16)? as usize);
-        let config = data.get(20..chunk.header_len).and_then(Config::read);
-        let config = config.ok_or_else(|| bad("configuration is cut off"))?;
-        let width = if flags & SPARSE != 0 || flags & OFFSET_16 == 0 { 4 } else { 2 };
-        let offsets_end = chunk.header_len + entry_count as usize * width;
-        if entry_count > 0xffff || offsets_end > entries || entries > data.len() || entries % 4 != 0 {
-            return Err(bad(&format!("{entry_count} entries at {entries} do not fit")));
-        }
+        Variant::read(data, chunk).map_err(|detail| bad(&detail))?;
         let spec = usize::from(id).checked_sub(1).and_then(|n| self.specs.get_mut(n)?.as_mut());
         let spec = spec.ok_or_else(|| bad("its description is missing"))?;
-        spec.variants.push(Variant { config, data, flags, entry_count, offsets: chunk.header_len, entries });
+        spec.variants.push(u32::try_from(chunk.at).map_err(|_| bad("the table is too large"))?);
         Ok(())
     }
 
@@ -267,25 +266,25 @@ impl Package {
     pub fn find(&self, type_name: &str, entry_name: &str) -> Option<u32> {
         let (type_index, key) = (self.types.find(type_name)?, self.keys.find(entry_name)?);
         let spec = self.specs.get(type_index as usize)?.as_ref()?;
-        let entry = spec.variants.iter().find_map(|v| v.find_key(key))?;
+        let entry = spec.variants().find_map(|v| v.find_key(key))?;
         Some((type_index + u32::from(self.type_offset) + 1) << 16 | u32::from(entry))
     }
 
     /// The configurations of all resources of this package.
-    pub fn configs(&self) -> impl Iterator<Item = (u8, &Config)> {
-        self.specs().flat_map(|(number, spec)| spec.variants.iter().map(move |v| (number, &v.config)))
+    pub fn configs(&self) -> impl Iterator<Item = (u8, Config)> {
+        self.specs().flat_map(|(number, spec)| spec.variants().map(move |v| (number, v.config)))
     }
 }
 
 /// A resource for one configuration, for lists of everything in a table.
 #[derive(Clone, Debug)]
-pub struct Listed<'a> {
+pub struct Listed {
     /// With the package number of the compiler.
     pub id: u32,
     pub kind: String,
     pub name: String,
     pub public: bool,
-    pub config: &'a Config,
+    pub config: Config,
     pub value: ListedValue,
 }
 
@@ -298,19 +297,19 @@ pub enum ListedValue {
 
 impl Package {
     /// Every value of every resource. Damaged entries are left out.
-    pub fn resources(&self) -> impl Iterator<Item = Listed<'_>> {
+    pub fn resources(&self) -> impl Iterator<Item = Listed> {
         self.specs().flat_map(move |(number, spec)| {
             let kind = self.type_name(number).unwrap_or_default();
             (0..spec.entry_count as u16).flat_map(move |n| {
                 let kind = kind.clone();
-                spec.variants.iter().filter_map(move |variant| {
+                spec.variants().filter_map(move |variant| {
                     let entry = variant.get(n)?;
                     Some(Listed {
                         id: u32::from(self.id) << 24 | u32::from(number) << 16 | u32::from(n),
                         kind: kind.clone(),
                         name: self.keys.get(entry.key)?,
                         public: entry.public,
-                        config: &variant.config,
+                        config: variant.config,
                         value: match entry.content {
                             Content::Value(value) => ListedValue::One(value),
                             Content::Bag(bag) => ListedValue::Bag(bag.parent, bag.iter().collect()),
@@ -324,17 +323,44 @@ impl Package {
 
 impl TypeSpec {
     pub fn flags(&self, entry: u16) -> u32 {
-        le::u32(&self.flags, usize::from(entry) * 4).unwrap_or_default()
+        let known = self.flags.filter(|_| u32::from(entry) < self.entry_count);
+        known.and_then(|at| le::u32(&self.data, at as usize + usize::from(entry) * 4)).unwrap_or_default()
+    }
+
+    /// The entries for one configuration, by the order in the table.
+    pub fn variant(&self, number: usize) -> Option<Variant<'_>> {
+        let chunk = Chunk::read(&self.data, *self.variants.get(number)? as usize, self.data.len())?;
+        Variant::read(&self.data, &chunk).ok()
+    }
+
+    pub fn variants(&self) -> impl Iterator<Item = Variant<'_>> {
+        (0..self.variants.len()).filter_map(|n| self.variant(n))
     }
 }
 
-impl Variant {
+impl<'a> Variant<'a> {
+    fn read(table: &'a Bytes, chunk: &Chunk) -> Result<Self, String> {
+        let data = table.get(chunk.at..chunk.end()).ok_or("the chunk is cut off")?;
+        let flags = data.get(9).copied().unwrap_or(0);
+        let field = |o| le::u32(data, o).ok_or("header is cut off");
+        let (entry_count, entries) = (field(12)?, field(16)? as usize);
+        let config = data.get(20..chunk.header_len).and_then(Config::read);
+        let config = config.ok_or("configuration is cut off")?;
+        let width = if flags & SPARSE != 0 || flags & OFFSET_16 == 0 { 4 } else { 2 };
+        let offsets_end = chunk.header_len + entry_count as usize * width;
+        if entry_count > 0xffff || offsets_end > entries || entries > data.len() || entries % 4 != 0 {
+            return Err(format!("{entry_count} entries at {entries} do not fit"));
+        }
+        let (at, offsets) = (chunk.at, chunk.header_len);
+        Ok(Self { config, table, at, data, flags, entry_count, offsets, entries })
+    }
+
     /// Position of an entry in the chunk, if this configuration has it.
     pub fn offset(&self, entry: u16) -> Option<usize> {
         let at = |n: usize, width: usize| self.offsets + n * width;
         let offset = if self.flags & SPARSE != 0 {
             // Pairs of entry number and offset / 4, sorted by number.
-            let pair = |n: usize| Some((le::u16(&self.data, at(n, 4))?, le::u16(&self.data, at(n, 4) + 2)?));
+            let pair = |n: usize| Some((le::u16(self.data, at(n, 4))?, le::u16(self.data, at(n, 4) + 2)?));
             let (mut low, mut high) = (0, self.entry_count as usize);
             while low < high {
                 let middle = usize::midpoint(low, high);
@@ -355,10 +381,10 @@ impl Variant {
 
     fn dense_offset(&self, n: usize) -> Option<usize> {
         if self.flags & OFFSET_16 != 0 {
-            let offset = le::u16(&self.data, self.offsets + n * 2).filter(|o| *o != u16::MAX)?;
+            let offset = le::u16(self.data, self.offsets + n * 2).filter(|o| *o != u16::MAX)?;
             return Some(usize::from(offset) * 4);
         }
-        le::u32(&self.data, self.offsets + n * 4).filter(|o| *o != NO_ENTRY).map(|o| o as usize)
+        le::u32(self.data, self.offsets + n * 4).filter(|o| *o != NO_ENTRY).map(|o| o as usize)
     }
 
     /// Reads the entry at a position that [`offset`](Self::offset) gave.
@@ -366,8 +392,8 @@ impl Variant {
         if at % 4 != 0 {
             return None;
         }
-        let (size, flags) = (le::u16(&self.data, at)?, le::u16(&self.data, at + 2)?);
-        let word = le::u32(&self.data, at + 4)?;
+        let (size, flags) = (le::u16(self.data, at)?, le::u16(self.data, at + 2)?);
+        let word = le::u32(self.data, at + 4)?;
         let public = flags & ENTRY_PUBLIC != 0;
         if flags & ENTRY_COMPACT != 0 {
             let value = Value { kind: (flags >> 8) as u8, data: word };
@@ -375,15 +401,15 @@ impl Variant {
         }
         let body = at + usize::from(size);
         if flags & ENTRY_COMPLEX == 0 {
-            let value = Value::read(&self.data, body).filter(|_| size >= 8)?;
+            let value = Value::read(self.data, body).filter(|_| size >= 8)?;
             return Some(Entry { key: word, public, content: Content::Value(value) });
         }
         if size < 16 || body % 4 != 0 {
             return None;
         }
-        let (parent, count) = (le::u32(&self.data, at + 8)?, le::u32(&self.data, at + 12)? as usize);
+        let (parent, count) = (le::u32(self.data, at + 8)?, le::u32(self.data, at + 12)? as usize);
         let end = body.checked_add(count.checked_mul(12)?).filter(|end| *end <= self.data.len())?;
-        let pairs = self.data.slice(body..end);
+        let pairs = self.table.slice(self.at + body..self.at + end);
         Some(Entry { key: word, public, content: Content::Bag(RawBag { parent, pairs }) })
     }
 
@@ -392,21 +418,21 @@ impl Variant {
     }
 
     /// The numbers of all entries of this configuration.
-    pub fn numbers(&self) -> impl Iterator<Item = u16> + '_ {
-        (0..self.entry_count as usize).filter_map(|n| {
+    pub fn numbers(self) -> impl Iterator<Item = u16> {
+        (0..self.entry_count as usize).filter_map(move |n| {
             if self.flags & SPARSE != 0 {
-                return le::u16(&self.data, self.offsets + n * 4);
+                return le::u16(self.data, self.offsets + n * 4);
             }
             self.dense_offset(n).map(|_| n as u16)
         })
     }
 
     fn key_at(&self, at: usize) -> Option<u32> {
-        let flags = le::u16(&self.data, at + 2)?;
+        let flags = le::u16(self.data, at + 2)?;
         if flags & ENTRY_COMPACT != 0 {
-            le::u16(&self.data, at).map(u32::from)
+            le::u16(self.data, at).map(u32::from)
         } else {
-            le::u32(&self.data, at + 4)
+            le::u32(self.data, at + 4)
         }
     }
 

@@ -3,12 +3,16 @@
 mod heap;
 mod map;
 mod names;
+mod pack;
 mod pages;
+mod rest;
 mod stack;
 
 pub use heap::{Allocator, HeapUse, empty_thread_cache, heap_use, trim};
 pub use map::{Part, forget_range, name_range, parts};
 pub use names::{Site, sites, trace_allocations};
+pub use pack::{pack, unpack};
+pub use rest::Rest;
 pub use stack::{STACK, spawn, stack_bounds, with_named_stack};
 
 /// Prepares the process of a session. Call it first, before there are threads.

@@ -45,7 +45,7 @@ pub enum AssetKind {
 
 impl ApkAssets {
     pub fn from_archive(archive: Archive, path: Option<String>, usage: Usage) -> Result<Self> {
-        let table = archive.find(TABLE).map(|entry| archive.read(entry)).transpose()?;
+        let table = archive.find(TABLE).map(|entry| archive.read(&entry)).transpose()?;
         Self::new(Files::Archive(archive), path, table, usage)
     }
 
@@ -103,7 +103,7 @@ impl ApkAssets {
         match &self.files {
             Files::Archive(archive) => {
                 let entry = archive.find(name).ok_or_else(|| Error::not_found("asset", name))?;
-                Ok(Asset { data: archive.read(entry)?, mapped_at: stored_at(archive, entry)? })
+                Ok(Asset { data: archive.read(&entry)?, mapped_at: stored_at(archive, &entry)? })
             }
             Files::Folder(folder) => {
                 let safe = name.split('/').all(|p| !matches!(p, "" | "." | "..") && !p.contains(['\\', ':']));
@@ -125,7 +125,7 @@ impl ApkAssets {
             Files::Archive(archive) => {
                 let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
                 for entry in archive.entries() {
-                    let Some(rest) = archive.name_bytes(entry).strip_prefix(prefix.as_bytes()) else {
+                    let Some(rest) = archive.name_bytes(&entry).strip_prefix(prefix.as_bytes()) else {
                         continue;
                     };
                     let name = rest.split(|b| *b == b'/').next().unwrap_or_default();
