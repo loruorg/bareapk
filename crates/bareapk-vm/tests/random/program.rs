@@ -1,7 +1,7 @@
 //! Makes methods out of random numbers. They end, they call each other, and most of them throw something now and then.
 //!
 //! Registers keep their type, because that is all that the verifier of a phone would allow:
-//! v0 to v3 `int`, v4 and v6 `long`, v8 and v9 `float`, v10 and v12 `double`, v14 `int[]`, v15 an object, v16 to v18 counters
+//! v0, v1 and v3 `int`, v2 an object that the method mostly keeps for itself, v4 and v6 `long`, v8 and v9 `float`, v10 and v12 `double`, v14 `int[]`, v15 an object, v16 to v18 counters
 //! of loops, v19 and v28 for short use, v20 to v27 arguments of calls. The arguments come in v24 to v31.
 
 use crate::support::{Class, Handler, Index, Method, Used};
@@ -120,10 +120,14 @@ struct Writer<'a> {
     /// Switches: the instruction, its label, and the data without the targets.
     payloads: Vec<(Label, usize, Vec<u16>, Vec<Label>)>,
     in_try: bool,
+    /// A register that counts a loop, which nothing else uses.
+    counter: Option<u16>,
     left: i32,
 }
 
-const INTS: [u16; 4] = [0, 1, 2, 3];
+const INTS: [u16; 3] = [0, 1, 3];
+/// An object that few instructions let go out of the method, so the compiler can often do without it.
+const LOCAL: u16 = 2;
 const LONGS: [u16; 2] = [4, 6];
 const FLOATS: [u16; 2] = [8, 9];
 const DOUBLES: [u16; 2] = [10, 12];
@@ -177,7 +181,11 @@ impl Writer<'_> {
             "J" => self.n.one(&LONGS),
             "F" => self.n.one(&FLOATS),
             "D" => self.n.one(&DOUBLES),
-            _ => self.n.one(&INTS),
+            _ => {
+                let v = self.n.one(&INTS);
+                let other = INTS.iter().copied().find(|i| Some(*i) != self.counter);
+                if Some(v) == self.counter { other.unwrap_or(v) } else { v }
+            }
         }
     }
     fn is_wide(ty: &str) -> bool {
@@ -284,6 +292,15 @@ impl Writer<'_> {
 
     /// Puts an index into the short register. Most are inside of the arrays, which have eight elements.
     fn index(&mut self) -> u16 {
+        if let Some(counter) = self.counter.filter(|_| self.n.0 % 8 < 6) {
+            // The counter of a loop itself, or a number near it.
+            if self.n.below(3) > 0 {
+                return counter;
+            }
+            let distance = self.n.below(5) as i8 - 2;
+            self.emit(&[0xd8 | SHORT << 8, counter | u16::from(distance as u8) << 8]);
+            return SHORT;
+        }
         let i = self.of("I");
         if self.n.below(12) == 0 {
             return i;
@@ -298,7 +315,7 @@ impl Writer<'_> {
     }
 
     fn memory(&mut self) {
-        match self.n.below(8) {
+        match self.n.below(10) {
             0..=2 => {
                 let (i, v) = (self.index(), self.of("I"));
                 let op = self.n.one(&[0x44, 0x4b]);
@@ -330,7 +347,7 @@ impl Writer<'_> {
                 self.emit(&[(op + is_write as u16) | v << 8, SHORT2 | i << 8]);
             }
             _ => {
-                let is_static = self.n.below(2) == 0;
+                let is_static = self.n.below(3) == 0;
                 let n = self.n.below(9);
                 let (name, ty) = if is_static { STATICS[n] } else { FIELDS[n] };
                 let kind = match ty {
@@ -350,7 +367,8 @@ impl Writer<'_> {
                 if is_static {
                     self.emit(&[(0x60 + kind + write) | v << 8, field]);
                 } else {
-                    self.emit(&[(0x52 + kind + write) | v << 8 | OBJECT << 12, field]);
+                    let object = self.n.one(&[OBJECT, LOCAL, LOCAL]);
+                    self.emit(&[(0x52 + kind + write) | v << 8 | object << 12, field]);
                 }
             }
         }
@@ -386,14 +404,16 @@ impl Writer<'_> {
             2 => {
                 let method = self.method("LG;", "twist", "I", &["I"]);
                 let i = self.of("I");
-                self.emit(&[0x6e | 2 << 12, method, OBJECT | i << 4]);
+                let object = self.n.one(&[OBJECT, LOCAL]);
+                self.emit(&[0x6e | 2 << 12, method, object | i << 4]);
                 result(self, "I");
             }
             3 => {
                 let (class, name, ret, params) = PLATFORM[INTERFACE];
                 let method = self.method(class, name, ret, params);
                 let (i, k) = (self.of("I"), self.of("I"));
-                self.emit(&[0x72 | 3 << 12, method, OBJECT | i << 4 | k << 8]);
+                let object = self.n.one(&[OBJECT, LOCAL]);
+                self.emit(&[0x72 | 3 << 12, method, object | i << 4 | k << 8]);
                 result(self, "I");
             }
             _ => {
@@ -415,7 +435,38 @@ impl Writer<'_> {
         }
     }
 
-    fn object(&mut self) {
+    /// Something with the object of the method itself.
+    fn local(&mut self, depth: usize) {
+        let v = self.of("I");
+        let ty = self.n.one(&["LG;", "LG2;"]);
+        let ty = self.ty(ty);
+        // A new object in a branch or a loop meets the old one later, and then both need memory.
+        match self.n.below(if depth == 0 { 9 } else { 24 }) {
+            0..=4 => self.emit(&[0x22 | LOCAL << 8, ty]),
+            5 => self.emit(&[0x07 | LOCAL << 8 | OBJECT << 12]),
+            6 => self.emit(&[0x07 | OBJECT << 8 | LOCAL << 12]),
+            7 => self.emit(&[0x12 | LOCAL << 8]),
+            8..=11 => self.emit(&[0x20 | v << 8 | LOCAL << 12, ty]),
+            12..=14 => {
+                let ty = self.ty("LG;");
+                self.emit(&[0x1f | LOCAL << 8, ty]);
+            }
+            15 => self.emit(&[0x1f | LOCAL << 8, ty]),
+            16..=19 => {
+                // Another name for the object, and a field through it.
+                let field = self.field("LG;", "i");
+                let op = self.n.one(&[0x52, 0x59]);
+                self.emit(&[0x08 | SHORT2 << 8, OBJECT, 0x07 | OBJECT << 8 | LOCAL << 12]);
+                self.emit(&[op | v << 8 | OBJECT << 12, field, 0x08 | OBJECT << 8, SHORT2]);
+            }
+            _ => self.emit(&[0x1d | LOCAL << 8, 0x1e | LOCAL << 8]),
+        }
+    }
+
+    fn object(&mut self, depth: usize) {
+        if self.n.below(2) == 0 {
+            return self.local(depth);
+        }
         let v = self.of("I");
         match self.n.below(6) {
             0 => {
@@ -448,10 +499,11 @@ impl Writer<'_> {
     /// The first unit of a random comparison that jumps.
     fn condition(&mut self) -> u16 {
         let (a, b) = (self.of("I"), self.of("I"));
-        match self.n.below(5) {
-            0 | 1 => (0x32 + self.n.below(6) as u16) | a << 8 | b << 12,
-            2 | 3 => (0x38 + self.n.below(6) as u16) | a << 8,
-            _ => (0x38 + self.n.below(2) as u16) | self.n.one(&[ARRAY, OBJECT]) << 8,
+        match self.n.below(16) {
+            0..=6 => (0x32 + self.n.below(6) as u16) | a << 8 | b << 12,
+            7..=12 => (0x38 + self.n.below(6) as u16) | a << 8,
+            13 => (0x32 + self.n.below(2) as u16) | LOCAL << 8 | OBJECT << 12,
+            _ => (0x38 + self.n.below(2) as u16) | self.n.one(&[ARRAY, OBJECT, LOCAL]) << 8,
         }
     }
 
@@ -465,7 +517,7 @@ impl Writer<'_> {
                 0..=6 => self.compute(),
                 7..=11 => self.memory(),
                 12 | 13 => self.call(),
-                14 | 15 => self.object(),
+                14 | 15 => self.object(depth),
                 16..=18 => {
                     let (other, end) = (self.label(), self.label());
                     let test = self.condition();
@@ -480,6 +532,7 @@ impl Writer<'_> {
                     }
                     self.here(end);
                 }
+                19 if loops < COUNTERS.len() && self.counter.is_none() => self.count_up(depth, loops),
                 19 | 20 if loops < COUNTERS.len() => self.repeat(depth, loops),
                 21 => self.switch(depth, loops),
                 22 | 23 if !self.in_try => self.guarded(depth, loops),
@@ -510,6 +563,41 @@ impl Writer<'_> {
         } else {
             self.jump(0x39 | counter << 8, head);
         }
+        self.here(end);
+    }
+
+    /// A loop as `for (i = a; i < b; i += c)`. The limit can be the length of an array, and the body can change it.
+    fn count_up(&mut self, depth: usize, loops: usize) {
+        let (rounds, head, end) = (COUNTERS[loops], self.label(), self.label());
+        let (i, limit) = (self.of("I"), self.of("I"));
+        let start = self.n.below(4) as u16;
+        let step = if self.n.below(3) == 0 { 2 + self.n.below(3) as u16 } else { 1 };
+        // Without this the loop could go on for a long time.
+        let count = 12 + self.n.below(30) as u16;
+        self.emit(&[0x13 | rounds << 8, count]);
+        let is_length = self.n.below(3) > 0;
+        if is_length && i != limit {
+            self.emit(&[0x21 | limit << 8 | ARRAY << 12]);
+        }
+        self.emit(&[0x12 | i << 8 | (start.wrapping_sub(1) & 15) << 12]);
+        self.here(head);
+        let test = if self.n.below(4) == 0 { 0x36 } else { 0x35 };
+        self.jump(test | i << 8 | limit << 12, end);
+        self.counter = Some(i);
+        // Only small loops that call nothing are copied by the compiler.
+        if self.n.below(2) == 0 {
+            self.block(depth + 1, loops + 1);
+        } else {
+            (0..self.n.below(4)).for_each(|_| self.compute());
+        }
+        for _ in 0..1 + self.n.below(3) {
+            self.memory();
+        }
+        self.counter = None;
+        self.emit(&[0xd8 | rounds << 8, rounds | 0xff00]);
+        self.jump(0x38 | rounds << 8, end);
+        self.emit(&[0xd8 | i << 8, i | step << 8]);
+        self.goto(head);
         self.here(end);
     }
 
@@ -609,6 +697,7 @@ fn method(seed: u64, method: usize, ix: Option<&Index>) -> Method {
         tries: Vec::new(),
         payloads: Vec::new(),
         in_try: false,
+        counter: None,
         left: 60,
     };
     // The arguments go to the registers that short instructions reach. The others get numbers.
@@ -627,7 +716,8 @@ fn method(seed: u64, method: usize, ix: Option<&Index>) -> Method {
         31,
     ]);
     let v = w.n.int();
-    w.emit(&[0x13 | 1 << 8, v as u16, 0x12 | 2 << 8 | 3 << 12, 0x01 | 3 << 8, 0x16 | 6 << 8, v as u16]);
+    let ty = w.ty("LG;");
+    w.emit(&[0x13 | 1 << 8, v as u16, 0x22 | LOCAL << 8, ty, 0x01 | 3 << 8, 0x16 | 6 << 8, v as u16]);
     w.emit(&[0x01 | 9 << 8 | 8 << 12, 0x04 | 12 << 8 | 10 << 12]);
     let (fuel, go) = (w.field("LG;", FUEL.0), w.label());
     w.emit(&[0x60 | SHORT << 8, fuel, 0xd8 | SHORT << 8, SHORT | 0xff00, 0x67 | SHORT << 8, fuel]);

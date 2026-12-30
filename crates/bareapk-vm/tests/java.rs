@@ -1,16 +1,19 @@
 //! Runs the programs of `tests/fixtures/java` and compares what they print with the JVM: by the interpreter alone, with the
 //! compiler as in normal use, with all methods or half of them compiled before their first call, with code for a part of the
-//! platform that was made ahead of time, and with a start image.
+//! platform that was made ahead of time, with collections all the time that also free most code, and with a start image.
 //!
 //! `cargo xtask java-fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
 //! picks programs.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bareapk_jit::Options as Jit;
+use bareapk_jit::ahead::Made;
+use bareapk_vm::compiled::ahead::Part;
 use bareapk_vm::{Env, Options, Ref, StartImages, Thrown, Vm};
 
 mod common;
@@ -26,23 +29,46 @@ struct Mode {
     used: Option<Mutex<Vec<String>>>,
     /// The folder with the start image that each session must use.
     start_images: Option<StartImages>,
+    /// A thread collects garbage all the time, and the process keeps little code.
+    is_harried: bool,
 }
 
-/// Makes a file with the code of some methods of the platform, and lets the runtime use it.
-fn make_ahead(env: &Env, seed: usize) -> Result<(), Box<dyn std::error::Error>> {
-    const ONE_OF: usize = 2;
+type Failed = Box<dyn std::error::Error>;
+
+/// A name for a file that nobody else has.
+fn temporary() -> PathBuf {
     static FILES: AtomicUsize = AtomicUsize::new(0);
-    let all = env.vm().linked_methods();
-    let some: Vec<_> = all.into_iter().skip(seed % ONE_OF).step_by(ONE_OF).collect();
     let name = format!("bareapk-ahead-{}-{}", std::process::id(), FILES.fetch_add(1, Relaxed));
-    let (path, key) = (std::env::temp_dir().join(name), [seed as u8; 32]);
-    bareapk_jit::ahead::prepare(env, &some);
-    let made = bareapk_jit::ahead::make(env, &some, &path, &key)?;
-    let mapped = env.vm().map_ahead(&path, &key, Some(made.name));
+    std::env::temp_dir().join(name)
+}
+
+/// Lets the runtime use a file with code that `make` writes, and deletes the file.
+fn use_code(
+    env: &Env,
+    part: Part,
+    make: impl FnOnce(&Path, &[u8; 32]) -> Result<Made, bareapk_jit::Refused>,
+) -> Result<Made, Failed> {
+    let (path, key) = (temporary(), [part as u8 + 1; 32]);
+    let made = make(&path, &key)?;
+    let mapped = env.vm().map_ahead(part, &path, &key, Some(made.name));
     std::fs::remove_file(&path)?;
     mapped?;
-    env.vm().enter_ahead();
-    assert!(made.methods > 1000 && made.refused.is_empty(), "{made:?}");
+    env.vm().enter_ahead(part);
+    assert!(made.refused.is_empty(), "{made:?}");
+    Ok(made)
+}
+
+/// Makes files with the code of some methods of the platform, one as for the platform and one as for an app, and lets the
+/// runtime use them.
+fn make_ahead(env: &Env, seed: usize) -> Result<(), Failed> {
+    const ONE_OF: usize = 4;
+    let all = env.vm().linked_methods();
+    for (n, part) in [Part::Platform, Part::App].into_iter().enumerate() {
+        let some: Vec<_> = all.iter().copied().skip((seed + n) % ONE_OF).step_by(ONE_OF - n).collect();
+        bareapk_jit::ahead::prepare(env, &some);
+        let made = use_code(env, part, |path, key| bareapk_jit::ahead::make(env, part, &some, path, key))?;
+        assert!(made.methods == some.len() && some.len() > 500, "{made:?}");
+    }
     Ok(())
 }
 
@@ -68,11 +94,14 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     if let Some(jit) = &mode.jit {
         bareapk_jit::install(env.vm(), jit.clone()).map_err(|e| e.to_string())?;
     }
-    if let Err(t) = call_main(&env, name) {
+    let harrier = mode.is_harried.then(|| Harrier::start(env.vm()));
+    let result = call_main(&env, name);
+    if let Err(t) = result {
         let e = env.catch(t);
         return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
     }
     env.vm().wait_for_threads(&env);
+    env.blocking(|| drop(harrier));
     if let Some(used) = &mode.used {
         used.lock().unwrap().push(env.vm().used_classes());
     }
@@ -81,6 +110,36 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
         Ok(out.text())
     } else {
         Err(format!("{}\nmissing: {}", out.text(), missing.join("\nmissing: ")))
+    }
+}
+
+/// Collects garbage all the time until it is dropped.
+struct Harrier {
+    is_done: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Harrier {
+    fn start(vm: &Arc<Vm>) -> Harrier {
+        const CODE: usize = 1 << 20;
+        vm.limit_code(CODE);
+        let is_done = Arc::new(AtomicBool::new(false));
+        let (vm, done) = (vm.clone(), is_done.clone());
+        let work = move || {
+            let env = vm.attach("harrier", true).unwrap();
+            while !done.load(Relaxed) {
+                env.blocking(|| std::thread::sleep(Duration::from_millis(3)));
+                env.collect_garbage();
+            }
+        };
+        Harrier { is_done, thread: Some(std::thread::spawn(work)) }
+    }
+}
+
+impl Drop for Harrier {
+    fn drop(&mut self) {
+        self.is_done.store(true, Relaxed);
+        self.thread.take().into_iter().for_each(|t| t.join().unwrap());
     }
 }
 
@@ -220,13 +279,52 @@ fn start_image() {
     check("start image", &mode);
     mode.jit = Some(Jit::default());
     check("start image and compiler", &mode);
+    mode = Mode { jit: Some(Jit::random(std::process::id())), is_harried: true, ..mode };
+    check("start image and collections all the time", &mode);
     std::fs::remove_dir_all(&folder).unwrap();
     assert!(made.started * 2 > made.classes, "most initializers run ahead of time: {:#?}", made.refused);
 }
 
-/// Gives the folder with the platform, if there is one.
-fn check(name: &str, mode: &Mode) -> Option<PathBuf> {
+#[test]
+fn harried() {
+    let seed = std::process::id();
+    let mode = Mode { jit: Some(Jit::random(seed)), is_harried: true, ..Mode::default() };
+    check(&format!("harried, seed {seed}"), &mode);
+}
+
+/// What the compiler has made in a session, with all that it has learned, does the same in the file for the next one.
+#[test]
+fn kept() {
+    const NAME: &str = "ShortLived";
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((image, folder)) = places() else { return };
+    let out = Printed::default();
+    let mut options = Options::new(&image, session(&image, &folder, &out).unwrap());
+    options.class_path = "/data/app/test/programs.dex".into();
+    let env = Vm::start(options, registry()).unwrap();
+    let keeper = bareapk_jit::install(env.vm(), Jit { wait: true, young: 0, ..Jit::default() }).unwrap();
+    let want = std::fs::read_to_string(folder.join(format!("{NAME}.expected"))).unwrap();
+    let run = || {
+        out.0.lock().unwrap().clear();
+        call_main(&env, NAME).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
+        assert_eq!(out.text(), want);
+    };
+    run();
+    assert!(keeper.has_news(env.vm()));
+    let made = use_code(&env, Part::App, |path, key| keeper.save(&env, path, key)).unwrap();
+    assert!(made.methods > 30, "{made:?}");
+    assert!(!keeper.has_news(env.vm()));
+    let seen = env.vm().seen_ahead(Part::App);
+    assert!(
+        seen.iter().any(|(_, calls)| calls.iter().any(|(_, classes)| !classes.is_empty())),
+        "{}",
+        seen.len()
+    );
+    run();
+}
+
+/// The platform image and the folder with the programs, if there is an image.
+fn places() -> Option<(PathBuf, PathBuf)> {
     let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return None;
@@ -239,6 +337,13 @@ fn check(name: &str, mode: &Mode) -> Option<PathBuf> {
         "run `cargo xtask java-fixtures` first: {}",
         folder.display()
     );
+    Some((image, folder))
+}
+
+/// Gives the folder with the platform, if there is one.
+fn check(name: &str, mode: &Mode) -> Option<PathBuf> {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (image, folder) = places()?;
     let wanted = std::env::var("BAREAPK_PROGRAMS").unwrap_or_default();
     let mut names: Vec<String> = std::fs::read_dir(&folder)
         .unwrap()

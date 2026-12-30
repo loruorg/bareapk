@@ -22,6 +22,8 @@ pub const ENV_HELPERS: i32 = offset_of!(Env, helpers) as i32;
 pub const ENV_STARTS: i32 = offset_of!(Env, starts) as i32;
 /// 32 bits. Not zero if the thread must call [`STOP`](super::helper::STOP).
 pub const ENV_POLL: i32 = offset_of!(Env, poll) as i32;
+/// 32 bits: the `java.lang.Thread` object. It never changes while Java code runs.
+pub const ENV_PEER: i32 = offset_of!(Env, peer) as i32;
 /// The pending exception, or zero.
 pub const ENV_EXCEPTION: i32 = offset_of!(Env, exception) as i32;
 /// The address of the youngest record of an activation.
@@ -72,11 +74,6 @@ pub const CLASS_SUPERS: i32 = offset_of!(Class, display) as i32;
 pub const CLASS_COMPONENT: i32 = offset_of!(Class, component) as i32;
 /// The offsets of the methods in the table, 32 bits each.
 pub const CLASS_TABLE: i32 = VTABLE as i32;
-
-/// Machine code that was made ahead of time starts here.
-pub const CODE_START: u32 = space::CODE_START;
-/// Its words that remember something start here.
-pub const CELLS_START: u32 = space::CELLS_START;
 
 /// Objects start here, and each bit of the table at [`ENV_STARTS`] stands for 8 bytes from here on.
 pub const HEAP_START: u32 = space::HEAP_START;

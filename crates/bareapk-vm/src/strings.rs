@@ -74,6 +74,16 @@ fn is_narrow(unit: u16) -> bool {
     unit.wrapping_sub(1) < 0x7f
 }
 
+/// Looks at all units, also after one that is wide, because the processor then compares many at once.
+fn all_narrow(units: &[u16]) -> bool {
+    units.chunks(64).all(|part| part.iter().fold(true, |all, u| all & is_narrow(*u)))
+}
+
+/// Copies units of which all are narrow.
+fn copy_narrow(units: &[u16], to: &mut [u8]) {
+    to.iter_mut().zip(units).for_each(|(to, u)| *to = *u as u8);
+}
+
 /// Strings of which only one with the same text exists.
 #[derive(Default)]
 pub(crate) struct Interned {
@@ -138,11 +148,10 @@ impl Env {
 
     /// Makes a `java.lang.String` from UTF-16 units, lone surrogates included.
     pub fn new_string_utf16(&self, units: &[u16]) -> Result<Ref, Thrown> {
-        if units.iter().all(|u| is_narrow(*u)) {
-            let bytes: Vec<u8> = units.iter().map(|u| *u as u8).collect();
-            return self.string_from_ascii(&bytes, false);
-        }
-        self.string_from_wide(units, false)
+        let is_wide = !all_narrow(units);
+        self.string_with(units.len(), is_wide, |narrow, wide| {
+            if is_wide { wide.copy_from_slice(units) } else { copy_narrow(units, narrow) }
+        })
     }
 
     /// Makes a `java.lang.String` from modified UTF-8, as DEX files and JNI have it.
