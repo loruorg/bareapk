@@ -24,13 +24,15 @@ pub struct Buffers {
     pub places: Vec<Place>,
     /// Attributes that are whole numbers in memory and floats in the shader.
     pub scaled: Vec<(u32, bool)>,
+    /// The vertices are done, and the vertex shader of the app has run already.
+    pub passed: bool,
 }
 
 /// The kind of primitives that [`alone`] makes.
 pub fn alone_topology(t: Topology) -> wgpu::PrimitiveTopology {
     match t {
         Topology::Points => wgpu::PrimitiveTopology::PointList,
-        Topology::Lines | Topology::LineLoop | Topology::LineStrip => wgpu::PrimitiveTopology::LineList,
+        _ if t.corners() == 2 => wgpu::PrimitiveTopology::LineList,
         _ => wgpu::PrimitiveTopology::TriangleList,
     }
 }

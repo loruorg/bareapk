@@ -1,7 +1,8 @@
 //! Measures how fast a scene is drawn: `speed [card|soft|slow] [threads]`.
 //!
 //! `sprites` has 400 pictures with transparency over a background, as a flat game has them. `mesh` has 20 000 triangles with
-//! light and depth. Both are 1280 x 720 pixels large. `slow` is the back end for processors without compiled shaders.
+//! light and depth. Both are 1280 x 720 pixels large. `programs` makes 30 programs, as a game does when it starts, and draws
+//! once with each. `slow` is the back end for processors without compiled shaders.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -99,11 +100,40 @@ fn mesh(app: &mut App) {
     });
 }
 
+fn programs(app: &mut App) {
+    const COUNT: u32 = 30;
+    let vertex = "#version 300 es\nin vec4 at; out vec2 uv; void main() { uv = at.zw; gl_Position = vec4(at.xy, 0, 1); }";
+    let texture = app.object("glGenTextures");
+    gl!(app, glBindTexture(TEXTURE_2D, texture));
+    gl!(app, glTexImage2D(TEXTURE_2D, 0, RGBA, 1, 1, 0, RGBA, UNSIGNED_BYTE, &[200u8; 4]));
+    gl!(app, glTexParameteri(TEXTURE_2D, 0x2801, 0x2601));
+    let start = Instant::now();
+    for i in 0..COUNT {
+        // No driver has seen the text before, because it has the time in it.
+        let own = start.elapsed().as_nanos() as f64 / 1e9 + f64::from(std::process::id());
+        let fragment = format!(
+            "{HEAD}in vec2 uv; out vec4 color; uniform sampler2D picture; uniform vec4 light[4];\n\
+             vec3 lit(vec3 n, vec4 l) {{ return max(dot(n, normalize(l.xyz)), 0.0) * vec3(l.w, l.w * 0.5, {own:.9}); }}\n\
+             void main() {{ vec4 c = texture(picture, uv + {i}.0); vec3 sum = vec3(0.1);\n\
+             for (int i = 0; i < 4; i++) sum += lit(normalize(vec3(uv, 1)), light[i]);\n\
+             if (c.a < 0.1) discard; color = vec4(pow(c.rgb * sum, vec3(1.0 / 2.2)), c.a); }}"
+        );
+        let program = app.program(vertex, &fragment);
+        let at = app.attribute(program, "at");
+        app.floats(at, 4, &[-1.0, -1.0, 0.0, 0.0, 1.0, -1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0]);
+        gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+        gl!(app, glFinish());
+    }
+    app.check();
+    println!("programs: {:.2} ms for each", start.elapsed().as_secs_f64() * 1000.0 / f64::from(COUNT));
+}
+
 fn main() {
     let kind = std::env::args().nth(1).unwrap_or_else(|| "card".into());
     let threads = std::env::args().nth(2).and_then(|t| t.parse().ok());
     let device: Arc<dyn Device> = if kind == "card" {
-        let Some(gpu) = bareapk_gl::gpu::open(None) else {
+        let wish = std::env::var("BAREAPK_GL").ok();
+        let Some(gpu) = bareapk_gl::gpu::open(wish.as_deref()) else {
             println!("this computer has no graphics card");
             return;
         };
@@ -111,7 +141,7 @@ fn main() {
     } else {
         Arc::new(soft::open(Settings { threads, interpret: kind == "slow" }))
     };
-    for scene in [sprites, mesh] {
+    for scene in [programs, sprites, mesh] {
         let mut app = App::new(device.clone(), 30, SIZE.0, SIZE.1);
         println!("{}", app.name);
         scene(&mut app);

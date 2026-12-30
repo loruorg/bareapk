@@ -93,7 +93,7 @@ impl Shelf {
 }
 
 /// How two stages find the same variable.
-fn key(v: &Variable) -> String {
+pub fn key(v: &Variable) -> String {
     match (v.layout.location, &v.block) {
         (Some(at), _) => format!("{at}"),
         (None, Some(block)) => format!("block {block}"),
@@ -102,7 +102,7 @@ fn key(v: &Variable) -> String {
 }
 
 /// The type for one corner. Some stages have an array with one element for each.
-fn for_one_corner(v: &Variable, stage: Stage) -> Type {
+pub fn for_one_corner(v: &Variable, stage: Stage) -> Type {
     let many = matches!(
         (stage, v.storage),
         (Stage::Geometry | Stage::TessControl | Stage::TessEvaluation, Storage::In)
@@ -114,7 +114,7 @@ fn for_one_corner(v: &Variable, stage: Stage) -> Type {
     }
 }
 
-fn own(shader: &Shader, storage: Storage) -> impl Iterator<Item = (u32, &Variable)> {
+pub fn own(shader: &Shader, storage: Storage) -> impl Iterator<Item = (u32, &Variable)> {
     let all = shader.variables.iter().enumerate().map(|(i, v)| (i as u32, v));
     all.filter(move |(_, v)| v.storage == storage && v.known.is_none())
 }

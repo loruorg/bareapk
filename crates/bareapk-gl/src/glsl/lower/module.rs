@@ -10,6 +10,7 @@ use naga::{
     VectorSize,
 };
 
+use super::stages::{Own, Staged};
 use super::{Lowered, Options, texture_binding};
 use crate::glsl::builtin::Function as Builtin;
 use crate::glsl::link::{Linked, Place};
@@ -32,6 +33,9 @@ pub(super) struct Builder<'a> {
     pub functions: HashMap<(FunctionId, Vec<u32>), Handle<Function>>,
     /// Blocks and shared variables that an atomic function works on.
     pub atomics: HashSet<VariableId>,
+    /// The neighbours of a shader that gets its inputs from memory, or puts its outputs there.
+    pub staged: Option<Staged>,
+    own: HashMap<Own, Handle<GlobalVariable>>,
 }
 
 pub(super) fn scalar(s: Scalar) -> naga::Scalar {
@@ -99,6 +103,8 @@ impl<'a> Builder<'a> {
             images: HashMap::new(),
             functions: HashMap::new(),
             atomics,
+            staged: Staged::new(linked, shader),
+            own: HashMap::new(),
         }
     }
 
@@ -182,6 +188,17 @@ impl<'a> Builder<'a> {
         });
         let made = self.add_global(space, ty, None, init);
         self.globals.insert(id, made);
+        made
+    }
+
+    /// A number that the shader of the app does not know about.
+    pub fn own_global(&mut self, which: Own) -> Handle<GlobalVariable> {
+        if let Some(known) = self.own.get(&which) {
+            return *known;
+        }
+        let ty = self.ty(&Type::UINT);
+        let made = self.add_global(AddressSpace::Private, ty, None, None);
+        self.own.insert(which, made);
         made
     }
 

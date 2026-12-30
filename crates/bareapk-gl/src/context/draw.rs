@@ -1,6 +1,7 @@
 //! `glDrawArrays` and its relatives.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use super::buffer::{BufferObject, indexed};
 use super::program::Executable;
@@ -11,6 +12,9 @@ use crate::device::{
     Stored, Topology, Vertices,
 };
 use crate::gl;
+use crate::glsl::Stage;
+use crate::glsl::link::Linked;
+use crate::glsl::tree::Primitive;
 use crate::glsl::types::Type;
 
 /// Which vertices a call draws.
@@ -101,7 +105,6 @@ impl Context {
             Some(gl::UNSIGNED_INT) => Some(IndexKind::U32),
             Some(_) => return fail(gl::INVALID_ENUM),
         };
-        self.feedback.check_draw(topology, kind.is_some(), self.version)?;
         let target = self.draw_target()?;
         let executable = if self.es1.is_some() {
             Some(self.fixed_executable(topology)?)
@@ -111,9 +114,11 @@ impl Context {
         // Without a program the result has no meaning, and it is no error.
         let Some(executable) = executable else { return Ok(()) };
         let Some(program) = executable.program.clone() else { return fail(gl::INVALID_OPERATION) };
-        if program.linked().shader(crate::glsl::Stage::Compute).is_some() {
+        if program.linked().shader(Stage::Compute).is_some() {
             return fail(gl::INVALID_OPERATION);
         }
+        let made = made_by(program.linked(), topology)?;
+        self.feedback.check_draw(made.unwrap_or(topology), kind.is_some(), self.version)?;
         let elements = self.elements();
         let index_bytes = match (kind, &elements) {
             (Some(kind), None) => {
@@ -164,6 +169,7 @@ impl Context {
         let counter = self.running_counter();
         let s = &self.state;
         let captures = capture.is_some();
+        let made_count = AtomicU64::new(0);
         let draw = Draw {
             target: &target,
             resources: Resources {
@@ -189,15 +195,19 @@ impl Context {
             stencil_reference: s.stencil_reference.map(|v| v as u8),
             line_width: s.line_width,
             capture,
+            made: made.map(|_| &made_count),
             counter: counter.as_ref(),
         };
         let done = self.device.draw(&draw);
+        let primitives = match made {
+            Some(_) => made_count.into_inner(),
+            None => primitives(topology, count) * u64::from(instances),
+        };
         if captures {
-            let primitives = primitives(topology, count) * u64::from(instances);
-            self.feedback.add(primitives, corners(topology));
+            self.feedback.add(primitives, corners(made.unwrap_or(topology)));
             self.queries.add_written(primitives);
         }
-        self.queries.add_generated(primitives(topology, count) * u64::from(instances));
+        self.queries.add_generated(primitives);
         if let Err(text) = done {
             self.tell(format!("a draw failed: {text}"));
         }
@@ -372,6 +382,37 @@ impl Context {
         let bytes = bytes.ok_or(Stop::Error(gl::INVALID_OPERATION))?;
         Ok(bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect())
     }
+}
+
+/// The kind of primitives that the last stage in front of the pixels makes. None when that is the vertex shader, and an error
+/// when a draw of this kind does not fit the program.
+fn made_by(linked: &Linked, topology: Topology) -> Gl<Option<Topology>> {
+    let patches = matches!(topology, Topology::Patches(_));
+    let tessellation = linked.shader(Stage::TessEvaluation).map(|s| &s.tessellation);
+    if patches != tessellation.is_some() {
+        return fail(gl::INVALID_OPERATION);
+    }
+    let cut = tessellation.map(|t| match t.primitive {
+        _ if t.point_mode => Topology::Points,
+        Some(Primitive::Isolines) => Topology::Lines,
+        _ => Topology::Triangles,
+    });
+    let Some(geometry) = linked.shader(Stage::Geometry).map(|s| &s.geometry) else { return Ok(cut) };
+    let given = match cut.unwrap_or(topology) {
+        Topology::Points => Primitive::Points,
+        Topology::Lines | Topology::LineLoop | Topology::LineStrip => Primitive::Lines,
+        Topology::LinesAdjacency | Topology::LineStripAdjacency => Primitive::LinesAdjacency,
+        Topology::TrianglesAdjacency | Topology::TriangleStripAdjacency => Primitive::TrianglesAdjacency,
+        _ => Primitive::Triangles,
+    };
+    if geometry.input != Some(given) {
+        return fail(gl::INVALID_OPERATION);
+    }
+    Ok(Some(match geometry.output {
+        Some(Primitive::Points) => Topology::Points,
+        Some(Primitive::LineStrip) => Topology::Lines,
+        _ => Topology::Triangles,
+    }))
 }
 
 /// How many vertices a primitive has when it stands alone.

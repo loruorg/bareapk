@@ -16,11 +16,13 @@ use crate::device::{
 };
 use crate::glsl::Stage;
 use crate::glsl::lower::{
-    COUNTERS, Component, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, Options, PASSED_PLACE, passed,
+    COUNTERS, Component, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, Options, PASSED_PLACE,
+    has_middle, passed,
 };
 use crate::glsl::types::{Dim, Sampler, Scalar};
 use crate::limits;
 use crate::pixels::format::{Class, Format};
+use crate::soft::Passed;
 
 /// All bindings of a draw.
 struct Bound {
@@ -357,14 +359,14 @@ impl Gpu {
         }
     }
 
-    /// Draws lines as triangles, which the processor makes.
-    fn wide_lines(
+    /// Draws triangles that the processor has made.
+    fn draw_passed(
         self: &Arc<Self>,
         work: &mut Work,
         program: &CardProgram,
         d: &Draw<'_>,
         bound: &Bound,
-        corners: &[f32],
+        made: &Passed,
     ) -> Result<(), String> {
         let slots = passed(d.resources.program.linked());
         let stride = (slots.len() as u32 + 1) * 16;
@@ -374,22 +376,20 @@ impl Gpu {
             format: wide_format(s.scalar),
             offset: i * 16,
         });
-        let layout =
-            InputBuffer { stride, per_instance: false, inputs: [place].into_iter().chain(rest).collect() };
-        let bytes = bytemuck::cast_slice(corners);
+        let inputs = [place].into_iter().chain(rest).collect();
+        let layout = vec![InputBuffer { stride, per_instance: false, inputs }];
+        let bytes = bytemuck::cast_slice(&made.numbers);
         let count = bytes.len() as u32 / stride;
         if count == 0 {
             return Ok(());
         }
         let places = vec![work.stream.put(self, bytes, 16)];
-        let inputs = Buffers { layout: vec![layout], places, scaled: Vec::new() };
-        let raster = Raster { offset: None, ..d.raster.clone() };
+        let inputs = Buffers { layout, places, scaled: Vec::new(), passed: true };
+        let offset = d.raster.offset.filter(|_| made.are_shapes);
+        let raster = Raster { offset, ..d.raster.clone() };
         let d = Draw { topology: Topology::Triangles, instances: 1, raster: &raster, ..d.clone() };
         let order = Order::Plain { first: 0, count };
-        let mut key = self.key(&d, bound, &inputs, false, true, &order, None, 0);
-        key.vertex = Options { gpu: true, passed: true, ..Options::default() };
-        let pipeline = program.pipeline(&key)?;
-        self.emit(work, &d, bound, &inputs, &order, false, &pipeline, 0)
+        self.draw_sides(work, program, &d, bound, &inputs, &order, false, true, made.are_shapes)
     }
 
     pub fn run_draw(self: &Arc<Self>, d: &Draw<'_>) -> Result<(), String> {
@@ -398,35 +398,32 @@ impl Gpu {
         if d.capture.is_some() {
             // No card has a command to keep the outputs of vertices, so the processor makes them.
             self.fetch_sources(d);
-            program.captures()?.run(d);
+            program.captures()?.run(d)?;
         }
         let scissor = d.scissor;
         if d.raster.discard || scissor.is_empty() || d.viewport.is_empty() || d.vertices.count() == 0 {
             return Ok(());
         }
+        let staged = has_middle(d.resources.program.linked());
         let points = d.topology == Topology::Points;
-        let shapes = !matches!(
-            d.topology,
-            Topology::Points | Topology::Lines | Topology::LineLoop | Topology::LineStrip
-        );
-        if shapes && d.raster.cull == Some(Culled::Both) {
+        let shapes = d.topology.corners() == 3;
+        if shapes && !staged && d.raster.cull == Some(Culled::Both) {
             return Ok(());
         }
-        if matches!(
-            d.topology,
-            Topology::Patches(_)
-                | Topology::LinesAdjacency
-                | Topology::LineStripAdjacency
-                | Topology::TrianglesAdjacency
-                | Topology::TriangleStripAdjacency
-        ) {
-            return Err(format!("the card cannot draw {:?}", d.topology));
+        if matches!(d.topology, Topology::Patches(_)) && !staged {
+            return Err("patches need a program with tessellation".into());
         }
         let linked = d.resources.program.linked().clone();
-        let width = d.line_width.round().min(limits::LINE_WIDTH);
-        let wide = if !points && !shapes && width > 1.0 {
+        let width = d.line_width.round().clamp(1.0, limits::LINE_WIDTH);
+        let made = if staged || (d.topology.corners() == 2 && width > 1.0) {
             self.fetch_sources(d);
-            Some(program.captures()?.lines(d, width, depth_range(d.depth_range).2))
+            // A run for the buffers of the app has counted the primitives already.
+            let counted = Draw { made: d.made.filter(|_| d.capture.is_none()), ..d.clone() };
+            let made = program.captures()?.pass(&counted, width, depth_range(d.depth_range).2)?;
+            if made.are_shapes && d.raster.cull == Some(Culled::Both) {
+                return Ok(());
+            }
+            Some(made)
         } else {
             None
         };
@@ -439,9 +436,9 @@ impl Gpu {
         let last_first = program.has_flat && !points;
         let apart = !points
             && (formats::topology(d.topology).is_none() || last_first || (d.restart && indexed && !strip));
-        let instances = match &wide {
-            Some(corners) => {
-                self.wide_lines(work, program, d, &bound, corners)?;
+        let instances = match &made {
+            Some(made) => {
+                self.draw_passed(work, program, d, &bound, made)?;
                 0
             }
             None if points => d.instances,
@@ -626,11 +623,15 @@ impl Gpu {
             }
         });
         let reversed = depth_range(d.depth_range).2;
-        let vertex = Options {
-            points,
-            scaled: inputs.scaled.clone(),
-            reversed,
-            ..self.stage_options(&bound.options, linked, Stage::Vertex)
+        let vertex = if inputs.passed {
+            Options { gpu: true, passed: true, ..Options::default() }
+        } else {
+            Options {
+                points,
+                scaled: inputs.scaled.clone(),
+                reversed,
+                ..self.stage_options(&bound.options, linked, Stage::Vertex)
+            }
         };
         let fragment =
             Options { points, dropped, ..self.stage_options(&bound.options, linked, Stage::Fragment) };

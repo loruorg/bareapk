@@ -5,19 +5,22 @@ mod clear;
 mod compute;
 mod draw;
 mod flat;
+mod passed;
 mod pool;
 mod raster;
 mod sample;
 mod shader;
+mod stages;
 mod texture;
 mod vertex;
-mod wide;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 
+use self::draw::Vertices;
+pub use self::passed::Passed;
 use self::pool::Pool;
 use self::shader::Shader;
 use self::texture::SoftTexture;
@@ -64,7 +67,7 @@ pub fn open(settings: Settings) -> Soft {
 
 struct SoftProgram {
     linked: Arc<Linked>,
-    vertex: Option<Shader>,
+    vertices: Option<Vertices>,
     fragment: Option<Shader>,
     compute: Option<Shader>,
 }
@@ -90,18 +93,19 @@ impl Counter for SoftCounter {
 }
 
 /// Writes the outputs of vertices into buffers, for a back end that cannot do it.
-pub struct Captures(Shader);
+pub struct Captures(Vertices);
 
 impl Captures {
     pub fn new(linked: &Linked) -> Result<Self, String> {
-        Ok(Self(Shader::new(&lower(linked, Stage::Vertex, &Options::default())?, false)?))
+        Ok(Self(Vertices::new(linked, false)?))
     }
 
     /// Does what a draw says about its capture, and nothing else. The bytes of its buffers have to be up to date.
-    pub fn run(&self, d: &Draw<'_>) {
+    pub fn run(&self, d: &Draw<'_>) -> Result<(), String> {
         let raster = Raster { discard: true, ..Raster::default() };
-        let shaders = draw::Shaders { vertex: &self.0, fragment: None };
-        draw::draw(&Pool::new(1), &Draw { raster: &raster, counter: None, ..d.clone() }, &shaders, false);
+        let shaders = draw::Shaders { vertices: &self.0, fragment: None };
+        let draw = Draw { raster: &raster, counter: None, ..d.clone() };
+        draw::draw(&Pool::new(1), &draw, &shaders, false).map(|_| ())
     }
 }
 
@@ -128,18 +132,20 @@ impl Device for Soft {
     }
 
     fn program(&self, linked: Arc<Linked>) -> Result<Arc<dyn Program>, String> {
-        let known = [Stage::Vertex, Stage::Fragment, Stage::Compute];
-        if let Some(other) = linked.shaders.iter().map(|s| s.stage).find(|s| !known.contains(s)) {
-            return Err(format!("shaders of the stage {other:?} are not written"));
-        }
         let make = |stage| {
             linked
                 .shader(stage)
                 .map(|_| Shader::new(&lower(&linked, stage, &Options::default())?, self.interpret))
                 .transpose()
         };
-        let [vertex, fragment, compute] = [make(known[0])?, make(known[1])?, make(known[2])?];
-        Ok(Arc::new(SoftProgram { linked: linked.clone(), vertex, fragment, compute }))
+        let vertices = linked.shader(Stage::Vertex).map(|_| Vertices::new(&linked, self.interpret));
+        let (fragment, compute) = (make(Stage::Fragment)?, make(Stage::Compute)?);
+        Ok(Arc::new(SoftProgram {
+            linked: linked.clone(),
+            vertices: vertices.transpose()?,
+            fragment,
+            compute,
+        }))
     }
 
     fn clear(&self, target: &Target, clear: &Clear) {
@@ -151,10 +157,10 @@ impl Device for Soft {
         let _work = self.work.lock();
         let own = program(d.resources.program)?;
         let shaders = draw::Shaders {
-            vertex: own.vertex.as_ref().ok_or("the program has no vertex shader")?,
+            vertices: own.vertices.as_ref().ok_or("the program has no vertex shader")?,
             fragment: own.fragment.as_ref(),
         };
-        let passed = draw::draw(&self.pool, d, &shaders, d.counter.is_some());
+        let passed = draw::draw(&self.pool, d, &shaders, d.counter.is_some())?;
         let any = d.counter.map(|c| -> &dyn std::any::Any { c.as_ref() });
         if let Some(counter) = any.and_then(|c| c.downcast_ref::<SoftCounter>()) {
             counter.0.fetch_add(passed, Ordering::Relaxed);

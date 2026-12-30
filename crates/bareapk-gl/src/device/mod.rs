@@ -413,6 +413,8 @@ pub struct Draw<'a> {
     pub stencil_reference: [u8; 2],
     pub line_width: f32,
     pub capture: Option<Capture<'a>>,
+    /// Gets the number of primitives from a program with tessellation or a geometry shader. For all others it is known before.
+    pub made: Option<&'a AtomicU64>,
     /// Counts the samples that pass.
     pub counter: Option<&'a Arc<dyn Counter>>,
 }
@@ -463,4 +465,8 @@ pub trait Device: Send + Sync {
     fn finish(&self);
     /// The content of a target is not needed any more.
     fn discard(&self, _target: &Target, _colors: u8, _depth: bool, _stencil: bool) {}
+    /// Texts about commands that the system below has refused. Each of them is a fault of this crate.
+    fn take_errors(&self) -> Vec<String> {
+        Vec::new()
+    }
 }

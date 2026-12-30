@@ -310,6 +310,8 @@ pub enum Step {
 pub const FIRST_STORAGE: u32 = 64;
 /// Memory that a group of invocations shares.
 pub const SHARED: u32 = 127;
+/// The three buffers between two stages.
+pub const FIRST_BETWEEN: u32 = SHARED - 3;
 pub const BUFFERS: usize = 128;
 
 /// Places of inputs and outputs: four for each location, then those with a name.

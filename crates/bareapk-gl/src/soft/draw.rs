@@ -12,16 +12,73 @@ use super::raster::{
 use super::sample::has_wide;
 use super::shader::code::{Lanes, TRUE, input, output};
 use super::shader::{Machine, Shader};
-use super::vertex::{self, Capture, HEAD, Varying};
+use super::stages::{Made, Stages};
+use super::vertex::{self, Capture, Fed, HEAD, Listed, Varying};
 use crate::device::driver::MOST_POINT;
-use crate::device::{Culled, Draw, Rect, Topology};
+use crate::device::{Culled, Draw, Rect};
+use crate::glsl::Stage;
+use crate::glsl::link::Linked;
+use crate::glsl::lower::{Options, lower};
 use crate::limits::LINE_WIDTH;
 use crate::pixels::format::Format;
 
 /// The shaders of a draw. Without the second one only the depth is drawn.
 pub struct Shaders<'a> {
-    pub vertex: &'a Shader,
+    pub vertices: &'a Vertices,
     pub fragment: Option<&'a Shader>,
+}
+
+/// What makes the vertices of a program.
+pub enum Vertices {
+    Shader(Box<Shader>),
+    Stages(Box<Stages>),
+}
+
+impl Vertices {
+    pub fn new(linked: &Linked, interpret: bool) -> Result<Self, String> {
+        if let Some(stages) = Stages::new(linked, interpret)? {
+            return Ok(Self::Stages(Box::new(stages)));
+        }
+        let module = lower(linked, Stage::Vertex, &Options::default())?;
+        Ok(Self::Shader(Box::new(Shader::new(&module, interpret)?)))
+    }
+
+    /// The shader that reads the attributes.
+    pub fn first(&self) -> &Shader {
+        match self {
+            Self::Shader(shader) => shader,
+            Self::Stages(stages) => stages.vertex(),
+        }
+    }
+
+    pub fn all(&self) -> Vec<&Shader> {
+        match self {
+            Self::Shader(shader) => vec![shader],
+            Self::Stages(stages) => stages.all().collect(),
+        }
+    }
+
+    /// Runs for one instance of a draw.
+    #[allow(clippy::too_many_arguments)] // They are the parts of one draw.
+    pub fn run<'a>(
+        &self,
+        pool: &Pool,
+        bound: &Bound<'_>,
+        d: &Draw<'_>,
+        fed: &[Fed<'_>],
+        varyings: &[Varying],
+        listed: &'a Listed,
+        instance: u32,
+    ) -> Result<Made<'a>, String> {
+        match self {
+            Self::Shader(shader) => Ok(Made {
+                shaded: vertex::shade(pool, shader, bound, fed, varyings, &listed.numbers, instance),
+                order: listed.alone.as_slice().into(),
+                corners: d.topology.corners(),
+            }),
+            Self::Stages(s) => s.run(pool, bound, d, fed, varyings, &listed.numbers, &listed.order, instance),
+        }
+    }
 }
 
 /// More pixels than this are shared between threads.
@@ -30,7 +87,7 @@ const LARGE: i64 = 1 << 13;
 const BATCH: usize = 1 << 12;
 
 /// Draws, and says how many samples have passed.
-pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> u64 {
+pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> Result<u64, String> {
     let linked = d.resources.program.linked().clone();
     let varyings = vertex::varyings(&linked);
     let mut written = Vec::new();
@@ -48,11 +105,11 @@ pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> u
             depth = d.target.depth.as_ref().and_then(|a| locks.surface(a));
             stencil = d.target.stencil.as_ref().and_then(|a| locks.surface(a));
         }
-        let all: Vec<&Shader> = [Some(shaders.vertex), shaders.fragment].into_iter().flatten().collect();
+        let mut all = shaders.vertices.all();
+        all.extend(shaders.fragment);
         let bound = Bound::new(&mut locks, &d.resources, &all, Some((d.target, d.viewport, d.depth_range)));
-        let fed = vertex::feed(&mut locks, d.attributes, shaders.vertex);
-        let listed = vertex::list(&d.vertices, d.restart);
-        let order = vertex::primitives(d.topology, &listed);
+        let fed = vertex::feed(&mut locks, d.attributes, shaders.vertices.first());
+        let listed = vertex::list(d.topology, &d.vertices, d.restart);
         let flat: Vec<bool> = varyings.iter().map(|v| v.flat).collect();
         let side = |i: usize| Tests {
             depth: depth.zip(d.raster.depth),
@@ -68,17 +125,20 @@ pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> u
             flat: &flat,
             paints,
             tests: [side(0), side(1)],
+            corners: 3,
             shapes: Vec::new(),
             planes: Vec::new(),
             counts,
             passed: &passed,
             wide: has_wide() && all.iter().all(|s| s.is_compiled()),
         };
+        let mut captured_before = 0;
         for instance in 0..d.instances {
-            let shaded =
-                vertex::shade(pool, shaders.vertex, &bound, &fed, &varyings, &listed.numbers, instance);
+            let Made { shaded, order, corners } =
+                shaders.vertices.run(pool, &bound, d, &fed, &varyings, &listed, instance)?;
             if let Some(capture) = &d.capture {
-                let before = u64::from(instance) * order.len() as u64;
+                let before = captured_before;
+                captured_before += order.len() as u64;
                 written.extend(vertex::captured(
                     capture,
                     &linked.captured,
@@ -89,14 +149,18 @@ pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> u
                 ));
             }
             if !d.raster.discard {
+                scene.corners = corners;
                 scene.shapes(&shaded, &order);
+            }
+            if let Some(made) = d.made {
+                made.fetch_add((order.len() / corners) as u64, Ordering::Relaxed);
             }
         }
         scene.paint();
     }
     // The buffers are free only now.
     written.iter().for_each(Capture::store);
-    passed.into_inner()
+    Ok(passed.into_inner())
 }
 
 /// Everything that threads share while they draw.
@@ -110,6 +174,8 @@ struct Scene<'a> {
     paints: [Option<Paint>; 8],
     /// For the front and the back.
     tests: [Tests; 2],
+    /// Vertices of a primitive.
+    corners: usize,
     shapes: Vec<Shape>,
     planes: Vec<Plane>,
     counts: bool,
@@ -135,11 +201,7 @@ impl Scene<'_> {
         let place = |v: &[f32]| [v[0], v[1], v[2], v[3]];
         let view = self.d.viewport;
         let guard = (16000.0 / view.width.max(view.height).max(1) as f32).max(1.0);
-        let corners = match self.d.topology {
-            Topology::Points => 1,
-            Topology::Lines | Topology::LineLoop | Topology::LineStrip => 2,
-            _ => 3,
-        };
+        let corners = self.corners;
         for (number, one) in order.chunks_exact(corners).enumerate() {
             if self.shapes.len() >= BATCH {
                 self.paint();
@@ -228,7 +290,7 @@ impl Scene<'_> {
     fn paint(&mut self) {
         let d = self.d;
         let mut area = Rect::new(0, 0, d.target.width as i32, d.target.height as i32).intersect(&d.scissor);
-        if matches!(d.topology, Topology::Triangles | Topology::TriangleStrip | Topology::TriangleFan) {
+        if self.corners == 3 {
             area = area.intersect(&d.viewport);
         }
         if !area.is_empty() && !self.shapes.is_empty() {

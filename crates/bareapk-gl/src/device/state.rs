@@ -17,6 +17,21 @@ pub enum Topology {
     Patches(u8),
 }
 
+impl Topology {
+    /// Vertices of each primitive that is drawn. Neighbours do not count.
+    pub fn corners(self) -> usize {
+        match self {
+            Self::Points => 1,
+            Self::Lines
+            | Self::LineLoop
+            | Self::LineStrip
+            | Self::LinesAdjacency
+            | Self::LineStripAdjacency => 2,
+            _ => 3,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Compare {
     Never,

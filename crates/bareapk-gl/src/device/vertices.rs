@@ -14,6 +14,10 @@ pub fn alone(t: Topology, list: &[u32], restart: Option<u32>, last_first: bool) 
             Topology::Points => return out.extend(part),
             Topology::Lines => return part.as_chunks::<2>().0.iter().for_each(|l| line(l[0], l[1])),
             Topology::LineStrip => return part.windows(2).for_each(|l| line(l[0], l[1])),
+            Topology::LinesAdjacency => {
+                return part.as_chunks::<4>().0.iter().for_each(|l| line(l[1], l[2]));
+            }
+            Topology::LineStripAdjacency => return part.windows(4).for_each(|l| line(l[1], l[2])),
             Topology::LineLoop => {
                 part.windows(2).for_each(|l| line(l[0], l[1]));
                 if n > 1 {
@@ -31,6 +35,12 @@ pub fn alone(t: Topology, list: &[u32], restart: Option<u32>, last_first: bool) 
                 // Every second triangle goes the other way around.
                 if i % 2 == 0 { triangle(t[0], t[1], t[2]) } else { triangle(t[1], t[0], t[2]) }
             }),
+            Topology::TrianglesAdjacency => {
+                part.as_chunks::<6>().0.iter().for_each(|t| triangle(t[0], t[2], t[4]));
+            }
+            Topology::TriangleStripAdjacency => {
+                strip_with_neighbours(part).for_each(|t| triangle(t[0], t[2], t[4]));
+            }
             Topology::TriangleFan if n > 2 => {
                 part[1..].windows(2).for_each(|t| triangle(part[0], t[0], t[1]));
             }
@@ -42,6 +52,53 @@ pub fn alone(t: Topology, list: &[u32], restart: Option<u32>, last_first: bool) 
         None => one(list),
     }
     out
+}
+
+/// The triangles of a strip that has a neighbour beside each side. The corners are 0, 2 and 4 of each.
+fn strip_with_neighbours(list: &[u32]) -> impl Iterator<Item = [u32; 6]> {
+    let count = (list.len() / 2).saturating_sub(2);
+    (0..count).map(move |i| {
+        let at = 2 * i;
+        let before = if i == 0 { 1 } else { at - 2 };
+        let after = if i + 1 == count { at + 5 } else { at + 6 };
+        // Every second triangle goes the other way around.
+        let places = if i % 2 == 0 {
+            [at, before, at + 2, after, at + 4, at + 3]
+        } else {
+            [at + 2, before, at, at + 3, at + 4, after]
+        };
+        places.map(|p| list[p])
+    })
+}
+
+/// Primitives that stand alone, with the neighbours that a geometry shader sees, and how many vertices each of them has.
+pub fn groups(t: Topology, list: &[u32], restart: Option<u32>) -> (Vec<u32>, usize) {
+    let mut out = Vec::new();
+    let mut whole = |size: usize, step: usize| {
+        for part in list.split(|i| Some(*i) == restart) {
+            let last = part.len().saturating_sub(size - 1);
+            (0..last).step_by(step).for_each(|i| out.extend(&part[i..i + size]));
+        }
+        size
+    };
+    let size = match t {
+        Topology::Points => 1,
+        Topology::Lines | Topology::LineLoop | Topology::LineStrip => 2,
+        Topology::LinesAdjacency => whole(4, 4),
+        Topology::LineStripAdjacency => whole(4, 1),
+        Topology::TrianglesAdjacency => whole(6, 6),
+        Topology::Patches(size) => whole(size.max(1) as usize, size.max(1) as usize),
+        Topology::TriangleStripAdjacency => {
+            let parts = list.split(|i| Some(*i) == restart);
+            out.extend(parts.flat_map(strip_with_neighbours).flatten());
+            6
+        }
+        _ => 3,
+    };
+    if size < 4 && !matches!(t, Topology::Patches(_)) {
+        out = alone(t, list, restart, false);
+    }
+    (out, size)
 }
 
 /// Reads one number of an attribute as a float.
@@ -100,6 +157,21 @@ pub fn read(e: Element, b: &[u8]) -> [u32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbours_stand_beside_their_sides() {
+        let strip: Vec<u32> = (0..10).collect();
+        let (all, size) = groups(Topology::TriangleStripAdjacency, &strip, None);
+        assert_eq!((all.len(), size), (18, 6));
+        assert_eq!(all, [0, 1, 2, 6, 4, 3, 4, 0, 2, 5, 6, 8, 4, 2, 6, 9, 8, 7]);
+        assert_eq!(alone(Topology::TriangleStripAdjacency, &strip[..6], None, false), [0, 2, 4]);
+        assert_eq!(
+            groups(Topology::Patches(3), &[1, 2, 3, 9, 4, 5, 6, 7], Some(9)),
+            (vec![1, 2, 3, 4, 5, 6], 3)
+        );
+        assert_eq!(groups(Topology::LineStripAdjacency, &[1, 2, 3, 4, 5], None).0, [1, 2, 3, 4, 2, 3, 4, 5]);
+        assert_eq!(alone(Topology::LineStripAdjacency, &[1, 2, 3, 4, 5], None, false), [2, 3, 3, 4]);
+    }
 
     #[test]
     fn primitives_are_taken_apart() {

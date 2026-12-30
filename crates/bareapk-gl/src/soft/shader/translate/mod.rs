@@ -21,8 +21,8 @@ use naga::{
 };
 
 use self::pointer::{Base, Pointer, Root};
-use super::code::{Code, FIRST_STORAGE, Label, Reg, SHARED, Step, TRUE, Two, input, output};
-use crate::glsl::lower::{FIRST_IMAGE, STORAGE, TEXTURES};
+use super::code::{Code, FIRST_BETWEEN, FIRST_STORAGE, Label, Reg, Step, TRUE, Two, input, output};
+use crate::glsl::lower::{FIRST_IMAGE, STAGES, STORAGE, TEXTURES};
 
 /// Why a shader has no steps. It is a text for the log.
 type Made<T> = Result<T, String>;
@@ -251,7 +251,8 @@ impl<'a> Translator<'a> {
             (AddressSpace::Handle, Some((TEXTURES, n))) => return Ok(Value::Texture(n / 2)),
             (AddressSpace::Handle, Some((STORAGE, n))) => return Ok(Value::Stored(n - FIRST_IMAGE)),
             (AddressSpace::Uniform, Some((_, n))) if n < FIRST_STORAGE => Base::Uniform(n),
-            (AddressSpace::Storage { .. }, Some((_, n))) if n + FIRST_STORAGE < SHARED => {
+            (AddressSpace::Storage { .. }, Some((STAGES, n))) => Base::Buffer(FIRST_BETWEEN + n),
+            (AddressSpace::Storage { .. }, Some((_, n))) if n + FIRST_STORAGE < FIRST_BETWEEN => {
                 Base::Buffer(n + FIRST_STORAGE)
             }
             _ => self.globals.get(&handle).cloned().ok_or("a variable has no place")?,

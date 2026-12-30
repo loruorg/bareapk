@@ -168,11 +168,6 @@ impl Gpu {
     pub fn send(&self) -> u64 {
         self.work.lock().send(self)
     }
-
-    /// Texts about wrong calls of ours.
-    pub fn take_errors(&self) -> Vec<String> {
-        std::mem::take(&mut *self.card.errors.lock())
-    }
 }
 
 /// A batch that the card may still work on.
@@ -280,6 +275,10 @@ impl Device for Arc<Gpu> {
 
     fn flush(&self) {
         self.send();
+    }
+
+    fn take_errors(&self) -> Vec<String> {
+        std::mem::take(&mut *self.card.errors.lock())
     }
 
     fn finish(&self) {

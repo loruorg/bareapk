@@ -153,6 +153,11 @@ impl Context {
         std::mem::take(&mut self.notes)
     }
 
+    /// Texts about faults of the device since the last question. It is a question for each frame, not for each call.
+    pub fn take_faults(&self) -> Vec<String> {
+        self.device.take_errors()
+    }
+
     /// Says how pixels that come from the app lie in memory, and returns what was set before.
     pub fn replace_unpack(&mut self, store: Store) -> Store {
         std::mem::replace(&mut self.state.unpack, store)

@@ -50,6 +50,8 @@ pub(super) fn plain_location(location: u32) -> Binding {
 impl<'a> Builder<'a> {
     pub fn build(mut self) -> Lowered<Module> {
         let stage = match self.shader.stage {
+            // The shader is a function over memory, as a compute shader is.
+            _ if self.staged.is_some() => ShaderStage::Compute,
             Stage::Vertex => ShaderStage::Vertex,
             Stage::Fragment => ShaderStage::Fragment,
             Stage::Compute => ShaderStage::Compute,
@@ -66,7 +68,9 @@ impl<'a> Builder<'a> {
             w.store(pointer, value);
         }
         w.statement(Statement::Call { function: main, arguments: Vec::new(), result: None });
-        w.outputs()?;
+        if w.m.staged.is_none() {
+            w.outputs()?;
+        }
         let function = w.finish();
         let workgroup_size = if stage == ShaderStage::Compute { shader.local_size } else { [0; 3] };
         self.module.entry_points.push(EntryPoint {
@@ -91,7 +95,7 @@ impl Writer<'_, '_> {
         self.push(Expression::FunctionArgument(index))
     }
 
-    fn builtin_argument(&mut self, builtin: BuiltIn, shape: Shape) -> H {
+    pub(super) fn builtin_argument(&mut self, builtin: BuiltIn, shape: Shape) -> H {
         let ty = self.m.ty(&Type::Value(shape));
         self.argument(ty, Binding::BuiltIn(builtin))
     }
@@ -104,10 +108,18 @@ impl Writer<'_, '_> {
         let all: Vec<_> = all.map(|(i, _)| i as VariableId).collect();
         // All arguments come before the first store.
         let mut stores = Vec::new();
+        let is_staged = self.m.staged.is_some();
         for id in all {
             let v = &shader.variables[id as usize];
             let value = match v.known {
+                Some(known) if is_staged && shader.stage != Stage::Vertex => {
+                    match self.staged_input(known)? {
+                        Some(value) => value,
+                        None => continue,
+                    }
+                }
                 Some(known) => self.known_input(known)?,
+                None if is_staged && shader.stage != Stage::Vertex => continue,
                 None => match self.m.place(id)? {
                     Place::Location(at) => self.attribute(*at, &v.ty)?,
                     Place::Slots(slots) => {
@@ -126,6 +138,9 @@ impl Writer<'_, '_> {
                 },
             };
             stores.push((id, value));
+        }
+        if is_staged {
+            self.staged_inputs();
         }
         for (id, value) in stores {
             let global = self.m.global(id);

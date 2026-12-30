@@ -13,11 +13,15 @@ mod memory;
 mod module;
 mod operator;
 mod pass;
+mod stages;
 mod texture;
 
 pub use image::storage_format;
 use naga::{Module, ResourceBinding};
 pub use pass::{PLACE as PASSED_PLACE, passed};
+pub use stages::{
+    Between, GIVEN, HEAD, INNER, MADE, OUTER, PATCH, POINT_SIZE, POSITION, STAGES, STRIP, has_middle, numbers,
+};
 
 use super::Stage;
 use super::link::Linked;

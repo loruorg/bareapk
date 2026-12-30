@@ -361,7 +361,7 @@ pub fn card() -> Option<&'static Arc<Gpu>> {
 }
 
 /// Says what the card has found wrong when a scene fails. One wrong command stops all of its batch.
-struct Report<'a>(&'a Gpu);
+struct Report<'a>(&'a Arc<Gpu>);
 
 impl Drop for Report<'_> {
     fn drop(&mut self) {

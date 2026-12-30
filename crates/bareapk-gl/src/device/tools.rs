@@ -255,6 +255,7 @@ impl Tools {
             stencil_reference: [reference; 2],
             line_width: 1.0,
             capture: None,
+            made: None,
             counter: None,
         };
         // A tool that fails leaves the pictures as they are. The device has noted why.

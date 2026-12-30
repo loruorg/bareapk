@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 pub use resources::{Attribute, Block, Counter, Output};
 pub use uniforms::{Uniform, same_type};
-pub use varyings::{Captured, Slot, Source};
+pub use varyings::{Captured, Slot, Source, for_one_corner, key, own};
 
 use super::Stage;
 use super::tree::{Shader, VariableId};

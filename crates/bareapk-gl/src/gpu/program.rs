@@ -12,7 +12,7 @@ use super::{Gpu, formats};
 use crate::device::{BlendEquation, BlendFactor, Program, StencilSide};
 use crate::glsl::Stage;
 use crate::glsl::link::Linked;
-use crate::glsl::lower::{Options, lower};
+use crate::glsl::lower::{Options, has_middle, lower};
 use crate::glsl::tree::Interpolation;
 use crate::soft::Captures;
 
@@ -114,10 +114,14 @@ impl CardProgram {
         // Errors of the shaders belong to the link, not to the first draw.
         let options = Options { gpu: true, ..Options::default() };
         for shader in &own.linked.shaders {
-            if !matches!(shader.stage, Stage::Vertex | Stage::Fragment | Stage::Compute) {
+            // The processor runs the shaders of programs that have more of them than the card knows.
+            if shader.stage < Stage::Fragment && has_middle(&own.linked) {
                 continue;
             }
             own.module(shader.stage, &options)?;
+        }
+        if has_middle(&own.linked) {
+            own.captures()?;
         }
         Ok(own)
     }

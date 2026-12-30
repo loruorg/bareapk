@@ -58,6 +58,11 @@ impl Writer<'_, '_> {
             }
             Function::Atomic(op) => self.atomic(op, args).map(Some),
             Function::Counter(op) => self.counter(op, &args[0]).map(Some),
+            Function::EmitVertex => self.emit_vertex().map(|()| None),
+            Function::EndPrimitive => {
+                self.end_primitive();
+                Ok(None)
+            }
             Function::Barrier(kind) => {
                 let all = Barrier::STORAGE | Barrier::WORK_GROUP | Barrier::TEXTURE;
                 self.statement(match kind {

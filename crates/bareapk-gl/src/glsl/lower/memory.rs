@@ -4,7 +4,7 @@ use naga::{BinaryOperator, Expression, Literal, Statement, SwizzleComponent};
 
 use super::function::{H, Writer};
 use super::module::{Access, has_numbers, opaque_count, size};
-use super::{DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, Lowered, STORAGE, UNIFORMS, driver};
+use super::{DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, Lowered, STAGES, STORAGE, UNIFORMS, driver};
 use crate::glsl::layout::Rules;
 use crate::glsl::link::Place;
 use crate::glsl::tree::{Expr, ExprKind, Storage, VariableId};
@@ -21,6 +21,8 @@ pub(super) enum Base {
     Block,
     /// A storage buffer, and the variable for it.
     Storage(VariableId),
+    /// A buffer between two stages.
+    Stages(u32),
 }
 
 /// Bytes in a buffer.
@@ -40,6 +42,8 @@ pub(super) struct Memory {
     row_major: bool,
     /// Bytes from one component of a vector to the next.
     step: u32,
+    /// The type is an array with an element for each vertex, and these are the bytes from one vertex to the next.
+    corner: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -57,7 +61,19 @@ impl Memory {
 
     fn new(base: Base, block: u32, offset: u32, ty: Type, rules: Rules) -> Self {
         let (chosen, index) = (None, None);
-        Self { base, block, chosen, offset, index, even: true, ty, rules, row_major: false, step: 4 }
+        let (even, row_major, step, corner) = (true, false, 4, None);
+        Self { base, block, chosen, offset, index, even, ty, rules, row_major, step, corner }
+    }
+
+    /// Memory between two stages, `start` bytes and `offset` more behind the start of its buffer.
+    pub fn between(binding: u32, offset: u32, corner: Option<u32>, start: H, ty: Type) -> Self {
+        let own = Self::new(Base::Stages(binding), 0, offset, ty, Rules::Std430);
+        Self { index: Some(start), corner, ..own }
+    }
+
+    /// Bytes from one element of the array to the next.
+    fn stride(&self, element: &Type) -> u32 {
+        self.corner.unwrap_or_else(|| self.rules.array_stride(element, self.row_major))
     }
 }
 
@@ -134,6 +150,9 @@ impl Writer<'_, '_> {
         if let Some(pointer) = self.locals.get(&id) {
             return Ok(Spot::Pointer(*pointer));
         }
+        if let Some(spot) = self.staged(id) {
+            return Ok(spot);
+        }
         let place = matches!(v.storage, Storage::Uniform | Storage::Buffer).then(|| self.m.place(id));
         if v.storage == Storage::Uniform
             && let Some(known) = v.known
@@ -175,7 +194,7 @@ impl Writer<'_, '_> {
                 }
                 return Ok(m);
             }
-            Type::Array(of, _) => (m.rules.array_stride(&of, m.row_major), (*of).clone(), 4),
+            Type::Array(of, _) => (m.stride(&of), (*of).clone(), 4),
             Type::Value(s) if s.is_matrix() => {
                 let stride = m.rules.matrix_stride(s, m.row_major);
                 let column = Type::Value(s.element());
@@ -184,7 +203,7 @@ impl Writer<'_, '_> {
             Type::Value(s) => (m.step, Type::Value(s.element()), 4),
             other => return Err(format!("a {other} has no elements")),
         };
-        (m.ty, m.step) = (element, step);
+        (m.ty, m.step, m.corner) = (element, step, None);
         match known {
             Some(i) => m.offset += i * stride,
             None => {
@@ -235,6 +254,7 @@ impl Writer<'_, '_> {
                 };
                 (STORAGE, block, 0, access)
             }
+            Base::Stages(binding) => (STAGES, binding, 0, Access::Write),
         };
         let global = self.m.buffer(group, binding, bytes, access);
         let base = self.push(Expression::GlobalVariable(global));
@@ -294,7 +314,7 @@ impl Writer<'_, '_> {
     }
 
     fn load_vector(&mut self, m: &Memory, block: u32, shape: Shape) -> Lowered<H> {
-        let storage = matches!(m.base, Base::Storage(_));
+        let storage = matches!(m.base, Base::Storage(_) | Base::Stages(_));
         let rows = shape.rows;
         let words = if !storage && m.step == 4 && (m.even || m.index.is_none()) {
             // All of it is in one vector.
@@ -378,8 +398,13 @@ impl Writer<'_, '_> {
             }
             Type::Value(s) => self.load_vector(m, block, *s),
             Type::Array(of, len) => {
-                let stride = m.rules.array_stride(of, m.row_major);
-                let element = |i| Memory { offset: m.offset + i * stride, ty: (**of).clone(), ..m.clone() };
+                let stride = m.stride(of);
+                let element = |i| Memory {
+                    offset: m.offset + i * stride,
+                    ty: (**of).clone(),
+                    corner: None,
+                    ..m.clone()
+                };
                 let parts = (0..len.unwrap_or(0)).map(|i| self.load_memory(&element(i), block));
                 let components = parts.collect::<Lowered<_>>()?;
                 let ty = self.m.ty(&m.ty);
@@ -414,9 +439,14 @@ impl Writer<'_, '_> {
                 Ok(())
             }),
             Type::Array(of, len) => {
-                let stride = m.rules.array_stride(of, m.row_major);
+                let stride = m.stride(of);
                 (0..len.unwrap_or(0)).try_for_each(|i| {
-                    let element = Memory { offset: m.offset + i * stride, ty: (**of).clone(), ..m.clone() };
+                    let element = Memory {
+                        offset: m.offset + i * stride,
+                        ty: (**of).clone(),
+                        corner: None,
+                        ..m.clone()
+                    };
                     let value = part(self, i);
                     self.store_memory(&element, block, value)
                 })

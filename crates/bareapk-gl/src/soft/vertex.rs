@@ -44,16 +44,25 @@ pub struct Listed {
     pub numbers: Vec<u32>,
     /// The places of the vertices in `numbers`, in the order of the draw.
     pub order: Vec<u32>,
+    /// The same with every point, line and triangle on its own.
+    pub alone: Vec<u32>,
 }
 
 /// Ends a strip in an order.
 pub const STOP: u32 = u32::MAX;
 
-pub fn list(vertices: &Vertices<'_>, restart: bool) -> Listed {
+pub fn list(topology: Topology, vertices: &Vertices<'_>, restart: bool) -> Listed {
+    let (numbers, order) = numbered(vertices, restart);
+    let alone = alone(topology, &order, Some(STOP), false);
+    Listed { numbers, order, alone }
+}
+
+/// The vertices without repetitions, and the order in which the draw has them.
+fn numbered(vertices: &Vertices<'_>, restart: bool) -> (Vec<u32>, Vec<u32>) {
     let (given, base, stop) = match vertices {
         Vertices::Plain { first, count } => {
             let numbers = (*first..first.saturating_add(*count)).collect();
-            return Listed { numbers, order: (0..*count).collect() };
+            return (numbers, (0..*count).collect());
         }
         Vertices::Indexed { kind, base, .. } => (vertices.list(), *base, restart.then(|| kind.restart())),
     };
@@ -86,12 +95,7 @@ pub fn list(vertices: &Vertices<'_>, restart: bool) -> Listed {
             .map(|i| if Some(*i) == stop { STOP } else { *known.entry(*i).or_insert_with(|| add(*i)) })
             .collect()
     };
-    Listed { numbers, order }
-}
-
-/// The order with every line and triangle on its own.
-pub fn primitives(topology: Topology, listed: &Listed) -> Vec<u32> {
-    alone(topology, &listed.order, Some(STOP), false)
+    (numbers, order)
 }
 
 /// An attribute with its bytes.
@@ -125,6 +129,13 @@ pub fn feed<'a>(
 }
 
 impl Fed<'_> {
+    /// Sets the inputs for four vertices.
+    pub fn give(&self, inputs: &mut [Lanes; input::COUNT], vertices: [u32; 4], instance: u32) {
+        let read = vertices.map(|i| self.read(i, instance));
+        let own = &mut inputs[self.location as usize * 4..][..4];
+        own.iter_mut().enumerate().for_each(|(c, to)| *to = read.map(|v| v[c]));
+    }
+
     /// The four numbers for a vertex. What lies outside of the memory is zero.
     fn read(&self, vertex: u32, instance: u32) -> [u32; 4] {
         let a = &self.attribute;
@@ -213,12 +224,9 @@ fn shade_some(
             let inputs = unsafe { &mut *inputs };
             // The last vertex also stands for those that are missing.
             let number = |i: usize| four[i.min(four.len() - 1)];
-            for f in fed {
-                let read = [0, 1, 2, 3].map(|i| f.read(number(i), instance));
-                let own = &mut inputs[f.location as usize * 4..][..4];
-                own.iter_mut().enumerate().for_each(|(c, to)| *to = read.map(|v| v[c]));
-            }
-            inputs[input::VERTEX as usize] = [0, 1, 2, 3].map(number);
+            let own = [0, 1, 2, 3].map(number);
+            fed.iter().for_each(|f| f.give(inputs, own, instance));
+            inputs[input::VERTEX as usize] = own;
             inputs[input::INSTANCE as usize] = [instance; 4];
             inputs[input::LIVE as usize] = [0, 1, 2, 3].map(|i| if i < four.len() { TRUE } else { 0 });
         }
@@ -311,11 +319,11 @@ mod tests {
         let bytes: Vec<u8> = [7u16, 8, 7, 0xffff, 9, 8].iter().flat_map(|i| i.to_le_bytes()).collect();
         let indices = Indices::Memory(&bytes);
         let v = Vertices::Indexed { indices, kind: IndexKind::U16, count: 6, base: 100 };
-        let l = list(&v, true);
+        let l = list(Topology::Points, &v, true);
         assert_eq!((l.numbers, l.order), (vec![107, 108, 109], vec![0, 1, 0, STOP, 2, 1]));
         let far: Vec<u8> = [1u32, 4_000_000, 1].iter().flat_map(|i| i.to_le_bytes()).collect();
         let v = Vertices::Indexed { indices: Indices::Memory(&far), kind: IndexKind::U32, count: 3, base: 0 };
-        let l = list(&v, false);
+        let l = list(Topology::Points, &v, false);
         assert_eq!((l.numbers, l.order), (vec![1, 4_000_000], vec![0, 1, 0]));
     }
 }

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use bareapk_gl::api::{Lent, Memory, Stop};
+use bareapk_gl::context::Context;
 use bareapk_gl::device::Device;
 use bareapk_gl::egl::Egl;
 use bareapk_gl::gl::OUT_OF_MEMORY;
@@ -54,7 +55,16 @@ pub(crate) fn of(vm: &Arc<Vm>) -> Arc<Gl> {
 impl Gl {
     /// Writes what the shaders and draws of the current context had to say into the log of the app.
     fn log_notes(&self) {
-        let notes = self.egl.with_context(|c| c.take_notes()).unwrap_or_default();
+        self.log(self.egl.with_context(|c| c.take_notes()).unwrap_or_default());
+    }
+
+    /// The same at the end of a frame, with the faults of the device.
+    fn log_frame(&self) {
+        let faults = |c: &mut Context| [c.take_notes(), c.take_faults()].concat();
+        self.log(self.egl.with_context(faults).unwrap_or_default());
+    }
+
+    fn log(&self, notes: Vec<String>) {
         if notes.is_empty() {
             return;
         }
