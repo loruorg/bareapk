@@ -343,7 +343,7 @@ impl Vm {
         Ok(())
     }
 
-    fn method_at(&self, number: u32) -> &'static Method {
+    pub(crate) fn method_at(&self, number: u32) -> &'static Method {
         // SAFETY: the callers pass the number of a method, and methods live as long as the runtime.
         unsafe { &*self.space().at(number).cast::<Method>() }
     }

@@ -340,8 +340,16 @@ impl Vm {
     /// Lets the methods of the mapped file use its code. A start image has methods that do so already. Code that was made for
     /// an app takes the place of the platform's.
     pub fn enter_ahead(&self, part: Part) {
+        self.enter_ahead_where(part, |_| true);
+    }
+
+    /// The same for some of them. The methods of an image of an app do so already.
+    pub(crate) fn enter_ahead_where(&self, part: Part, is_wanted: impl Fn(&Method) -> bool) {
         for unit in self.ahead[part as usize].get().map_or(&[][..], |a| a.units) {
             let method = self.method_at(unit.method);
+            if !is_wanted(method) {
+                continue;
+            }
             // A method that the compiler refused has a unit without code.
             if unit.size.load(Relaxed) == 0 {
                 continue;

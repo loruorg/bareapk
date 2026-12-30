@@ -614,6 +614,19 @@ impl Heap {
         self.lock().immortal.0
     }
 
+    /// The bits for the starts of the objects in that part.
+    pub(crate) fn app_part_starts(&self, end: u32) -> Vec<u64> {
+        (APP_OBJECTS..end).step_by(512).map(|at| self.starts.word(at).load(Relaxed)).collect()
+    }
+
+    /// Takes an object out of that part that no session may see.
+    pub(crate) fn forget_object(&self, at: u32, size: u32) {
+        debug_assert!((APP_OBJECTS..HEAP_LIMIT).contains(&at));
+        self.starts.clear(at);
+        // SAFETY: the object has this size, and no code uses it any more.
+        unsafe { std::ptr::write_bytes(self.space.at(at), 0, size as usize) };
+    }
+
     /// Takes over the objects of an app image, whose memory is there already. `starts` has the bits for their starts.
     pub(crate) fn take_app_part(&self, end: u32, starts: &[u64]) {
         let mut b = self.lock();

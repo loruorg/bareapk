@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::io;
-use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicPtr, Ordering::Release};
+use std::sync::{Mutex, OnceLock};
 
 use super::range::{Access, Range};
 use super::sys;

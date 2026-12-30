@@ -438,7 +438,7 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
             let files = add_files(env, files)?;
             let sources: Option<Vec<Source>> = sources.into_iter().collect();
             if let Some(sources) = sources.filter(|_| is_app) {
-                vm.open_app_classes(&files, &sources);
+                vm.open_app_image(&files, &sources);
             }
             cookie(env, &files)
         }

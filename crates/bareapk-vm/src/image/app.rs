@@ -189,7 +189,9 @@ impl Vm {
     /// Looks for the image of an app that has just opened its DEX files. Only the first files count, because they are those of
     /// the app itself. `sources` tells where they lie on the host.
     pub(crate) fn open_app_image(&self, files: &[&'static DexFile], sources: &[(PathBuf, u64)]) {
-        let (Some(folder), Some(start_image)) = (&self.options.app_images, self.start_image_key()) else { return };
+        let (Some(folder), Some(start_image)) = (&self.options.app_images, self.start_image_key()) else {
+            return;
+        };
         if files.is_empty() || files.len() != sources.len() || self.app_image.get().is_some() {
             return;
         }
@@ -228,7 +230,8 @@ impl Vm {
         space.add_sections(&image).ok()?;
         // SAFETY: the section is long enough, and the maker wrote a value of this type at its start.
         let roots: &'static AppRoots = unsafe { &*space.at(members.0).cast() };
-        let is_whole = space.skip_files_to(roots.files_end) && space.add_counters(members.0, members.1).is_ok();
+        let is_whole =
+            space.skip_files_to(roots.files_end) && space.add_counters(members.0, members.1).is_ok();
         is_whole.then_some(roots)
     }
 
@@ -288,7 +291,12 @@ impl Env {
 
     /// True if a loader finds each class of an image where the maker has found it: first in the platform, then in the files of
     /// the app.
-    fn finds_the_same(&self, loader: &'static Loader, app: &AppImage, roots: &AppRoots) -> Result<bool, Thrown> {
+    fn finds_the_same(
+        &self,
+        loader: &'static Loader,
+        app: &AppImage,
+        roots: &AppRoots,
+    ) -> Result<bool, Thrown> {
         let known = self.vm().known();
         let object = loader.object(self);
         if loader.is_boot()

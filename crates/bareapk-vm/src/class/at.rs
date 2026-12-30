@@ -145,9 +145,11 @@ impl<T> Later<T> {
         (offset != 0).then(|| unsafe { &*address::<T, _>(self, offset) })
     }
 
-    /// Forgets the reference. Only for values that nobody else uses.
-    pub fn clear(&self) {
-        self.0.store(0, Relaxed);
+    /// Forgets the reference if it leads to something else than what is wanted. Only for values that nobody else uses.
+    pub fn retain(&self, is_wanted: impl Fn(&'static T) -> bool) {
+        if self.get().is_some_and(|t| !is_wanted(t)) {
+            self.0.store(0, Relaxed);
+        }
     }
 
     /// Stores a reference if there is none yet, and gives the one that counts.

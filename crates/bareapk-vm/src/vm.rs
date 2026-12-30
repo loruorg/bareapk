@@ -20,7 +20,7 @@ use crate::compiled::evict::Evictions;
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
-use crate::image::app::AppClasses;
+use crate::image::app::AppImage;
 use crate::image::format::Key;
 use crate::image::load;
 use crate::image::make::Maker;
@@ -55,9 +55,8 @@ pub struct Options {
     pub start_images: Option<StartImages>,
     /// A folder for DEX files that the app has in compressed form. Without it each start unpacks them into memory.
     pub unpacked_dex: Option<PathBuf>,
-    /// A folder for the classes of the app as an earlier session has linked them, see [`Vm::plan_app_classes`]. It has an effect
-    /// only with a start image.
-    pub app_classes: Option<PathBuf>,
+    /// A folder for the [image of the app](Vm::plan_app_image). It has an effect only with a start image.
+    pub app_images: Option<PathBuf>,
     /// The Linux that the code sees.
     pub os: Arc<Os>,
 }
@@ -109,7 +108,7 @@ impl Options {
             class_path: ".".into(),
             start_images: None,
             unpacked_dex: None,
-            app_classes: None,
+            app_images: None,
             os,
         }
     }
@@ -268,7 +267,7 @@ pub struct Vm {
     pub(crate) maker: Option<Maker>,
     /// The key of the start image, if there is one.
     start_image: Option<Key>,
-    pub(crate) app_classes: OnceLock<AppClasses>,
+    pub(crate) app_image: OnceLock<AppImage>,
     space: Arc<Space>,
 }
 
@@ -293,6 +292,15 @@ impl Drop for Vm {
 impl Vm {
     /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
+        Vm::start_with(options, registry, |_| ())
+    }
+
+    /// The same with something to do before the first code runs.
+    pub(crate) fn start_with(
+        options: Options,
+        registry: Registry,
+        first: impl FnOnce(&Vm),
+    ) -> Result<Attached, StartError> {
         let registry = Arc::new(registry);
         let ahead = load::open(&options, &registry);
         let ahead = ahead.map(|memory| Vm::begin(options.clone(), registry.clone(), memory, None));
@@ -306,6 +314,7 @@ impl Vm {
                 Vm::begin(options, registry, memory, None)?
             }
         };
+        first(env.vm());
         crate::natives::start::run(&env).map_err(|_| env.vm().start_error(&env))?;
         env.vm().watch_heap();
         Ok(env)
@@ -379,7 +388,7 @@ impl Vm {
             registry,
             maker,
             start_image: key,
-            app_classes: OnceLock::new(),
+            app_image: OnceLock::new(),
             space,
         });
         let env = vm.attach("main", false).map_err(StartError::Memory)?;
@@ -578,6 +587,10 @@ impl Vm {
 
     pub(crate) fn classes(&self) -> RwLockReadGuard<'_, Vec<&'static Class>> {
         self.classes.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn add_classes(&self, classes: &[&'static Class]) {
+        self.classes.write().unwrap_or_else(|e| e.into_inner()).extend(classes);
     }
 
     pub(crate) fn add_class(&self, class: &'static Class) {
