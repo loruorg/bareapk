@@ -1,7 +1,8 @@
 //! Writes `crates/bareapk-jit/src/platform.txt`: the methods of the platform that get machine code ahead of time.
 //!
 //! Each APK of a folder is used for some steps while the interpreter counts what runs. Each app has the same weight. The
-//! list has the methods in which nearly all of the time goes, first those that nearly all apps use. The counts of each app
+//! list has the methods in which nearly all of the time goes and those that many apps run, first those that nearly all apps
+//! use. The counts of each app
 //! stay in `target/profile`. When the folder is that one, no app runs again.
 //!
 //! A second run of each app, with the compiler, writes what calls have seen into a file with the end `.notes`. A call for which
@@ -22,6 +23,8 @@ const STEPS: &str = "6";
 const REST: &str = "2";
 /// The part of all counts that the list covers.
 const COVERED: f64 = 0.97;
+/// The list also covers methods that this part of the apps run, and at least so many apps, because most starts need them.
+const COMMON: (f64, usize) = (0.1, 3);
 /// Groups of the list: methods that at least this part of the apps use.
 const GROUPS: [f64; 3] = [0.8, 0.3, 0.0];
 
@@ -204,8 +207,9 @@ fn choose(lists: &[Vec<(Name, u32)>], seen: &Calls) -> String {
     let (mut covered, limit) = (0.0, lists.len() as f64 * COVERED);
     all.retain(|(name, u)| {
         covered += u.weight;
+        let is_common = u.apps >= COMMON.1 && u.apps as f64 >= lists.len() as f64 * COMMON.0;
         // A static initializer runs once.
-        covered - u.weight < limit && !name.1.starts_with("<clinit>")
+        (covered - u.weight < limit || is_common) && !name.1.starts_with("<clinit>")
     });
     let mut out = format!(
         "# Methods of the platform that apps use, from {} apps. Made by `cargo xtask profile`, do not change it by hand.\n",
