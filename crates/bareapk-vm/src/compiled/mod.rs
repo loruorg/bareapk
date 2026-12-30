@@ -345,11 +345,11 @@ impl Env {
     #[inline(never)]
     pub(crate) fn note_call(&self, m: &'static Method) {
         let Some(compiler) = self.compiler() else { return };
-        let heat = m.heat.fetch_add(1, Relaxed);
+        let heat = m.counter().fetch_add(1, Relaxed);
         // Only one thread sees the number that starts the work.
         if heat < ASKED {
             // Threads can count at the same time, so only one of them sees the mark that it sets itself.
-            if compiler.is_worth(m, heat + 1) && m.heat.fetch_or(ASKED, Relaxed) < ASKED {
+            if compiler.is_worth(m, heat + 1) && m.counter().fetch_or(ASKED, Relaxed) < ASKED {
                 compiler.request(self, m, None);
             }
         } else if heat.is_multiple_of(REMIND) {

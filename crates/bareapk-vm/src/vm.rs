@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard};
 
-use bareapk_dex::Live;
+use bareapk_dex::{Dex, Live};
 use bareapk_os::Os;
 
+use crate::class::at::At;
 use crate::class::dexfile::DexFile;
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
@@ -17,16 +18,19 @@ use crate::compiled::ahead::Ahead;
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
+use crate::image::load;
+use crate::image::make::Maker;
+use crate::image::roots::Roots;
 use crate::interp::call::NativeLinker;
 use crate::known::{Known, MirrorFields};
 use crate::mem::collect::GcStats;
 use crate::mem::handles::{Global, HandleTable};
-use crate::mem::heap::Heap;
+use crate::mem::heap::{Heap, HeapImage};
 use crate::mem::space::Space;
 use crate::monitor::Monitors;
 use crate::natives::icu::Icu;
 use crate::peers::Peers;
-use crate::registry::Registry;
+use crate::registry::{NativeCode, Registry};
 use crate::strings::Interned;
 use crate::thread::{Attached, Threads};
 use crate::{Env, Thrown};
@@ -42,6 +46,9 @@ pub struct Options {
     pub properties: Vec<(String, String)>,
     /// The value of `java.class.path`.
     pub class_path: String,
+    /// A folder with [start images](crate::image). Without one for this platform and program, a runtime starts slower and
+    /// works the same.
+    pub start_images: Option<PathBuf>,
     /// The Linux that the code sees.
     pub os: Arc<Os>,
 }
@@ -82,6 +89,7 @@ impl Options {
             heap_max: 512 << 20,
             properties: Vec::new(),
             class_path: ".".into(),
+            start_images: None,
             os,
         }
     }
@@ -222,6 +230,9 @@ pub struct Vm {
     /// How often the units of the file had to look for something.
     pub(crate) ahead_misses: Mutex<Map<u32, u32>>,
     registry: Registry,
+    /// Only while a start image is made.
+    pub(crate) maker: Option<Maker>,
+    has_image: bool,
     space: Arc<Space>,
 }
 
@@ -240,10 +251,22 @@ const PRIMITIVES: &[u8; 9] = b"VZBCSIJFD";
 impl Vm {
     /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
-        let space = Arc::new(Space::new(options.os.is_small()).map_err(StartError::Memory)?);
-        space.tables().set_space(&space);
-        let files = open_boot_files(&space, &options.image)?;
-        let heap = Heap::new(space.clone(), options.heap_max).map_err(StartError::Memory)?;
+        let memory = load::open(&options, &registry).map_or_else(|| Memory::new(&options), Ok)?;
+        let env = Vm::begin(options, registry, memory, None)?;
+        crate::natives::start::run(&env).map_err(|_| env.vm().start_error(&env))?;
+        Ok(env)
+    }
+
+    /// Makes a runtime that has its first classes and has run no code.
+    pub(crate) fn begin(
+        options: Options,
+        registry: Registry,
+        memory: Memory,
+        maker: Option<Maker>,
+    ) -> Result<Attached, StartError> {
+        let Memory { space, files, roots, .. } = memory;
+        let ahead = roots.map_or(HeapImage::default(), |r| r.heap());
+        let heap = Heap::new(space.clone(), options.heap_max, ahead).map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let vm = Arc::new(Vm {
             compiler: OnceLock::new(),
@@ -293,12 +316,18 @@ impl Vm {
             ahead: OnceLock::new(),
             ahead_misses: Mutex::default(),
             registry,
+            maker,
+            has_image: roots.is_some(),
             space,
         });
         let env = vm.attach("main", false).map_err(StartError::Memory)?;
-        vm.link_first_classes(&env, files).map_err(|_| vm.start_error(&env))?;
-        crate::natives::start::run(&env).map_err(|_| vm.start_error(&env))?;
+        vm.first_classes(&env, files, roots).map_err(|_| vm.start_error(&env))?;
         Ok(env)
+    }
+
+    /// True if this runtime uses a start image.
+    pub fn has_start_image(&self) -> bool {
+        self.has_image
     }
 
     fn start_error(&self, env: &Env) -> StartError {
@@ -306,12 +335,20 @@ impl Vm {
         StartError::Platform(early.unwrap_or_else(|| env.describe_pending()))
     }
 
-    fn link_first_classes(self: &Arc<Self>, env: &Env, files: Vec<DexFile>) -> Result<(), Thrown> {
+    fn first_classes(
+        self: &Arc<Self>,
+        env: &Env,
+        files: Vec<DexFile>,
+        roots: Option<&'static Roots>,
+    ) -> Result<(), Thrown> {
         let too_many = || env.throw("java/lang/OutOfMemoryError", "too many DEX files or class loaders");
         let files: Option<Vec<&'static DexFile>> = files.into_iter().map(|f| self.add_dex_file(f)).collect();
         let files = files.ok_or_else(too_many)?;
         let boot = self.add_loader(None).ok_or_else(too_many)?;
         let path = BootPath { files, index: OnceLock::new() };
+        if let Some(roots) = roots {
+            return self.take_image(env, boot, path, roots);
+        }
         let (file, def) = path
             .find(b"Ljava/lang/Class;")
             .ok_or_else(|| env.throw("java/lang/NoClassDefFoundError", "java/lang/Class"))?;
@@ -341,12 +378,58 @@ impl Vm {
         Ok(())
     }
 
+    /// Takes the classes of a start image over. The memory of the session has them already.
+    fn take_image(
+        self: &Arc<Self>,
+        env: &Env,
+        boot: &'static Loader,
+        path: BootPath,
+        roots: &'static Roots,
+    ) -> Result<(), Thrown> {
+        let damaged =
+            || env.throw("java/lang/InternalError", "the start image has no class for a primitive type");
+        self.static_base.store(roots.static_base, Relaxed);
+        let _ = path.index.set(roots.index.get());
+        let _ = boot.path.set(path);
+        let _ = boot.ahead.set(roots.by_name.get());
+        let _ = self.boot.set(boot);
+        let class_class = roots.class_class.get().ok_or_else(damaged)?;
+        if let Some(fields) = MirrorFields::of(class_class) {
+            let _ = self.mirror_fields.set(fields);
+        }
+        let _ = self.class_class.set(class_class);
+        *self.classes.write().unwrap_or_else(|e| e.into_inner()) =
+            roots.classes.get().iter().filter_map(At::get).collect();
+        let _ = self.interned.ahead.set(roots.strings.get());
+        let primitives: Option<Vec<&'static Class>> = roots.primitives.iter().map(At::get).collect();
+        let primitives = primitives.ok_or_else(damaged)?;
+        let _ = self.primitives.set(std::array::from_fn(|i| primitives[i]));
+        let _ = self.known.set(Known::load(env)?);
+        self.fill_natives(roots.natives);
+        env.repeat_calls(roots.calls.get()).map_err(|text| env.throw("java/lang/InternalError", &text))
+    }
+
+    /// Lets the words of the native methods of a start image lead to code that finds the right code at the first call.
+    fn fill_natives(&self, count: u32) {
+        let finder = self.keep(NativeCode::raw(|env, m, args| env.call_first(m, args)));
+        for _ in 0..count {
+            // The image was made by a session with the same limit, so there is room.
+            self.space.add_native(finder);
+        }
+    }
+
     /// Looks up each class of the boot class path in the background, so later lookups are faster.
     pub(crate) fn index_boot_path(self: &Arc<Self>) {
+        if self.boot_loader().path.get().is_some_and(|p| p.index.get().is_some()) {
+            return;
+        }
         let vm = Arc::downgrade(self);
         let build = move || {
-            if let Some(path) = vm.upgrade().as_deref().and_then(|vm| vm.boot_loader().path.get()) {
-                path.build_index();
+            if let Some(vm) = vm.upgrade()
+                && let Some(path) = vm.boot_loader().path.get()
+                && let Err(e) = path.build_index(&vm.space)
+            {
+                eprintln!("no memory for the names of the platform's classes: {e}");
             }
         };
         // Without the thread, lookups stay slower and give the same answers.
@@ -433,6 +516,10 @@ impl Vm {
     pub(crate) fn primitive(&self, letter: u8) -> Option<&'static Class> {
         let i = PRIMITIVES.iter().position(|l| *l == letter)?;
         self.primitives.get().map(|p| p[i])
+    }
+
+    pub(crate) fn primitives(&self) -> [&'static Class; 9] {
+        *self.primitives.get().expect("made at the start")
     }
 
     pub(crate) fn array_parents(&self, env: &Env) -> Result<ArrayParents, Thrown> {
@@ -601,7 +688,37 @@ impl Vm {
     }
 }
 
-fn open_boot_files(space: &Space, image: &Path) -> Result<Vec<DexFile>, StartError> {
+/// The memory range of a new runtime with its boot files.
+pub(crate) struct Memory {
+    pub space: Arc<Space>,
+    pub files: Vec<DexFile>,
+    /// The part with the tables of the files.
+    pub tables: (u32, u32),
+    pub roots: Option<&'static Roots>,
+}
+
+impl Memory {
+    pub fn new(options: &Options) -> Result<Memory, StartError> {
+        let image = &options.image;
+        let space = Arc::new(Space::new(options.os.is_small()).map_err(StartError::Memory)?);
+        space.tables().set_space(&space);
+        let mut files = Vec::new();
+        let boot = open_boot_files(&space, image)?;
+        let start = space.files_end();
+        for (dex, location) in boot {
+            let made = DexFile::new(&space, dex, &location);
+            files.push(made.map_err(|e| StartError::Damaged { path: image.into(), reason: e.to_string() })?);
+        }
+        let tables = (start, space.files_end());
+        Ok(Memory { space, files, tables, roots: None })
+    }
+}
+
+/// Maps the files of the boot class path one after another. The result is the same in each session.
+pub(crate) fn open_boot_files(
+    space: &Space,
+    image: &Path,
+) -> Result<Vec<(Dex<'static>, String)>, StartError> {
     let list = image.join("framework/boot.json");
     let text =
         std::fs::read_to_string(&list).map_err(|error| StartError::Image { path: list.clone(), error })?;
@@ -618,9 +735,9 @@ fn open_boot_files(space: &Space, image: &Path) -> Result<Vec<DexFile>, StartErr
             space.add_file(&file, 0, len)
         };
         let bytes = map().map_err(|error| StartError::Image { path: path.clone(), error })?;
-        let made = DexFile::open(bytes, &jar)
+        let made = Dex::parse_all(bytes)
             .map_err(|e| StartError::Damaged { path: path.clone(), reason: e.to_string() })?;
-        files.extend(made);
+        files.extend(made.into_iter().map(|dex| (dex, jar.clone())));
     }
     Ok(files)
 }

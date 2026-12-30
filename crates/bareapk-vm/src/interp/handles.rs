@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering::*;
 use bareapk_dex::Value as DexValue;
 
 use crate::class::dexfile::DexFile;
-use crate::class::resolve::{Call, field_class};
+use crate::class::resolve::Call;
 use crate::class::{Class, Field, Method};
 use crate::natives::reflect::widen;
 use crate::object::{JavaType, Ref, Value, array_data};
@@ -243,24 +243,24 @@ impl Env {
             kind::GET => {
                 non_null()?;
                 let f = field();
-                Ok(self.load_raw(object, f.offset, f.letter, crate::api::order(f)))
+                Ok(self.load_raw(object, f.offset, f.letter(), crate::api::order(f)))
             }
             kind::PUT => {
                 non_null()?;
                 let f = field();
-                let value = Value::from_raw(f.letter, values.get(1).copied().unwrap_or(0));
+                let value = Value::from_raw(f.letter(), values.get(1).copied().unwrap_or(0));
                 self.store_value(object, f.offset, value, crate::api::store_order(f));
                 Ok(0)
             }
             kind::GET_STATIC => {
                 let f = field();
-                self.initialize(field_class(f))?;
-                Ok(self.load_raw(f.class().object(), f.offset, f.letter, crate::api::order(f)))
+                self.initialize(f.class_static())?;
+                Ok(self.load_raw(f.class().object(), f.offset, f.letter(), crate::api::order(f)))
             }
             kind::PUT_STATIC => {
                 let f = field();
-                self.initialize(field_class(f))?;
-                let value = Value::from_raw(f.letter, values.first().copied().unwrap_or(0));
+                self.initialize(f.class_static())?;
+                let value = Value::from_raw(f.letter(), values.first().copied().unwrap_or(0));
                 self.store_value(f.class().object(), f.offset, value, crate::api::store_order(f));
                 Ok(0)
             }
@@ -379,8 +379,8 @@ impl Env {
         if item.kind < 4 {
             let (is_static, is_put) = (item.kind < 2, item.kind % 2 == 0);
             let f = self.resolve_field(from, item.member, is_static, is_put)?;
-            let ty = self.type_class(field_class(f), f.descriptor())?;
-            let mut params = if is_static { vec![] } else { vec![field_class(f)] };
+            let ty = self.type_class(f.class_static(), f.descriptor())?;
+            let mut params = if is_static { vec![] } else { vec![f.class_static()] };
             if is_put {
                 params.push(ty);
             }

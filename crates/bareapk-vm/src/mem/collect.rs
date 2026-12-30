@@ -189,7 +189,7 @@ impl<'a> Marker<'a> {
         }
         self.mark_if_object(f.lock.get().offset());
         let method = f.method();
-        let is_native = method.insns.load(Relaxed).is_null();
+        let is_native = method.insns().is_null();
         let count = if is_native { method.ins.into() } else { method.registers.load(Relaxed) };
         let called = called || f.flags.get() & CALLED != 0;
         let live = (!is_native).then(|| self.vm.live_registers(method, f.pc_offset(), called));

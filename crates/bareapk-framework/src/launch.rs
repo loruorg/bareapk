@@ -29,7 +29,7 @@ fn read_properties(path: &Path) -> Vec<(String, String)> {
 }
 
 /// The properties of the platform, and what this device says about itself.
-fn properties(options: &SessionOptions, image: &Image, device: &Device) -> Vec<(String, String)> {
+pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Device) -> Vec<(String, String)> {
     let mut out = read_properties(&image.path("etc/build.prop"));
     let state = device.state();
     let list = |wide: Option<bool>| {
@@ -138,6 +138,14 @@ fn kernel(
     Os::new(config).map_err(|e| fail("the session", e))
 }
 
+/// All native methods of a session.
+pub(crate) fn registry() -> Registry {
+    let mut registry = Registry::new();
+    bareapk_vm::natives::register(&mut registry);
+    crate::register(&mut registry);
+    registry
+}
+
 pub(crate) struct Started {
     pub session: Arc<Session>,
     pub vm: Arc<Vm>,
@@ -186,10 +194,8 @@ fn main_thread(
     os.become_main_thread();
     let mut options = Options::new(session.options.image.clone(), os);
     options.heap_max = HEAP;
-    let mut registry = Registry::new();
-    bareapk_vm::natives::register(&mut registry);
-    crate::register(&mut registry);
-    let env = match Vm::start(options, registry) {
+    options.start_images = Some(crate::start::folder(&session.options.image));
+    let env = match Vm::start(options, registry()) {
         Ok(env) => env,
         Err(error) => {
             // The caller waits for this answer, so it is there.

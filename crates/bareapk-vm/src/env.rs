@@ -388,9 +388,9 @@ impl Env {
             let text = format!("no {kind} field {name} in {}", class.name());
             return Err(self.throw("java/lang/NoSuchFieldError", &text));
         };
-        if field.letter != letter {
+        if field.letter() != letter {
             let text =
-                format!("field {field:?} has the type {}, not {}", field.letter as char, letter as char);
+                format!("field {field:?} has the type {}, not {}", field.letter() as char, letter as char);
             return Err(self.throw("java/lang/NoSuchFieldError", &text));
         }
         if known.is_none() {

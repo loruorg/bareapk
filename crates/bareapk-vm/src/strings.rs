@@ -1,11 +1,12 @@
 //! `java.lang.String`: text of 8-bit units if all of it is ASCII without U+0000, else of 16-bit units.
 
-use std::sync::Mutex;
 use std::sync::atomic::Ordering::*;
+use std::sync::{Mutex, OnceLock};
 
 use bareapk_dex::mutf8;
 
 use crate::hash::Map;
+use crate::image::table::{self, Row};
 use crate::mem::heap::BlockState;
 use crate::object::{CLASS_WORD, Ref, STRING_COUNT, STRING_DATA, STRING_HASH};
 use crate::{Env, Thrown};
@@ -75,7 +76,11 @@ fn is_narrow(unit: u16) -> bool {
 
 /// Strings of which only one with the same text exists.
 #[derive(Default)]
-pub(crate) struct Interned(Mutex<Map<u32, Vec<Entry>>>);
+pub(crate) struct Interned {
+    own: Mutex<Map<u32, Vec<Entry>>>,
+    /// The strings of the start image by their hash. They stay.
+    pub ahead: OnceLock<&'static [Row]>,
+}
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -87,11 +92,20 @@ struct Entry {
 impl Interned {
     /// Drops strings that nobody uses.
     pub fn sweep(&self, is_alive: impl Fn(Ref) -> bool) {
-        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.own.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, list| {
             list.retain(|e| e.literal || is_alive(e.string));
             !list.is_empty()
         });
+    }
+
+    /// Hash and place of all strings.
+    pub fn rows(&self) -> Vec<(u32, u32)> {
+        let map = self.own.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rows: Vec<_> =
+            map.iter().flat_map(|(hash, list)| list.iter().map(|e| (*hash, e.string.offset()))).collect();
+        rows.sort_unstable_by_key(|r| r.1);
+        rows
     }
 }
 
@@ -242,8 +256,13 @@ impl Env {
     fn intern_as(&self, s: Ref, literal: bool) -> Ref {
         let hash = self.string_hash(s) as u32;
         let text = self.text(s);
+        if let Some(rows) = self.vm().interned.ahead.get()
+            && let Some(known) = table::find(rows, hash, |o| self.text(Ref::from_offset(o)).same(&text))
+        {
+            return Ref::from_offset(known);
+        }
         // The thread stays managed while it holds the lock, so no collection starts before it is free again.
-        let mut map = self.vm().interned.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.vm().interned.own.lock().unwrap_or_else(|e| e.into_inner());
         let list = map.entry(hash).or_default();
         if let Some(e) = list.iter_mut().find(|e| self.text(e.string).same(&text)) {
             e.literal |= literal;

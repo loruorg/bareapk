@@ -63,7 +63,7 @@ fn call(
     if handler.is_null() {
         return Err(env.throw_null("the proxy has no handler"));
     }
-    let letters = &origin.shorty[1..];
+    let letters = &origin.letters()[1..];
     let boxes = if letters.is_empty() {
         Ref::NULL
     } else {

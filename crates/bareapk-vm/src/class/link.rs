@@ -178,13 +178,16 @@ fn place(env: &Env, draft: Draft, methods: &'static [Method], slots: usize) -> N
         by_hash: Later::none(),
         attached: At::of(attached),
     };
-    methods.iter().for_each(|m| m.class.store(p, Relaxed));
-    draft.fields.iter().for_each(|f| f.class.store(p, Relaxed));
     // SAFETY: the memory is new, large enough and aligned to 8 bytes. A place in the range is never null.
-    unsafe {
+    let place = unsafe {
         p.write(class);
         NonNull::new_unchecked(p)
-    }
+    };
+    // SAFETY: it was written above, and it lives as long as the runtime.
+    let class: &'static Class = unsafe { place.as_ref() };
+    methods.iter().for_each(|m| _ = m.class.set(class));
+    draft.fields.iter().for_each(|f| _ = f.class.set(class));
+    place
 }
 
 /// Fills in the table of a class, makes its `Class` object and lets others see it.
@@ -260,15 +263,14 @@ pub(crate) fn new_method(shorty: &'static [u8], access: u32, index: u32, hash: u
         registers: AtomicU16::new(0),
         vindex: AtomicU32::new(u32::MAX),
         access: access & 0xff_ffff,
-        insns: AtomicPtr::default(),
-        tables: AtomicPtr::default(),
-        class: AtomicPtr::default(),
-        native: AtomicPtr::default(),
-        shorty,
+        insns: AtomicU32::new(0),
+        tables: AtomicU32::new(0),
+        class: Later::none(),
+        native: AtomicU32::new(0),
+        letters: Many::of(shorty),
         index,
         hash,
         code_off: 0,
-        heat: AtomicU32::new(0),
         is_overridden: AtomicBool::new(false),
         compiled: AtomicU32::new(LEAVE),
         unit: AtomicU32::new(0),
@@ -284,13 +286,7 @@ pub(crate) fn set_fields(vm: &Vm, class: &mut Draft, rows: &[FieldRow], statics:
     let fields: Vec<Field> = rows
         .iter()
         .zip(offsets)
-        .map(|((index, access, letter), offset)| Field {
-            class: AtomicPtr::default(),
-            offset: *offset,
-            access: *access,
-            index: *index,
-            letter: *letter,
-        })
+        .map(|((index, access, letter), offset)| Field::new(*offset, *access, *index, *letter))
         .collect();
     class.fields = vm.keep_all(fields);
     class.static_count = statics as u32;
@@ -364,7 +360,7 @@ fn reference_kind(class: &Class) -> u32 {
 fn overrides_finalize(class: &Class) -> bool {
     class.parent().is_some()
         && class.virtual_methods().iter().any(|m| {
-            m.shorty == b"V"
+            m.letters() == b"V"
                 && m.name_bytes() == b"finalize"
                 && m.code().is_none_or(|c| c.insns.first() != Some(&0x000e))
         })
@@ -390,12 +386,12 @@ pub(crate) fn finish(env: &Env, mut draft: Draft, methods: Vec<Method>) -> Resul
     // SAFETY: nobody else has a reference to the new class, and this one ends before `publish`.
     let class = unsafe { at.as_mut() };
     for m in methods {
-        let entry = natives.into_iter().flatten().find(|e| {
-            e.name.as_bytes() == m.name_bytes()
-                && m.hash == hash::method(e.name.as_bytes(), hash::add(hash::START, e.descriptor.as_bytes()))
-        });
+        let entry = natives.into_iter().flatten().find(|e| e.is_for(m));
         if let Some(e) = entry {
-            m.native.store(std::ptr::from_ref(e.code).cast_mut(), Relaxed);
+            let Some(at) = vm.space().add_native(e.code) else {
+                return Err(env.throw("java/lang/OutOfMemoryError", "too many native methods"));
+            };
+            m.native.store(at, Relaxed);
             if m.access & access::NATIVE == 0 {
                 // SAFETY: as above, for the flags.
                 unsafe { (&raw const m.access).cast_mut().write(m.access | mflag::REPLACED) };
@@ -590,13 +586,13 @@ fn best_default(all: &[&'static Class], want: &'static Method) -> (&'static Meth
 }
 
 fn copy_method(vm: &Vm, m: &'static Method, slot: u32, conflict: bool) -> &'static Method {
-    let mut copy = new_method(m.shorty, m.access, m.index, m.hash);
+    let mut copy = new_method(m.letters(), m.access, m.index, m.hash);
     copy.access |= mflag::COPIED | m.access & mflag::REPLACED | if conflict { mflag::CONFLICT } else { 0 };
     copy.vindex = AtomicU32::new(slot);
-    copy.class = AtomicPtr::new(m.class.load(Relaxed));
-    copy.native = AtomicPtr::new(m.native.load(Relaxed));
+    copy.native = AtomicU32::new(m.native.load(Relaxed));
     copy.code_off = m.code_off;
     let copy = &vm.keep_all(vec![copy])[0];
+    copy.class.set(m.class_static());
     // SAFETY: nobody else has seen the method yet.
     unsafe { (&raw const copy.id).cast_mut().write(vm.space().offset_of(copy)) };
     copy

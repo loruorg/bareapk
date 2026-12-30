@@ -94,6 +94,11 @@ impl Runtime {
         [self.vm.missing(), self.session.missing_native()].concat()
     }
 
+    /// The classes of the platform that the session has used so far, for [`make_start_image`](crate::make_start_image).
+    pub fn used_classes(&self) -> String {
+        self.vm.used_classes()
+    }
+
     fn tap_notification(&self, id: i32, tag: Option<String>, action: Option<String>) -> Result<(), Failure> {
         let found = self.on_main(move |env| {
             let tag = tag.as_deref();

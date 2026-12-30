@@ -363,7 +363,8 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
             }
         };
         if all.starts_with(b"dex\n") {
-            return DexFile::open(place(all).map_err(|e| e.to_string())?, path).map_err(|e| e.to_string());
+            return DexFile::open(vm.space(), place(all).map_err(|e| e.to_string())?, path)
+                .map_err(|e| e.to_string());
         }
         let zip = super::zip::Directory::read(all).map_err(|e| e.to_string())?;
         let mut files = Vec::new();
@@ -379,7 +380,7 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
                 vm.space().add_bytes(size, fill).map_err(|e| e.to_string())?
             };
             let location = if i == 1 { path.to_string() } else { format!("{path}!{name}") };
-            files.extend(DexFile::open(data, &location).map_err(|e| e.to_string())?);
+            files.extend(DexFile::open(vm.space(), data, &location).map_err(|e| e.to_string())?);
         }
         if files.is_empty() { Err("Entry not found".into()) } else { Ok(files) }
     };
@@ -421,7 +422,9 @@ fn open_memory(
         };
         let made = copy_to_range(env, &bytes)
             .map_err(|e| e.to_string())
-            .and_then(|data| DexFile::open(data, "InMemoryDexFile").map_err(|e| e.to_string()))
+            .and_then(|data| {
+                DexFile::open(env.vm().space(), data, "InMemoryDexFile").map_err(|e| e.to_string())
+            })
             .map_err(|e| env.throw_io(&format!("Failed to open dex files from memory because: {e}")))?;
         files.extend(made);
     }

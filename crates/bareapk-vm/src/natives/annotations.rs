@@ -157,7 +157,7 @@ pub(super) fn register(reg: &mut Registry) {
             let m = env.method_of_object(method);
             let sets = parameter_sets(m);
             // Compilers leave out the hidden first parameters of some constructors.
-            let skipped = (m.shorty.len() - 1).saturating_sub(sets.len());
+            let skipped = (m.letters().len() - 1).saturating_sub(sets.len());
             let set = (index as usize).checked_sub(skipped).and_then(|i| sets.get(i)).copied();
             one(env, m.class_static(), set.unwrap_or_default(), of)
         },
@@ -319,7 +319,7 @@ fn parameters(env: &Env, this: Ref) -> Result<Ref, Thrown> {
     else {
         return Ok(Ref::NULL);
     };
-    if names.len() != flags.len() || names.len() != m.shorty.len() - 1 {
+    if names.len() != flags.len() || names.len() != m.letters().len() - 1 {
         return Ok(Ref::NULL);
     }
     let parameter = env.find_class_static("java/lang/reflect/Parameter")?;
@@ -384,7 +384,7 @@ fn create(env: &Env, class: &'static Class, a: &EncodedAnnotation<'static>) -> R
         let name = d.string(name).map_err(|e| env.throw("java/lang/ClassFormatError", &e.to_string()))?;
         // Elements that the annotation no longer has are left out.
         let Some(method) =
-            ty.methods().iter().find(|m| m.name_bytes() == name.as_bytes() && m.shorty.len() == 1)
+            ty.methods().iter().find(|m| m.name_bytes() == name.as_bytes() && m.letters().len() == 1)
         else {
             continue;
         };

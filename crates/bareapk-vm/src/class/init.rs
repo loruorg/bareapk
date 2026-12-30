@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering::*;
 use bareapk_dex::Value as DexValue;
 
 use super::{Class, Implements, Status, flag};
+use crate::image::make::Maker;
 use crate::object::Ref;
 use crate::{Env, Thrown};
 
@@ -18,6 +19,24 @@ impl Env {
     #[cold]
     #[inline(never)]
     fn initialize_slow(&self, class: &'static Class) -> Result<(), Thrown> {
+        if let Some(maker) = &self.vm().maker {
+            return self.initialize_ahead(maker, class);
+        }
+        self.initialize_now(class)
+    }
+
+    /// The same while a start image is made.
+    fn initialize_ahead(&self, maker: &Maker, class: &'static Class) -> Result<(), Thrown> {
+        if class.status() == Status::Initializing {
+            return Ok(());
+        }
+        maker.enter(class).map_err(|why| self.throw("java/lang/InternalError", &why))?;
+        let result = self.initialize_now(class);
+        maker.leave(result.is_err().then(|| self.describe_pending()));
+        result
+    }
+
+    fn initialize_now(&self, class: &'static Class) -> Result<(), Thrown> {
         let me = self.tid();
         let gate = &self.vm().init_gate;
         loop {
@@ -96,7 +115,7 @@ impl Env {
         let object = class.object();
         for (field, value) in class.fields()[..class.static_count as usize].iter().zip(values.iter()) {
             let at = field.offset;
-            let store = |v: i32| match field.letter {
+            let store = |v: i32| match field.letter() {
                 b'Z' | b'B' => self.store_at(object, at, v as i8, Relaxed),
                 b'C' | b'S' => self.store_at(object, at, v as i16, Relaxed),
                 _ => self.store_at(object, at, v, Relaxed),

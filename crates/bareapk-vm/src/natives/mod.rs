@@ -1,5 +1,6 @@
 //! Native methods of the core libraries.
 
+mod ahead;
 mod annotations;
 mod bn;
 mod compress;
@@ -59,4 +60,6 @@ pub fn register(reg: &mut Registry) {
     process::register(reg);
     crypto::register(reg);
     net::register(reg);
+    // The last one, because it names what the others have added.
+    ahead::register(reg);
 }

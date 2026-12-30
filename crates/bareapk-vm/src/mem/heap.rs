@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::space::{HEAP_LIMIT, HEAP_START, Space};
+use super::space::{BITS_LEN, HEAP_LIMIT, HEAP_START, MARKS_START, STARTS_START, Space};
 use super::sys;
 
 pub const BLOCK: u32 = 0x8000;
@@ -36,22 +36,18 @@ pub enum BlockState {
 }
 
 /// One bit for each 8 bytes of the heap.
-pub struct Bits(*mut AtomicU64, usize);
+pub struct Bits(*mut AtomicU64);
 
 // SAFETY: the words are atomic and the memory lives as long as the value.
 unsafe impl Send for Bits {}
 // SAFETY: as above.
 unsafe impl Sync for Bits {}
 
-const BITS_BYTES: usize = ((HEAP_LIMIT - HEAP_START) / 64) as usize;
-
 impl Bits {
-    fn new() -> std::io::Result<Bits> {
-        let len = BITS_BYTES.next_multiple_of(sys::PAGE);
-        let p = sys::reserve(len)?;
-        // SAFETY: the range was reserved in the line above.
-        unsafe { sys::commit(p, len)? };
-        Ok(Bits(p.cast(), len))
+    /// The table at a fixed place of the range. The first `ready` bytes of it are there already.
+    fn new(space: &Space, place: u32, ready: u32) -> std::io::Result<Bits> {
+        space.commit(place + ready, BITS_LEN - ready)?;
+        Ok(Bits(space.at(place).cast()))
     }
 
     pub fn address(&self) -> usize {
@@ -61,7 +57,7 @@ impl Bits {
     #[inline(always)]
     pub fn word(&self, offset: u32) -> &AtomicU64 {
         let i = ((offset - HEAP_START) >> 9) as usize;
-        debug_assert!(i * 8 < self.1);
+        debug_assert!(i * 8 < BITS_LEN as usize);
         // SAFETY: offsets of the heap are below HEAP_LIMIT, so the word is in the table.
         unsafe { &*self.0.add(i) }
     }
@@ -106,13 +102,6 @@ impl Bits {
             start -= 512;
             bits = self.word(start).load(Relaxed);
         }
-    }
-}
-
-impl Drop for Bits {
-    fn drop(&mut self) {
-        // SAFETY: the table was reserved with this length, and nobody uses it any more.
-        unsafe { sys::release(self.0.cast(), self.1) }
     }
 }
 
@@ -177,6 +166,18 @@ struct Blocks {
     high: u32,
     large: Large,
     immortal: (u32, u32),
+    /// Large objects of the start image by their place. They stay.
+    ahead_large: &'static [[u32; 2]],
+}
+
+/// The parts of the heap that a start image has.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct HeapImage {
+    /// Bytes of the table of object starts.
+    pub starts: u32,
+    /// The end of the part for small objects.
+    pub end: u32,
+    pub large: &'static [[u32; 2]],
 }
 
 pub struct Heap {
@@ -201,30 +202,69 @@ pub struct Heap {
 const MIN_TRIGGER: usize = 8 << 20;
 
 impl Heap {
-    pub fn new(space: Arc<Space>, max: usize) -> std::io::Result<Heap> {
+    pub(crate) fn new(space: Arc<Space>, max: usize, ahead: HeapImage) -> std::io::Result<Heap> {
         let max = max.clamp(16 << 20, (HEAP_LIMIT - HEAP_START) as usize);
         let count = ((HEAP_LIMIT - HEAP_START) / BLOCK) as usize;
-        Ok(Heap {
+        let ahead_end = ahead.end.max(HEAP_START);
+        let state = |i: usize| {
+            let is_ahead = HEAP_START + i as u32 * BLOCK < ahead_end;
+            if is_ahead { BlockState::Immortal } else { BlockState::None }
+        };
+        let page = sys::PAGE as u32;
+        let heap = Heap {
+            starts: Bits::new(&space, STARTS_START, ahead.starts)?,
+            marks: Bits::new(&space, MARKS_START, 0)?,
             space,
-            starts: Bits::new()?,
-            marks: Bits::new()?,
             lines: (0..count * LINES / 64).map(|_| AtomicU64::new(0)).collect(),
-            states: (0..count).map(|_| AtomicU8::new(0)).collect(),
+            states: (0..count).map(|i| AtomicU8::new(state(i) as u8)).collect(),
             blocks: Mutex::new(Blocks {
                 clean: Vec::new(),
                 free: Vec::new(),
                 holes: Vec::new(),
-                low: HEAP_START,
-                high: HEAP_LIMIT,
+                low: ahead_end.next_multiple_of(page),
+                high: ahead.large.first().map_or(HEAP_LIMIT, |l| l[0] & !(page - 1)),
                 large: Large::default(),
                 immortal: (0, 0),
+                ahead_large: ahead.large,
             }),
             limit: HEAP_LIMIT,
             max,
             since: AtomicUsize::new(0),
             live: AtomicUsize::new(0),
             trigger: AtomicUsize::new(MIN_TRIGGER),
-        })
+        };
+        ahead.large.iter().for_each(|l| heap.starts.set_alone(l[0]));
+        Ok(heap)
+    }
+
+    /// The end of the part for small objects, and each large object with its length. For the maker of a start image.
+    pub(crate) fn parts(&self) -> (u32, Vec<[u32; 2]>) {
+        let b = self.lock();
+        let used =
+            |b: &u32| !matches!(self.state(*b), BlockState::None | BlockState::Clean | BlockState::Free);
+        let last = (HEAP_START..b.low).step_by(BLOCK as usize).rev().find(used);
+        let end = last.map_or(HEAP_START, |b| b + BLOCK);
+        (end, b.large.objects.iter().map(|(at, len)| [*at, *len]).collect())
+    }
+
+    /// Fills everything that is not part of an object with zeros. The world is stopped after a collection.
+    pub(crate) fn clear_free(&self, size: impl Fn(u32) -> u32) {
+        let (end, _) = self.parts();
+        let mut at = HEAP_START;
+        let clear = |from: u32, to: u32| {
+            // SAFETY: no object lies between the two places.
+            unsafe { std::ptr::write_bytes(self.space.at(from), 0, (to - from) as usize) }
+        };
+        for start in (HEAP_START..end).step_by(512) {
+            let mut bits = self.starts.word(start).load(Relaxed);
+            while bits != 0 {
+                let object = start + bits.trailing_zeros() * 8;
+                clear(at, object);
+                at = object + size(object);
+                bits &= bits - 1;
+            }
+        }
+        clear(at, end);
     }
 
     fn lock(&self) -> MutexGuard<'_, Blocks> {
@@ -467,8 +507,10 @@ impl Heap {
         match self.state(offset) {
             BlockState::None => {
                 let b = self.lock();
-                let (start, len) = b.large.objects.range(..=offset).next_back()?;
-                (offset - start < *len).then_some(*start)
+                let own = b.large.objects.range(..=offset).next_back().map(|(start, len)| [*start, *len]);
+                let after = b.ahead_large.partition_point(|l| l[0] <= offset);
+                let ahead = after.checked_sub(1).map(|i| b.ahead_large[i]);
+                [own, ahead].into_iter().flatten().find(|[start, len]| offset - start < *len).map(|l| l[0])
             }
             BlockState::Clean | BlockState::Free => None,
             _ => self.starts.last_at(offset & !7, offset & !(BLOCK - 1)),
@@ -488,7 +530,8 @@ impl Heap {
     /// Calls `f` with each object of the heap. The world is stopped.
     pub fn each_object(&self, mut f: impl FnMut(u32)) {
         let b = self.lock();
-        let (low, large): (u32, Vec<u32>) = (b.low, b.large.objects.keys().copied().collect());
+        let ahead = b.ahead_large.iter().map(|l| l[0]);
+        let (low, large): (u32, Vec<u32>) = (b.low, b.large.objects.keys().copied().chain(ahead).collect());
         drop(b);
         for start in (HEAP_START..low).step_by(512) {
             let mut bits = self.starts.word(start).load(Relaxed);
@@ -565,6 +608,7 @@ impl Heap {
             self.marks.clear(*at);
             live += *len as usize;
         }
+        b.ahead_large.iter().for_each(|l| self.marks.clear(l[0]));
         self.live.store(live, Relaxed);
         self.since.store(0, Relaxed);
         let room = self.max.saturating_sub(live);
@@ -574,7 +618,11 @@ impl Heap {
 
     fn clear_marks(&self, block: u32) {
         for start in (block..block + BLOCK).step_by(512) {
-            self.marks.word(start).store(0, Relaxed);
+            let word = self.marks.word(start);
+            // Pages of the table that are all zero stay as they are.
+            if word.load(Relaxed) != 0 {
+                word.store(0, Relaxed);
+            }
         }
     }
 

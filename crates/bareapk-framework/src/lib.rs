@@ -16,6 +16,7 @@ mod raw;
 mod screen;
 mod services;
 mod session;
+mod start;
 mod system;
 #[cfg(test)]
 mod tests;
@@ -28,12 +29,15 @@ use bareapk_control::{Engine, EngineHost, Failure, SessionOptions};
 use bareapk_vm::Registry;
 
 pub use engine::Runtime;
+pub use start::make_start_image;
 
 /// Adds the natives of the framework to a runtime that has not started yet.
 pub fn register(reg: &mut Registry) {
     natives::register(reg);
     guest::register(reg);
     web::register(reg);
+    // The last one, because it names what the others have added.
+    start::register(reg);
 }
 
 /// Starts an app. The call returns when its runtime exists and its main thread runs. `host` gets everything that happens

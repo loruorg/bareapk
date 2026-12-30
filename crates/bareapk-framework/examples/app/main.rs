@@ -2,6 +2,9 @@
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep]
 //! [--methods FILE.txt] app.apk`.
 //!
+//! `--classes FILE` writes the names of the platform's classes that the app used. `--make-image` makes the start image of the
+//! platform folder, from the built-in list or from the list in the file that follows.
+//!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
@@ -46,6 +49,7 @@ fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut methods) = (0, false, None);
+    let (mut classes, mut make) = (None, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -56,8 +60,13 @@ fn main() -> ExitCode {
             "--use" => steps = args.next().and_then(|v| v.parse().ok()).unwrap_or(steps),
             "--keep" => keep = true,
             "--methods" => methods = args.next(),
+            "--classes" => classes = args.next(),
+            "--make-image" => make = true,
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
+    }
+    if make {
+        return make_image(image.as_ref(), apks.first().map(|p| p.as_path()));
     }
     let Some(first) = apks.first().cloned().filter(|_| !image.is_empty()) else {
         eprintln!("usage: app --image DIR [--seconds N] [--missing] app.apk...");
@@ -92,6 +101,10 @@ fn main() -> ExitCode {
             engine.handle(Request::Screenshot { raw: false }).map(|(_, png)| std::fs::write(&file, png));
         println!("picture {file}: {saved:?}");
     }
+    if let Some(file) = classes {
+        let saved = std::fs::write(&file, engine.used_classes());
+        println!("classes {file}: {saved:?}");
+    }
     if missing {
         for (name, count) in engine.missing() {
             println!("missing: {name} ({count})");
@@ -103,6 +116,30 @@ fn main() -> ExitCode {
     }
     // Threads of the app end with the process.
     std::process::exit(0)
+}
+
+/// Makes the start image and prints which classes start later, and why.
+fn make_image(platform: &std::path::Path, list: Option<&std::path::Path>) -> ExitCode {
+    let list = list.map(|file| std::fs::read_to_string(file).expect("the list can be read"));
+    let start = Instant::now();
+    match bareapk_framework::make_start_image(platform, list.as_deref()) {
+        Ok(made) => {
+            for (class, why) in &made.refused {
+                println!("{class}: {why}");
+            }
+            println!("{} classes, {} started, {} not", made.classes, made.started, made.refused.len());
+            println!(
+                "classes {}, tables {}, heap {} bytes",
+                made.class_bytes, made.table_bytes, made.heap_bytes
+            );
+            println!("made {} in {:?}", made.file.display(), start.elapsed());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Takes steps through the app. Gives true if it has ended.

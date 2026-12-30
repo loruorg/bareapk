@@ -53,7 +53,7 @@ pub const FRAME_REGISTERS: i32 = size_of::<Frame>() as i32;
 
 /// In a method, 32 bits: the offset of its machine code. Without any, it is that of code that leads to the interpreter.
 pub const METHOD_ENTRY: i32 = offset_of!(Method, compiled) as i32;
-/// In a native method: the address of its [`NativeCode`].
+/// In a native method, 32 bits: the offset of the word that has the address of its [`NativeCode`].
 pub const METHOD_NATIVE: i32 = offset_of!(Method, native) as i32;
 /// In a [`NativeCode`]: the function `extern "C" fn(data, &Env, &Method, words: *const u32) -> u64`, and its first argument.
 pub const NATIVE_CALL: i32 = NativeCode::CALL as i32;

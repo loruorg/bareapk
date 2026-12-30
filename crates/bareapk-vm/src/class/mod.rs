@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, O
 
 use bareapk_dex::{ClassDef, Dex, access, mutf8};
 
+use crate::mem::space::{HEAT_START, META_START};
 use crate::object::Ref;
 use crate::registry::NativeCode;
 use at::{At, Later, Many};
@@ -174,17 +175,22 @@ unsafe impl Send for Class {}
 // SAFETY: as above.
 unsafe impl Sync for Class {}
 
-/// A field. Static fields live in the `Class` object.
+/// A field. Static fields live in the `Class` object. Like all class data it has no addresses.
 #[repr(C)]
 pub struct Field {
-    pub(crate) class: AtomicPtr<Class>,
+    /// The offset of its class, which has none yet when its fields are made.
+    class: Later<Class>,
     /// Bytes from the start of the object, or of the `Class` object for a static field.
     pub(crate) offset: u32,
-    pub(crate) access: u32,
+    /// The access flags, and above them the letter of the type.
+    bits: u32,
     /// The index in the DEX file, or an index of names of a runtime-made class.
     pub(crate) index: u32,
-    pub(crate) letter: u8,
 }
+
+const _: () = assert!(size_of::<Field>() == 16);
+/// The first bit of the letter in the flags of a field.
+const LETTER: u32 = 24;
 
 /// How a call reaches a method.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -211,8 +217,11 @@ pub(crate) mod mflag {
     pub const HIDDEN: u32 = 0x0800_0000;
 }
 
+/// A method. It has no addresses, only offsets in the range, so one in a start image is the same for all sessions. What
+/// counts calls is at another place, see [`Method::counter`].
 #[repr(C)]
 pub struct Method {
+    /// The place of this structure in the range.
     pub(crate) id: u32,
     pub(crate) kind: AtomicU8,
     /// Number of argument words, `this` included.
@@ -221,32 +230,31 @@ pub struct Method {
     /// Slot in the table of the class, or in the list of the interface.
     pub(crate) vindex: AtomicU32,
     pub(crate) access: u32,
-    /// The code units, if the method has any. Set before the kind says that there is bytecode, like the next field.
-    pub(crate) insns: AtomicPtr<u16>,
-    /// The tables of the DEX file.
-    pub(crate) tables: AtomicPtr<dexfile::Tables>,
-    pub(crate) class: AtomicPtr<Class>,
-    /// Rust code or guest code of a native method.
-    pub(crate) native: AtomicPtr<NativeCode>,
+    class: Later<Class>,
+    /// The offset of the code units, if the method has any. Set before the kind says that there is bytecode, like the next
+    /// field.
+    pub(crate) insns: AtomicU32,
+    /// The offset of the [tables](dexfile::Tables) of the DEX file.
+    pub(crate) tables: AtomicU32,
+    /// The offset of the word with the address of the Rust code or guest code, or zero.
+    pub(crate) native: AtomicU32,
     /// Letters of the return type and of the parameters. References have `L`.
-    pub(crate) shorty: &'static [u8],
+    letters: Many<u8>,
     /// The index in the DEX file, or in the names of a runtime-made class.
     pub(crate) index: u32,
     pub(crate) hash: u32,
     pub(crate) code_off: u32,
-    pub(crate) heat: AtomicU32,
-    /// A subclass has another method in its place.
-    pub(crate) is_overridden: AtomicBool,
     /// The offset of the machine code for calls from machine code. Without any, it is [`LEAVE`](crate::mem::space::LEAVE).
     pub(crate) compiled: AtomicU32,
     /// The number of the [`Unit`](crate::compiled::Unit). Set before the kind says that there is machine code.
     pub(crate) unit: AtomicU32,
+    /// A subclass has another method in its place.
+    pub(crate) is_overridden: AtomicBool,
 }
 
-// SAFETY: fields that change are atomic. The code pointer leads to memory that never changes.
-unsafe impl Send for Method {}
-// SAFETY: as above.
-unsafe impl Sync for Method {}
+/// The table of counters has one for this many bytes of class data.
+pub(crate) const METHOD_SIZE: u32 = 64;
+const _: () = assert!(size_of::<Method>() == METHOD_SIZE as usize);
 
 /// Makes `java.lang.String` out of `Ljava/lang/String;`.
 pub(crate) fn dotted(descriptor: &[u8]) -> String {
@@ -516,9 +524,24 @@ impl PartialEq for Class {
 impl Eq for Class {}
 
 impl Field {
+    /// A field that belongs to no class yet.
+    pub(crate) fn new(offset: u32, access: u32, index: u32, letter: u8) -> Field {
+        Field { class: Later::none(), offset, bits: access & 0xff_ffff | u32::from(letter) << LETTER, index }
+    }
+
     pub fn class(&self) -> &Class {
-        // SAFETY: the linker stores the class before anybody can get the field.
-        unsafe { &*self.class.load(Relaxed) }
+        self.class_static()
+    }
+
+    #[inline(always)]
+    pub(crate) fn class_static(&self) -> &'static Class {
+        self.class.get().expect("the linker stores the class before anybody can get the field")
+    }
+
+    /// The letter of the type. References have `L`.
+    #[inline(always)]
+    pub fn letter(&self) -> u8 {
+        (self.bits >> LETTER) as u8
     }
 
     pub fn name(&self) -> Cow<'_, str> {
@@ -541,15 +564,19 @@ impl Field {
     }
 
     pub fn access_flags(&self) -> u32 {
-        self.access
+        self.bits & 0xff_ffff
     }
 
     pub fn is_static(&self) -> bool {
-        self.access & access::STATIC != 0
+        self.bits & access::STATIC != 0
     }
 
     pub fn is_volatile(&self) -> bool {
-        self.access & access::VOLATILE != 0
+        self.bits & access::VOLATILE != 0
+    }
+
+    pub(crate) fn is_final(&self) -> bool {
+        self.bits & access::FINAL != 0
     }
 
     /// Bytes from the start of the object, or of the `Class` object if the field is static.
@@ -573,8 +600,33 @@ impl Method {
 
     #[inline(always)]
     pub(crate) fn class_static(&self) -> &'static Class {
-        // SAFETY: the linker stores the class before anybody can get the method.
-        unsafe { &*self.class.load(Relaxed) }
+        self.class.get().expect("the linker stores the class before anybody can get the method")
+    }
+
+    /// The code of a native method, if somebody has given it one.
+    #[inline(always)]
+    pub(crate) fn native(&self) -> Option<&'static NativeCode> {
+        let at = self.native.load(Acquire);
+        // SAFETY: the offset leads to a word of the session with an address of code that lives as long as the runtime.
+        (at != 0).then(|| unsafe { &*(*at::address::<AtomicPtr<NativeCode>, _>(self, at)).load(Acquire) })
+    }
+
+    /// Counts calls. It changes often, and pages with methods should stay as they are in the start image. So it lies in a
+    /// table of the session.
+    #[inline(always)]
+    pub(crate) fn counter(&self) -> &'static AtomicU32 {
+        // SAFETY: methods lie at least their size apart, so each has a word of its own, and the space makes the table usable
+        // together with class data.
+        unsafe { &*at::address::<AtomicU32, _>(self, HEAT_START + (self.id - META_START) / METHOD_SIZE * 4) }
+    }
+
+    /// The first code unit, or null.
+    #[inline(always)]
+    pub(crate) fn insns(&self) -> *const u16 {
+        match self.insns.load(Relaxed) {
+            0 => std::ptr::null(),
+            at => at::address(self, at),
+        }
     }
 
     pub fn name(&self) -> Cow<'_, str> {
@@ -619,7 +671,12 @@ impl Method {
 
     /// The letters of the return type and the parameters, `this` not included. References have `L`.
     pub fn shorty(&self) -> &[u8] {
-        self.shorty
+        self.letters()
+    }
+
+    #[inline(always)]
+    pub(crate) fn letters(&self) -> &'static [u8] {
+        self.letters.get()
     }
 
     pub fn access_flags(&self) -> u32 {
@@ -668,7 +725,7 @@ impl Method {
     }
 
     pub(crate) fn same_signature(&self, other: &Method) -> bool {
-        if self.hash != other.hash || self.shorty != other.shorty {
+        if self.hash != other.hash || self.letters() != other.letters() {
             return false;
         }
         if let (Some(a), Some(b)) = (self.class().file(), other.class().file())

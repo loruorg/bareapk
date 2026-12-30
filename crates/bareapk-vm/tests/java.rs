@@ -1,6 +1,6 @@
 //! Runs the programs of `tests/fixtures/java` and compares what they print with the JVM: by the interpreter alone, with the
-//! compiler as in normal use, with all methods or half of them compiled before their first call, and with code for a part
-//! of the platform that was made ahead of time.
+//! compiler as in normal use, with all methods or half of them compiled before their first call, with code for a part of the
+//! platform that was made ahead of time, and with a start image.
 //!
 //! `cargo xtask java-fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
 //! picks programs.
@@ -22,6 +22,10 @@ struct Mode {
     jit: Option<Jit>,
     /// Methods for the file with code are chosen by this number.
     ahead: Option<usize>,
+    /// Gets the classes that the programs use.
+    used: Option<Mutex<Vec<String>>>,
+    /// The folder with the start image that each session must use.
+    start_images: Option<PathBuf>,
 }
 
 /// Makes a file with the code of some methods of the platform, and lets the runtime use it.
@@ -53,7 +57,11 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     options.heap_max = if is_eager { 768 << 20 } else { 256 << 20 };
     options.class_path = "/data/app/test/programs.dex".into();
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
+    options.start_images = mode.start_images.clone();
     let env = Vm::start(options, registry()).map_err(|e| e.to_string())?;
+    if mode.start_images.is_some() != env.vm().has_start_image() {
+        return Err("\nmissing: the start image".into());
+    }
     if let Some(seed) = mode.ahead {
         make_ahead(&env, seed).map_err(|e| e.to_string())?;
     }
@@ -65,6 +73,9 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
         return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
     }
     env.vm().wait_for_threads(&env);
+    if let Some(used) = &mode.used {
+        used.lock().unwrap().push(env.vm().used_classes());
+    }
     let missing: Vec<String> = env.vm().missing().into_iter().map(|(n, _)| n).collect();
     if missing.is_empty() {
         Ok(out.text())
@@ -165,36 +176,58 @@ static ONE: Mutex<()> = Mutex::new(());
 
 #[test]
 fn interpreter() {
-    check("interpreter", Mode::default());
+    check("interpreter", &Mode::default());
 }
 
 #[test]
 fn compiler() {
-    check("compiler", Mode { jit: Some(Jit::default()), ..Mode::default() });
+    check("compiler", &Mode { jit: Some(Jit::default()), ..Mode::default() });
 }
 
 #[test]
 fn everything_compiled() {
-    check("everything compiled", Mode { jit: Some(Jit::eager()), ..Mode::default() });
+    check("everything compiled", &Mode { jit: Some(Jit::eager()), ..Mode::default() });
 }
 
 #[test]
 fn half_compiled() {
     let seed = std::process::id();
-    check(&format!("half compiled, seed {seed}"), Mode { jit: Some(Jit::random(seed)), ..Mode::default() });
+    check(&format!("half compiled, seed {seed}"), &Mode { jit: Some(Jit::random(seed)), ..Mode::default() });
 }
 
 #[test]
 fn made_ahead() {
     let seed = std::process::id() as usize;
-    check(&format!("made ahead, seed {seed}"), Mode { jit: Some(Jit::default()), ahead: Some(seed) });
+    check(
+        &format!("made ahead, seed {seed}"),
+        &Mode { jit: Some(Jit::default()), ahead: Some(seed), ..Mode::default() },
+    );
 }
 
-fn check(name: &str, mode: Mode) {
+/// The image has all classes of the platform that the programs use, started as far as that is possible ahead of time.
+#[test]
+fn start_image() {
+    let mut mode = Mode { used: Some(Mutex::default()), ..Mode::default() };
+    let Some(image) = check("without a start image", &mode) else { return };
+    let folder = std::env::temp_dir().join(format!("bareapk-start-{}", std::process::id()));
+    let list = mode.used.take().unwrap().into_inner().unwrap().concat();
+    let options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
+    let made = bareapk_vm::image::make::make(&options, registry, &list, &folder).unwrap();
+    eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
+    mode.start_images = Some(folder.clone());
+    check("start image", &mode);
+    mode.jit = Some(Jit::default());
+    check("start image and compiler", &mode);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(made.started * 2 > made.classes, "most initializers run ahead of time: {:#?}", made.refused);
+}
+
+/// Gives the folder with the platform, if there is one.
+fn check(name: &str, mode: &Mode) -> Option<PathBuf> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
-        return;
+        return None;
     };
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map_or(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"), PathBuf::from);
@@ -211,7 +244,7 @@ fn check(name: &str, mode: Mode) {
         .filter(|n| wanted.is_empty() || wanted.split(',').any(|w| w == n))
         .collect();
     names.sort();
-    let mut results = run_all(&image, &folder, &names, &mode);
+    let mut results = run_all(&image, &folder, &names, mode);
     let failed: Vec<String> =
         results.iter().filter(|r| r.problem.is_some()).map(|r| r.name.clone()).collect();
     for r in &results {
@@ -224,4 +257,5 @@ fn check(name: &str, mode: Mode) {
         results.iter().take(5).map(|r| format!("{} {:.1} s", r.name, r.time.as_secs_f32())).collect();
     eprintln!("{name}: {} programs, {} failed. Slowest: {}", results.len(), failed.len(), slow.join(", "));
     assert!(failed.is_empty(), "failed: {failed:?}");
+    Some(image)
 }

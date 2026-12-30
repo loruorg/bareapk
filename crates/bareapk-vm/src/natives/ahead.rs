@@ -1,0 +1,151 @@
+//! The natives that static initializers may call while a start image is made, see [`ahead`](crate::ClassNatives::ahead).
+
+use crate::object::Ref;
+use crate::{Env, Registry};
+
+/// Classes whose natives work on Java objects only and depend on nothing else.
+const ALL: &[&str] = &[
+    "java/lang/Class",
+    "java/lang/Double",
+    "java/lang/Float",
+    "java/lang/Math",
+    "java/lang/StrictMath",
+    "java/lang/String",
+    "java/lang/StringFactory",
+    "java/lang/Throwable",
+    "java/lang/invoke/MethodHandle",
+    "java/lang/invoke/MethodHandleImpl",
+    "java/lang/invoke/VarHandle",
+    "java/lang/ref/FinalizerReference",
+    "java/lang/ref/Reference",
+    "java/lang/reflect/Array",
+    "java/lang/reflect/Constructor",
+    "java/lang/reflect/Executable",
+    "java/lang/reflect/Field",
+    "java/lang/reflect/Method",
+    "java/lang/reflect/Parameter",
+    "java/io/ObjectStreamClass",
+    "java/util/concurrent/atomic/AtomicLong",
+    "libcore/util/CharsetUtils",
+    "sun/misc/Version",
+    // The numbers are those of the Linux that all sessions have.
+    "android/system/OsConstants",
+];
+
+const SOME: &[(&str, &[&str])] = &[
+    (
+        "java/lang/Object",
+        &["getClass", "identityHashCode", "identityHashCodeNative", "internalClone", "notify", "notifyAll"],
+    ),
+    (
+        "java/lang/System",
+        &[
+            "arraycopy",
+            "arraycopyBooleanUnchecked",
+            "arraycopyByteUnchecked",
+            "arraycopyCharUnchecked",
+            "arraycopyShortUnchecked",
+            "arraycopyIntUnchecked",
+            "arraycopyLongUnchecked",
+            "arraycopyFloatUnchecked",
+            "arraycopyDoubleUnchecked",
+            "mapLibraryName",
+            // Each session runs this initializer again, because it has other properties.
+            "specialProperties",
+            "setIn0",
+            "setOut0",
+            "setErr0",
+        ],
+    ),
+    ("java/lang/Thread", &["currentThread", "holdsLock", "interrupted", "isInterrupted"]),
+    ("java/lang/VMClassLoader", &["findLoadedClass"]),
+    ("dalvik/system/VMStack", &["getCallingClassLoader", "getClosestUserClassLoader", "getStackClass2"]),
+    (
+        "dalvik/system/VMRuntime",
+        &[
+            "bootClassPath",
+            // Only `System` asks for these two.
+            "classPath",
+            "properties",
+            "getCurrentInstructionSet",
+            "is64Bit",
+            "newNonMovableArray",
+            "newUnpaddedArray",
+            "vmInstructionSet",
+            "vmLibrary",
+            "vmVersion",
+        ],
+    ),
+];
+
+/// Access to fields and arrays. Accesses by address are in the list with the same names, but only memory that an
+/// initializer cannot get has addresses.
+const UNSAFE: &[&str] = &[
+    "getBoolean",
+    "putBoolean",
+    "getByte",
+    "putByte",
+    "getChar",
+    "putChar",
+    "getShort",
+    "putShort",
+    "getInt",
+    "putInt",
+    "getLong",
+    "putLong",
+    "getFloat",
+    "putFloat",
+    "getDouble",
+    "putDouble",
+    "getIntVolatile",
+    "putIntVolatile",
+    "getLongVolatile",
+    "putLongVolatile",
+    "putOrderedInt",
+    "putOrderedLong",
+    "putOrderedObject",
+    "compareAndSwapInt",
+    "compareAndSwapLong",
+    "compareAndSwapObject",
+    "getAndAddInt",
+    "getAndAddLong",
+    "getAndSetInt",
+    "getAndSetLong",
+    "getArrayBaseOffsetForComponentType",
+    "getArrayIndexScaleForComponentType",
+    "addressSize",
+    "pageSize",
+];
+
+pub(super) fn register(reg: &mut Registry) {
+    for class in ALL {
+        reg.class(class).ahead(&[]);
+    }
+    for (class, names) in SOME {
+        reg.class(class).ahead(names);
+    }
+    let objects = ["getObject", "putObject", "getObjectVolatile", "putObjectVolatile", "getAndSetObject"];
+    reg.class("sun/misc/Unsafe").ahead(UNSAFE).ahead(&objects);
+    let objects = ["getReference", "putReference", "getReferenceVolatile", "putReferenceVolatile"];
+    let swaps = ["compareAndSetInt", "compareAndSetLong", "compareAndSetReference"];
+    reg.class("jdk/internal/misc/Unsafe").ahead(UNSAFE).ahead(&objects).ahead(&swaps);
+    // Descriptors come from `open`, so the others work on files of the platform too.
+    reg.class("libcore/io/Linux")
+        .ahead(&["close", "fstat", "lseek", "preadBytes", "readBytes"])
+        .ahead_if(&["access", "lstat", "open", "readlink", "realpath", "stat"], |env, args| {
+            of_session(env, args, 1)
+        });
+    reg.class("java/io/UnixFileSystem")
+        .ahead_if(&["canonicalize0", "getBooleanAttributes0", "list0"], |env, args| of_session(env, args, 1));
+}
+
+/// The path in an argument, if it is not a file of the platform. Those are the same for each session with one image.
+fn of_session(env: &Env, args: &[u32], at: usize) -> Option<String> {
+    let path = env.text_of_argument(args, at).or_else(|| {
+        let file = args.get(at).copied().filter(|w| env.vm().heap().is_object(*w))?;
+        let path: Ref = env.field(Ref::from_offset(file), "path").ok()?;
+        env.string(path).ok()
+    })?;
+    let is_platform = ["/system/", "/apex/"].iter().any(|start| path.starts_with(start));
+    (!is_platform || path.contains("..")).then(|| format!("the file {path}"))
+}

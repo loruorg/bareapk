@@ -269,7 +269,7 @@ impl Env {
                 // SAFETY: the platform fills this from `Field.getArtField`, which gives the address of a field.
                 let f = unsafe { &*(raw as usize as *const Field) };
                 let holder = if f.is_static() {
-                    self.initialize(crate::class::resolve::field_class(f))?;
+                    self.initialize(f.class_static())?;
                     f.class().object()
                 } else {
                     object.non_null().ok_or_else(null)?

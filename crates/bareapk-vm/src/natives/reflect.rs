@@ -86,7 +86,7 @@ pub(super) fn register(reg: &mut Registry) {
             |env: &Env, this: Ref, name: String| {
                 let found = env
                     .class_static(this)
-                    .find_field_by(&|f| f.access & access::PUBLIC != 0 && f.name() == name);
+                    .find_field_by(&|f| f.access_flags() & access::PUBLIC != 0 && f.name() == name);
                 found.map_or(Ok(Ref::NULL), |f| env.field_object(f))
             },
         )
@@ -165,12 +165,16 @@ pub(super) fn register(reg: &mut Registry) {
             env.type_object(m.class_static(), m.types().1)
         })
         .method("getParameterCountInternal", "()I", |env: &Env, this: Ref| {
-            env.method_of_object(this).shorty.len() as i32 - 1
+            env.method_of_object(this).letters().len() as i32 - 1
         })
         .method("getParameterTypesInternal", "()[Ljava/lang/Class;", |env: &Env, this: Ref| {
             let m = env.method_of_object(this);
             // Java code expects null when there are none.
-            if m.shorty.len() == 1 { Ok(Ref::NULL) } else { env.type_array(m.class_static(), &m.types().0) }
+            if m.letters().len() == 1 {
+                Ok(Ref::NULL)
+            } else {
+                env.type_array(m.class_static(), &m.types().0)
+            }
         })
         .method(
             "compareMethodParametersInternal",
@@ -280,13 +284,13 @@ fn parameter_names(env: &Env, params: Ref) -> Result<Vec<Vec<u8>>, Thrown> {
 }
 
 fn takes(m: &Method, params: &[Vec<u8>]) -> bool {
-    m.shorty.len() == params.len() + 1 && m.types().0.iter().zip(params).all(|(a, b)| *a == &b[..])
+    m.letters().len() == params.len() + 1 && m.types().0.iter().zip(params).all(|(a, b)| *a == &b[..])
 }
 
 fn fields(env: &Env, class: Ref, public: bool) -> Result<Ref, Thrown> {
     let class = env.class_static(class);
     let list = env.ref_vec();
-    for f in class.fields().iter().filter(|f| !public || f.access & access::PUBLIC != 0) {
+    for f in class.fields().iter().filter(|f| !public || f.access_flags() & access::PUBLIC != 0) {
         list.push(env.field_object(f)?);
     }
     list.to_array(env.vm().known().field)
@@ -365,7 +369,7 @@ impl Env {
         let index = (std::ptr::from_ref(f) as usize - class.fields().as_ptr() as usize) / size_of::<Field>();
         self.store_at(o, known.field_class, class.object(), Relaxed);
         self.store_at(o, known.field_type, ty, Relaxed);
-        self.store_at(o, known.field_access, f.access as i32, Relaxed);
+        self.store_at(o, known.field_access, f.access_flags() as i32, Relaxed);
         self.store_at(o, known.field_offset, f.offset as i32, Relaxed);
         self.store_at(o, known.field_index, index as i32, Relaxed);
         Ok(o)
@@ -514,7 +518,7 @@ fn invoke(env: &Env, this: Ref, object: Ref, args: Ref) -> Result<Ref, Thrown> {
     }
     arguments(env, m, args, &mut words)?;
     match env.invoke_raw(target, &words) {
-        Ok(raw) => env.box_value(Value::from_raw(m.shorty[0], raw)),
+        Ok(raw) => env.box_value(Value::from_raw(m.letters()[0], raw)),
         Err(t) => Err(wrap(env, t)),
     }
 }
@@ -574,7 +578,7 @@ fn multi_array(env: &Env, class: Ref, sizes: Ref) -> Result<Ref, Thrown> {
 /// The field and the object that has it, after all checks for an access by reflection.
 fn field_place(env: &Env, this: Ref, object: Ref, write: bool) -> Result<(&'static Field, Ref), Thrown> {
     let f = env.field_of_object(this);
-    let class = crate::class::resolve::field_class(f);
+    let class = f.class_static();
     let holder = if f.is_static() {
         env.initialize(class)?;
         class.object()
@@ -591,9 +595,9 @@ fn field_place(env: &Env, this: Ref, object: Ref, write: bool) -> Result<(&'stat
     };
     let accessible = env.is_accessible(this)?;
     if !accessible {
-        check_access(env, class, f.access, class)?;
+        check_access(env, class, f.access_flags(), class)?;
     }
-    if write && f.access & access::FINAL != 0 && (f.is_static() || !accessible) {
+    if write && f.is_final() && (f.is_static() || !accessible) {
         let kind = if f.is_static() { "static final" } else { "final" };
         let text = format!("Cannot set {kind} field {} of class {}", f.name(), class.name());
         return Err(env.throw("java/lang/IllegalAccessException", &text));
@@ -603,7 +607,7 @@ fn field_place(env: &Env, this: Ref, object: Ref, write: bool) -> Result<(&'stat
 
 fn read_field(env: &Env, this: Ref, object: Ref) -> Result<Value, Thrown> {
     let (f, holder) = field_place(env, this, object, false)?;
-    Ok(env.load_value(holder, f.offset, f.letter, order(f)))
+    Ok(env.load_value(holder, f.offset, f.letter(), order(f)))
 }
 
 fn read_as(env: &Env, this: Ref, object: Ref, to: u8) -> Result<Value, Thrown> {
@@ -623,7 +627,7 @@ fn read_as(env: &Env, this: Ref, object: Ref, to: u8) -> Result<Value, Thrown> {
 
 fn write_as(env: &Env, this: Ref, object: Ref, value: Value) -> Result<(), Thrown> {
     let (f, holder) = field_place(env, this, object, true)?;
-    let Some(value) = widen(value, f.letter).filter(|_| f.letter != b'L') else {
+    let Some(value) = widen(value, f.letter()).filter(|_| f.letter() != b'L') else {
         let text = format!(
             "field {}.{} has type {}, got {}",
             f.class().name(),

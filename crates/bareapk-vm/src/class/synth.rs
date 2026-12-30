@@ -103,12 +103,12 @@ impl<'a> Invocation<'a> {
     pub fn inherited(&self, env: &Env) -> Result<Value, Thrown> {
         let words = [&[self.this.offset()], self.args].concat();
         let raw = env.invoke_raw(env.keep_method(self.method), &words)?;
-        Ok(Value::from_raw(self.method.shorty[0], raw))
+        Ok(Value::from_raw(self.method.letters()[0], raw))
     }
 
     /// Number of arguments without `this`.
     pub fn len(&self) -> usize {
-        self.method.shorty.len() - 1
+        self.method.letters().len() - 1
     }
 
     pub fn is_empty(&self) -> bool {
@@ -116,7 +116,7 @@ impl<'a> Invocation<'a> {
     }
 
     fn raw(&self, i: usize) -> Option<(u8, u64)> {
-        let letters = &self.method.shorty[1..];
+        let letters = &self.method.letters()[1..];
         let letter = *letters.get(i)?;
         let at = link::words_of(&letters[..i]) as usize;
         let low = u64::from(self.args[at]);
@@ -215,7 +215,10 @@ fn finish_parts(
         let shorty = vm.keep_slice(&shorty_of(&m.params, m.ret));
         let mut method = link::new_method(shorty, flags, i as u32, hash::method(m.name, descriptor));
         method.access |= super::mflag::REPLACED;
-        method.native = std::sync::atomic::AtomicPtr::new(std::ptr::from_ref(code).cast_mut());
+        let Some(at) = vm.space().add_native(code) else {
+            return Err(env.throw("java/lang/OutOfMemoryError", "too many native methods"));
+        };
+        method.native = std::sync::atomic::AtomicU32::new(at);
         methods.push(method);
     }
     class.direct_count = direct.constructors + direct.statics;
@@ -347,7 +350,7 @@ fn dispatched(m: &'static Method, dispatch: Arc<dyn Dispatch>) -> NativeCode {
     NativeCode::raw(move |env, _, args| {
         let call = Invocation { this: Ref::from_offset(args[0]), method: m, args: &args[1..] };
         let value = dispatch.call(env, &call)?;
-        if value.letter() != m.shorty[0] {
+        if value.letter() != m.letters()[0] {
             let text = format!("Rust code returned {value:?} for {}", m.full_name());
             return Err(env.throw("java/lang/InternalError", &text));
         }

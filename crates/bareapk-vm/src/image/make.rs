@@ -1,0 +1,355 @@
+//! Makes a start image: links the platform's classes, runs the static initializers that do the same in each session, and
+//! writes the memory of that runtime to a file.
+//!
+//! An initializer that calls a native method without the mark [`ahead`](crate::ClassNatives::ahead) stops there, and
+//! nothing of it may stay. So the work starts again without that class and without all that needed it, until a round has no
+//! such call.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::Ordering::*;
+
+use super::format::{self, Kind, Refused};
+use super::journal::Journal;
+use super::key;
+use super::roots::Roots;
+use super::table;
+use crate::class::at::{At, Many};
+use crate::class::loader::{descriptor_of, hash_of};
+use crate::class::{Class, Method, dotted, mutf8_str};
+use crate::mem::space::{HEAP_LIMIT, HEAP_START, META_START, STARTS_START};
+use crate::mem::sys;
+use crate::object::{CLASS_WORD, LOCK_WORD, Ref};
+use crate::registry::{NativeCode, Registry};
+use crate::vm::{Memory, Options, StartError};
+use crate::{Env, Thrown, Vm};
+
+/// The state of a runtime that makes a start image.
+#[derive(Default)]
+pub(crate) struct Maker {
+    /// Classes that stay without their first values, by descriptor, and why.
+    refused: Mutex<BTreeMap<Vec<u8>, String>>,
+    /// The classes whose static initializers run now, the oldest first.
+    running: Mutex<Vec<&'static Class>>,
+    pub journal: Journal,
+}
+
+impl Maker {
+    fn refuse_running(&self, why: &str) {
+        let mut refused = self.refused.lock().unwrap_or_else(|e| e.into_inner());
+        for class in self.running.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            refused.entry(class.desc().to_vec()).or_insert_with(|| why.to_owned());
+        }
+    }
+
+    /// Notes that a static initializer starts. The error says why it must not.
+    pub fn enter(&self, class: &'static Class) -> Result<(), String> {
+        if self.refused.lock().unwrap_or_else(|e| e.into_inner()).contains_key(class.desc()) {
+            let why = format!("needs {}", class.name());
+            self.refuse_running(&why);
+            return Err(why);
+        }
+        self.running.lock().unwrap_or_else(|e| e.into_inner()).push(class);
+        Ok(())
+    }
+
+    /// Notes that the youngest static initializer has ended. `failed` has its exception.
+    pub fn leave(&self, failed: Option<String>) {
+        if let Some(why) = failed {
+            self.refuse_running(&why);
+        }
+        self.running.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    }
+}
+
+impl Env {
+    /// While a start image is made, this stops the static initializers that run now, because one asks for something that
+    /// differs between sessions. In a session it does nothing.
+    pub(crate) fn needs_session(&self, what: &str) -> Result<(), Thrown> {
+        match &self.vm().maker {
+            Some(maker) => Err(self.refuse(maker, &format!("needs {what}"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Stops the static initializers that run now, because an image must not have what they would do next.
+    pub(crate) fn refuse(&self, maker: &Maker, why: &str) -> Thrown {
+        maker.refuse_running(why);
+        self.throw("java/lang/InternalError", why)
+    }
+}
+
+/// What an image has.
+#[derive(Clone, Debug, Default)]
+pub struct Made {
+    pub classes: usize,
+    /// Classes whose static initializers have run.
+    pub started: usize,
+    /// The other classes that the list wanted to start, and why they did not.
+    pub refused: Vec<(String, String)>,
+    /// Bytes of class data, of tables, and of the heap.
+    pub class_bytes: usize,
+    pub table_bytes: usize,
+    pub heap_bytes: usize,
+    pub file: PathBuf,
+}
+
+#[derive(Debug)]
+pub enum MakeError {
+    Start(StartError),
+    /// The file could not be written.
+    Write(Refused),
+    /// A native method with the mark for start images does something that an image cannot have.
+    Native(String),
+}
+
+impl std::fmt::Display for MakeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MakeError::Start(e) => write!(f, "{e}"),
+            MakeError::Write(e) => write!(f, "cannot write the start image: {e}"),
+            MakeError::Native(text) => write!(f, "cannot make the start image: {text}"),
+        }
+    }
+}
+
+impl std::error::Error for MakeError {}
+
+impl From<StartError> for MakeError {
+    fn from(e: StartError) -> Self {
+        MakeError::Start(e)
+    }
+}
+
+/// Makes the start image for sessions with this platform and these natives, and puts it into `folder`, where
+/// [`start_images`](Options::start_images) leads. `list` has the classes in the order in which a session needs them, one on
+/// each line with slashes: `java/lang/String`. A line that begins with `-` names a class that is only linked.
+pub fn make(
+    options: &Options,
+    natives: impl Fn() -> Registry,
+    list: &str,
+    folder: &Path,
+) -> Result<Made, MakeError> {
+    std::fs::create_dir_all(folder).map_err(|e| MakeError::Write(e.into()))?;
+    let mut maker = Maker::default();
+    loop {
+        let before = maker.refused.get_mut().unwrap_or_else(|e| e.into_inner()).len();
+        let memory = Memory::new(options)?;
+        let tables = memory.tables;
+        let env = Vm::begin(options.clone(), natives(), memory, Some(maker))?;
+        run(&env, list).map_err(|t| MakeError::Native(env.describe(env.catch(t))))?;
+        let refused = &env.vm().maker.as_ref().expect("it was given above").refused;
+        let refused = refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if refused.len() == before {
+            return write(&env, tables, folder, &refused);
+        }
+        maker = Maker { refused: Mutex::new(refused), ..Maker::default() };
+    }
+}
+
+impl Vm {
+    /// The classes of the boot class path that this session has used so far, in the form that [`make`] takes.
+    pub fn used_classes(&self) -> String {
+        let mut list = String::new();
+        for class in self.classes().iter().filter(|c| c.loader().is_boot() && c.dex().is_some()) {
+            // The descriptor without `L` and `;`.
+            let name = mutf8_str(&class.desc()[1..class.desc().len() - 1]);
+            list.push_str(if class.is_initialized() { "" } else { "-" });
+            list.push_str(&name);
+            list.push('\n');
+        }
+        list
+    }
+}
+
+fn run(env: &Env, list: &str) -> Result<(), Thrown> {
+    let vm = env.vm();
+    // Code that asks for the current thread gets one that has no name, no group and no place in the image.
+    let known = vm.known();
+    let thread = env.alloc_words(known.thread.object_size).ok_or_else(|| env.throw_no_memory(0))?;
+    let thread = Ref::from_offset(thread);
+    env.store_at(thread, CLASS_WORD, known.thread.id as i32, Relaxed);
+    env.peer.set(thread);
+    let guarded = guard_properties(env)?;
+    for line in list.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (name, start) = line.strip_prefix('-').map_or((line, true), |name| (name, false));
+        // A platform can lack classes that another one has.
+        let class = match env.load(vm.boot_loader(), &descriptor_of(name)) {
+            Ok(Some(class)) => class,
+            Ok(None) => continue,
+            Err(t) => {
+                env.catch(t);
+                continue;
+            }
+        };
+        if start && let Err(t) = env.initialize(class) {
+            // The maker has noted why.
+            env.catch(t);
+        }
+    }
+    for m in guarded {
+        m.native.store(0, Relaxed);
+        m.kind.store(crate::class::Kind::Slow as u8, Release);
+    }
+    // The thread and the answers for method handles belong to this runtime.
+    env.peer.set(Ref::NULL);
+    vm.dynamic.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    Ok(())
+}
+
+/// True for a system property that differs between sessions.
+pub(crate) fn is_of_session(property: &str) -> bool {
+    let names = ["java.io.tmpdir", "java.class.path", "java.library.path"];
+    names.contains(&property) || ["user.", "http"].iter().any(|start| property.starts_with(start))
+}
+
+/// Puts checks in front of the methods that read system properties. The result has the methods, which get their own code
+/// back at the end.
+fn guard_properties(env: &Env) -> Result<Vec<&'static Method>, Thrown> {
+    const TEXT: &str = "Ljava/lang/String;";
+    let system = env.find_class_static("java/lang/System")?;
+    env.initialize(system)?;
+    let read = |env: &Env, args: &[u32]| -> Result<u64, Thrown> {
+        let name = Ref::from_offset(args[0]);
+        let text = env.string(name)?;
+        if is_of_session(&text) {
+            env.needs_session(&format!("the property {text}"))?;
+        }
+        let all: Ref = env.static_field("java/lang/System", "props")?;
+        let value: Ref = env.call(all, "getProperty", &format!("({TEXT}){TEXT}"), (name,))?;
+        // The second argument is what the caller wants when there is no value.
+        let default = args.get(1).copied().unwrap_or(0);
+        Ok(if value.is_null() { default } else { value.offset() }.into())
+    };
+    let refuse = |env: &Env, m: &Method| env.needs_session(&m.full_name()).map(|()| 0);
+    let methods = [
+        ("getProperty", format!("({TEXT}){TEXT}"), NativeCode::raw(move |env, _, args| read(env, args))),
+        (
+            "getProperty",
+            format!("({TEXT}{TEXT}){TEXT}"),
+            NativeCode::raw(move |env, _, args| read(env, args)),
+        ),
+        (
+            "getProperties",
+            "()Ljava/util/Properties;".into(),
+            NativeCode::raw(move |env, m, _| refuse(env, m)),
+        ),
+        ("getenv", format!("({TEXT}){TEXT}"), NativeCode::raw(move |env, m, _| refuse(env, m))),
+        ("getenv", "()Ljava/util/Map;".into(), NativeCode::raw(move |env, m, _| refuse(env, m))),
+    ];
+    let mut guarded = Vec::new();
+    for (name, descriptor, code) in methods {
+        let Some(m) = system.find_own_method(name, &descriptor) else { continue };
+        let Some(at) = env.vm().space().add_native(env.vm().keep(code)) else { continue };
+        // The collector takes a method with code units for bytecode.
+        m.insns.store(0, Relaxed);
+        m.native.store(at, Relaxed);
+        m.kind.store(crate::class::Kind::Native as u8, Release);
+        guarded.push(m);
+    }
+    Ok(guarded)
+}
+
+fn write(
+    env: &Env,
+    tables: (u32, u32),
+    folder: &Path,
+    refused: &BTreeMap<Vec<u8>, String>,
+) -> Result<Made, MakeError> {
+    let vm = env.vm();
+    let space = vm.space();
+    let memory = |e| MakeError::Start(StartError::Memory(e));
+    env.settle_classes();
+    let journal = &vm.maker.as_ref().expect("this runtime makes an image").journal;
+    let named = env.ref_vec();
+    journal.objects(vm).into_iter().for_each(|o| named.push(Ref::from_offset(o)));
+    vm.collect(env, true, None);
+    vm.heap().clear_free(|o| crate::mem::collect::object_size(vm, o));
+    check(env)?;
+
+    let names_start = space.files_end();
+    let boot = vm.boot_loader().path.get().expect("the boot loader has its files since the start");
+    boot.build_index(space).map_err(memory)?;
+    let index = boot.index.get().copied().unwrap_or(&[]);
+    let classes = vm.classes().clone();
+    let rows: Vec<(u32, u32)> = classes.iter().map(|c| (hash_of(c.desc()), c.id)).collect();
+    let by_name = table::make(space, rows.into_iter()).map_err(memory)?;
+    let strings = table::make(space, vm.interned.rows().into_iter()).map_err(memory)?;
+    let names_end = space.files_end();
+    let (heap_end, large) = vm.heap().parts();
+    let page = sys::PAGE as u32;
+    let starts = ((heap_end - HEAP_START) / 64).next_multiple_of(page);
+    let large_start = large.first().map_or(HEAP_LIMIT, |l| l[0] & !(page - 1));
+
+    let place = space.add_zeros(size_of::<Roots>()).map_err(memory)?.cast::<Roots>();
+    let roots = Roots {
+        static_base: vm.static_base(),
+        class_class: At::of(vm.class_class()),
+        primitives: vm.primitives().map(|c| At::of(Some(c))),
+        classes: Many::of(space.keep_all(classes.iter().map(|c| At::of(Some(*c))).collect())),
+        by_name: Many::of(by_name),
+        index: Many::of(index),
+        strings: Many::of(strings),
+        large: Many::of(space.keep_all(large)),
+        heap_end,
+        starts,
+        files_end: space.files_end(),
+        calls: Many::of(journal.keep(vm)),
+        natives: space.natives(),
+    };
+    // SAFETY: the memory is new, large enough and aligned to a page.
+    unsafe { place.write(roots) };
+    let at = space.offset_of(place);
+    let parts = [
+        (Kind::Roots, at, at + size_of::<Roots>() as u32),
+        (Kind::Classes, META_START, space.meta_end()),
+        (Kind::Resolved, tables.0, tables.1),
+        (Kind::Heap, HEAP_START, heap_end),
+        (Kind::Large, large_start, HEAP_LIMIT),
+        (Kind::Starts, STARTS_START, STARTS_START + starts),
+        (Kind::Names, names_start, names_end),
+    ];
+    let parts: Vec<format::Part<'_>> =
+        parts.iter().filter(|p| p.1 < p.2).map(|p| (p.0, p.1, space.bytes(p.1, p.2))).collect();
+    let key = key::of(vm.image(), vm.registry()).map_err(|e| MakeError::Write(e.into()))?;
+    let file = key::file_in(folder, &key);
+    format::write(&file, &key, None, &parts).map_err(MakeError::Write)?;
+    Ok(Made {
+        classes: classes.len(),
+        started: classes.iter().filter(|c| c.is_initialized()).count(),
+        refused: refused.iter().map(|(name, why)| (dotted(name), why.clone())).collect(),
+        class_bytes: (space.meta_end() - META_START) as usize,
+        table_bytes: (tables.1 - tables.0 + names_end - names_start) as usize,
+        heap_bytes: (heap_end - HEAP_START + HEAP_LIMIT - large_start) as usize,
+        file,
+    })
+}
+
+/// Looks for what other sessions could not use.
+fn check(env: &Env) -> Result<(), MakeError> {
+    let vm = env.vm();
+    let mut kept = 0;
+    vm.globals.update(|r| {
+        // Long literals have one too, and in the image they stay without it.
+        kept += usize::from(!vm.class_at(r.offset()).is_string());
+        r
+    });
+    if kept > 0 {
+        return Err(MakeError::Native(format!("natives keep {kept} references to Java objects")));
+    }
+    let (mut locked, mut threads) = (None, 0);
+    vm.heap().each_object(|o| {
+        if vm.word(o + LOCK_WORD) != 0 {
+            locked = Some(vm.class_at(o).name());
+        }
+        threads += usize::from(vm.class_at(o).is_subclass_of(vm.known().thread));
+    });
+    if let Some(name) = locked {
+        return Err(MakeError::Native(format!("a static initializer has left a {name} locked")));
+    }
+    if threads > 0 {
+        return Err(MakeError::Native(format!("static initializers keep {threads} threads")));
+    }
+    Ok(())
+}

@@ -3,10 +3,14 @@
 use std::fs::File;
 use std::io;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicPtr, Ordering::Release};
 
 use super::range::{Access, Range};
 use super::sys;
+use crate::class::METHOD_SIZE;
 use crate::class::at::Tables;
+use crate::image::format::{ALIGN, ImageFile, Kind};
+use crate::registry::NativeCode;
 
 /// Class data starts here. Lower offsets are never mapped, so a null reference that slips through faults.
 pub const META_START: u32 = 0x0010_0000;
@@ -16,7 +20,18 @@ pub const HEAP_START: u32 = 0x1000_0000;
 pub const HEAP_LIMIT: u32 = 0x3c00_0000;
 /// The tables of loaders and DEX files, which are different in each session.
 pub const SESSION_START: u32 = 0x3d00_0000;
-/// DEX files lie between here and [`CODE_START`].
+/// Words with the addresses of native code, which methods name by their offset.
+const NATIVES_START: u32 = 0x3d10_0000;
+const NATIVES_END: u32 = HEAT_START;
+/// How often methods were called: 4 bytes for each [`METHOD_SIZE`] bytes of class data.
+pub const HEAT_START: u32 = 0x3d40_0000;
+/// A bit for each 8 bytes of the heap: first those that say where objects start, then the marks of the collector.
+pub const STARTS_START: u32 = 0x3e40_0000;
+pub const MARKS_START: u32 = STARTS_START + BITS_LEN;
+pub const BITS_LEN: u32 = (HEAP_LIMIT - HEAP_START) / 64;
+const _: () = assert!(HEAT_START + (HEAP_START - META_START) / METHOD_SIZE * 4 <= STARTS_START);
+const _: () = assert!(MARKS_START + BITS_LEN <= FILES_START);
+/// DEX files and their tables lie between here and [`CODE_START`].
 pub const FILES_START: u32 = 0x4000_0000;
 /// The part for files ends here in sessions with 32-bit guest code, which gets the rest of it.
 const GUESTS_START: u32 = 0x8000_0000;
@@ -35,6 +50,9 @@ pub const CELLS_END: u32 = 0xf100_0000;
 /// All of what 32 bits can name is reserved, so a damaged reference faults and never reaches other memory. The range starts
 /// at a multiple of its size, so everything in it finds the start from its own address.
 const RESERVED: usize = 1 << 32;
+/// Class data becomes usable in such steps, so that the counters for one fill whole pages.
+const META_STEP: u32 = 1 << 20;
+const _: () = assert!((META_STEP / METHOD_SIZE * 4).is_multiple_of(sys::PAGE as u32));
 /// Room behind the range for the last field of the last object.
 const GUARD: usize = sys::PAGE;
 
@@ -43,10 +61,22 @@ pub struct Space {
     range: Range,
     /// Where the next file goes.
     files_next: Mutex<u32>,
-    meta_next: Mutex<u32>,
-    meta_ready: Mutex<u32>,
+    meta: Mutex<Grown>,
+    natives: Mutex<Grown>,
     /// Guest code with addresses of 32 bits lives in the range too.
     shared: bool,
+}
+
+/// A part of the range that becomes usable step by step.
+struct Grown {
+    next: u32,
+    ready: u32,
+}
+
+impl Grown {
+    fn at(start: u32) -> Mutex<Grown> {
+        Mutex::new(Grown { next: start, ready: start })
+    }
 }
 
 // SAFETY: the pointer names a reservation that lives as long as the value. Users synchronize its contents.
@@ -57,10 +87,31 @@ unsafe impl Sync for Space {}
 impl Space {
     /// `shared` lets guest code with addresses of 32 bits have the part of the range from [`GUESTS_START`] on.
     pub fn new(shared: bool) -> io::Result<Space> {
+        Space::with_image(shared, None)
+    }
+
+    /// The range with the sections of a start image at their places. Writes to them stay in this process.
+    pub fn with_image(shared: bool, image: Option<&ImageFile>) -> io::Result<Space> {
         let range = reserve()?;
         let base = range.base();
-        // Files go into the part between these two, each to a place of its own.
-        range.open(0, FILES_START as usize)?;
+        let mut sections = image.map_or(Vec::new(), |i| i.head.sections.clone());
+        sections.retain(|s| s.length > 0);
+        sections.sort_by_key(|s| s.place);
+        let mut free = 0;
+        for s in &sections {
+            let file = &image.expect("only an image has sections").file;
+            range.map_file(s.place as usize, file, s.offset, s.length as usize, Access::Copy)?;
+            // Files go behind this place, each to a place of its own. In front of it everything else is memory.
+            if s.place < FILES_START {
+                if s.place > free {
+                    range.open(free as usize, (s.place - free) as usize)?;
+                }
+                free = (s.place + s.length).next_multiple_of(ALIGN);
+            }
+        }
+        if free < FILES_START {
+            range.open(free as usize, (FILES_START - free) as usize)?;
+        }
         let rest = if shared { GUESTS_START } else { CODE_START } as usize;
         range.open(rest, RESERVED + GUARD - rest)?;
         // SAFETY: the range has the size and the place that the window needs, files stay below the part for guests, and `drop`
@@ -73,14 +124,58 @@ impl Space {
         let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
         // SAFETY: the part lies in the reservation, and nobody else uses it.
         unsafe { sys::commit(base.add(SESSION_START as usize), tables)? };
-        Ok(Space {
+        let space = Space {
             base,
             range,
             files_next: Mutex::new(FILES_START),
-            meta_next: Mutex::new(META_START),
-            meta_ready: Mutex::new(META_START),
+            meta: Grown::at(META_START),
+            natives: Grown::at(NATIVES_START),
             shared,
-        })
+        };
+        if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
+            space.continue_meta(classes.place + classes.length)?;
+        }
+        Ok(space)
+    }
+
+    /// Puts new class data behind that of an image, on pages of its own.
+    fn continue_meta(&self, end: u32) -> io::Result<()> {
+        let (start, ready) = (end.next_multiple_of(ALIGN), end.next_multiple_of(META_STEP));
+        if ready > HEAP_START {
+            return Err(io::Error::other("the class data of the start image is too long"));
+        }
+        if ready > start {
+            self.commit(start, ready - start)?;
+        }
+        self.commit(HEAT_START, (ready - META_START) / METHOD_SIZE * 4)?;
+        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = Grown { next: start, ready };
+        Ok(())
+    }
+
+    /// How far class data goes.
+    pub fn meta_end(&self) -> u32 {
+        self.meta.lock().unwrap_or_else(|e| e.into_inner()).next
+    }
+
+    /// How far files and their tables go.
+    pub fn files_end(&self) -> u32 {
+        *self.files_next.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Leaves out a part that the image has. False if something lies there already.
+    pub fn skip_files_to(&self, end: u32) -> bool {
+        let mut next = self.files_next.lock().unwrap_or_else(|e| e.into_inner());
+        let fits = *next <= end && end.is_multiple_of(ALIGN) && end <= self.files_limit();
+        if fits {
+            *next = end;
+        }
+        fits
+    }
+
+    /// Bytes of the range. Only for the maker of an image, while nobody writes there.
+    pub fn bytes(&self, from: u32, to: u32) -> &[u8] {
+        // SAFETY: the maker passes parts that are usable, and no other thread is there.
+        unsafe { std::slice::from_raw_parts(self.at(from), (to - from) as usize) }
     }
 
     /// What classes name by number.
@@ -107,10 +202,28 @@ impl Space {
         offset as u32
     }
 
+    /// Changes the code of a word that [`add_native`](Self::add_native) has made.
+    pub fn set_native(&self, at: u32, code: &'static NativeCode) {
+        debug_assert!((NATIVES_START..NATIVES_END).contains(&at));
+        // SAFETY: the word is usable and aligned.
+        unsafe { AtomicPtr::from_ptr(self.at(at).cast::<*mut NativeCode>()) }
+            .store(std::ptr::from_ref(code).cast_mut(), Release);
+    }
+
+    /// How many words for native code there are.
+    pub fn natives(&self) -> u32 {
+        (self.natives.lock().unwrap_or_else(|e| e.into_inner()).next - NATIVES_START)
+            / size_of::<usize>() as u32
+    }
+
     /// Makes a part of the object range usable.
     pub fn commit(&self, offset: u32, len: u32) -> io::Result<()> {
         // SAFETY: the callers pass whole pages of the object range.
         unsafe { sys::commit(self.at(offset), len as usize) }
+    }
+
+    fn files_limit(&self) -> u32 {
+        if self.shared { GUESTS_START } else { CODE_START }
     }
 
     /// Takes a place for a file. What is taken is not given back, because classes can name it as long as the runtime lives.
@@ -118,7 +231,7 @@ impl Space {
         let mut next = self.files_next.lock().unwrap_or_else(|e| e.into_inner());
         let place = *next;
         let end = (place as usize).checked_add(len.next_multiple_of(sys::PAGE));
-        let limit = if self.shared { GUESTS_START } else { CODE_START };
+        let limit = self.files_limit();
         let Some(end) = end.filter(|e| *e <= limit as usize) else {
             let size = (limit - FILES_START) >> 20;
             return Err(io::Error::other(format!("the DEX files of this app need more than {size} MB")));
@@ -148,16 +261,40 @@ impl Space {
         if len == 0 {
             return Ok(&[]);
         }
+        let place = self.add_zeros(len)?;
+        // SAFETY: the part is new, and belongs to this function until `fill` is done.
+        let bytes: &'static mut [u8] = unsafe { std::slice::from_raw_parts_mut(place, len) };
+        fill(bytes)?;
+        Ok(bytes)
+    }
+
+    /// New memory between the files. Pages that nobody writes cost nothing.
+    pub fn add_zeros(&self, len: usize) -> io::Result<*mut u8> {
         let place = self.file_place(len)?;
         let whole = len.next_multiple_of(sys::PAGE);
         self.range.open(place as usize, whole)?;
-        // SAFETY: the part is new, and belongs to this function until `fill` is done.
-        let bytes: &'static mut [u8] = unsafe {
-            sys::commit(self.at(place), whole)?;
-            std::slice::from_raw_parts_mut(self.at(place), len)
-        };
-        fill(bytes)?;
-        Ok(bytes)
+        // SAFETY: the part was free, and nobody else has it now.
+        unsafe { sys::commit(self.at(place), whole)? };
+        Ok(self.at(place))
+    }
+
+    /// A word for the address of native code, which stays as long as the runtime. The result is the offset of the word.
+    /// None if there are too many.
+    pub fn add_native(&self, code: &'static NativeCode) -> Option<u32> {
+        let mut part = self.natives.lock().unwrap_or_else(|e| e.into_inner());
+        let at = part.next;
+        if at == part.ready {
+            let more = sys::PAGE as u32;
+            if at + more > NATIVES_END {
+                return None;
+            }
+            // SAFETY: the pages lie in the part for these words, and nobody uses them yet.
+            unsafe { sys::commit(self.at(at), more as usize).ok()? };
+            part.ready += more;
+        }
+        self.set_native(at, code);
+        part.next += size_of::<usize>() as u32;
+        Some(at)
     }
 
     /// Moves values to the memory for class data, where they stay.
@@ -177,20 +314,26 @@ impl Space {
     /// Permanent zeroed memory for class data.
     pub fn alloc_meta(&self, size: usize) -> *mut u8 {
         let size = (size.next_multiple_of(8)) as u32;
-        let mut next = self.meta_next.lock().unwrap_or_else(|e| e.into_inner());
-        let start = *next;
+        let mut part = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        let start = part.next;
         let end = start.checked_add(size).filter(|e| *e <= HEAP_START);
         let Some(end) = end else { panic!("the class data of this app needs more than 255 MB") };
-        let mut ready = self.meta_ready.lock().unwrap_or_else(|e| e.into_inner());
-        if end > *ready {
-            let to = end.next_multiple_of(1 << 20);
-            // SAFETY: the range lies between the part that is ready and the end of class data.
-            if let Err(e) = unsafe { sys::commit(self.at(*ready), (to - *ready) as usize) } {
+        if end > part.ready {
+            let to = end.next_multiple_of(META_STEP);
+            let heat = |at: u32| HEAT_START + (at - META_START) / METHOD_SIZE * 4;
+            // SAFETY: the pages lie between the part that is ready and the end of class data, and the others are those of the
+            // counters for them.
+            let done = unsafe {
+                sys::commit(self.at(part.ready), (to - part.ready) as usize).and_then(|()| {
+                    sys::commit(self.at(heat(part.ready)), (heat(to) - heat(part.ready)) as usize)
+                })
+            };
+            if let Err(e) = done {
                 panic!("no memory for class data: {e}");
             }
-            *ready = to;
+            part.ready = to;
         }
-        *next = end;
+        part.next = end;
         self.at(start)
     }
 }
