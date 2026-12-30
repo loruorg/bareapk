@@ -6,10 +6,10 @@ use bareapk_gfx::animation::Endings;
 use bareapk_gfx::canvas::{Changes, Node};
 use bareapk_gfx::filter::Light;
 use bareapk_gfx::geom::IRect;
-use bareapk_gfx::vector::VectorAnimator;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::{Condvar, Mutex};
 
+use super::super::node::VectorAnimators;
 use super::super::places::Shown;
 use super::buffers::{Buffers, Scene};
 use super::metrics::{Observer, Times};
@@ -24,6 +24,7 @@ const DROPPED: i32 = 1 << 3;
 
 pub(super) struct Window {
     root: Arc<Node>,
+    vectors: VectorAnimators,
     state: Mutex<State>,
     /// A frame is done.
     idle: Condvar,
@@ -42,8 +43,6 @@ pub(super) struct State {
     /// Nodes below and above the content.
     pub behind: Vec<Arc<Node>>,
     pub front: Vec<Arc<Node>>,
-    /// Vector pictures that move. Those that frames have taken over come first.
-    pub animators: Vec<Arc<VectorAnimator>>,
     pub calls: Calls,
     pub observers: Vec<Arc<Observer>>,
     frame: i64,
@@ -71,7 +70,7 @@ struct Work {
 }
 
 impl Window {
-    pub fn new(root: Arc<Node>, opaque: bool) -> Self {
+    pub fn new(root: Arc<Node>, vectors: VectorAnimators, opaque: bool) -> Self {
         let state = State {
             target: None,
             light: Light::default(),
@@ -80,7 +79,6 @@ impl Window {
             force: true,
             behind: Vec::new(),
             front: Vec::new(),
-            animators: Vec::new(),
             calls: Calls::default(),
             observers: Vec::new(),
             frame: 0,
@@ -89,6 +87,7 @@ impl Window {
         };
         Self {
             root,
+            vectors,
             state: Mutex::new(state),
             idle: Condvar::new(),
             buffers: Mutex::default(),
@@ -133,9 +132,13 @@ impl Window {
     fn sync(&self, state: &mut State, nanos: i64, take: bool) -> Changes {
         const MILLI: i64 = 1_000_000;
         let mut endings = Endings::default();
-        state.animators.retain(|a| !a.frame(nanos / MILLI, take, &mut endings));
+        let moving = {
+            let mut vectors = self.vectors.lock();
+            vectors.retain(|a| !a.frame(nanos / MILLI, take, &mut endings));
+            !vectors.is_empty()
+        };
         let nodes: Vec<_> = state.nodes(&self.root);
-        let mut all = Changes { endings, animates: !state.animators.is_empty(), ..Changes::default() };
+        let mut all = Changes { endings, animates: moving, ..Changes::default() };
         for node in nodes {
             let changes = if take { node.sync(nanos) } else { node.sync_animations(nanos) };
             all.damage = all.damage.union(&changes.damage);

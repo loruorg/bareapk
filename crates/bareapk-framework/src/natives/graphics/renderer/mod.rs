@@ -134,7 +134,10 @@ fn register_window(reg: &mut Registry) {
     reg.class(CLASS)
         .method("nCreateRootRenderNode", "()J", |env: &Env| Peer::new(env, NodePeer::new("root")))
         .method("nCreateProxy", "(ZJ)J", |env: &Env, translucent: bool, root: N| {
-            Peer::new(env, WindowPeer(Arc::new(Window::new(root.node.clone(), !translucent))))
+            Peer::new(
+                env,
+                WindowPeer(Arc::new(Window::new(root.node.clone(), root.vectors.clone(), !translucent))),
+            )
         })
         .method("nDeleteProxy", "(J)V", |env: &Env, w: W| {
             w.0.close(env);
@@ -172,16 +175,15 @@ fn register_window(reg: &mut Registry) {
         .method("nRemoveRenderNode", "(JJ)V", remove_node)
         .method("nDrawRenderNode", "(JJ)V", |_: &Env, _: W, _: N| {})
         // Animators belong to their nodes, and every frame visits all nodes.
-        .method("nRegisterAnimatingRenderNode", "(JJ)V", |_: &Env, _: W, _: N| {})
+        .method("nRegisterAnimatingRenderNode", "(JJ)V", |_: &Env, _root: N, _: N| {})
         .method(
             "nRegisterVectorDrawableAnimator",
             "(JJ)V",
-            |_: &Env, w: W, animator: Peer<VectorAnimatorPeer>| {
-                w.0.change(|s| {
-                    if !s.animators.iter().any(|own| Arc::ptr_eq(own, &animator.0)) {
-                        s.animators.push(animator.0.clone());
-                    }
-                });
+            |_: &Env, root: N, animator: Peer<VectorAnimatorPeer>| {
+                let mut vectors = root.vectors.lock();
+                if !vectors.iter().any(|own| Arc::ptr_eq(own, &animator.0)) {
+                    vectors.push(animator.0.clone());
+                }
             },
         )
         .method("nLoadSystemProperties", "(J)Z", |_: &Env, _: W| false)
