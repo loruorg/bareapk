@@ -41,8 +41,16 @@ pub(super) struct Known {
     /// Places without a list.
     failed: AtomicU32,
     search: Mutex<()>,
-    /// The lists of single rows, when a child has another colour in each of them. None for a row that has none.
-    rows: Option<Mutex<HashMap<i32, Option<Arc<Taps>>>>>,
+    /// The lists of single rows, when a child has another colour in each of them.
+    rows: Option<Mutex<HashMap<i32, RowLists>>>,
+}
+
+/// The lists for the parts of one row.
+#[derive(Debug, Default)]
+struct RowLists {
+    lists: Vec<Arc<Taps>>,
+    /// The program has no list for some part.
+    failed: bool,
 }
 
 impl Known {
@@ -110,26 +118,33 @@ impl Known {
 }
 
 impl Known {
-    /// The list for a row, made for the pixel at `x`. Pixels near both ends of the row can need another one.
+    /// The list for a pixel of a row. Pixels near both ends of the row can need another one.
     fn of_row(
         &self,
-        rows: &Mutex<HashMap<i32, Option<Arc<Taps>>>>,
+        rows: &Mutex<HashMap<i32, RowLists>>,
         (x, y): (i32, i32),
         bank: &[Lanes],
     ) -> Option<Arc<Taps>> {
         /// More rows than a screen has.
         const MOST: usize = 8192;
-        if let Some(known) = rows.lock().get(&y) {
-            return known.clone();
+        /// Each pixel near an end would have a list of its own.
+        const MOST_IN_ROW: usize = 4;
+        let place = [x as f32 + 0.5, y as f32 + 0.5];
+        if let Some(row) = rows.lock().get(&y) {
+            let known = row.lists.iter().find(|t| t.covers(place[0], place[1]));
+            if known.is_some() || row.failed || row.lists.len() >= MOST_IN_ROW {
+                return known.cloned();
+            }
         }
         // Without the lock, so that other threads can make their rows meanwhile.
-        let place = [x as f32 + 0.5, y as f32 + 0.5];
         let made = taps::find(&self.program.code, bank, place, &self.children).map(Arc::new);
         let mut rows = rows.lock();
         if rows.len() >= MOST {
             rows.clear();
         }
-        rows.insert(y, made.clone());
+        let row = rows.entry(y).or_default();
+        row.failed |= made.is_none();
+        row.lists.extend(made.clone());
         made
     }
 }
