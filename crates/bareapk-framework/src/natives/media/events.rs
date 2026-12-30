@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, ReentrantMutex};
 
 type Job = Box<dyn FnOnce(&Env) -> Result<(), Thrown> + Send>;
 
@@ -17,6 +17,8 @@ const LINGER: Duration = Duration::from_secs(5);
 struct Queue {
     state: Mutex<(VecDeque<Job>, bool)>,
     changed: Condvar,
+    /// Whoever has it carries the events, one after the other.
+    turn: ReentrantMutex<()>,
 }
 
 /// The place of the queue in the extensions of a runtime.
@@ -44,23 +46,40 @@ fn run(queue: &Queue, vm: &Weak<Vm>) {
         return;
     };
     loop {
-        let job = env.blocking(|| {
+        let has_more = env.blocking(|| {
             let mut state = queue.state.lock();
-            loop {
-                if let Some(job) = state.0.pop_front() {
-                    return Some(job);
-                }
+            while state.0.is_empty() {
                 if queue.changed.wait_for(&mut state, LINGER).timed_out() && state.0.is_empty() {
                     state.1 = false;
-                    return None;
+                    return false;
                 }
             }
+            true
         });
-        let Some(job) = job else { return };
-        if let Err(thrown) = job(&env) {
-            // The app never sees an exception from here, but its log does.
-            let text = env.describe(env.catch(thrown));
-            crate::session::session(&env).log_error("Media", &format!("an event was lost: {text}"));
+        if !has_more {
+            return;
+        }
+        queue.empty(&env);
+    }
+}
+
+/// Carries all events that wait now, on this thread. A call of the app ends with this when its own events must be in the
+/// order that they have on a phone, before anything that the app does next.
+pub(super) fn deliver(env: &Env) {
+    env.vm().extension::<Slot>().0.empty(env);
+}
+
+impl Queue {
+    fn empty(&self, env: &Env) {
+        let _turn = env.blocking(|| self.turn.lock());
+        loop {
+            let job = self.state.lock().0.pop_front();
+            let Some(job) = job else { return };
+            if let Err(thrown) = job(env) {
+                // The app never sees an exception from here, but its log does.
+                let text = env.describe(env.catch(thrown));
+                crate::session::session(env).log_error("Media", &format!("an event was lost: {text}"));
+            }
         }
     }
 }

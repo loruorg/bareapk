@@ -1,6 +1,8 @@
 //! Whole files and folders of the guest.
 
-use bareapk_os::abi::{AT_FDCWD, AT_REMOVEDIR, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_TRUNC, O_WRONLY};
+use bareapk_os::abi::{
+    AT_FDCWD, AT_REMOVEDIR, MFD_CLOEXEC, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_TRUNC, O_WRONLY,
+};
 use bareapk_os::{Fd, Os, Result};
 use bytes::Bytes;
 
@@ -64,6 +66,22 @@ pub(crate) fn write(os: &Os, path: &str, mut data: &[u8]) -> Result<()> {
     }
     os.close(fd)?;
     done
+}
+
+/// An open file without a name that has these contents. It is read from the start.
+pub(crate) fn unnamed(os: &Os, data: &[u8]) -> Result<Fd> {
+    let fd = os.memfd_create("contents", MFD_CLOEXEC)?;
+    let mut at = 0;
+    while at < data.len() {
+        match os.pwrite(fd, &data[at..], at as i64) {
+            Ok(n) => at += n,
+            Err(e) => {
+                os.close(fd)?;
+                return Err(e);
+            }
+        }
+    }
+    Ok(fd)
 }
 
 /// The names in a folder. A folder that cannot be read is empty.

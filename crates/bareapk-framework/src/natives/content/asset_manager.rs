@@ -1,16 +1,38 @@
 //! `AssetManager`: values, bags, names and configurations.
 
 use bareapk_apk::res::{AssetManager, Config, Cookie, Selected, Value, kind};
-use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown};
+use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, Weak};
 
 use super::apk_assets::Loaded;
 use super::{STYLE_LEN, java_cookie, store_value, style_words};
 use crate::java;
 
 /// The Rust side of an `AssetManager`.
-pub(crate) struct Assets(pub Mutex<AssetManager>);
+pub(crate) struct Assets(pub Arc<Mutex<AssetManager>>);
+
+/// All that there are.
+#[derive(Default)]
+struct Managers(Mutex<Vec<Weak<Mutex<AssetManager>>>>);
+
+fn create(env: &Env) -> A {
+    let assets = Arc::new(Mutex::new(AssetManager::new()));
+    env.vm().extension::<Managers>().0.lock().push(Arc::downgrade(&assets));
+    Peer::new(env, Assets(assets))
+}
+
+/// Drops what the managers keep to save time. Those that work at this moment are left out.
+pub(crate) fn release_memory(vm: &Vm) {
+    let managers = vm.extension::<Managers>();
+    let mut all = managers.0.lock();
+    all.retain(|manager| manager.strong_count() > 0);
+    for manager in all.iter().filter_map(Weak::upgrade) {
+        if let Some(mut manager) = manager.try_lock() {
+            manager.release_memory();
+        }
+    }
+}
 
 type A = Peer<Assets>;
 
@@ -249,7 +271,7 @@ fn size_configs(env: &Env, assets: &Assets, with_ui_mode: bool) -> Result<Ref, T
 pub(super) fn register(reg: &mut Registry) {
     const CLASS: &str = "android/content/res/AssetManager";
     reg.class(CLASS)
-        .method("nativeCreate", "()J", |env: &Env| Peer::new(env, Assets(Mutex::new(AssetManager::new()))))
+        .method("nativeCreate", "()J", create)
         .method("nativeDestroy", "(J)V", |_: &Env, assets: A| assets.free())
         .method("nativeSetApkAssets", "(J[Landroid/content/res/ApkAssets;Z)V", set_apks)
         .method("nativeGetAssignedPackageIdentifiers", "(JZZ)Landroid/util/SparseArray;", packages)

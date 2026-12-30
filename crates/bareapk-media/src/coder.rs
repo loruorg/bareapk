@@ -208,10 +208,14 @@ impl Coder {
         self.0.wait(wait, |s| s.free.pop_front())
     }
 
-    /// Gives a packet to a place that the owner has. An end can come alone or with the last packet.
+    /// Gives a packet to a place that the owner has. An end can come alone or with the last packet. What comes after it is for
+    /// nobody until a flush, because owners that are told of free places often give the end to each of them.
     pub fn queue(&self, place: usize, data: Vec<u8>, time: i64, flags: u32) {
         let mut s = self.0.state.lock();
-        s.ended |= flags & flag::END != 0;
+        if s.ended {
+            return;
+        }
+        s.ended = flags & flag::END != 0;
         s.packets.push_back(Packet { place: Some(place), data, time, flags });
         drop(s);
         self.0.changed.notify_all();
@@ -881,7 +885,9 @@ mod tests {
         assert_eq!(next(), Event::Input(5));
         c.queue(5, vec![], 80, flag::END);
         assert!(matches!(next(), Event::Output(1, Info { size: 0, flags: flag::END, .. })));
-        // No place is offered after the end, until everything starts again.
+        // No place is offered after the end, and there is only one end, until everything starts again.
+        c.queue(2, vec![], 90, flag::END);
+        c.queue(3, bytes(0..10), 90, 0);
         assert!(told.recv_timeout(Duration::from_millis(100)).is_err());
         c.flush();
         c.go_on();

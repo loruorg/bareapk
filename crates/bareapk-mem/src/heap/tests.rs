@@ -126,7 +126,8 @@ fn free_pages_go_back() {
         p.write_bytes(7, SIZE);
         HEAP.dealloc(p, large);
         trim();
-        assert_eq!(heap_use().free, 0);
+        // The test program itself can have taken some new pages since then, and they come in groups of 64 KB.
+        assert!(heap_use().free < 64 << 10);
         let p = HEAP.alloc_zeroed(large);
         assert!((0..SIZE).step_by(509).all(|i| *p.add(i) == 0));
         HEAP.dealloc(p, large);
