@@ -56,6 +56,12 @@ pub trait Compiler: Send + Sync + 'static {
     /// noted.
     fn is_worth(&self, method: &Method, heat: u32) -> bool;
 
+    /// Tells if the code of a unit has run long enough to be worth better code. `times` is how often its count was full.
+    fn is_enough(&self, unit: &Unit, times: u32) -> bool {
+        let _ = (unit, times);
+        true
+    }
+
     /// Makes better code for a method, and for the rest of it from the loop at `loop_at` on, out of what a unit has seen.
     fn improve(&self, env: &Env, method: &'static Method, unit: &'static Unit, loop_at: Option<u32>) {
         let _ = (env, method, unit, loop_at);
@@ -208,6 +214,11 @@ const ASKED: u32 = 1 << 30;
 const REMIND: u32 = 64;
 
 impl Unit {
+    /// Bytes of machine code.
+    pub fn size(&self) -> u32 {
+        self.size.load(Relaxed)
+    }
+
     /// Its offset in the memory of the runtime.
     pub fn number(&self, vm: &Vm) -> u32 {
         vm.space().offset_of(self)
