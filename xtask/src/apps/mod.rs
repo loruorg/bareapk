@@ -41,11 +41,13 @@ struct Options {
     strict: bool,
     /// Run the scripts and measure nothing.
     only_scripts: bool,
+    /// Go on after a step that fails, for a person who writes a script.
+    explore: bool,
 }
 
 const USAGE: &str =
     "usage: cargo xtask apps FOLDER [NAME...] [--program FILE] [--jobs N] [--strict] [--only-scripts]
-         [--first-ms N] [--private-mb N] [--resident-mb N] [--cpu-ms N]
+         [--explore] [--first-ms N] [--private-mb N] [--resident-mb N] [--cpu-ms N]
 A name is a part of a package name. BAREAPK_IMAGE names the platform folder.
 Without --program, the program is built with the profile `quick`.";
 
@@ -62,6 +64,7 @@ impl Options {
             limits: Limits::default(),
             strict: false,
             only_scripts: false,
+            explore: false,
         };
         let mut plain = Vec::new();
         let mut all = arguments.iter();
@@ -77,6 +80,7 @@ impl Options {
                 "--cpu-ms" => out.limits.cpu_ms = number(value()?)?,
                 "--strict" => out.strict = true,
                 "--only-scripts" => out.only_scripts = true,
+                "--explore" => out.explore = true,
                 other if other.starts_with('-') => return Err(format!("no option `{other}`\n{USAGE}")),
                 _ => plain.push(argument.clone()),
             }
@@ -254,7 +258,7 @@ impl Work<'_> {
             Places { apk: self.apk(script)?, shared, out: self.out.to_owned(), name: name.to_owned() };
         let image = if server.is_some() { &self.platform } else { &self.options.image };
         let mut driver = Driver::start(self.program, image, &folder)?;
-        let mut player = Player::new(&mut driver, &places, server.as_ref());
+        let mut player = Player::new(&mut driver, &places, server.as_ref(), self.options.explore);
         let result = player.play(script);
         // The app may have ended, and then there is nothing to see.
         let _ = player.picture(if result.is_ok() { "end" } else { "failed" });

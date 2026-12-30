@@ -41,6 +41,10 @@ pub struct Player<'a> {
     last: (Value, Value),
     /// Events from here on belong to the last request.
     from: usize,
+    /// Go on after a step that fails, and keep the views after each step.
+    explores: bool,
+    /// The views of the step before, as `story` has them.
+    views: String,
     /// Each request with its answer.
     pub story: String,
 }
@@ -97,16 +101,44 @@ fn scrollable(windows: &Value) -> Option<Value> {
 }
 
 impl<'a> Player<'a> {
-    pub fn new(driver: &'a mut Driver, places: &'a Places, server: Option<&'a Server>) -> Self {
-        Self { driver, places, server, app: None, last: Default::default(), from: 0, story: String::new() }
+    pub fn new(
+        driver: &'a mut Driver,
+        places: &'a Places,
+        server: Option<&'a Server>,
+        explores: bool,
+    ) -> Self {
+        let (last, views, story) = Default::default();
+        Self { driver, places, server, app: None, last, from: 0, explores, views, story }
     }
 
-    /// Does all steps. An error names the line that failed.
+    /// Does all steps. An error names each line that failed.
     pub fn play(&mut self, script: &Script) -> Result<(), String> {
+        let mut failures = Vec::new();
         for step in &script.steps {
-            self.step(step).map_err(|why| format!("line {}: {}: {why}", step.line, step.text))?;
+            if let Err(why) = self.step(step) {
+                failures.push(format!("line {}: {}: {why}", step.line, step.text));
+                if !self.explores {
+                    break;
+                }
+                self.story += &format!("    FAILED: {why}\n");
+            }
+            if self.explores && matches!(step.what, What::Do { .. }) {
+                self.tell_views();
+            }
         }
-        Ok(())
+        if failures.is_empty() { Ok(()) } else { Err(failures.join("\n")) }
+    }
+
+    /// Writes the views into the story, if they are not those of the step before.
+    fn tell_views(&mut self) {
+        self.settle();
+        let Ok(views) = self.views() else { return };
+        let mut lines = String::new();
+        views.as_array().into_iter().flatten().for_each(|window| describe(window, 2, &mut lines));
+        if lines != self.views {
+            self.story += &lines;
+            self.views = lines;
+        }
     }
 
     fn step(&mut self, step: &Step) -> Result<(), String> {

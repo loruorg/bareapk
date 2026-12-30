@@ -86,6 +86,8 @@ content insert --uri content://com.android.calendar/events --bind calendar_id:i:
   --bind dtstart:l:1767265200000 --bind dtend:l:1767268800000 --bind eventTimezone:s:Europe/Berlin
 ```
 
+Below the same heading is `Files` when the app has a `DocumentsProvider`. It shows the files that the app offers to others, such as those of a server.
+
 A person needs a row in `content://com.android.contacts/raw_contacts` and one in `content://com.android.contacts/data` for each
 name and number.
 
