@@ -27,7 +27,7 @@ struct Screen {
     label: &'static str,
     /// Name in `com.android.internal.R.style`.
     theme: &'static str,
-    /// Name in `com.android.internal.R.drawable`. It must be seen on a dark and on a bright home screen.
+    /// A picture of the platform. It must be seen on a dark and on a bright home screen.
     icon: Option<&'static str>,
     open: Open,
     /// What it does when it comes to the front, when it leaves it, and with the result of another activity.
@@ -219,6 +219,15 @@ pub(crate) fn resolver(env: &Env) -> Result<Ref, Thrown> {
     info(env, &SCREENS[1])
 }
 
+/// The number of a picture of the platform, or 0 for no picture if this version does not have it.
+fn drawable(env: &Env, name: &str) -> Result<i32, Thrown> {
+    let class = "android/content/res/Resources";
+    let resources: Ref = env.call_static(class, "getSystem", "()Landroid/content/res/Resources;", ())?;
+    let types = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I";
+    let args = (env.new_string(name)?, env.new_string("drawable")?, env.new_string(PACKAGE)?);
+    env.call(resources, "getIdentifier", types, args)
+}
+
 fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     prepare(env, screen)?;
     let out = env.new_object("android/content/pm/ActivityInfo", "()V", ())?;
@@ -228,7 +237,7 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     java::set_text(env, out, "nonLocalizedLabel", Some(screen.label))?;
     env.set_field(out, "theme", ui::style(env, screen.theme)?)?;
     if let Some(icon) = screen.icon {
-        env.set_field(out, "icon", env.static_field::<i32>("com/android/internal/R$drawable", icon)?)?;
+        env.set_field(out, "icon", drawable(env, icon)?)?;
     }
     env.set_field(out, "exported", true)?;
     env.set_field(out, "enabled", true)?;

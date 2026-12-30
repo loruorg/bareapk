@@ -273,7 +273,7 @@ impl Calendar {
         text: Option<&str>,
         query: &Query,
     ) -> Result<Ref, Thrown> {
-        let _asked = self.asked.lock();
+        let _asked = env.blocking(|| self.asked.lock());
         let mut condition = if by_day {
             let (clocks, zone) = (JavaClocks(env), device_zone(env)?);
             let begin = start_of_day(&clocks, &zone, from)?.min(start_of_day(&clocks, "UTC", from)?);
@@ -297,7 +297,7 @@ impl Calendar {
     }
 
     fn query_days(&self, env: &Env, from: i64, to: i64, query: &Query) -> Result<Ref, Thrown> {
-        let _asked = self.asked.lock();
+        let _asked = env.blocking(|| self.asked.lock());
         let (clocks, zone) = (JavaClocks(env), device_zone(env)?);
         let end = start_of_day(&clocks, &zone, to.saturating_add(1))?;
         self.fill(env, start_of_day(&clocks, &zone, from)?, end)?;

@@ -30,6 +30,8 @@ import android.os.Looper;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.webkit.MimeTypeMap;
+import java.nio.charset.Charset;
+import java.util.Map;
 
 /** Uses one part of the system after the other, and says what happened. */
 public final class Steps extends Activity {
@@ -124,6 +126,8 @@ public final class Steps extends Activity {
         MimeTypeMap types = MimeTypeMap.getSingleton();
         Say.it("types " + types.getMimeTypeFromExtension("wav") + " " + types.getMimeTypeFromExtension("png") + " "
                 + types.getExtensionFromMimeType("audio/mpeg"));
+        Map<String, Charset> charsets = Charset.availableCharsets();
+        Say.it("charsets " + (charsets.size() > 100) + " " + charsets.containsKey("windows-1252"));
         ComponentName name = startService(new Intent(this, Counter.class).putExtra("text", "one"));
         Say.it("started " + name.getShortClassName());
         startService(new Intent(this, Counter.class).putExtra("text", "two"));

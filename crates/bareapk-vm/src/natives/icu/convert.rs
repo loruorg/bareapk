@@ -502,8 +502,12 @@ impl Aliases {
         (1..=count).map(move |i| self.word(5, at + i)).filter(|o| *o != 0).map(|o| self.text(o))
     }
 
-    /// The converter for a name.
+    /// The converter for a name. Java puts `x-` in front of names that no standard has.
     pub fn converter(&self, name: &str) -> Option<&'static str> {
+        self.known(name).or_else(|| self.known(name.strip_prefix("x-")?))
+    }
+
+    fn known(&self, name: &str) -> Option<&'static str> {
         // Of equal names, the last one counts.
         let found = (0..self.names).rev().find(|i| plain(self.text(self.word(2, *i))).eq(plain(name)))?;
         let index = usize::from(self.word(3, found) & 0xfff);

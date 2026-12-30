@@ -57,6 +57,11 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
         "telephony.registry" => {
             service.method("listenWithEventList", no).method("addOnSubscriptionsChangedListener", no)
         }
+        // Nothing makes copies of the data of an app.
+        "backup" => service
+            .method("dataChanged", no)
+            .method("isBackupEnabled", never)
+            .method("isBackupServiceActive", never),
         // This device cannot vibrate.
         "vibrator_manager" => service
             .method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0))

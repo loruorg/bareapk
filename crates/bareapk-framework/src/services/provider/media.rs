@@ -121,8 +121,10 @@ impl Media {
 
     /// Brings the rows in line with the files.
     fn compare(&self, env: &Env, always: bool) -> Result<(), Thrown> {
+        // One thread looks, and the others wait for what it finds.
+        let mut compared = env.blocking(|| self.compared.lock());
         let fresh = |at: &Instant| at.elapsed() < FRESH;
-        if !always && self.compared.lock().as_ref().is_some_and(fresh) {
+        if !always && compared.as_ref().is_some_and(fresh) {
             return Ok(());
         }
         let os = env.vm().os().clone();
@@ -133,20 +135,40 @@ impl Media {
             let path = row[0].to_text().text().into_owned();
             known.insert(path, (row[1].to_int(), row[2].to_int(), row[3].to_int()));
         }
-        for file in &found {
+        found.retain(|file| match known.get(&file.path) {
+            Some((_, size, changed)) if *size == file.size && *changed == file.changed => {
+                known.remove(&file.path);
+                false
+            }
+            _ => true,
+        });
+        if !found.is_empty() || !known.is_empty() {
+            // One write to the disk for all of them.
+            self.sql(env, "BEGIN", &[])?;
+            let result = self.apply(env, &found, known);
+            self.sql(env, if result.is_ok() { "COMMIT" } else { "ROLLBACK" }, &[])?;
+            result?;
+        }
+        *compared = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Writes the rows of files that are new or different, and removes those of files that are gone.
+    fn apply(
+        &self,
+        env: &Env,
+        changed: &[Found],
+        mut known: HashMap<String, (i64, i64, i64)>,
+    ) -> Result<(), Thrown> {
+        for file in changed {
             match known.remove(&file.path) {
-                Some((_, size, changed)) if size == file.size && changed == file.changed => {}
                 Some((id, ..)) => self.refresh(env, id, file)?,
-                None => {
-                    self.add(env, file, None)?;
-                }
+                None => self.add(env, file, None).map(drop)?,
             }
         }
-        for (id, ..) in known.into_values() {
-            self.sql(env, "DELETE FROM files WHERE _id = ?", &[Value::Int(id)])?;
-        }
-        *self.compared.lock() = Some(Instant::now());
-        Ok(())
+        known.into_values().try_for_each(|(id, ..)| {
+            self.sql(env, "DELETE FROM files WHERE _id = ?", &[Value::Int(id)]).map(drop)
+        })
     }
 
     fn refresh(&self, env: &Env, id: i64, file: &Found) -> Result<(), Thrown> {
@@ -316,7 +338,9 @@ impl Provider for Media {
             sql += &format!(" ORDER BY {order}");
         }
         let limit = uri.parameters.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok());
-        if let Some(limit) = query.limit.or(limit) {
+        // The device brings no sounds or pictures of its own.
+        let is_empty = uri.path.first().is_some_and(|volume| volume == "internal");
+        if let Some(limit) = if is_empty { Some(0) } else { query.limit.or(limit) } {
             sql += &format!(" LIMIT {limit} OFFSET {}", query.offset.unwrap_or(0));
         }
         let result = {

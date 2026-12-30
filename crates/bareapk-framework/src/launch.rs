@@ -224,7 +224,8 @@ fn main_thread(
 fn know_file_types(env: &Env) -> Result<(), Thrown> {
     let supplier = callback(env, "java/util/function/Supplier", |env, _| {
         let types = "()Llibcore/content/type/MimeMap;";
-        env.call_static::<Ref>("android/content/type/DefaultMimeMapFactory", "create", types, ()).map(Value::Ref)
+        env.call_static::<Ref>("android/content/type/DefaultMimeMapFactory", "create", types, ())
+            .map(Value::Ref)
     })?;
     let types = "(Ljava/util/function/Supplier;)V";
     env.call_static("libcore/content/type/MimeMap", "setDefaultSupplier", types, (supplier,))
