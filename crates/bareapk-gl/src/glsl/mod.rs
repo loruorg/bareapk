@@ -9,7 +9,7 @@
 
 pub mod builtin;
 mod constant;
-mod layout;
+pub mod layout;
 pub mod link;
 pub mod lower;
 mod parse;

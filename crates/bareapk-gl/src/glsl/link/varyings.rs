@@ -140,6 +140,30 @@ pub(super) fn link(linked: &mut Linked, wishes: &Wishes) -> Result<(), String> {
     Ok(())
 }
 
+/// The way from the last stage to one that is not known yet. Only what goes to buffers gets a place.
+pub(super) fn link_part(linked: &mut Linked, wishes: &Wishes) -> Result<(), String> {
+    let stages = linked.shaders.clone();
+    let Some(last) = linked.last_vertex_stage() else { return Ok(()) };
+    for pair in stages.windows(2) {
+        link_pair(linked, &pair[0], &pair[1], &[])?;
+    }
+    let Some(shader) = stages.iter().find(|s| s.stage == last) else { return Ok(()) };
+    let mut shelf = Shelf::default();
+    for name in &wishes.captured {
+        let root = name.split(['.', '[']).next().unwrap_or(name);
+        if let Some((id, v)) = own(shader, Storage::Out).find(|(_, v)| *v.name == *root) {
+            let mut list = Vec::new();
+            columns(&v.ty, &mut list);
+            let slots =
+                list.iter().map(|c| shelf.put(c, v.layout.interpolation, v.layout.sampling)).collect();
+            linked.places.insert((shader.stage, id), Place::Slots(slots));
+        }
+        let captured = capture(linked, shader, name)?;
+        linked.captured.push(captured);
+    }
+    Ok(())
+}
+
 fn link_pair(
     linked: &mut Linked,
     from: &Arc<Shader>,

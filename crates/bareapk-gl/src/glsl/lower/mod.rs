@@ -14,6 +14,7 @@ mod module;
 mod operator;
 mod texture;
 
+pub use image::storage_format;
 use naga::{Module, ResourceBinding};
 
 use super::Stage;

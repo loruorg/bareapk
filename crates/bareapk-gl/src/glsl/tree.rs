@@ -9,7 +9,7 @@ use super::{Failure, Stage};
 pub type VariableId = u32;
 pub type FunctionId = u32;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Shader {
     pub stage: Stage,
     pub version: u32,
@@ -154,7 +154,7 @@ pub struct Variable {
     pub line: u32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Function {
     pub name: Arc<str>,
     pub result: Type,

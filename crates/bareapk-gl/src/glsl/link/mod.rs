@@ -108,6 +108,18 @@ impl Linked {
     }
 }
 
+/// Links stages that need others from another program before they can run.
+pub fn link_part(mut shaders: Vec<Arc<Shader>>, wishes: &Wishes) -> Result<Linked, String> {
+    shaders.sort_by_key(|s| s.stage);
+    let mut linked = Linked { shaders, ..Linked::default() };
+    uniforms::link(&mut linked)?;
+    resources::link_blocks(&mut linked)?;
+    resources::link_attributes(&mut linked, wishes)?;
+    resources::link_outputs(&mut linked)?;
+    varyings::link_part(&mut linked, wishes)?;
+    Ok(linked)
+}
+
 /// Links shaders of different stages. The error is the text for the log of the program.
 pub fn link(mut shaders: Vec<Arc<Shader>>, wishes: &Wishes) -> Result<Linked, String> {
     shaders.sort_by_key(|s| s.stage);
