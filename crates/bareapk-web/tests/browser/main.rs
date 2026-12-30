@@ -235,6 +235,7 @@ fn a_page_asks_for_things() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(ends.last().unwrap(), "finished https://own.test/new", "{ends:#?}");
+    assert!(ends.contains(&"title New".to_owned()), "{ends:#?}");
     other.close();
 }
 
