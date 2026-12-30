@@ -5,7 +5,7 @@ use std::time::Duration;
 use bareapk_os::{Errno, NANOS, Result};
 
 use super::files::{here, not_here};
-use super::{Answer, Args, ok};
+use super::{Answer, Args, ok, x86_64};
 use crate::thread::Thread;
 use crate::user;
 
@@ -50,6 +50,13 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                         Err(e)
                     }
                 }
+            }
+            x86_64::TIME => {
+                let now = os.clock_gettime(0)?.div_euclid(NANOS);
+                if a[0] != 0 {
+                    user::write(a[0], now)?;
+                }
+                Ok((now as u64).into())
             }
             112 => Err(Errno::EPERM),
             113 => {

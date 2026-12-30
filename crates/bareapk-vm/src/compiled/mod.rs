@@ -17,11 +17,13 @@
 //!   inside of an object counts too.
 //! - A store of a reference must not become visible before the stores to the object behind it.
 
+pub mod ahead;
 mod bridge;
 pub mod helper;
 pub mod layout;
 mod lookup;
 mod memory;
+mod signature;
 mod walk;
 
 use std::sync::Arc;
@@ -31,6 +33,7 @@ pub use lookup::{FieldPlace, Source, TypeFacts, facts, is_exact};
 pub use memory::CodeMemory;
 
 use crate::class::{Class, Kind, Method};
+use crate::mem::space::{CODE_RUN, CODE_START};
 use crate::{Env, Vm};
 
 /// Turns methods into machine code. Dropping it must end its threads, because the runtime goes away then.
@@ -218,11 +221,15 @@ impl Vm {
     /// Lets all threads use the machine code of a method from their next call on.
     pub fn install(&self, unit: &'static Unit, code: &MachineCode) -> std::io::Result<()> {
         let entry = self.place_code(unit, code)?;
-        let method = self.method_at(unit.method);
-        method.unit.store(unit.number(self), Release);
-        method.compiled.store(entry, Release);
-        method.kind.store(Kind::Compiled as u8, Release);
+        debug_assert_eq!(entry, unit.entry.load(Relaxed));
+        self.enter(self.method_at(unit.method), unit);
         Ok(())
+    }
+
+    fn enter(&self, method: &Method, unit: &Unit) {
+        method.unit.store(unit.number(self), Release);
+        method.compiled.store(unit.entry.load(Relaxed), Release);
+        method.kind.store(Kind::Compiled as u8, Release);
     }
 
     /// Lets activations that are in the loop at `pc` go on in machine code.
@@ -314,10 +321,23 @@ impl Env {
         find().flatten()
     }
 
+    /// How often a unit had to look for something before now.
+    fn count_miss(&self, unit: &Unit) -> u32 {
+        let number = unit.number(self.vm());
+        if !(CODE_START..CODE_RUN).contains(&number) {
+            return unit.misses.fetch_add(1, Relaxed);
+        }
+        // The file is the same for all sessions, so each one counts at a place of its own.
+        let mut all = self.vm().ahead_misses.lock().unwrap_or_else(|e| e.into_inner());
+        let count = all.entry(number).or_insert(0);
+        *count += 1;
+        *count - 1
+    }
+
     /// Machine code had to look for something that it does not know. Often enough, and it is made again.
     pub(crate) fn note_miss(&self) {
         if let Some((unit, _)) = self.calling_unit()
-            && unit.misses.fetch_add(1, Relaxed) == MANY_MISSES
+            && self.count_miss(unit) == MANY_MISSES
             && unit.version < MANY_VERSIONS
             && let Some(compiler) = self.vm().compiler.get()
         {

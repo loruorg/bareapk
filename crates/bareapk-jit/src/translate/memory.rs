@@ -169,7 +169,8 @@ impl Translator<'_> {
         let class = self.class_word(array);
         let class = self.heap(class);
         let fixed = self.fixed();
-        let of = self.b.ins().load(I64, fixed, class, layout::CLASS_COMPONENT);
+        let of = self.b.ins().load(I32, fixed, class, layout::CLASS_COMPONENT);
+        let of = self.heap(of);
         // The first word of a class is its own number.
         let of = self.b.ins().load(I32, fixed, of, 0);
         let is = self.class_word(value);
@@ -471,7 +472,17 @@ impl Translator<'_> {
                 let id = self.int(c.id);
                 self.call_checked(n, helper::NEW_OBJECT, &[id]).ok_or(Refused::Damaged)?
             }
-            _ => self.by_index(n, helper::NEW, i.index)?,
+            Some(c) => {
+                // The static initializer has not run yet, and afterwards the class has the size of its objects.
+                let id = self.int(c.id);
+                let at = self.heap(id);
+                let flags = MemFlagsData::trusted().with_volatile(true);
+                let size = self.b.ins().load(I32, flags, at, layout::CLASS_QUICK_SIZE);
+                let is_known = self.b.ins().icmp_imm_s(IntCC::NotEqual, size, 0);
+                let index = self.int(i.index);
+                self.allocate(size, c.id, Some(is_known), |t| t.call_checked(n, helper::NEW, &[index]))
+            }
+            None => self.by_index(n, helper::NEW, i.index)?,
         };
         self.set(n, Bank::Int, v);
         Ok(())

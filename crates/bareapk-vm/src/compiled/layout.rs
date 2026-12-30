@@ -61,11 +61,13 @@ pub const NATIVE_DATA: i32 = NativeCode::DATA as i32;
 /// In a class: 8 bits, [`CLASS_READY`] after its static initializer.
 pub const CLASS_STATUS: i32 = offset_of!(Class, status) as i32;
 pub const CLASS_READY: i64 = crate::class::Status::Initialized as i64;
+/// 32 bits: the bytes of an object, if `new` needs nothing but memory. Else zero. It changes once.
+pub const CLASS_QUICK_SIZE: i32 = offset_of!(Class, quick_size) as i32;
 /// 32 bits: its `Class` object.
 pub const CLASS_OBJECT: i32 = offset_of!(Class, mirror) as i32;
 /// The numbers of its superclasses by their depth, 32 bits each.
 pub const CLASS_SUPERS: i32 = offset_of!(Class, display) as i32;
-/// The address of the class of the elements.
+/// 32 bits: the number of the class of the elements.
 pub const CLASS_COMPONENT: i32 = offset_of!(Class, component) as i32;
 /// The offsets of the methods in the table, 32 bits each.
 pub const CLASS_TABLE: i32 = VTABLE as i32;

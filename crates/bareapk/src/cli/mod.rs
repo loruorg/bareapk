@@ -98,6 +98,9 @@ struct Run {
     /// Density of the screen in dots per inch, for example 420.
     #[arg(long)]
     density: Option<u32>,
+    /// Show the bars of a phone: time, battery, back and home.
+    #[arg(long)]
+    system_bars: bool,
     /// Hold the device sideways.
     #[arg(long)]
     landscape: bool,
@@ -221,6 +224,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         .screen(width, height, run.density.unwrap_or(usual.density))
         .profile(run.profile)
         .fixed_screen(run.size.is_some() || run.density.is_some())
+        .system_bars(run.system_bars)
         .orientation(if run.landscape { Orientation::Landscape } else { Orientation::Portrait })
         .theme(if run.dark { Theme::Dark } else { Theme::Light })
         .network(match (run.offline, run.proxy) {

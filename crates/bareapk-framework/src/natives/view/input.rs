@@ -156,9 +156,9 @@ impl Receiver {
 const SOURCE_KEYBOARD: i32 = 0x101;
 const VIRTUAL_KEYBOARD: i32 = -1;
 /// `KeyEvent.FLAG_FROM_SYSTEM`.
-const FROM_SYSTEM: i32 = 0x8;
+pub(crate) const FROM_SYSTEM: i32 = 0x8;
 
-pub(super) fn key_object(env: &Env, key: &Key, flags: i32) -> Result<Ref, Thrown> {
+pub(crate) fn key_object(env: &Env, key: &Key, flags: i32) -> Result<Ref, Thrown> {
     let arguments = (
         key.down_time,
         key.event_time,

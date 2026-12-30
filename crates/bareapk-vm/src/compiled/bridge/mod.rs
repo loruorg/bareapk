@@ -6,9 +6,8 @@
 //! it calls. A bridge into Rust code leaves a record with its frame pointer, and from there [`walk`](super::walk) finds all
 //! activations.
 
+use crate::Env;
 use crate::class::Method;
-use crate::object::Ref;
-use crate::{Env, Thrown};
 
 #[cfg(target_arch = "aarch64")]
 #[path = "arm64.rs"]
@@ -57,9 +56,6 @@ pub(crate) struct Raw {
     pub float: f64,
 }
 
-/// Most words that a method can take.
-const WORDS: usize = 256;
-
 /// Hands out registers and places on the stack in the order of the arguments.
 #[derive(Default)]
 struct Places {
@@ -98,34 +94,25 @@ fn extend(letter: u8, word: u32) -> u64 {
     if letter == b'F' { word.into() } else { word as i32 as i64 as u64 }
 }
 
+/// Runs `$f::<N>` with the smallest `N` that is enough for `$count` words. Its arrays are on the stack, where the collector
+/// looks for references. So they are not larger than necessary, and always filled.
+macro_rules! sized {
+    ($count:expr, $f:ident($($arg:expr),*)) => {
+        match $count {
+            0..=6 => $f::<6>($($arg),*),
+            7..=24 => $f::<24>($($arg),*),
+            _ => $f::<256>($($arg),*),
+        }
+    };
+}
+
 /// Calls the machine code of a method with the arguments in memory.
 ///
 /// # Safety
 /// `code` is the code of the method, and `words` has the words that it takes.
 pub(crate) unsafe fn call(env: &Env, method: &Method, words: *const u32, code: *const u8) -> u64 {
-    let mut registers = Registers { integers: [0; INTEGERS], floats: [0; FLOATS] };
-    let mut stack = [const { std::mem::MaybeUninit::<u64>::uninit() }; WORDS];
-    let mut places = Places::default();
-    let mut at = words;
-    for letter in letters(method) {
-        // SAFETY: the caller says that the words are there, and no method has more arguments than `WORDS`.
-        unsafe {
-            let value = if matches!(letter, b'J' | b'D') {
-                at = at.add(2);
-                at.sub(2).cast::<u64>().read_unaligned()
-            } else {
-                at = at.add(1);
-                extend(letter, at.sub(1).read())
-            };
-            match places.next(letter) {
-                Place::Integer(n) => registers.integers[n] = value,
-                Place::Float(n) => registers.floats[n] = value,
-                Place::Stack(n) => _ = stack[n].write(value),
-            }
-        }
-    }
-    // SAFETY: the registers and the first `places.stack` entries of the stack have the arguments of the method.
-    let raw = unsafe { enter(env, method, &registers, stack.as_ptr().cast(), places.stack, code) };
+    // SAFETY: passed on to the caller. A method has as many arguments as words at most.
+    let raw = unsafe { sized!(method.ins, call_with(env, method, words, code)) };
     match method.shorty()[0] {
         b'F' => u64::from(raw.float.to_bits() as u32),
         b'D' => raw.float.to_bits(),
@@ -134,33 +121,74 @@ pub(crate) unsafe fn call(env: &Env, method: &Method, words: *const u32, code: *
     }
 }
 
+/// # Safety
+/// As for [`call`], and the method has at most `N` arguments.
+#[inline(never)]
+unsafe fn call_with<const N: usize>(env: &Env, method: &Method, words: *const u32, code: *const u8) -> Raw {
+    let mut registers = Registers { integers: [0; INTEGERS], floats: [0; FLOATS] };
+    let mut stack = [0u64; N];
+    let mut places = Places::default();
+    let mut at = words;
+    for letter in letters(method) {
+        // SAFETY: the caller says that the words are there.
+        let value = unsafe {
+            if matches!(letter, b'J' | b'D') {
+                at = at.add(2);
+                at.sub(2).cast::<u64>().read_unaligned()
+            } else {
+                at = at.add(1);
+                extend(letter, at.sub(1).read())
+            }
+        };
+        match places.next(letter) {
+            Place::Integer(n) => registers.integers[n] = value,
+            Place::Float(n) => registers.floats[n] = value,
+            Place::Stack(n) => stack[n] = value,
+        }
+    }
+    // SAFETY: the registers and the first `places.stack` entries of the stack have the arguments of the method.
+    unsafe { enter(env, method, &registers, stack.as_ptr(), places.stack, code) }
+}
+
 machine_fn! {
     /// Runs a method that has no machine code, for [`leave`]. `stack` has the arguments for which no register was left.
     fn run(env: &Env, method: *const Method, registers: &Registers, stack: *const u64) -> u64 {
-        // SAFETY: machine code passes methods of the runtime.
-        let method = env.keep_method(unsafe { &*method });
-        let mut words = [const { std::mem::MaybeUninit::<u32>::uninit() }; WORDS];
-        let mut places = Places::default();
-        let mut count = 0;
-        for letter in letters(method) {
-            let value = match places.next(letter) {
-                Place::Integer(n) => registers.integers[n],
-                Place::Float(n) => registers.floats[n],
-                // SAFETY: the caller has put as many arguments there as the method needs.
-                Place::Stack(n) => unsafe { stack.add(n).read() },
-            };
-            words[count].write(value as u32);
-            count += 1;
-            if matches!(letter, b'J' | b'D') {
-                words[count].write((value >> 32) as u32);
-                count += 1;
-            }
+        // SAFETY: machine code passes methods of the runtime, and has put as many arguments there as the method needs.
+        unsafe {
+            let method = env.keep_method(&*method);
+            sized!(method.ins, run_with(env, method, registers, stack))
         }
-        // The way from machine code to the interpreter is long, so these calls count more than others.
-        env.fuel.set(env.fuel.get().saturating_sub(16));
-        // SAFETY: the loop has written the first `count` words.
-        let words = unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u32>(), count) };
-        // The exception stays pending, and machine code looks there.
-        env.invoke_raw(method, words).unwrap_or_else(|_: Thrown| Ref::NULL.offset().into())
     }
+}
+
+/// # Safety
+/// `registers` and `stack` have the arguments of the method, which takes at most `N` words.
+#[inline(never)]
+unsafe fn run_with<const N: usize>(
+    env: &Env,
+    method: &'static Method,
+    registers: &Registers,
+    stack: *const u64,
+) -> u64 {
+    let mut words = [0u32; N];
+    let mut places = Places::default();
+    let mut count = 0;
+    for letter in letters(method) {
+        let value = match places.next(letter) {
+            Place::Integer(n) => registers.integers[n],
+            Place::Float(n) => registers.floats[n],
+            // SAFETY: the caller says so.
+            Place::Stack(n) => unsafe { stack.add(n).read() },
+        };
+        words[count] = value as u32;
+        count += 1;
+        if matches!(letter, b'J' | b'D') {
+            words[count] = (value >> 32) as u32;
+            count += 1;
+        }
+    }
+    // The way from machine code to the interpreter is long, so these calls count more than others.
+    env.fuel.set(env.fuel.get().saturating_sub(16));
+    // The exception stays pending, and machine code looks there.
+    env.invoke_raw(method, &words[..count]).unwrap_or(0)
 }

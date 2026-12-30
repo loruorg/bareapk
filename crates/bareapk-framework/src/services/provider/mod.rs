@@ -3,7 +3,7 @@
 mod documents;
 mod empty;
 mod media;
-mod settings;
+pub(crate) mod settings;
 mod uri;
 
 use std::collections::HashMap;

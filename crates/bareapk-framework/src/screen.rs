@@ -9,6 +9,7 @@ use bareapk_gfx::geom::IRect;
 use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
+use crate::bars::Bars;
 use crate::natives::view::surface::{Layer, LayerState};
 use crate::session::Session;
 
@@ -36,6 +37,7 @@ pub(crate) struct Screen {
     /// The picture that is put together, when there is more than one. It is empty otherwise. Also makes pictures reach
     /// the host one by one.
     buffer: Mutex<Vec<u8>>,
+    pub bars: Bars,
     frames: AtomicU64,
     last_change: Mutex<Option<Instant>>,
 }
@@ -117,7 +119,7 @@ impl Screen {
         let (width, height) = size(session);
         let all = IRect::new(0, 0, width as i32, height as i32);
         let mut buffer = self.buffer.lock();
-        let pieces = self.pieces();
+        let pieces = self.pieces(session);
         let part = match change {
             Some((new, part)) => {
                 let Some(piece) = pieces.iter().find(|p| Arc::ptr_eq(&p.picture, new)) else {
@@ -151,7 +153,7 @@ impl Screen {
     /// The present picture, or None before the app has drawn.
     pub fn picture(&self, session: &Session) -> Option<Picture> {
         let (width, height) = size(session);
-        let pieces = self.pieces();
+        let pieces = self.pieces(session);
         if pieces.is_empty() {
             return None;
         }
@@ -161,7 +163,7 @@ impl Screen {
         Some(Picture { width, height, pixels })
     }
 
-    fn pieces(&self) -> Vec<Piece> {
+    fn pieces(&self, session: &Session) -> Vec<Piece> {
         let windows = self.windows.lock().clone();
         let layers: Vec<_> = self.layers.lock().iter().filter_map(Weak::upgrade).collect();
         let mut out = Vec::new();
@@ -171,6 +173,11 @@ impl Screen {
             if let Some(first) = out.get_mut(before) {
                 first.dim = window.dim;
             }
+        }
+        // Bars alone are no picture of the app.
+        if !out.is_empty() {
+            let bars = self.bars.pictures(session).into_iter();
+            out.extend(bars.map(|b| Piece { picture: b.picture, x: b.x, y: b.y, alpha: 1.0, dim: 0.0 }));
         }
         out
     }

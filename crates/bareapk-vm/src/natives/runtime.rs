@@ -80,7 +80,7 @@ fn vm_runtime(reg: &mut Registry) {
     .method("getFinalizerTimeoutMs", "()J", |_: &Env, _: Ref| 10_000i64)
     .method("getTargetHeapUtilization", "()F", |_: &Env, _: Ref| 0.75f32)
     .method("nativeSetTargetHeapUtilization", "(F)V", |_: &Env, _: Ref, _: f32| ())
-    .method("is64Bit", "()Z", |_: &Env, _: Ref| true)
+    .method("is64Bit", "()Z", |env: &Env, _: Ref| env.vm().instruction_set() != "arm")
     .method("isCheckJniEnabled", "()Z", |_: &Env, _: Ref| false)
     .method("isJavaDebuggable", "()Z", |_: &Env, _: Ref| false)
     .method("isNativeDebuggable", "()Z", |_: &Env, _: Ref| false)
@@ -159,12 +159,12 @@ impl Env {
 }
 
 impl Vm {
-    /// The instruction set in the words of the platform. It is that of the image, not of the host.
+    /// The instruction set in the words of the platform. It is that of the libraries of the app, not of the host.
     fn instruction_set(&self) -> &'static str {
-        if self.image().join("lib/arm64-v8a").is_dir() || !self.image().join("lib/x86_64").is_dir() {
-            "arm64"
-        } else {
-            "x86_64"
+        match self.os().uname().machine.as_str() {
+            "x86_64" => "x86_64",
+            "armv8l" => "arm",
+            _ => "arm64",
         }
     }
 
@@ -319,8 +319,13 @@ fn dex_files(reg: &mut Registry) {
 
 /// Makes the `long[]` that stands for opened files. The first number belongs to compiled code, which is never there.
 fn cookie(env: &Env, files: Vec<DexFile>) -> Result<Ref, Thrown> {
-    let numbers: Vec<i64> =
-        std::iter::once(0).chain(files.into_iter().map(|f| env.vm().add_dex_file(f))).collect();
+    let mut numbers = vec![0i64];
+    for f in files {
+        let Some(file) = env.vm().add_dex_file(f) else {
+            return Err(env.throw("java/lang/OutOfMemoryError", "too many DEX files"));
+        };
+        numbers.push(file.number().into());
+    }
     env.new_array_from(&numbers)
 }
 

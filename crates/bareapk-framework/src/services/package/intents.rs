@@ -184,6 +184,12 @@ impl Intents {
 }
 
 impl Found<'_> {
+    /// If nothing speaks for one of two activities. The platform compares these in the same way.
+    pub fn is_equal(&self, other: &Self) -> bool {
+        let rank = |f: &Self| f.filter.map(|(d, _)| (d.priority, d.has_category(CATEGORY_DEFAULT)));
+        rank(self) == rank(other)
+    }
+
     pub fn resolve_info(&self, env: &Env, session: &Session, flags: i64) -> Result<Ref, Thrown> {
         let c = self.component;
         let out = env.new_object("android/content/pm/ResolveInfo", "()V", ())?;
