@@ -1,21 +1,32 @@
 //! A page in the browser: its size, its settings and the scripts that every document gets.
 
+use std::sync::Weak;
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 
 use super::page::{Core, Place, WORLD};
-use crate::page::{Cache, Size};
+use crate::page::{Cache, Settings, Size};
 
 const AGENT: &str = include_str!("agent.js");
 const OBJECTS: &str = include_str!("objects.js");
+/// What pages see when the app did not turn their storage on.
+const NO_STORAGE: &str = "for (const name of ['localStorage', 'sessionStorage'])\
+    Object.defineProperty(window, name, { get: () => null, enumerable: true, configurable: true })";
 
 impl Core {
+    pub(super) fn network_changed(&self) {
+        self.when_there(|me, place| me.apply_settings(place));
+    }
+
     pub(super) fn apply_size(&self, place: &Place) {
-        let (size, is_wide) = {
+        let (size, is_phone) = {
             let state = self.state.lock();
-            (state.size, state.settings.wide_viewport)
+            // Only pages for phones have larger text. The agent keeps the width of those that should not name one.
+            (state.size, state.settings.wide_viewport || state.settings.text_zoom != 100)
         };
         let (width, height) = css_size(size);
-        let metrics = json!({ "width": width, "height": height, "deviceScaleFactor": 0, "mobile": is_wide,
+        let metrics = json!({ "width": width, "height": height, "deviceScaleFactor": 0, "mobile": is_phone,
             "screenWidth": width, "screenHeight": height });
         place.send("Emulation.setDeviceMetricsOverride", metrics);
     }
@@ -40,17 +51,50 @@ impl Core {
         let color = json!({ "r": part(16), "g": part(8), "b": part(0), "a": f64::from(part(24)) / 255.0 });
         place.send("Emulation.setDefaultBackgroundColorOverride", json!({ "color": color }));
         let [standard, fixed, serif, sans, cursive, fantasy] =
-            settings.fonts.each_ref().map(|name| host_font(name, place));
+            settings.fonts.each_ref().map(|name| host_font(name));
         let families = json!({ "standard": standard, "fixed": fixed, "serif": serif, "sansSerif": sans,
             "cursive": cursive, "fantasy": fantasy });
         place.send("Page.setFontFamilies", json!({ "fontFamilies": families }));
         let sizes = json!({ "standard": settings.font_size, "fixed": settings.fixed_font_size });
         place.send("Page.setFontSizes", json!({ "fontSizes": sizes }));
         place.send("Network.setCacheDisabled", json!({ "cacheDisabled": settings.cache == Cache::Never }));
-        let network = json!({ "offline": !settings.is_online, "latency": 0, "downloadThroughput": -1,
+        let is_offline = !settings.is_online || self.host.is_offline();
+        let network = json!({ "offline": is_offline, "latency": 0, "downloadThroughput": -1,
             "uploadThroughput": -1 });
         place.send("Network.emulateNetworkConditions", network);
-        self.ask_agent(format!("bareapk.textZoom({})", settings.text_zoom), |_| {});
+        self.ask_agent(zoom_script(&settings), |_| {});
+    }
+
+    /// The first page of a new window that is of the same origin as its opener gets the worlds of the empty document before
+    /// it, and the browser runs no scripts for it. In all other cases the worlds of the old document have gone by now.
+    /// No event is told before the document can tell about itself.
+    pub(super) fn greet_document(&self, place: &Place) {
+        /// A page that does nothing but count would keep the embedder waiting.
+        const LONGEST: Duration = Duration::from_secs(2);
+        let (world, main, zoom, scripts) = {
+            let mut state = self.state.lock();
+            state.is_greeting = true;
+            let scripts = state.scripts.values().map(|(s, origins)| for_origins(s, origins));
+            (state.agent, state.main, zoom_script(&state.settings), scripts.collect::<Vec<_>>())
+        };
+        let Some(world) = world else { return self.greeted(place) };
+        let run =
+            |script: &str, world: i64| json!({ "expression": script, "contextId": world, "silent": true });
+        for script in scripts {
+            if let Some(main) = main {
+                place.send("Runtime.evaluate", run(&script, main));
+            }
+        }
+        let greeted = |me: Weak<Core>, place: Place| {
+            move || {
+                if let Some(me) = me.upgrade() {
+                    me.greeted(&place);
+                }
+            }
+        };
+        let done = greeted(self.me.clone(), place.clone());
+        place.ask("Runtime.evaluate", run(&format!("{AGENT};{zoom}"), world), move |_| done());
+        self.host.later.run_at(Instant::now() + LONGEST, greeted(self.me.clone(), place.clone()));
     }
 
     /// Registers the scripts that run before those of each new document.
@@ -67,11 +111,10 @@ impl Core {
                 json!({ "source": format!("{}({config})", OBJECTS.trim_end()) }),
             ];
             if state.settings.text_zoom != 100 {
-                let source = format!(
-                    "addEventListener('DOMContentLoaded',()=>bareapk.textZoom({}))",
-                    state.settings.text_zoom
-                );
-                new.push(json!({ "source": source, "worldName": WORLD }));
+                new.push(json!({ "source": zoom_script(&state.settings), "worldName": WORLD }));
+            }
+            if !state.settings.has_storage {
+                new.push(json!({ "source": NO_STORAGE }));
             }
             for (script, origins) in state.scripts.values() {
                 new.push(json!({ "source": for_origins(script, origins) }));
@@ -95,6 +138,10 @@ impl Core {
     }
 }
 
+fn zoom_script(settings: &Settings) -> String {
+    format!("bareapk.textZoom({}, {})", settings.text_zoom, !settings.wide_viewport)
+}
+
 /// Size in pixels of a page at scale 1. Parts of a pixel count as one, as on a phone.
 pub(super) fn css_size(size: Size) -> (u32, u32) {
     let density = f64::from(size.density.max(0.1));
@@ -103,8 +150,7 @@ pub(super) fn css_size(size: Size) -> (u32, u32) {
 }
 
 /// Families of Android that other systems do not have get the nearest one there.
-fn host_font(name: &str, place: &Place) -> &'static str {
-    let _ = place;
+fn host_font(name: &str) -> &'static str {
     let generic = name.to_ascii_lowercase();
     if cfg!(target_os = "linux") {
         return match generic.as_str() {

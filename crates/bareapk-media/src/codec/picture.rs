@@ -47,6 +47,46 @@ pub struct Picture {
     pub time: i64,
 }
 
+/// Pixels that are changed together.
+const BLOCK: usize = 16;
+
+/// Numbers with 13 bits behind the point, by which brightness and color become red, green and blue.
+#[derive(Clone, Copy)]
+struct Factors {
+    /// The brightness of black.
+    black: i32,
+    light: i32,
+    red: i32,
+    /// For the blue and the red part of the color.
+    green: [i32; 2],
+    blue: i32,
+}
+
+impl Factors {
+    #[inline(always)]
+    fn pixel(&self, light: u8, u: u8, v: u8) -> [u8; 4] {
+        let l = (i32::from(light) - self.black) * self.light + 4096;
+        let (u, v) = (i32::from(u) - 128, i32::from(v) - 128);
+        let byte = |v: i32| (v >> 13).clamp(0, 255) as u8;
+        let green = self.green[0] * u + self.green[1] * v;
+        [byte(l + self.red * v), byte(l - green), byte(l + self.blue * u), 255]
+    }
+
+    /// The same for a whole block, in a form that becomes instructions for many numbers at once.
+    #[inline]
+    fn block(
+        &self,
+        light: &[u8; BLOCK],
+        u: &[u8; BLOCK / 2],
+        v: &[u8; BLOCK / 2],
+        out: &mut [[u8; 4]; BLOCK],
+    ) {
+        for (n, out) in out.iter_mut().enumerate() {
+            *out = self.pixel(light[n], u[n / 2], v[n / 2]);
+        }
+    }
+}
+
 impl Picture {
     /// Weights of red, green and blue in the brightness.
     fn weights(&self) -> (f32, f32) {
@@ -60,31 +100,45 @@ impl Picture {
         }
     }
 
-    /// Writes the picture as red, green, blue and 255, row by row. `out` has at least `stride * height` bytes.
-    pub fn to_rgba(&self, out: &mut [u8], stride: usize) {
+    /// The numbers for the way to red, green and blue.
+    fn factors(&self) -> Factors {
         let (red, blue) = self.weights();
         let green = 1.0 - red - blue;
         let (black, light, color) =
             if self.colors.full { (0, 1.0, 1.0) } else { (16, 255.0 / 219.0, 255.0 / 224.0) };
-        // Numbers with 13 bits behind the point.
         let fixed = |v: f32| (v * 8192.0).round() as i32;
-        let y1 = fixed(light);
-        let rv = fixed(2.0 * (1.0 - red) * color);
-        let gu = fixed(2.0 * (1.0 - blue) * blue / green * color);
-        let gv = fixed(2.0 * (1.0 - red) * red / green * color);
-        let bu = fixed(2.0 * (1.0 - blue) * color);
+        Factors {
+            black,
+            light: fixed(light),
+            red: fixed(2.0 * (1.0 - red) * color),
+            green: [
+                fixed(2.0 * (1.0 - blue) * blue / green * color),
+                fixed(2.0 * (1.0 - red) * red / green * color),
+            ],
+            blue: fixed(2.0 * (1.0 - blue) * color),
+        }
+    }
+
+    /// Writes the picture as red, green, blue and 255, row by row. `out` has at least `stride * height` bytes.
+    pub fn to_rgba(&self, out: &mut [u8], stride: usize) {
+        let f = self.factors();
         for (y, out) in out.chunks_mut(stride.max(1)).take(self.height).enumerate() {
             let light = self.planes[0].row(y);
+            let light = &light[..self.width.min(light.len())];
             let (u, v) = (self.planes[1].row(y / 2), self.planes[2].row(y / 2));
-            let pairs = light[..self.width.min(light.len())].chunks(2);
-            for (((out, light), u), v) in out.chunks_mut(8).zip(pairs).zip(u).zip(v) {
-                let (u, v) = (i32::from(*u) - 128, i32::from(*v) - 128);
-                let (r, g, b) = (rv * v, gu * u + gv * v, bu * u);
-                for (out, l) in out.as_chunks_mut::<4>().0.iter_mut().zip(light) {
-                    let l = (i32::from(*l) - black) * y1 + 4096;
-                    let byte = |v: i32| (v >> 13).clamp(0, 255) as u8;
-                    *out = [byte(l + r), byte(l - g), byte(l + b), 255];
-                }
+            // Many at a time, and the rest of the row two by two.
+            let out = out.as_chunks_mut::<4>().0;
+            let blocks = (light.len() / BLOCK).min(u.len() / (BLOCK / 2)).min(v.len() / (BLOCK / 2));
+            let done = blocks.min(out.len() / BLOCK) * BLOCK;
+            let (many, rest) = out.split_at_mut(done);
+            let parts = light.as_chunks::<BLOCK>().0.iter().zip(u.as_chunks().0).zip(v.as_chunks().0);
+            for (out, ((light, u), v)) in many.as_chunks_mut::<BLOCK>().0.iter_mut().zip(parts) {
+                f.block(light, u, v, out);
+            }
+            let parts =
+                light[done..].chunks(2).zip(&u[(done / 2).min(u.len())..]).zip(&v[(done / 2).min(v.len())..]);
+            for (out, ((light, u), v)) in rest.chunks_mut(2).zip(parts) {
+                out.iter_mut().zip(light).for_each(|(out, l)| *out = f.pixel(*l, *u, *v));
             }
         }
     }
@@ -192,6 +246,40 @@ mod tests {
             }
             assert_eq!(out[12], 0);
         }
+    }
+
+    #[test]
+    fn every_width_gives_the_same_pixels() {
+        let mut seed = 1u32;
+        let mut noise = |count: usize| -> Vec<u8> {
+            let next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            };
+            std::iter::repeat_with(next).take(count).collect()
+        };
+        for width in 1..70usize {
+            let half = width.div_ceil(2);
+            let planes = [
+                Plane::new(noise(3 * width), width),
+                Plane::new(noise(2 * half), half),
+                Plane::new(noise(2 * half), half),
+            ];
+            let p = Picture { width, height: 3, planes, colors: Colors::default(), time: 0 };
+            let mut out = vec![0; 3 * width * 4];
+            p.to_rgba(&mut out, width * 4);
+            let f = p.factors();
+            for (n, pixel) in out.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (n % width, n / width);
+                let at = |n: usize| p.planes[n].row(y / 2)[x / 2];
+                assert_eq!(*pixel, f.pixel(p.planes[0].row(y)[x], at(1), at(2)), "{x}, {y} of {width}");
+            }
+        }
+        // Planes that are too short give what is there.
+        let short = Plane::new(vec![1; 5], 40);
+        let planes = [short.clone(), short.clone(), short];
+        let p = Picture { width: 40, height: 2, planes, colors: Colors::default(), time: 0 };
+        p.to_rgba(&mut [0; 320], 160);
     }
 
     #[test]

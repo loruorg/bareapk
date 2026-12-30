@@ -31,11 +31,42 @@ pub(super) enum Hearer {
     Listener(Arc<Global>),
 }
 
+/// What an app has done with a port, after which it cannot do everything any more.
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    Heard,
+    Closed,
+    /// It went away with a message.
+    Moved,
+}
+
 /// Ports with somebody who listens, and messages that came before.
 #[derive(Default)]
 pub(super) struct Ports {
+    used: Mutex<HashMap<u64, Use>>,
     hearers: Mutex<HashMap<u64, Hearer>>,
     early: Mutex<HashMap<u64, Vec<Message>>>,
+}
+
+impl Ports {
+    fn check(&self, env: &Env, number: u64) -> Result<(), Thrown> {
+        match self.used.lock().get(&number) {
+            Some(Use::Closed | Use::Moved) => Err(env.throw_state("Port is already closed or transferred")),
+            _ => Ok(()),
+        }
+    }
+
+    /// Ports that go away with a message. Nobody may have used them before.
+    fn give_away(&self, env: &Env, numbers: &[u64]) -> Result<(), Thrown> {
+        for number in numbers {
+            self.check(env, *number)?;
+            if self.used.lock().get(number) == Some(&Use::Heard) {
+                return Err(env.throw_state("Port is already started"));
+            }
+        }
+        self.used.lock().extend(numbers.iter().map(|n| (*n, Use::Moved)));
+        Ok(())
+    }
 }
 
 type P = This<Port>;
@@ -44,16 +75,20 @@ pub(super) fn port(env: &Env, view: &View, number: u64) -> Result<Ref, Thrown> {
     Kind::ensure(env, PORT, || {
         Kind::new(PORT, "android/webkit/WebMessagePort", &[])
             .method("postMessage", |p: &P, env: &Env, message: Ref| {
-                let message = read(env, message)?;
-                if let Some(view) = p.view.upgrade() {
-                    view.page().post_to_port(p.number, message);
-                }
+                let Some(view) = p.view.upgrade() else { return Ok(()) };
+                view.objects.ports.check(env, p.number)?;
+                view.page().post_to_port(p.number, read(env, &view, message)?);
                 Ok::<(), Thrown>(())
             })
-            .method("close", |p: &P, _: &Env| {
-                if let Some(view) = p.view.upgrade() {
-                    close(&view, p.number);
+            .method("close", |p: &P, env: &Env| {
+                let Some(view) = p.view.upgrade() else { return Ok(()) };
+                let used = view.objects.ports.used.lock().get(&p.number).copied();
+                match used {
+                    Some(Use::Moved) => return Err(env.throw_state("Port is already transferred")),
+                    Some(Use::Closed) => {}
+                    _ => close(&view, p.number),
                 }
+                Ok::<(), Thrown>(())
             })
             .method("setWebMessageCallback", |p: &P, env: &Env, callback: Ref, handler: Ref| {
                 listen(env, p, callback, handler)
@@ -67,11 +102,14 @@ pub(super) fn port(env: &Env, view: &View, number: u64) -> Result<Ref, Thrown> {
 
 pub(super) fn close(view: &View, number: u64) {
     view.objects.ports.hearers.lock().remove(&number);
+    view.objects.ports.used.lock().insert(number, Use::Closed);
     view.page().close_port(number);
 }
 
 fn listen(env: &Env, port: &Port, callback: Ref, handler: Ref) -> Result<(), Thrown> {
     let Some(view) = port.view.upgrade() else { return Ok(()) };
+    view.objects.ports.check(env, port.number)?;
+    view.objects.ports.used.lock().insert(port.number, Use::Heard);
     if callback.is_null() {
         view.objects.ports.hearers.lock().remove(&port.number);
         return Ok(());
@@ -119,23 +157,31 @@ pub(super) fn received(env: &Env, view: &View, number: u64, message: Message) ->
     }
 }
 
-/// Runs work now, or as a message of a `Handler`.
-fn run_on(
+/// A `Runnable` for work that is done once.
+pub(super) fn task(
     env: &Env,
-    handler: Option<Arc<Global>>,
     work: impl FnOnce(&Env) -> Result<(), Thrown> + Send + 'static,
-) -> Result<(), Thrown> {
+) -> Result<Ref, Thrown> {
     const CLASS: &str = "com/bareapk/web/Task";
     type Work = Box<dyn FnOnce(&Env) -> Result<(), Thrown> + Send>;
     type T = This<Mutex<Option<Work>>>;
-    let Some(handler) = handler else { return work(env) };
     Kind::ensure(env, CLASS, || {
         Kind::new(CLASS, "java/lang/Object", &["java/lang/Runnable"]).method("run", |t: &T, env: &Env| {
             let work = t.lock().take();
             work.map_or(Ok(()), |work| work(env))
         })
     })?;
-    let task = env.new_of_kind(CLASS, "()V", (), Mutex::new(Some(Box::new(work) as Work)))?;
+    env.new_of_kind(CLASS, "()V", (), Mutex::new(Some(Box::new(work) as Work)))
+}
+
+/// Runs work now, or as a message of a `Handler`.
+fn run_on(
+    env: &Env,
+    handler: Option<Arc<Global>>,
+    work: impl FnOnce(&Env) -> Result<(), Thrown> + Send + 'static,
+) -> Result<(), Thrown> {
+    let Some(handler) = handler else { return work(env) };
+    let task = task(env, work)?;
     env.call::<bool>(handler.get(env), "post", "(Ljava/lang/Runnable;)Z", (task,)).map(|_| ())
 }
 
@@ -150,15 +196,13 @@ fn numbers(env: &Env, ports: Ref) -> Result<Vec<u64>, Thrown> {
     Ok(out)
 }
 
-/// Reads a `WebMessage`.
-fn read(env: &Env, message: Ref) -> Result<Message, Thrown> {
+/// Reads a `WebMessage`. Its ports belong to the page from now on.
+fn read(env: &Env, view: &View, message: Ref) -> Result<Message, Thrown> {
     let text: Ref = env.call(message, "getData", "()Ljava/lang/String;", ())?;
     let ports: Ref = env.call(message, "getPorts", "()[Landroid/webkit/WebMessagePort;", ())?;
-    Ok(Message {
-        text: Some(java::string(env, text)?.unwrap_or_default()),
-        ports: numbers(env, ports)?,
-        ..Message::default()
-    })
+    let ports = numbers(env, ports)?;
+    view.objects.ports.give_away(env, &ports)?;
+    Ok(Message { text: Some(java::string(env, text)?.unwrap_or_default()), ports, ..Message::default() })
 }
 
 /// Makes a `WebMessage`.
@@ -166,6 +210,8 @@ fn write(env: &Env, view: &View, message: &Message) -> Result<Ref, Thrown> {
     let text = env.new_string(message.text.as_deref().unwrap_or_default())?;
     let ports = env.ref_vec();
     for number in &message.ports {
+        // One that comes back from the page can be used again.
+        view.objects.ports.used.lock().remove(number);
         ports.push(port(env, view, *number)?);
     }
     let ports = if ports.is_empty() {
@@ -199,7 +245,7 @@ pub(super) fn bind(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
     })
     .method("postMessageToMainFrame", |view: &V, env: &Env, message: Ref, target: Ref| {
         let origin = origin_of(env, target)?;
-        view.page().post_to_window(read(env, message)?, origin);
+        view.page().post_to_window(read(env, view, message)?, origin);
         Ok::<(), Thrown>(())
     })
 }
