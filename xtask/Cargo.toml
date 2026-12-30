@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+bareapk-media.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 md-5.workspace = true

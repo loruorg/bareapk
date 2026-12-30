@@ -23,6 +23,7 @@ file notes/one.txt
 | First line
 tone music/a.wav 440 2000
 image photo.png 640 480
+film video/b.mp4 320 180 5000
 serve /feed.xml application/xml
 | <link>{server}/one</link>
 serve POST https://api.example.org/items application/json 201
@@ -31,7 +32,8 @@ header ETag: "a"
 allow java.net.UnknownHostException
 ```
 
-`tone` makes a sound with a frequency and a length in milliseconds, `image` a picture with a width and a height.
+`tone` makes a sound with a frequency and a length in milliseconds, `image` a picture with a width and a height, and `film` a
+video with sound that has all three.
 
 The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A page without a host belongs to `{server}`. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
 

@@ -685,6 +685,8 @@ dependencies = [
  "html5ever",
  "libc",
  "parking_lot",
+ "rustls",
+ "rustls-rustcrypto",
  "serde",
  "serde_json",
  "taffy",
@@ -5625,6 +5627,7 @@ checksum = "5a9ad9395d31fa8d98f36d24dd4385da5ddf54e17dfa2a1a95e3cc5036e9b9a2"
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "bareapk-media",
  "base64 0.22.1",
  "getrandom 0.4.4",
  "md-5",
