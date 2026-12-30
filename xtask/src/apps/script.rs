@@ -27,7 +27,7 @@ pub struct File {
     pub content: Content,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     /// It can have the address of the web server in it.
     Text(String),
