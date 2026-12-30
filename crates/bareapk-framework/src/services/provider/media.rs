@@ -179,10 +179,10 @@ impl Media {
             };
             news.push((file, id, mime_of(env, &file.path)?));
         }
-        let ask = |(file, _, mime): &(&Found, Option<i64>, String)| {
-            (file.path.as_str(), schema::media_type(mime), file.changed)
-        };
-        let asked: Vec<facts::Asked> = news.iter().map(ask).collect();
+        let asked: Vec<_> = news
+            .iter()
+            .map(|(file, _, mime)| (file.path.as_str(), schema::media_type(mime), file.changed))
+            .collect();
         let facts = env.blocking(|| facts::read_all(&os, &asked));
         // One write to the disk for all of them.
         let many = news.len() > 1;
