@@ -22,6 +22,9 @@ const DAEMONS: Duration = Duration::from_millis(300);
 /// An app that never stops gives the pages of files back after this time. Those that it needs come back at once, and what
 /// only the start has read stays away. The times after that are four times as long, up to twice.
 const FILES: Duration = Duration::from_secs(3);
+/// A runtime that wakes up without a picture sleeps again after this time, and after four times as long each further time, up
+/// to a minute. To pack and unpack its memory takes about 50 ms.
+const NAP: Duration = Duration::from_secs(1);
 /// Less garbage than this is not worth a collection.
 const GARBAGE: usize = 1 << 20;
 
@@ -31,6 +34,9 @@ pub(crate) struct Quiet {
     check: Rest,
     rest: Rest,
     files: Rest,
+    /// The runtime sleeps again. It counts how often that was since the app has worked.
+    nap: Rest,
+    naps: AtomicU32,
     /// How often the session has rested, and how often it only gave pages of files back.
     pub rests: AtomicU32,
     pub releases: AtomicU32,
@@ -91,6 +97,8 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
         check: Rest::after(DELAY, run(check)),
         rest: Rest::after(DAEMONS, run(give_up)),
         files: Rest::after(FILES, run(release_files)),
+        nap: Rest::after(NAP, run(sleep)),
+        naps: AtomicU32::new(0),
         rests: AtomicU32::new(0),
         releases: AtomicU32::new(0),
     };
@@ -115,6 +123,7 @@ fn check(vm: &Arc<Vm>) {
     let screen = screen::of(vm);
     let Some(quiet) = screen.quiet.get() else { return };
     if !quiet.frames.check() {
+        quiet.naps.store(0, Relaxed);
         quiet.check.used_a_little(DELAY);
         return;
     }
@@ -164,13 +173,23 @@ fn give_up(vm: &Arc<Vm>) {
     bareapk_gfx::bitmap::rest_bitmaps();
     bareapk_mem::release_pages();
     // Last, because the work above can need the runtime.
+    sleep(vm);
+}
+
+/// Lets the runtime sleep. A thread that wakes it often does nothing that somebody sees, and then it sleeps again.
+fn sleep(vm: &Arc<Vm>) {
+    let screen = screen::of(vm);
+    // With new pictures there comes another rest.
+    if screen.quiet.get().is_none_or(|quiet| quiet.frames.count.load(Relaxed) > 0) {
+        return;
+    }
     let own = Arc::downgrade(vm);
     vm.sleep(move || {
-        // An app that wakes up without a picture can sleep again, too.
         if let Some(vm) = own.upgrade()
             && let Some(quiet) = screen::of(&vm).quiet.get()
         {
-            quiet.check.used_a_little(quiet.frames.delay());
+            let naps = quiet.naps.fetch_add(1, Relaxed);
+            quiet.nap.used_a_little(NAP * (1 << (2 * naps.min(3))));
         }
     });
 }
