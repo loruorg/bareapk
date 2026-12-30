@@ -14,8 +14,8 @@ mod options;
 mod request;
 
 pub use channel::{Channel, FromController, FromSession, Payload, Receiver, Sender};
-pub use engine::{Engine, EngineHost};
-pub use event::{Event, ExitReason, LogLevel, LogLine};
+pub use engine::{Beat, Engine, EngineHost, WindowSize};
+pub use event::{Event, ExitReason, LogLevel, LogLine, PointerShape};
 pub use failure::{Failure, FailureKind};
 pub use frame::{Frame, FrameBuffer, FrameView};
 pub use options::{Display, Network, Orientation, SessionOptions, Theme};

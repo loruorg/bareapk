@@ -141,9 +141,16 @@ const WORTH: usize = 16 << 10;
 /// The large bitmaps of the process.
 static LARGE: Mutex<Vec<Weak<Memory>>> = Mutex::new(Vec::new());
 
+/// Memory of pictures that were only a step on the way to others, for the next ones.
+static SPARE: Mutex<Vec<PixelBuf>> = Mutex::new(Vec::new());
+
+/// An effect over the whole screen has about this many pictures at a time.
+const MOST_SPARE: usize = 3;
+
 /// Packs or drops the pixels of all bitmaps, and drops their smaller copies. For a time when nothing is drawn. The next use of a
 /// bitmap brings its pixels back.
 pub fn rest_bitmaps() {
+    SPARE.lock().clear();
     let all: Vec<Arc<Memory>> = {
         let mut list = LARGE.lock();
         list.retain(|m| m.strong_count() > 0);
@@ -171,6 +178,26 @@ struct Memory {
     levels: Mutex<Option<(u32, Arc<Vec<Bitmap>>)>>,
     /// How to make the pixels again, and the generation that they had.
     origin: Mutex<Option<(u32, Origin)>>,
+    /// Another picture gets the memory afterwards.
+    scratch: bool,
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        // Without clones nobody can have the address of the pixels or a lock.
+        if self.scratch
+            && let Some(pixels) = Arc::get_mut(&mut self.pixels)
+        {
+            let pixels = std::mem::take(pixels.get_mut());
+            if pixels.resting.is_none() && pixels.len >= WORTH {
+                let mut spare = SPARE.lock();
+                if spare.len() == MOST_SPARE {
+                    spare.remove(0);
+                }
+                spare.push(pixels);
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for Memory {
@@ -209,15 +236,38 @@ impl Bitmap {
         if size > MAX_BYTES {
             return None;
         }
-        let pixels = PixelBuf::new(size as usize)?;
+        Some(Bitmap::in_memory(info, PixelBuf::new(size as usize)?, false))
+    }
+
+    /// A bitmap whose pixels have any colours, for a picture that is soon gone.
+    pub(crate) fn scratch(info: ImageInfo) -> Option<Bitmap> {
+        let size = info.stride() as u64 * info.height as u64;
+        if size > MAX_BYTES {
+            return None;
+        }
+        let size = size as usize;
+        let mut spare = SPARE.lock();
+        let fits = |p: &PixelBuf| (size..=size * 2).contains(&(p.words.len() * 16));
+        let old = spare.iter().position(fits).map(|at| spare.remove(at));
+        drop(spare);
+        let pixels = match old {
+            Some(old) => PixelBuf { len: size, ..old },
+            None => PixelBuf::new(size)?,
+        };
+        Some(Bitmap::in_memory(info, pixels, true))
+    }
+
+    fn in_memory(info: ImageInfo, pixels: PixelBuf, scratch: bool) -> Bitmap {
+        let size = pixels.len;
         let memory = Arc::new(Memory {
             pixels: Arc::new(RwLock::new(pixels)),
             generation: AtomicU32::new(0),
             lent: AtomicBool::new(false),
             levels: Mutex::default(),
             origin: Mutex::default(),
+            scratch,
         });
-        if size as usize >= WORTH {
+        if size >= WORTH {
             let mut list = LARGE.lock();
             // The list only grows when most of it is alive.
             if list.len() == list.capacity() {
@@ -225,7 +275,7 @@ impl Bitmap {
             }
             list.push(Arc::downgrade(&memory));
         }
-        Some(Bitmap { info, stride: info.stride(), memory, mipmaps: false, gain: None })
+        Bitmap { info, stride: info.stride(), memory, mipmaps: false, gain: None }
     }
 
     /// Takes rows without gaps. `None` when there are too few bytes.

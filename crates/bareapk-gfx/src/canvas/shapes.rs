@@ -402,7 +402,8 @@ impl Painter {
     fn draw_triangles(&mut self, mesh: Mesh, p: &Paint) {
         let space = self.scene.space;
         let bounds = mesh.bounds().round_out();
-        let brush = Brush::for_colors(p.color.a, p.color_filter.clone(), self.mix(&p.blender), space);
+        let brush =
+            Brush::for_colors(p.color.a * self.fade, p.color_filter.clone(), self.mix(&p.blender), space);
         self.step(bounds, Geom::Mesh(Box::new(mesh)), brush);
     }
 

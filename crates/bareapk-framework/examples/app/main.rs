@@ -49,7 +49,8 @@ impl EngineHost for Terminal {
     }
 
     fn present(&self, frame: FrameView<'_>) {
-        println!("{:>6} frame {}x{}", self.start.elapsed().as_millis(), frame.width, frame.height);
+        let ms = self.start.elapsed().as_millis();
+        println!("{ms:>6} frame {}x{}, changed {:?}", frame.width, frame.height, frame.damage);
     }
 }
 

@@ -56,6 +56,8 @@ pub enum Shader {
     Runtime(Arc<RuntimeEffect>, Matrix),
     /// A shader whose colours go through a filter.
     Filtered(Arc<Shader>, Arc<ColorFilter>),
+    /// A shader in the place of a picture with its colours. They have the range that pixels have.
+    Pixels(Arc<Shader>),
 }
 
 impl Shader {
@@ -70,6 +72,7 @@ impl Shader {
                     && tile.1 != TileMode::Decal
             }
             Shader::Filtered(s, f) => s.is_opaque() && f.keeps_opaque(),
+            Shader::Pixels(s) => s.is_opaque(),
             Shader::Compose { .. } | Shader::Runtime(..) => false,
         }
     }
@@ -80,8 +83,13 @@ impl Shader {
         match &mut s {
             Shader::Color(..) => {}
             Shader::Gradient(_, l) | Shader::Runtime(_, l) => *l = m.concat(l),
-            Shader::Image { local, .. } | Shader::Compose { local, .. } => *local = m.concat(local),
-            Shader::Filtered(inner, _) => *inner = Arc::new(inner.with_local(m)),
+            Shader::Image { local, .. } => *local = m.concat(local),
+            // The own matrix of the pair stays the first one, see [`Shader::prepare`].
+            Shader::Compose { dst, src, .. } => {
+                *dst = Arc::new(dst.with_local(m));
+                *src = Arc::new(src.with_local(m));
+            }
+            Shader::Filtered(inner, _) | Shader::Pixels(inner) => *inner = Arc::new(inner.with_local(m)),
         }
         s
     }
@@ -116,19 +124,26 @@ impl Shader {
             }
             Shader::Runtime(e, local) => Shader::Runtime(Arc::new(e.detached(target)?), *local),
             Shader::Filtered(s, f) => Shader::Filtered(Arc::new(s.detached(target)?), f.clone()),
+            Shader::Pixels(s) => Shader::Pixels(Arc::new(s.detached(target)?)),
         })
     }
 
     /// Makes the shader ready for a matrix and a target colour space. `None` when a matrix has no inverse, so
     /// that nothing can be drawn. `color` tints bitmaps that have only alpha.
     pub(crate) fn prepare(&self, m: &Matrix, space: &ColorSpace, color: Color) -> Option<Prepared> {
+        self.prepare_part(m, &Matrix::IDENTITY, space, color)
+    }
+
+    /// The same for a part of a composed shader. Android applies the matrix of the pair, `outer`, before that of the part.
+    fn prepare_part(&self, m: &Matrix, outer: &Matrix, space: &ColorSpace, color: Color) -> Option<Prepared> {
+        let placed = |local: &Matrix| m.concat(local).concat(outer);
         Some(match self {
             Shader::Color(c, from) => Prepared::Color(Xform::new(from, space).color(*c).premultiplied()),
             Shader::Gradient(g, local) => {
-                Prepared::Gradient(Box::new(g.prepare(&m.concat(local).invert()?, space)?))
+                Prepared::Gradient(Box::new(g.prepare(&placed(local).invert()?, space)?))
             }
             Shader::Image { bitmap, tile, filter, local } => {
-                let to_image = m.concat(local).invert()?;
+                let to_image = placed(local).invert()?;
                 let headroom = space.headroom();
                 let lit =
                     bitmap.gain.as_ref().filter(|_| headroom > 1.0).and_then(|g| g.applied(bitmap, headroom));
@@ -138,16 +153,18 @@ impl Shader {
                 )?))
             }
             Shader::Compose { dst, src, mode, local } => {
-                let m = m.concat(local);
-                let both = (dst.prepare(&m, space, color)?, src.prepare(&m, space, color)?);
+                let outer = local.concat(outer);
+                let part = |s: &Shader| s.prepare_part(m, &outer, space, color);
+                let both = (part(dst)?, part(src)?);
                 Prepared::Compose(Box::new(both), *mode)
             }
             Shader::Runtime(e, local) => {
-                Prepared::Runtime(Box::new(e.prepare(&m.concat(local).invert()?, space, color)?))
+                Prepared::Runtime(Box::new(e.prepare(&placed(local).invert()?, space, color)?))
             }
             Shader::Filtered(s, f) => {
-                Prepared::Filtered(Box::new(s.prepare(m, space, color)?), f.clone(), *space)
+                Prepared::Filtered(Box::new(s.prepare_part(m, outer, space, color)?), f.clone(), *space)
             }
+            Shader::Pixels(s) => Prepared::Pixels(Box::new(s.prepare_part(m, outer, space, color)?)),
         })
     }
 }
@@ -161,9 +178,34 @@ pub(crate) enum Prepared {
     Compose(Box<(Prepared, Prepared)>, BlendMode),
     Runtime(Box<PreparedEffect>),
     Filtered(Box<Prepared>, Arc<ColorFilter>, ColorSpace),
+    Pixels(Box<Prepared>),
 }
 
 impl Prepared {
+    /// The colour of a shader that has only one.
+    pub(crate) fn constant(&self) -> Option<[f32; 4]> {
+        match self {
+            Prepared::Color(c) => Some(*c),
+            Prepared::Gradient(g) => g.constant(),
+            Prepared::Image(i) => i.constant(),
+            _ => None,
+        }
+    }
+
+    /// The caller is a program, which looks at any place and not only at the centres of target pixels.
+    pub(crate) fn read_anywhere(&mut self) {
+        match self {
+            Prepared::Image(i) => i.read_anywhere(),
+            Prepared::Compose(both, _) => {
+                both.0.read_anywhere();
+                both.1.read_anywhere();
+            }
+            Prepared::Filtered(s, ..) | Prepared::Pixels(s) => s.read_anywhere(),
+            // A program has done this for its own children.
+            Prepared::Color(_) | Prepared::Gradient(_) | Prepared::Runtime(_) => {}
+        }
+    }
+
     /// Premultiplied colours at `n` positions.
     pub fn eval(&self, at: &Coords, n: usize, out: &mut Quad) {
         match self {
@@ -180,6 +222,10 @@ impl Prepared {
             Prepared::Filtered(s, f, space) => {
                 s.eval(at, n, out);
                 f.apply(out, n, space);
+            }
+            Prepared::Pixels(s) => {
+                s.eval(at, n, out);
+                out.clamp01(n);
             }
         }
     }

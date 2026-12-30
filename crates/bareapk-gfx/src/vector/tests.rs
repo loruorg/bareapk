@@ -1,5 +1,6 @@
 use super::*;
 use crate::animation::{Curve, Endings};
+use crate::canvas::Recorder;
 use crate::path::PathData;
 
 /// A red square of 5 x 5 at the top left of a picture of 10 x 10.
@@ -40,6 +41,21 @@ fn the_app_and_the_screen_see_their_own_side() {
     assert_eq!(b.pixel(21, 21).unwrap().to_argb(), 0xffff_0000);
     assert!(call.advance(0, true));
     assert_eq!((shown(&call)(19, 19), shown(&call)(21, 21)), (0, 0xffff_0000));
+}
+
+#[test]
+fn a_picture_keeps_the_look() {
+    let (vector, group, _) = square();
+    vector.place(&Matrix::scale(0.5, 0.5), &ALL, None);
+    let mut recorder = Recorder::for_picture(40, 40);
+    recorder.push(Op::Concat(Matrix::scale(0.5, 0.5)));
+    recorder.push(Op::Live(Arc::new(VectorDraw::new(vector.clone()))));
+    let list = recorder.finish();
+    group.update(|p| p.translation = (5.0, 5.0));
+    let b = Bitmap::new(ImageInfo::rgba(40, 40)).unwrap();
+    Surface::new(&b).draw(|c| list.play(c));
+    let at = |x, y| b.pixel(x, y).unwrap().to_argb();
+    assert_eq!((at(0, 0), at(9, 9), at(11, 11)), (0xffff_0000, 0xffff_0000, 0));
 }
 
 #[test]

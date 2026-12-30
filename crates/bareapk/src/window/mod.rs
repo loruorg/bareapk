@@ -6,11 +6,13 @@
 
 mod app;
 mod awake;
+mod beat;
 mod clipboard;
 mod drops;
 mod icon;
 mod keys;
 mod links;
+mod notices;
 mod orders;
 mod pointer;
 mod saved;
@@ -20,10 +22,13 @@ mod view;
 use std::any::Any;
 use std::sync::{Arc, mpsc};
 
-use bareapk_control::{Engine, EngineHost, Event, Failure, FailureKind, FrameView, SessionOptions};
+use bareapk_control::{
+    Beat, Engine, EngineHost, Event, Failure, FailureKind, FrameView, SessionOptions, WindowSize,
+};
 use bareapk_gl::show::{Gpu, Scene};
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
+use beat::Beats;
 use orders::Orders;
 use show::{Screen, Shown};
 
@@ -56,6 +61,7 @@ struct Host {
     /// The controller, which hears of everything too.
     next: Arc<dyn EngineHost>,
     screen: Arc<Screen>,
+    beats: Arc<Beats>,
     window: EventLoopProxy<Note>,
 }
 
@@ -76,6 +82,21 @@ impl EngineHost for Host {
         self.next.present(frame);
     }
 
+    fn window(&self) -> Option<WindowSize> {
+        let view = self.screen.view();
+        let (width, height) = view.window;
+        let follows = !view.fixed && width > 0 && height > 0;
+        follows.then(|| WindowSize { width, height, density: view.density() })
+    }
+
+    fn beat(&self) -> Option<Beat> {
+        self.beats.next()
+    }
+
+    fn pass(&self) -> bool {
+        self.screen.is_closed() && self.next.pass()
+    }
+
     fn present_scene(&self, scene: &(dyn Any + Send + Sync)) -> bool {
         // A controller that looks at the pictures wants their pixels.
         let Some(scene) = scene.downcast_ref::<Scene>().filter(|_| self.next.pass()) else {
@@ -94,6 +115,8 @@ impl EngineHost for Host {
     }
 
     fn rest(&self) -> bool {
+        self.screen.rest();
+        self.beats.rest();
         self.next.rest()
     }
 }
@@ -117,6 +140,7 @@ pub fn run(
 /// The parts that an engine and its window share from the start.
 struct Shared {
     screen: Arc<Screen>,
+    beats: Arc<Beats>,
     orders: Arc<Orders>,
 }
 
