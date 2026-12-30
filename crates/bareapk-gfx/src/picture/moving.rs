@@ -25,6 +25,7 @@ pub struct Shape {
 /// How a frame is drawn. The app changes it at any time.
 #[derive(Clone, Debug)]
 pub struct Look {
+    /// Where it is drawn. A new one has the size of its picture.
     pub bounds: Rect,
     pub alpha: f32,
     pub filter: Option<Arc<ColorFilter>>,
@@ -92,8 +93,8 @@ impl Moving {
             .concat(&turn.matrix(width as f32, height as f32))
             .concat(&Matrix::scale(lying.0 as f32 / own.0 as f32, lying.1 as f32 / own.1 as f32));
         let part = Rect::new(0.0, 0.0, part.width() as f32, part.height() as f32);
+        let look = Look { bounds: part, alpha: 1.0, filter: None, mirrored: false };
         let (repeats, frames) = (animation.repeats, animation.frames);
-        let look = Look { bounds: Rect::EMPTY, alpha: 1.0, filter: None, mirrored: false };
         let state = State {
             frame: first.bitmap,
             millis: first.millis,

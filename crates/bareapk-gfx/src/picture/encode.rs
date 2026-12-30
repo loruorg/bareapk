@@ -71,11 +71,39 @@ fn chunk<'a>(file: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
     }
 }
 
-/// The share of the quantizer's range that a quality takes. Low qualities use little of it, so that files grow evenly.
+/// The quality for the encoder that loses as much as the platform does with the wanted one. Its steps are finer than
+/// those of the platform, because it does not search for the best rounding.
 fn fineness(quality: u8) -> u8 {
     let q = f32::from(quality.min(100)) / 100.0;
     let even = if q < 0.75 { q * 2.0 / 3.0 } else { 2.0 * q - 1.0 };
-    (even.cbrt() * 100.0).round() as u8
+    (100.0 - (1.0 - even.cbrt()) * (50.0 - 25.0 * q)).round() as u8
+}
+
+/// Gives transparent pixels the colour of the visible ones next to them. Four pixels share their colour in the file, so
+/// what nobody sees would change what is seen.
+fn hide_transparent(rgba: &mut [u8], width: usize) {
+    let mut last = [0u8; 3];
+    for rows in rgba.chunks_mut(width * 4 * 2) {
+        let (upper, lower) = rows.split_at_mut(width * 4);
+        for (a, b) in upper.chunks_mut(8).zip(lower.chunks_mut(8)) {
+            let mut sum = [0u32; 4];
+            for p in a.as_chunks::<4>().0.iter().chain(b.as_chunks::<4>().0) {
+                let alpha = u32::from(p[3]);
+                sum[3] += alpha;
+                for i in 0..3 {
+                    sum[i] += u32::from(p[i]) * alpha;
+                }
+            }
+            if sum[3] > 0 {
+                last = std::array::from_fn(|i| ((sum[i] + sum[3] / 2) / sum[3]) as u8);
+            }
+            for p in a.as_chunks_mut::<4>().0.iter_mut().chain(b.as_chunks_mut::<4>().0) {
+                if p[3] == 0 {
+                    p[..3].copy_from_slice(&last);
+                }
+            }
+        }
+    }
 }
 
 fn webp_lossy(
@@ -90,14 +118,18 @@ fn webp_lossy(
         return None;
     }
     let b = b.converted(*i)?;
-    let read = b.read();
     let (w, h) = (i.width as usize, i.height as usize);
+    let has_alpha = i.alpha != AlphaType::Opaque;
+    let mut pixels = b.read().bytes()[..b.byte_count()].to_vec();
+    if has_alpha {
+        hide_transparent(&mut pixels, w);
+    }
     // The picture is made of blocks. The last ones are filled up with copies of the edge, so that no colour from
     // outside shines into it.
     let (bw, bh) = (w.next_multiple_of(16), h.next_multiple_of(16));
     let mut rgb = Vec::with_capacity(bw * bh * 3);
     for y in 0..bh {
-        let row = read.bytes()[y.min(h - 1) * w * 4..][..w * 4].as_chunks::<4>().0;
+        let row = pixels[y.min(h - 1) * w * 4..][..w * 4].as_chunks::<4>().0;
         for x in 0..bw {
             rgb.extend_from_slice(&row[x.min(w - 1)][..3]);
         }
@@ -117,7 +149,6 @@ fn webp_lossy(
     frame.get_mut(6..8)?.copy_from_slice(&(w as u16).to_le_bytes());
     frame.get_mut(8..10)?.copy_from_slice(&(h as u16).to_le_bytes());
     let mut chunks: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
-    let has_alpha = i.alpha != AlphaType::Opaque;
     if has_alpha || profile.is_some() {
         let mut head = vec![u8::from(has_alpha) << 4 | u8::from(profile.is_some()) << 5, 0, 0, 0];
         head.extend_from_slice(&(i.width - 1).to_le_bytes()[..3]);
@@ -129,7 +160,7 @@ fn webp_lossy(
     }
     if has_alpha {
         // Alpha is a picture without losses that has it as green, but without the five bytes of its header.
-        let green: Vec<u8> = read.bytes().as_chunks::<4>().0.iter().flat_map(|p| [0, p[3], 0]).collect();
+        let green: Vec<u8> = pixels.as_chunks::<4>().0.iter().flat_map(|p| [0, p[3], 0]).collect();
         let file = encode(&green, w, h, None)?;
         let mut alpha = vec![1];
         alpha.extend_from_slice(chunk(&file, b"VP8L")?.get(5..)?);

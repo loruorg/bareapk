@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 
 use super::bitmap::{self, BitmapPeer, Config, NewBitmap, color_space_object, new_object};
 use super::peers::{SpacePeer, write_rect};
-use super::streams::{read_all, read_asset, read_descriptor};
+use super::streams::{read_all, read_asset, read_descriptor, read_into};
 
 type B = Option<Peer<BitmapPeer>>;
 type Space = Option<Peer<SpacePeer>>;
@@ -176,6 +176,7 @@ fn decode(
         format: Some(wanted),
         space: space.map(|s| s.0),
         unpremultiplied: o.unpremultiplied,
+        ..DecodeOptions::default()
     };
     // Files whose blocks shrink while they are decoded can come out one pixel too large.
     let exact = ((file.width / o.sample).max(1), (file.height / o.sample).max(1));
@@ -249,7 +250,10 @@ fn register_factory(reg: &mut Registry) {
                 if stream.is_null() {
                     return Ok(Ref::NULL);
                 }
-                decode(env, &read_all(env, stream, storage)?, padding, options, reuse, space)
+                // Apps get what came before an exception, or null.
+                let mut bytes = Vec::new();
+                env.ignore(read_into(env, stream, storage, &mut bytes));
+                decode(env, &bytes, padding, options, reuse, space)
             },
         )
         .method(
@@ -353,6 +357,7 @@ fn decode_region(
         format: Some(o.config.format()),
         space: space.map(|s| s.0),
         unpremultiplied: o.unpremultiplied,
+        ..DecodeOptions::default()
     };
     let sample = o.sample as i32;
     let made = env.blocking(|| {
