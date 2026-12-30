@@ -1,14 +1,12 @@
 //! Runs the code of a front end without a translation: blocks of expanded instructions, one after the other.
 
-use std::collections::HashMap;
-use std::hash::BuildHasherDefault;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{Item, Items, Line, follow};
 use crate::a64::decode::decode;
-use crate::a64::interp::AddressHasher;
 use crate::a64::interp::ops::{Builder, End, Row};
+use crate::a64::interp::rows::Rows;
 use crate::cpu::{Cpu, Stop};
 
 /// Instructions of a block at most.
@@ -52,7 +50,7 @@ pub struct Guest<'a> {
 ///
 /// # Safety
 /// As for [`Line::read`].
-unsafe fn block<L: Line>(g: &Guest<'_>, from: u64, most: usize) -> Box<Row> {
+unsafe fn block<L: Line>(g: &Guest<'_>, from: u64, most: usize) -> Row {
     let mut lines = Vec::with_capacity(16.min(most));
     let mut at = from;
     loop {
@@ -81,31 +79,23 @@ unsafe fn block<L: Line>(g: &Guest<'_>, from: u64, most: usize) -> Box<Row> {
         .collect();
     let end = lines.last().map_or(0, |l| if l.edges().next.is_some() { L::FLAGS } else { l.edges().unknown });
     let (live, _) = follow(&lines, &taken, end);
-    Box::new(row(L::expand(&lines, &live, &taken, g.loose), g.base, at))
+    row(L::expand(&lines, &live, &taken, g.loose), g.base, at)
 }
-
-type Blocks = HashMap<u64, Box<Row>, BuildHasherDefault<AddressHasher>>;
 
 #[derive(Default)]
 pub struct Interpreter {
-    blocks: Blocks,
+    blocks: Rows,
     /// Blocks of one instruction, for the engine that translates.
-    singles: Blocks,
-    /// Blocks by the low bits of their address.
-    recent: Vec<(u64, *const Row)>,
+    singles: Rows,
     generation: u32,
 }
-
-const RECENT: usize = 4096;
 
 impl Interpreter {
     /// Forgets blocks whose code may have changed.
     fn refresh(&mut self, changes: &AtomicU32) {
         let now = changes.load(Ordering::Acquire);
-        if now != self.generation || self.recent.is_empty() {
+        if now != self.generation {
             self.generation = now;
-            self.recent.clear();
-            self.recent.resize(RECENT, (u64::MAX, std::ptr::null()));
             self.blocks.clear();
             self.singles.clear();
         }
@@ -125,14 +115,8 @@ impl Interpreter {
             if g.gates.contains(&L::place(g.base, pc)) {
                 return Stop::Budget;
             }
-            let slot = (pc >> 1) as usize % RECENT;
-            if self.recent[slot].0 != pc {
-                // SAFETY: the caller of this function guards against faults.
-                let found = self.blocks.entry(pc).or_insert_with(|| unsafe { block::<L>(g, pc, LONGEST) });
-                self.recent[slot] = (pc, &**found);
-            }
-            // SAFETY: blocks live in boxes that only `refresh` frees, and that empties `recent` too.
-            let row = unsafe { &*self.recent[slot].1 };
+            // SAFETY: the caller of this function guards against faults.
+            let row = self.blocks.at(pc, || unsafe { block::<L>(g, pc, LONGEST) });
             if row.run(cpu) == End::Stop {
                 return cpu.stopped;
             }
@@ -144,7 +128,7 @@ impl Interpreter {
     pub fn step<L: Line>(&mut self, cpu: &mut Cpu, g: &Guest<'_>) -> Option<Stop> {
         self.refresh(g.changes);
         // SAFETY: the caller of this function guards against faults.
-        let found = self.singles.entry(cpu.pc).or_insert_with(|| unsafe { block::<L>(g, cpu.pc, 1) });
-        (found.run(cpu) == End::Stop).then_some(cpu.stopped)
+        let row = self.singles.at(cpu.pc, || unsafe { block::<L>(g, cpu.pc, 1) });
+        (row.run(cpu) == End::Stop).then_some(cpu.stopped)
     }
 }
