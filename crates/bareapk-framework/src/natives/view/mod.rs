@@ -4,6 +4,7 @@ pub(crate) mod clock;
 pub(crate) mod input;
 pub(crate) mod keys;
 pub(crate) mod motion;
+pub(crate) mod scale;
 pub(crate) mod surface;
 mod velocity;
 

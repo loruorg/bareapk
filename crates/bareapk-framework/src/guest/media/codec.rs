@@ -9,9 +9,7 @@ use bareapk_media::coder::Info;
 use bareapk_native::{Abi, Thread, user};
 use parking_lot::Mutex;
 
-use super::{
-    Answer, Guest, INVALID_OBJECT, INVALID_OPERATION, INVALID_PARAMETER, Library, OK, UNKNOWN, text,
-};
+use super::{Answer, Guest, INVALID_OBJECT, INVALID_PARAMETER, Library, OK, UNKNOWN, text};
 use crate::guest::worker::Busy;
 use crate::natives::media::codec_list::{self, Entry};
 use crate::natives::media::format::Format;
@@ -266,12 +264,20 @@ fn set_window(g: &Guest, c: &Arc<Coding>, t: &mut Thread) -> i64 {
     status(c.machine.set_show(screen::show_on(w.target.clone(), turned))).into()
 }
 
+/// A window for the pictures that an encoder gets.
+fn input_window(g: &Guest, c: &Arc<Coding>, t: &mut Thread) -> i64 {
+    let made = g.vm().and_then(|vm| c.machine.input_surface(&vm).ok());
+    let Some(target) = made else { return UNKNOWN.into() };
+    let window = g.windows.lend(g.window_of(&target));
+    if t.write_address(t.argument(1), window).is_ok() { OK.into() } else { INVALID_PARAMETER.into() }
+}
+
 fn format(g: &Guest, t: &Thread, f: fn(&Machine) -> Result<Format, Trouble>) -> Answer {
     let format = g.codecs.get(t.argument(0)).and_then(|c| f(&c.machine).ok());
     Ok(format.map_or(0, |f| g.lend_format(f)))
 }
 
-const ACTIONS: [(&str, Action); 16] = [
+const ACTIONS: [(&str, Action); 17] = [
     ("configure", configure),
     ("start", |_, c, _| status(c.machine.start()).into()),
     ("stop", |_, c, _| {
@@ -303,10 +309,16 @@ const ACTIONS: [(&str, Action); 16] = [
         Ok(()) => OK.into(),
         Err(_) => INVALID_PARAMETER.into(),
     }),
-    // A decoder is always as fast as it can be, and an encoder keeps its first wishes.
-    ("setParameters", |_, _, _| OK.into()),
-    // Only encoders of a surface need it, and there are none.
-    ("signalEndOfInputStream", |_, _, _| INVALID_OPERATION.into()),
+    ("setParameters", |g, c, t| {
+        let Some(wishes) = g.formats.get(t.argument(1)) else { return INVALID_PARAMETER.into() };
+        // The others are about speed, and a codec is always as fast as it can be.
+        if wishes.get().get("request-sync").is_some() {
+            return status(c.machine.ask_for_key()).into();
+        }
+        OK.into()
+    }),
+    ("signalEndOfInputStream", |_, c, _| status(c.machine.end_input()).into()),
+    ("createInputSurface", input_window),
     ("releaseCrypto", |_, _, _| OK.into()),
 ];
 

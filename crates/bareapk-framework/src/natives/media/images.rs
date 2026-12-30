@@ -201,7 +201,7 @@ impl Image {
 }
 
 /// Brightness and color in the range of older video, one after the other.
-fn to_yuv(p: &Picture) -> Vec<u8> {
+pub(super) fn to_yuv(p: &Picture) -> Vec<u8> {
     let (width, height) = (p.width as usize, p.height as usize);
     let (half, rows) = (width.div_ceil(2), height.div_ceil(2));
     let pixels = p.pixels.as_chunks::<4>().0;

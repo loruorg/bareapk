@@ -2,6 +2,7 @@
 
 mod codec;
 pub(crate) mod codec_list;
+mod drm;
 mod effect;
 mod events;
 pub(crate) mod extractor;
@@ -22,6 +23,7 @@ pub(crate) mod source;
 pub(crate) mod system;
 mod tones;
 mod track;
+mod visualizer;
 
 pub(crate) use system::SPEAKER;
 
@@ -41,6 +43,7 @@ use crate::screen::Picture;
 pub(super) fn register(reg: &mut Registry) {
     codec::register(reg);
     codec_list::register(reg);
+    drm::register(reg);
     effect::register(reg);
     extractor::register(reg);
     image_reader::register(reg);
@@ -55,6 +58,7 @@ pub(super) fn register(reg: &mut Registry) {
     system::register(reg);
     tones::register(reg);
     track::register(reg);
+    visualizer::register(reg);
     // These look for fields and methods in the platform, which is not necessary here.
     for class in ["MediaRecorder", "MediaPlayer", "MediaExtractor", "MediaCodec", "MediaMetadataRetriever"] {
         nothing(reg, &format!("android/media/{class}"), &[("native_init", "()V")]);
