@@ -50,3 +50,18 @@ Turns: plain onDestroy false
 Turns: glass onPause
 Turns: below onResume
 Turns: glass onStop
+> {"request":"send","component":".Handles","extras":{"text":{"string":"again"}}}
+Turns: below onPause
+Turns: handles again 411x842 portrait night de-DE Dreht sich 0
+Turns: handles focus
+Turns: below onStop
+> {"request":"send","component":".Doorway"}
+Turns: doorway ends true
+Turns: doorway ends true
+Turns: handles changed 411x842 portrait day de-DE Dreht sich 0
+Turns: handles focus
+> {"request":"send","component":".Twice"}
+Turns: twice onCreate false
+Turns: twice onDestroy true
+Turns: twice onCreate true
+Turns: twice focus

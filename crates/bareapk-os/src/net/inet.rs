@@ -1,5 +1,6 @@
 //! TCP and UDP. An address of the session itself is reached inside of it, everything else through the host.
 
+use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Weak};
@@ -44,11 +45,18 @@ impl Bound {
 }
 
 /// The ports of the session.
-#[derive(Default)]
 pub(crate) struct Ports {
     tcp: Mutex<Vec<Bound>>,
     udp: Mutex<Vec<Bound>>,
     next: AtomicU16,
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        // Sessions begin at different places, because their servers share the ports of one computer.
+        let next = AtomicU16::new(RandomState::new().hash_one(0) as u16);
+        Self { tcp: Mutex::default(), udp: Mutex::default(), next }
+    }
 }
 
 impl Ports {
@@ -376,7 +384,7 @@ impl Socket for InetSocket {
             return Err(Errno::EADDRNOTAVAIL);
         }
         self.bind_to(os, a)?;
-        if !self.tcp && a.port() != 0 && door::is_open(os, a) {
+        if !self.tcp && a.port() != 0 && door::is_public(os, a) {
             // Packets from other computers come also before the first one has left. Without a port there, none come.
             let _ = self.udp_host(os);
         }
@@ -391,7 +399,6 @@ impl Socket for InetSocket {
         self.end.listen(backlog)?;
         if self.door().is_none()
             && let Some(SockAddr::Inet(at)) = self.end.local()
-            && door::is_open(os, at)
         {
             let only_v6 = self.options.flag(IPPROTO_IPV6, IPV6_V6ONLY);
             let at =

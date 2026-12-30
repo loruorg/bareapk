@@ -32,6 +32,8 @@ type Named = Mutex<Vec<(String, Arc<Global>)>>;
 #[derive(Default)]
 pub(crate) struct Notifications {
     posted: Mutex<Vec<Posted>>,
+    /// IDs of services in the foreground.
+    held: Mutex<Vec<i32>>,
     /// `NotificationChannel` objects and their groups, by ID.
     channels: Named,
     groups: Named,
@@ -43,6 +45,40 @@ struct Slot(OnceLock<Arc<Notifications>>);
 /// The notifications, if the app has used any.
 pub(crate) fn of(vm: &Vm) -> Option<Arc<Notifications>> {
     vm.extension::<Slot>().0.get().cloned()
+}
+
+fn get_or_make(vm: &Vm) -> Arc<Notifications> {
+    vm.extension::<Slot>().0.get_or_init(Arc::default).clone()
+}
+
+/// Shows the notification of a service in the foreground. The app cannot remove it while the service holds it.
+pub(crate) fn hold(env: &Env, id: i32, object: Ref) -> Result<(), Thrown> {
+    let all = get_or_make(env.vm());
+    all.held.lock().push(id);
+    all.post(env, &crate::session::session(env), None, id, object)
+}
+
+/// A service gives its notification up. It goes, or it stays as one of the app.
+pub(crate) fn let_go(env: &Env, id: i32, removes: bool) -> Result<(), Thrown> {
+    let Some(all) = of(env.vm()) else { return Ok(()) };
+    let is_held = {
+        let mut held = all.held.lock();
+        if let Some(at) = held.iter().position(|h| *h == id) {
+            held.remove(at);
+        }
+        held.contains(&id)
+    };
+    if is_held {
+        // Another service has it too.
+        return Ok(());
+    }
+    if removes {
+        all.cancel(env, &crate::session::session(env), |p| p.id == id && p.tag.is_none());
+    } else if let Some(object) = all.object(id, None) {
+        let flags: i32 = env.field(object.get(env), "flags")?;
+        env.set_field(object.get(env), "flags", flags & !FOREGROUND_SERVICE)?;
+    }
+    Ok(())
 }
 
 /// Hears of each change of the list.
@@ -69,6 +105,7 @@ fn tell_watcher(env: &Env) {
 const ONGOING: i32 = 0x2;
 const AUTO_CANCEL: i32 = 0x10;
 const NO_CLEAR: i32 = 0x20;
+const FOREGROUND_SERVICE: i32 = 0x40;
 
 /// The label of a button of a notification.
 fn action_label(env: &Env, action: Ref) -> Result<String, Thrown> {
@@ -177,6 +214,10 @@ impl Notifications {
             return Ok(());
         }
         let object: Ref = env.call(object, "clone", "()Landroid/app/Notification;", ())?;
+        if tag.is_none() && self.held.lock().contains(&id) {
+            let flags: i32 = env.field(object, "flags")?;
+            env.set_field(object, "flags", flags | FOREGROUND_SERVICE | ONGOING)?;
+        }
         let time =
             env.vm().os().clock_gettime(bareapk_os::abi::CLOCK_REALTIME).unwrap_or_default() / 1_000_000;
         let new = Posted { id, tag, object: Arc::new(env.global(object)), time };
@@ -199,6 +240,12 @@ impl Notifications {
         if gone {
             self.changed(env, session);
         }
+    }
+
+    /// What the app removes. It cannot remove that of a service in the foreground.
+    fn cancel_own(&self, env: &Env, session: &Session, which: impl Fn(&Posted) -> bool) {
+        let held = self.held.lock().clone();
+        self.cancel(env, session, |p| which(p) && !(p.tag.is_none() && held.contains(&p.id)));
     }
 
     /// Adds channels. Those that exist keep the choices of the person who uses the device, and get only a new name.
@@ -295,7 +342,7 @@ struct Manager {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = Manager;
-    let all = env.vm().extension::<Slot>().0.get_or_init(Arc::default).clone();
+    let all = get_or_make(env.vm());
     fn quiet(_: &M, _: &Env) {}
     context
         .service(M { all, session: context.session.clone() })
@@ -308,10 +355,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method(
             "cancelNotificationWithTag",
             |m: &M, env: &Env, _: Ref, _: Ref, tag: Option<String>, id: i32| {
-                m.all.cancel(env, &m.session, |p| p.id == id && p.tag == tag);
+                m.all.cancel_own(env, &m.session, |p| p.id == id && p.tag == tag);
             },
         )
-        .method("cancelAllNotifications", |m: &M, env: &Env| m.all.cancel(env, &m.session, |_| true))
+        .method("cancelAllNotifications", |m: &M, env: &Env| m.all.cancel_own(env, &m.session, |_| true))
         .method("getActiveNotifications", |m: &M, env: &Env| m.all.active(env, &m.session))
         .method("getActiveNotificationsWithAttribution", |m: &M, env: &Env| m.all.active(env, &m.session))
         .method("getAppActiveNotifications", |m: &M, env: &Env| {

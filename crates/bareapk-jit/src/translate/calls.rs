@@ -425,6 +425,10 @@ impl Translator<'_> {
             _ => 1,
         };
         let (handle, object) = (args[0].0, args[1..args.len() - values].first().map(|a| a.0));
+        if object.is_none() && letter == b'L' && values > 0 {
+            // The collector has to hear which class got the reference, and only the handle knows that.
+            return self.dynamic_call(n, args, result);
+        }
         let number = self.shared.new_cells(1)?;
         let (quick, slow, next) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
         self.b.set_cold_block(slow);
@@ -459,7 +463,7 @@ impl Translator<'_> {
         let start = object.map_or(self.base, |o| self.heap(o));
         let at = self.b.ins().iadd(start, place);
         let given: Vec<Value> = args[args.len() - values..].iter().map(|a| a.0).collect();
-        let v = match self.atomic(op, letter, at, &given) {
+        let v = match self.atomic(op, letter, object.unwrap_or(handle), at, &given) {
             Some(v) => v,
             // A write has no result, and nobody asks for this one.
             None => self.int(0),

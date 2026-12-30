@@ -8,6 +8,7 @@
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
 
+use super::METHOD_SIZE;
 use super::dexfile::DexFile;
 use super::loader::Loader;
 use crate::mem::space::{SESSION_START, Space};
@@ -25,12 +26,16 @@ pub(crate) fn address<T, I>(inside: &I, offset: u32) -> *const T {
 #[repr(C)]
 pub(crate) struct Tables {
     space: AtomicPtr<Space>,
+    /// Class data that lies between the files: its start, and where the counters of its methods start.
+    apart: [AtomicU32; 2],
     loaders: [AtomicPtr<Loader>; MOST],
     files: [AtomicPtr<DexFile>; MOST],
 }
 
 /// Loaders and DEX files of a session at most.
 pub(crate) const MOST: usize = 1 << 15;
+/// The number of the loader of an app whose classes come from an image. It is the same in each session.
+pub(crate) const APP_LOADER: u32 = MOST as u32 - 1;
 
 impl Tables {
     /// The range itself, for structures that make something later.
@@ -41,6 +46,17 @@ impl Tables {
 
     pub fn set_space(&self, space: &Space) {
         self.space.store(std::ptr::from_ref(space).cast_mut(), Release);
+    }
+
+    pub fn set_counters(&self, classes: u32, counters: u32) {
+        self.apart[1].store(counters, Relaxed);
+        self.apart[0].store(classes, Release);
+    }
+
+    /// The place of the counter of a method that lies between the files.
+    pub fn counter_apart(&self, method: u32) -> u32 {
+        let start = self.apart[0].load(Acquire);
+        self.apart[1].load(Relaxed) + (method - start) / METHOD_SIZE * 4
     }
 
     #[inline(always)]
@@ -127,6 +143,13 @@ impl<T> Later<T> {
         let offset = self.0.load(Acquire);
         // SAFETY: as for `At`. The order makes the value complete for whoever sees its offset.
         (offset != 0).then(|| unsafe { &*address::<T, _>(self, offset) })
+    }
+
+    /// Forgets the reference if it leads to something else than what is wanted. Only for values that nobody else uses.
+    pub fn retain(&self, is_wanted: impl Fn(&'static T) -> bool) {
+        if self.get().is_some_and(|t| !is_wanted(t)) {
+            self.0.store(0, Relaxed);
+        }
     }
 
     /// Stores a reference if there is none yet, and gives the one that counts.

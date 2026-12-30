@@ -1,5 +1,5 @@
-//! An app that is open for a second leaves a start image, and the next one uses it. It needs the platform and the small apps
-//! of `cargo xtask app-fixtures`.
+//! An app that is open for a second leaves a start image, and the next one uses it. That one leaves an image of its classes
+//! for its next start. The tests need the platform and the small apps of `cargo xtask app-fixtures`.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -34,31 +34,46 @@ fn start(runtime: &Runtime, apk: &Path) -> App {
     app
 }
 
-#[test]
-fn a_short_run_leaves_an_image() {
+/// The makers give a file its name when it is complete, and that with the code comes first.
+fn wait_for_file(folder: &Path, extension: &str) {
+    let begin = Instant::now();
+    let is_there = || {
+        let mut files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        files.any(|f| f.path().extension().is_some_and(|e| e == extension))
+    };
+    while !is_there() {
+        assert!(begin.elapsed() < PATIENCE, "no file .{extension} in {}", folder.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A program with a platform folder of its own, and one of the small apps. None without a platform.
+fn prepare(app: &str, folder: &Path) -> Option<(Runtime, PathBuf)> {
     let Some(shared) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
-        return;
+        return None;
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
-    let apk = target.join("fixtures/apps/hello.apk");
+    let apk = target.join(format!("fixtures/apps/{app}.apk"));
     assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
-    let folder = tempfile::tempdir().unwrap();
-    let platform = folder.path().join("platform");
+    let platform = folder.join("platform");
     own_platform(&shared, &platform);
-    let runtime = Runtime::in_folder(folder.path().join("data"))
-        .unwrap()
-        .with_image(&platform)
-        .with_program(env!("CARGO_BIN_EXE_bareapk"));
+    let runtime = Runtime::in_folder(folder.join("data")).unwrap();
+    Some((runtime.with_image(&platform).with_program(env!("CARGO_BIN_EXE_bareapk")), apk))
+}
 
-    let says = |app: &App, text: &str| {
-        let lines = app.logs(LogLevel::Info, 1000).unwrap();
-        assert!(
-            lines.iter().any(|l| l.tag == "BareAPK" && l.message == text),
-            "no line {text:?}: {lines:#?}"
-        );
-    };
+/// The app has said this about its start.
+fn says(app: &App, text: &str) {
+    let lines = app.logs(LogLevel::Info, 1000).unwrap();
+    let is_there = lines.iter().any(|l| l.tag == "BareAPK" && l.message == text);
+    assert!(is_there, "no line {text:?}: {lines:#?}");
+}
+
+#[test]
+fn a_short_run_leaves_a_start_image() {
+    let folder = tempfile::tempdir().unwrap();
+    let Some((runtime, apk)) = prepare("hello", folder.path()) else { return };
     let first = start(&runtime, &apk);
     assert!(!first.info().unwrap().start_image);
     says(&first, "The session begins without a start image");
@@ -69,17 +84,24 @@ fn a_short_run_leaves_an_image() {
     // Whoever waits for the end of the app does not wait for the image.
     assert!(ended.elapsed() < Duration::from_secs(5), "the end took {:?}", ended.elapsed());
 
-    // The files get their names when they are complete, that with the code first.
-    let has_image = || {
-        let files = std::fs::read_dir(platform.join("start")).into_iter().flatten().flatten();
-        files.into_iter().any(|f| f.path().extension().is_some_and(|e| e == "image"))
-    };
-    while !has_image() {
-        assert!(ended.elapsed() < PATIENCE, "no image after {} seconds", PATIENCE.as_secs());
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_file(&folder.path().join("platform/start"), "image");
     let second = start(&runtime, &apk);
     assert!(second.info().unwrap().start_image);
     says(&second, "The session begins with the start image");
+    second.stop().unwrap();
+}
+
+#[test]
+fn an_app_leaves_an_image_for_its_next_start() {
+    let folder = tempfile::tempdir().unwrap();
+    let Some((runtime, apk)) = prepare("hello", folder.path()) else { return };
+    bareapk::prepare::after_setup(runtime.program(), &folder.path().join("platform")).unwrap();
+    let first = start(&runtime, &apk);
+    let info = first.info().unwrap();
+    assert!(info.start_image && !info.app_image);
+    wait_for_file(&runtime.app(&apk).options().unwrap().profile.join("app/image"), "new");
+    first.stop().unwrap();
+    let second = start(&runtime, &apk);
+    assert!(second.info().unwrap().app_image);
     second.stop().unwrap();
 }

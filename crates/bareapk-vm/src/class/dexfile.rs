@@ -147,10 +147,10 @@ impl Tables {
         })
     }
 
-    /// Forgets the places of the static fields of a class, so that code asks for them again and starts the class.
-    pub fn forget_statics(&self, class: &Class) {
+    /// Forgets the places of the static fields of some classes, so that code asks for them again and starts the class.
+    pub fn forget_statics(&self, is_meant: impl Fn(&Class) -> bool) {
         for entry in (0..self.fields).filter_map(|i| self.field(i)) {
-            if entry.fixed() != 0 && entry.field().is_some_and(|f| f.class() == class) {
+            if entry.fixed() != 0 && entry.field().is_some_and(|f| is_meant(f.class())) {
                 entry.set_place(0);
             }
         }
@@ -222,6 +222,23 @@ impl DexFile {
     pub(crate) fn new(space: &Space, dex: Dex<'static>, location: &str) -> Result<DexFile, Error> {
         let no_memory = |_| Error::Invalid { what: "no memory for the tables of a file", offset: 0 };
         Ok(DexFile::with(Tables::new(space, &dex).map_err(no_memory)?, dex, location))
+    }
+
+    /// A file whose tables have a certain place, for the maker of app classes.
+    pub(crate) fn placed(space: &Space, data: &'static [u8], tables: u32) -> Result<DexFile, Error> {
+        let dex = Dex::parse(data)?;
+        let (head, before, len) = Tables::plan(&dex);
+        let no_place = |_| Error::Invalid { what: "no place for the tables of a file", offset: 0 };
+        let start =
+            tables.checked_sub(before as u32).ok_or(Error::Invalid { what: "the place", offset: 0 })?;
+        space.place_zeros(start, before + len).map_err(no_place)?;
+        let p = space.at(tables).cast::<Tables>();
+        // SAFETY: the memory is new, has the length for the tables, and the place is one that `new` has chosen once.
+        let there: &'static Tables = unsafe {
+            p.write(head);
+            &*p
+        };
+        Ok(DexFile::with(there, dex, "an app"))
     }
 
     /// The boot files with the tables that a start image has between `next` and `end`. None if it is not for these files.

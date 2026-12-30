@@ -1,8 +1,8 @@
-# TODO-APPSA
+# Sends text messages that a command of the shell gives it.
 apk com.android.shellms_6.apk
 sha256 9c6b1469fbf5947d40b63344460c1baf1078749fd44fa13e6471760ed2281980
 
-# The app has only a page with its use. A command starts its service, which sends a message.
+# The app has only a page with its use.
 > start
 > wait_for text=Welcome to ShellMS :)
 > wait_for text~=adb shell am startservice

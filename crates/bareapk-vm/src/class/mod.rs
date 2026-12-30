@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, O
 
 use bareapk_dex::{ClassDef, Dex, access, mutf8};
 
-use crate::mem::space::{HEAT_START, META_START};
+use crate::mem::space::{HEAP_START, HEAT_START, META_START};
 use crate::object::Ref;
 use crate::registry::NativeCode;
 use at::{At, Later, Many};
@@ -112,7 +112,7 @@ pub struct Class {
     /// The letter of a primitive type or of the elements of an array. References have `L`.
     pub(crate) letter: u8,
     /// The number of its loader in the session.
-    loader: u16,
+    loader: AtomicU16,
     pub(crate) display: [u32; DISPLAY],
     superclass: At<Class>,
     pub(crate) component: At<Class>,
@@ -375,13 +375,32 @@ impl Class {
 
     #[inline(always)]
     pub(crate) fn loader(&self) -> &'static Loader {
-        at::tables(self).loader(self.loader).expect("the loader of a class is in the table of the session")
+        at::tables(self)
+            .loader(self.loader.load(Relaxed))
+            .expect("the loader of a class is in the table of the session")
     }
 
     /// The DEX file that the class comes from. Arrays, primitive types and classes made at run time have none.
     #[inline(always)]
     pub(crate) fn file(&self) -> Option<&'static DexFile> {
         at::tables(self).file(self.file)
+    }
+
+    /// The number of the DEX file in the session, or zero.
+    pub(crate) fn file_number(&self) -> u32 {
+        self.file
+    }
+
+    /// True for a class of the loader that has the image of an app.
+    pub(crate) fn is_of_app_image(&self) -> bool {
+        u32::from(self.loader.load(Relaxed)) == at::APP_LOADER
+    }
+
+    /// Forgets what belongs to the maker of an image, which has linked the class and not started it.
+    pub(crate) fn forget_maker(&self) {
+        self.status.store(Status::Linked as u8, Relaxed);
+        self.quick_size.store(0, Relaxed);
+        self.init_thread.store(0, Relaxed);
     }
 
     /// The row in the class table of the DEX file.
@@ -514,7 +533,7 @@ impl Class {
     }
 
     pub(crate) fn same_package(&self, other: &Class) -> bool {
-        self.loader == other.loader && self.package() == other.package()
+        self.loader.load(Relaxed) == other.loader.load(Relaxed) && self.package() == other.package()
     }
 
     /// The DEX file, for classes that come from one.
@@ -632,9 +651,14 @@ impl Method {
     /// table of the session.
     #[inline(always)]
     pub(crate) fn counter(&self) -> &'static AtomicU32 {
+        let at = if self.id < HEAP_START {
+            HEAT_START + (self.id - META_START) / METHOD_SIZE * 4
+        } else {
+            at::tables(self).counter_apart(self.id)
+        };
         // SAFETY: methods lie at least their size apart, so each has a word of its own, and the space makes the table usable
         // together with class data.
-        unsafe { &*at::address::<AtomicU32, _>(self, HEAT_START + (self.id - META_START) / METHOD_SIZE * 4) }
+        unsafe { &*at::address::<AtomicU32, _>(self, at) }
     }
 
     /// Notes that a subclass has another method in its place.

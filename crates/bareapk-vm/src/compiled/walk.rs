@@ -16,12 +16,20 @@ pub(crate) struct Activations<'a> {
     record: *const Frame,
     /// Where machine code is, if it is next, and its frame pointer.
     machine: Option<(&'static Unit, u32, usize)>,
+    /// The record of the activation that came last, if the interpreter has its registers.
+    last: Option<*const Frame>,
+}
+
+impl Activations<'_> {
+    pub fn record(&self) -> Option<*const Frame> {
+        self.last
+    }
 }
 
 impl Env {
     /// The methods that are active on this thread with positions in their code, the youngest first.
     pub(crate) fn frames(&self) -> Activations<'_> {
-        Activations { env: self, record: self.frame.get(), machine: None }
+        Activations { env: self, record: self.frame.get(), machine: None, last: None }
     }
 
     /// The machine code that called the function of the runtime that runs now, and where.
@@ -65,6 +73,7 @@ impl Iterator for Activations<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let env = self.env;
+        self.last = None;
         loop {
             if let Some((unit, site, pointer)) = self.machine {
                 if site == HANDED_OVER {
@@ -93,6 +102,7 @@ impl Iterator for Activations<'_> {
                 self.machine = env.vm().unit_at(unit).map(|u| (u, site, f.tables as usize));
                 return Some((f.method(), 0));
             }
+            self.last = Some(f);
             return Some((f.method(), f.pc_offset()));
         }
     }

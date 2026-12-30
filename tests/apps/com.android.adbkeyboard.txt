@@ -1,9 +1,8 @@
-# TODO-APPSA
+# A keyboard without keys: commands of the shell type into the text field that has the focus.
 apk com.android.adbkeyboard_2.apk
 sha256 f9446fd3d7f775a764eb0df696b6819a7f3a4ea85bd17871855848ef72d6bb21
 
-# A keyboard without keys: commands of the shell type into the text field that has the focus. It has no start activity, so the
-# home screen of the device shows it.
+# It has no start activity, so the home screen of the device shows it.
 > start
 > wait_for text=Keyboards
 > shell ime list -a -s

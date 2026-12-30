@@ -190,13 +190,20 @@ impl Env {
 
     // --- Files ---
 
-    /// The whole path for one that may start at the present folder.
+    /// The whole path for one that may start at the present folder. `..` stays, because behind a link only the system knows
+    /// what it is.
     pub fn path(&self, path: &str) -> String {
         let joined = if path.starts_with('/') { path.to_owned() } else { format!("{}/{path}", self.folder) };
+        let parts: Vec<&str> = joined.split('/').filter(|part| !matches!(*part, "" | ".")).collect();
+        format!("/{}", parts.join("/"))
+    }
+
+    /// The whole path for `cd`, for which `..` is the folder that the path names before it.
+    pub fn named_path(&self, path: &str) -> String {
+        let whole = self.path(path);
         let mut parts: Vec<&str> = Vec::new();
-        for part in joined.split('/') {
+        for part in whole.split('/').skip(1) {
             match part {
-                "" | "." => {}
                 ".." => drop(parts.pop()),
                 _ => parts.push(part),
             }

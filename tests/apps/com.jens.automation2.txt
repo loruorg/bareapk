@@ -1,0 +1,132 @@
+# Rules for the device: when something happens, do something. Made with places, profiles and actions.
+apk com.jens.automation2_149.apk
+sha256 e4878ac5a7308f886747214168abffa332f8ae5577bcd1ab9ea8d6a41e84df87
+serve /lamp text/plain
+| lamp is on
+
+> start
+> wait_for {"selector":"text=No & class=Button","timeout_ms":8000}
+> tap text=No & class=Button
+# A location with the position of the computer.
+> tap text=Locations
+> tap text=Add location
+> type_text {"selector":"id=etPoiName","text":"Harbour"}
+> type_text {"selector":"id=etPoiLatitude","text":"53.5436"}
+> type_text {"selector":"id=etPoiLongitude","text":"9.9665"}
+> type_text {"selector":"id=etPoiRadius","text":"400"}
+> scroll_to text=Save location
+> tap text=Save location
+> wait_for text=Harbour
+# A profile that changes the volume.
+> tap text=Profiles
+> tap text=Add profile
+> type_text {"selector":"id=etName","text":"Quiet"}
+> scroll_to id=checkBoxChangeVolumeMusicVideoGameMedia
+> tap id=checkBoxChangeVolumeMusicVideoGameMedia
+> picture profile
+> scroll_to text=Save
+> tap text=Save
+> wait_for text=Quiet
+# A rule that asks a server, copies text and writes a notification.
+> tap text=Rules
+> tap text=Add Rule
+> type_text {"selector":"id=etRuleName","text":"Evening"}
+> tap text=Add trigger
+> wait_for text=Select type of trigger
+> scroll_to text=Battery charging
+> tap text=Battery charging
+> wait_for text=wireless
+> scroll_to text=Save
+> tap text=Save
+> tap text=Add action
+> wait_for text=Select type of action
+> scroll_to text=Copy text to clipboard
+> tap text=Copy text to clipboard
+> type_text {"selector":"id=etCopyToClipboard","text":"light at home"}
+> scroll_to id=bSaveCopyToClipboard
+> tap id=bSaveCopyToClipboard
+> tap text=Add action
+> scroll_to text=Create notification
+> tap text=Create notification
+> type_text {"selector":"id=etNotificationTitle","text":"Evening rule"}
+> type_text {"selector":"id=etNotificationText","text":"The lamp is on"}
+> scroll_to id=bSaveActionNotification
+> tap id=bSaveActionNotification
+> tap text=Add action
+> scroll_to text=Trigger a URL
+> tap text=Trigger a URL
+> type_text {"selector":"id=etTriggerUrl","text":"{server}/lamp"}
+> scroll_to id=bSaveSpeakText
+> tap id=bSaveSpeakText
+> picture rule
+> tap text=Save Rule
+> wait_for text=Evening
+> picture rules
+# The computer gives the device power, so the rule runs when the service starts, and again when a person asks for it.
+> tap text=Overview
+> tap id=tbArmMastListener
+> wait_for text~=Evening at
+> picture running
+> find id=tvClosestPoi
+< Harbour
+> notifications
+< Evening rule
+< The lamp is on
+> get_clipboard
+< light at home
+> requests
+< /lamp
+> tap text=Rules
+> long_press text=Evening
+> tap text=Run manually
+! Activating Rule
+> wait {"ms":1500}
+> notifications
+< Evening rule
+
+# Settings and files.
+> tap text=Overview
+> scroll_to text=Control center
+> tap text=Control center
+> tap id=bExportConfiguration
+> tap text=USE THIS FOLDER
+> wait {"ms":800}
+> picture center
+> shell ls /sdcard
+> tap id=bMoreSettings
+> scroll_to text=Start screen
+> tap text=Start screen
+> tap text=Rules
+> scroll_to text=Show toasts
+> tap text=Show toasts
+> picture settings
+> press_key back
+> press_key back
+
+# Everything is there after a new start.
+> stop
+> start
+> wait_for text=Rule List:
+> wait_for text=Evening
+> tap text=Locations
+> wait_for text=Harbour
+> tap text=Profiles
+> long_press text=Quiet
+> tap text=Delete
+> tap text=Yes
+> gone text=Quiet
+> rotate landscape
+> tap text=Rules
+> wait_for text=Evening
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Evening
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Evening
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Evening
+> picture large

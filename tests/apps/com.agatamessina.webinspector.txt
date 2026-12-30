@@ -1,0 +1,50 @@
+# Shows the source, the console and the requests of a web page.
+apk com.agatamessina.webinspector_4.apk
+sha256 b8f2f505aad9d728b704fecb8d98b7f5176b68565adf220d41e14fba636974e5
+
+serve https://garden.example.org/page.html text/html
+| <html><head><title>Garden</title></head><body><h1>Roses</h1><p>Red ones</p><script>console.log("bloom")</script></body></html>
+> start
+> type_text {"selector":"class=EditText","text":"https://garden.example.org/page.html"}
+> tap text=Elements analysis
+> wait_for text=Elements
+> wait_for {"selector":"text~=Red ones & nth=2","timeout_ms":15000}
+> picture elements
+> type_text {"selector":"class=EditText","text":"Roses"}
+> tap text=▼
+> picture found
+> press_key back
+> tap text=Console analysis
+> wait_for {"selector":"text~=[LOG] bloom","timeout_ms":15000}
+> picture console
+> press_key back
+> tap text=Network analysis
+> wait_for {"selector":"text=https://garden.example.org/page.html","timeout_ms":15000}
+> type_text {"selector":"class=EditText","text":"roses"}
+> gone text=https://garden.example.org/page.html
+> clear class=EditText
+> wait_for text=https://garden.example.org/page.html
+> picture network
+> press_key back
+> tap text=i
+> wait_for text=Version: v1.0.3
+> picture info
+> tap text=Close
+> gone text=Version: v1.0.3
+
+> rotate landscape
+> wait_for text=Elements analysis
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Elements analysis
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Elements analysis
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Elements analysis
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+> wait_for text=Elements analysis

@@ -1,8 +1,10 @@
-# TODO-APPSA
+# Keeps the receiver for satellites on.
 apk com.github.mrrar.gps_locker_11.apk
 sha256 88b1310c94d5e8c0e9992388789bce8d02fa71ba5610487749ea93af32071fec
 
-# Keeps the receiver for satellites on.
+# The app forgets a receiver when the screen turns. A phone logs the same.
+allow android.app.IntentReceiverLeaked
+
 > start
 ! "text":"Service Started"
 > wait_for text=GPS Enabled
@@ -14,4 +16,29 @@ sha256 88b1310c94d5e8c0e9992388789bce8d02fa71ba5610487749ea93af32071fec
 < GPS Locked
 
 > tap id=lockGpsToggle
-> picture off
+! "text":"Service Stopped"
+> find id=lockGpsToggle
+< "checked":false
+> notifications
+~ GPS Locked
+> tap id=lockGpsToggle
+! "text":"Service Started"
+> wait_for text=GPS Locked
+
+> rotate landscape
+> wait_for id=lockGpsToggle
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for id=lockGpsToggle
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for id=lockGpsToggle
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for id=lockGpsToggle
+> picture large
+> stop
+> start
+> wait_for text=GPS Enabled
