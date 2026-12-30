@@ -66,8 +66,12 @@ public sealed record Info(
     string? Abi,
     int ApiLevel,
     string? Adb,
+    IReadOnlyList<OpenPort> OpenPorts,
     bool StartImage,
     bool AppImage);
+
+/// <summary>A server of an app. It has another port on the computer when a program had that of the app already.</summary>
+public sealed record OpenPort(int App, int Computer);
 
 /// <summary>What an app uses.</summary>
 public sealed record Stats(long MemoryBytes, long ResidentBytes, long JavaHeapBytes, long CpuMs, long UptimeMs, long Frames, long JankyFrames, int Threads);
@@ -83,7 +87,7 @@ public sealed record ShellResult(int Code, string Output);
 
 /// <summary>
 /// Something that happened in an app. The kind is started, first_frame, activity, log, toast, notifications, open_url,
-/// resized, not_responding or ended.
+/// open_ports, resized, not_responding or ended.
 /// </summary>
 public sealed record AppEvent(string Kind, JsonElement Fields);
 

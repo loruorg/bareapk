@@ -28,13 +28,11 @@ fn compiler(mode: &str, log: bool, explain: Option<String>) -> Option<bareapk_ji
     options.explain = explain.is_some();
     if log || explain.is_some() {
         options.report = Some(Arc::new(move |r| {
-            let at = r.loop_at.map_or(String::new(), |pc| format!(" loop at {pc}"));
-            let result = r.result.map_or_else(|e| e.to_string(), |size| format!("{size} bytes"));
             if log {
-                eprintln!("compiled {}{at}: {result} in {:?}", r.method, r.time);
+                eprintln!("compiled {r}");
             }
             if explain.as_ref().is_some_and(|e| r.method.contains(e)) {
-                eprintln!("{}{at}\n{}", r.method, r.text);
+                eprintln!("{r}\n{}", r.text);
             }
         }));
     }
