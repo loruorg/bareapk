@@ -95,6 +95,18 @@ pub(crate) trait FileSystem: Send + Sync {
     fn utimens(&self, _path: &str, _atime: Option<Time>, _mtime: Option<Time>) -> Result<()> {
         Err(Errno::EROFS)
     }
+    /// An extended attribute.
+    fn attribute(&self, _path: &str, _name: &str) -> Result<Vec<u8>> {
+        Err(Errno::ENODATA)
+    }
+    /// The names of all extended attributes.
+    fn attributes(&self, _path: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// Sets an extended attribute, or without a value removes it.
+    fn set_attribute(&self, _path: &str, _name: &str, _value: Option<&[u8]>) -> Result<()> {
+        Err(Errno::EOPNOTSUPP)
+    }
     fn statfs(&self) -> Result<StatFs>;
     fn read_only(&self) -> bool {
         true
@@ -722,12 +734,51 @@ impl Os {
         self.chdir(self.file(fd)?.path())
     }
 
-    /// Android labels files for SELinux. Other attributes do not exist.
-    pub fn getxattr(&self, path: impl AsRef<[u8]>, name: &str) -> Result<Vec<u8>> {
-        let place = self.walk_at(AT_FDCWD, &names::from_bytes(path.as_ref()), true)?;
+    /// The place of a file whose attributes are asked. A last symbolic link is followed only on demand.
+    fn attribute_place(&self, path: &[u8], follow: bool) -> Result<Place> {
+        let place = self.walk_at(AT_FDCWD, &names::from_bytes(path), follow)?;
         self.stat_place(&place)?;
+        Ok(place)
+    }
+
+    /// Gives an extended attribute a value. `flags` are `XATTR_CREATE` and `XATTR_REPLACE`.
+    pub fn setxattr(
+        &self,
+        path: impl AsRef<[u8]>,
+        name: &str,
+        value: &[u8],
+        flags: i32,
+        follow: bool,
+    ) -> Result<()> {
+        let place = self.attribute_place(path.as_ref(), follow)?;
+        check_attribute(name)?;
+        let exists = place.fs.attribute(&place.rel, name).is_ok();
+        match (flags & XATTR_CREATE != 0, flags & XATTR_REPLACE != 0) {
+            (true, _) if exists => return Err(Errno::EEXIST),
+            (_, true) if !exists => return Err(Errno::ENODATA),
+            _ => {}
+        }
+        place.fs.set_attribute(&place.rel, name, Some(value))
+    }
+
+    pub fn removexattr(&self, path: impl AsRef<[u8]>, name: &str, follow: bool) -> Result<()> {
+        let place = self.attribute_place(path.as_ref(), follow)?;
+        check_attribute(name)?;
+        place.fs.attribute(&place.rel, name)?;
+        place.fs.set_attribute(&place.rel, name, None)
+    }
+
+    /// The names of the attributes of a file.
+    pub fn listxattr(&self, path: impl AsRef<[u8]>, follow: bool) -> Result<Vec<String>> {
+        let place = self.attribute_place(path.as_ref(), follow)?;
+        Ok(place.fs.attributes(&place.rel).into_iter().chain(["security.selinux".to_owned()]).collect())
+    }
+
+    /// Android labels files for SELinux. Other attributes are those that somebody has set.
+    pub fn getxattr(&self, path: impl AsRef<[u8]>, name: &str, follow: bool) -> Result<Vec<u8>> {
+        let place = self.attribute_place(path.as_ref(), follow)?;
         if name != "security.selinux" {
-            return Err(Errno::ENODATA);
+            return place.fs.attribute(&place.rel, name);
         }
         let label = match place.path.split('/').nth(1) {
             Some("data") if place.path.starts_with("/data/app") => "u:object_r:apk_data_file:s0",
@@ -737,6 +788,20 @@ impl Os {
             _ => "u:object_r:rootfs:s0",
         };
         Ok(label.as_bytes().iter().copied().chain([0]).collect())
+    }
+}
+
+/// `XATTR_CREATE` and `XATTR_REPLACE`.
+const XATTR_CREATE: i32 = 1;
+const XATTR_REPLACE: i32 = 2;
+
+/// An app may only write attributes of its own kind.
+fn check_attribute(name: &str) -> Result<()> {
+    match name.split_once('.') {
+        Some(("user", rest)) if !rest.is_empty() && name.len() <= 255 => Ok(()),
+        Some(("user", rest)) if !rest.is_empty() => Err(Errno::ERANGE),
+        Some(("security" | "trusted" | "system", _)) => Err(Errno::EPERM),
+        _ => Err(Errno::EOPNOTSUPP),
     }
 }
 

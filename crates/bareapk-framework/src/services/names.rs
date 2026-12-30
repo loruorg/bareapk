@@ -11,7 +11,7 @@ const fn made(name: &'static str, interface: &'static str, make: Make) -> Entry 
 }
 
 pub(super) const TABLE: &[Entry] = &[
-    made("accessibility", "android/view/accessibility/IAccessibilityManager", super::assist::accessibility),
+    made("accessibility", "android/view/accessibility/IAccessibilityManager", super::accessibility::make),
     made("account", "android/accounts/IAccountManager", super::accounts::make),
     made("activity", "android/app/IActivityManager", super::activity::make),
     made("activity_task", "android/app/IActivityTaskManager", super::activity::tasks::make),
@@ -19,7 +19,7 @@ pub(super) const TABLE: &[Entry] = &[
     plain("app_hibernation", "android/apphibernation/IAppHibernationService"),
     plain("app_prediction", "android/app/prediction/IPredictionManager"),
     made("appops", "com/android/internal/app/IAppOpsService", super::policy::app_ops),
-    plain("appwidget", "com/android/internal/appwidget/IAppWidgetService"),
+    made("appwidget", "com/android/internal/appwidget/IAppWidgetService", super::widgets::make),
     made("audio", "android/media/IAudioService", super::audio::make),
     plain("auth", "android/hardware/biometrics/IAuthService"),
     made(

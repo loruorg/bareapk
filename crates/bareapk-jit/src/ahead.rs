@@ -1,0 +1,104 @@
+//! Makes code before anybody runs it: a file that all sessions map, see [`bareapk_vm::compiled::ahead`].
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bareapk_vm::compiled::ahead::{self, Digest32, Piece};
+use bareapk_vm::{Env, Method, Vm};
+use cranelift_codegen::Context;
+
+use crate::Refused;
+use crate::compile::{Cells, Shared, lock};
+
+/// Cranelift walks through large methods by recursion.
+const STACK: usize = 16 << 20;
+
+/// What was made.
+#[derive(Debug)]
+pub struct Made {
+    pub name: Digest32,
+    /// Methods with code.
+    pub methods: usize,
+    /// Those that the compiler refused, and why.
+    pub refused: Vec<(&'static Method, Refused)>,
+    /// Bytes of machine code.
+    pub code: usize,
+    pub time: Duration,
+}
+
+/// What code depends on besides the runtime and the platform: the processor and the settings of the compiler.
+pub fn target() -> Result<String, Refused> {
+    let isa = crate::compile::isa()?;
+    let flags = isa.isa_flags().into_iter().map(|f| f.to_string());
+    Ok(format!("{} {} {}", isa.triple(), isa.flags(), flags.collect::<Vec<_>>().join(" ")))
+}
+
+/// Looks up everything that methods name, so that their code finds it at its place. That links classes and makes strings, so
+/// it comes before the maker of a start image writes down where things are. No static initializer runs.
+pub fn prepare(env: &Env, methods: &[&'static Method]) {
+    let mut seen: HashSet<u32> = methods.iter().map(|m| m.number()).collect();
+    let mut now = methods.to_vec();
+    // Methods that become a part of others count too, and those inside of them.
+    for _ in 0..crate::plan::DEEPEST {
+        let small = |m: &&'static Method| m.code_units() <= crate::plan::SMALL_UNITS;
+        let found: Vec<_> = now.iter().flat_map(|m| env.resolve_all(m)).filter(small).collect();
+        now = found.into_iter().filter(|m| seen.insert(m.number())).collect();
+    }
+    now.iter().for_each(|m| _ = env.resolve_all(m));
+}
+
+/// Makes the code of methods and writes the file. The methods do not use it before the file is mapped.
+pub fn make(env: &Env, methods: &[&'static Method], path: &Path, key: &[u8; 32]) -> Result<Made, Refused> {
+    let start = Instant::now();
+    let failed = |e: &dyn std::fmt::Display| Refused::Failed(e.to_string());
+    let shared = Shared::new(Cells::Ahead(AtomicU32::new(0)), env.vm().object_class())?;
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, Piece, Option<Refused>)>> = Mutex::default();
+    let vm: &Arc<Vm> = env.vm();
+    let work = || {
+        while let Some((n, method)) =
+            Some(next.fetch_add(1, Relaxed)).and_then(|n| Some((n, *methods.get(n)?)))
+        {
+            let mut context = Context::new();
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                shared.translate(vm, method, None, ahead::unit_number(n), &mut context)
+            }));
+            // The units have their places already, so a method without code keeps its own.
+            let empty = || Piece { method, bytes: Vec::new(), inlined: Vec::new(), calls: Vec::new() };
+            let (piece, refused) = match made {
+                Ok(Ok(m)) => (Piece { method, bytes: m.bytes, inlined: m.inlined, calls: m.calls }, None),
+                Ok(Err(e)) => (empty(), Some(e)),
+                Err(_) => (empty(), Some(Refused::Failed("the compiler panicked".into()))),
+            };
+            lock(&done).push((n, piece, refused));
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(methods.len().max(1));
+    env.blocking(|| {
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                let thread = std::thread::Builder::new().name("compiler".into()).stack_size(STACK);
+                // With fewer threads it takes longer, and without any the list stays empty.
+                if thread.spawn_scoped(s, work).is_err() {
+                    break;
+                }
+            }
+        });
+    });
+    let mut done = std::mem::take(&mut *lock(&done));
+    if done.len() != methods.len() {
+        return Err(Refused::Failed("no thread for the compiler".into()));
+    }
+    done.sort_by_key(|d| d.0);
+    let (mut pieces, mut refused) = (Vec::with_capacity(done.len()), Vec::new());
+    for (_, piece, why) in done {
+        refused.extend(why.map(|w| (piece.method, w)));
+        pieces.push(piece);
+    }
+    let code = pieces.iter().map(|p: &Piece| p.bytes.len()).sum();
+    let name = ahead::write(path, key, &pieces, shared.cells_used()).map_err(|e| failed(&e))?;
+    Ok(Made { name, methods: methods.len() - refused.len(), refused, code, time: start.elapsed() })
+}

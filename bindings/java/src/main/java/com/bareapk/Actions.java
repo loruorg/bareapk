@@ -469,6 +469,60 @@ public abstract class Actions {
         return Json.list(act("notifications", arguments), Notification::read);
     }
 
+    /** Optional arguments of {@code tapNotification}. */
+    public static final class TapNotificationOptions {
+        final Map<String, Object> values = new LinkedHashMap<>();
+
+        /** Label of a button. Without it, the notification itself is tapped. */
+        public TapNotificationOptions action(String action) {
+            values.put("action", action);
+            return this;
+        }
+
+        /** Its tag, when it has one. */
+        public TapNotificationOptions tag(String tag) {
+            values.put("tag", tag);
+            return this;
+        }
+    }
+
+    /** Taps a notification, or a button of it. `notifications` lists them. */
+    public void tapNotification(int id) {
+        tapNotification(id, new TapNotificationOptions());
+    }
+
+    /** Taps a notification, or a button of it. `notifications` lists them. */
+    public void tapNotification(int id, TapNotificationOptions options) {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        arguments.put("id", id);
+        arguments.putAll(options.values);
+        act("tap_notification", arguments);
+    }
+
+    /** Optional arguments of {@code dismissNotification}. */
+    public static final class DismissNotificationOptions {
+        final Map<String, Object> values = new LinkedHashMap<>();
+
+        /** Its tag, when it has one. */
+        public DismissNotificationOptions tag(String tag) {
+            values.put("tag", tag);
+            return this;
+        }
+    }
+
+    /** Removes a notification, as a person does who swipes it away. */
+    public void dismissNotification(int id) {
+        dismissNotification(id, new DismissNotificationOptions());
+    }
+
+    /** Removes a notification, as a person does who swipes it away. */
+    public void dismissNotification(int id, DismissNotificationOptions options) {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        arguments.put("id", id);
+        arguments.putAll(options.values);
+        act("dismiss_notification", arguments);
+    }
+
     /** Optional arguments of {@code logs}. */
     public static final class LogsOptions {
         final Map<String, Object> values = new LinkedHashMap<>();

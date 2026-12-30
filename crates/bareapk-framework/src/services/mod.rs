@@ -3,11 +3,13 @@
 //! [`TABLE`] has every name that a device knows. A service without code of its own answers with zero, false, null or
 //! nothing, and each call is counted as missing.
 
+pub(crate) mod accessibility;
 mod accounts;
 pub(crate) mod activity;
-mod alarm;
+pub(crate) mod alarm;
 mod assist;
 pub(crate) mod audio;
+pub(crate) mod bound;
 pub(crate) mod clipboard;
 pub(crate) mod content;
 pub(crate) mod display;
@@ -30,9 +32,11 @@ mod power;
 pub(crate) mod provider;
 mod sms;
 mod storage;
+pub(crate) mod tiles;
 mod toast;
 pub(crate) mod traffic;
 mod user;
+pub(crate) mod widgets;
 mod wifi;
 pub(crate) mod window;
 

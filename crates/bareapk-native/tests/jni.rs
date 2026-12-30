@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bareapk_native::{Jni, Setup};
+use bareapk_native::{Abi, Jni, Setup, Start};
 use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
 use session::APP;
 
@@ -24,12 +24,13 @@ impl Write for Printed {
     }
 }
 
-fn fixtures() -> Option<PathBuf> {
+fn fixtures(abi: Abi) -> Option<PathBuf> {
     let folder = std::env::var_os("BAREAPK_FIXTURES").map(PathBuf::from).unwrap_or_else(|| {
         let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
         target.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target")).join("fixtures")
     });
-    let jni = folder.join("jni");
+    let jni = if abi == Abi::Arm64 { "jni".to_owned() } else { format!("jni-{}", abi.name()) };
+    let jni = folder.join(jni);
     if !jni.join("programs.dex").exists() {
         eprintln!("SKIPPED: run `cargo xtask native-fixtures jni` to build the programs of this test");
         return None;
@@ -49,10 +50,10 @@ fn call_main(env: &Env, arguments: &[&str]) -> Result<(), Thrown> {
 }
 
 /// Runs the Java program and returns what it prints.
-fn run(arguments: &[&str], checked: bool) -> Option<String> {
-    let files = fixtures()?;
+fn run(abi: Abi, arguments: &[&str], checked: bool) -> Option<String> {
+    let files = fixtures(abi)?;
     let file = |name: &str| (name.to_owned(), files.join(name));
-    let (os, _folder) = session::kernel(vec![file("programs.dex"), file("libjnifixture.so")])?;
+    let (os, _folder) = session::kernel_for(abi, vec![file("programs.dex"), file("libjnifixture.so")])?;
     let out = Printed::default();
     let fd = os.open_stream(None, Some(Box::new(out.clone())), "output").unwrap();
     for standard in [1, 2] {
@@ -70,8 +71,9 @@ fn run(arguments: &[&str], checked: bool) -> Option<String> {
         .method("elapsedRealtimeNanos", "()J", |env: &Env| env.vm().os().monotonic_nanos());
     let mut options = Options::new(session::image()?, os.clone());
     options.heap_max = 128 << 20;
+    let setup = Setup { start: Start { abi, ..Start::default() }, ..Setup::default() };
     let env = Vm::start(options, registry).unwrap_or_else(|e| panic!("{e}"));
-    let jni = Arc::new(Jni::new(env.vm(), Setup::default()));
+    let jni = Arc::new(Jni::new(env.vm(), setup));
     jni.check_calls(checked);
     assert!(env.vm().set_native_linker(jni.clone()));
     let result = call_main(&env, arguments);
@@ -86,8 +88,8 @@ fn run(arguments: &[&str], checked: bool) -> Option<String> {
     Some(text)
 }
 
-fn compare(checked: bool) {
-    let Some(text) = run(&[], checked) else { return };
+fn compare(abi: Abi, checked: bool) {
+    let Some(text) = run(abi, &[], checked) else { return };
     let expected = include_str!("../../../tests/fixtures/jni/Jni.expected").replace("\r\n", "\n");
     for (i, (got, want)) in text.lines().zip(expected.lines()).enumerate() {
         assert_eq!(got, want, "line {}\n{text}", i + 1);
@@ -97,19 +99,28 @@ fn compare(checked: bool) {
 
 #[test]
 fn java_and_guest_code_call_each_other() {
-    compare(false);
+    compare(Abi::Arm64, false);
+}
+
+#[test]
+fn java_and_x86_64_code_call_each_other() {
+    compare(Abi::X86_64, false);
+    compare(Abi::X86_64, true);
 }
 
 #[test]
 fn a_correct_library_passes_all_checks() {
-    compare(true);
+    compare(Abi::Arm64, true);
 }
 
 /// The cost of calls: `cargo test --release -p bareapk-native --test jni speed -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]
 fn speed() {
-    if let Some(text) = run(&["1000000"], false) {
-        text.lines().filter(|l| l.contains(" ns")).for_each(|l| println!("{l}"));
+    for abi in Abi::ALL {
+        if let Some(text) = run(abi, &["1000000"], false) {
+            println!("{}", abi.name());
+            text.lines().filter(|l| l.contains(" ns")).for_each(|l| println!("{l}"));
+        }
     }
 }

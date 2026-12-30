@@ -344,6 +344,20 @@ impl Keyboards {
         env.call(keyboard.method.get(env), name, text, (window, Ref::NULL, flags, Ref::NULL))
     }
 
+    /// The activity with the settings of a keyboard, if it has one.
+    pub fn settings(&self, env: &Env, class: &str) -> Result<Option<String>, Thrown> {
+        let mut found = None;
+        java::for_each(env, self.infos(env)?, |info| {
+            let name = java::string(env, env.call(info, "getServiceName", "()Ljava/lang/String;", ())?)?;
+            if name.as_deref() == Some(class) {
+                let settings = env.call(info, "getSettingsActivity", "()Ljava/lang/String;", ())?;
+                found = java::string(env, settings)?.filter(|s| !s.is_empty());
+            }
+            Ok(())
+        })?;
+        Ok(found)
+    }
+
     /// `InputMethodInfo` objects. A keyboard whose description cannot be read is left out, as on a phone.
     fn infos(&self, env: &Env) -> Result<Ref, Thrown> {
         let app: Ref = env.call_static(

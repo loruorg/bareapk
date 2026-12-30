@@ -1,5 +1,5 @@
-//! What a private folder has beside its files: permission bits that differ from the usual ones, symbolic links, FIFOs and
-//! socket names. Host file systems store these differently or not at all, so one file in the folder keeps them.
+//! What a private folder has beside its files: permission bits that differ from the usual ones, extended attributes, symbolic
+//! links, FIFOs and socket names. Host file systems store these differently or not at all, so one file in the folder keeps them.
 //!
 //! The file is a list of changes. It is written anew when it has grown to more than its contents need.
 
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use parking_lot::Mutex;
 
-use crate::errno::Result;
+use crate::errno::{Errno, Result};
 
 /// Name of the file in the host folder. Guests do not see it.
 pub const FILE: &str = ".bareapk-meta";
@@ -32,8 +32,24 @@ pub struct Entry {
     pub mode: u32,
 }
 
+/// The extended attributes of a file, by their names.
+type Attributes = BTreeMap<String, Vec<u8>>;
+
+/// The most bytes that all attributes of one file may have, as with blocks of 4 KiB on a phone.
+const MOST_ATTRIBUTES: usize = 4000;
+
+/// What the file says.
+#[derive(Default)]
+struct Loaded {
+    entries: BTreeMap<String, Entry>,
+    attributes: BTreeMap<String, Attributes>,
+    distinct: bool,
+    lines: usize,
+}
+
 struct State {
     entries: BTreeMap<String, Entry>,
+    attributes: BTreeMap<String, Attributes>,
     log: File,
     lines: usize,
 }
@@ -42,6 +58,8 @@ pub struct MetaStore {
     state: Mutex<State>,
     links: AtomicUsize,
     entries: AtomicUsize,
+    /// Files that have attributes.
+    attributed: AtomicUsize,
     /// Two names in one folder differ only in case.
     distinct: AtomicBool,
 }
@@ -64,8 +82,20 @@ fn line(path: &str, e: &Entry) -> String {
     format!("{letter}\t{:o}\t{}\t{}\n", e.mode, quote(path), quote(target))
 }
 
-fn load(text: &str) -> (BTreeMap<String, Entry>, bool, usize) {
-    let (mut entries, mut distinct, mut lines) = (BTreeMap::new(), false, 0);
+/// An attribute, or without a value the news that it is gone.
+fn attribute_line(path: &str, name: &str, value: Option<&[u8]>) -> String {
+    let letter = if value.is_some() { "x" } else { "y" };
+    let digits: String = value.unwrap_or_default().iter().map(|b| format!("{b:02x}")).collect();
+    format!("{letter}\t0\t{}\t{}\t{digits}\n", quote(path), quote(name))
+}
+
+fn from_digits(text: &str) -> Option<Vec<u8>> {
+    let pairs = text.as_bytes().chunks(2);
+    pairs.map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()).collect()
+}
+
+fn load(text: &str) -> Loaded {
+    let Loaded { mut entries, mut attributes, mut distinct, mut lines } = Loaded::default();
     for l in text.lines() {
         lines += 1;
         let mut parts = l.split('\t');
@@ -81,6 +111,19 @@ fn load(text: &str) -> (BTreeMap<String, Entry>, bool, usize) {
                 distinct = true;
                 continue;
             }
+            "x" | "y" => {
+                let name = unquote(parts.next().unwrap_or(""));
+                let own: &mut Attributes = attributes.entry(unquote(path)).or_default();
+                match parts.next().and_then(from_digits).filter(|_| letter == "x") {
+                    Some(value) => own.insert(name, value),
+                    None => own.remove(&name),
+                };
+                continue;
+            }
+            "z" => {
+                attributes.remove(&unquote(path));
+                continue;
+            }
             _ => {
                 entries.remove(&unquote(path));
                 continue;
@@ -91,7 +134,13 @@ fn load(text: &str) -> (BTreeMap<String, Entry>, bool, usize) {
             entries.insert(unquote(path), Entry { kind, mode });
         }
     }
-    (entries, distinct, lines)
+    attributes.retain(|_, own| !own.is_empty());
+    Loaded { entries, attributes, distinct, lines }
+}
+
+/// If a path is a folder or in it.
+fn below(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 impl MetaStore {
@@ -102,9 +151,12 @@ impl MetaStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.into()),
         };
-        let (entries, distinct, lines) = load(&text);
-        if lines > 200 && lines > entries.len() * 2 {
+        let Loaded { entries, attributes, distinct, lines } = load(&text);
+        if lines > 200 && lines > (entries.len() + attributes.len()) * 2 {
             let mut new: String = entries.iter().map(|(p, e)| line(p, e)).collect();
+            for (path, own) in &attributes {
+                new.extend(own.iter().map(|(name, value)| attribute_line(path, name, Some(value))));
+            }
             if distinct {
                 new.push_str("c\t0\t\t\n");
             }
@@ -117,8 +169,9 @@ impl MetaStore {
         Ok(MetaStore {
             links: AtomicUsize::new(links),
             entries: AtomicUsize::new(entries.len()),
+            attributed: AtomicUsize::new(attributes.len()),
             distinct: AtomicBool::new(distinct),
-            state: Mutex::new(State { entries, log, lines }),
+            state: Mutex::new(State { entries, attributes, log, lines }),
         })
     }
 
@@ -166,7 +219,84 @@ impl MetaStore {
         Ok(())
     }
 
+    pub fn attribute(&self, path: &str, name: &str) -> Option<Vec<u8>> {
+        if self.attributed.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        self.state.lock().attributes.get(path)?.get(name).cloned()
+    }
+
+    /// The names of all attributes of a file.
+    pub fn attributes(&self, path: &str) -> Vec<String> {
+        let state = self.state.lock();
+        state.attributes.get(path).into_iter().flat_map(|own| own.keys().cloned()).collect()
+    }
+
+    /// Sets an attribute, or without a value removes it.
+    pub fn set_attribute(&self, path: &str, name: &str, value: Option<&[u8]>) -> Result<()> {
+        let mut s = self.state.lock();
+        let own = s.attributes.entry(path.to_owned()).or_default();
+        let others: usize = own.iter().filter(|(n, _)| *n != name).map(|(n, v)| n.len() + v.len()).sum();
+        if value.is_some_and(|v| others + name.len() + v.len() > MOST_ATTRIBUTES) {
+            return Err(Errno::ENOSPC);
+        }
+        match value {
+            Some(value) => own.insert(name.to_owned(), value.to_vec()),
+            None => own.remove(name),
+        };
+        if own.is_empty() {
+            s.attributes.remove(path);
+        }
+        s.log.write_all(attribute_line(path, name, value).as_bytes())?;
+        s.lines += 1;
+        self.attributed.store(s.attributes.len(), Ordering::Release);
+        Ok(())
+    }
+
+    /// Forgets the attributes of a file that is gone.
+    fn drop_attributes(&self, path: &str) -> Result<()> {
+        if self.attributed.load(Ordering::Acquire) == 0 {
+            return Ok(());
+        }
+        let mut s = self.state.lock();
+        if s.attributes.remove(path).is_some() {
+            s.log.write_all(format!("z\t0\t{}\t\n", quote(path)).as_bytes())?;
+            self.attributed.store(s.attributes.len(), Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Moves the attributes of a file, or of a folder and all below it.
+    fn move_attributes(&self, from: &str, to: &str) -> Result<()> {
+        if self.attributed.load(Ordering::Acquire) == 0 {
+            return Ok(());
+        }
+        let mut s = self.state.lock();
+        let all = std::mem::take(&mut s.attributes);
+        let mut text = String::new();
+        for (path, own) in all {
+            let moved = below(&path, from).then(|| format!("{to}{}", &path[from.len()..]));
+            if moved.is_some() || below(&path, to) {
+                text += &format!("z\t0\t{}\t\n", quote(&path));
+            }
+            match moved {
+                Some(new) => {
+                    text.extend(own.iter().map(|(name, value)| attribute_line(&new, name, Some(value))));
+                    s.attributes.insert(new, own);
+                }
+                None if below(&path, to) => {}
+                None => {
+                    s.attributes.insert(path, own);
+                }
+            }
+        }
+        s.log.write_all(text.as_bytes())?;
+        self.attributed.store(s.attributes.len(), Ordering::Release);
+        Ok(())
+    }
+
     pub fn remove(&self, path: &str) -> Result<()> {
+        self.drop_attributes(path)?;
         if self.entries.load(Ordering::Acquire) == 0 {
             return Ok(());
         }
@@ -192,12 +322,11 @@ impl MetaStore {
 
     /// Moves the entries of a file, or of a folder and all below it.
     pub fn rename(&self, from: &str, to: &str) -> Result<()> {
+        self.move_attributes(from, to)?;
         if self.entries.load(Ordering::Acquire) == 0 {
             return Ok(());
         }
         let mut s = self.state.lock();
-        let below =
-            |p: &str, dir: &str| p.strip_prefix(dir).is_some_and(|r| r.is_empty() || r.starts_with('/'));
         let gone: Vec<String> = s.entries.keys().filter(|p| below(p, to)).cloned().collect();
         let moved: Vec<String> = s.entries.keys().filter(|p| below(p, from)).cloned().collect();
         if gone.is_empty() && moved.is_empty() {
@@ -238,6 +367,14 @@ mod tests {
             m.rename("a", "b/c").unwrap();
             m.remove("ab").unwrap();
             m.set_distinct().unwrap();
+            m.set_attribute("d", "user.a", Some(&[0, 255])).unwrap();
+            m.set_attribute("d", "user.b", Some(b"")).unwrap();
+            m.set_attribute("d", "user.a", None).unwrap();
+            m.set_attribute("d", "user.c", Some(b"c")).unwrap();
+            m.rename("d", "e").unwrap();
+            m.set_attribute("f", "user.a", Some(b"x")).unwrap();
+            m.remove("f").unwrap();
+            assert_eq!(m.set_attribute("e", "user.d", Some(&[0; 4096])), Err(Errno::ENOSPC));
         }
         let m = MetaStore::open(&dir).unwrap();
         assert_eq!(m.get("b/c/l"), Some(link));
@@ -245,6 +382,8 @@ mod tests {
         assert_eq!(m.get("ab"), None);
         assert_eq!(m.children("b/c").len(), 1);
         assert!(m.has_links() && m.has_distinct());
+        assert_eq!((m.attributes("e"), m.attributes("d").len()), (vec!["user.b".into(), "user.c".into()], 0));
+        assert_eq!((m.attribute("e", "user.c"), m.attribute("f", "user.a")), (Some(b"c".to_vec()), None));
         drop(m);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -178,6 +178,16 @@ impl OsConfig {
         }
         c.temp_dir = profile.join("tmp");
         let lib = format!("lib/{}", layout.abi);
+        // Names on a device with 32-bit programs have no number.
+        let (folder, linker) =
+            if layout.abi.starts_with("armeabi") { ("lib", "linker") } else { ("lib64", "linker64") };
+        c.uname.machine = match layout.abi.as_str() {
+            "x86_64" => "x86_64",
+            // What a kernel with 64 bits tells 32-bit programs.
+            "armeabi-v7a" | "armeabi" => "armv8l",
+            _ => "aarch64",
+        }
+        .to_owned();
         let system: [(&str, &str); 14] = [
             ("/system/framework", "framework"),
             ("/system/framework/framework-res.apk", "framework-res.apk"),
@@ -185,12 +195,12 @@ impl OsConfig {
             ("/system/etc", "etc"),
             ("/system/build.prop", "etc/build.prop"),
             ("/system/usr/hyphen-data", "hyphen"),
-            ("/system/lib64", &lib),
-            ("/system/bin/linker64", &format!("{lib}/linker64")),
-            ("/apex/com.android.runtime/lib64/bionic", &lib),
+            (&format!("/system/{folder}"), &lib),
+            (&format!("/system/bin/{linker}"), &format!("{lib}/{linker}")),
+            (&format!("/apex/com.android.runtime/{folder}/bionic"), &lib),
             ("/apex/com.android.i18n/etc/icu", "icu"),
-            ("/apex/com.android.i18n/lib64", &lib),
-            ("/apex/com.android.art/lib64", &lib),
+            (&format!("/apex/com.android.i18n/{folder}"), &lib),
+            (&format!("/apex/com.android.art/{folder}"), &lib),
             ("/apex/com.android.tzdata/etc/tz", "tz/tz"),
             ("/apex/com.android.tzdata/etc/icu", "tz/icu"),
         ];

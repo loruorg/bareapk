@@ -4,7 +4,7 @@ use bareapk_os::abi::*;
 use bareapk_os::{Errno, NANOS, Result};
 
 use super::files::{here, not_here};
-use super::{Answer, Args, ok};
+use super::{Answer, Args, ok, x86_64};
 use crate::thread::Thread;
 use crate::user;
 
@@ -71,6 +71,25 @@ fn prctl(t: &mut Thread, a: Args) -> Result<Answer> {
         PR_SET_PTRACER => Err(Errno::EINVAL),
         _ => {
             t.process().note_missing(format!("prctl {option}"));
+            Err(Errno::EINVAL)
+        }
+    }
+}
+
+/// The thread registers of x86. `gs` is not in use on Android.
+fn arch_prctl(t: &mut Thread, a: Args) -> Result<Answer> {
+    const SET_FS: u64 = 0x1002;
+    const GET_FS: u64 = 0x1003;
+    match a[0] {
+        // Addresses of the kernel are refused.
+        SET_FS if a[1] >> 47 != 0 => Err(Errno::EPERM),
+        SET_FS => {
+            t.cpu.tpidr = a[1];
+            Ok(0u64.into())
+        }
+        GET_FS => ok(user::write(a[1], t.cpu.tpidr)),
+        other => {
+            t.process().note_missing(format!("arch_prctl {other:#x}"));
             Err(Errno::EINVAL)
         }
     }
@@ -210,6 +229,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 ok(user::write(a[1], v))
             }
             167 => prctl(t, a),
+            x86_64::ARCH_PRCTL => arch_prctl(t, a),
             168 => {
                 if a[0] != 0 {
                     user::write(a[0], os.current_cpu() as u32)?;

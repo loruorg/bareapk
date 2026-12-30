@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <semaphore.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +24,15 @@ static long counter, guarded, initialized;
 static atomic_long relaxed, ordered, destroyed;
 static atomic_int flag8_ok;
 static _Atomic unsigned char small;
-static _Atomic __int128 wide;
+// The widest number that the processor can change in one step.
+#ifdef __SIZEOF_INT128__
+typedef __int128 widest;
+#define HALF 64
+#else
+typedef uint64_t widest;
+#define HALF 32
+#endif
+static _Atomic widest wide;
 static __thread int local = 5;
 static __thread char big_local[1000];
 
@@ -49,8 +58,8 @@ static void *work(void *arg) {
             pthread_rwlock_wrlock(&rw);
             guarded += 2;
             pthread_rwlock_unlock(&rw);
-            __int128 w = atomic_load(&wide);
-            while (!atomic_compare_exchange_weak(&wide, &w, w + ((__int128)1 << 64) + 1)) {}
+            widest w = atomic_load(&wide);
+            while (!atomic_compare_exchange_weak(&wide, &w, w + ((widest)1 << HALF) + 1)) {}
         } else {
             pthread_rwlock_rdlock(&rw);
             if (guarded % 2) abort();
@@ -97,8 +106,8 @@ int main(void) {
         pthread_join(t[i], &r);
         sum += (long)r;
     }
-    __int128 w = atomic_load(&wide);
-    printf("%ld %ld %ld %ld %ld %d %ld %ld\n", sum, counter, guarded, atomic_load(&relaxed), atomic_load(&ordered), atomic_load(&small), (long)w, (long)(w >> 64));
+    widest w = atomic_load(&wide);
+    printf("%ld %ld %ld %ld %ld %d %ld %ld\n", sum, counter, guarded, atomic_load(&relaxed), atomic_load(&ordered), atomic_load(&small), (long)w, (long)(w >> HALF));
     printf("once %ld destroyed %ld local ok %d main %d\n", initialized, atomic_load(&destroyed), atomic_load(&flag8_ok), local);
 
     pthread_t p;
