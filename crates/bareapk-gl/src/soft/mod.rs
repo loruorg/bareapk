@@ -8,6 +8,7 @@ mod flat;
 mod passed;
 mod pool;
 mod raster;
+mod rows;
 mod sample;
 mod shader;
 mod stages;

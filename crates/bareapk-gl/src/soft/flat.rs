@@ -1,5 +1,6 @@
 //! Reads flat textures with a byte for each number. Most textures of most apps are such ones.
 
+use super::rows::{WHOLE, fixed};
 use super::shader::code::Lanes;
 use super::texture::Level;
 use crate::device::Wrap;
@@ -45,6 +46,23 @@ pub fn wrap(mode: Wrap, i: i32, size: i32) -> Option<u32> {
         Wrap::Border => i as u32,
         Wrap::MirrorOnce => (if i < 0 { -1 - i } else { i }).clamp(0, size - 1) as u32,
     })
+}
+
+/// Four bytes with room between them.
+#[inline(always)]
+fn spread(v: u32) -> u64 {
+    let v = u64::from(v);
+    let v = (v | v << 16) & 0x0000_ffff_0000_ffff;
+    (v | v << 8) & BYTES
+}
+
+const BYTES: u64 = 0x00ff_00ff_00ff_00ff;
+
+/// Mixes spread bytes. `part` is how much of the second ones counts, of 256.
+#[inline(always)]
+fn between(a: u64, b: u64, part: u64) -> u64 {
+    // The largest sum has 16 bits with the half that rounds it.
+    ((a * (256 - part) + b * part + 0x0080_0080_0080_0080) >> 8) & BYTES
 }
 
 impl Flat {
@@ -130,6 +148,49 @@ impl Flat {
         })
     }
 
+    /// The colors of a row of pixels, as bytes with red in the lowest ones. The place of the first one and the way to the next
+    /// one are parts of the whole texture.
+    #[inline(always)]
+    pub fn row_of(&self, format: Format, at: [f64; 2], step: [f64; 2], out: &mut [u32]) {
+        match format {
+            Format::R8 => self.sized_row::<1>(at, step, out),
+            Format::Rg8 => self.sized_row::<2>(at, step, out),
+            _ => self.sized_row::<4>(at, step, out),
+        }
+    }
+
+    #[inline(always)]
+    fn sized_row<const N: usize>(&self, at: [f64; 2], step: [f64; 2], out: &mut [u32]) {
+        let size = self.size.map(f64::from);
+        let whole = |v: i64| (v >> WHOLE) as i32;
+        let [du, dv] = [0, 1].map(|c| fixed(step[c] * size[c]));
+        // The middle of a texel is its place. Half a part more gives the nearest part.
+        let more = if self.smooth { 0.5 / f64::from(PARTS) - 0.5 } else { 0.0 };
+        let [mut u, mut v] = [0, 1].map(|c| fixed(at[c] * size[c] + more));
+        let rows = |v: i64| (self.row(whole(v)), self.row(whole(v).wrapping_add(1)));
+        // Most pictures stand upright, so a row of the screen is one of the texture.
+        let mut now = rows(v);
+        for p in out {
+            if dv != 0 {
+                now = rows(v);
+            }
+            let x = whole(u);
+            *p = if self.smooth {
+                let part = |v: i64| (v >> (WHOLE - 8)) as u64 & 255;
+                let (left, right) = (self.inside(0, x), self.inside(0, x.wrapping_add(1)));
+                let mix = |row: *const u8| {
+                    between(spread(self.texel::<N>(left, row)), spread(self.texel::<N>(right, row)), part(u))
+                };
+                let v = between(mix(now.0), mix(now.1), part(v));
+                let v = (v | v >> 8) & 0x0000_ffff_0000_ffff;
+                (v | v >> 16) as u32
+            } else {
+                self.texel::<N>(self.inside(0, x), now.0)
+            };
+            (u, v) = (u.wrapping_add(du), v.wrapping_add(dv));
+        }
+    }
+
     /// The colors at four places.
     #[inline(always)]
     pub fn read(&self, format: Format, place: [&Lanes; 2]) -> Colors {
@@ -178,6 +239,27 @@ mod tests {
         // Row 0 lies beside the last one.
         assert_eq!(read(true, 0.0, 0.0), [0.0, 0.5, 0.0, 1.0]);
         assert_eq!(read(true, f32::NAN, f32::INFINITY)[3], 1.0);
+    }
+
+    #[test]
+    fn rows_have_the_same_colors() {
+        let bytes: Vec<u8> = (0..5 * 3 * 4u32).map(|i| (i * 37 % 251) as u8).collect();
+        let level = Level { start: 0, width: 5, height: 3, depth: 1, row: 20, layer: 60 };
+        for (smooth, wrap) in [(false, Wrap::Repeat), (true, Wrap::Clamp), (true, Wrap::Mirror)] {
+            // SAFETY: the bytes are those of the level.
+            let flat = unsafe { Flat::new(bytes.as_ptr(), &level, [wrap; 2], smooth) };
+            for step in [[0.031, 0.0], [-0.17, 0.09]] {
+                let start = [0.3, 0.41];
+                let mut row = [0; 40];
+                flat.row_of(Format::Rgba8, start, step, &mut row);
+                for (i, p) in row.iter().enumerate() {
+                    let place = [0, 1].map(|c| [((start[c] + step[c] * i as f64) as f32).to_bits(); 4]);
+                    let one = flat.read(Format::Rgba8, [&place[0], &place[1]]).map(|c| c[0] * 255.0);
+                    let far = |c: usize| (one[c] - (p >> (8 * c) & 255) as f32).abs();
+                    assert!((0..4).all(|c| far(c) < 1.6), "{smooth} {step:?} {i}: {one:?} {p:#x}");
+                }
+            }
+        }
     }
 
     #[test]

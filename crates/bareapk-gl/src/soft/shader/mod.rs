@@ -7,6 +7,7 @@ pub mod frame;
 mod maths;
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
 mod memory;
+pub mod plain;
 mod run;
 mod translate;
 
@@ -18,6 +19,8 @@ pub struct Shader {
     pub code: Code,
     /// It changes something besides its outputs, so it has to run even for pixels that nobody sees.
     pub acts: bool,
+    /// The shader only colors a texture.
+    pub plain: Option<plain::Plain>,
     labels: Vec<usize>,
     #[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
     compiled: Option<compile::Compiled>,
@@ -32,18 +35,20 @@ impl Shader {
     pub fn new(module: &naga::Module, interpret: bool) -> Result<Self, String> {
         let code = translate::translate(module)?;
         let labels = run::labels(&code);
+        // The back end without a compiler does everything in the long way, so tests see both.
+        let plain = if interpret { None } else { plain::find(&code) };
         let acts = code.calls.iter().any(|c| c.look == Look::Store)
             || code.steps.iter().any(|s| matches!(s, Step::StoreBuffer { .. } | Step::Atomic { .. }));
         #[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
         {
             // The interpreter does the same, so a processor that the compiler does not know is no fault.
             let compiled = if interpret { None } else { compile::compile(&code).ok() };
-            Ok(Self { code, acts, labels, compiled })
+            Ok(Self { code, acts, plain, labels, compiled })
         }
         #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
         {
             let _ = interpret;
-            Ok(Self { code, acts, labels })
+            Ok(Self { code, acts, plain, labels })
         }
     }
 

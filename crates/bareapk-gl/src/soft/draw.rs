@@ -9,6 +9,7 @@ use super::raster::{
     Corner, Coverage, FOUR_SAMPLES, ONE_SAMPLE, Plane, Shape, clip, cover, is_empty, is_inside, is_outside,
     line, point, triangle,
 };
+use super::rows::Rows;
 use super::sample::has_wide;
 use super::shader::code::{Lanes, TRUE, input, output};
 use super::shader::{Machine, Shader};
@@ -340,17 +341,33 @@ impl Scene<'_> {
     fn any_band(&self, area: &Rect) {
         let four = self.d.target.samples > 1;
         let samples: &[(i64, i64)] = if four { &FOUR_SAMPLES } else { &ONE_SAMPLE };
-        let mut painter = Painter::new(self, samples);
+        let rows = self.rows();
+        let mut painter = None;
         for shape in &self.shapes {
-            if shape.bounds.intersect(area).is_empty() {
+            if shape.bounds.intersect(area).is_empty()
+                || rows.as_ref().is_some_and(|r| r.draw(&self.planes, shape, area))
+            {
                 continue;
             }
+            let painter = painter.get_or_insert_with(|| Painter::new(self, samples));
             painter.start(shape);
             cover(shape, area, samples, |x, y, c| painter.pixels(shape, x, y, c));
         }
-        if self.counts {
+        if let Some(painter) = painter.filter(|_| self.counts) {
             self.passed.fetch_add(painter.passed, Ordering::Relaxed);
         }
+    }
+
+    /// The short way for draws that only put colors into one picture.
+    fn rows(&self) -> Option<Rows<'_>> {
+        let (d, plain) = (self.d, self.shader?.plain.as_ref()?);
+        let tests = self.tests.iter().any(|t| t.depth.is_some() || t.stencil.is_some());
+        let one = d.target.samples <= 1 && d.raster.sample_mask & 1 != 0;
+        if tests || !one || self.counts || self.paints[1..].iter().any(Option::is_some) {
+            return None;
+        }
+        let paint = self.paints[0].as_ref()?;
+        Rows::new(plain, &self.bound.pictures, paint, &self.bound.parts[..], self.varyings)
     }
 }
 

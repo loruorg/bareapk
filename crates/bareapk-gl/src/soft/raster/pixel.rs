@@ -335,6 +335,24 @@ impl Paint {
         Self { surface, simple: blend.as_ref().is_some_and(is_simple), blend, mask }
     }
 
+    pub fn blend(&self) -> Option<&Blend> {
+        self.blend.as_ref()
+    }
+
+    pub fn base(&self) -> Base {
+        self.surface.base
+    }
+
+    /// Whether all numbers of a pixel are bytes, and all are written.
+    pub fn takes_bytes(&self) -> bool {
+        self.surface.format == Format::Rgba8 && self.mask == 15
+    }
+
+    /// The place of a pixel, when [`takes_bytes`](Self::takes_bytes) is true. The others of its row stand behind it.
+    pub fn at(&self, x: i32, y: i32) -> *mut [u8; 4] {
+        self.surface.sample(x, y, 0).cast()
+    }
+
     /// Stores colors as bytes. All components are written.
     #[inline(always)]
     fn store_bytes(&self, x: i32, y: i32, coverage: &[Lanes], colors: &[Lanes; 4], constant: &[f32; 4]) {
@@ -391,7 +409,7 @@ impl Paint {
     #[inline(always)]
     pub fn store(&self, x: i32, y: i32, coverage: &[Lanes], colors: &[Lanes; 4], constant: &[f32; 4]) {
         let format = self.surface.format;
-        if format == Format::Rgba8 && self.mask == 15 {
+        if self.takes_bytes() {
             return self.store_bytes(x, y, coverage, colors, constant);
         }
         if format.class() != Class::Float {

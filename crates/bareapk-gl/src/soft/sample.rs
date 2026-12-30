@@ -417,6 +417,29 @@ impl Sight<'_> {
         }
     }
 
+    /// Whether [`flat_level`](Self::flat_level) can know the texture.
+    pub fn is_flat(&self) -> bool {
+        self.kind() == Kind::D2
+            && Flat::knows(self.view.format)
+            && !self.stencil
+            && !self.state.wrap[..2].contains(&Wrap::Border)
+    }
+
+    pub fn format(&self) -> Format {
+        self.view.format
+    }
+
+    /// The only level that is read, when the place changes by these amounts to the right and up. None when two are mixed.
+    pub fn flat_level(&self, right: [f32; 3], up: [f32; 3]) -> Option<Flat> {
+        let level = if self.is_the_same_everywhere() { 0.0 } else { self.slope_level(right, up) };
+        let (level, filter, part) = self.level_of(level);
+        let modes = [self.state.wrap[0], self.state.wrap[1]];
+        // SAFETY: the memory belongs to the texture and lives as long as this, and the caller has asked `is_flat`.
+        let flat =
+            || unsafe { Flat::new(self.view.at, self.view.level(level), modes, filter == Filter::Linear) };
+        (part == 0.0).then(flat)
+    }
+
     /// Whether a texture looks the same however far away it is.
     fn is_the_same_everywhere(&self) -> bool {
         self.state.levels.is_none() && self.state.magnify == self.state.minify
