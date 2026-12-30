@@ -217,11 +217,17 @@ public final class Steps extends Activity {
         extras.putString("text", "hello");
         Work.whenDone = () -> handler.post(() -> {
             Say.it("jobs left " + scheduler.getAllPendingJobs().size());
-            finish();
+            requestPermissions(new String[] {"android.permission.CAMERA", "android.permission.RECORD_AUDIO"}, 5);
         });
         JobInfo job = new JobInfo.Builder(4, new ComponentName(this, Work.class))
                 .setExtras(extras).setMinimumLatency(20).build();
         Say.it("scheduled " + scheduler.schedule(job) + " " + scheduler.getAllPendingJobs().size());
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        Say.it("permissions " + request + " " + String.join(" ", names) + " " + results[0] + " " + results[1]);
+        handler.post(this::finish);
     }
 
     @Override

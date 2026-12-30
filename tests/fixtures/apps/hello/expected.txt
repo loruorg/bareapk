@@ -1,0 +1,13 @@
+Hello: Notes.onCreate
+Hello: App.onCreate com.bareapk.hello
+Hello: MainActivity.onCreate
+Hello: MainActivity.onStart
+Hello: MainActivity.onResume
+Hello: box 42,127 305,258 title 996x85
+> {"request":"wait_for_idle","quiet_ms":100,"timeout_ms":9000}
+> {"request":"pointer","action":"down","id":0,"x":157,"y":530}
+> {"request":"pointer","action":"up","id":0,"x":157,"y":530}
+Hello: MainActivity.onPause
+Hello: SecondActivity.onCreate
+Hello: MainActivity.onActivityResult 7 -1 done
+Hello: MainActivity.onResume

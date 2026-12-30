@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Turns</string>
+    <!-- No parent, so that the window needs neither pictures nor widgets. -->
+    <style name="Bare">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+</resources>

@@ -9,7 +9,7 @@ mod assist;
 mod audio;
 pub(crate) mod clipboard;
 mod content;
-mod display;
+pub(crate) mod display;
 mod input;
 mod jobs;
 mod names;

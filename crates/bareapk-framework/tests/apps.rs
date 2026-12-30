@@ -1,6 +1,8 @@
 //! Runs the apps of `tests/fixtures/apps` that have a file `expected.txt`, and compares what they log.
 //!
-//! Each line of the file is `Tag: text`. Only lines with these tags count. The texts are what a phone logs.
+//! Each line of the file is `Tag: text`. Only lines with these tags count. The texts are what a phone logs. A line that
+//! starts with `> ` is a request to the session, as JSON. It is sent when the app has logged the line before it. A line
+//! with `< ` names a part of the reply, in its JSON form.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -8,11 +10,11 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{EngineHost, Event, ExitReason, FrameView, SessionOptions};
+use bareapk_control::{Engine, EngineHost, Event, FrameView, SessionOptions};
 use bareapk_framework::Runtime;
 
 /// Far more than an app needs, also on a computer with much other work.
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = Duration::from_secs(30);
 
 struct Listener(Mutex<Sender<Event>>);
 
@@ -25,40 +27,65 @@ impl EngineHost for Listener {
     fn present(&self, _frame: FrameView<'_>) {}
 }
 
-/// The lines that an app logs until it ends or has logged as many as expected.
-fn log_of(
-    image: &Path,
-    apk: &Path,
-    tags: &BTreeSet<String>,
-    most: usize,
-) -> (Vec<String>, Option<ExitReason>) {
+/// What a run of an app was like.
+struct Run {
+    /// Logged lines and requests, in the form of the expected file.
+    lines: Vec<String>,
+    end: String,
+}
+
+/// Runs an app until it ends, or until it has logged all that is expected and one line more.
+fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
+    let tags: BTreeSet<&str> = expected.iter().filter_map(|l| Some(l.split_once(": ")?.0)).collect();
     let name = apk.file_stem().unwrap().to_string_lossy().into_owned();
     let profile = std::env::temp_dir().join(format!("bareapk-test-app-{name}-{}", std::process::id()));
-    let options = SessionOptions::new(image, apk, &profile);
+    let options =
+        SessionOptions { locale: Some("en-US".into()), ..SessionOptions::new(image, apk, &profile) };
     let (tell, told) = channel();
     let engine = Runtime::start(options, Arc::new(Listener(Mutex::new(tell)))).unwrap();
-    let (mut lines, mut reason) = (Vec::new(), None);
+    let mut out = Run { lines: Vec::new(), end: "it still ran".into() };
     let start = Instant::now();
-    while let Some(left) = PATIENCE.checked_sub(start.elapsed()) {
-        match told.recv_timeout(left) {
-            Ok(Event::Log(line)) if tags.contains(&line.tag) => {
-                lines.push(format!("{}: {}", line.tag, line.message));
+    let mut reply = String::new();
+    loop {
+        while let Some(next) = expected.get(out.lines.len()) {
+            if let Some(request) = next.strip_prefix("> ") {
+                let (line, json) = match engine.handle(serde_json::from_str(request).unwrap()) {
+                    Ok((reply, _)) => (next.to_string(), serde_json::to_string(&reply).unwrap()),
+                    Err(e) => (format!("{next}: {e}"), String::new()),
+                };
+                out.lines.push(line);
+                reply = json;
+            } else if let Some(part) = next.strip_prefix("< ") {
+                out.lines.push(if reply.contains(part) { next.to_string() } else { format!("< {reply}") });
+            } else {
+                break;
             }
-            Ok(Event::Ended(why)) => {
-                reason = Some(why);
+        }
+        // A line too much would come soon after the last one.
+        let wait = if out.lines.len() < expected.len() { PATIENCE } else { Duration::from_millis(300) };
+        if start.elapsed() > 2 * PATIENCE {
+            break;
+        }
+        match told.recv_timeout(wait) {
+            Ok(Event::Log(line)) if tags.contains(line.tag.as_str()) => {
+                out.lines.push(format!("{}: {}", line.tag, line.message));
+            }
+            Ok(Event::Ended(reason)) => {
+                out.end = format!("{reason:?}");
                 break;
             }
             Ok(_) => {}
             Err(_) => break,
         }
-        if lines.len() > most {
+        let last = out.lines.len().saturating_sub(1);
+        if out.lines.last().is_some_and(|line| expected.get(last) != Some(&line.as_str())) {
             break;
         }
     }
     drop(engine);
     // Files that the app still holds open stay on some systems. The folder is in the temporary one.
     let _ = std::fs::remove_dir_all(&profile);
-    (lines, reason)
+    out
 }
 
 #[test]
@@ -77,13 +104,12 @@ fn apps_log_what_a_phone_logs() {
         let apk = target.join("fixtures/apps").join(format!("{name}.apk"));
         assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
         let expected: Vec<&str> = expected.lines().collect();
-        let tags = expected.iter().filter_map(|l| Some(l.split_once(": ")?.0.to_owned())).collect();
-        let (lines, reason) = log_of(&image, &apk, &tags, expected.len());
-        if lines != expected {
-            let at = expected.iter().zip(&lines).take_while(|(a, b)| *a == *b).count();
+        let run = run(&image, &apk, &expected);
+        if run.lines != expected {
+            let at = expected.iter().zip(&run.lines).take_while(|(a, b)| *a == *b).count();
             eprintln!("{name}: line {} differs", at + 1);
-            eprintln!("  expected {:?}\n  logged   {:?}", expected.get(at), lines.get(at));
-            eprintln!("  ended {reason:?}");
+            eprintln!("  expected {:?}\n  logged   {:?}", expected.get(at), run.lines.get(at));
+            eprintln!("  end: {}", run.end);
             failed.push(name);
         }
     }

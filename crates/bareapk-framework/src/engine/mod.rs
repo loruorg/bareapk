@@ -1,5 +1,6 @@
 //! Answers the requests of a controller.
 
+mod idle;
 mod input;
 mod intents;
 mod picture;
@@ -15,6 +16,7 @@ use bareapk_control::{
 };
 use bareapk_vm::{Env, Thrown, Vm};
 
+use crate::device::State;
 use crate::launch::{self, Started};
 use crate::natives::os::looper;
 use crate::screen;
@@ -61,6 +63,11 @@ impl Runtime {
         }
     }
 
+    fn change_device(&self, change: impl FnOnce(&mut State) + Send + 'static) -> Result<Reply, Failure> {
+        self.on_main(move |env| activity::stack(env).change_device(env, change))?;
+        Ok(Reply::Done)
+    }
+
     /// Native methods, services and service methods that the app used and that nobody has written, with the number of
     /// calls.
     pub fn missing(&self) -> Vec<(String, u64)> {
@@ -79,7 +86,7 @@ impl Runtime {
             width: width as u32,
             height: height as u32,
             density: state.display.density,
-            orientation: state.orientation,
+            orientation: state.shown_orientation(),
             paused: false,
             abi: app.abi.clone(),
             api_level: self.session.device.api,
@@ -143,6 +150,25 @@ impl Engine for Runtime {
                 }
                 Reply::Done
             }
+            Request::WaitForIdle { quiet_ms, timeout_ms } => {
+                self.wait_for_idle(quiet_ms, timeout_ms)?;
+                Reply::Done
+            }
+            Request::Rotate { orientation } => {
+                self.change_device(move |state| state.orientation = orientation)?
+            }
+            Request::Resize { width, height, density } => {
+                if width == 0 || height == 0 || density == 0 {
+                    let text = "a screen needs a width, a height and a density above 0";
+                    return Err(Failure::new(FailureKind::InvalidRequest, text));
+                }
+                self.change_device(move |state| {
+                    (state.display.width, state.display.height) = (width, height);
+                    state.display.density = density;
+                })?
+            }
+            Request::SetTheme { theme } => self.change_device(move |state| state.theme = theme)?,
+            Request::SetLocale { locale } => self.change_device(move |state| state.locale = locale)?,
             Request::Notifications => Reply::Notifications {
                 items: match notification::of(&self.vm) {
                     Some(all) => self.on_main(move |env| all.infos(env))?,
