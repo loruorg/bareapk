@@ -48,7 +48,9 @@ fn shapes(app: &mut App, fragment: &str) -> Vec<u8> {
         gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, corners.len() as i32 / 3));
     };
     gl!(app, glEnable(DEPTH_TEST));
+    gl!(app, glDepthFunc(LESS));
     gl!(app, glEnable(STENCIL_TEST));
+    gl!(app, glStencilFunc(ALWAYS, 0, 0xff));
     gl!(app, glStencilOp(KEEP, KEEP, INCR));
     // Flat, with edges between pixels, then two that lean and cut each other.
     shape(app, [1.0, 0.0, 0.0, 1.0], &[-0.71, -0.63, 0.2, 0.52, -0.63, 0.2, -0.71, 0.4, 0.2, 0.52, 0.4, 0.2]);
