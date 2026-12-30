@@ -127,7 +127,7 @@ impl Space {
         name(META_START, HEAP_START, "data of classes");
         name(HEAP_START, HEAP_LIMIT, "Java heap");
         name(SESSION_START, FILES_START, "tables of the runtime");
-        name(FILES_START, rest as u32, "tables of DEX files");
+        name(FILES_START, rest, "tables of DEX files");
         name(CODE_RUN, CODE_END, "machine code of Java methods");
         // References between structures in the range are offsets, and become pointers again from this address.
         base.expose_provenance();

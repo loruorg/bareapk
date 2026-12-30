@@ -601,11 +601,7 @@ impl Vm {
         let interfaces =
             [env.find_class_static("java/lang/Cloneable")?, env.find_class_static("java/io/Serializable")?];
         let rows = interfaces.map(|interface| crate::class::Implements::new(interface, &[]));
-        let made = ArrayParents {
-            object,
-            interfaces: self.keep_slice(&interfaces),
-            implements: self.keep_all(rows.into()),
-        };
+        let made = ArrayParents { object, interfaces, implements: self.keep_all(rows.into()) };
         Ok(*self.array_parents.get_or_init(|| made))
     }
 
