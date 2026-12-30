@@ -75,10 +75,5 @@ pub const CLASS_COMPONENT: i32 = offset_of!(Class, component) as i32;
 /// The offsets of the methods in the table, 32 bits each.
 pub const CLASS_TABLE: i32 = VTABLE as i32;
 
-/// Machine code that was made ahead of time starts here.
-pub const CODE_START: u32 = space::CODE_START;
-/// Its words that remember something start here.
-pub const CELLS_START: u32 = space::CELLS_START;
-
 /// Objects start here, and each bit of the table at [`ENV_STARTS`] stands for 8 bytes from here on.
 pub const HEAP_START: u32 = space::HEAP_START;

@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use bareapk_vm::compiled::ahead::MOST_CELLS;
+use bareapk_vm::compiled::ahead::Part;
 use bareapk_vm::compiled::{
-    CallSite, CodeMemory, Inlined, Link, LinkTarget, MachineCode, Probe, Source, Unit, layout,
+    CallSite, CodeMemory, Inlined, Link, LinkTarget, MachineCode, Probe, Source, Unit,
 };
 use bareapk_vm::{Method, Vm};
 use cranelift_codegen::ir::{ExternalName, UserExternalName};
@@ -27,9 +27,9 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub enum Cells {
     /// New ones in the memory of a runtime.
     Run(Arc<CodeMemory>),
-    /// Those that belong to a file with code. The first number is how many are taken, and the set has the methods with code in
-    /// the file.
-    Ahead(AtomicU32, HashSet<u32>),
+    /// Those that belong to a file with code. The number is how many are taken, and the set has the methods with code in the
+    /// file.
+    Ahead(Part, AtomicU32, HashSet<u32>),
 }
 
 /// What all compilations of a runtime have in common.
@@ -129,12 +129,12 @@ impl Shared {
     pub fn new_cells(&self, count: u32) -> Result<u32, Refused> {
         match &self.cells {
             Cells::Run(memory) => memory.new_cells(count).map_err(failed),
-            Cells::Ahead(taken, _) => {
+            Cells::Ahead(part, taken, _) => {
                 let n = taken.fetch_add(count, Relaxed);
-                if n + count > MOST_CELLS {
+                if (n + count) as usize > part.cells().len() / 8 {
                     return Err(Refused::Failed("the file has no more cells".into()));
                 }
-                Ok(layout::CELLS_START + n * 8)
+                Ok(part.cells().start + n * 8)
             }
         }
     }
@@ -143,15 +143,24 @@ impl Shared {
     pub fn link_to(&self, method: &Method) -> Option<LinkTarget> {
         match &self.cells {
             Cells::Run(_) => method.machine_code().map(LinkTarget::Code),
-            Cells::Ahead(_, methods) => {
-                methods.contains(&method.number()).then(|| LinkTarget::Method(method.number()))
+            Cells::Ahead(part, _, methods) => {
+                if methods.contains(&method.number()) {
+                    return Some(LinkTarget::Method(method.number()));
+                }
+                // The file of an app belongs to one file of the platform, so that code has its place.
+                let there = method.machine_code().filter(|at| Part::Platform.has(*at));
+                there.filter(|_| *part == Part::App).map(LinkTarget::Code)
             }
         }
     }
 
     /// Cells of a file that are taken.
     pub fn cells_used(&self) -> u32 {
-        if let Cells::Ahead(taken, _) = &self.cells { taken.load(Relaxed).min(MOST_CELLS) } else { 0 }
+        match &self.cells {
+            // Methods for which there were no more were refused.
+            Cells::Ahead(part, taken, _) => taken.load(Relaxed).min(part.cells().len() as u32 / 8),
+            Cells::Run(_) => 0,
+        }
     }
 
     /// Lets Cranelift turn a function into machine code.

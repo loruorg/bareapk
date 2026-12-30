@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use bareapk_jit::Options as Jit;
+use bareapk_vm::compiled::ahead::Part;
 use bareapk_vm::{Env, Options, Ref, Thrown, Vm};
 
 mod common;
@@ -33,11 +34,11 @@ fn make_ahead(env: &Env, seed: usize) -> Result<(), Box<dyn std::error::Error>> 
     let name = format!("bareapk-ahead-{}-{}", std::process::id(), FILES.fetch_add(1, Relaxed));
     let (path, key) = (std::env::temp_dir().join(name), [seed as u8; 32]);
     bareapk_jit::ahead::prepare(env, &some);
-    let made = bareapk_jit::ahead::make(env, &some, &path, &key)?;
-    let mapped = env.vm().map_ahead(&path, &key, Some(made.name));
+    let made = bareapk_jit::ahead::make(env, Part::Platform, &some, &path, &key)?;
+    let mapped = env.vm().map_ahead(Part::Platform, &path, &key, Some(made.name));
     std::fs::remove_file(&path)?;
     mapped?;
-    env.vm().enter_ahead();
+    env.vm().enter_ahead(Part::Platform);
     assert!(made.methods > 1000 && made.refused.is_empty(), "{made:?}");
     Ok(())
 }

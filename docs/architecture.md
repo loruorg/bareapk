@@ -123,11 +123,9 @@ volatile ones), because Java programs race.
    the interpreter. Where Cranelift has no backend, the interpreter stays.
 3. A method that was compiled gets its next calls as machine code. An activation that is in a loop goes on in machine code
    from the head of the loop. Nothing goes back from machine code to the interpreter, because compiled code only assumes
-   what stays true. Guesses, such as the method that a call reaches, have a test and a slow way.
-
-Each DEX file has flat tables from its string, type, field and method indexes to resolved entries. They are anonymous
-memory, so pages that nobody uses cost nothing.
-
+   what stays true. Guesses, such as the method that a call reaches, have a test and a slow way. A method can be compiled
+   twice: the first code notes the classes of the objects at calls whose target depends on them, and when it is hot, the
+   second code has the likely targets as parts of it.
 4. Code of the platform can be made ahead of time, into a file that all sessions map and none of them writes to. It belongs
    to one computer: its key has the processor, the program and the platform.
 

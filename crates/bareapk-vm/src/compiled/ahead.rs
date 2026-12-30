@@ -1,6 +1,7 @@
-//! The file with machine code that was made ahead of time. All sessions map the same file, and none of them writes to it.
+//! Files with machine code that was made ahead of time. All sessions map the same file, and none of them writes to it. One
+//! belongs to the platform, and another one to the app.
 //!
-//! The file lies at [`CODE_START`] in the memory of each runtime, so the offsets in it are right as they are. All numbers
+//! Each lies at its [`Part`] in the memory of a runtime, so the offsets in it are right as they are. All numbers
 //! are little-endian. The head has 4096 bytes:
 //!
 //! | Offset | Bytes | Contents |
@@ -28,7 +29,7 @@ use super::{CallSite, Inlined, Link, LinkTarget, Probe, Unit, signature};
 use crate::Vm;
 use crate::class::{Kind, Method};
 use crate::hash::Map;
-use crate::mem::space::{CELLS_RUN, CELLS_START, CODE_RUN, CODE_START, LEAVE};
+use crate::mem::space::{CELLS_APP, CELLS_RUN, CELLS_START, CODE_APP, CODE_RUN, CODE_START, LEAVE};
 use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"BareCOD\0";
@@ -37,6 +38,44 @@ const VERSION: u32 = 3;
 const HEAD: usize = 4096;
 /// Code starts at multiples of this.
 const ALIGN: usize = 32;
+
+/// Whose code a file has. Each has a place of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    Platform,
+    App,
+}
+
+impl Part {
+    fn code(self) -> std::ops::Range<u32> {
+        match self {
+            Part::Platform => CODE_START..CODE_APP,
+            Part::App => CODE_APP..CODE_RUN,
+        }
+    }
+
+    /// True if code of the file can lie at an offset.
+    pub fn has(self, offset: u32) -> bool {
+        self.code().contains(&offset)
+    }
+
+    /// The words in which the code remembers something.
+    pub fn cells(self) -> std::ops::Range<u32> {
+        match self {
+            Part::Platform => CELLS_START..CELLS_APP,
+            Part::App => CELLS_APP..CELLS_RUN,
+        }
+    }
+
+    /// The number of the unit for a piece, which its code needs before the file exists.
+    pub fn unit_number(self, index: usize) -> u32 {
+        self.code().start + (HEAD + index * size_of::<Unit>()) as u32
+    }
+
+    fn room(self) -> usize {
+        self.code().len()
+    }
+}
 
 /// Names a file by its contents. The start image has it, because its methods have entries into the code.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,14 +123,6 @@ pub struct Piece {
     pub counter: u32,
 }
 
-/// The number of the unit for a piece, which its code needs before the file exists.
-pub fn unit_number(index: usize) -> u32 {
-    CODE_START + (HEAD + index * size_of::<Unit>()) as u32
-}
-
-/// The most cells that the code of a file can use.
-pub const MOST_CELLS: u32 = (CELLS_RUN - CELLS_START) / 8;
-
 /// Mapped code.
 pub(crate) struct Ahead {
     units: &'static [Unit],
@@ -102,10 +133,11 @@ fn words(out: &mut Vec<u8>, words: &[u32]) {
 }
 
 /// The contents of a file with these pieces.
-fn build(key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec<u8>, Refused> {
+fn build(part: Part, key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec<u8>, Refused> {
+    let first = part.code().start;
     let mut tables = Vec::new();
     let tables_at = HEAD + pieces.len() * size_of::<Unit>();
-    let table = |tables: &mut Vec<u8>| CODE_START + (tables_at + tables.len()) as u32;
+    let table = |tables: &mut Vec<u8>| first + (tables_at + tables.len()) as u32;
     let mut places = Vec::with_capacity(pieces.len());
     for p in pieces {
         let inlined = table(&mut tables);
@@ -121,7 +153,7 @@ fn build(key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec<u8>, Refuse
     let mut out = vec![0; HEAD];
     let mut entries = Vec::with_capacity(pieces.len());
     for (p, (inlined, calls, probes)) in pieces.iter().zip(places) {
-        let (at, size) = (CODE_START + entry as u32, p.bytes.len() as u32);
+        let (at, size) = (first + entry as u32, p.bytes.len() as u32);
         let counts = (p.inlined.len() as u32, p.calls.len() as u32);
         // The order of the fields of `Unit`.
         let probes = [probes, p.probes.len() as u32, p.counter];
@@ -132,16 +164,16 @@ fn build(key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec<u8>, Refuse
         entry = (entry + p.bytes.len()).next_multiple_of(ALIGN);
     }
     debug_assert_eq!(out.len(), tables_at);
-    if entry > (CODE_RUN - CODE_START) as usize {
+    if entry > part.room() {
         return Err(io::Error::other("there is too much code for one file").into());
     }
     out.extend(tables);
     let with_code = pieces.iter().zip(&entries).filter(|(p, _)| !p.bytes.is_empty());
-    let known: Map<u32, u32> = with_code.map(|(p, at)| (p.method.id, CODE_START + *at as u32)).collect();
+    let known: Map<u32, u32> = with_code.map(|(p, at)| (p.method.id, first + *at as u32)).collect();
     for (p, entry) in pieces.iter().zip(entries) {
         out.resize(entry, 0);
         out.extend(&p.bytes);
-        let start = CODE_START + entry as u32;
+        let start = first + entry as u32;
         for link in &p.links {
             let target = match link.target {
                 LinkTarget::Own => start,
@@ -175,9 +207,15 @@ fn build(key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec<u8>, Refuse
 }
 
 /// Writes a file with these pieces, in the order of their units. Nobody sees half a file, because it gets its name last.
-pub fn write(path: &Path, key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Digest32, Refused> {
+pub fn write(
+    part: Part,
+    path: &Path,
+    key: &[u8; 32],
+    pieces: &[Piece],
+    cells: u32,
+) -> Result<Digest32, Refused> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    let bytes = build(key, pieces, cells)?;
+    let bytes = build(part, key, pieces, cells)?;
     let mut own = path.as_os_str().to_owned();
     own.push(format!(".{}-{}.new", std::process::id(), NEXT.fetch_add(1, Relaxed)));
     let work = || -> io::Result<()> {
@@ -194,7 +232,7 @@ pub fn write(path: &Path, key: &[u8; 32], pieces: &[Piece], cells: u32) -> Resul
             return Err(e.into());
         }
     }
-    Ok(Head::read(&bytes)?.name)
+    Ok(Head::read(part, &bytes)?.name)
 }
 
 struct Head {
@@ -206,7 +244,7 @@ struct Head {
 }
 
 impl Head {
-    fn read(b: &[u8]) -> Result<Head, Refused> {
+    fn read(part: Part, b: &[u8]) -> Result<Head, Refused> {
         let word = |at: usize| u32::from_le_bytes(std::array::from_fn(|i| b[at + i]));
         if b.len() < HEAD || &b[..8] != MAGIC || crc32fast::hash(&b[..HEAD - 4]) != word(HEAD - 4) {
             return Err(Refused::Damaged);
@@ -225,10 +263,10 @@ impl Head {
             cells: word(92),
         };
         let fits = head.contents.is_multiple_of(sys::PAGE)
-            && head.contents <= (CODE_RUN - CODE_START) as usize
+            && head.contents <= part.room()
             && head.contents as u64 <= head.name.length
             && head.units.checked_mul(size_of::<Unit>()).is_some_and(|n| n + HEAD <= head.contents)
-            && head.cells <= MOST_CELLS;
+            && head.cells as usize <= part.cells().len() / 8;
         if fits { Ok(head) } else { Err(Refused::Damaged) }
     }
 }
@@ -236,11 +274,17 @@ impl Head {
 impl Vm {
     /// Maps a file with machine code to its place. `key` is what the code must have been made for, and `name` the file that a
     /// start image belongs to, if there is one. Methods do not use the code before they get their entries.
-    pub fn map_ahead(&self, path: &Path, key: &[u8; 32], name: Option<Digest32>) -> Result<(), Refused> {
+    pub fn map_ahead(
+        &self,
+        part: Part,
+        path: &Path,
+        key: &[u8; 32],
+        name: Option<Digest32>,
+    ) -> Result<(), Refused> {
         let mut file = File::open(path)?;
         let mut bytes = [0; HEAD];
         file.read_exact(&mut bytes)?;
-        let head = Head::read(&bytes)?;
+        let head = Head::read(part, &bytes)?;
         if head.key != *key || name.is_some_and(|n| n != head.name) {
             return Err(Refused::Other);
         }
@@ -248,13 +292,13 @@ impl Vm {
             return Err(Refused::Damaged);
         }
         let mut failed = None;
-        self.ahead.get_or_init(|| {
-            let to = self.space().at(CODE_START);
+        self.ahead[part as usize].get_or_init(|| {
+            let to = self.space().at(part.code().start);
             let cells = (head.cells as usize * 8).next_multiple_of(sys::PAGE);
             // SAFETY: this part of the range is for this file and its cells, and nobody uses it before `ahead` is set.
             let work = || unsafe {
                 sys::map_code(to, head.contents, &file, head.name.length as usize - head.contents)?;
-                if cells > 0 { sys::commit(self.space().at(CELLS_START), cells) } else { Ok(()) }
+                if cells > 0 { sys::commit(self.space().at(part.cells().start), cells) } else { Ok(()) }
             };
             if let Err(e) = work() {
                 failed = Some(e);
@@ -268,14 +312,22 @@ impl Vm {
     }
 
     /// Lets the methods of the mapped file use its code. A start image has methods that do so already.
-    pub fn enter_ahead(&self) {
-        for unit in self.ahead.get().map_or(&[][..], |a| a.units) {
+    pub fn enter_ahead(&self, part: Part) {
+        for unit in self.ahead[part as usize].get().map_or(&[][..], |a| a.units) {
             let method = self.method_at(unit.method);
             // A method that the compiler refused has a unit without code.
             if method.kind() == Kind::Bytecode as u8 && unit.size.load(Relaxed) != 0 {
                 self.enter(method, unit);
             }
         }
+    }
+}
+
+impl Vm {
+    /// The unit of a mapped file whose code has the last start before an offset.
+    pub(super) fn ahead_before(&self, offset: u32) -> Option<&'static Unit> {
+        let part = if offset <= CODE_APP { Part::Platform } else { Part::App };
+        self.ahead[part as usize].get()?.before(offset)
     }
 }
 

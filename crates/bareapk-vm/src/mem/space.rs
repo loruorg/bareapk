@@ -14,8 +14,9 @@ pub const HEAP_START: u32 = 0x1000_0000;
 pub const HEAP_LIMIT: u32 = 0x3c00_0000;
 /// The tables of loaders and DEX files, which are different in each session.
 pub const SESSION_START: u32 = 0x3d00_0000;
-/// Machine code that was made ahead of time starts here.
+/// Machine code that was made ahead of time starts here: first that of the platform, then that of the app.
 pub const CODE_START: u32 = 0xe000_0000;
+pub const CODE_APP: u32 = 0xe200_0000;
 /// Machine code that this process makes starts here.
 pub const CODE_RUN: u32 = 0xe400_0000;
 /// All code lies within 128 MB, which is as far as a call of each processor reaches.
@@ -24,6 +25,7 @@ pub const CODE_END: u32 = 0xe800_0000;
 pub const LEAVE: u32 = CODE_RUN;
 /// Words that machine code writes: first those of code that was made ahead of time, then those of code of this process.
 pub const CELLS_START: u32 = 0xf000_0000;
+pub const CELLS_APP: u32 = 0xf040_0000;
 pub const CELLS_RUN: u32 = 0xf080_0000;
 pub const CELLS_END: u32 = 0xf100_0000;
 /// All of what 32 bits can name is reserved, so a damaged reference faults and never reaches other memory. The range starts

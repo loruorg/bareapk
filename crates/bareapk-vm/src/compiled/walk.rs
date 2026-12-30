@@ -102,7 +102,7 @@ impl crate::Vm {
     /// The unit whose code has an address, by its offset, and the call that returns to there.
     fn unit_around(&self, back: u32) -> Option<(&'static Unit, CallSite)> {
         let unit = if back < CODE_RUN {
-            self.ahead.get()?.before(back)?
+            self.ahead_before(back)?
         } else {
             let units = self.units.read().unwrap_or_else(|e| e.into_inner());
             self.unit_at(*units.range(..back).next_back()?.1)?

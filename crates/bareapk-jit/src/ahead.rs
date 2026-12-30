@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bareapk_vm::compiled::ahead::{self, Digest32, Piece};
+use bareapk_vm::compiled::ahead::{self, Digest32, Part, Piece};
 use bareapk_vm::{Env, Method, Vm};
 use cranelift_codegen::Context;
 
@@ -51,12 +51,18 @@ pub fn prepare(env: &Env, methods: &[&'static Method]) {
 }
 
 /// Makes the code of methods and writes the file. The methods do not use it before the file is mapped.
-pub fn make(env: &Env, methods: &[&'static Method], path: &Path, key: &[u8; 32]) -> Result<Made, Refused> {
+pub fn make(
+    env: &Env,
+    part: Part,
+    methods: &[&'static Method],
+    path: &Path,
+    key: &[u8; 32],
+) -> Result<Made, Refused> {
     let start = Instant::now();
     let failed = |e: &dyn std::fmt::Display| Refused::Failed(e.to_string());
     let shared = Shared::new(
         env.vm(),
-        Cells::Ahead(AtomicU32::new(0), methods.iter().map(|m| m.number()).collect()),
+        Cells::Ahead(part, AtomicU32::new(0), methods.iter().map(|m| m.number()).collect()),
         crate::Options::default().rounds,
     )?;
     let next = AtomicUsize::new(0);
@@ -68,7 +74,7 @@ pub fn make(env: &Env, methods: &[&'static Method], path: &Path, key: &[u8; 32])
         {
             let mut context = Context::new();
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                shared.translate(vm, method, None, ahead::unit_number(n), &mut context)
+                shared.translate(vm, method, None, part.unit_number(n), &mut context)
             }));
             // The units have their places already, so a method without code keeps its own.
             let empty = || Piece {
@@ -114,6 +120,6 @@ pub fn make(env: &Env, methods: &[&'static Method], path: &Path, key: &[u8; 32])
         pieces.push(piece);
     }
     let code = pieces.iter().map(|p: &Piece| p.bytes.len()).sum();
-    let name = ahead::write(path, key, &pieces, shared.cells_used()).map_err(|e| failed(&e))?;
+    let name = ahead::write(part, path, key, &pieces, shared.cells_used()).map_err(|e| failed(&e))?;
     Ok(Made { name, methods: methods.len() - refused.len(), refused, code, time: start.elapsed() })
 }

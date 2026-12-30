@@ -120,6 +120,8 @@ struct Writer<'a> {
     /// Switches: the instruction, its label, and the data without the targets.
     payloads: Vec<(Label, usize, Vec<u16>, Vec<Label>)>,
     in_try: bool,
+    /// A register that counts a loop, which nothing else uses.
+    counter: Option<u16>,
     left: i32,
 }
 
@@ -177,7 +179,10 @@ impl Writer<'_> {
             "J" => self.n.one(&LONGS),
             "F" => self.n.one(&FLOATS),
             "D" => self.n.one(&DOUBLES),
-            _ => self.n.one(&INTS),
+            _ => {
+                let v = self.n.one(&INTS);
+                if Some(v) == self.counter { INTS[(v as usize + 1) % INTS.len()] } else { v }
+            }
         }
     }
     fn is_wide(ty: &str) -> bool {
@@ -284,6 +289,15 @@ impl Writer<'_> {
 
     /// Puts an index into the short register. Most are inside of the arrays, which have eight elements.
     fn index(&mut self) -> u16 {
+        if let Some(counter) = self.counter.filter(|_| self.n.0 % 8 < 6) {
+            // The counter of a loop itself, or a number near it.
+            if self.n.below(3) > 0 {
+                return counter;
+            }
+            let distance = self.n.below(5) as i8 - 2;
+            self.emit(&[0xd8 | SHORT << 8, counter | u16::from(distance as u8) << 8]);
+            return SHORT;
+        }
         let i = self.of("I");
         if self.n.below(12) == 0 {
             return i;
@@ -480,6 +494,7 @@ impl Writer<'_> {
                     }
                     self.here(end);
                 }
+                19 if loops < COUNTERS.len() && self.counter.is_none() => self.count_up(depth, loops),
                 19 | 20 if loops < COUNTERS.len() => self.repeat(depth, loops),
                 21 => self.switch(depth, loops),
                 22 | 23 if !self.in_try => self.guarded(depth, loops),
@@ -510,6 +525,40 @@ impl Writer<'_> {
         } else {
             self.jump(0x39 | counter << 8, head);
         }
+        self.here(end);
+    }
+
+    /// A loop as `for (i = a; i < b; i += c)`. The limit can be the length of an array, and the body can change it.
+    fn count_up(&mut self, depth: usize, loops: usize) {
+        let (rounds, head, end) = (COUNTERS[loops], self.label(), self.label());
+        let (i, limit) = (self.of("I"), self.of("I"));
+        let start = self.n.below(4) as u16;
+        let step = if self.n.below(3) == 0 { 2 + self.n.below(3) as u16 } else { 1 };
+        // Without this the loop could go on for a long time.
+        self.emit(&[0x13 | rounds << 8, 12 + self.n.below(30) as u16]);
+        let is_length = self.n.below(3) > 0;
+        if is_length && i != limit {
+            self.emit(&[0x21 | limit << 8 | ARRAY << 12]);
+        }
+        self.emit(&[0x12 | i << 8 | (start.wrapping_sub(1) & 15) << 12]);
+        self.here(head);
+        let test = if self.n.below(4) == 0 { 0x36 } else { 0x35 };
+        self.jump(test | i << 8 | limit << 12, end);
+        self.counter = Some(i);
+        // Only small loops that call nothing are copied by the compiler.
+        if self.n.below(2) == 0 {
+            self.block(depth + 1, loops + 1);
+        } else {
+            (0..self.n.below(4)).for_each(|_| self.compute());
+        }
+        for _ in 0..1 + self.n.below(3) {
+            self.memory();
+        }
+        self.counter = None;
+        self.emit(&[0xd8 | rounds << 8, rounds | 0xff00]);
+        self.jump(0x38 | rounds << 8, end);
+        self.emit(&[0xd8 | i << 8, i | step << 8]);
+        self.goto(head);
         self.here(end);
     }
 
@@ -609,6 +658,7 @@ fn method(seed: u64, method: usize, ix: Option<&Index>) -> Method {
         tries: Vec::new(),
         payloads: Vec::new(),
         in_try: false,
+        counter: None,
         left: 60,
     };
     // The arguments go to the registers that short instructions reach. The others get numbers.
