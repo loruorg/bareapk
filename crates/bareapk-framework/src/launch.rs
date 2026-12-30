@@ -6,9 +6,10 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, SessionOptions};
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
-use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Value, Vm};
 
 use crate::app::InstalledApp;
+use crate::callback::callback;
 use crate::device::Device;
 use crate::image::Image;
 use crate::session::Session;
@@ -215,8 +216,20 @@ fn main_thread(
     session.end(reason);
 }
 
+/// The types of files by their endings. Without this the class library knows only a few. Many apps never ask, so the table is
+/// read when the first one does.
+fn know_file_types(env: &Env) -> Result<(), Thrown> {
+    let supplier = callback(env, "java/util/function/Supplier", |env, _| {
+        let types = "()Llibcore/content/type/MimeMap;";
+        env.call_static::<Ref>("android/content/type/DefaultMimeMapFactory", "create", types, ()).map(Value::Ref)
+    })?;
+    let types = "(Ljava/util/function/Supplier;)V";
+    env.call_static("libcore/content/type/MimeMap", "setDefaultSupplier", types, (supplier,))
+}
+
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
+    know_file_types(env)?;
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;

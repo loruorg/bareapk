@@ -10,6 +10,7 @@ pub(crate) mod shell;
 mod views;
 
 pub(crate) use editor::area as editor_area;
+pub(crate) use shell::ask_provider;
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;

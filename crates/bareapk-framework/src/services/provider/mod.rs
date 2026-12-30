@@ -42,6 +42,22 @@ pub(crate) fn as_shell<R>(work: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Addresses that a person gave the app, which it may use without a permission for all of their kind.
+#[derive(Default)]
+struct Granted(Mutex<Vec<String>>);
+
+pub(crate) fn grant(env: &Env, address: &str) {
+    env.vm().extension::<Granted>().0.lock().push(address.to_owned());
+}
+
+fn is_granted(env: &Env, uri: &Uri) -> bool {
+    let all = env.vm().extension::<Granted>();
+    let fits = |address: &String| {
+        uri.text.strip_prefix(address.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    };
+    all.0.lock().iter().any(fits)
+}
+
 const INTERFACE: &str = "android/content/IContentProvider";
 
 /// Data of the system behind an authority. A method that a provider does not have gives nothing and is counted.
@@ -194,7 +210,10 @@ impl Transport {
     /// Refuses an app that may not read or not write here.
     fn check(&self, env: &Env, writes: bool, uri: &Uri) -> Result<(), Thrown> {
         let Some(needed) = self.0.permissions().map(|p| p[usize::from(writes)]) else { return Ok(()) };
-        if is_from_shell() || crate::session::session(env).app.has_permission(needed) {
+        let may = is_from_shell()
+            || crate::session::session(env).app.has_permission(needed)
+            || !writes && is_granted(env, uri);
+        if may {
             return Ok(());
         }
         let what = if writes { "writing" } else { "reading" };

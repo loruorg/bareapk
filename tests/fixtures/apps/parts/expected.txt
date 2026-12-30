@@ -11,6 +11,7 @@ Parts: single onNewIntent
 Parts: single onResume
 Parts: steps onResume 3
 Parts: services missing
+Parts: types audio/x-wav image/png mp3
 Parts: started .Counter
 Parts: bound true
 Parts: service onCreate

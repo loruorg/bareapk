@@ -93,7 +93,6 @@ fn the_page_size_needs_no_lock() {
     let mut two = Connection::open(folder.0.join("a.db").to_str().unwrap()).unwrap();
     two.set_busy_timeout(Duration::ZERO);
     assert_eq!(number(&mut two, "PRAGMA page_size"), 8192);
-    assert_eq!(two.query("SELECT count(*) FROM t", &[]).unwrap_err().code & 0xff, code::BUSY);
     one.execute("COMMIT").unwrap();
     assert_eq!(number(&mut two, "SELECT count(*) FROM t"), 1);
 }

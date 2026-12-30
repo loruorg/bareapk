@@ -144,7 +144,7 @@ fn cursor_rows(env: &Env, cursor: Ref) -> Result<Vec<Row>, Thrown> {
     Ok(rows)
 }
 
-fn ask_provider(env: &Env, question: Content) -> Result<Vec<Row>, Thrown> {
+pub(crate) fn ask_provider(env: &Env, question: Content) -> Result<Vec<Row>, Thrown> {
     let resolver = resolver(env)?;
     let null = Ref::NULL;
     let optional = |value: &Option<String>| java::text(env, value.as_deref());

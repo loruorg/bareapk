@@ -29,6 +29,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
+import android.webkit.MimeTypeMap;
 
 /** Uses one part of the system after the other, and says what happened. */
 public final class Steps extends Activity {
@@ -120,6 +121,9 @@ public final class Steps extends Activity {
 
     private void services() {
         Say.it("services missing" + missingServices());
+        MimeTypeMap types = MimeTypeMap.getSingleton();
+        Say.it("types " + types.getMimeTypeFromExtension("wav") + " " + types.getMimeTypeFromExtension("png") + " "
+                + types.getExtensionFromMimeType("audio/mpeg"));
         ComponentName name = startService(new Intent(this, Counter.class).putExtra("text", "one"));
         Say.it("started " + name.getShortClassName());
         startService(new Intent(this, Counter.class).putExtra("text", "two"));

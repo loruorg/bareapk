@@ -75,8 +75,9 @@ and the buttons for back and home below.
 
 ## Contacts, messages and calendar
 
-They belong to the profile and are empty at first, except for one calendar. The app fills them, or you do, with the command
-`content` of the action `shell`:
+They belong to the profile and are empty at first, except for one calendar. A person enters contacts and events on the home
+screen, below `On this device`, and an app can open the same screens. A script can use the command `content` of the action
+`shell`:
 
 ```sh
 content insert --uri content://com.android.calendar/events --bind calendar_id:i:1 --bind title:s:Lunch \

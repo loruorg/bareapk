@@ -152,7 +152,34 @@ impl Page {
         self.widgets(env)?;
         self.tiles(env)?;
         self.keyboards(env)?;
+        self.records(env)?;
         switches::add(env, self.activity(env), self.content.get(env), None)
+    }
+
+    /// Where a person enters the contacts and events that the app may read.
+    fn records(&self, env: &Env) -> Result<(), Thrown> {
+        let session = session(env);
+        let asks = |name: &str| {
+            let name = format!("android.permission.{name}");
+            session.app.manifest.permissions.iter().any(|p| p.name == name)
+        };
+        let shown: Vec<&str> = [
+            ("Contacts", asks("READ_CONTACTS") || asks("WRITE_CONTACTS")),
+            ("Calendar", asks("READ_CALENDAR") || asks("WRITE_CALENDAR")),
+        ]
+        .into_iter()
+        .filter_map(|(label, shown)| shown.then_some(label))
+        .collect();
+        if shown.is_empty() {
+            return Ok(());
+        }
+        self.heading(env, "On this device")?;
+        let row = self.row(env)?;
+        for label in shown {
+            let screen = env.global(self.activity(env));
+            self.button(env, row, label, Box::new(move |env| super::start(env, screen.get(env), label)))?;
+        }
+        Ok(())
     }
 
     /// The keyboards of the app. One of them can be in use.

@@ -1,7 +1,10 @@
 //! Screens that belong to the system of a phone and not to an app: the file picker, sharing, settings and the question for
 //! a permission. They are activities of the package `android` in the process of the app, and their code is here.
 
+mod calendar;
+mod contacts;
 mod files;
+mod form;
 mod home;
 pub(crate) mod permissions;
 mod settings;
@@ -42,7 +45,7 @@ struct More {
 const DIALOG: &str = "Theme_Translucent_NoTitleBar";
 const FULL: &str = "Theme_DeviceDefault_DayNight";
 
-static SCREENS: [Screen; 5] = [
+static SCREENS: [Screen; 7] = [
     Screen {
         class: "com/bareapk/system/Files",
         label: "Files",
@@ -83,6 +86,22 @@ static SCREENS: [Screen; 5] = [
         open: home::open,
         more: Some(More { resume: home::resume, pause: home::pause, result: home::result }),
     },
+    Screen {
+        class: "com/bareapk/system/Contacts",
+        label: "Contacts",
+        theme: FULL,
+        icon: Some("ic_menu_allfriends"),
+        open: contacts::open,
+        more: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Calendar",
+        label: "Calendar",
+        theme: FULL,
+        icon: Some("ic_menu_my_calendar"),
+        open: calendar::open,
+        more: None,
+    },
 ];
 
 /// The package of the screens.
@@ -91,6 +110,26 @@ pub(crate) const PACKAGE: &str = "android";
 pub(crate) const HOME: &str = "com.bareapk.system.Home";
 /// `PackageManager.ACTION_REQUEST_PERMISSIONS`.
 pub(crate) const ASK: &str = "android.content.pm.action.REQUEST_PERMISSIONS";
+
+/// The screen for people or events, if an intent is about them. `about` is its type or its address.
+fn screen_about(action: &str, about: &str) -> Option<&'static Screen> {
+    const ACTIONS: [&str; 7] = [
+        "android.intent.action.EDIT",
+        "android.intent.action.GET_CONTENT",
+        "android.intent.action.INSERT",
+        "android.intent.action.INSERT_OR_EDIT",
+        "android.intent.action.PICK",
+        "android.intent.action.VIEW",
+        "com.android.contacts.action.SHOW_OR_CREATE_CONTACT",
+    ];
+    if !ACTIONS.contains(&action) {
+        return None;
+    }
+    if contacts::is_about(about) {
+        return Some(&SCREENS[5]);
+    }
+    calendar::is_about(about).then(|| &SCREENS[6])
+}
 
 /// The screen for an intent that names no component. `scheme` is that of its data.
 fn screen_for(action: &str, scheme: Option<&str>) -> Option<&'static Screen> {
@@ -131,8 +170,11 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
             }
             let scheme = env.call(intent, "getScheme", "()Ljava/lang/String;", ())?;
             let scheme = java::string(env, scheme)?;
-            let action = java::text_field(env, intent, "mAction")?;
-            action.and_then(|a| screen_for(&a, scheme.as_deref()))
+            let address = java::string(env, env.field(intent, "mData")?)?;
+            let kind = java::text_field(env, intent, "mType")?;
+            let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
+            let about = [kind, address].into_iter().flatten().find_map(|about| screen_about(&action, &about));
+            about.or_else(|| screen_for(&action, scheme.as_deref()))
         }
     };
     screen.map(|s| info(env, s)).transpose()
@@ -150,10 +192,21 @@ pub(crate) fn activity(env: &Env, component: Ref) -> Result<Option<Ref>, Thrown>
 
 /// Runs `each` for the `ActivityInfo` of the screens that a home screen can start.
 pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
-    ["Files", "Settings"]
+    ["Files", "Contacts", "Calendar", "Settings"]
         .iter()
         .filter_map(|label| SCREENS.iter().find(|s| s.label == *label))
         .try_for_each(|screen| each(info(env, screen)?))
+}
+
+/// Opens a screen by its label, over another one.
+fn start(env: &Env, activity: Ref, label: &str) -> Result<(), Thrown> {
+    let Some(screen) = SCREENS.iter().find(|s| s.label == label) else { return Ok(()) };
+    let action = env.new_string("android.intent.action.MAIN")?;
+    let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
+    let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
+    let class = env.new_string(&screen.class.replace('/', "."))?;
+    env.call::<Ref>(intent, "setClassName", types, (env.new_string(PACKAGE)?, class))?;
+    env.call(activity, "startActivity", "(Landroid/content/Intent;)V", (intent,))
 }
 
 /// `ActivityInfo` of the home screen.
@@ -245,5 +298,10 @@ mod tests {
         assert_eq!(name("android.intent.action.VIEW", Some("https")), None);
         assert_eq!(name("android.settings.WIFI_SETTINGS", None), Some("Settings"));
         assert_eq!(name("android.intent.action.DIAL", Some("tel")), None);
+        let about = |action: &str, about: &str| screen_about(action, about).map(|s| s.label);
+        let pick = "android.intent.action.PICK";
+        assert_eq!(about(pick, "content://com.android.contacts/contacts"), Some("Contacts"));
+        assert_eq!(about("android.intent.action.INSERT", "vnd.android.cursor.item/event"), Some("Calendar"));
+        assert_eq!(about(pick, "image/*"), None);
     }
 }
