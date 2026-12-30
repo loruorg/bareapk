@@ -154,6 +154,27 @@ unsafe fn access<T: Cell>(p: &Place, mode: Mode, values: &[u64]) -> u64 {
     }
 }
 
+/// Reads or writes a variable at any address, not in one step. Only plain access may do this.
+///
+/// # Safety
+/// `p` names memory with `size` bytes.
+unsafe fn access_bytes(p: &Place, size: usize, value: Option<u64>) -> u64 {
+    // The first byte of the number is the one with the lowest address after this.
+    let is_little = cfg!(target_endian = "little") != p.swapped;
+    let place = |i: usize| p.address.wrapping_add(if is_little { i } else { size - 1 - i });
+    let mut out = 0;
+    for i in 0..size {
+        // SAFETY: passed on to the caller.
+        unsafe {
+            match value {
+                Some(v) => place(i).write((v >> (i * 8)) as u8),
+                None => out |= u64::from(place(i).read()) << (i * 8),
+            }
+        }
+    }
+    out
+}
+
 /// Gives a raw value the sign that its type has.
 fn signed(letter: u8, raw: u64) -> u64 {
     match letter {
@@ -203,11 +224,17 @@ impl Env {
         for ((v, from), to) in values.iter().zip(&shape.params).zip(wanted) {
             given.push(self.adapt(*v, from, to)?);
         }
-        let place = self.var_place(handle, var, &given)?;
+        // `get` and `set` without an order.
+        let is_plain = index < 2;
+        let place = self.var_place(handle, var, &given, is_plain)?;
         let rest = &given[coordinates.len()..];
-        // SAFETY: `var_place` checked that the variable exists and is aligned.
+        let size = 1usize << shift_of(place.letter);
+        // SAFETY: `var_place` checked that the variable exists, and that it is aligned if this matters.
         let raw = unsafe {
             match shift_of(place.letter) {
+                _ if !(place.address as usize).is_multiple_of(size) => {
+                    access_bytes(&place, size, (mode == Mode::Set).then(|| rest[0]))
+                }
                 0 => access::<u8>(&place, mode, rest),
                 1 => access::<u16>(&place, mode, rest),
                 2 => access::<u32>(&place, mode, rest),
@@ -223,7 +250,13 @@ impl Env {
         self.adapt(signed(letter(result), raw), result, shape.result)
     }
 
-    fn var_place(&self, handle: Ref, var: &'static Class, given: &[u64]) -> Result<Place, Thrown> {
+    fn var_place(
+        &self,
+        handle: Ref,
+        var: &'static Class,
+        given: &[u64],
+        is_plain: bool,
+    ) -> Result<Place, Thrown> {
         let class = self.class_of_static(handle);
         let object = Ref::from_offset(given.first().copied().unwrap_or(0) as u32);
         let index = given.get(1).copied().unwrap_or(0) as i32;
@@ -277,7 +310,7 @@ impl Env {
                     return Err(self.throw("java/lang/IndexOutOfBoundsException", &text));
                 }
                 let address = start.wrapping_add(index as usize);
-                if !(address as usize).is_multiple_of(size as usize) {
+                if !is_plain && !(address as usize).is_multiple_of(size as usize) {
                     return Err(self.throw_state(&format!("Misaligned access at index: {index}")));
                 }
                 Ok(Place { address, letter, swapped: !self.field::<bool>(handle, "nativeByteOrder")? })

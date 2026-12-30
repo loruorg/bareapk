@@ -1,7 +1,7 @@
 //! Java arrays.
 
 use std::marker::PhantomData;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::Ordering::{Relaxed, Release};
 
 use crate::class::Class;
 use crate::object::{ARRAY_LENGTH, JavaType, Ref, array_data};
@@ -77,6 +77,10 @@ impl<T: JavaType> Elements<'_, T> {
     /// If the array is too short.
     pub fn write(&self, start: usize, values: &[T]) {
         assert!(start <= self.len && values.len() <= self.len - start, "range outside of the array");
+        if T::LETTER == b'L' {
+            // Whoever finds a reference must see the object behind it complete.
+            std::sync::atomic::fence(Release);
+        }
         // SAFETY: as above.
         unsafe {
             std::ptr::copy_nonoverlapping(values.as_ptr(), self.data.cast::<T>().add(start), values.len())

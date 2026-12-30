@@ -1,6 +1,6 @@
 ---
 title: Performance
-description: How fast BareAPK draws and runs machine code of apps, and how to measure it on your computer.
+description: How fast BareAPK starts, draws, and runs the Java and machine code of apps, and how to measure it on your computer.
 order: 60
 ---
 
@@ -42,6 +42,28 @@ Each operation fills the whole 1080 x 2400 screen on the Ryzen 9 7900X. The numb
 | Layer with an alpha value | 2.24 | 0.42 |
 | 60 lines of text | 1.45 | 0.41 |
 
+## Java code of apps
+
+A program with an empty `main` ends 9.5 ms after its process started on an Apple M4 Max, and after 13.6 ms on a Ryzen 9
+7900X. This is the median of 30 and of 20 runs with the platform files in the cache of the system. It includes loading the
+core libraries of Android.
+
+BareAPK interprets the DEX code. The first two columns are the times of the same programs on JDK 21 on the same Mac, with
+its compiler and with its interpreter alone (`-Xint`). The numbers are the best of 5 runs, in milliseconds.
+
+| Program | JDK, compiled | JDK, interpreted | M4 Max | Ryzen 9 7900X |
+|---|---|---|---|---|
+| Sieve up to 2,000,000 | 3.5 | 56.8 | 35.2 | 42.3 |
+| Fannkuch of 8 | 1.4 | 8.8 | 4.6 | 7.1 |
+| Binary trees, depth 16 | 1.6 | 47.9 | 20.4 | 21.5 |
+| 60,000 built strings | 3.7 | 171.1 | 69.4 | 70.5 |
+| `HashMap`, 200,000 changes and look-ups | 3.3 | 133.5 | 83.3 | 100.4 |
+| Fibonacci of 27, recursive | 0.3 | 9.1 | 7.1 | 8.8 |
+| Bodies in space, 100,000 steps | 3.0 | 31.9 | 31.3 | 42.5 |
+| 3,000,000 calls through an interface | 5.5 | 59.2 | 47.6 | 57.3 |
+| Matrix of `long`, 120 x 120 | 0.9 | 14.0 | 11.6 | 20.1 |
+| Sorting 30,000 `Integer` with a lambda | 4.8 | 37.2 | 23.3 | 34.2 |
+
 ## Machine code of apps
 
 The same C program, compiled for Android on arm64 and for the computer itself, on the Ryzen 9 7900X under Linux. The
@@ -74,6 +96,13 @@ BAREAPK_IMAGE=/path/to/image cargo run --release -p bareapk-gfx --example bench
 
 The program prints the time of a frame for several thread counts, then the time of the single operations. With the name of
 a PNG file as the first argument it also writes the last frame, so you can see what was measured.
+
+For Java code, build the test programs, and run `Speed` with the argument `time`:
+
+```bash
+ANDROID_HOME=/path/to/sdk JAVA_HOME=/path/to/jdk cargo xtask java-fixtures Speed
+cargo run --release -p bareapk-vm --example run -- --image /path/to/image target/fixtures/java/programs.dex Speed time
+```
 
 For machine code, build the test programs with the Android NDK, and run one with and without the interpreter:
 
