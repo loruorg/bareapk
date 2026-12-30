@@ -396,3 +396,70 @@ fn look_around(c: &mut Client) {
     assert_eq!(c.ask(2, 1, Out::default().u64(kind)).text(), "Ljava/lang/IllegalStateException;");
     assert!(c.events.iter().all(|e| e.kind != END));
 }
+
+/// Runs the program while a trace goes on, and gives the file: the lines of its text, and thread, method and kind of each
+/// event.
+fn trace(env: &Env, samples: bool) -> (Vec<String>, Vec<(u16, u32, u32)>) {
+    let run = || {
+        let path = env.new_string("/tmp/debugged.trace")?;
+        let start = "(Ljava/lang/String;IIZI)V";
+        env.call_static::<()>(
+            "dalvik/system/VMDebug",
+            "startMethodTracing",
+            start,
+            (path, 0, 0, samples, 50),
+        )?;
+        let mode: i32 = env.call_static("dalvik/system/VMDebug", "getMethodTracingMode", "()I", ())?;
+        assert_eq!(mode, if samples { 2 } else { 1 });
+        run_program(env);
+        env.call_static::<()>("dalvik/system/VMDebug", "stopMethodTracing", "()V", ())?;
+        let bytes =
+            env.call_static("libcore/io/IoUtils", "readFileAsByteArray", "(Ljava/lang/String;)[B", (path,))?;
+        env.read_array::<i8>(bytes)
+    };
+    let file = run().unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
+    let file: Vec<u8> = file.into_iter().map(|b| b as u8).collect();
+    const END: &[u8] = b"*end\n";
+    let end = file.windows(END.len()).position(|w| w == END).unwrap() + END.len();
+    let data = &file[end..];
+    assert_eq!((&data[..4], &data[4..8]), (&b"SLOW"[..], &[2, 0, 32, 0][..]));
+    let events = data[32..].as_chunks::<10>().0.iter().map(|e| {
+        let method = u32::from_le_bytes([e[2], e[3], e[4], e[5]]);
+        (u16::from_le_bytes([e[0], e[1]]), method & !3, method & 3)
+    });
+    (String::from_utf8_lossy(&file[..end]).lines().map(String::from).collect(), events.collect())
+}
+
+#[test]
+fn a_trace_has_all_calls() {
+    let Some((image, folder)) = places() else { return };
+    let out = Printed::default();
+    let mut options = Options::new(&image, session(&image, &folder, &out).unwrap());
+    options.class_path = "/data/app/test/programs.dex".into();
+    let env = Vm::start(options, registry()).unwrap();
+    let _keeper = bareapk_jit::install(env.vm(), Jit::eager()).unwrap();
+    run_program(&env);
+    let (text, events) = trace(&env, false);
+    assert_eq!(text[..2], ["*version", "2"]);
+    let thread = text.iter().find_map(|l| l.strip_suffix("\tmain")?.parse::<u16>().ok()).unwrap();
+    let number = |name: &str| {
+        let line = text.iter().find(|l| l.contains(&format!("\tDebugged\t{name}\t"))).unwrap();
+        u32::from_str_radix(line.split('\t').next().unwrap().trim_start_matches("0x"), 16).unwrap()
+    };
+    let (main, add) = (number("main"), number("add"));
+    // Each end belongs to the youngest call, and `main` calls `add` three times.
+    let (mut stack, mut calls) = (Vec::new(), 0);
+    for (_, method, kind) in events.iter().filter(|e| e.0 == thread) {
+        if *kind == 0 {
+            calls += u32::from(*method == add && stack.last() == Some(&main));
+            stack.push(*method);
+        } else {
+            // Calls that began before the trace end in it too.
+            assert!(stack.pop().is_none_or(|m| m == *method));
+        }
+    }
+    assert_eq!(calls, 3);
+    // Machine code runs again, and samples are enough to see something.
+    let (text, _) = trace(&env, true);
+    assert!(text.contains(&"clock=wall".to_owned()));
+}

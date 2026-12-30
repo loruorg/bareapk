@@ -7,7 +7,7 @@ use super::halt::lock;
 use super::ids::{self, class_of, method_of, signature, status, type_id, type_tag};
 use super::step::{Depth, Wanted, thread_number};
 use super::wire::{Fault, In, Out, Result};
-use super::{Answer, Session};
+use super::{Answer, Session, User};
 use crate::Env;
 use crate::class::Class;
 use crate::object::{Ref, Value};
@@ -72,7 +72,7 @@ impl Session {
             7 => _ = out.u32(8).u32(8).u32(8).u32(8).u32(8),
             // Suspend
             8 => {
-                env.use_interpreter();
+                env.use_interpreter(User::Debugger);
                 env.hold_others();
             }
             // Resume
@@ -135,7 +135,7 @@ impl Session {
                 let request = self.read_request(env, data)?;
                 let id = request.id;
                 if request.kind != kind::THREAD_START && request.kind != kind::THREAD_END {
-                    env.use_interpreter();
+                    env.use_interpreter(User::Debugger);
                 }
                 if let Some((method, pc)) = request.place {
                     env.add_break(method, pc)?;

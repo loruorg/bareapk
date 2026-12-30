@@ -134,7 +134,7 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 if special != 0 {
                                     if special & WATCHED != 0 {
                                         env.held.set(ret);
-                                        env.step_out(f.prev);
+                                        env.note_end(f);
                                         env.held.set(0);
                                     }
                                     if special & ENTRY != 0 {

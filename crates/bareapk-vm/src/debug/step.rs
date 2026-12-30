@@ -167,10 +167,8 @@ impl Env {
         let _ = self.mark_step(Some(method), &self.shared.held);
     }
 
-    /// An activation with [`WATCHED`] has ended, and `next` goes on.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn step_out(&self, next: *mut Frame) {
+    /// The activation of a step has ended, and `next` goes on.
+    pub(super) fn step_out(&self, next: *mut Frame) {
         if lock(&self.shared.held.step).is_none() {
             return;
         }

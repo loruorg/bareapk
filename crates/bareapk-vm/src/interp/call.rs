@@ -242,6 +242,9 @@ impl Env {
             return self.checked(self.run_compiled(m, args.as_ptr()));
         }
         let frame = self.push(m, args, ENTRY)?;
+        if self.vm().debug.is_on() {
+            self.watch_call();
+        }
         let out = match m.kind() {
             k if k == Kind::Native as u8 => self.run_native(frame),
             _ => super::run(self, frame),

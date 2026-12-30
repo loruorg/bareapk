@@ -8,7 +8,7 @@ use super::ids::object_tag;
 use super::step::thread_number;
 use super::types::{read_plain, register_of};
 use super::wire::{Fault, In, Out, Result};
-use super::{Session, events};
+use super::{Session, User, events};
 use crate::class::Method;
 use crate::interp::frame::Frame;
 use crate::object::{Ref, Value};
@@ -84,7 +84,7 @@ impl Session {
         match number {
             // Suspend
             2 => {
-                env.use_interpreter();
+                env.use_interpreter(User::Debugger);
                 env.with_all_stopped(|all| {
                     all.iter().filter(|t| t.tid() == number_of_thread).for_each(|t| t.hold());
                 });

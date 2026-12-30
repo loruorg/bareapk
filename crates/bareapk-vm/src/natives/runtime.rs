@@ -200,7 +200,7 @@ fn vm_debug(reg: &mut Registry) {
         .method("lastDebuggerActivity", "()J", |env: &Env| env.vm().debugger_rests())
         .method("getLoadedClassCount", "()I", |env: &Env| env.vm().classes().len() as i32)
         .method("getVmFeatureList", "()[Ljava/lang/String;", |env: &Env| env.new_string_array::<&str>(&[]))
-        .method("getMethodTracingMode", "()I", |_: &Env| 0)
+        .method("getMethodTracingMode", "()I", |env: &Env| env.trace_mode())
         .method("allowHiddenApiReflectionFrom", "(Ljava/lang/Class;)V", |_: &Env, _: Ref| ())
         .method(
             "countInstancesOfClass",
@@ -223,19 +223,14 @@ fn vm_debug(reg: &mut Registry) {
         })
         .method("threadCpuTimeNanos", "()J", |_: &Env| -1i64)
         .method("dumpHprofData", "(Ljava/lang/String;I)V", dump_heap);
+    super::traces::register(reg);
 }
 
 /// `fd` counts if it is not negative, and the file belongs to the caller then.
 fn dump_heap(env: &Env, path: String, fd: i32) -> Result<(), Thrown> {
-    use bareapk_os::abi::{O_CLOEXEC, O_CREAT, O_TRUNC, O_WRONLY};
     let os = env.vm().os().clone();
     let failed = |text: String| env.throw_io(&format!("{path}: {text}"));
-    let own = if fd < 0 {
-        let flags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC;
-        Some(os.open(&path, flags, 0o644).map_err(|e| failed(e.message().to_string()))?)
-    } else {
-        None
-    };
+    let own = if fd < 0 { Some(super::traces::create(env, &path)?) } else { None };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let to = crate::hprof::ToDescriptor { os: &os, fd: own.unwrap_or(fd) };
     let done = env.dump_heap(now.as_millis() as u64, std::io::BufWriter::with_capacity(1 << 20, to));

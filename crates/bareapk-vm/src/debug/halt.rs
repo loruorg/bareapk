@@ -23,6 +23,8 @@ pub(crate) struct Held {
     pub(super) step: Mutex<Option<Step>>,
     /// The place of the exception that the debugger knows already.
     pub(super) thrown: AtomicU32,
+    /// The number of the method that a trace has seen last, until its activation is there.
+    pub(super) entered: AtomicU32,
 }
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -69,6 +71,7 @@ impl Env {
         if self.poll.load(SeqCst) & (POLL_MOVED | POLL_DEBUG) != 0 {
             self.halt();
             self.poll.fetch_and(!POLL_MOVED, SeqCst);
+            self.watch_call();
             self.follow_code();
         }
     }

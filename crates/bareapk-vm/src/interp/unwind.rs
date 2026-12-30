@@ -27,7 +27,7 @@ pub(crate) fn unwind(env: &Env, mut frame: *mut Frame) -> Option<(*mut Frame, *c
         let last = flags & ENTRY != 0;
         env.pop(frame);
         if flags & WATCHED != 0 {
-            env.step_out(prev);
+            env.note_end(f);
         }
         if last {
             return None;

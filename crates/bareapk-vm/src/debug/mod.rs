@@ -8,6 +8,7 @@
 //! - [`patch`] marks places in methods, and [`step`] goes through them.
 //! - [`halt`] holds threads, and [`invoke`] lets a held one run a method.
 //! - [`events`] has the requests and what threads tell.
+//! - [`trace`] writes which methods run when, for `android.os.Debug`.
 //! - The commands are in `machine`, `types`, `objects` and `threads`.
 //!
 //! What the protocol has as optional and this runtime cannot do is false in the list of capabilities: watching fields,
@@ -22,17 +23,20 @@ mod objects;
 mod patch;
 mod step;
 mod threads;
+pub(crate) mod trace;
 mod types;
 mod wire;
 
 use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::*};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 
 use crate::class::{Class, Kind, Method};
+use crate::interp::frame::{Frame, WATCHED};
 use crate::interp::unwind::handler_without_code;
 use crate::mem::space::LEAVE;
 use crate::object::Ref;
+use crate::thread::POLL_MOVED;
 use crate::{Env, Vm};
 pub(crate) use halt::Held;
 use halt::lock;
@@ -40,11 +44,19 @@ use ids::Ids;
 pub(crate) use patch::BREAK;
 use wire::{Fault, HANDSHAKE, In, Out, Result};
 
+/// Who wants all bytecode to run in the interpreter.
+#[derive(Clone, Copy)]
+enum User {
+    Debugger = 1,
+    Trace = 2,
+}
+
 /// What a runtime has for its debugger.
 #[derive(Default)]
 pub(crate) struct Debug {
-    /// All bytecode runs in the interpreter.
-    is_on: AtomicBool,
+    /// The bits of the [`User`]s.
+    users: AtomicU32,
+    trace: trace::Tracing,
     session: RwLock<Option<Arc<Session>>>,
     /// The number of the thread that answers the debugger.
     own: AtomicU32,
@@ -62,7 +74,7 @@ pub(crate) struct Debug {
 impl Debug {
     #[inline(always)]
     pub fn is_on(&self) -> bool {
-        self.is_on.load(Relaxed)
+        self.users.load(Relaxed) != 0
     }
 
     fn is_own(&self, thread: u32) -> bool {
@@ -204,13 +216,12 @@ impl Session {
 
 impl Env {
     /// Lets all methods run in the interpreter from their next call on.
-    fn use_interpreter(&self) {
+    fn use_interpreter(&self, user: User) {
         let vm = self.vm();
-        if vm.debug.is_on() {
+        if vm.debug.users.fetch_or(user as u32, SeqCst) != 0 {
             return;
         }
         self.with_all_stopped(|_| {
-            vm.debug.is_on.store(true, SeqCst);
             let classes = vm.classes();
             for m in classes.iter().flat_map(|c| c.methods()).filter(|m| m.kind() == Kind::Compiled as u8) {
                 m.compiled.store(LEAVE, Release);
@@ -219,7 +230,25 @@ impl Env {
         });
     }
 
-    /// Forgets the debugger: all threads go on, and methods use their machine code again.
+    /// Methods use their machine code again when nobody wants the interpreter any more.
+    fn leave_interpreter(&self, user: User) {
+        let vm = self.vm();
+        if vm.debug.users.load(SeqCst) != user as u32 {
+            vm.debug.users.fetch_and(!(user as u32), SeqCst);
+            return;
+        }
+        self.with_all_stopped(|_| {
+            vm.debug.users.fetch_and(!(user as u32), SeqCst);
+            let classes = vm.classes();
+            for m in classes.iter().flat_map(|c| c.methods()).filter(|m| m.kind() == Kind::Bytecode as u8) {
+                if let Some(unit) = vm.unit_at(m.unit.load(Relaxed)) {
+                    vm.enter(m, unit);
+                }
+            }
+        });
+    }
+
+    /// Forgets the debugger: all threads go on.
     fn end_debugger(&self, session: &Session) {
         let vm = self.vm();
         for request in std::mem::take(&mut *lock(&session.requests)) {
@@ -229,18 +258,7 @@ impl Env {
             self.end_step(&thread.held, None);
         }
         self.release_for_good();
-        if vm.debug.is_on() {
-            self.with_all_stopped(|_| {
-                vm.debug.is_on.store(false, SeqCst);
-                let classes = vm.classes();
-                for m in classes.iter().flat_map(|c| c.methods()).filter(|m| m.kind() == Kind::Bytecode as u8)
-                {
-                    if let Some(unit) = vm.unit_at(m.unit.load(Relaxed)) {
-                        vm.enter(m, unit);
-                    }
-                }
-            });
-        }
+        self.leave_interpreter(User::Debugger);
         *vm.debug.session.write().unwrap_or_else(|e| e.into_inner()) = None;
         vm.debug.own.store(0, Relaxed);
     }
@@ -261,10 +279,37 @@ impl Env {
     /// The interpreter counts calls. With a debugger, this takes the place of the compiler.
     pub(crate) fn note_call_for_debugger(&self, method: &'static Method) {
         let goes_into = lock(&self.shared.held.step).as_ref().is_some_and(step::Step::goes_into);
-        self.fuel.set(if goes_into { 0 } else { 1 << 12 });
+        let is_traced = self.traces_calls();
+        self.fuel.set(if goes_into || is_traced { 0 } else { 1 << 12 });
         if goes_into {
             self.step_into(method);
         }
+        if is_traced && !method.is_native() && !method.is_abstract() {
+            self.trace_call(method, true);
+            // The interpreter makes the activation next, and then it comes to `stop_in_code`.
+            self.shared.held.entered.store(method.id, Relaxed);
+            self.ask(POLL_MOVED);
+        }
+    }
+
+    /// Notes that the youngest activation belongs to the call that the trace has seen last.
+    pub(crate) fn watch_call(&self) {
+        // SAFETY: the record of this thread's own youngest activation.
+        let Some(f) = (unsafe { self.frame.get().as_ref() }) else { return };
+        let entered = self.shared.held.entered.swap(0, Relaxed);
+        if entered != 0 && !f.is_anchor() && f.method().id == entered {
+            f.flags.set(f.flags.get() | WATCHED);
+        }
+    }
+
+    /// An activation with [`WATCHED`] has ended.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn note_end(&self, ended: &Frame) {
+        if self.traces_calls() {
+            self.trace_call(ended.method(), false);
+        }
+        self.step_out(ended.prev);
     }
 
     /// The exception of this thread looks for a handler. The debugger hears of each one once.
