@@ -17,6 +17,7 @@ use crate::wire::Command;
 /// Runs the service with this name. `ids` are the numbers of the stream here and at the client.
 pub(crate) fn run(link: &Arc<Link>, service: &str, ids: (u32, u32), stream: &Arc<Stream>) {
     let accept = || link.send(Command::Okay, ids.0, ids.1, &[]).is_ok();
+    let os = link.shared.device.os();
     let (name, rest) = service.split_once(':').unwrap_or((service, ""));
     let base = name.split(',').next().unwrap_or(name);
     let known = match base {
@@ -28,8 +29,8 @@ pub(crate) fn run(link: &Arc<Link>, service: &str, ids: (u32, u32), stream: &Arc
         "root" | "unroot" => accept() && change_user(link, base == "root", stream),
         // No process of this device can be debugged yet, and the list stays open.
         "jdwp" | "track-jdwp" => accept() && wait_for_end(base, stream),
-        _ => match pump::connect(link.shared.device.os(), service) {
-            Ok(socket) => accept() && pump::run(link.shared.device.os(), socket, stream),
+        _ => match pump::connect(&os, service) {
+            Ok(socket) => accept() && pump::run(&os, socket, stream),
             Err(_) => false,
         },
     };

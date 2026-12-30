@@ -1,5 +1,7 @@
 //! `IAccountManager`: the accounts of the app, kept in the profile. The app's own authenticator adds and checks them.
 
+mod questions;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,9 +11,11 @@ use bareapk_vm::{Env, Ref, Service, Thrown};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-use super::Context;
+use super::bound::{self, Bound};
+use super::{Context, tag};
 use crate::callback::callback;
 use crate::java;
+use crate::natives::os::binder;
 use crate::session::Session;
 
 const AUTHENTICATOR: &str = "android.accounts.AccountAuthenticator";
@@ -72,8 +76,7 @@ fn refuse(env: &Env, response: Ref, code: i32, text: &str) -> Result<(), Thrown>
     env.call(response, "onError", "(ILjava/lang/String;)V", (code, env.new_string(text)?))
 }
 
-/// `AccountManager.ERROR_CODE_UNSUPPORTED_OPERATION` and `ERROR_CODE_BAD_ARGUMENTS`.
-const UNSUPPORTED: i32 = 6;
+/// `AccountManager.ERROR_CODE_BAD_ARGUMENTS`.
 const BAD_ARGUMENTS: i32 = 7;
 
 impl Accounts {
@@ -179,41 +182,15 @@ impl Accounts {
 
     /// Reads the XML file of an authenticator as an `AuthenticatorDescription`.
     fn describe(&self, env: &Env, xml: i32) -> Result<Ref, Thrown> {
-        let app: Ref = env.call_static(
-            "android/app/ActivityThread",
-            "currentApplication",
-            "()Landroid/app/Application;",
-            (),
-        )?;
-        let resources: Ref = env.call(app, "getResources", "()Landroid/content/res/Resources;", ())?;
-        let types = "(I)Landroid/content/res/XmlResourceParser;";
-        let parser: Ref = env.call(resources, "getXml", types, (xml,))?;
-        // `XmlPullParser.START_TAG` and `END_DOCUMENT`.
-        loop {
-            let event: i32 = env.call(parser, "next", "()I", ())?;
-            if event == 2 || event == 1 {
-                break;
-            }
-        }
-        let array: Ref = env.static_field("com/android/internal/R$styleable", "AccountAuthenticator")?;
-        let types = "(Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;";
-        let values: Ref = env.call(resources, "obtainAttributes", types, (parser, array))?;
-        let index = |name: &str| {
-            env.static_field::<i32>(
-                "com/android/internal/R$styleable",
-                &format!("AccountAuthenticator_{name}"),
-            )
-        };
-        let kind: Ref = env.call(values, "getString", "(I)Ljava/lang/String;", (index("accountType")?,))?;
-        let number = |name: &str| env.call::<i32>(values, "getResourceId", "(II)I", (index(name)?, 0));
-        let numbers =
-            (number("label")?, number("icon")?, number("smallIcon")?, number("accountPreferences")?);
-        env.call::<()>(values, "recycle", "()V", ())?;
-        let package = env.new_string(self.session.app.package())?;
-        let types = "(Ljava/lang/String;Ljava/lang/String;IIIIZ)V";
-        let (label, icon, small, page) = numbers;
-        let args = (kind, package, label, icon, small, page, false);
-        env.new_object("android/accounts/AuthenticatorDescription", types, args)
+        tag::read(env, xml, "AccountAuthenticator", |tag| {
+            let kind = java::text(env, tag.text("accountType")?.as_deref())?;
+            let package = env.new_string(self.session.app.package())?;
+            let (label, icon) = (tag.resource("label")?, tag.resource("icon")?);
+            let (small, page) = (tag.resource("smallIcon")?, tag.resource("accountPreferences")?);
+            let types = "(Ljava/lang/String;Ljava/lang/String;IIIIZ)V";
+            let args = (kind, package, label, icon, small, page, false);
+            env.new_object("android/accounts/AuthenticatorDescription", types, args)
+        })
     }
 
     fn descriptions(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -256,35 +233,15 @@ impl Accounts {
             Ok(bareapk_vm::Value::Void)
         };
         let result = env.global(callback(env, "android/accounts/IAccountAuthenticatorResponse", result)?);
-        let connection = callback(env, "android/content/ServiceConnection", move |env, call| {
-            if &*call.method().name() == "onServiceConnected" {
-                let types = "(Landroid/os/IBinder;)Landroid/accounts/IAccountAuthenticator;";
-                let class = "android/accounts/IAccountAuthenticator$Stub";
-                let binder: Ref = call.get(env, 1)?;
-                let authenticator: Ref = env.call_static(class, "asInterface", types, (binder,))?;
-                ask(env, authenticator, result.get(env))?;
-            }
-            Ok(bareapk_vm::Value::Void)
-        })?;
-        let intent = env.new_object("android/content/Intent", "()V", ())?;
-        let names = (env.new_string(self.session.app.package())?, env.new_string(&class)?);
-        let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
-        env.call::<Ref>(intent, "setClassName", types, names)?;
-        env.call::<Ref>(
-            intent,
-            "setAction",
-            "(Ljava/lang/String;)Landroid/content/Intent;",
-            (env.new_string(AUTHENTICATOR)?,),
-        )?;
-        let app: Ref = env.call_static(
-            "android/app/ActivityThread",
-            "currentApplication",
-            "()Landroid/app/Application;",
-            (),
-        )?;
-        // `Context.BIND_AUTO_CREATE`.
-        let types = "(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z";
-        env.call::<bool>(app, "bindService", types, (intent, connection, 1)).map(|_| ())
+        let intent = bound::intent_for(env, &self.session, AUTHENTICATOR, &class)?;
+        // It stays bound, as the next question usually comes soon.
+        Bound::new(env, intent, move |env, binder| {
+            let types = "(Landroid/os/IBinder;)Landroid/accounts/IAccountAuthenticator;";
+            let class = "android/accounts/IAccountAuthenticator$Stub";
+            let authenticator: Ref = env.call_static(class, "asInterface", types, (binder,))?;
+            binder::as_system(env, || ask(env, authenticator, result.get(env)))
+        })
+        .map(drop)
     }
 }
 
@@ -358,28 +315,10 @@ fn token(
     })
 }
 
-/// Accounts that have features. An authenticator would have to be asked about each one, and with none wanted there is
-/// nothing to ask.
-fn with_features(a: &A, env: &Env, response: Ref, kind: Option<String>, features: Ref) -> Result<(), Thrown> {
-    if !features.is_null() && !env.elements::<Ref>(features)?.is_empty() {
-        env.vm().note_missing("features of accounts");
-        return refuse(env, response, UNSUPPORTED, "features are not supported");
-    }
-    let out = env.new_object("android/os/Bundle", "()V", ())?;
-    let types = "(Ljava/lang/String;[Landroid/os/Parcelable;)V";
-    env.call::<()>(
-        out,
-        "putParcelableArray",
-        types,
-        (env.new_string("accounts")?, a.list(env, kind.as_deref())?),
-    )?;
-    answer(env, response, out)
-}
-
 fn remove_and_tell(a: &A, env: &Env, response: Ref, account: Ref) -> Result<(), Thrown> {
     let removed = a.remove(env, account)?;
     let out = bundle(env, &[])?;
-    put_flag(env, out, "booleanResult", removed)?;
+    put_flag(env, out, questions::RESULT, removed)?;
     answer(env, response, out)
 }
 
@@ -454,7 +393,11 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("addAccount", start_adding)
         .method("addAccountAsUser", start_adding)
         .method("getAuthToken", token)
-        .method("getAccountsByFeatures", with_features)
+        .method("getAccountsByFeatures", questions::with_features)
+        .method("hasFeatures", questions::has_features)
+        .method("confirmCredentialsAsUser", questions::confirm)
+        .method("updateCredentials", questions::update)
+        .method("editProperties", questions::edit)
         .method("accountAuthenticated", |_: &A, _: &Env| true)
         .method("hasAccountAccess", |_: &A, _: &Env| true)
         .method("someUserHasAccount", |a: &A, env: &Env, account: Ref| {

@@ -1,4 +1,4 @@
-//! `IContentService`: who hears about changes of content.
+//! `IContentService`: who hears about changes of content, and the sync adapters.
 
 use std::sync::Arc;
 
@@ -6,9 +6,11 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::sync::{self, Syncs};
 use crate::java;
 
-/// `ContentResolver.NOTIFY_SKIP_NOTIFY_FOR_DESCENDANTS`.
+/// `ContentResolver.NOTIFY_SYNC_TO_NETWORK` and `NOTIFY_SKIP_NOTIFY_FOR_DESCENDANTS`.
+const TO_NETWORK: i32 = 1;
 const SKIP_DESCENDANTS: i32 = 1 << 1;
 
 #[derive(Clone)]
@@ -20,7 +22,10 @@ struct Observer {
     descendants: bool,
 }
 
-type Observers = Mutex<Vec<Observer>>;
+struct Content {
+    observers: Mutex<Vec<Observer>>,
+    syncs: Arc<Syncs>,
+}
 
 /// Authority and parts of the path of a `Uri`.
 fn parts(env: &Env, uri: Ref) -> Result<(Option<String>, Vec<String>), Thrown> {
@@ -46,15 +51,15 @@ fn covers(own: &[String], descendants: bool, changed: &[String], flags: i32) -> 
     above || (descendants && changed.starts_with(own))
 }
 
-fn register(all: &Observers, env: &Env, uri: Ref, descendants: bool, object: Ref) -> Result<(), Thrown> {
+fn register(c: &Content, env: &Env, uri: Ref, descendants: bool, object: Ref) -> Result<(), Thrown> {
     let (authority, path) = parts(env, uri)?;
     let object = Arc::new(env.global(object));
-    all.lock().push(Observer { object, authority, path, descendants });
+    c.observers.lock().push(Observer { object, authority, path, descendants });
     Ok(())
 }
 
 fn notify(
-    all: &Observers,
+    c: &Content,
     env: &Env,
     uris: Ref,
     sender: Ref,
@@ -64,7 +69,7 @@ fn notify(
     for uri in env.elements::<Ref>(uris)?.iter() {
         let (authority, path) = parts(env, uri)?;
         let hearing: Vec<Observer> =
-            all.lock().iter().filter(|o| o.hears(&authority, &path, flags)).cloned().collect();
+            c.observers.lock().iter().filter(|o| o.hears(&authority, &path, flags)).cloned().collect();
         for observer in hearing {
             let object = observer.object.get(env);
             let own = object == sender;
@@ -74,6 +79,9 @@ fn notify(
             let one = env.new_object_array(env.find_class("android/net/Uri")?, 1)?;
             env.elements::<Ref>(one)?.set(0, uri);
             env.call::<()>(object, "onChangeEtc", "(Z[Landroid/net/Uri;II)V", (own, one, flags, 0))?;
+        }
+        if let Some(authority) = authority.filter(|_| flags & TO_NETWORK != 0) {
+            c.syncs.local_change(env, authority);
         }
     }
     Ok(())
@@ -95,31 +103,103 @@ pub(crate) fn changed(env: &Env, uri: Ref) -> Result<(), Thrown> {
     env.call(resolver, "notifyChange", types, (uri, Ref::NULL))
 }
 
-/// Accounts are not synchronized, so everything about that has its empty answer.
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    type O = Observers;
+    type C = Content;
+    let value = C { observers: Mutex::default(), syncs: Syncs::new(env, context.session)? };
     context
-        .service(O::default())
+        .service(value)
         .method("registerContentObserver", register)
-        .method("unregisterContentObserver", |all: &O, env: &Env, object: Ref| {
-            all.lock().retain(|o| o.object.get(env) != object);
+        .method("unregisterContentObserver", |c: &C, env: &Env, object: Ref| {
+            c.observers.lock().retain(|o| o.object.get(env) != object);
         })
         .method("notifyChange", notify)
-        .method("getMasterSyncAutomatically", |_: &O, _: &Env| false)
-        .method("getSyncAutomatically", |_: &O, _: &Env| false)
-        .method("getIsSyncable", |_: &O, _: &Env| 0)
-        .method("isSyncActive", |_: &O, _: &Env| false)
-        .method("isSyncPending", |_: &O, _: &Env| false)
-        .method("requestSync", |_: &O, _: &Env| {})
-        .method("setSyncAutomaticallyAsUser", |_: &O, _: &Env| {})
-        .method("setMasterSyncAutomatically", |_: &O, _: &Env| {})
-        .method("setIsSyncable", |_: &O, _: &Env| {})
-        .method("addPeriodicSync", |_: &O, _: &Env| {})
-        .method("removePeriodicSync", |_: &O, _: &Env| {})
-        .method("getPeriodicSyncs", |_: &O, env: &Env| env.new_object("java/util/ArrayList", "()V", ()))
-        .method("cancelSync", |_: &O, _: &Env| {})
-        .method("addStatusChangeListener", |_: &O, _: &Env| {})
-        .method("removeStatusChangeListener", |_: &O, _: &Env| {})
+        .method("sync", |c: &C, env: &Env, wanted: Ref| sync::sync(&c.syncs, env, wanted))
+        .method("syncAsUser", |c: &C, env: &Env, wanted: Ref| sync::sync(&c.syncs, env, wanted))
+        .method("requestSync", |c: &C, env: &Env, account: Ref, authority: Option<String>, extras: Ref| {
+            sync::request(&c.syncs, env, account, authority, extras)
+        })
+        .method("cancelSync", |c: &C, env: &Env, account: Ref, authority: Option<String>| {
+            sync::cancel(&c.syncs, env, account, authority)
+        })
+        .method("cancelSyncAsUser", |c: &C, env: &Env, account: Ref, authority: Option<String>| {
+            sync::cancel(&c.syncs, env, account, authority)
+        })
+        .method("cancelRequest", |c: &C, env: &Env, wanted: Ref| {
+            let authority = java::text_field(env, wanted, "mAuthority")?;
+            sync::cancel(&c.syncs, env, env.field(wanted, "mAccountToSync")?, authority)
+        })
+        .method(
+            "addPeriodicSync",
+            |c: &C, env: &Env, account: Ref, authority: String, extras: Ref, seconds: i64| {
+                sync::add_period(&c.syncs, env, account, authority, extras, seconds)
+            },
+        )
+        .method("removePeriodicSync", |c: &C, env: &Env, account: Ref, authority: String, extras: Ref| {
+            sync::remove_period(&c.syncs, env, account, authority, extras)
+        })
+        .method("getPeriodicSyncs", |c: &C, env: &Env, account: Ref, authority: String| {
+            sync::periods(&c.syncs, env, account, authority)
+        })
+        .method("getIsSyncable", |c: &C, env: &Env, account: Ref, authority: String| {
+            sync::syncable(&c.syncs, env, account, authority)
+        })
+        .method("getIsSyncableAsUser", |c: &C, env: &Env, account: Ref, authority: String| {
+            sync::syncable(&c.syncs, env, account, authority)
+        })
+        .method("setIsSyncable", |c: &C, env: &Env, account: Ref, authority: String, value: i32| {
+            sync::set_syncable(&c.syncs, env, account, authority, value)
+        })
+        .method("setIsSyncableAsUser", |c: &C, env: &Env, account: Ref, authority: String, value: i32| {
+            sync::set_syncable(&c.syncs, env, account, authority, value)
+        })
+        .method("getSyncAutomatically", |c: &C, env: &Env, account: Ref, authority: String| {
+            sync::automatic(&c.syncs, env, account, authority)
+        })
+        .method("getSyncAutomaticallyAsUser", |c: &C, env: &Env, account: Ref, authority: String| {
+            sync::automatic(&c.syncs, env, account, authority)
+        })
+        .method("setSyncAutomatically", |c: &C, env: &Env, account: Ref, authority: String, on: bool| {
+            sync::set_automatic(&c.syncs, env, account, authority, on)
+        })
+        .method(
+            "setSyncAutomaticallyAsUser",
+            |c: &C, env: &Env, account: Ref, authority: String, on: bool| {
+                sync::set_automatic(&c.syncs, env, account, authority, on)
+            },
+        )
+        .method("getMasterSyncAutomatically", |c: &C, _: &Env| sync::master(&c.syncs))
+        .method("getMasterSyncAutomaticallyAsUser", |c: &C, _: &Env| sync::master(&c.syncs))
+        .method("setMasterSyncAutomatically", |c: &C, env: &Env, on: bool| {
+            sync::set_master(&c.syncs, env, on)
+        })
+        .method("setMasterSyncAutomaticallyAsUser", |c: &C, env: &Env, on: bool| {
+            sync::set_master(&c.syncs, env, on)
+        })
+        .method("isSyncActive", |c: &C, env: &Env, account: Ref, authority: String| {
+            sync::is_active(&c.syncs, env, account, authority)
+        })
+        .method("isSyncPending", |c: &C, env: &Env, account: Ref, authority: String| {
+            sync::is_pending(&c.syncs, env, account, authority)
+        })
+        .method("isSyncPendingAsUser", |c: &C, env: &Env, account: Ref, authority: String| {
+            sync::is_pending(&c.syncs, env, account, authority)
+        })
+        .method("getCurrentSyncs", |c: &C, env: &Env| sync::running(&c.syncs, env))
+        .method("getCurrentSyncsAsUser", |c: &C, env: &Env| sync::running(&c.syncs, env))
+        .method("getSyncStatus", |c: &C, env: &Env, account: Ref, authority: String| {
+            sync::status(&c.syncs, env, account, authority)
+        })
+        .method("getSyncStatusAsUser", |c: &C, env: &Env, account: Ref, authority: String| {
+            sync::status(&c.syncs, env, account, authority)
+        })
+        .method("getSyncAdapterTypes", |c: &C, env: &Env| sync::types(&c.syncs, env))
+        .method("getSyncAdapterTypesAsUser", |c: &C, env: &Env| sync::types(&c.syncs, env))
+        .method("addStatusChangeListener", |c: &C, env: &Env, mask: i32, observer: Ref| {
+            sync::observe(&c.syncs, env, mask, observer)
+        })
+        .method("removeStatusChangeListener", |c: &C, env: &Env, observer: Ref| {
+            sync::forget(&c.syncs, env, observer)
+        })
         .build(env)
 }
 

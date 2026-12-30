@@ -65,6 +65,34 @@ fn clips_nest_and_come_back() {
 }
 
 #[test]
+fn a_step_leaves_the_rest_alone() {
+    // The same steps, each by itself and all together.
+    let steps = |c: &mut Painter, i: i32| {
+        let at = pt((i * 37 % 200) as f32, (i * 53 % 300) as f32);
+        c.save();
+        c.clip_rect(&Rect::new(10.0, 5.0, 190.0, 280.0), i % 3 == 0);
+        let paint = Paint::fill(Color::new((i % 5) as f32 / 5.0, 0.5, 0.2, 0.7));
+        if i % 4 == 0 {
+            c.save_layer(None, &LayerPaint { alpha: 0.5, ..LayerPaint::default() });
+            c.draw_rect(&Rect::new(at.x, at.y, at.x + 30.0, at.y + 9.5), &paint);
+            c.restore();
+        } else {
+            c.draw_circle(at, 4.0 + i as f32, &paint);
+        }
+        c.restore();
+    };
+    let (alone, together) = (white(200, 300), white(200, 300));
+    let mut surface = Surface::new(&alone);
+    (0..40).for_each(|i| surface.draw(|c| steps(c, i)));
+    let mut painter = Surface::new(&together);
+    painter.draw(|c| (0..40).for_each(|i| steps(c, i)));
+    assert!(alone.same_as(&together));
+    let before = alone.generation();
+    surface.draw(|c| c.draw_circle(pt(-50.0, 10.0), 5.0, &Paint::fill(RED)));
+    assert_eq!(alone.generation(), before, "nothing was painted");
+}
+
+#[test]
 fn layers_mix_as_a_whole() {
     let b = draw(20, 20, |c| {
         c.save_layer(None, &LayerPaint { alpha: 0.5, ..LayerPaint::default() });

@@ -2,7 +2,6 @@
 
 use bareapk_vm::{Env, Ref, Service, Thrown};
 
-use super::Context;
 use crate::java;
 
 fn no(_: &(), _: &Env) {}
@@ -40,6 +39,7 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getDefaultSmsSubId", |_: &(), _: &Env| NO_CARD)
             .method("getPhoneId", |_: &(), _: &Env| NO_CARD)
             .method("getSlotIndex", |_: &(), _: &Env| NO_CARD)
+            .method("getActiveDataSubscriptionId", |_: &(), _: &Env| NO_CARD)
             .method("getActiveSubInfoCount", |_: &(), _: &Env| 0)
             .method("getActiveSubInfoCountMax", |_: &(), _: &Env| 0),
         "phone" => service
@@ -51,17 +51,20 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getCallState", |_: &(), _: &Env| 0)
             .method("getDataNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
             .method("getVoiceNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
+            .method("getNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
+            .method("getAllCellInfo", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ()))
+            .method("requestCellInfoUpdate", |_: &(), env: &Env, _subscription: i32, callback: Ref| {
+                let none = env.new_object("java/util/ArrayList", "()V", ())?;
+                env.call::<()>(callback, "onCellInfo", "(Ljava/util/List;)V", (none,))
+            })
+            .method("getServiceStateForSubscriber", nothing)
+            .method("getSignalStrength", nothing)
             .method("hasIccCard", never)
             .method("isUserDataEnabled", never)
             .method("isDataEnabled", never),
         "telephony.registry" => {
             service.method("listenWithEventList", no).method("addOnSubscriptionsChangedListener", no)
         }
-        // Nothing makes copies of the data of an app.
-        "backup" => service
-            .method("dataChanged", no)
-            .method("isBackupEnabled", never)
-            .method("isBackupServiceActive", never),
         // This device cannot vibrate.
         "vibrator_manager" => service
             .method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0))
@@ -107,7 +110,26 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("isWallpaperSupported", never)
             .method("isSetWallpaperAllowed", never)
             .method("getWallpaperInfo", nothing)
-            .method("getWallpaperInfoWithFlags", nothing),
+            .method("getWallpaperInfoWithFlags", nothing)
+            .method("getWallpaperColors", nothing)
+            .method("registerWallpaperColorsCallback", no)
+            .method("unregisterWallpaperColorsCallback", no),
+        // The data of an app is a folder that its user can copy.
+        "backup" => service
+            .method("dataChanged", no)
+            .method("dataChangedForUser", no)
+            .method("isBackupEnabled", never)
+            .method("isBackupEnabledForUser", never)
+            .method("isBackupServiceActive", never),
+        // An app is alone here, so there is nothing to route. The screen that asks a person says so.
+        "vpn_management" => service
+            .method("prepareVpn", never)
+            .method("establishVpn", nothing)
+            .method("getAlwaysOnVpnPackage", nothing)
+            .method("isAlwaysOnVpnPackageSupported", never)
+            .method("isCallerCurrentAlwaysOnVpnApp", never)
+            .method("isCallerCurrentAlwaysOnVpnLockdownApp", never)
+            .method("isVpnLockdownEnabled", never),
         "trust" => service.method("isDeviceLocked", never).method("isDeviceSecure", never),
         "midi" => service.method("getDevices", |_: &(), env: &Env| {
             env.new_object_array(env.find_class("android/media/midi/MidiDeviceInfo")?, 0)
@@ -187,23 +209,3 @@ fn discovery(env: &Env, listener: Ref) -> Result<Ref, Thrown> {
 /// Names of services that a device without the hardware for them does not have.
 pub(super) const ABSENT: [&str; 6] =
     ["bluetooth_manager", "nfc", "consumer_ir", "persistent_data_block", "uwb", "wifip2p"];
-
-/// `IPackageInstaller`, which the package service hands out. It has no sessions and starts none.
-pub(super) fn installer(env: &Env, _context: &Context) -> Result<Ref, Thrown> {
-    let refuse = |_: &(), env: &Env| -> Result<i32, Thrown> {
-        Err(env.throw("java/lang/IllegalStateException", "this device does not install apps from other apps"))
-    };
-    let interface = "android/content/pm/IPackageInstaller";
-    let service =
-        Service::new("com/bareapk/service/package_installer", "android/os/Binder", &[interface], ())
-            .otherwise(java::empty)
-            .method("getAllSessions", slice)
-            .method("getMySessions", slice)
-            .method("getStagedSessions", slice)
-            .method("getSessionInfo", nothing)
-            .method("registerCallback", no)
-            .method("unregisterCallback", no)
-            .method("createSession", refuse)
-            .build(env)?;
-    super::publish(env, service, interface)
-}

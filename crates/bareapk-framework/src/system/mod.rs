@@ -6,11 +6,15 @@ mod contacts;
 mod files;
 mod form;
 mod home;
+mod install;
+mod keys;
 pub(crate) mod permissions;
+mod print;
 mod settings;
 mod share;
 mod switches;
 mod ui;
+mod vpn;
 
 use std::sync::Arc;
 
@@ -25,7 +29,7 @@ struct Screen {
     /// With slashes.
     class: &'static str,
     label: &'static str,
-    /// Name in `com.android.internal.R.style`.
+    /// Name of the style.
     theme: &'static str,
     /// A picture of the platform. It must be seen on a dark and on a bright home screen.
     icon: Option<&'static str>,
@@ -37,15 +41,15 @@ struct Screen {
 struct More {
     resume: Open,
     pause: Open,
-    /// The activity, the request code and the result code.
-    result: fn(&Env, Ref, i32, i32) -> Result<(), Thrown>,
+    /// The activity, the request code, the result code and the intent with the result.
+    result: fn(&Env, Ref, i32, i32, Ref) -> Result<(), Thrown>,
 }
 
 /// A theme that shows what lies below, for screens that are a dialog.
-const DIALOG: &str = "Theme_Translucent_NoTitleBar";
-const FULL: &str = "Theme_DeviceDefault_DayNight";
+const DIALOG: &str = "Theme.Translucent.NoTitleBar";
+const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 7] = [
+static SCREENS: [Screen; 11] = [
     Screen {
         class: "com/bareapk/system/Files",
         label: "Files",
@@ -87,6 +91,31 @@ static SCREENS: [Screen; 7] = [
         more: Some(More { resume: home::resume, pause: home::pause, result: home::result }),
     },
     Screen {
+        class: "com/bareapk/system/Print",
+        label: "Print",
+        theme: FULL,
+        icon: None,
+        open: print::open,
+        more: Some(More { resume: print::resume, pause: print::pause, result: print::result }),
+    },
+    Screen {
+        class: "com/bareapk/system/Keys",
+        label: "Certificates",
+        theme: DIALOG,
+        icon: None,
+        open: keys::open,
+        more: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Install",
+        label: "Install",
+        theme: DIALOG,
+        icon: None,
+        open: install::open,
+        more: None,
+    },
+    Screen { class: "com/bareapk/system/Vpn", label: "VPN", theme: DIALOG, icon: None, open: vpn::open, more: None },
+    Screen {
         class: "com/bareapk/system/Contacts",
         label: "Contacts",
         theme: FULL,
@@ -103,6 +132,8 @@ static SCREENS: [Screen; 7] = [
         more: None,
     },
 ];
+
+pub(crate) use ui::resource;
 
 /// The package of the screens.
 pub(crate) const PACKAGE: &str = "android";
@@ -126,14 +157,16 @@ fn screen_about(action: &str, about: &str) -> Option<&'static Screen> {
         return None;
     }
     if contacts::is_about(about) {
-        return Some(&SCREENS[5]);
+        return Some(&SCREENS[9]);
     }
-    calendar::is_about(about).then(|| &SCREENS[6])
+    calendar::is_about(about).then(|| &SCREENS[10])
 }
 
-/// The screen for an intent that names no component. `scheme` is that of its data.
-fn screen_for(action: &str, scheme: Option<&str>) -> Option<&'static Screen> {
+/// The screen for an intent that names no component. `scheme` is that of its data, and `mime` its type.
+fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<&'static Screen> {
     let at = match action {
+        "android.intent.action.INSTALL_PACKAGE" => 7,
+        "android.intent.action.VIEW" if mime == Some(install::TYPE) => 7,
         "android.intent.action.GET_CONTENT"
         | "android.intent.action.OPEN_DOCUMENT"
         | "android.intent.action.OPEN_DOCUMENT_TREE"
@@ -147,6 +180,7 @@ fn screen_for(action: &str, scheme: Option<&str>) -> Option<&'static Screen> {
             return matches!(scheme, Some("content" | "file")).then(|| &SCREENS[1]);
         }
         ASK => 3,
+        keys::ACTION => 6,
         _ if settings::has(action) => 2,
         _ => return None,
     };
@@ -161,6 +195,7 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
             let class = class.replace('.', "/");
             SCREENS.iter().find(|s| s.class == class)
         }
+        Some((package, _)) if package == vpn::PACKAGE => Some(&SCREENS[8]),
         Some((package, class)) if package == settings::OF_PHONES => {
             // The page is lost with the name of the class, so the intent gets its action.
             let action = env.new_string(settings::action_of(&class))?;
@@ -178,10 +213,11 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
             let scheme = env.call(intent, "getScheme", "()Ljava/lang/String;", ())?;
             let scheme = java::string(env, scheme)?;
             let address = java::string(env, env.field(intent, "mData")?)?;
-            let kind = java::text_field(env, intent, "mType")?;
+            let mime = java::text_field(env, intent, "mType")?;
             let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
-            let about = [kind, address].into_iter().flatten().find_map(|about| screen_about(&action, &about));
-            about.or_else(|| screen_for(&action, scheme.as_deref()))
+            let mut subjects = [mime.as_deref(), address.as_deref()].into_iter().flatten();
+            let about = subjects.find_map(|about| screen_about(&action, about));
+            about.or_else(|| screen_for(&action, scheme.as_deref(), mime.as_deref()))
         }
     };
     screen.map(|s| info(env, s)).transpose()
@@ -221,18 +257,32 @@ pub(crate) fn home(env: &Env) -> Result<Ref, Thrown> {
     info(env, &SCREENS[4])
 }
 
+/// An intent for a screen of the system.
+fn intent_for(env: &Env, screen: &Screen) -> Result<Ref, Thrown> {
+    let intent = env.new_object("android/content/Intent", "()V", ())?;
+    let names = (env.new_string(PACKAGE)?, env.new_string(&screen.class.replace('/', "."))?);
+    let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
+    env.call(intent, "setClassName", types, names)
+}
+
+/// An intent for the question if a session of the package installer may install its update.
+pub(crate) fn install_intent(env: &Env, session: i32) -> Result<Ref, Thrown> {
+    let intent = intent_for(env, &SCREENS[7])?;
+    let types = "(Ljava/lang/String;I)Landroid/content/Intent;";
+    env.call(intent, "putExtra", types, (env.new_string(install::SESSION)?, session))
+}
+
+/// The scheme of the data of an intent for the print screen, before the number of its job.
+pub(crate) const PRINT_SCHEME: &str = "printjob";
+
+/// An intent for the print screen.
+pub(crate) fn print_intent(env: &Env) -> Result<Ref, Thrown> {
+    intent_for(env, &SCREENS[5])
+}
+
 /// `ActivityInfo` of the screen where a person chooses one of several activities.
 pub(crate) fn resolver(env: &Env) -> Result<Ref, Thrown> {
     info(env, &SCREENS[1])
-}
-
-/// The number of a picture of the platform, or 0 for no picture if this version does not have it.
-fn drawable(env: &Env, name: &str) -> Result<i32, Thrown> {
-    let class = "android/content/res/Resources";
-    let resources: Ref = env.call_static(class, "getSystem", "()Landroid/content/res/Resources;", ())?;
-    let types = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I";
-    let args = (env.new_string(name)?, env.new_string("drawable")?, env.new_string(PACKAGE)?);
-    env.call(resources, "getIdentifier", types, args)
 }
 
 fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
@@ -242,9 +292,9 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     java::set_text(env, out, "packageName", Some(PACKAGE))?;
     java::set_text(env, out, "processName", Some(PACKAGE))?;
     java::set_text(env, out, "nonLocalizedLabel", Some(screen.label))?;
-    env.set_field(out, "theme", ui::style(env, screen.theme)?)?;
+    env.set_field(out, "theme", ui::resource(env, "style", screen.theme)?)?;
     if let Some(icon) = screen.icon {
-        env.set_field(out, "icon", drawable(env, icon)?)?;
+        env.set_field(out, "icon", ui::resource(env, "drawable", icon)?)?;
     }
     env.set_field(out, "exported", true)?;
     env.set_field(out, "enabled", true)?;
@@ -268,7 +318,7 @@ fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
             match (&*name, &screen.more) {
                 ("onPause", Some(more)) => (more.pause)(env, own)?,
                 ("onActivityResult", Some(more)) => {
-                    (more.result)(env, own, call.get(env, 0)?, call.get(env, 1)?)?;
+                    (more.result)(env, own, call.get(env, 0)?, call.get(env, 1)?, call.get(env, 2)?)?;
                 }
                 _ => {}
             }
@@ -308,11 +358,14 @@ mod tests {
 
     #[test]
     fn intents_have_screens() {
-        let name = |action: &str, scheme| screen_for(action, scheme).map(|s| s.label);
+        let name = |action: &str, scheme| screen_for(action, scheme, None).map(|s| s.label);
+        let apk = screen_for("android.intent.action.VIEW", Some("content"), Some(install::TYPE));
+        assert_eq!(apk.map(|s| s.label), Some("Install"));
         assert_eq!(name("android.intent.action.GET_CONTENT", None), Some("Files"));
         assert_eq!(name("android.intent.action.VIEW", Some("content")), Some("Share"));
         assert_eq!(name("android.intent.action.VIEW", Some("https")), None);
         assert_eq!(name("android.settings.WIFI_SETTINGS", None), Some("Settings"));
+        assert_eq!(name("com.android.keychain.CHOOSER", None), Some("Certificates"));
         assert_eq!(name("android.intent.action.DIAL", Some("tel")), None);
         let about = |action: &str, about: &str| screen_about(action, about).map(|s| s.label);
         let pick = "android.intent.action.PICK";

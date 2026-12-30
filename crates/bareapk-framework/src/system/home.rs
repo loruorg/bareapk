@@ -86,7 +86,7 @@ pub(super) fn pause(env: &Env, _activity: Ref) -> Result<(), Thrown> {
 }
 
 /// The activity that sets a widget up has ended. Without its yes the widget goes away again.
-pub(super) fn result(env: &Env, _activity: Ref, request: i32, code: i32) -> Result<(), Thrown> {
+pub(super) fn result(env: &Env, _activity: Ref, request: i32, code: i32, _data: Ref) -> Result<(), Thrown> {
     let is_new = request & 1 != 0;
     let id = (request - CONFIGURE) / 2;
     if request >= CONFIGURE

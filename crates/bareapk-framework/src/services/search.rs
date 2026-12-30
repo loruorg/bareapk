@@ -1,59 +1,59 @@
-//! `ISearchManager`: how an activity is searched, from the meta-data of the manifest.
+//! `ISearchManager`: which activities of the app can search. No other app of the device searches.
 
 use std::sync::Arc;
 
+use bareapk_apk::manifest::{Component, ComponentKind, MetaData};
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::package::{component_name, info};
 use super::{Context, bound};
 use crate::session::Session;
 
-/// Meta-data with the name of the activity that searches for others.
+/// Names the activity that searches for another one, or for the whole app.
 const DEFAULT: &str = "android.app.default_searchable";
 
-/// `SearchableInfo` of an activity that searches itself, or null.
-fn described(env: &Env, session: &Session, class: &str) -> Result<Ref, Thrown> {
-    let Some(activity) = session.app.manifest.activities.iter().find(|a| a.name == class) else {
-        return Ok(Ref::NULL);
-    };
+fn default_in(meta: &[MetaData]) -> Option<&str> {
+    meta.iter().find(|m| m.name == DEFAULT)?.text.as_deref()
+}
+
+fn describe(env: &Env, session: &Session, activity: &Component) -> Result<Ref, Thrown> {
     let info = info::component(env, session, activity, info::get::META_DATA)?;
     let types = "(Landroid/content/Context;Landroid/content/pm/ActivityInfo;I)Landroid/app/SearchableInfo;";
-    let context = bound::application(env)?;
-    env.call_static("android/app/SearchableInfo", "getActivityMetaData", types, (context, info, 0))
+    let args = (bound::application(env)?, info, 0);
+    env.call_static("android/app/SearchableInfo", "getActivityMetaData", types, args)
 }
 
-/// The class of the activity that searches for another one: the activity says it, or the application for all.
-fn default_for(session: &Session, class: &str) -> Option<String> {
-    let manifest = &session.app.manifest;
-    let own = manifest.activities.iter().find(|a| a.name == class).map(|a| &a.meta_data);
-    let named =
-        own.into_iter().chain([&manifest.application.meta_data]).flatten().find(|m| m.name == DEFAULT)?;
-    // `*` was the search of the whole phone.
-    named.text.as_deref().filter(|name| *name != "*").map(|name| session.app.full_name(name))
-}
-
-fn searchable(session: &Arc<Session>, env: &Env, activity: Ref) -> Result<Ref, Thrown> {
-    let Some((package, class)) = component_name(env, activity)? else { return Ok(Ref::NULL) };
-    if package != session.app.package() {
-        return Ok(Ref::NULL);
+/// `SearchableInfo` of an activity, or null if it neither searches nor names one that does.
+fn searchable(session: &Arc<Session>, env: &Env, name: Ref) -> Result<Ref, Thrown> {
+    let Some((package, class)) = component_name(env, name)? else { return Ok(Ref::NULL) };
+    let app = &session.app;
+    let own = app.component(ComponentKind::Activity, &class).filter(|_| package == app.package());
+    let Some(own) = own else { return Ok(Ref::NULL) };
+    let found = describe(env, session, own)?;
+    if !found.is_null() {
+        return Ok(found);
     }
-    let own = described(env, session, &class)?;
-    match default_for(session, &class) {
-        Some(other) if own.is_null() => described(env, session, &other),
-        _ => Ok(own),
+    let named = default_in(&own.meta_data).or_else(|| default_in(&app.manifest.application.meta_data));
+    // `*` stands for a search in all apps, which this device does not have.
+    let Some(named) = named.filter(|n| *n != "*") else { return Ok(Ref::NULL) };
+    let full = if named.starts_with('.') { format!("{package}{named}") } else { named.to_owned() };
+    match app.component(ComponentKind::Activity, &full) {
+        Some(other) => describe(env, session, other),
+        None => Ok(Ref::NULL),
     }
-}
-
-/// The activities of the app that a search of the whole phone would ask. No part of this device does that.
-fn none(_: &Arc<Session>, env: &Env) -> Result<Ref, Thrown> {
-    env.new_object("java/util/ArrayList", "()V", ())
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     context
         .service(context.session.clone())
         .method("getSearchableInfo", searchable)
-        .method("getSearchablesInGlobalSearch", none)
-        .method("getGlobalSearchActivities", none)
+        .method("getSearchablesInGlobalSearch", |_: &Arc<Session>, env: &Env| {
+            env.new_object("java/util/ArrayList", "()V", ())
+        })
+        .method("getGlobalSearchActivities", |_: &Arc<Session>, env: &Env| {
+            env.new_object("java/util/ArrayList", "()V", ())
+        })
+        .method("getGlobalSearchActivity", |_: &Arc<Session>, _: &Env| Ref::NULL)
+        .method("getWebSearchActivity", |_: &Arc<Session>, _: &Env| Ref::NULL)
         .build(env)
 }

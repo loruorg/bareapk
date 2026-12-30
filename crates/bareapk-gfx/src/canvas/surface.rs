@@ -79,11 +79,11 @@ impl Surface {
         if self.painter.in_layer() || self.painter.scene.items.is_empty() {
             return;
         }
-        let bounds = self.bitmap.info().bounds();
         let stride = self.bitmap.stride();
-        {
+        let part = self.painter.scene.painted();
+        if !part.is_empty() {
             let mut w = self.bitmap.write();
-            self.renderer.draw(&self.painter, w.bytes_mut(), stride, &[bounds]);
+            self.renderer.draw(&self.painter, w.bytes_mut(), stride, &[part]);
         }
         self.painter.forget_steps();
     }

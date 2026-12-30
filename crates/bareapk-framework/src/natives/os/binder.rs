@@ -3,6 +3,8 @@
 //! All services live in the process of the app, so each binder is a plain object and a call is a method call. There is
 //! never a `BinderProxy`.
 
+use std::collections::{HashMap, HashSet};
+
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
@@ -11,11 +13,42 @@ use crate::services;
 /// The Rust side of a `Binder`. Only its address matters.
 struct Holder;
 
-/// What a thread tells about the caller of a service. Every caller is the app itself.
+/// What a thread tells about the caller of a service.
 #[derive(Default)]
 struct Identity {
     /// `StrictMode` of each thread, by thread number.
-    policies: Mutex<std::collections::HashMap<i32, i32>>,
+    policies: Mutex<HashMap<i32, i32>>,
+    /// Threads that run a method of the app for the system. On all others the caller is the app itself.
+    systems: Mutex<HashSet<i32>>,
+}
+
+/// Number of the user of the system, and a process that is not that of the app.
+const SYSTEM_UID: i32 = 1000;
+const SYSTEM_PID: i32 = 1;
+
+/// Runs a method of a binder of the app as the system does. The app sees that in `Binder.getCallingUid` and in checks of
+/// permissions.
+pub(crate) fn as_system<R>(env: &Env, call: impl FnOnce() -> R) -> R {
+    let tid = env.vm().os().gettid();
+    let identity = env.vm().extension::<Identity>();
+    let is_first = identity.systems.lock().insert(tid);
+    let out = call();
+    if is_first {
+        identity.systems.lock().remove(&tid);
+    }
+    out
+}
+
+fn is_system(env: &Env) -> bool {
+    env.vm().extension::<Identity>().systems.lock().contains(&env.vm().os().gettid())
+}
+
+fn calling_uid(env: &Env) -> i32 {
+    if is_system(env) { SYSTEM_UID } else { uid(env) }
+}
+
+fn calling_pid(env: &Env) -> i32 {
+    if is_system(env) { SYSTEM_PID } else { pid(env) }
 }
 
 const NO_WORK_SOURCE: i32 = -1;
@@ -28,8 +61,17 @@ fn pid(env: &Env) -> i32 {
     env.vm().os().getpid()
 }
 
+/// From here on the caller is the app itself. The answer names the one before.
 fn clear_identity(env: &Env) -> i64 {
-    i64::from(uid(env)) << 32 | i64::from(pid(env))
+    let token = i64::from(calling_uid(env)) << 32 | i64::from(calling_pid(env));
+    env.vm().extension::<Identity>().systems.lock().remove(&env.vm().os().gettid());
+    token
+}
+
+fn restore_identity(env: &Env, token: i64) {
+    if token >> 32 == i64::from(SYSTEM_UID) {
+        env.vm().extension::<Identity>().systems.lock().insert(env.vm().os().gettid());
+    }
 }
 
 fn policy(env: &Env) -> i32 {
@@ -77,12 +119,12 @@ pub(super) fn register(reg: &mut Registry) {
     reg.class("android/os/Binder")
         .method("getNativeBBinderHolder", "()J", holder)
         .method("getNativeFinalizer", "()J", finalizer)
-        .method("getCallingPid", "()I", pid)
-        .method("getCallingUid", "()I", uid)
-        .method("isDirectlyHandlingTransaction", "()Z", no)
+        .method("getCallingPid", "()I", calling_pid)
+        .method("getCallingUid", "()I", calling_uid)
+        .method("isDirectlyHandlingTransaction", "()Z", is_system)
         .method("hasExplicitIdentity", "()Z", no)
         .method("clearCallingIdentity", "()J", clear_identity)
-        .method("restoreCallingIdentity", "(J)V", |_: &Env, _: i64| {})
+        .method("restoreCallingIdentity", "(J)V", restore_identity)
         .method("getThreadStrictModePolicy", "()I", policy)
         .method("setThreadStrictModePolicy", "(I)V", set_policy)
         .method("getCallingWorkSourceUid", "()I", |_: &Env| NO_WORK_SOURCE)

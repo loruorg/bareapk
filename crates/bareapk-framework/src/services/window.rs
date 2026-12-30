@@ -70,6 +70,8 @@ struct Window {
     focused: bool,
     requested_types: i32,
     has_surface: bool,
+    /// `IWindowId`, once the app has asked for it.
+    id: Option<Arc<Global>>,
 }
 
 /// What the parameters of a window say about its look.
@@ -199,6 +201,11 @@ fn place(
 }
 
 impl Windows {
+    /// The place of an `IWindow` above the lowest one. None for a window that is not on the screen.
+    pub fn place_of(&self, env: &Env, window: Ref) -> Option<usize> {
+        self.list.lock().iter().position(|w| w.object.get(env) == window)
+    }
+
     #[allow(clippy::too_many_arguments)] // The interface has them.
     fn add(
         &self,
@@ -248,6 +255,7 @@ impl Windows {
             focused: false,
             requested_types,
             has_surface: false,
+            id: None,
         };
         let mut list = self.list.lock();
         let belongs = |w: &Window| w.object.get(env) == token || w.token.get(env) == token;
@@ -513,29 +521,6 @@ impl Windows {
         self.changed(env);
     }
 
-    /// `IWindowId`, by which views find out if they are in the same window. Null for a window that is gone.
-    fn window_id(self: &Arc<Self>, env: &Env, window: Ref) -> Result<Ref, Thrown> {
-        if !self.list.lock().iter().any(|w| w.object.get(env) == window) {
-            return Ok(Ref::NULL);
-        }
-        let (own, window) = (self.clone(), env.global(window));
-        callback(env, "android/view/IWindowId", move |env, call| {
-            let window = window.get(env);
-            Ok(match &*call.method().name() {
-                // The window is the binder, so two of these for one window are equal.
-                "asBinder" => Value::Ref(window),
-                "isFocused" => {
-                    let list = own.list.lock();
-                    Value::Boolean(list.iter().any(|w| w.focused && w.object.get(env) == window))
-                }
-                other => {
-                    env.vm().note_missing(&format!("android.view.IWindowId.{other}"));
-                    Value::Void
-                }
-            })
-        })
-    }
-
     /// The window that a finger at this place touches, and those that want to know of touches outside of them.
     pub fn touched(&self, x: f32, y: f32) -> (Option<Touched>, Vec<Touched>) {
         let mut outside = Vec::new();
@@ -559,26 +544,48 @@ impl Windows {
         (None, outside)
     }
 
-    /// The channel of the window that has the focus.
-    /// How high a window lies, if a person can see it: a window without transparent parts that fills the screen hides all
-    /// below it. `window` is its `IWindow`.
-    pub fn height(&self, env: &Env, window: Ref) -> Result<Option<usize>, Thrown> {
+    /// `IWindowId`, by which the app tells windows apart.
+    fn id_of(self: &Arc<Self>, env: &Env, window: Ref) -> Result<Ref, Thrown> {
+        if let Some(known) = self.with(env, window, |w| w.id.clone())? {
+            return Ok(known.get(env));
+        }
+        let token = env.global(env.new_object("android/os/Binder", "()V", ())?);
+        let (own, about) = (self.clone(), env.global(window));
+        let id = callback(env, "android/view/IWindowId", move |env, call| {
+            let is_focused =
+                || own.list.lock().iter().any(|w| w.focused && w.object.get(env) == about.get(env));
+            Ok(match &*call.method().name() {
+                "isFocused" => Value::Boolean(is_focused()),
+                "asBinder" => Value::Ref(token.get(env)),
+                other => {
+                    env.vm().note_missing(&format!("IWindowId.{other}"));
+                    Value::Void
+                }
+            })
+        })?;
+        let kept = Arc::new(env.global(id));
+        self.with(env, window, |w| w.id = Some(kept))?;
+        Ok(id)
+    }
+
+    /// If a person can see a window, which is an `IWindow`: a window without transparent parts that fills the screen hides
+    /// all below it.
+    pub fn is_seen(&self, env: &Env, window: Ref) -> Result<bool, Thrown> {
         let (width, height) = self.session.device.state().size();
         let list = self.list.lock();
-        let mut found = None;
-        for (at, w) in list.iter().enumerate().filter(|(_, w)| w.visible) {
+        let mut found = false;
+        for w in list.iter().filter(|w| w.visible) {
             let (left, top, right, bottom) = w.frame;
             let fills = left <= 0 && top <= 0 && right >= width && bottom >= height;
             if fills && OPAQUE.contains(&env.field::<i32>(w.params.get(env), "format")?) {
-                found = None;
+                found = false;
             }
-            if w.object.get(env) == window {
-                found = Some(at);
-            }
+            found |= w.object.get(env) == window;
         }
         Ok(found)
     }
 
+    /// The channel of the window that has the focus.
     pub fn focused(&self) -> Option<Arc<Channel>> {
         self.list.lock().iter().find(|w| w.focused).and_then(|w| w.channel.clone())
     }
@@ -662,7 +669,7 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
             .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
                 w.show_bars(env, window, types)
             })
-            .method("getWindowId", |w: &W, env: &Env, window: Ref| w.window_id(env, window))
+            .method("getWindowId", |w: &W, env: &Env, window: Ref| w.id_of(env, window))
             .method("cancelDraw", |_: &W, _: &Env, _: Ref| false)
             .method("outOfMemory", |_: &W, _: &Env, _: Ref| false)
             .method("performHapticFeedback", |_: &W, _: &Env| false)
@@ -746,7 +753,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
         .method("isKeyguardSecure", |_: &M, _: &Env| false)
         .method("isInTouchMode", |_: &M, _: &Env| true)
+        // Only the system and tests of a device can change it.
         .method("setInTouchMode", |_: &M, _: &Env| {})
+        .method("setInTouchModeOnAllDisplays", |_: &M, _: &Env| {})
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
         .method("getDockedStackSide", |_: &M, _: &Env| -1)

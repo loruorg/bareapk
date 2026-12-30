@@ -473,13 +473,28 @@ pub struct Line {
     pub len: u8,
     /// 14 is "always".
     pub cond: u8,
+    /// What an `IT` before the instruction has left, and what is left behind it.
+    pub then: (u8, u8),
     pub op: Op,
+}
+
+/// The address of an instruction with the state of `IT` above its 32 bits. The program counter of the guest has this form.
+pub fn key(pc: u32, then: u8) -> u64 {
+    pc as u64 | (then as u64) << 32
 }
 
 impl Line {
     /// The address of the instruction behind this one.
-    pub fn next(&self) -> u32 {
+    pub fn behind(&self) -> u32 {
         self.pc.wrapping_add(self.len as u32)
+    }
+
+    pub fn key(&self) -> u64 {
+        key(self.pc, self.then.0)
+    }
+
+    pub fn next_key(&self) -> u64 {
+        key(self.behind(), self.then.1)
     }
 
     /// The value that the instruction finds in `r15`.

@@ -182,9 +182,7 @@ pub(crate) fn interact(env: &mut Env, size: Size) -> i32 {
             Ok(Typed::Over) | Err(_) => return env.status,
         };
         // A command that is not complete goes on in the next line.
-        while crate::parse::parse(&text)
-            .is_err_and(|e| e.contains("end of the command") || e.contains("closing"))
-        {
+        while crate::parse::is_open(&(text.clone() + "\n")) {
             editor.prompt = "> ".into();
             match editor.read() {
                 Ok(Typed::Line(more)) => text = format!("{text}\n{more}"),

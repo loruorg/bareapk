@@ -3,12 +3,14 @@
 //! The device has two packages: the platform, called `android`, and the app of the session.
 
 pub(crate) mod info;
+pub(crate) mod installer;
 mod intents;
 
 use std::sync::Arc;
 
 use bareapk_apk::manifest::{Component, ComponentKind};
 use bareapk_vm::{Env, Ref, Thrown};
+use sha2::Digest;
 
 use super::Context;
 use crate::java;
@@ -319,6 +321,19 @@ impl Packages {
         env.new_string_array(&names)
     }
 
+    /// `kind` is 0 for a whole certificate and 1 for its SHA-256.
+    fn has_certificate(&self, env: &Env, package: String, wanted: Ref, kind: i32) -> Result<bool, Thrown> {
+        let Some(signature) = self.session.app.signature.as_ref().filter(|_| self.is_app(&package)) else {
+            return Ok(false);
+        };
+        let wanted: Vec<u8> = env.read_array::<i8>(wanted)?.into_iter().map(|b| b as u8).collect();
+        let present = signature.signers.iter().filter_map(|s| s.first());
+        Ok(present.chain(&signature.lineage).any(|der| match kind {
+            1 => sha2::Sha256::digest(der)[..] == wanted[..],
+            _ => der[..] == wanted[..],
+        }))
+    }
+
     /// `null` says that nobody knows who installed the app, as for one that came from a computer.
     fn install_source(&self, env: &Env, package: String) -> Result<Ref, Thrown> {
         if !self.is_app(&package) {
@@ -446,10 +461,19 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("checkPermission", Packages::check_permission)
         .method("getSystemSharedLibraryNames", Packages::library_names)
         .method("getInstallSourceInfo", Packages::install_source)
+        .method("hasSigningCertificate", Packages::has_certificate)
+        // It has no modules that are updated on their own.
+        .method("getInstalledModules", |_: &Packages, env: &Env| {
+            env.new_object("java/util/ArrayList", "()V", ())
+        })
+        .method("canRequestPackageInstalls", |p: &Packages, _: &Env| {
+            let asks = |name: &String| name == "android.permission.REQUEST_INSTALL_PACKAGES";
+            p.session.app.manifest.permissions.iter().any(|p| asks(&p.name))
+        })
         .method("getInstallReason", |_: &Packages, _: &Env| 0)
         .method("getPackageInstaller", {
             let slot = std::sync::OnceLock::<bareapk_vm::Global>::new();
-            let installer = super::fixed::installer(env, context)?;
+            let installer = installer::make(env, context.session)?;
             // The service lives as long as the runtime, and so does this one.
             let _ = slot.set(env.global(installer));
             move |_: &Packages, env: &Env| slot.get().map_or(Ref::NULL, |i| i.get(env))
@@ -461,6 +485,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getPropertyAsUser", |_: &Packages, _: &Env| Ref::NULL)
         .method("getInstallerPackageName", |_: &Packages, _: &Env| Ref::NULL)
         .method("setSplashScreenTheme", |_: &Packages, _: &Env| {})
+        // Permissions of apps that nobody uses stay here.
+        .method("isAutoRevokeWhitelisted", |_: &Packages, _: &Env| false)
         .method("isInstantApp", |_: &Packages, _: &Env| false)
         .method("isSafeMode", |_: &Packages, _: &Env| false)
         .method("getComponentEnabledSetting", Packages::enabled)

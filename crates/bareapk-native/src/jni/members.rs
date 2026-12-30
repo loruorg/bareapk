@@ -4,6 +4,7 @@ use bareapk_vm::{Env, Field, JavaType, Method, Ref};
 
 use super::call::{self, Source, Words};
 use super::{Answer, Call, Trouble, refs};
+use crate::user;
 
 pub fn define_class(c: &mut Call<'_>) -> Answer {
     // Android has no class files, so its runtime does not support this either.
@@ -202,7 +203,7 @@ pub fn java_vm(c: &mut Call<'_>) -> Answer {
 // Methods.
 
 fn method<'a>(c: &Call<'a>, id: u64) -> Result<&'a Method, Trouble> {
-    c.env.method_at(id).ok_or_else(|| Trouble::Fatal(format!("invalid jmethodID {id:#x}")))
+    c.env.method_at(user::host(id)).ok_or_else(|| Trouble::Fatal(format!("invalid jmethodID {id:#x}")))
 }
 
 pub fn method_id(c: &mut Call<'_>, is_static: bool) -> Answer {
@@ -302,7 +303,7 @@ pub fn unregister_natives(c: &mut Call<'_>) -> Answer {
 // Fields.
 
 fn field<'a>(c: &Call<'a>, id: u64) -> Result<&'a Field, Trouble> {
-    c.env.field_at(id).ok_or_else(|| Trouble::Fatal(format!("invalid jfieldID {id:#x}")))
+    c.env.field_at(user::host(id)).ok_or_else(|| Trouble::Fatal(format!("invalid jfieldID {id:#x}")))
 }
 
 pub fn field_id(c: &mut Call<'_>, is_static: bool) -> Answer {

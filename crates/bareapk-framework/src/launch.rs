@@ -6,13 +6,12 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, SessionOptions};
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
-use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Value, Vm};
+use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
 
 use crate::app::InstalledApp;
-use crate::callback::callback;
 use crate::device::Device;
 use crate::image::Image;
-use crate::session::Session;
+use crate::session::{Log, Session};
 
 /// As the main thread of a device, with room for deep views.
 const MAIN_STACK: usize = 64 << 20;
@@ -61,6 +60,8 @@ fn properties(options: &SessionOptions, image: &Image, device: &Device) -> Vec<(
         ("ro.build.fingerprint", &fingerprint),
         // Developer builds of the platform run slow checks.
         ("ro.build.type", "user"),
+        // An app writes its update into files. Without this it goes through a socket and a thread that copies it.
+        ("fw.revocable_fd", "true"),
         ("ro.debuggable", "0"),
         ("ro.secure", "1"),
         ("ro.product.cpu.abi", image.abis.first().map_or("", String::as_str)),
@@ -107,6 +108,7 @@ fn kernel(
     image: &Image,
     app: &InstalledApp,
     device: &Device,
+    begin: Option<&Begin>,
 ) -> Result<Arc<Os>, Failure> {
     let layout = AndroidLayout {
         image: options.image.clone(),
@@ -123,6 +125,12 @@ fn kernel(
     let fail = |what: &str, e: bareapk_os::Errno| internal(format!("cannot prepare {what}: {}", e.message()));
     let mut config = OsConfig::android(&layout).map_err(|e| fail("the files of the session", e))?;
     config.properties = properties(options, image, device);
+    if let Some(begin) = begin {
+        config.identity.pid = begin.pid;
+        if let Some(waiting) = &begin.waiting {
+            config.process_name.clone_from(&waiting.process);
+        }
+    }
     for library in &app.libraries {
         // The image has the classes without the JAR around them. The runtime opens both forms.
         if let [file] = &library.files[..] {
@@ -144,10 +152,29 @@ pub(crate) struct Started {
     pub vm: Arc<Vm>,
 }
 
+/// The start of a process other than the first one.
+pub(crate) struct Begin {
+    pub pid: i32,
+    /// The log of the device goes on.
+    pub log: Arc<Log>,
+    /// None after an update of the app, which starts as from the home screen.
+    pub waiting: Option<Waiting>,
+}
+
+/// An activity that waits for its process.
+#[derive(Clone, Debug)]
+pub(crate) struct Waiting {
+    /// `android:process` of the activity.
+    pub process: String,
+    /// The intent that opens it, in the form of a `Parcel`.
+    pub intent: Vec<u8>,
+}
+
 pub(crate) fn start(
     options: SessionOptions,
     host: Arc<dyn EngineHost>,
     compiler: bareapk_jit::Options,
+    begin: Option<Begin>,
 ) -> Result<Started, Failure> {
     if options.trace_memory {
         bareapk_mem::trace_allocations();
@@ -167,9 +194,9 @@ pub(crate) fn start(
     let app =
         InstalledApp::install(&options.apks, &options.profile, &image, &config, options.grant_permissions)?;
     let network = crate::services::network::policy(&options.network)?;
-    let os = kernel(&options, &image, &app, &device)?;
+    let os = kernel(&options, &image, &app, &device, begin.as_ref())?;
     os.set_network_policy(network);
-    let session = Session::new(options, host, app, device, os.clone());
+    let session = Session::new(options, host, app, device, os.clone(), begin);
 
     let (tell, told) = sync_channel(1);
     let own = session.clone();
@@ -219,21 +246,10 @@ fn main_thread(
     session.end(reason);
 }
 
-/// The types of files by their endings. Without this the class library knows only a few. Many apps never ask, so the table is
-/// read when the first one does.
-fn know_file_types(env: &Env) -> Result<(), Thrown> {
-    let supplier = callback(env, "java/util/function/Supplier", |env, _| {
-        let types = "()Llibcore/content/type/MimeMap;";
-        env.call_static::<Ref>("android/content/type/DefaultMimeMapFactory", "create", types, ())
-            .map(Value::Ref)
-    })?;
-    let types = "(Ljava/util/function/Supplier;)V";
-    env.call_static("libcore/content/type/MimeMap", "setDefaultSupplier", types, (supplier,))
-}
-
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
-    know_file_types(env)?;
+    // The first one gives the class library the platform's table of file types.
+    env.call_static::<()>("com/android/internal/os/RuntimeInit", "preForkInit", "()V", ())?;
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;

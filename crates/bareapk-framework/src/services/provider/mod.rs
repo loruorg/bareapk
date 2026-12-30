@@ -1,8 +1,10 @@
 //! Content providers of the system: settings, documents and media, and empty ones for what this device has none of.
 
+mod batch;
 mod calendar;
 mod contacts;
 mod documents;
+mod downloads;
 mod empty;
 mod media;
 mod messages;
@@ -105,7 +107,7 @@ fn unsupported<T: Default>(env: &Env, what: &str, uri: &Uri) -> Result<T, Thrown
 }
 
 /// What a caller wants to see.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Query {
     /// None stands for all columns.
     pub columns: Option<Vec<String>>,
@@ -296,23 +298,17 @@ impl Transport {
         mime.filter(fits).map_or(Ok(Ref::NULL), |m| env.new_string_array(&[m.as_str()]))
     }
 
+    /// Runs operations one after the other. They ask a `ContentProvider`, and one stands in for this provider.
     fn run_all(&self, env: &Env, _: Ref, _authority: Ref, operations: Ref) -> Result<Ref, Thrown> {
-        // The operations ask a `ContentProvider`, so they go through the resolver, one after the other.
-        let app: Ref = env.call_static(
-            "android/app/ActivityThread",
-            "currentApplication",
-            "()Landroid/app/Application;",
-            (),
-        )?;
-        let resolver: Ref = env.call(app, "getContentResolver", "()Landroid/content/ContentResolver;", ())?;
-        let types = "(Landroid/content/ContentResolver;[Landroid/content/ContentProviderResult;I)\
+        let provider = batch::provider(env)?;
+        let types = "(Landroid/content/ContentProvider;[Landroid/content/ContentProviderResult;I)\
                      Landroid/content/ContentProviderResult;";
         let class = "android/content/ContentProviderResult";
         let count: i32 = env.call(operations, "size", "()I", ())?;
         let results = env.new_object_array(env.find_class(class)?, count as usize)?;
         for i in 0..count {
             let one: Ref = env.call(operations, "get", "(I)Ljava/lang/Object;", (i,))?;
-            let result = env.call(one, "apply", types, (resolver, results, i))?;
+            let result = env.call(one, "apply", types, (provider, results, i))?;
             env.elements::<Ref>(results)?.set(i as usize, result);
         }
         Ok(results)
@@ -387,6 +383,7 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
     let made = match authority {
         "settings" => settings::make(env, session)?,
         DOCUMENTS => publish(env, authority, Box::new(documents::Documents))?,
+        "downloads" => publish(env, authority, Box::new(downloads::Downloads::new(env, session)?))?,
         "media" => publish(env, authority, Box::new(media::Media::new(env, session)?))?,
         contacts::AUTHORITY | "contacts" => {
             publish(env, authority, Box::new(contacts::Contacts::new(env, session)?))?
@@ -408,7 +405,7 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
 
 /// `ProviderInfo` of a provider of the system.
 pub(crate) fn system_info(env: &Env, authority: &str) -> Result<Option<Ref>, Thrown> {
-    let known = ["settings", DOCUMENTS, "media", contacts::AUTHORITY, "contacts", calendar::AUTHORITY]
+    let known = ["settings", DOCUMENTS, "downloads", "media", contacts::AUTHORITY, "contacts", calendar::AUTHORITY]
         .contains(&authority)
         || messages::AUTHORITIES.contains(&authority);
     if !known && !empty::has(authority) {

@@ -21,6 +21,8 @@ pub struct Builder {
     pub objects: Vec<(String, u64, u64)>,
     /// Places in the data that have the address of another one.
     pub pointers: Vec<(u64, u64)>,
+    /// Functions of other libraries, and the places in the data that get their addresses.
+    pub imports: Vec<(String, u64)>,
 }
 
 impl Builder {
@@ -36,6 +38,7 @@ impl Builder {
             data: vec![],
             objects: vec![],
             pointers: vec![],
+            imports: vec![],
         }
     }
 
@@ -64,6 +67,7 @@ impl Builder {
         for (name, at, size) in &self.objects {
             symbols.push((hash(name), string(name), *at, *size, 1, true));
         }
+        let imports: Vec<(u64, u64)> = self.imports.iter().map(|(name, at)| (string(name), *at)).collect();
         let buckets = (symbols.len() / 2).max(1) as u32;
         symbols.sort_by_key(|s| s.0 % buckets);
 
@@ -71,13 +75,15 @@ impl Builder {
         let interp_at = head + phnum * program_size;
         let interp = self.interpreter.as_ref().map(|i| [i.as_bytes(), &[0]].concat()).unwrap_or_default();
         let symtab_at = align(interp_at + interp.len(), 8);
-        let hash_at = symtab_at + symbol_size * (symbols.len() + 1);
+        // The first symbol is empty, and those of other libraries come before the ones that can be found.
+        let first = 1 + imports.len();
+        let hash_at = symtab_at + symbol_size * (first + symbols.len());
         let hash_len = 16 + word + 4 * buckets as usize + 4 * symbols.len();
         // Linkers from before the newer table want the old one too, with one list for all symbols.
         let old_hash_at = align(hash_at + hash_len, 4);
-        let strtab_at = old_hash_at + 4 * (4 + symbols.len());
+        let strtab_at = old_hash_at + 4 * (3 + first + symbols.len());
         let rela_at = align(strtab_at + strings.len(), 8);
-        let code_at = align(rela_at + relocation_size * self.pointers.len(), 16);
+        let code_at = align(rela_at + relocation_size * (self.pointers.len() + imports.len()), 16);
         // Pages of 64 KB between the parts, so that they never share a page of the host.
         let data_at = align(code_at + self.code.len(), 0x10000);
         let dynamic_at = data_at + align(self.data.len(), 16);
@@ -94,11 +100,11 @@ impl Builder {
             (11, symbol_size as u64),
             (0x6fff_fef5, hash_at as u64),
         ]);
-        if !self.pointers.is_empty() {
-            let first = if class.wide { 7 } else { 17 };
+        if !(self.pointers.is_empty() && imports.is_empty()) {
+            let tag = if class.wide { 7 } else { 17 };
             let size = relocation_size as u64;
-            let all = size * self.pointers.len() as u64;
-            dynamic.extend([(first, rela_at as u64), (first + 1, all), (first + 2, size)]);
+            let all = size * (self.pointers.len() + imports.len()) as u64;
+            dynamic.extend([(tag, rela_at as u64), (tag + 1, all), (tag + 2, size)]);
         }
         dynamic.push((0, 0));
         let end = dynamic_at + dynamic.len() * 2 * word;
@@ -145,6 +151,9 @@ impl Builder {
 
         out.extend_from_slice(&interp);
         out.resize(symtab_at + symbol_size, 0);
+        for (name, _) in &imports {
+            Entry { name: *name as u32, info: 1 << 4 | 2, ..Entry::default() }.write(class, &mut out);
+        }
         for (_, name, at, size, kind, in_data) in &symbols {
             let entry = Entry {
                 name: *name as u32,
@@ -157,13 +166,13 @@ impl Builder {
             entry.write(class, &mut out);
         }
         // The bloom filter lets everything through.
-        for n in [buckets, 1, 1, 0] {
+        for n in [buckets, first as u32, 1, 0] {
             out.extend(n.to_le_bytes());
         }
         put(&mut out, u64::MAX);
         for b in 0..buckets {
-            let first = symbols.iter().position(|s| s.0 % buckets == b).map_or(0, |i| i + 1);
-            out.extend((first as u32).to_le_bytes());
+            let start = symbols.iter().position(|s| s.0 % buckets == b).map_or(0, |i| i + first);
+            out.extend((start as u32).to_le_bytes());
         }
         for (i, s) in symbols.iter().enumerate() {
             let last = symbols.get(i + 1).is_none_or(|n| n.0 % buckets != s.0 % buckets);
@@ -171,7 +180,7 @@ impl Builder {
         }
         out.resize(old_hash_at, 0);
         // One bucket, the number of symbols, the first one, and for each symbol the next.
-        let count = symbols.len() as u32 + 1;
+        let count = (first + symbols.len()) as u32;
         for n in [1, count, u32::from(count > 1)] {
             out.extend(n.to_le_bytes());
         }
@@ -186,6 +195,14 @@ impl Builder {
             put(&mut out, super::relative(self.machine));
             if class.wide {
                 put(&mut out, data_at as u64 + to);
+            }
+        }
+        for (i, (_, at)) in imports.iter().enumerate() {
+            let (kind, symbol) = (super::address_of(self.machine), 1 + i as u64);
+            put(&mut out, data_at as u64 + at);
+            put(&mut out, if class.wide { symbol << 32 | kind } else { symbol << 8 | kind });
+            if class.wide {
+                put(&mut out, 0);
             }
         }
         out.resize(code_at, 0);
