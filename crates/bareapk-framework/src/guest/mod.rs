@@ -7,6 +7,7 @@
 //! [`Thread::write_address`], and a function with an argument of 64 bits reads all of them in their order from
 //! [`Thread::arguments`].
 
+mod absent;
 mod activity;
 mod assets;
 mod buffer;
@@ -107,6 +108,12 @@ impl Library {
         all.iter().fold(self, |library, (name, f)| library.function(name, *f))
     }
 
+    /// Functions without code. A call is reported. `start` stands before each name.
+    fn names(mut self, start: &str, names: &[&str]) -> Self {
+        self.library = self.library.names(names.iter().map(|name| format!("{start}{name}")));
+        self
+    }
+
     /// A variable that points at these bytes.
     fn pointer(mut self, name: &str, bytes: &[u8]) -> Self {
         self.library = self.library.pointer(name, bytes);
@@ -173,7 +180,22 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let objects = sound::opensl::register(library("libOpenSLES.so"));
     let media = media::register(library("libmediandk.so"));
     let camera = camera::register(library("libcamera2ndk.so"));
-    let all = [android, native_window, graphics, vulkan, streams, objects, media, camera];
+    let all = [
+        android,
+        native_window,
+        graphics,
+        vulkan,
+        streams,
+        objects,
+        media,
+        camera,
+        absent::midi(library("libamidi.so")),
+        absent::neural(library("libneuralnetworks.so")),
+        absent::binder(library("libbinder_ndk.so")),
+        absent::fences(library("libsync.so")),
+        absent::helper(library("libnativehelper.so")),
+        absent::objects(library("libOpenMAXAL.so")),
+    ];
     all.into_iter().map(|l| l.library).collect()
 }
 
