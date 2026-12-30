@@ -9,8 +9,10 @@ use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
 use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
+use crate::beside;
 use crate::device::Device;
 use crate::image::Image;
+use crate::instrument::Tests;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
 
@@ -128,8 +130,10 @@ fn kernel(
     config.properties = properties(options, image, device);
     if let Some(begin) = begin {
         config.identity.pid = begin.pid;
-        if let Some(waiting) = &begin.waiting {
-            config.process_name.clone_from(&waiting.process);
+        match &begin.cause {
+            Cause::Activity(waiting) => config.process_name.clone_from(&waiting.process),
+            Cause::Tests(tests) => config.process_name.clone_from(&tests.target),
+            Cause::Update | Cause::Restart => {}
         }
     }
     if let Some(folder) = &options.shared_folder {
@@ -137,21 +141,6 @@ fn kernel(
         config.mounts.push(Mount::host("/storage/emulated/0/Computer", HostFolder::shared(folder, uid)));
     }
     Os::new(config).map_err(|e| fail("the session", e))
-}
-
-/// Files that are known only after the manifest was read: libraries of the platform that the app names, and its own ones that
-/// an installer unpacks.
-fn add_libraries(os: &Os, image: &Image, app: &InstalledApp) -> bareapk_os::Result<()> {
-    for library in &app.libraries {
-        // The image has the classes without the JAR around them. The runtime opens both forms.
-        if let [file] = &library.files[..] {
-            os.mount(Mount::host(library.jar.clone(), HostFolder::read_only(image.path(file))))?;
-        }
-    }
-    if let Some(folder) = &app.unpacked {
-        os.mount(Mount::host(app.library_dir(), HostFolder::read_only(folder)))?;
-    }
-    Ok(())
 }
 
 pub(crate) struct Started {
@@ -164,8 +153,18 @@ pub(crate) struct Begin {
     pub pid: i32,
     /// The log of the device goes on.
     pub log: Arc<Log>,
-    /// None after an update of the app, which starts as from the home screen.
-    pub waiting: Option<Waiting>,
+    pub cause: Cause,
+}
+
+/// Why a process starts.
+pub(crate) enum Cause {
+    /// An activity waits for it.
+    Activity(Waiting),
+    /// The app has another version now. It starts as from the home screen, like all that follow.
+    Update,
+    Restart,
+    /// Tests run in it. No activity opens by itself.
+    Tests(Tests),
 }
 
 /// An activity that waits for its process.
@@ -228,10 +227,14 @@ pub(crate) fn start(
         &config,
         options.grant_permissions,
     )?;
-    add_libraries(&os, &image, &app)
+    beside::mount_libraries(&os, &image, &app)
         .map_err(|e| internal(format!("cannot prepare the libraries of the app: {}", e.message())))?;
+    let (packages, errors) = beside::read_all(&options.profile, &image, &config, &os);
     timeline.end(Part::App);
-    let session = Session::new(options, host, app, device, os, begin, timeline);
+    let session = Session::new(options, host, app, packages, device, os, begin, timeline);
+    for error in errors {
+        session.log_error("PackageManager", &error);
+    }
     // A runtime that could not start has ended its thread, and says why below.
     let _ = give.send(session.clone());
     let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
@@ -296,7 +299,7 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
-    env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.app.manifest.target_sdk,))?;
+    env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.first_package().manifest.target_sdk,))?;
     env.call_static::<()>("android/security/keystore2/AndroidKeyStoreProvider", "install", "()V", ())?;
     session.timeline.end(Part::Zygote);
     let arguments = env.new_string_array::<&str>(&[])?;

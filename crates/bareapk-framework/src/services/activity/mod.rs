@@ -2,6 +2,7 @@
 
 pub(crate) mod broadcasts;
 mod compat;
+pub(crate) mod loading;
 pub(crate) mod pending;
 pub(crate) mod services;
 pub(crate) mod stack;
@@ -15,6 +16,7 @@ use bareapk_vm::{Env, Ref, Thrown, Vm};
 use super::Context;
 use super::package::{info, providers_of};
 use super::provider;
+use crate::instrument;
 use crate::java;
 use crate::session::Session;
 use crate::timeline::Part;
@@ -46,8 +48,8 @@ pub(crate) fn visible(vm: &Vm) -> Option<String> {
     vm.extension::<Slot>().0.get().and_then(|s| s.visible_class())
 }
 
-/// Class and state of every activity, the highest first.
-pub(crate) fn states(vm: &Vm) -> Vec<(String, &'static str)> {
+/// Package, class and state of every activity, the highest first.
+pub(crate) fn states(vm: &Vm) -> Vec<(String, String, &'static str)> {
     vm.extension::<Slot>().0.get().map(|s| s.states()).unwrap_or_default()
 }
 
@@ -79,10 +81,14 @@ impl ActivityManager {
     fn fill_bind_data(&self, env: &Env, data: Ref) -> Result<(), Thrown> {
         let process = &self.session.process;
         java::set_text(env, data, "processName", Some(process))?;
-        env.set_field(data, "appInfo", info::application(env, &self.session, 0)?)?;
+        env.set_field(data, "appInfo", info::application(env, &self.session.first_package(), 0)?)?;
         // As the platform asks for them: with everything that the app may read about its providers.
         let flags = info::get::META_DATA | info::get::URI_PATTERNS;
-        env.set_field(data, "providers", providers_of(env, &self.session, Some(process), flags)?)?;
+        env.set_field(
+            data,
+            "providers",
+            providers_of(env, &self.session.first_package(), Some(process), flags)?,
+        )?;
         env.set_field(data, "config", self.session.device.configuration(env)?)?;
         let compat = "android/content/res/CompatibilityInfo";
         env.set_field(data, "compatInfo", env.static_field::<Ref>(compat, "DEFAULT_COMPATIBILITY_INFO")?)?;
@@ -93,7 +99,8 @@ impl ActivityManager {
         let millis = |clock| os.clock_gettime(clock).unwrap_or_default() / 1_000_000;
         // Names that some versions of the platform do not have.
         java::set_known(env, data, "startRequestedElapsedTime", millis(bareapk_os::abi::CLOCK_BOOTTIME))?;
-        java::set_known(env, data, "startRequestedUptime", millis(bareapk_os::abi::CLOCK_MONOTONIC))
+        java::set_known(env, data, "startRequestedUptime", millis(bareapk_os::abi::CLOCK_MONOTONIC))?;
+        instrument::fill_bind_data(env, &self.session, data)
     }
 
     /// Settings that the framework reads so often that each process has a copy.
@@ -103,7 +110,10 @@ impl ActivityManager {
 
     fn finish_attach(&self, env: &Env, _start: i64) -> Result<(), Thrown> {
         self.session.timeline.end(Part::Application);
-        self.stack.open_main(env)?;
+        // Tests open what they need themselves.
+        if self.session.tests.is_none() {
+            self.stack.open_main(env)?;
+        }
         // What was on when the device was last used is on again.
         crate::services::widgets::start(env)?;
         crate::services::accessibility::start(env)
@@ -121,7 +131,9 @@ impl ActivityManager {
 
     fn check_permission(&self, env: &Env, name: Option<String>, _pid: i32, uid: i32) -> i32 {
         let own = uid == env.vm().os().getuid() as i32;
-        let has = name.is_some_and(|name| self.session.app.has_permission(&name));
+        // Packages that share a user share their permissions.
+        let has =
+            name.is_some_and(|name| self.session.packages().iter().any(|app| app.has_permission(&name)));
         // The system may do everything.
         if uid == 0 || uid == 1000 || own && has { GRANTED } else { DENIED }
     }
@@ -249,6 +261,9 @@ impl ActivityManager {
     }
 
     fn crash(&self, env: &Env, _app: Ref, crash: Ref) -> Result<(), Thrown> {
+        if instrument::crash(env, &self.session, crash)? {
+            return Ok(());
+        }
         let trace = java::text_field(env, crash, "stackTrace")?.unwrap_or_default();
         self.session.end(ExitReason::Crashed { trace });
         Ok(())
@@ -265,7 +280,9 @@ impl ActivityManager {
         java::list(env, [()], |()| {
             let out = env.new_object("android/app/ActivityManager$RunningAppProcessInfo", "()V", ())?;
             self.memory_state(env, out)?;
-            env.set_field(out, "pkgList", env.new_string_array(&[self.session.app.package()])?)?;
+            let packages = self.session.packages();
+            let names: Vec<&str> = packages.iter().map(|app| app.package()).collect();
+            env.set_field(out, "pkgList", env.new_string_array(&names)?)?;
             Ok(out)
         })
     }
@@ -306,6 +323,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("checkPermission", M::check_permission)
         .method("handleApplicationCrash", M::crash)
         .method("handleApplicationWtf", |_: &M, _: &Env| false)
+        .method("addInstrumentationResults", |m: &M, env: &Env, _: Ref, results: Ref| {
+            instrument::add_results(env, &m.session, results)
+        })
+        .method("finishInstrumentation", |m: &M, env: &Env, _: Ref, code: i32, results: Ref| {
+            instrument::finish(env, &m.session, code, results)
+        })
         .method("getMyMemoryState", M::memory_state)
         .method("getRunningAppProcesses", M::processes)
         .method("getMemoryInfo", M::memory_info)

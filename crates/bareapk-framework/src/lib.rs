@@ -2,12 +2,14 @@
 
 mod app;
 mod bars;
+mod beside;
 mod callback;
 mod device;
 mod engine;
 mod files;
 mod guest;
 mod image;
+mod instrument;
 mod java;
 mod launch;
 mod linker;

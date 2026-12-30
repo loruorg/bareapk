@@ -4,6 +4,7 @@ use bareapk_control::{NotificationInfo, Reply, Request, SessionInfo, Stats};
 
 use super::ask;
 use super::screen::info;
+use crate::device::ActivityState;
 use crate::io::{Done, Stop};
 use crate::run::Env;
 
@@ -148,21 +149,22 @@ pub(super) fn activities(env: &Env) -> String {
         "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\nDisplay #0 (activities from top to bottom):\n",
     );
     out += &format!("  * Task{{1 #1 type=standard A={}:{}}}\n", app.uid, app.package);
-    let record =
-        |i: usize, class: &str| format!("ActivityRecord{{{:x} u0 {} t1}}", i + 1, short(&app.package, class));
+    let record = |i: usize, a: &ActivityState| {
+        format!("ActivityRecord{{{:x} u0 {} t1}}", i + 1, short(&a.package, &a.class))
+    };
     for (i, a) in all.iter().enumerate() {
         out += &format!(
             "    * Hist  #{}: {}\n      packageName={} processName={}\n      Intent {{ {} }}\n      state={} \n",
             all.len() - 1 - i,
-            record(i, &a.class),
-            app.package,
-            app.package,
+            record(i, a),
+            a.package,
+            a.package,
             a.intent,
             a.state
         );
     }
     let resumed = all.iter().position(|a| a.state == "RESUMED");
-    let shown = resumed.map_or_else(|| "null".to_owned(), |i| record(i, &all[i].class));
+    let shown = resumed.map_or_else(|| "null".to_owned(), |i| record(i, &all[i]));
     out + &format!("\n  topResumedActivity={shown}\n  ResumedActivity: {shown}\n  mFocusedApp={shown}\n\n")
 }
 
@@ -191,9 +193,8 @@ pub(super) fn battery_state(env: &Env) -> (u8, bool) {
 }
 
 fn window(env: &Env, words: &[&str]) -> String {
-    let app = env.device.app();
     let resumed = env.device.activities().into_iter().find(|a| a.state == "RESUMED");
-    let name = resumed.map(|a| format!("{}/{}", app.package, a.class));
+    let name = resumed.map(|a| format!("{}/{}", a.package, a.class));
     let shown = name.map_or_else(|| "null".to_owned(), |n| format!("Window{{1 u0 {n}}}"));
     let size = info(env).map_or((0, 0), |i| (i.width, i.height));
     let mut out = String::new();
@@ -274,10 +275,9 @@ pub(super) fn configuration(env: &Env) -> Result<(), Stop> {
 }
 
 pub(super) fn package(env: &Env, name: &str) -> String {
-    let app = env.device.app();
-    if name != app.package {
+    let Some(app) = env.device.packages().into_iter().find(|p| p.package == name) else {
         return format!("Unable to find package: {name}\n");
-    }
+    };
     let zone = |ms: i64| crate::time::local(env.os(), None, ms / 1000).format("%Y-%m-%d %H:%M:%S");
     let folder = app.apks.first().and_then(|p| p.rsplit_once('/')).map_or("", |(f, _)| f);
     let mut out = String::from("Activity Resolver Table:\n  Non-Data Actions:\n");

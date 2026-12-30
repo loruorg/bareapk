@@ -121,7 +121,7 @@ fn is_provider(component: &Component) -> bool {
 /// `AppWidgetProviderInfo` of a receiver, from the XML file that its manifest entry names.
 fn provider_info(env: &Env, session: &Session, component: &Component) -> Result<Ref, Thrown> {
     const STYLE: &str = "com/android/internal/R$styleable";
-    let activity = info::component(env, session, component, info::get::META_DATA)?;
+    let activity = info::component(env, &session.app, component, info::get::META_DATA)?;
     let context: Ref = env.call_static(
         "android/app/ActivityThread",
         "currentApplication",

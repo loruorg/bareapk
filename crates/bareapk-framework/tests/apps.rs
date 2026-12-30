@@ -2,7 +2,7 @@
 //!
 //! Each line of the file is `Tag: text`. Only lines with these tags count. The texts are what a phone logs. A line that
 //! starts with `> ` is a request to the session, as JSON. It is sent when the app has logged the line before it. A line
-//! with `< ` names a part of the reply, in its JSON form.
+//! with `< ` names a part of the reply, in its JSON form. `{apps}` in a request is the folder on the device with all test apps.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,8 @@ use bareapk_control::{EngineHost, Event, FrameView, SessionOptions};
 
 /// Far more than an app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// Where a device shows the shared folder of the computer.
+const SHARED: &str = "/storage/emulated/0/Computer";
 
 struct Listener(Mutex<Sender<Event>>);
 
@@ -42,6 +44,7 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
     let options = SessionOptions {
         locale: Some("en-US".into()),
         system_bars: true,
+        shared_folder: expected.iter().any(|l| l.contains("{apps}")).then(|| apk.parent().unwrap().into()),
         ..SessionOptions::new(image, apk, &profile)
     };
     let (tell, told) = channel();
@@ -52,10 +55,11 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
     loop {
         while let Some(next) = expected.get(out.lines.len()) {
             if let Some(request) = next.strip_prefix("> ") {
-                let (line, json) = match engine.handle(serde_json::from_str(request).unwrap()) {
-                    Ok((reply, _)) => (next.to_string(), serde_json::to_string(&reply).unwrap()),
-                    Err(e) => (format!("{next}: {e}"), String::new()),
-                };
+                let (line, json) =
+                    match engine.handle(serde_json::from_str(&request.replace("{apps}", SHARED)).unwrap()) {
+                        Ok((reply, _)) => (next.to_string(), serde_json::to_string(&reply).unwrap()),
+                        Err(e) => (format!("{next}: {e}"), String::new()),
+                    };
                 out.lines.push(line);
                 reply = json;
             } else if let Some(part) = next.strip_prefix("< ") {

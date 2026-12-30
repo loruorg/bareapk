@@ -7,7 +7,7 @@ use bareapk_control::Event;
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
-use super::Context;
+use super::{Context, accessibility};
 use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
@@ -98,10 +98,22 @@ impl Style {
 }
 
 /// A window that gets a touch, and where it is.
+#[derive(Clone)]
 pub(crate) struct Touched {
     pub channel: Arc<Channel>,
     pub left: i32,
     pub top: i32,
+}
+
+/// A window that a person sees.
+pub(crate) struct Seen {
+    /// `IWindow`.
+    pub window: Ref,
+    /// `WindowManager.LayoutParams`.
+    pub params: Ref,
+    /// Left, top, right and bottom on the screen.
+    pub frame: Frame,
+    pub focused: bool,
 }
 
 #[derive(Default)]
@@ -456,6 +468,27 @@ impl Windows {
         if self.awake.swap(awake, Ordering::Relaxed) != awake {
             self.session.host.event(Event::KeepAwake { on: awake });
         }
+        if let Some(services) = accessibility::of(env.vm()) {
+            // The window is on the screen, whatever a service makes of it.
+            env.ignore(services.windows_changed(env));
+        }
+    }
+
+    /// The windows that a person sees, the highest first. One without transparent parts that fills the screen hides all
+    /// below it.
+    pub fn seen(&self, env: &Env) -> Result<Vec<Seen>, Thrown> {
+        let (width, height) = self.session.device.state().size();
+        let mut out = Vec::new();
+        for w in self.list.lock().iter().rev().filter(|w| w.visible) {
+            let params = w.params.get(env);
+            out.push(Seen { window: w.object.get(env), params, frame: w.frame, focused: w.focused });
+            let (left, top, right, bottom) = w.frame;
+            let fills = left <= 0 && top <= 0 && right >= width && bottom >= height;
+            if fills && OPAQUE.contains(&env.field::<i32>(params, "format")?) {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// What the bars of the system look like: the window with the focus says which are there, and the one that fills the

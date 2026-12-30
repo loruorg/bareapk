@@ -72,6 +72,7 @@ struct Record {
     /// The intent for a new process, if this is not the one of the activity.
     parcel: Option<Vec<u8>>,
     token: Arc<Global>,
+    package: String,
     class: String,
     intent: Arc<Global>,
     /// `ActivityInfo`.
@@ -227,7 +228,7 @@ impl Stack {
     }
 
     /// Class and state of every activity, the highest first.
-    pub fn states(&self) -> Vec<(String, &'static str)> {
+    pub fn states(&self) -> Vec<(String, String, &'static str)> {
         let name = |state: State| match state {
             State::Waiting => "INITIALIZING",
             State::Resumed => "RESUMED",
@@ -236,7 +237,8 @@ impl Stack {
             State::Stopped => "STOPPED",
             State::Destroying => "DESTROYING",
         };
-        self.records.lock().list.iter().rev().map(|r| (r.class.clone(), name(r.state))).collect()
+        let records = self.records.lock();
+        records.list.iter().rev().map(|r| (r.package.clone(), r.class.clone(), name(r.state))).collect()
     }
 
     pub fn is_root(&self, env: &Env, token: Ref) -> bool {
@@ -352,6 +354,8 @@ impl Stack {
         result_to: Option<ResultTo>,
     ) -> Result<(), Thrown> {
         let process = java::text_field(env, info, "processName")?.unwrap_or_default();
+        let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
+        super::loading::prepare(env, &package)?;
         let token = env.new_object("android/os/Binder", "()V", ())?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         // Who answers the intent is decided here, and the app must not decide again.
@@ -359,14 +363,13 @@ impl Stack {
         env.call::<Ref>(copy, "setComponent", types, (info::name_of(env, info)?,))?;
         let orientation = env.field(info, "screenOrientation")?;
         let info_flags: i32 = env.field(info, "flags")?;
-        // An activity of the system runs in every process.
-        let is_other = process != self.session.process && process != crate::system::PACKAGE;
-        let parcel = if is_other { Some(to_bytes(env, copy)?) } else { None };
+        let parcel = if self.session.runs(&process) { None } else { Some(to_bytes(env, copy)?) };
         let record = Record {
             id: 0,
             process,
             parcel,
             token: Arc::new(env.global(token)),
+            package,
             class,
             intent: Arc::new(env.global(copy)),
             info: Arc::new(env.global(info)),
@@ -783,7 +786,7 @@ impl Stack {
                 let names = (env.new_string(app.package())?, env.new_string(&own.name)?);
                 let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
                 env.call::<Ref>(intent, "setClassName", types, names)?;
-                info::component(env, &self.session, own, 0)?
+                info::component(env, &self.session.app, own, 0)?
             }
             None => crate::system::home(env)?,
         };
@@ -804,7 +807,7 @@ impl Stack {
             let class =
                 java::text_field(env, env.field(intent, "mComponent")?, "mClass")?.unwrap_or_default();
             if let Some(component) = app.component(Activity, &class) {
-                let info = info::component(env, &self.session, component, 0)?;
+                let info = info::component(env, &self.session.app, component, 0)?;
                 let options = StartOptions { request_code: -1, ..StartOptions::default() };
                 return self.start(env, intent, info, options).map(|_| ());
             }
@@ -833,7 +836,7 @@ impl Stack {
         env.call::<Ref>(intent, "setClassName", text, (package, class))?;
         // `FLAG_ACTIVITY_NEW_TASK` and `FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`, as the home screen has them.
         env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_NEW_TASK | 0x0020_0000,))?;
-        let info = info::component(env, &self.session, component, 0)?;
+        let info = info::component(env, &self.session.app, component, 0)?;
         self.start(env, intent, info, StartOptions { request_code: -1, ..StartOptions::default() })?;
         Ok(())
     }

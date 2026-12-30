@@ -172,6 +172,7 @@ pub(super) fn text(call: &Call, package: &str) -> String {
     match &i.component {
         Some(class) => {
             let package = call.package.as_deref().unwrap_or(package);
+            let class = class.strip_prefix(package).and_then(|c| c.strip_prefix('/')).unwrap_or(class);
             let short = class.strip_prefix(package).filter(|c| c.starts_with('.')).unwrap_or(class);
             parts.push(format!("cmp={package}/{short}"));
         }

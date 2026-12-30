@@ -1,6 +1,7 @@
 //! `InputChannel` and the receivers at its end: how touches and keys reach a window.
 
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Weak};
 
 use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown};
@@ -78,6 +79,23 @@ impl Channel {
             None => self.early.lock().push(event),
         }
     }
+
+    /// Sends an event that waits for no frame. The answer comes when the window has handled it, or the sender goes when
+    /// nobody does.
+    pub fn send_and_tell(&self, event: InputEvent, done: SyncSender<()>) {
+        let receiver = self.receiver.lock().upgrade();
+        match receiver {
+            Some(receiver) => receiver.post_and_tell(event, done),
+            None => self.early.lock().push(event),
+        }
+    }
+
+    /// If the calling thread is the one that handles the events of this window.
+    pub fn is_here(&self, env: &Env) -> bool {
+        let receiver = self.receiver.lock().upgrade();
+        let own = Looper::of_this_thread(env.vm());
+        receiver.zip(own).is_some_and(|(receiver, own)| Arc::ptr_eq(&receiver.looper, &own))
+    }
 }
 
 impl Receiver {
@@ -114,6 +132,17 @@ impl Receiver {
             send(InputEvent::Motion(moves));
         }
         send(event);
+    }
+
+    fn post_and_tell(self: &Arc<Self>, event: InputEvent, done: SyncSender<()>) {
+        let own = self.clone();
+        self.looper.post(move |env| {
+            own.consume(env)?;
+            own.dispatch(env, event)?;
+            // The one who asked may have given up.
+            let _ = done.try_send(());
+            Ok(())
+        });
     }
 
     /// Tells the receiver that moves wait. It takes them now or at the next frame.
@@ -198,16 +227,21 @@ fn init(env: &Env, object: Ref, channel: Ref, queue: Ref) -> Result<Peer<Handle>
     Ok(Peer::new(env, Handle { receiver, channel: end.0.clone() }))
 }
 
-fn send_key(env: &Env, sender: Peer<Handle>, _number: i32, event: Ref) -> Result<bool, Thrown> {
+/// Reads a `KeyEvent`.
+pub(crate) fn key_of(env: &Env, event: Ref) -> Result<Key, Thrown> {
     let get = |name: &str| env.field::<i32>(event, name);
-    let key = Key {
+    Ok(Key {
         action: get("mAction")?,
         code: get("mKeyCode")?,
         meta: get("mMetaState")?,
         repeat: get("mRepeatCount")?,
         down_time: env.call::<i64>(event, "getDownTime", "()J", ())?,
         event_time: env.call::<i64>(event, "getEventTime", "()J", ())?,
-    };
+    })
+}
+
+fn send_key(env: &Env, sender: Peer<Handle>, _number: i32, event: Ref) -> Result<bool, Thrown> {
+    let key = key_of(env, event)?;
     sender.channel.send(InputEvent::Key(key));
     Ok(true)
 }

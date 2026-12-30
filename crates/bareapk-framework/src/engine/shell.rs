@@ -10,6 +10,7 @@ use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Runtime;
+use crate::app::InstalledApp;
 use crate::java;
 use crate::services::activity::{self, services};
 use crate::services::input_method;
@@ -60,12 +61,21 @@ pub(super) fn run_command(shell: &Shell, command: &str) -> (i32, String) {
     (if is_late { 124 } else { code }, output)
 }
 
+/// The engine for code that runs inside of the app. None before the session is ready.
+pub(crate) fn engine(vm: &Arc<Vm>) -> Option<Runtime> {
+    let session = crate::session::of(vm)?;
+    Some(Runtime { session, vm: vm.clone(), fingers: Arc::default(), frozen: Arc::default() })
+}
+
 /// The shell for programs that the app starts itself. None before the session is ready.
 pub(crate) fn of_app(vm: &Arc<Vm>) -> Option<Shell> {
-    let session = crate::session::of(vm)?;
     let user = User::app(vm.os().getuid());
-    let runtime = Runtime { session, vm: vm.clone(), fingers: Arc::default(), frozen: Arc::default() };
-    Some(Shell::new(Arc::new(runtime), user))
+    Some(Shell::new(Arc::new(engine(vm)?), user))
+}
+
+/// The shell for the commands of tests, which have the rights of a person at a computer.
+pub(crate) fn of_tests(vm: &Arc<Vm>) -> Option<Shell> {
+    Some(Shell::new(Arc::new(engine(vm)?), User::SHELL))
 }
 
 fn text(env: &Env, value: &str) -> Result<Ref, Thrown> {
@@ -192,17 +202,8 @@ fn ask_provider(env: &Env, question: Content) -> Result<Vec<Row>, Thrown> {
     }
 }
 
-impl Device for Runtime {
-    fn os(&self) -> Arc<Os> {
-        self.vm.os().clone()
-    }
-
-    fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {
-        self.handle(request)
-    }
-
-    fn app(&self) -> App {
-        let app = &self.session.app;
+impl Runtime {
+    fn describe(&self, app: &InstalledApp) -> App {
         let m = &app.manifest;
         let names = |list: &[bareapk_apk::manifest::Component]| list.iter().map(|c| c.name.clone()).collect();
         App {
@@ -232,15 +233,33 @@ impl Device for Runtime {
                 .iter()
                 .map(|p| (p.name.clone(), app.has_permission(&p.name)))
                 .collect(),
+            tests: m.instrumentation.iter().map(|i| (i.name.clone(), i.target_package.clone())).collect(),
         }
+    }
+}
+
+impl Device for Runtime {
+    fn os(&self) -> Arc<Os> {
+        self.vm.os().clone()
+    }
+
+    fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {
+        self.handle(request)
+    }
+
+    fn app(&self) -> App {
+        self.describe(&self.session.app)
+    }
+
+    fn packages(&self) -> Vec<App> {
+        self.session.packages().iter().map(|app| self.describe(app)).collect()
     }
 
     fn activities(&self) -> Vec<ActivityState> {
-        let package = self.session.app.package();
         let all = activity::states(&self.vm);
-        let shown = |(class, state): (String, &'static str)| {
-            let short = class.strip_prefix(package).filter(|c| c.starts_with('.')).unwrap_or(&class);
-            ActivityState { intent: format!("cmp={package}/{short}"), state, class }
+        let shown = |(package, class, state): (String, String, &'static str)| {
+            let short = class.strip_prefix(&package).filter(|c| c.starts_with('.')).unwrap_or(&class);
+            ActivityState { intent: format!("cmp={package}/{short}"), state, package, class }
         };
         all.into_iter().map(shown).collect()
     }

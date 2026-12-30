@@ -216,7 +216,7 @@ impl Controller {
         let Some(parent) = self.session.app.component(ComponentKind::Activity, &class) else {
             return Ok(false);
         };
-        let info = info::component(env, &self.session, parent, info::get::META_DATA)?;
+        let info = info::component(env, &self.session.app, parent, info::get::META_DATA)?;
         // The parent comes to the front, and everything above it goes.
         env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (0x0400_0000,))?;
         self.stack.start(env, intent, info, StartOptions { request_code: -1, ..StartOptions::default() })?;

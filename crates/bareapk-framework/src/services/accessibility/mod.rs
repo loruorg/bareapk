@@ -1,11 +1,15 @@
 //! `IAccessibilityManager`: the accessibility services of the app. A person switches them on in `system::home`, as in the
-//! settings of a phone. A service then hears what the windows of the app do, and can look at keys first.
+//! settings of a phone. A service then hears what the windows of the app do, can look at keys first, and can ask for the views
+//! and press them. Tests and tools that control an app are such a service too.
+
+mod connection;
+mod windows;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use bareapk_apk::manifest::Component;
-use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
@@ -21,8 +25,17 @@ const FILE: &str = "accessibility.json";
 const ENABLED: i32 = 1;
 /// `AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS`.
 const FILTER_KEYS: i32 = 0x20;
-/// `AccessibilityService.GLOBAL_ACTION_BACK` and `GLOBAL_ACTION_HOME`, with their keys.
-const GLOBAL_KEYS: [(i32, i32); 2] = [(1, 4), (2, 3)];
+/// `AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS`.
+const REPORT_VIEW_IDS: i32 = 0x10;
+/// `CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT`, `CAN_REQUEST_TOUCH_EXPLORATION` and `CAN_REQUEST_FILTER_KEY_EVENTS`.
+const TOOL_CAPABILITIES: i32 = 1 | 2 | 8;
+/// `AccessibilityEvent.TYPES_ALL_MASK` and `AccessibilityServiceInfo.FEEDBACK_GENERIC`.
+const ALL_EVENTS: i32 = -1;
+const FEEDBACK: i32 = 0x10;
+/// The name of a test or a tool in the list of services. No class has it.
+const TOOL: &str = "UiAutomation";
+/// `AccessibilityEvent.WINDOWS_CHANGE_ADDED`.
+const WINDOW_ADDED: i32 = 1;
 
 /// A service that runs.
 struct Running {
@@ -55,6 +68,7 @@ struct State {
 pub(crate) struct Accessibility {
     session: Arc<Session>,
     state: Mutex<State>,
+    windows: windows::Known,
 }
 
 type A = Arc<Accessibility>;
@@ -71,7 +85,8 @@ pub(crate) fn accessibility(env: &Env) -> A {
         let session = session(env);
         let text = std::fs::read(file(&session)).unwrap_or_default();
         let enabled = serde_json::from_slice(&text).unwrap_or_default();
-        Arc::new(Accessibility { session, state: Mutex::new(State { enabled, ..State::default() }) })
+        let state = Mutex::new(State { enabled, ..State::default() });
+        Arc::new(Accessibility { session, state, windows: Default::default() })
     };
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
@@ -107,7 +122,7 @@ impl Accessibility {
         env.set_field(
             found,
             "serviceInfo",
-            info::component(env, &self.session, component, info::get::META_DATA)?,
+            info::component(env, &self.session.app, component, info::get::META_DATA)?,
         )?;
         let types = "(Landroid/content/pm/ResolveInfo;Landroid/content/Context;)V";
         let class = "android/accessibilityservice/AccessibilityServiceInfo";
@@ -151,18 +166,44 @@ impl Accessibility {
         const STUB: &str = "android/accessibilityservice/IAccessibilityServiceClient$Stub";
         let types = "(Landroid/os/IBinder;)Landroid/accessibilityservice/IAccessibilityServiceClient;";
         let client: Ref = env.call_static(STUB, "asInterface", types, (binder,))?;
-        let (number, kept) = {
+        self.open(env, class, client)
+    }
+
+    /// Gives a client the way back to the system.
+    fn open(self: &Arc<Self>, env: &Env, class: &str, client: Ref) -> Result<(), Thrown> {
+        let number = {
             let mut state = self.state.lock();
             state.last += 1;
             let number = state.last;
             let Some(running) = state.running.iter_mut().find(|r| r.class == class) else { return Ok(()) };
             running.client = Some(Arc::new(env.global(client)));
-            (number, running.class.clone())
+            number
         };
-        let connection = make_connection(env, self.clone(), kept, number)?;
+        let connection = connection::make(env, self.clone(), class.to_owned(), number)?;
         let token = env.new_object("android/os/Binder", "()V", ())?;
         let types = "(Landroid/accessibilityservice/IAccessibilityServiceConnection;ILandroid/os/IBinder;)V";
         env.call(client, "init", types, (connection, number, token))
+    }
+
+    /// Connects a test or a tool, which sees everything. `client` is its `IAccessibilityServiceClient`.
+    pub fn connect_tool(self: &Arc<Self>, env: &Env, client: Ref) -> Result<(), Thrown> {
+        if self.state.lock().running.iter().any(|r| r.class == TOOL) {
+            return Err(env.throw_state("UiAutomationService already registered!"));
+        }
+        let info = env.new_object("android/accessibilityservice/AccessibilityServiceInfo", "()V", ())?;
+        env.set_field(info, "eventTypes", ALL_EVENTS)?;
+        env.set_field(info, "feedbackType", FEEDBACK)?;
+        env.set_field(info, "flags", env.field::<i32>(info, "flags")? | REPORT_VIEW_IDS)?;
+        env.call::<()>(info, "setCapabilities", "(I)V", (TOOL_CAPABILITIES,))?;
+        let info = Arc::new(env.global(info));
+        self.state.lock().running.push(Running { class: TOOL.to_owned(), info, bound: None, client: None });
+        // The windows open their way for services when they hear that there is one.
+        self.tell_state(env)?;
+        self.open(env, TOOL, client)
+    }
+
+    pub fn disconnect_tool(&self, env: &Env) -> Result<(), Thrown> {
+        self.disconnect(env, TOOL)
     }
 
     fn disconnect(&self, env: &Env, class: &str) -> Result<(), Thrown> {
@@ -222,6 +263,17 @@ impl Accessibility {
         Ok(())
     }
 
+    /// The windows of the screen may be others now. Services forget what they know about them.
+    pub fn windows_changed(&self, env: &Env) -> Result<(), Thrown> {
+        if !self.runs() || !self.windows.have_changed(env)? {
+            return Ok(());
+        }
+        let types = "(III)Landroid/view/accessibility/AccessibilityEvent;";
+        let class = "android/view/accessibility/AccessibilityEvent";
+        let event = env.call_static(class, "obtainWindowsChangedEvent", types, (0, -1, WINDOW_ADDED))?;
+        self.event(env, event)
+    }
+
     pub fn runs(&self) -> bool {
         !self.state.lock().running.is_empty()
     }
@@ -260,62 +312,6 @@ impl Accessibility {
     }
 }
 
-/// The value behind `IAccessibilityServiceConnection`.
-struct Connection {
-    all: A,
-    class: String,
-}
-
-impl Connection {
-    fn info(&self, env: &Env) -> Ref {
-        let state = self.all.state.lock();
-        let own = state.running.iter().find(|r| r.class == self.class);
-        own.map_or(Ref::NULL, |r| r.info.get(env))
-    }
-
-    /// The service changes what it wants to hear. Its name and rights stay.
-    fn set_info(&self, env: &Env, new: Ref) -> Result<(), Thrown> {
-        let own = self.info(env);
-        if own.is_null() || new.is_null() {
-            return Ok(());
-        }
-        for name in ["eventTypes", "feedbackType", "flags"] {
-            env.set_field(own, name, env.field::<i32>(new, name)?)?;
-        }
-        env.set_field(own, "notificationTimeout", env.field::<i64>(new, "notificationTimeout")?)?;
-        env.set_field(own, "packageNames", env.field::<Ref>(new, "packageNames")?)
-    }
-
-    fn global_action(&self, env: &Env, action: i32) -> Result<bool, Thrown> {
-        let Some((_, code)) = GLOBAL_KEYS.iter().find(|(a, _)| *a == action) else { return Ok(false) };
-        crate::engine::input::press_key(env, *code)?;
-        Ok(true)
-    }
-}
-
-fn make_connection(env: &Env, all: A, class: String, number: i32) -> Result<Ref, Thrown> {
-    type C = Connection;
-    const INTERFACE: &str = "android/accessibilityservice/IAccessibilityServiceConnection";
-    let name = format!("com/bareapk/service/accessibility_connection_{number}");
-    let service = Service::new(&name, "android/os/Binder", &[INTERFACE], C { all, class })
-        .otherwise(java::empty)
-        .method("getServiceInfo", |c: &C, env: &Env| c.info(env))
-        .method("setServiceInfo", C::set_info)
-        .method("performGlobalAction", C::global_action)
-        .method("disableSelf", |c: &C, env: &Env| c.all.switch(env, &c.class, false))
-        .method("setOnKeyEventResult", |c: &C, _: &Env, handled: bool, sequence: i32| {
-            c.all.key_done(handled, sequence);
-        })
-        .method("setAttributionTag", |_: &C, _: &Env| {})
-        .method("setCacheEnabled", |_: &C, _: &Env| {})
-        .method("isAccessibilityButtonAvailable", |_: &C, _: &Env| false)
-        .method("isFingerprintGestureDetectionAvailable", |_: &C, _: &Env| false)
-        .method("getMagnificationScale", |_: &C, _: &Env| 1.0f32)
-        .method("getOverlayWindowToken", |_: &C, env: &Env| env.new_object("android/os/Binder", "()V", ()))
-        .build(env)?;
-    super::publish(env, service, INTERFACE)
-}
-
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     context
         .service(accessibility(env))
@@ -331,9 +327,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getInstalledAccessibilityServiceList", |a: &A, env: &Env| a.installed(env))
         .method("getEnabledAccessibilityServiceList", |a: &A, env: &Env, kinds: i32| a.infos(env, kinds))
         .method("getRecommendedTimeoutMillis", |_: &A, _: &Env| 0i64)
-        // `AccessibilityWindowInfo.UNDEFINED_WINDOW_ID`.
-        .method("addAccessibilityInteractionConnection", |_: &A, _: &Env| -1)
-        .method("removeAccessibilityInteractionConnection", |_: &A, _: &Env| {})
+        .method(
+            "addAccessibilityInteractionConnection",
+            |a: &A, env: &Env, window: Ref, _token: Ref, views: Ref| a.windows.add(env, window, views),
+        )
+        .method("removeAccessibilityInteractionConnection", |a: &A, env: &Env, window: Ref| {
+            a.windows.remove(env, window);
+        })
+        .method("setAccessibilityWindowAttributes", |_: &A, _: &Env| {})
         .method("getFocusStrokeWidth", |_: &A, _: &Env| 4)
         .method("getFocusColor", |_: &A, _: &Env| 0xbf39_b500_u32 as i32)
         .method("sendAccessibilityEvent", |a: &A, env: &Env, event: Ref| a.event(env, event))

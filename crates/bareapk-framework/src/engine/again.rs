@@ -1,5 +1,5 @@
 //! A session whose process is replaced: an app that ends its process while an activity of another process waits, and an update
-//! of the app. A phone starts another process then. Here a new runtime takes the place of the old one in the same session.
+//! of the app, and its tests. A phone starts another process then. Here a new runtime takes the place of the old one in the same session.
 
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -12,7 +12,8 @@ use parking_lot::{Condvar, Mutex};
 
 use super::Runtime;
 use super::shell::run_command;
-use crate::launch::{Begin, Waiting};
+use crate::instrument::Tests;
+use crate::launch::{Begin, Cause};
 use crate::services::activity;
 use crate::session::{Prepared, Update, Updater};
 
@@ -96,13 +97,36 @@ impl App {
         let old = self.runtime();
         // The activity that the session was started with can be gone.
         let options = SessionOptions { apks, activity: None, ..old.session.options.clone() };
-        if old.session.has_ended() || !self.0.replace(&old, options, None) {
+        if old.session.has_ended() || !self.0.replace(&old, options, Cause::Update) {
             return Err("INSTALL_FAILED_INTERNAL_ERROR: the app is not running".into());
         }
         if self.runtime().session.has_ended() {
             Err("INSTALL_FAILED_INTERNAL_ERROR: the new version does not start".into())
         } else {
             Ok(())
+        }
+    }
+}
+
+impl App {
+    /// Ends the process and starts one with tests, which tell `tests` what they do.
+    pub(super) fn test(&self, tests: Tests) -> Result<(), String> {
+        let old = self.runtime();
+        let options = old.session.options.clone();
+        if old.session.has_ended() || !self.0.replace(&old, options, Cause::Tests(tests)) {
+            return Err("the app is not running".into());
+        }
+        Ok(())
+    }
+
+    /// Ends the process and starts the app as from the home screen.
+    pub(super) fn restart(&self) -> Result<(), String> {
+        let old = self.runtime();
+        let options = SessionOptions { activity: None, ..old.session.options.clone() };
+        if self.0.replace(&old, options, Cause::Restart) {
+            Ok(())
+        } else {
+            Err("the app is not running".into())
         }
     }
 }
@@ -139,16 +163,11 @@ impl Keeper {
             }
             now.starts.push(Instant::now());
         }
-        self.replace(old, old.session.options.clone(), Some(waiting))
+        self.replace(old, old.session.options.clone(), Cause::Activity(waiting))
     }
 
     /// Lets another runtime take the place of one. Gives false if one is being replaced already.
-    fn replace(
-        self: &Arc<Self>,
-        old: &Runtime,
-        mut options: SessionOptions,
-        waiting: Option<Waiting>,
-    ) -> bool {
+    fn replace(self: &Arc<Self>, old: &Runtime, mut options: SessionOptions, cause: Cause) -> bool {
         let set = |starting: bool| {
             self.now.lock().as_mut().map(|now| std::mem::replace(&mut now.starting, starting))
         };
@@ -163,7 +182,7 @@ impl Keeper {
                 (state.display, state.orientation, state.theme);
             options.locale = Some(state.locale);
             let os = old.vm.os();
-            let begin = Begin { pid: os.getpid() + 1, log: old.session.log.clone(), waiting };
+            let begin = Begin { pid: os.getpid() + 1, log: old.session.log.clone(), cause };
             let started = keeper.launch(options, Some(begin));
             if let Some(now) = keeper.now.lock().as_mut() {
                 now.starting = false;
@@ -199,6 +218,10 @@ impl Updater for Link {
         let keeper = self.0.upgrade().ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session has ended")?;
         App(keeper).update(update.files)
     }
+
+    fn restart(&self) -> Result<(), String> {
+        App(self.0.upgrade().ok_or("the session has ended")?).restart()
+    }
 }
 
 impl Relay {
@@ -211,6 +234,15 @@ impl Relay {
 impl EngineHost for Relay {
     fn event(&self, event: Event) {
         if matches!(event, Event::Ended(_)) {
+            let own = self.own.get();
+            // Tests that end their process say so to the one who started them. The app itself starts again.
+            if !self.is_over()
+                && let Some(own) = own.filter(|own| own.session.tests.is_some())
+                && !matches!(event, Event::Ended(ExitReason::Stopped))
+                && own.session.restart().is_ok()
+            {
+                return;
+            }
             let is_finished = matches!(event, Event::Ended(ExitReason::Finished { .. }));
             if self.is_over() || is_finished && self.own.get().is_some_and(|own| self.keeper.follow(own)) {
                 return;

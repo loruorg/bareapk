@@ -63,6 +63,13 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerInputDevicesChangedListener", |_: &(), _: &Env| {})
         .method("getVelocityTrackerStrategy", |_: &(), _: &Env| Ref::NULL)
         .method("isInTabletMode", |_: &(), _: &Env| -1)
+        .method("injectInputEvent", |_: &(), env: &Env, event: Ref, mode: i32| {
+            super::inject::inject(env, event, mode)
+        })
+        // Everything here belongs to one user, so there is no other target.
+        .method("injectInputEventToTarget", |_: &(), env: &Env, event: Ref, mode: i32, _uid: i32| {
+            super::inject::inject(env, event, mode)
+        })
         .method("isMicMuted", |_: &(), _: &Env| -1)
         .build(env)
 }

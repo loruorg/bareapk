@@ -1,0 +1,90 @@
+//! Events that Java code sends to the screen itself: tests, and tools that control an app.
+
+use std::sync::Arc;
+use std::sync::mpsc::sync_channel;
+use std::time::Duration;
+
+use bareapk_vm::{Env, Ref, Thrown};
+use parking_lot::Mutex;
+
+use super::activity::stack;
+use super::window::{Touched, windows_of};
+use crate::natives::view::input::{Channel, InputEvent, key_of};
+use crate::natives::view::motion::{self, CURRENT, axis};
+
+/// `InputEventInjectionSync.WAIT_FOR_FINISHED`.
+pub(crate) const WAIT_FOR_FINISH: i32 = 2;
+/// After this time an event counts as not handled, as on a device.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// `InputDevice.SOURCE_CLASS_POINTER`.
+const POINTER: i32 = 0x2;
+/// `MotionEvent.ACTION_*`.
+const ACTION_MASK: i32 = 0xff;
+const DOWN: i32 = 0;
+const UP: i32 = 1;
+const MOVE: i32 = 2;
+const CANCEL: i32 = 3;
+const POINTER_DOWN: i32 = 5;
+const POINTER_UP: i32 = 6;
+/// `KeyEvent.KEYCODE_HOME`.
+const KEY_HOME: i32 = 3;
+
+/// The window that the present gesture belongs to. From the first finger down to the last one up, it gets all events.
+#[derive(Default)]
+struct Gesture(Mutex<Option<Touched>>);
+
+/// Sends a `MotionEvent` or `KeyEvent` as if it came from the device. Gives false if no window takes it, or if it does not
+/// answer in time.
+pub(crate) fn inject(env: &Env, event: Ref, mode: i32) -> Result<bool, Thrown> {
+    if event.is_null() {
+        return Err(env.throw_argument("event must not be null"));
+    }
+    let is_key = env.is_instance(event, env.find_class("android/view/KeyEvent")?);
+    let (to, event) = if is_key {
+        let key = key_of(env, event)?;
+        if key.code == KEY_HOME {
+            // The app never sees this key.
+            if key.action == UP {
+                stack(env).open_home(env)?;
+            }
+            return Ok(true);
+        }
+        let Some(to) = windows_of(env.vm()).and_then(|w| w.focused()) else { return Ok(false) };
+        (to, InputEvent::Key(key))
+    } else {
+        let event = motion::of_object(env, event)?;
+        let gesture = env.vm().extension::<Gesture>();
+        let mut held = gesture.0.lock();
+        let action = event.action & ACTION_MASK;
+        let is_later =
+            event.source & POINTER != 0 && [MOVE, UP, CANCEL, POINTER_DOWN, POINTER_UP].contains(&action);
+        let found = if is_later {
+            held.clone()
+        } else {
+            let at = |axis| event.axis(axis, 0, CURRENT, false).unwrap_or_default();
+            windows_of(env.vm()).and_then(|w| w.touched(at(axis::X), at(axis::Y)).0)
+        };
+        if action == DOWN {
+            held.clone_from(&found);
+        } else if matches!(action, UP | CANCEL) {
+            *held = None;
+        }
+        let Some(to) = found else { return Ok(false) };
+        (to.channel, InputEvent::Motion(event.for_window((to.left, to.top))))
+    };
+    send(env, &to, event, mode)
+}
+
+fn send(env: &Env, to: &Arc<Channel>, event: InputEvent, mode: i32) -> Result<bool, Thrown> {
+    // The thread of the window cannot wait for itself.
+    if mode != WAIT_FOR_FINISH || to.is_here(env) {
+        to.send(event);
+        return Ok(true);
+    }
+    let (tell, told) = sync_channel(1);
+    to.send_and_tell(event, tell);
+    let answer = env.blocking(|| told.recv_timeout(PATIENCE));
+    // Without an answer the window went away, and with it the reason to wait.
+    Ok(answer != Err(std::sync::mpsc::RecvTimeoutError::Timeout))
+}

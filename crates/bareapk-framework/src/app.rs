@@ -15,6 +15,7 @@ use bareapk_native::Abi;
 use parking_lot::RwLock;
 
 use crate::image::{Image, Library};
+use crate::services::package::Filters;
 
 /// An APK of the app: its name on the device and its file on the host.
 pub(crate) struct InstalledApk {
@@ -42,7 +43,8 @@ pub(crate) struct InstalledApp {
     pub granted: RwLock<BTreeSet<String>>,
     decisions: RwLock<Decisions>,
     /// Components that the app has switched on or off, as `PackageManager.COMPONENT_ENABLED_STATE_*`.
-    switches: RwLock<BTreeMap<String, i32>>,
+    switches: RwLock<Switches>,
+    pub filters: Filters,
     /// Milliseconds since 1970.
     pub installed_at: i64,
     /// The resources that Java code opens next. As long as they are here, it does not read them again.
@@ -86,9 +88,18 @@ impl Decisions {
     }
 }
 
-fn read_switches(profile: &Path) -> BTreeMap<String, i32> {
-    let text = std::fs::read(profile.join(SWITCHES)).unwrap_or_default();
-    serde_json::from_slice(&text).unwrap_or_default()
+/// Components that the app has switched. They stay so when it starts the next time.
+struct Switches {
+    file: PathBuf,
+    states: BTreeMap<String, i32>,
+}
+
+impl Switches {
+    fn read(profile: &Path) -> Self {
+        let file = profile.join(SWITCHES);
+        let text = std::fs::read(&file).unwrap_or_default();
+        Self { states: serde_json::from_slice(&text).unwrap_or_default(), file }
+    }
 }
 
 fn refused(error: impl std::fmt::Display) -> Failure {
@@ -224,7 +235,8 @@ impl InstalledApp {
             libraries,
             granted: RwLock::new(granted),
             decisions: RwLock::new(decisions),
-            switches: RwLock::new(read_switches(profile)),
+            switches: RwLock::new(Switches::read(profile)),
+            filters: Filters::default(),
             installed_at: installed_at.map_or(0, |t| t.as_millis() as i64),
             _resources: resources,
         })
@@ -265,7 +277,7 @@ impl InstalledApp {
 
     /// The state that the app gave a component, or 0 for the one of the manifest.
     pub fn switch(&self, class: &str) -> i32 {
-        self.switches.read().get(class).copied().unwrap_or(0)
+        self.switches.read().states.get(class).copied().unwrap_or(0)
     }
 
     pub fn is_enabled(&self, component: &Component) -> bool {
@@ -276,16 +288,16 @@ impl InstalledApp {
     }
 
     /// Switches a component. It stays so when the app starts the next time.
-    pub fn set_switch(&self, profile: &Path, class: String, state: i32) {
+    pub fn set_switch(&self, class: String, state: i32) {
         let mut all = self.switches.write();
         if state == 0 {
-            all.remove(&class);
+            all.states.remove(&class);
         } else {
-            all.insert(class, state);
+            all.states.insert(class, state);
         }
         // A profile that cannot be written loses this only at its next start.
-        if let Ok(text) = serde_json::to_vec(&*all) {
-            let _ = std::fs::write(profile.join(SWITCHES), text);
+        if let Ok(text) = serde_json::to_vec(&all.states) {
+            let _ = std::fs::write(&all.file, text);
         }
     }
 

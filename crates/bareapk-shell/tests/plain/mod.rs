@@ -126,7 +126,8 @@ impl Device for Plain {
 
     fn activities(&self) -> Vec<ActivityState> {
         let intent = "act=android.intent.action.MAIN".into();
-        vec![ActivityState { class: "com.example.Main".into(), state: "RESUMED", intent }]
+        let (package, class) = ("com.example".into(), "com.example.Main".into());
+        vec![ActivityState { package, class, state: "RESUMED", intent }]
     }
 
     fn services(&self) -> Vec<String> {
