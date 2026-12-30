@@ -209,8 +209,16 @@ impl ActivityManager {
         services(env).bind(env, intent, mime.as_deref(), connection, flags)
     }
 
-    fn set_foreground(&self, env: &Env, _name: Ref, token: Ref, _id: i32, notification: Ref) {
-        services(env).set_foreground(env, token, !notification.is_null());
+    fn set_foreground(
+        &self,
+        env: &Env,
+        _name: Ref,
+        token: Ref,
+        id: i32,
+        notification: Ref,
+        flags: i32,
+    ) -> Result<(), Thrown> {
+        services(env).set_foreground(env, token, id, notification, flags)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.

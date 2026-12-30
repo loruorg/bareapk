@@ -69,6 +69,7 @@ fn tell_watcher(env: &Env) {
 const ONGOING: i32 = 0x2;
 const AUTO_CANCEL: i32 = 0x10;
 const NO_CLEAR: i32 = 0x20;
+const FOREGROUND_SERVICE: i32 = 0x40;
 
 /// The label of a button of a notification.
 fn action_label(env: &Env, action: Ref) -> Result<String, Thrown> {
@@ -133,6 +134,25 @@ pub(crate) fn dismiss(env: &Env, id: i32, tag: Option<&str>) -> Result<bool, Thr
     Ok(true)
 }
 
+/// Shows the notification of a service that is in front.
+pub(crate) fn show_service(env: &Env, id: i32, object: Ref) -> Result<(), Thrown> {
+    let all = env.vm().extension::<Slot>().0.get_or_init(Arc::default).clone();
+    all.post(env, &crate::session::session(env), None, id, object, FOREGROUND_SERVICE)
+}
+
+/// The service is not in front any more. Its notification goes, or stays like any other.
+pub(crate) fn end_service(env: &Env, id: i32, remove: bool) -> Result<(), Thrown> {
+    let Some(all) = of(env.vm()) else { return Ok(()) };
+    if remove {
+        all.cancel(env, &crate::session::session(env), |p| p.id == id && p.tag.is_none());
+    } else if let Some(object) = all.object(id, None) {
+        let object = object.get(env);
+        let flags = env.field::<i32>(object, "flags")?;
+        env.set_field(object, "flags", flags & !FOREGROUND_SERVICE)?;
+    }
+    Ok(())
+}
+
 type N = Arc<Notifications>;
 
 fn is_allowed(session: &Session) -> bool {
@@ -172,12 +192,14 @@ impl Notifications {
         tag: Option<String>,
         id: i32,
         object: Ref,
+        flags: i32,
     ) -> Result<(), Thrown> {
         // The buttons of a player need no permission.
         if !is_allowed(session) && !env.call::<bool>(object, "isMediaNotification", "()Z", ())? {
             return Ok(());
         }
         let object: Ref = env.call(object, "clone", "()Landroid/app/Notification;", ())?;
+        env.set_field(object, "flags", env.field::<i32>(object, "flags")? | flags)?;
         let time =
             env.vm().os().clock_gettime(bareapk_os::abi::CLOCK_REALTIME).unwrap_or_default() / 1_000_000;
         let new = Posted { id, tag, object: Arc::new(env.global(object)), time };
@@ -303,7 +325,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method(
             "enqueueNotificationWithTag",
             |m: &M, env: &Env, _: Ref, _: Ref, tag: Option<String>, id: i32, object: Ref| {
-                m.all.post(env, &m.session, tag, id, object)
+                m.all.post(env, &m.session, tag, id, object, 0)
             },
         )
         .method(

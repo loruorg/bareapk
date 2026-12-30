@@ -208,7 +208,8 @@ public final class Steps extends Activity {
         manager.cancel(1);
         Say.it("notifications " + manager.getActiveNotifications()[0].getTag());
         manager.cancelAll();
-        jobs();
+        Front.whenDone = () -> handler.post(this::jobs);
+        startForegroundService(new Intent(this, Front.class));
     }
 
     private void jobs() {

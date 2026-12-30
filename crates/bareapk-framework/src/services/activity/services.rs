@@ -7,6 +7,7 @@ use parking_lot::Mutex;
 
 use super::stack::Stack;
 use crate::java;
+use crate::services::notification;
 use crate::services::package::info;
 
 /// `Context.BIND_AUTO_CREATE`.
@@ -40,6 +41,8 @@ struct Running {
     started: bool,
     last_start: i32,
     foreground: bool,
+    /// The number of the notification that goes away with the service.
+    shown: Option<i32>,
     bindings: Vec<Binding>,
 }
 
@@ -103,6 +106,7 @@ impl Services {
             started: false,
             last_start: 0,
             foreground: false,
+            shown: None,
             bindings: Vec::new(),
         });
         let compat = "android/content/res/CompatibilityInfo";
@@ -170,6 +174,9 @@ impl Services {
             at.map(|at| list.remove(at))
         };
         let Some(gone) = gone else { return Ok(()) };
+        if let Some(id) = gone.shown {
+            notification::end_service(env, id, true)?;
+        }
         let thread = self.stack.thread(env);
         for binding in gone.bindings.iter().filter(|b| b.bound) {
             let text = "(Landroid/os/IBinder;Landroid/content/Intent;)V";
@@ -352,10 +359,35 @@ impl Services {
         Ok(binder.map_or(Ref::NULL, |b| b.get(env)))
     }
 
-    pub fn set_foreground(&self, env: &Env, token: Ref, on: bool) {
-        if let Some(class) = self.class_of_token(env, token) {
-            self.with(&class, |s| s.foreground = on);
+    /// Puts a service in front with its notification, or ends that when there is none.
+    pub fn set_foreground(
+        &self,
+        env: &Env,
+        token: Ref,
+        id: i32,
+        notification: Ref,
+        flags: i32,
+    ) -> Result<(), Thrown> {
+        /// `Service.STOP_FOREGROUND_REMOVE` and `STOP_FOREGROUND_DETACH`.
+        const REMOVE: i32 = 1;
+        const DETACH: i32 = 2;
+        let Some(class) = self.class_of_token(env, token) else { return Ok(()) };
+        let on = id != 0 && !notification.is_null();
+        let change = |s: &mut Running| {
+            s.foreground = on;
+            let old = s.shown;
+            if on {
+                s.shown = Some(id);
+            } else if flags & (REMOVE | DETACH) != 0 {
+                s.shown = None;
+            }
+            old
+        };
+        let old = self.with(&class, change).flatten();
+        if let Some(old) = old.filter(|old| !on || *old != id) {
+            notification::end_service(env, old, on || flags & REMOVE != 0)?;
         }
+        if on { notification::show_service(env, id, notification) } else { Ok(()) }
     }
 
     /// `ActivityManager.RunningServiceInfo` for each service.
