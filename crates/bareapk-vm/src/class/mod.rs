@@ -1,6 +1,7 @@
 //! Classes, methods and fields as the runtime sees them.
 
 pub(crate) mod at;
+mod defaults;
 pub(crate) mod dexfile;
 pub(crate) mod init;
 pub(crate) mod link;

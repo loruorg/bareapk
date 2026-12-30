@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, O
 use bareapk_dex::{ClassDef, MethodDef, access};
 
 use super::at::{At, Later, Many};
+use super::defaults::{Chains, Defaults};
 use super::dexfile::DexFile;
 use super::loader::Loader;
 use super::resolve::proto_hash;
@@ -453,6 +454,9 @@ fn link_methods(
         None => Vec::new(),
     };
     let inherited = table.len();
+    // The slots after the inherited ones.
+    let mut own = Chains::with_room(class.virtual_methods().len());
+    let mut defaults = None;
     for m in class.virtual_methods() {
         let mut slot = None;
         if let Some(s) = class.parent() {
@@ -478,6 +482,7 @@ fn link_methods(
         }
         let slot = slot.unwrap_or_else(|| {
             table.push(m);
+            own.add(m.hash);
             table.len() as u32 - 1
         });
         m.vindex.store(slot, Relaxed);
@@ -494,15 +499,16 @@ fn link_methods(
                 Some(old) => {
                     Some(class.parent().map_or(0, |s| s.at_offset::<Method>(old[j]).vindex.load(Relaxed)))
                 }
-                None => find_slot(class.parent(), &table, inherited, want),
+                None => find_slot(class.parent(), &table, inherited, &own, want),
             };
             let now = slot.map(|s| table[s as usize]);
-            let own = now.filter(|m| m.access & mflag::COPIED == 0);
-            let keep = own.or(now.filter(|_| old.is_some() && !is_new));
+            let written = now.filter(|m| m.access & mflag::COPIED == 0);
+            let keep = written.or(now.filter(|_| old.is_some() && !is_new));
             let method = match keep {
                 Some(m) => m,
                 None => {
-                    let (best, conflict) = best_default(all, want);
+                    let defaults = defaults.get_or_insert_with(|| Defaults::of(all));
+                    let (best, conflict) = defaults.best(want);
                     let same = now.filter(|m| {
                         m.index == best.index
                             && m.class() == best.class()
@@ -514,7 +520,8 @@ fn link_methods(
                             let slot = slot.unwrap_or(table.len() as u32);
                             let copy = copy_method(vm, best, slot, conflict);
                             if slot as usize == table.len() {
-                                table.push(copy)
+                                table.push(copy);
+                                own.add(copy.hash);
                             } else {
                                 table[slot as usize].note_overridden();
                                 table[slot as usize] = copy
@@ -557,33 +564,16 @@ fn find_slot(
     superclass: Option<&'static Class>,
     table: &[&'static Method],
     inherited: usize,
+    own: &Chains,
     want: &Method,
 ) -> Option<u32> {
-    let fits = |m: &Method| m.access & access::PUBLIC != 0 && m.same_signature(want);
-    // Newer slots win over inherited ones with the same name that this class cannot override.
-    if let Some(i) = table[inherited..].iter().rposition(|m| fits(m)) {
-        return Some((inherited + i) as u32);
-    }
-    superclass?.slots_with(want.hash).find(|i| fits(table[*i as usize]))
-}
-
-/// The method of the most specific interface, and whether several of them have code.
-fn best_default(all: &[&'static Class], want: &'static Method) -> (&'static Method, bool) {
-    let mut found: Vec<&'static Method> = Vec::new();
-    for i in all {
-        let own = i.virtual_methods().iter().find(|m| m.same_signature(want));
-        found.extend(own);
-    }
-    let is_best = |m: &&&'static Method| {
-        !found.iter().any(|o| o.class() != m.class() && o.class().is_subclass_of(m.class()))
+    let fits = |slot: &u32| {
+        let m = table[*slot as usize];
+        m.access & access::PUBLIC != 0 && m.same_signature(want)
     };
-    let best: Vec<&'static Method> = found.iter().filter(is_best).copied().collect();
-    let with_code: Vec<&'static Method> = best.iter().filter(|m| !m.is_abstract()).copied().collect();
-    match with_code[..] {
-        [] => (best.first().copied().unwrap_or(want), false),
-        [one] => (one, false),
-        [first, ..] => (first, true),
-    }
+    // Newer slots win over inherited ones with the same name that this class cannot override.
+    let newer = own.with(want.hash).map(|i| (inherited + i) as u32).find(fits);
+    newer.or_else(|| superclass?.slots_with(want.hash).find(fits))
 }
 
 fn copy_method(vm: &Vm, m: &'static Method, slot: u32, conflict: bool) -> &'static Method {
