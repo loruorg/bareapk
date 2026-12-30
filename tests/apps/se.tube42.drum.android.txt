@@ -1,0 +1,15 @@
+# A drum machine.
+apk se.tube42.drum.android_34.apk
+sha256 ea0b2c38b6ee7429af920d1aed16e13b87cddc832f8ed67bb193bcc2c7004707
+
+> start
+> wait {"ms":2000}
+> pixel 60 90 #909090
+> tap_at {"x":130,"y":190}
+> pixel 60 90 #f6d47a
+> tap_at {"x":400,"y":460}
+> tap_at {"x":670,"y":190}
+> picture steps
+> tap_at {"x":930,"y":2210}
+> pixel 60 1850 #808022
+> rate {"ms":2000,"least":20}

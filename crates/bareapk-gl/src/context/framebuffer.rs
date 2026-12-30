@@ -12,7 +12,7 @@ use crate::api::{Gl, Stop};
 use crate::device::{self, Attachment, Description, Kind, Target};
 use crate::gl;
 use crate::limits;
-use crate::pixels::format::{self, Base, Class, Internal};
+use crate::pixels::format::{self, Base, Class, Format, Internal};
 
 #[derive(Default)]
 pub struct Renderbuffer(pub Mutex<Option<Stored>>);
@@ -23,6 +23,8 @@ pub struct Stored {
     pub width: u32,
     pub height: u32,
     pub samples: u32,
+    /// The number that the app has asked for.
+    pub asked: u32,
     pub store: Arc<dyn device::Texture>,
     pub revision: u64,
 }
@@ -191,14 +193,6 @@ impl Context {
         }
         let (width, height) = (positive(size[0])?, positive(size[1])?);
         let samples = positive(samples)?;
-        // Names without a size are those of extensions.
-        let name = match name {
-            gl::DEPTH_COMPONENT => gl::DEPTH_COMPONENT24,
-            gl::DEPTH_STENCIL => gl::DEPTH24_STENCIL8,
-            gl::RGBA => gl::RGBA8,
-            gl::RGB => gl::RGB8,
-            name => name,
-        };
         let internal = format::find(name).filter(|i| i.renderable).ok_or(Stop::Error(gl::INVALID_ENUM))?;
         if width.max(height) as usize > limits::TEXTURE_SIZE {
             return fail(gl::INVALID_VALUE);
@@ -210,17 +204,15 @@ impl Context {
         let Some(object) = self.framebuffers.renderbuffer.object.clone() else {
             return fail(gl::INVALID_OPERATION);
         };
+        let asked = samples;
         let samples = if samples > 1 { limits::SAMPLES as u32 } else { 1 };
         let mut own = object.0.lock();
-        if width == 0 || height == 0 {
-            *own = None;
-            return Ok(());
-        }
         let description = Description {
             kind: Kind::D2,
             format: internal.format,
-            width,
-            height,
+            // Nobody can use one without pixels, but its size is known.
+            width: width.max(1),
+            height: height.max(1),
             depth: 1,
             levels: 1,
             samples,
@@ -228,8 +220,15 @@ impl Context {
             storage: false,
         };
         let store = self.device.texture(description).map_err(|_| Stop::Error(gl::OUT_OF_MEMORY))?;
-        *own =
-            Some(Stored { internal, width, height, samples, store, revision: device::next_target_number() });
+        *own = Some(Stored {
+            internal,
+            width,
+            height,
+            samples,
+            asked,
+            store,
+            revision: device::next_target_number(),
+        });
         Ok(())
     }
 
@@ -247,7 +246,7 @@ impl Context {
                 own.as_ref().map_or(gl::RGBA4 as i32, |s| s.internal.name as i32)
             }
             gl::RENDERBUFFER_SAMPLES => {
-                own.as_ref().map_or(0, |s| if s.samples > 1 { s.samples as i32 } else { 0 })
+                own.as_ref().map_or(0, |s| if s.samples > 1 { s.samples as i32 } else { s.asked as i32 })
             }
             gl::RENDERBUFFER_RED_SIZE => bits(0),
             gl::RENDERBUFFER_GREEN_SIZE => bits(1),
@@ -372,7 +371,7 @@ impl Context {
         match a {
             Attached::Renderbuffer { object, .. } => {
                 let own = object.0.lock();
-                let s = own.as_ref().ok_or(BAD)?;
+                let s = own.as_ref().filter(|s| s.width > 0 && s.height > 0).ok_or(BAD)?;
                 let attachment = Attachment {
                     texture: s.store.clone(),
                     level: 0,
@@ -468,7 +467,24 @@ impl Context {
         let (width, height, samples, _) = match size {
             Some(size) => size,
             None if self.version >= 31 && own.defaults[0] > 0 && own.defaults[1] > 0 => {
-                (own.defaults[0], own.defaults[1], own.defaults[3].max(1), 1)
+                let [width, height, _, samples, _] = own.defaults;
+                let samples = if samples > 1 { limits::SAMPLES as u32 } else { 1 };
+                // The cards want a picture, so there is one that nobody can read.
+                let description = Description {
+                    kind: Kind::D2,
+                    format: Format::R8,
+                    width,
+                    height,
+                    depth: 1,
+                    levels: 1,
+                    samples,
+                    target: true,
+                    storage: false,
+                };
+                let made = self.device.texture(description).map_err(|_| gl::FRAMEBUFFER_UNSUPPORTED)?;
+                let picture = Attachment { texture: made, level: 0, layer: 0, layers: 1, base: Base::Red };
+                target.colors[0] = Some(picture);
+                (width, height, samples, 1)
             }
             None => return Err(gl::FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT),
         };

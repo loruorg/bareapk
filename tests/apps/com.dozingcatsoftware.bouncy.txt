@@ -1,0 +1,11 @@
+# A pinball table.
+apk com.dozingcatsoftware.bouncy_43.apk
+sha256 ffda0d9cb0b1b2aa58be9559dda891c4fa24391bc481d297a8e3d96c31f62721
+
+> start
+> tap text=START GAME
+> gone text=START GAME
+> tap_at {"x":300,"y":2000}
+> wait {"ms":1500}
+> picture ball
+> rate {"ms":2000,"least":20}

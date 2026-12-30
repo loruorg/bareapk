@@ -103,9 +103,10 @@ impl Context {
         }
         let kind = shape.kind;
         let faces = if kind == Kind::Cube { 6 } else { 1 };
-        // The first level that exists decides the size of all others.
-        let (first, level) =
-            (0..own.levels[0].len() as u32).find_map(|i| own.level(0, i).map(|l| (i, l.clone())))?;
+        // A cube can start with any of its sides. The first level that exists decides the size of all others.
+        let main = (0..faces).find(|f| own.levels[*f].iter().any(Option::is_some))?;
+        let levels = own.levels[main].len() as u32;
+        let (first, level) = (0..levels).find_map(|i| own.level(main, i).map(|l| (i, l.clone())))?;
         if level.size.contains(&0) {
             return None;
         }
@@ -137,7 +138,7 @@ impl Context {
                 l.size == size && self.stored(&l.internal, kind) == format
             })
         };
-        let count = (first..own.levels[0].len() as u32).take_while(|i| belongs(&own, 0, *i)).last();
+        let count = (first..levels).take_while(|i| belongs(&own, main, *i)).last();
         let count = count.map_or(first + 1, |i| i + 1);
         let old = own.store.clone();
         let keeps = old.as_ref().is_some_and(|s| {

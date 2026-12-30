@@ -1,0 +1,17 @@
+# Hockey with a broom.
+apk com.simondalvai.pocketbroomball_100.apk
+sha256 a6addc9005cab6551d73762cbd7dc574e07124df0b6596a6e89563565fa1b977
+
+> start
+> pixel {"at":"200 858 #2facc4","ms":60000}
+> wait {"ms":1500}
+> picture menu
+> tap_at {"x":536,"y":858}
+> pixel 200 1521 #2facc4
+> wait {"ms":500}
+> tap_at {"x":536,"y":1108}
+> wait {"ms":1500}
+> tap_at {"x":536,"y":864}
+> pixel {"at":"540 1530 #eeeeee","ms":10000}
+> picture game
+> rate {"ms":2000,"least":20}

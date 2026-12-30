@@ -67,6 +67,22 @@ pub(super) fn permission_checker(env: &Env, context: &Context) -> Result<Ref, Th
         .build(env)
 }
 
+/// The serial number, which only programs of the system get. Old apps with a permission for the phone get a word without one.
+pub(super) fn identifiers(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    let session = context.session.clone();
+    let serial = move |_: &(), env: &Env| {
+        let app = &session.app;
+        if app.manifest.target_sdk < 29 && app.has_permission("android.permission.READ_PHONE_STATE") {
+            return env.new_string("unknown");
+        }
+        let uid = env.vm().os().getuid();
+        let text =
+            format!("getSerial: The user {uid} does not meet the requirements to access device identifiers.");
+        Err(env.throw("java/lang/SecurityException", &text))
+    };
+    context.service(()).method("getSerial", serial.clone()).method("getSerialForPackage", serial).build(env)
+}
+
 fn noted(env: &Env, op: i32, package: Ref) -> Result<Ref, Thrown> {
     let text = "(IILjava/lang/String;Ljava/lang/String;)V";
     env.new_object("android/app/SyncNotedAppOp", text, (ALLOWED, op, Ref::NULL, package))
