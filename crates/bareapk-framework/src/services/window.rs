@@ -702,6 +702,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("setInTouchModeOnAllDisplays", |_: &M, _: &Env| {})
         .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
         .method("getImeDisplayId", |_: &M, _: &Env| 0)
+        // The screen has no blur behind windows.
+        .method("registerCrossWindowBlurEnabledListener", |_: &M, _: &Env| false)
+        .method("unregisterCrossWindowBlurEnabledListener", |_: &M, _: &Env| {})
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
         .method("getDockedStackSide", |_: &M, _: &Env| -1)

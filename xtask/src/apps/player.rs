@@ -14,6 +14,8 @@ use super::server::Server;
 
 /// How long a check waits for what it wants to see.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How long an app has to end by itself.
+const END: Duration = Duration::from_secs(60);
 /// How often a check looks again.
 const PAUSE: Duration = Duration::from_millis(50);
 /// Characters of an answer in the story of a run.
@@ -41,6 +43,8 @@ pub struct Player<'a> {
     last: (Value, Value),
     /// Events from here on belong to the last request.
     from: usize,
+    /// Events until the last start of the app.
+    started: usize,
     /// Each request with its answer.
     pub story: String,
 }
@@ -107,7 +111,16 @@ fn scrollable(windows: &Value) -> Option<Value> {
 
 impl<'a> Player<'a> {
     pub fn new(driver: &'a mut Driver, places: &'a Places, server: Option<&'a Server>) -> Self {
-        Self { driver, places, server, app: None, last: Default::default(), from: 0, story: String::new() }
+        Self {
+            driver,
+            places,
+            server,
+            app: None,
+            last: Default::default(),
+            from: 0,
+            started: 0,
+            story: String::new(),
+        }
     }
 
     /// Does all steps. An error names the line that failed, or with `go_on` each line that failed.
@@ -136,7 +149,9 @@ impl<'a> Player<'a> {
         match &step.what {
             What::Do { name, arguments } => {
                 // An app that still moves takes a tap at the wrong place.
-                if self.app.is_some() && !matches!(name.as_str(), "stop" | "start" | "logs" | "stats") {
+                if self.app.is_some()
+                    && !matches!(name.as_str(), "stop" | "start" | "ended" | "logs" | "stats")
+                {
                     self.settle();
                 }
                 self.from = self.driver.event_count();
@@ -227,6 +242,11 @@ impl<'a> Player<'a> {
             self.start(&json!({}))?;
         }
         match name {
+            "ended" => {
+                let found = self.driver.event(self.started, END, |e| e["event"] == "ended");
+                self.app = None;
+                found.map(|(_, event)| event).ok_or_else(|| "the app still runs".into())
+            }
             "stop" => {
                 let app = self.app.take();
                 self.driver.ask("stop", &json!({ "app": app })).map_err(|e| text(&e))
@@ -271,6 +291,7 @@ impl<'a> Player<'a> {
             all[name] = value.clone();
         }
         let from = self.driver.event_count();
+        self.started = from;
         let running = self.driver.ask("start", &all).map_err(|e| text(&e))?;
         self.app = running["id"].as_str().map(str::to_owned);
         // An app without a window shows no picture, so only its end is a failure here.

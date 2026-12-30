@@ -51,6 +51,7 @@ Words that only the scripts have:
 | Word | Meaning |
 |---|---|
 | `start`, `stop` | `start` takes the options of the driver as JSON. The data stays when the app starts again |
+| `ended` | waits up to a minute until the app has ended by itself |
 | `gone SELECTOR` | waits until no view fits |
 | `scroll_to SELECTOR` | scrolls the largest list until the view is there |
 | `swipe_left SELECTOR` | a finger over the view, also `swipe_right`, `swipe_up`, `swipe_down` |
