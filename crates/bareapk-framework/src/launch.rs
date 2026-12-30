@@ -14,6 +14,7 @@ use crate::device::Device;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::session::{Log, Session};
+use crate::steps::STEPS;
 use crate::timeline::{Part, Timeline};
 
 /// As the main thread of a device, with room for deep views.
@@ -300,13 +301,14 @@ fn main_thread(start: Start) {
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     crate::engine::samples::note_main_thread(env)?;
-    // The first one gives the class library the platform's table of file types. Without it the library knows only six of them.
-    env.call_static::<()>("com/android/internal/os/RuntimeInit", "preForkInit", "()V", ())?;
+    for step in &STEPS {
+        (step.run)(env)?;
+    }
+    // This one keeps a property in `java.lang.System`, so each session does it.
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.first_package().manifest.target_sdk,))?;
-    env.call_static::<()>("android/security/keystore2/AndroidKeyStoreProvider", "install", "()V", ())?;
     session.timeline.end(Part::Zygote);
     let arguments = env.new_string_array::<&str>(&[])?;
     env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))

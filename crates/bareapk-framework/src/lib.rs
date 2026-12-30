@@ -21,6 +21,7 @@ mod screen;
 mod services;
 mod session;
 mod sheet;
+mod steps;
 mod system;
 #[cfg(test)]
 mod tests;
