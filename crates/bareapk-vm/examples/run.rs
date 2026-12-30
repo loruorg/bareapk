@@ -61,6 +61,10 @@ fn make_image(image: &str, list: &str, folder: &str) -> Result<(), Box<dyn std::
     let options = Options::new(image, bareapk_vm::plain_os(image.as_ref(), Vec::new())?);
     let start = std::time::Instant::now();
     let made = bareapk_vm::image::make::make(&options, natives, &list, folder.as_ref())?;
+    let Some(made) = made else {
+        println!("the image is there already");
+        return Ok(());
+    };
     for (class, why) in &made.refused {
         println!("{class}: {why}");
     }

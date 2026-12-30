@@ -212,7 +212,7 @@ fn start_image() {
     let folder = std::env::temp_dir().join(format!("bareapk-start-{}", std::process::id()));
     let list = mode.used.take().unwrap().into_inner().unwrap().concat();
     let options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
-    let made = bareapk_vm::image::make::make(&options, registry, &list, &folder).unwrap();
+    let made = bareapk_vm::image::make::make(&options, registry, &list, &folder).unwrap().unwrap();
     eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
     mode.start_images = Some(folder.clone());
     check("start image", &mode);

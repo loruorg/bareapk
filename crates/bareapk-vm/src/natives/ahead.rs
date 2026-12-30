@@ -135,6 +135,9 @@ pub(super) fn register(reg: &mut Registry) {
         .ahead_if(&["access", "lstat", "open", "readlink", "realpath", "stat"], |env, args| {
             of_session(env, args, 1)
         });
+    // An image cannot keep a mapping, and the maker makes sure that none stays.
+    reg.class("sun/nio/ch/FileChannelImpl").ahead(&["initIDs", "map0", "position0", "unmap0"]);
+    reg.class("sun/nio/ch/FileDispatcherImpl").ahead(&["close0", "pread0", "read0", "size0"]);
     reg.class("java/io/UnixFileSystem")
         .ahead_if(&["canonicalize0", "getBooleanAttributes0", "list0"], |env, args| of_session(env, args, 1));
 }

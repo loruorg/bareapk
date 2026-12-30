@@ -25,8 +25,12 @@ pub(crate) struct Call {
 pub(crate) struct Journal(Mutex<Vec<(&'static Method, Vec<u32>, u64)>>);
 
 impl Journal {
-    pub fn note(&self, method: &'static Method, args: &[u32], result: u64) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).push((method, args.to_vec(), result));
+    /// Writes a call down. A direct buffer has an address of this process, so the image gets null in its place. A native that
+    /// needs its contents gives another result then, and that is reported.
+    pub fn note(&self, vm: &Vm, method: &'static Method, args: &[u32], result: u64) {
+        let is_buffer = |a: u32| vm.heap().is_object(a) && is_direct_buffer(vm, a);
+        let args = args.iter().map(|a| if is_buffer(*a) { 0 } else { *a }).collect();
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push((method, args, result));
     }
 
     /// The arguments that name objects. The image must have those.
@@ -45,6 +49,18 @@ impl Journal {
         };
         vm.keep_all(calls.iter().map(one).collect())
     }
+}
+
+/// True for a buffer whose memory is not in the Java heap.
+pub(crate) fn is_direct_buffer(vm: &Vm, object: u32) -> bool {
+    let mut class = Some(vm.class_at(object));
+    while let Some(c) = class {
+        if c.desc() == b"Ljava/nio/MappedByteBuffer;" {
+            return true;
+        }
+        class = c.parent();
+    }
+    false
 }
 
 impl Env {
@@ -78,7 +94,7 @@ impl Env {
         let result = self.call_registered(m, args);
         self.checked(())?;
         if let Some(maker) = &self.vm().maker {
-            maker.journal.note(self.keep_method(m), args, result);
+            maker.journal.note(self.vm(), self.keep_method(m), args, result);
         }
         Ok(result)
     }

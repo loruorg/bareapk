@@ -94,6 +94,11 @@ impl Runtime {
         [self.vm.missing(), self.session.missing_native()].concat()
     }
 
+    /// True if the session started from a start image, see [`make_start_image`](crate::make_start_image).
+    pub fn has_start_image(&self) -> bool {
+        self.vm.has_start_image()
+    }
+
     /// The classes of the platform that the session has used so far, for [`make_start_image`](crate::make_start_image).
     pub fn used_classes(&self) -> String {
         self.vm.used_classes()

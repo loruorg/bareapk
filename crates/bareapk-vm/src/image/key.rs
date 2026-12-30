@@ -33,7 +33,8 @@ pub(crate) fn of(image: &Path, registry: &Registry) -> std::io::Result<Key> {
     add(&registry.digest().to_le_bytes());
     let boot = image.join("framework/boot.json");
     add(&std::fs::read(&boot)?);
-    for file in [boot, std::env::current_exe()?] {
+    // The second file names the processors, which are properties of the platform.
+    for file in [boot, image.join("image.json"), std::env::current_exe()?] {
         let facts = std::fs::metadata(&file)?;
         add(&facts.len().to_le_bytes());
         let changed = facts.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();

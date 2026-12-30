@@ -620,6 +620,14 @@ impl Method {
         unsafe { &*at::address::<AtomicU32, _>(self, HEAT_START + (self.id - META_START) / METHOD_SIZE * 4) }
     }
 
+    /// Notes that a subclass has another method in its place.
+    pub(crate) fn note_overridden(&self) {
+        // Most methods of the start image have the mark already, and then its pages stay clean.
+        if !self.is_overridden.load(Relaxed) {
+            self.is_overridden.store(true, Relaxed);
+        }
+    }
+
     /// The first code unit, or null.
     #[inline(always)]
     pub(crate) fn insns(&self) -> *const u16 {

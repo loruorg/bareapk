@@ -29,8 +29,10 @@ pub(crate) fn register(reg: &mut Registry) {
 
 /// Makes the start image for this platform folder and this program. Sessions that start later use it.
 ///
+/// The result is None when the image is there already, or when another process makes it now.
+///
 /// `classes` takes the place of the built-in list. [`Runtime::used_classes`](crate::Runtime::used_classes) gives such lists.
-pub fn make_start_image(platform: &Path, classes: Option<&str>) -> Result<Made, Failure> {
+pub fn make_start_image(platform: &Path, classes: Option<&str>) -> Result<Option<Made>, Failure> {
     let failed = |e: String| Failure::new(FailureKind::Internal, e);
     let image = Image::open(platform)?;
     // Whatever these options say is not in the image: what asks for it waits for a session.

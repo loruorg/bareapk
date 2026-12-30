@@ -405,6 +405,7 @@ impl Vm {
         let primitives = primitives.ok_or_else(damaged)?;
         let _ = self.primitives.set(std::array::from_fn(|i| primitives[i]));
         let _ = self.known.set(Known::load(env)?);
+        self.pending.store(roots.pending, Relaxed);
         self.fill_natives(roots.natives);
         env.repeat_calls(roots.calls.get()).map_err(|text| env.throw("java/lang/InternalError", &text))
     }
@@ -603,7 +604,8 @@ impl Vm {
 
     /// Starts the threads for finalizers and reference queues, when there is work for them the first time.
     pub(crate) fn start_daemons(self: &Arc<Self>) {
-        if self.daemons.swap(true, Relaxed) {
+        // An image has no threads. Its references wait for the first collection of a session.
+        if self.maker.is_some() || self.daemons.swap(true, Relaxed) {
             return;
         }
         let vm = self.clone();

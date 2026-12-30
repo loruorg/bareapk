@@ -25,6 +25,8 @@ pub(crate) struct Roots {
     pub large: Many<[u32; 2]>,
     /// The end of the part of the heap for small objects.
     pub heap_end: u32,
+    /// The ring of references that wait for their queues, or zero.
+    pub pending: u32,
     /// Bytes of the table of object starts that the image has.
     pub starts: u32,
     /// Where files may go that the session opens.

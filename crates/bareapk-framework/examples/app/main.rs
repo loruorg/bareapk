@@ -123,7 +123,11 @@ fn make_image(platform: &std::path::Path, list: Option<&std::path::Path>) -> Exi
     let list = list.map(|file| std::fs::read_to_string(file).expect("the list can be read"));
     let start = Instant::now();
     match bareapk_framework::make_start_image(platform, list.as_deref()) {
-        Ok(made) => {
+        Ok(None) => {
+            println!("the image is there already");
+            ExitCode::SUCCESS
+        }
+        Ok(Some(made)) => {
             for (class, why) in &made.refused {
                 println!("{class}: {why}");
             }

@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering::*;
 
 use super::format::{self, Kind, Refused};
-use super::journal::Journal;
+use super::journal::{Journal, is_direct_buffer};
 use super::key;
 use super::roots::Roots;
 use super::table;
@@ -125,13 +125,25 @@ impl From<StartError> for MakeError {
 /// Makes the start image for sessions with this platform and these natives, and puts it into `folder`, where
 /// [`start_images`](Options::start_images) leads. `list` has the classes in the order in which a session needs them, one on
 /// each line with slashes: `java/lang/String`. A line that begins with `-` names a class that is only linked.
+///
+/// None if the image is there already, or if another process makes it now.
 pub fn make(
     options: &Options,
     natives: impl Fn() -> Registry,
     list: &str,
     folder: &Path,
-) -> Result<Made, MakeError> {
-    std::fs::create_dir_all(folder).map_err(|e| MakeError::Write(e.into()))?;
+) -> Result<Option<Made>, MakeError> {
+    let failed = |e: std::io::Error| MakeError::Write(e.into());
+    std::fs::create_dir_all(folder).map_err(failed)?;
+    // The lock ends with the process, also when that ends too early.
+    let lock = std::fs::File::create(folder.join("lock")).map_err(failed)?;
+    if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
+        return Ok(None);
+    }
+    let key = key::of(&options.image, &natives()).map_err(failed)?;
+    if format::open(&key::file_in(folder, &key), &key).is_ok_and(|mut i| i.check_contents().is_ok()) {
+        return Ok(None);
+    }
     let mut maker = Maker::default();
     loop {
         let before = maker.refused.get_mut().unwrap_or_else(|e| e.into_inner()).len();
@@ -142,7 +154,9 @@ pub fn make(
         let refused = &env.vm().maker.as_ref().expect("it was given above").refused;
         let refused = refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if refused.len() == before {
-            return write(&env, tables, folder, &refused);
+            let made = write(&env, tables, folder, &refused)?;
+            remove_old(folder);
+            return Ok(Some(made));
         }
         maker = Maker { refused: Mutex::new(refused), ..Maker::default() };
     }
@@ -264,6 +278,8 @@ fn write(
     let journal = &vm.maker.as_ref().expect("this runtime makes an image").journal;
     let named = env.ref_vec();
     journal.objects(vm).into_iter().for_each(|o| named.push(Ref::from_offset(o)));
+    // The thread of the maker must not stay because an old place on the stack still names it.
+    sys::clear_dead_stack();
     vm.collect(env, true, None);
     vm.heap().clear_free(|o| crate::mem::collect::object_size(vm, o));
     check(env)?;
@@ -293,6 +309,7 @@ fn write(
         strings: Many::of(strings),
         large: Many::of(space.keep_all(large)),
         heap_end,
+        pending: vm.pending.load(Relaxed),
         starts,
         files_end: space.files_end(),
         calls: Many::of(journal.keep(vm)),
@@ -326,6 +343,23 @@ fn write(
     })
 }
 
+/// Removes images of programs and platforms that are no longer in use. Which ones that are nobody knows, so the newest
+/// stay.
+fn remove_old(folder: &Path) {
+    const KEPT: usize = 4;
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
+    let mut images: Vec<_> = files
+        .filter(|p| p.extension().is_some_and(|e| e == "image"))
+        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
+        .collect();
+    images.sort();
+    let old = images.len().saturating_sub(KEPT);
+    for (_, path) in &images[..old] {
+        // Windows keeps a file that a session has mapped. The next maker tries it again.
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Looks for what other sessions could not use.
 fn check(env: &Env) -> Result<(), MakeError> {
     let vm = env.vm();
@@ -338,15 +372,20 @@ fn check(env: &Env) -> Result<(), MakeError> {
     if kept > 0 {
         return Err(MakeError::Native(format!("natives keep {kept} references to Java objects")));
     }
-    let (mut locked, mut threads) = (None, 0);
+    let (mut locked, mut threads, mut buffers) = (None, 0, 0);
     vm.heap().each_object(|o| {
         if vm.word(o + LOCK_WORD) != 0 {
             locked = Some(vm.class_at(o).name());
         }
         threads += usize::from(vm.class_at(o).is_subclass_of(vm.known().thread));
+        buffers += usize::from(is_direct_buffer(vm, o));
     });
     if let Some(name) = locked {
         return Err(MakeError::Native(format!("a static initializer has left a {name} locked")));
+    }
+    if buffers > 0 {
+        let text = format!("static initializers keep {buffers} buffers outside of the Java heap");
+        return Err(MakeError::Native(text));
     }
     if threads > 0 {
         return Err(MakeError::Native(format!("static initializers keep {threads} threads")));

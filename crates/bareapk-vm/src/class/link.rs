@@ -470,7 +470,7 @@ fn link_methods(
                     );
                     return Err(env.throw("java/lang/LinkageError", &text));
                 }
-                old.is_overridden.store(true, Relaxed);
+                old.note_overridden();
                 table[i as usize] = m;
                 slot = Some(i);
             }
@@ -515,7 +515,7 @@ fn link_methods(
                             if slot as usize == table.len() {
                                 table.push(copy)
                             } else {
-                                table[slot as usize].is_overridden.store(true, Relaxed);
+                                table[slot as usize].note_overridden();
                                 table[slot as usize] = copy
                             }
                             copy

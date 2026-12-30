@@ -1,3 +1,4 @@
+mod prepare;
 mod setup;
 
 use std::{
@@ -77,6 +78,9 @@ enum Command {
     Actions,
     /// Print the token that clients of the HTTP API need.
     Token,
+    /// Make the start image of a platform folder. `setup` and the first app do it.
+    #[command(hide = true)]
+    Prepare { platform: PathBuf },
     /// The process of one app. Programs start it, not people.
     #[command(hide = true)]
     Session,
@@ -191,9 +195,10 @@ pub fn run() -> Result<ExitCode> {
             println!("{}", server::token(runtime.data_folder())?);
             Ok(ExitCode::SUCCESS)
         }
+        Command::Prepare { platform } => prepare::run(&platform),
         Command::Session => {
             bareapk_mem::prepare_process();
-            bareapk::session::serve(std::io::stdin(), std::io::stdout(), bareapk_framework::start)?;
+            bareapk::session::serve(std::io::stdin(), std::io::stdout(), prepare::start)?;
             Ok(ExitCode::SUCCESS)
         }
     }
