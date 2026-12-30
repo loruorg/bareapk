@@ -292,9 +292,15 @@ pub fn end_handler(thread: &mut Thread) -> Result<()> {
 
 /// Guest code has touched memory that it may not touch.
 pub fn fault(thread: &mut Thread, f: &Fault) -> std::result::Result<(), Exit> {
-    let mapped = thread.os().memory().area(f.address).is_some();
+    let area = thread.os().memory().area(f.address);
+    let code = if area.is_some() { 2 } else { 1 };
     let (signal, code) = match f.kind {
-        Kind::Unmapped | Kind::Denied => (SIGSEGV, if mapped { 2 } else { 1 }),
+        Kind::Unmapped | Kind::Denied => (SIGSEGV, code),
+        // macOS gives this kind also for pages that do not allow the access. A page that allows all is behind the end of
+        // its file.
+        Kind::Bus if cfg!(target_vendor = "apple") && area.is_none_or(|a| !a.file || a.prot & 3 != 3) => {
+            (SIGSEGV, code)
+        }
         Kind::Bus => (SIGBUS, 2),
         Kind::Illegal => (SIGILL, 1),
         Kind::Arithmetic => (SIGFPE, 1),

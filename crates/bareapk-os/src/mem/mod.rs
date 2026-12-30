@@ -264,7 +264,7 @@ impl Os {
             if let Some(m) = f.downcast::<crate::shm::SharedMemory>() {
                 m.check_map(len, prot, shared)?;
             }
-            source = f.object.map_source()?;
+            source = f.object.map_source(self, shared)?;
             area.name = f.path().into();
             area.file = true;
             area.offset = offset as u64;
@@ -284,6 +284,7 @@ impl Os {
             table.cut(hint, end);
             match &source {
                 MapSource::Host(file) => host.map_file_at(table, hint, len, prot, file, offset, shared)?,
+                MapSource::Hidden(file) => host.map_file_at(table, hint, len, prot, file, offset, shared)?,
                 MapSource::Zero => host.map_zero_at(table, hint, len, prot)?,
                 MapSource::Bytes(bytes) => {
                     host.map_zero_at(table, hint, len, PROT_READ | PROT_WRITE)?;
@@ -296,6 +297,7 @@ impl Os {
         } else {
             match &source {
                 MapSource::Host(file) => host.map_file(hint, len, prot, file, offset, shared)?,
+                MapSource::Hidden(file) => host.map_file(hint, len, prot, file, offset, shared)?,
                 MapSource::Zero => host.map_zero(hint, len, prot)?,
                 MapSource::Bytes(bytes) => {
                     let at = host.map_zero(hint, len, PROT_READ | PROT_WRITE)?;

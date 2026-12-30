@@ -1,0 +1,260 @@
+use super::*;
+use crate::color::Color;
+
+/// Smooth colours with a transparent corner.
+fn sample(w: u32, h: u32, alpha: bool) -> Bitmap {
+    let mut b = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let a = if alpha && x < w / 4 && y < h / 4 { 0 } else { 255 };
+            let k = |v: u32| if a == 0 { 0 } else { v as u8 };
+            b.extend([k(x * 255 / w), k(y * 255 / h), k(128), a]);
+        }
+    }
+    let info = ImageInfo {
+        alpha: if alpha { AlphaType::Premultiplied } else { AlphaType::Opaque },
+        ..ImageInfo::rgba(w, h)
+    };
+    Bitmap::from_bytes(info, &b).unwrap()
+}
+
+fn written(b: &Bitmap, f: EncodeFormat) -> Vec<u8> {
+    let mut out = Vec::new();
+    assert!(encode(b, f, &mut out), "{f:?}");
+    out
+}
+
+fn worst(a: &Bitmap, b: &Bitmap) -> u8 {
+    assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+    a.read().bytes().iter().zip(b.read().bytes()).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+}
+
+#[test]
+fn files_come_back() {
+    for alpha in [false, true] {
+        let b = sample(61, 43, alpha);
+        for (f, format, error) in [
+            (EncodeFormat::Png, FileFormat::Png, 0),
+            (EncodeFormat::WebpLossless, FileFormat::Webp, 0),
+            // Colours next to transparent pixels mix with the black below them.
+            (EncodeFormat::WebpLossy(95), FileFormat::Webp, if alpha { 60 } else { 12 }),
+            (EncodeFormat::Jpeg(95), FileFormat::Jpeg, 40),
+        ] {
+            if alpha && format == FileFormat::Jpeg {
+                continue;
+            }
+            let bytes = written(&b, f);
+            let info = inspect(&bytes).unwrap();
+            assert_eq!((info.format, info.width, info.height, info.has_alpha), (format, 61, 43, alpha));
+            let back = decode(&bytes).unwrap();
+            let d = worst(&b, &back);
+            assert!(d <= error, "{f:?} {alpha}: {d}");
+        }
+    }
+}
+
+#[test]
+fn deep_colours_and_other_spaces() {
+    let info =
+        ImageInfo { format: PixelFormat::RgbaF16, space: ColorSpace::DISPLAY_P3, ..ImageInfo::rgba(8, 8) };
+    let b = Bitmap::new(info).unwrap();
+    b.erase(Color::new(0.2, 0.7, 0.3, 1.0));
+    let bytes = written(&b, EncodeFormat::Png);
+    let i = inspect(&bytes).unwrap();
+    assert!(i.deep && i.space == ColorSpace::DISPLAY_P3);
+    let o = DecodeOptions { format: Some(PixelFormat::RgbaF16), ..DecodeOptions::default() };
+    let back = decode_with(&bytes, &o).unwrap();
+    let (c, d) = (b.pixel(3, 3).unwrap(), back.pixel(3, 3).unwrap());
+    assert!((c.g - d.g).abs() < 1e-3 && back.info().format == PixelFormat::RgbaF16);
+    let jpeg = written(
+        &sample(16, 16, false)
+            .converted(ImageInfo { space: ColorSpace::DISPLAY_P3, ..*sample(16, 16, false).info() })
+            .unwrap(),
+        EncodeFormat::Jpeg(90),
+    );
+    assert_eq!(inspect(&jpeg).unwrap().space, ColorSpace::DISPLAY_P3);
+    let o = DecodeOptions { space: Some(ColorSpace::SRGB), ..DecodeOptions::default() };
+    assert_eq!(decode_with(&jpeg, &o).unwrap().info().space, ColorSpace::SRGB);
+}
+
+#[test]
+fn smaller_and_partial_pictures() {
+    let b = sample(101, 67, false);
+    let png = written(&b, EncodeFormat::Png);
+    let jpeg = written(&b, EncodeFormat::Jpeg(90));
+    let size = |bytes: &[u8], sample| {
+        let o = DecodeOptions { sample, ..DecodeOptions::default() };
+        let d = decode_with(bytes, &o).unwrap();
+        assert_eq!(sampled_size(&inspect(bytes).unwrap(), sample), (d.width(), d.height()));
+        (d.width(), d.height())
+    };
+    assert_eq!((size(&png, 2), size(&png, 3), size(&png, 200)), ((50, 33), (33, 22), (1, 1)));
+    assert_eq!(
+        (size(&jpeg, 2), size(&jpeg, 3), size(&jpeg, 8), size(&jpeg, 6)),
+        ((51, 34), (33, 22), (13, 9), (17, 11))
+    );
+    let o = DecodeOptions { region: Some(IRect::new(10, 20, 30, 40)), ..DecodeOptions::default() };
+    let part = decode_with(&png, &o).unwrap();
+    assert!(part.same_as(&b.cropped(IRect::new(10, 20, 30, 40)).unwrap()));
+    let o = DecodeOptions { region: Some(IRect::new(200, 0, 210, 10)), ..DecodeOptions::default() };
+    assert!(matches!(decode_with(&png, &o), Err(PictureError::BadOptions(_))));
+}
+
+#[test]
+fn formats_of_bitmaps() {
+    let png = written(&sample(20, 20, false), EncodeFormat::Png);
+    let o = DecodeOptions { format: Some(PixelFormat::Rgb565), ..DecodeOptions::default() };
+    assert_eq!(decode_with(&png, &o).unwrap().info().format, PixelFormat::Rgb565);
+    let clear = written(&sample(20, 20, true), EncodeFormat::Png);
+    assert_eq!(decode_with(&clear, &o).unwrap().info().format, PixelFormat::Rgba8888);
+    let o = DecodeOptions { unpremultiplied: true, ..DecodeOptions::default() };
+    assert_eq!(decode_with(&clear, &o).unwrap().info().alpha, AlphaType::Unpremultiplied);
+}
+
+fn bmp(bits: u16, compression: u32, palette: &[[u8; 4]], pixels: &[u8], w: i32, h: i32) -> Vec<u8> {
+    let start = 54 + palette.len() as u32 * 4;
+    let mut b = b"BM".to_vec();
+    b.extend((start + pixels.len() as u32).to_le_bytes());
+    b.extend([0; 4]);
+    b.extend(start.to_le_bytes());
+    b.extend(40u32.to_le_bytes());
+    b.extend(w.to_le_bytes());
+    b.extend(h.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(bits.to_le_bytes());
+    b.extend(compression.to_le_bytes());
+    b.extend((pixels.len() as u32).to_le_bytes());
+    b.extend([0; 8]);
+    b.extend((palette.len() as u32).to_le_bytes());
+    b.extend([0; 4]);
+    b.extend(palette.as_flattened());
+    b.extend(pixels);
+    b
+}
+
+#[test]
+fn bmp_files() {
+    let at = |b: &[u8], x, y| decode(b).unwrap().pixel(x, y).unwrap().to_argb();
+    // Rows run from the bottom to the top.
+    let f = bmp(24, 0, &[], &[1, 2, 3, 4, 5, 6, 0, 0, 7, 8, 9, 10, 11, 12, 0, 0], 2, 2);
+    assert_eq!((at(&f, 0, 0), at(&f, 1, 1)), (0xff090807, 0xff060504));
+    let f = bmp(24, 0, &[], &[1, 2, 3, 0, 4, 5, 6, 0], 1, -2);
+    assert_eq!((at(&f, 0, 0), at(&f, 0, 1)), (0xff030201, 0xff060504));
+    let palette = [[0, 0, 0, 0], [0, 0, 255, 0], [0, 255, 0, 0]];
+    let f = bmp(8, 1, &palette, &[3, 1, 0, 0, 0, 3, 2, 1, 2, 0, 0, 1], 3, 2);
+    assert_eq!((at(&f, 2, 1), at(&f, 0, 0), at(&f, 1, 0)), (0xffff0000, 0xff00ff00, 0xffff0000));
+    let f = bmp(1, 0, &palette[..2], &[0b0100_0000, 0, 0, 0], 2, 1);
+    assert_eq!((at(&f, 0, 0), at(&f, 1, 0)), (0xff000000, 0xffff0000));
+    let f = bmp(16, 0, &[], &[0x1f, 0, 0, 0x7c], 2, 1);
+    assert_eq!((at(&f, 0, 0), at(&f, 1, 0)), (0xff0000ff, 0xffff0000));
+}
+
+#[test]
+fn moving_pictures() {
+    let mut bytes = Vec::new();
+    {
+        let palette = [0, 0, 0, 255, 0, 0, 0, 255, 0];
+        let mut e = gif::Encoder::new(&mut bytes, 4, 4, &palette).unwrap();
+        e.set_repeat(gif::Repeat::Finite(2)).unwrap();
+        let mut frame =
+            gif::Frame { width: 4, height: 4, buffer: vec![1; 16].into(), delay: 5, ..gif::Frame::default() };
+        e.write_frame(&frame).unwrap();
+        frame = gif::Frame {
+            width: 2,
+            height: 2,
+            left: 1,
+            top: 1,
+            buffer: vec![2; 4].into(),
+            delay: 7,
+            ..gif::Frame::default()
+        };
+        frame.dispose = gif::DisposalMethod::Previous;
+        e.write_frame(&frame).unwrap();
+        frame =
+            gif::Frame { width: 1, height: 1, buffer: vec![2; 1].into(), delay: 0, ..gif::Frame::default() };
+        e.write_frame(&frame).unwrap();
+    }
+    assert!(inspect(&bytes).unwrap().animated);
+    let mut a = Animation::new(&bytes).unwrap();
+    assert_eq!((a.frames, a.repeats, a.width()), (3, Some(2), 4));
+    for _ in 0..2 {
+        let frames: Vec<Frame> = std::iter::from_fn(|| a.next_frame()).collect();
+        assert_eq!(frames.iter().map(|f| f.millis).collect::<Vec<_>>(), [50, 70, 100]);
+        let at = |i: usize, x, y| frames[i].bitmap.pixel(x, y).unwrap().to_argb();
+        assert_eq!((at(0, 1, 1), at(1, 1, 1), at(1, 0, 0)), (0xffff0000, 0xff00ff00, 0xffff0000));
+        assert_eq!((at(2, 1, 1), at(2, 0, 0)), (0xffff0000, 0xff00ff00));
+        a.rewind().unwrap();
+    }
+}
+
+#[test]
+fn small_formats() {
+    let w = [0, 0, 9, 2, 0b1000_0000, 0b1000_0000, 0, 0];
+    let b = decode(&w).unwrap();
+    assert_eq!((b.width(), b.height()), (9, 2));
+    assert_eq!(
+        (b.pixel(0, 0).unwrap().r, b.pixel(1, 0).unwrap().r, b.pixel(8, 0).unwrap().r),
+        (1.0, 0.0, 1.0)
+    );
+    // An icon with a picture of 32 bits.
+    let mut dib = bmp(32, 0, &[], &[1, 2, 3, 255, 4, 5, 6, 0], 2, 2)[14..].to_vec();
+    dib.extend([0; 4]);
+    let mut ico = vec![0, 0, 1, 0, 1, 0, 2, 1, 0, 0, 1, 0, 32, 0];
+    ico.extend((dib.len() as u32).to_le_bytes());
+    ico.extend(22u32.to_le_bytes());
+    ico.extend(dib);
+    let b = decode(&ico).unwrap();
+    assert_eq!((b.width(), b.height()), (2, 1));
+    assert_eq!((b.pixel(0, 0).unwrap().to_argb(), b.pixel(1, 0).unwrap().a), (0xff030201, 0.0));
+}
+
+#[test]
+fn broken_files_give_errors() {
+    let b = sample(40, 40, true);
+    let files = [
+        written(&b, EncodeFormat::Png),
+        written(&b, EncodeFormat::Jpeg(80)),
+        written(&b, EncodeFormat::WebpLossy(80)),
+        written(&b, EncodeFormat::WebpLossless),
+        bmp(8, 1, &[[0; 4]; 4], &[3, 1, 0, 0, 0, 3, 2, 1, 2, 0, 0, 1], 3, 2),
+    ];
+    assert_eq!(inspect(b"").unwrap_err(), PictureError::UnknownFormat);
+    // Nothing panics, whatever is missing or wrong.
+    let mut seed = 7u32;
+    for f in &files {
+        for cut in (0..f.len()).step_by((f.len() / 40).max(1)) {
+            let _ = decode(&f[..cut]);
+        }
+        for _ in 0..200 {
+            let mut g = f.clone();
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let at = (seed >> 8) as usize % g.len();
+                g[at] = (seed >> 3) as u8;
+            }
+            if inspect(&g).is_ok_and(|i| i.width < 4000 && i.height < 4000) {
+                let _ = decode(&g);
+            }
+        }
+    }
+}
+
+#[test]
+fn heif_needs_a_decoder() {
+    let mut f = Vec::new();
+    let boxed = |name: &[u8; 4], body: &[u8]| {
+        let mut b = (body.len() as u32 + 8).to_be_bytes().to_vec();
+        b.extend(name);
+        b.extend(body);
+        b
+    };
+    f.extend(boxed(b"ftyp", b"heic\0\0\0\0mif1heic"));
+    let ispe = boxed(b"ispe", &[0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0]);
+    let ipma = boxed(b"ipma", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1]);
+    let iprp = boxed(b"iprp", &[boxed(b"ipco", &ispe), ipma].concat());
+    let pitm = boxed(b"pitm", &[0, 0, 0, 0, 0, 1]);
+    f.extend(boxed(b"meta", &[vec![0; 4], pitm, iprp].concat()));
+    let i = inspect(&f).unwrap();
+    assert_eq!((i.format, i.width, i.height), (FileFormat::Heif, 512, 256));
+    assert!(matches!(decode_with(&f, &DecodeOptions::default()), Err(PictureError::Unsupported(..))));
+}

@@ -1,0 +1,153 @@
+// Calls of the kernel through the C library: files, folders, mappings, pipes, waiting, sockets.
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/timerfd.h>
+#include <sys/uio.h>
+#include <sys/un.h>
+#include <sys/utsname.h>
+#include <time.h>
+#include <unistd.h>
+
+#define CHECK(x) do { if (!(x)) { printf("line %d: %s: %s\n", __LINE__, #x, strerror(errno)); return 1; } } while (0)
+
+static void *echo(void *arg) {
+    int l = *(int *)arg;
+    int c = accept4(l, NULL, NULL, SOCK_CLOEXEC);
+    char b[100];
+    ssize_t n;
+    while ((n = read(c, b, sizeof b)) > 0) write(c, b, (size_t)n);
+    close(c);
+    return NULL;
+}
+
+static int names(const struct dirent *e) { return e->d_name[0] != '.'; }
+
+int main(void) {
+    char dir[] = "/tmp/fixture-XXXXXX";
+    CHECK(mkdtemp(dir));
+    CHECK(chdir(dir) == 0);
+    FILE *f = fopen("text", "w+");
+    CHECK(f);
+    for (int i = 0; i < 1000; i++) fprintf(f, "line %d\n", i);
+    CHECK(fseek(f, -9, SEEK_END) == 0);
+    char line[32];
+    CHECK(fgets(line, sizeof line, f));
+    printf("%ld %s", ftell(f), line);
+    fclose(f);
+    struct stat st;
+    CHECK(stat("text", &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 8890);
+    CHECK(mkdir("sub", 0755) == 0 && symlink("text", "link") == 0 && link("text", "hard") == 0);
+    CHECK(lstat("link", &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(stat("hard", &st) == 0 && st.st_nlink == 2);
+    CHECK(mkdir("sub", 0755) == -1 && errno == EEXIST);
+    CHECK(open("none", O_RDONLY) == -1 && errno == ENOENT);
+    struct dirent **list;
+    int n = scandir(".", &list, names, alphasort);
+    for (int i = 0; i < n; i++) printf("%s%s", list[i]->d_name, i + 1 < n ? "," : "\n");
+    char path[256];
+    CHECK(realpath("link", path) && strcmp(strrchr(path, '/'), "/text") == 0);
+    CHECK(rename("text", "sub/moved") == 0 && access("text", F_OK) == -1 && unlink("link") == 0);
+
+    int fd = open("sub/moved", O_RDWR);
+    char *map = mmap(NULL, 8890, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(map != MAP_FAILED);
+    memcpy(map, "LINE", 4);
+    CHECK(msync(map, 8890, MS_SYNC) == 0);
+    char b[64] = "";
+    struct iovec v[2] = {{b, 4}, {b + 10, 3}};
+    CHECK(preadv(fd, v, 2, 0) == 7);
+    printf("%.4s %.3s\n", b, b + 10);
+    CHECK(munmap(map, 8890) == 0 && ftruncate(fd, 5) == 0 && lseek(fd, 0, SEEK_END) == 5);
+    CHECK(fcntl(fd, F_GETFD) == 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC);
+    close(fd);
+
+    char *mem = mmap(NULL, 4 * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(mem != MAP_FAILED && mprotect(mem + 4096, 4096, PROT_READ | PROT_WRITE) == 0);
+    mem[4096] = 1;
+    CHECK(munmap(mem, 4 * 4096) == 0);
+    CHECK(mprotect(mem + 1, 1, PROT_READ) == -1 && errno == EINVAL);
+
+    int p[2];
+    CHECK(pipe2(p, O_NONBLOCK) == 0 && read(p[0], b, 1) == -1 && errno == EAGAIN);
+    CHECK(write(p[1], "abc", 3) == 3);
+    struct pollfd pf = {.fd = p[0], .events = POLLIN};
+    CHECK(poll(&pf, 1, 1000) == 1 && pf.revents == POLLIN);
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(p[0], &set);
+    struct timeval tv = {1, 0};
+    CHECK(select(p[0] + 1, &set, NULL, NULL, &tv) == 1 && FD_ISSET(p[0], &set));
+    int ep = epoll_create1(0), ev = eventfd(3, 0), tf = timerfd_create(CLOCK_MONOTONIC, 0);
+    struct epoll_event e = {.events = EPOLLIN, .data.u64 = 0x123456789abcull};
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, ev, &e) == 0);
+    struct epoll_event got[4];
+    CHECK(epoll_wait(ep, got, 4, -1) == 1 && got[0].data.u64 == 0x123456789abcull);
+    uint64_t value;
+    CHECK(read(ev, &value, 8) == 8 && value == 3 && epoll_wait(ep, got, 4, 0) == 0);
+    struct itimerspec it = {.it_value.tv_nsec = 2000000};
+    CHECK(timerfd_settime(tf, 0, &it, NULL) == 0 && read(tf, &value, 8) == 8 && value == 1);
+
+    int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0), one = 1;
+    struct sockaddr_in at = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof at;
+    CHECK(setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) == 0);
+    CHECK(bind(s, (struct sockaddr *)&at, sizeof at) == 0 && listen(s, 5) == 0);
+    CHECK(getsockname(s, (struct sockaddr *)&at, &len) == 0 && at.sin_port != 0);
+    pthread_t t;
+    pthread_create(&t, NULL, echo, &s);
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(connect(c, (struct sockaddr *)&at, sizeof at) == 0 && write(c, "ping", 4) == 4 && recv(c, b, 4, MSG_WAITALL) == 4);
+    printf("%.4s %s\n", b, inet_ntop(AF_INET, &at.sin_addr, line, sizeof line));
+    close(c);
+    pthread_join(t, NULL);
+
+    int pair[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    char control[CMSG_SPACE(sizeof(int))] = "";
+    struct iovec io = {"x", 1};
+    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control};
+    struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+    h->cmsg_level = SOL_SOCKET;
+    h->cmsg_type = SCM_RIGHTS;
+    h->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(h), &p[0], sizeof(int));
+    CHECK(sendmsg(pair[0], &m, 0) == 1);
+    memset(control, 0, sizeof control);
+    io.iov_base = b;
+    CHECK(recvmsg(pair[1], &m, 0) == 1);
+    int passed;
+    memcpy(&passed, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof(int));
+    CHECK(passed != p[0] && read(passed, b, 3) == 3 && memcmp(b, "abc", 3) == 0);
+
+    struct utsname u;
+    CHECK(uname(&u) == 0 && strcmp(u.sysname, "Linux") == 0 && strcmp(u.machine, "aarch64") == 0);
+    CHECK(prctl(PR_SET_NAME, "fixture") == 0 && prctl(PR_GET_NAME, b) == 0 && strcmp(b, "fixture") == 0);
+    struct timespec a, z;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    usleep(3000);
+    clock_gettime(CLOCK_MONOTONIC, &z);
+    long us = (z.tv_sec - a.tv_sec) * 1000000 + (z.tv_nsec - a.tv_nsec) / 1000;
+    CHECK(us >= 3000 && us < 2000000);
+    CHECK(read(-1, b, 1) == -1 && errno == EBADF);
+    CHECK(write(p[1], (void *)8, 1) == -1 && errno == EFAULT);
+    CHECK(syscall(SYS_gettid) == getpid() && sysconf(_SC_PAGESIZE) == 4096 && sysconf(_SC_NPROCESSORS_ONLN) > 0);
+    puts("all calls work");
+    return 0;
+}

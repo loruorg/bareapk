@@ -61,7 +61,7 @@ pub(crate) fn reach(sigma: f32) -> usize {
 }
 
 /// Above this the picture is made smaller first. The result is the same to the eye.
-const LARGE: f32 = 6.0;
+const LARGE: f32 = 4.0;
 
 /// Blurs a plane in place. What lies outside counts as zero, so the caller leaves room around.
 pub(crate) fn blur<const C: usize>(p: &mut Plane<C>, sigma_x: f32, sigma_y: f32, pool: &Pool) {
@@ -192,23 +192,54 @@ pub(crate) fn shrink<const C: usize>(p: &Plane<C>, fx: usize, fy: usize, pool: &
 }
 
 /// Reads a small plane between its pixels: the inverse of [`shrink`] for a smooth picture.
-pub(crate) fn sample<const C: usize>(p: &Plane<C>, x: f32, y: f32) -> [f32; C] {
-    let (u, v) = (x - 0.5, y - 0.5);
-    let (x0, y0) = (u.floor(), v.floor());
-    let (fx, fy) = (u - x0, v - y0);
-    let get = |x: f32, y: f32| {
-        if x < 0.0 || y < 0.0 || x as usize >= p.width || y as usize >= p.height {
-            [0.0; C]
-        } else {
-            p.data[y as usize * p.width + x as usize]
+pub(crate) struct Enlarged<'a, const C: usize> {
+    plane: &'a Plane<C>,
+    /// For each column of the result: the pixel to the left (one more than its number) and the weight of the next.
+    columns: Vec<(u32, f32)>,
+}
+
+impl<'a, const C: usize> Enlarged<'a, C> {
+    /// `from` is where the result starts in the large picture, `factor` how much smaller the plane is.
+    pub fn new(plane: &'a Plane<C>, (from, factor): (f32, f32), width: usize) -> Enlarged<'a, C> {
+        let columns = (0..width)
+            .map(|x| {
+                let u = (from + x as f32 + 0.5) / factor - 0.5;
+                let left = u.floor();
+                ((left as i64 + 1).clamp(0, plane.width as i64) as u32, u - left)
+            })
+            .collect();
+        Enlarged { plane, columns }
+    }
+
+    /// The row at the height `y` of the plane. Outside of it everything is zero.
+    pub fn row(&self, y: f32, out: &mut [[f32; C]]) {
+        let v = y - 0.5;
+        let top = v.floor();
+        let k = v - top;
+        // One empty column on both sides, so that the border needs no checks.
+        let mut mid = vec![[0.0f32; C]; self.plane.width + 2];
+        for (y, k) in [(top as i64, 1.0 - k), (top as i64 + 1, k)] {
+            if y >= 0 && (y as usize) < self.plane.height && k > 0.0 {
+                add_scaled(
+                    mid[1..=self.plane.width].as_flattened_mut(),
+                    self.plane.row(y as usize).as_flattened(),
+                    k,
+                );
+            }
         }
-    };
-    let (a, b, c, d) = (get(x0, y0), get(x0 + 1.0, y0), get(x0, y0 + 1.0), get(x0 + 1.0, y0 + 1.0));
-    std::array::from_fn(|i| {
-        let top = a[i] + (b[i] - a[i]) * fx;
-        let bottom = c[i] + (d[i] - c[i]) * fx;
-        top + (bottom - top) * fy
-    })
+        for (o, (i, k)) in out.iter_mut().zip(&self.columns) {
+            let (a, b) = (mid[*i as usize], mid[*i as usize + 1]);
+            *o = std::array::from_fn(|c| a[c] + (b[c] - a[c]) * k);
+        }
+    }
+}
+
+kernels! {
+    fn add_scaled(to: &mut [f32], from: &[f32], k: f32) {
+        for (t, f) in to.iter_mut().zip(from) {
+            *t += f * k;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -245,6 +276,8 @@ mod tests {
         assert_eq!((s.width, s.height), (4, 4));
         let mean = |p: &Plane<4>| p.data.iter().map(|v| v[0]).sum::<f32>() / p.data.len() as f32;
         assert!((mean(&p) - mean(&s)).abs() < 1e-3);
-        assert_eq!(sample(&s, 2.0, 2.0)[1], 1.0);
+        let mut row = [[0.0f32; 4]; 8];
+        Enlarged::new(&s, (4.0, 4.0), 8).row(2.0, &mut row);
+        assert!(row.iter().all(|v| (v[1] - 1.0).abs() < 1e-6));
     }
 }

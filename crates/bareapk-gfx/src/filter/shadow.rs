@@ -1,5 +1,7 @@
 //! Shadows of raised shapes: a soft one from light everywhere and a sharper one from a lamp above.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use crate::geom::{IRect, Matrix, Point, RRect, Rect, pt};
 use crate::path::Path;
 use crate::raster::coverage::{Accumulator, Cov};
@@ -66,40 +68,86 @@ impl Curve {
     }
 }
 
+/// Rectangles start at parts of a pixel that are multiples of this, so that shadows of things that move can be used
+/// again. Nobody sees the difference in a soft edge.
+const GRID: f32 = 8.0;
+
+/// What a mask of a rounded rectangle depends on.
+type Key = [u32; 8];
+
+/// Masks of the last shadows. Cards of a list all have the same one.
+static KNOWN: Mutex<Vec<(Key, Arc<Mask>)>> = Mutex::new(Vec::new());
+const MOST: usize = 96;
+
 /// The shadow of a rounded rectangle: a mask whose middle is repeated, and the pixels that it fills.
-pub(crate) fn of_rrect(r: &RRect, f: &Falloff) -> Option<(Mask, IRect)> {
+pub(crate) fn of_rrect(r: &RRect, f: &Falloff) -> Option<(Arc<Mask>, IRect)> {
     let radius = r.uniform_radius()? * f.scale + f.outset;
     let b = &r.rect;
     let k = |x: f32, y: f32| pt(x * f.scale + f.offset.x, y * f.scale + f.offset.y);
     let (a, c) = (k(b.left, b.top), k(b.right, b.bottom));
     let rect = Rect::new(a.x, a.y, c.x, c.y).outset(f.outset, f.outset);
+    if !rect.is_finite() || f.width <= 0.0 {
+        return None;
+    }
+    let snap = |v: f32| (v * GRID).round() / GRID;
+    let rect = Rect::new(snap(rect.left), snap(rect.top), snap(rect.right), snap(rect.bottom));
     let to = rect.round_out();
-    if to.is_empty() || !rect.is_finite() || f.width <= 0.0 {
+    if to.is_empty() {
         return None;
     }
     let radius = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
     // Behind this distance from the border nothing changes any more.
     let side = radius.max(f.width).ceil() as i32 + 1;
     let (w, h) = (to.width().min(2 * side + 1), to.height().min(2 * side + 1));
-    // The middle must be repeatable, which needs an odd count or the full size.
+    let edges = [
+        rect.left - to.left as f32,
+        rect.top - to.top as f32,
+        to.right as f32 - rect.right,
+        to.bottom as f32 - rect.bottom,
+    ];
+    let key: Key = [
+        radius.to_bits(),
+        f.width.to_bits(),
+        w as u32,
+        h as u32,
+        edges[0].to_bits(),
+        edges[1].to_bits(),
+        edges[2].to_bits(),
+        edges[3].to_bits(),
+    ];
+    let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, m)) = known().iter().find(|m| m.0 == key) {
+        return Some((m.clone(), to));
+    }
+    let mask = Arc::new(rounded(w, h, radius, f.width, edges));
+    let mut list = known();
+    if list.len() >= MOST {
+        list.drain(..MOST / 2);
+    }
+    list.push((key, mask.clone()));
+    Some((mask, to))
+}
+
+/// The mask of a rounded rectangle whose edges have these distances from the sides of the mask.
+fn rounded(w: i32, h: i32, radius: f32, width: f32, [left, top, right, bottom]: [f32; 4]) -> Mask {
     let curve = Curve::new();
-    let near = |i: i32, size: i32, full: i32, low: f32, high: f32, start: i32| {
-        // The distance to the nearer border of the rectangle.
-        let i = if size < full && i > size / 2 { full - (size - i) } else { i };
-        let p = (start + i) as f32 + 0.5;
-        (p - low).min(high - p)
+    // The distance of a pixel to the nearer side.
+    let near = |i: i32, size: i32, first: f32, last: f32| {
+        (i as f32 + 0.5 - first).min((size - i) as f32 - 0.5 - last)
     };
-    let xs: Vec<f32> = (0..w).map(|i| near(i, w, to.width(), rect.left, rect.right, to.left)).collect();
+    let xs: Vec<f32> = (0..w).map(|i| near(i, w, left, right)).collect();
+    let k = 1.0 / width;
     let mut m = Mask::new(w, h);
     for (y, row) in m.data.chunks_exact_mut(w as usize).enumerate() {
-        let dy = near(y as i32, h, to.height(), rect.top, rect.bottom, to.top);
+        let dy = near(y as i32, h, top, bottom);
+        let v = radius - dy;
         for (o, dx) in row.iter_mut().zip(&xs) {
-            let (u, v) = (radius - dx, radius - dy);
+            let u = radius - dx;
             let d = if u > 0.0 && v > 0.0 { radius - (u * u + v * v).sqrt() } else { dx.min(dy) };
-            *o = curve.at(d / f.width);
+            *o = curve.at(d * k);
         }
     }
-    Some((m, to))
+    m
 }
 
 /// The shadow of any shape. `m` leads to device space, `clip` is what can be seen.

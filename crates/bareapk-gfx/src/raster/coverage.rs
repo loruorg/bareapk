@@ -3,7 +3,7 @@
 //! so the inside of a large shape costs nothing until it is painted.
 
 use super::shape::{Edge, Shape};
-use super::simd::kernels;
+use super::simd::{kernels, small_to_int};
 
 /// How much of some pixels in a row is covered.
 #[derive(Clone, Copy, Debug)]
@@ -275,11 +275,11 @@ kernels! {
             let mut wide = [0i32; BLOCK];
             if even_odd {
                 for i in 0..BLOCK {
-                    wide[i] = (cover(run[i], true) * 255.0 + 0.5) as i32;
+                    wide[i] = small_to_int(cover(run[i], true) * 255.0 + 0.5);
                 }
             } else {
                 for i in 0..BLOCK {
-                    wide[i] = (run[i].abs().min(1.0) * 255.0 + 0.5) as i32;
+                    wide[i] = small_to_int(run[i].abs().min(1.0) * 255.0 + 0.5);
                 }
             }
             for i in 0..BLOCK {
