@@ -69,12 +69,16 @@ pub(super) enum ChildValue {
 /// The part of the plane where all comparisons have the same result, from low to high for x and y.
 type Area = [(f32, f32); 2];
 
+const EVERYWHERE: (f32, f32) = (f32::NEG_INFINITY, f32::INFINITY);
+
 struct Trace<'a> {
     bank: &'a [Lanes],
     regs: Vec<Value>,
     /// The place where comparisons are decided.
     point: [f32; 2],
     range: Area,
+    /// Whether pictures can be read with a step that is not one pixel.
+    any_step: bool,
 }
 
 fn scaled(v: Value, k: f32) -> Value {
@@ -265,7 +269,8 @@ impl Trace<'_> {
                             (ChildValue::Color(c), _) => Number(c[channel as usize]),
                             (ChildValue::Rows(g), [_, y]) => self.of_row(g, y, channel as usize),
                             (ChildValue::Picture(..), [Value::Place(x), Value::Place(y)])
-                                if (x.axis, y.axis, x.slope, y.slope) == (0, 1, 1.0, 1.0) =>
+                                if (x.axis, y.axis) == (0, 1)
+                                    && (self.any_step || (x.slope, y.slope) == (1.0, 1.0)) =>
                             {
                                 let term = Term { child: index, channel, at: [*x, *y], weight: 1.0 };
                                 Sum(vec![term], 0.0)
@@ -308,16 +313,53 @@ struct TapRow {
     count: u32,
 }
 
+impl<'a> Trace<'a> {
+    /// Runs the code for the pixel at a point of the program's space.
+    fn of(
+        code: &Code,
+        bank: &'a [Lanes],
+        point: [f32; 2],
+        children: &[ChildValue],
+        any_step: bool,
+    ) -> Option<Trace<'a>> {
+        let mut regs = vec![Unknown; code.registers];
+        for axis in 0..2 {
+            let (low, high) = EVERYWHERE;
+            *regs.get_mut(code.input as usize + axis)? =
+                Value::Place(Place { axis, slope: 1.0, add: 0.0, low, high });
+        }
+        let mut trace = Trace { bank, regs, point, range: [EVERYWHERE; 2], any_step };
+        trace.run(code, children)?;
+        Some(trace)
+    }
+}
+
+/// For a program that only shows one picture in another place or size: the picture, and the scale and the distance for x and y.
+pub(super) fn moved(code: &Code, bank: &[Lanes], children: &[ChildValue]) -> Option<(u16, [[f32; 2]; 2])> {
+    /// Such a program is short, and it has no loop.
+    const MOST: usize = 48;
+    if code.insns.len() > MOST || code.counters > 0 {
+        return None;
+    }
+    let trace = Trace::of(code, bank, [0.5; 2], children, true)?;
+    let channel = |(k, slot): (usize, &Slot)| match trace.read(*slot) {
+        Sum(terms, 0.0) => match terms[..] {
+            [t] if t.channel as usize == k && (t.weight - 1.0).abs() < SAME => Some(t),
+            _ => None,
+        },
+        _ => None,
+    };
+    let terms = code.output.iter().enumerate().map(channel).collect::<Option<Vec<_>>>()?;
+    let [first, others @ ..] = &terms[..] else { return None };
+    let is_free = first.at.iter().all(|p| (p.low, p.high) == EVERYWHERE) && trace.range == [EVERYWHERE; 2];
+    let is_one = others.len() == 3 && others.iter().all(|t| (t.child, t.at) == (first.child, first.at));
+    (is_free && is_one).then(|| (first.child, first.at.map(|p| [p.slope, p.add])))
+}
+
 /// Finds the list for the pixel at a point of the program's space.
 pub(super) fn find(code: &Code, bank: &[Lanes], point: [f32; 2], children: &[ChildValue]) -> Option<Taps> {
-    let mut regs = vec![Unknown; code.registers];
-    for axis in 0..2 {
-        *regs.get_mut(code.input as usize + axis)? =
-            Value::Place(Place { axis, slope: 1.0, add: 0.0, low: f32::NEG_INFINITY, high: f32::INFINITY });
-    }
-    let everywhere = (f32::NEG_INFINITY, f32::INFINITY);
-    let mut trace = Trace { bank, regs, point, range: [everywhere; 2] };
-    trace.run(code, children)?;
+    let trace = Trace::of(code, bank, point, children, false)?;
+    let mut range = trace.range;
     let mut channels = Vec::new();
     let mut add = [0.0; 4];
     for (k, slot) in code.output.iter().enumerate().take(4) {
@@ -344,30 +386,25 @@ pub(super) fn find(code: &Code, bank: &[Lanes], point: [f32; 2], children: &[Chi
         return None;
     };
     let away = [dx, dy];
+    let mut terms = red.clone();
     // The limits are the same for all samples, but for their distances.
     let mut limits = [(i32::MIN, i32::MAX); 2];
     for axis in 0..2 {
         let p = first.at[axis];
-        if red.iter().any(|t| (t.at[axis].low, t.at[axis].high) != (p.low, p.high)) {
+        if terms.iter().any(|t| (t.at[axis].low, t.at[axis].high) != (p.low, p.high)) {
             return None;
         }
-        // At its limits the program reads the centre of a pixel.
-        let border = |v: f32| {
-            let at = v + away[axis] - 0.5;
-            ((at - at.round()).abs() < 1e-3 && at.abs() < 1e6).then_some(at.round() as i32)
-        };
-        if p.low > f32::NEG_INFINITY {
-            limits[axis].0 = border(p.low)?;
-        }
-        if p.high < f32::INFINITY {
-            limits[axis].1 = border(p.high)?;
+        if let Some(pixels) = limits_in_pixels(&p, away[axis]) {
+            limits[axis] = pixels;
+        } else {
+            settle_limits(&mut terms, axis, point[axis], &mut range[axis]);
         }
         if limits[axis].0 > limits[axis].1 {
             return None;
         }
     }
     let mut taps = std::collections::BTreeMap::<(i32, i32), f32>::new();
-    for t in red {
+    for t in &terms {
         // The centre of a pixel plus the distance, and from there back to the pixels around it.
         let split = |axis: usize| {
             let at = t.at[axis].add + away[axis];
@@ -404,7 +441,38 @@ pub(super) fn find(code: &Code, bank: &[Lanes], point: [f32; 2], children: &[Chi
     rows.shrink_to_fit();
     weights.shrink_to_fit();
     let whole = in_whole_steps(&weights);
-    Some(Taps { child: first.child, rows, weights, whole, add, limits, range: trace.range })
+    Some(Taps { child: first.child, rows, weights, whole, add, limits, range })
+}
+
+/// The first and the last pixel that a place can be in. None when the program does not read the centre of a pixel at its
+/// limits.
+fn limits_in_pixels(p: &Place, away: f32) -> Option<(i32, i32)> {
+    let border = |v: f32| {
+        let at = v + away - 0.5;
+        ((at - at.round()).abs() < 1e-3 && at.abs() < 1e6).then_some(at.round() as i32)
+    };
+    let low = if p.low > f32::NEG_INFINITY { border(p.low)? } else { i32::MIN };
+    let high = if p.high < f32::INFINITY { border(p.high)? } else { i32::MAX };
+    Some((low, high))
+}
+
+/// Takes limits between two pixels out of the samples. The list is right only where no sample reaches them, or else only for
+/// the pixel at the point, whose samples get their real places.
+fn settle_limits(terms: &mut [Term], axis: usize, point: f32, range: &mut (f32, f32)) {
+    let Some(Place { low, high, .. }) = terms.first().map(|t| t.at[axis]) else { return };
+    let adds = || terms.iter().map(|t| t.at[axis].add);
+    let first = low - adds().fold(f32::INFINITY, f32::min);
+    let last = high - adds().fold(f32::NEG_INFINITY, f32::max);
+    let is_free = first < point && point < last;
+    let area = if is_free { (first, last) } else { (point - 0.5, point + 0.5) };
+    *range = (range.0.max(area.0), range.1.min(area.1));
+    for t in terms {
+        let p = &mut t.at[axis];
+        if !is_free {
+            p.add = (point + p.add).max(low).min(high) - point;
+        }
+        (p.low, p.high) = EVERYWHERE;
+    }
 }
 
 /// The weights in steps of 1/32768. Empty when a colour could leave the range of bytes.

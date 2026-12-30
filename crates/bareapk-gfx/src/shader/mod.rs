@@ -163,7 +163,11 @@ impl Shader {
                 Prepared::Compose(Box::new(both), *mode)
             }
             Shader::Runtime(e, local) => {
-                Prepared::Runtime(Box::new(e.prepare(&placed(local).invert()?, space, color)?))
+                let mut program = e.prepare(&placed(local).invert()?, space, color)?;
+                match program.take_picture() {
+                    Some(picture) => Prepared::Image(Box::new(picture)),
+                    None => Prepared::Runtime(Box::new(program)),
+                }
             }
             Shader::Filtered(s, f) => {
                 Prepared::Filtered(Box::new(s.prepare_part(m, outer, space, color)?), f.clone(), *space)

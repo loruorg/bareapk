@@ -9,12 +9,13 @@ use std::sync::{Arc, OnceLock};
 use parking_lot::Mutex;
 
 use super::taps::{self, ChildValue, Taps};
-use super::{ChildKind, Coords, PreparedChild, PreparedEffect, Program};
+use super::{ChildKind, Coords, Kind, PreparedChild, PreparedEffect, Program};
+use crate::geom::Matrix;
 use crate::raster::blit::Px;
 use crate::raster::format;
 use crate::raster::lanes::{Lanes, N, Quad};
-use crate::shader::Prepared;
 use crate::shader::image::PreparedImage;
+use crate::shader::{Filter, Prepared};
 
 /// Lists for one program. Each pixel near a border can need its own.
 const MOST_LISTS: usize = 256;
@@ -162,6 +163,26 @@ pub(super) fn known(
 }
 
 impl PreparedEffect {
+    /// Takes the picture out of a program that shows it without any change of its colours, at another place or in another
+    /// size. None for a program that does more.
+    pub(crate) fn take_picture(&mut self) -> Option<PreparedImage> {
+        let is_picture = |c: &PreparedChild| matches!(c, PreparedChild::Shader(Prepared::Image(_)));
+        if self.program.kind != Kind::Shader || !self.children.iter().any(is_picture) {
+            return None;
+        }
+        let read = |c: &PreparedChild| {
+            if is_picture(c) { ChildValue::Picture(0.0, 0.0, Filter::Linear) } else { ChildValue::Other }
+        };
+        let values: Vec<_> = self.children.iter().map(read).collect();
+        let (child, [x, y]) = taps::moved(&self.program.code, &self.bank, &values)?;
+        let way = Matrix([x[0], 0.0, x[1], 0.0, y[0], y[1], 0.0, 0.0, 1.0]);
+        match std::mem::replace(&mut self.children[child as usize], PreparedChild::Empty) {
+            PreparedChild::Shader(Prepared::Image(image)) => Some(image.after(&way.concat(&self.matrix))),
+            // Only pictures have the value of one.
+            _ => None,
+        }
+    }
+
     /// Whether the program can be a list of samples.
     pub(crate) fn is_samples(&self) -> bool {
         self.known.is_some()

@@ -1,0 +1,172 @@
+//! Pixels at any places of a bitmap, for shaders that scale or turn it.
+
+use super::PreparedImage;
+use crate::bitmap::AlphaType;
+use crate::raster::blit::Px;
+use crate::raster::lanes::{Lanes, N, Quad};
+use crate::raster::simd::{kernels, to_int};
+use crate::shader::{Coords, Filter, TileMode};
+
+/// The neighbours of each place of a block: the columns to the left and to the right, the first pixels of the rows above and
+/// below, and how near the place is to those that come second.
+struct Cells {
+    left: [i32; N],
+    right: [i32; N],
+    top: [i32; N],
+    bottom: [i32; N],
+    x: Lanes,
+    y: Lanes,
+}
+
+/// What a kernel must know of a bitmap.
+#[derive(Clone, Copy)]
+struct Size {
+    last_column: i32,
+    last_row: i32,
+    /// Pixels from one row to the next.
+    stride: i32,
+    /// Neighbours to each side: none without a filter.
+    reach: i32,
+}
+
+impl PreparedImage {
+    /// Reads a block of pixels at any places. False when a place needs more than the border of the bitmap around it, or when
+    /// the bytes of the bitmap are not the colours of the shader.
+    pub(super) fn eval_places(&self, p: &Coords, n: usize, out: &mut Quad) -> bool {
+        /// Blocks with less are not worth the work for all of them.
+        const FEWEST: usize = 8;
+        let premultiplied = matches!(self.alpha, AlphaType::Premultiplied | AlphaType::Opaque);
+        let (pixels, _) = self.pixels.bytes().as_chunks::<4>();
+        let count = self.stride / 4 * self.height as usize;
+        let fits = self.stride.is_multiple_of(4) && i32::try_from(count).is_ok();
+        if n < FEWEST || !self.plain || !premultiplied || !fits {
+            return false;
+        }
+        let size = Size {
+            last_column: self.width - 1,
+            last_row: self.height - 1,
+            stride: (self.stride / 4) as i32,
+            reach: i32::from(self.filter == Filter::Linear),
+        };
+        let zero = Lanes([0.0; N]);
+        let mut cells = Cells { left: [0; N], right: [0; N], top: [0; N], bottom: [0; N], x: zero, y: zero };
+        let is_inside = find_cells(p, size, &mut cells);
+        if !is_inside && self.tile != (TileMode::Clamp, TileMode::Clamp) {
+            return false;
+        }
+        let read = |row: &[i32; N], column: &[i32; N]| -> [u32; N] {
+            std::array::from_fn(|i| {
+                let pixel: Px = pixels.get((row[i] + column[i]) as usize).copied().unwrap_or_default();
+                u32::from_le_bytes(pixel)
+            })
+        };
+        let first = read(&cells.top, &cells.left);
+        if size.reach == 0 {
+            unpack(&first, out);
+        } else {
+            let others = [
+                read(&cells.top, &cells.right),
+                read(&cells.bottom, &cells.left),
+                read(&cells.bottom, &cells.right),
+            ];
+            mix(&first, &others, &cells.x, &cells.y, out);
+        }
+        if self.alpha == AlphaType::Opaque {
+            out.a = Lanes([1.0; N]);
+        }
+        true
+    }
+}
+
+const ONE_BYTE: f32 = 1.0 / 255.0;
+
+#[inline(always)]
+fn channel(pixel: u32, shift: u32) -> f32 {
+    (pixel >> shift & 255) as i32 as f32
+}
+
+kernels! {
+    /// Finds the neighbours. Places outside of the bitmap have those at its border. True when there are none.
+    fn find_cells(p: &Coords, size: Size, out: &mut Cells) -> bool {
+        let half = size.reach as f32 * 0.5;
+        let mut outside = 0u32;
+        for i in 0..N {
+            let (u, v) = (p.x.0[i] - half, p.y.0[i] - half);
+            let (x, y) = (u.floor(), v.floor());
+            out.x.0[i] = u - x;
+            out.y.0[i] = v - y;
+            let (x, y) = (to_int(x), to_int(y));
+            let (right, bottom) = (x + size.reach, y + size.reach);
+            outside |= u32::from(x < 0) | u32::from(y < 0);
+            outside |= u32::from(right > size.last_column) | u32::from(bottom > size.last_row);
+            out.left[i] = x.max(0).min(size.last_column);
+            out.right[i] = right.max(0).min(size.last_column);
+            out.top[i] = y.max(0).min(size.last_row) * size.stride;
+            out.bottom[i] = bottom.max(0).min(size.last_row) * size.stride;
+        }
+        outside == 0
+    }
+
+    fn unpack(from: &[u32; N], out: &mut Quad) {
+        for (shift, to) in [(0, &mut out.r), (8, &mut out.g), (16, &mut out.b), (24, &mut out.a)] {
+            for i in 0..N {
+                to.0[i] = channel(from[i], shift) * ONE_BYTE;
+            }
+        }
+    }
+
+    /// Each pixel from its four neighbours. The others are the one to the right, the one below, and the one below that.
+    fn mix(first: &[u32; N], others: &[[u32; N]; 3], x: &Lanes, y: &Lanes, out: &mut Quad) {
+        let [right, below, last] = others;
+        for (shift, to) in [(0, &mut out.r), (8, &mut out.g), (16, &mut out.b), (24, &mut out.a)] {
+            for i in 0..N {
+                let (a, b) = (channel(first[i], shift), channel(right[i], shift));
+                let (c, d) = (channel(below[i], shift), channel(last[i], shift));
+                let top = a + (b - a) * x.0[i];
+                let bottom = c + (d - c) * x.0[i];
+                to.0[i] = (top + (bottom - top) * y.0[i]) * ONE_BYTE;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{image, ramp};
+    use super::*;
+    use crate::geom::Matrix;
+
+    #[test]
+    fn places_are_like_single_pixels() {
+        let b = ramp();
+        let mut hits = 0;
+        for tile in [TileMode::Clamp, TileMode::Repeat, TileMode::Decal] {
+            for filter in [Filter::Nearest, Filter::Linear] {
+                let mut image = image(&b, Matrix::IDENTITY, tile, filter);
+                image.read_anywhere();
+                // The last one stays inside, the first one does not, and one is no number at all.
+                for (from, step) in [(-3.3, 0.21), (900.0, -40.7), (f32::NAN, 0.0), (0.6, 0.04)] {
+                    let mut at = Coords::default();
+                    for i in 0..N {
+                        (at.x.0[i], at.y.0[i]) = (from + step * i as f32, from + step * (N - i) as f32);
+                    }
+                    let mut all = Quad::default();
+                    if !image.eval_places(&at, N, &mut all) {
+                        continue;
+                    }
+                    hits += 1;
+                    for i in 0..N {
+                        let mut one = Quad::default();
+                        let place = Coords { x: Lanes([at.x.0[i]; N]), y: Lanes([at.y.0[i]; N]) };
+                        image.eval(&place, 1, &mut one);
+                        let near = |(a, b): (f32, f32)| (a - b).abs() < 1e-5 || a.is_nan() && b.is_nan();
+                        let same = all.get(i).into_iter().zip(one.get(0)).all(near);
+                        assert!(same, "{tile:?} {filter:?} {from} {i}: {:?} {:?}", all.get(i), one.get(0));
+                    }
+                }
+            }
+        }
+        // All places with a border that goes on, and those inside with the other two.
+        assert_eq!(hits, 2 * 4 + 2 * 2);
+    }
+}

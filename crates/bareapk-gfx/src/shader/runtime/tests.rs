@@ -343,6 +343,26 @@ fn a_blur_that_grows_from_row_to_row_has_a_list_for_each() {
 }
 
 #[test]
+fn a_blur_can_end_between_two_pixels() {
+    use crate::shader::TileMode;
+    use crate::shader::gradient::{Gradient, GradientKind};
+    let kind = GradientKind::Linear { from: crate::geom::pt(0.0, 15.0), to: crate::geom::pt(0.0, 50.0) };
+    let colors = [Color::TRANSPARENT, Color::BLACK];
+    let g = Arc::new(Gradient::new(kind, &colors, &[], ColorSpace::SRGB, TileMode::Clamp).unwrap());
+    let grows = Shader::Gradient(g, Matrix::IDENTITY);
+    let full = Shader::Color(Color::WHITE, ColorSpace::SRGB);
+    for (way, area) in [([0.0, 1.0], [10.0, 12.25, 80.0, 60.613]), ([1.0, 0.0], [10.4, 12.0, 79.7, 60.0])] {
+        for strength in [&full, &grows] {
+            let mut e = blur(25.0, way, (0.0, 0.0), strength.clone());
+            e.set("area", UniformKind::Float, &area).unwrap();
+            let (worst, blocks) = compare(&e, &Matrix::translate(2.0, 1.0));
+            assert!(worst < 1e-3, "{way:?} {strength:?}: {worst}");
+            assert!(way[0] > 0.0 || blocks > 100, "{way:?} {strength:?}: {blocks}");
+        }
+    }
+}
+
+#[test]
 fn the_same_text_gives_the_same_program() {
     let text = "half4 main(float2 p) { return half4(0.123, p.x, 0, 1); }";
     let first = Program::shared(text, Kind::Shader).unwrap();
@@ -365,4 +385,57 @@ fn a_program_that_reads_its_own_pixel_is_known() {
     assert!(!in_place(
         "half4 c = half4(0); for (int i = 0; i < 90; i++) { c += content.eval(p); p.x += k; } return c;"
     ));
+}
+
+#[test]
+fn a_program_that_only_scales_a_picture_is_the_picture() {
+    use crate::shader::{Filter, Prepared, TileMode};
+    let effect = |body: &str| {
+        let text = format!(
+            "uniform shader content; uniform float2 scale; uniform float2 origin; half4 main(float2 p) {{ {body} }}"
+        );
+        let mut e = RuntimeEffect::new(Program::shared(&text, Kind::Shader).unwrap());
+        let content = Shader::Image {
+            bitmap: noise(40, 30),
+            tile: (TileMode::Clamp, TileMode::Decal),
+            filter: Filter::Linear,
+            local: Matrix::translate(2.0, 0.0),
+        };
+        e.set("scale", UniformKind::Float, &[2.5, 3.0]).unwrap();
+        e.set("origin", UniformKind::Float, &[-4.0, 7.0]).unwrap();
+        e.set_child("content", Child::Shader(content)).unwrap();
+        e
+    };
+    let prepared = |e: &RuntimeEffect, m: &Matrix| {
+        Shader::Runtime(Arc::new(e.clone()), Matrix::IDENTITY)
+            .prepare(m, &ColorSpace::SRGB, Color::BLACK)
+            .unwrap()
+    };
+    let e = effect("return content.eval((p - origin) / scale);");
+    for m in [Matrix::IDENTITY, Matrix::rotate(20.0), Matrix::scale(0.4, 1.0)] {
+        let picture = prepared(&e, &m);
+        assert!(matches!(picture, Prepared::Image(_)));
+        let program = e.prepare(&m.invert().unwrap(), &ColorSpace::SRGB, Color::BLACK).unwrap();
+        for y in -20..110 {
+            let mut at = Coords::default();
+            at.pixels(-9, y);
+            let (mut a, mut b) = (Quad::default(), Quad::default());
+            picture.eval(&at, N, &mut a);
+            program.eval(&at, N, &mut b);
+            for i in 0..N {
+                let near = a.get(i).iter().zip(b.get(i)).all(|(a, b)| (a - b).abs() < 2e-3);
+                assert!(near, "{m:?} {i},{y}: {:?} {:?}", a.get(i), b.get(i));
+            }
+        }
+    }
+    for other in [
+        "return content.eval(p.yx);",
+        "return content.eval(p).bgra;",
+        "return content.eval(p) * 0.5;",
+        "return content.eval(max(p, origin));",
+        "return p.x < origin.x ? half4(0) : content.eval(p);",
+        "return content.eval(p) + content.eval(p / scale) * 0.0;",
+    ] {
+        assert!(matches!(prepared(&effect(other), &Matrix::IDENTITY), Prepared::Runtime(_)), "{other}");
+    }
 }

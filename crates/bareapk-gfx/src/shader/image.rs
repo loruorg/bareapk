@@ -9,6 +9,8 @@ use crate::raster::format::{self, PixelFormat};
 use crate::raster::lanes::{Lanes, N, Quad};
 use crate::raster::simd::kernels;
 
+mod places;
+
 /// Neighbours in a row of the target that show neighbours of the bitmap, or all the same pixel.
 struct Run {
     /// None is transparent.
@@ -79,6 +81,28 @@ impl PreparedImage {
         }
         let xform = Xform::new(&info.space, space);
         let xform = if info.format == PixelFormat::Alpha8 { Xform::NONE } else { xform };
+        let image = PreparedImage {
+            stride: bitmap.stride(),
+            width: info.width as i32,
+            height: info.height as i32,
+            format: info.format,
+            alpha: info.alpha,
+            matrix,
+            tile,
+            filter,
+            between: filter,
+            plain: info.format == PixelFormat::Rgba8888
+                && info.alpha != AlphaType::Unpremultiplied
+                && xform.is_none(),
+            xform,
+            tint: tint.premultiplied(),
+            pixels: bitmap.read(),
+        };
+        Some(image.placed(matrix))
+    }
+
+    /// The same pixels with another way from the target to them.
+    fn placed(mut self, mut matrix: Matrix) -> PreparedImage {
         let m = &mut matrix.0;
         // A way that is whole pixels but for rounding needs no filter.
         for k in [2, 5] {
@@ -87,23 +111,15 @@ impl PreparedImage {
             }
         }
         let whole = matrix.is_translate() && matrix.0[2].fract() == 0.0 && matrix.0[5].fract() == 0.0;
-        Some(PreparedImage {
-            stride: bitmap.stride(),
-            width: info.width as i32,
-            height: info.height as i32,
-            format: info.format,
-            alpha: info.alpha,
-            matrix,
-            tile,
-            filter: if whole { Filter::Nearest } else { filter },
-            between: filter,
-            plain: info.format == PixelFormat::Rgba8888
-                && info.alpha != AlphaType::Unpremultiplied
-                && xform.is_none(),
-            xform,
-            tint: tint.premultiplied(),
-            pixels: bitmap.read(),
-        })
+        self.filter = if whole { Filter::Nearest } else { self.between };
+        self.matrix = matrix;
+        self
+    }
+
+    /// The picture as a target sees it that goes this way first.
+    pub fn after(self, way: &Matrix) -> PreparedImage {
+        let matrix = self.matrix.concat(way);
+        self.placed(matrix)
     }
 
     /// The image is read at any place, and not only at the centres of target pixels.
@@ -228,7 +244,7 @@ impl PreparedImage {
 
     pub fn eval(&self, at: &Coords, n: usize, out: &mut Quad) {
         let p = at.mapped(&self.matrix);
-        if self.eval_row(&p, n, out) {
+        if self.eval_row(&p, n, out) || self.eval_places(&p, n, out) {
             return;
         }
         match self.filter {
@@ -532,12 +548,12 @@ mod tests {
     use crate::bitmap::ImageInfo;
     use crate::shader::Prepared;
 
-    fn ramp() -> Bitmap {
+    pub(super) fn ramp() -> Bitmap {
         let bytes: Vec<u8> = (0..16).flat_map(|i| [(i * 16) as u8, (i % 4 * 80) as u8, 7, 255]).collect();
         Bitmap::from_bytes(ImageInfo::rgba(4, 4), &bytes).unwrap()
     }
 
-    fn image(b: &Bitmap, m: Matrix, tile: TileMode, filter: Filter) -> PreparedImage {
+    pub(super) fn image(b: &Bitmap, m: Matrix, tile: TileMode, filter: Filter) -> PreparedImage {
         let inv = m.invert().unwrap();
         PreparedImage::new(b, (tile, tile), filter, &inv, &ColorSpace::SRGB, Color::BLACK).unwrap()
     }
