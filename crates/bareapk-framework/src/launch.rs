@@ -219,11 +219,14 @@ pub(crate) fn start(
     Ok(Started { session, vm, keeper })
 }
 
+/// A runtime that can run code now, with its compiler.
+type Ready = (Arc<Vm>, Option<Keeper>);
+
 fn main_thread(
     session: &Arc<Session>,
     os: Arc<Os>,
     settings: Settings,
-    tell: &SyncSender<Result<(Arc<Vm>, Option<Keeper>), Failure>>,
+    tell: &SyncSender<Result<Ready, Failure>>,
 ) {
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
