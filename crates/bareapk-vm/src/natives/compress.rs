@@ -330,7 +330,13 @@ impl Deflate {
     }
 
     /// Takes other settings, after everything so far is packed with the old ones. False if the output has no room for that.
-    fn change(&mut self, level: i32, strategy: i32, input: &[u8], out: &mut [u8]) -> Result<Change, DeflateError> {
+    fn change(
+        &mut self,
+        level: i32,
+        strategy: i32,
+        input: &[u8],
+        out: &mut [u8],
+    ) -> Result<Change, DeflateError> {
         if (self.core.total_in(), self.core.total_out()) == (0, 0) {
             let dictionary = std::mem::take(&mut self.dictionary);
             *self = Deflate::new(level, strategy, self.raw);

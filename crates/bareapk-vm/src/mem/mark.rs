@@ -8,8 +8,8 @@ use super::heap::{Bits, Found, Heap};
 use super::space::{CARD_SHIFT, CODE_END, CODE_RUN, HEAP_LIMIT, HEAP_START};
 use crate::class::flag;
 use crate::interp::frame::{CALLED, ENTRY, Frame};
-use crate::thread::NATIVE;
 use crate::object::{ARRAY_LENGTH, STRING_COUNT, STRING_DATA, array_data, shift_of};
+use crate::thread::NATIVE;
 use crate::{Env, Vm};
 
 const CHUNK: usize = 512;

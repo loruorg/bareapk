@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::hash::Map;
-use crate::natives::icu::Icu;
+use crate::natives::icu::{Icu, chars};
 use crate::natives::icu::data::{Data, Package};
 use crate::natives::icu::props::{Props, category as cat};
 
@@ -330,6 +330,12 @@ fn java_set(p: &Props, name: &str) -> Option<Set> {
         "Ideographic" => Box::new(|c| p.is_ideographic(c)),
         "Defined" => Box::new(|c| p.category(c) != cat::UNASSIGNED),
         "Mirrored" => Box::new(|c| p.is_mirrored(c)),
+        "IdentifierIgnorable" => Box::new(|c| chars::is_ignorable(p, c)),
+        "UnicodeIdentifierStart" => Box::new(|c| chars::starts_name(p, c)),
+        "UnicodeIdentifierPart" => Box::new(|c| chars::is_in_name(p, c)),
+        // Names in Java can have currency signs and connecting signs in all places.
+        "JavaIdentifierStart" => Box::new(move |c| p.is_in(c, letters | 1 << cat::CURRENCY | 1 << cat::CONNECTOR)),
+        "JavaIdentifierPart" => Box::new(|c| p.is_in(c, 1 << cat::CURRENCY) || chars::is_in_name(p, c)),
         "ISOControl" => Box::new(|c| c < 0x20 || (0x7f..0xa0).contains(&c)),
         "SpaceChar" => Box::new(|c| p.is_in(c, 0x7000)),
         "Whitespace" => Box::new(|c| {

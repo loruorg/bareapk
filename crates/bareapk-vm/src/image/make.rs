@@ -601,8 +601,7 @@ fn add_code(env: &Env, path: &Path, key: &Key, make: MakeCode<'_>) -> Result<Opt
 /// stay, because somebody can use two versions of the program in turns.
 pub(super) fn remove_old(folder: &Path, extension: &str) {
     const KEPT: usize = 3;
-    let files: Vec<_> =
-        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let files: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
     let mut images: Vec<_> = files
         .iter()
         .filter(|p| p.extension().is_some_and(|e| e == extension))

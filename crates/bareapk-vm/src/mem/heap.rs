@@ -513,9 +513,7 @@ impl Heap {
         let used = self.used() + by;
         match until {
             // While a collection works beside the app, no other one can start. It is done soon.
-            Until::Due => {
-                used <= self.max() && (!self.wants_collection() || self.is_marking.load(Relaxed))
-            }
+            Until::Due => used <= self.max() && (!self.wants_collection() || self.is_marking.load(Relaxed)),
             Until::Full => used <= self.max(),
             Until::Reserve => used <= self.max() + RESERVE,
         }

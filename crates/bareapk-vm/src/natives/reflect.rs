@@ -238,8 +238,8 @@ fn is_init(m: &Method) -> bool {
 /// The flags of a method, and `Modifier.DEFAULT` for one with code in an interface.
 fn flags_of(m: &Method) -> u32 {
     const DEFAULT: u32 = 0x40_0000;
-    let is_default =
-        m.class().is_interface() && m.access & (access::PUBLIC | access::STATIC | access::ABSTRACT) == access::PUBLIC;
+    let is_default = m.class().is_interface()
+        && m.access & (access::PUBLIC | access::STATIC | access::ABSTRACT) == access::PUBLIC;
     m.access_flags() | if is_default { DEFAULT } else { 0 }
 }
 

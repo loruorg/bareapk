@@ -335,7 +335,8 @@ impl Env {
             return self.throw_object(last);
         }
         if self.vm.last_error.get().is_none() {
-            let text = "OutOfMemoryError thrown while trying to throw OutOfMemoryError; no stack trace available";
+            let text =
+                "OutOfMemoryError thrown while trying to throw OutOfMemoryError; no stack trace available";
             if let Ok(made) = self.bare_exception("java/lang/OutOfMemoryError", text) {
                 // Another thread can have been first.
                 let _ = self.vm.last_error.set(self.global(made));

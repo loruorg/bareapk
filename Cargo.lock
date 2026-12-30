@@ -537,6 +537,7 @@ dependencies = [
 name = "bareapk-gl"
 version = "0.1.0"
 dependencies = [
+ "bareapk-mem",
  "bytemuck",
  "cranelift-codegen",
  "cranelift-frontend",
@@ -709,6 +710,7 @@ dependencies = [
  "sha2",
  "windows-sys 0.61.2",
  "x25519-dalek",
+ "zlib-rs",
 ]
 
 [[package]]

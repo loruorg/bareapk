@@ -86,9 +86,7 @@ pub(super) fn register(reg: &mut Registry) {
                 _ => Ok(Ref::NULL),
             }
         })
-        .method("isAnonymousClass", "()Z", |env: &Env, this: Ref| {
-            is_anonymous(env.class_static(this))
-        })
+        .method("isAnonymousClass", "()Z", |env: &Env, this: Ref| is_anonymous(env.class_static(this)))
         .method("isRecord0", "()Z", |env: &Env, this: Ref| {
             find(
                 class_set(env.class_static(this)),
