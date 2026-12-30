@@ -128,13 +128,13 @@ impl Emit<'_> {
     fn run(&mut self) {
         let region = self.region;
         self.blocks = region.blocks.iter().map(|_| self.label()).collect();
-        let heads: Vec<usize> = (0..region.blocks.len()).filter_map(|k| region.loop_of(k)).collect();
+        let heads = region.heads();
         for (k, b) in region.blocks.iter().enumerate() {
             let l = self.blocks[k];
             self.bind(l);
             self.held = [NOTHING; 2];
             self.block = k;
-            if heads.contains(&k) {
+            if heads[k] {
                 self.check_attention(b.pc);
             }
             for i in b.first..b.first + b.len {

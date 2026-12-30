@@ -189,7 +189,7 @@ pub struct Code {
     #[cfg(target_arch = "x86_64")]
     writer: std::sync::OnceLock<std::thread::Thread>,
     /// How many places near the code memory are taken.
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[cfg(target_arch = "x86_64")]
     places: AtomicU64,
 }
 
@@ -223,18 +223,38 @@ fn code_memory(size: usize) -> Option<*mut u8> {
     Some(p.cast())
 }
 
-/// Gives memory for code back that nobody has used.
+/// Memory for code at an address, if nobody has it.
 #[cfg(all(unix, target_arch = "x86_64"))]
-fn free_code(p: *mut u8, size: usize) {
-    // SAFETY: the caller has it from `code_memory`, and nobody knows its address.
-    unsafe { libc::munmap(p.cast(), size) };
+fn code_memory_at(at: u64, size: usize) -> Option<*mut u8> {
+    #[cfg(target_os = "linux")]
+    let extra = libc::MAP_NORESERVE | libc::MAP_FIXED_NOREPLACE;
+    #[cfg(not(target_os = "linux"))]
+    let extra = libc::MAP_JIT;
+    let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+    // SAFETY: the address is only a wish, or the call takes only addresses that nobody has.
+    let p = unsafe { libc::mmap(at as *mut _, size, all, libc::MAP_PRIVATE | libc::MAP_ANON | extra, -1, 0) };
+    if p == libc::MAP_FAILED {
+        return None;
+    }
+    if p.addr() as u64 != at {
+        // SAFETY: the mapping is from the line above.
+        unsafe { libc::munmap(p, size) };
+        return None;
+    }
+    bareapk_mem::name_range(p.cast(), size, "machine code of app libraries");
+    Some(p.cast())
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn free_code(p: *mut u8, _: usize) {
-    use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
-    // SAFETY: as above.
-    unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
+fn code_memory_at(at: u64, size: usize) -> Option<*mut u8> {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
+    // SAFETY: the call takes only addresses that nobody has.
+    let p = unsafe { VirtualAlloc(at as *const _, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
+    if p.is_null() {
+        return None;
+    }
+    bareapk_mem::name_range(p.cast(), size, "machine code of app libraries");
+    Some(p.cast())
 }
 
 #[cfg(windows)]
@@ -264,7 +284,7 @@ impl Code {
             libraries: RwLock::default(),
             #[cfg(target_arch = "x86_64")]
             writer: Default::default(),
-            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            #[cfg(target_arch = "x86_64")]
             places: AtomicU64::new(0),
         }
     }
@@ -328,15 +348,20 @@ impl Code {
         runnable: impl Fn(u64) -> bool,
     ) -> Option<u64> {
         let loose = |at: u64| self.loose.read().contains(&at);
+        let known = |at: u64| self.find(at).is_some();
         let base = bareapk_os::window::base();
         let mut region = Box::new(match (function, self.options.guest) {
             (Some(f), Abi::Arm32) => {
                 front::region::of_function::<crate::a32::op::Line>(pc, base, Abi::Arm32, f)
             }
             (Some(f), abi) => front::region::of_function::<crate::x86::decode::Inst>(pc, 0, abi, f),
-            (None, Abi::Arm64) => Region::build(pc, tagging, runnable),
-            (None, Abi::Arm32) => front::region::build::<crate::a32::op::Line>(pc, base, runnable, &loose),
-            (None, Abi::X86_64) => front::region::build::<crate::x86::decode::Inst>(pc, 0, runnable, &loose),
+            (None, Abi::Arm64) => Region::build(pc, tagging, runnable, &known),
+            (None, Abi::Arm32) => {
+                front::region::build::<crate::a32::op::Line>(pc, base, runnable, &known, &loose)
+            }
+            (None, Abi::X86_64) => {
+                front::region::build::<crate::x86::decode::Inst>(pc, 0, runnable, &known, &loose)
+            }
         });
         if region.code.is_empty() {
             return None;

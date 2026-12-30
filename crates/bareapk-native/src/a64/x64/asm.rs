@@ -562,6 +562,20 @@ impl Asm {
         self.byte(0xc3);
     }
 
+    pub fn pop(&mut self, r: u8) {
+        if r >= 8 {
+            self.byte(0x41);
+        }
+        self.byte(0x58 | r & 7);
+    }
+
+    /// Jumps to something at the start of the code memory when a condition is true.
+    pub fn jcc_near(&mut self, cc: Cc, to: u64) {
+        self.byte(0x0f);
+        self.byte(0x80 | cc as u8);
+        self.distance(to, 0);
+    }
+
     pub fn push(&mut self, r: u8) {
         self.op_register(0x50, r);
     }

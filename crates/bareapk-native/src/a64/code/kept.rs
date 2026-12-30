@@ -13,7 +13,7 @@ use super::super::cpu::Cpu;
 use super::super::files::{Bytes, Library, Plan};
 use super::super::region::Region;
 use super::super::x64::run::RAW;
-use super::{ARENA, Code, State, Translation, code_memory, free_code, host};
+use super::{ARENA, Code, State, Translation, code_memory_at, host};
 use crate::abi::Abi;
 
 /// What a file needs beside the code: places in it, and jumps with the guest addresses to which they go.
@@ -247,11 +247,7 @@ impl Code {
         let code = read(HEAD, head.code_len as usize)?;
         let tables = head.tables();
         let tables = read(tables.start, tables.len())?;
-        let to = code_memory(code.len())?;
-        if (to.addr() as u64).abs_diff(near) > (1 << 31) - 2 * ARENA as u64 {
-            free_code(to, code.len());
-            return None;
-        }
+        let to = self.place_near(near, code.len(), |at| code_memory_at(at, code.len()))?;
         host::write(to, &code);
         Some((to, Bytes::Own(tables)))
     }
@@ -276,30 +272,39 @@ impl Code {
         };
         let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
         let len = head.code_len as usize;
+        let code = self.place_near(near, len, |at| {
+            let code = map(at, len, all, libc::MAP_FIXED_NOREPLACE, HEAD)?;
+            if code.addr() as u64 != at {
+                // An old kernel does not know the last flag and takes another address.
+                // SAFETY: the mapping is from the line above.
+                unsafe { libc::munmap(code.cast(), len) };
+                return None;
+            }
+            Some(code)
+        })?;
+        // SAFETY: the pages stay as long as the process, and files with translations never change.
+        let bytes = table.map_or(&[][..], |t| unsafe { std::slice::from_raw_parts(t, tables.len()) });
+        Some((code, Bytes::Shared(bytes)))
+    }
+
+    /// Finds a place for `len` bytes to which jumps from the code memory at `near` reach. `take` says whether a place is free.
+    fn place_near(&self, near: u64, len: usize, take: impl Fn(u64) -> Option<*mut u8>) -> Option<*mut u8> {
         // On both sides of the code memory, one behind the other. A large file takes more than one step.
         for k in self.places.load(Ordering::Relaxed) + 1..=2 * STEPS {
             let step = ARENA as u64 + k.div_ceil(2) * STEP;
             let at =
                 if k % 2 == 0 { near + step } else { near.checked_sub(step + len as u64)? & !(STEP - 1) };
-            let Some(code) = map(at, len, all, libc::MAP_FIXED_NOREPLACE, HEAD) else { continue };
-            if code.addr() as u64 == at {
+            if let Some(p) = take(at) {
                 self.places.fetch_max(k, Ordering::Relaxed);
-                // SAFETY: the pages stay as long as the process, and files with translations never change.
-                let bytes = table.map_or(&[][..], |t| unsafe { std::slice::from_raw_parts(t, tables.len()) });
-                return Some((code, Bytes::Shared(bytes)));
+                return Some(p);
             }
-            // An old kernel does not know the last flag and takes another address.
-            // SAFETY: the mapping is from the line above.
-            unsafe { libc::munmap(code.cast(), len) };
         }
         None
     }
 }
 
 /// The distance from one place for a file to the next, and how many of them each side has. Jumps reach 2 GB.
-#[cfg(target_os = "linux")]
 const STEP: u64 = 8 << 20;
-#[cfg(target_os = "linux")]
 const STEPS: u64 = 200;
 
 /// Writes the address of a library to its place at the start of a code memory.

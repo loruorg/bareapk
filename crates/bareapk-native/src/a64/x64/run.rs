@@ -16,8 +16,9 @@ use super::super::inst::Inst;
 use super::super::interp::{Flow, execute};
 use super::super::region::{Region, Set};
 use super::Consts;
-use super::asm::{Asm, RAX, RCX, Rm};
-use super::emit::{BIAS, Kind, Place, Runtime as Addresses, fixed, home};
+use super::asm::{Asm, Cc, RAX, RCX, RDX, RSP, Rm};
+use super::emit::exit::{find_target, take_flags};
+use super::emit::{BIAS, Kind, Place, Runtime as Addresses, exclusive, fixed, home, stack};
 use crate::front::Rare;
 
 /// Kinds of translations of the same code. The second is for threads whose FPCR asks for the default NaN as the only result.
@@ -88,20 +89,42 @@ impl Runtime {
     /// The bytes belong to the address `base`.
     pub fn new(base: u64, options: Options) -> (Runtime, Vec<u8>) {
         let (consts, mut bytes) = Consts::new(base);
+        let start = base + bytes.len() as u64;
+        let mut a = Asm::new(start, base, options.is_old);
         // The way out lies far away in the program, so the code jumps to it through a step nearby, which also stores the
-        // registers with a fixed place. The way in loads them, and goes to the address in RAX.
-        let leave = base + bytes.len() as u64;
-        let mut a = Asm::new(leave, base, options.is_old);
+        // registers with a fixed place.
+        let leave_for_target = a.here();
+        a.mov_imm(RDX, reason::LOOKUP as u64);
+        let leave_at = a.here();
+        a.store(3, exclusive(offset_of!(Cpu, pc)), RAX);
+        a.mov(false, RAX, Rm::Reg(RDX));
         for (g, h) in fixed(options) {
             a.store(3, home(*g), *h);
         }
         a.mov_imm(RCX, leave_code as *const () as u64);
         a.jmp_rm(Rm::Reg(RCX));
+        // The last return of the guest on this stack comes here. The guest goes on at the address in RAX.
+        let bottom = a.here();
+        a.mov(true, RDX, Rm::Reg(RAX));
+        take_flags(&mut a);
+        a.mov(true, RAX, Rm::Reg(RDX));
+        // And so do returns to another place than the stack says.
+        let lost = a.here();
+        a.mov(true, RSP, stack());
+        a.lea(true, RCX, Rm::Near(bottom));
+        a.store(3, Rm::Mem(RSP, None, 0), RCX);
+        find_target(&mut a);
+        a.jcc_near(Cc::Ne, leave_for_target);
+        a.jmp_rm(Rm::Mem(RCX, None, 8));
+        // The way in goes to the address in RAX.
         let enter = a.here();
         for (g, h) in fixed(options) {
             a.mov(true, *h, home(*g));
         }
+        a.lea(true, RCX, Rm::Near(bottom));
+        a.store(3, Rm::Mem(RSP, None, 0), RCX);
         a.jmp_rm(Rm::Reg(RAX));
+        a.finish();
         bytes.extend(a.code);
         bytes.resize(bytes.len().next_multiple_of(8), 0);
         let mut place = |function: u64| {
@@ -111,7 +134,9 @@ impl Runtime {
         let addresses = Addresses {
             options,
             head: base,
-            leave,
+            leave_at,
+            leave_for_target,
+            lost,
             enter,
             helper: place(helper as *const () as u64),
             rare: place(rare as *const () as u64),
@@ -354,8 +379,6 @@ unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64, way_in: u64) -> u32 {
         "stmxcsr [rbp + {control} + 4 - {bias}]",
         "ldmxcsr [rbp + {control} - {bias}]",
         "mov [rbp + {stack} - {bias}], rsp",
-        // No return of the guest goes to this address.
-        "mov qword ptr [rsp + 8], -1",
         "lea rax, [rsp - {deepest}]",
         // Whoever wants attention sets the flag first and then the limit. So the limit goes to memory before the look.
         "xchg [rbp + {limit} - {bias}], rax",
@@ -428,8 +451,6 @@ unsafe extern "C" fn enter_code(cpu: *mut Cpu, entry: u64, way_in: u64) -> u32 {
         "stmxcsr [rbp + {control} + 4 - {bias}]",
         "ldmxcsr [rbp + {control} - {bias}]",
         "mov [rbp + {stack} - {bias}], rsp",
-        // No return of the guest goes to this address.
-        "mov qword ptr [rsp + 8], -1",
         "lea rax, [rsp - {deepest}]",
         // As above.
         "xchg [rbp + {limit} - {bias}], rax",

@@ -23,7 +23,7 @@ pub const SLOTS: usize = 2048;
 pub const MOST_LIBRARIES: usize = (HEAD - SLOTS) / 8;
 const MAGIC: [u8; 8] = *b"BareGST\0";
 /// Changes with each change of this format.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Regions begin at a multiple of this.
 const ALIGN: usize = 32;
 

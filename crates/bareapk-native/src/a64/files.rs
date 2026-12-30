@@ -18,6 +18,7 @@ const UNUSED: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 pub enum Bytes {
     Own(Vec<u8>),
     /// Pages of the file, which stay as long as the process.
+    #[cfg(target_os = "linux")]
     Shared(&'static [u8]),
 }
 
@@ -26,6 +27,7 @@ impl std::ops::Deref for Bytes {
     fn deref(&self) -> &[u8] {
         match self {
             Bytes::Own(b) => b,
+            #[cfg(target_os = "linux")]
             Bytes::Shared(b) => b,
         }
     }
