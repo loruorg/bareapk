@@ -178,6 +178,43 @@ fn updates_come_in_all_forms() {
 }
 
 #[test]
+fn tests_of_a_package_run_and_report() {
+    let shell = Shell::new(Plain::new(None), User::SHELL);
+    let run = |command: &str| {
+        let (out, errors) = (Kept::default(), Kept::default());
+        let code = shell.run(command, Streams::new(std::io::empty(), out.clone(), errors.clone()));
+        (code, out.text(), errors.text())
+    };
+    let list = "instrumentation:com.example.test/com.example.test.Runner (target=com.example)\n";
+    assert_eq!(run("pm list instrumentation com.example").1, list);
+    assert_eq!(run("pm list instrumentation org.other").1, "");
+    assert_eq!(run("pm list packages -3").1, "package:com.example\npackage:com.example.test\n");
+    assert_eq!(run("pm path com.example.test").1, "package:/data/app/com.example.test/base.apk\n");
+
+    let raw = "INSTRUMENTATION_STATUS: class=a.B\nINSTRUMENTATION_STATUS_CODE: 1\n\
+               INSTRUMENTATION_RESULT: stream=OK (1 test)\nINSTRUMENTATION_CODE: -1\n";
+    assert_eq!(
+        run("am instrument -w -r -e class a.B com.example.test/.Runner"),
+        (0, raw.into(), String::new())
+    );
+    // A name without a class is enough when there is one class only, and nobody waits without `-w`.
+    let pretty = "INSTRUMENTATION_STATUS: a=b\nINSTRUMENTATION_STATUS_CODE: 1\nOK (1 test)\n";
+    assert_eq!(run("am instrument -w -e a b com.example.test").1, pretty);
+    assert_eq!(run("am instrument com.example.test").1, "");
+    let (code, out, errors) = run("am instrument -w com.example/.Runner");
+    assert_eq!(code, 1);
+    assert!(
+        out.contains(
+            "Unable to find instrumentation info for: ComponentInfo{com.example/com.example.Runner}"
+        )
+    );
+    assert_eq!(errors, "android.util.AndroidException: INSTRUMENTATION_FAILED: com.example/.Runner\n");
+
+    assert_eq!(run("pm uninstall com.example.test"), (0, "Success\n".into(), String::new()));
+    assert_eq!(run("pm uninstall org.other").1, "Failure [not installed for 0]\n");
+}
+
+#[test]
 fn a_person_can_edit_a_line() {
     let output = Kept::default();
     // `ehco`, two steps left, delete, forward, and the letter again. Then the line before, by the arrow up.
