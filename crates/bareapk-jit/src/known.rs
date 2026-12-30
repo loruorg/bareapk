@@ -20,6 +20,8 @@ pub enum Op {
     TrailingZeros,
     ReverseBytes,
     CharAt,
+    /// `String.equals`.
+    SameText,
     /// Adds one character to a string builder.
     AppendChar,
     GetClass,
@@ -115,6 +117,7 @@ impl Op {
             (b"Integer;" | b"Long;", "numberOfTrailingZeros", _) => Op::TrailingZeros,
             (b"Integer;" | b"Long;", "reverseBytes", _) => Op::ReverseBytes,
             (b"String;", "charAt", "(I)C") => Op::CharAt,
+            (b"String;", "equals", "(Ljava/lang/Object;)Z") => Op::SameText,
             (b"AbstractStringBuilder;", "append", "(C)Ljava/lang/AbstractStringBuilder;") => Op::AppendChar,
             (b"Object;", "getClass", "()Ljava/lang/Class;") => Op::GetClass,
             (b"Object;" | b"System;", "identityHashCode", _) => Op::IdentityHash,
@@ -126,6 +129,6 @@ impl Op {
 
     /// True if the operation never calls anything on its normal way.
     pub fn is_quiet(self) -> bool {
-        !matches!(self, Op::CharAt | Op::AppendChar)
+        !matches!(self, Op::CharAt | Op::AppendChar | Op::SameText)
     }
 }

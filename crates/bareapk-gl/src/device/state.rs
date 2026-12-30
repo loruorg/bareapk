@@ -65,6 +65,16 @@ pub enum BlendFactor {
     SrcAlphaSaturate,
 }
 
+impl BlendFactor {
+    pub fn is_constant_color(self) -> bool {
+        matches!(self, Self::Constant | Self::OneMinusConstant)
+    }
+
+    pub fn is_constant_alpha(self) -> bool {
+        matches!(self, Self::ConstantAlpha | Self::OneMinusConstantAlpha)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum BlendEquation {
     #[default]

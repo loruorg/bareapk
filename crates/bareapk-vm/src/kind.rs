@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::class::synth::{ClassSpec, Dispatch, Invocation, PEER, StaticMethod};
 use crate::object::{Ref, Value};
 use crate::registry::NativeCode;
-use crate::service::{Bound, ServiceFn, bind, fits};
+use crate::service::{Bound, ServiceFn, bind, by_name, fits, function_of, named};
 use crate::{Args, Env, Peer, Thrown};
 
 /// An object of a [`Kind`] in a call of one of its methods. It gives access to the Rust value of the object.
@@ -74,7 +74,7 @@ impl<T: Send + Sync + 'static> Kind<T> {
     /// Makes the class.
     ///
     /// Throws `IllegalArgumentException` if a function has a name that no method has, or types that do not fit.
-    pub fn build(self, env: &Env) -> Result<(), Thrown> {
+    pub fn build(mut self, env: &Env) -> Result<(), Thrown> {
         let spec = ClassSpec { name: self.name, superclass: self.superclass, interfaces: &self.interfaces };
         let mut have = Vec::new();
         for class in self.interfaces.iter().chain([&self.superclass]) {
@@ -85,10 +85,13 @@ impl<T: Send + Sync + 'static> Kind<T> {
                 class = c.parent();
             }
         }
+        let have = by_name(have.into_iter());
+        // Functions with the same name stay in the order in which they were given.
+        self.bound.sort_by_key(|b| b.name);
         for b in &self.bound {
-            if !have.iter().any(|m| m.name() == b.name && fits(b, m.shorty())) {
-                let named = have.iter().filter(|m| m.name() == b.name);
-                let named: Vec<String> = named.map(|m| m.full_name()).collect();
+            let named = named(&have, b.name);
+            if !named.iter().any(|m| fits(b, m.shorty())) {
+                let named: Vec<String> = named.iter().map(|m| m.full_name()).collect();
                 let text = format!(
                     "the Rust function for {} of {} has the types {}({}), but there is: {}",
                     b.name,
@@ -102,7 +105,7 @@ impl<T: Send + Sync + 'static> Kind<T> {
         }
         let table = Arc::new(Table { bound: self.bound });
         let find = table.clone();
-        let replaces = move |m: &crate::Method| find.find(m).is_some();
+        let replaces = move |m: &crate::Method| function_of(&find.bound, m).is_some();
         env.make_kind(&spec, self.statics, replaces, table).map(|_| ())
     }
 
@@ -120,20 +123,14 @@ impl<T: Send + Sync + 'static> Kind<T> {
 }
 
 struct Table<T: Send + Sync + 'static> {
+    /// In the order of the names.
     bound: Vec<Bound<This<T>>>,
-}
-
-impl<T: Send + Sync + 'static> Table<T> {
-    fn find(&self, method: &crate::Method) -> Option<&Bound<This<T>>> {
-        let name = method.name();
-        self.bound.iter().find(|b| b.name == name && fits(b, method.shorty()))
-    }
 }
 
 impl<T: Send + Sync + 'static> Dispatch for Table<T> {
     fn call(&self, env: &Env, call: &Invocation<'_>) -> Result<Value, Thrown> {
         let method = call.method();
-        let Some(bound) = self.find(method) else {
+        let Some(bound) = function_of(&self.bound, method) else {
             env.vm().note_missing(&method.full_name());
             return Ok(Value::zero(method.shorty()[0]));
         };

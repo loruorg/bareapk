@@ -560,17 +560,45 @@ fn ports<'a>(
 ) -> Vec<Resource<'a>> {
     let Some(shader) = shader else { return Vec::new() };
     let own = shader.variables.iter().filter(|v| v.storage == storage && (v.used || v.known.is_none()));
-    let port = |v: &crate::glsl::tree::Variable| {
-        let (inner, count) = v.ty.innermost();
-        Resource::Port {
-            name: array_name(&v.name, v.ty.is_array()),
-            ty: inner.clone(),
-            count,
-            location: v.layout.location,
-            stage: Some(shader.stage),
+    let mut out = Vec::new();
+    for v in own {
+        let mut at = v.layout.location;
+        let mut add = |name: String, ty: &Type| spread_port(name, ty, shader.stage, &mut at, &mut out);
+        match (&v.block, v.ty.innermost().0) {
+            // The program knows the members by the name of the block, and not by that of the variable.
+            (Some(block), Type::Struct(s)) => {
+                let prefix = if v.name.is_empty() { String::new() } else { format!("{block}.") };
+                s.members.iter().for_each(|m| add(format!("{prefix}{}", m.name), &m.ty));
+            }
+            _ => add(v.name.to_string(), &v.ty),
         }
-    };
-    own.map(port).collect()
+    }
+    out
+}
+
+/// Adds an input or output with all its parts. `at` is the next location, if the shader says one.
+fn spread_port(name: String, ty: &Type, stage: Stage, at: &mut Option<u32>, out: &mut Vec<Resource<'_>>) {
+    match ty {
+        Type::Struct(s) => {
+            s.members.iter().for_each(|m| spread_port(format!("{name}.{}", m.name), &m.ty, stage, at, out));
+        }
+        Type::Array(of, Some(len)) if matches!(**of, Type::Struct(_) | Type::Array(..)) => {
+            (0..*len).for_each(|i| spread_port(format!("{name}[{i}]"), of, stage, at, out));
+        }
+        _ => {
+            let (inner, count) = ty.innermost();
+            let columns = inner.shape().map_or(1, |s| s.columns.into());
+            let port = Resource::Port {
+                name: array_name(&name, ty.is_array()),
+                ty: inner.clone(),
+                count,
+                location: *at,
+                stage: Some(stage),
+            };
+            *at = at.map(|at| at + columns * count.max(1));
+            out.push(port);
+        }
+    }
 }
 
 impl Resource<'_> {

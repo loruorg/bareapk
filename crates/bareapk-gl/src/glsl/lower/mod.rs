@@ -40,6 +40,8 @@ pub struct Options {
     pub swizzles: Vec<(u32, [Component; 4])>,
     /// Colors that the framebuffer has with another type of number than the shader: one bit for each. They are not written.
     pub dropped: u8,
+    /// Colors between 0 and 1 that are multiplied by factors of the back end: one bit for each.
+    pub tinted: u8,
     /// Attributes that come as whole numbers and are floats for the shader. True is for those with a sign.
     pub scaled: Vec<(u32, bool)>,
     /// The near end of the depth has a larger number than the far end.
@@ -81,9 +83,11 @@ pub mod driver {
     pub const POINT: u32 = 16;
     /// The number of the instance, for points, whose vertices are instances for the card.
     pub const INSTANCE: u32 = 28;
+    /// Four factors for the colors that [`Options::tinted`](super::Options::tinted) names.
+    pub const TINT: u32 = 32;
     /// For each sampler: how it repeats in three directions, whether it uses smaller levels, their lowest and highest
     /// number, and the number of texels of a buffer.
-    pub const TEXTURES: u32 = 32;
+    pub const TEXTURES: u32 = 48;
     pub const TEXTURE_SIZE: u32 = 16;
 
     pub fn size(samplers: usize) -> usize {
