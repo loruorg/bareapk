@@ -7,7 +7,8 @@ use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::raster::pixel::Surface;
 use super::samples::{Marks, Planes};
-use crate::device::{Description, Kind, OutOfMemory, Pages, Rect, Region, Texture};
+use super::store::Store;
+use crate::device::{Description, Kind, OutOfMemory, Rect, Region, Texture};
 use crate::pixels::convert::{read_texel, write_texel};
 use crate::pixels::format::{Base, Class, Format};
 
@@ -30,7 +31,7 @@ pub struct SoftTexture {
     levels: Vec<Level>,
     /// For a picture with several samples.
     planes: Option<Planes>,
-    pages: RwLock<Pages>,
+    pages: RwLock<Store>,
     /// The app does not need the pixels, and nobody has written new ones.
     given_up: AtomicBool,
     /// The same picture in another back end, which has the pixels from then on.
@@ -61,7 +62,7 @@ impl SoftTexture {
         if at > MOST {
             return Err(OutOfMemory);
         }
-        let pages = RwLock::new(Pages::new(at).ok_or(OutOfMemory)?);
+        let pages = RwLock::new(Store::new(at).ok_or(OutOfMemory)?);
         Ok(Self {
             description,
             levels,
@@ -122,26 +123,41 @@ impl SoftTexture {
         }
     }
 
-    pub fn read_pages(&self) -> RwLockReadGuard<'_, Pages> {
-        self.pages.read()
+    pub fn read_pages(&self) -> RwLockReadGuard<'_, Store> {
+        let pages = self.pages.read();
+        if pages.is_open() {
+            return pages;
+        }
+        drop(pages);
+        RwLockWriteGuard::downgrade(self.open_pages())
     }
 
-    pub fn write_pages(&self) -> RwLockWriteGuard<'_, Pages> {
+    pub fn write_pages(&self) -> RwLockWriteGuard<'_, Store> {
         self.given_up.store(false, Ordering::Relaxed);
-        self.pages.write()
+        self.open_pages()
+    }
+
+    fn open_pages(&self) -> RwLockWriteGuard<'_, Store> {
+        let mut pages = self.pages.write();
+        pages.open();
+        pages
     }
 
     pub fn give_up(&self) {
         self.given_up.store(true, Ordering::Relaxed);
     }
 
-    /// Frees the memory of pixels that nobody needs. They are zero then.
+    /// Frees memory while nobody draws. Pixels that nobody needs are zero after this, and all others come back.
     pub fn rest(&self) {
+        // Somebody who has the lock uses the picture.
         let Some(mut pages) = self.pages.try_write() else { return };
-        if self.given_up.load(Ordering::Relaxed)
-            && let Some(new) = Pages::new(pages.bytes().len())
-        {
-            *pages = new;
+        if self.moved.get().is_some() {
+            return;
+        }
+        if self.given_up.load(Ordering::Relaxed) {
+            pages.clear();
+        } else {
+            pages.pack();
         }
     }
 
@@ -152,14 +168,14 @@ impl SoftTexture {
 
     /// Gives the pixels to a picture of another back end, which stands for this one from now on.
     pub fn move_to(&self, new: Arc<dyn Texture>) {
-        let mut pages = self.pages.write();
+        let mut pages = self.open_pages();
         if self.description.samples <= 1 && !self.given_up.load(Ordering::Relaxed) {
             for (level, l) in self.levels.iter().enumerate() {
                 let region = Region { level: level as u32, at: [0; 3], size: [l.width, l.height, l.depth] };
                 new.write(region, &pages.bytes()[l.start..l.start + l.layer * l.depth as usize]);
             }
         }
-        *pages = Pages::default();
+        *pages = Store::default();
         let _ = self.moved.set(new);
     }
 
@@ -258,7 +274,7 @@ impl Texture for SoftTexture {
     fn read(&self, region: Region) -> Vec<u8> {
         let mut out = Vec::new();
         if self.planes.is_some() {
-            let mut pages = self.pages.write();
+            let mut pages = self.open_pages();
             if let Some(new) = self.moved.get() {
                 drop(pages);
                 return new.read(region);
@@ -267,7 +283,7 @@ impl Texture for SoftTexture {
             self.sample_rows(pages.bytes_mut(), &region, &mut |row| out.extend(&*row));
             return out;
         }
-        let pages = self.pages.read();
+        let pages = self.read_pages();
         if let Some(new) = self.moved.get() {
             drop(pages);
             return new.read(region);

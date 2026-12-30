@@ -10,6 +10,7 @@ use super::sample::{Pictures, Sight, View, answerer};
 use super::shader::code::{BUFFERS, FIRST_STORAGE, Lanes};
 use super::shader::frame::{Answer, Frame, Part};
 use super::shader::{Compile, Shader};
+use super::store::Store;
 use super::texture::{SoftTexture, own};
 use crate::device::driver::numbers;
 use crate::device::{Attachment, Buffer, Contents, Pages, Range, Rect, Resources, Target};
@@ -20,8 +21,8 @@ use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK};
 enum Lock<'a> {
     Read(RwLockReadGuard<'a, Contents>),
     Write(RwLockWriteGuard<'a, Contents>),
-    ReadPicture(RwLockReadGuard<'a, Pages>),
-    WritePicture(RwLockWriteGuard<'a, Pages>),
+    ReadPicture(RwLockReadGuard<'a, Store>),
+    WritePicture(RwLockWriteGuard<'a, Store>),
 }
 
 /// Everything that a draw uses, each thing locked once.
