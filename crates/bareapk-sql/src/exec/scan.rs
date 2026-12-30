@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::Exec;
-use super::eval::Ex;
 use super::frame::{Cache, RowIndex};
 use super::plan::{Bound, Field, IndexPath, Input, KeyValue, Level, Lookup, Path, Query};
 use crate::error::{Error, Result};
@@ -314,7 +313,7 @@ impl Scan<'_> {
                 backward = *reverse;
                 for (bound, is_low) in [(from, true), (to, false)] {
                     let Some(bound) = bound else { continue };
-                    let value = bound.value.eval(x)?;
+                    let value = bound.value.as_ref().map_or(Ok(Value::Null), |v| v.eval(x))?;
                     let Some(limit) = rowid_limit(&value, is_low, bound.inclusive) else { return Ok(true) };
                     *(if is_low { &mut low } else { &mut high }) = limit;
                 }
@@ -430,12 +429,13 @@ impl Scan<'_> {
         let mut ends = [(key.to_vec(), true), (key.to_vec(), true)];
         for (bound, end) in [&path.low, &path.high].into_iter().zip(&mut ends) {
             if let Some(Bound { value, inclusive }) = bound {
-                let is_null_edge = matches!(value, Ex::Const(Value::Null));
-                let value = value.eval(x)?;
-                if value.is_null() && !is_null_edge {
-                    return Ok(true);
-                }
-                end.0.push(value);
+                end.0.push(match value {
+                    None => Value::Null,
+                    Some(value) => match value.eval(x)? {
+                        Value::Null => return Ok(true),
+                        other => other,
+                    },
+                });
                 end.1 = *inclusive;
             }
         }

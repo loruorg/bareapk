@@ -149,7 +149,7 @@ pub(super) fn constraints(number: usize, term: &Term, source: usize, drafts: &[D
                     continue;
                 }
                 let key = applied(value, compare.how.affinity);
-                let bound = |inclusive| Bound { value: key.clone(), inclusive };
+                let bound = |inclusive| Bound { value: Some(key.clone()), inclusive };
                 let kind = match (compare.operator, flipped) {
                     (Binary::Eq, _) => ConstraintKind::Equal(KeyValue::One(key)),
                     (Binary::Is, _) => ConstraintKind::Equal(KeyValue::Is(key)),
@@ -172,7 +172,7 @@ pub(super) fn constraints(number: usize, term: &Term, source: usize, drafts: &[D
                 if needs & own != 0 || side.is_volatile() {
                     continue;
                 }
-                let bound = Bound { value: applied(side, how.affinity), inclusive: true };
+                let bound = Bound { value: Some(applied(side, how.affinity)), inclusive: true };
                 let kind = if is_low { ConstraintKind::Low(bound) } else { ConstraintKind::High(bound) };
                 // Each half alone does not make the condition true.
                 add(value, kind, needs, how, false);
@@ -219,7 +219,7 @@ pub(super) fn constraints(number: usize, term: &Term, source: usize, drafts: &[D
             let (Ex::Const(Value::Text(pattern)), target @ Ex::Slot(_)) = (&call.args[0], &call.args[1]) else { return };
             let Some((low, high)) = prefix_range(pattern.bytes(), collation == Collation::NoCase) else { return };
             let how = Comparison { affinity: Affinity::Text, collation };
-            let bound = |bytes: Vec<u8>, inclusive| Bound { value: Ex::Const(Value::Text(bytes.into())), inclusive };
+            let bound = |bytes: Vec<u8>, inclusive| Bound { value: Some(Ex::Const(Value::Text(bytes.into()))), inclusive };
             add(target, ConstraintKind::Low(bound(low, true)), 0, &how, false);
             add(target, ConstraintKind::High(bound(high, false)), 0, &how, false);
         }

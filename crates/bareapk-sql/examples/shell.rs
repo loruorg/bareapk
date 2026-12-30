@@ -1,7 +1,7 @@
 //! Runs the statements of standard input on a database, and prints the rows as the `sqlite3` program does.
 //!
 //! `shell FILE` reads SQL. `shell FILE --blocks` reads blocks with a name, each for a new file in the folder `FILE`,
-//! or for a new database in memory if that is empty.
+//! or for a new database in memory if that is empty. `--steps` is for programs that read each value.
 
 use std::io::{Read, Write};
 
@@ -12,6 +12,26 @@ fn text(value: &Value) -> Vec<u8> {
         Value::Null => Vec::new(),
         Value::Blob(b) => b.bytes().to_vec(),
         other => other.to_text().bytes().to_vec(),
+    }
+}
+
+/// Runs statements that each end with a line `====`. Values end with a zero byte, and `NULL` is a byte 1.
+fn steps(connection: &mut Connection, sql: &str, out: &mut Vec<u8>) {
+    for (i, step) in sql.split("\n====\n").enumerate() {
+        out.extend(format!("#### {i}\n").bytes());
+        let result = connection.prepare(step).and_then(|mut statement| {
+            connection.run(&mut statement, &[], |row| {
+                for value in row {
+                    if matches!(value, Value::Null) { out.push(1) } else { out.extend(text(value)) }
+                    out.push(0);
+                }
+                Ok(true)
+            })
+        });
+        if let Err(e) = result {
+            out.extend(format!("ERROR {e}").bytes());
+        }
+        out.push(b'\n');
     }
 }
 
@@ -42,7 +62,12 @@ fn main() {
     let mut sql = String::new();
     std::io::stdin().read_to_string(&mut sql).expect("standard input is text");
     let mut out = Vec::new();
-    if is_blocks {
+    if std::env::args().nth(2).is_some_and(|a| a == "--steps") {
+        match Connection::open(&path) {
+            Ok(mut connection) => steps(&mut connection, &sql, &mut out),
+            Err(e) => out.extend(format!("ERROR {e}\n").bytes()),
+        }
+    } else if is_blocks {
         for (i, block) in sql.split("\n====\n").enumerate() {
             let (name, block) = block.split_once('\n').unwrap_or((block, ""));
             out.extend(format!("#### {name}\n").bytes());

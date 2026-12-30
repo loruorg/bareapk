@@ -34,7 +34,7 @@ impl Compiler<'_> {
             let order = c.sort_terms(&call.order)?;
             Ok((args, filter, order))
         })?;
-        if call.distinct && args.len() != 1 && !(args.len() == 2 && matches!(args[1].ex, Ex::Const(_))) {
+        if call.distinct && args.len() != 1 {
             return Err(Error::sql("DISTINCT aggregates must have exactly one argument"));
         }
         let collation = args.first().and_then(|a| a.collation.clone()).unwrap_or_default();

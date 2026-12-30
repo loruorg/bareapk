@@ -148,7 +148,8 @@ pub(crate) struct Lookup {
 /// One bound of a range.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Bound {
-    pub value: Ex,
+    /// None is the place after all `NULL`, for a range without a low bound.
+    pub value: Option<Ex>,
     pub inclusive: bool,
 }
 

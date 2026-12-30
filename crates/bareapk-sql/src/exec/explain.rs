@@ -149,7 +149,7 @@ fn index_text(path: &IndexPath, label: &str, table: &Table) -> String {
         .collect();
     let next = path.equal.len();
     let real = |b: &Option<super::plan::Bound>| {
-        b.as_ref().is_some_and(|b| !matches!(&b.value, super::eval::Ex::Const(Value::Null)))
+        b.as_ref().is_some_and(|b| b.value.is_some())
     };
     let descending = path.order.parts.get(next).is_some_and(|p| p.descending);
     let (low, high) = if descending { (&path.high, &path.low) } else { (&path.low, &path.high) };

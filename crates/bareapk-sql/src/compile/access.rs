@@ -564,7 +564,7 @@ impl TableInfo {
     pub fn value_of(&self, constraint: usize) -> Result<Ex> {
         match &self.constraints[constraint].kind {
             ConstraintKind::Equal(KeyValue::One(ex) | KeyValue::Is(ex)) => Ok(ex.clone()),
-            ConstraintKind::Low(bound) | ConstraintKind::High(bound) => Ok(bound.value.clone()),
+            ConstraintKind::Low(Bound { value: Some(ex), .. }) | ConstraintKind::High(Bound { value: Some(ex), .. }) => Ok(ex.clone()),
             _ => Err(Error::corrupt()),
         }
     }
@@ -608,7 +608,7 @@ impl TableInfo {
         let has_range = low.is_some() || high.is_some();
         // `NULL` is in no range, and it is at the low end.
         let low = low.or_else(|| {
-            has_range.then_some(Bound { value: Ex::Const(crate::value::Value::Null), inclusive: false })
+            has_range.then_some(Bound { value: None, inclusive: false })
         });
         let (low, high) = if descending { (high, low) } else { (low, high) };
         let is_primary = !table.has_rowid() && table.primary().is_some_and(|p| p.name == info.index.name);

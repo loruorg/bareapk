@@ -68,9 +68,6 @@ impl AggregateCall {
         }
         let args = self.args.iter().map(|a| a.eval(x)).collect::<Result<Vec<_>>>()?;
         if let Some(parts) = &self.distinct {
-            if args[0].is_null() && args.len() == 1 && self.function.name != "group_concat" {
-                return aggregate.step(&args).map(|()| false);
-            }
             if !own.seen.insert(Key { values: args[..1].to_vec(), parts: parts.clone() }) {
                 return Ok(false);
             }

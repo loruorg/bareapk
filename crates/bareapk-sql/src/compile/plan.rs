@@ -1,6 +1,7 @@
 //! Chooses the order of the tables and the way to the rows of each.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use super::Compiler;
 use super::access::{Candidate, Step, TableInfo, Way};
@@ -84,10 +85,14 @@ impl Query {
     }
 }
 
+/// A table and the way to its rows.
+type Choice = (usize, Candidate);
+
 /// Some tables in the order in which they are read.
 #[derive(Clone)]
 struct Partial {
-    tables: Vec<(usize, Candidate)>,
+    /// Places in the list of all choices.
+    tables: Vec<usize>,
     mask: Mask,
     cost: f64,
     rows: f64,
@@ -103,7 +108,7 @@ enum Sorted {
 }
 
 /// Compares the order in which rows come with a wish. Gives also which tables must be read backward.
-fn is_sorted(tables: &[(usize, Candidate)], wish: &[(Ex, SortPart)], fixed: &[Ex], can_reverse: bool) -> (Sorted, Vec<bool>) {
+fn is_sorted(tables: &[&Choice], wish: &[(Ex, SortPart)], fixed: &[Ex], can_reverse: bool) -> (Sorted, Vec<bool>) {
     let mut backward = vec![false; tables.len()];
     let is_fixed = |ex: &Ex| fixed.contains(ex) || terms::is_fixed(ex);
     let mut next = 0;
@@ -250,10 +255,10 @@ impl Compiler<'_> {
             return Ok(true);
         }
         let fixed = fixed_values(&all);
-        let best = search(&drafts, &infos, &all, wish, &fixed, plan)?;
+        let (best, rows) = search(&drafts, &infos, &all, wish, &fixed, plan)?;
         let can_reverse = !wish.is_group();
-        let (sorted, backward) = is_sorted(&best.tables, wish.terms(), &fixed, can_reverse);
-        plan.estimate = best.rows;
+        let (sorted, backward) = is_sorted(&best.iter().collect::<Vec<_>>(), wish.terms(), &fixed, can_reverse);
+        plan.estimate = rows;
         self.levels(drafts, infos, all, best, &backward, used, plan)?;
         Ok(sorted == Sorted::Yes && !matches!(wish, Wish::Nothing) && !has_right)
     }
@@ -293,8 +298,8 @@ impl Compiler<'_> {
         &mut self,
         drafts: Vec<Draft>,
         infos: Vec<TableInfo>,
-        mut terms: Vec<Term>,
-        best: Partial,
+        terms: Vec<Term>,
+        best: Vec<Choice>,
         backward: &[bool],
         used: &[usize],
         plan: &mut Select,
@@ -302,7 +307,7 @@ impl Compiler<'_> {
         let mut drafts: Vec<Option<Draft>> = drafts.into_iter().map(Some).collect();
         let mut open: Vec<bool> = vec![true; terms.len()];
         let mut needed: HashSet<usize> = used.iter().copied().collect();
-        for (_, candidate) in &best.tables {
+        for (_, candidate) in &best {
             candidate.done.iter().for_each(|t| open[*t] = false);
         }
         for (term, _) in terms.iter().zip(&open).filter(|(_, open)| **open) {
@@ -311,7 +316,7 @@ impl Compiler<'_> {
             });
         }
         // Values that a path compares with come from the tables before it.
-        for (i, candidate) in &best.tables {
+        for (i, candidate) in &best {
             for constraint in &infos[*i].constraints {
                 if candidate.done.contains(&constraint.term) {
                     constraint_slots(constraint, &mut |s| {
@@ -320,22 +325,23 @@ impl Compiler<'_> {
                 }
             }
         }
-        let last_right = best.tables.iter().rposition(|(i, _)| {
+        let last_right = best.iter().rposition(|(i, _)| {
             drafts[*i].as_ref().is_some_and(|d| matches!(d.join, Join::Right | Join::Full))
         });
         let mut seen: Mask = 0;
-        for (place, (i, candidate)) in best.tables.iter().enumerate() {
+        for (place, (i, candidate)) in best.iter().enumerate() {
             let Some(draft) = drafts[*i].take() else { return Err(Error::corrupt()) };
             seen |= 1 << i;
             let is_outer = matches!(draft.join, Join::Left | Join::Right | Join::Full);
             let (mut checks, mut filter) = (Vec::new(), Vec::new());
-            for (number, term) in terms.iter_mut().enumerate() {
+            for (number, term) in terms.iter().enumerate() {
                 let is_ready = term.mask & !seen == 0 && last_right.is_none_or(|r| term.join.is_some() || r <= place);
                 if !open[number] || !is_ready || term.join.is_some_and(|j| j != *i) {
                     continue;
                 }
                 open[number] = false;
-                let ex = std::mem::replace(&mut term.ex, Ex::Const(Value::Null));
+                // The path of this table can still need the term.
+                let ex = term.ex.clone();
                 if term.join.is_none() && (is_outer || last_right == Some(place)) { filter.push(ex) } else { checks.push(ex) }
             }
             checks.sort_by(terms::by_cost);
@@ -583,7 +589,7 @@ fn constraint_slots(constraint: &terms::Constraint, see: &mut dyn FnMut(usize)) 
             Ex::In(Box::new((**set).clone())).slots(see);
         }
         ConstraintKind::Many(KeyValue::One(ex) | KeyValue::Is(ex), _) => ex.slots(see),
-        ConstraintKind::Low(bound) | ConstraintKind::High(bound) => bound.value.slots(see),
+        ConstraintKind::Low(bound) | ConstraintKind::High(bound) => bound.value.iter().for_each(|v| v.slots(see)),
     }
 }
 
@@ -604,7 +610,7 @@ fn fixed_values(terms: &[Term]) -> Vec<Ex> {
     out
 }
 
-/// Finds a cheap order of the tables.
+/// Finds a cheap order of the tables. Gives also how many rows come out.
 fn search(
     drafts: &[Draft],
     infos: &[TableInfo],
@@ -612,48 +618,79 @@ fn search(
     wish: &Wish,
     fixed: &[Ex],
     plan: &Select,
-) -> Result<Partial> {
+) -> Result<(Vec<Choice>, f64)> {
     let before = prerequisites(drafts);
     let limit = match &plan.tail.limit {
         Some(Ex::Const(Value::Int(n))) if *n >= 0 => *n as f64,
         _ => f64::MAX,
     };
-    let can_reverse = !wish.is_group();
-    let state = |p: &Partial| is_sorted(&p.tables, wish.terms(), fixed, can_reverse).0;
+    let (can_reverse, wishes_order) = (!wish.is_group(), !matches!(wish, Wish::Nothing));
+    // Tables that have nothing to do with a table do not change the ways to its rows.
+    let related: Vec<Mask> = (0..drafts.len())
+        .map(|i| {
+            let own = terms.iter().filter(|t| t.mask & 1 << i != 0).fold(0, |m, t| m | t.mask);
+            infos[i].constraints.iter().fold(own, |m, c| m | c.needs)
+        })
+        .collect();
+    let mut choices: Vec<Choice> = Vec::new();
+    let mut known: HashMap<(usize, Mask), Range<usize>> = HashMap::new();
+    let state = |choices: &[Choice], tables: &[usize]| {
+        if !wishes_order {
+            return Sorted::Yes;
+        }
+        let tables: Vec<&Choice> = tables.iter().map(|t| &choices[*t]).collect();
+        is_sorted(&tables, wish.terms(), fixed, can_reverse).0
+    };
     let mut level = vec![Partial { tables: Vec::new(), mask: 0, cost: 0.0, rows: 1.0 }];
     for _ in 0..drafts.len() {
-        let mut next: Vec<(Partial, Sorted)> = Vec::new();
+        let mut next: Vec<Partial> = Vec::new();
+        let mut places: HashMap<(Mask, Sorted), usize> = HashMap::new();
         for partial in &level {
             for (i, draft) in drafts.iter().enumerate() {
                 if partial.mask & 1 << i != 0 || before[i] & !partial.mask != 0 {
                     continue;
                 }
-                let wishes_order = !matches!(wish, Wish::Nothing);
-                for candidate in infos[i].candidates(draft, i, terms, partial.mask, wishes_order) {
-                    let mut new = partial.clone();
-                    new.cost += candidate.setup + partial.rows * candidate.cost;
-                    new.rows = (partial.rows * candidate.rows).max(1.0);
-                    new.mask |= 1 << i;
-                    new.tables.push((i, candidate));
-                    let sorted = state(&new);
-                    match next.iter_mut().find(|(o, s)| o.mask == new.mask && *s == sorted) {
-                        Some(old) if (old.0.cost, old.0.rows) <= (new.cost, new.rows) => {}
-                        Some(old) => *old = (new, sorted),
-                        None => next.push((new, sorted)),
+                let available = partial.mask & related[i];
+                let ways = known.entry((i, available)).or_insert_with(|| {
+                    let start = choices.len();
+                    let all = infos[i].candidates(draft, i, terms, available, wishes_order);
+                    choices.extend(all.into_iter().map(|c| (i, c)));
+                    start..choices.len()
+                });
+                for choice in ways.clone() {
+                    let candidate = &choices[choice].1;
+                    let mut tables = Vec::with_capacity(drafts.len());
+                    tables.extend_from_slice(&partial.tables);
+                    tables.push(choice);
+                    let new = Partial {
+                        cost: partial.cost + candidate.setup + partial.rows * candidate.cost,
+                        rows: (partial.rows * candidate.rows).max(1.0),
+                        mask: partial.mask | 1 << i,
+                        tables,
+                    };
+                    let sorted = state(&choices, &new.tables);
+                    match places.get(&(new.mask, sorted)) {
+                        Some(old) if (next[*old].cost, next[*old].rows) <= (new.cost, new.rows) => {}
+                        Some(old) => next[*old] = new,
+                        None => {
+                            places.insert((new.mask, sorted), next.len());
+                            next.push(new);
+                        }
                     }
                 }
             }
         }
-        next.sort_by(|a, b| a.0.cost.total_cmp(&b.0.cost));
+        next.sort_by(|a, b| a.cost.total_cmp(&b.cost));
         next.truncate(WIDTH);
-        level = next.into_iter().map(|(p, _)| p).collect();
+        level = next;
     }
     let total = |p: &Partial| {
-        if matches!(wish, Wish::Nothing) || state(p) == Sorted::Yes {
+        if state(&choices, &p.tables) == Sorted::Yes {
             return p.cost;
         }
         p.cost + p.rows * p.rows.min(limit).max(2.0).log2() * 1.2
     };
     let best = level.into_iter().min_by(|a, b| total(a).total_cmp(&total(b)));
-    best.ok_or_else(|| Error::sql("no query solution"))
+    let best = best.ok_or_else(|| Error::sql("no query solution"))?;
+    Ok((best.tables.iter().map(|t| choices[*t].clone()).collect(), best.rows))
 }
