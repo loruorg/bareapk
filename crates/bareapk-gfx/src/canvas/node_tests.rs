@@ -103,6 +103,22 @@ fn properties_place_and_cut_the_content() {
 }
 
 #[test]
+fn equal_content_is_a_change_without_damage() {
+    let content = || {
+        let mut rec = Recorder::new(50, 50);
+        rec.push(Op::Rect(Rect::new(0.0, 0.0, 9.0, 9.0), fill(RED)));
+        Some(rec.finish())
+    };
+    let root = node([0, 0, 50, 50], |_| {});
+    root.set_list(content());
+    let look = |changes: Changes| (changes.touched, changes.damage.is_empty());
+    assert_eq!(look(root.sync(0)), (true, false));
+    assert_eq!(look(root.sync(0)), (false, true));
+    root.set_list(content());
+    assert_eq!(look(root.sync(0)), (true, true));
+}
+
+#[test]
 fn heights_decide_the_order_and_cast_shadows() {
     let (low, high) = (block([10, 10, 50, 50], RED), block([30, 30, 70, 70], BLUE));
     for (n, z) in [(&low, 8.0), (&high, 4.0)] {
