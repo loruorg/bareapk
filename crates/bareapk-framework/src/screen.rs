@@ -8,7 +8,7 @@ use bareapk_control::{Event, FrameView};
 use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
-use crate::natives::view::surface::{Layer, LayerState};
+use crate::natives::view::surface::Layer;
 use crate::session::Session;
 
 /// Premultiplied RGBA, rows from the top without gaps.
@@ -119,7 +119,7 @@ impl Screen {
         let mut out = Vec::new();
         for window in &windows {
             let before = out.len();
-            collect(&layers, &window.layer, (0.0, 0.0), 1.0, &mut out);
+            collect(&layers, &window.layer, &mut out);
             if let Some(first) = out.get_mut(before) {
                 first.dim = window.dim;
             }
@@ -134,23 +134,19 @@ fn size(session: &Session) -> (u32, u32) {
 }
 
 /// A layer and those that belong to it, the lowest first.
-fn collect(all: &[Arc<Layer>], layer: &Arc<Layer>, origin: (f32, f32), alpha: f32, out: &mut Vec<Piece>) {
-    let LayerState { x, y, alpha: own, visible, .. } = *layer.state.lock();
-    if !visible {
-        return;
-    }
-    let (x, y, alpha) = (origin.0 + x, origin.1 + y, alpha * own);
-    let mut children: Vec<_> = all.iter().filter(|l| l.is_child_of(layer)).collect();
-    children.sort_by_key(|l| l.state.lock().z);
-    let below = children.partition_point(|l| l.state.lock().z < 0);
-    for child in &children[..below] {
-        collect(all, child, (x, y), alpha, out);
+fn collect(all: &[Arc<Layer>], layer: &Arc<Layer>, out: &mut Vec<Piece>) {
+    let Some((x, y, alpha)) = layer.place() else { return };
+    let mut others: Vec<_> = all.iter().filter(|l| l.is_ordered_by(layer)).collect();
+    others.sort_by_key(|l| l.state.lock().z);
+    let below = others.partition_point(|l| l.state.lock().z < 0);
+    for other in &others[..below] {
+        collect(all, other, out);
     }
     if let Some(picture) = layer.picture() {
         out.push(Piece { picture, x: x.round() as i32, y: y.round() as i32, alpha, dim: 0.0 });
     }
-    for child in &children[below..] {
-        collect(all, child, (x, y), alpha, out);
+    for other in &others[below..] {
+        collect(all, other, out);
     }
 }
 
@@ -228,6 +224,26 @@ mod tests {
         assert_eq!(at(3, 1), [127, 127, 127, 255]);
         let mixed = at(0, 3);
         assert!(mixed[0].abs_diff(63) < 3 && mixed[2].abs_diff(191) < 3 && mixed[3] > 252, "{mixed:?}");
+    }
+
+    #[test]
+    fn layers_have_their_order_and_their_place() {
+        let window = Layer::sample(1, 0, None, None);
+        let bounds = Layer::sample(2, 0, Some(&window), None);
+        bounds.clear();
+        // As a `SurfaceView` does it: inside of the bounds, and below the window.
+        let below = Layer::sample(3, -2, Some(&bounds), Some(&window));
+        let above = Layer::sample(4, 1, Some(&bounds), Some(&window));
+        let inside = Layer::sample(5, 0, Some(&below), None);
+        let all = [above, inside, bounds, below.clone(), window.clone()];
+        let pieces = |all: &[Arc<Layer>]| {
+            let mut out = Vec::new();
+            collect(all, &window, &mut out);
+            out.iter().map(|p| (p.picture.pixels[0], p.x)).collect::<Vec<_>>()
+        };
+        assert_eq!(pieces(&all), [(3, 6), (5, 11), (1, 1), (4, 7)]);
+        below.state.lock().visible = false;
+        assert_eq!(pieces(&all), [(1, 1), (4, 7)]);
     }
 
     #[test]

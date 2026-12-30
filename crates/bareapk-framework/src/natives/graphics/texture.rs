@@ -230,7 +230,7 @@ fn register_layer(reg: &mut Registry) {
 }
 
 /// Gives a canvas the bitmap of a surface, which still has what was drawn before.
-fn lock_canvas(env: &Env, target: Peer<Target>, canvas: Ref, dirty: Ref) -> Result<i64, Thrown> {
+fn lock_canvas(env: &Env, target: &Peer<Target>, canvas: Ref, dirty: Ref) -> Result<i64, Thrown> {
     let (width, height) = target.size();
     let (width, height) = (width.max(0) as u32, height.max(0) as u32);
     let bitmap = {
@@ -277,7 +277,16 @@ fn unlock_canvas(env: &Env, target: Peer<Target>, canvas: Ref) -> Result<(), Thr
 fn register_drawing_by_hand(reg: &mut Registry) {
     type T = Peer<Target>;
     reg.class("android/view/Surface")
-        .method("nativeLockCanvas", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J", lock_canvas)
+        .method(
+            "nativeLockCanvas",
+            "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J",
+            |env: &Env, target: T, canvas: Ref, dirty: Ref| {
+                let raw = lock_canvas(env, &target, canvas, dirty)?;
+                // `unlockCanvasAndPost` releases the surface once more.
+                target.hold();
+                Ok::<i64, Thrown>(raw)
+            },
+        )
         .method("nativeUnlockCanvasAndPost", "(JLandroid/graphics/Canvas;)V", unlock_canvas);
     reg.class("android/view/TextureView")
         .method(
@@ -296,7 +305,7 @@ fn register_drawing_by_hand(reg: &mut Registry) {
             "nLockCanvas",
             "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)Z",
             |env: &Env, target: T, canvas: Ref, dirty: Ref| {
-                lock_canvas(env, target, canvas, dirty)?;
+                lock_canvas(env, &target, canvas, dirty)?;
                 Ok::<bool, Thrown>(true)
             },
         )
