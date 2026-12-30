@@ -55,6 +55,25 @@ fn a_reader_sees_changes_after_their_commit() {
 }
 
 #[test]
+fn memory_can_be_released_at_any_time() {
+    let folder = Folder::new("release");
+    let mut one = folder.open();
+    one.execute("CREATE TABLE t(a, b); BEGIN").unwrap();
+    for i in 0..2000 {
+        one.execute(&format!("INSERT INTO t VALUES ({i}, 'some text that takes room {i}')")).unwrap();
+        // Pages that no file has yet stay.
+        if i % 500 == 0 {
+            one.release_memory();
+        }
+    }
+    one.execute("COMMIT").unwrap();
+    assert_eq!(number(&mut one, "SELECT sum(a) FROM t"), 1999 * 1000);
+    assert!(one.release_memory() > 100_000);
+    assert_eq!(one.release_memory(), 0);
+    assert_eq!(number(&mut one, "SELECT count(DISTINCT b) FROM t"), 2000);
+}
+
+#[test]
 fn what_changes_nothing_takes_no_lock() {
     let folder = Folder::new("nothing");
     let (mut one, mut two) = (folder.open(), folder.open());

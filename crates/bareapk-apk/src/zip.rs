@@ -196,6 +196,22 @@ impl Archive {
         }
     }
 
+    /// The contents of an entry that stays in use for long. They are mapped where the system can do that, also when they are
+    /// compressed.
+    pub fn map(&self, entry: &Entry) -> Result<Bytes> {
+        if entry.method == Method::Stored {
+            return self.raw(entry);
+        }
+        #[cfg(target_family = "wasm")]
+        return self.read(entry);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let len = usize::try_from(entry.len).unwrap_or(usize::MAX);
+            let unpack = || self.read(entry).map(Vec::from);
+            bareapk_mem::unpacked(&self.name(entry), entry.crc32, len, unpack).map(Bytes::from_owner)
+        }
+    }
+
     /// The contents of an entry, compared with their checksum.
     pub fn read_checked(&self, entry: &Entry) -> Result<Bytes> {
         let data = self.read(entry)?;

@@ -3,7 +3,7 @@
 mod animation;
 pub(crate) mod camera;
 pub(crate) mod content;
-mod database;
+pub(crate) mod database;
 pub(crate) mod graphics;
 pub(crate) mod media;
 mod network;

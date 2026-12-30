@@ -1,5 +1,7 @@
 //! `resources.arsc`: packages, their types, and the entries for each configuration.
 
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
 use bytes::Bytes;
 
 use super::chunk::{self, Chunk};
@@ -51,6 +53,8 @@ pub struct Package {
     pub(super) keys: StringPool,
     /// By type number, from 1.
     specs: Vec<Option<TypeSpec>>,
+    /// What fits to the configurations that are in use. An app has many asset managers with the same one.
+    known: Mutex<Vec<(Config, Weak<Fitting>)>>,
     /// Libraries that this package uses, with the numbers that the compiler gave them.
     pub libraries: Vec<(String, u8)>,
     /// IDs of an SDK in development, and their final IDs.
@@ -68,6 +72,9 @@ pub(super) struct TypeSpec {
     /// Places in the table. A platform has thousands of variants, so each is read when somebody asks for it.
     variants: Vec<u32>,
 }
+
+/// For each type, the numbers of the variants that match a configuration.
+pub(super) type Fitting = Vec<Box<[u16]>>;
 
 /// The entries of a type for one configuration.
 #[derive(Clone, Copy, Debug)]
@@ -168,6 +175,7 @@ impl Package {
             types: StringPool::default(),
             keys: StringPool::default(),
             specs: Vec::new(),
+            known: Mutex::default(),
             libraries: Vec::new(),
             aliases: Vec::new(),
             name: name.clone(),
@@ -246,6 +254,25 @@ impl Package {
     /// `index` counts types as resource IDs do, from 0.
     pub(super) fn spec(&self, index: u8) -> Option<&TypeSpec> {
         self.specs.get(usize::from(index.checked_sub(self.type_offset)?))?.as_ref()
+    }
+
+    /// The variants that match a configuration.
+    pub(super) fn fitting(&self, config: &Config) -> Arc<Fitting> {
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        known.retain(|(_, fitting)| fitting.strong_count() > 0);
+        let found = known.iter().find(|(of, _)| of == config).and_then(|(_, fitting)| fitting.upgrade());
+        if let Some(fitting) = found {
+            return fitting;
+        }
+        let mut out = Fitting::new();
+        for (number, spec) in self.specs() {
+            out.resize_with(usize::from(number), Box::default);
+            let fitting = spec.variants().enumerate().filter(|(_, v)| v.config.matches(config));
+            out[usize::from(number) - 1] = fitting.map(|(n, _)| n as u16).collect();
+        }
+        let out = Arc::new(out);
+        known.push((*config, Arc::downgrade(&out)));
+        out
     }
 
     /// Types with their numbers in resource IDs, from 1.

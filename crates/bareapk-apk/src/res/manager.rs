@@ -7,7 +7,7 @@ use super::apk_assets::{ApkAssets, Asset, AssetKind, Shared};
 use super::config::{Config, change};
 use super::dynamic::DynamicRefs;
 use super::pool::StringPool;
-use super::table::{Content, Package, RawBag, Variant};
+use super::table::{Content, Fitting, Package, RawBag, Variant};
 use super::value::{Value, kind};
 use crate::{Error, Result};
 
@@ -42,8 +42,8 @@ struct Member {
     cookie: Cookie,
     /// Position in the table of the APK.
     package: usize,
-    /// For each type, the variants that match the present configuration.
-    fitting: Vec<Vec<u16>>,
+    /// The variants that match the present configuration.
+    fitting: Arc<Fitting>,
 }
 
 /// A value, and where it comes from.
@@ -154,7 +154,7 @@ impl AssetManager {
                     self.groups.push(Group { refs: Arc::new(refs[0].clone()), members: Vec::new() });
                 }
                 let group = usize::from(*slot);
-                let member = Member { cookie: cookie as Cookie, package: n, fitting: Vec::new() };
+                let member = Member { cookie: cookie as Cookie, package: n, fitting: Arc::default() };
                 self.groups[group].members.push(member);
                 refs[group].entries.extend(package.libraries.iter().cloned());
             }
@@ -189,12 +189,7 @@ impl AssetManager {
 
     fn filter(&mut self) {
         for member in self.groups.iter_mut().flat_map(|g| &mut g.members) {
-            member.fitting.clear();
-            for (number, spec) in package_of(&self.apks, member).specs() {
-                member.fitting.resize_with(usize::from(number), Vec::new);
-                let fitting = spec.variants().enumerate().filter(|(_, v)| v.config.matches(&self.config));
-                member.fitting[usize::from(number) - 1] = fitting.map(|(n, _)| n as u16).collect();
-            }
+            member.fitting = package_of(&self.apks, member).fitting(&self.config);
         }
     }
 

@@ -45,7 +45,7 @@ pub enum AssetKind {
 
 impl ApkAssets {
     pub fn from_archive(archive: Archive, path: Option<String>, usage: Usage) -> Result<Self> {
-        let table = archive.find(TABLE).map(|entry| archive.read(&entry)).transpose()?;
+        let table = archive.find(TABLE).map(|entry| archive.map(&entry)).transpose()?;
         Self::new(Files::Archive(archive), path, table, usage)
     }
 

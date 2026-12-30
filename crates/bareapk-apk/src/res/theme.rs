@@ -1,7 +1,8 @@
 //! Themes, and the attributes of a view: from its XML, its style, the default style and the theme, in this order.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::manager::{AssetManager, Bag, Cookie, Selected, is_id};
 use super::value::{EMPTY, Value, kind};
@@ -16,7 +17,7 @@ pub struct Theme {
     flags: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
 struct ThemeEntry {
     key: u32,
     value: Value,
@@ -41,6 +42,25 @@ impl Styled {
 
 fn is_undefined(value: Value) -> bool {
     value.is_null() && value.data != EMPTY
+}
+
+/// The values of a theme. An app has a theme for each context, and most of them are equal, so they share their values.
+fn share(entries: Vec<ThemeEntry>) -> Arc<[ThemeEntry]> {
+    static KNOWN: Mutex<Vec<(u64, Weak<[ThemeEntry]>)>> = Mutex::new(Vec::new());
+    let mut hasher = DefaultHasher::new();
+    entries.hash(&mut hasher);
+    let hash = hasher.finish();
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    known.retain(|(_, e)| e.strong_count() > 0);
+    let same = |(of, e): &(u64, Weak<[ThemeEntry]>)| {
+        (*of == hash).then(|| e.upgrade()).flatten().filter(|e| **e == entries[..])
+    };
+    if let Some(shared) = known.iter().find_map(same) {
+        return shared;
+    }
+    let new: Arc<[ThemeEntry]> = entries.into();
+    known.push((hash, Arc::downgrade(&new)));
+    new
 }
 
 impl Theme {
@@ -68,7 +88,7 @@ impl Theme {
             if !is_id(entry.key) {
                 // The resource is an array or an attribute.
                 out.extend(old.copied());
-                self.entries = out.into();
+                self.entries = share(out);
                 return None;
             }
             while let Some(before) = old.next_if(|e| e.key < entry.key) {
@@ -85,7 +105,7 @@ impl Theme {
             }
         }
         out.extend(old.copied());
-        self.entries = out.into();
+        self.entries = share(out);
         Some(())
     }
 
@@ -180,7 +200,7 @@ impl Theme {
             entries.push(new);
         }
         entries.sort_by_key(|e: &ThemeEntry| e.key);
-        self.entries = entries.into();
+        self.entries = share(entries);
     }
 
     fn style_bag(&self, assets: &mut AssetManager, attribute: u32, fallback: u32) -> (Option<Arc<Bag>>, u32) {

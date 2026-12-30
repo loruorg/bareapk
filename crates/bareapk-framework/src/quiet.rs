@@ -7,7 +7,7 @@ use bareapk_mem::Rest;
 use bareapk_vm::Vm;
 
 use crate::natives::os::looper;
-use crate::{screen, session};
+use crate::{natives, screen, session};
 
 /// A screen without a new picture for this time is quiet.
 const DELAY: Duration = Duration::from_secs(2);
@@ -66,6 +66,7 @@ fn collect(vm: &Weak<Vm>) {
 fn give_up(vm: &Vm) {
     // The host first, because it must not get a picture meanwhile.
     screen::of(vm).rest(session::of(vm).as_deref());
+    natives::database::release_memory(vm);
     bareapk_gfx::canvas::clear_glyph_cache();
     bareapk_gfx::text::clear_cache();
     bareapk_gfx::bitmap::pack_bitmaps();

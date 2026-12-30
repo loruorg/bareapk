@@ -1,8 +1,8 @@
 //! A DEX file that classes are loaded from, with tables for what its indexes stand for.
 
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
+use std::sync::{Arc, OnceLock};
 
 use bareapk_dex::Dex;
 
@@ -31,6 +31,9 @@ pub(crate) struct Tables {
 /// Bytes that nobody changes as long as the runtime lives.
 pub enum Bytes {
     Mapped(bareapk_mem::MappedFile),
+    /// A part of a mapped file that starts at a multiple of 4.
+    Part(Arc<bareapk_mem::MappedFile>, std::ops::Range<usize>),
+    Unpacked(bareapk_mem::Unpacked),
     /// Words, so the start is aligned.
     Owned(Vec<u32>, usize),
 }
@@ -50,6 +53,8 @@ impl Bytes {
     pub fn get(&self) -> &[u8] {
         match self {
             Bytes::Mapped(m) => m,
+            Bytes::Part(m, range) => &m[range.clone()],
+            Bytes::Unpacked(b) => b.as_ref(),
             Bytes::Owned(w, len) => &bytemuck::cast_slice(w)[..*len],
         }
     }

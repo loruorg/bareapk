@@ -143,6 +143,7 @@ pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Resul
     }
     std::fs::create_dir_all(&options.profile)
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
+    bareapk_mem::keep_unpacked_files_in(options.profile.join("app").join("unpacked"));
     let image = Image::open(&options.image)?;
     let device = Device::new(&options, image.api);
     let app_locales =

@@ -17,6 +17,7 @@ mod pages;
 mod rest;
 #[cfg(not(target_family = "wasm"))]
 mod stack;
+mod store;
 
 pub use file::MappedFile;
 #[cfg(not(target_family = "wasm"))]
@@ -32,6 +33,7 @@ pub use pack::{pack, unpack};
 pub use rest::Rest;
 #[cfg(not(target_family = "wasm"))]
 pub use stack::{STACK, spawn, stack_bounds, with_named_stack};
+pub use store::{Unpacked, keep_unpacked_files_in, unpacked};
 
 /// Prepares a process with the [`Allocator`]. Call it first, before there are other threads.
 ///
