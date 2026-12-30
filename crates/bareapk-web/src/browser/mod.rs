@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 
 use crate::cookies::Jar;
 use crate::page::{Client, Page};
+use crate::worker::Worker;
 use cdp::{Connection, Listener};
 pub(crate) use events::error_page;
 pub use find::{Program, find};
@@ -65,6 +66,8 @@ pub struct Host {
     more: Condvar,
     link: Mutex<Option<Arc<Link>>>,
     cookies: Arc<Jar>,
+    /// Work for a later time that does not wait for the browser.
+    pub(crate) later: Worker,
     /// The next browser starts without the files that pages have stored.
     forgets: AtomicBool,
     me: Weak<Host>,
@@ -102,6 +105,7 @@ impl Host {
             more: Condvar::new(),
             link: Mutex::default(),
             cookies,
+            later: Worker::new("web-later"),
             forgets: AtomicBool::new(false),
             me: me.clone(),
         })
