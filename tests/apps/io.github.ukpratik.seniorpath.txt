@@ -24,7 +24,9 @@ sha256 2ee7163c2a9f1e9b2a831415b92dddf759a0ba1aa7c400ceece0e6e02889f88a
 > scroll_to text=Dark
 > tap text=Dark
 > picture dark
+> scroll_to text=Light
 > tap text=Light
+> scroll_to text=Follow the phone
 > tap text=Follow the phone
 > scroll_to text=Licences and credits
 > tap text=Licences and credits

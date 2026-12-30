@@ -1,0 +1,16 @@
+# Trains vocabulary with lists that the person writes.
+apk vocabletrainer.heinecke.aron.vocabletrainer_25.apk
+sha256 a978517442b40ee04239e4a58e3aee3482c69e316ea02d1a789dc2a1984300c1
+
+> start
+> wait_for text~=beta state
+> tap text=TLDR
+
+> tap text=EDIT LIST
+> tap desc=Create List
+> type_text {"selector":"id=tListName","text":"Fruit"}
+> type_text {"selector":"id=tListColumnA","text":"English"}
+> type_text {"selector":"id=tListColumnB","text":"German"}
+> tap text=OK
+> wait_for text=English
+> picture list

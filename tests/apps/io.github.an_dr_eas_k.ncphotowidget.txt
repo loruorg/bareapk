@@ -1,0 +1,31 @@
+# A widget with pictures from a Nextcloud. The server of this script has one folder with two pictures. The app has no start activity: the home screen of the system shows its widget.
+apk io.github.an_dr_eas_k.ncphotowidget_5.apk
+sha256 9a8936c62471d2a4277acbbdacbf1da573afda6402d304ab81121df7e6bb01e3
+serve POST /index.php/login/v2 application/json
+| {"poll":{"token":"t1","endpoint":"{server}/login/v2/poll"},"login":"{server}/login/v2/flow/a1"}
+serve POST /login/v2/poll application/json
+| {"server":"{server}","loginName":"anna","appPassword":"secret"}
+serve PROPFIND /remote.php/dav/files/anna application/xml 207
+| <?xml version="1.0"?>
+| <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
+| <d:response><d:href>/remote.php/dav/files/anna/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><oc:fileid>1</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+| <d:response><d:href>/remote.php/dav/files/anna/Photos/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><oc:fileid>2</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+| </d:multistatus>
+serve SEARCH /remote.php/dav/ application/xml 207
+| <?xml version="1.0"?>
+| <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
+| <d:response><d:href>/remote.php/dav/files/anna/Photos/one.png</d:href><d:propstat><d:prop><oc:fileid>101</oc:fileid><d:getcontenttype>image/png</d:getcontenttype><d:resourcetype/><d:getlastmodified>Wed, 01 Jan 2020 10:00:00 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+| <d:response><d:href>/remote.php/dav/files/anna/Photos/two.png</d:href><d:propstat><d:prop><oc:fileid>102</oc:fileid><d:getcontenttype>image/png</d:getcontenttype><d:resourcetype/><d:getlastmodified>Thu, 02 Jan 2020 10:00:00 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+| </d:multistatus>
+serve PROPFIND /remote.php/dav/systemtags/ application/xml 207
+| <?xml version="1.0"?>
+| <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"></d:multistatus>
+serve /index.php/core/preview image/png
+|= iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAWUlEQVR42u3QMQ0AQAwDsUIJtIdcSI+hQzZLt0fObFItb6sNAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAZ0B5oHwQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcO4DDXUBHoZ7PuIAAAAASUVORK5CYII=
+
+> start
+> wait_for text=Widgets
+> tap text~=ADD NEXTCLOUD
+> wait_for text=Not logged in
+> tap text=Account
+> picture account

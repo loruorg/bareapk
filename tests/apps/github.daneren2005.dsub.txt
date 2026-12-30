@@ -1,0 +1,114 @@
+# Plays music from a Subsonic server. The server of this script has one artist with one album.
+apk github.daneren2005.dsub_208.apk
+sha256 45d902065f10d1cbc586f4074405764e13972e3809c310550692a2da9c0f3036
+serve /rest/ping.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| </subsonic-response>
+serve /rest/getLicense.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <license valid="true"/>
+| </subsonic-response>
+serve /rest/getUser.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <user username="anna" email="" scrobblingEnabled="false" adminRole="false" settingsRole="true" downloadRole="true" uploadRole="false" playlistRole="true" coverArtRole="false" commentRole="false" podcastRole="false" streamRole="true" jukeboxRole="false" shareRole="false"/>
+| </subsonic-response>
+serve /rest/getMusicFolders.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <musicFolders><musicFolder id="0" name="Music"/></musicFolders>
+| </subsonic-response>
+serve /rest/getIndexes.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <indexes lastModified="1700000000000" ignoredArticles="The"><index name="B"><artist id="10" name="Bells"/></index></indexes>
+| </subsonic-response>
+serve /rest/getArtists.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <artists ignoredArticles="The"><index name="B"><artist id="10" name="Bells" albumCount="1"/></index></artists>
+| </subsonic-response>
+serve /rest/getMusicDirectory.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <directory id="10" name="Bells"><child id="11" parent="10" isDir="true" title="High and Low" album="High and Low" artist="Bells"/></directory>
+| </subsonic-response>
+serve /rest/getArtist.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <artist id="10" name="Bells" albumCount="1"><album id="11" name="High and Low" artist="Bells" artistId="10" songCount="2" duration="16" created="2020-01-01T00:00:00"/></artist>
+| </subsonic-response>
+serve /rest/getAlbum.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <album id="11" name="High and Low" artist="Bells" artistId="10" songCount="2" duration="16" created="2020-01-01T00:00:00">
+| <song id="21" parent="11" isDir="false" title="High" album="High and Low" artist="Bells" track="1" year="2020" size="128044" contentType="audio/x-wav" suffix="wav" duration="8" bitRate="128" path="Bells/High and Low/High.wav" albumId="11" artistId="10" type="music"/>
+| <song id="22" parent="11" isDir="false" title="Low" album="High and Low" artist="Bells" track="2" year="2020" size="128044" contentType="audio/x-wav" suffix="wav" duration="8" bitRate="128" path="Bells/High and Low/Low.wav" albumId="11" artistId="10" type="music"/>
+| </album>
+| </subsonic-response>
+serve /rest/getAlbumList.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <albumList><album id="11" parent="10" isDir="true" title="High and Low" name="High and Low" album="High and Low" artist="Bells" artistId="10" songCount="2" duration="16" created="2020-01-01T00:00:00"/></albumList>
+| </subsonic-response>
+serve /rest/getAlbumList2.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <albumList2><album id="11" parent="10" isDir="true" title="High and Low" name="High and Low" album="High and Low" artist="Bells" artistId="10" songCount="2" duration="16" created="2020-01-01T00:00:00"/></albumList2>
+| </subsonic-response>
+serve /rest/getRandomSongs.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <randomSongs><song id="21" parent="11" isDir="false" title="High" album="High and Low" artist="Bells" track="1" year="2020" size="128044" contentType="audio/x-wav" suffix="wav" duration="8" bitRate="128" path="Bells/High and Low/High.wav" albumId="11" artistId="10" type="music"/><song id="22" parent="11" isDir="false" title="Low" album="High and Low" artist="Bells" track="2" year="2020" size="128044" contentType="audio/x-wav" suffix="wav" duration="8" bitRate="128" path="Bells/High and Low/Low.wav" albumId="11" artistId="10" type="music"/></randomSongs>
+| </subsonic-response>
+serve /rest/search3.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <searchResult3><song id="22" parent="11" isDir="false" title="Low" album="High and Low" artist="Bells" track="2" year="2020" size="128044" contentType="audio/x-wav" suffix="wav" duration="8" bitRate="128" path="Bells/High and Low/Low.wav" albumId="11" artistId="10" type="music"/></searchResult3>
+| </subsonic-response>
+serve /rest/search2.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <searchResult2><song id="22" parent="11" isDir="false" title="Low" album="High and Low" artist="Bells" track="2" year="2020" size="128044" contentType="audio/x-wav" suffix="wav" duration="8" bitRate="128" path="Bells/High and Low/Low.wav" albumId="11" artistId="10" type="music"/></searchResult2>
+| </subsonic-response>
+serve /rest/getPlaylists.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <playlists><playlist id="31" name="Evening" owner="anna" public="false" songCount="1" duration="8" created="2020-01-01T00:00:00"/></playlists>
+| </subsonic-response>
+serve /rest/getPlaylist.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <playlist id="31" name="Evening" owner="anna" public="false" songCount="1" duration="8"><entry id="21" parent="11" isDir="false" title="High" album="High and Low" artist="Bells" track="1" year="2020" size="128044" contentType="audio/x-wav" suffix="wav" duration="8" bitRate="128" path="Bells/High and Low/High.wav" albumId="11" artistId="10" type="music"/></playlist>
+| </subsonic-response>
+serve /rest/getStarred2.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <starred2/>
+| </subsonic-response>
+serve /rest/getGenres.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <genres><genre songCount="2" albumCount="1">Bells</genre></genres>
+| </subsonic-response>
+serve /rest/getBookmarks.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| <bookmarks/>
+| </subsonic-response>
+serve /rest/scrobble.view text/xml
+| <?xml version="1.0" encoding="UTF-8"?>
+| <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
+| </subsonic-response>
+serve /rest/stream.view audio/x-wav
+|~ wave 440 8
+serve /rest/download.view audio/x-wav
+|~ wave 440 8
+
+> start
+> wait_for text=Welcome!
+> tap text=OK
+> wait_for text=Recently added
+> picture start

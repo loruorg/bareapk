@@ -1,0 +1,17 @@
+# Tests the hearing of a person with tones.
+apk org.woheller69.audiometry_230.apk
+sha256 59e93ecd996d65b251df124bb52ca48a8ce09fac5e3f32fdb2b80510c2a209c3
+
+> start
+> wait_for text~=Google has announced
+> tap text=OK
+> tap text=INSTRUCTIONS
+> wait_for text~=This app can evaluate
+> tap text=VISIT ON GITHUB
+! "event":"open_url"
+> press_key back
+> tap text=CALIBRATION
+> find id=numCalibrations
+< "text":"CALIBRATIONS STORED: 0"
+> tap text=ADD SIMPLE CALIBRATION
+> picture simple

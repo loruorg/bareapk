@@ -1,0 +1,11 @@
+# Shows the state of the character of an online game. The server of this script stands for the game.
+apk fr.bux.rollingdashboard_4.apk
+sha256 a0e8bcc7bcb83cb66b1dad5508becf64b15ea8b9535abb8264c370c2f58157c1
+serve /account/current_character_id text/plain
+| 42
+
+> start
+> wait_for text=Veuillez configurer votre compte
+> tap desc=More options
+> tap text=Settings
+> picture settings
