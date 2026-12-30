@@ -84,6 +84,9 @@ impl Vm {
     /// Collects garbage if there can be much of it, and gives free pages back to the system. For a moment in which the app
     /// has nothing to do.
     pub fn tidy_heap(self: &Arc<Self>) {
+        if self.sleep.is_asleep() {
+            return;
+        }
         if self.wait_with_garbage.get().is_some_and(|f| f()) {
             // The next look comes after the same time.
             self.heap().activity.note();
@@ -103,7 +106,10 @@ impl Vm {
     pub fn trim_heap(&self) {
         // A collection forgets which lines are free and finds it out again, so none runs meanwhile.
         let _world = self.threads.world.lock().unwrap_or_else(|e| e.into_inner());
-        self.heap().trim();
+        // Pages that are packed come back as they were. The runtime cannot fall asleep while this thread has the lock.
+        if !self.sleep.is_asleep() {
+            self.heap().trim();
+        }
     }
 }
 

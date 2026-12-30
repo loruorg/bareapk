@@ -147,8 +147,7 @@ impl Work {
         let urgent = |w: &Wish| {
             w.done.is_some() || w.method.times_noted() / URGENT >= self.options.threshold(w.method, false)
         };
-        if state.threads > 0
-            && (state.threads >= self.options.threads || !state.wishes.iter().any(urgent)) {
+        if state.threads > 0 && (state.threads >= self.options.threads || !state.wishes.iter().any(urgent)) {
             return true;
         }
         let work = self.clone();
@@ -192,6 +191,11 @@ impl Compiler for Jit {
 
     fn remind(&self) {
         self.work.staff();
+    }
+
+    fn is_at_work(&self) -> bool {
+        let state = lock(&self.work.state);
+        !state.wishes.is_empty() || state.threads > state.idle
     }
 
     fn period(&self) -> i32 {

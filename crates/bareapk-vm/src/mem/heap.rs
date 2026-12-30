@@ -48,7 +48,7 @@ unsafe impl Sync for Bits {}
 impl Bits {
     /// The table at a fixed place of the range. The first `ready` bytes of it are there already.
     fn new(space: &Space, place: u32, ready: u32) -> std::io::Result<Bits> {
-        space.commit(place + ready, BITS_LEN - ready)?;
+        space.commit_late(place + ready, BITS_LEN - ready)?;
         Ok(Bits(space.at(place).cast()))
     }
 
