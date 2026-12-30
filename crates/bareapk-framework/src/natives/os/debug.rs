@@ -1,0 +1,70 @@
+//! Tracing and other tools for developers, which are off.
+
+use bareapk_vm::{Env, Ref, Registry};
+
+fn no_tags(_: &Env) -> i64 {
+    0
+}
+
+fn on_off(_: &Env, _: bool) {}
+
+fn begin(_: &Env, _tag: i64, _name: Option<String>) {}
+
+fn end(_: &Env, _tag: i64) {}
+
+fn counter(_: &Env, _tag: i64, _name: Option<String>, _value: i64) {}
+
+fn async_event(_: &Env, _tag: i64, _name: Option<String>, _cookie: i32) {}
+
+fn track_begin(_: &Env, _tag: i64, _track: Option<String>, _name: Option<String>, _cookie: i32) {}
+
+fn track_instant(_: &Env, _tag: i64, _track: Option<String>, _name: Option<String>) {}
+
+/// Bytes that the process has on the heap of its machine code.
+fn native_heap(env: &Env) -> i64 {
+    env.vm().os().memory_use().resident as i64
+}
+
+fn free_native_heap(_: &Env) -> i64 {
+    0
+}
+
+/// Proportional set size in KB. One process runs the app, so nothing is shared.
+fn pss(env: &Env) -> i64 {
+    env.vm().os().memory_use().resident as i64 / 1024
+}
+
+fn pss_of(env: &Env, _pid: i32, _uss_swap: Ref, _memtrack: Ref) -> i64 {
+    pss(env)
+}
+
+fn count(_: &Env) -> i32 {
+    0
+}
+
+pub(super) fn register(reg: &mut Registry) {
+    reg.class("android/os/Trace")
+        .method("nativeGetEnabledTags", "()J", no_tags)
+        .method("nativeSetAppTracingAllowed", "(Z)V", on_off)
+        .method("nativeSetTracingEnabled", "(Z)V", on_off)
+        .method("nativeTraceBegin", "(JLjava/lang/String;)V", begin)
+        .method("nativeTraceEnd", "(J)V", end)
+        .method("nativeTraceCounter", "(JLjava/lang/String;J)V", counter)
+        .method("nativeAsyncTraceBegin", "(JLjava/lang/String;I)V", async_event)
+        .method("nativeAsyncTraceEnd", "(JLjava/lang/String;I)V", async_event)
+        .method("nativeAsyncTraceForTrackBegin", "(JLjava/lang/String;Ljava/lang/String;I)V", track_begin)
+        .method("nativeAsyncTraceForTrackEnd", "(JLjava/lang/String;I)V", async_event)
+        .method("nativeInstant", "(JLjava/lang/String;)V", begin)
+        .method("nativeInstantForTrack", "(JLjava/lang/String;Ljava/lang/String;)V", track_instant);
+    reg.class("android/os/Debug")
+        .method("getNativeHeapSize", "()J", native_heap)
+        .method("getNativeHeapAllocatedSize", "()J", native_heap)
+        .method("getNativeHeapFreeSize", "()J", free_native_heap)
+        .method("getPss", "()J", pss)
+        .method("getPss", "(I[J[J)J", pss_of)
+        .method("getBinderLocalObjectCount", "()I", count)
+        .method("getBinderProxyObjectCount", "()I", count)
+        .method("getBinderDeathObjectCount", "()I", count)
+        .method("getBinderReceivedTransactions", "()I", count)
+        .method("getBinderSentTransactions", "()I", count);
+}

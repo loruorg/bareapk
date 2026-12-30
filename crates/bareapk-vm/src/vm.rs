@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
+use bareapk_dex::Live;
 use bareapk_os::Os;
 
 use crate::class::dexfile::{Bytes, DexFile};
@@ -169,6 +170,8 @@ pub struct Vm {
     pub(crate) peers: Arc<Peers>,
     pub(crate) gc_stats: Mutex<GcStats>,
     pub(crate) gc_workers: usize,
+    /// Registers that are alive, by method and position.
+    pub(crate) live: Mutex<Map<u64, Arc<Live>>>,
     /// The ring of references that wait for their queues.
     pub(crate) pending: AtomicU32,
     pub(crate) tasks: Tasks,
@@ -240,6 +243,7 @@ impl Vm {
             peers: Arc::default(),
             gc_stats: Mutex::default(),
             gc_workers: cores.div_ceil(2).min(4),
+            live: Mutex::default(),
             pending: AtomicU32::new(0),
             tasks: Tasks::default(),
             init_gate: (Mutex::new(()), Condvar::new()),

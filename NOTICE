@@ -16,3 +16,22 @@ From frameworks/base, android-14.0.0_r1 (Copyright 2005-2023 The Android Open So
 - crates/bareapk-apk/src/res/manager.rs, dynamic.rs, theme.rs: the rules of AssetManager2, DynamicRefTable, Theme and
   AttributeResolution in libs/androidfw.
 - crates/bareapk-apk/src/manifest/attr.rs: resource IDs of core/res/res/values/public-final.xml.
+
+From frameworks/minikin, android-14.0.0_r1 (Copyright 2013-2023 The Android Open Source Project):
+
+- crates/bareapk-gfx/src/text: the rules for choosing fonts, for splitting text into runs and pieces, for measuring, for
+  the places of cursors, for hyphens, and for greedy and optimal line breaks.
+
+From frameworks/base, libs/hwui and libs/androidfw, android-14.0.0_r1 (Copyright 2005-2023 The Android Open Source
+Project):
+
+- crates/bareapk-gfx/src/canvas/node.rs: the order in which children and shadows are drawn, projection and damage.
+- crates/bareapk-gfx/src/canvas/stretch.rs: the formula of the overscroll stretch.
+- crates/bareapk-gfx/src/path/parser.rs: the rules for path data of vector drawables.
+- crates/bareapk-gfx/src/text/hyphen.rs: the list of languages with hyphenation from
+  core/java/android/text/Hyphenator.java.
+
+From ICU 72 (Copyright 2016-2023 Unicode, Inc., Unicode License v3):
+
+- crates/bareapk-gfx/src/text/breaks: the format of compiled break rules and dictionaries, and the search for word
+  borders in Thai, Lao, Khmer, Burmese, Chinese and Japanese.

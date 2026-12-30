@@ -1,13 +1,16 @@
 //! The garbage collector: stops the world, marks what can be reached on several cores, and sweeps lines.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::heap::{BlockState, Heap};
 use super::space::{HEAP_LIMIT, HEAP_START};
 use super::sys;
-use crate::class::{Class, flag};
+use bareapk_dex::Live;
+
+use crate::class::{Class, Method, flag};
+use crate::interp::frame::Frame;
 use crate::object::{ARRAY_LENGTH, Ref, STRING_COUNT, STRING_DATA, array_data, shift_of};
 use crate::{Env, Vm};
 
@@ -171,22 +174,42 @@ impl<'a> Marker<'a> {
         });
     }
 
+    fn mark_if_object(&mut self, word: u32) {
+        if self.heap.is_object(word) {
+            self.mark(word);
+        }
+    }
+
+    /// Marks what the registers of an activation refer to. Registers that no code reads any more do not count.
+    fn scan_frame(&mut self, f: &Frame) {
+        self.mark_if_object(f.lock.get().offset());
+        let method = f.method();
+        let is_native = method.insns.load(Relaxed).is_null();
+        let count = if is_native { method.ins.into() } else { method.registers.load(Relaxed) };
+        let live = (!is_native).then(|| self.vm.live_registers(method, f.pc_offset()));
+        let regs = Frame::regs(std::ptr::from_ref(f).cast_mut());
+        for i in 0..usize::from(count) {
+            if live.as_ref().is_none_or(|l| l.has(i)) {
+                // SAFETY: the registers follow the frame.
+                self.mark_if_object(unsafe { regs.add(i).read_volatile() });
+            }
+        }
+    }
+
     /// Looks for references on the stacks of a stopped thread.
     fn scan_thread(&mut self, env: &Env) {
         self.mark(env.exception.get().offset());
         self.mark(env.peer.get().offset());
         env.each_rooted(|r| self.mark(r.offset()));
-        let (start, end) = env.java_stack_used();
-        for p in (start..end).step_by(4) {
-            // SAFETY: the range is the used part of a stack whose thread is stopped.
-            let word = unsafe { (p as *const u32).read_volatile() };
-            if self.heap.is_object(word) {
-                self.mark(word);
-            }
+        let mut frame = env.frame.get();
+        // SAFETY: the thread is stopped, so its activations do not change.
+        while let Some(f) = unsafe { frame.as_ref() } {
+            self.scan_frame(f);
+            frame = f.prev;
         }
+        self.mark_if_object(env.held.get() as u32);
         let base = self.vm.space().base() as usize;
-        let (sp, high) = env.native_stack_used();
-        for p in (sp..high).step_by(8) {
+        for p in env.native_stack_used().into_iter().flat_map(|(low, high)| (low..high).step_by(8)) {
             // SAFETY: as above, for the stack of the host.
             let word = unsafe { (p as *const u64).read_volatile() };
             for half in [word as u32, (word >> 32) as u32] {
@@ -259,6 +282,19 @@ impl<'a> Marker<'a> {
 }
 
 impl Vm {
+    /// The registers that are read after the instruction at `pc`, remembered for the next collection.
+    fn live_registers(&self, method: &'static Method, pc: u32) -> Arc<Live> {
+        let mut known = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        known
+            .entry(u64::from(method.id) << 32 | u64::from(pc))
+            .or_insert_with(|| {
+                let live = method.code().and_then(|c| c.live_at(pc).ok());
+                // The code was checked before it ran, so there is an answer.
+                Arc::new(live.expect("checked code can be decoded"))
+            })
+            .clone()
+    }
+
     /// Collects garbage. `seen` is the number of collections that the caller knows of: if there was another one in the
     /// meantime, nothing happens.
     pub(crate) fn collect(&self, env: &Env, clear_soft: bool, seen: Option<u64>) {

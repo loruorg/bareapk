@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering, Ordering::*};
 
 use crate::class::{Class, Field, Method, flag};
 use crate::hash::Map;
-use crate::interp::frame::Frame;
+use crate::interp::frame::{Frame, Region};
 use crate::mem::handles::{Global, Weak};
 use crate::mem::heap::Bump;
 use crate::mem::sys;
@@ -47,6 +47,10 @@ pub struct Env {
     /// The first free word of the stack for bytecode.
     pub(crate) top: Cell<*mut u32>,
     pub(crate) limit: Cell<*mut u32>,
+    /// The innermost activation of the interpreter's loop.
+    pub(crate) region: Cell<*const Region>,
+    /// A result that the interpreter holds while it lets the collector run.
+    pub(crate) held: Cell<u64>,
     pub(crate) call_cache: Box<[Cell<(u64, *const Method)>; CALL_CACHE]>,
     stack: *mut u32,
     stack_bytes: usize,
@@ -78,6 +82,8 @@ impl Env {
             frame: Cell::new(std::ptr::null_mut()),
             top: Cell::new(stack),
             limit: Cell::new(stack.wrapping_byte_add(bytes - STACK_RESERVE)),
+            region: Cell::new(std::ptr::null()),
+            held: Cell::new(0),
             call_cache: Box::new([const { Cell::new((0, std::ptr::null())) }; CALL_CACHE]),
             stack,
             stack_bytes: bytes,
@@ -99,12 +105,21 @@ impl Env {
         &self.vm
     }
 
-    pub(crate) fn java_stack_used(&self) -> (usize, usize) {
-        (self.stack as usize, self.top.get() as usize)
-    }
-
-    pub(crate) fn native_stack_used(&self) -> (usize, usize) {
-        (self.saved_sp.load(Relaxed), self.host_high)
+    /// The parts of the host's stack that can hold references.
+    pub(crate) fn native_stack_used(&self) -> Vec<(usize, usize)> {
+        let mut parts = Vec::new();
+        let mut from = self.saved_sp.load(Relaxed);
+        let mut region = self.region.get();
+        // SAFETY: the thread is stopped, and each region lives on its stack as long as it is in the list.
+        while let Some(r) = unsafe { region.as_ref() } {
+            if r.low > from {
+                parts.push((from, r.low));
+            }
+            from = from.max(r.high);
+            region = r.outer;
+        }
+        parts.push((from, self.host_high));
+        parts
     }
 
     pub(crate) fn set_saved_sp(&self, sp: usize) {

@@ -27,6 +27,14 @@ pub(crate) struct Frame {
 /// Words in front of the registers.
 pub(crate) const HEADER: usize = size_of::<Frame>() / 4;
 
+/// A part of the host's stack that belongs to the interpreter's loop. All that lives there is in registers of bytecode
+/// too, and what is not there is dead. So the collector leaves it out.
+pub(crate) struct Region {
+    pub low: usize,
+    pub high: usize,
+    pub outer: *const Region,
+}
+
 impl Frame {
     #[inline(always)]
     pub fn method(&self) -> &'static Method {

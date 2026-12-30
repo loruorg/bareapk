@@ -505,7 +505,7 @@ impl Painter {
                 if i.is_empty() { IRect::EMPTY } else { i.round() }
             };
             if let Some((mask, to)) = shadow::of_rrect(&d, f) {
-                self.step(to, Geom::Stretched { mask: Arc::new(mask), to, hole }, brush);
+                self.step(to, Geom::Stretched { mask, to, hole }, brush);
                 return;
             }
         }

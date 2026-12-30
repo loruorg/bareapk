@@ -164,25 +164,16 @@ pub fn run(
     while let Some(insn) = code.insns.get(at) {
         at += 1;
         match *insn {
-            Insn::Un(op, to, a) => {
-                let v = *read(&regs, bank, a);
-                unary(op, &mut regs[to as usize], &v);
-            }
-            Insn::Bin(op, to, a, b) => {
-                let (a, b) = (*read(&regs, bank, a), *read(&regs, bank, b));
-                binary(op, &mut regs[to as usize], &a, &b);
-            }
+            Insn::Un(op, to, a) => with(&mut regs, bank, to, [a], |to, [a]| unary(op, to, a)),
+            Insn::Bin(op, to, a, b) => with(&mut regs, bank, to, [a, b], |to, [a, b]| binary(op, to, a, b)),
             Insn::MulAdd(to, a, b, c) => {
-                let (a, b, c) = (*read(&regs, bank, a), *read(&regs, bank, b), *read(&regs, bank, c));
-                mul_add(&mut regs[to as usize], &a, &b, &c);
+                with(&mut regs, bank, to, [a, b, c], |to, [a, b, c]| mul_add(to, a, b, c));
             }
             Insn::Select(to, c, a, b) => {
-                let (c, a, b) = (*read(&regs, bank, c), *read(&regs, bank, a), *read(&regs, bank, b));
-                select(&mut regs[to as usize], &c, &a, &b);
+                with(&mut regs, bank, to, [c, a, b], |to, [c, a, b]| select(to, c, a, b));
             }
             Insn::Masked { to, from, mask } => {
-                let (m, v) = (*read(&regs, bank, mask), *read(&regs, bank, from));
-                masked(&mut regs[to as usize], &m, &v);
+                with(&mut regs, bank, to, [mask, from], |to, [m, v]| masked(to, m, v));
             }
             Insn::JumpIfNone(mask, to) => {
                 if read(&regs, bank, mask).0[..n].iter().all(|v| *v == 0.0) {
@@ -225,6 +216,27 @@ pub fn run(
 #[inline(always)]
 fn read<'a>(regs: &'a [Lanes], bank: &'a [Lanes], s: Slot) -> &'a Lanes {
     if s & BANK != 0 { &bank[(s & !BANK) as usize] } else { &regs[s as usize] }
+}
+
+/// Calls `f` with a register to write and others to read. A register that is on both sides is copied.
+#[inline(always)]
+fn with<const K: usize>(
+    regs: &mut [Lanes],
+    bank: &[Lanes],
+    to: Slot,
+    from: [Slot; K],
+    f: impl FnOnce(&mut Lanes, [&Lanes; K]),
+) {
+    if from.contains(&to) {
+        let copies = from.map(|s| *read(regs, bank, s));
+        f(&mut regs[to as usize], copies.each_ref());
+        return;
+    }
+    let sources: [*const Lanes; K] = from.map(|s| read(regs, bank, s) as *const Lanes);
+    let target = &mut regs[to as usize];
+    // SAFETY: each pointer comes from a reference to a register or to the bank that was checked above. None of
+    // them is the target, and nothing else writes to the registers during the call.
+    f(target, sources.map(|p| unsafe { &*p }));
 }
 
 /// One operation on single numbers. The compiler uses it to compute constants.

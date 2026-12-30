@@ -104,6 +104,30 @@ fn reads_code() {
 }
 
 #[test]
+fn knows_which_registers_are_read_later() {
+    let (file, _) = sample();
+    let dex = Dex::parse(file.bytes()).unwrap();
+    let data = dex.class_data(&dex.class_def(0).unwrap()).unwrap();
+    let mut code = dex.code(data.methods().unwrap().next().unwrap().unwrap().code_off).unwrap();
+    let live = |code: &bareapk_dex::Code<'_>, pc| {
+        let l = code.live_at(pc).unwrap();
+        (0..3).filter(|r| l.has(*r)).collect::<Vec<_>>()
+    };
+    // Before the division both arguments are read. After it only the result is.
+    assert_eq!(live(&code, 0), [1, 2]);
+    assert_eq!(live(&code, 4), [1, 2]);
+    assert_eq!(live(&code, 6), [0]);
+    assert_eq!(live(&code, 7), [0; 0]);
+    // 0: invoke-static {v1, v2}  3: move-result v0  4: if-eqz v0, +4  6: return v1  7: nop  8: return v2
+    code.insns = &[0x2071, 0, 0x0021, 0x000a, 0x0038, 4, 0x010f, 0, 0x020f];
+    assert_eq!(live(&code, 0), [1, 2]);
+    assert_eq!(live(&code, 4), [0, 1, 2]);
+    // The same, but the arguments are not read after the call.
+    code.insns = &[0x2071, 0, 0x0021, 0x000a, 0x0038, 4, 0x000f, 0, 0x000f];
+    assert_eq!(live(&code, 0), [0; 0]);
+}
+
+#[test]
 fn refuses_bad_code() {
     let (file, _) = sample();
     let dex = Dex::parse(file.bytes()).unwrap();
