@@ -49,7 +49,7 @@ fn turned(env: &Env, size: Ref, portrait: bool) -> Result<Ref, Thrown> {
 fn label(env: &Env, activity: Ref, size: Ref) -> Result<String, Thrown> {
     let types = "()Landroid/content/pm/PackageManager;";
     let packages: Ref = env.call(activity, "getPackageManager", types, ())?;
-    let types = "(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;";
+    let types = "(Landroid/content/pm/PackageManager;)Ljava/lang/String;";
     let text = env.call(size, "getLabel", types, (packages,))?;
     Ok(java::string(env, text)?.unwrap_or_default())
 }
