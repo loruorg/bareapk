@@ -14,6 +14,8 @@ pub struct Block {
     pub next: Vec<usize>,
     /// A jump from later code comes here.
     pub is_loop: bool,
+    /// All ways from here end with an exception, so the code runs rarely.
+    pub is_cold: bool,
 }
 
 pub struct Step {
@@ -52,6 +54,26 @@ pub fn targets(code: &Code, pc: u32, insn: &Insn) -> Result<Vec<u32>, Refused> {
             data.cases().iter().map(|(_, o)| to(*o)).collect()
         }
         _ => Ok(Vec::new()),
+    }
+}
+
+/// Marks the blocks that throw and those that only lead to them.
+fn mark_cold(insns: &[Step], blocks: &mut [Block]) {
+    const THROW: u8 = 0x27;
+    for b in blocks.iter_mut() {
+        b.is_cold = insns[b.insns.end - 1].insn.code == THROW;
+    }
+    // Most blocks come before those that they lead to, so one round from the end finds nearly all.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for n in (0..blocks.len()).rev() {
+            let leads = !blocks[n].next.is_empty() && blocks[n].next.iter().all(|to| blocks[*to].is_cold);
+            if leads && !blocks[n].is_cold {
+                blocks[n].is_cold = true;
+                changed = true;
+            }
+        }
     }
 }
 
@@ -137,10 +159,11 @@ impl Flow {
             if !last.insn.ends_block() {
                 next.push(block_at(last.pc + last.insn.units() as u32)?);
             }
-            blocks[number(n)] = Some(Block { insns: *from..to, next, is_loop: false });
+            blocks[number(n)] = Some(Block { insns: *from..to, next, is_loop: false, is_cold: false });
         }
         let mut blocks: Vec<Block> = blocks.into_iter().flatten().collect();
         blocks.iter_mut().zip(back).for_each(|(b, is)| b.is_loop = is);
+        mark_cold(&insns, &mut blocks);
         // Lists of ranges that no instruction uses can have handlers that were never decoded.
         let used = |n: usize| insns.iter().any(|s| s.catches == Some(n));
         let catches = lists.iter().enumerate().map(|(n, list)| {
