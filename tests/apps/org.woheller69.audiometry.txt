@@ -1,0 +1,83 @@
+# Tests the hearing of a person with tones.
+apk org.woheller69.audiometry_230.apk
+sha256 59e93ecd996d65b251df124bb52ca48a8ce09fac5e3f32fdb2b80510c2a209c3
+
+> start
+> wait_for text~=Google has announced
+> tap text=OK
+> tap text=INSTRUCTIONS
+> wait_for text~=This app can evaluate
+> tap text=VISIT ON GITHUB
+! "event":"open_url"
+> press_key back
+> tap text=CALIBRATION
+> find id=numCalibrations
+< "text":"CALIBRATIONS STORED: 0"
+> tap text=ADD SIMPLE CALIBRATION
+> wait_for text=Test in Progress!
+> picture simple
+# The person hears the loud tones and not the quiet ones. Then the app knows the limit of an ear.
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait_for {"selector":"text=Left Ear","timeout_ms":60000}
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait {"ms":900}
+> tap id=frequency
+> wait_for {"selector":"text=START FULL TEST","timeout_ms":60000}
+> tap text=CALIBRATION
+> wait_for text=CALIBRATIONS STORED: 1
+> picture calibrated
+> press_key back
+> wait_for text=START FULL TEST
+> picture main
+> tap text=TEST SINGLE FREQUENCY
+> wait_for_idle
+> picture single
+> press_key back
+> tap text=TEST RESULTS
+> wait_for_idle
+> picture results
+> press_key back
+> tap text=START FULL TEST
+> wait_for text=Test in Progress!
+> press_key back
+> wait_for text=START FULL TEST
+
+> rotate landscape
+> wait_for text=START FULL TEST
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=START FULL TEST
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=START FULL TEST
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=START FULL TEST
+> picture large
+
+> stop
+> start
+> tap text=CALIBRATION
+> wait_for text=CALIBRATIONS STORED: 1
+> tap text=DELETE CALIBRATION
+> gone text=START FULL TEST
+> tap text=CALIBRATION
+> wait_for text=CALIBRATIONS STORED: 0

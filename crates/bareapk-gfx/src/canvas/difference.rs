@@ -1,8 +1,9 @@
-//! What differs between two recordings of a node. Apps record a whole view again for one new number, and a frame then has to
-//! draw only the place of that number.
+//! What a recording of a node can paint, and what differs between two of them. Apps record a whole view again for one new
+//! number, and a frame then has to draw only the place of that number.
 
 use std::sync::Arc;
 
+use super::painter::keeps;
 use super::{Blender, DisplayList, GlyphRun, LayerPaint, Op, Paint, Style};
 use crate::bitmap::Bitmap;
 use crate::color::ColorFilter;
@@ -12,6 +13,25 @@ use crate::shader::Shader;
 /// For the calls whose look can change without a recording, such as those with bitmaps: their index, and a number that is
 /// another one after each change.
 pub(super) type Versions = Vec<(u32, u64)>;
+
+/// A list as a frame has it.
+#[derive(Clone, Copy)]
+pub(super) struct Drawn<'a> {
+    pub list: &'a DisplayList,
+    pub versions: &'a [(u32, u64)],
+    /// What each node in the list can paint, in the space of its call.
+    pub nodes: &'a [Rect],
+}
+
+/// What a list can paint.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Extent {
+    pub all: Rect,
+    /// The part of the calls that move by themselves.
+    pub live: Rect,
+    /// A node lies on a layer with an image filter, so that a change of it can show anywhere.
+    pub spreads: bool,
+}
 
 /// The versions of a list at this time.
 pub(super) fn versions(list: &DisplayList) -> Versions {
@@ -80,19 +100,29 @@ struct Place {
 
 /// One of the lists on its way through the calls.
 struct Walk<'a> {
-    list: &'a DisplayList,
-    versions: &'a [(u32, u64)],
+    drawn: Drawn<'a>,
     stack: Vec<Place>,
 }
 
 impl<'a> Walk<'a> {
-    fn new(list: &'a DisplayList, versions: &'a [(u32, u64)], clip: Rect) -> Walk<'a> {
-        Walk { list, versions, stack: vec![Place { matrix: Matrix::IDENTITY, clip, spread: None }] }
+    fn new(drawn: Drawn<'a>, clip: Rect) -> Walk<'a> {
+        Walk { drawn, stack: vec![Place { matrix: Matrix::IDENTITY, clip, spread: None }] }
+    }
+
+    fn ops(&self) -> &'a [Op] {
+        self.drawn.list.ops()
     }
 
     fn version(&self, i: usize) -> u64 {
-        let at = self.versions.binary_search_by_key(&(i as u32), |v| v.0);
-        at.map_or(0, |at| self.versions[at].1)
+        let versions = self.drawn.versions;
+        let at = versions.binary_search_by_key(&(i as u32), |v| v.0);
+        at.map_or(0, |at| versions[at].1)
+    }
+
+    /// What the node of the call `i` can paint.
+    fn node(&self, i: usize) -> Rect {
+        let at = self.drawn.list.nodes.binary_search_by_key(&i, |n| n.0);
+        at.ok().and_then(|at| self.drawn.nodes.get(at)).copied().unwrap_or(EVERYWHERE)
     }
 
     fn top(&self) -> Place {
@@ -142,19 +172,49 @@ impl<'a> Walk<'a> {
         Some(last)
     }
 
-    /// The part of the node that a call can paint now.
-    fn area(&self, op: &Op) -> Rect {
+    /// The part of the node that the call `i` can paint now.
+    fn area(&self, i: usize) -> Rect {
         /// For smooth edges.
         const EDGE: f32 = 1.0;
         let place = self.top();
-        if place.clip.is_empty() {
-            return Rect::EMPTY;
+        let around = |r: &Rect| mapped(&place.matrix, r);
+        let area = match &self.ops()[i] {
+            // A node counts its own edges.
+            Op::Node(_) => {
+                let r = self.node(i);
+                Some(if r.is_empty() { r } else { around(&r) })
+            }
+            Op::Live(live) => Some(around(&live.bounds()).outset(EDGE, EDGE)),
+            op => reach(op).map(|r| around(&r).outset(EDGE, EDGE)),
+        };
+        let area = area.map_or(place.clip, |a| place.clip.intersect(&a));
+        match place.spread {
+            Some(all) if !area.is_empty() => all,
+            _ => area,
         }
-        if let Some(all) = place.spread {
-            return all;
-        }
-        reach(op).map_or(place.clip, |r| place.clip.intersect(&mapped(&place.matrix, &r).outset(EDGE, EDGE)))
     }
+}
+
+/// What a list can paint. `clip` limits it.
+pub(super) fn extent(list: &DisplayList, nodes: &[Rect], clip: Rect) -> Extent {
+    let mut walk = Walk::new(Drawn { list, versions: &[], nodes }, clip);
+    let mut out = Extent::default();
+    for (i, op) in list.ops().iter().enumerate() {
+        // What is painted on a plain layer counts by itself.
+        let is_plain = matches!(op, Op::SaveLayer(_, p) if p.image_filter.is_none() && keeps(p));
+        if op.draws() && !is_plain {
+            let area = walk.area(i);
+            out.all = out.all.union(&area);
+            if matches!(op, Op::Live(_)) {
+                out.live = out.live.union(&area);
+            }
+        }
+        out.spreads |= matches!(op, Op::Node(_)) && walk.top().spread.is_some();
+        if changes_state(op) {
+            walk.follow(op);
+        }
+    }
+    out
 }
 
 const EVERYWHERE: Rect = Rect { left: -1e9, top: -1e9, right: 1e9, bottom: 1e9 };
@@ -194,6 +254,17 @@ fn reach(op: &Op) -> Option<Rect> {
         }
         Op::Bitmap { dst, .. } => Some(dst.sorted()),
         Op::BitmapMatrix(b, m, _) => Some(mapped(m, &b.info().bounds().to_rect())),
+        Op::BitmapGrid { grid, .. } => {
+            let low = |cells: &[(f32, f32)]| cells.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+            let high = |cells: &[(f32, f32)]| cells.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+            let (columns, rows) = (&grid.columns, &grid.rows);
+            if columns.len() < 2 || rows.len() < 2 {
+                // It has no cells.
+                return Some(Rect::EMPTY);
+            }
+            Some(Rect::new(low(columns), low(rows), high(columns), high(rows)))
+        }
+        Op::BitmapMesh { mesh, .. } => Some(around_points(&mesh.0)),
         _ => None,
     }
 }
@@ -204,20 +275,12 @@ fn around_points(points: &[Point]) -> Rect {
     points.iter().fold(start, |r, p| r.join(&Rect::new(p.x, p.y, p.x, p.y)))
 }
 
-/// Compares an old list with a new one, each with its versions. The result is the part of the node that can look different, and
-/// None is all of it. `clip` limits what both can paint.
-pub(super) fn difference(
-    old: (&DisplayList, &[(u32, u64)]),
-    new: (&DisplayList, &[(u32, u64)]),
-    clip: Rect,
-) -> Option<Rect> {
-    let (n, m) = (old.0.ops().len(), new.0.ops().len());
-    let mut both = Both {
-        a: Walk::new(old.0, old.1, clip),
-        b: Walk::new(new.0, new.1, clip),
-        equal: 1,
-        dirty: Rect::EMPTY,
-    };
+/// Compares an old list with a new one. The result is the part of the node that can look different, and None is all that both
+/// can paint. `clip` limits that. A node that is at the same place in both tells its changes itself.
+pub(super) fn difference(old: Drawn<'_>, new: Drawn<'_>, clip: Rect) -> Option<Rect> {
+    let (n, m) = (old.list.ops().len(), new.list.ops().len());
+    let (a, b) = (Walk::new(old, clip), Walk::new(new, clip));
+    let mut both = Both { a, b, equal: 1, dirty: Rect::EMPTY };
     // Between the calls that are the same at the start and at the end there are other ones.
     let (mut start, mut end) = (n, 0);
     if n != m {
@@ -244,7 +307,7 @@ struct Both<'a> {
 
 impl Both<'_> {
     fn is_same(&self, i: usize, k: usize) -> bool {
-        same(&self.a.list.ops()[i], &self.b.list.ops()[k]) && self.a.version(i) == self.b.version(k)
+        same(&self.a.ops()[i], &self.b.ops()[k]) && self.a.version(i) == self.b.version(k)
     }
 
     fn states_are_equal(&self) -> bool {
@@ -254,7 +317,7 @@ impl Both<'_> {
     /// Goes on with the call `i` of the old list and `k` of the new one, which stand for each other. None when everything can
     /// be different.
     fn pair(&mut self, i: usize, k: usize) -> Option<()> {
-        let (x, y) = (&self.a.list.ops()[i], &self.b.list.ops()[k]);
+        let (x, y) = (&self.a.ops()[i], &self.b.ops()[k]);
         if !self.is_same(i, k) || !self.states_are_equal() {
             self.one(true, i)?;
             return self.one(false, k);
@@ -271,15 +334,13 @@ impl Both<'_> {
     /// Goes on in only one of the lists.
     fn one(&mut self, old: bool, i: usize) -> Option<()> {
         let walk = if old { &mut self.a } else { &mut self.b };
-        let op = &walk.list.ops()[i];
-        match op {
-            // Their old place is not known any more.
-            Op::Node(_) | Op::Live(_) | Op::ZOrder(_) => return None,
-            Op::SaveLayer(..) | Op::SaveBehind(_) | Op::RestoreBehind(..) => {
-                self.dirty = self.dirty.union(&walk.area(op));
-            }
-            op if op.draws() => self.dirty = self.dirty.union(&walk.area(op)),
-            _ => {}
+        let op = &walk.ops()[i];
+        // It is not known where a call was that moves by itself.
+        if matches!(op, Op::Live(_) | Op::ZOrder(_)) {
+            return None;
+        }
+        if op.draws() {
+            self.dirty = self.dirty.union(&walk.area(i));
         }
         if changes_state(op) {
             let changed = walk.follow(op).unwrap_or(usize::MAX);

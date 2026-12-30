@@ -38,6 +38,7 @@ impl IntoResponse for Problem {
             FailureKind::NotFound => StatusCode::NOT_FOUND,
             FailureKind::MissingAbi => StatusCode::CONFLICT,
             FailureKind::Unsupported => StatusCode::NOT_IMPLEMENTED,
+            FailureKind::SetupNeeded => StatusCode::SERVICE_UNAVAILABLE,
             FailureKind::Timeout => StatusCode::REQUEST_TIMEOUT,
             FailureKind::Ended => StatusCode::GONE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,

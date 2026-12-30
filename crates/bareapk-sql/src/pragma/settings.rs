@@ -129,7 +129,7 @@ impl Connection {
                     }
                     return Ok(Vec::new());
                 }
-                self.reading(|c| Ok(one(c.core.dbs[db].pager.page_size as i64)))?
+                one(pager.known_page_size()? as i64)
             }
             "page_count" => self.reading(|c| Ok(one(i64::from(c.core.dbs[db].pager.count()))))?,
             "max_page_count" => one(4_294_967_294_i64),

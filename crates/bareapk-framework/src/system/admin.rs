@@ -23,7 +23,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let key = env.new_string(EXPLANATION)?;
     let types = "(Ljava/lang/String;)Ljava/lang/CharSequence;";
     let why = java::string(env, env.call(intent, "getCharSequenceExtra", types, (key,))?)?;
-    let what = "It can then erase its data and end.";
+    let what = "It can then turn the screen off, and erase its data and end.";
     let message = why.map_or_else(|| what.to_owned(), |why| format!("{why}\n\n{what}"));
     let (screen, component) = (env.global(activity), env.global(component));
     let dialog = Dialog {

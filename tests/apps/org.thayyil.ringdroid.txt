@@ -1,0 +1,56 @@
+# Cuts sounds and makes ringtones of them.
+apk org.thayyil.ringdroid_30202.apk
+sha256 c4c720f1b28cec0ec28c63a515bdbbbf2edc4362e33e331ac0e3f35adfb695b5
+tone Music/song.wav 440 3000
+
+> start
+> shell mkdir -p /sdcard/Music
+> shell cp /sdcard/Computer/Music/song.wav /sdcard/Music/song.wav
+> stop
+> start
+> wait_for text~=song
+> picture list
+> tap text~=song
+> wait_for desc=Audio Waveform
+> wait_for text~=3.00 seconds
+> picture editor
+> tap desc=Play
+> wait {"ms":700}
+> picture playing
+> clear id=endtext
+> type_text {"selector":"id=endtext","text":"2.0"}
+> press_key enter
+> tap desc=Save
+> wait {"ms":700}
+> picture save
+> tap text=Save
+> wait_for text~=Make this your default ringtone
+> picture saved
+> tap text=Close
+> shell ls /sdcard/Ringtones/ringtones
+< song
+> wait_for text~=song Ringtone
+> picture both
+> tap desc=Options
+> wait_for_idle
+> picture menu
+> press_key back
+
+> rotate landscape
+> wait_for text~=song Ringtone
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text~=song Ringtone
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text~=song Ringtone
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text~=song Ringtone
+> picture large
+
+> stop
+> start
+> wait_for text~=song Ringtone
