@@ -1,6 +1,10 @@
 //! Bytes from and to streams, files and buffers of Java.
 
+use bareapk_os::abi::SEEK_CUR;
 use bareapk_vm::{Env, Ref, Thrown};
+use bytes::Bytes;
+
+use crate::natives::content::assets;
 
 const CHUNK: usize = 16 * 1024;
 
@@ -50,6 +54,42 @@ pub(super) fn read_all(env: &Env, stream: Ref, storage: Ref) -> Result<Vec<u8>, 
     }
 }
 
+/// The bytes of a file from its present place, `length` of them or all. The place stays the same.
+pub(super) fn read_descriptor(env: &Env, file: Ref, length: Option<usize>) -> Result<Vec<u8>, Thrown> {
+    let fd: i32 = env.field(file, "descriptor")?;
+    let os = env.vm().os();
+    let most = length.unwrap_or(usize::MAX);
+    let done = env.blocking(|| {
+        // Pipes have no place. Their bytes are gone after this, as on a device.
+        let start = os.lseek(fd, 0, SEEK_CUR).ok();
+        let mut out: Vec<u8> = Vec::new();
+        while out.len() < most {
+            let from = out.len();
+            out.resize(from + CHUNK.max(from).min(most - from), 0);
+            let count = match start {
+                Some(start) => os.pread(fd, &mut out[from..], start as i64 + from as i64)?,
+                None => os.read(fd, &mut out[from..])?,
+            };
+            out.truncate(from + count);
+            if count == 0 {
+                break;
+            }
+        }
+        Ok::<_, bareapk_os::Errno>(out)
+    });
+    done.map_err(|e| env.throw_io(e.message()))
+}
+
+pub(super) fn is_seekable(env: &Env, file: Ref) -> Result<bool, Thrown> {
+    let fd: i32 = env.field(file, "descriptor")?;
+    Ok(env.vm().os().lseek(fd, 0, SEEK_CUR).is_ok())
+}
+
+/// The bytes of an open file of an `AssetManager`.
+pub(super) fn read_asset(env: &Env, asset: i64) -> Result<Bytes, Thrown> {
+    assets::bytes_of(env, asset).ok_or_else(|| env.throw_state("the asset was closed"))
+}
+
 /// The memory of a `java.nio.Buffer` between its position and its limit.
 pub(super) struct BufferPart {
     at: *mut u8,
@@ -58,8 +98,14 @@ pub(super) struct BufferPart {
 
 impl BufferPart {
     pub fn new(env: &Env, buffer: Ref) -> Result<Self, Thrown> {
-        let position = env.field::<i32>(buffer, "position")?.max(0) as usize;
-        let limit = env.field::<i32>(buffer, "limit")?.max(0) as usize;
+        Self::between(env, buffer, env.field(buffer, "position")?, env.field(buffer, "limit")?)
+    }
+
+    /// The elements from one index up to another one.
+    pub fn between(env: &Env, buffer: Ref, position: i32, limit: i32) -> Result<Self, Thrown> {
+        let capacity = env.field::<i32>(buffer, "capacity")?;
+        let limit = limit.clamp(0, capacity) as usize;
+        let position = (position.max(0) as usize).min(limit);
         let shift = env.field::<i32>(buffer, "_elementSizeShift")? as u32 & 3;
         let len = limit.saturating_sub(position) << shift;
         let address = env.field::<i64>(buffer, "address")?;
@@ -84,10 +130,6 @@ impl BufferPart {
         };
         let offset = (offset.max(0) as usize).min(size);
         Ok(Self { at: start.wrapping_add(offset), len: len.min(size - offset) })
-    }
-
-    pub fn len(&self) -> usize {
-        self.len
     }
 
     /// Copies out. The caller holds a reference to the buffer in a native method, so its memory is alive.

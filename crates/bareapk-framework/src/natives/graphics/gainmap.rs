@@ -11,7 +11,7 @@ use super::bitmap::{self, NewBitmap};
 use crate::natives::os::parcel;
 
 /// A gain map with its bitmap. Java objects and bitmaps share it.
-pub(super) struct Gainmap(Mutex<State>);
+pub(crate) struct Gainmap(Mutex<State>);
 
 pub(super) struct GainmapPeer(Arc<Gainmap>);
 

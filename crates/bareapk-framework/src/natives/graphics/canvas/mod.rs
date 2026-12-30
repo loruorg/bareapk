@@ -77,6 +77,13 @@ impl CanvasPeer {
         *self.0.lock() = surface(None).0.into_inner();
     }
 
+    /// Draws on the bitmap at once. A recording ignores it.
+    pub fn draw_now(&self, f: impl FnOnce(&mut Painter)) {
+        if let Kind::Bitmap(surface) = &mut self.0.lock().kind {
+            surface.draw(f);
+        }
+    }
+
     pub fn matrix(&self) -> Matrix {
         self.0.lock().matrix()
     }

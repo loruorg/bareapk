@@ -1,4 +1,5 @@
-//! Runs an app without a window and prints its log: `app [--image DIR] [--seconds N] [--missing] app.apk`.
+//! Runs an app without a window and prints its log:
+//! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] app.apk`.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -6,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{EngineHost, Event, ExitReason, FrameView, SessionOptions};
+use bareapk_control::{Engine, EngineHost, Event, ExitReason, FrameView, Request, SessionOptions};
 use bareapk_framework::Runtime;
 
 struct Terminal {
@@ -35,13 +36,14 @@ impl EngineHost for Terminal {
 
 fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
-    let (mut seconds, mut missing, mut apks) = (10, false, Vec::new());
+    let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--image" => image = args.next().unwrap_or_default(),
             "--seconds" => seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(seconds),
             "--missing" => missing = true,
+            "--picture" => picture = args.next(),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -62,6 +64,11 @@ fn main() -> ExitCode {
         }
     };
     let _ = ended.recv_timeout(Duration::from_secs(seconds));
+    if let Some(file) = picture {
+        let saved =
+            engine.handle(Request::Screenshot { raw: false }).map(|(_, png)| std::fs::write(&file, png));
+        println!("picture {file}: {saved:?}");
+    }
     if missing {
         for (name, count) in engine.missing() {
             println!("missing: {name} ({count})");
