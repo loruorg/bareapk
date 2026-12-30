@@ -1,5 +1,6 @@
 //! What is where on a page: for fingers, for assistive technology, and for words that somebody looks for.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use super::boxes::{BoxId, Content, FieldKind};
@@ -236,6 +237,31 @@ impl Inspector<'_> {
             }
         }
         close(self, open, out);
+    }
+
+    /// The border box of each element that has one: left, top, right, bottom.
+    pub fn places(&self, root: BoxId) -> HashMap<Id, [f32; 4]> {
+        let mut out = HashMap::new();
+        let first = &self.layout.boxes[root];
+        let mut stack = vec![(root, first.x, first.y)];
+        while let Some((id, x, y)) = stack.pop() {
+            let b = &self.layout.boxes[id];
+            let y = y + self.layout.shift_down(id);
+            if let Some(node) = b.node {
+                out.insert(node, [x, y, x + b.width, y + b.height]);
+            }
+            let inside: Vec<BoxId> = match &b.content {
+                Content::Blocks(children) | Content::Flex(children) => children.clone(),
+                Content::Table(table) => table.cells.iter().map(|c| c.id).chain(table.caption).collect(),
+                Content::Lines(p) => p.runs.iter().filter_map(|r| r.atom).collect(),
+                _ => Vec::new(),
+            };
+            for child in inside.into_iter().chain(b.above.iter().copied()) {
+                let c = &self.layout.boxes[child];
+                stack.push((child, x + c.x, y + c.y));
+            }
+        }
+        out
     }
 
     // --- Words ---

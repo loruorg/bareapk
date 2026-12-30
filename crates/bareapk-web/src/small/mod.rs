@@ -345,6 +345,15 @@ impl Source {
         )
     }
 
+    /// Name and place of each element that has a box, by its number among all elements of the document.
+    pub fn places(&self, drawn: &mut Drawn) -> Vec<Option<(String, [f64; 4])>> {
+        let d = &self.document;
+        let Some(root) = drawn.root else { return Vec::new() };
+        let found = drawn.with_layout(|layout| Inspector { document: d, layout, count: 0 }.places(root));
+        let elements = d.below(Document::ROOT).into_iter().filter(|n| d.element(*n).is_some());
+        elements.map(|n| found.get(&n).map(|e| (d.name(n).to_owned(), e.map(f64::from)))).collect()
+    }
+
     /// Where the element with a name begins, for links with `#`.
     pub fn place_of(&self, drawn: &mut Drawn, name: &str) -> Option<f32> {
         let d = &self.document;

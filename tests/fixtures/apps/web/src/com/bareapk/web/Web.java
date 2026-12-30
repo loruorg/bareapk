@@ -35,6 +35,7 @@ import java.util.Arrays;
 public final class Web extends Activity {
     private WebView web;
     private int step;
+    private boolean scrolled;
 
     private static void say(String text) {
         Log.i("Web", text);
@@ -66,6 +67,7 @@ public final class Web extends Activity {
         @JavascriptInterface
         public void pressed(String city) {
             say("pressed with " + city);
+            runOnUiThread(() -> web.findAllAsync("the"));
         }
 
         public String hidden() {
@@ -181,6 +183,13 @@ public final class Web extends Activity {
         say("url " + web.getUrl() + " back " + web.canGoBack() + " progress " + web.getProgress());
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
+        web.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            if (!scrolled && y > 100) {
+                scrolled = true;
+                say("scrolled down");
+            }
+        });
+        web.setFindListener((active, count, done) -> say("found " + active + " of " + count));
         web.addJavascriptInterface(new App(), "App");
         setContentView(web);
         next();
@@ -208,7 +217,7 @@ public final class Web extends Activity {
             case 3:
                 say("url " + web.getUrl() + " back " + web.canGoBack());
                 evaluate("getComputedStyle(document.querySelector('h1')).color + ' ' + document.images[0].naturalWidth",
-                        () -> evaluate("window.scrollMaxY", () -> say("ready")));
+                        () -> say("ready"));
                 break;
             case 4:
                 WebBackForwardList list = web.copyBackForwardList();
@@ -221,10 +230,10 @@ public final class Web extends Activity {
                 web.loadUrl("https://bareapk.test/missing");
                 break;
             case 6:
-                web.loadUrl("https://127.0.0.1:9/refused");
+                web.loadUrl("https://127.0.0.1:64999/refused");
                 break;
             case 7:
-                web.loadData("<p id=x>100% &#x263a;", "text/html", "utf-8");
+                web.loadData("<title>Percent</title><p id=x>100% sure %26 %23", "text/html", "utf-8");
                 break;
             case 8:
                 evaluate("document.getElementById('x').textContent + origin", this::cookies);
