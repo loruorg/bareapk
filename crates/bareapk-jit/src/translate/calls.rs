@@ -5,7 +5,8 @@ use std::rc::Rc;
 use bareapk_dex::Insn;
 use bareapk_vm::Method;
 use bareapk_vm::compiled::helper::{self, call};
-use bareapk_vm::compiled::{LinkTarget, layout};
+use bareapk_vm::compiled::feedback::SEEN;
+use bareapk_vm::compiled::{LinkTarget, Probe, layout};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, Value, types::*};
 
@@ -36,39 +37,87 @@ impl Translator<'_> {
                 t.throw(n, helper::NULL_CALL, &[index, how]);
             });
         }
-        let result = match &call.target {
+        let result = self.reach(n, i, call, &call.target, &args)?;
+        self.scope.result = result.map(|v| (v, call.result));
+        Ok(())
+    }
+
+    /// Makes the way to a target, whose object is not null.
+    fn reach(
+        &mut self,
+        n: usize,
+        i: &Insn,
+        call: &Call,
+        target: &Target,
+        args: &[Value],
+    ) -> Result<Option<Value>, Refused> {
+        Ok(match target {
             Target::Unknown => {
                 let (index, how) = (self.int(i.index), self.int(call.how));
                 let object = args.first().copied().filter(|_| call.how != call::STATIC);
                 let object = object.unwrap_or(index);
                 let callee = self.call_checked(n, helper::FIND_METHOD, &[index, how, object]);
-                self.call_method(n, callee.ok_or(Refused::Damaged)?, None, &call.shape, &args)
+                self.call_method(n, callee.ok_or(Refused::Damaged)?, None, &call.shape, args)
             }
             Target::Method { method, exact } => {
                 self.start_class_of(n, method);
                 let callee = self.callee(n, method, *exact, args.first().copied())?;
-                self.call_method(n, callee, exact.then_some(*method), &call.shape, &args)
+                self.call_method(n, callee, exact.then_some(*method), &call.shape, args)
             }
             Target::Native(method) => {
                 self.start_class_of(n, method);
-                self.call_native(n, method, call, &args)
+                self.call_native(n, method, call, args)
             }
-            Target::Op(method, op) => match self.operation(n, *op, &args, call) {
+            Target::Op(method, op) => match self.operation(n, *op, args, call) {
                 Some(v) => Some(v),
                 None => {
                     let callee = self.method(method);
-                    self.call_method(n, callee, Some(method), &call.shape, &args)
+                    self.call_method(n, callee, Some(method), &call.shape, args)
                 }
             },
             Target::Inline { method, exact: true, body } => {
                 self.start_class_of(n, method);
-                self.inline(n, body, &args, &call.shape)?
+                self.inline(n, body, args, &call.shape)?
             }
-            Target::Inline { method, body, .. } => self.inline_or_call(n, method, body, &args, &call.shape)?,
+            Target::Inline { method, body, .. } => self.inline_or_call(n, method, body, args, &call.shape)?,
             Target::String(_) => None,
-        };
-        self.scope.result = result.map(|v| (v, call.result));
-        Ok(())
+            Target::Seen(targets, method) => self.guess(n, i, call, targets, method, args)?,
+        })
+    }
+
+    /// Compares the class of the object with those that earlier code has seen. All others take the normal way.
+    fn guess(
+        &mut self,
+        n: usize,
+        i: &Insn,
+        call: &Call,
+        targets: &[(u32, Target)],
+        method: &'static Method,
+        args: &[Value],
+    ) -> Result<Option<Value>, Refused> {
+        let class = self.class_word(args[0]);
+        let next = self.b.create_block();
+        let result = (call.shape.result != b'V').then(|| self.b.append_block_param(next, type_of(call.shape.result)));
+        for (id, target) in targets {
+            let (here, other) = (self.b.create_block(), self.b.create_block());
+            let same = self.b.ins().icmp_imm_s(IntCC::Equal, class, i64::from(*id));
+            self.b.ins().brif(same, here, &[], other, &[]);
+            self.b.switch_to_block(here);
+            self.b.seal_block(here);
+            let v = self.reach(n, i, call, target, args)?.map(|v| v.into());
+            self.b.ins().jump(next, v.as_slice());
+            self.b.switch_to_block(other);
+            self.b.seal_block(other);
+        }
+        if let Some(b) = self.b.current_block() {
+            self.b.set_cold_block(b);
+        }
+        let callee = self.callee(n, method, false, Some(args[0]))?;
+        let v = self.call_method(n, callee, None, &call.shape, args).map(|v| v.into());
+        self.b.ins().jump(next, v.as_slice());
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        Ok(result)
     }
 
     fn start_class_of(&mut self, n: usize, method: &Method) {
@@ -84,23 +133,38 @@ impl Translator<'_> {
         self.b.ins().load(I32, fixed, at, layout::CLASS_TABLE + m.slot() as i32 * 4)
     }
 
-    /// The address of the method that a call reaches. The object is not null.
-    fn callee(&mut self, n: usize, m: &'static Method, exact: bool, object: Option<Value>) -> Result<Value, Refused> {
-        let Some(object) = object.filter(|_| !exact) else { return Ok(self.method(m)) };
-        let class = self.class_word(object);
-        if !m.is_of_interface() {
-            let method = self.table_entry(class, m);
-            return Ok(self.heap(method));
+    /// The address of a word that belongs to a call and to a class. Bits of the number of the class choose it. Classes lie at
+    /// multiples of eight, and most are some hundred bytes long.
+    fn cell_for(&mut self, n: usize, class: Value) -> Result<Value, Refused> {
+        const { assert!(SEEN == 4) };
+        let cells = self.shared.new_cells(SEEN)?;
+        if self.counter.is_some() {
+            let site = self.site(self.scope.body.flow.insns[n].pc);
+            self.probes.push(Probe { site, cells });
         }
-        // Four cells have the last answers: the class in the low half, the method in the high half. Bits of the number of the
-        // class choose the cell. Classes lie at multiples of eight, and most are some hundred bytes long.
-        let cells = self.shared.new_cells(4)?;
         let cells = self.int(cells);
         let cells = self.heap(cells);
         let part = self.b.ins().ushr_imm_s(class, 2);
         let part = self.b.ins().band_imm_s(part, 3 << 3);
         let part = self.b.ins().uextend(I64, part);
-        let cell = self.b.ins().iadd(cells, part);
+        Ok(self.b.ins().iadd(cells, part))
+    }
+
+    /// The address of the method that a call reaches. The object is not null.
+    fn callee(&mut self, n: usize, m: &'static Method, exact: bool, object: Option<Value>) -> Result<Value, Refused> {
+        let Some(object) = object.filter(|_| !exact) else { return Ok(self.method(m)) };
+        let class = self.class_word(object);
+        let looks = self.counter.is_some() && !self.scope.is_cold;
+        if !m.is_of_interface() {
+            if looks {
+                let cell = self.cell_for(n, class)?;
+                self.b.ins().store(MemFlagsData::trusted().with_volatile(true), class, cell, 0);
+            }
+            let method = self.table_entry(class, m);
+            return Ok(self.heap(method));
+        }
+        // Some cells have the last answers: the class in the low half, the method in the high half.
+        let cell = self.cell_for(n, class)?;
         let known = self.b.ins().load(I64, MemFlagsData::trusted().with_volatile(true), cell, 0);
         let of = self.b.ins().ireduce(I32, known);
         let same = self.b.ins().icmp(IntCC::Equal, of, class);
@@ -137,7 +201,7 @@ impl Translator<'_> {
         let inner = Scope::new(&mut self.b, body.clone(), Returns::To(after), outer, Some(caller));
         let mine = std::mem::replace(&mut self.scope, inner);
         self.start_registers(args);
-        let first = self.scope.blocks[0];
+        let first = self.scope.blocks[self.scope.body.flow.entry];
         self.b.ins().jump(first, &[]);
         self.translate_scope()?;
         self.scope = mine;

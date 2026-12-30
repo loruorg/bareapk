@@ -6,6 +6,17 @@ use bareapk_dex::{Code, Insn, Payload};
 
 use crate::Refused;
 
+/// What a block does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// It has instructions of the method.
+    Code,
+    /// Finds out how far the main part of a loop may count, by its place in [`Body::counted`](crate::plan::Body::counted).
+    Limit(usize),
+    /// Goes to the main part of the loop below that limit, else to the original loop.
+    Guard(usize),
+}
+
 /// Instructions without a jump in or out in the middle.
 pub struct Block {
     /// Its instructions, as a range of [`Flow::insns`].
@@ -16,8 +27,10 @@ pub struct Block {
     pub is_loop: bool,
     /// All ways from here end with an exception, so the code runs rarely.
     pub is_cold: bool,
+    pub kind: Kind,
 }
 
+#[derive(Clone)]
 pub struct Step {
     pub pc: u32,
     pub insn: Insn,
@@ -27,8 +40,9 @@ pub struct Step {
 
 pub struct Flow {
     pub insns: Vec<Step>,
-    /// The first one is the entry.
     pub blocks: Vec<Block>,
+    /// The block where the code starts.
+    pub entry: usize,
     /// Lists of handlers in the order of the DEX file.
     pub catches: Vec<Vec<usize>>,
 }
@@ -159,7 +173,7 @@ impl Flow {
             if !last.insn.ends_block() {
                 next.push(block_at(last.pc + last.insn.units() as u32)?);
             }
-            blocks[number(n)] = Some(Block { insns: *from..to, next, is_loop: false, is_cold: false });
+            blocks[number(n)] = Some(Block { insns: *from..to, next, is_loop: false, is_cold: false, kind: Kind::Code });
         }
         let mut blocks: Vec<Block> = blocks.into_iter().flatten().collect();
         blocks.iter_mut().zip(back).for_each(|(b, is)| b.is_loop = is);
@@ -170,30 +184,32 @@ impl Flow {
             if used(n) { list.iter().map(|pc| block_at(*pc)).collect() } else { Ok(Vec::new()) }
         });
         let catches = catches.collect::<Result<_, _>>()?;
-        Ok(Flow { insns, blocks, catches })
+        Ok(Flow { insns, blocks, entry: 0, catches })
     }
 
     pub fn steps(&self, block: usize) -> &[Step] {
         &self.insns[self.blocks[block].insns.clone()]
     }
 
+    /// The blocks to which a block can go, by exceptions too.
+    pub fn followers(&self, block: usize) -> Vec<usize> {
+        let handlers = self.steps(block).iter().filter_map(|s| s.catches);
+        let mut to: Vec<usize> = handlers.flat_map(|c| self.catches[c].iter().copied()).collect();
+        to.extend(self.blocks[block].next.iter().copied());
+        to
+    }
+
     /// The blocks in an order in which most come after all that lead to them.
     pub fn order(&self) -> Vec<usize> {
         let mut seen = vec![false; self.blocks.len()];
         let mut out = Vec::with_capacity(self.blocks.len());
-        let follow = |b: usize| {
-            let handlers = self.steps(b).iter().filter_map(|s| s.catches);
-            let mut to: Vec<usize> = handlers.flat_map(|c| self.catches[c].iter().copied()).collect();
-            to.extend(self.blocks[b].next.iter().copied());
-            to
-        };
-        seen[0] = true;
-        let mut stack = vec![(0, follow(0))];
+        seen[self.entry] = true;
+        let mut stack = vec![(self.entry, self.followers(self.entry))];
         while let Some((b, to)) = stack.last_mut() {
             match to.pop() {
                 Some(t) if !seen[t] => {
                     seen[t] = true;
-                    stack.push((t, follow(t)));
+                    stack.push((t, self.followers(t)));
                 }
                 Some(_) => {}
                 None => {

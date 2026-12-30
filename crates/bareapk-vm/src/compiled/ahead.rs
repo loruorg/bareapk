@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU32, Ordering::*};
 
 use sha2::{Digest, Sha256};
 
-use super::{CallSite, Inlined, Link, LinkTarget, Unit, signature};
+use super::{CallSite, Inlined, Link, LinkTarget, Probe, Unit, signature};
 use crate::Vm;
 use crate::class::{Kind, Method};
 use crate::hash::Map;
@@ -33,7 +33,7 @@ use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"BareCOD\0";
 /// Changes with each change of this format, of [`Unit`] and of its tables.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const HEAD: usize = 4096;
 /// Code starts at multiples of this.
 const ALIGN: usize = 32;
@@ -79,6 +79,9 @@ pub struct Piece {
     pub inlined: Vec<Inlined>,
     pub calls: Vec<CallSite>,
     pub links: Vec<Link>,
+    pub probes: Vec<Probe>,
+    /// Where the code counts, or zero.
+    pub counter: u32,
 }
 
 /// The number of the unit for a piece, which its code needs before the file exists.
@@ -109,17 +112,22 @@ fn build(key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec<u8>, Refuse
         p.inlined.iter().for_each(|i| words(&mut tables, &[i.method, i.pc, i.caller]));
         let calls = table(&mut tables);
         p.calls.iter().for_each(|c| words(&mut tables, &[c.back, c.site, c.landing]));
-        places.push((inlined, calls));
+        let probes = table(&mut tables);
+        p.probes.iter().for_each(|x| words(&mut tables, &[x.site, x.cells]));
+        places.push((inlined, calls, probes));
     }
     // The code has pages of its own, so that what stack traces need does not lie between.
     let mut entry = (tables_at + tables.len()).next_multiple_of(sys::PAGE);
     let mut out = vec![0; HEAD];
     let mut entries = Vec::with_capacity(pieces.len());
-    for (p, (inlined, calls)) in pieces.iter().zip(places) {
+    for (p, (inlined, calls, probes)) in pieces.iter().zip(places) {
         let (at, size) = (CODE_START + entry as u32, p.bytes.len() as u32);
         let counts = (p.inlined.len() as u32, p.calls.len() as u32);
         // The order of the fields of `Unit`.
-        words(&mut out, &[p.method.id, at, size, inlined, counts.0, calls, counts.1, 0, 0]);
+        let probes = [probes, p.probes.len() as u32, p.counter];
+        words(&mut out, &[p.method.id, at, size, inlined, counts.0, calls, counts.1]);
+        words(&mut out, &probes);
+        words(&mut out, &[0, 0]);
         entries.push(entry);
         entry = (entry + p.bytes.len()).next_multiple_of(ALIGN);
     }

@@ -234,6 +234,11 @@ impl Env {
 }
 
 impl Class {
+    /// The number of the class, which is its offset in the memory of the runtime.
+    pub fn number(&self) -> u32 {
+        self.id
+    }
+
     /// True for classes of the platform, whose methods do what their documentation says.
     pub fn is_from_platform(&self) -> bool {
         self.loader().is_boot()

@@ -1,12 +1,12 @@
 //! One compilation, and what all of a runtime share: memory for code and the settings of Cranelift.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bareapk_vm::compiled::ahead::MOST_CELLS;
 use bareapk_vm::compiled::{
-    CallSite, CodeMemory, Inlined, Link, LinkTarget, MachineCode, Source, layout,
+    CallSite, CodeMemory, Inlined, Link, LinkTarget, MachineCode, Probe, Source, Unit, layout,
 };
 use bareapk_vm::{Method, Vm};
 use cranelift_codegen::ir::{ExternalName, UserExternalName};
@@ -16,7 +16,7 @@ use cranelift_codegen::{Context, MachExceptionHandler, MachReloc, RelocTarget};
 use cranelift_frontend::FunctionBuilderContext;
 
 use crate::Refused;
-use crate::plan::Planner;
+use crate::plan::{Feedback, Planner};
 use crate::translate;
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -42,6 +42,10 @@ pub struct Shared {
     pub object_class: u32,
     /// The processor can make a store visible before those in front of it.
     pub weak_stores: bool,
+    /// Calls and rounds of loops until code tells what it has seen.
+    pub rounds: u32,
+    /// What the code of methods has seen, by the numbers of the methods.
+    feedback: Mutex<HashMap<u32, Arc<Feedback>>>,
 }
 
 /// The convention between methods, and for functions of the runtime.
@@ -53,6 +57,9 @@ pub struct Translated {
     pub inlined: Vec<Inlined>,
     pub calls: Vec<CallSite>,
     pub links: Vec<Link>,
+    pub probes: Vec<Probe>,
+    /// Where the code counts, or zero.
+    pub counter: u32,
 }
 
 fn failed(e: impl std::fmt::Display) -> Refused {
@@ -96,7 +103,7 @@ fn target_of(name: &UserExternalName) -> Option<LinkTarget> {
 }
 
 impl Shared {
-    pub fn new(cells: Cells, object_class: u32) -> Result<Shared, Refused> {
+    pub fn new(cells: Cells, object_class: u32, rounds: u32) -> Result<Shared, Refused> {
         let isa = isa()?;
         Ok(Shared {
             native_conv: CallConv::triple_default(isa.triple()),
@@ -104,7 +111,15 @@ impl Shared {
             cells,
             object_class,
             weak_stores: cfg!(not(target_arch = "x86_64")),
+            rounds,
+            feedback: Mutex::default(),
         })
+    }
+
+    /// Keeps what a unit has seen, for the next code of its method.
+    pub fn learn(&self, vm: &Vm, method: &Method, unit: &Unit) {
+        let seen = vm.seen(unit).into_iter().collect();
+        lock(&self.feedback).insert(method.number(), Arc::new(seen));
     }
 
     /// The offset of new words that are zero, which machine code uses to remember something.
@@ -137,7 +152,14 @@ impl Shared {
     }
 
     /// Lets Cranelift turn a function into machine code.
-    fn finish(&self, context: &mut Context, inlined: Vec<Inlined>) -> Result<Translated, Refused> {
+    fn finish(&self, context: &mut Context, made: translate::Tables) -> Result<Translated, Refused> {
+        let translate::Tables { inlined, probes, counter } = made;
+        context.compute_cfg();
+        context.compute_domtree();
+        context.eliminate_unreachable_code(&*self.isa).map_err(|e| failed(format!("{e:?}")))?;
+        context.remove_constant_phis(&*self.isa).map_err(|e| failed(format!("{e:?}")))?;
+        context.func.dfg.resolve_all_aliases();
+        crate::opt::run(&mut context.func);
         let made = context.compile(&*self.isa, &mut Default::default()).map_err(|e| failed(format!("{e:?}")))?;
         let bytes = made.code_buffer().to_vec();
         // Each call was made with its site as the source position.
@@ -165,7 +187,7 @@ impl Shared {
         };
         let links = relocs.iter().map(link).collect::<Option<_>>();
         let links = links.ok_or_else(|| failed("the code names something outside of it"))?;
-        Ok(Translated { bytes, inlined, calls, links })
+        Ok(Translated { bytes, inlined, calls, links, probes, counter })
     }
 
     /// Makes the code for a method or loop. The text explains it if somebody asks.
@@ -198,7 +220,7 @@ impl Shared {
     ) -> Result<usize, Refused> {
         let unit = vm.new_unit(method);
         let made = self.translate(vm, method, loop_at, unit.number(vm), context)?;
-        let code = MachineCode { bytes: &made.bytes, inlined: &made.inlined, calls: &made.calls, links: &made.links };
+        let code = MachineCode { bytes: &made.bytes, inlined: &made.inlined, calls: &made.calls, links: &made.links, probes: &made.probes, counter: made.counter };
         match loop_at {
             None => vm.install(unit, &code),
             Some(pc) => vm.install_loop(pc, unit, &code),
@@ -217,9 +239,13 @@ impl Shared {
         context: &mut Context,
     ) -> Result<Translated, Refused> {
         let source = Source::new(method).ok_or(Refused::Damaged)?;
-        let body = Planner::new(vm).method(source, loop_at)?;
+        let feedback = lock(&self.feedback).get(&method.number()).cloned();
+        let mut planner = Planner::new(vm, matches!(self.cells, Cells::Run(_)), feedback.as_deref());
+        let body = planner.method(source, loop_at)?;
+        // Code that knows what there is to see does not look again.
+        let looks = feedback.is_none() && planner.open_calls > 0;
         let mut builder = FunctionBuilderContext::new();
-        let inlined = translate::translate(self, body, loop_at, unit, &mut context.func, &mut builder)?;
-        self.finish(context, inlined)
+        let made = translate::translate(self, body, loop_at, unit, looks, &mut context.func, &mut builder)?;
+        self.finish(context, made)
     }
 }

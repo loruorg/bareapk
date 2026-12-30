@@ -1,0 +1,125 @@
+//! What machine code has seen while it ran, so that better code can follow.
+//!
+//! The first code of a method counts its calls and the rounds of its loops, if it has calls whose target depends on the
+//! object. Each such call notes the classes of its objects. When the count is full for the first time, the notes are thrown
+//! away, because a program does other things while it starts. When it is full again, the compiler makes better code out of
+//! the notes. An activation that is in a loop then goes on in that code.
+
+use std::sync::atomic::{AtomicU64, Ordering::*};
+
+use super::Unit;
+use crate::class::{Class, Kind, Method};
+use crate::{Env, Vm};
+
+/// Words of 64 bits in which a call notes classes, in their low halves. Bits of the number of the class choose the word.
+pub const SEEN: u32 = 4;
+
+/// The site of a call from old code to the better code of the same activation. Stack traces show only the latter.
+pub const HANDED_OVER: u32 = super::INLINED - 1;
+
+/// A call that notes the classes of its objects.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Probe {
+    pub site: u32,
+    /// Where its words are.
+    pub cells: u32,
+}
+
+/// Methods with a position in each, the outermost first. It names a call in the same way in old and in better code.
+pub type Path = Vec<(u32, u32)>;
+
+/// The high half of the word with the count.
+mod phase {
+    /// The first count. Its notes do not matter.
+    pub const START: u64 = 0;
+    pub const NOTING: u64 = 1;
+    /// The compiler has the notes.
+    pub const DONE: u64 = 2;
+}
+
+impl Vm {
+    fn cell(&self, at: u32) -> &AtomicU64 {
+        // SAFETY: units have the offsets of words that stay as long as the runtime, and all access to them is atomic.
+        unsafe { &*self.space().at(at).cast::<AtomicU64>() }
+    }
+
+    fn probes(&self, unit: &Unit) -> &'static [Probe] {
+        let count = unit.probes_count.load(Relaxed) as usize;
+        if count == 0 {
+            return &[];
+        }
+        // SAFETY: the table lies behind the code as long as the code is there.
+        unsafe { std::slice::from_raw_parts(self.space().at(unit.probes.load(Relaxed)).cast(), count) }
+    }
+
+    /// The classes that each call of a unit has noted.
+    pub fn seen(&self, unit: &Unit) -> Vec<(Path, Vec<&'static Class>)> {
+        let base = self.space().base();
+        let path = |mut site: u32| {
+            let mut path = Vec::new();
+            loop {
+                let ((method, pc), caller) = unit.place(base, site);
+                path.push((method.id, pc));
+                match caller {
+                    Some(outer) => site = outer,
+                    None => break,
+                }
+            }
+            path.reverse();
+            path
+        };
+        let classes = |cells: u32| {
+            let mut found: Vec<u32> =
+                (0..SEEN).map(|n| self.cell(cells + n * 8).load(Relaxed) as u32).collect();
+            found.sort_unstable();
+            found.dedup();
+            // SAFETY: machine code only writes numbers of classes there, and classes live as long as the runtime.
+            found.retain(|id| *id != 0);
+            found.into_iter().map(|id| unsafe { &*self.space().at(id).cast::<Class>() }).collect()
+        };
+        self.probes(unit).iter().map(|p| (path(p.site), classes(p.cells))).collect()
+    }
+
+    /// The method that objects of a class have for a virtual method or a method of an interface, if it can run.
+    pub fn implementation(&self, class: &'static Class, method: &'static Method) -> Option<&'static Method> {
+        let found = class.select(method);
+        let runs = [Kind::Bytecode, Kind::Compiled, Kind::Native].iter().any(|k| *k as u8 == found.kind());
+        (runs && class.is_subclass_of(method.class())).then_some(found)
+    }
+}
+
+impl Env {
+    /// The count of a unit is full. `loop_at` is the position of the loop that counted, or `u32::MAX`. The result is the
+    /// address of better code for the rest of the activation from that loop on, or zero.
+    pub(crate) fn count_is_full(&self, loop_at: u32) -> u64 {
+        let vm = self.vm();
+        let Some((unit, _)) = self.calling_unit() else { return 0 };
+        let count = vm.cell(unit.counter.load(Relaxed));
+        let phase = count.load(Relaxed) >> 32;
+        // Several threads can come here at once. One of them goes on.
+        let next = (phase + 1).min(phase::DONE);
+        if count.swap(next << 32, Relaxed) >> 32 != phase {
+            return 0;
+        }
+        let Some(compiler) = vm.compiler.get() else { return 0 };
+        let method = vm.method_at(unit.method);
+        let at = Some(loop_at).filter(|at| *at != u32::MAX);
+        match phase {
+            phase::START => {
+                let cells = vm.probes(unit).iter().flat_map(|p| (0..SEEN).map(move |n| p.cells + n * 8));
+                cells.for_each(|c| vm.cell(c).store(0, Relaxed));
+            }
+            phase::NOTING => compiler.improve(self, method, unit, at),
+            _ => {
+                let loops = vm.loops.lock().unwrap_or_else(|e| e.into_inner());
+                let better = at.and_then(|at| loops.get(&(method.id, at)).copied().flatten());
+                // Code that counts itself is not better.
+                if let Some(better) = better.filter(|b| b.counter.load(Relaxed) == 0) {
+                    return self.at(better.entry.load(Relaxed)) as u64;
+                }
+            }
+        }
+        0
+    }
+}

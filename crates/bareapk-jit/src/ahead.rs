@@ -11,7 +11,7 @@ use bareapk_vm::{Env, Method, Vm};
 use cranelift_codegen::Context;
 
 use crate::Refused;
-use crate::compile::{Cells, Shared, lock};
+use crate::compile::{Cells, Shared, Translated, lock};
 
 /// Cranelift walks through large methods by recursion.
 const STACK: usize = 16 << 20;
@@ -57,6 +57,7 @@ pub fn make(env: &Env, methods: &[&'static Method], path: &Path, key: &[u8; 32])
     let shared = Shared::new(
         Cells::Ahead(AtomicU32::new(0), methods.iter().map(|m| m.number()).collect()),
         env.vm().object_class(),
+        crate::Options::default().rounds,
     )?;
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, Piece, Option<Refused>)>> = Mutex::default();
@@ -76,12 +77,14 @@ pub fn make(env: &Env, methods: &[&'static Method], path: &Path, key: &[u8; 32])
                 inlined: Vec::new(),
                 calls: Vec::new(),
                 links: Vec::new(),
+                probes: Vec::new(),
+                counter: 0,
             };
             let (piece, refused) = match made {
-                Ok(Ok(m)) => (
-                    Piece { method, bytes: m.bytes, inlined: m.inlined, calls: m.calls, links: m.links },
-                    None,
-                ),
+                Ok(Ok(m)) => {
+                    let Translated { bytes, inlined, calls, links, probes, counter } = m;
+                    (Piece { method, bytes, inlined, calls, links, probes, counter }, None)
+                }
                 Ok(Err(e)) => (empty(), Some(e)),
                 Err(_) => (empty(), Some(Refused::Failed("the compiler panicked".into()))),
             };

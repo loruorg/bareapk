@@ -5,13 +5,15 @@ use std::rc::Rc;
 
 use bareapk_dex::Insn;
 use bareapk_vm::compiled::helper::call;
+use bareapk_vm::compiled::feedback::Path;
 use bareapk_vm::compiled::{Source, is_exact};
-use bareapk_vm::{Method, Vm};
+use bareapk_vm::{Class, Method, Vm};
 
 use crate::Refused;
 use crate::facts::Facts;
 use crate::flow::{Flow, is_call};
 use crate::known::Op;
+use crate::loops::{self, Counted};
 use crate::operands::{Bank, signature};
 use crate::shape::Shape;
 
@@ -20,13 +22,18 @@ pub struct Body {
     pub source: Source,
     pub flow: Flow,
     pub facts: Facts,
-    /// The registers of the arguments, and their letters.
+    /// How many registers the method has.
+    pub registers: u16,
+    /// Those of the arguments, and their letters.
     pub args: Vec<(u16, u8)>,
     pub calls: HashMap<usize, Call>,
+    /// Loops with a main part whose counter has a limit.
+    pub counted: Vec<Counted>,
     /// Nothing is called on the normal way through the method.
     pub is_quiet: bool,
 }
 
+#[derive(Clone)]
 pub struct Call {
     pub how: u32,
     pub shape: Shape,
@@ -36,6 +43,7 @@ pub struct Call {
     pub target: Target,
 }
 
+#[derive(Clone)]
 pub enum Target {
     /// No code has made this call yet, so the runtime must look for the method.
     Unknown,
@@ -46,6 +54,9 @@ pub enum Target {
     /// Exactly this native method.
     Native(&'static Method),
     Op(&'static Method, Op),
+    /// The methods that objects of some classes have, by the numbers of the classes, and the declared method for all others.
+    /// The code has seen only these classes so far.
+    Seen(Vec<(u32, Target)>, &'static Method),
     /// A constructor of `String`, and the method that makes the string if it is known.
     String(Option<&'static Method>),
 }
@@ -62,12 +73,21 @@ pub const DEEPEST: usize = 7;
 /// A method can be a part of itself this often.
 const AGAIN: usize = 1;
 
+/// The classes of the objects of calls, by the place of the call.
+pub type Feedback = HashMap<Path, Vec<&'static Class>>;
+
 pub struct Planner<'a> {
     pub vm: &'a Vm,
+    /// What earlier code has seen, if there was some.
+    feedback: Option<&'a Feedback>,
+    /// Calls whose target depends on the object.
+    pub open_calls: usize,
+    /// The code runs all the time, so it may be larger if that makes it faster.
+    is_hot: bool,
     /// Instructions that may still be inlined.
     left: usize,
-    /// The methods around the current one.
-    chain: Vec<u32>,
+    /// The methods around the current one and that one, each with the position of the current call.
+    chain: Path,
 }
 
 /// Instructions that call nothing on their normal way, if everything that they name is known.
@@ -83,8 +103,8 @@ fn is_quiet(source: &Source, i: &Insn) -> bool {
 }
 
 impl<'a> Planner<'a> {
-    pub fn new(vm: &'a Vm) -> Planner<'a> {
-        Planner { vm, left: TOGETHER, chain: Vec::new() }
+    pub fn new(vm: &'a Vm, is_hot: bool, feedback: Option<&'a Feedback>) -> Planner<'a> {
+        Planner { vm, feedback, open_calls: 0, is_hot, left: TOGETHER, chain: Vec::new() }
     }
 
     /// Plans a method, or the rest of it from a loop on.
@@ -106,11 +126,14 @@ impl<'a> Planner<'a> {
         let known: &[_] = if loop_at.is_none() { &args } else { &[] };
         let result = source.method.shorty()[0];
         let facts = Facts::new(source.dex(), &flow, code.registers, result, known, object)?;
-        self.chain.push(source.method.number());
+        self.chain.push((source.method.number(), 0));
         let mut calls = HashMap::new();
         for block in &flow.blocks {
             for n in block.insns.clone() {
                 let i = &flow.insns[n].insn;
+                if let Some(here) = self.chain.last_mut() {
+                    here.1 = flow.insns[n].pc;
+                }
                 if is_call(i.code) && i.code < 0xfa {
                     let makes_string = facts.makes_string.contains_key(&n);
                     calls.insert(n, self.call(&source, i, makes_string, block.is_cold)?);
@@ -129,7 +152,12 @@ impl<'a> Planner<'a> {
                     Some(_) => false,
                 }
         });
-        Ok(Body { source, flow, facts, args, calls, is_quiet: is_quiet && loop_at.is_none() })
+        let is_quiet = is_quiet && loop_at.is_none();
+        let mut body = Body { source, flow, facts, registers: code.registers, args, calls, counted: Vec::new(), is_quiet };
+        if self.is_hot {
+            loops::copy(&mut body);
+        }
+        Ok(body)
     }
 
     fn call(&mut self, source: &Source, i: &Insn, makes_string: bool, is_cold: bool) -> Result<Call, Refused> {
@@ -163,9 +191,17 @@ impl<'a> Planner<'a> {
             return Ok(Target::Native(method));
         }
         let plain = Target::Method { method, exact };
+        if !exact && !is_cold {
+            if let Some(seen) = self.seen(method)? {
+                return Ok(seen);
+            }
+        }
         // An object of another class has another method in the table, so one look tells. Interfaces have no such place.
         let certain = exact || !method.is_of_interface() && method.is_only();
-        let again = self.chain.iter().filter(|m| **m == method.number()).count();
+        let again = self.chain.iter().filter(|m| m.0 == method.number()).count();
+        if !certain && !is_cold {
+            self.open_calls += 1;
+        }
         if is_cold || !certain || self.chain.len() > DEEPEST || again > AGAIN {
             return Ok(plain);
         }
@@ -186,5 +222,21 @@ impl<'a> Planner<'a> {
                 Ok(plain)
             }
         }
+    }
+
+    /// The targets for the classes that earlier code has seen at the current call, if they are few.
+    fn seen(&mut self, method: &'static Method) -> Result<Option<Target>, Refused> {
+        /// More tests cost more than the calls that they save.
+        const FEW: usize = 2;
+        let Some(classes) = self.feedback.and_then(|f| f.get(&self.chain)) else { return Ok(None) };
+        if classes.is_empty() || classes.len() > FEW {
+            return Ok(None);
+        }
+        let mut targets = Vec::new();
+        for class in classes {
+            let Some(found) = self.vm.implementation(class, method) else { return Ok(None) };
+            targets.push((class.number(), self.target(found, call::DIRECT, false)?));
+        }
+        Ok(Some(Target::Seen(targets, method)))
     }
 }

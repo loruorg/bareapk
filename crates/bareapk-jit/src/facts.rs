@@ -62,8 +62,12 @@ pub struct Facts {
     pub not_null: Vec<bool>,
     /// The calls of constructors of `String`, with the registers whose references later code reads.
     pub makes_string: HashMap<usize, Vec<u16>>,
+    /// For each instruction, the register that it writes, and if the next one belongs to it.
+    writes: Vec<Option<(u16, bool)>>,
     /// Values that are read before they are written, from the start of the code on.
     pub at_entry: Vec<(u16, Bank)>,
+    /// The same from the head of each loop on.
+    pub at_loops: HashMap<usize, Vec<(u16, Bank)>>,
 }
 
 fn is_string_constructor(dex: &Dex, i: &Insn) -> bool {
@@ -123,6 +127,7 @@ impl Facts {
         if !all.iter().all(|o| o.reads.iter().chain(&o.writes).all(fits)) {
             return Err(Refused::Damaged);
         }
+        let writes = all.iter().map(|o| o.writes.map(|(r, k)| (r, k.is_wide()))).collect();
         let a = Analysis { flow, operands: all, registers: registers.into() };
         let mut start = State { floats: Set::empty(a.registers), not_null: Set::empty(a.registers) };
         args.iter().filter(|(_, l)| matches!(l, b'F' | b'D')).for_each(|(r, _)| start.floats.add((*r).into()));
@@ -132,8 +137,29 @@ impl Facts {
             .filter(|n| is_string_constructor(dex, &flow.insns[*n].insn))
             .map(|n| (n, Vec::new()))
             .collect();
-        let (wanted, at_entry) = a.backward(&stored, &mut makes_string);
-        Ok(Facts { wanted, stored, not_null, makes_string, at_entry })
+        let (wanted, at) = a.backward(&stored, &mut makes_string);
+        let live = |b: usize| at[b].iter().map(|n| ((n / 4) as u16, Bank::ALL[n % 4])).collect();
+        let loops = (0..flow.blocks.len()).filter(|b| flow.blocks[*b].is_loop);
+        let at_loops = loops.map(|b| (b, live(b))).collect();
+        Ok(Facts { wanted, stored, not_null, makes_string, writes, at_entry: live(flow.entry), at_loops })
+    }
+
+    /// The registers that an instruction writes.
+    pub fn written(&self, n: usize) -> impl Iterator<Item = u16> {
+        self.writes[n].into_iter().flat_map(|(r, is_wide)| r..=r + u16::from(is_wide))
+    }
+
+    /// Appends what is known about an instruction, for a copy of it at the end of the list. A copy is on fewer ways, so
+    /// everything holds there too.
+    pub fn copy(&mut self, n: usize) {
+        let to = self.wanted.len();
+        self.wanted.push(self.wanted[n]);
+        self.stored.push(self.stored[n]);
+        self.not_null.push(self.not_null[n]);
+        self.writes.push(self.writes[n]);
+        if let Some(readers) = self.makes_string.get(&n).cloned() {
+            self.makes_string.insert(to, readers);
+        }
     }
 }
 
@@ -272,7 +298,7 @@ impl Analysis<'_> {
         &self,
         stored: &[Bank],
         makes_string: &mut HashMap<usize, Vec<u16>>,
-    ) -> (Vec<u8>, Vec<(u16, Bank)>) {
+    ) -> (Vec<u8>, Vec<Set>) {
         let size = self.registers * 4;
         let flow = self.flow;
         let mut order = flow.order();
@@ -299,7 +325,6 @@ impl Analysis<'_> {
                 }
             }
         }
-        let at_entry = at[0].iter().map(|n| ((n / 4) as u16, Bank::ALL[n % 4])).collect();
-        (wanted, at_entry)
+        (wanted, at)
     }
 }

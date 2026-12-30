@@ -21,6 +21,7 @@
 
 pub mod ahead;
 mod bridge;
+pub mod feedback;
 pub mod helper;
 pub mod layout;
 mod lookup;
@@ -31,6 +32,7 @@ mod walk;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
+pub use feedback::Probe;
 pub use lookup::{FieldPlace, Source, TypeFacts, facts, is_exact};
 pub use memory::CodeMemory;
 
@@ -50,6 +52,11 @@ pub trait Compiler: Send + Sync + 'static {
     /// Hears of each note of a method without code, and tells if the method is worth the work now. `heat` is how often it was
     /// noted.
     fn is_worth(&self, method: &Method, heat: u32) -> bool;
+
+    /// Makes better code for a method, and for the rest of it from the loop at `loop_at` on, out of what a unit has seen.
+    fn improve(&self, env: &Env, method: &'static Method, unit: &'static Unit, loop_at: Option<u32>) {
+        let _ = (env, method, unit, loop_at);
+    }
 
     /// Methods that wait for their code still run in the interpreter, so more threads may be useful.
     fn remind(&self) {}
@@ -137,7 +144,7 @@ pub(crate) struct Site {
 pub struct Unit {
     /// [`Method::number`].
     method: u32,
-    /// Where the code starts. Zero until it is installed, like the next five.
+    /// Where the code starts. Zero until it is installed, like the next ones up to `counter`.
     entry: AtomicU32,
     size: AtomicU32,
     /// Tables of [`Inlined`] and of [`CallSite`], the second one sorted.
@@ -145,6 +152,11 @@ pub struct Unit {
     inlined_count: AtomicU32,
     calls: AtomicU32,
     calls_count: AtomicU32,
+    /// The table of [`Probe`]s.
+    probes: AtomicU32,
+    probes_count: AtomicU32,
+    /// The word in which the code counts, or zero. See [`feedback`].
+    counter: AtomicU32,
     /// How often the method had code before.
     version: u32,
     /// How often the code had to look for something that was not known when it was made.
@@ -158,6 +170,9 @@ pub struct MachineCode<'a> {
     /// Sorted by [`CallSite::back`].
     pub calls: &'a [CallSite],
     pub links: &'a [Link],
+    pub probes: &'a [Probe],
+    /// Where the code counts, or zero.
+    pub counter: u32,
 }
 
 /// A method and a position in it.
@@ -234,6 +249,9 @@ impl Vm {
             inlined_count: zero(),
             calls: zero(),
             calls_count: zero(),
+            probes: zero(),
+            probes_count: zero(),
+            counter: zero(),
             version,
             misses: zero(),
         };
@@ -250,6 +268,10 @@ impl Vm {
         let calls = bytes.len() as u32;
         for c in code.calls {
             [c.back, c.site, c.landing].iter().for_each(|w| bytes.extend(w.to_ne_bytes()));
+        }
+        let probes = bytes.len() as u32;
+        for p in code.probes {
+            [p.site, p.cells].iter().for_each(|w| bytes.extend(w.to_ne_bytes()));
         }
         let entry = self.code_memory.add_with(bytes.len(), |entry| {
             for link in code.links {
@@ -268,6 +290,9 @@ impl Vm {
             (&unit.inlined_count, code.inlined.len() as u32),
             (&unit.calls, entry + calls),
             (&unit.calls_count, code.calls.len() as u32),
+            (&unit.probes, entry + probes),
+            (&unit.probes_count, code.probes.len() as u32),
+            (&unit.counter, code.counter),
             (&unit.entry, entry),
         ] {
             field.store(value, Relaxed);

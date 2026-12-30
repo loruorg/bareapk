@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use bareapk_vm::compiled::Compiler;
+use bareapk_vm::compiled::{Compiler, Unit};
 use bareapk_vm::{Env, Method, Vm};
 
 use crate::compile::{Cells, Shared, lock};
@@ -35,7 +35,7 @@ impl Options {
 }
 
 pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
-    let shared = Shared::new(Cells::Run(vm.code_memory().clone()), vm.object_class())?;
+    let shared = Shared::new(Cells::Run(vm.code_memory().clone()), vm.object_class(), options.rounds)?;
     let jit = Jit { work: Arc::new(Work { shared, options, state: Mutex::default(), changed: Condvar::new(), notes: AtomicU32::new(0) }) };
     if vm.set_compiler(jit) { Ok(()) } else { Err(Refused::Failed("the runtime has a compiler already".into())) }
 }
@@ -157,6 +157,16 @@ impl Compiler for Jit {
             // An error means that the thread has ended. Then the interpreter goes on.
             let _ = env.blocking(|| receiver.recv());
         }
+    }
+
+    fn improve(&self, env: &Env, method: &'static Method, unit: &'static Unit, loop_at: Option<u32>) {
+        if self.work.options.threads == 0 {
+            return;
+        }
+        self.work.shared.learn(env.vm(), method, unit);
+        // The activation that counted needs its loop first.
+        loop_at.into_iter().for_each(|pc| self.request(env, method, Some(pc)));
+        self.request(env, method, None);
     }
 
     fn remind(&self) {

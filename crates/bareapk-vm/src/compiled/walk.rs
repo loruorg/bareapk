@@ -3,6 +3,7 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
+use super::feedback::HANDED_OVER;
 use super::{CallSite, Site, Unit};
 use crate::Env;
 use crate::class::Method;
@@ -66,6 +67,11 @@ impl Iterator for Activations<'_> {
         let env = self.env;
         loop {
             if let Some((unit, site, pointer)) = self.machine {
+                if site == HANDED_OVER {
+                    // The activation goes on in better code, which has been here already.
+                    self.machine = env.caller_of(pointer);
+                    continue;
+                }
                 // Methods that are a part of others come first. The method itself comes last, and then its caller.
                 let (place, caller) = unit.place(env.base, site);
                 self.machine = match caller {
