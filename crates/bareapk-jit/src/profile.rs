@@ -15,6 +15,8 @@
 //!   20 Ljava/util/Objects;->equals(Ljava/lang/Object;Ljava/lang/Object;)Z@5 = Ljava/lang/String; Ljava/lang/Integer;
 //! ```
 //!
+//! `  often` stands for a method that has run often and calls nothing whose target depends on an object.
+//!
 //! A class can come several times, because the code of the methods goes into memory in the order of the list, and methods
 //! that most programs use come first. Lines that start with `#` are for people.
 
@@ -28,6 +30,9 @@ use bareapk_vm::{Class, Env, Method, Ref, Vm};
 /// The list for the platform, from runs of many apps. `cargo xtask profile` makes it.
 pub const PLATFORM: &str = include_str!("platform.txt");
 
+/// Tells that a method has run often when there is nothing else to tell.
+const OFTEN: &str = "often";
+
 /// The classes of the objects of calls, by the place of the call.
 pub type Feedback = HashMap<Path, Vec<&'static Class>>;
 
@@ -36,7 +41,7 @@ pub type Feedback = HashMap<Path, Vec<&'static Class>>;
 pub struct Listed {
     /// Methods that run bytecode, in the order of the list.
     pub methods: Vec<&'static Method>,
-    /// What their code has seen, by the numbers of the methods.
+    /// What their code has seen, by the numbers of the methods. Only methods that ran often are here.
     pub seen: HashMap<u32, Arc<Feedback>>,
 }
 
@@ -54,21 +59,23 @@ pub fn read(env: &Env, find: FindClass<'_>, list: &str) -> Listed {
     };
     let mut class: Option<&'static Class> = None;
     let mut method: Option<&'static Method> = None;
-    let mut seen = Feedback::new();
+    let mut seen: Option<Feedback> = None;
     let mut there = HashSet::new();
-    let mut keep = |method: Option<&'static Method>, seen: &mut Feedback| {
+    let mut keep = |method: Option<&'static Method>, seen: &mut Option<Feedback>| {
+        let seen = seen.take();
         // Lists of several runs can follow each other. The first one with a method counts.
         if let Some(m) = method.filter(|m| there.insert(m.number())) {
             found.methods.push(m);
-            if !seen.is_empty() {
-                found.seen.insert(m.number(), Arc::new(std::mem::take(seen)));
-            }
+            found.seen.extend(seen.map(|s| (m.number(), Arc::new(s))));
         }
-        seen.clear();
     };
     for line in list.lines().filter(|l| !l.starts_with('#')) {
         if let Some(call) = line.strip_prefix("  ") {
             let Some(outer) = method else { continue };
+            let seen = seen.get_or_insert_default();
+            if call == OFTEN {
+                continue;
+            }
             let mut one = || {
                 let (path, names) = call.split_once(" = ")?;
                 let mut steps = path.split(' ');
@@ -118,7 +125,9 @@ pub fn write(vm: &Vm, methods: &[&'static Method], seen: &HashMap<u32, Arc<Feedb
         }
         // Writing to a string cannot fail.
         let _ = writeln!(out, " {}{}", m.name(), m.descriptor());
-        let mut calls: Vec<_> = seen.get(&m.number()).into_iter().flat_map(|f| f.iter()).collect();
+        let Some(calls) = seen.get(&m.number()) else { continue };
+        let names_only = out.len();
+        let mut calls: Vec<_> = calls.iter().collect();
         calls.sort_unstable_by_key(|c| c.0);
         for (path, classes) in calls.into_iter().filter(|c| !c.1.is_empty()) {
             let mut line = format!("  {}", path[0].1);
@@ -133,6 +142,9 @@ pub fn write(vm: &Vm, methods: &[&'static Method], seen: &HashMap<u32, Arc<Feedb
                 let names: Vec<String> = classes.iter().map(|c| descriptor(c)).collect();
                 let _ = writeln!(out, "{line} = {}", names.join(" "));
             }
+        }
+        if out.len() == names_only {
+            let _ = writeln!(out, "  {OFTEN}");
         }
     }
     out

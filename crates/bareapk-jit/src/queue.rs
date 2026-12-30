@@ -238,15 +238,17 @@ pub struct Keeper {
 }
 
 impl Keeper {
-    /// True if so many methods that are worth code are not in the file of the app that a new file pays.
+    /// True if a new file for the app pays: many methods that are worth code are not in the file, or got better code now.
     pub fn has_news(&self, vm: &Vm) -> bool {
         /// Fewer methods cost less than a maker needs to start.
         const LEAST: usize = 20;
         /// One of this many methods is new.
         const PART: usize = 20;
         let known: HashSet<u32> = vm.methods_ahead(Part::App).iter().map(|m| m.number()).collect();
-        let all = self.worth_code(vm);
-        let new = all.iter().filter(|(number, m)| !known.contains(number) && vm.can_have_code_ahead(m)).count();
+        let often: HashSet<u32> = vm.seen_ahead(Part::App).into_iter().map(|(number, _)| number).collect();
+        let seen = self.work.shared.all_seen();
+        let is_new = |n: &u32| !known.contains(n) || seen.contains_key(n) && !often.contains(n);
+        let new = self.worth_code(vm).iter().filter(|(n, m)| is_new(n) && vm.can_have_code_ahead(m)).count();
         new > LEAST.max(known.len() / PART)
     }
 
