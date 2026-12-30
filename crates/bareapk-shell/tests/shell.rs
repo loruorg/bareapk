@@ -135,7 +135,8 @@ fn android_commands_reach_the_session() {
     );
     assert_eq!(
         ask("screencap | xxd -p").1,
-        "02000000010000000100000001000000090909090909\n0909\n".replace("0909\n0909", "0909\n0909")
+        "020000000100000001000000010000000909090909090909
+"
     );
     assert_eq!(ask("run-as com.example id -u; run-as org.other id").1, "10100\n");
     assert_eq!(ask("content query --uri content://a").1, "Row: 0 _id=1, name=NULL\n");
@@ -145,7 +146,7 @@ fn android_commands_reach_the_session() {
 fn a_person_can_edit_a_line() {
     let output = Kept::default();
     // `ehco`, two steps left, delete, forward, and the letter again. Then the line before, by the arrow up.
-    let typed = "ehco a\x1b[H\x1b[C\x1b[C\x08\x05\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Chb\x15echo a\r\x1b[A b\rfalse\r\x03\x04";
+    let typed = "ehco a\x1b[H\x1b[C\x1b[C\x08\x05\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Chb\x05\x15echo a\r\x1b[A b\rfalse\r\x03\x04";
     let streams =
         Streams::new(std::io::Cursor::new(typed.as_bytes().to_vec()), output.clone(), output.clone());
     let streams = streams.terminal(Size { columns: 80, rows: 24 });

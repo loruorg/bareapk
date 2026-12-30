@@ -78,7 +78,10 @@ fn own_name(name: &str) -> &str {
 }
 
 pub(crate) fn has_program(os: &Os, name: &str) -> bool {
-    crate::commands::find(own_name(name)).is_some() || program_files(os, name).is_some()
+    /// Commands of the shell that a phone has as programs too.
+    const BOTH: [&str; 8] = ["sh", "echo", "printf", "test", "[", "true", "false", "pwd"];
+    let own = own_name(name);
+    BOTH.contains(&own) || crate::commands::find(own).is_some() || program_files(os, name).is_some()
 }
 
 impl Env {

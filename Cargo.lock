@@ -367,6 +367,7 @@ dependencies = [
  "bareapk-native",
  "bareapk-os",
  "bareapk-pdf",
+ "bareapk-shell",
  "bareapk-sql",
  "bareapk-vm",
  "bytemuck",

@@ -463,8 +463,7 @@ fn source(env: &mut Env, arguments: &[String]) -> Done {
 fn which(env: &mut Env, arguments: &[String]) -> Done {
     let mut code = 0;
     for name in arguments.iter().filter(|a| !a.starts_with('-')) {
-        if crate::commands::find(name).is_some() || ["sh", "test", "echo", "printf"].contains(&name.as_str())
-        {
+        if !name.contains('/') && crate::run::has_program(env.os(), name) {
             env.print(format!("/system/bin/{name}\n"))?;
         } else if find(name).is_some() {
             env.print(format!("{name} is a shell builtin\n"))?;

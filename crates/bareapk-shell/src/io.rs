@@ -30,6 +30,11 @@ trait Source: Send + Sync {
 
 trait Sink: Send + Sync {
     fn write(&self, data: &[u8]) -> io::Result<()>;
+
+    /// If it is known already that nobody reads any more.
+    fn is_closed(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -203,6 +208,10 @@ impl Sink for PipeStart {
         }
         Ok(())
     }
+
+    fn is_closed(&self) -> bool {
+        self.0.state.lock().no_reader
+    }
 }
 
 pub(crate) fn pipe() -> (Output, Input) {
@@ -282,6 +291,11 @@ impl Output {
 
     pub fn write(&self, data: &[u8]) -> Result<(), Stop> {
         self.0.write(data).map_err(|_| Stop::Closed)
+    }
+
+    /// For commands that wait for something to write: gives an error when nobody reads any more.
+    pub fn check(&self) -> Result<(), Stop> {
+        if self.0.is_closed() { Err(Stop::Closed) } else { Ok(()) }
     }
 }
 

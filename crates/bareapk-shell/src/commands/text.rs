@@ -168,7 +168,7 @@ fn follow(env: &Env, file: &str) -> Result<(), Stop> {
     let mut at = os.lseek(fd, 0, SEEK_END).unwrap_or(0);
     let mut buffer = vec![0; 32 << 10];
     let done = loop {
-        if let Err(stop) = env.check() {
+        if let Err(stop) = env.check().and_then(|()| env.io.output.check()) {
             break Err(stop);
         }
         // A file that was cut is read from its start.

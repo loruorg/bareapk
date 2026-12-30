@@ -211,6 +211,7 @@ pub(super) fn logcat(env: &mut Env, arguments: &[String]) -> Done {
             return Ok(0);
         }
         env.check()?;
+        output.check()?;
         known = env.device.logs(seen, Duration::from_millis(200));
         if let Some((number, _)) = known.last() {
             seen = *number;
