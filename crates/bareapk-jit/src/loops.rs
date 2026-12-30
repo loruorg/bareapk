@@ -21,8 +21,9 @@ const LARGEST: usize = 70;
 const MOST: usize = 12;
 /// The largest step of a counter.
 const STEP: i32 = 64;
-/// Rounds behind each other at most, and the instructions that they have together.
-const ROUNDS: usize = 4;
+/// Rounds behind each other at most, and the instructions that they have together. With more rounds the values of all of them
+/// need more registers than an x86-64 has.
+const ROUNDS: usize = 2;
 const UNROLLED: usize = 60;
 
 /// A loop with a main part.

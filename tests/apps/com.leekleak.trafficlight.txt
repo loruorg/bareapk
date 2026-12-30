@@ -1,0 +1,83 @@
+# Counts the traffic of the device and shows its speed.
+apk com.leekleak.trafficlight_60.apk
+sha256 dc51b508ec6d2d0e484e9039b4981bbbfb4ae0b9b2a6770594240de8f01c0e2f
+
+serve /big.txt text/plain
+| data
+
+> start
+> wait_for text=Overview
+> tap desc=Settings
+> wait_for text=Speed unit
+> tap text=Speed unit
+> wait_for text=Close
+> tap text=Base 1024 & nth=1
+> tap text=Close
+> gone text=Base 1000
+> picture settings
+> press_key back
+> tap text=Plans & nth=2
+> wait_for text=Data Plans
+> tap text=Configure Plan
+> wait {"ms":800}
+> picture plan
+> press_key back
+> wait_for text=Activity
+> tap text=History
+> wait_for text~=December
+> picture history
+> tap text=Tools
+> tap text=iPerf3
+> wait_for text=No server selected
+> tap text=Settings
+> wait {"ms":800}
+> picture iperf
+> press_key back
+> press_key back
+> tap text=Notification
+> wait_for text~=Track network speed
+> tap checked=false
+> notifications
+< KB/s
+> find checked=true
+< "checked":true
+> picture notification
+> press_key back
+# A small window over all others.
+> tap text=Overlay
+> wait_for text=Reset position
+> tap checked=false
+> find checked=true
+< "checked":true
+> wait {"ms":1500}
+> picture overlay
+
+# Both are there after a new start.
+> press_key back
+> stop
+> start
+> wait_for text=Overview
+> tap text=Tools
+> wait_for text=0 KB/s
+> notifications
+< KB/s
+> tap text=Overview
+> tap desc=Settings
+> wait_for text=Speed unit
+> gone text=Base 1000
+> press_key back
+> tap text=Tools
+> rotate landscape
+> wait_for text=Tools
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Tools
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Tools
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Tools
+> picture large

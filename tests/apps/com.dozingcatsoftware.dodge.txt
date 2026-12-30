@@ -1,4 +1,4 @@
-# TODO-APPSA
+# A game: a blue circle must reach the green zone, and no dot may touch it.
 apk com.dozingcatsoftware.dodge_10.apk
 sha256 a5687d1bad7b2927740a55b7b1df11efc81edcad03f0633ab5c2e5c58b120541
 

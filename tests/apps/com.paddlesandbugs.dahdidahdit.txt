@@ -1,0 +1,130 @@
+# Teaches Morse code: copying, sending, and talking to others over the internet.
+apk com.paddlesandbugs.dahdidahdit_1190001.apk
+sha256 1ba200f9b11e19a65a3f6aa14f2e136f4c21291049ebc4299e1287b7d315873a
+
+# The introduction.
+> start
+> tap id=next
+> tap text=A few letters only
+> tap id=next
+> tap id=next
+> tap text=START
+> tap text=NEXT
+> tap text=NEXT
+> tap text=NEXT
+> tap text=NEXT
+> tap text=NEXT
+> tap id=next
+
+# The first two letters, each with its sound.
+> wait_for text=Next Letter:
+> find id=nextCharSampleText
+< "text":"Kk"
+> tap desc=Play
+> wait {"ms":1500}
+> tap text=NEXT
+> wait_for text~=Mm
+> tap desc=Play
+> wait {"ms":1500}
+> tap text=NEXT
+> wait_for text=Find the letter!
+> picture third
+
+# Copy training: play, pause, stop, grade.
+> tap desc=Dahdidahdit & class=ImageButton
+> picture drawer
+> tap text=Copy training
+> tap desc=Play
+> wait_for text=Try to keep up!
+# Some letters must have been sent.
+> wait {"ms":5000}
+> picture playing
+> tap desc=Stop
+> wait_for id=textSent
+> picture grading
+> tap id=buttonRight
+
+# Brass pounder: a key that sends dits and dahs.
+> tap desc=Dahdidahdit & class=ImageButton
+> tap text=Brass pounder
+> tap id=buttonLeft
+> wait_for text~=e
+> tap id=buttonRight
+> wait_for text~=t
+> picture pounder
+> tap id=buttonPlus
+> find id=paddleWpm
+< "text":"13"
+
+# Q codes, sending, copying in the head.
+> tap desc=Dahdidahdit & class=ImageButton
+> tap text=Q Codes
+> wait_for text=Learn Q codes!
+> tap text=NEXT
+> tap text=NEXT
+> tap text=START
+> tap desc=Play
+> wait_for {"selector":"text=SHOW","timeout_ms":30000}
+> tap text=SHOW
+> picture code
+> tap desc=Dahdidahdit & class=ImageButton
+> tap text=Sending training
+> tap text=START
+> wait_for text=Send the text!
+> picture sending
+> tap class=ImageButton
+> tap text=Head copying
+> wait_for text=Headcopying
+> tap text=NEXT
+> tap text=NEXT
+> tap text=START
+> wait_for text=Ready, set, go!
+
+# A server of one's own.
+> tap class=ImageButton
+> tap text=Internet
+> wait_for text=QSOBot
+> tap id=add_button
+> type_text {"selector":"id=network_add_field_address","text":"morse.example.org:7373"}
+> type_text {"selector":"id=network_add_field_description","text":"Club"}
+> picture server
+> tap id=add_button
+> wait_for text=Club
+
+# Settings.
+> tap class=ImageButton
+> tap text=Main settings
+> tap text=Global
+> tap text=Side Tone Frequency
+> tap text=600 Hz
+> wait_for text=600 Hz
+> tap text=Morse text in uppercase
+> scroll_to text=Design
+> tap text=Design
+> tap text=Dark
+> gone text=Bright
+> wait_for text=Dark
+> picture design
+
+# It opens where it was left, with the dark design.
+> stop
+> start
+> wait_for text=Club
+> picture again
+
+> rotate landscape
+> wait_for text=Club
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Club
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Club
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Club
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+> wait_for text=Club

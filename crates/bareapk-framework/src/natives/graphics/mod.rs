@@ -1,6 +1,6 @@
 //! `android.graphics`: shapes, bitmaps, canvases and what they are drawn with, over `bareapk-gfx`.
 
-mod animator;
+pub(crate) mod animator;
 pub(crate) mod bitmap;
 pub(crate) mod canvas;
 mod decode;
@@ -22,7 +22,7 @@ mod pixels;
 mod places;
 mod recording;
 mod region;
-mod renderer;
+pub(crate) mod renderer;
 mod shader;
 pub(crate) mod streams;
 pub(crate) mod texture;

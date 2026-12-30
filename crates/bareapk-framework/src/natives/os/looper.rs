@@ -83,8 +83,8 @@ pub(crate) struct Looper {
     /// Set when the wake descriptor has a value, so that many wakes cost one write.
     awake: AtomicBool,
     polling: AtomicBool,
-    /// When the thread began to wait, or None while it runs.
-    asleep: Mutex<Option<Instant>>,
+    /// When the thread began to wait and when it will go on by itself, or None while it runs.
+    asleep: Mutex<Option<(Instant, Option<Instant>)>>,
     watched: Mutex<HashMap<Fd, Watch>>,
     posts: Mutex<VecDeque<Work>>,
     /// Descriptors without a function that were ready together with others. Polls of guest code return them one by one.
@@ -149,9 +149,11 @@ impl Looper {
         vm.extension::<Loopers>().threads.lock().get(&id).and_then(Weak::upgrade)
     }
 
-    /// Since when the thread waits for work, or None while it works.
+    /// Since when the thread waits for work. None while it works, and while it has work that the host has not let it begin.
     pub fn asleep_since(&self) -> Option<Instant> {
-        *self.asleep.lock()
+        let (since, until) = (*self.asleep.lock())?;
+        let is_due = self.awake.load(Ordering::SeqCst) || until.is_some_and(|until| until <= Instant::now());
+        (!is_due).then_some(since)
     }
 
     pub fn wake(&self) {
@@ -226,7 +228,8 @@ impl Looper {
         let timeout = if self.posts.lock().is_empty() { timeout } else { Some(Duration::ZERO) };
         let mut events = [EpollEvent::default(); 16];
         self.polling.store(true, Ordering::Relaxed);
-        *self.asleep.lock() = Some(Instant::now());
+        let now = Instant::now();
+        *self.asleep.lock() = Some((now, timeout.and_then(|t| now.checked_add(t))));
         // An interruption is like a wake: the caller looks at its messages and comes back.
         let count = blocking(&mut || {
             let first = timeout.map_or(LONG, |timeout| timeout.min(LONG));

@@ -1,0 +1,130 @@
+# A vault for passwords and API keys, opened with one master password.
+apk com.aipos.aipospm_27.apk
+sha256 27d9aa3361668a5fd13222478a3b3faffb719d7a5d895252e5588679c6d84c29
+
+> start
+> type_text {"selector":"text=Master Password","text":"Correct-Horse-7"}
+> type_text {"selector":"text=Confirm Password","text":"Correct-Horse-7"}
+> tap text=Create Password
+> wait_for {"selector":"text=I Have Saved The Key","timeout_ms":30000}
+> find text~=AIPOS-
+< AIPOS-
+> tap text=I Have Saved The Key
+> wait_for text=Your vault is ready!
+
+# A password with a user name and an address.
+> tap desc=Add Passwords
+> wait_for text=Title *
+> picture form
+> type_text {"selector":"class=EditText & nth=1","text":"Garden"}
+> type_text {"selector":"class=EditText & nth=3","text":"anna"}
+> tap text=Generate Password
+> wait_for text=Use This Password
+> tap desc=Increase length
+> wait_for text=17 chars
+> tap text=Use This Password
+> wait_for text=Ignore Security Warnings
+> clear class=EditText & nth=4
+> type_text {"selector":"class=EditText & nth=4","text":"Rose-77-blooms"}
+> type_text {"selector":"class=EditText & nth=5","text":"https://garden.example.org"}
+> scroll_to text=Save Entry
+> tap text=Save Entry
+> wait_for text=Vault Protected
+> tap text=Passwords & nth=2
+> wait_for text=Search passwords...
+> tap text=Garden
+> wait_for text=Password Details
+> find text=anna
+< "text":"anna"
+> tap desc=Show password
+> wait_for text=Rose-77-blooms
+> picture details
+> tap desc=Copy password
+> get_clipboard
+< Rose-77-blooms
+> press_key back
+> wait_for text=Search passwords...
+
+# Search finds it, and only it.
+> type_text {"selector":"class=EditText","text":"tulip"}
+> gone text=Garden
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"gard"}
+> wait_for text=Garden
+> clear class=EditText
+
+# An API key.
+> tap text=API Keys & nth=1
+> wait_for text=No API keys saved yet
+> tap desc=Add API Key
+> wait_for text=Service Name *
+> type_text {"selector":"class=EditText & nth=1","text":"Weather"}
+> type_text {"selector":"class=EditText & nth=3","text":"key-0815"}
+> picture newkey
+> scroll_to text=Save API Key
+> tap text=Save API Key
+> wait_for text=Weather
+> picture keys
+
+# Words in place of characters.
+> tap text=Home
+> tap text=Password Generator
+> tap text=Passphrase
+> wait_for text~=5 words
+> tap desc~=Increase
+> wait_for text~=6 words
+> picture passphrase
+> press_key back
+
+# Settings stay.
+> tap desc=Settings
+> wait_for text=Appearance
+> tap text=Dark
+> picture settings
+> scroll_to text=Auto-Lock Timeout
+> tap text=Auto-Lock Timeout
+> tap text=10 Minutes
+> wait_for text=10 Minutes
+> press_key back
+> wait_for text=Vault Protected
+
+# Locked, a wrong password, the right one.
+> tap desc=Lock vault
+> wait_for text=AIPOS Locked
+> type_text {"selector":"class=EditText","text":"wrong-one"}
+> tap text=Unlock
+> wait_for {"selector":"text~=ncorrect","timeout_ms":30000}
+> picture wrong
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"Correct-Horse-7"}
+> tap text=Unlock
+> wait_for {"selector":"text=Vault Protected","timeout_ms":30000}
+> stop
+> start
+> wait_for {"selector":"text=AIPOS Locked","timeout_ms":20000}
+> type_text {"selector":"class=EditText","text":"Correct-Horse-7"}
+> tap text=Unlock
+> wait_for {"selector":"text=Vault Protected","timeout_ms":30000}
+> tap desc=Settings
+> wait_for text=10 Minutes
+> tap text=System
+> press_key back
+> tap text=Passwords & nth=2
+> wait_for text=Garden
+
+> rotate landscape
+> wait_for text=Garden
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Garden
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Garden
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Garden
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+> wait_for text=Garden

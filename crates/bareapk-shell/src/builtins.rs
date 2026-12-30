@@ -75,7 +75,7 @@ fn cd(env: &mut Env, arguments: &[String]) -> Done {
         Some(to) => to.clone(),
         None => home,
     };
-    let path = env.path(&to);
+    let path = env.named_path(&to);
     match env.stat(&path) {
         Ok(stat) if stat.is_dir() => {
             let before = std::mem::replace(&mut env.folder, path);
