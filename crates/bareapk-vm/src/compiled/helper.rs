@@ -89,6 +89,8 @@ helpers! {
     /// Calls a method that has no machine code. The words are the arguments with the object first.
     CALL = |env, method: *const Method, words: *const u32| -> u64 {
         let m = method_at(env, method);
+        // The way from machine code to the interpreter is long, so these calls count more than others.
+        env.fuel.set(env.fuel.get().saturating_sub(16));
         done(env.invoke_raw(m, words_at(words, m.ins.into())))
     }
 
@@ -101,7 +103,8 @@ helpers! {
     HANDLER = |env, site: u32| -> u64 {
         let exception = env.exception();
         // SAFETY: the caller has linked its frame.
-        let (method, pc) = unsafe { &*env.frame.get() }.place_of(site);
+        let Some((code, _)) = unsafe { &*env.frame.get() }.compiled() else { return u32::MAX.into() };
+        let (method, pc) = code.place(site).0;
         match handler(env, method, pc, env.class_of_static(exception), exception) {
             Some((n, _)) => {
                 env.exception.set(Ref::NULL);

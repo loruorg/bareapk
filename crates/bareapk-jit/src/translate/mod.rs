@@ -6,12 +6,13 @@
 mod basic;
 mod calls;
 mod memory;
+mod operations;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use bareapk_dex::Insn;
 use bareapk_vm::compiled::helper::{self, Helper};
-use bareapk_vm::compiled::{CompiledCode, INLINED, Inlined, Source, layout};
+use bareapk_vm::compiled::{CompiledCode, INLINED, Inlined, layout};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
     AliasRegionData, Block, Function, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature, StackSlot,
@@ -19,9 +20,9 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
-use crate::flow::{Flow, is_call};
-use crate::facts::Facts;
+use crate::flow::is_call;
 use crate::operands::Bank;
+use crate::plan::Body;
 use crate::shape::{Shape, enter_signature, helper_signature, loop_signature, type_of};
 use crate::Refused;
 use crate::compile::Shared;
@@ -35,6 +36,7 @@ mod region {
     /// Classes, methods, and the words of objects that never change.
     pub const FIXED: u32 = 4;
     pub const HEAP_BITS: u32 = 5;
+    pub const NATIVE: u32 = 6;
     /// Plus the size of the elements as a power of two.
     pub const ELEMENTS: u32 = 8;
     /// Plus the offset in the object.
@@ -60,11 +62,25 @@ enum Compared {
     Floats(Value, Value, i32),
 }
 
+/// Where the result of a method goes.
+#[derive(Clone, Copy)]
+enum Returns {
+    /// Out of the machine code.
+    Caller,
+    /// To the rest of the method that has this one as a part.
+    To(Block),
+}
+
 /// One method in the machine code.
 struct Scope {
-    source: Source,
-    flow: Flow,
-    facts: Facts,
+    body: Rc<Body>,
+    returns: Returns,
+    /// Exceptions that the method does not handle go here.
+    outer: Block,
+    /// The site of the call, if the method is a part of another one.
+    caller: Option<u32>,
+    /// The last site, because an instruction can need it several times.
+    last_site: Option<(u32, u32)>,
     variables: HashMap<(u16, Bank), Variable>,
     blocks: Vec<Block>,
     /// For each list of handlers, where exceptions go, and the site that stands for the list.
@@ -80,63 +96,29 @@ pub struct Translator<'a> {
     code: &'static CompiledCode,
     env: Value,
     base: Value,
-    method: Option<Value>,
     frame: Frame,
     /// The frame is only linked where something is called, because the normal way calls nothing.
     lazy: bool,
     /// Exceptions that nobody handles go here.
     exit: Block,
     words: Option<StackSlot>,
+    /// The frame of a native method while it runs.
+    native_frame: Option<StackSlot>,
     signatures: HashMap<Signature, SigRef>,
     inlined: Vec<Inlined>,
     scope: Scope,
 }
 
-/// What to compile.
-pub struct Job {
-    pub source: Source,
-    /// The start of the loop, for code that finishes an activation of the interpreter.
-    pub loop_at: Option<u32>,
-}
-
-/// Instructions that call nothing on their normal way, if everything that they name is known.
-fn is_quiet(source: &Source, i: &Insn) -> bool {
-    match i.code {
-        0x00..=0x19 | 0x21 | 0x28..=0x4c | 0x4e..=0x51 | 0x7b..=0xe2 => true,
-        0x52..=0x58 => source.field(i.index, false, false).is_some(),
-        0x59..=0x5f => source.field(i.index, false, true).is_some(),
-        0x60..=0x66 => source.field(i.index, true, false).is_some_and(|f| f.start.is_none()),
-        0x67..=0x6d => source.field(i.index, true, true).is_some_and(|f| f.start.is_none()),
-        _ => false,
-    }
-}
-
-/// Instructions in a method at most. Larger ones take the compiler too long.
-const LARGEST: usize = 12_000;
-
 pub fn translate(
     shared: &Shared,
-    job: &Job,
+    body: Body,
+    loop_at: Option<u32>,
     code: &'static CompiledCode,
     f: &mut Function,
     context: &mut FunctionBuilderContext,
 ) -> Result<Vec<Inlined>, Refused> {
-    let source = job.source;
-    let body = source.code().ok_or(Refused::Damaged)?;
-    let flow = Flow::new(&body, job.loop_at.unwrap_or(0), LARGEST)?;
-    let shape = Shape::of(source.method);
-    let mut args = Vec::new();
-    let mut register = body.registers.checked_sub(source.words()).ok_or(Refused::Damaged)?;
-    for letter in &shape.args {
-        args.push((register, *letter));
-        register += 1 + u16::from(Bank::of(*letter).is_wide());
-    }
-    let object = (!source.method.is_static() && job.loop_at.is_none()).then(|| args[0].0);
-    let known: &[_] = if job.loop_at.is_none() { &args } else { &[] };
-    let facts = Facts::new(source.dex(), &flow, body.registers, source.method.shorty()[0], known, object)?;
-    f.signature =
-        if job.loop_at.is_some() { loop_signature(shared.conv) } else { shape.signature(shared.conv) };
-
+    let shape = Shape::of(body.source.method);
+    f.signature = if loop_at.is_some() { loop_signature(shared.conv) } else { shape.signature(shared.conv) };
     let mut b = FunctionBuilder::new(f, context);
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
@@ -145,58 +127,60 @@ pub fn translate(
     let params: Vec<Value> = b.block_params(entry).to_vec();
     let exit = b.create_block();
     b.set_cold_block(exit);
-    let blocks = flow.blocks.iter().map(|_| b.create_block()).collect();
-    let caught = b.declare_var(I32);
-    let quiet = job.loop_at.is_none() && flow.insns.iter().all(|s| s.catches.is_none() && is_quiet(&source, &s.insn));
-    let frame = if job.loop_at.is_some() {
+    let frame = if loop_at.is_some() {
         Frame::Given(params[1])
     } else {
-        Frame::Own(b.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            layout::FRAME_SIZE,
-            3,
-        )))
+        let data = StackSlotData::new(StackSlotKind::ExplicitSlot, layout::FRAME_SIZE, 3);
+        Frame::Own(b.create_sized_stack_slot(data))
     };
-    let scope = Scope {
-        source,
-        flow,
-        facts,
-        variables: HashMap::new(),
-        blocks,
-        landings: HashMap::new(),
-        caught,
-        result: None,
-        compared: None,
-    };
+    let lazy = body.is_quiet;
+    let scope = Scope::new(&mut b, Rc::new(body), Returns::Caller, exit, None);
     let mut t = Translator {
         b,
         shared,
         code,
         env: params[0],
         base: params[0],
-        method: job.loop_at.is_none().then(|| params[1]),
         frame,
-        lazy: quiet,
+        lazy,
         exit,
         words: None,
+        native_frame: None,
         signatures: HashMap::new(),
         inlined: Vec::new(),
         scope,
     };
     let fixed = t.fixed();
     t.base = t.b.ins().load(I64, fixed, params[0], layout::ENV_BASE);
-    match job.loop_at {
-        None => t.start_method(&args, &params[2..]),
+    match loop_at {
+        None => t.start_method(&params[2..]),
         Some(pc) => t.start_loop(pc),
     }
     let first = t.scope.blocks[0];
     t.b.ins().jump(first, &[]);
     t.translate_scope()?;
     t.finish_exit();
-    t.b.seal_all_blocks();
     let config = shared.isa.frontend_config();
     t.b.finalize(config);
     Ok(t.inlined)
+}
+
+impl Scope {
+    fn new(b: &mut FunctionBuilder, body: Rc<Body>, returns: Returns, outer: Block, caller: Option<u32>) -> Scope {
+        Scope {
+            blocks: body.flow.blocks.iter().map(|_| b.create_block()).collect(),
+            body,
+            returns,
+            outer,
+            caller,
+            last_site: None,
+            variables: HashMap::new(),
+            landings: HashMap::new(),
+            caught: b.declare_var(I32),
+            result: None,
+            compared: None,
+        }
+    }
 }
 
 impl Translator<'_> {
@@ -245,7 +229,7 @@ impl Translator<'_> {
 
     // --- Start and end ---
 
-    fn start_method(&mut self, args: &[(u16, u8)], values: &[Value]) {
+    fn start_method(&mut self, values: &[Value]) {
         if !self.lazy {
             let env = self.flags(region::ENV);
             let floor = self.b.ins().load(I64, env, self.env, layout::ENV_FLOOR);
@@ -257,19 +241,26 @@ impl Translator<'_> {
                 t.return_nothing();
             });
             self.link();
-            if self.scope.flow.insns.iter().any(|s| is_call(s.insn.code)) {
+            if self.scope.body.flow.insns.iter().any(|s| is_call(s.insn.code)) {
                 self.poll(0);
             }
         }
+        self.start_registers(values);
+    }
+
+    /// Gives the registers of the current method what they have at its start.
+    fn start_registers(&mut self, values: &[Value]) {
+        let body = self.scope.body.clone();
+        let args = &body.args;
         for ((register, letter), value) in args.iter().zip(values) {
             let bank = Bank::of(*letter);
             for b in [bank, bank.other()] {
-                if self.scope.facts.at_entry.contains(&(*register, b)) {
+                if self.scope.body.facts.at_entry.contains(&(*register, b)) {
                     self.define(*register, bank, *value, b.bit());
                 }
             }
         }
-        for (register, bank) in self.scope.facts.at_entry.clone() {
+        for (register, bank) in self.scope.body.facts.at_entry.clone() {
             let given = args.iter().any(|(r, l)| *r == register && Bank::of(*l).is_wide() == bank.is_wide());
             if !given {
                 // Registers start with zeros. Checked code does not read them, but the analysis can think so.
@@ -280,13 +271,9 @@ impl Translator<'_> {
     }
 
     fn start_loop(&mut self, pc: u32) {
-        let code = self.constant(std::ptr::from_ref(self.code) as i64);
-        self.store_frame(code, layout::FRAME_CODE);
         let site = self.constant(pc.into());
         self.store_frame(site, layout::FRAME_SITE);
-        let old = self.load_frame(I32, layout::FRAME_FLAGS);
-        let flags = self.b.ins().bor_imm_s(old, i64::from(layout::FRAME_IS_COMPILED));
-        for (register, bank) in self.scope.facts.at_entry.clone() {
+        for (register, bank) in self.scope.body.facts.at_entry.clone() {
             let at = layout::FRAME_REGISTERS + i32::from(register) * 4;
             // Two registers lie at any multiple of 4.
             let Frame::Given(p) = self.frame else { return };
@@ -295,7 +282,13 @@ impl Translator<'_> {
             self.define(register, bank, v, bank.bit());
         }
         // From here on the collector does not look at the registers any more.
-        self.store_frame(flags, layout::FRAME_FLAGS);
+        let code = self.code_word();
+        self.store_frame(code, layout::FRAME_CODE);
+    }
+
+    /// What a frame has to tell which code runs.
+    fn code_word(&mut self) -> Value {
+        self.constant(std::ptr::from_ref(self.code) as i64 | layout::FRAME_IS_CODE)
     }
 
     /// Makes the frame the youngest one.
@@ -303,17 +296,8 @@ impl Translator<'_> {
         let env = self.flags(region::ENV);
         let prev = self.b.ins().load(I64, env, self.env, layout::ENV_FRAME);
         self.store_frame(prev, layout::FRAME_PREV);
-        if let Some(m) = self.method {
-            self.store_frame(m, layout::FRAME_METHOD);
-        }
-        let code = self.constant(std::ptr::from_ref(self.code) as i64);
+        let code = self.code_word();
         self.store_frame(code, layout::FRAME_CODE);
-        // The flags and the lock behind them, which this frame does not have.
-        const { assert!(layout::FRAME_LOCK == layout::FRAME_FLAGS + 4 && cfg!(target_endian = "little")) };
-        let flags = self.constant(layout::FRAME_IS_COMPILED.into());
-        self.store_frame(flags, layout::FRAME_FLAGS);
-        let zero = self.constant(0);
-        self.store_frame(zero, layout::FRAME_SITE);
         if let Frame::Own(slot) = self.frame {
             let p = self.b.ins().stack_addr(I64, slot, 0);
             self.b.ins().store(env, p, self.env, layout::ENV_FRAME);
@@ -351,11 +335,17 @@ impl Translator<'_> {
 
     fn finish_exit(&mut self) {
         self.b.switch_to_block(self.exit);
+        self.b.seal_block(self.exit);
         self.unlink();
         self.return_nothing();
     }
 
     fn return_value(&mut self, value: Option<(Value, Bank)>) {
+        if let Returns::To(block) = self.scope.returns {
+            let value = value.map(|(v, _)| v.into());
+            self.b.ins().jump(block, value.as_slice());
+            return;
+        }
         if !self.lazy {
             self.unlink();
         }
@@ -423,8 +413,8 @@ impl Translator<'_> {
 
     /// Writes the result of instruction `n`.
     fn set(&mut self, n: usize, bank: Bank, value: Value) {
-        let register = self.scope.flow.insns[n].insn.a;
-        let wanted = self.scope.facts.wanted[n];
+        let register = self.scope.body.flow.insns[n].insn.a;
+        let wanted = self.scope.body.facts.wanted[n];
         self.define(register, bank, value, wanted);
     }
 
@@ -433,7 +423,14 @@ impl Translator<'_> {
     /// The number for a position in the current method.
     fn site(&mut self, pc: u32) -> u32 {
         debug_assert!(pc < INLINED);
-        pc
+        let Some(caller) = self.scope.caller else { return pc };
+        if let Some((_, site)) = self.scope.last_site.filter(|s| s.0 == pc) {
+            return site;
+        }
+        let site = INLINED | self.inlined.len() as u32;
+        self.inlined.push(Inlined { method: self.scope.body.source.method, pc, caller });
+        self.scope.last_site = Some((pc, site));
+        site
     }
 
     /// Tells the frame where the code is, before something is called that wants to know.
@@ -486,9 +483,9 @@ impl Translator<'_> {
 
     /// Where an exception of instruction `n` goes.
     fn landing(&mut self, n: usize) -> Block {
-        let step = &self.scope.flow.insns[n];
-        let Some(list) = step.catches.filter(|c| !self.scope.flow.catches[*c].is_empty()) else {
-            return self.exit;
+        let step = &self.scope.body.flow.insns[n];
+        let Some(list) = step.catches.filter(|c| !self.scope.body.flow.catches[*c].is_empty()) else {
+            return self.scope.outer;
         };
         if let Some((block, _)) = self.scope.landings.get(&list) {
             return *block;
@@ -508,17 +505,18 @@ impl Translator<'_> {
         landings.sort_unstable();
         for (list, block, site) in landings {
             self.b.switch_to_block(block);
+            self.b.seal_block(block);
             let site = self.int(site);
             let Some(found) = self.call_helper(helper::HANDLER, &[site]) else { continue };
             let number = self.b.ins().ireduce(I32, found);
             let high = self.b.ins().ushr_imm_s(found, 32);
             let exception = self.b.ins().ireduce(I32, high);
             self.b.def_var(self.scope.caught, exception);
-            let handlers = self.scope.flow.catches[list].clone();
+            let handlers = self.scope.body.flow.catches[list].clone();
             let pool = &mut self.b.func.dfg.value_lists;
             let mut to = |b: Block| cranelift_codegen::ir::BlockCall::new(b, [], pool);
             let table: Vec<_> = handlers.iter().map(|h| to(self.scope.blocks[*h])).collect();
-            let data = JumpTableData::new(to(self.exit), &table);
+            let data = JumpTableData::new(to(self.scope.outer), &table);
             let table = self.b.create_jump_table(data);
             self.b.ins().br_table(number, table);
         }
@@ -544,7 +542,7 @@ impl Translator<'_> {
 
     /// Calls a function that always throws, for instruction `n`.
     fn throw(&mut self, n: usize, h: Helper, args: &[Value]) {
-        self.at_site(self.scope.flow.insns[n].pc);
+        self.at_site(self.scope.body.flow.insns[n].pc);
         self.call_helper(h, args);
         let to = self.landing(n);
         self.b.ins().jump(to, &[]);
@@ -552,7 +550,7 @@ impl Translator<'_> {
 
     /// Calls a function that can throw, for instruction `n`.
     fn call_checked(&mut self, n: usize, h: Helper, args: &[Value]) -> Option<Value> {
-        self.at_site(self.scope.flow.insns[n].pc);
+        self.at_site(self.scope.body.flow.insns[n].pc);
         let result = self.call_helper(h, args);
         self.check_exception(n);
         result
@@ -574,42 +572,48 @@ impl Translator<'_> {
         let count = self.scope.blocks.len();
         // How many jumps to each block are still to come. A block is sealed when there are none.
         let mut open = vec![0usize; count];
-        self.scope.flow.blocks.iter().flat_map(|b| &b.next).for_each(|to| open[*to] += 1);
+        self.scope.body.flow.blocks.iter().flat_map(|b| &b.next).for_each(|to| open[*to] += 1);
         let mut handler = vec![false; count];
-        self.scope.flow.catches.iter().flatten().for_each(|h| handler[*h] = true);
+        self.scope.body.flow.catches.iter().flatten().for_each(|h| handler[*h] = true);
+        let mut sealed = vec![false; count];
         if open[0] == 0 && !handler[0] {
             self.b.seal_block(self.scope.blocks[0]);
+            sealed[0] = true;
         }
-        for block in self.scope.flow.order() {
+        for block in self.scope.body.flow.order() {
             self.b.switch_to_block(self.scope.blocks[block]);
             self.scope.result = None;
             self.scope.compared = None;
-            let range = self.scope.flow.blocks[block].insns.clone();
-            if self.scope.flow.blocks[block].is_loop {
-                self.poll(self.scope.flow.insns[range.start].pc);
+            let range = self.scope.body.flow.blocks[block].insns.clone();
+            if self.scope.body.flow.blocks[block].is_loop {
+                self.poll(self.scope.body.flow.insns[range.start].pc);
             }
             let end = range.end - 1;
             for n in range {
                 self.instruction(n, block)?;
             }
-            let last = &self.scope.flow.insns[end].insn;
+            let last = &self.scope.body.flow.insns[end].insn;
             if !last.ends_block() && !matches!(last.code, 0x2b | 0x2c | 0x32..=0x3d) {
-                let to = self.scope.flow.blocks[block].next[0];
+                let to = self.scope.body.flow.blocks[block].next[0];
                 self.b.ins().jump(self.scope.blocks[to], &[]);
             }
-            for to in self.scope.flow.blocks[block].next.clone() {
+            for to in self.scope.body.flow.blocks[block].next.clone() {
                 open[to] -= 1;
                 if open[to] == 0 && !handler[to] {
                     self.b.seal_block(self.scope.blocks[to]);
+                    sealed[to] = true;
                 }
             }
         }
         self.finish_landings();
+        for (block, _) in self.scope.blocks.iter().zip(sealed).filter(|b| !b.1) {
+            self.b.seal_block(*block);
+        }
         Ok(())
     }
 
     fn instruction(&mut self, n: usize, block: usize) -> Result<(), Refused> {
-        let insn = self.scope.flow.insns[n].insn;
+        let insn = self.scope.body.flow.insns[n].insn;
         match insn.code {
             0x00 => {}
             0x0a..=0x0c => {
@@ -622,12 +626,12 @@ impl Translator<'_> {
             }
             0x0e => self.return_value(None),
             0x0f..=0x11 => {
-                let bank = Bank::of(self.scope.source.method.shorty()[0]);
+                let bank = Bank::of(self.scope.body.source.method.shorty()[0]);
                 let value = self.get(insn.a, bank);
                 self.return_value(Some((value, bank)));
             }
             0x28..=0x2a => {
-                let to = self.scope.flow.blocks[block].next[0];
+                let to = self.scope.body.flow.blocks[block].next[0];
                 self.b.ins().jump(self.scope.blocks[to], &[]);
             }
             0x01..=0x09 | 0x12..=0x19 | 0x7b..=0xe2 | 0x2d..=0x31 => self.compute(n, &insn),

@@ -333,6 +333,7 @@ version = "0.1.0"
 dependencies = [
  "bareapk-dex",
  "bareapk-vm",
+ "bytemuck",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-native",

@@ -178,6 +178,9 @@ impl Env {
             let text = format!("{} needs StringFactory", pretty(m));
             return Err(self.throw("java/lang/InternalError", &text));
         }
+        if m.kind() == Kind::Bytecode as u8 && self.uses_fuel() {
+            self.note_call(m);
+        }
         if m.kind() == Kind::Compiled as u8 {
             debug_assert_eq!(args.len(), usize::from(m.ins), "{m:?}");
             return self.checked(self.run_compiled(m, args.as_ptr()));
@@ -192,6 +195,25 @@ impl Env {
 
     /// The method of `StringFactory` that does the work of a constructor of `String`.
     pub(crate) fn string_factory(&self, init: &'static Method) -> Result<&'static Method, Thrown> {
+        // Classes have small numbers, so no other key looks like this.
+        let key = 1 << 63 | u64::from(init.id);
+        let slot = &self.call_cache[(init.id >> 4) as usize % crate::env::CALL_CACHE];
+        let (known, method) = slot.get();
+        if known == key {
+            // SAFETY: only methods of the runtime are stored, and they live as long as it.
+            return Ok(unsafe { &*method });
+        }
+        self.initialize(self.vm().known().string_factory)?;
+        let method = self.vm().factory_of(init).ok_or_else(|| {
+            self.throw("java/lang/InternalError", &format!("StringFactory has nothing for {}", pretty(init)))
+        })?;
+        slot.set((key, method));
+        Ok(method)
+    }
+}
+
+impl crate::Vm {
+    pub(crate) fn factory_of(&self, init: &Method) -> Option<&'static Method> {
         let descriptor = init.descriptor();
         let params = &descriptor[..descriptor.len() - 1];
         let name = match params {
@@ -204,11 +226,7 @@ impl Env {
             "(Ljava/lang/StringBuilder;)" => "newStringFromStringBuilder",
             _ => "",
         };
-        let factory = self.vm().known().string_factory;
-        self.initialize(factory)?;
-        factory.find_own_method(name, &format!("{params}Ljava/lang/String;")).ok_or_else(|| {
-            self.throw("java/lang/InternalError", &format!("StringFactory has nothing for {}", pretty(init)))
-        })
+        self.known().string_factory.find_own_method(name, &format!("{params}Ljava/lang/String;"))
     }
 }
 
