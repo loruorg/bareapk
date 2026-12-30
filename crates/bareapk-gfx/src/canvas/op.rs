@@ -33,6 +33,10 @@ pub enum Op {
     RestoreToCount(usize),
     Restore,
     SaveLayer(Option<Rect>, Arc<LayerPaint>),
+    /// See [`Painter::save_behind`].
+    SaveBehind(Rect),
+    /// The count and the paint of [`Painter::restore_behind`].
+    RestoreBehind(usize, Arc<Paint>),
     Concat(Matrix),
     SetMatrix(Matrix),
     /// The flag takes the shape away instead of keeping it.
@@ -112,6 +116,8 @@ impl Op {
             Op::RestoreToCount(_) => "restoreToCount",
             Op::Restore => "restore",
             Op::SaveLayer(..) => "saveLayer",
+            Op::SaveBehind(_) => "saveUnclippedLayer",
+            Op::RestoreBehind(..) => "restoreUnclippedLayer",
             Op::Concat(_) => "concat",
             Op::SetMatrix(_) => "setMatrix",
             Op::ClipRect(..) => "clipRect",
@@ -154,6 +160,17 @@ impl Op {
         )
     }
 
+    /// Makes a call of a list. Counts were taken on a canvas that started with one state, and here it had `count` of them
+    /// before the list saved its own.
+    pub(super) fn play_in_list(&self, c: &mut Painter, base: &Matrix, count: usize) {
+        match self {
+            Op::RestoreToCount(n) => c.restore_to_count((count + n).max(count + 1)),
+            Op::RestoreBehind(n, p) => c.restore_behind((count + n).max(count + 1), p),
+            Op::Restore if c.save_count() <= count + 1 => {}
+            op => op.play(c, base),
+        }
+    }
+
     /// Makes the call on a canvas. Nodes are drawn in place, without the order of heights. `base` is the matrix
     /// that `setMatrix` starts from.
     pub fn play(&self, c: &mut Painter, base: &Matrix) {
@@ -168,6 +185,10 @@ impl Op {
             Op::SaveLayer(b, p) => {
                 c.save_layer(b.as_ref(), p);
             }
+            Op::SaveBehind(r) => {
+                c.save_behind(r);
+            }
+            Op::RestoreBehind(n, p) => c.restore_behind(*n, p),
             Op::Concat(m) => c.concat(m),
             Op::SetMatrix(m) => c.set_matrix(&base.concat(m)),
             Op::ClipRect(r, difference) => {
@@ -231,12 +252,7 @@ impl DisplayList {
         let base = *c.matrix();
         let count = c.save();
         for op in &self.ops {
-            match op {
-                // Counts were taken on a canvas that started with one state.
-                Op::RestoreToCount(n) => c.restore_to_count((count + n).max(count + 1)),
-                Op::Restore if c.save_count() <= count + 1 => {}
-                op => op.play(c, &base),
-            }
+            op.play_in_list(c, &base, count);
         }
         c.restore_to_count(count);
     }
@@ -308,7 +324,7 @@ impl Recorder {
     pub fn push(&mut self, op: Op) {
         let top = self.stack.len() - 1;
         match &op {
-            Op::Save | Op::SaveLayer(..) => {
+            Op::Save | Op::SaveLayer(..) | Op::SaveBehind(_) => {
                 let s = self.stack[top];
                 self.stack.push(s);
             }
@@ -318,7 +334,7 @@ impl Recorder {
                 }
                 self.stack.pop();
             }
-            Op::RestoreToCount(n) => {
+            Op::RestoreToCount(n) | Op::RestoreBehind(n, _) => {
                 if *n > top {
                     return;
                 }

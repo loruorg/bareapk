@@ -77,6 +77,10 @@ pub(crate) enum Item {
         clip: u32,
         brush: Brush,
     },
+    /// Takes the pixels away until the matching [`Item::Back`].
+    Aside(IRect),
+    /// Paints the pixels that were taken away below the new ones.
+    Back(IRect),
 }
 
 /// A shape that limits what is painted.
@@ -132,7 +136,7 @@ impl Scene {
                 Item::Draw { bounds, .. } | Item::Pop { bounds, .. } => {
                     bounds.width().max(0) as u64 * bounds.height().max(0) as u64
                 }
-                Item::Push { .. } => 0,
+                Item::Push { .. } | Item::Aside(_) | Item::Back(_) => 0,
             })
             .sum()
     }

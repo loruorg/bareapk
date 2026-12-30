@@ -218,3 +218,39 @@ fn a_recorder_knows_its_state() {
     assert_eq!(list.ops().len(), 5);
     assert_eq!(r.save_count(), 1);
 }
+
+#[test]
+fn faded_edges_show_what_was_below() {
+    let half = Paint::fill(Color::new(0.0, 0.0, 0.0, 0.5)).with_blend(crate::raster::BlendMode::DstOut);
+    let root = node([0, 0, 100, 100], |rec| {
+        rec.push(Op::Save);
+        rec.push(Op::SaveBehind(Rect::new(0.0, 0.0, 100.0, 20.0)));
+        assert_eq!(rec.save_count(), 3);
+        rec.push(Op::Rect(Rect::new(0.0, 0.0, 50.0, 50.0), fill(RED)));
+        rec.push(Op::RestoreBehind(2, Arc::new(half)));
+        assert_eq!(rec.save_count(), 2);
+    });
+    let (b, _) = frame(&root);
+    assert_eq!((at(&b, 70, 10), at(&b, 10, 30)), (0xffffffff, 0xffff0000));
+    let c = b.pixel(10, 10).unwrap();
+    assert!(c.r == 1.0 && (c.g - 0.5).abs() < 0.01, "{c:?}");
+}
+
+#[test]
+fn states_between_raised_nodes() {
+    let raised = block([60, 60, 80, 80], GREEN);
+    raised.update(|p| p.elevation = 5.0);
+    let root = node([0, 0, 100, 100], |rec| {
+        rec.push(Op::Save);
+        rec.push(Op::ZOrder(true));
+        rec.push(Op::Save);
+        rec.translate(30.0, 0.0);
+        rec.push(Op::RestoreToCount(2));
+        rec.push(Op::Rect(Rect::new(0.0, 0.0, 10.0, 10.0), fill(RED)));
+        rec.push(Op::Node(raised.clone()));
+        rec.push(Op::ZOrder(false));
+        rec.push(Op::Restore);
+    });
+    let (b, _) = frame(&root);
+    assert_eq!((at(&b, 5, 5), at(&b, 35, 5), at(&b, 70, 70)), (0xffff0000, 0xffffffff, 0xff00ff00));
+}
