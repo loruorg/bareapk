@@ -5,7 +5,7 @@ code. It has the decisions that all crates share.
 
 ## Rules
 
-- All code is Rust. No C, C++ or Java in a build. No dependency that compiles C (check `cargo tree -i cc`). Fixtures in
+- All code is Rust. No C, C++ or Java in a build. No dependency that compiles C (check `cargo xtask no-c`). Fixtures in
   `tests/fixtures` may be Java or C.
 - Portable path first. Each fast path (JIT, SIMD, direct execution) has a portable equal, and a test that compares them.
   Never write code that only works on one system or one processor without the other path.
