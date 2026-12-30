@@ -33,16 +33,17 @@ pub(crate) struct Gl {
     guest: guest::Tables,
 }
 
-/// The graphics card, or the processor on a computer without one.
-fn open() -> Option<Arc<dyn Device>> {
-    let card = gpu::open(None).map(|gpu| Arc::new(gpu) as Arc<dyn Device>);
+/// The graphics card. The processor does its work on a computer without one, or when the session wants it so.
+fn open(software: bool) -> Option<Arc<dyn Device>> {
+    let card = (!software).then(|| gpu::open(None)).flatten().map(|gpu| Arc::new(gpu) as Arc<dyn Device>);
     card.or_else(|| Some(Arc::new(soft::open(soft::Settings::default()))))
 }
 
 /// The state, which the first call makes.
 pub(crate) fn of(vm: &Arc<Vm>) -> Arc<Gl> {
+    let software = crate::session::of(vm).is_some_and(|s| s.options.software_graphics);
     vm.extension_or(|| Gl {
-        egl: Egl::new(Box::new(open)),
+        egl: Egl::new(Box::new(move || open(software))),
         vm: Arc::downgrade(vm),
         arrays: Mutex::default(),
         guest: guest::Tables::default(),

@@ -1,9 +1,10 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep]
-//! [--methods FILE.txt] [--shared DIR] [--request JSON] app.apk`.
+//! [--methods FILE.txt] [--shared DIR] [--software] [--profile DIR] [--request JSON] app.apk`.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
-//! `--shared` is `/sdcard`. `--request` sends a request to the session after its start, and can be there several times.
+//! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card. `--request` sends a request to
+//! the session after its start, and can be there several times.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
@@ -47,7 +48,7 @@ fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut methods) = (0, false, None);
-    let (mut shared, mut requests) = (None, Vec::new());
+    let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -60,6 +61,8 @@ fn main() -> ExitCode {
             "--methods" => methods = args.next(),
             "--shared" => shared = args.next().map(std::path::PathBuf::from),
             "--request" => requests.extend(args.next()),
+            "--software" => software = true,
+            "--profile" => folder = args.next().map(std::path::PathBuf::from),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -68,12 +71,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let name = first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let profile = std::env::temp_dir().join(format!("bareapk-profile-{name}"));
+    let usual = || std::env::temp_dir().join(format!("bareapk-profile-{name}"));
+    let profile = folder.unwrap_or_else(usual);
     if !keep && profile.exists() {
         std::fs::remove_dir_all(&profile).expect("the profile of the last run can be removed");
     }
-    let options =
-        SessionOptions { apks, shared_folder: shared, ..SessionOptions::new(image, first, profile) };
+    let options = SessionOptions {
+        apks,
+        shared_folder: shared,
+        software_graphics: software,
+        ..SessionOptions::new(image, first, profile)
+    };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
     let compiler =

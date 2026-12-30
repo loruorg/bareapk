@@ -209,6 +209,14 @@ impl AppBuilder {
         self
     }
 
+    /// Draws OpenGL on the processor, also when the computer has a graphics card. Many apps at once can be faster with it, and
+    /// each computer gives the same picture.
+    #[must_use]
+    pub fn software_graphics(mut self, software: bool) -> Self {
+        self.options.software_graphics = software;
+        self
+    }
+
     /// Host folder that the app sees as `/sdcard/Computer`.
     #[must_use]
     pub fn shared_folder(mut self, folder: impl Into<PathBuf>) -> Self {

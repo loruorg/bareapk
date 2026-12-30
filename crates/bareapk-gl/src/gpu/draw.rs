@@ -434,16 +434,16 @@ impl Gpu {
                 (shift, first + count - shift, None)
             }
             Vertices::Indexed { kind, base, .. } => {
-                let list = d.vertices.list();
-                let stop = d.restart.then(|| kind.restart());
-                let used = || list.iter().copied().filter(|i| Some(*i) != stop);
-                let highest = if points || memory.is_some() || self.converts(d) {
-                    used().max().unwrap_or(0).saturating_add_signed(*base)
-                } else {
-                    0
-                };
                 let shift = memory.unwrap_or(0);
-                let gather = points.then(|| used().map(|i| i.saturating_add_signed(*base)).collect());
+                // Most draws have all vertices in a buffer of the card, and then nobody has to look at the indices.
+                let (mut highest, mut gather) = (0, None);
+                if points || memory.is_some() || self.converts(d) {
+                    let list = d.vertices.list();
+                    let stop = d.restart.then(|| kind.restart());
+                    let used = || list.iter().copied().filter(|i| Some(*i) != stop);
+                    highest = used().max().unwrap_or(0).saturating_add_signed(*base);
+                    gather = points.then(|| used().map(|i| i.saturating_add_signed(*base)).collect());
+                }
                 (shift, highest.saturating_sub(shift) + 1, gather)
             }
         };

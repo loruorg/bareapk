@@ -134,6 +134,9 @@ struct Run {
     /// Play no sound.
     #[arg(long)]
     mute: bool,
+    /// Draw OpenGL on the processor, without the graphics card.
+    #[arg(long)]
+    software_graphics: bool,
     /// Folder of this computer that the app sees as /sdcard/Computer.
     #[arg(long, value_name = "FOLDER")]
     share: Option<PathBuf>,
@@ -244,6 +247,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             (false, Some(url)) => Network::Proxy { url },
             (false, None) => Network::Host,
         })
+        .software_graphics(run.software_graphics)
         .window(!run.headless);
     for split in run.splits {
         app = app.split(split);

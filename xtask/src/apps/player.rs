@@ -51,6 +51,16 @@ fn text(refused: &Refused) -> String {
     refused.to_string()
 }
 
+fn count_colors(png: &[u8]) -> Result<u64, String> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().map_err(|e| e.to_string())?;
+    let mut pixels = vec![0; reader.output_buffer_size().ok_or("the picture is too large")?];
+    let info = reader.next_frame(&mut pixels).map_err(|e| e.to_string())?;
+    let samples = info.color_type.samples();
+    let colors: std::collections::HashSet<&[u8]> =
+        pixels[..info.buffer_size()].chunks_exact(samples).collect();
+    Ok(colors.len() as u64)
+}
+
 /// The part of the bounds of a node that a swipe uses.
 fn bounds(node: &Value) -> [f64; 4] {
     ["left", "top", "right", "bottom"].map(|edge| node["bounds"][edge].as_f64().unwrap_or(0.0))
@@ -214,6 +224,8 @@ impl<'a> Player<'a> {
                 let label = arguments["name"].as_str().unwrap_or("picture").to_owned();
                 self.picture(&label)
             }
+            "colors" => self.colors(arguments),
+            "rate" => self.rate(arguments),
             "clear" => self.clear(arguments),
             "scroll_to" => self.scroll_to(arguments),
             "swipe_left" | "swipe_right" | "swipe_up" | "swipe_down" => {
@@ -304,6 +316,45 @@ impl<'a> Player<'a> {
         let file = file.with_extension("views.txt");
         std::fs::write(&file, lines).map_err(|e| format!("{}: {e}", file.display()))?;
         Ok(Value::Null)
+    }
+
+    /// Waits until the screen has as many colors as an app that draws. Games have no views to look for.
+    fn colors(&mut self, arguments: &Value) -> Outcome {
+        let least = arguments["least"].as_u64().ok_or("it needs `{\"least\":NUMBER}`")?;
+        let patience = arguments["ms"].as_u64().map_or(PATIENCE, Duration::from_millis);
+        let end = Instant::now() + patience;
+        loop {
+            let answer = self.do_action("screenshot", &json!({}))?;
+            let png =
+                STANDARD.decode(answer["png"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
+            let count = count_colors(&png)?;
+            if count >= least {
+                return Ok(json!(count));
+            }
+            if Instant::now() >= end {
+                return Err(format!("the screen has {count} colors"));
+            }
+            std::thread::sleep(PAUSE);
+        }
+    }
+
+    /// Counts the pictures of a time, and what they cost: pictures in a second, and milliseconds of the processor for each
+    /// second.
+    fn rate(&mut self, arguments: &Value) -> Outcome {
+        let millis = arguments["ms"].as_u64().unwrap_or(2000).max(1);
+        let least = arguments["least"].as_f64().unwrap_or(1.0);
+        let before = self.do_action("stats", &json!({}))?;
+        std::thread::sleep(Duration::from_millis(millis));
+        let after = self.do_action("stats", &json!({}))?;
+        let gain = |name: &str| after[name].as_f64().unwrap_or(0.0) - before[name].as_f64().unwrap_or(0.0);
+        let seconds = (gain("uptime_ms") / 1000.0).max(0.001);
+        let one = |v: f64| (v / seconds * 10.0).round() / 10.0;
+        let result = json!({
+            "pictures": one(gain("frames")),
+            "cpu_ms": one(gain("cpu_ms")),
+            "private_mb": after["memory_bytes"].as_u64().unwrap_or(0) >> 20,
+        });
+        if one(gain("frames")) < least { Err(format!("too few pictures: {result}")) } else { Ok(result) }
     }
 
     fn views(&mut self) -> Outcome {
