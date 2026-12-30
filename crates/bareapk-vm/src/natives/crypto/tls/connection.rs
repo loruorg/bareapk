@@ -117,6 +117,8 @@ pub(super) struct Ssl {
     pub id: [u8; 32],
     /// When it was made, in seconds.
     pub time: i64,
+    /// The socket of the last call, if Java code gives one.
+    pub descriptor: std::sync::atomic::AtomicI32,
 }
 
 /// The engine while a call works with it. It goes back at the end.
@@ -146,6 +148,7 @@ impl Ssl {
             finished: Mutex::default(),
             id,
             time: super::seconds(),
+            descriptor: (-1).into(),
         }
     }
 

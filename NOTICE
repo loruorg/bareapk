@@ -35,3 +35,11 @@ From ICU 72 (Copyright 2016-2023 Unicode, Inc., Unicode License v3):
 
 - crates/bareapk-gfx/src/text/breaks: the format of compiled break rules and dictionaries, and the search for word
   borders in Thai, Lao, Khmer, Burmese, Chinese and Japanese.
+
+From FDLIBM 5.3:
+
+- crates/bareapk-vm/src/natives/strict.rs: sine, cosine, cube root, logarithms, hyperbolic functions and hypot.
+
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+  Developed at SunSoft, a Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this
+  software is freely granted, provided that this notice is preserved.

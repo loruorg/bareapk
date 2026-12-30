@@ -9,6 +9,11 @@ use crate::object::{ARRAY_LENGTH, CLASS_WORD, LOCK_WORD, Ref, array_data, shift_
 use crate::{Env, Registry, Thrown};
 
 pub(super) fn register(reg: &mut Registry) {
+    reg.class("com/android/i18n/util/Log").method(
+        "log",
+        "(ILjava/lang/String;Ljava/lang/Throwable;)V",
+        log_i18n,
+    );
     reg.class("java/lang/Object")
         .replace("getClass", "()Ljava/lang/Class;", |env: &Env, this: Ref| env.class_of(this).object())
         .replace("identityHashCode", "(Ljava/lang/Object;)I", |env: &Env, o: Ref| env.identity_hash(o))
@@ -254,6 +259,12 @@ fn fits(from: &Class, to: &Class) -> bool {
     from == to || matches!((from.component(), to.component()), (Some(a), Some(b)) if a.is_subclass_of(b))
 }
 
+/// `com.android.i18n.util.Log` counts its levels as `android.util.Log` does.
+fn log_i18n(env: &Env, level: i32, text: Option<String>, error: Ref) {
+    let letter = b"??VDIWEA".get(level.max(0) as usize).copied().unwrap_or(b'?');
+    log(env, letter.into(), text, error);
+}
+
 fn log(env: &Env, level: u16, text: Option<String>, error: Ref) {
     let level = char::from_u32(level.into()).unwrap_or('?');
     eprintln!("{level} System: {}", text.unwrap_or_default());
@@ -368,13 +379,31 @@ fn math(reg: &mut Registry) {
     ];
     for class in ["java/lang/Math", "java/lang/StrictMath"] {
         let mut c = reg.class(class);
+        let is_strict = class == "java/lang/StrictMath";
         for (name, f) in both {
-            if name != "rint" || class == "java/lang/Math" {
-                c.method(name, "(D)D", move |_: &Env, v: f64| f(v));
-            }
+            let f = match name {
+                "rint" if is_strict => continue,
+                "sin" if is_strict => super::strict::sin,
+                "cos" if is_strict => super::strict::cos,
+                "cbrt" if is_strict => super::strict::cbrt,
+                "log" if is_strict => super::strict::log,
+                "log10" if is_strict => super::strict::log10,
+                "log1p" if is_strict => super::strict::log1p,
+                "sinh" if is_strict => super::strict::sinh,
+                "cosh" if is_strict => super::strict::cosh,
+                "tanh" if is_strict => super::strict::tanh,
+                _ => f,
+            };
+            c.method(name, "(D)D", move |_: &Env, v: f64| f(v));
         }
         c.method("atan2", "(DD)D", |_: &Env, a: f64, b: f64| libm::atan2(a, b))
-            .method("hypot", "(DD)D", |_: &Env, a: f64, b: f64| libm::hypot(a, b))
+            .method(
+                "hypot",
+                "(DD)D",
+                move |_: &Env, a: f64, b: f64| {
+                    if is_strict { super::strict::hypot(a, b) } else { libm::hypot(a, b) }
+                },
+            )
             .method("pow", "(DD)D", |_: &Env, a: f64, b: f64| pow(a, b))
             .method("IEEEremainder", "(DD)D", |_: &Env, a: f64, b: f64| libm::remquo(a, b).0);
     }

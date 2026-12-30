@@ -48,22 +48,12 @@ pub(super) fn register(reg: &mut Registry) {
             Ok::<_, Thrown>(if c as u32 > 0x10_ffff { c } else { icu(env)?.props.map(c as u32, to) as i32 })
         });
     }
+    // The Java code turns the numbers of ICU into its own.
     c.method("getTypeImpl", "(I)I", |env: &Env, c: i32| {
-        let t = i32::from(icu(env)?.props.category(c as u32));
-        // Java leaves out the number 17.
-        Ok::<_, Thrown>(if t >= 17 { t + 1 } else { t })
+        Ok::<_, Thrown>(i32::from(icu(env)?.props.category(c as u32)))
     })
     .method("getDirectionalityImpl", "(I)B", |env: &Env, c: i32| {
-        // From the order of ICU to that of Java.
-        const TO_JAVA: [i8; 23] =
-            [0, 1, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 2, 16, 17, 18, 8, 9, 21, 19, 20, 22];
-        let p = &icu(env)?.props;
-        let d = usize::from(p.direction(c as u32));
-        Ok::<_, Thrown>(if p.category(c as u32) == cat::UNASSIGNED {
-            -1
-        } else {
-            TO_JAVA.get(d).copied().unwrap_or(-1)
-        })
+        Ok::<_, Thrown>(icu(env)?.props.direction(c as u32) as i8)
     })
     .method("digitImpl", "(II)I", |env: &Env, c: i32, radix: i32| {
         let v = digit(&icu(env)?.props, c as u32).filter(|v| (*v as i32) < radix);
