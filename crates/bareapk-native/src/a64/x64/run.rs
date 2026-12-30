@@ -140,7 +140,6 @@ impl Runtime {
             enter,
             helper: place(helper as *const () as u64),
             rare: place(rare as *const () as u64),
-            function: place(function as *const () as u64),
             is_old: options.is_old || !has_avx2(),
             has_aes: is_x86_feature_detected!("aes") && is_x86_feature_detected!("pclmulqdq"),
         };
@@ -314,12 +313,6 @@ extern "C" fn rare(cpu: *mut Cpu, op: *const Rare) -> u32 {
     // The operation may have changed how numbers are rounded.
     cpu.control[0] = control(cpu.fpcr);
     stopped as u32
-}
-
-/// Runs a function of the C library. It computes nothing with a point, so the control word of the guest can stay.
-extern "C" fn function(cpu: *mut Cpu, op: *const Rare) -> u32 {
-    // SAFETY: as in `helper`.
-    unsafe { (*op).run(&mut *cpu) }.is_some() as u32
 }
 
 /// The state after a fault of the interpreter that translated code has called.

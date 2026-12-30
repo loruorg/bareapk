@@ -406,8 +406,10 @@ impl Region {
             }
         }
         let entry = self.block_at(self.entry);
+        // The look for attention at the head of a loop changes the flags of the processor.
+        let heads = self.heads();
         let kind = |(k, w): (usize, &(u32, u32, bool))| match w {
-            _ if Some(k) == entry => Ways::Any,
+            _ if Some(k) == entry || heads[k] => Ways::Any,
             (_, 1, true) => Ways::One,
             (1, 2, true) => Ways::Two,
             _ => Ways::Any,
@@ -780,6 +782,20 @@ mod tests {
         let at = |k: u64| r.block_at(r.entry + 4 * k).unwrap();
         assert!(heads[at(0)] && heads[at(1)]);
         assert_eq!(heads.iter().filter(|h| **h).count(), 2);
+    }
+
+    #[test]
+    fn a_head_takes_its_flags_from_memory() {
+        // The entry is the third instruction, in the middle of a loop. The way around it comes to the fourth from code that
+        // lies before it.
+        let b_eq = 0x5400_0040;
+        let code = [CMP_X0_X1, b_eq, CMP_X0_X1, 0x54ff_ffa0, RET];
+        let r = Region::build(code.as_ptr() as u64 + 8, [0; 2], |_| true, &|_| false);
+        let (heads, ways) = (r.heads(), r.takes_flags());
+        assert!(heads.iter().any(|h| *h));
+        for (k, is_head) in heads.iter().enumerate() {
+            assert!(!is_head || ways[k] == Ways::Any, "block {k}");
+        }
     }
 
     #[test]

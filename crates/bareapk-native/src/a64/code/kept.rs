@@ -13,7 +13,7 @@ use super::super::cpu::Cpu;
 use super::super::files::{Bytes, Library, Plan};
 use super::super::region::Region;
 use super::super::x64::run::RAW;
-use super::{ARENA, Code, State, Translation, code_memory_at, host};
+use super::{Code, State, Translation, host, range};
 use crate::abi::Abi;
 
 /// What a file needs beside the code: places in it, and jumps with the guest addresses to which they go.
@@ -26,21 +26,20 @@ impl Code {
         if self.options.guest != Abi::Arm64 || self.options.default_nan || !self.is_on() {
             return;
         }
-        let near = {
+        let slot = {
             let mut state = self.state.lock();
             // A place is never used again, because code of a library that is gone can still run.
             let slot = state.slots.len();
-            let Some(near) = self.arena(&mut state).map(|a| a.base as u64) else { return };
-            if slot == MOST_LIBRARIES {
+            if slot == MOST_LIBRARIES || self.arena(&mut state).is_none() {
                 return;
             }
             state.slots.push(range.start);
             state.arenas.iter().for_each(|a| write_slot(a.base, slot, range.start));
-            (near, slot)
+            slot
         };
-        let mut library = Library::new(range.clone(), near.1, folder, key);
+        let mut library = Library::new(range.clone(), slot, folder, key);
         library.open(|file, head| {
-            let (code, tables) = self.map(near.0, file, head)?;
+            let (code, tables) = self.map(file, head)?;
             let (_, first) = host::Runtime::new(code as u64, self.options);
             host::write(code, &first);
             write_slot(code, 0, range.start);
@@ -232,11 +231,12 @@ impl Code {
         host::recover(context, &recovery, &region, (at - start) as u32, cpu)
     }
 
-    /// Brings code and tables of a file into memory. The code lies where jumps to and from the code memory at `near` reach.
-    fn map(&self, near: u64, mut file: &File, head: &Head) -> Option<(*mut u8, Bytes)> {
+    /// Brings code and tables of a file into memory.
+    fn map(&self, mut file: &File, head: &Head) -> Option<(*mut u8, Bytes)> {
+        let to = self.range()?.file(head.code_len as usize)?;
         #[cfg(target_os = "linux")]
-        if let Some(shared) = self.share(near, file, head) {
-            return Some(shared);
+        if let Some(tables) = share(to, file, head) {
+            return Some((to, tables));
         }
         let mut read = |at: usize, len: usize| {
             let mut bytes = vec![0; len];
@@ -245,67 +245,38 @@ impl Code {
             Some(bytes)
         };
         let code = read(HEAD, head.code_len as usize)?;
-        let tables = head.tables();
-        let tables = read(tables.start, tables.len())?;
-        let to = self.place_near(near, code.len(), |at| code_memory_at(at, code.len()))?;
+        let tables = read(head.tables().start, head.tables().len())?;
+        if !range::open(to, code.len()) {
+            return None;
+        }
         host::write(to, &code);
         Some((to, Bytes::Own(tables)))
     }
-
-    /// Maps a file. Its pages belong to all sessions, except those that this one changes.
-    #[cfg(target_os = "linux")]
-    fn share(&self, near: u64, file: &File, head: &Head) -> Option<(*mut u8, Bytes)> {
-        use std::os::fd::AsRawFd;
-        let map = |at: u64, len: usize, protection: i32, flags: i32, offset: usize| {
-            let flags = libc::MAP_PRIVATE | flags;
-            // SAFETY: the call takes only addresses that nobody has.
-            let p = unsafe {
-                libc::mmap(at as *mut _, len, protection, flags, file.as_raw_fd(), offset as libc::off_t)
-            };
-            (p != libc::MAP_FAILED).then_some(p.cast::<u8>())
-        };
-        let tables = head.tables();
-        let table = if tables.is_empty() {
-            None
-        } else {
-            Some(map(0, tables.len(), libc::PROT_READ, 0, tables.start)?)
-        };
-        let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
-        let len = head.code_len as usize;
-        let code = self.place_near(near, len, |at| {
-            let code = map(at, len, all, libc::MAP_FIXED_NOREPLACE, HEAD)?;
-            if code.addr() as u64 != at {
-                // An old kernel does not know the last flag and takes another address.
-                // SAFETY: the mapping is from the line above.
-                unsafe { libc::munmap(code.cast(), len) };
-                return None;
-            }
-            Some(code)
-        })?;
-        // SAFETY: the pages stay as long as the process, and files with translations never change.
-        let bytes = table.map_or(&[][..], |t| unsafe { std::slice::from_raw_parts(t, tables.len()) });
-        Some((code, Bytes::Shared(bytes)))
-    }
-
-    /// Finds a place for `len` bytes to which jumps from the code memory at `near` reach. `take` says whether a place is free.
-    fn place_near(&self, near: u64, len: usize, take: impl Fn(u64) -> Option<*mut u8>) -> Option<*mut u8> {
-        // On both sides of the code memory, one behind the other. A large file takes more than one step.
-        for k in self.places.load(Ordering::Relaxed) + 1..=2 * STEPS {
-            let step = ARENA as u64 + k.div_ceil(2) * STEP;
-            let at =
-                if k % 2 == 0 { near + step } else { near.checked_sub(step + len as u64)? & !(STEP - 1) };
-            if let Some(p) = take(at) {
-                self.places.fetch_max(k, Ordering::Relaxed);
-                return Some(p);
-            }
-        }
-        None
-    }
 }
 
-/// The distance from one place for a file to the next, and how many of them each side has. Jumps reach 2 GB.
-const STEP: u64 = 8 << 20;
-const STEPS: u64 = 200;
+/// Maps the code of a file to addresses for it, and its tables somewhere. The pages belong to all sessions, except those that
+/// this one changes.
+#[cfg(target_os = "linux")]
+fn share(to: *mut u8, file: &File, head: &Head) -> Option<Bytes> {
+    use std::os::fd::AsRawFd;
+    let map = |at: *mut u8, len: usize, protection: i32, flags: i32, offset: usize| {
+        let (flags, offset) = (libc::MAP_PRIVATE | flags, offset as libc::off_t);
+        // SAFETY: the addresses belong to the range for code, and nobody uses them yet, or the system chooses new ones.
+        let p = unsafe { libc::mmap(at.cast(), len, protection, flags, file.as_raw_fd(), offset) };
+        (p != libc::MAP_FAILED).then_some(p.cast::<u8>())
+    };
+    let tables = head.tables();
+    let bytes = if tables.is_empty() {
+        &[][..]
+    } else {
+        let p = map(std::ptr::null_mut(), tables.len(), libc::PROT_READ, 0, tables.start)?;
+        // SAFETY: the pages stay as long as the process, and files with translations never change.
+        unsafe { std::slice::from_raw_parts(p, tables.len()) }
+    };
+    let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+    map(to, head.code_len as usize, all, libc::MAP_FIXED, HEAD)?;
+    Some(Bytes::Shared(bytes))
+}
 
 /// Writes the address of a library to its place at the start of a code memory.
 pub(super) fn write_slot(memory: *mut u8, slot: usize, address: u64) {

@@ -85,9 +85,8 @@ pub struct Runtime {
     pub enter: u64,
     /// The address of `extern "C" fn(*mut Cpu, *const Inst) -> u32`, which runs one instruction. Not zero when it did not work.
     pub helper: u64,
-    /// The same with an operation of a front end, and with a function of the C library.
+    /// The same with an operation of a front end.
     pub rare: u64,
-    pub function: u64,
     /// The processor has no AVX and nothing else from the years after it, and maybe no AES.
     pub is_old: bool,
     pub has_aes: bool,
@@ -127,9 +126,8 @@ pub enum Upper {
 
 /// What a function of the host gets beside the state.
 enum With {
-    /// The address of a rare operation, or of a function of the C library.
+    /// The address of a rare operation.
     Rare(u64),
-    Function(u64),
     /// The number of an instruction in the region.
     Inst(usize),
 }

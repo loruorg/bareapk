@@ -8,8 +8,12 @@ use super::super::super::inst::*;
 use super::super::super::region::Set;
 use super::super::super::uses::touches_memory;
 use super::super::asm::*;
-use super::{BIAS, Cold, EMPTY, Emit, Exit, GENERAL, KEPT, Kind, LINK, Place, Upper, Way, With, control};
+use super::{
+    BIAS, Cold, EMPTY, Emit, Exit, GENERAL, KEPT, Kind, LINK, Place, Upper, Way, With, control, home,
+};
+use crate::abi::Abi;
 use crate::front::Rare;
+use crate::functions::Function;
 
 impl Emit<'_> {
     /// Where the jump at the end of this block goes.
@@ -191,20 +195,48 @@ impl Emit<'_> {
         self.a.mov_guest(RAX, self.pc);
         self.a.store(3, field!(pc), RAX);
         let op = &self.region.rare[number];
-        let at = &raw const *op as u64;
-        if matches!(op, Rare::Function(..)) {
-            // It changes the first register of the guest and no vectors.
-            self.call_host(self.runtime.function, With::Function(at));
-            self.load_all(1 | !self.kept(), 0);
-        } else {
-            self.call_host(self.runtime.rare, With::Rare(at));
-            self.load_all(!self.region.temporary.0, !self.region.temporary.1);
+        (self.host_flags, self.upper) = (None, [Upper::Unknown; 32]);
+        if let Rare::Function(abi, f) = op
+            && abi.is_wide()
+        {
+            return self.call_function(*abi, *f);
         }
+        self.call_host(self.runtime.rare, With::Rare(&raw const *op as u64));
+        self.load_all(!self.region.temporary.0, !self.region.temporary.1);
         // Loads do not change the flags of the test.
         let failed = self.exit_at(self.index);
         self.a.jcc(Cc::Ne, failed);
-        (self.host_flags, self.memory_flags) = (None, true);
-        self.upper = [Upper::Unknown; 32];
+    }
+
+    /// Runs a function of the C library with the arguments in registers. The state in memory is complete, in case it faults.
+    fn call_function(&mut self, abi: Abi, f: Function) {
+        let all = if cfg!(windows) { [RCX, RDX, 8] } else { [RDI, RSI, RDX] };
+        for (to, from) in all.into_iter().zip(abi.arguments()) {
+            let from = *from as u8;
+            // The place of an argument can have another one already.
+            let place = match self.place(from) {
+                Rm::Reg(h) if h != to && all.contains(&h) => home(from),
+                other => other,
+            };
+            self.a.mov(true, to, place);
+        }
+        self.a.mov_imm(RAX, f.entry() as *const () as u64);
+        self.call_with_room(Rm::Reg(RAX));
+        self.load_all(!self.kept() & !1, 0);
+        // The register for results has number 0 on all of them.
+        self.put(0, RAX);
+    }
+
+    /// Calls a function of the host. Those on Windows may write to 32 bytes above the address for their return.
+    fn call_with_room(&mut self, to: Rm) {
+        let room = if cfg!(windows) { 32 } else { 0 };
+        if room != 0 {
+            self.a.lea(true, RSP, Rm::Mem(RSP, None, -room));
+        }
+        self.a.call_rm(to);
+        if room != 0 {
+            self.a.lea(true, RSP, Rm::Mem(RSP, None, room));
+        }
     }
 
     /// True when the instruction adds two registers for the accesses behind it and nothing else, so that they can do it.
@@ -284,33 +316,20 @@ impl Emit<'_> {
 
     /// Calls a function of the host with the state and one more address. The host flags tell whether the result is zero.
     fn call_host(&mut self, function: u64, with: With) {
-        let switches = !matches!(with, With::Function(_));
-        if switches {
-            self.a.mxcsr(true, control(0));
-            self.a.mxcsr(false, control(1));
-        }
+        self.a.mxcsr(true, control(0));
+        self.a.mxcsr(false, control(1));
         let (first, second) = if cfg!(windows) { (RCX, RDX) } else { (RDI, RSI) };
         self.a.lea(true, first, Rm::Mem(RBP, None, -BIAS));
         match with {
-            With::Rare(at) | With::Function(at) => self.a.mov_imm(second, at),
+            With::Rare(at) => self.a.mov_imm(second, at),
             // Its place is known when all of them are.
             With::Inst(index) => {
                 let at = self.a.mov_whole(second);
                 self.helped.push((at, index));
             }
         }
-        // Functions on Windows may write to 32 bytes above the address for their return.
-        let room = if cfg!(windows) { 32 } else { 0 };
-        if room != 0 {
-            self.a.lea(true, RSP, Rm::Mem(RSP, None, -room));
-        }
-        self.a.call_rm(Rm::Near(function));
-        if room != 0 {
-            self.a.lea(true, RSP, Rm::Mem(RSP, None, room));
-        }
-        if switches {
-            self.a.mxcsr(false, control(0));
-        }
+        self.call_with_room(Rm::Near(function));
+        self.a.mxcsr(false, control(0));
         self.a.test(false, Rm::Reg(RAX), RAX);
     }
 

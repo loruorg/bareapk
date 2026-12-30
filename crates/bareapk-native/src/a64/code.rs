@@ -24,6 +24,8 @@ use crate::functions::Function;
 
 #[cfg(target_arch = "x86_64")]
 mod kept;
+#[cfg(target_arch = "x86_64")]
+mod range;
 
 /// Size of one piece of code memory. Jumps inside of it reach every place.
 const ARENA: usize = 64 << 20;
@@ -188,9 +190,9 @@ pub struct Code {
     libraries: RwLock<Vec<super::files::Library>>,
     #[cfg(target_arch = "x86_64")]
     writer: std::sync::OnceLock<std::thread::Thread>,
-    /// How many places near the code memory are taken.
+    /// The addresses for its code, when the system has given them.
     #[cfg(target_arch = "x86_64")]
-    places: AtomicU64,
+    range: std::sync::OnceLock<Option<range::CodeRange>>,
 }
 
 // SAFETY: the pointers lead to code memory that lives as long as the process. Writes happen under the lock.
@@ -217,40 +219,6 @@ fn code_memory(size: usize) -> Option<*mut u8> {
         libc::mmap(std::ptr::null_mut(), size, all, libc::MAP_PRIVATE | libc::MAP_ANON | extra, -1, 0)
     };
     if p == libc::MAP_FAILED {
-        return None;
-    }
-    bareapk_mem::name_range(p.cast(), size, "machine code of app libraries");
-    Some(p.cast())
-}
-
-/// Memory for code at an address, if nobody has it.
-#[cfg(all(unix, target_arch = "x86_64"))]
-fn code_memory_at(at: u64, size: usize) -> Option<*mut u8> {
-    #[cfg(target_os = "linux")]
-    let extra = libc::MAP_NORESERVE | libc::MAP_FIXED_NOREPLACE;
-    #[cfg(not(target_os = "linux"))]
-    let extra = libc::MAP_JIT;
-    let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
-    // SAFETY: the address is only a wish, or the call takes only addresses that nobody has.
-    let p = unsafe { libc::mmap(at as *mut _, size, all, libc::MAP_PRIVATE | libc::MAP_ANON | extra, -1, 0) };
-    if p == libc::MAP_FAILED {
-        return None;
-    }
-    if p.addr() as u64 != at {
-        // SAFETY: the mapping is from the line above.
-        unsafe { libc::munmap(p, size) };
-        return None;
-    }
-    bareapk_mem::name_range(p.cast(), size, "machine code of app libraries");
-    Some(p.cast())
-}
-
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn code_memory_at(at: u64, size: usize) -> Option<*mut u8> {
-    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
-    // SAFETY: the call takes only addresses that nobody has.
-    let p = unsafe { VirtualAlloc(at as *const _, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
-    if p.is_null() {
         return None;
     }
     bareapk_mem::name_range(p.cast(), size, "machine code of app libraries");
@@ -285,7 +253,7 @@ impl Code {
             #[cfg(target_arch = "x86_64")]
             writer: Default::default(),
             #[cfg(target_arch = "x86_64")]
-            places: AtomicU64::new(0),
+            range: Default::default(),
         }
     }
 
@@ -324,8 +292,16 @@ impl Code {
         self.state.lock().regions.len()
     }
 
+    #[cfg(target_arch = "x86_64")]
+    fn range(&self) -> Option<&range::CodeRange> {
+        self.range.get_or_init(range::CodeRange::new).as_ref()
+    }
+
     fn arena<'a>(&self, state: &'a mut State) -> Option<&'a mut Arena> {
         if state.arenas.last().is_none_or(|a| a.used + LARGEST > ARENA) {
+            #[cfg(target_arch = "x86_64")]
+            let base = self.range().and_then(range::CodeRange::arena).or_else(|| code_memory(ARENA))?;
+            #[cfg(not(target_arch = "x86_64"))]
             let base = code_memory(ARENA)?;
             let (runtime, first) = host::Runtime::new(base as u64, self.options);
             host::write(base, &first);
