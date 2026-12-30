@@ -207,7 +207,8 @@ windows (`bars.rs`). Their buttons send the keys for back and home.
 
 `tests/fixtures/apps` has small apps in Java. `cargo xtask app-fixtures` builds them with the Android SDK, and
 `cargo test -p bareapk-framework --test apps` runs each one against its `expected.txt`: lines that a phone logs, requests
-of a controller (`> `) and parts of the reply (`< `).
+of a controller (`> `) and parts of the reply (`< `). An app with C code is built for each processor type, and runs with those
+that the image has libraries for.
 
 ## Drawing
 

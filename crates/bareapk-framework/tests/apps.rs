@@ -118,11 +118,22 @@ fn apps_log_what_a_phone_logs() {
         if only.as_ref().is_some_and(|only| *only != name) {
             continue;
         }
-        let apk = target.join("fixtures/apps").join(format!("{name}.apk"));
-        assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
         let expected: Vec<&str> = expected.lines().collect();
-        let run = run(&image, &apk, &expected);
-        if run.lines != expected {
+        // An app with C code has a package for each processor type.
+        let kinds: &[&str] = if folder.join("jni").is_dir() { &["", "x86_64", "armeabi-v7a"] } else { &[""] };
+        for kind in kinds {
+            let abi = if kind.is_empty() { "arm64-v8a" } else { kind };
+            let name = if kind.is_empty() { name.clone() } else { format!("{name}-{kind}") };
+            if folder.join("jni").is_dir() && !image.join("lib").join(abi).is_dir() {
+                eprintln!("skipped: {name}, because the image has no libraries for {abi}");
+                continue;
+            }
+            let apk = target.join("fixtures/apps").join(format!("{name}.apk"));
+            assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
+            let run = run(&image, &apk, &expected);
+            if run.lines == expected {
+                continue;
+            }
             let at = expected.iter().zip(&run.lines).take_while(|(a, b)| *a == *b).count();
             eprintln!("{name}: line {} differs", at + 1);
             eprintln!("  expected {:?}\n  logged   {:?}", expected.get(at), run.lines.get(at));
