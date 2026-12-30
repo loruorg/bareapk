@@ -31,6 +31,7 @@ ecdsa.workspace = true
 elliptic-curve.workspace = true
 libm.workspace = true
 md-5.workspace = true
+memmap2.workspace = true
 miniz_oxide.workspace = true
 num-bigint.workspace = true
 p224 = { workspace = true, features = ["ecdh"] }
