@@ -24,6 +24,7 @@ mod bridge;
 pub(crate) mod evict;
 pub mod feedback;
 pub mod helper;
+pub(crate) mod kept;
 pub mod layout;
 mod lookup;
 mod memory;
@@ -160,6 +161,9 @@ pub struct Unit {
     probes_count: AtomicU32,
     /// The word in which the code counts, or zero. See [`feedback`].
     counter: AtomicU32,
+    /// In the file of an app, the numbers of the app's classes that the code names, see [`kept`].
+    names: AtomicU32,
+    names_count: AtomicU32,
     /// The unit of the platform's or the app's file that the method had before, or zero.
     before: u32,
     /// How often the method had code before.
@@ -262,6 +266,8 @@ impl Vm {
             probes: zero(),
             probes_count: zero(),
             counter: zero(),
+            names: zero(),
+            names_count: zero(),
             before,
             version,
             misses: zero(),

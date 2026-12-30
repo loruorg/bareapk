@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bareapk_dex::Insn;
 use bareapk_vm::compiled::helper::call;
-use bareapk_vm::compiled::{Path, Source, facts, is_exact};
+use bareapk_vm::compiled::{Path, Source, is_exact};
 use bareapk_vm::{Method, Vm};
 
 use crate::Refused;
@@ -14,6 +14,7 @@ use crate::facts::Facts;
 use crate::flow::{Flow, is_call};
 use crate::known::Op;
 use crate::loops::{self, Counted};
+use crate::names::Names;
 use crate::objects::{Known, Site, Use, Walk, escape};
 use crate::operands::{Bank, signature};
 use crate::profile::Feedback;
@@ -106,7 +107,8 @@ pub const DEEPEST: usize = 7;
 const AGAIN: usize = 1;
 
 pub struct Planner<'a> {
-    pub vm: &'a Vm,
+    vm: &'a Vm,
+    names: &'a Names<'a>,
     /// What earlier code of a method has seen, by the number of the method.
     seen: &'a dyn Fn(u32) -> Option<Arc<Feedback>>,
     /// Calls that better code can do without: their target depends on the object, or the method is a little too large.
@@ -123,13 +125,13 @@ pub struct Planner<'a> {
 }
 
 /// Instructions that call nothing on their normal way, if everything that they name is known.
-fn is_quiet(source: &Source, i: &Insn) -> bool {
+fn is_quiet(names: &Names, source: &Source, i: &Insn) -> bool {
     match i.code {
         0x00..=0x19 | 0x21 | 0x28..=0x4c | 0x4e..=0x51 | 0x7b..=0xe2 => true,
-        0x52..=0x58 => source.field(i.index, false, false).is_some(),
-        0x59..=0x5f => source.field(i.index, false, true).is_some(),
-        0x60..=0x66 => source.field(i.index, true, false).is_some_and(|f| f.start.is_none()),
-        0x67..=0x6d => source.field(i.index, true, true).is_some_and(|f| f.start.is_none()),
+        0x52..=0x58 => names.field(source, i.index, false, false).is_some(),
+        0x59..=0x5f => names.field(source, i.index, false, true).is_some(),
+        0x60..=0x66 => names.field(source, i.index, true, false).is_some_and(|f| f.start.is_none()),
+        0x67..=0x6d => names.field(source, i.index, true, true).is_some_and(|f| f.start.is_none()),
         _ => false,
     }
 }
@@ -142,12 +144,13 @@ fn only_classes(all: &[Option<Known>]) -> Vec<Option<Known>> {
 impl<'a> Planner<'a> {
     pub fn new(
         vm: &'a Vm,
+        names: &'a Names<'a>,
         is_hot: bool,
         extent: Extent,
         seen: &'a dyn Fn(u32) -> Option<Arc<Feedback>>,
     ) -> Planner<'a> {
         let (small, left) = extent.limits();
-        Planner { vm, seen, open_calls: 0, is_hot, small, left, sites: Vec::new(), chain: Vec::new() }
+        Planner { vm, names, seen, open_calls: 0, is_hot, small, left, sites: Vec::new(), chain: Vec::new() }
     }
 
     /// Plans a method, or the rest of it from a loop on.
@@ -219,9 +222,9 @@ impl<'a> Planner<'a> {
         let is_quiet = flow.insns.iter().enumerate().all(|(n, s)| {
             s.catches.is_none()
                 && match calls.get(&n).map(|c| &c.target) {
-                    None => is_quiet(&source, &s.insn),
+                    None => is_quiet(self.names, &source, &s.insn),
                     Some(Target::Inline { method, exact, body }) => {
-                        *exact && body.is_quiet && method.needs_start().is_none()
+                        *exact && body.is_quiet && self.names.needs_start(method).is_none()
                     }
                     Some(Target::Op(_, op)) => op.is_quiet(),
                     Some(_) => false,
@@ -264,8 +267,8 @@ impl<'a> Planner<'a> {
                 return None;
             }
             0x22 => {
-                let made = source.class(i.index).map(|class| {
-                    let about = facts(class);
+                let made = self.names.class(source, i.index).map(|class| {
+                    let about = self.names.facts(class);
                     let site = (about.ready && about.quick_size != 0).then(|| {
                         self.sites.push(Site::default());
                         self.sites.len() - 1
@@ -279,15 +282,15 @@ impl<'a> Planner<'a> {
             // Tests for null. The way is certain.
             0x38 | 0x39 => return None,
             0x1f => {
-                let fits = source.class(i.index).zip(state[a]).is_some_and(|(c, k)| k.class.is_subclass_of(c));
+                let fits = self.names.class(source, i.index).zip(state[a]).is_some_and(|(c, k)| k.class.is_subclass_of(c));
                 if fits {
                     return Some(Use::Is(true));
                 }
                 None
             }
-            0x20 => source.class(i.index).zip(second).map(|(c, k)| Use::Is(k.class.is_subclass_of(c))),
+            0x20 => self.names.class(source, i.index).zip(second).map(|(c, k)| Use::Is(k.class.is_subclass_of(c))),
             0x52..=0x5f => {
-                let field = source.field(i.index, false, i.code >= 0x59);
+                let field = self.names.field(source, i.index, false, i.code >= 0x59);
                 about.not_null[n] |= second.is_some();
                 second.and_then(|k| k.site).zip(field).map(|(site, field)| {
                     self.sites[site].fields.insert(field.offset, field.letter);
@@ -325,7 +328,7 @@ impl<'a> Planner<'a> {
         let s = signature(source.dex(), i)?;
         let shape = Shape::new(s.args.iter().map(|a| a.1), s.result);
         let given: Vec<_> = s.args.iter().map(|(r, l)| state[usize::from(*r)].filter(|_| *l == b'L')).collect();
-        let target = source.target(i.index, how);
+        let target = source.target(i.index, how).and_then(|m| self.names.method(m));
         let mut result = None;
         let target = if makes_string {
             Target::String(target.and_then(|init| self.vm.string_factory(init)))
@@ -336,6 +339,7 @@ impl<'a> Planner<'a> {
                     let object = given.first().copied().flatten();
                     let object = object.filter(|_| matches!(how, call::VIRTUAL | call::INTERFACE));
                     let found = object.and_then(|k| self.vm.implementation(k.class, m));
+                    let found = found.and_then(|m| self.names.method(m));
                     let how = if found.is_some() { call::DIRECT } else { how };
                     let planned = self.target(found.unwrap_or(m), how, is_cold, &given)?;
                     result = planned.1;
@@ -436,7 +440,8 @@ impl<'a> Planner<'a> {
         }
         let (mut targets, given) = (Vec::new(), only_classes(given));
         for class in classes {
-            let Some(found) = self.vm.implementation(class, method) else { return Ok(None) };
+            let found = self.vm.implementation(class, method).and_then(|m| self.names.method(m));
+            let Some(found) = found.filter(|_| self.names.may_use(class)) else { return Ok(None) };
             let (target, result) = self.target(found, call::DIRECT, false, &given)?;
             escape(&mut self.sites, result);
             targets.push((class.number(), target));

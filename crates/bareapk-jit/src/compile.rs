@@ -16,6 +16,7 @@ use cranelift_codegen::{Context, MachExceptionHandler, MachReloc, RelocTarget};
 use cranelift_frontend::FunctionBuilderContext;
 
 use crate::Refused;
+use crate::names::Names;
 use crate::plan::{Extent, Planner};
 use crate::profile::Feedback;
 use crate::translate;
@@ -67,6 +68,8 @@ pub struct Translated {
     pub probes: Vec<Probe>,
     /// Where the code counts, or zero.
     pub counter: u32,
+    /// Classes that must be there before the code runs, for code of an app's file.
+    pub names: Vec<u32>,
 }
 
 fn failed(e: impl std::fmt::Display) -> Refused {
@@ -241,7 +244,7 @@ impl Shared {
         };
         let links = relocs.iter().map(link).collect::<Option<_>>();
         let links = links.ok_or_else(|| failed("the code names something outside of it"))?;
-        Ok(Translated { bytes, inlined, calls, links, probes, counter })
+        Ok(Translated { bytes, inlined, calls, links, probes, counter, names: Vec::new() })
     }
 
     /// Makes the code for a method or loop. The text explains it if somebody asks.
@@ -310,7 +313,11 @@ impl Shared {
             (_, true) => Extent::Little,
             _ => Extent::Usual,
         };
-        let mut planner = Planner::new(vm, self.is_hot() && !is_quick, extent, &seen);
+        let names = Names::new(vm, matches!(self.cells, Cells::Ahead(Part::App, ..)));
+        if names.method(method).is_none() {
+            return Err(failed("the class of the method exists only in this session"));
+        }
+        let mut planner = Planner::new(vm, &names, self.is_hot() && !is_quick, extent, &seen);
         let body = planner.method(source, loop_at)?;
         // Little can be better in code that calls nothing and has no loop.
         let is_simple = body.calls.is_empty() && !body.flow.blocks.iter().any(|b| b.is_loop);
@@ -323,7 +330,8 @@ impl Shared {
             // Better code can take over in the middle of an activation, and it takes all from registers.
             sites.iter_mut().for_each(|s| s.escapes = true);
         }
-        let made = translate::translate(self, vm, body, sites, loop_at, unit, looks, &mut context.func, &mut builder)?;
-        self.finish(context, made, quality)
+        let made = translate::translate(self, vm, &names, body, sites, loop_at, unit, looks, &mut context.func, &mut builder)?;
+        let made = self.finish(context, made, quality)?;
+        Ok(Translated { names: names.used(), ..made })
     }
 }

@@ -121,12 +121,13 @@ fn make_with(
                 probes: Vec::new(),
                 counter: 0,
                 seen: Vec::new(),
+                names: Vec::new(),
             };
             let (piece, refused) = match made {
                 Ok(Ok(m)) => {
-                    let Translated { bytes, inlined, calls, links, probes, counter } = m;
+                    let Translated { bytes, inlined, calls, links, probes, counter, names } = m;
                     let seen = noted(method);
-                    (Piece { method, bytes, inlined, calls, links, probes, counter, seen }, None)
+                    (Piece { method, bytes, inlined, calls, links, probes, counter, seen, names }, None)
                 }
                 Ok(Err(e)) => (empty(), Some(e)),
                 Err(_) => (empty(), Some(Refused::Failed("the compiler panicked".into()))),

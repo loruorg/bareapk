@@ -24,6 +24,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
 use crate::flow::Kind;
+use crate::names::Names;
 use crate::objects::Site;
 use crate::operands::Bank;
 use crate::opt::proof;
@@ -111,6 +112,7 @@ pub struct Translator<'a> {
     b: FunctionBuilder<'a>,
     shared: &'a Shared,
     vm: &'a Vm,
+    names: &'a Names<'a>,
     /// The number of the unit.
     unit: u32,
     env: Value,
@@ -147,6 +149,7 @@ pub struct Tables {
 pub fn translate(
     shared: &Shared,
     vm: &Vm,
+    names: &Names,
     body: Body,
     sites: Vec<Site>,
     loop_at: Option<u32>,
@@ -173,6 +176,7 @@ pub fn translate(
         b,
         shared,
         vm,
+        names,
         unit,
         env: params[0],
         base: params[0],
