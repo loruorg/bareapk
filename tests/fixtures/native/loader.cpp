@@ -20,8 +20,15 @@ static void *thread(void *arg) {
     return (void *)(long)before;
 }
 
+// The linker of Android 7, which 32-bit programs have here, unloads a library whose thread-local objects still live.
+#ifdef __LP64__
+#define KEEP 0
+#else
+#define KEEP RTLD_NODELETE
+#endif
+
 int main() {
-    void *h = dlopen("libplugin.so", RTLD_NOW);
+    void *h = dlopen("libplugin.so", RTLD_NOW | KEEP);
     if (!h) {
         printf("%s\n", dlerror());
         return 1;

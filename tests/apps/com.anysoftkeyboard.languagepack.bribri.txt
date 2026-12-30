@@ -1,0 +1,39 @@
+# TODO-APPSA
+apk com.anysoftkeyboard.languagepack.bribri_6158.apk
+sha256 904936c0e0dbc1a4d7fdc54abd0d1bf7a2aa4b8ac8cd4a3bfc877102dcfd1665
+
+# A pack for a keyboard app. Alone it has one page, with a link and a button that opens the store.
+> start
+> wait_for text=Bribri for AnySoftKeyboard
+> wait_for text~=Thank you for installing Bribri
+> wait_for desc=A screenshot of the addon
+> tap id=add_on_web_site
+! "url":"https://elopio.net"
+> scroll_to id=action_description
+> find id=action_description
+< AnySoftKeyboard is not installed on your device
+> scroll_to id=action_button
+> tap id=action_button
+! "url":"https://play.google.com/store/search?q=com.menny.android.anysoftkeyboard"
+> scroll_to id=release_notes
+> find id=release_notes
+< Initial release.
+> picture end
+
+> rotate landscape
+> scroll_to id=action_button
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Welcome
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> scroll_to id=release_notes
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> scroll_to id=release_notes
+> picture large
+> stop
+> start
+> wait_for text=Welcome

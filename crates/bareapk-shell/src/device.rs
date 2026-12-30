@@ -121,6 +121,14 @@ pub trait Device: Send + Sync {
     /// Sets a value, or removes it.
     fn set_setting(&self, table: &str, name: &str, value: Option<&str>);
 
+    /// The keyboards that the app has, as `package/.Class`.
+    fn keyboards(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Goes back to the keyboard of a new device.
+    fn reset_keyboard(&self) {}
+
     /// Lines of the log after the one with the number `after`, with their numbers. When there is none, it waits for one, at
     /// most for `wait`. The first line has the number 1.
     fn logs(&self, after: u64, wait: Duration) -> Vec<(u64, LogLine)>;

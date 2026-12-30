@@ -6,7 +6,11 @@ use std::ops::Range;
 use bareapk_os::Os;
 use bareapk_os::fault::Fault;
 
-use crate::a64::engine as a64;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
+
+use crate::a32::interp::Interpreter as Arm32;
+use crate::a64::engine::{self as a64, guarded};
 use crate::abi::Abi;
 use crate::cpu::{Cpu, Stop};
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -17,10 +21,11 @@ use crate::x86::direct;
 /// True when this host can run guests of a processor type.
 pub fn runs(abi: Abi) -> bool {
     match abi {
-        Abi::Arm64 => true,
+        Abi::Arm64 | Abi::Arm32 => true,
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         Abi::X86_64 => direct::is_able(),
-        _ => false,
+        #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+        Abi::X86_64 => false,
     }
 }
 
@@ -37,13 +42,16 @@ pub fn offered() -> Vec<Abi> {
 /// What all threads of a process share.
 pub struct Shared {
     abi: Abi,
+    gates: Range<u64>,
     a64: a64::Shared,
+    /// Counts changes of code that was there before.
+    changes: AtomicU32,
 }
 
 impl Shared {
     /// Calls of addresses in `gates` stop with [`Stop::Host`]. The program goes on behind the call.
     pub fn new(abi: Abi, gates: Range<u64>) -> Shared {
-        Shared { abi, a64: a64::Shared::with_gates(gates) }
+        Shared { abi, a64: a64::Shared::with_gates(gates.clone()), gates, changes: AtomicU32::new(0) }
     }
 
     /// Prepares the memory of the session for the way in which its code runs.
@@ -64,8 +72,12 @@ impl Shared {
 
     /// Guest code in a range has changed or is gone.
     pub fn invalidate(&self, range: Range<u64>) {
-        if self.abi != Abi::X86_64 {
-            self.a64.invalidate(range);
+        match self.abi {
+            Abi::Arm64 => self.a64.invalidate(range),
+            Abi::Arm32 => {
+                self.changes.fetch_add(1, Ordering::AcqRel);
+            }
+            Abi::X86_64 => {}
         }
     }
 
@@ -78,6 +90,7 @@ impl Shared {
 /// The part of the engine that belongs to one thread.
 pub enum Engine {
     Translated(Box<a64::Engine>),
+    Arm32(Box<Arm32>),
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     Direct(direct::Engine),
 }
@@ -107,6 +120,7 @@ impl Engine {
         match abi {
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             Abi::X86_64 => Engine::Direct(direct::Engine::new()),
+            Abi::Arm32 => Engine::Arm32(Box::default()),
             _ => Engine::Translated(Box::default()),
         }
     }
@@ -124,9 +138,9 @@ impl Engine {
         let _ = runner;
         match self {
             Engine::Translated(e) => e.run(cpu, &shared.a64, budget, runnable),
+            Engine::Arm32(e) => guarded(|| e.run(cpu, &shared.changes, &shared.gates, budget), Stop::Budget),
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             Engine::Direct(e) => {
-                use std::sync::atomic::Ordering;
                 let me = bareapk_os::fault::redirect::thread();
                 if runner.thread.load(Ordering::Relaxed) != me {
                     runner.thread.store(me, Ordering::SeqCst);
@@ -145,7 +159,7 @@ impl Engine {
     pub fn extended(&mut self, cpu: &Cpu) -> Option<&mut [u8]> {
         let _ = cpu;
         match self {
-            Engine::Translated(_) => None,
+            Engine::Translated(_) | Engine::Arm32(_) => None,
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             Engine::Direct(e) => Some(e.extended(cpu)),
         }

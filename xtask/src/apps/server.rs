@@ -1,107 +1,189 @@
-//! A small web server on this computer, for apps that need one.
+//! The network of a script: a proxy that plays the servers of its pages. Nothing goes to the real network.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+
+use super::authority::Authority;
 use super::script::Page;
+
+/// A name that the pages without one have. No real server can have it.
+pub const HOST: &str = "server.test";
 
 /// It lives until the runner ends.
 pub struct Server {
     pub address: SocketAddr,
-    requests: Arc<Mutex<Vec<String>>>,
+    world: Arc<World>,
+}
+
+struct World {
+    pages: Vec<Page>,
+    /// The hosts with `https` pages.
+    secure: HashMap<String, Arc<ServerConfig>>,
+    requests: Mutex<Vec<String>>,
 }
 
 impl Server {
-    pub fn start(pages: Vec<Page>) -> std::io::Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let address = listener.local_addr()?;
-        let requests: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (seen, pages) = (Arc::clone(&requests), Arc::new(pages));
+    pub fn start(pages: Vec<Page>, authority: &Authority) -> Result<Self, String> {
+        let mut secure = HashMap::new();
+        for page in pages.iter().filter(|p| p.is_secure) {
+            if !secure.contains_key(&page.host) {
+                secure.insert(page.host.clone(), authority.server(&page.host)?);
+            }
+        }
+        let fail = |e: std::io::Error| format!("the server: {e}");
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(fail)?;
+        let address = listener.local_addr().map_err(fail)?;
+        let world = Arc::new(World { pages, secure, requests: Mutex::default() });
+        let own = Arc::clone(&world);
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
-                let (seen, pages) = (Arc::clone(&seen), Arc::clone(&pages));
+                let world = Arc::clone(&own);
                 std::thread::spawn(move || {
                     // An app may close a connection at any time.
-                    let _ = answer(client, address, &pages, &seen);
+                    let _ = world.connect(client);
                 });
             }
         });
-        Ok(Self { address, requests })
+        Ok(Self { address, world })
     }
 
-    /// First line and body of every request.
+    /// Method, address and body of every request.
     pub fn requests(&self) -> Vec<String> {
-        self.requests.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.world.requests.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
-fn answer(
-    mut client: TcpStream,
-    address: SocketAddr,
-    pages: &[Page],
-    seen: &Mutex<Vec<String>>,
-) -> std::io::Result<()> {
-    client.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut input = BufReader::new(client.try_clone()?);
-    let mut first = String::new();
-    input.read_line(&mut first)?;
-    let mut length = 0;
-    loop {
-        let mut line = String::new();
-        if input.read_line(&mut line)? == 0 || line.trim().is_empty() {
-            break;
+/// Reads lines up to an empty one, byte by byte, because what follows belongs to somebody else.
+fn head(input: &mut impl Read) -> std::io::Result<Vec<String>> {
+    let mut text = Vec::new();
+    let mut byte = [0];
+    while !text.ends_with(b"\r\n\r\n") && text.len() < 64 << 10 {
+        input.read_exact(&mut byte)?;
+        text.push(byte[0]);
+    }
+    Ok(String::from_utf8_lossy(&text).lines().map(str::to_owned).collect())
+}
+
+impl World {
+    /// Takes the wish of a client: `CONNECT host:port`.
+    fn connect(&self, mut client: TcpStream) -> std::io::Result<()> {
+        client.set_read_timeout(Some(Duration::from_secs(20)))?;
+        let lines = head(&mut client)?;
+        let target =
+            lines.first().and_then(|l| l.strip_prefix("CONNECT ")?.split(' ').next()).unwrap_or_default();
+        let (host, port) = target.rsplit_once(':').unwrap_or((target, ""));
+        let host = host.to_owned();
+        if !self.pages.iter().any(|p| p.host == host) {
+            return client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().unwrap_or(0);
+        let secure = self.secure.get(&host).filter(|_| port == "443").cloned();
+        client.write_all(b"HTTP/1.1 200 OK\r\n\r\n")?;
+        match secure {
+            Some(config) => {
+                let connection = ServerConnection::new(config).map_err(std::io::Error::other)?;
+                self.serve(&host, "https", StreamOwned::new(connection, client))
+            }
+            None => self.serve(&host, "http", client),
         }
     }
-    let mut body = vec![0; length];
-    input.read_exact(&mut body)?;
-    let first = first.trim().trim_end_matches(" HTTP/1.1").to_owned();
-    let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
-    let entry = format!("{first} {}", String::from_utf8_lossy(&body)).trim_end().to_owned();
-    seen.lock().unwrap_or_else(PoisonError::into_inner).push(entry);
-    // A page with a question mark in its path wants exactly this question.
-    let plain = path.split('?').next().unwrap_or_default();
-    let page = pages.iter().find(|p| p.path == path).or_else(|| pages.iter().find(|p| p.path == plain));
-    let (status, mime_type, content) = match page {
-        Some(page) => ("200 OK", page.mime_type.as_str(), super::fill(&page.content, address)),
-        None => ("404 Not Found", "text/plain", "no such page\n".to_owned()),
-    };
-    write!(
-        client,
-        "HTTP/1.1 {status}\r\nContent-Type: {mime_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        content.len()
-    )?;
-    if !first.starts_with("HEAD ") {
-        client.write_all(content.as_bytes())?;
+
+    /// Answers requests until the client closes the connection.
+    fn serve(&self, host: &str, scheme: &str, stream: impl Read + Write) -> std::io::Result<()> {
+        let mut stream = BufReader::new(stream);
+        loop {
+            let mut first = String::new();
+            if stream.read_line(&mut first)? == 0 {
+                return Ok(());
+            }
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if stream.read_line(&mut line)? == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body)?;
+            let mut words = first.split_whitespace();
+            let (method, path) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+            let entry = format!("{method} {scheme}://{host}{path} {}", String::from_utf8_lossy(&body));
+            self.requests.lock().unwrap_or_else(PoisonError::into_inner).push(entry.trim_end().to_owned());
+            let answer = self.answer(host, method, path);
+            stream.get_mut().write_all(&answer)?;
+            stream.get_mut().flush()?;
+        }
     }
-    client.flush()
+
+    fn answer(&self, host: &str, method: &str, path: &str) -> Vec<u8> {
+        // `HEAD` asks for the page that `GET` would give.
+        let wanted = if method == "HEAD" { "GET" } else { method };
+        let own = || self.pages.iter().filter(|p| p.host == host && p.method == wanted);
+        // A page with a question mark in its path wants exactly this question.
+        let plain = path.split('?').next().unwrap_or_default();
+        let page = own().find(|p| p.path == path).or_else(|| own().find(|p| p.path == plain));
+        let Some(page) = page else {
+            return b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec();
+        };
+        let mut out = format!(
+            "HTTP/1.1 {} Page\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
+            page.status,
+            page.mime_type,
+            page.content.len()
+        );
+        page.headers.iter().for_each(|header| out += &format!("{header}\r\n"));
+        out += "\r\n";
+        if method != "HEAD" {
+            out += &page.content;
+        }
+        out.into_bytes()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn page(method: &str, host: &str, path: &str, content: &str) -> Page {
+        Page {
+            method: method.into(),
+            host: host.into(),
+            path: path.into(),
+            mime_type: "text/html".into(),
+            status: 200,
+            content: content.into(),
+            ..Page::default()
+        }
+    }
+
     #[test]
-    fn serves_pages_and_keeps_requests() {
-        let page = Page { path: "/a".into(), mime_type: "text/html".into(), content: "at {server}".into() };
-        let server = Server::start(vec![page]).unwrap();
-        let ask = |request: &str| {
+    fn plays_its_servers_and_keeps_requests() {
+        let pages = vec![page("GET", HOST, "/a", "one"), page("POST", HOST, "/a", "two")];
+        let server = Server::start(pages, &Authority::new().unwrap()).unwrap();
+        let ask = |host: &str, request: &str| {
             let mut client = TcpStream::connect(server.address).unwrap();
+            client.write_all(format!("CONNECT {host}:80 HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
+            let first = head(&mut client).unwrap().remove(0);
             client.write_all(request.as_bytes()).unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
             let mut out = String::new();
-            client.read_to_string(&mut out).unwrap();
-            out
+            let _ = client.read_to_string(&mut out);
+            format!("{first}\n{out}")
         };
-        let out = ask("GET /a?b=1 HTTP/1.1\r\nHost: x\r\n\r\n");
-        assert!(out.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"), "{out}");
-        assert!(out.ends_with(&format!("at http://{}", server.address)), "{out}");
-        assert!(ask("POST /b HTTP/1.1\r\ncontent-length: 2\r\n\r\nhi").starts_with("HTTP/1.1 404"));
-        assert_eq!(server.requests(), ["GET /a?b=1", "POST /b hi"]);
+        let both = "GET /a?b=1 HTTP/1.1\r\nHost: x\r\n\r\nPOST /a HTTP/1.1\r\ncontent-length: 2\r\n\r\nhi";
+        let out = ask(HOST, both);
+        assert!(out.starts_with("HTTP/1.1 200 OK\nHTTP/1.1 200 Page\r\nContent-Type: text/html"), "{out}");
+        assert!(out.contains("\r\n\r\none") && out.ends_with("\r\n\r\ntwo"), "{out}");
+        assert!(ask("moon.example", "").starts_with("HTTP/1.1 502"));
+        assert_eq!(server.requests(), ["GET http://server.test/a?b=1", "POST http://server.test/a hi"]);
     }
 }

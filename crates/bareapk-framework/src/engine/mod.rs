@@ -26,7 +26,7 @@ use crate::launch::{self, Started};
 use crate::natives::os::looper;
 use crate::screen;
 use crate::services::activity::{self, broadcasts};
-use crate::services::{clipboard, notification};
+use crate::services::{clipboard, location, notification, traffic};
 use crate::session::Session;
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
@@ -208,6 +208,13 @@ impl Engine for Runtime {
                 self.show_bars();
                 Reply::Done
             }
+            Request::SetLocation { latitude, longitude, altitude, accuracy } => {
+                let position = location::Position { latitude, longitude, altitude, accuracy };
+                position.check()?;
+                self.session.device.change(|s| s.position = Some(position));
+                self.on_main(location::changed)?;
+                Reply::Done
+            }
             Request::WaitForIdle { quiet_ms, timeout_ms } => {
                 self.wait_for_idle(quiet_ms, timeout_ms)?;
                 Reply::Done
@@ -266,6 +273,7 @@ impl Engine for Runtime {
             }
             Request::Stop => {
                 crate::web::end(&self.vm);
+                traffic::save(&self.vm, &self.session);
                 self.session.end(ExitReason::Stopped);
                 Reply::Done
             }

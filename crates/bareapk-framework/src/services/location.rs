@@ -1,0 +1,449 @@
+//! `ILocationManager`: the position that a controller sets, for everything that an app can ask for it.
+//!
+//! As in an emulator, the satellites that the receiver sees fit to the position. Before a controller has set one, the
+//! receiver runs and finds nothing.
+
+use std::sync::{Arc, OnceLock};
+
+use bareapk_control::{Failure, FailureKind};
+use bareapk_os::abi::CLOCK_BOOTTIME;
+use bareapk_vm::{Env, Global, Ref, Thrown};
+use parking_lot::Mutex;
+
+use super::{Context, alarm};
+use crate::java;
+use crate::session::Session;
+
+/// The providers of a phone with satellites and a network.
+const PASSIVE: &str = "passive";
+const NETWORK: &str = "network";
+const GPS: &str = "gps";
+const FUSED: &str = "fused";
+const PROVIDERS: [&str; 4] = [PASSIVE, NETWORK, GPS, FUSED];
+
+const FINE: &str = "android.permission.ACCESS_FINE_LOCATION";
+const COARSE: &str = "android.permission.ACCESS_COARSE_LOCATION";
+
+/// The receiver measures once in a second at most.
+const FASTEST_MS: i64 = 1000;
+/// `LocationRequest.PASSIVE_INTERVAL`.
+const NEVER_MS: i64 = i64::MAX;
+/// How long `getCurrentLocation` waits for a position.
+const PATIENCE_MS: i64 = 30_000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Position {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude: f64,
+    /// Radius of the error in metres.
+    pub accuracy: f32,
+}
+
+impl Position {
+    pub fn check(&self) -> Result<(), Failure> {
+        let fits = self.latitude.abs() <= 90.0
+            && self.longitude.abs() <= 180.0
+            && self.altitude.is_finite()
+            && self.accuracy >= 0.0;
+        let text = "a position has a latitude from -90 to 90 and a longitude from -180 to 180";
+        if fits { Ok(()) } else { Err(Failure::new(FailureKind::InvalidRequest, text)) }
+    }
+
+    /// Distance in metres on a sphere of the size of the earth.
+    fn distance(&self, other: &Self) -> f64 {
+        const EARTH: f64 = 6_371_008.8;
+        let (a, b) = (self.latitude.to_radians(), other.latitude.to_radians());
+        let half = |angle: f64| (angle / 2.0).sin().powi(2);
+        let over = half(b - a) + a.cos() * b.cos() * half((other.longitude - self.longitude).to_radians());
+        2.0 * EARTH * over.sqrt().min(1.0).asin()
+    }
+}
+
+/// Who gets positions.
+#[derive(Clone)]
+enum Receiver {
+    /// `ILocationListener`.
+    Listener(Arc<Global>),
+    /// `PendingIntent`.
+    Intent(Arc<Global>),
+    /// `ILocationCallback`, which wants one position.
+    Once(Arc<Global>),
+}
+
+impl Receiver {
+    fn object(&self) -> &Global {
+        match self {
+            Self::Listener(o) | Self::Intent(o) | Self::Once(o) => o,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Request {
+    /// Timers of a request that is gone find it no more by this.
+    number: u64,
+    provider: &'static str,
+    receiver: Receiver,
+    interval_ms: i64,
+    distance: f32,
+    left: i32,
+    last: Option<Position>,
+}
+
+#[derive(Default)]
+struct State {
+    next: u64,
+    requests: Vec<Request>,
+    /// `IGnssStatusListener`, and whether it knows of the first fix.
+    watchers: Vec<(Arc<Global>, bool)>,
+    receiver_runs: bool,
+}
+
+pub(crate) struct Locations {
+    session: Arc<Session>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct Slot(OnceLock<Arc<Locations>>);
+
+fn locations(env: &Env) -> Arc<Locations> {
+    let make = || Arc::new(Locations { session: crate::session::session(env), state: Mutex::default() });
+    env.vm().extension::<Slot>().0.get_or_init(make).clone()
+}
+
+/// Tells everybody that a controller has set another position.
+pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
+    let all = locations(env);
+    let numbers: Vec<u64> = all.state.lock().requests.iter().map(|r| r.number).collect();
+    numbers.into_iter().try_for_each(|number| all.deliver(env, number))?;
+    all.tell_watchers(env)
+}
+
+fn provider(env: &Env, name: &str) -> Result<&'static str, Thrown> {
+    let known = PROVIDERS.into_iter().find(|p| *p == name);
+    known.ok_or_else(|| env.throw_argument(&format!("provider \"{name}\" does not exist")))
+}
+
+impl Locations {
+    fn position(&self) -> Option<Position> {
+        self.session.device.state().position
+    }
+
+    /// Whether the app may know the exact place. Throws when it may know none.
+    fn check_permission(&self, env: &Env) -> Result<(), Thrown> {
+        if self.session.app.has_permission(FINE) || self.session.app.has_permission(COARSE) {
+            return Ok(());
+        }
+        let uid = env.vm().os().getuid();
+        let text = format!("uid {uid} does not have {COARSE} or {FINE}.");
+        Err(env.throw("java/lang/SecurityException", &text))
+    }
+
+    /// A `Location`, or null while there is none.
+    fn location(&self, env: &Env, provider: &str) -> Result<Ref, Thrown> {
+        let Some(mut at) = self.position() else { return Ok(Ref::NULL) };
+        if !self.session.app.has_permission(FINE) {
+            // About 2 km, as a phone does it for an app that may know only the rough place.
+            const STEP: f64 = 0.02;
+            at.latitude = (at.latitude / STEP).round() * STEP;
+            at.longitude = (at.longitude / STEP).round() * STEP;
+            at.accuracy = at.accuracy.max(2000.0);
+        }
+        let out = env.new_object(
+            "android/location/Location",
+            "(Ljava/lang/String;)V",
+            (env.new_string(provider)?,),
+        )?;
+        env.call::<()>(out, "setLatitude", "(D)V", (at.latitude,))?;
+        env.call::<()>(out, "setLongitude", "(D)V", (at.longitude,))?;
+        env.call::<()>(out, "setAltitude", "(D)V", (at.altitude,))?;
+        env.call::<()>(out, "setAccuracy", "(F)V", (at.accuracy,))?;
+        let now: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
+        env.call::<()>(out, "setTime", "(J)V", (now,))?;
+        let since_start = env.vm().os().clock_gettime(CLOCK_BOOTTIME).unwrap_or_default();
+        env.call::<()>(out, "setElapsedRealtimeNanos", "(J)V", (since_start,))?;
+        Ok(out)
+    }
+
+    fn request(&self, env: &Env, name: &str, request: Ref, receiver: Receiver) -> Result<(), Thrown> {
+        self.check_permission(env)?;
+        let provider = provider(env, name)?;
+        let once = matches!(receiver, Receiver::Once(_));
+        let interval: i64 = env.call(request, "getIntervalMillis", "()J", ())?;
+        self.remove(env, receiver.object().get(env))?;
+        let number = {
+            let mut state = self.state.lock();
+            state.next += 1;
+            let number = state.next;
+            state.requests.push(Request {
+                number,
+                provider,
+                receiver,
+                interval_ms: if interval == NEVER_MS { NEVER_MS } else { interval.max(FASTEST_MS) },
+                distance: env.call(request, "getMinUpdateDistanceMeters", "()F", ())?,
+                left: if once { 1 } else { env.call(request, "getMaxUpdates", "()I", ())? },
+                last: None,
+            });
+            number
+        };
+        self.receiver_changed(env)?;
+        if once && self.position().is_none() {
+            alarm::after(env, PATIENCE_MS, move |env| locations(env).give_up(env, number));
+            return Ok(());
+        }
+        // A phone never calls a listener before the method that adds it has returned.
+        alarm::after(env, 0, move |env| locations(env).tick(env, number));
+        Ok(())
+    }
+
+    /// Delivers a position and asks for the next time.
+    fn tick(&self, env: &Env, number: u64) -> Result<(), Thrown> {
+        self.deliver(env, number)?;
+        self.tell_watchers(env)?;
+        let interval = self.state.lock().requests.iter().find(|r| r.number == number).map(|r| r.interval_ms);
+        if let Some(interval) = interval.filter(|i| *i != NEVER_MS) {
+            alarm::after(env, interval, move |env| locations(env).tick(env, number));
+        }
+        Ok(())
+    }
+
+    fn deliver(&self, env: &Env, number: u64) -> Result<(), Thrown> {
+        let Some(position) = self.position() else { return Ok(()) };
+        let request = {
+            let mut state = self.state.lock();
+            let Some(at) = state.requests.iter().position(|r| r.number == number) else { return Ok(()) };
+            let request = &mut state.requests[at];
+            let moved =
+                request.last.is_none_or(|last| last.distance(&position) >= f64::from(request.distance));
+            if !moved {
+                return Ok(());
+            }
+            request.last = Some(position);
+            request.left = request.left.saturating_sub(1);
+            if request.left == 0 { state.requests.remove(at) } else { request.clone() }
+        };
+        let location = self.location(env, request.provider)?;
+        match &request.receiver {
+            Receiver::Listener(listener) => {
+                let list = java::list(env, [location], Ok)?;
+                let text = "(Ljava/util/List;Landroid/os/IRemoteCallback;)V";
+                env.call::<()>(listener.get(env), "onLocationChanged", text, (list, Ref::NULL))?;
+            }
+            Receiver::Once(callback) => {
+                env.call::<()>(
+                    callback.get(env),
+                    "onLocation",
+                    "(Landroid/location/Location;)V",
+                    (location,),
+                )?;
+            }
+            Receiver::Intent(intent) => {
+                let extras = env.new_object("android/content/Intent", "()V", ())?;
+                let text = "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;";
+                // `LocationManager.KEY_LOCATION_CHANGED`.
+                env.call::<Ref>(extras, "putExtra", text, (env.new_string("location")?, location))?;
+                let context: Ref = env.call_static(
+                    "android/app/ActivityThread",
+                    "currentApplication",
+                    "()Landroid/app/Application;",
+                    (),
+                )?;
+                let text = "(Landroid/content/Context;ILandroid/content/Intent;)V";
+                let sent = env.call::<()>(intent.get(env), "send", text, (context, 0, extras));
+                // The app has canceled it.
+                env.ignore(sent);
+            }
+        }
+        if request.left == 0 { self.receiver_changed(env) } else { Ok(()) }
+    }
+
+    /// Ends the wait of `getCurrentLocation` without a position.
+    fn give_up(&self, env: &Env, number: u64) -> Result<(), Thrown> {
+        let request = {
+            let mut state = self.state.lock();
+            let Some(at) = state.requests.iter().position(|r| r.number == number) else { return Ok(()) };
+            state.requests.remove(at)
+        };
+        env.call::<()>(
+            request.receiver.object().get(env),
+            "onLocation",
+            "(Landroid/location/Location;)V",
+            (Ref::NULL,),
+        )?;
+        self.receiver_changed(env)
+    }
+
+    fn remove(&self, env: &Env, object: Ref) -> Result<(), Thrown> {
+        // An intent is another object each time, and its class knows which ones are equal.
+        let requests = self.state.lock().requests.clone();
+        for request in requests {
+            let other = request.receiver.object().get(env);
+            if other == object || env.call::<bool>(other, "equals", "(Ljava/lang/Object;)Z", (object,))? {
+                self.state.lock().requests.retain(|r| r.number != request.number);
+            }
+        }
+        self.receiver_changed(env)
+    }
+
+    /// Starts the receiver for satellites when somebody needs it, and stops it after the last one.
+    fn receiver_changed(&self, env: &Env) -> Result<(), Thrown> {
+        let (needed, watchers) = {
+            let mut state = self.state.lock();
+            let needed = state.requests.iter().any(|r| matches!(r.provider, GPS | FUSED));
+            if state.receiver_runs == needed {
+                return Ok(());
+            }
+            state.receiver_runs = needed;
+            state.watchers.iter_mut().for_each(|(_, knows)| *knows = false);
+            (needed, state.watchers.clone())
+        };
+        let name = if needed { "onGnssStarted" } else { "onGnssStopped" };
+        watchers.iter().try_for_each(|(w, _)| env.call::<()>(w.get(env), name, "()V", ()))
+    }
+
+    fn watch(&self, env: &Env, watcher: Ref) -> Result<(), Thrown> {
+        if !self.session.app.has_permission(FINE) {
+            let uid = env.vm().os().getuid();
+            return Err(env.throw("java/lang/SecurityException", &format!("uid {uid} does not have {FINE}.")));
+        }
+        let runs = {
+            let mut state = self.state.lock();
+            state.watchers.push((Arc::new(env.global(watcher)), false));
+            state.receiver_runs
+        };
+        if runs { env.call(watcher, "onGnssStarted", "()V", ()) } else { Ok(()) }
+    }
+
+    fn unwatch(&self, env: &Env, watcher: Ref) {
+        self.state.lock().watchers.retain(|(w, _)| w.get(env) != watcher);
+    }
+
+    /// Tells about the first fix once, and about the satellites each time.
+    fn tell_watchers(&self, env: &Env) -> Result<(), Thrown> {
+        let watchers = {
+            let mut state = self.state.lock();
+            if !state.receiver_runs || state.watchers.is_empty() || self.position().is_none() {
+                return Ok(());
+            }
+            let before = state.watchers.clone();
+            state.watchers.iter_mut().for_each(|(_, knows)| *knows = true);
+            before
+        };
+        let status = satellites(env)?;
+        for (watcher, knows) in watchers {
+            let watcher = watcher.get(env);
+            if !knows {
+                env.call::<()>(watcher, "onFirstFix", "(I)V", (0,))?;
+            }
+            env.call::<()>(watcher, "onSvStatusChanged", "(Landroid/location/GnssStatus;)V", (status,))?;
+        }
+        Ok(())
+    }
+}
+
+/// A `GnssStatus` with satellites of the kind GPS that are all in use.
+fn satellites(env: &Env) -> Result<Ref, Thrown> {
+    const COUNT: usize = 8;
+    /// `GnssStatus.CONSTELLATION_GPS`, and flags for known orbits and "used in fix".
+    const KIND: i32 = 1 << 8 | 0b111;
+    let each =
+        |value: fn(usize) -> f32| env.new_array_from::<f32>(&(0..COUNT).map(value).collect::<Vec<_>>());
+    let numbers: Vec<i32> = (0..COUNT).map(|n| (3 * n as i32 + 1) << 12 | KIND).collect();
+    let text = "(I[I[F[F[F[F[F)Landroid/location/GnssStatus;";
+    let arguments = (
+        COUNT as i32,
+        env.new_array_from(&numbers)?,
+        each(|n| 30.0 + n as f32)?,
+        each(|n| 20.0 + 8.0 * n as f32)?,
+        each(|n| 45.0 * n as f32)?,
+        each(|_| 1_575.42e6)?,
+        each(|n| 27.0 + n as f32)?,
+    );
+    env.call_static("android/location/GnssStatus", "wrap", text, arguments)
+}
+
+fn properties(env: &Env, name: &str) -> Result<Ref, Thrown> {
+    const CLASS: &str = "android/location/provider/ProviderProperties$Builder";
+    let builder = env.new_object(CLASS, "()V", ())?;
+    let set = |method: &str| env.call::<Ref>(builder, method, &format!("(Z)L{CLASS};"), (true,)).map(drop);
+    if name == GPS {
+        set("setHasSatelliteRequirement")?;
+        set("setHasAltitudeSupport")?;
+    }
+    if name == NETWORK {
+        set("setHasNetworkRequirement")?;
+    }
+    env.call(builder, "build", "()Landroid/location/provider/ProviderProperties;", ())
+}
+
+type L = Arc<Locations>;
+
+pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    // `LocationManager` leaves out the fused provider in its lists, too.
+    fn names(env: &Env) -> Result<Ref, Thrown> {
+        java::list(env, [PASSIVE, NETWORK, GPS], |name| env.new_string(name))
+    }
+    let is_known = |_: &L, _: &Env, name: String| PROVIDERS.contains(&name.as_str());
+    context
+        .service(locations(env))
+        .method("getAllProviders", |_: &L, env: &Env| names(env))
+        .method("getProviders", |_: &L, env: &Env, _criteria: Ref, _enabled: bool| names(env))
+        .method("getBestProvider", |_: &L, _: &Env, _criteria: Ref, _enabled: bool| GPS)
+        .method("hasProvider", is_known)
+        .method("isProviderEnabledForUser", is_known)
+        .method("isLocationEnabledForUser", |_: &L, _: &Env, _user: i32| true)
+        .method("getProviderProperties", |_: &L, env: &Env, name: String| {
+            provider(env, &name).and_then(|name| properties(env, name))
+        })
+        .method("getLastLocation", |l: &L, env: &Env, name: String, _request: Ref| {
+            l.check_permission(env)?;
+            l.location(env, provider(env, &name)?)
+        })
+        .method("getCurrentLocation", |l: &L, env: &Env, name: String, request: Ref, callback: Ref| {
+            l.request(env, &name, request, Receiver::Once(Arc::new(env.global(callback))))?;
+            Ok::<_, Thrown>(Ref::NULL)
+        })
+        .method("registerLocationListener", |l: &L, env: &Env, name: String, request: Ref, listener: Ref| {
+            l.request(env, &name, request, Receiver::Listener(Arc::new(env.global(listener))))
+        })
+        .method(
+            "registerLocationPendingIntent",
+            |l: &L, env: &Env, name: String, request: Ref, intent: Ref| {
+                l.request(env, &name, request, Receiver::Intent(Arc::new(env.global(intent))))
+            },
+        )
+        .method("unregisterLocationListener", |l: &L, env: &Env, listener: Ref| l.remove(env, listener))
+        .method("unregisterLocationPendingIntent", |l: &L, env: &Env, intent: Ref| l.remove(env, intent))
+        .method("requestListenerFlush", |_: &L, env: &Env, _name: String, listener: Ref, code: i32| {
+            env.call::<()>(listener, "onFlushComplete", "(I)V", (code,))
+        })
+        .method("registerGnssStatusCallback", |l: &L, env: &Env, watcher: Ref| l.watch(env, watcher))
+        .method("unregisterGnssStatusCallback", |l: &L, env: &Env, watcher: Ref| l.unwatch(env, watcher))
+        // Names of places come from a server that this device does not have.
+        .method("geocoderIsPresent", |_: &L, _: &Env| false)
+        .method("getGnssYearOfHardware", |_: &L, _: &Env| 2024)
+        .method("getGnssCapabilities", |_: &L, env: &Env| {
+            let builder = env.new_object("android/location/GnssCapabilities$Builder", "()V", ())?;
+            env.call::<Ref>(builder, "build", "()Landroid/location/GnssCapabilities;", ())
+        })
+        .build(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measures_distances() {
+        let at = |latitude, longitude| Position { latitude, longitude, altitude: 0.0, accuracy: 1.0 };
+        let paris = at(48.8566, 2.3522);
+        let distance = paris.distance(&at(52.52, 13.405));
+        assert!((distance - 877_460.0).abs() < 1000.0, "{distance}");
+        assert_eq!(paris.distance(&paris), 0.0);
+        assert!(
+            paris.check().is_ok() && at(91.0, 0.0).check().is_err() && at(0.0, f64::NAN).check().is_err()
+        );
+    }
+}

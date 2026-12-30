@@ -23,6 +23,13 @@
 #define BREAK ".inst.n 0xde01"
 #endif
 
+// With 32 bits, a set of signals has no room for those from 32 on.
+#ifdef __LP64__
+#define WAITED_FOR (SIGRTMIN + 3)
+#else
+#define WAITED_FOR SIGPWR
+#endif
+
 static sigjmp_buf back;
 static volatile sig_atomic_t seen, on_other_stack;
 static char other_stack[65536];
@@ -142,14 +149,14 @@ int main(void) {
     printf("ignored %d\n", (int)seen);
 
     pthread_t t;
-    sigaddset(&set, SIGRTMIN + 3);
+    sigaddset(&set, WAITED_FOR);
     pthread_sigmask(SIG_BLOCK, &set, NULL);
     pthread_create(&t, NULL, sleeper, &set);
     usleep(2000);
-    pthread_kill(t, SIGRTMIN + 3);
+    pthread_kill(t, WAITED_FOR);
     void *got;
     pthread_join(t, &got);
-    printf("sigwait %d\n", (long)got == SIGRTMIN + 3);
+    printf("sigwait %d\n", (long)got == WAITED_FOR);
 
     // A handler ends a call that waits.
     memset(&a, 0, sizeof a);
