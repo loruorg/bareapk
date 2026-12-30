@@ -18,7 +18,7 @@ use super::roots::Roots;
 use super::{AGAIN, STARTED_FOR_OTHERS, table};
 use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
-use crate::class::{Class, Method, Status, dotted, flag, mutf8_str};
+use crate::class::{Class, Method, dotted, flag, mutf8_str};
 use crate::compiled::ahead::{Digest32, Part};
 use crate::mem::collect::Extent;
 use crate::mem::mark::object_size;
@@ -248,7 +248,7 @@ pub fn make(
             remove_old(folder, "image");
             return Ok(Some(made));
         }
-        let aside = Aside { first: next, ..Aside::default() };
+        let aside = Aside::with_first(next);
         maker = Maker { refused: Mutex::new(refused), aside, ..Maker::default() };
     }
 }
@@ -333,7 +333,9 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
     Ok(())
 }
 
-/// Lets go of everything that belongs to this runtime, and frees what is dead then.
+/// Lets go of everything that belongs to this runtime, and frees what is dead then. It has a frame of its own, because old
+/// places in a frame that is still in use would keep objects alive.
+#[inline(never)]
 fn let_go(env: &Env) -> Result<(), MakeError> {
     let failed = |thrown| MakeError::Native(env.describe(env.catch(thrown)));
     let vm = env.vm();
@@ -349,11 +351,11 @@ fn let_go(env: &Env) -> Result<(), MakeError> {
 }
 
 /// Does what the threads for finalizers and cleaners do in a session. Objects that wait for them would stay in the image.
+#[inline(never)]
 fn run_finalizers(env: &Env) -> Result<(), Thrown> {
     /// What a finalizer lets go can have one too.
     const ROUNDS: usize = 8;
     let vm = env.vm();
-    let finalizer = "java/lang/ref/FinalizerReference";
     for _ in 0..ROUNDS {
         sys::clear_dead_stack();
         vm.collect(env, Extent::WithSoft, None);
@@ -364,23 +366,29 @@ fn run_finalizers(env: &Env) -> Result<(), Thrown> {
         let enqueue = "(Ljava/lang/ref/Reference;Ljava/util/concurrent/atomic/AtomicInteger;)V";
         let count = env.new_object("java/util/concurrent/atomic/AtomicInteger", "()V", ())?;
         env.call_static::<()>("java/lang/ref/ReferenceQueue", "enqueuePending", enqueue, (pending, count))?;
-        loop {
-            let queue: Ref = env.static_field(finalizer, "queue")?;
-            let reference: Ref = env.call(queue, "poll", "()Ljava/lang/ref/Reference;", ())?;
-            if reference.is_null() {
-                break;
-            }
-            let remove = "(Ljava/lang/ref/FinalizerReference;)V";
-            env.call_static::<()>(finalizer, "remove", remove, (reference,))?;
-            let object: Ref = env.call(reference, "get", "()Ljava/lang/Object;", ())?;
-            env.call::<()>(reference, "clear", "()V", ())?;
-            // As in a session, nobody hears of an exception here.
-            if let Err(thrown) = env.call::<()>(object, "finalize", "()V", ()) {
-                env.catch(thrown);
-            }
-        }
+        while finalize_next(env)? {}
     }
     Ok(())
+}
+
+/// Runs one finalizer. False if none waits.
+#[inline(never)]
+fn finalize_next(env: &Env) -> Result<bool, Thrown> {
+    let finalizer = "java/lang/ref/FinalizerReference";
+    let queue: Ref = env.static_field(finalizer, "queue")?;
+    let reference: Ref = env.call(queue, "poll", "()Ljava/lang/ref/Reference;", ())?;
+    if reference.is_null() {
+        return Ok(false);
+    }
+    let remove = "(Ljava/lang/ref/FinalizerReference;)V";
+    env.call_static::<()>(finalizer, "remove", remove, (reference,))?;
+    let object: Ref = env.call(reference, "get", "()Ljava/lang/Object;", ())?;
+    env.call::<()>(reference, "clear", "()V", ())?;
+    // As in a session, nobody hears of an exception here.
+    if let Err(thrown) = env.call::<()>(object, "finalize", "()V", ()) {
+        env.catch(thrown);
+    }
+    Ok(true)
 }
 
 /// True for a system property that differs between sessions.

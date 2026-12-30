@@ -34,6 +34,11 @@ struct Now {
 }
 
 impl Aside {
+    /// For a round that starts these classes before all others.
+    pub fn with_first(first: BTreeSet<Vec<u8>>) -> Aside {
+        Aside { first, ..Aside::default() }
+    }
+
     fn change<R>(&self, f: impl FnOnce(&mut Now) -> R) -> Option<R> {
         self.now.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(f)
     }
