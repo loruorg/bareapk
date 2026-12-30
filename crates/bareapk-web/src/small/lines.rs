@@ -237,10 +237,10 @@ impl Paragraph {
         fonts: &Fonts,
         style: &Style,
         width: f32,
+        is_quirky: bool,
         atoms: &dyn Fn(BoxId) -> Atom,
     ) -> f32 {
         let indent = style.inherited.indent.against(width / fonts.density).unwrap_or(0.0) * fonts.density;
-        let base = if style.inherited.is_rtl { Bidi::Rtl } else { Bidi::Ltr };
         let mut lines = Vec::new();
         let (mut start, mut y) = (0, 0.0);
         while start < self.text.len() {
@@ -248,7 +248,8 @@ impl Paragraph {
             let indent = if is_first { indent } else { 0.0 };
             let end = self.line_end(start, width - indent);
             let is_last = end == self.text.len() || self.text[end - 1] == NEW_LINE;
-            let line = self.line(fonts, style, start..end, (indent, width), is_last, base, y, atoms);
+            let pieces = self.pieces(fonts, style, start..end, (indent, width), is_last, atoms);
+            let line = self.stack(fonts, style, start..end, y, pieces, is_quirky, atoms);
             y += line.height;
             lines.push(line);
             start = end;
@@ -257,18 +258,17 @@ impl Paragraph {
         y
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn line(
+    /// Puts the parts of a line side by side.
+    fn pieces(
         &self,
         fonts: &Fonts,
         style: &Style,
         range: Range<usize>,
         (indent, room): (f32, f32),
         is_last: bool,
-        base: Bidi,
-        y: f32,
         atoms: &dyn Fn(BoxId) -> Atom,
-    ) -> Line {
+    ) -> Vec<Piece> {
+        let base = if style.inherited.is_rtl { Bidi::Rtl } else { Bidi::Ltr };
         // What hangs over the end is not drawn and does not move the line.
         let mut end = range.end;
         while end > range.start && (self.text[end - 1] == NEW_LINE || self.hangs(end - 1)) {
@@ -340,10 +340,11 @@ impl Paragraph {
                 x += width + right;
             }
         }
-        self.stack(fonts, style, range, y, pieces, atoms)
+        pieces
     }
 
     /// Finds the height of a line and the place of its base line.
+    #[allow(clippy::too_many_arguments)]
     fn stack(
         &self,
         fonts: &Fonts,
@@ -351,9 +352,17 @@ impl Paragraph {
         range: Range<usize>,
         y: f32,
         pieces: Vec<Piece>,
+        is_quirky: bool,
         atoms: &dyn Fn(BoxId) -> Atom,
     ) -> Line {
-        let (mut above, mut below) = extent(&fonts.of(style), style, fonts.density * fonts.text_zoom);
+        let zoom = fonts.density * fonts.text_zoom;
+        let (mut above, mut below) = extent(&fonts.of(style), style, zoom);
+        // On old pages the letters of the block count only where they are.
+        if is_quirky
+            && pieces.iter().any(|p| !matches!(self.runs[p.run].edge, Vertical::Top | Vertical::Bottom))
+        {
+            (above, below) = (f32::MIN, f32::MIN);
+        }
         let mut edges: Vec<(Vertical, f32)> = Vec::new();
         for piece in &pieces {
             let run = &self.runs[piece.run];
@@ -362,7 +371,13 @@ impl Paragraph {
                     let atom = atoms(atom);
                     (atom.baseline, atom.height - atom.baseline)
                 }
-                None => extent(&fonts.of(&run.style), &run.style, fonts.density * fonts.text_zoom),
+                None => {
+                    let own = extent(&fonts.of(&run.style), &run.style, zoom);
+                    match &piece.glyphs {
+                        Some(glyphs) if line_height(&run.style).is_none() => with_other_fonts(own, glyphs),
+                        _ => own,
+                    }
+                }
             };
             if matches!(run.edge, Vertical::Top | Vertical::Bottom) {
                 edges.push((run.edge, up + down));
@@ -466,6 +481,17 @@ pub fn extent(font: &Font, style: &Style, density: f32) -> (f32, f32) {
             (above, height - above)
         }
     }
+}
+
+/// Letters that the font of a style does not have come from others, and those can be higher.
+fn with_other_fonts((mut above, mut below): (f32, f32), glyphs: &GlyphRun) -> (f32, f32) {
+    for font in &glyphs.fonts {
+        let metrics = font.metrics();
+        let gap = metrics.leading.max(0.0).round() / 2.0;
+        above = above.max((-metrics.ascent).round() + gap);
+        below = below.max(metrics.descent.round() + gap);
+    }
+    (above, below)
 }
 
 /// Puts text together by the rules of `white-space`.

@@ -20,6 +20,26 @@ pub fn origin(url: &str) -> String {
     format!("{name}://{}", host.strip_suffix(usual).unwrap_or(&host))
 }
 
+/// The host and the port of an address of the network.
+pub fn host_and_port(url: &str) -> Option<(&str, u16)> {
+    let usual = match scheme(url)?.as_str() {
+        "http" | "ws" => 80,
+        "https" | "wss" => 443,
+        _ => return None,
+    };
+    let rest = url.split_once("://")?.1.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    match rest.rsplit_once(':') {
+        Some((host, port)) if !port.ends_with(']') => Some((host, port.parse().ok()?)),
+        _ => Some((rest, usual)),
+    }
+}
+
+/// Whether a host is the device itself.
+pub fn is_loopback(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost") || host == "[::1]" || host == "127.0.0.1"
+}
+
 /// The address without its fragment, and the fragment without `#`.
 pub fn split_fragment(url: &str) -> (&str, Option<&str>) {
     url.split_once('#').map_or((url, None), |(rest, fragment)| (rest, Some(fragment)))
@@ -158,5 +178,15 @@ mod tests {
         );
         assert_eq!(read_data("data:,x%").map(|d| d.1), Some(b"x%".to_vec()));
         assert_eq!(read_data("http://x"), None);
+    }
+
+    #[test]
+    fn hosts_and_ports() {
+        assert_eq!(host_and_port("https://own.test/a:b"), Some(("own.test", 443)));
+        assert_eq!(host_and_port("https://me:word@own.test:8443?x"), Some(("own.test", 8443)));
+        assert_eq!(host_and_port("ws://[::1]:99/"), Some(("[::1]", 99)));
+        assert_eq!(host_and_port("http://[::1]"), Some(("[::1]", 80)));
+        assert_eq!(host_and_port("file:///a"), None);
+        assert!(is_loopback("LocalHost") && is_loopback("a.localhost") && !is_loopback("localhost.own.test"));
     }
 }

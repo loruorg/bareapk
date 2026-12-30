@@ -1,10 +1,10 @@
-//! `android.media.MediaMuxer`: writes MP4 files.
+//! `android.media.MediaMuxer`: writes MP4, WebM and Ogg files.
 
 use std::io;
 use std::sync::Arc;
 
 use bareapk_media::codec::Codec;
-use bareapk_media::container::write::{Mp4, Sink};
+use bareapk_media::container::write::{Mp4, Ogg, Output, Sink, Web};
 use bareapk_media::container::{Pictures, Sound, Track};
 use bareapk_os::{Fd, Os};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
@@ -15,7 +15,9 @@ use super::format::Format;
 const CLASS: &str = "android/media/MediaMuxer";
 /// `OutputFormat.MUXER_OUTPUT_MPEG_4` and `MUXER_OUTPUT_3GPP`, which have the same form here.
 const MP4: i32 = 0;
+const WEB: i32 = 1;
 const GPP: i32 = 2;
+const OGG: i32 = 4;
 const KEY: u32 = 1;
 const CONFIG: u32 = 2;
 const END: u32 = 4;
@@ -54,9 +56,22 @@ impl File {
     }
 }
 
-/// Starts a file. The descriptor stays with the caller.
-pub(crate) fn begin(os: &Arc<Os>, fd: Fd) -> Option<Mp4<File>> {
-    Mp4::new(File::copy_of(os, fd)?).ok()
+/// Why no file was started.
+pub(crate) enum Refusal {
+    /// This program does not write such files.
+    Kind,
+    File,
+}
+
+/// Starts a file of a kind, with the numbers of `MediaMuxer.OutputFormat`. The descriptor stays with the caller.
+pub(crate) fn begin(os: &Arc<Os>, fd: Fd, kind: i32) -> Result<Box<dyn Output>, Refusal> {
+    let file = || File::copy_of(os, fd).ok_or(Refusal::File);
+    Ok(match kind {
+        MP4 | GPP => Box::new(Mp4::new(file()?).map_err(|_| Refusal::File)?),
+        WEB => Box::new(Web::new(file()?)),
+        OGG => Box::new(Ogg::new(file()?)),
+        _ => return Err(Refusal::Kind),
+    })
 }
 
 /// The stream that a format describes.
@@ -86,7 +101,7 @@ pub(crate) fn stream_of(f: &Format) -> Track {
 
 /// Writes what a codec has made: a packet, or what a decoder needs before the first one.
 pub(crate) fn write_packet(
-    file: &mut Mp4<File>,
+    file: &mut dyn Output,
     track: usize,
     bytes: Vec<u8>,
     time: i64,
@@ -100,17 +115,18 @@ pub(crate) fn write_packet(
     (bytes.is_empty() && flags & END != 0) || file.write(track, &bytes, time, flags & KEY != 0).is_ok()
 }
 
-type Slot = Mutex<Option<Mp4<File>>>;
+type Slot = Mutex<Option<Box<dyn Output>>>;
 type M = Peer<Slot>;
 
 fn set_up(env: &Env, descriptor: Ref, kind: i32) -> Result<M, Thrown> {
-    if !matches!(kind, MP4 | GPP) {
-        env.vm().note_missing(&format!("the file kind {kind} of MediaMuxer"));
-        return Err(env.throw("java/lang/IllegalArgumentException", "Invalid argument"));
+    match begin(env.vm().os(), env.field::<i32>(descriptor, "descriptor")?, kind) {
+        Ok(file) => Ok(Peer::new(env, Mutex::new(Some(file)))),
+        Err(Refusal::File) => Err(env.throw("java/io/IOException", "the file cannot be written")),
+        Err(Refusal::Kind) => {
+            env.vm().note_missing(&format!("the file kind {kind} of MediaMuxer"));
+            Err(env.throw("java/lang/IllegalArgumentException", "Invalid argument"))
+        }
     }
-    let file = begin(env.vm().os(), env.field::<i32>(descriptor, "descriptor")?);
-    let file = file.ok_or_else(|| env.throw("java/io/IOException", "the file cannot be written"))?;
-    Ok(Peer::new(env, Mutex::new(Some(file))))
 }
 
 fn add(env: &Env, muxer: M, names: Ref, values: Ref) -> Result<i32, Thrown> {
@@ -136,7 +152,7 @@ fn write(
     let (bytes, track) = (bytes.ok_or_else(bad)?, usize::try_from(track).map_err(|_| bad())?);
     let mut slot = muxer.lock();
     let Some(file) = slot.as_mut() else { return Err(env.throw_state("Muxer has been released!")) };
-    if env.blocking(|| write_packet(file, track, bytes, time, flags as u32)) {
+    if env.blocking(|| write_packet(&mut **file, track, bytes, time, flags as u32)) {
         Ok(())
     } else {
         Err(env.throw_state("writeSampleData returned an error"))
@@ -145,7 +161,7 @@ fn write(
 
 fn stop(env: &Env, muxer: M) -> Result<(), Thrown> {
     let file = muxer.lock().take();
-    let done = env.blocking(|| file.map(Mp4::finish).transpose());
+    let done = env.blocking(|| file.map(|f| f.finish()).transpose());
     done.map(|_| ()).map_err(|_| env.throw_state("Error during stop(), muxer would have stopped already"))
 }
 
@@ -163,12 +179,12 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeWriteSampleData", "(JILjava/nio/ByteBuffer;IIJI)V", write)
         .method("nativeSetOrientationHint", "(JI)V", |_: &Env, muxer: M, degrees: i32| {
             if let Some(file) = muxer.lock().as_mut() {
-                file.rotation = degrees.rem_euclid(360) as u32;
+                file.set_rotation(degrees.rem_euclid(360) as u32);
             }
         })
         .method("nativeSetLocation", "(JII)V", |_: &Env, muxer: M, north: i32, east: i32| {
             if let Some(file) = muxer.lock().as_mut() {
-                file.location = Some((north as f32 / 10_000.0, east as f32 / 10_000.0));
+                file.set_location(north as f32 / 10_000.0, east as f32 / 10_000.0);
             }
         });
 }

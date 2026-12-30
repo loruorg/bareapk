@@ -64,6 +64,8 @@ pub enum LoadError {
     BadUrl,
     FileNotFound,
     Blocked,
+    /// The app may not use connections that others can read.
+    Cleartext,
     /// The embedder or the page itself stopped it. Nobody is told.
     Aborted,
 }
@@ -164,6 +166,8 @@ pub enum Event {
     Fullscreen(bool),
     /// The field for text that has the focus, or none.
     Editing(Option<Editing>),
+    /// Words that a person has selected outside of a field, or none.
+    Selected(Option<Selected>),
     /// The page closed itself with `window.close()`.
     Closed,
     /// The process of the page ended.
@@ -181,6 +185,14 @@ pub enum ConsoleLevel {
     Warning,
     Error,
     Debug,
+}
+
+/// Selected words of a page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Selected {
+    pub text: String,
+    /// Left, top, right, bottom in pixels from the corner of the view.
+    pub bounds: [i32; 4],
 }
 
 /// A field for text.
@@ -608,7 +620,7 @@ pub trait Page: Send + Sync {
     /// Goes through the history.
     fn go(&self, steps: i32);
     /// Keeps only the current place of the history.
-    fn clear_history(&self);
+    fn clear_history(&self, done: Reply<()>);
     /// Puts a history in the place of the present one and loads its current entry.
     fn restore(&self, entries: Vec<Entry>, current: usize);
 
@@ -656,6 +668,16 @@ pub trait Page: Send + Sync {
     fn when_drawn(&self, reply: Reply<()>);
     /// The page as a file with all its parts.
     fn archive(&self, reply: Reply<Option<Vec<u8>>>);
+    /// The page as a PDF file, with this size of its paper in inches.
+    fn print(&self, paper: (f32, f32), reply: Reply<Option<Vec<u8>>>);
+    /// False when the page uses the present touch itself, as a game does. Then a finger that rests means nothing special.
+    fn is_touch_free(&self, reply: Reply<bool>);
+    /// Selects the word at this place of the view. The answer is false when there is none.
+    fn select_at(&self, x: f32, y: f32, reply: Reply<bool>);
+    /// Extends the selection from the word of [`select_at`](Self::select_at) to this place.
+    fn select_to(&self, x: f32, y: f32);
+    fn select_all(&self);
+    fn clear_selection(&self);
     fn exit_fullscreen(&self);
     /// Takes a window that another page has opened.
     fn adopt(&self, window: Window);

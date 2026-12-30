@@ -29,9 +29,11 @@ impl File {
                 format = Some(r.up_to(at + 8, size.min(64) as usize)?);
             }
             if head.starts_with(b"data") {
-                // Programs that write to a pipe do not know the length.
-                let rest = r.size().map_or(size, |s| s.saturating_sub(at + 8));
-                break (at + 8, size.min(rest));
+                // Programs that write to a pipe do not know the length, and a live stream has none.
+                break match r.size() {
+                    Some(s) => (at + 8, Some(size.min(s.saturating_sub(at + 8)))),
+                    None => (at + 8, Some(size).filter(|s| (1..0xffff_0000).contains(s))),
+                };
             }
             at += 8 + size + size % 2;
         };
@@ -56,17 +58,18 @@ impl File {
             return Err(BadMedia::new("a WAV file without channels"));
         }
         let size = (channels * usize::from(bits.div_ceil(8))) as u64;
-        let frames = length / size;
+        let frames = length.map(|l| l / size);
         let track = Track {
             codec: Some(codec),
             mime: codec.mime().into(),
-            duration: Some((u128::from(frames) * 1_000_000 / u128::from(rate)) as i64),
+            duration: frames.map(|n| (u128::from(n) * 1_000_000 / u128::from(rate)) as i64),
             bit_rate: Some((size * 8 * u64::from(rate)).min(u32::MAX.into()) as u32),
             longest: (LENGTH * size) as usize,
             sound: Some(Sound { rate, channels, bits: bits.into(), ..Sound::default() }),
             is_default: true,
             ..Track::default()
         };
+        let frames = frames.unwrap_or(u64::MAX / 1024);
         Ok(File { reader: r, track: [track], start, frames, size, rate: rate.into(), next: 0 })
     }
 

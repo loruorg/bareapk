@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub path: PathBuf,
-    /// Such as `159.0.8154.59`, when it can be known without a start.
+    /// Such as `159.0.8154.59`, when it can be known without a start of the program.
     pub version: Option<String>,
 }
 
@@ -91,7 +91,8 @@ fn names_in(folder: &Path) -> impl Iterator<Item = String> {
     entries.map(|e| e.file_name().to_string_lossy().into_owned())
 }
 
-/// Installations keep the files of each version in a folder with its name.
+/// Installations keep the files of each version in a folder with its name. The program itself is not asked, because its
+/// first start can take seconds, and an app waits for the answer.
 fn version(program: &Path) -> Option<String> {
     let folder = program.parent()?;
     if cfg!(target_os = "macos") {
@@ -102,9 +103,33 @@ fn version(program: &Path) -> Option<String> {
     if cfg!(windows) {
         return newest(names_in(folder));
     }
-    let done = std::process::Command::new(program).arg("--version").output().ok()?;
-    let text = String::from_utf8_lossy(&done.stdout).into_owned();
-    text.split_whitespace().find(|w| is_version(w)).map(str::to_owned)
+    let package = package_of(program)?;
+    let packages = std::fs::read("/var/lib/dpkg/status").unwrap_or_default();
+    version_in(&String::from_utf8_lossy(&packages), package).or_else(|| {
+        let start = format!("{package}-");
+        let names = names_in(Path::new("/var/lib/pacman/local"));
+        newest(names.filter_map(|n| Some(n.strip_prefix(&start)?.split('-').next()?.to_owned())))
+    })
+}
+
+/// The package that has a program of [`candidates`].
+fn package_of(program: &Path) -> Option<&'static str> {
+    const PACKAGES: [(&str, &str); 5] = [
+        ("/opt/google/chrome/", "google-chrome-stable"),
+        ("/opt/google/chrome-beta/", "google-chrome-beta"),
+        ("/opt/microsoft/msedge/", "microsoft-edge-stable"),
+        ("/opt/brave.com/brave/", "brave-browser"),
+        ("/usr/lib/chromium", "chromium"),
+    ];
+    PACKAGES.iter().find(|(folder, _)| program.to_string_lossy().starts_with(folder)).map(|(_, name)| *name)
+}
+
+/// The version of a package in the list that Debian and its relatives keep.
+fn version_in(packages: &str, name: &str) -> Option<String> {
+    let lines = packages.lines().skip_while(|l| l.strip_prefix("Package: ") != Some(name));
+    let version = lines.take_while(|l| !l.is_empty()).find_map(|l| l.strip_prefix("Version: "))?;
+    let version = version.rsplit(':').next()?.split(['-', '+', '~']).next()?;
+    is_version(version).then(|| version.to_owned())
 }
 
 #[cfg(test)]
@@ -116,5 +141,10 @@ mod tests {
         assert!(is_version("159.0.8154.59") && !is_version("159.0") && !is_version("a.b.c.d"));
         let names = ["9.0.0.1", "Current", "10.0.0.1", "10.0.0.0"].map(String::from);
         assert_eq!(newest(names.into_iter()).as_deref(), Some("10.0.0.1"));
+        let list = "Package: other\nVersion: 1.2.3.4-1\n\nPackage: chromium\nStatus: installed\nVersion: 1:143.0.7499.109-1~deb13u1\n\n\
+                    Package: gone\n\nPackage: later\nVersion: 5.6.7.8\n";
+        assert_eq!(version_in(list, "chromium").as_deref(), Some("143.0.7499.109"));
+        assert_eq!(version_in(list, "gone"), None);
+        assert_eq!(package_of(Path::new("/usr/lib/chromium/chromium")), Some("chromium"));
     }
 }

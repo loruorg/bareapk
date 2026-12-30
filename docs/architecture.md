@@ -52,7 +52,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
 | `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm`, `os` |
 | `bareapk-gl` | EGL and OpenGL ES for guests | `gfx` |
-| `bareapk-web` | web pages for `WebView`: a browser of the host, driven without a window | `gfx` |
+| `bareapk-web` | web pages for `WebView`: a small engine for pages without scripts, and a browser of the host for all others | `gfx` |
 | `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `media`, `sql`, `web` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
@@ -208,7 +208,8 @@ windows (`bars.rs`). Their buttons send the keys for back and home.
 
 `tests/fixtures/apps` has small apps in Java. `cargo xtask app-fixtures` builds them with the Android SDK, and
 `cargo test -p bareapk-framework --test apps` runs each one against its `expected.txt`: lines that a phone logs, requests
-of a controller (`> `) and parts of the reply (`< `).
+of a controller (`> `) and parts of the reply (`< `). An app with C code is built for each processor type, and runs with those
+that the image has libraries for.
 
 ## Drawing
 
@@ -216,6 +217,36 @@ of a controller (`> `) and parts of the reply (`< `).
 tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. A window
 has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tiles end one second after the last frame.
 OpenGL ES runs on `wgpu`, which uses Metal, Direct3D 12 or Vulkan.
+
+## Web pages
+
+`android.webkit` has its classes at run time (`framework/src/web`), and its pages come from `bareapk-web`. That crate knows
+nothing about the runtime: an embedder implements `Client` and gets a `Page`.
+
+- Each page begins in the small engine (`bareapk-web/src/small`). It reads HTML and CSS and draws with display lists, so a
+  help page costs about as much as any other view. It writes down everything that it would not show as a browser does
+  (`doubts`). One doubt, a script, or something from the network gives the page to the browser, which keeps it from then on.
+- The browser is Chrome, Chromium, Edge or Brave of the host. It gets its orders through a pipe, so there is no port. It has
+  no window and its own folder in the profile (`web/browser`). It starts with the first page that needs it and ends 10
+  seconds after the last one.
+- Files of the app never reach the browser by their path. Every request of a page comes to the embedder first, which
+  answers `file:`, `content:` and what `shouldInterceptRequest` wants. A `file:` request that nobody answers fails.
+- A script that calls an object of the app stops at a `debugger` statement until the answer is there. This works in every
+  frame and changes nothing about the rules of the page.
+- Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
+- An app must never wait for a browser that it may not need. So the version in the user agent comes from the list of installed
+  packages, from folder names, or from the last start (`web/browser.version`), never from a start of the program.
+- A finger that rests is first a long click of the view. If the app does not use it, the word below is selected, and the
+  bar of the platform (`ActionMode`) offers to copy and share it. A page that handles the touch itself gets all of it.
+- Ports of `localhost` are inside of the session, so the browser of the host cannot see them. Its resolver sends these names
+  to a port that `framework/src/web/ports.rs` has open on the host's loopback. That relay reads the `Host` line and connects
+  to the port in the session. It refuses every request for another host.
+- Requests of service workers have no page. They come through a function of the host (`Host::set_service_load`), and
+  `ServiceWorkerClient` answers them.
+- Without a browser, the small engine shows every page as well as it can and says so in the log.
+
+`crates/bareapk-web/tests/compare.rs` compares the places of all elements in both engines. It runs on Linux, where a browser
+can use the fonts of the platform.
 
 ## The Linux that guests see
 
@@ -257,8 +288,8 @@ same result, and tests compare them with single instructions and random programs
   memory of the guest stays as the app has it.
 - Android's own linker and C library are guest code. They know namespaces, symbol versions, packed relocations and
   thread-local storage exactly as apps expect them, and `dlopen` maps a library out of the APK.
-- `libandroid.so`, `libEGL.so` and other libraries that need more of a phone than the image has are made at the start. They
-  have the names of the originals, and their functions are Rust code or are reported as missing.
+- `libandroid.so`, `libEGL.so` and other libraries that need more of a phone than the image has are made when a program opens
+  them. They have the names of the originals, and their functions are Rust code or are reported as missing.
 - A guest address is an address of the host process, and a guest thread is a thread of the host. A wrong access becomes a
   signal for the guest, so crash handlers of apps work.
 

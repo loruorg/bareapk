@@ -52,6 +52,16 @@ fn frame(h: &[u8]) -> Option<usize> {
     header(h).map(|h| h.size)
 }
 
+/// A frame at the start of some bytes: its size, and how long it lasts in microseconds. The decoder sees its header.
+pub fn measure(h: &[u8]) -> Option<(usize, usize, i64)> {
+    header(h).map(|h| (h.size, 0, i64::from(h.length) * 1_000_000 / i64::from(h.rate)))
+}
+
+/// What a decoder must see first, the rate and the channels of such a frame.
+pub fn facts(h: &[u8]) -> Option<(Vec<Vec<u8>>, u32, usize)> {
+    header(h).map(|h| (Vec::new(), h.rate, h.channels))
+}
+
 /// The place of the first frame that has others behind it.
 pub fn find(head: &[u8]) -> Option<usize> {
     (0..head.len().saturating_sub(HEAD)).find(|at| {
@@ -121,8 +131,9 @@ impl File {
         let time =
             |frames: u64| (u128::from(frames) * u128::from(h.length) * 1_000_000 / u128::from(h.rate)) as i64;
         let duration = match notes.as_ref().and_then(|n| n.frames) {
-            Some(n) => time(n.into()),
-            None => (u128::from(bytes) * 8000 / u128::from(h.kbps)) as i64,
+            Some(n) => Some(time(n.into())),
+            // Nobody knows how long a live stream is.
+            None => r.size().map(|_| (u128::from(bytes) * 8000 / u128::from(h.kbps)) as i64),
         };
         let notes = notes.unwrap_or_default();
         let sound =
@@ -130,11 +141,10 @@ impl File {
         let track = Track {
             codec: Some(Codec::Mp3),
             mime: Codec::Mp3.mime().into(),
-            duration: Some(duration),
-            bit_rate: Some(if duration > 0 {
-                (bytes as i128 * 8_000_000 / i128::from(duration)) as u32
-            } else {
-                h.kbps * 1000
+            duration,
+            bit_rate: Some(match duration.filter(|d| *d > 0 && bytes > 0) {
+                Some(d) => (bytes as i128 * 8_000_000 / i128::from(d)) as u32,
+                None => h.kbps * 1000,
             }),
             longest: 4096,
             sound: Some(sound),
