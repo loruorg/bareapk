@@ -78,10 +78,13 @@ impl Rest {
         self.announce();
     }
 
-    /// Asks for the work, but does not put it off when it was asked for before. For small uses that never end.
-    pub fn used_a_little(&self) {
+    /// Asks for the work after this time, but does not put it off when somebody has asked before. For small uses that never
+    /// end.
+    pub fn used_a_little(&self, delay: Duration) {
         if !self.0.waits.load(SeqCst) {
-            self.used();
+            let more = delay.saturating_sub(self.0.delay).as_millis() as u64;
+            self.0.used.store(now() + more, SeqCst);
+            self.announce();
         }
     }
 
@@ -145,9 +148,12 @@ mod tests {
         let seen = runs.clone();
         let rest = Rest::after(Duration::from_millis(50), move || _ = seen.fetch_add(1, SeqCst));
         let start = Instant::now();
+        rest.used_a_little(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(65));
+        assert!(runs.load(SeqCst) == 0 || start.elapsed() > Duration::from_millis(80), "it came too early");
         while runs.load(SeqCst) < 3 {
             assert!(start.elapsed() < Duration::from_secs(20), "{} runs", runs.load(SeqCst));
-            rest.used_a_little();
+            rest.used_a_little(Duration::from_millis(80));
             std::thread::sleep(Duration::from_millis(1));
         }
     }

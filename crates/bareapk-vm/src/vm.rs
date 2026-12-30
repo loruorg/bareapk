@@ -577,6 +577,11 @@ impl Vm {
         self.extension_or(T::default)
     }
 
+    /// Bytes that Java code has allocated since the last collection.
+    pub fn allocated_since_collection(&self) -> usize {
+        self.heap().since()
+    }
+
     /// Gives the empty parts of the Java heap back to the system.
     pub fn trim_heap(&self) {
         self.heap().trim();
@@ -592,6 +597,13 @@ impl Vm {
             self.extensions.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(made).clone()
         });
         found.downcast().unwrap_or_else(|_| unreachable!("the key is the type"))
+    }
+
+    /// The state of an extension, if somebody has asked for it before.
+    pub fn known_extension<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        let known =
+            self.extensions.lock().unwrap_or_else(|e| e.into_inner()).get(&TypeId::of::<T>()).cloned();
+        known.and_then(|any| any.downcast().ok())
     }
 
     /// Counts a call of something that nobody has written.

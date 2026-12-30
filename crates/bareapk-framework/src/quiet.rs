@@ -1,11 +1,12 @@
 //! What a session gives up while its screen stands still. Everything comes back when somebody uses it.
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bareapk_mem::Rest;
 use bareapk_vm::Vm;
 
+use crate::natives::media;
 use crate::natives::os::looper;
 use crate::{natives, screen, session};
 
@@ -15,6 +16,8 @@ const DELAY: Duration = Duration::from_secs(2);
 const DAEMONS: Duration = Duration::from_millis(300);
 /// A frame that changes less than this part of the screen is no work, such as a cursor that blinks.
 const SMALL: i64 = 32;
+/// Less garbage than this is not worth a collection.
+const GARBAGE: usize = 1 << 20;
 
 struct Quiet {
     /// A collection, then the rest.
@@ -33,7 +36,9 @@ fn of(vm: &Arc<Vm>) -> Arc<Quiet> {
         });
         let later = rest.clone();
         let collect = Rest::after(DELAY, move || {
-            collect(&own);
+            if let Some(vm) = own.upgrade() {
+                collect(&vm);
+            }
             later.used();
         });
         Quiet { collect, rest }
@@ -48,13 +53,20 @@ pub(crate) fn busy(vm: &Arc<Vm>) {
 /// Notes a frame that has changed `part` of `all` pixels.
 pub(crate) fn frame(vm: &Arc<Vm>, part: i64, all: i64) {
     let quiet = of(vm);
-    if part * SMALL >= all { quiet.collect.used() } else { quiet.rest.used_a_little() }
+    if part * SMALL >= all { quiet.collect.used() } else { quiet.rest.used_a_little(DELAY) }
 }
 
 /// Small apps never fill enough of the heap for a collection, so their dead objects would stay for ever.
-fn collect(vm: &Weak<Vm>) {
-    let main = vm.upgrade().and_then(|vm| looper::main(&vm));
-    if let Some(main) = main {
+fn collect(vm: &Arc<Vm>) {
+    if media::is_playing(vm) {
+        // Apps forget to keep their players, and a phone in use collects so rarely that they play to the end.
+        busy(vm);
+        return;
+    }
+    if vm.allocated_since_collection() < GARBAGE {
+        return;
+    }
+    if let Some(main) = looper::main(vm) {
         main.post(|env| {
             env.collect_garbage();
             env.vm().trim_heap();
