@@ -202,6 +202,14 @@ mod tests {
     }
 
     #[test]
+    fn a_page_can_want_parts_of_a_question() {
+        assert_eq!(parts_named("/list", "/list?id=7"), Some(0));
+        assert_eq!(parts_named("/list?id=7", "/list?all=1&id=7"), Some(1));
+        assert_eq!(parts_named("/list?id=7", "/list?id=70"), None);
+        assert_eq!(parts_named("/list", "/lists"), None);
+    }
+
+    #[test]
     fn plays_its_servers_and_keeps_requests() {
         let pages = vec![page("GET", HOST, "/a", "one"), page("POST", HOST, "/a", "two")];
         let server = Server::start(pages, &Authority::new().unwrap()).unwrap();
