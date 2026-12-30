@@ -88,10 +88,18 @@ fn new(g: &Guest, t: &mut Thread, count: usize, usage: Option<usize>, places: [u
     Ok(if t.write_address(out, name).is_ok() { OK } else { INVALID_PARAMETER } as u64)
 }
 
+impl Reader {
+    /// Takes no pictures any more, and ends the thread that calls the app.
+    pub fn close(&self) {
+        self.images.close();
+        self.busy.close();
+        *self.news.lock() = None;
+    }
+}
+
 fn delete(g: &Guest, t: &mut Thread) -> Answer {
     let Some(r) = g.readers.remove(t.argument(0)) else { return Ok(INVALID_OBJECT as u64) };
-    r.images.close();
-    *r.news.lock() = None;
+    r.close();
     r.busy.end();
     g.windows.remove(g.windows.name(&r.window));
     Ok(OK as u64)

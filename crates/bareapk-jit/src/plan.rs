@@ -2,20 +2,22 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bareapk_dex::Insn;
 use bareapk_vm::compiled::helper::call;
-use bareapk_vm::compiled::feedback::Path;
-use bareapk_vm::compiled::{Source, facts, is_exact};
-use bareapk_vm::{Class, Method, Vm};
+use bareapk_vm::compiled::{Path, Source, is_exact};
+use bareapk_vm::{Method, Vm};
 
 use crate::Refused;
 use crate::facts::Facts;
 use crate::flow::{Flow, is_call};
 use crate::known::Op;
 use crate::loops::{self, Counted};
+use crate::names::Names;
 use crate::objects::{Known, Site, Use, Walk, escape};
 use crate::operands::{Bank, signature};
+use crate::profile::Feedback;
 use crate::shape::Shape;
 
 /// A method with everything that the translation needs to know.
@@ -73,28 +75,48 @@ pub enum Target {
 
 /// Instructions in a method at most. Larger ones take the compiler too long.
 const LARGEST: usize = 12_000;
-/// Instructions in a method that is inlined at most, and in all of them together.
-const SMALL: usize = 32;
-const TOGETHER: usize = 600;
-/// Units of code that a method can have to be inlined.
-pub const SMALL_UNITS: usize = SMALL * 3;
+/// How much of other methods becomes a part of the code.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Extent {
+    /// For code that is needed soon.
+    Little,
+    Usual,
+    /// For code that is made out of what earlier code has seen. Such code runs all the time.
+    Much,
+}
+
+impl Extent {
+    /// Instructions in a method that is inlined at most, and in all of them together.
+    const fn limits(self) -> (usize, usize) {
+        match self {
+            Extent::Little => (14, 200),
+            Extent::Usual => (32, 600),
+            Extent::Much => (100, 1500),
+        }
+    }
+
+    /// Units of code that a method can have to be inlined.
+    pub const fn units(self) -> usize {
+        // An instruction has three units on average, at most.
+        self.limits().0 * 3
+    }
+}
 /// Methods inside of each other.
 pub const DEEPEST: usize = 7;
 /// A method can be a part of itself this often.
 const AGAIN: usize = 1;
 
-/// The classes of the objects of calls, by the place of the call.
-pub type Feedback = HashMap<Path, Vec<&'static Class>>;
-
 pub struct Planner<'a> {
-    pub vm: &'a Vm,
-    /// What earlier code has seen, if there was some.
-    feedback: Option<&'a Feedback>,
-    /// Calls whose target depends on the object.
+    vm: &'a Vm,
+    names: &'a Names<'a>,
+    /// What earlier code of a method has seen, by the number of the method.
+    seen: &'a dyn Fn(u32) -> Option<Arc<Feedback>>,
+    /// Calls that better code can do without: their target depends on the object, or the method is a little too large.
     pub open_calls: usize,
     /// The code runs all the time, so it may be larger if that makes it faster.
     is_hot: bool,
-    /// Instructions that may still be inlined.
+    /// Instructions that may still be inlined, in one method and in all.
+    small: usize,
     left: usize,
     /// The instructions that make objects, in this method and in all that are a part of it.
     pub sites: Vec<Site>,
@@ -103,13 +125,13 @@ pub struct Planner<'a> {
 }
 
 /// Instructions that call nothing on their normal way, if everything that they name is known.
-fn is_quiet(source: &Source, i: &Insn) -> bool {
+fn is_quiet(names: &Names, source: &Source, i: &Insn) -> bool {
     match i.code {
         0x00..=0x19 | 0x21 | 0x28..=0x4c | 0x4e..=0x51 | 0x7b..=0xe2 => true,
-        0x52..=0x58 => source.field(i.index, false, false).is_some(),
-        0x59..=0x5f => source.field(i.index, false, true).is_some(),
-        0x60..=0x66 => source.field(i.index, true, false).is_some_and(|f| f.start.is_none()),
-        0x67..=0x6d => source.field(i.index, true, true).is_some_and(|f| f.start.is_none()),
+        0x52..=0x58 => names.field(source, i.index, false, false).is_some(),
+        0x59..=0x5f => names.field(source, i.index, false, true).is_some(),
+        0x60..=0x66 => names.field(source, i.index, true, false).is_some_and(|f| f.start.is_none()),
+        0x67..=0x6d => names.field(source, i.index, true, true).is_some_and(|f| f.start.is_none()),
         _ => false,
     }
 }
@@ -120,8 +142,15 @@ fn only_classes(all: &[Option<Known>]) -> Vec<Option<Known>> {
 }
 
 impl<'a> Planner<'a> {
-    pub fn new(vm: &'a Vm, is_hot: bool, feedback: Option<&'a Feedback>) -> Planner<'a> {
-        Planner { vm, feedback, open_calls: 0, is_hot, left: TOGETHER, sites: Vec::new(), chain: Vec::new() }
+    pub fn new(
+        vm: &'a Vm,
+        names: &'a Names<'a>,
+        is_hot: bool,
+        extent: Extent,
+        seen: &'a dyn Fn(u32) -> Option<Arc<Feedback>>,
+    ) -> Planner<'a> {
+        let (small, left) = extent.limits();
+        Planner { vm, names, seen, open_calls: 0, is_hot, small, left, sites: Vec::new(), chain: Vec::new() }
     }
 
     /// Plans a method, or the rest of it from a loop on.
@@ -193,9 +222,9 @@ impl<'a> Planner<'a> {
         let is_quiet = flow.insns.iter().enumerate().all(|(n, s)| {
             s.catches.is_none()
                 && match calls.get(&n).map(|c| &c.target) {
-                    None => is_quiet(&source, &s.insn),
+                    None => is_quiet(self.names, &source, &s.insn),
                     Some(Target::Inline { method, exact, body }) => {
-                        *exact && body.is_quiet && method.needs_start().is_none()
+                        *exact && body.is_quiet && self.names.needs_start(method).is_none()
                     }
                     Some(Target::Op(_, op)) => op.is_quiet(),
                     Some(_) => false,
@@ -238,8 +267,8 @@ impl<'a> Planner<'a> {
                 return None;
             }
             0x22 => {
-                let made = source.class(i.index).map(|class| {
-                    let about = facts(class);
+                let made = self.names.class(source, i.index).map(|class| {
+                    let about = self.names.facts(class);
                     let site = (about.ready && about.quick_size != 0).then(|| {
                         self.sites.push(Site::default());
                         self.sites.len() - 1
@@ -253,15 +282,15 @@ impl<'a> Planner<'a> {
             // Tests for null. The way is certain.
             0x38 | 0x39 => return None,
             0x1f => {
-                let fits = source.class(i.index).zip(state[a]).is_some_and(|(c, k)| k.class.is_subclass_of(c));
+                let fits = self.names.class(source, i.index).zip(state[a]).is_some_and(|(c, k)| k.class.is_subclass_of(c));
                 if fits {
                     return Some(Use::Is(true));
                 }
                 None
             }
-            0x20 => source.class(i.index).zip(second).map(|(c, k)| Use::Is(k.class.is_subclass_of(c))),
+            0x20 => self.names.class(source, i.index).zip(second).map(|(c, k)| Use::Is(k.class.is_subclass_of(c))),
             0x52..=0x5f => {
-                let field = source.field(i.index, false, i.code >= 0x59);
+                let field = self.names.field(source, i.index, false, i.code >= 0x59);
                 about.not_null[n] |= second.is_some();
                 second.and_then(|k| k.site).zip(field).map(|(site, field)| {
                     self.sites[site].fields.insert(field.offset, field.letter);
@@ -299,7 +328,7 @@ impl<'a> Planner<'a> {
         let s = signature(source.dex(), i)?;
         let shape = Shape::new(s.args.iter().map(|a| a.1), s.result);
         let given: Vec<_> = s.args.iter().map(|(r, l)| state[usize::from(*r)].filter(|_| *l == b'L')).collect();
-        let target = source.target(i.index, how);
+        let target = source.target(i.index, how).and_then(|m| self.names.method(m));
         let mut result = None;
         let target = if makes_string {
             Target::String(target.and_then(|init| self.vm.string_factory(init)))
@@ -310,6 +339,7 @@ impl<'a> Planner<'a> {
                     let object = given.first().copied().flatten();
                     let object = object.filter(|_| matches!(how, call::VIRTUAL | call::INTERFACE));
                     let found = object.and_then(|k| self.vm.implementation(k.class, m));
+                    let found = found.and_then(|m| self.names.method(m));
                     let how = if found.is_some() { call::DIRECT } else { how };
                     let planned = self.target(found.unwrap_or(m), how, is_cold, &given)?;
                     result = planned.1;
@@ -355,8 +385,10 @@ impl<'a> Planner<'a> {
             return Ok((plain, None));
         }
         let Some(source) = Source::new(method) else { return Ok((plain, None)) };
-        let limit = SMALL.min(self.left);
-        if source.code().is_none_or(|c| c.insns.len() > SMALL_UNITS.min(limit * 3)) {
+        let units = source.code().map_or(usize::MAX, |c| c.insns.len());
+        let limit = self.small.min(self.left);
+        if units > limit * 3 {
+            self.open_calls += usize::from(units <= Extent::Much.units());
             return Ok((plain, None));
         }
         // Next to the code there can be a call, and that needs objects in memory.
@@ -380,7 +412,8 @@ impl<'a> Planner<'a> {
                 Ok((Target::Inline { method, exact, body: Rc::new(body) }, result))
             }
             // Too large to be a part, or damaged. A call shows what is wrong with it.
-            Err(_) => {
+            Err(e) => {
+                self.open_calls += usize::from(matches!(e, Refused::Large));
                 self.chain.truncate(depth);
                 self.left = before;
                 Ok((plain, None))
@@ -396,13 +429,19 @@ impl<'a> Planner<'a> {
     ) -> Result<Option<Target>, Refused> {
         /// More tests cost more than the calls that they save.
         const FEW: usize = 2;
-        let Some(classes) = self.feedback.and_then(|f| f.get(&self.chain)) else { return Ok(None) };
+        // The code of this method knows best. If it had a call here, the code of the method that it called knows more.
+        let known = (0..self.chain.len()).find_map(|from| {
+            let chain = &self.chain[from..];
+            (self.seen)(chain[0].0)?.get(chain).cloned()
+        });
+        let Some(classes) = known else { return Ok(None) };
         if classes.is_empty() || classes.len() > FEW {
             return Ok(None);
         }
         let (mut targets, given) = (Vec::new(), only_classes(given));
         for class in classes {
-            let Some(found) = self.vm.implementation(class, method) else { return Ok(None) };
+            let found = self.vm.implementation(class, method).and_then(|m| self.names.method(m));
+            let Some(found) = found.filter(|_| self.names.may_use(class)) else { return Ok(None) };
             let (target, result) = self.target(found, call::DIRECT, false, &given)?;
             escape(&mut self.sites, result);
             targets.push((class.number(), target));

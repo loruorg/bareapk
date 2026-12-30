@@ -3,6 +3,7 @@ Machine: asset first.txt: 14 bytes, 3 read 'one', starts with o
 Machine: asset second.txt: 5 bytes, 3 read 'fou', starts with f
 Machine: no asset 0x0
 Machine: files files
+Machine: libraries 6 runtimes 0 1 same 1
 Machine: package com.bareapk.machine
 Machine: empty poll -3
 Machine: pipe x events 1 data

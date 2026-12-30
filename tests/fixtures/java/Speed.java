@@ -2,7 +2,8 @@ import java.util.*;
 
 /**
  * Small programs that keep a processor busy. Without arguments each runs once with little work and prints its result. With
- * `time` as the argument each runs with more work, and its best time of five is printed.
+ * `time` as the argument each runs with more work, and its best time of five is printed. A second argument picks one program,
+ * and a third one runs it that many times.
  */
 public class Speed {
     interface Work { long run(int size); }
@@ -64,10 +65,12 @@ public class Speed {
         String[] names = {"sieve", "fannkuch", "binary trees", "strings", "HashMap", "fib", "n-body", "interface calls", "matrix", "sort"};
         Work[] work = {Speed::sieve, Speed::fannkuch, Speed::trees, Speed::strings, Speed::maps, Speed::fib, Speed::bodies, Speed::calls, Speed::matrix, Speed::sort};
         int[] small = {10_000, 6, 8, 1000, 10_000, 15, 1000, 10_000, 20, 1000}, large = {2_000_000, 8, 16, 60_000, 200_000, 27, 100_000, 3_000_000, 120, 30_000};
+        int rounds = args.length > 2 ? Integer.parseInt(args[2]) : 5;
         for (int i = 0; i < names.length; i++) {
+            if (args.length > 1 && !names[i].equals(args[1])) continue;
             if (args.length == 0) { System.out.println(names[i] + " " + work[i].run(small[i])); continue; }
             long best = Long.MAX_VALUE, result = 0;
-            for (int k = 0; k < 5; k++) { long t = System.nanoTime(); result = work[i].run(large[i]); best = Math.min(best, System.nanoTime() - t); }
+            for (int k = 0; k < rounds; k++) { long t = System.nanoTime(); result = work[i].run(large[i]); best = Math.min(best, System.nanoTime() - t); }
             System.out.printf(Locale.ROOT, "%-16s %8.2f ms   %d%n", names[i], best / 1e6, result);
         }
     }

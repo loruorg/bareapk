@@ -76,6 +76,7 @@ impl Env {
         m.tables.store(std::ptr::from_ref(file.tables()).cast_mut(), Relaxed);
         // The code of a synchronized method enters and leaves the monitor by its own instructions.
         m.kind.store(Kind::Bytecode as u8, Release);
+        self.vm().note_prepared(m);
         Ok(())
     }
 
@@ -86,7 +87,10 @@ impl Env {
         }
         // The linker can have thrown, for example from `JNI_OnLoad`.
         self.checked(())?;
-        self.vm().note_missing(&m.full_name());
+        // An app may ask for a method of its own to learn that it has no library for this system.
+        if m.class().loader().is_boot() {
+            self.vm().note_missing(&m.full_name());
+        }
         let text = format!("No implementation found for {}", pretty(m));
         Err(self.throw("java/lang/UnsatisfiedLinkError", &text))
     }

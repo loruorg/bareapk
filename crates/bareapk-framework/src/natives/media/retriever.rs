@@ -130,16 +130,15 @@ fn fact(file: &dyn Container, key: i32) -> Option<String> {
     .filter(|t| !t.is_empty())
 }
 
-/// The picture that is shown at a time, or the one with a start for the decoder that is nearest.
-fn picture_at(file: &mut dyn Container, time: i64, how: Seek, exact: bool) -> Media<Option<(Decoded, u32)>> {
-    let Some(n) = file.tracks().iter().position(|t| t.picture.is_some() && t.codec.is_some()) else {
-        return Ok(None);
-    };
+/// The stream with pictures that can be decoded.
+fn film(file: &dyn Container) -> Option<usize> {
+    file.tracks().iter().position(|t| t.picture.is_some() && t.codec.is_some())
+}
+
+/// Decodes the pictures from the present place on, in the order in which they are shown, until `take` has enough.
+fn decode(file: &mut dyn Container, n: usize, mut take: impl FnMut(Decoded) -> bool) -> Media<()> {
     let stream = file.tracks()[n].clone();
     let codec = stream.codec.unwrap_or(Codec::H264);
-    if file.seek(n, time.max(0), how)?.is_none() {
-        file.seek(n, 0, Seek::Before)?;
-    }
     let mut decoder = picture_decoder(codec)?;
     let mut out = Vec::new();
     if codec != Codec::Av1 {
@@ -147,8 +146,7 @@ fn picture_at(file: &mut dyn Container, time: i64, how: Seek, exact: bool) -> Me
             decoder.decode(part, 0, &mut out)?;
         }
     }
-    let facts = stream.picture.unwrap_or_default();
-    let mut best = None;
+    let colors = stream.picture.unwrap_or_default().colors;
     loop {
         let packet = file.read(n)?;
         let over = packet.is_none();
@@ -157,21 +155,68 @@ fn picture_at(file: &mut dyn Container, time: i64, how: Seek, exact: bool) -> Me
             None => decoder.finish(&mut out)?,
         }
         for mut p in out.drain(..) {
-            let late = exact && p.time > time;
-            if !late || best.is_none() {
-                if let Some(c) = facts.colors {
-                    p.colors = c;
-                }
-                best = Some((p, facts.rotation));
-            }
-            if late || !exact {
-                return Ok(best);
+            p.colors = colors.unwrap_or(p.colors);
+            if take(p) {
+                return Ok(());
             }
         }
         if over {
-            return Ok(best);
+            return Ok(());
         }
     }
+}
+
+/// Degrees by which pictures must be turned.
+fn turn(file: &dyn Container, n: usize) -> u32 {
+    file.tracks()[n].picture.unwrap_or_default().rotation
+}
+
+/// The picture that is shown at a time, or the one with a start for the decoder that is nearest.
+fn picture_at(file: &mut dyn Container, time: i64, how: Seek, exact: bool) -> Media<Option<(Decoded, u32)>> {
+    let Some(n) = film(file) else { return Ok(None) };
+    if file.seek(n, time.max(0), how)?.is_none() {
+        file.seek(n, 0, Seek::Before)?;
+    }
+    let mut best = None;
+    decode(file, n, |p| {
+        let late = exact && p.time > time;
+        if !late || best.is_none() {
+            best = Some(p);
+        }
+        late || !exact
+    })?;
+    Ok(best.map(|p| (p, turn(file, n))))
+}
+
+/// Pictures by their numbers. Only the start of a film has a known number, so it is decoded from there.
+fn pictures_from(file: &mut dyn Container, first: usize, count: usize) -> Media<Vec<(Decoded, u32)>> {
+    let Some(n) = film(file) else { return Ok(Vec::new()) };
+    file.seek(n, 0, Seek::Before)?;
+    let (mut number, mut all) = (0, Vec::new());
+    decode(file, n, |p| {
+        if number >= first {
+            all.push(p);
+        }
+        number += 1;
+        all.len() >= count
+    })?;
+    let turned = turn(file, n);
+    Ok(all.into_iter().map(|p| (p, turned)).collect())
+}
+
+fn frames(env: &Env, this: Ref, first: i32, count: i32, _params: Ref) -> Result<Ref, Thrown> {
+    let r = retriever(env, this)?;
+    let (first, count) = (first.max(0) as usize, count.max(1) as usize);
+    let found = env.blocking(|| match &mut *r.0.lock() {
+        Some(file) => on_own_stack(|| pictures_from(&mut **file, first, count)),
+        None => Ok(Vec::new()),
+    });
+    let list = env.new_object("java/util/ArrayList", "()V", ())?;
+    for (picture, turned) in found.unwrap_or_default() {
+        let bitmap = picture_to_bitmap(env, screen::to_picture(&picture, turned))?;
+        env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (bitmap,))?;
+    }
+    Ok(list)
 }
 
 fn frame(
@@ -247,5 +292,10 @@ pub(super) fn register(reg: &mut Registry) {
             "_getFrameAtTime",
             "(JIIILandroid/media/MediaMetadataRetriever$BitmapParams;)Landroid/graphics/Bitmap;",
             frame,
+        )
+        .method(
+            "_getFrameAtIndex",
+            "(IILandroid/media/MediaMetadataRetriever$BitmapParams;)Ljava/util/List;",
+            frames,
         );
 }

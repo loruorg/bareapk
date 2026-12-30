@@ -96,6 +96,9 @@ fn media(env: &Env, this: Ref) -> Result<Arc<Media>, Thrown> {
 
 impl Media {
     fn tell(&self, what: i32, first: i32, second: i32) {
+        if let Some(vm) = self.vm.upgrade() {
+            super::mixer(&vm).note_news();
+        }
         self.listener.tell(what, first, second);
     }
 
@@ -438,10 +441,13 @@ fn prepare_later(env: &Env, this: Ref, _id: Ref) -> Result<i32, Thrown> {
     let Some((source, life, group)) = media.begin() else {
         return Err(env.throw("java/lang/IllegalStateException", ""));
     };
+    // Apps forget to keep their players, so nothing may collect this one before the app has heard of it.
+    let waiting = super::mixer(env.vm()).wait();
     let run = move || {
         if let Err(e) = media.prepare(source, life, group) {
             media.tell(FAILED, UNKNOWN_ERROR, e);
         }
+        drop(waiting);
     };
     if std::thread::Builder::new().name("player opens".into()).spawn(run).is_err() {
         return Err(env.throw("java/io/IOException", "Prepare Async failed.: status=0x80000000"));
@@ -607,6 +613,36 @@ fn speed(env: &Env, this: Ref) -> Result<Ref, Thrown> {
     super::playback_params(env, if player.is_playing() { speed } else { 0.0 }, pitch)
 }
 
+/// `SyncParams.SYNC_SOURCE_AUDIO`: the pictures follow the sound.
+const SYNC_TO_SOUND: i32 = 2;
+/// Pictures in a second for a file that does not say it.
+const USUAL_RATE: f32 = 30.0;
+
+fn sync(env: &Env, this: Ref) -> Result<Ref, Thrown> {
+    let media = media(env, this)?;
+    let Some(player) = media.player() else { return Err(env.throw("java/lang/IllegalStateException", "")) };
+    let rate = player.chosen().1.and_then(|n| player.streams().get(n)?.picture?.rate);
+    let params = env.new_object("android/media/SyncParams", "()V", ())?;
+    let same = "Landroid/media/SyncParams;";
+    env.call::<Ref>(params, "setSyncSource", &format!("(I){same}"), (SYNC_TO_SOUND,))?;
+    env.call::<Ref>(params, "setFrameRate", &format!("(F){same}"), (rate.unwrap_or(USUAL_RATE),))?;
+    env.call::<Ref>(params, "allowDefaults", &format!("(){same}"), ())?;
+    Ok(params)
+}
+
+/// The pictures always follow the sound here, or the clock when there is none.
+fn set_sync(env: &Env, this: Ref, params: Ref) -> Result<(), Thrown> {
+    let media = media(env, this)?;
+    if media.player().is_none() {
+        return Err(env.throw("java/lang/IllegalStateException", ""));
+    }
+    let source = env.field::<i32>(params, "mSyncSource")?;
+    if !matches!(source, 0 | SYNC_TO_SOUND) {
+        env.vm().note_missing(&format!("the clock {source} for MediaPlayer"));
+    }
+    Ok(())
+}
+
 /// Methods that tell the player something.
 fn tell(f: impl Fn(&Media) + Send + Sync + 'static) -> impl Fn(&Env, Ref) -> Result<(), Thrown> {
     move |env, this| {
@@ -670,6 +706,8 @@ pub(super) fn register(reg: &mut Registry) {
             this.inner.lock().next = next;
             Ok::<_, Thrown>(())
         })
+        .method("setSyncParams", "(Landroid/media/SyncParams;)V", set_sync)
+        .method("getSyncParams", "()Landroid/media/SyncParams;", sync)
         .method("setPlaybackParams", "(Landroid/media/PlaybackParams;)V", set_speed)
         .method("getPlaybackParams", "()Landroid/media/PlaybackParams;", speed)
         .method("native_setAudioSessionId", "(I)V", |env: &Env, this: Ref, id: i32| {

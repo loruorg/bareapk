@@ -24,7 +24,7 @@ macro_rules! parts {
         mod $name;
     )* };
 }
-parts! { compile facts flow known loops objects operands opt plan queue shape translate }
+parts! { compile facts flow known loops names objects operands opt plan queue shape translate }
 
 #[cfg(all(test, any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
 mod tests;
@@ -84,7 +84,8 @@ pub struct Options {
     pub young: u32,
     /// A young program needs this many times more. Most code of the start of an app never runs again.
     pub patience: f32,
-    /// Calls and rounds of loops in machine code until the compiler looks at what the code has seen.
+    /// Rounds of loops in machine code, and calls of it eight times, until the compiler looks at what the code has seen. After
+    /// the same number again it makes better code.
     pub rounds: u32,
     /// Not zero: about half of the methods, chosen by this number, stay with the interpreter. For tests.
     pub seed: u32,
@@ -108,7 +109,8 @@ impl Default for Options {
             per_unit: 1.0,
             young: 1 << 16,
             patience: 10.0,
-            rounds: 1000,
+            // Code runs for about a millisecond until better code follows, and that takes two or three to make.
+            rounds: 100_000,
             seed: 0,
             wait: false,
             report: None,

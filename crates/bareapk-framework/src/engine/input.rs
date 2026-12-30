@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 
 use super::{Runtime, editor};
 use crate::bars::Button;
-use crate::natives::view::input::{Channel, InputEvent, Key};
+use crate::natives::view::input::{InputEvent, Key};
 use crate::natives::view::keys;
 use crate::natives::view::motion::{Coords, Motion, Pointer, Sample, axis};
 use crate::screen;
@@ -194,18 +194,17 @@ impl Runtime {
 
     /// Sends a key to the window with the focus, or to a service that wants to see all keys first.
     fn send_key(&self, key: Key) -> Result<(), Failure> {
-        let to = window::windows_of(&self.vm).and_then(|w| w.focused());
-        let filters = accessibility::of(&self.vm).filter(|a| a.runs());
-        match (filters, to) {
-            (Some(services), to) => self.on_main(move |env| services.filter(env, key, to)),
-            (None, Some(to)) => {
-                to.send(InputEvent::Key(key));
-                Ok(())
-            }
-            (None, None) => {
-                Err(Failure::new(FailureKind::Unsupported, "no window of the app takes keys now"))
-            }
+        match accessibility::of(&self.vm).filter(|a| a.runs()) {
+            Some(services) => self.on_main(move |env| services.filter(env, key)),
+            None => self.send_to_window(key),
         }
+    }
+
+    fn send_to_window(&self, key: Key) -> Result<(), Failure> {
+        if window::windows_of(&self.vm).is_some_and(|w| w.send_key(key)) {
+            return Ok(());
+        }
+        Err(Failure::new(FailureKind::Unsupported, "no window of the app takes keys now"))
     }
 
     pub(super) fn scroll(&self, at: (f32, f32), steps: (f32, f32)) -> Result<(), Failure> {
@@ -221,11 +220,6 @@ impl Runtime {
             window.channel.send(InputEvent::Motion(event));
         }
         Ok(())
-    }
-
-    fn focused(&self) -> Result<Arc<Channel>, Failure> {
-        let channel = window::windows_of(&self.vm).and_then(|w| w.focused());
-        channel.ok_or_else(|| Failure::new(FailureKind::Unsupported, "no window of the app takes keys now"))
     }
 
     pub(super) fn key(&self, action: KeyAction, code: i32, meta: i32) -> Result<(), Failure> {
@@ -331,12 +325,11 @@ impl Runtime {
         if strokes.is_empty() {
             return Ok(());
         }
-        let to = self.focused()?;
         let now = self.now() / 1_000_000;
         for stroke in strokes {
             let action = if stroke.down { DOWN } else { UP };
             let (code, meta) = (stroke.code, stroke.meta);
-            to.send(InputEvent::Key(Key { action, code, meta, repeat: 0, down_time: now, event_time: now }));
+            self.send_to_window(Key { action, code, meta, repeat: 0, down_time: now, event_time: now })?;
         }
         Ok(())
     }
@@ -347,17 +340,10 @@ pub(crate) fn press_key(env: &Env, code: i32) -> Result<(), Thrown> {
     if code == KEY_HOME {
         return stack(env).open_home(env);
     }
-    if let Some(to) = window::windows_of(env.vm()).and_then(|w| w.focused()) {
+    if let Some(windows) = window::windows_of(env.vm()) {
         let now = env.vm().os().monotonic_nanos() / 1_000_000;
         for action in [DOWN, UP] {
-            to.send(InputEvent::Key(Key {
-                action,
-                code,
-                meta: 0,
-                repeat: 0,
-                down_time: now,
-                event_time: now,
-            }));
+            windows.send_key(Key { action, code, meta: 0, repeat: 0, down_time: now, event_time: now });
         }
     }
     Ok(())

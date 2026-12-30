@@ -37,6 +37,8 @@ pub enum Content {
 pub struct Page {
     pub method: String,
     pub is_secure: bool,
+    /// A WebSocket, which sends each line of the content as a message.
+    pub is_socket: bool,
     pub host: String,
     /// With the question, when the page answers only this one.
     pub path: String,
@@ -54,15 +56,13 @@ impl Page {
         let is_method = |w: &&str| w.bytes().all(|b| b.is_ascii_uppercase());
         let method = words.next_if(is_method).unwrap_or("GET").to_owned();
         let address = words.next()?;
-        let (is_secure, rest) = match address.split_once("://") {
-            Some((scheme, rest)) => (scheme == "https", rest),
-            None => (false, address),
-        };
+        let (scheme, rest) = address.split_once("://").unwrap_or(("http", address));
         let at = rest.find('/')?;
         let host = if at == 0 { HOST } else { &rest[..at] };
         Some(Self {
             method,
-            is_secure,
+            is_secure: matches!(scheme, "https" | "wss"),
+            is_socket: matches!(scheme, "ws" | "wss"),
             host: host.to_owned(),
             path: rest[at..].to_owned(),
             mime_type: words.next().unwrap_or("text/plain").to_owned(),
@@ -173,14 +173,23 @@ impl Script {
                     block = Some(Block::File);
                     continue;
                 }
-                "tone" | "image" => {
-                    let wrong = || fail(format!("`{word}` needs a name and two numbers"));
-                    let parts: Vec<&str> = rest.rsplitn(3, ' ').collect();
-                    let [second, first, name] = parts[..] else { return Err(wrong()) };
-                    let number = |text: &str| text.parse::<u32>().map_err(|_| wrong());
-                    let (first, second) = (number(first)?, number(second)?);
-                    let content =
-                        if word == "tone" { make::tone(first, second) } else { make::image(first, second)? };
+                "tone" | "image" | "film" => {
+                    let count = if word == "film" { 3 } else { 2 };
+                    let wrong = || fail(format!("`{word}` needs a name and {count} numbers"));
+                    // The name can have spaces, so the numbers are taken from the end.
+                    let mut parts = rest.rsplitn(count + 1, ' ');
+                    let mut numbers = Vec::new();
+                    for text in parts.by_ref().take(count) {
+                        numbers.push(text.parse::<u32>().map_err(|_| wrong())?);
+                    }
+                    numbers.reverse();
+                    let name = parts.next().ok_or_else(wrong)?;
+                    let content = match (word, &numbers[..]) {
+                        ("tone", &[hertz, millis]) => make::tone(hertz, millis),
+                        ("image", &[width, height]) => make::image(width, height)?,
+                        (_, &[width, height, millis]) => make::film(width, height, millis)?,
+                        _ => return Err(wrong()),
+                    };
                     out.files.push(File { name: name.into(), content: Content::Bytes(content) });
                     continue;
                 }

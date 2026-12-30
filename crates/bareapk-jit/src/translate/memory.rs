@@ -1,12 +1,14 @@
 //! Objects, arrays, fields, types and monitors.
 
 use bareapk_dex::Insn;
-use bareapk_vm::compiled::{FieldPlace, facts, helper, layout};
+use bareapk_vm::Class;
+use bareapk_vm::compiled::{FieldPlace, TypeFacts, helper, layout};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value, types::*};
 
 use super::{Translator, region};
 use crate::Refused;
+use crate::names::Text;
 use crate::operands::Bank;
 
 impl Translator<'_> {
@@ -29,15 +31,17 @@ impl Translator<'_> {
         }
         match i.code {
             0x1a | 0x1b => {
-                let v = match self.scope.body.source.string(i.index) {
-                    Some(known) => self.int(known),
-                    None => self.by_index(n, helper::STRING, i.index)?,
+                let v = match self.names.string(&self.scope.body.source, i.index) {
+                    Text::Known(known) => self.int(known),
+                    Text::At(place) => self.string_at(n, place, i.index)?,
+                    Text::Unknown => self.by_index(n, helper::STRING, i.index)?,
                 };
                 self.set(n, Bank::Int, v);
             }
             0x1c => {
-                let v = match self.scope.body.source.class(i.index) {
-                    Some(c) => self.int(facts(c).object),
+                let v = match self.names.class(&self.scope.body.source, i.index) {
+                    Some(c) if self.names.has_fixed_object(c) => self.int(self.names.facts(c).object),
+                    Some(c) => self.object_of(c),
                     None => self.by_index(n, helper::CLASS, i.index)?,
                 };
                 self.set(n, Bank::Int, v);
@@ -216,7 +220,7 @@ impl Translator<'_> {
 
     fn read_field(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
         let index = self.int(i.index);
-        let Some(field) = self.scope.body.source.field(i.index, false, false) else {
+        let Some(field) = self.names.field(&self.scope.body.source, i.index, false, false) else {
             let object = self.get(i.b, Bank::Int);
             let raw = self.call_checked(n, helper::GET_FIELD, &[index, object]).ok_or(Refused::Damaged)?;
             self.set_raw(n, i, raw);
@@ -233,7 +237,7 @@ impl Translator<'_> {
 
     fn write_field(&mut self, n: usize, i: &Insn) {
         let index = self.int(i.index);
-        let Some(field) = self.scope.body.source.field(i.index, false, true) else {
+        let Some(field) = self.names.field(&self.scope.body.source, i.index, false, true) else {
             let object = self.get(i.b, Bank::Int);
             let raw = self.raw_operand(i);
             self.call_checked(n, helper::PUT_FIELD, &[index, object, raw]);
@@ -247,8 +251,48 @@ impl Translator<'_> {
         self.write(i, field, flags, at);
     }
 
+    /// What is known about the class of an index.
+    fn type_of(&self, index: u32) -> Option<TypeFacts> {
+        self.names.class(&self.scope.body.source, index).map(|c| self.names.facts(c))
+    }
+
+    /// The `Class` object of a class, which is not at the same place in each session.
+    fn object_of(&mut self, class: &Class) -> Value {
+        let id = self.int(class.number());
+        let at = self.heap(id);
+        let fixed = self.fixed();
+        self.b.ins().load(I32, fixed, at, layout::CLASS_OBJECT)
+    }
+
+    /// The address and the offset of a static field.
+    fn statics(&mut self, field: &FieldPlace) -> (Value, u32) {
+        if self.names.has_fixed_object(field.class) {
+            return (self.base, field.offset);
+        }
+        let object = self.object_of(field.class);
+        (self.heap(object), field.inside)
+    }
+
+    /// The string of an index, out of its word in the table of the DEX file. The first one who needs it makes it.
+    fn string_at(&mut self, n: usize, place: u32, index: u32) -> Result<Value, Refused> {
+        let (make, next) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(make);
+        let result = self.b.append_block_param(next, I32);
+        let word = self.int(place);
+        let word = self.heap(word);
+        let known = self.b.ins().load(I32, MemFlagsData::trusted().with_volatile(true), word, 0);
+        self.b.ins().brif(known, next, &[known.into()], make, &[]);
+        self.b.switch_to_block(make);
+        self.b.seal_block(make);
+        let made = self.by_index(n, helper::STRING, index)?;
+        self.b.ins().jump(next, &[made.into()]);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        Ok(result)
+    }
+
     fn read_static(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
-        let Some(field) = self.scope.body.source.field(i.index, true, false) else {
+        let Some(field) = self.names.field(&self.scope.body.source, i.index, true, false) else {
             let index = self.int(i.index);
             let raw = self.call_checked(n, helper::GET_STATIC, &[index]).ok_or(Refused::Damaged)?;
             self.set_raw(n, i, raw);
@@ -258,12 +302,13 @@ impl Translator<'_> {
             self.start_class(n, class);
         }
         let flags = self.flags(region::STATIC + field.offset);
-        self.read(n, field, flags, self.base);
+        let (at, offset) = self.statics(&field);
+        self.read(n, FieldPlace { offset, ..field }, flags, at);
         Ok(())
     }
 
     fn write_static(&mut self, n: usize, i: &Insn) {
-        let Some(field) = self.scope.body.source.field(i.index, true, true) else {
+        let Some(field) = self.names.field(&self.scope.body.source, i.index, true, true) else {
             let index = self.int(i.index);
             let raw = self.raw_operand(i);
             self.call_checked(n, helper::PUT_STATIC, &[index, raw]);
@@ -273,7 +318,8 @@ impl Translator<'_> {
             self.start_class(n, class);
         }
         let flags = self.flags(region::STATIC + field.offset);
-        self.write(i, field, flags, self.base);
+        let (at, offset) = self.statics(&field);
+        self.write(i, FieldPlace { offset, ..field }, flags, at);
     }
 
     fn read(&mut self, n: usize, field: FieldPlace, flags: MemFlagsData, at: Value) {
@@ -337,7 +383,7 @@ impl Translator<'_> {
     // --- Types ---
 
     /// 1 if a class, by its number, is `class` or one of its subclasses. None if a look at one word does not tell.
-    fn is_below(&mut self, word: Value, class: &bareapk_vm::compiled::TypeFacts) -> Option<Value> {
+    fn is_below(&mut self, word: Value, class: &TypeFacts) -> Option<Value> {
         let depth = class.depth?;
         let at = self.heap(word);
         let fixed = self.fixed();
@@ -347,7 +393,7 @@ impl Translator<'_> {
 
     fn check_cast(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
         let object = self.get(i.a, Bank::Int);
-        let class = self.scope.body.source.class(i.index).map(facts);
+        let class = self.type_of(i.index);
         if class.is_some_and(|c| c.depth == Some(0)) {
             // Everything is an `Object`.
             return Ok(());
@@ -385,7 +431,7 @@ impl Translator<'_> {
     fn instance_of(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
         let object = self.get(i.b, Bank::Int);
         let index = self.int(i.index);
-        let Some(class) = self.scope.body.source.class(i.index).map(facts) else {
+        let Some(class) = self.type_of(i.index) else {
             let v = self.call_checked(n, helper::INSTANCE_OF, &[index, object]).ok_or(Refused::Damaged)?;
             self.set(n, Bank::Int, v);
             return Ok(());
@@ -469,7 +515,7 @@ impl Translator<'_> {
     }
 
     fn new_object(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
-        let class = self.scope.body.source.class(i.index).map(facts);
+        let class = self.type_of(i.index);
         let v = match class {
             Some(c) if self.scope.is_cold => {
                 let index = if c.ready { c.id } else { i.index };
@@ -508,7 +554,7 @@ impl Translator<'_> {
         /// Arrays that can lie in the free memory of a thread have fewer elements.
         const SMALL: i64 = 1000;
         let length = self.get(i.b, Bank::Int);
-        let class = self.scope.body.source.class(i.index).map(facts).filter(|c| c.is_array);
+        let class = self.type_of(i.index).filter(|c| c.is_array);
         let v = match class {
             None => {
                 let index = self.int(i.index);

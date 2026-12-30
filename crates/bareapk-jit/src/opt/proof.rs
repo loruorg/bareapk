@@ -30,6 +30,8 @@ struct Counter {
     /// A step up starts below some other number, and a step down above one. So neither overflows if it is one.
     has_top: bool,
     has_bottom: bool,
+    /// The number that all steps up start below, if there is one.
+    top: Option<Value>,
 }
 
 pub struct Facts {
@@ -70,6 +72,35 @@ pub fn sum_with_constant(f: &Function, v: Value) -> Option<(Value, i64)> {
         Opcode::Isub => Some((a, constant(f, b)?.checked_neg()?)),
         _ => None,
     }
+}
+
+/// Splits a number into others with a constant, the outermost sum first. Each holds as long as nothing overflows.
+fn sums(f: &Function, v: Value) -> impl Iterator<Item = (Value, i64)> + '_ {
+    let next = |(v, total): &(Value, i64)| {
+        let (x, c) = sum_with_constant(f, *v)?;
+        Some((f.dfg.resolve_aliases(x), total.checked_add(c)?))
+    };
+    std::iter::successors(next(&(v, 0)), next)
+}
+
+/// How far a number is from another one, if both are the same but for a constant.
+pub fn distance(f: &Function, from: Value, to: Value) -> Option<i64> {
+    let from = f.dfg.resolve_aliases(from);
+    if f.dfg.resolve_aliases(to) == from { Some(0) } else { sums(f, to).find(|(x, _)| *x == from).map(|(_, c)| c) }
+}
+
+/// The number `x - n` for which a value stands, or the smallest one of all if `x - n` does not exist: `x` and `-n`.
+fn lowered(f: &Function, v: Value) -> Option<(Value, i64)> {
+    let least = i64::from(i32::MIN);
+    let InstructionData::Ternary { opcode: Opcode::Select, args: [test, lower, other] } = definition(f, v)? else {
+        return None;
+    };
+    let (x, c) = sum_with_constant(f, lower)?;
+    let InstructionData::IntCompare { cond: IntCC::SignedGreaterThanOrEqual, args: [a, b], .. } = definition(f, test)? else {
+        return None;
+    };
+    let is_same = f.dfg.resolve_aliases(a) == f.dfg.resolve_aliases(x);
+    (is_same && c < 0 && constant(f, other)? == least && constant(f, b)? == least - c).then_some((x, c))
 }
 
 impl Facts {
@@ -206,6 +237,13 @@ impl Facts {
             return true;
         }
         for (cond, c) in self.orders.get(&a).into_iter().flatten() {
+            // Something is below it, so it is not the smallest number.
+            if *cond == IntCC::SignedLessThan
+                && let Some((x, moved)) = lowered(f, *c)
+                && self.is_below(f, x, b, k - 1 + moved, deeper)
+            {
+                return true;
+            }
             let less = match cond {
                 IntCC::SignedLessThan => 1,
                 IntCC::SignedLessThanOrEqual | IntCC::Equal => 0,
@@ -217,7 +255,7 @@ impl Facts {
                 return true;
             }
         }
-        if let Some((x, c)) = sum_with_constant(f, a) {
+        for (x, c) in sums(f, a) {
             // The sum did not overflow, so it is the sum of the numbers.
             let is_exact = if c < 0 {
                 self.least(f, x, deeper).is_some_and(|l| l >= i64::from(i32::MIN) - c)
@@ -252,6 +290,9 @@ impl Facts {
         }
         if self.is_over(depth) {
             return false;
+        }
+        if lowered(f, v).is_some_and(|(x, _)| self.is_small(f, x, depth + 1)) {
+            return true;
         }
         if let Some((x, c)) = sum_with_constant(f, v)
             && c <= 0
@@ -292,7 +333,7 @@ impl Facts {
                     one(b).or_else(|| one(a))
                 }
                 Opcode::Ushr if constant(f, b).is_some_and(|c| c & 31 != 0) => Some(0),
-                Opcode::Iadd | Opcode::Isub => sum_with_constant(f, v).and_then(|(x, c)| {
+                Opcode::Iadd | Opcode::Isub => sums(f, v).find_map(|(x, c)| {
                     let least = self.least(f, x, deeper)?.checked_add(c)?;
                     let fits = if c < 0 { least >= i64::from(i32::MIN) } else { self.is_small(f, x, deeper) };
                     (fits && c < MANY).then_some(least)
@@ -315,7 +356,9 @@ impl Facts {
         }
         if let Some(c) = self.counters.get(&v)
             && c.steps.0 >= 0
-            && (c.steps.1 <= 1 && c.has_top || c.steps.1 == 0)
+            && (c.steps.1 <= 1 && c.has_top
+                || c.steps.1 == 0
+                || c.steps.1 < MANY && c.top.is_some_and(|top| self.is_small(f, top, deeper)))
         {
             more(self.least(f, c.start, deeper));
         }
@@ -368,7 +411,8 @@ fn counter(
         return None;
     }
     let mut start = None;
-    let mut c = Counter { start: param, steps: (0, 0), has_top: true, has_bottom: true };
+    let mut c = Counter { start: param, steps: (0, 0), has_top: true, has_bottom: true, top: None };
+    let mut is_first = true;
     for way in cfg.pred_iter(head) {
         let v = given(f, &way, head, n)?;
         if !tree.block_dominates(head, way.block) {
@@ -381,20 +425,19 @@ fn counter(
         if v == param {
             continue;
         }
-        let (from, step) = sum_with_constant(f, v)?;
-        if f.dfg.resolve_aliases(from) != param {
-            return None;
-        }
+        let step = distance(f, param, v)?;
         c.steps = (c.steps.0.min(step), c.steps.1.max(step));
         let (top, bottom) = limits(f, cfg, tree, head, way.block, param);
-        c.has_top &= top;
+        c.has_top &= top.is_some();
         c.has_bottom &= bottom;
+        c.top = if is_first { top } else { c.top.filter(|t| Some(*t) == top) };
+        is_first = false;
     }
     c.start = start?;
     Some(c)
 }
 
-/// Whether a condition on all ways to the end of a loop says that its counter is below something, or above something.
+/// What the counter of a loop is below on all ways to an end, and whether it is above something there.
 fn limits(
     f: &Function,
     cfg: &ControlFlowGraph,
@@ -402,8 +445,8 @@ fn limits(
     head: Block,
     end: Block,
     param: Value,
-) -> (bool, bool) {
-    let (mut top, mut bottom) = (false, false);
+) -> (Option<Value>, bool) {
+    let (mut top, mut bottom) = (None, false);
     let mut at = end;
     while at != head {
         let mut ways = cfg.pred_iter(at);
@@ -418,13 +461,15 @@ fn limits(
             // As if the counter were on the left side.
             let (cond, other) = if a == param { (cond, b) } else { (cond.swap_args(), a) };
             if a == param || b == param {
-                top |= cond == IntCC::SignedLessThan || cond == IntCC::UnsignedLessThan && is_length(f, other);
+                if cond == IntCC::SignedLessThan || cond == IntCC::UnsignedLessThan && is_length(f, other) {
+                    top = Some(other);
+                }
                 bottom |= cond == IntCC::SignedGreaterThan
                     || cond == IntCC::SignedGreaterThanOrEqual
                         && constant(f, other).is_some_and(|c| c > i32::MIN.into());
             }
         }
-        let Some(up) = tree.idom(at) else { return (false, false) };
+        let Some(up) = tree.idom(at) else { return (None, false) };
         at = up;
     }
     (top, bottom)
