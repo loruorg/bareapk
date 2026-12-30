@@ -193,7 +193,8 @@ impl Shared {
             if inner.ended {
                 return;
             }
-            if active || std::mem::take(&mut inner.woken) {
+            let woken = std::mem::take(&mut inner.woken);
+            if active || woken {
                 last = Instant::now();
             } else if last.elapsed() > LINGER {
                 // The next start makes a new thread.
@@ -218,7 +219,10 @@ impl Shared {
                 continue;
             }
             if !active {
-                self.changed.wait_for(&mut inner, LINGER);
+                // What has called may play since the look at the tracks, and it does not call again.
+                if !woken {
+                    self.changed.wait_for(&mut inner, LINGER);
+                }
                 next = Instant::now();
                 continue;
             }
