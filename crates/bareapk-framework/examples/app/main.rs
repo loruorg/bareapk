@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use bareapk_control::{
     Engine, EngineHost, Event, ExitReason, FrameView, Network, Orientation, Reply, Request, SessionOptions,
 };
-use bareapk_framework::{App, Settings};
+use bareapk_framework::{Addresses, App, Settings};
 
 struct Terminal {
     start: Instant,
@@ -187,10 +187,9 @@ fn main() -> ExitCode {
     println!("classes of the image of the app: {}", engine.runtime().app_classes_used());
     if link {
         let start = Instant::now();
-        let made = engine
-            .runtime()
-            .plan_app_image()
-            .map(|(plan, to)| bareapk_framework::make_app_image(image.as_ref(), &plan, &to));
+        let made = engine.runtime().plan_app_image().map(|(plan, to)| {
+            bareapk_framework::make_app_image(image.as_ref(), &plan, &to, engine.runtime().addresses())
+        });
         println!("image for the next session: {made:?} in {:?}", start.elapsed());
     }
     // Threads of the app end with the process.
@@ -215,7 +214,7 @@ fn write_samples(runtime: bareapk_framework::Runtime, file: String) {
 fn make_image(platform: &std::path::Path, list: Option<&std::path::Path>) -> ExitCode {
     let list = list.map(|file| std::fs::read_to_string(file).expect("the list can be read"));
     let start = Instant::now();
-    match bareapk_framework::make_start_image(platform, list.as_deref()) {
+    match bareapk_framework::make_start_image(platform, list.as_deref(), Addresses::Bits64) {
         Ok(None) => {
             println!("the image is there already");
             ExitCode::SUCCESS

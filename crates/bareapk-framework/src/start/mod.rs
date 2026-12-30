@@ -26,6 +26,14 @@ pub const USES_START_IMAGE: bool = !cfg!(windows);
 /// The classes that apps need at their start, in the order in which they need them.
 const CLASSES: &str = include_str!("classes.txt");
 
+/// The size of the addresses in the machine code of an app. The platform keeps numbers that depend on it, so each has its own
+/// images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Addresses {
+    Bits64,
+    Bits32,
+}
+
 /// Where the start images of a platform folder are.
 pub(crate) fn images(platform: &Path) -> StartImages {
     StartImages { folder: platform.join("start"), target: code::target() }
@@ -41,15 +49,24 @@ pub(crate) fn register(reg: &mut Registry) {
 /// The result is None when the image is there already, or when another process makes it now.
 ///
 /// `classes` takes the place of the built-in list. [`Runtime::used_classes`](crate::Runtime::used_classes) gives such lists.
-pub fn make_start_image(platform: &Path, classes: Option<&str>) -> Result<Option<Made>, Failure> {
+pub fn make_start_image(
+    platform: &Path,
+    classes: Option<&str>,
+    addresses: Addresses,
+) -> Result<Option<Made>, Failure> {
     let usual = SessionOptions::new(platform, "", "");
-    make_in(&usual, classes.unwrap_or(CLASSES), images(platform), &code::make)
+    make_in(&usual, addresses, classes.unwrap_or(CLASSES), images(platform), &code::make)
 }
 
 /// Makes the image of an app for its next sessions. `plan` and `to` are what
 /// [`Runtime::plan_app_image`](crate::Runtime::plan_app_image) gave.
-pub fn make_app_image(platform: &Path, plan: &str, to: &Path) -> Result<MadeForApp, Failure> {
-    let mut options = maker_options(&SessionOptions::new(platform, "", ""))?;
+pub fn make_app_image(
+    platform: &Path,
+    plan: &str,
+    to: &Path,
+    addresses: Addresses,
+) -> Result<MadeForApp, Failure> {
+    let mut options = maker_options(&SessionOptions::new(platform, "", ""), addresses)?;
     options.start_images = Some(images(platform));
     app_make::make_app_image(&options, launch::registry(), plan, to, Some(&code::make_for_app))
         .map_err(|e| Failure::new(FailureKind::Internal, e.to_string()))
@@ -58,7 +75,7 @@ pub fn make_app_image(platform: &Path, plan: &str, to: &Path) -> Result<MadeForA
 /// Lines about the natives without a mark that static initializers call, for whoever changes the lists of this module.
 pub fn survey_start_image(platform: &Path, classes: Option<&str>) -> Result<Vec<String>, Failure> {
     let failed = |e: String| Failure::new(FailureKind::Internal, e);
-    let options = maker_options(&SessionOptions::new(platform, "", ""))?;
+    let options = maker_options(&SessionOptions::new(platform, "", ""), Addresses::Bits64)?;
     let survey = make::survey(&options, launch::registry(), classes.unwrap_or(CLASSES), STEPS);
     let (calls, refused) = survey.map_err(|e| failed(e.to_string()))?;
     let calls = calls.into_iter().map(|(native, classes)| {
@@ -72,22 +89,26 @@ pub fn survey_start_image(platform: &Path, classes: Option<&str>) -> Result<Vec<
 /// waits for a session.
 fn make_in(
     session: &SessionOptions,
+    addresses: Addresses,
     classes: &str,
     images: StartImages,
     code: MakeCode<'_>,
 ) -> Result<Option<Made>, Failure> {
-    let mut options = maker_options(session)?;
+    let mut options = maker_options(session, addresses)?;
     options.start_images = Some(images);
     let failed = |e: make::MakeError| Failure::new(FailureKind::Internal, e.to_string());
     make::make(&options, launch::registry, classes, STEPS, Some(code)).map_err(failed)
 }
 
 /// A device without an app.
-fn maker_options(session: &SessionOptions) -> Result<Options, Failure> {
+fn maker_options(session: &SessionOptions, addresses: Addresses) -> Result<Options, Failure> {
     let image = Image::open(&session.image)?;
     let device = Device::new(session, image.api);
     let mut config =
         OsConfig { properties: launch::properties(session, &image, &device), ..OsConfig::default() };
+    if addresses == Addresses::Bits32 {
+        config.uname.machine = "armv8l".into();
+    }
     for (at, from) in [
         ("/system/etc", "etc"),
         ("/system/fonts", "fonts"),
@@ -133,8 +154,9 @@ mod tests {
             let images = StartImages { folder: base.join(name), target: code::target() };
             // The threads of the compiler take their methods in another order each time, so the code differs. The image must
             // not, and what the compiler looks up is in it.
-            let made =
-                make_in(session, CLASSES, images, &|env, path, key| code::make(env, path, key).map(|_| None));
+            let made = make_in(session, Addresses::Bits64, CLASSES, images, &|env, path, key| {
+                code::make(env, path, key).map(|_| None)
+            });
             let made = made.unwrap().unwrap();
             assert!(made.started > 500, "{} classes started", made.started);
             std::fs::read(made.file).unwrap()
