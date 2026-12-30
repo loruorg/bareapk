@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use bareapk_vm::compiled::helper::{self, Helper};
-use bareapk_vm::compiled::{CompiledCode, INLINED, Inlined, layout};
+use bareapk_vm::compiled::{INLINED, Inlined, layout};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
     AliasRegionData, Block, Function, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature, StackSlot,
@@ -93,7 +93,8 @@ struct Scope {
 pub struct Translator<'a> {
     b: FunctionBuilder<'a>,
     shared: &'a Shared,
-    code: &'static CompiledCode,
+    /// The number of the unit.
+    unit: u32,
     env: Value,
     base: Value,
     frame: Frame,
@@ -113,7 +114,7 @@ pub fn translate(
     shared: &Shared,
     body: Body,
     loop_at: Option<u32>,
-    code: &'static CompiledCode,
+    unit: u32,
     f: &mut Function,
     context: &mut FunctionBuilderContext,
 ) -> Result<Vec<Inlined>, Refused> {
@@ -138,7 +139,7 @@ pub fn translate(
     let mut t = Translator {
         b,
         shared,
-        code,
+        unit,
         env: params[0],
         base: params[0],
         frame,
@@ -288,7 +289,7 @@ impl Translator<'_> {
 
     /// What a frame has to tell which code runs.
     fn code_word(&mut self) -> Value {
-        self.constant(std::ptr::from_ref(self.code) as i64 | layout::FRAME_IS_CODE)
+        self.constant(i64::from(self.unit) | layout::FRAME_IS_CODE)
     }
 
     /// Makes the frame the youngest one.
@@ -428,7 +429,7 @@ impl Translator<'_> {
             return site;
         }
         let site = INLINED | self.inlined.len() as u32;
-        self.inlined.push(Inlined { method: self.scope.body.source.method, pc, caller });
+        self.inlined.push(Inlined { method: self.scope.body.source.method.number(), pc, caller });
         self.scope.last_site = Some((pc, site));
         site
     }

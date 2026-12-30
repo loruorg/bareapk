@@ -183,7 +183,7 @@ impl<'a> Marker<'a> {
     /// Marks what the registers of an activation refer to. Registers that no code reads any more do not count. `called`
     /// tells that the activation waits for the method that it called.
     fn scan_frame(&mut self, f: &Frame, called: bool) {
-        if f.compiled().is_some() {
+        if f.is_compiled() {
             // Its values are on the host's stack, which is searched as a whole.
             return;
         }
@@ -192,7 +192,7 @@ impl<'a> Marker<'a> {
         let is_native = method.insns.load(Relaxed).is_null();
         let count = if is_native { method.ins.into() } else { method.registers.load(Relaxed) };
         let called = called || f.flags.get() & CALLED != 0;
-        let live = (!is_native).then(|| self.vm.live_registers(method, f.place().1, called));
+        let live = (!is_native).then(|| self.vm.live_registers(method, f.pc_offset(), called));
         let regs = Frame::regs(std::ptr::from_ref(f).cast_mut());
         for i in 0..usize::from(count) {
             if live.as_ref().is_none_or(|l| l.has(i)) {
@@ -214,7 +214,7 @@ impl<'a> Marker<'a> {
             self.scan_frame(f, called);
             // Host code between two activations can still need the arguments of the call, for example while it starts a
             // class. Without any, the younger one has its own copies.
-            called = f.compiled().is_none() && f.flags.get() & ENTRY == 0;
+            called = !f.is_compiled() && f.flags.get() & ENTRY == 0;
             frame = f.prev;
         }
         self.mark_if_object(env.held.get() as u32);
