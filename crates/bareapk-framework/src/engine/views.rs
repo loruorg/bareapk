@@ -43,16 +43,29 @@ fn view(env: &Env, object: Ref, depth: usize) -> Result<ViewNode, Thrown> {
     node.id = resource_name(env, object)?;
     let group = env.find_class("android/view/ViewGroup")?;
     if depth < MOST_DEPTH && env.class_of(object).is_subclass_of(group) {
+        let has_items = reacts_to_items(env, object)?;
         let count: i32 = env.call(object, "getChildCount", "()I", ())?;
         for n in 0..count {
             let child: Ref = env.call(object, "getChildAt", "(I)Landroid/view/View;", (n,))?;
             // `View.VISIBLE`.
             if !child.is_null() && env.call::<i32>(child, "getVisibility", "()I", ())? == 0 {
-                node.children.push(view(env, child, depth + 1)?);
+                let mut child = view(env, child, depth + 1)?;
+                child.clickable |= has_items && child.enabled;
+                node.children.push(child);
             }
         }
     }
     Ok(node)
+}
+
+/// If a list listens for taps on its items, which are then the ones that can be tapped.
+fn reacts_to_items(env: &Env, object: Ref) -> Result<bool, Thrown> {
+    let list = env.find_class("android/widget/AdapterView")?;
+    if !env.class_of(object).is_subclass_of(list) {
+        return Ok(false);
+    }
+    let text = "()Landroid/widget/AdapterView$OnItemClickListener;";
+    Ok(!env.call::<Ref>(object, "getOnItemClickListener", text, ())?.is_null())
 }
 
 /// A node that no view stands for, for example a part of a web page.

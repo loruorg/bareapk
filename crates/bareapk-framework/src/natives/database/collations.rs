@@ -12,7 +12,8 @@ use icu_collator::{CollatorBorrowed, CollatorPreferences};
 const PHONES: &str = "android/telephony/PhoneNumberUtils";
 
 fn by_language(name: &str, locale: &str, strength: Option<Strength>) -> Result<Collation> {
-    let locale = locale.replace('_', "-").parse::<icu_locale::Locale>().unwrap_or(icu_locale::Locale::UNKNOWN);
+    let locale =
+        locale.replace('_', "-").parse::<icu_locale::Locale>().unwrap_or(icu_locale::Locale::UNKNOWN);
     let mut options = CollatorOptions::default();
     options.strength = strength;
     let collator = CollatorBorrowed::try_new(CollatorPreferences::from(&locale), options)
@@ -31,7 +32,10 @@ pub(super) fn localized(connection: &mut Connection, locale: &str) -> Result<()>
 }
 
 /// Runs Java code from the inside of a statement.
-fn in_java<T>(vm: &Weak<Vm>, inner: impl FnOnce(&Env) -> std::result::Result<T, bareapk_vm::Thrown>) -> Result<T> {
+fn in_java<T>(
+    vm: &Weak<Vm>,
+    inner: impl FnOnce(&Env) -> std::result::Result<T, bareapk_vm::Thrown>,
+) -> Result<T> {
     let failed = |text: &str| Error::new(bareapk_sql::code::ERROR, text);
     let vm = vm.upgrade().ok_or_else(|| failed("the runtime has ended"))?;
     let env = vm.current().ok_or_else(|| failed("the thread has no Java"))?;

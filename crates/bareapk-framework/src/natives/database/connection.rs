@@ -136,7 +136,13 @@ impl Aggregate for Reduce {
             None | Some(Value::Null) => text(&args[0]).into(),
             Some(before) => {
                 let descriptor = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
-                call_operator(&self.vm, &self.function, descriptor, &[text(before), text(&args[0])], "aggregate")?
+                call_operator(
+                    &self.vm,
+                    &self.function,
+                    descriptor,
+                    &[text(before), text(&args[0])],
+                    "aggregate",
+                )?
             }
         });
         Ok(())
@@ -344,7 +350,9 @@ pub(super) fn register(reg: &mut Registry) {
         )
         .method("nativeRegisterLocalizedCollators", "(JLjava/lang/String;)V", add_collators)
         .method("nativePrepareStatement", "(JLjava/lang/String;)J", prepare)
-        .method("nativeFinalizeStatement", "(JJ)V", |_: &Env, _: Db, s: Stmt| s.into_iter().for_each(Peer::free))
+        .method("nativeFinalizeStatement", "(JJ)V", |_: &Env, _: Db, s: Stmt| {
+            s.into_iter().for_each(Peer::free)
+        })
         .method("nativeGetParameterCount", "(JJ)I", |_: &Env, _: Db, s: Stmt| {
             s.map_or(0, |s| s.params.lock().len() as i32)
         })
@@ -359,13 +367,17 @@ pub(super) fn register(reg: &mut Registry) {
             s?.statement.lock().columns().get(index).map(|c| c.name.clone())
         })
         .method("nativeBindNull", "(JJI)V", |env: &Env, _: Db, s: Stmt, i: i32| bind(env, s, i, Value::Null))
-        .method("nativeBindLong", "(JJIJ)V", |env: &Env, _: Db, s: Stmt, i: i32, v: i64| bind(env, s, i, v.into()))
+        .method("nativeBindLong", "(JJIJ)V", |env: &Env, _: Db, s: Stmt, i: i32, v: i64| {
+            bind(env, s, i, v.into())
+        })
         .method("nativeBindDouble", "(JJID)V", |env: &Env, _: Db, s: Stmt, i: i32, v: f64| {
             bind(env, s, i, v.into())
         })
-        .method("nativeBindString", "(JJILjava/lang/String;)V", |env: &Env, _: Db, s: Stmt, i: i32, v: String| {
-            bind(env, s, i, v.into())
-        })
+        .method(
+            "nativeBindString",
+            "(JJILjava/lang/String;)V",
+            |env: &Env, _: Db, s: Stmt, i: i32, v: String| bind(env, s, i, v.into()),
+        )
         .method("nativeBindBlob", "(JJI[B)V", |env: &Env, _: Db, s: Stmt, i: i32, v: Ref| {
             bind(env, s, i, Value::Blob(bytes_of(env, v)?.into()))
         })

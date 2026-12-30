@@ -167,6 +167,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("adjustStreamVolume", A::adjust)
         .method("adjustStreamVolumeWithAttribution", A::adjust)
         .method("isStreamMute", |a: &A, _: &Env, stream: i32| a.muted.lock()[index(stream)])
+        .method("areNavigationRepeatSoundEffectsEnabled", |_: &A, _: &Env| false)
+        .method("isHomeSoundEffectEnabled", |_: &A, _: &Env| false)
         .method("isStreamAffectedByMute", |_: &A, _: &Env| true)
         .method("isMasterMute", |_: &A, _: &Env| false)
         .method("isMicrophoneMuted", |_: &A, _: &Env| false)

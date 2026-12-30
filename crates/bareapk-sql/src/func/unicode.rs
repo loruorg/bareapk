@@ -83,7 +83,12 @@ mod tests {
             like(&chars(p), &chars(t), Some('\\'))
         };
         assert!(like("%ПРИВЕТ%", "ну привет, мир") && like("ä_Ü", "ÄXü") && like("σ", "ς") && like("", ""));
-        assert!(like("%a%b%", "xxaxxbxx") && like("100\\%", "100%") && !like("100\\%", "1000") && !like("a_", "a"));
+        assert!(
+            like("%a%b%", "xxaxxbxx")
+                && like("100\\%", "100%")
+                && !like("100\\%", "1000")
+                && !like("a_", "a")
+        );
         assert!(!like("%a%b", "ab c") && like("%%", "x") && like("straße", "STRAßE"));
     }
 }

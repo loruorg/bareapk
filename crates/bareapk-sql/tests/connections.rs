@@ -55,6 +55,23 @@ fn a_reader_sees_changes_after_their_commit() {
 }
 
 #[test]
+fn what_changes_nothing_takes_no_lock() {
+    let folder = Folder::new("nothing");
+    let (mut one, mut two) = (folder.open(), folder.open());
+    one.execute("PRAGMA journal_mode = WAL; CREATE TABLE t(a); CREATE INDEX i ON t(a); BEGIN IMMEDIATE")
+        .unwrap();
+    two.set_busy_timeout(Duration::ZERO);
+    two.execute(
+        "CREATE TABLE IF NOT EXISTS t(b); CREATE INDEX IF NOT EXISTS i ON t(a); DROP TABLE IF EXISTS u;
+         DROP VIEW IF EXISTS v; DROP TRIGGER IF EXISTS w",
+    )
+    .unwrap();
+    assert_eq!(two.execute("CREATE TABLE u(a)").unwrap_err().code & 0xff, code::BUSY);
+    one.execute("COMMIT").unwrap();
+    two.execute("CREATE TABLE u(a)").unwrap();
+}
+
+#[test]
 fn a_second_writer_waits_or_gets_an_error() {
     let folder = Folder::new("wait");
     let (mut one, mut two) = (folder.open(), folder.open());
@@ -72,7 +89,9 @@ fn many_threads_lose_nothing() {
     for mode in ["WAL", "DELETE"] {
         let folder = Folder::new(&format!("threads-{mode}"));
         let mut first = folder.open();
-        first.execute(&format!("PRAGMA journal_mode = {mode}; CREATE TABLE t(a INTEGER PRIMARY KEY, b)")).unwrap();
+        first
+            .execute(&format!("PRAGMA journal_mode = {mode}; CREATE TABLE t(a INTEGER PRIMARY KEY, b)"))
+            .unwrap();
         std::thread::scope(|s| {
             for thread in 0..4 {
                 let folder = &folder;

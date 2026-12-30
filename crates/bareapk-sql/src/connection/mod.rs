@@ -339,13 +339,18 @@ impl Connection {
     ) -> Result<()> {
         // A statement that writes takes its lock at once. If it read first, another writer could come between.
         let target = statement.program.as_ref().and_then(|(_, p)| p.plan.target());
-        let is_free = |c: &Connection, db: usize| c.core.dbs.get(db).is_some_and(|d| d.pager.access() == Access::None);
+        let is_free =
+            |c: &Connection, db: usize| c.core.dbs.get(db).is_some_and(|d| d.pager.access() == Access::None);
         if let Some(db) = target.filter(|db| is_free(self, *db) && !self.core.settings.query_only) {
             self.core.dbs[db].pager.begin_write()?;
         }
         let ready = self.begin_reading().and_then(|()| self.compile(statement));
         if let Err(e) = ready {
-            if self.auto_commit { self.rollback() } else { self.leave() }
+            if self.auto_commit {
+                self.rollback()
+            } else {
+                self.leave()
+            }
             return Err(e);
         }
         let Some((_, program)) = statement.program.clone() else { return Err(Error::corrupt()) };

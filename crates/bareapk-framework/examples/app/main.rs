@@ -106,7 +106,15 @@ fn use_app(engine: &Runtime, ended: &Receiver<ExitReason>, steps: usize, picture
         if is_over(1) {
             return true;
         }
-        let step = match explorer.step() {
+        let mut next = explorer.step();
+        if next.is_none() {
+            // It may still load something.
+            if is_over(1500) {
+                return true;
+            }
+            next = explorer.step().or_else(|| explorer.play());
+        }
+        let step = match next {
             Some(step) => step,
             // Nothing new is here, so one screen back there can be more.
             None if i + 1 < steps => explorer.back(),

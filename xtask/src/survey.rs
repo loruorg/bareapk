@@ -177,7 +177,8 @@ fn summary(outcomes: &[Outcome]) -> String {
     out += &most(outcomes.iter().flat_map(|o| &o.missing).map(String::as_str), 60);
     out += "\ncauses of most ends:\n";
     let head = |end: &str| end.split([':', '(', ' ']).next().unwrap_or_default().to_owned();
-    let ends: Vec<String> = outcomes.iter().filter_map(|o| o.end.as_deref().or(o.second_end.as_deref())).map(head).collect();
+    let ends: Vec<String> =
+        outcomes.iter().filter_map(|o| o.end.as_deref().or(o.second_end.as_deref())).map(head).collect();
     out += &most(ends.iter().map(String::as_str), 20);
     let pictures = outcomes.iter().filter(|o| o.first_frame.is_some()).count();
     let usable = outcomes.iter().filter(|o| o.is_usable()).count();

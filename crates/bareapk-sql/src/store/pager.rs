@@ -457,7 +457,11 @@ impl Pager {
         if number == 1 && self.count == 0 {
             // A file without content reads as a schema without rows.
             let mut page: Page = std::iter::repeat_n(0, self.page_size).collect();
-            super::node::clear(&mut Arc::make_mut(&mut page)[..self.usable], 100, super::node::Kind::TableLeaf);
+            super::node::clear(
+                &mut Arc::make_mut(&mut page)[..self.usable],
+                100,
+                super::node::Kind::TableLeaf,
+            );
             return Ok(page);
         }
         let page = match self.old.remove(&number) {

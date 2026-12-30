@@ -306,9 +306,11 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeGetString", "(JII)Ljava/lang/String;", string)
         .method("nativeCopyStringToBuffer", "(JIILandroid/database/CharArrayBuffer;)V", copy_string)
         .method("nativePutBlob", "(J[BII)Z", put_blob)
-        .method("nativePutString", "(JLjava/lang/String;II)Z", |_: &Env, w: This, s: String, r: i32, c: i32| {
-            w.put(r, c, s.into())
-        })
+        .method(
+            "nativePutString",
+            "(JLjava/lang/String;II)Z",
+            |_: &Env, w: This, s: String, r: i32, c: i32| w.put(r, c, s.into()),
+        )
         .method("nativeClear", "(J)V", |_: &Env, w: This| w.clear())
         .method("nativeGetNumRows", "(J)I", |_: &Env, w: This| w.rows.lock().rows.len() as i32)
         .method("nativeSetNumColumns", "(JI)Z", |_: &Env, w: This, count: i32| {
@@ -325,7 +327,9 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeGetLong", "(JII)J", long)
         .method("nativeGetDouble", "(JII)D", double)
         .method("nativePutLong", "(JJII)Z", |_: &Env, w: This, v: i64, r: i32, c: i32| w.put(r, c, v.into()))
-        .method("nativePutDouble", "(JDII)Z", |_: &Env, w: This, v: f64, r: i32, c: i32| w.put(r, c, v.into()))
+        .method("nativePutDouble", "(JDII)Z", |_: &Env, w: This, v: f64, r: i32, c: i32| {
+            w.put(r, c, v.into())
+        })
         .method("nativePutNull", "(JII)Z", |_: &Env, w: This, r: i32, c: i32| w.put(r, c, Value::Null));
 }
 
@@ -337,7 +341,9 @@ mod tests {
     fn windows_have_a_limit_and_come_back_from_bytes() {
         let window = Window { name: "a".into(), size: 200, rows: Mutex::default() };
         assert!(window.set_columns(2) && !window.set_columns(3));
-        assert!(window.push(&["text".into(), Value::Int(7)]) && window.push(&[Value::Null, Value::Real(0.5)]));
+        assert!(
+            window.push(&["text".into(), Value::Int(7)]) && window.push(&[Value::Null, Value::Real(0.5)])
+        );
         assert!(!window.push(&["x".repeat(200).into(), Value::Null]));
         let copy = Window::of_bytes("a".into(), &window.to_bytes()).unwrap();
         assert_eq!(copy.rows.lock().rows, window.rows.lock().rows);

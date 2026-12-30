@@ -112,7 +112,6 @@ fn quiet(name: &str, service: Service<()>) -> Service<()> {
             .method("getDefaultVoiceSubId", |_: &(), _: &Env| -1)
             .method("getDefaultSmsSubId", |_: &(), _: &Env| -1)
             .method("getPhoneId", |_: &(), _: &Env| -1),
-        "autofill" => service.method("setHasCallback", no),
         "deviceidle" => service.method("isPowerSaveWhitelistApp", |_: &(), _: &Env| false),
         // This device cannot vibrate.
         "vibrator_manager" => service.method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0)),
