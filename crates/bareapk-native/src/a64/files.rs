@@ -18,6 +18,7 @@ const UNUSED: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 pub enum Bytes {
     Own(Vec<u8>),
     /// Pages of the file, which stay as long as the process.
+    #[cfg_attr(not(unix), expect(dead_code, reason = "only a system with `mmap` has them"))]
     Shared(&'static [u8]),
 }
 
