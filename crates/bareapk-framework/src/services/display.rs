@@ -36,11 +36,14 @@ pub(crate) fn info(env: &Env, session: &Session) -> Result<Ref, Thrown> {
     java::set_known(env, out, "committedState", STATE_ON)?;
     java::set_text(env, out, "name", Some("Built-in Screen"))?;
     java::set_text(env, out, "uniqueId", Some("local:0"))?;
-    for name in ["appWidth", "logicalWidth"] {
-        int(name, width)?;
-    }
-    for name in ["appHeight", "logicalHeight"] {
-        int(name, height)?;
+    let (left, top, right, bottom) = state.app_frame();
+    for (name, value) in [
+        ("appWidth", right - left),
+        ("logicalWidth", width),
+        ("appHeight", bottom - top),
+        ("logicalHeight", height),
+    ] {
+        int(name, value)?;
     }
     for name in ["smallestNominalAppWidth", "smallestNominalAppHeight"] {
         int(name, short)?;
@@ -110,6 +113,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerCallback", |_: &Displays, env: &Env, callback: Ref| listen(env, callback))
         .method("registerCallbackWithEventMask", |_: &Displays, env: &Env, callback: Ref| {
             listen(env, callback)
+        })
+        // There is no wireless screen.
+        .method("getWifiDisplayStatus", |_: &Displays, env: &Env| {
+            env.new_object("android/hardware/display/WifiDisplayStatus", "()V", ())
         })
         .method("getOverlaySupport", |_: &Displays, _: &Env| Ref::NULL)
         .build(env)

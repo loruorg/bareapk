@@ -9,6 +9,7 @@ use super::bridge::{self, machine_fn};
 use crate::class::Method;
 use crate::class::resolve::Call;
 use crate::interp::unwind::handler;
+use crate::mem::sys;
 use crate::object::Ref;
 use crate::{Env, Thrown};
 
@@ -120,7 +121,10 @@ fn words_at<'a>(words: *const u32, count: usize) -> &'a [u32] {
 
 helpers! {
     /// Lets a collection run. Does not throw.
-    STOP = |env| -> () { env.stop_here() }
+    STOP = |env| -> () {
+        env.stop_here();
+        sys::clear_dead_stack();
+    }
 
     /// Throws `StackOverflowError`.
     OVERFLOW = |env| -> () { let _ = env.throw_stack_overflow(); }

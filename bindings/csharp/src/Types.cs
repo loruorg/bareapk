@@ -70,7 +70,7 @@ public sealed record Info(
 public sealed record Stats(long MemoryBytes, long ResidentBytes, long JavaHeapBytes, long CpuMs, long UptimeMs, long Frames, long JankyFrames, int Threads);
 
 /// <summary>A notification of an app.</summary>
-public sealed record Notification(int Id, string? Tag, string? Channel, string Title, string Text);
+public sealed record Notification(int Id, string? Tag, string? Channel, string Title, string Text, IReadOnlyList<string> Actions, bool Ongoing);
 
 /// <summary>A line of the log.</summary>
 public sealed record LogLine(long TimeMs, string Level, string Tag, string Message, int Thread);

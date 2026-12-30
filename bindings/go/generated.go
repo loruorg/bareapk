@@ -28,6 +28,8 @@ type StartOptions struct {
 	SharedFolder string `json:"shared_folder,omitempty"`
 	// Split APKs of the same app.
 	Splits []string `json:"splits,omitempty"`
+	// Show the bars of a phone: time and battery above, the buttons for back and home below.
+	SystemBars *bool `json:"system_bars,omitempty"`
 	// Time zone such as `Europe/Berlin`.
 	TimeZone string `json:"time_zone,omitempty"`
 	// Width of the screen in pixels.
@@ -118,6 +120,20 @@ type SetLocationOptions struct {
 // SetBatteryOptions are the optional arguments of [App.SetBattery].
 type SetBatteryOptions struct {
 	Charging *bool `json:"charging,omitempty"`
+}
+
+// TapNotificationOptions are the optional arguments of [App.TapNotification].
+type TapNotificationOptions struct {
+	// Label of a button. Without it, the notification itself is tapped.
+	Action string `json:"action,omitempty"`
+	// Its tag, when it has one.
+	Tag string `json:"tag,omitempty"`
+}
+
+// DismissNotificationOptions are the optional arguments of [App.DismissNotification].
+type DismissNotificationOptions struct {
+	// Its tag, when it has one.
+	Tag string `json:"tag,omitempty"`
 }
 
 // LogsOptions are the optional arguments of [App.Logs].
@@ -315,6 +331,18 @@ func (app *App) Notifications(ctx context.Context) ([]Notification, error) {
 	var result []Notification
 	err := app.act(ctx, "notifications", arguments, nil, &result)
 	return result, err
+}
+
+// TapNotification: Taps a notification, or a button of it. `notifications` lists them.
+func (app *App) TapNotification(ctx context.Context, id int, options *TapNotificationOptions) error {
+	arguments := map[string]any{"id": id}
+	return app.act(ctx, "tap_notification", arguments, options, nil)
+}
+
+// DismissNotification: Removes a notification, as a person does who swipes it away.
+func (app *App) DismissNotification(ctx context.Context, id int, options *DismissNotificationOptions) error {
+	arguments := map[string]any{"id": id}
+	return app.act(ctx, "dismiss_notification", arguments, options, nil)
 }
 
 // Logs: Last lines of the app's log, oldest first.
