@@ -185,6 +185,14 @@ impl AppBuilder {
         self
     }
 
+    /// Keeps the size and density of the screen in a window and scales the picture. Without this the screen follows the
+    /// window, so that each pixel of the app is one of the host.
+    #[must_use]
+    pub fn fixed_screen(mut self, fixed: bool) -> Self {
+        self.options.fixed_screen = fixed;
+        self
+    }
+
     /// Host folder that the app sees as `/sdcard/Computer`.
     #[must_use]
     pub fn shared_folder(mut self, folder: impl Into<PathBuf>) -> Self {

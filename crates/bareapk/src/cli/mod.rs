@@ -1,10 +1,13 @@
 mod setup;
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    path::{Path, PathBuf},
+    process::{ExitCode, Stdio},
+};
 
 use bareapk::{
-    AppPackage, Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Result, Runtime,
-    Theme, actions, platform, server,
+    AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Result,
+    Runtime, Theme, actions, platform, server,
 };
 use clap::{Args, Parser, Subcommand};
 
@@ -85,12 +88,13 @@ struct Run {
     /// Each profile of an app has its own data.
     #[arg(long, default_value = "default")]
     profile: String,
-    /// Size of the screen in pixels.
-    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = size, default_value = "1080x2400")]
-    size: (u32, u32),
-    /// Density of the screen in dots per inch.
-    #[arg(long, default_value_t = 420)]
-    density: u32,
+    /// Size of the screen in pixels, for example 1080x2400. The window then scales the picture. Without this option the
+    /// screen follows the window.
+    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = size)]
+    size: Option<(u32, u32)>,
+    /// Density of the screen in dots per inch, for example 420.
+    #[arg(long)]
+    density: Option<u32>,
     /// Hold the device sideways.
     #[arg(long)]
     landscape: bool,
@@ -206,10 +210,13 @@ fn info(files: &[PathBuf], json: bool) -> Result<ExitCode> {
 }
 
 fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
+    let usual = Display::default();
+    let (width, height) = run.size.unwrap_or((usual.width, usual.height));
     let mut app = runtime
         .app(run.apk)
+        .screen(width, height, run.density.unwrap_or(usual.density))
         .profile(run.profile)
-        .screen(run.size.0, run.size.1, run.density)
+        .fixed_screen(run.size.is_some() || run.density.is_some())
         .orientation(if run.landscape { Orientation::Landscape } else { Orientation::Portrait })
         .theme(if run.dark { Theme::Dark } else { Theme::Light })
         .network(match (run.offline, run.proxy) {
@@ -239,7 +246,9 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             Event::Log(line) if run.log.is_some_and(|level| line.level >= level) => {
                 println!("{} {}: {}", line.level.letter(), line.tag, line.message);
             }
-            Event::OpenUrl { url } => eprintln!("The app opens {url}"),
+            // A window opens it in the browser.
+            Event::OpenUrl { url } if run.headless => eprintln!("The app opens {url}"),
+            Event::OpenApp { path } => open_another(&path)?,
             _ => {}
         }
     }
@@ -251,6 +260,16 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             ExitCode::FAILURE
         }
     })
+}
+
+/// Runs another app beside this one, with the same platform and data.
+fn open_another(apk: &Path) -> Result<()> {
+    let failed = |error| Failure::new(FailureKind::Internal, format!("cannot open another app: {error}"));
+    let mut command = std::process::Command::new(std::env::current_exe().map_err(failed)?);
+    // The options before the command are the same for every app.
+    command.args(std::env::args_os().skip(1).take_while(|argument| argument != "run"));
+    command.arg("run").arg(apk).stdin(Stdio::null()).spawn().map_err(failed)?;
+    Ok(())
 }
 
 fn serve(runtime: Runtime, port: u16) -> Result<ExitCode> {
