@@ -2,6 +2,7 @@
 
 mod annotations;
 mod bn;
+mod builder;
 mod compress;
 mod constants;
 mod crypto;
@@ -36,6 +37,7 @@ use crate::Registry;
 pub fn register(reg: &mut Registry) {
     lang::register(reg);
     string::register(reg);
+    builder::register(reg);
     threads::register(reg);
     reflect::register(reg);
     annotations::register(reg);
