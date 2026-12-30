@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
@@ -74,6 +75,9 @@ public class Runner extends Instrumentation {
         View screen = activity.getWindow().getDecorView();
         Log.i("Tests", "picture " + (picture.getWidth() == screen.getWidth()));
         Log.i("Tests", "command " + Tool.run(automation, "echo  one two"));
+        sendKeyDownUpSync(KeyEvent.KEYCODE_HOME);
+        waitForIdleSync();
+        Log.i("Tests", "focus after home " + activity.hasWindowFocus());
 
         Bundle step = new Bundle();
         step.putString("test", "press");

@@ -292,6 +292,10 @@ impl Stack {
 
     /// Starts an activity of the app. `info` is its `ActivityInfo`.
     pub fn start(&self, env: &Env, intent: Ref, info: Ref, options: StartOptions) -> Result<i32, Thrown> {
+        if self.session.tests.is_some() {
+            // They come back from the home screen with their next activity.
+            self.unseen.store(false, Ordering::Relaxed);
+        }
         let mut flags: i32 = env.field(intent, "mFlags")?;
         let mode: i32 = env.field(info, "launchMode")?;
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
@@ -831,7 +835,8 @@ impl Stack {
         Ok(true)
     }
 
-    /// Shows the home screen: that of the app, if it is one, else the one of the system.
+    /// Shows the home screen: that of the app, if it is one, else the one of the system. That one has a process of its own,
+    /// which cannot take the place of tests, so their activities only go away.
     pub fn open_home(&self, env: &Env) -> Result<(), Thrown> {
         let action = env.new_string("android.intent.action.MAIN")?;
         let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
@@ -847,6 +852,10 @@ impl Stack {
                 let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
                 env.call::<Ref>(intent, "setClassName", types, names)?;
                 info::component(env, &self.session.app, own, 0)?
+            }
+            None if self.session.tests.is_some() => {
+                window::windows(env).leave();
+                return self.set_seen(env, false);
             }
             None => crate::system::home(env)?,
         };

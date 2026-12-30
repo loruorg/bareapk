@@ -22,6 +22,7 @@ Tested: pressed
 Tests: node Pressed
 Tests: picture true
 Tests: command one two
+Tests: focus after home false
 Tested: opened with null
 > {"request": "shell", "command": "am instrument -w com.bareapk.tests/.Alone"}
 < "code":0,"output":"INSTRUMENTATION_RESULT: longMsg=java.lang.IllegalStateException: a test that fails ends the process\nINSTRUMENTATION_RESULT: shortMsg=java.lang.IllegalStateException\nINSTRUMENTATION_CODE: 0\n"
