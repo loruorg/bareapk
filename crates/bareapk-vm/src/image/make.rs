@@ -258,6 +258,7 @@ impl Vm {
 
 fn run(env: &Env, list: &str) -> Result<(), Thrown> {
     let vm = env.vm();
+    vm.peers.set_apart(true);
     // Code that asks for the current thread gets one that has no name, no group and no place in the image.
     let known = vm.known();
     let thread = env.alloc_words(known.thread.object_size).ok_or_else(|| env.throw_no_memory(0))?;
@@ -288,9 +289,45 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
         m.native.store(0, Relaxed);
         m.kind.store(crate::class::Kind::Slow as u8, Release);
     }
+    run_finalizers(env)?;
     // The thread and the answers for method handles belong to this runtime.
     env.peer.set(Ref::NULL);
     vm.dynamic.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    Ok(())
+}
+
+/// Does what the threads for finalizers and cleaners do in a session. Objects that wait for them would stay in the image.
+fn run_finalizers(env: &Env) -> Result<(), Thrown> {
+    /// What a finalizer lets go can have one too.
+    const ROUNDS: usize = 8;
+    let vm = env.vm();
+    let finalizer = "java/lang/ref/FinalizerReference";
+    for _ in 0..ROUNDS {
+        sys::clear_dead_stack();
+        vm.collect(env, true, None);
+        let pending = Ref::from_offset(vm.pending.swap(0, Relaxed));
+        if pending.is_null() {
+            return Ok(());
+        }
+        let enqueue = "(Ljava/lang/ref/Reference;Ljava/util/concurrent/atomic/AtomicInteger;)V";
+        let count = env.new_object("java/util/concurrent/atomic/AtomicInteger", "()V", ())?;
+        env.call_static::<()>("java/lang/ref/ReferenceQueue", "enqueuePending", enqueue, (pending, count))?;
+        loop {
+            let queue: Ref = env.static_field(finalizer, "queue")?;
+            let reference: Ref = env.call(queue, "poll", "()Ljava/lang/ref/Reference;", ())?;
+            if reference.is_null() {
+                break;
+            }
+            let remove = "(Ljava/lang/ref/FinalizerReference;)V";
+            env.call_static::<()>(finalizer, "remove", remove, (reference,))?;
+            let object: Ref = env.call(reference, "get", "()Ljava/lang/Object;", ())?;
+            env.call::<()>(reference, "clear", "()V", ())?;
+            // As in a session, nobody hears of an exception here.
+            if let Err(thrown) = env.call::<()>(object, "finalize", "()V", ()) {
+                env.catch(thrown);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -547,9 +584,7 @@ fn check(env: &Env) -> Result<(), MakeError> {
         }
     });
     if let Some(place) = stale {
-        let text = format!(
-            "{place} has the number of a host object or of an open file that a session does not have"
-        );
+        let text = format!("{place} has the number of a host object or of an open file");
         return Err(MakeError::Native(text));
     }
     if let Some(name) = locked {

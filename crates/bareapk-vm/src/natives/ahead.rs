@@ -121,6 +121,8 @@ const SOME: &[(&str, &[&str])] = &[
 const AGAIN: &[(&str, &[&str])] = &[
     ("com/android/icu/util/regex/PatternNative", &["compileImpl", "openMatcherImpl"]),
     ("com/android/icu/util/regex/MatcherNative", &["setInputImpl", "matchesImpl", "findNextImpl"]),
+    // Cleaners free with it what the others here have made.
+    ("libcore/util/NativeAllocationRegistry", &["applyFreeFunction"]),
     ("libcore/math/NativeBN", &["BN_new", "BN_free", "litEndInts2bn", "BN_mul", "BN_div", "BN_mod_exp"]),
 ];
 

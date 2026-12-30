@@ -97,7 +97,10 @@ impl Env {
 
     /// The same, and writes the call down for the image.
     pub(crate) fn call_noted(&self, m: &Method, args: &[u32]) -> Result<u64, Thrown> {
+        // A session gets the same numbers when it does the call again.
+        let apart = self.vm().peers.set_apart(false);
         let result = self.call_registered(m, args);
+        self.vm().peers.set_apart(apart);
         self.checked(())?;
         if let Some(maker) = &self.vm().maker {
             maker.journal.note(self.vm(), self.keep_method(m), args, result);

@@ -5,7 +5,7 @@ use std::cell::UnsafeCell;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex};
 
 use crate::registry::{Arg, Ret};
@@ -36,8 +36,24 @@ type Chunk = [Entry; CHUNK];
 /// All peers of a runtime.
 pub(crate) struct Peers {
     chunks: Box<[AtomicPtr<Chunk>]>,
-    free: Mutex<(Vec<u32>, u32)>,
+    free: Mutex<Free>,
+    /// New values get numbers in the upper half. The maker of a start image uses that for values that no session has, so that
+    /// all others have the numbers that they get in a session.
+    apart: AtomicBool,
 }
+
+/// Where new values go, for each half of the numbers.
+struct Free([Half; 2]);
+
+struct Half {
+    /// Places that were used before.
+    again: Vec<u32>,
+    /// The first place that was never used.
+    next: u32,
+}
+
+/// The first number of the upper half.
+const UPPER: u32 = (CHUNK * CHUNKS / 2) as u32;
 
 // SAFETY: values are only reachable through entries with a pin count, and they are `Send` and `Sync`.
 unsafe impl Send for Peers {}
@@ -46,7 +62,12 @@ unsafe impl Sync for Peers {}
 
 impl Default for Peers {
     fn default() -> Self {
-        Peers { chunks: (0..CHUNKS).map(|_| AtomicPtr::default()).collect(), free: Mutex::default() }
+        let half = |next| Half { again: Vec::new(), next };
+        Peers {
+            chunks: (0..CHUNKS).map(|_| AtomicPtr::default()).collect(),
+            free: Mutex::new(Free([half(0), half(UPPER)])),
+            apart: AtomicBool::new(false),
+        }
     }
 }
 
@@ -65,16 +86,18 @@ impl Peers {
         let data = Box::into_raw(Box::new(value)).cast();
         let stored = Stored { ty: TypeId::of::<T>(), name: type_name::<T>(), data, drop: drop_box::<T> };
         let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
-        let index = free.0.pop().unwrap_or_else(|| {
-            let i = free.1;
-            assert!((i as usize) < CHUNK * CHUNKS, "more than two million native objects are alive");
+        let upper = usize::from(self.apart.load(Relaxed));
+        let half = &mut free.0[upper];
+        let index = half.again.pop().unwrap_or_else(|| {
+            let i = half.next;
+            assert!(i < UPPER * (upper as u32 + 1), "more than a million native objects are alive");
             if (i as usize).is_multiple_of(CHUNK) {
                 let new =
                     || Entry { state: AtomicU64::new(1 << 32 | DEAD | EMPTY), value: UnsafeCell::new(None) };
                 let chunk: Box<Chunk> = Box::new(std::array::from_fn(|_| new()));
                 self.chunks[i as usize / CHUNK].store(Box::into_raw(chunk), Release);
             }
-            free.1 += 1;
+            half.next += 1;
             i
         });
         drop(free);
@@ -121,18 +144,24 @@ impl Peers {
         if let Some(s) = old {
             // SAFETY: the value is dropped once, with the function for its type.
             unsafe { (s.drop)(s.data) };
-            self.free.lock().unwrap_or_else(|e| e.into_inner()).0.push(index);
+            let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+            free.0[usize::from(index >= UPPER)].again.push(index);
         }
+    }
+
+    /// Says where new values go, and gives what was said before.
+    pub fn set_apart(&self, apart: bool) -> bool {
+        self.apart.swap(apart, Relaxed)
     }
 
     /// The numbers of all values that are alive.
     pub fn alive(&self) -> Vec<i64> {
-        let count = self.free.lock().unwrap_or_else(|e| e.into_inner()).1;
+        let ends = self.free.lock().unwrap_or_else(|e| e.into_inner()).0.each_ref().map(|h| h.next);
         let raw = |index: u32| {
             let state = self.entry(index)?.state.load(Acquire);
             (state & DEAD == 0).then(|| (state >> 32 << 32 | u64::from(index + 1) << 4) as i64)
         };
-        (0..count).filter_map(raw).collect()
+        (0..ends[0]).chain(UPPER..ends[1]).filter_map(raw).collect()
     }
 
     fn free(&self, raw: i64) -> bool {
@@ -330,5 +359,19 @@ mod tests {
         assert_ne!(again, raw);
         assert_eq!(again as u32, raw as u32);
         assert!(!peers.free(raw));
+        // Values in the other half take no numbers from this one.
+        assert!(!peers.set_apart(true));
+        let other = peers.insert(value.clone());
+        assert!(peers.set_apart(false));
+        let next = peers.insert(value.clone());
+        assert_eq!(next as u32, raw as u32 + 16);
+        let mut alive = peers.alive();
+        alive.sort_unstable();
+        let mut want = vec![again, other, next];
+        want.sort_unstable();
+        assert_eq!(alive, want);
+        assert!(peers.free(other));
+        peers.set_apart(true);
+        assert_eq!(peers.insert(value) as u32, other as u32);
     }
 }
