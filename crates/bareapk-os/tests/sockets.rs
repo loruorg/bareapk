@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::io::{Read, Write};
+use std::io::{IoSliceMut, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -146,8 +146,11 @@ fn tcp_inside_the_session() {
     s.connect(c, &inet("127.0.0.1:8080")).unwrap();
     s.write(c, b"hello").unwrap();
     let mut buf = [0; 16];
-    assert_eq!(s.recvfrom(c, &mut buf, MSG_WAITALL).unwrap().0, 5);
-    assert_eq!(&buf[..5], b"HELLO");
+    // The data ends where the first part ends. Nobody waits for more.
+    let (mut one, mut two) = ([0; 5], [0; 5]);
+    let mut parts = [IoSliceMut::new(&mut one), IoSliceMut::new(&mut two)];
+    assert_eq!(s.readv(c, &mut parts), Ok(5));
+    assert_eq!(&one, b"HELLO");
     assert_eq!(s.read(c, &mut buf).unwrap(), 0);
     server.join().unwrap();
     assert_eq!(s.getpeername(c).unwrap(), inet("127.0.0.1:8080"));
@@ -240,6 +243,19 @@ fn udp_inside_the_session() {
 }
 
 /// An echo server on the real network address of this computer, or `None` without a network.
+#[test]
+fn shutdown_wakes_who_waits_for_a_datagram() {
+    let s = session();
+    let a = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+    s.bind(a, &inet("127.0.0.1:0")).unwrap();
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| s.read(a, &mut [0; 8]));
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(s.shutdown(a, SHUT_RDWR), Err(Errno::ENOTCONN));
+        assert_eq!(waits.join().unwrap(), Ok(0));
+    });
+}
+
 fn echo(s: &Os) -> Option<SocketAddr> {
     let ip: IpAddr = s.interfaces().get(1)?.addresses.first()?.0;
     let l = TcpListener::bind((ip, 0)).ok()?;

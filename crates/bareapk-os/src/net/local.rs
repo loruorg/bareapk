@@ -373,14 +373,16 @@ impl Endpoint {
     pub fn shutdown(&self, how: i32) -> Result<()> {
         let peer = {
             let mut s = self.state.lock();
-            if !s.connected && s.backlog.is_none() {
+            let is_open = s.connected || s.backlog.is_some();
+            // Linux does the work before it gives the error, and programs wake a thread that receives datagrams with it.
+            if is_open || self.flavor == Flavor::Datagram {
+                s.read_shut |= how != SHUT_WR;
+                s.write_shut |= how != SHUT_RD;
+            }
+            if !is_open {
+                drop(s);
+                self.queue.notify();
                 return Err(Errno::ENOTCONN);
-            }
-            if how != SHUT_WR {
-                s.read_shut = true;
-            }
-            if how != SHUT_RD {
-                s.write_shut = true;
             }
             s.peer.upgrade()
         };

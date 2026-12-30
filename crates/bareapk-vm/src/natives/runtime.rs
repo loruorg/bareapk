@@ -14,6 +14,9 @@ use crate::{Env, Registry, Thrown, Vm};
 
 /// A class of the platform for a loader without a parent, which has nobody else to ask for it.
 fn of_platform(env: &Env, loader: Ref, descriptor: &[u8]) -> Result<Option<&'static Class>, Thrown> {
+    if loader.is_null() {
+        return Ok(None);
+    }
     let has_files =
         || Ok(env.is_instance(loader, env.find_class_static("dalvik/system/BaseDexClassLoader")?));
     if !env.field::<Ref>(loader, "parent")?.is_null() || !has_files()? {
