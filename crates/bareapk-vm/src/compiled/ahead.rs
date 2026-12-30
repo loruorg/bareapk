@@ -334,7 +334,7 @@ impl Vm {
                     sys::commit(self.space().at(part.cells().start), cells)?;
                     self.space().note_change();
                 }
-                Ok(())
+                Ok::<_, std::io::Error>(())
             };
             if let Err(e) = work() {
                 failed = Some(e);
