@@ -168,10 +168,6 @@ pub(crate) struct Draft {
     pub attached: Option<synth::Attached>,
 }
 
-/// In place of the number of a loader in a class that no loader has claimed.
-const NO_LOADER: u16 = u16::MAX;
-const _: () = assert!(at::MOST <= NO_LOADER as usize);
-
 /// Offset of the table of virtual methods, which follows the structure.
 pub(crate) const VTABLE: usize = size_of::<Class>().next_multiple_of(8);
 
@@ -395,20 +391,16 @@ impl Class {
         self.file
     }
 
-    /// Takes a class from the file with the classes of an app for a loader. False if another loader has it.
-    pub(crate) fn claim(&self, loader: &Loader) -> bool {
-        self.loader.compare_exchange(NO_LOADER, loader.id as u16, AcqRel, Relaxed).is_ok()
+    /// True for a class of the loader that has the image of an app.
+    pub(crate) fn is_of_app_image(&self) -> bool {
+        u32::from(self.loader.load(Relaxed)) == at::APP_LOADER
     }
 
-    /// Forgets everything that belongs to this process, so that a session can claim the class. Only for the maker of the
-    /// file, when no code uses the class any more.
-    pub(crate) fn disconnect(&self) {
-        self.mirror.store(0, Relaxed);
+    /// Forgets what belongs to the maker of an image, which has linked the class and not started it.
+    pub(crate) fn forget_maker(&self) {
         self.status.store(Status::Linked as u8, Relaxed);
         self.quick_size.store(0, Relaxed);
         self.init_thread.store(0, Relaxed);
-        self.array.clear();
-        self.loader.store(NO_LOADER, Relaxed);
     }
 
     /// The row in the class table of the DEX file.

@@ -22,7 +22,7 @@ use crate::class::{Class, Method, dotted, flag, mutf8_str};
 use crate::compiled::ahead::{Digest32, Part};
 use crate::mem::collect::Extent;
 use crate::mem::mark::object_size;
-use crate::mem::space::{HEAP_LIMIT, HEAP_START, META_START, STARTS_START};
+use crate::mem::space::{APP_OBJECTS, HEAP_START, META_START, STARTS_START};
 use crate::mem::sys;
 use crate::natives::proxy::Proxy;
 use crate::object::{ARRAY_LENGTH, CLASS_WORD, LOCK_WORD, Ref, array_data};
@@ -488,7 +488,7 @@ fn write(
     let (heap_end, large) = vm.heap().parts();
     let page = sys::PAGE as u32;
     let starts = ((heap_end - HEAP_START) / 64).next_multiple_of(page);
-    let large_start = large.first().map_or(HEAP_LIMIT, |l| l[0] & !(page - 1));
+    let large_start = large.first().map_or(APP_OBJECTS, |l| l[0] & !(page - 1));
 
     let place = space.add_zeros(size_of::<Roots>()).map_err(memory)?.cast::<Roots>();
     let roots = Roots {
@@ -517,7 +517,7 @@ fn write(
         (Kind::Classes, META_START, space.meta_end()),
         (Kind::Resolved, tables.0, tables.1),
         (Kind::Heap, HEAP_START, heap_end),
-        (Kind::Large, large_start, HEAP_LIMIT),
+        (Kind::Large, large_start, APP_OBJECTS),
         (Kind::Starts, STARTS_START, STARTS_START + starts),
         (Kind::Names, names_start, names_end),
     ];
@@ -532,7 +532,7 @@ fn write(
         refused: refused.iter().map(|(name, why)| (dotted(name), why.clone())).collect(),
         class_bytes: (space.meta_end() - META_START) as usize,
         table_bytes: (tables.1 - tables.0 + names_end - names_start) as usize,
-        heap_bytes: (heap_end - HEAP_START + HEAP_LIMIT - large_start) as usize,
+        heap_bytes: (heap_end - HEAP_START + APP_OBJECTS - large_start) as usize,
         file,
     })
 }

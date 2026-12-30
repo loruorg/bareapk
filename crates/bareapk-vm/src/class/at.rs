@@ -34,6 +34,8 @@ pub(crate) struct Tables {
 
 /// Loaders and DEX files of a session at most.
 pub(crate) const MOST: usize = 1 << 15;
+/// The number of the loader of an app whose classes come from an image. It is the same in each session.
+pub(crate) const APP_LOADER: u32 = MOST as u32 - 1;
 
 impl Tables {
     /// The range itself, for structures that make something later.

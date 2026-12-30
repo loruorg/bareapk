@@ -1,39 +1,52 @@
-//! The classes of an app that were linked in an earlier session.
+//! The image of an app: its classes as an earlier session has used them, linked, with their `Class` objects, the strings that
+//! their code names, and machine code.
 //!
-//! The first session with an app writes a [`Plan`]: where its DEX files lie in the memory range, and which classes it used.
-//! A maker links those classes with the start image and writes their data to a file. A later session with the same files at
-//! the same places maps it. A class of the file is in no loader and has no `Class` object before the app asks for it. Then
-//! the session makes the object and connects the class, which takes much less time than to link it.
+//! A session writes a [`Plan`]: where the DEX files of the app lie in the memory range, and what the app has used. A maker
+//! does the same with the start image in a process of its own, without running code of the app, and writes the image. A later
+//! session with the same files at the same places maps it. All its parts have fixed places, so machine code can name them.
 //!
-//! The file has nothing that code of the app has done: no static fields, no resolved entries, no objects.
+//! When the class loader of the app defines its first class, the session looks if that loader finds the same classes as the
+//! maker did. If so, it gets all of them at once. Else the image is not used, and classes are linked one by one.
+//!
+//! No class of the image has started. So nothing in it depends on what code of the app has done.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::Ordering::*;
 
 use sha2::{Digest, Sha256};
 
 use super::format::{self, Key, Kind};
-use super::table::{self, Row};
-use crate::class::at::{Many, near, offset_of};
+use super::table::Row;
+use crate::class::Class;
+use crate::class::at::{APP_LOADER, At, Many, offset_of};
 use crate::class::dexfile::DexFile;
 use crate::class::loader::Loader;
-use crate::class::{Class, mirror};
-use crate::mem::space::{FILES_START, Space};
+use crate::compiled::ahead::{Digest32, Part};
+use crate::mem::space::FILES_START;
+use crate::object::Ref;
 use crate::{Env, Thrown, Vm};
 
-/// What the only section of the file starts with.
+/// What the section with the members starts with.
 #[repr(C)]
 pub(super) struct AppRoots {
-    /// Places of the classes. The hash is the row in the class table of the file, and its number in the session.
-    pub classes: Many<Row>,
+    /// All classes in the order in which they were linked, and array types among them.
+    pub classes: Many<At<Class>>,
+    /// The same by the hash of their descriptor.
+    pub by_name: Many<Row>,
+    /// Strings by their hash.
+    pub strings: Many<Row>,
+    /// Methods of the start image that a class of the app has another one for.
+    pub overridden: Many<u32>,
+    /// A bit for the start of each object.
+    pub starts: Many<u64>,
+    pub objects_end: u32,
     /// The end of the part for files that the maker used.
-    pub end: u32,
+    pub files_end: u32,
 }
 
-/// The hash of a class in the table of [`AppRoots`].
-pub(super) fn row_of(file: u32, def: u32) -> u32 {
-    (file << 20 ^ file >> 12 ^ def).wrapping_mul(0x9e37_79b1)
-}
+/// Bytes for the classes themselves. Their members lie behind.
+pub(super) const HEADS: u32 = 16 << 20;
 
 /// A DEX file of the app at its place.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -55,14 +68,20 @@ pub(crate) struct Plan {
     pub files: Vec<PlannedFile>,
     /// Where the data of the classes goes.
     pub start: u32,
-    /// Number of the file, and row in its class table. Files of the platform are possible too.
+    /// Number of the file, and row in its class table.
     pub classes: Vec<(u32, u32)>,
+    /// Texts of strings, as modified UTF-8, that sessions have already when the app asks for its first class. They have no
+    /// fixed place.
+    pub early: Vec<Vec<u8>>,
+    /// The methods that are worth machine code, one class or method on each line.
+    pub methods: String,
 }
 
-const HEAD: &str = "classes of an app, 1";
+const HEAD: &str = "image of an app, 2";
+const METHODS: &str = "methods";
 
 impl Plan {
-    /// Lines of text: the head, the start, the files, and then the classes.
+    /// Lines of text: the head, the start, the files, the classes, the strings, and then the methods.
     pub fn write(&self) -> String {
         let mut out = format!("{HEAD}\n{}\n", self.start);
         for f in &self.files {
@@ -72,16 +91,23 @@ impl Plan {
         for (file, def) in &self.classes {
             out += &format!("{file} {def}\n");
         }
-        out
+        for text in &self.early {
+            out += "string ";
+            text.iter().for_each(|b| out += &format!("{b:02x}"));
+            out.push('\n');
+        }
+        out + METHODS + "\n" + &self.methods
     }
 
     /// None if the text is not from [`write`](Self::write).
     pub fn read(text: &str) -> Option<Plan> {
-        let mut lines = text.lines();
+        let (facts, methods) = text.split_once(&format!("\n{METHODS}\n"))?;
+        let mut lines = facts.lines();
         if lines.next()? != HEAD {
             return None;
         }
-        let mut plan = Plan { start: lines.next()?.parse().ok()?, ..Plan::default() };
+        let start = lines.next()?.parse().ok()?;
+        let mut plan = Plan { start, methods: methods.into(), ..Plan::default() };
         for line in lines {
             if let Some(file) = line.strip_prefix("file ") {
                 let mut words = file.splitn(6, ' ');
@@ -94,6 +120,9 @@ impl Plan {
                     length: next()?.parse().ok()?,
                     path: next()?.into(),
                 });
+            } else if let Some(hex) = line.strip_prefix("string ") {
+                let byte = |i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
+                plan.early.push((0..hex.len()).step_by(2).map(byte).collect::<Option<_>>()?);
             } else {
                 let (file, def) = line.split_once(' ')?;
                 plan.classes.push((file.parse().ok()?, def.parse().ok()?));
@@ -130,28 +159,41 @@ pub(super) fn newer(file: &Path) -> PathBuf {
     file.with_extension("classes.new")
 }
 
-/// The classes of the app that a session has linked ahead of time.
-pub(crate) struct AppClasses {
-    /// None if there is no file yet. Then the session writes a plan.
-    rows: Option<&'static [Row]>,
+/// The file with the machine code that belongs to an image.
+pub(super) fn code_of(image: &Path, digest: &[u8; 32]) -> PathBuf {
+    let name: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    image.with_extension(format!("{name}.code"))
+}
+
+/// What a session knows about the image of its app.
+pub(crate) struct AppImage {
+    /// None if there is no file yet.
+    roots: Option<&'static AppRoots>,
     files: Vec<PlannedFile>,
     /// Where the data of the classes lies or would lie.
     start: u32,
     key: Key,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// The app has asked for its first class.
+    is_decided: bool,
+    is_used: bool,
+    /// See [`Plan::early`].
+    early: Vec<Vec<u8>>,
 }
 
 impl Vm {
-    /// Looks for a file with the classes of DEX files that an app has just opened. Only the first files count, because they
-    /// are those of the app itself. `sources` tells where they lie on the host.
-    pub(crate) fn open_app_classes(&self, files: &[&'static DexFile], sources: &[(PathBuf, u64)]) {
-        let (Some(folder), Some(start_image)) = (&self.options.app_classes, self.start_image_key()) else {
-            return;
-        };
-        if files.is_empty() || files.len() != sources.len() || self.app_classes.get().is_some() {
+    /// Looks for the image of an app that has just opened its DEX files. Only the first files count, because they are those of
+    /// the app itself. `sources` tells where they lie on the host.
+    pub(crate) fn open_app_image(&self, files: &[&'static DexFile], sources: &[(PathBuf, u64)]) {
+        let (Some(folder), Some(start_image)) = (&self.options.app_images, self.start_image_key()) else { return };
+        if files.is_empty() || files.len() != sources.len() || self.app_image.get().is_some() {
             return;
         }
-        let space = self.space();
-        let start = space.files_end();
+        let start = self.space().files_end();
         let key = key_of(start_image, files.iter().copied(), start);
         let planned = |(f, (path, offset)): (&&'static DexFile, &(PathBuf, u64))| PlannedFile {
             number: f.number(),
@@ -165,107 +207,134 @@ impl Vm {
         let file = file_in(folder, &key);
         // Fails when there is no newer one, or when another session has the old one and the system keeps it then.
         let _ = std::fs::rename(newer(&file), &file);
-        let rows = map(space, &file, &key, start);
-        let _ = self.app_classes.set(AppClasses { rows, files: planned, start, key });
+        let roots = self.map_app_image(&file, &key, start);
+        let _ = self.app_image.set(AppImage { roots, files: planned, start, key, state: Mutex::default() });
     }
 
-    /// The place of a class that the file has.
-    fn app_class(&self, file: u32, def: u32) -> Option<&'static Class> {
-        let rows = self.app_classes.get()?.rows?;
-        let class = |id| near::<Class>(rows, id);
-        let same = |id| class(id).def_index == def && class(id).file_number() == file;
-        table::find(rows, row_of(file, def), same).map(class)
+    /// Maps an image at its places. None if there is no good one.
+    fn map_app_image(&self, path: &Path, key: &Key, start: u32) -> Option<&'static AppRoots> {
+        let image = format::open(path, key).ok()?;
+        let place = |kind| image.head.section(kind).map(|s| (s.place, s.length));
+        let (heads, members) = (place(Kind::Classes)?, place(Kind::Members)?);
+        if heads.0 != start || members.0 != start + HEADS || (members.1 as usize) < size_of::<AppRoots>() {
+            return None;
+        }
+        if let Some(code) = image.head.code {
+            // The methods of the image have entries into this file.
+            let name = Digest32 { digest: code.digest, length: code.length };
+            self.map_ahead(Part::App, &code_of(path, &code.digest), key, Some(name)).ok()?;
+        }
+        let space = self.space();
+        space.add_sections(&image).ok()?;
+        // SAFETY: the section is long enough, and the maker wrote a value of this type at its start.
+        let roots: &'static AppRoots = unsafe { &*space.at(members.0).cast() };
+        let is_whole = space.skip_files_to(roots.files_end) && space.add_counters(members.0, members.1).is_ok();
+        is_whole.then_some(roots)
     }
 
-    /// How many classes of the session an earlier one has linked.
+    /// How many classes of the app came from its image.
     pub fn app_classes_used(&self) -> usize {
         self.classes().iter().rev().filter(|c| c.id >= FILES_START).count()
     }
 
-    /// What [`make_app_classes`](super::app_make::make_app_classes) needs for the classes that this session has used, and the
-    /// file for its result. None if nothing is to do: without a start image, when fewer than `least` classes are new, or when
-    /// the file has nearly all of them.
-    pub fn plan_app_classes(&self, least: usize) -> Option<(String, PathBuf)> {
-        let (app, folder) = (self.app_classes.get()?, self.options.app_classes.as_ref()?);
-        let first = app.files.first()?.number;
-        let last = first + app.files.len() as u32;
-        let own = self.classes()[self.ahead_classes.load(Relaxed)..].to_vec();
-        let of_app = |c: &&&'static Class| {
-            c.dex().is_some() && ((first..last).contains(&c.file_number()) || c.file_number() < first)
-        };
-        let is_new = |c: &&'static Class| self.app_class(c.file_number(), c.def_index).is_none();
-        let used: Vec<&'static Class> = own.iter().filter(of_app).copied().collect();
-        let new = used.iter().filter(|c| is_new(c)).count();
-        if new < least.max(1) || new * 10 < used.len() {
+    /// What [`make_app_image`](super::app_make::make_app_image) needs for the classes that this session has used, and the
+    /// file for its result. `methods` names the methods that are worth machine code, in the form of the compiler. None if
+    /// nothing is to do: without a start image, when fewer than `least` classes are new, or when the image has nearly all of
+    /// them.
+    pub fn plan_app_image(&self, least: usize, methods: &str) -> Option<(String, PathBuf)> {
+        let (app, folder) = (self.app_image.get()?, self.options.app_images.as_ref()?);
+        let state = app.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (first, last) = (app.files.first()?.number, app.files.last()?.number);
+        let all = self.classes()[self.ahead_classes.load(Relaxed)..].to_vec();
+        let of_app = |c: &&'static Class| (first..=last).contains(&c.file_number());
+        let used: Vec<&'static Class> = all.into_iter().filter(of_app).collect();
+        let new = used.iter().filter(|c| c.id < FILES_START).count();
+        if !state.is_decided || new < least.max(1) || new * 10 < used.len() {
             return None;
         }
-        let mut classes: Vec<(u32, u32)> = used.iter().map(|c| (c.file_number(), c.def_index)).collect();
-        // Classes of the present file may be used again another time.
-        let there = app.rows.unwrap_or_default().iter().filter(|r| r[1] != 0);
-        let there = there.map(|r| near::<Class>(app.rows.unwrap_or_default(), r[1]));
-        let known: std::collections::HashSet<(u32, u32)> = classes.iter().copied().collect();
-        classes.extend(there.map(|c| (c.file_number(), c.def_index)).filter(|c| !known.contains(c)));
-        let plan = Plan { files: app.files.clone(), start: app.start, classes };
+        let plan = Plan {
+            files: app.files.clone(),
+            start: app.start,
+            classes: used.iter().map(|c| (c.file_number(), c.def_index)).collect(),
+            early: state.early.clone(),
+            methods: methods.into(),
+        };
         Some((plan.write(), file_in(folder, &app.key)))
     }
 }
 
-/// Maps the file at its place. None if there is no good one.
-fn map(space: &Space, path: &Path, key: &Key, start: u32) -> Option<&'static [Row]> {
-    let image = format::open(path, key).ok()?;
-    let classes = image.head.section(Kind::Classes)?;
-    if classes.place != start || (classes.length as usize) < size_of::<AppRoots>() {
-        return None;
-    }
-    space.add_sections(&image).ok()?;
-    // SAFETY: the section is long enough, and the maker wrote a value of this type at its start.
-    let roots: &'static AppRoots = unsafe { &*space.at(classes.place).cast() };
-    (space.skip_files_to(roots.end) && space.add_counters(classes.place, classes.length).is_ok())
-        .then(|| roots.classes.get())
-}
-
 impl Env {
-    /// Connects a class that was linked in an earlier session. None if the file has it not, or if it does not fit any more:
-    /// then it is linked as usual.
-    pub(crate) fn connect_app_class(
-        &self,
-        loader: &'static Loader,
-        file: &'static DexFile,
-        def: u32,
-    ) -> Option<Result<&'static Class, Thrown>> {
+    /// Gives a loader all classes of the image of its app when it defines its first class.
+    pub(crate) fn take_app_image(&self, loader: &'static Loader, file: &DexFile) -> Result<(), Thrown> {
+        let Some(app) = self.vm().app_image.get() else { return Ok(()) };
+        if !app.files.iter().any(|f| f.number == file.number()) {
+            return Ok(());
+        }
+        // Nothing in here waits or allocates, so no collection waits for a thread that waits for the lock.
+        let mut state = app.state.lock().unwrap_or_else(|e| e.into_inner());
+        if std::mem::replace(&mut state.is_decided, true) {
+            return Ok(());
+        }
+        state.early = self.own_interned();
+        if let Some(roots) = app.roots
+            && self.finds_the_same(loader, app, roots)?
+            && self.take_app_strings(roots.strings.get())
+        {
+            self.take_classes(loader, roots);
+            state.is_used = true;
+        }
+        Ok(())
+    }
+
+    /// True if a loader finds each class of an image where the maker has found it: first in the platform, then in the files of
+    /// the app.
+    fn finds_the_same(&self, loader: &'static Loader, app: &AppImage, roots: &AppRoots) -> Result<bool, Thrown> {
+        let known = self.vm().known();
+        let object = loader.object(self);
+        if loader.is_boot()
+            || loader.defines.load(Relaxed)
+            || !matches!(
+                self.class_of_static(object).desc(),
+                b"Ldalvik/system/PathClassLoader;" | b"Ldalvik/system/DexClassLoader;"
+            )
+        {
+            return Ok(false);
+        }
+        let parent: Ref = self.load_at(object, known.loader_parent, Relaxed);
+        let files = self.path_files(object)?;
+        if !self.loader_of_object(parent)?.is_boot()
+            || !files.iter().map(|f| f.number()).eq(app.files.iter().map(|f| f.number))
+        {
+            return Ok(false);
+        }
+        // Shared libraries come before the files of the app. The maker did not see them.
+        let shared: Ref = self.load_at(object, known.shared_loaders, Relaxed);
+        let mut others = Vec::new();
+        if !shared.is_null() {
+            for library in self.elements::<Ref>(shared)?.iter() {
+                others.extend(self.path_files(library)?);
+            }
+        }
+        let is_hidden = |c: &'static Class| others.iter().any(|f| f.find_class(c.desc()).is_some());
+        Ok(!roots.classes.get().iter().filter_map(At::get).any(is_hidden))
+    }
+
+    fn take_classes(&self, loader: &'static Loader, roots: &'static AppRoots) {
         let vm = self.vm();
-        let class = vm.app_class(file.number(), def)?;
-        // As when a class is linked, its superclass and interfaces come first. Another class loader can have others.
-        for parent in class.parent().into_iter().chain(class.own_interfaces()) {
-            match self.load(loader, parent.desc()) {
-                Ok(Some(found)) if std::ptr::eq(found, parent) => {}
-                Ok(_) => return None,
-                Err(thrown) => return Some(Err(thrown)),
-            }
-        }
-        // A second loader with the same file links the class for itself.
-        if !class.claim(loader) {
-            return None;
-        }
-        if let Some(parent) = class.parent().filter(|_| !class.is_interface()) {
-            for (slot, id) in parent.vtable().iter().enumerate() {
-                if class.vtable()[slot] != *id {
-                    parent.vtable_method(slot as u32).note_overridden();
-                }
-            }
-        }
-        // The words for native code are those of this session.
-        for m in class.methods().iter().filter(|m| m.native.load(Relaxed) != 0) {
-            let Some(at) = vm.registry().entry_of(m).and_then(|e| vm.space().add_native(e.code())) else {
-                return Some(Err(self.throw("java/lang/InternalError", &format!("no code for {m:?}"))));
-            };
-            m.native.store(at, Release);
-        }
-        if let Err(thrown) = mirror::create(self, class) {
-            return Some(Err(thrown));
-        }
-        vm.add_class(class);
-        Some(Ok(class))
+        // Classes name their loader by this number.
+        loader.set_id(APP_LOADER);
+        vm.space().tables().set_loader(APP_LOADER as usize, loader);
+        vm.heap().take_app_part(roots.objects_end, roots.starts.get());
+        let object = loader.object(self);
+        let field = vm.mirror_fields().class_loader;
+        let classes: Vec<&'static Class> = roots.classes.get().iter().filter_map(At::get).collect();
+        classes.iter().for_each(|c| self.store_at(c.object(), field, object, Relaxed));
+        vm.add_classes(&classes);
+        roots.overridden.get().iter().for_each(|id| vm.method_at(*id).note_overridden());
+        // Methods of the app have their entries in the image.
+        let end = vm.space().image_end();
+        vm.enter_ahead_where(Part::App, |m| m.id < end);
+        let _ = loader.ahead.set(roots.by_name.get());
     }
 }
 
@@ -286,11 +355,13 @@ mod tests {
         let plan = Plan {
             files: vec![file(26, "/a folder/x y.dex"), file(27, "C:\\data\\app.apk")],
             start: 0x4700_0000,
-            classes: vec![(26, 0), (27, 65_000), (3, 9)],
+            classes: vec![(26, 0), (27, 65_000)],
+            early: vec![b"a b".to_vec(), vec![0xc3, 0xa4], Vec::new()],
+            methods: "LApp;\n run()V\n".into(),
         };
         assert_eq!(Plan::read(&plan.write()), Some(plan));
         assert_eq!(Plan::read(""), None);
-        assert_eq!(Plan::read("classes of an app, 1\n7\nfile 1 2 x\n"), None);
-        assert_eq!(Plan::read("classes of an app, 1\n7\n1\n"), None);
+        assert_eq!(Plan::read("image of an app, 2\n7\nfile 1 2 x\nmethods\n"), None);
+        assert_eq!(Plan::read("image of an app, 2\n7\n1\nmethods\n"), None);
     }
 }

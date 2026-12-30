@@ -1,5 +1,6 @@
 //! Which classes a class loader knows, and how a name becomes a class.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 
 use super::dexfile::DexFile;
@@ -12,10 +13,12 @@ use crate::{Env, Ref, Thrown};
 
 /// The runtime's side of a `java.lang.ClassLoader`. The boot loader has no Java object.
 pub struct Loader {
-    pub(crate) id: u32,
+    id: AtomicU32,
     pub(crate) object: Option<Global>,
     classes: RwLock<Map<&'static [u8], &'static Class>>,
-    /// Classes of the start image by the hash of their descriptor.
+    /// It has defined a class.
+    pub(crate) defines: AtomicBool,
+    /// Classes of an image by the hash of their descriptor.
     pub(crate) ahead: OnceLock<&'static [Row]>,
     /// Classes that a thread defines right now.
     busy: Mutex<Map<Vec<u8>, u32>>,
@@ -73,14 +76,25 @@ pub(crate) fn hash_of(descriptor: &[u8]) -> u32 {
 impl Loader {
     pub(crate) fn new(id: u32, object: Option<Global>) -> Loader {
         Loader {
-            id,
+            id: AtomicU32::new(id),
             object,
             classes: RwLock::default(),
+            defines: AtomicBool::new(false),
             ahead: OnceLock::new(),
             busy: Mutex::default(),
             done: Condvar::new(),
             path: OnceLock::new(),
         }
+    }
+
+    /// Its number in the session.
+    pub(crate) fn id(&self) -> u32 {
+        self.id.load(Relaxed)
+    }
+
+    /// Gives it another number. It must have no class yet.
+    pub(crate) fn set_id(&self, id: u32) {
+        self.id.store(id, Relaxed);
     }
 
     pub(crate) fn is_boot(&self) -> bool {
@@ -194,11 +208,16 @@ impl Env {
                 }
             }
         }
-        let result = self
-            .connect_app_class(loader, file, def)
-            .unwrap_or_else(|| link::define(self, loader, file, def));
+        // The first class that an app asks for can bring all classes of its image.
+        let taken = self.take_app_image(loader, file).map(|()| loader.known(name));
+        let result = match taken {
+            Ok(Some(class)) => Ok(class),
+            Ok(None) => link::define(self, loader, file, def),
+            Err(thrown) => Err(thrown),
+        };
         if let Ok(c) = result {
             loader.note(c);
+            loader.defines.store(true, Relaxed);
         }
         loader.busy.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
         loader.done.notify_all();

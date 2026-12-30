@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::cards::Cards;
 use super::idle::Activity;
 use super::space::{
-    BITS_LEN, HEAP_LIMIT, HEAP_START, LINES_LEN, LINES_START, MARKS_START, STARTS_START, Space,
+    APP_OBJECTS, BITS_LEN, HEAP_LIMIT, HEAP_START, LINES_LEN, LINES_START, MARKS_START, STARTS_START, Space,
 };
 use super::sys;
 
@@ -178,6 +178,8 @@ struct Blocks {
     high: u32,
     large: Large,
     immortal: (u32, u32),
+    /// The end of the objects of an app that have fixed places, or [`APP_OBJECTS`].
+    app_end: u32,
     /// Large objects of the start image by their place. They stay.
     ahead_large: &'static [[u32; 2]],
 }
@@ -291,9 +293,10 @@ impl Heap {
                 free: Vec::new(),
                 holes: Vec::new(),
                 low: ahead_end.next_multiple_of(page),
-                high: ahead.large.first().map_or(HEAP_LIMIT, |l| l[0] & !(page - 1)),
+                high: ahead.large.first().map_or(APP_OBJECTS, |l| l[0] & !(page - 1)),
                 large: Large::default(),
                 immortal: (0, 0),
+                app_end: APP_OBJECTS,
                 ahead_large: ahead.large,
             }),
             limit: HEAP_LIMIT,
@@ -594,6 +597,33 @@ impl Heap {
         Some(at)
     }
 
+    /// Lets immortal objects go to the part for those of an app from now on, for the maker of its image.
+    pub(crate) fn fill_app_part(&self) -> std::io::Result<()> {
+        self.space.open_app_objects()?;
+        let mut b = self.lock();
+        b.immortal = (APP_OBJECTS, HEAP_LIMIT);
+        b.app_end = HEAP_LIMIT;
+        (APP_OBJECTS..HEAP_LIMIT)
+            .step_by(BLOCK as usize)
+            .for_each(|b| self.set_state(b, BlockState::Immortal));
+        Ok(())
+    }
+
+    /// The end of the objects in that part.
+    pub(crate) fn app_part_end(&self) -> u32 {
+        self.lock().immortal.0
+    }
+
+    /// Takes over the objects of an app image, whose memory is there already. `starts` has the bits for their starts.
+    pub(crate) fn take_app_part(&self, end: u32, starts: &[u64]) {
+        let mut b = self.lock();
+        b.app_end = end.next_multiple_of(BLOCK);
+        (APP_OBJECTS..end).step_by(BLOCK as usize).for_each(|b| self.set_state(b, BlockState::Immortal));
+        for (at, bits) in (APP_OBJECTS..b.app_end).step_by(512).zip(starts) {
+            self.starts.word(at).store(*bits, Relaxed);
+        }
+    }
+
     /// The object that a word on a machine stack points into, if there is one.
     pub fn find_object(&self, offset: u32) -> Option<u32> {
         if !(HEAP_START..self.limit).contains(&offset) {
@@ -627,8 +657,9 @@ impl Heap {
         let b = self.lock();
         let ahead = b.ahead_large.iter().map(|l| l[0]);
         let (low, large): (u32, Vec<u32>) = (b.low, b.large.objects.keys().copied().chain(ahead).collect());
+        let app = APP_OBJECTS..b.app_end;
         drop(b);
-        for start in (HEAP_START..low).step_by(512) {
+        for start in (HEAP_START..low).step_by(512).chain(app.step_by(512)) {
             let mut bits = self.starts.word(start).load(Relaxed);
             while bits != 0 {
                 f(start + bits.trailing_zeros() * 8);
@@ -659,10 +690,10 @@ impl Heap {
         }
     }
 
-    /// The parts of the range that can have objects: small ones, and large ones.
-    pub(crate) fn used_parts(&self) -> [(u32, u32); 2] {
+    /// The parts of the range that can have objects: small ones, large ones, and those of an app with fixed places.
+    pub(crate) fn used_parts(&self) -> [(u32, u32); 3] {
         let b = self.lock();
-        [(HEAP_START, b.low), (b.high, self.limit)]
+        [(HEAP_START, b.low), (b.high, APP_OBJECTS), (APP_OBJECTS, b.app_end)]
     }
 
     /// Empties a table for a collection that looks at all objects.
@@ -678,7 +709,7 @@ impl Heap {
             }
         };
         found.lines[first * LINES / 64..last * LINES / 64].iter().for_each(clear);
-        for (from, to) in [(self.ahead_end, low), parts[1]] {
+        for (from, to) in [(self.ahead_end, low), parts[1], parts[2]] {
             (from..to).step_by(512).for_each(|start| clear(found.marks.word(start)));
         }
     }

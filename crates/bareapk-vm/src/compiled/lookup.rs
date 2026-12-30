@@ -6,9 +6,11 @@ use bareapk_dex::{Code, Dex, Insn, access};
 
 use super::helper::call;
 use crate::Env;
+use crate::class::at::tables;
 use crate::class::dexfile::DexFile;
 use crate::class::resolve::Call;
 use crate::class::{Class, Kind, Method, flag, mflag};
+use crate::mem::space::Space;
 use crate::object::Ref;
 
 /// A method with bytecode.
@@ -52,8 +54,8 @@ pub fn facts(class: &Class) -> TypeFacts {
     TypeFacts {
         id: class.id,
         object: class.object().offset(),
-        ready: class.is_initialized(),
-        quick_size: class.quick_size.load(Acquire),
+        ready: tables(class).space().is_started(class),
+        quick_size: if tables(class).space().is_started(class) { class.quick_size.load(Acquire) } else { 0 },
         depth: Some(class.depth).filter(|d| !special && (*d as usize) < super::layout::DISPLAY),
         letter: class.letter,
         is_array: class.is_array(),
@@ -91,17 +93,25 @@ impl Source {
 
     /// The class of an index, if code has used it.
     pub fn class(&self, index: u32) -> Option<&'static Class> {
-        self.file.known_type(index)
+        self.file.known_type(index).filter(|c| self.space().has_fixed_place(c))
+    }
+
+    fn space(&self) -> &'static Space {
+        tables(self.method).space()
     }
 
     /// The string of an index. It stays at its place.
     pub fn string(&self, index: u32) -> Option<u32> {
-        Some(self.file.tables().string(index)?.load(Acquire)).filter(|s| *s != 0)
+        let string = self.file.tables().string(index)?.load(Acquire);
+        (string != 0 && self.space().has_fixed_object(string)).then_some(string)
     }
 
     /// The method of an index, if it fits the kind of the call.
     pub fn target(&self, index: u32, how: u32) -> Option<&'static Method> {
         let m = self.file.tables().method(index)?.get()?;
+        if !self.space().has_fixed_place(m.class_static()) {
+            return None;
+        }
         if m.is_static() != (how == call::STATIC) {
             return None;
         }
@@ -128,12 +138,15 @@ impl Source {
         if f.is_static() != is_static || write && foreign {
             return None;
         }
-        let class = f.class();
+        let class = f.class_static();
+        if !self.space().has_fixed_place(class) {
+            return None;
+        }
         Some(FieldPlace {
             offset: f.offset + if is_static { class.object().offset() } else { 0 },
             letter: f.letter(),
             volatile: f.is_volatile(),
-            start: (is_static && !class.is_initialized()).then_some(class.id),
+            start: (is_static && !self.space().is_started(class)).then_some(class.id),
         })
     }
 }
@@ -294,6 +307,6 @@ impl Method {
     /// The class whose static initializer must run before a call.
     pub fn needs_start(&self) -> Option<u32> {
         let class = self.class_static();
-        (self.is_static() && !class.is_initialized()).then_some(class.id)
+        (self.is_static() && !tables(class).space().is_started(class)).then_some(class.id)
     }
 }
