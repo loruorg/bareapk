@@ -287,3 +287,27 @@ fn animators_run_without_the_app() {
     assert_eq!((at(&b, 55, 45), at(&b, 45, 45), at(&b, 55, 5)), (0xffff0000, 0, 0));
     assert!(root.sync(1200 * MS).damage.is_empty());
 }
+
+#[test]
+fn a_dark_theme_changes_light_content() {
+    // A white background below a black sign, as two views of a list.
+    let behind = block([0, 0, 100, 100], Color::WHITE);
+    let sign = block([10, 10, 80, 80], Color::BLACK);
+    let root = node([0, 0, 100, 100], |rec| {
+        rec.push(Op::Node(behind.clone()));
+        rec.push(Op::Node(sign.clone()));
+    });
+    let look = |changes: Changes| {
+        let b = Bitmap::new(ImageInfo::rgba(100, 100)).unwrap();
+        Surface::new(&b).draw(|c| root.draw(c));
+        (at(&b, 5, 5), at(&b, 40, 40), changes.damage.is_empty())
+    };
+    assert_eq!(look(root.sync_dark(0)), (0xff1b1b1b, 0xffffffff, false));
+    assert_eq!(look(root.sync_dark(0)), (0xff1b1b1b, 0xffffffff, true));
+    // A view can refuse. It has to give its content again, as views do it.
+    sign.update(|p| p.may_get_dark = false);
+    let mut rec = Recorder::new(70, 70);
+    rec.push(Op::Rect(Rect::new(0.0, 0.0, 70.0, 70.0), fill(Color::BLACK)));
+    sign.set_list(Some(rec.finish()));
+    assert_eq!(look(root.sync_dark(0)), (0xff1b1b1b, 0xff000000, false));
+}

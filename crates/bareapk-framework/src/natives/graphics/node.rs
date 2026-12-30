@@ -1,7 +1,6 @@
 //! `RenderNode`: the content of a view with its properties.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_gfx::canvas::{LayerPaint, LayerType, Node, Outline, Properties, Stretch};
 use bareapk_gfx::color::Color;
@@ -20,8 +19,6 @@ pub(crate) struct NodePeer {
     pub node: Arc<Node>,
     /// Vector pictures that move in the window of a root node.
     pub vectors: VectorAnimators,
-    /// `forceDarkAllowed`. The device has no dark theme that changes apps, so this is only kept.
-    dark: AtomicBool,
 }
 
 /// Those that frames have taken over come first.
@@ -32,7 +29,7 @@ const CLASS: &str = "android/graphics/RenderNode";
 
 impl NodePeer {
     pub fn new(name: &str) -> Self {
-        Self { node: Node::new(name), vectors: VectorAnimators::default(), dark: AtomicBool::new(true) }
+        Self { node: Node::new(name), vectors: VectorAnimators::default() }
     }
 
     /// Changes a property. True when it had another value.
@@ -218,12 +215,13 @@ fn register_life(reg: &mut Registry) {
         .method("nOutput", "(J)V", |_: &Env, _: N| {})
         .method("nGetUsageSize", "(J)I", |_: &Env, n: N| n.node.size() as i32)
         .method("nGetAllocatedSize", "(J)I", |_: &Env, n: N| n.node.size() as i32)
-        .method("nSetUsageHint", "(JI)V", |_: &Env, _: N, _: i32| {})
-        .method("nSetIsTextureView", "(J)V", |_: &Env, _: N| {})
-        .method("nSetAllowForceDark", "(JZ)Z", |_: &Env, n: N, on: bool| {
-            n.dark.swap(on, Ordering::Relaxed) != on
+        // `RenderNode.USAGE_BACKGROUND`.
+        .method("nSetUsageHint", "(JI)V", |_: &Env, n: N, hint: i32| {
+            n.set(hint == 1, |p| &mut p.background);
         })
-        .method("nGetAllowForceDark", "(J)Z", |_: &Env, n: N| n.dark.load(Ordering::Relaxed))
+        .method("nSetIsTextureView", "(J)V", |_: &Env, _: N| {})
+        .method("nSetAllowForceDark", "(JZ)Z", |_: &Env, n: N, on: bool| n.set(on, |p| &mut p.may_get_dark))
+        .method("nGetAllowForceDark", "(J)Z", |_: &Env, n: N| n.get(|p| p.may_get_dark))
         .method("nGetTransformMatrix", "(JJ)V", |_: &Env, n: N, to: Peer<MatrixPeer>| {
             to.set(n.get(Properties::transform));
         })

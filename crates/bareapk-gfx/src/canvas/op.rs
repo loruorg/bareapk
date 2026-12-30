@@ -25,6 +25,11 @@ pub trait Live: Send + Sync {
 
     /// The place that it can change.
     fn bounds(&self) -> Rect;
+
+    /// The same with other colours. None when it has none of its own.
+    fn recolored(&self, _change: &dyn Fn(Color) -> Color) -> Option<Arc<dyn Live>> {
+        None
+    }
 }
 
 /// One call on a canvas.

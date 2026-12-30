@@ -38,6 +38,8 @@ pub(super) struct State {
     pub light: Light,
     pub opaque: bool,
     pub stopped: bool,
+    /// The theme is dark and the app has only a light one.
+    pub dark: bool,
     /// The next frame draws everything.
     pub force: bool,
     /// Nodes below and above the content.
@@ -76,6 +78,7 @@ impl Window {
             light: Light::default(),
             opaque,
             stopped: false,
+            dark: false,
             force: true,
             behind: Vec::new(),
             front: Vec::new(),
@@ -140,7 +143,11 @@ impl Window {
         let nodes: Vec<_> = state.nodes(&self.root);
         let mut all = Changes { endings, animates: moving, ..Changes::default() };
         for node in nodes {
-            let changes = if take { node.sync(nanos) } else { node.sync_animations(nanos) };
+            let changes = match (take, state.dark) {
+                (true, false) => node.sync(nanos),
+                (true, true) => node.sync_dark(nanos),
+                (false, _) => node.sync_animations(nanos),
+            };
             all.damage = all.damage.union(&changes.damage);
             all.animates |= changes.animates;
             all.endings.0.extend(changes.endings.0);
