@@ -54,6 +54,9 @@ public class Again extends Activity {
                 Log.i("Again", "status " + status);
                 if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                     startActivity(intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class));
+                } else {
+                    // The next try has a receiver of its own.
+                    unregisterReceiver(this);
                 }
             }
         }, new IntentFilter("status"), RECEIVER_NOT_EXPORTED);
