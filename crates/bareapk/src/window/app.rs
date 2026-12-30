@@ -70,6 +70,8 @@ pub struct App {
     notices: Option<Notices>,
     engine: Option<Arc<dyn Engine>>,
     info: Option<SessionInfo>,
+    /// Dots per inch of the app's screen, as the app was last told.
+    density: u32,
     /// When the window appears without a picture.
     appear: Option<Instant>,
     /// When the app hears of the size of the window.
@@ -86,6 +88,7 @@ impl App {
         session: RunSession,
         proxy: EventLoopProxy<Note>,
     ) -> Self {
+        let density = options.display.density;
         let file = File::in_profile(&options.profile);
         let saved = file.read();
         let view = View {
@@ -117,6 +120,7 @@ impl App {
             notices: None,
             engine: None,
             info: None,
+            density,
             appear: None,
             resize: None,
             end_pinch: None,
@@ -148,6 +152,7 @@ impl App {
             options.display.density = view.density();
             options.orientation = Default::default();
         }
+        self.density = options.display.density;
         let (tell, opened) = mpsc::channel();
         self.opened = Some(tell);
         let host = Host {
@@ -187,7 +192,8 @@ impl App {
             bareapk_control::Orientation::Landscape | bareapk_control::Orientation::ReverseLandscape
         );
         let usual = first_size(self.options.display, turned, self.options.fixed_screen, room);
-        let (width, height) = self.saved.size.unwrap_or(usual);
+        // A picture that is scaled needs a window of its own shape.
+        let (width, height) = self.saved.size.filter(|_| !self.options.fixed_screen).unwrap_or(usual);
         let size = LogicalSize::new(width, height);
         self.shared.screen.change(|v| v.scale = scale);
         if let Some(theme) = events.system_theme().filter(|_| self.options.follow_theme) {
@@ -242,12 +248,6 @@ impl App {
         work(&mut self.pointers, &view, &mut |request| orders.give(request));
     }
 
-    /// Dots per inch of the app's screen now.
-    fn density(&self) -> u32 {
-        let view = self.view();
-        if view.fixed { self.options.display.density } else { view.density() }
-    }
-
     /// The window has a new size, scale or zoom. A screen that follows it changes after a moment.
     fn resized(&mut self, change: impl FnOnce(&mut View)) {
         if self.shared.screen.change(change) {
@@ -261,8 +261,13 @@ impl App {
         let view = self.view();
         let (width, height) = view.window;
         if !view.fixed && width > 0 && height > 0 {
-            self.order(Request::Resize { width, height, density: view.density() });
+            self.set_screen(width, height);
         }
+    }
+
+    fn set_screen(&mut self, width: u32, height: u32) {
+        self.density = self.view().density();
+        self.order(Request::Resize { width, height, density: self.density });
     }
 
     /// The app has another size than the window, because it wants to be held in another way.
@@ -270,9 +275,15 @@ impl App {
         let Some(window) = &self.window else { return };
         let view = self.view();
         let turned = (width > height) != (view.window.0 > view.window.1);
-        let free = window.fullscreen().is_none() && !window.is_maximized();
-        if turned && free && self.resize.is_none() {
+        // The size of the window changes soon, and then the app has its say again.
+        if !turned || self.resize.is_some() {
+            return;
+        }
+        if window.fullscreen().is_none() && !window.is_maximized() {
             let _ = window.request_inner_size(PhysicalSize::new(view.window.1, view.window.0));
+        } else if !view.fixed {
+            let (width, height) = view.insisting();
+            self.set_screen(width, height);
         }
     }
 
@@ -317,7 +328,7 @@ impl App {
     }
 
     fn wheel(&mut self, delta: MouseScrollDelta) {
-        let density = self.density();
+        let density = self.density;
         if self.modifiers.ctrl && !cfg!(target_os = "macos") {
             let steps = match delta {
                 MouseScrollDelta::LineDelta(_, y) => f64::from(y),
@@ -399,6 +410,10 @@ impl App {
             self.result = Some(Err(Failure::new(FailureKind::Internal, text)));
         }
         self.engine = Some(engine);
+        if self.appear.is_none() {
+            // The first picture was faster.
+            self.find_icon();
+        }
     }
 
     fn appear(&mut self) {
@@ -450,7 +465,9 @@ impl App {
         self.saved.maximized = window.is_maximized();
         if window.fullscreen().is_none() && !self.saved.maximized && !self.hidden {
             let size = window.inner_size().to_logical::<f64>(scale);
-            self.saved.size = Some((size.width, size.height)).filter(|(w, h)| *w >= 1.0 && *h >= 1.0);
+            if !self.options.fixed_screen && size.width >= 1.0 && size.height >= 1.0 {
+                self.saved.size = Some((size.width, size.height));
+            }
             let place = window.outer_position().ok().map(|p| p.to_logical::<f64>(scale));
             self.saved.place = place.map(|p| (p.x, p.y)).or(self.saved.place);
         }
@@ -610,7 +627,7 @@ impl ApplicationHandler<Note> for App {
             WindowEvent::MouseInput { state, button, .. } => self.mouse(state, button),
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::PinchGesture { delta, phase, .. } => {
-                let density = self.density();
+                let density = self.density;
                 self.give_input(|p, view, mut give| match phase {
                     TouchPhase::Started | TouchPhase::Moved => p.pinch(view, density, delta, &mut give),
                     TouchPhase::Ended | TouchPhase::Cancelled => p.end_pinch(density, &mut give),
@@ -642,7 +659,7 @@ impl ApplicationHandler<Note> for App {
         }
         if due(self.end_pinch) {
             self.end_pinch = None;
-            let density = self.density();
+            let density = self.density;
             self.give_input(|p, _, mut give| p.end_pinch(density, &mut give));
         }
     }

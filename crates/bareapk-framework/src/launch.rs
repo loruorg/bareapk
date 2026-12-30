@@ -225,6 +225,12 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.app.manifest.target_sdk,))?;
     env.call_static::<()>("android/security/keystore2/AndroidKeyStoreProvider", "install", "()V", ())?;
+    if let Some(window) = session.host.window() {
+        session.device.change(|state| {
+            (state.display.width, state.display.height) = (window.width.max(1), window.height.max(1));
+            state.display.density = window.density.max(1);
+        });
+    }
     let arguments = env.new_string_array::<&str>(&[])?;
     env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))
 }

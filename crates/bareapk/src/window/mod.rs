@@ -21,7 +21,9 @@ mod view;
 
 use std::sync::{Arc, mpsc};
 
-use bareapk_control::{Beat, Engine, EngineHost, Event, Failure, FailureKind, FrameView, SessionOptions};
+use bareapk_control::{
+    Beat, Engine, EngineHost, Event, Failure, FailureKind, FrameView, SessionOptions, WindowSize,
+};
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
 use beat::Beats;
@@ -74,6 +76,13 @@ impl EngineHost for Host {
             let _ = self.window.send_event(Note::Shown);
         }
         self.next.present(frame);
+    }
+
+    fn window(&self) -> Option<WindowSize> {
+        let view = self.screen.view();
+        let (width, height) = view.window;
+        let follows = !view.fixed && width > 0 && height > 0;
+        follows.then(|| WindowSize { width, height, density: view.density() })
     }
 
     fn beat(&self) -> Option<Beat> {

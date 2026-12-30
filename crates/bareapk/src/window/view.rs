@@ -4,6 +4,8 @@ use bareapk_control::Display;
 
 /// Pixels of an app for each of its own units on a host whose scale is 1.
 const DENSITY: f64 = 160.0;
+/// The short side of a phone in relation to the long one.
+const PHONE: f64 = 9.0 / 16.0;
 /// How much the user can change the size of everything.
 const ZOOM: std::ops::RangeInclusive<f64> = 0.5..=3.0;
 /// The densities that `Configuration` can have without trouble.
@@ -72,6 +74,14 @@ impl View {
         x >= 0.0 && y >= 0.0 && x < self.screen.0 as f32 && y < self.screen.1 as f32
     }
 
+    /// The screen for an app that insists on the other orientation, in a window that cannot turn: as high or as wide as the
+    /// window, with the shape of a phone.
+    pub fn insisting(&self) -> (u32, u32) {
+        let (width, height) = self.window;
+        let short = |long: u32, limit: u32| ((f64::from(long) * PHONE).round() as u32).clamp(1, limit.max(1));
+        if width > height { (short(height, width), height) } else { (width, short(width, height)) }
+    }
+
     /// Dots per inch for a screen that follows the window.
     pub fn density(&self) -> u32 {
         (DENSITY * self.scale * self.zoom).clamp(*DENSITIES.start(), *DENSITIES.end()).round() as u32
@@ -125,10 +135,17 @@ mod tests {
     }
 
     #[test]
+    fn an_upright_app_fills_the_height_of_a_wide_window() {
+        assert_eq!(view((1920, 1080), (1, 1)).insisting(), (608, 1080));
+        assert_eq!(view((1080, 1920), (1, 1)).insisting(), (1080, 608));
+    }
+
+    #[test]
     fn empty_windows_do_no_harm() {
         for (window, screen) in [((0, 0), (5, 5)), ((5, 5), (0, 0)), ((0, 9), (3, 1))] {
             let view = view(window, screen);
             view.place();
+            view.insisting();
             view.on_screen(1.0, 1.0);
         }
     }
