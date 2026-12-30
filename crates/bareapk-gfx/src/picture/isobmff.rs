@@ -180,5 +180,5 @@ pub(super) fn decode(b: &[u8], format: FileFormat) -> Result<Raw, PictureError> 
     if pixels.len() as u64 != width as u64 * height as u64 * 4 {
         return Err(PictureError::Broken(format, "the decoder gave a wrong count of pixels".into()));
     }
-    Ok(Raw { width, height, pixels: Pixels::Bytes(pixels), has_alpha: i.alpha, space: i.space })
+    Ok(Raw { width, height, pixels: Pixels::Bytes(pixels), has_alpha: i.alpha, space: i.space, flaw: None })
 }

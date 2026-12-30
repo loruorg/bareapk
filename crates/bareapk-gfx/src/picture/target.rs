@@ -1,6 +1,9 @@
 //! Decoding to a wanted size, as `ImageDecoder.setTargetSize` and `setCrop` do.
 
-use super::{DecodeOptions, Orientation, PictureError, PictureInfo, decode_with, inspect, sampled_size};
+use super::{
+    DecodeOptions, FileFormat, Orientation, Picture, PictureError, PictureInfo, decode_partly, inspect,
+    sampled_size,
+};
 use crate::bitmap::{AlphaType, Bitmap, ImageInfo};
 use crate::canvas::{Paint, Surface};
 use crate::color::Color;
@@ -58,8 +61,16 @@ pub fn redraw(b: &Bitmap, m: &Matrix, width: u32, height: u32) -> Option<Bitmap>
     }
 }
 
+/// Whether a target needs more than a sample size. Pixels that are not premultiplied cannot be scaled then.
+pub fn needs_scaling(info: &PictureInfo, width: u32, height: u32) -> bool {
+    let (_, size) = best_sample(info, (width, height));
+    // WebP files are made smaller while they are decoded.
+    let is_smaller = width <= info.width && height <= info.height;
+    size != (width, height) && !(info.format == FileFormat::Webp && is_smaller)
+}
+
 /// Decodes a picture, turns it upright, scales it and cuts it. The sample size of the options has no effect.
-pub fn decode_to(bytes: &[u8], target: &Target, options: &DecodeOptions) -> Result<Bitmap, PictureError> {
+pub fn decode_to(bytes: &[u8], target: &Target, options: &DecodeOptions) -> Result<Picture, PictureError> {
     let info = inspect(bytes)?;
     let turn = Orientation::read(bytes);
     let whole = IRect::new(0, 0, target.width as i32, target.height as i32);
@@ -70,7 +81,7 @@ pub fn decode_to(bytes: &[u8], target: &Target, options: &DecodeOptions) -> Resu
     let swap = |(w, h): (u32, u32)| if turn.swaps() { (h, w) } else { (w, h) };
     let lying = swap((target.width, target.height));
     let (sample, size) = best_sample(&info, lying);
-    let picture = decode_with(bytes, &DecodeOptions { sample, region: None, ..options.clone() })?;
+    let picture = decode_partly(bytes, &DecodeOptions { sample, region: None, ..options.clone() })?;
     if size == lying && turn.is_upright() && part == whole {
         return Ok(picture);
     }
@@ -79,7 +90,8 @@ pub fn decode_to(bytes: &[u8], target: &Target, options: &DecodeOptions) -> Resu
         .concat(&turn.matrix(target.width as f32, target.height as f32))
         .concat(&scale);
     let (width, height) = (part.width() as u32, part.height() as u32);
-    redraw(&picture, &m, width, height).ok_or(PictureError::TooLarge(width, height))
+    let bitmap = redraw(&picture.bitmap, &m, width, height).ok_or(PictureError::TooLarge(width, height))?;
+    Ok(Picture { bitmap, ..picture })
 }
 
 #[cfg(test)]
@@ -105,7 +117,7 @@ mod tests {
         let png = file(EncodeFormat::Png);
         let options = DecodeOptions::default();
         for (width, height) in [(64, 32), (32, 16), (20, 10), (100, 100), (1, 1)] {
-            let b = decode_to(&png, &Target { width, height, crop: None }, &options).unwrap();
+            let b = decode_to(&png, &Target { width, height, crop: None }, &options).unwrap().bitmap;
             assert_eq!((b.width(), b.height()), (width, height));
             if width > 1 {
                 assert_eq!(b.pixel(0, 0).map(|c| c.to_argb()), Some(0xffff_0000), "{width}");
@@ -113,7 +125,7 @@ mod tests {
             }
         }
         let crop = Some(IRect::new(30, 0, 34, 2));
-        let b = decode_to(&png, &Target { width: 64, height: 32, crop }, &options).unwrap();
+        let b = decode_to(&png, &Target { width: 64, height: 32, crop }, &options).unwrap().bitmap;
         let row: Vec<u32> = (0..4).map(|x| b.pixel(x, 1).unwrap().to_argb()).collect();
         assert_eq!(row, [0xffff_0000, 0xffff_0000, 0xff00_00ff, 0xff00_00ff]);
         let crop = Some(IRect::new(30, 0, 65, 2));
@@ -127,7 +139,7 @@ mod tests {
         let exif = b"\xff\xe1\0\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0";
         let turned = [&jpeg[..2], exif, &jpeg[2..]].concat();
         let b = decode_to(&turned, &Target { width: 32, height: 64, crop: None }, &DecodeOptions::default());
-        let b = b.unwrap();
+        let b = b.unwrap().bitmap;
         let (top, bottom) = (b.pixel(16, 4).unwrap(), b.pixel(16, 60).unwrap());
         assert!(top.r > 0.9 && top.b < 0.1 && bottom.b > 0.9 && bottom.r < 0.1, "{top:?} {bottom:?}");
     }

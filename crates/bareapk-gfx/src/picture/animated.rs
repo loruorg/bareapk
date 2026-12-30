@@ -2,7 +2,7 @@
 
 use std::io::Cursor;
 
-use super::{FileFormat, PictureError, PictureInfo, Pixels, Raw, formats};
+use super::{FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw, formats};
 use crate::bitmap::{AlphaType, Bitmap, ImageInfo};
 use crate::color::ColorSpace;
 
@@ -125,7 +125,29 @@ fn gif_decoder(
     let mut o = gif::DecodeOptions::new();
     o.set_color_output(gif::ColorOutput::RGBA);
     o.allow_unknown_blocks(true);
-    o.read_info(Cursor::new(bytes)).map_err(|e| broken(FileFormat::Gif, e))
+    o.read_info(Cursor::new(bytes)).map_err(gif_error)
+}
+
+fn gif_flaw(e: &gif::DecodingError) -> Flaw {
+    match e {
+        gif::DecodingError::UnexpectedEof => Flaw::Incomplete,
+        gif::DecodingError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Flaw::Incomplete,
+        _ => Flaw::Malformed,
+    }
+}
+
+fn gif_error(e: gif::DecodingError) -> PictureError {
+    match gif_flaw(&e) {
+        Flaw::Incomplete => PictureError::Incomplete(FileFormat::Gif),
+        Flaw::Malformed => broken(FileFormat::Gif, e),
+    }
+}
+
+/// The rows of a frame in the order of the file.
+fn gif_rows(height: usize, interlaced: bool) -> Vec<usize> {
+    const PASSES: [(usize, usize); 4] = [(0, 8), (4, 8), (2, 4), (1, 2)];
+    let passes = if interlaced { &PASSES[..] } else { &[(0, 1)] };
+    passes.iter().flat_map(|(from, step)| (*from..height).step_by(*step)).collect()
 }
 
 /// Puts the frames of a GIF file together. Each one changes only a part.
@@ -136,6 +158,8 @@ struct Gif {
     canvas: Vec<u8>,
     /// What happens to the last frame before the next one is drawn.
     before: Option<Undo>,
+    /// The last frame is not whole.
+    flaw: Option<Flaw>,
 }
 
 enum Undo {
@@ -148,11 +172,20 @@ impl Gif {
         let decoder = gif_decoder(bytes.clone())?;
         let (width, height) = (u32::from(decoder.width()), u32::from(decoder.height()));
         let canvas = vec![0; width as usize * height as usize * 4];
-        Ok(Gif { decoder, width, height, canvas, before: None })
+        Ok(Gif { decoder, width, height, canvas, before: None, flaw: None })
     }
 
     fn next(&mut self) -> Option<(Vec<u8>, u32)> {
-        let f = self.decoder.read_next_frame().ok()??;
+        if self.flaw.is_some() {
+            return None;
+        }
+        let f = match self.decoder.next_frame_info() {
+            Ok(f) => f?.clone(),
+            Err(e) => {
+                self.flaw = Some(gif_flaw(&e));
+                return None;
+            }
+        };
         let stride = self.width as usize * 4;
         match self.before.take() {
             Some(Undo::Clear { x, y, w, h }) => {
@@ -171,14 +204,22 @@ impl Gif {
             gif::DisposalMethod::Previous => Some(Undo::Back(self.canvas.clone())),
             _ => None,
         };
-        for (row, src) in
-            self.canvas.chunks_exact_mut(stride).skip(y).zip(f.buffer.chunks_exact((w * 4).max(1)))
-        {
-            let (to, _) = row.as_chunks_mut::<4>();
-            for (t, s) in to.iter_mut().skip(x).zip(src.as_chunks::<4>().0) {
-                if s[3] != 0 {
-                    *t = *s;
+        let mut src = vec![0; w * 4];
+        for at in gif_rows(if w == 0 { 0 } else { h }, f.interlaced) {
+            src.fill(0);
+            let read = self.decoder.fill_buffer(&mut src);
+            if !matches!(read, Ok(true)) {
+                self.flaw = Some(read.err().map_or(Flaw::Incomplete, |e| gif_flaw(&e)));
+            }
+            if let Some(row) = self.canvas.chunks_exact_mut(stride).nth(y + at) {
+                for (t, s) in row.as_chunks_mut::<4>().0.iter_mut().skip(x).zip(src.as_chunks::<4>().0) {
+                    if s[3] != 0 {
+                        *t = *s;
+                    }
                 }
+            }
+            if self.flaw.is_some() {
+                break;
             }
         }
         // Browsers and Android show very short frames longer.
@@ -192,7 +233,7 @@ fn gif_frames(bytes: &[u8]) -> Result<(u32, Option<u32>), PictureError> {
     let mut o = gif::DecodeOptions::new();
     o.skip_frame_decoding(true);
     o.allow_unknown_blocks(true);
-    let mut d = o.read_info(Cursor::new(bytes)).map_err(|e| broken(FileFormat::Gif, e))?;
+    let mut d = o.read_info(Cursor::new(bytes)).map_err(gif_error)?;
     let mut n = 0;
     while let Ok(Some(_)) = d.next_frame_info() {
         n += 1;
@@ -222,7 +263,10 @@ pub(super) fn gif_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
 
 pub(super) fn gif_first(bytes: &[u8]) -> Result<Raw, PictureError> {
     let mut g = Gif::new(&bytes.into())?;
-    let (pixels, _) = g.next().ok_or_else(|| broken(FileFormat::Gif, "no frame"))?;
+    let (pixels, _) = g.next().ok_or_else(|| match g.flaw {
+        Some(Flaw::Incomplete) => PictureError::Incomplete(FileFormat::Gif),
+        _ => broken(FileFormat::Gif, "no frame"),
+    })?;
     let has_alpha = pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
     Ok(Raw {
         width: g.width,
@@ -230,5 +274,6 @@ pub(super) fn gif_first(bytes: &[u8]) -> Result<Raw, PictureError> {
         pixels: Pixels::Bytes(pixels),
         has_alpha,
         space: ColorSpace::SRGB,
+        flaw: g.flaw,
     })
 }
