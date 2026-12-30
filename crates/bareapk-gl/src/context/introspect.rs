@@ -588,7 +588,8 @@ fn ports<'a>(
     let mut out = Vec::new();
     for v in own {
         let mut at = v.layout.location;
-        let whole = matches!(v.known, Some(Known::TessLevelOuter | Known::TessLevelInner | Known::BoundingBox));
+        let whole =
+            matches!(v.known, Some(Known::TessLevelOuter | Known::TessLevelInner | Known::BoundingBox));
         let mut add = |name: String, ty: &Type, own: Option<u32>| {
             at = own.or(at);
             spread_port(name, ty, (shader.stage, whole || v.layout.patch), &mut at, &mut out);

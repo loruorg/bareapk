@@ -90,7 +90,8 @@ impl Parser {
         use builtin::Variable as Known;
         let ExprKind::Variable(id) = of.kind else { return Ok(()) };
         let v = &self.variables[id as usize];
-        let whole = matches!(v.known, Some(Known::TessLevelOuter | Known::TessLevelInner | Known::BoundingBox));
+        let whole =
+            matches!(v.known, Some(Known::TessLevelOuter | Known::TessLevelInner | Known::BoundingBox));
         if self.stage != Stage::TessControl || v.storage != Storage::Out || v.layout.patch || whole {
             return Ok(());
         }
@@ -282,7 +283,8 @@ impl Parser {
                 && matches!(of.kind, ExprKind::Variable(_))
         });
         let color = of.ty.is_array()
-            && root.is_some_and(|v| v.storage == Storage::Out && v.known != Some(builtin::Variable::SampleMask))
+            && root
+                .is_some_and(|v| v.storage == Storage::Out && v.known != Some(builtin::Variable::SampleMask))
             && self.stage == Stage::Fragment
             && self.version >= 300;
         if color || ((opaque || block) && !dynamic) {
