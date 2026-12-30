@@ -67,7 +67,12 @@ pub struct Surface {
 
 struct State {
     size: (u32, u32),
+    /// None after a frame, until somebody draws again.
     target: Option<Arc<Target>>,
+    /// The depth of the last target, for the next one.
+    depth: Option<Attachment>,
+    /// The next target starts with the picture that was shown last.
+    repeats: bool,
     /// Pictures of this size that were shown. One that nobody holds is used again.
     ring: Vec<Arc<dyn Texture>>,
     /// The picture that was shown last.
@@ -82,6 +87,15 @@ struct State {
     touched: bool,
 }
 
+impl State {
+    /// Nothing fits any more after this.
+    fn resize(&mut self, size: (u32, u32)) {
+        self.size = size;
+        (self.target, self.depth, self.repeats) = (None, None, false);
+        self.ring.clear();
+    }
+}
+
 /// Frames that the card may still work on when the app starts the next one.
 const AHEAD: usize = 2;
 
@@ -90,6 +104,8 @@ impl Surface {
         let state = State {
             size,
             target: None,
+            depth: None,
+            repeats: false,
             ring: Vec::new(),
             front: None,
             preserve: false,
@@ -125,7 +141,7 @@ impl Surface {
     /// Gives up all pictures. The app has destroyed the surface.
     pub fn close(&self) {
         let mut own = self.state.lock();
-        (own.target, own.front, own.gone) = (None, None, true);
+        (own.target, own.depth, own.front, own.gone) = (None, None, None, true);
         own.ring.clear();
         own.fences.clear();
     }
@@ -135,7 +151,9 @@ impl Surface {
         let mut own = self.state.lock();
         own.ring.clear();
         own.fences.clear();
-        if matches!(self.place, Place::Window(_)) && !own.touched && !own.preserve {
+        own.depth = None;
+        let keeps = own.preserve && self.config.samples > 1;
+        if matches!(self.place, Place::Window(_)) && !own.touched && !keeps {
             own.target = None;
         }
     }
@@ -168,6 +186,7 @@ impl Surface {
         }
         let whole = |texture, base| Attachment { texture, level: 0, layer: 0, layers: 1, base };
         let old = own.target.take();
+        let known = old.as_ref().and_then(|t| t.depth.clone()).or_else(|| own.depth.take());
         let color = match &old {
             // Several samples stay with the surface. Only their sum is shown.
             Some(t) if samples > 1 => t.colors[0].clone()?.texture,
@@ -181,7 +200,7 @@ impl Surface {
             (_, 0) => Some(Format::Depth32),
             _ => Some(Format::Depth32Stencil8),
         };
-        let depth = match (old.as_ref().and_then(|t| t.depth.clone()), format) {
+        let depth = match (known, format) {
             (Some(known), _) => Some(known),
             (None, None) => None,
             (None, Some(format)) => {
@@ -211,6 +230,11 @@ impl Surface {
             number: next_target_number(),
         });
         own.target = Some(target.clone());
+        if std::mem::take(&mut own.repeats)
+            && let Some(front) = own.front.clone()
+        {
+            self.repeat(own, &front);
+        }
         Some(target)
     }
 
@@ -234,7 +258,9 @@ impl Surface {
             let target = match own.target.clone() {
                 Some(target) => target,
                 None => {
-                    own.size = window.size();
+                    if window.size() != own.size {
+                        own.resize(window.size());
+                    }
                     match self.build(&mut own) {
                         Some(target) => target,
                         // A window without a size shows nothing.
@@ -266,14 +292,11 @@ impl Surface {
             // The window can have another size now.
             let size = window.size();
             if size != own.size {
-                own.size = size;
-                own.target = None;
-                own.ring.clear();
+                own.resize(size);
             } else if target.samples <= 1 {
-                drop((target, color));
-                if self.build(&mut own).is_some() && own.preserve {
-                    self.repeat(&own, &picture);
-                }
+                // The next target comes with the next draw. Until then the screen gives the picture before this one back.
+                own.depth = target.depth.clone();
+                (own.target, own.repeats) = (None, own.preserve);
             }
             let opaque = self.config.bits[3] == 0;
             (Frame { picture, width, height, opaque }, own.interval > 0, waits)
@@ -333,8 +356,10 @@ impl DefaultFramebuffer for Surface {
         if let Some(target) = &own.target {
             return Some(target.clone());
         }
-        if let Place::Window(w) = &self.place {
-            own.size = w.size();
+        if let Place::Window(w) = &self.place
+            && w.size() != own.size
+        {
+            own.resize(w.size());
         }
         self.build(&mut own)
     }

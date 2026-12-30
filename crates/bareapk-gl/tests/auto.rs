@@ -8,7 +8,8 @@ use std::time::Duration;
 use bareapk_gl::auto::Auto;
 use bareapk_gl::device::Device;
 use bareapk_gl::soft::{Settings, open};
-use common::{App, RED, card};
+use common::words::*;
+use common::{App, RED as RED_PIXEL, card};
 
 fn processor() -> Arc<dyn Device> {
     Arc::new(open(Settings { threads: Some(1), ..Settings::default() }))
@@ -38,7 +39,7 @@ fn moves_after_much_work() {
         }
     }
     assert!(device.look_for_card(), "much work did not move the app");
-    app.expect(500, 500, RED);
+    app.expect(500, 500, RED_PIXEL);
 }
 
 #[test]
@@ -51,7 +52,7 @@ fn stays_with_little_work_and_without_a_card() {
     let mut app = App::new(little.clone(), 30, 100, 100);
     work(&mut app);
     assert!(!little.look_for_card());
-    app.expect(50, 50, RED);
+    app.expect(50, 50, RED_PIXEL);
 
     let alone = Arc::new(Auto::new(open(Settings::default()), Duration::ZERO, Arc::new(|| None)));
     let mut app = App::new(alone.clone(), 30, 100, 100);
@@ -60,7 +61,7 @@ fn stays_with_little_work_and_without_a_card() {
         assert!(!alone.look_for_card());
         std::thread::sleep(Duration::from_millis(1));
     }
-    app.expect(50, 50, RED);
+    app.expect(50, 50, RED_PIXEL);
 }
 
 /// The driver gives up its state when the program of this test ends, while the thread is still in it.
@@ -71,9 +72,19 @@ fn draws_until_the_program_ends() {
     let (send, start) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut app = App::new(Arc::new(gpu), 30, 64, 64);
+        let vertex = "#version 300 es\nvoid main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0, 1); }";
+        let fragment = "#version 300 es\nprecision mediump float; uniform sampler2D map; out vec4 color;\n\
+            void main() { color = vec4(texture(map, vec2(0.5)).r, 0, 0, 1); }";
+        app.program(vertex, fragment);
         loop {
-            app.clear([1.0, 0.0, 0.0, 1.0]);
-            app.expect(1, 1, RED);
+            // Textures and buffers come and go, because their end is a call of the driver too.
+            let texture = app.object("glGenTextures");
+            gl!(app, glBindTexture(TEXTURE_2D, texture));
+            gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST));
+            gl!(app, glTexImage2D(TEXTURE_2D, 0, RGBA, 1, 1, 0, RGBA, UNSIGNED_BYTE, &[255u8; 4]));
+            gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+            app.expect(1, 1, RED_PIXEL);
+            gl!(app, glDeleteTextures(1, &[texture]));
             let _ = send.send(());
         }
     });

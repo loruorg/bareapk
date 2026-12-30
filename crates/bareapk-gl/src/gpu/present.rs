@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
+use super::Gpu;
 use super::compose::Composer;
+use super::exit::{self, Held};
 use super::texture::CardTexture;
-use super::{Gpu, exit};
 use crate::device::{Attachment, Target, Texture, next_target_number};
 use crate::pixels::format::Base;
 use crate::show::{Place, Scene};
@@ -12,7 +13,7 @@ use crate::show::{Place, Scene};
 /// The inside of a window.
 pub struct Presenter {
     gpu: Arc<Gpu>,
-    surface: wgpu::Surface<'static>,
+    surface: Held<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     ready: bool,
     composer: Composer,
@@ -41,7 +42,13 @@ impl Presenter {
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: Vec::new(),
         };
-        Ok(Self { gpu: gpu.clone(), surface, config, ready: false, composer: Composer::new(gpu) })
+        Ok(Self {
+            gpu: gpu.clone(),
+            surface: Held::new(surface),
+            config,
+            ready: false,
+            composer: Composer::new(gpu),
+        })
     }
 
     /// The next picture of the window. None when it cannot be seen.
