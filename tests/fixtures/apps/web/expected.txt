@@ -69,3 +69,12 @@ Web: finished https://127.0.0.1:64999/refused title of an error progress 100
 Web: started http://plain.test/x
 Web: error -1 net::ERR_CLEARTEXT_NOT_PERMITTED http://plain.test/x
 Web: finished http://plain.test/x title of an error progress 100
+Web: started data:text/html,<title>Percent</title><p id=x>100% sure %26 %23
+Web: finished data:text/html,<title>Percent</title><p id=x>100% sure %26 %23 title Percent progress 100
+Web: result "100% sure & #null"
+Web: cookie set true one=1
+Web: cookies gone true null
+Web: started https://bareapk.test/
+Web: finished https://bareapk.test/ title about:blank progress 100
+Web: message to window to port
+Web: tall page has its height
