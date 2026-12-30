@@ -103,7 +103,9 @@ impl<T> At<T> {
 pub(crate) struct Later<T: 'static>(AtomicU32, PhantomData<&'static T>);
 
 impl<T> Later<T> {
-    pub const NONE: Later<T> = Later(AtomicU32::new(0), PhantomData);
+    pub const fn none() -> Later<T> {
+        Later(AtomicU32::new(0), PhantomData)
+    }
 
     #[inline(always)]
     pub fn get(&self) -> Option<&'static T> {
@@ -178,9 +180,9 @@ mod tests {
             let space: &'static Space = Box::leak(Box::new(Space::new().unwrap()));
             let names: &'static [u8; 3] = put(space, *b"abc");
             let last =
-                put(space, Node { next: At::of(None), made: Later::NONE, names: Many::of(&names[..]) });
+                put(space, Node { next: At::of(None), made: Later::none(), names: Many::of(&names[..]) });
             let first =
-                put(space, Node { next: At::of(Some(last)), made: Later::NONE, names: Many::of(&[]) });
+                put(space, Node { next: At::of(Some(last)), made: Later::none(), names: Many::of(&[]) });
             assert!(std::ptr::eq(first.next.get().unwrap(), last));
             assert!(last.next.get().is_none() && first.names.get().is_empty());
             assert_eq!(last.names.get(), b"abc");

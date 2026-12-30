@@ -1,5 +1,6 @@
 //! Makes a class out of its definition: field places, the table of virtual methods and the lists for interfaces.
 
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, Ordering::*};
 
 use bareapk_dex::{ClassDef, MethodDef, access};
@@ -123,7 +124,7 @@ fn blank(loader: &'static Loader, descriptor: &'static [u8]) -> Draft {
 }
 
 /// Gives a class its place, with room for a table of `slots` methods that is still empty.
-fn place(env: &Env, draft: Draft, methods: &'static [Method], slots: usize) -> &'static mut Class {
+fn place(env: &Env, draft: Draft, methods: &'static [Method], slots: usize) -> NonNull<Class> {
     let vm = env.vm();
     let p = vm.space().alloc_meta(VTABLE + slots * 4).cast::<Class>();
     let id = vm.space().offset_of(p);
@@ -159,7 +160,7 @@ fn place(env: &Env, draft: Draft, methods: &'static [Method], slots: usize) -> &
         display,
         superclass: At::of(draft.superclass),
         component: At::of(draft.component),
-        array: Later::NONE,
+        array: Later::none(),
         file: draft.dex.map_or(0, DexFile::number),
         descriptor: Many::of(descriptor),
         def_index: draft.def_index,
@@ -173,22 +174,24 @@ fn place(env: &Env, draft: Draft, methods: &'static [Method], slots: usize) -> &
         ref_fields: Many::of(draft.ref_fields),
         static_refs: draft.static_refs,
         init_thread: AtomicU32::new(0),
-        by_hash: Later::NONE,
+        by_hash: Later::none(),
         attached: At::of(attached),
     };
     methods.iter().for_each(|m| m.class.store(p, Relaxed));
     draft.fields.iter().for_each(|f| f.class.store(p, Relaxed));
-    // SAFETY: the memory is new, large enough and aligned to 8 bytes. Nobody else knows the place yet.
+    // SAFETY: the memory is new, large enough and aligned to 8 bytes. A place in the range is never null.
     unsafe {
         p.write(class);
-        &mut *p
+        NonNull::new_unchecked(p)
     }
 }
 
 /// Fills in the table of a class, makes its `Class` object and lets others see it.
-fn publish(env: &Env, class: &'static mut Class, table: &[u32]) -> Result<&'static Class, Thrown> {
-    class.vtable_len = table.len() as u32;
-    let class: &'static Class = class;
+fn publish(env: &Env, mut class: NonNull<Class>, table: &[u32]) -> Result<&'static Class, Thrown> {
+    // SAFETY: `place` made it, and nobody else has a reference to it yet.
+    unsafe { class.as_mut() }.vtable_len = table.len() as u32;
+    // SAFETY: from here on it only changes by atomics, and it lives as long as the runtime.
+    let class: &'static Class = unsafe { class.as_ref() };
     // SAFETY: `place` made room for the table behind the class, and nobody reads it yet.
     unsafe {
         let to = std::ptr::from_ref(class).cast::<u8>().add(VTABLE).cast::<u32>().cast_mut();
@@ -382,7 +385,9 @@ pub(crate) fn finish(env: &Env, mut draft: Draft, methods: Vec<Method>) -> Resul
     let is_interface = draft.access & access::INTERFACE != 0;
     let all = all_interfaces(&draft);
     let slots = if is_interface { 0 } else { most_slots(&draft, &all, methods) };
-    let class = place(env, draft, methods, slots);
+    let mut at = place(env, draft, methods, slots);
+    // SAFETY: nobody else has a reference to the new class, and this one ends before `publish`.
+    let class = unsafe { at.as_mut() };
     for m in methods {
         let entry = natives.into_iter().flatten().find(|e| {
             e.name.as_bytes() == m.name_bytes()
@@ -411,7 +416,7 @@ pub(crate) fn finish(env: &Env, mut draft: Draft, methods: Vec<Method>) -> Resul
     };
     debug_assert!(table.len() <= slots || is_interface, "{class:?}");
     class.implements = Many::of(vm.keep_all(rows));
-    publish(env, class, &table)
+    publish(env, at, &table)
 }
 
 /// The length that the table of a class can have at most: what it inherits, its own methods, and one for each method of an
