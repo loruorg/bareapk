@@ -194,6 +194,23 @@ In a session with 32-bit guest code, files end at `0x8000_0000` and guests have 
 `bareapk_vm::compiled` has all that a compiler may know about the runtime: offsets, functions for rare cases, and what the
 indexes in DEX code stand for.
 
+### Debugger and traces
+
+`bareapk_vm::debug` speaks the Java Debug Wire Protocol (JDWP). `adb` carries the connection. With the first breakpoint, step
+or stop, all methods go back to the interpreter, whose registers others can read. Without a debugger all of this costs
+nothing:
+
+- A method with a breakpoint gets a copy of its code units, in which an opcode that no DEX file has stands for the
+  instruction. The interpreter asks the debugger there and then does what the DEX file has. A step marks all instructions
+  of a method in this way, and an activation has a flag that tells its end.
+- Threads stop at the same places as for a collection. A thread that waits or runs native code counts as stopped, and it
+  stops before it runs bytecode again.
+- Machine code that was active before goes on until it returns. Its registers cannot be read.
+- Methods that the debugger wants to call run on the thread that stands at an event.
+
+A method trace of `android.os.Debug` with samples looks at all stacks again and again, also at those of machine code. A trace
+with all calls uses the interpreter and has no native methods. The time of those belongs to their callers.
+
 ## Start image
 
 The first two thousand classes are the same in each session, and so is most of what their static initializers do. A start
