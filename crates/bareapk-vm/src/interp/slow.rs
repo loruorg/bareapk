@@ -7,7 +7,7 @@ use bareapk_dex::{Insn, Payload};
 use super::call::pretty;
 use crate::api::{order, store_order};
 use crate::class::dexfile::DexFile;
-use crate::class::resolve::{Call, field_class};
+use crate::class::resolve::Call;
 use crate::class::{Class, Field, Method, dotted, source_name};
 use crate::object::{ARRAY_LENGTH, JavaType, Ref, array_data, shift_of};
 use crate::{Env, Thrown};
@@ -46,7 +46,7 @@ impl Env {
             );
             return Err(self.throw_null(&text));
         }
-        Ok(self.load_raw(Ref::from_offset(object), f.offset, f.letter, order(f)))
+        Ok(self.load_raw(Ref::from_offset(object), f.offset, f.letter(), order(f)))
     }
 
     #[cold]
@@ -61,7 +61,7 @@ impl Env {
             );
             return Err(self.throw_null(&text));
         }
-        let value = crate::Value::from_raw(f.letter, raw);
+        let value = crate::Value::from_raw(f.letter(), raw);
         self.store_value(Ref::from_offset(object), f.offset, value, store_order(f));
         Ok(())
     }
@@ -70,15 +70,15 @@ impl Env {
     #[inline(never)]
     pub(crate) fn get_static(&self, index: u32) -> Result<u64, Thrown> {
         let f = self.resolve_field(self.current_class(), index, true, false)?;
-        Ok(self.load_raw(field_class(f).object(), f.offset, f.letter, order(f)))
+        Ok(self.load_raw(f.class_static().object(), f.offset, f.letter(), order(f)))
     }
 
     #[cold]
     #[inline(never)]
     pub(crate) fn put_static(&self, index: u32, raw: u64) -> Result<(), Thrown> {
         let f = self.resolve_field(self.current_class(), index, true, true)?;
-        let value = crate::Value::from_raw(f.letter, raw);
-        self.store_value(field_class(f).object(), f.offset, value, store_order(f));
+        let value = crate::Value::from_raw(f.letter(), raw);
+        self.store_value(f.class_static().object(), f.offset, value, store_order(f));
         Ok(())
     }
 
@@ -211,6 +211,12 @@ impl Env {
         let len = self.load_at::<i32>(Ref::from_offset(array), ARRAY_LENGTH, Relaxed);
         let text = format!("length={len}; index={}", index as i32);
         self.throw("java/lang/ArrayIndexOutOfBoundsException", &text)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn throw_null_lock(&self) -> Thrown {
+        self.throw_null("Attempt to do a synchronize operation on a null object")
     }
 
     #[cold]

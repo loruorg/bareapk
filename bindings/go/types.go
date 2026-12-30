@@ -48,6 +48,8 @@ type Info struct {
 	APILevel    int    `json:"api_level"`
 	// ADB is the address for "adb connect", if the app was started with a port for it.
 	ADB string `json:"adb"`
+	// StartImage says that the app began with the start image of the platform, which makes its start faster.
+	StartImage bool `json:"start_image"`
 }
 
 // Stats is what an app uses.

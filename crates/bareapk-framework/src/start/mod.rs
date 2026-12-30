@@ -1,0 +1,140 @@
+//! The start image: the platform's classes as a session has them after its first moments, made once for each platform and
+//! version of the program.
+
+mod code;
+mod natives;
+
+use std::path::Path;
+
+use bareapk_control::{Failure, FailureKind, SessionOptions};
+use bareapk_os::{HostFolder, Mount, Os, OsConfig};
+use bareapk_vm::image::make::{self, Made, MakeCode};
+use bareapk_vm::{Options, Registry, StartImages};
+
+use crate::device::Device;
+use crate::image::Image;
+use crate::launch;
+
+/// Sessions use a start image if there is one, and the program makes it. Not on Windows yet, because a test of the runtime ends
+/// there with an access violation. Tests ask for the image on every system.
+pub const USES_START_IMAGE: bool = !cfg!(windows);
+
+/// The classes that apps need at their start, in the order in which they need them.
+const CLASSES: &str = include_str!("classes.txt");
+
+/// Where the start images of a platform folder are.
+pub(crate) fn images(platform: &Path) -> StartImages {
+    StartImages { folder: platform.join("start"), target: code::target() }
+}
+
+/// Marks the natives that may run while an image is made.
+pub(crate) fn register(reg: &mut Registry) {
+    natives::register(reg);
+}
+
+/// Makes the start image for this platform folder and this program. Sessions that start later use it.
+///
+/// The result is None when the image is there already, or when another process makes it now.
+///
+/// `classes` takes the place of the built-in list. [`Runtime::used_classes`](crate::Runtime::used_classes) gives such lists.
+pub fn make_start_image(platform: &Path, classes: Option<&str>) -> Result<Option<Made>, Failure> {
+    let usual = SessionOptions::new(platform, "", "");
+    make_in(&usual, classes.unwrap_or(CLASSES), images(platform), &code::make)
+}
+
+/// Lines about the natives without a mark that static initializers call, for whoever changes the lists of this module.
+pub fn survey_start_image(platform: &Path, classes: Option<&str>) -> Result<Vec<String>, Failure> {
+    let failed = |e: String| Failure::new(FailureKind::Internal, e);
+    let options = maker_options(&SessionOptions::new(platform, "", ""))?;
+    let survey = make::survey(&options, launch::registry(), classes.unwrap_or(CLASSES));
+    let (calls, refused) = survey.map_err(|e| failed(e.to_string()))?;
+    let calls = calls.into_iter().map(|(native, classes)| {
+        let classes: Vec<String> = classes.into_iter().collect();
+        format!("{native} by {}", classes.join(", "))
+    });
+    Ok(calls.chain(refused.into_iter().map(|(class, why)| format!("{class}: {why}"))).collect())
+}
+
+/// The options say what the device is like while the image is made. Nothing of that may be in the image: what asks for it
+/// waits for a session.
+fn make_in(
+    session: &SessionOptions,
+    classes: &str,
+    images: StartImages,
+    code: MakeCode<'_>,
+) -> Result<Option<Made>, Failure> {
+    let mut options = maker_options(session)?;
+    options.start_images = Some(images);
+    let failed = |e: make::MakeError| Failure::new(FailureKind::Internal, e.to_string());
+    make::make(&options, launch::registry, classes, Some(code)).map_err(failed)
+}
+
+/// A device without an app.
+fn maker_options(session: &SessionOptions) -> Result<Options, Failure> {
+    let image = Image::open(&session.image)?;
+    let device = Device::new(session, image.api);
+    let mut config =
+        OsConfig { properties: launch::properties(session, &image, &device), ..OsConfig::default() };
+    for (at, from) in [
+        ("/system/etc", "etc"),
+        ("/system/fonts", "fonts"),
+        ("/system/framework", "framework"),
+        ("/system/usr/hyphen-data", "hyphen"),
+        ("/apex/com.android.i18n/etc/icu", "icu"),
+        ("/apex/com.android.tzdata/etc/tz", "tz/tz"),
+        ("/apex/com.android.tzdata/etc/icu", "tz/icu"),
+    ] {
+        config.mounts.push(Mount::host(at, HostFolder::read_only(image.path(from))));
+    }
+    let failed = |text: String| Failure::new(FailureKind::Internal, text);
+    let no_files = |e: bareapk_os::Errno| failed(format!("cannot prepare the files: {}", e.message()));
+    let os = Os::new(config).map_err(no_files)?;
+    os.use_null_streams().map_err(no_files)?;
+    Ok(Options::new(&session.image, os))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use bareapk_control::Theme;
+
+    use super::*;
+
+    /// Two makers with other settings, at another time, must write the same bytes. A difference is something that a static
+    /// initializer took from its session, and that all sessions would then share.
+    #[test]
+    fn an_image_has_nothing_of_the_session_that_made_it() {
+        let Some(platform) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
+            eprintln!("skipped: BAREAPK_IMAGE is not set");
+            return;
+        };
+        let base = std::env::temp_dir().join(format!("bareapk-two-images-{}", std::process::id()));
+        let one = SessionOptions::new(&platform, "", "");
+        let mut other = SessionOptions::new(&platform, "", "");
+        other.locale = Some("ar-EG".into());
+        other.time_zone = Some("Asia/Kathmandu".into());
+        other.theme = Theme::Dark;
+        other.display.density = 213;
+        let make = |name: &str, session: &SessionOptions| {
+            let images = StartImages { folder: base.join(name), target: code::target() };
+            // The threads of the compiler take their methods in another order each time, so the code differs. The image must
+            // not, and what the compiler looks up is in it.
+            let made =
+                make_in(session, CLASSES, images, &|env, path, key| code::make(env, path, key).map(|_| None));
+            let made = made.unwrap().unwrap();
+            assert!(made.started > 500, "{} classes started", made.started);
+            std::fs::read(made.file).unwrap()
+        };
+        // At the same time, so that they do not get the same addresses one after the other.
+        let [a, b] = &std::thread::scope(|s| {
+            let first = s.spawn(|| make("one", &one));
+            let second = make("other", &other);
+            [first.join().unwrap(), second]
+        });
+        let differs = a.chunks(8).zip(b.chunks(8)).position(|(x, y)| x != y);
+        assert_eq!(differs.map(|n| format!("{:#x}", n * 8)), None, "the first difference in the file");
+        assert_eq!(a.len(), b.len());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}
