@@ -190,14 +190,14 @@ helpers! {
     /// Enters the monitor of an object, and throws for null.
     ENTER = |env, object: u32| -> () {
         if object == 0 {
-            let _ = env.throw_null("Attempt to do a synchronize operation on a null object");
+            let _ = env.throw_null_lock();
         } else {
             env.monitor_enter(Ref::from_offset(object));
         }
     }
     EXIT = |env, object: u32| -> () {
         if object == 0 {
-            let _ = env.throw_null("Attempt to do a synchronize operation on a null object");
+            let _ = env.throw_null_lock();
         } else {
             // The exception stays pending.
             let _ = env.monitor_exit(Ref::from_offset(object));
@@ -290,6 +290,9 @@ helpers! {
     DYNAMIC = |env, words: *const u32| -> u64 {
         done(env.current_insn().and_then(|i| env.dynamic_of(&i, words_at(words, i.arg_count.into()))))
     }
+
+    /// Notes in a cell where the variable of a `VarHandle` is, for the next calls at the current site. Does not throw.
+    LEARN_VARIABLE = |env, handle: u32, cell: u32| -> () { env.learn_variable(Ref::from_offset(handle), cell) }
 
     /// `a % b`. Does not throw.
     REMAINDER_F = |_env, a: f32, b: f32| -> f32 { a % b }
