@@ -633,6 +633,8 @@ impl Asm {
             2 => matches!(op, 0x17 | 0x1c..=0x1e | 0x20..=0x25 | 0x2a | 0x30..=0x35 | 0xdb),
             _ => matches!(op, 0x08 | 0x09 | 0x14..=0x17 | 0x60..=0x63 | 0xdf),
         };
+        // The other operand is a general register, and has nothing to do with the vector register of the same number.
+        let is_general = matches!((map, op), (1, 0x2a | 0xc4) | (3, 0x20 | 0x22));
         match (map, op, rm) {
             // Shifts by a constant: the first register is a part of the number.
             (1, 0x71..=0x73, Rm::Reg(from)) => {
@@ -641,7 +643,7 @@ impl Asm {
             }
             (2, 0x58 | 0x59 | 0x78 | 0x79, _) => self.repeat(op, reg, rm),
             _ if has_one_operand || reg == second => put(self, reg, rm),
-            (_, _, Rm::Reg(from)) if from == reg => {
+            (_, _, Rm::Reg(from)) if from == reg && !is_general => {
                 self.vmov(SPARE, reg);
                 self.vmov(reg, second);
                 put(self, reg, Rm::Reg(SPARE));
