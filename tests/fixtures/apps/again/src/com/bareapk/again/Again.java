@@ -1,17 +1,30 @@
 package com.bareapk.again;
 
 import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInstaller;
 import android.os.Bundle;
 import android.os.Process;
 import android.util.Log;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 
 /** Starts itself again through an activity in another process, as apps do after their settings have changed. */
 public class Again extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if ("install".equals(getIntent().getAction()) || "break".equals(getIntent().getAction())) {
+            install("break".equals(getIntent().getAction()));
+            return;
+        }
         SharedPreferences kept = getPreferences(MODE_PRIVATE);
         if (kept.getBoolean("done", false)) {
             Log.i("Again", "after the update");
@@ -29,6 +42,37 @@ public class Again extends Activity {
             }
         } else {
             kept.edit().putBoolean("done", true).commit();
+        }
+    }
+
+    /** Installs the app itself once more, as one that brings its own updates. */
+    private void install(boolean broken) {
+        registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 99);
+                Log.i("Again", "status " + status);
+                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    startActivity(intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class));
+                }
+            }
+        }, new IntentFilter("status"), RECEIVER_NOT_EXPORTED);
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams wish =
+                new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        wish.setAppPackageName(getPackageName());
+        try (PackageInstaller.Session session = installer.openSession(installer.createSession(wish))) {
+            byte[] apk = broken ? new byte[100] : Files.readAllBytes(Paths.get(getPackageCodePath()));
+            try (OutputStream out = session.openWrite("base.apk", 0, apk.length)) {
+                out.write(apk);
+                session.fsync(out);
+            }
+            Log.i("Again", "session " + session.getNames()[0] + " " + installer.getMySessions().size() + " "
+                    + getPackageManager().canRequestPackageInstalls());
+            session.commit(PendingIntent.getBroadcast(this, 0, new Intent("status").setPackage(getPackageName()),
+                    PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT).getIntentSender());
+        } catch (IOException e) {
+            Log.i("Again", "failed " + e);
         }
     }
 }

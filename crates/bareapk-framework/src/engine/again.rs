@@ -1,7 +1,7 @@
 //! A session whose process is replaced: an app that ends its process while an activity of another process waits, and an update
 //! of the app. A phone starts another process then. Here a new runtime takes the place of the old one in the same session.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
@@ -14,6 +14,7 @@ use super::Runtime;
 use super::shell::run_command;
 use crate::launch::{Begin, Waiting};
 use crate::services::activity;
+use crate::session::{Update, Updater};
 
 /// Processes that follow each other faster than this end the session: the app would never come to rest.
 const MOST: usize = 6;
@@ -96,9 +97,13 @@ impl App {
         // The activity that the session was started with can be gone.
         let options = SessionOptions { apks, activity: None, ..old.session.options.clone() };
         if old.session.has_ended() || !self.0.replace(&old, options, None) {
-            return Err("the app is not running".into());
+            return Err("INSTALL_FAILED_INTERNAL_ERROR: the app is not running".into());
         }
-        if self.runtime().session.has_ended() { Err("the new version does not start".into()) } else { Ok(()) }
+        if self.runtime().session.has_ended() {
+            Err("INSTALL_FAILED_INTERNAL_ERROR: the new version does not start".into())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -116,6 +121,7 @@ impl Keeper {
     fn launch(self: &Arc<Self>, options: SessionOptions, begin: Option<Begin>) -> Result<Runtime, Failure> {
         let relay = Arc::new(Relay { keeper: self.clone(), own: OnceLock::new() });
         let runtime = Runtime::begin(options, relay.clone(), self.compiler.clone(), begin)?;
+        runtime.session.set_updater(Link(Arc::downgrade(self)));
         // Only this function sets it, and only once.
         let _ = relay.own.set(runtime.clone());
         Ok(runtime)
@@ -177,6 +183,21 @@ impl Keeper {
             set(false);
         }
         thread.is_ok()
+    }
+}
+
+/// The way from a session back to its keeper.
+struct Link(Weak<Keeper>);
+
+impl Updater for Link {
+    fn prepare(&self, files: &[String], downgrade: bool) -> Result<Update, String> {
+        let keeper = self.0.upgrade().ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session has ended")?;
+        super::device::prepare(&App(keeper).runtime(), files, downgrade)
+    }
+
+    fn run(&self, update: Update) -> Result<(), String> {
+        let keeper = self.0.upgrade().ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session has ended")?;
+        App(keeper).update(update.files)
     }
 }
 

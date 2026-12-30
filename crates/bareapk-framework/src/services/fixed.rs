@@ -209,23 +209,3 @@ fn discovery(env: &Env, listener: Ref) -> Result<Ref, Thrown> {
 /// Names of services that a device without the hardware for them does not have.
 pub(super) const ABSENT: [&str; 6] =
     ["bluetooth_manager", "nfc", "consumer_ir", "persistent_data_block", "uwb", "wifip2p"];
-
-/// `IPackageInstaller`, which the package service hands out. It has no sessions and starts none.
-pub(super) fn installer(env: &Env, _context: &Context) -> Result<Ref, Thrown> {
-    let refuse = |_: &(), env: &Env| -> Result<i32, Thrown> {
-        Err(env.throw("java/lang/IllegalStateException", "this device does not install apps from other apps"))
-    };
-    let interface = "android/content/pm/IPackageInstaller";
-    let service =
-        Service::new("com/bareapk/service/package_installer", "android/os/Binder", &[interface], ())
-            .otherwise(java::empty)
-            .method("getAllSessions", slice)
-            .method("getMySessions", slice)
-            .method("getStagedSessions", slice)
-            .method("getSessionInfo", nothing)
-            .method("registerCallback", no)
-            .method("unregisterCallback", no)
-            .method("createSession", refuse)
-            .build(env)?;
-    super::publish(env, service, interface)
-}

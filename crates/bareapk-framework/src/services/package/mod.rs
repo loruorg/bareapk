@@ -3,6 +3,7 @@
 //! The device has two packages: the platform, called `android`, and the app of the session.
 
 pub(crate) mod info;
+pub(crate) mod installer;
 mod intents;
 
 use std::sync::Arc;
@@ -466,15 +467,18 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getSystemSharedLibraryNames", Packages::library_names)
         .method("getInstallSourceInfo", Packages::install_source)
         .method("hasSigningCertificate", Packages::has_certificate)
-        // It has no modules that are updated on their own, and apps do not install others.
+        // It has no modules that are updated on their own.
         .method("getInstalledModules", |_: &Packages, env: &Env| {
             env.new_object("java/util/ArrayList", "()V", ())
         })
-        .method("canRequestPackageInstalls", |_: &Packages, _: &Env| false)
+        .method("canRequestPackageInstalls", |p: &Packages, _: &Env| {
+            let asks = |name: &String| name == "android.permission.REQUEST_INSTALL_PACKAGES";
+            p.session.app.manifest.permissions.iter().any(|p| asks(&p.name))
+        })
         .method("getInstallReason", |_: &Packages, _: &Env| 0)
         .method("getPackageInstaller", {
             let slot = std::sync::OnceLock::<bareapk_vm::Global>::new();
-            let installer = super::fixed::installer(env, context)?;
+            let installer = installer::make(env, context.session)?;
             // The service lives as long as the runtime, and so does this one.
             let _ = slot.set(env.global(installer));
             move |_: &Packages, env: &Env| slot.get().map_or(Ref::NULL, |i| i.get(env))

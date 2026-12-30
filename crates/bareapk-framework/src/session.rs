@@ -1,6 +1,7 @@
 //! What a session knows about itself: its options, its app, its device and its log.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,6 +15,24 @@ use parking_lot::{Condvar, Mutex};
 use crate::app::InstalledApp;
 use crate::device::Device;
 use crate::launch::{Begin, Waiting};
+
+/// Another version of the app that was checked and waits.
+#[derive(Clone, Debug)]
+pub(crate) struct Update {
+    /// Copies in the profile.
+    pub files: Vec<PathBuf>,
+    /// Name of the version.
+    pub version: String,
+}
+
+/// Puts another version in the place of the app. The session does not know who can do that.
+pub(crate) trait Updater: Send + Sync {
+    /// Checks files of the device and keeps copies. An error has the form of the package manager.
+    fn prepare(&self, files: &[String], downgrade: bool) -> Result<Update, String>;
+
+    /// Ends this process and starts the new version. All threads that run Java code stop, so none of them can call it.
+    fn run(&self, update: Update) -> Result<(), String>;
+}
 
 pub(crate) struct Session {
     pub options: SessionOptions,
@@ -32,6 +51,7 @@ pub(crate) struct Session {
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
     jni: OnceLock<Arc<Jni>>,
+    updater: OnceLock<Box<dyn Updater>>,
 }
 
 /// The place of the session in the extensions of its runtime.
@@ -71,6 +91,7 @@ impl Session {
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
             jni: OnceLock::new(),
+            updater: OnceLock::new(),
         })
     }
 
@@ -113,6 +134,24 @@ impl Session {
 
     pub fn is_retired(&self) -> bool {
         self.retired.load(Ordering::Relaxed)
+    }
+
+    pub fn set_updater(&self, updater: impl Updater + 'static) {
+        // A session belongs to one keeper for its whole life.
+        let _ = self.updater.set(Box::new(updater));
+    }
+
+    fn updater(&self) -> Result<&dyn Updater, String> {
+        let updater = self.updater.get().map(|u| &**u);
+        updater.ok_or_else(|| "INSTALL_FAILED_INTERNAL_ERROR: this session cannot replace its app".into())
+    }
+
+    pub fn prepare_update(&self, files: &[String], downgrade: bool) -> Result<Update, String> {
+        self.updater()?.prepare(files, downgrade)
+    }
+
+    pub fn run_update(&self, update: Update) -> Result<(), String> {
+        self.updater()?.run(update)
     }
 
     pub fn has_ended(&self) -> bool {

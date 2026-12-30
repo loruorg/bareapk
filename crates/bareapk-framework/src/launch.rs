@@ -60,6 +60,8 @@ fn properties(options: &SessionOptions, image: &Image, device: &Device) -> Vec<(
         ("ro.build.fingerprint", &fingerprint),
         // Developer builds of the platform run slow checks.
         ("ro.build.type", "user"),
+        // An app writes its update into files. Without this it goes through a socket and a thread that copies it.
+        ("fw.revocable_fd", "true"),
         ("ro.debuggable", "0"),
         ("ro.secure", "1"),
         ("ro.product.cpu.abi", image.abis.first().map_or("", String::as_str)),

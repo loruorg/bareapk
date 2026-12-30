@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use bareapk_apk::bundle::Bundle;
+use bareapk_apk::bundle::{Bundle, Part};
+use bareapk_apk::manifest::Manifest;
+use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign::{self, Signature};
 use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
 use bareapk_os::Os;
@@ -13,6 +15,7 @@ use bareapk_shell::{ActivityState, App as AppInfo, Content, Device, Row};
 use super::Runtime;
 use super::again::App;
 use crate::files;
+use crate::session::Update;
 
 /// Folder in the profile with the files of updates.
 const UPDATES: &str = "updates";
@@ -25,8 +28,8 @@ fn is_from_same(old: &Signature, new: &Signature) -> bool {
     (all_in(&before, &now) && all_in(&now, &before)) || (!before.is_empty() && all_in(&before, &new.lineage))
 }
 
-/// If an update may take the place of the app. An error is the reason of the package manager against it.
-fn check(own: &Runtime, bundle: &Bundle, downgrade: bool) -> Result<(), String> {
+/// The base of an update that may take the place of the app. An error is the reason of the package manager against it.
+fn check<'a>(own: &Runtime, bundle: &'a Bundle, downgrade: bool) -> Result<&'a Part, String> {
     let (app, api) = (&own.session.app, own.session.device.api);
     let base = bundle.parts.iter().find(|p| p.split.is_none());
     let base = base.ok_or("INSTALL_FAILED_INVALID_APK: the base APK is missing")?;
@@ -64,7 +67,7 @@ fn check(own: &Runtime, bundle: &Bundle, downgrade: bool) -> Result<(), String> 
             app.package()
         ));
     }
-    Ok(())
+    Ok(base)
 }
 
 /// Copies files of the device to a new folder in the profile.
@@ -93,6 +96,25 @@ fn keep(own: &Runtime, apks: &[String]) -> std::io::Result<Vec<PathBuf>> {
             Ok(to)
         })
         .collect()
+}
+
+/// The name of a version, or its number when it has none.
+fn version_of(base: &Part) -> String {
+    let mut assets = AssetManager::new();
+    let own = ApkAssets::from_archive(base.archive.clone(), None, Usage::default());
+    let name = own.ok().and_then(|own| {
+        assets.set_apks(vec![Arc::new(own)]);
+        Manifest::read(&mut assets, 0).ok()?.version_name
+    });
+    name.unwrap_or_else(|| base.version_code.to_string())
+}
+
+/// Checks another version of the app and keeps its files in the profile.
+pub(super) fn prepare(own: &Runtime, apks: &[String], downgrade: bool) -> Result<Update, String> {
+    let files = keep(own, apks).map_err(|e| format!("INSTALL_FAILED_INSUFFICIENT_STORAGE: {e}"))?;
+    let bundle = Bundle::open(&files).map_err(|e| format!("INSTALL_PARSE_FAILED_NOT_APK: {e}"))?;
+    let version = version_of(check(own, &bundle, downgrade)?);
+    Ok(Update { files, version })
 }
 
 impl Device for App {
@@ -157,10 +179,6 @@ impl Device for App {
     }
 
     fn install(&self, apks: &[String], downgrade: bool) -> Result<(), String> {
-        let own = self.runtime();
-        let files = keep(&own, apks).map_err(|e| format!("INSTALL_FAILED_INSUFFICIENT_STORAGE: {e}"))?;
-        let bundle = Bundle::open(&files).map_err(|e| format!("INSTALL_PARSE_FAILED_NOT_APK: {e}"))?;
-        check(&own, &bundle, downgrade)?;
-        self.update(files).map_err(|e| format!("INSTALL_FAILED_INTERNAL_ERROR: {e}"))
+        self.update(prepare(&self.runtime(), apks, downgrade)?.files)
     }
 }
