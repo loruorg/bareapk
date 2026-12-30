@@ -77,6 +77,8 @@ struct Window {
     in_front: bool,
     requested_types: i32,
     has_surface: bool,
+    /// The app has drawn its first picture on the surface.
+    is_drawn: bool,
     /// `IWindowId`, once the app has asked for it.
     id: Option<Arc<Global>>,
 }
@@ -272,6 +274,7 @@ impl Windows {
             in_front: false,
             requested_types,
             has_surface: false,
+            is_drawn: false,
             id: None,
         };
         let mut list = self.list.lock();
@@ -328,6 +331,7 @@ impl Windows {
             w.visible = visible;
             let first = visible && !w.has_surface;
             w.has_surface = visible;
+            w.is_drawn &= visible && !first;
             // Without parameters, those from before still hold.
             (w.layer.clone(), first, w.requested_types, w.params.clone())
         })?;
@@ -483,12 +487,25 @@ impl Windows {
         }
     }
 
+    /// The app has drawn a window for the first time, or after a change.
+    fn finish_drawing(&self, env: &Env, window: Ref, transaction: Ref) -> Result<(), Thrown> {
+        let is_first = self.with(env, window, |w| !std::mem::replace(&mut w.is_drawn, w.has_surface))?;
+        // Changes that the window wanted to come together with its picture.
+        if !transaction.is_null() {
+            env.call::<()>(transaction, "apply", "()V", ())?;
+        }
+        if is_first && let Some(services) = accessibility::of(env.vm()) {
+            env.ignore(services.windows_changed(env));
+        }
+        Ok(())
+    }
+
     /// The windows that a person sees, the highest first. One without transparent parts that fills the screen hides all
-    /// below it.
+    /// below it. The views of a window without a picture could not say yet what is in it.
     pub fn seen(&self, env: &Env) -> Result<Vec<Seen>, Thrown> {
         let (width, height) = self.session.device.state().size();
         let mut out = Vec::new();
-        for w in self.list.lock().iter().rev().filter(|w| w.visible) {
+        for w in self.list.lock().iter().rev().filter(|w| w.visible && w.is_drawn) {
             let params = w.params.get(env);
             out.push(Seen { window: w.object.get(env), params, frame: w.frame, focused: w.focused });
             let (left, top, right, bottom) = w.frame;
@@ -647,9 +664,8 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
                 },
             )
             .method("remove", |w: &W, env: &Env, window: Ref| w.remove(env, window))
-            .method("finishDrawing", |_: &W, env: &Env, _window: Ref, transaction: Ref| {
-                // Changes that the window wanted to come together with its picture.
-                if transaction.is_null() { Ok(()) } else { env.call(transaction, "apply", "()V", ()) }
+            .method("finishDrawing", |w: &W, env: &Env, window: Ref, transaction: Ref| {
+                w.finish_drawing(env, window, transaction)
             })
             .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
                 w.show_bars(env, window, types)
