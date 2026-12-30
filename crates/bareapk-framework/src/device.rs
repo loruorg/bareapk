@@ -35,6 +35,8 @@ pub(crate) struct State {
     /// What the visible activity asks for, as `ActivityInfo.SCREEN_ORIENTATION_*`.
     pub requested: i32,
     pub theme: Theme,
+    /// What the app wants for itself, through `UiModeManager.setApplicationNightMode`.
+    pub app_theme: Option<Theme>,
     /// BCP 47 tag.
     pub locale: String,
     pub battery_percent: u8,
@@ -142,8 +144,12 @@ impl State {
         size | long | direction | 0x100
     }
 
+    pub fn is_dark(&self) -> bool {
+        self.app_theme.unwrap_or(self.theme) == Theme::Dark
+    }
+
     fn ui_mode(&self) -> i32 {
-        value::UI_NORMAL | if self.theme == Theme::Dark { value::UI_NIGHT } else { value::UI_DAY }
+        value::UI_NORMAL | if self.is_dark() { value::UI_NIGHT } else { value::UI_DAY }
     }
 
     /// The configuration for resources that are read before the app runs.
@@ -185,6 +191,7 @@ impl Device {
             orientation: options.orientation,
             requested: UNSPECIFIED,
             theme: options.theme,
+            app_theme: None,
             locale: options.locale.clone().unwrap_or_else(host_locale),
             battery_percent: 100,
             charging: true,
@@ -284,6 +291,7 @@ mod tests {
             orientation,
             requested,
             theme: Theme::Light,
+            app_theme: None,
             locale: "en-US".into(),
             battery_percent: 100,
             charging: true,

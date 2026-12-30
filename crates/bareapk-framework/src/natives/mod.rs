@@ -6,6 +6,7 @@ pub(crate) mod content;
 pub(crate) mod graphics;
 mod network;
 pub(crate) mod os;
+mod sensors;
 pub(crate) mod text;
 mod util;
 pub(crate) mod view;
@@ -16,6 +17,7 @@ pub(crate) fn register(reg: &mut Registry) {
     animation::register(reg);
     audio::register(reg);
     network::register(reg);
+    sensors::register(reg);
     util::register(reg);
     os::register(reg);
     text::register(reg);

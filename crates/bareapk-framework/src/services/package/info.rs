@@ -303,7 +303,7 @@ pub(crate) fn component(env: &Env, session: &Session, c: &Component, flags: i64)
     env.set_field(out, "applicationInfo", application(env, session, flags)?)?;
     java::set_text(env, out, "processName", Some(&c.process))?;
     java::set_text(env, out, "splitName", c.split.as_deref())?;
-    env.set_field(out, "enabled", c.enabled)?;
+    env.set_field(out, "enabled", session.app.is_enabled(c))?;
     env.set_field(out, "exported", c.exported)?;
     env.set_field(out, "descriptionRes", a.resource(attr::DESCRIPTION) as i32)?;
     env.set_field(out, "directBootAware", a.bool(attr::DIRECT_BOOT_AWARE).unwrap_or(false))?;
@@ -483,7 +483,8 @@ pub(crate) fn package(env: &Env, session: &Session, flags: i64) -> Result<Ref, T
         (get::SERVICES, "services", "android/content/pm/ServiceInfo", &m.services),
         (get::PROVIDERS, "providers", "android/content/pm/ProviderInfo", &m.providers),
     ] {
-        let shown: Vec<_> = list.iter().filter(|c| c.enabled || flags & get::DISABLED != 0).collect();
+        let shown: Vec<_> =
+            list.iter().filter(|c| session.app.is_enabled(c) || flags & get::DISABLED != 0).collect();
         if flags & flag != 0 && !shown.is_empty() {
             env.set_field(
                 out,

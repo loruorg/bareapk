@@ -99,7 +99,24 @@ fn quiet(name: &str, service: Service<()>) -> Service<()> {
         "voiceinteraction" => service.method("notifyActivityEventChanged", no),
         "network_management" => service.method("setUidCleartextNetworkPolicy", no),
         "content_capture" => service.method("registerContentCaptureOptionsCallback", no),
-        "game" => service.method("isAngleEnabled", |_: &(), _: &Env| false),
+        "game" => service
+            .method("isAngleEnabled", |_: &(), _: &Env| false)
+            .method("notifyGraphicsEnvironmentSetup", no),
+        "textservices" => service
+            .method("getCurrentSpellCheckerSubtype", |_: &(), _: &Env| Ref::NULL)
+            .method("isSpellCheckerEnabled", |_: &(), _: &Env| false),
+        // `SubscriptionManager.INVALID_SUBSCRIPTION_ID`: there is no SIM card.
+        "isub" => service
+            .method("getDefaultSubId", |_: &(), _: &Env| -1)
+            .method("getDefaultDataSubId", |_: &(), _: &Env| -1)
+            .method("getDefaultVoiceSubId", |_: &(), _: &Env| -1)
+            .method("getDefaultSmsSubId", |_: &(), _: &Env| -1)
+            .method("getPhoneId", |_: &(), _: &Env| -1),
+        "autofill" => service.method("setHasCallback", no),
+        "deviceidle" => service.method("isPowerSaveWhitelistApp", |_: &(), _: &Env| false),
+        // This device cannot vibrate.
+        "vibrator_manager" => service.method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0)),
+        "appwidget" => service.method("getAppWidgetIds", |_: &(), env: &Env| env.new_array::<i32>(0)),
         _ => service,
     }
 }
