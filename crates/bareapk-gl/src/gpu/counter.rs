@@ -117,9 +117,10 @@ impl Counter for CardCounter {
             self.gpu.send();
         }
         let is_late = |(a, _): &(Arc<Answers>, u32)| matches!(*a.state.lock(), State::Waiting);
-        if parts.iter().any(is_late) {
-            let poll = if wait { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll };
-            let _ = self.gpu.card.device.poll(poll);
+        if wait {
+            self.gpu.wait_until(|| !parts.iter().any(is_late))?;
+        } else if parts.iter().any(is_late) {
+            let _ = self.gpu.card.device.poll(wgpu::PollType::Poll);
         }
         let mut sum = 0;
         for (answers, index) in &parts {

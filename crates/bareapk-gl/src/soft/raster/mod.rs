@@ -31,7 +31,8 @@ pub fn is_empty(coverage: &Coverage) -> bool {
 
 /// Calls a function for each group of four pixels that a shape covers inside of an area. The place is that of the pixel at the
 /// lower left, and is always even.
-pub fn cover(shape: &Shape, area: &Rect, samples: &[(i64, i64)], draw: &mut dyn FnMut(i32, i32, &Coverage)) {
+#[inline(always)]
+pub fn cover(shape: &Shape, area: &Rect, samples: &[(i64, i64)], mut draw: impl FnMut(i32, i32, &Coverage)) {
     let area = area.intersect(&shape.bounds);
     if area.is_empty() {
         return;
@@ -63,11 +64,12 @@ pub fn cover(shape: &Shape, area: &Rect, samples: &[(i64, i64)], draw: &mut dyn 
             let whole = inside && bx >= area.x && by >= area.y && bx + BLOCK <= right && by + BLOCK <= top;
             for qy in (by..by + BLOCK).step_by(2) {
                 for qx in (bx..bx + BLOCK).step_by(2) {
+                    let mut coverage = [[TRUE; 4]; 4];
                     if whole {
-                        draw(qx, qy, &[[TRUE; 4]; 4]);
+                        draw(qx, qy, &coverage);
                         continue;
                     }
-                    let mut coverage = [[0; 4]; 4];
+                    coverage = [[0; 4]; 4];
                     for (i, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
                         let (px, py) = (qx + dx, qy + dy);
                         if px < area.x || py < area.y || px >= right || py >= top {
@@ -101,7 +103,7 @@ mod tests {
         for c in corners.chunks(3) {
             let shape = triangle([made(&c[0]), made(&c[1]), made(&c[2])], [&[], &[], &[]], &[], &mut planes);
             let Some(shape) = shape else { continue };
-            cover(&shape, &SCREEN, &ONE_SAMPLE, &mut |x, y, c| {
+            cover(&shape, &SCREEN, &ONE_SAMPLE, |x, y, c| {
                 assert!(x % 2 == 0 && y % 2 == 0);
                 for i in (0..4).filter(|i| c[0][*i] == TRUE) {
                     seen[((y + i as i32 / 2) * 32 + x + i as i32 % 2) as usize] += 1;
@@ -134,7 +136,7 @@ mod tests {
         let corners = [[0.0, 0.0, 0.0, 1.0], [32.0, 0.0, 0.0, 1.0], [0.0, 32.0, 0.0, 1.0]];
         let shape = triangle(corners, [&[], &[], &[]], &[], &mut planes).unwrap();
         let mut partial = 0;
-        cover(&shape, &SCREEN, &FOUR_SAMPLES, &mut |_, _, c| {
+        cover(&shape, &SCREEN, &FOUR_SAMPLES, |_, _, c| {
             partial +=
                 (0..4).filter(|i| c.iter().any(|s| s[*i] == 0) && c.iter().any(|s| s[*i] != 0)).count();
         });

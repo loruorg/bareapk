@@ -5,6 +5,7 @@ use crate::context::Context;
 use crate::context::convert::compare_name;
 use crate::context::get::Values;
 use crate::gl;
+use crate::limits;
 
 impl Context {
     pub(crate) fn fixed_get(&mut self, what: u32) -> Option<Values> {
@@ -53,7 +54,7 @@ impl Context {
             gl::POINT_SIZE_MAX => float(&[f.point.most]),
             gl::POINT_FADE_THRESHOLD_SIZE => float(&[f.point.fade]),
             gl::POINT_DISTANCE_ATTENUATION => float(&f.point.attenuation),
-            gl::SMOOTH_LINE_WIDTH_RANGE => float(&[1.0, 1.0]),
+            gl::SMOOTH_LINE_WIDTH_RANGE => float(&[1.0, limits::LINE_WIDTH]),
             gl::SMOOTH_POINT_SIZE_RANGE => float(&[1.0, crate::device::driver::MOST_POINT]),
             gl::PERSPECTIVE_CORRECTION_HINT | gl::POINT_SMOOTH_HINT | gl::LINE_SMOOTH_HINT | gl::FOG_HINT => {
                 int(gl::DONT_CARE.into())

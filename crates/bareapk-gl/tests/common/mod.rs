@@ -355,7 +355,7 @@ impl App {
 }
 
 /// The graphics card. A program has one device for all of its contexts, also here.
-fn card() -> Option<&'static Arc<Gpu>> {
+pub fn card() -> Option<&'static Arc<Gpu>> {
     static CARD: OnceLock<Option<Arc<Gpu>>> = OnceLock::new();
     CARD.get_or_init(|| bareapk_gl::gpu::open(std::env::var("BAREAPK_GL").ok().as_deref())).as_ref()
 }

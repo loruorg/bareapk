@@ -17,6 +17,20 @@ fn rows(s: &Surface, area: &Rect, change: &mut dyn FnMut(&mut [u8])) {
     }
 }
 
+/// Writes the same bytes again and again.
+fn fill(row: &mut [u8], texel: &[u8]) {
+    if row.len() < texel.len() {
+        return;
+    }
+    row[..texel.len()].copy_from_slice(texel);
+    let mut done = texel.len();
+    while done < row.len() {
+        let more = done.min(row.len() - done);
+        row.copy_within(..more, done);
+        done += more;
+    }
+}
+
 pub fn clear(target: &Target, c: &Clear) {
     let area = c.area.intersect(&Rect::new(0, 0, target.width as i32, target.height as i32));
     if area.is_empty() {
@@ -37,11 +51,10 @@ pub fn clear(target: &Target, c: &Clear) {
         let mut texel = [0; 16];
         write_texel(s.format, value, &mut texel[..size]);
         rows(&s, &area, &mut |row| {
+            if *mask == 15 {
+                return fill(row, &texel[..size]);
+            }
             for t in row.chunks_exact_mut(size) {
-                if *mask == 15 {
-                    t.copy_from_slice(&texel[..size]);
-                    continue;
-                }
                 let old = read_texel(s.format, t);
                 let v = std::array::from_fn(|i| if mask >> i & 1 != 0 { value[i] } else { old[i] });
                 write_texel(s.format, v, t);
@@ -54,12 +67,13 @@ pub fn clear(target: &Target, c: &Clear) {
         let value = value.clamp(0.0, 1.0);
         let size = s.format.bytes();
         rows(&s, &area, &mut |row| {
-            for t in row.chunks_exact_mut(size) {
-                if s.format == Format::Depth16 {
-                    t.copy_from_slice(&((value * 65535.0).round() as u16).to_le_bytes());
-                } else {
-                    t[..4].copy_from_slice(&value.to_le_bytes());
-                }
+            if s.format == Format::Depth16 {
+                fill(row, &((value * 65535.0).round() as u16).to_le_bytes());
+            } else if size == 4 {
+                fill(row, &value.to_le_bytes());
+            } else {
+                // The stencil lies between the depths.
+                row.chunks_exact_mut(size).for_each(|t| t[..4].copy_from_slice(&value.to_le_bytes()));
             }
         });
     }

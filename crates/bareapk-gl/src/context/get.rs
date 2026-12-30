@@ -149,7 +149,7 @@ impl Context {
         let flag = |v: bool| Ok(Values::Bool(vec![v]));
         Ok(Some(match what {
             gl::ACTIVE_TEXTURE => one(gl::TEXTURE0 + self.textures.active as u32),
-            gl::ALIASED_LINE_WIDTH_RANGE => floats(&[1.0, 1.0]),
+            gl::ALIASED_LINE_WIDTH_RANGE => floats(&[1.0, limits::LINE_WIDTH]),
             gl::ALIASED_POINT_SIZE_RANGE => floats(&[1.0, MOST_POINT]),
             gl::ARRAY_BUFFER_BINDING => name(&self.buffers.array),
             gl::BLEND_COLOR => Ok(Values::Unit(s.blend_color.to_vec())),
@@ -415,7 +415,7 @@ impl Context {
             gl::MIN_FRAGMENT_INTERPOLATION_OFFSET => Ok(Values::Float(vec![-0.5])),
             gl::MAX_FRAGMENT_INTERPOLATION_OFFSET => Ok(Values::Float(vec![0.5])),
             gl::FRAGMENT_INTERPOLATION_OFFSET_BITS => one(4),
-            gl::MULTISAMPLE_LINE_WIDTH_RANGE => Ok(Values::Float(vec![1.0, 1.0])),
+            gl::MULTISAMPLE_LINE_WIDTH_RANGE => Ok(Values::Float(vec![1.0, limits::LINE_WIDTH])),
             gl::MULTISAMPLE_LINE_WIDTH_GRANULARITY => Ok(Values::Float(vec![1.0])),
             gl::RESET_NOTIFICATION_STRATEGY => one(gl::NO_RESET_NOTIFICATION),
             gl::PRIMITIVE_BOUNDING_BOX => Ok(Values::Float(vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0, 1.0])),

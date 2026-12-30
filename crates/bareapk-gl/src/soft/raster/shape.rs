@@ -218,7 +218,7 @@ mod tests {
 
     fn pixels_of(shape: &Shape) -> Vec<(i32, i32)> {
         let mut out = Vec::new();
-        cover(shape, &Rect::new(0, 0, 64, 64), &ONE_SAMPLE, &mut |x, y, c| {
+        cover(shape, &Rect::new(0, 0, 64, 64), &ONE_SAMPLE, |x, y, c| {
             out.extend((0..4).filter(|i| c[0][*i] == TRUE).map(|i| (x + i as i32 % 2, y + i as i32 / 2)));
         });
         out.sort_unstable();

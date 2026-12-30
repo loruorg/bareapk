@@ -133,7 +133,7 @@ pub fn two(step: Two, a: &Lanes, b: &Lanes) -> Lanes {
 fn sines(a: &Lanes, quarter: i32) -> Lanes {
     use std::f32::consts::FRAC_2_PI;
     // Pi / 2 in three parts, so that no digits are lost.
-    const PARTS: [f32; 3] = [1.570_312_5, 4.838_267_9e-4, -4.371_139e-8];
+    const PARTS: [f32; 3] = [1.570_312_5, 4.838_268e-4, -4.371_139e-8];
     let mut out = [0; 4];
     for (o, v) in out.iter_mut().zip(a) {
         let v = f32::from_bits(*v);
@@ -156,7 +156,7 @@ fn powers_of_two(a: &Lanes) -> Lanes {
         let whole = v.round_ties_even();
         let r = v - whole;
         let part = 1.0
-            + r * (0.693_147_2
+            + r * (std::f32::consts::LN_2
                 + r * (0.240_226_5
                     + r * (0.055_504_11 + r * (9.618_129e-3 + r * (1.333_355_8e-3 + r * 1.54e-4)))));
         // Two steps, because the smallest and the largest results need more than one factor can have.
@@ -182,8 +182,7 @@ fn logarithms(a: &Lanes) -> Lanes {
             let m = f32::from_bits((shifted & 0x007f_ffff).wrapping_add(0x3f35_04f3));
             let t = (m - 1.0) / (m + 1.0);
             let s = t * t;
-            let part =
-                t * (2.885_390_1 + s * (0.961_796_7 + s * (0.577_078_16 + s * (0.412_198_6 + s * 0.32))));
+            let part = t * (2.885_39 + s * (0.961_796_7 + s * (0.577_078_16 + s * (0.412_198_6 + s * 0.32))));
             (part + exponent).to_bits()
         } else {
             v.log2().to_bits()

@@ -1,9 +1,10 @@
 //! Reads textures for shaders.
 
+use super::flat::{Colors, Flat, wrap};
 use super::shader::code::{
     Call, LAYER, LEVEL, Lanes, Level as Wanted, Look, OFFSET, PLACE, REFERENCE, SLOPE_X, SLOPE_Y, TRUE, VALUE,
 };
-use super::shader::frame::Arguments;
+use super::shader::frame::{Answer, Arguments};
 use super::texture::{Level, SoftTexture, linear};
 use crate::device::{Channel, Compare, Filter, Kind, SamplerState, Texture, Wrap};
 use crate::pixels::convert::{read_texel, write_texel};
@@ -90,7 +91,8 @@ pub struct Pictures<'a> {
 }
 
 /// Answers a question of a shader.
-pub extern "C" fn answer(
+#[inline(always)]
+fn reply(
     pictures: *const (),
     call: *const Call,
     arguments: *const Arguments,
@@ -102,15 +104,69 @@ pub extern "C" fn answer(
         unsafe { (&*pictures.cast::<Pictures<'_>>(), &*call, &*arguments, &mut *to, &*mask) };
     match call.look {
         Look::StoredFetch | Look::StoredSize | Look::Store => stored(pictures, call, a, to, mask),
-        _ => {
+        look => {
             let Some(Some(s)) = pictures.samplers.get(call.slot as usize) else {
                 // A texture that is not complete is black.
                 *to = [[0; 4], [0; 4], [0; 4], [1.0f32.to_bits(); 4]];
                 return;
             };
-            s.answer(call.look, a, to);
+            match look {
+                Look::Sample { level, compare, gather } => s.sample(level, compare, gather, a, to),
+                _ => s.answer(look, a, to),
+            }
         }
     }
+}
+
+extern "C" fn answer(
+    pictures: *const (),
+    call: *const Call,
+    a: *const Arguments,
+    to: *mut [Lanes; 4],
+    mask: *const Lanes,
+) {
+    reply(pictures, call, a, to, mask);
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn answer_wide(
+    pictures: *const (),
+    call: *const Call,
+    a: *const Arguments,
+    to: *mut [Lanes; 4],
+    mask: *const Lanes,
+) {
+    #[target_feature(enable = "avx2")]
+    fn wide(
+        pictures: *const (),
+        call: *const Call,
+        a: *const Arguments,
+        to: *mut [Lanes; 4],
+        mask: *const Lanes,
+    ) {
+        reply(pictures, call, a, to, mask);
+    }
+    // SAFETY: `answerer` gives this function only to processors that have the instructions.
+    unsafe { wide(pictures, call, a, to, mask) };
+}
+
+/// The function that answers the questions of shaders. `wide` takes the one for processors with [`has_wide`].
+pub fn answerer(wide: bool) -> Answer {
+    #[cfg(target_arch = "x86_64")]
+    if wide && has_wide() {
+        return answer_wide;
+    }
+    let _ = wide;
+    answer
+}
+
+/// Whether the processor has the instructions of the second copies of functions. Other kinds of processors have all that the
+/// compiler can use in their first ones.
+pub fn has_wide() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
 }
 
 fn stored(pictures: &Pictures<'_>, call: &Call, a: &Arguments, to: &mut [Lanes; 4], mask: &Lanes) {
@@ -174,21 +230,6 @@ fn place_on_side(side: u32, [x, y, z]: [f32; 3]) -> [f32; 2] {
     }
 }
 
-/// The number of a texel after repeating. None is the border.
-fn wrap(mode: Wrap, i: i32, size: i32) -> Option<u32> {
-    Some(match mode {
-        Wrap::Repeat => i.rem_euclid(size) as u32,
-        Wrap::Clamp => i.clamp(0, size - 1) as u32,
-        Wrap::Mirror => {
-            let m = i.rem_euclid(size.saturating_mul(2));
-            (if m >= size { 2 * size - 1 - m } else { m }) as u32
-        }
-        Wrap::Border if i < 0 || i >= size => return None,
-        Wrap::Border => i as u32,
-        Wrap::MirrorOnce => (if i < 0 { -1 - i } else { i }).clamp(0, size - 1) as u32,
-    })
-}
-
 fn compare(test: Compare, reference: f32, stored: f32) -> bool {
     match test {
         Compare::Never => false,
@@ -220,7 +261,6 @@ impl Sight<'_> {
     fn answer(&self, look: Look, a: &Arguments, to: &mut [Lanes; 4]) {
         let description = self.view.texture.description();
         match look {
-            Look::Sample { level, compare, gather } => self.sample(level, compare, gather, a, to),
             Look::Fetch => {
                 for i in 0..4 {
                     let wanted = a[LEVEL][i];
@@ -287,6 +327,7 @@ impl Sight<'_> {
         0.5 * length(dx).max(length(dy)).log2()
     }
 
+    #[inline(always)]
     fn sample(
         &self,
         wanted: Wanted,
@@ -311,22 +352,22 @@ impl Sight<'_> {
             }
         };
         let quad = match wanted {
-            Wanted::Auto | Wanted::Bias => self.slope_level(beside(1), beside(2)),
+            Wanted::Auto | Wanted::Bias if !self.is_the_same_everywhere() => {
+                self.slope_level(beside(1), beside(2))
+            }
             _ => 0.0,
         };
         if gather.is_none()
             && !is_shadow
             && matches!(wanted, Wanted::Auto | Wanted::Zero | Wanted::Bias)
             && kind == Kind::D2
-            && self.view.format == Format::Rgba8
+            && Flat::knows(self.view.format)
         {
             let level = if wanted == Wanted::Bias { quad + float(LEVEL, 0) } else { quad };
             let same_offset = (0..2).all(|c| a[OFFSET + c] == [0; 4]);
             let same_bias = wanted != Wanted::Bias || a[LEVEL] == [a[LEVEL][0]; 4];
-            if let (Some((level, filter)), true, true) = (self.one_level(level), same_offset, same_bias)
-                && !self.state.wrap[..2].contains(&Wrap::Border)
-            {
-                return self.sample_bytes(level, filter, a, to);
+            if same_offset && same_bias && !self.state.wrap[..2].contains(&Wrap::Border) {
+                return self.sample_flat(level, a, to);
             }
         }
         for i in 0..4 {
@@ -376,24 +417,29 @@ impl Sight<'_> {
         }
     }
 
-    /// The only level that a place is read from, with its filter. None when two levels are mixed.
-    fn one_level(&self, level: f32) -> Option<(u32, Filter)> {
+    /// Whether a texture looks the same however far away it is.
+    fn is_the_same_everywhere(&self) -> bool {
+        self.state.levels.is_none() && self.state.magnify == self.state.minify
+    }
+
+    /// The level that a place is read from, its filter, and how much of the next level is mixed with it.
+    fn level_of(&self, level: f32) -> (u32, Filter, f32) {
         let s = &self.state;
         let [least, most] = s.lod.map(f32::from_bits);
         let level = if level.is_nan() { 0.0 } else { level.max(least).min(most) };
         if level <= self.turn() {
-            return Some((self.first_level, s.magnify));
+            return (self.first_level, s.magnify, 0.0);
         }
         let last = self.levels.saturating_sub(1) as f32;
         match s.levels {
-            None => Some((self.first_level, s.minify)),
+            None => (self.first_level, s.minify, 0.0),
             Some(Filter::Nearest) => {
                 let n = (level + 0.5).ceil() - 1.0;
-                Some((self.first_level + n.clamp(0.0, last) as u32, s.minify))
+                (self.first_level + n.clamp(0.0, last) as u32, s.minify, 0.0)
             }
             Some(Filter::Linear) => {
                 let level = level.clamp(0.0, last);
-                (level.fract() == 0.0).then_some((self.first_level + level as u32, s.minify))
+                (self.first_level + level as u32, s.minify, level.fract())
             }
         }
     }
@@ -405,70 +451,50 @@ impl Sight<'_> {
         if differs { 0.5 } else { 0.0 }
     }
 
-    /// The common case: a flat texture with a byte for each number. It gives the same as the general way.
-    fn sample_bytes(&self, level: u32, filter: Filter, a: &Arguments, to: &mut [Lanes; 4]) {
-        let l = *self.view.level(level);
-        let size = [l.width as i32, l.height as i32];
-        let modes = self.state.wrap;
-        let bytes = |x: u32, y: u32| -> [u32; 4] {
-            // SAFETY: both numbers are inside of the level, and a texel has four bytes.
-            unsafe { self.view.place(&l, x, y, 0, 0).cast::<[u8; 4]>().read() }.map(u32::from)
+    /// The common case: a flat texture with a byte for each number.
+    #[inline(always)]
+    fn sample_flat(&self, level: f32, a: &Arguments, to: &mut [Lanes; 4]) {
+        let (level, filter, part) = self.level_of(level);
+        let read = |level: u32| {
+            let (l, s) = (self.view.level(level), &self.state);
+            let modes = [s.wrap[0], s.wrap[1]];
+            // SAFETY: the memory belongs to the texture and lives as long as this, and the caller has looked at the rest.
+            let flat = unsafe { Flat::new(self.view.at, l, modes, filter == Filter::Linear) };
+            flat.read(self.view.format, [&a[PLACE], &a[PLACE + 1]])
         };
-        let inside = |c: usize, i: i32| -> u32 {
-            // Most places need no repetition.
-            if (i as u32) < size[c] as u32 { i as u32 } else { wrap(modes[c], i, size[c]).unwrap_or(0) }
-        };
-        for i in 0..4 {
-            let scaled = |c: usize| {
-                let v = f32::from_bits(a[PLACE + c][i]) * size[c] as f32;
-                if v.is_finite() { v.clamp(-1e9, 1e9) } else { 0.0 }
-            };
-            let v = if filter == Filter::Nearest {
-                let place = |c: usize| inside(c, scaled(c).floor() as i32);
-                bytes(place(0), place(1)).map(|v| v as f32 * (1.0 / 255.0))
-            } else {
-                let (x, y) = (scaled(0) - 0.5, scaled(1) - 0.5);
-                let (x0, y0) = (x.floor(), y.floor());
-                let (fx, fy) = (x - x0, y - y0);
-                let (xs, ys) =
-                    ([0, 1].map(|d| inside(0, x0 as i32 + d)), [0, 1].map(|d| inside(1, y0 as i32 + d)));
-                let [a, b] = [0, 1].map(|j| {
-                    let (left, right) = (bytes(xs[0], ys[j]), bytes(xs[1], ys[j]));
-                    let row: [f32; 4] =
-                        std::array::from_fn(|n| left[n] as f32 + (right[n] as f32 - left[n] as f32) * fx);
-                    row
-                });
-                std::array::from_fn(|n| (a[n] + (b[n] - a[n]) * fy) * (1.0 / 255.0))
-            };
-            let v = if self.order == Channel::PLAIN { v } else { self.ordered(v) };
-            (0..4).for_each(|c| to[c][i] = v[c].to_bits());
+        let mut v = read(level);
+        if part > 0.0 {
+            let far = read(level + 1);
+            for (v, far) in v.iter_mut().zip(&far) {
+                v.iter_mut().zip(far).for_each(|(v, far)| *v += (far - *v) * part);
+            }
         }
+        if self.order != Channel::PLAIN {
+            v = self.ordered(v);
+        }
+        *to = v.map(|c| c.map(f32::to_bits));
     }
 
-    fn ordered(&self, v: [f32; 4]) -> [f32; 4] {
+    fn ordered(&self, v: Colors) -> Colors {
         self.order.map(|c| match c {
             Channel::R => v[0],
             Channel::G => v[1],
             Channel::B => v[2],
             Channel::A => v[3],
-            Channel::Zero => 0.0,
-            Channel::One => 1.0,
+            Channel::Zero => [0.0; 4],
+            Channel::One => [1.0; 4],
         })
     }
 
     /// The color at a place, from one or two levels.
     fn filtered(&self, spot: &Spot, level: f32) -> [f32; 4] {
-        let s = &self.state;
-        let [least, most] = s.lod.map(f32::from_bits);
-        let level = if level.is_nan() { 0.0 } else { level.max(least).min(most) };
-        if let Some((level, filter)) = self.one_level(level) {
-            return self.on_level(spot, level, filter);
+        let (level, filter, part) = self.level_of(level);
+        let near = self.on_level(spot, level, filter);
+        if part == 0.0 {
+            return near;
         }
-        let level = level.clamp(0.0, self.levels.saturating_sub(1) as f32);
-        let (n, part) = (level.floor(), level.fract());
-        let a = self.on_level(spot, self.first_level + n as u32, s.minify);
-        let b = self.on_level(spot, self.first_level + n as u32 + 1, s.minify);
-        std::array::from_fn(|c| a[c] + (b[c] - a[c]) * part)
+        let far = self.on_level(spot, level + 1, filter);
+        std::array::from_fn(|c| near[c] + (far[c] - near[c]) * part)
     }
 
     fn color(&self, l: &Level, spot: &Spot, x: Option<u32>, y: Option<u32>, z: Option<u32>) -> [f32; 4] {
@@ -543,16 +569,6 @@ fn spot_is_on_cube(kind: Kind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn numbers_outside_come_back() {
-        let all = |mode| [-5, -1, 0, 3, 4, 9].map(|i| wrap(mode, i, 4));
-        assert_eq!(all(Wrap::Repeat), [3, 3, 0, 3, 0, 1].map(Some));
-        assert_eq!(all(Wrap::Clamp), [0, 0, 0, 3, 3, 3].map(Some));
-        assert_eq!(all(Wrap::Mirror), [3, 0, 0, 3, 3, 1].map(Some));
-        assert_eq!(all(Wrap::MirrorOnce), [3, 0, 0, 3, 3, 3].map(Some));
-        assert_eq!(all(Wrap::Border), [None, None, Some(0), Some(3), None, None]);
-    }
 
     #[test]
     fn directions_meet_sides() {

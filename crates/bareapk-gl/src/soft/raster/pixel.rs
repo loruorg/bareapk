@@ -34,6 +34,15 @@ impl Surface {
         // SAFETY: the sample lies in the memory of the picture.
         unsafe { self.at.add(skip) }
     }
+
+    /// The addresses of a sample of four pixels. Some of them can lie outside of the picture.
+    #[inline(always)]
+    fn four(&self, x: i32, y: i32, sample: usize) -> [*mut u8; 4] {
+        let skip = self.row * y as usize + self.pixel * x as usize + self.format.bytes() * sample;
+        let first = self.at.wrapping_add(skip);
+        let above = first.wrapping_add(self.row);
+        [first, first.wrapping_add(self.pixel), above, above.wrapping_add(self.pixel)]
+    }
 }
 
 /// The place of one of the four pixels.
@@ -67,6 +76,41 @@ fn changed(op: StencilOp, old: u8, reference: u8) -> u8 {
     }
 }
 
+/// Compares the depths of four pixels with those at some addresses, which are floats.
+#[inline(always)]
+fn depth(at: [*mut u8; 4], test: Compare, write: bool, cover: &mut Lanes, z: &Floats) {
+    let mut old = [0.0f32; 4];
+    for i in 0..4 {
+        if cover[i] != 0 {
+            // SAFETY: a covered sample lies in the picture and starts with a float, and only this thread uses the row.
+            old[i] = unsafe { at[i].cast::<f32>().read_unaligned() };
+        }
+    }
+    // One question for all four, so that the compiler can use vectors.
+    macro_rules! all {
+        ($holds:tt) => {
+            std::array::from_fn(|i| if z[i] $holds old[i] { cover[i] } else { 0 })
+        };
+    }
+    let passed: Lanes = match test {
+        Compare::Never => [0; 4],
+        Compare::Less => all!(<),
+        Compare::Equal => all!(==),
+        Compare::LessEqual => all!(<=),
+        Compare::Greater => all!(>),
+        Compare::NotEqual => all!(!=),
+        Compare::GreaterEqual => all!(>=),
+        Compare::Always => *cover,
+    };
+    *cover = passed;
+    for i in 0..4 {
+        if write && cover[i] != 0 {
+            // SAFETY: as above.
+            unsafe { at[i].cast::<f32>().write_unaligned(z[i]) };
+        }
+    }
+}
+
 /// The tests of depth and stencil for one side of the shapes.
 pub struct Tests {
     pub depth: Option<(Surface, Compare)>,
@@ -76,10 +120,24 @@ pub struct Tests {
 
 impl Tests {
     /// Takes the samples that fail out of the coverage. `write` is false for a first look that changes nothing.
+    #[inline(always)]
     pub fn run(&self, x: i32, y: i32, coverage: &mut Coverage, z: &[Floats; 4], write: bool) {
-        if self.depth.is_none() && self.stencil.is_none() {
-            return;
+        if self.stencil.is_some() {
+            return self.run_both(x, y, coverage, z, write);
         }
+        let Some((surface, test)) = &self.depth else { return };
+        if surface.format == Format::Depth16 {
+            return self.run_both(x, y, coverage, z, write);
+        }
+        for (s, (cover, z)) in coverage.iter_mut().zip(z).enumerate() {
+            if *cover != [0; 4] {
+                depth(surface.four(x, y, s), *test, write && self.depth_write, cover, z);
+            }
+        }
+    }
+
+    /// The tests in their whole length.
+    fn run_both(&self, x: i32, y: i32, coverage: &mut Coverage, z: &[Floats; 4], write: bool) {
         for (s, (cover, z)) in coverage.iter_mut().zip(z).enumerate() {
             for i in (0..4).filter(|i| cover[*i] != 0).collect::<Few>() {
                 let (px, py) = place(x, y, i);
@@ -173,6 +231,7 @@ impl IntoIterator for Few {
 }
 
 /// The factor for a component.
+#[inline(always)]
 fn factor(
     f: BlendFactor,
     c: usize,
@@ -199,6 +258,28 @@ fn factor(
         BlendFactor::SrcAlphaSaturate if c == 3 => [1.0; 4],
         BlendFactor::SrcAlphaSaturate => std::array::from_fn(|i| source[3][i].min(1.0 - target[3][i])),
     }
+}
+
+/// Whether a factor is the same for red, green and blue.
+fn is_even(f: BlendFactor) -> bool {
+    use BlendFactor::{Constant, DstColor, OneMinusConstant, OneMinusDstColor, OneMinusSrcColor, SrcColor};
+    !matches!(f, SrcColor | OneMinusSrcColor | DstColor | OneMinusDstColor | Constant | OneMinusConstant)
+}
+
+/// Whether [`mix_even`] gives the same as [`mix`].
+fn is_simple(b: &Blend) -> bool {
+    b.equation == [BlendEquation::Add; 2] && is_even(b.source[0]) && is_even(b.target[0])
+}
+
+/// Adds colors with factors that red, green and blue share, as almost all apps do.
+#[inline(always)]
+fn mix_even(b: &Blend, source: &[Floats; 4], target: &[Floats; 4], constant: &[f32; 4]) -> [Floats; 4] {
+    let of = |f: BlendFactor, c: usize| factor(f, c, source, target, constant);
+    let (color, alpha) = ((of(b.source[0], 0), of(b.target[0], 0)), (of(b.source[1], 3), of(b.target[1], 3)));
+    std::array::from_fn(|c| {
+        let (fs, ft) = if c == 3 { &alpha } else { &color };
+        std::array::from_fn(|i| source[c][i] * fs[i] + target[c][i] * ft[i])
+    })
 }
 
 /// Joins new colors with those that are there. Each list has one entry for a component.
@@ -228,10 +309,18 @@ pub fn mix(blend: &Blend, source: &[Floats; 4], target: &[Floats; 4], constant: 
 
 /// How the colors of one output are stored.
 pub struct Paint {
-    pub surface: Surface,
-    pub blend: Option<Blend>,
+    surface: Surface,
+    blend: Option<Blend>,
     /// Components that are written: 1 is red, 8 is alpha.
-    pub mask: u8,
+    mask: u8,
+    simple: bool,
+}
+
+/// Limits a number, and makes 0 of what is none.
+#[inline(always)]
+#[expect(clippy::manual_clamp, reason = "`max` also takes away what is no number")]
+fn limited(v: f32) -> f32 {
+    v.max(0.0).min(1.0)
 }
 
 /// Formats whose numbers cannot be more than 1.
@@ -240,18 +329,84 @@ fn has_limit(format: Format) -> bool {
 }
 
 impl Paint {
+    pub fn new(surface: Surface, blend: Option<Blend>, mask: u8) -> Self {
+        // Pictures without alpha have a 1 there whatever is written.
+        let mask = if surface.base == Base::Rgb { mask | 8 } else { mask };
+        Self { surface, simple: blend.as_ref().is_some_and(is_simple), blend, mask }
+    }
+
+    /// Stores colors as bytes. All components are written.
+    #[inline(always)]
+    fn store_bytes(&self, x: i32, y: i32, coverage: &[Lanes], colors: &[Lanes; 4], constant: &[f32; 4]) {
+        let source: [Floats; 4] =
+            std::array::from_fn(|c| std::array::from_fn(|i| limited(f32::from_bits(colors[c][i]))));
+        let opaque = self.surface.base == Base::Rgb;
+        for (s, cover) in coverage.iter().enumerate() {
+            if *cover == [0; 4] {
+                continue;
+            }
+            let at = self.surface.four(x, y, s);
+            let mut out = source;
+            if let Some(blend) = &self.blend {
+                let mut old = [0u32; 4];
+                for i in 0..4 {
+                    if cover[i] != 0 {
+                        // SAFETY: a covered sample lies in the picture and has four bytes, and only this thread uses the row.
+                        old[i] = u32::from_le_bytes(unsafe { at[i].cast::<[u8; 4]>().read() });
+                    }
+                }
+                let mut target: [Floats; 4] = std::array::from_fn(|c| {
+                    std::array::from_fn(|i| (old[i] >> (8 * c) & 255) as i32 as f32 * (1.0 / 255.0))
+                });
+                if opaque {
+                    target[3] = [1.0; 4];
+                }
+                out = if self.simple {
+                    mix_even(blend, &source, &target, constant)
+                } else {
+                    mix(blend, &source, &target, constant)
+                };
+            }
+            if opaque {
+                out[3] = [1.0; 4];
+            }
+            let texels: [u32; 4] = std::array::from_fn(|i| {
+                let byte = |c: usize| {
+                    // SAFETY: the number lies between 0 and 256.
+                    let v = unsafe { (limited(out[c][i]) * 255.0 + 0.5).to_int_unchecked::<i32>() };
+                    (v as u32) << (8 * c)
+                };
+                byte(0) | byte(1) | byte(2) | byte(3)
+            });
+            for i in 0..4 {
+                if cover[i] != 0 {
+                    // SAFETY: as above.
+                    unsafe { at[i].cast::<[u8; 4]>().write(texels[i].to_le_bytes()) };
+                }
+            }
+        }
+    }
+
     /// Stores the colors of four pixels. `colors` has the bits of each component.
+    #[inline(always)]
     pub fn store(&self, x: i32, y: i32, coverage: &[Lanes], colors: &[Lanes; 4], constant: &[f32; 4]) {
         let format = self.surface.format;
+        if format == Format::Rgba8 && self.mask == 15 {
+            return self.store_bytes(x, y, coverage, colors, constant);
+        }
         if format.class() != Class::Float {
             return self.store_whole(x, y, coverage, colors);
         }
+        self.store_floats(x, y, coverage, colors, constant);
+    }
+
+    fn store_floats(&self, x: i32, y: i32, coverage: &[Lanes], colors: &[Lanes; 4], constant: &[f32; 4]) {
+        let format = self.surface.format;
         let mut source = colors.map(|c| c.map(f32::from_bits));
         // Fixed numbers are limited before they are blended.
         if has_limit(format) {
             source = source.map(|c| c.map(|v| v.clamp(0.0, 1.0)));
         }
-        let is_plain = matches!(format, Format::Rgba8);
         let opaque = self.surface.base == Base::Rgb;
         for (s, cover) in coverage.iter().enumerate() {
             if *cover == [0; 4] {
@@ -271,17 +426,6 @@ impl Paint {
             }
             if opaque {
                 out[3] = [1.0; 4];
-            }
-            if is_plain && self.mask == 15 {
-                // The common case, for which the compiler can use vectors.
-                let bytes = out.map(|c| c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32));
-                for i in (0..4).filter(|i| cover[*i] != 0) {
-                    let v = bytes[0][i] | bytes[1][i] << 8 | bytes[2][i] << 16 | bytes[3][i] << 24;
-                    let (px, py) = place(x, y, i);
-                    // SAFETY: the sample has four bytes, and only this thread uses the row.
-                    unsafe { self.surface.sample(px, py, s).cast::<[u8; 4]>().write(v.to_le_bytes()) };
-                }
-                continue;
             }
             for i in (0..4).filter(|i| cover[*i] != 0) {
                 let v = from_light(format, [0, 1, 2, 3].map(|c| out[c][i]));
@@ -330,6 +474,39 @@ mod tests {
     use super::*;
     use crate::soft::shader::code::TRUE;
 
+    #[test]
+    fn both_ways_to_mix_are_the_same() {
+        use BlendFactor::*;
+        let numbers =
+            [[0.1f32, 0.9, 0.5, 1.0], [0.0, 0.3, 1.0, 0.7], [0.2, 0.2, 0.8, 0.4], [1.0, 0.0, 0.5, 0.25]];
+        let (source, target) = (numbers, [numbers[2], numbers[3], numbers[0], numbers[1]]);
+        let all = [
+            Zero,
+            One,
+            SrcAlpha,
+            OneMinusSrcAlpha,
+            DstAlpha,
+            OneMinusDstAlpha,
+            ConstantAlpha,
+            SrcAlphaSaturate,
+        ];
+        let equation = [BlendEquation::Add; 2];
+        for (a, b) in all.iter().flat_map(|a| all.map(|b| (*a, b))) {
+            for blend in [
+                Blend { source: [a, b], target: [b, a], equation },
+                Blend { source: [a, SrcColor], target: [b, DstColor], equation },
+            ] {
+                assert!(is_simple(&blend));
+                let constant = [0.1, 0.2, 0.3, 0.4];
+                assert_eq!(
+                    mix(&blend, &source, &target, &constant),
+                    mix_even(&blend, &source, &target, &constant)
+                );
+            }
+        }
+        assert!(!is_simple(&Blend { source: [DstColor, One], target: [Zero, One], equation }));
+    }
+
     fn surface(bytes: &mut [u8], format: Format) -> Surface {
         let pixel = format.bytes();
         Surface { at: bytes.as_mut_ptr(), format, row: pixel * 2, pixel, base: Base::Rgba }
@@ -343,12 +520,11 @@ mod tests {
             target: [BlendFactor::OneMinusSrcAlpha, BlendFactor::Zero],
             equation: [BlendEquation::Add; 2],
         };
-        let mut paint = Paint { surface: surface(&mut bytes, Format::Rgba8), blend: Some(half), mask: 15 };
+        let place = surface(&mut bytes, Format::Rgba8);
+        let paint = Paint::new(place, Some(half), 15);
         let red = [1.0f32, 0.0, 0.0, 0.5].map(|v| [v.to_bits(); 4]);
         paint.store(0, 0, &[[TRUE, 0, 0, TRUE]], &red, &[0.0; 4]);
-        paint.mask = 2;
-        paint.blend = None;
-        paint.store(0, 0, &[[0, TRUE, 0, 0]], &[[1.0f32.to_bits(); 4]; 4], &[0.0; 4]);
+        Paint::new(place, None, 2).store(0, 0, &[[0, TRUE, 0, 0]], &[[1.0f32.to_bits(); 4]; 4], &[0.0; 4]);
         assert_eq!(bytes[..8], [178, 50, 50, 128, 100, 255, 100, 100]);
         assert_eq!(bytes[8..], [100, 100, 100, 100, 178, 50, 50, 128]);
     }

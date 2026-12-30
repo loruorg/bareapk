@@ -12,10 +12,12 @@ mod math;
 mod memory;
 mod module;
 mod operator;
+mod pass;
 mod texture;
 
 pub use image::storage_format;
 use naga::{Module, ResourceBinding};
+pub use pass::{PLACE as PASSED_PLACE, passed};
 
 use super::Stage;
 use super::link::Linked;
@@ -37,6 +39,8 @@ pub struct Options {
     pub scaled: Vec<(u32, bool)>,
     /// The near end of the depth has a larger number than the far end.
     pub reversed: bool,
+    /// The vertices are done already, and the shader gives them away as they are.
+    pub passed: bool,
 }
 
 /// A component of a texel, or a number in its place.
@@ -99,6 +103,9 @@ pub fn texture_binding(slot: u32) -> (ResourceBinding, ResourceBinding) {
 type Lowered<T> = Result<T, String>;
 
 pub fn lower(linked: &Linked, stage: Stage, options: &Options) -> Lowered<Module> {
+    if options.passed {
+        return Ok(pass::build(linked));
+    }
     let shader = linked.shader(stage).ok_or("the program has no such shader")?;
     module::Builder::new(linked, shader, options).build()
 }

@@ -2,9 +2,8 @@
 
 use super::bind::{Bound, Locks};
 use super::pool::Pool;
-use super::sample::answer;
 use super::shader::code::{Lanes, SHARED, TRUE, input, output};
-use super::shader::frame::{Frame, Part};
+use super::shader::frame::Part;
 use super::shader::{Machine, Shader};
 use crate::device::Dispatch;
 
@@ -56,14 +55,9 @@ fn group(bound: &Bound<'_>, shader: &Shader, groups: [u32; 3], own: [u32; 3]) {
         // All of the group come to the same barrier, because it stands outside of every branch.
         let mut next = 0;
         for four in &mut all {
-            let mut frame = Frame::new(
-                four.inputs.as_ptr(),
-                outputs.as_mut_ptr(),
-                four.memory.as_mut_ptr(),
-                parts.as_ptr(),
-                shader.code.calls.as_ptr(),
-            );
-            (frame.pictures, frame.answer) = (std::ptr::from_ref(&bound.pictures).cast(), answer);
+            let (inputs, memory) = (four.inputs.as_ptr(), four.memory.as_mut_ptr());
+            let mut frame = bound.frame(shader, inputs, outputs.as_mut_ptr(), memory);
+            frame.buffers = parts.as_ptr();
             // SAFETY: the frame has the sizes that the shader says, and the parts of uniforms were made long enough.
             next = unsafe { shader.run(&mut four.machine, &frame, from) };
         }

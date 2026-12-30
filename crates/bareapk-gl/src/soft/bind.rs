@@ -6,10 +6,10 @@ use std::sync::Arc;
 use parking_lot::{RwLockReadGuard, RwLockWriteGuard};
 
 use super::raster::pixel::Surface;
-use super::sample::{Pictures, Sight, View};
+use super::sample::{Pictures, Sight, View, answerer};
 use super::shader::Shader;
-use super::shader::code::{BUFFERS, FIRST_STORAGE};
-use super::shader::frame::Part;
+use super::shader::code::{BUFFERS, FIRST_STORAGE, Lanes};
+use super::shader::frame::{Answer, Frame, Part};
 use super::texture::{SoftTexture, own};
 use crate::device::driver::numbers;
 use crate::device::{Attachment, Buffer, Contents, Pages, Range, Rect, Resources, Target, Texture};
@@ -109,6 +109,8 @@ impl<'a> Locks<'a> {
 pub struct Bound<'a> {
     pub parts: Box<[Part; BUFFERS]>,
     pub pictures: Pictures<'a>,
+    /// The function that reads the pictures.
+    answer: Answer,
     /// Memory of our own, for blocks that need more bytes than their buffer has, and copies of pictures.
     _copies: Vec<Vec<u32>>,
     _pictures: Vec<Pages>,
@@ -222,7 +224,23 @@ impl<'a> Bound<'a> {
             });
             pictures.samplers.push(sight);
         }
-        Self { parts, pictures, _copies: copies, _pictures: extra }
+        // The back end without a compiler also goes without the special instructions, so tests see both ways.
+        let answer = answerer(shaders.iter().all(|s| s.is_compiled()));
+        Self { parts, pictures, answer, _copies: copies, _pictures: extra }
+    }
+
+    /// What a shader needs to run with these things.
+    pub fn frame(
+        &self,
+        shader: &Shader,
+        inputs: *const Lanes,
+        outputs: *mut Lanes,
+        memory: *mut Lanes,
+    ) -> Frame {
+        let calls = shader.code.calls.as_ptr();
+        let mut frame = Frame::new(inputs, outputs, memory, self.parts.as_ptr(), calls);
+        (frame.pictures, frame.answer) = (std::ptr::from_ref(&self.pictures).cast(), self.answer);
+        frame
     }
 }
 

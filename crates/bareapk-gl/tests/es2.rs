@@ -436,3 +436,37 @@ fn wrong_calls_are_errors() {
         wrong("glUniform1f", &[0, 0], 0x502);
     });
 }
+
+#[test]
+fn lines_can_be_wide() {
+    everywhere(20, |app| {
+        let vertex = "attribute vec4 at; varying float part; void main() { part = at.z; gl_Position = vec4(at.xy, 0, 1); }";
+        let fragment = "precision mediump float; varying float part; void main() { gl_FragColor = vec4(part, 1.0, 0.0, 1.0); }";
+        let p = app.program(vertex, fragment);
+        let at = app.attribute(p, "at");
+        // One along the middle of the window from left to right, and one up the middle that leaves it at both ends.
+        app.floats(
+            at,
+            4,
+            &[-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, -3.0, 1.0, 0.0, 0.0, 3.0, 1.0, 0.0],
+        );
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        let mut range = [0.0f32; 2];
+        gl!(app, glGetFloatv(0x846e, &mut range));
+        assert!(range[0] == 1.0 && range[1] >= 8.0);
+        gl!(app, glLineWidth(6.0f32));
+        gl!(app, glDrawArrays(LINES, 0, 4));
+        for (y, there) in [(20, false), (21, true), (26, true), (27, false)] {
+            app.expect(16, y, if there { [66, 255, 0, 255] } else { BLACK });
+        }
+        for (x, there) in [(28, false), (29, true), (34, true), (35, false)] {
+            app.expect(x, 45, if there { [255, 255, 0, 255] } else { BLACK });
+            app.expect(x, 1, if there { [255, 255, 0, 255] } else { BLACK });
+        }
+        gl!(app, glLineWidth(1.0f32));
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        gl!(app, glDrawArrays(LINES, 0, 2));
+        let rows = (0..48).filter(|y| app.pixel(16, *y)[1] != 0).count();
+        assert_eq!(rows, 1, "{}", app.name);
+    });
+}

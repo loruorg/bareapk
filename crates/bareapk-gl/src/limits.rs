@@ -39,6 +39,7 @@ pub const GEOMETRY_VERTICES: usize = 256;
 pub const GEOMETRY_COMPONENTS: usize = 64;
 pub const GEOMETRY_TOTAL_COMPONENTS: usize = 1024;
 pub const GEOMETRY_INVOCATIONS: usize = 32;
+pub const LINE_WIDTH: f32 = 64.0;
 pub const TEXTURE_SIZE: usize = 8192;
 pub const TEXTURE_3D_SIZE: usize = 2048;
 pub const TEXTURE_LAYERS: usize = 256;

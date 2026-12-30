@@ -4,20 +4,22 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::bind::{BoundSlot, Sample, SlotKind};
-use super::program::{CardProgram, Color, DepthStencil, Key};
+use super::program::{CardProgram, Color, DepthStencil, Input, InputBuffer, Key};
 use super::texture::{self, Aspect, CardTexture, Look, next_number, own};
-use super::vertices::{Buffers, Order, Span, alone_topology};
+use super::vertices::{Buffers, Order, Span, alone_topology, wide_format};
 use super::work::{Place, Work};
 use super::{Gpu, SamplerKey, formats};
 use crate::device::driver::numbers;
 use crate::device::{
-    BlendFactor, Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Resources, Target, Topology, Vertices,
+    BlendFactor, Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Target, Topology,
+    Vertices,
 };
 use crate::glsl::Stage;
 use crate::glsl::lower::{
-    COUNTERS, Component, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, Options,
+    COUNTERS, Component, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, Options, PASSED_PLACE, passed,
 };
 use crate::glsl::types::{Dim, Sampler, Scalar};
+use crate::limits;
 use crate::pixels::format::{Class, Format};
 
 /// All bindings of a draw.
@@ -219,8 +221,9 @@ impl Gpu {
         };
         let batch = work.batch;
         if let Some(layout) = &layouts.groups[0] {
-            // A layout with the same entries is the same for the card, so the number of its blocks is enough.
-            key.push(linked.blocks.iter().fold(0, |k, b| k << 4 | u64::from(b.stages.0)));
+            // A layout with the same entries is the same for the card, and these have the stages that see them.
+            let compute = u64::from(linked.shader(Stage::Compute).is_some());
+            key.push(linked.blocks.iter().fold(compute, |k, b| k << 4 | u64::from(b.stages.0)));
             groups[0] = Some(work.groups.get(key, batch, || {
                 let mut entries = vec![
                     wgpu::BindGroupEntry {
@@ -338,8 +341,8 @@ impl Gpu {
         Ok(self.card.device.create_bind_group(&descriptor))
     }
 
-    /// Runs the vertex shader on the processor, because no card has a command to keep its outputs.
-    fn capture(self: &Arc<Self>, program: &CardProgram, d: &Draw<'_>) -> Result<(), String> {
+    /// Brings all that the vertex shader reads to the processor.
+    fn fetch_sources(self: &Arc<Self>, d: &Draw<'_>) {
         let ranges = d.resources.blocks.iter().chain(d.resources.storage);
         let mut buffers: Vec<_> = ranges.filter_map(|r| r.buffer.as_ref()).collect();
         for a in d.attributes.iter().flatten() {
@@ -352,15 +355,50 @@ impl Gpu {
                 crate::device::Device::fetch(self, buffer);
             }
         }
-        program.captures()?.run(d);
-        Ok(())
+    }
+
+    /// Draws lines as triangles, which the processor makes.
+    fn wide_lines(
+        self: &Arc<Self>,
+        work: &mut Work,
+        program: &CardProgram,
+        d: &Draw<'_>,
+        bound: &Bound,
+        corners: &[f32],
+    ) -> Result<(), String> {
+        let slots = passed(d.resources.program.linked());
+        let stride = (slots.len() as u32 + 1) * 16;
+        let place = Input { location: PASSED_PLACE, format: wgpu::VertexFormat::Float32x4, offset: 0 };
+        let rest = slots.iter().zip(1..).map(|(s, i)| Input {
+            location: s.location.into(),
+            format: wide_format(s.scalar),
+            offset: i * 16,
+        });
+        let layout =
+            InputBuffer { stride, per_instance: false, inputs: [place].into_iter().chain(rest).collect() };
+        let bytes = bytemuck::cast_slice(corners);
+        let count = bytes.len() as u32 / stride;
+        if count == 0 {
+            return Ok(());
+        }
+        let places = vec![work.stream.put(self, bytes, 16)];
+        let inputs = Buffers { layout: vec![layout], places, scaled: Vec::new() };
+        let raster = Raster { offset: None, ..d.raster.clone() };
+        let d = Draw { topology: Topology::Triangles, instances: 1, raster: &raster, ..d.clone() };
+        let order = Order::Plain { first: 0, count };
+        let mut key = self.key(&d, bound, &inputs, false, true, &order, None, 0);
+        key.vertex = Options { gpu: true, passed: true, ..Options::default() };
+        let pipeline = program.pipeline(&key)?;
+        self.emit(work, &d, bound, &inputs, &order, false, &pipeline, 0)
     }
 
     pub fn run_draw(self: &Arc<Self>, d: &Draw<'_>) -> Result<(), String> {
         let program =
             super::program::own(d.resources.program).ok_or("the program belongs to another device")?;
         if d.capture.is_some() {
-            self.capture(program, d)?;
+            // No card has a command to keep the outputs of vertices, so the processor makes them.
+            self.fetch_sources(d);
+            program.captures()?.run(d);
         }
         let scissor = d.scissor;
         if d.raster.discard || scissor.is_empty() || d.viewport.is_empty() || d.vertices.count() == 0 {
@@ -385,6 +423,13 @@ impl Gpu {
             return Err(format!("the card cannot draw {:?}", d.topology));
         }
         let linked = d.resources.program.linked().clone();
+        let width = d.line_width.round().min(limits::LINE_WIDTH);
+        let wide = if !points && !shapes && width > 1.0 {
+            self.fetch_sources(d);
+            Some(program.captures()?.lines(d, width, depth_range(d.depth_range).2))
+        } else {
+            None
+        };
         let mut work = self.work.lock();
         let work = &mut *work;
         let bound = self.bind(work, program, &d.resources, Some((d.target, d.viewport, d.depth_range)))?;
@@ -394,15 +439,25 @@ impl Gpu {
         let last_first = program.has_flat && !points;
         let apart = !points
             && (formats::topology(d.topology).is_none() || last_first || (d.restart && indexed && !strip));
-        let instances = if points { d.instances } else { 1 };
+        let instances = match &wide {
+            Some(corners) => {
+                self.wide_lines(work, program, d, &bound, corners)?;
+                0
+            }
+            None if points => d.instances,
+            None => 1,
+        };
         for instance in 0..instances {
             let span = self.span(d, points, instance);
             let Some(inputs) = self.inputs(work, &linked, d.attributes, &span) else {
                 return Err("the card has no memory for vertices".into());
             };
             let order = if points {
-                let count = span.gather.as_ref().map_or(span.count, |g| g.len() as u32);
-                Some(Order::Plain { first: 0, count })
+                let count = d.vertices.count();
+                Some(match &span.gather {
+                    Some(list) => Order::Plain { first: 0, count: list.len() as u32 },
+                    None => Order::Plain { first: span.count - count, count },
+                })
             } else {
                 self.order(work, d.topology, &d.vertices, d.restart, apart, last_first, span.shift)
             };
@@ -427,7 +482,12 @@ impl Gpu {
             _ => None,
         });
         let instances = d.instances;
+        // `gl_VertexID` has no place. A shader that reads it needs the numbers as they are.
+        let counts = d.resources.program.linked().attributes.iter().any(|a| a.location.is_none());
+        let reads_memory = memory.is_some();
+        let memory = memory.filter(|_| !counts);
         let (shift, count, gather) = match &d.vertices {
+            Vertices::Plain { first, count } if points && counts => (0, first + count, None),
             Vertices::Plain { first, count } if points => (*first, *count, None),
             Vertices::Plain { first, count } => {
                 let shift = memory.unwrap_or(0);
@@ -437,7 +497,7 @@ impl Gpu {
                 let shift = memory.unwrap_or(0);
                 // Most draws have all vertices in a buffer of the card, and then nobody has to look at the indices.
                 let (mut highest, mut gather) = (0, None);
-                if points || memory.is_some() || self.converts(d) {
+                if points || reads_memory || self.converts(d) {
                     let list = d.vertices.list();
                     let stop = d.restart.then(|| kind.restart());
                     let used = || list.iter().copied().filter(|i| Some(*i) != stop);
@@ -692,7 +752,7 @@ impl Gpu {
             }
         }
         match order {
-            Order::Plain { count, .. } if points => p.draw(0..6, 0..*count),
+            Order::Plain { first, count } if points => p.draw(0..6, *first..first + count),
             Order::Plain { first, count } => p.draw(*first..first + count, 0..d.instances),
             Order::Indexed { place, wide, count, base } => {
                 let own = (place.number, place.offset, *wide);

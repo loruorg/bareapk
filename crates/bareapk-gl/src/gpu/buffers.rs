@@ -162,12 +162,23 @@ impl Gpu {
         out
     }
 
+    /// Waits until the card has told something. None when it has failed.
+    pub fn wait_until(&self, is_done: impl Fn() -> bool) -> Option<()> {
+        self.card.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        // Another thread that waits too may have taken the message of the card, and passes it on a little later.
+        while !is_done() {
+            std::thread::yield_now();
+            self.card.device.poll(wgpu::PollType::Poll).ok()?;
+        }
+        Some(())
+    }
+
     /// Waits for a buffer and shows its bytes. The function is not called when the card has failed.
     pub fn with_mapped(&self, buffer: &wgpu::Buffer, size: u64, see: &mut dyn FnMut(&[u8])) {
-        let done = Arc::new(Mutex::new(false));
+        let done = Arc::new(Mutex::new(None));
         let own = done.clone();
-        buffer.map_async(wgpu::MapMode::Read, 0..size, move |r| *own.lock() = r.is_ok());
-        if self.card.device.poll(wgpu::PollType::wait_indefinitely()).is_err() || !*done.lock() {
+        buffer.map_async(wgpu::MapMode::Read, 0..size, move |r| *own.lock() = Some(r.is_ok()));
+        if self.wait_until(|| done.lock().is_some()) != Some(()) || *done.lock() != Some(true) {
             return;
         }
         if let Ok(bytes) = buffer.get_mapped_range(0..size) {

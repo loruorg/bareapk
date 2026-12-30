@@ -5,9 +5,7 @@ use std::sync::Arc;
 
 use super::bind::{Bound, Locks};
 use super::pool::Pool;
-use super::sample::answer;
 use super::shader::code::{Lanes, TRUE, input, output};
-use super::shader::frame::Frame;
 use super::shader::{Machine, Shader};
 use crate::device::vertices::read;
 use crate::device::{self, Attribute, Buffer, Number, Source, Topology, Vertices, vertices::alone};
@@ -130,7 +128,7 @@ impl Fed<'_> {
     /// The four numbers for a vertex. What lies outside of the memory is zero.
     fn read(&self, vertex: u32, instance: u32) -> [u32; 4] {
         let a = &self.attribute;
-        let n = if a.divisor == 0 { vertex } else { instance / a.divisor };
+        let n = instance.checked_div(a.divisor).unwrap_or(vertex);
         let start = match &a.source {
             Source::Constant(v) => return *v,
             Source::Buffer(_, offset) => *offset as usize,
@@ -207,14 +205,7 @@ fn shade_some(
     let mut memory: Vec<Lanes> = vec![[0; 4]; shader.memory()];
     let mut machine = Machine::default();
     shader.prepare(&mut machine);
-    let mut frame = Frame::new(
-        inputs.as_ptr(),
-        outputs.as_mut_ptr(),
-        memory.as_mut_ptr(),
-        bound.parts.as_ptr(),
-        shader.code.calls.as_ptr(),
-    );
-    (frame.pictures, frame.answer) = (std::ptr::from_ref(&bound.pictures).cast(), answer);
+    let frame = bound.frame(shader, inputs.as_ptr(), outputs.as_mut_ptr(), memory.as_mut_ptr());
     let inputs = &raw mut inputs;
     for (four, to) in numbers.chunks(4).zip(to.chunks_mut(4 * stride)) {
         {
@@ -223,10 +214,9 @@ fn shade_some(
             // The last vertex also stands for those that are missing.
             let number = |i: usize| four[i.min(four.len() - 1)];
             for f in fed {
-                for i in 0..4 {
-                    let v = f.read(number(i), instance);
-                    (0..4).for_each(|c| inputs[f.location as usize * 4 + c][i] = v[c]);
-                }
+                let read = [0, 1, 2, 3].map(|i| f.read(number(i), instance));
+                let own = &mut inputs[f.location as usize * 4..][..4];
+                own.iter_mut().enumerate().for_each(|(c, to)| *to = read.map(|v| v[c]));
             }
             inputs[input::VERTEX as usize] = [0, 1, 2, 3].map(number);
             inputs[input::INSTANCE as usize] = [instance; 4];

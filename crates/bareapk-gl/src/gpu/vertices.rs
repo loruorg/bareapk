@@ -35,7 +35,7 @@ pub fn alone_topology(t: Topology) -> wgpu::PrimitiveTopology {
     }
 }
 
-fn wide_format(scalar: Scalar) -> wgpu::VertexFormat {
+pub fn wide_format(scalar: Scalar) -> wgpu::VertexFormat {
     match scalar {
         Scalar::Int => wgpu::VertexFormat::Sint32x4,
         Scalar::Uint => wgpu::VertexFormat::Uint32x4,
@@ -146,7 +146,8 @@ impl Gpu {
                 Source::Memory(bytes, low) => (bytes, -(i64::from(*low) * i64::from(stride))),
                 Source::Constant(_) => continue,
             };
-            if let (Source::Memory(..), Some((format, scaled))) = (&a.source, known)
+            if let (Source::Memory(_, low), Some((format, scaled))) = (&a.source, known)
+                && first >= *low
                 && direct(0)
             {
                 let from = (start + i64::from(first) * i64::from(stride)) as usize;

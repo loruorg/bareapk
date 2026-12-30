@@ -4,12 +4,14 @@ mod bind;
 mod clear;
 mod compute;
 mod draw;
+mod flat;
 mod pool;
 mod raster;
 mod sample;
 mod shader;
 mod texture;
 mod vertex;
+mod wide;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

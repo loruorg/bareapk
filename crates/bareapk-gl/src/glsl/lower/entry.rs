@@ -23,7 +23,7 @@ struct Outputs {
     values: Vec<H>,
 }
 
-fn location(slot: &Slot) -> Binding {
+pub(super) fn location(slot: &Slot) -> Binding {
     let interpolation = match slot.interpolation {
         Interpolation::Smooth => naga::Interpolation::Perspective,
         Interpolation::Flat => naga::Interpolation::Flat,
@@ -43,7 +43,7 @@ fn location(slot: &Slot) -> Binding {
     }
 }
 
-fn plain_location(location: u32) -> Binding {
+pub(super) fn plain_location(location: u32) -> Binding {
     Binding::Location { location, interpolation: None, sampling: None, blend_src: None, per_primitive: false }
 }
 
@@ -514,7 +514,7 @@ impl Writer<'_, '_> {
 }
 
 /// How many numbers a location has.
-fn width(all: &[Slot], location: u8) -> u8 {
+pub(super) fn width(all: &[Slot], location: u8) -> u8 {
     all.iter().filter(|s| s.location == location).map(|s| s.component + s.count).max().unwrap_or(4)
 }
 

@@ -9,13 +9,13 @@ use super::raster::{
     Corner, Coverage, FOUR_SAMPLES, ONE_SAMPLE, Plane, Shape, clip, cover, is_empty, is_inside, is_outside,
     line, point, triangle,
 };
-use super::sample::answer;
+use super::sample::has_wide;
 use super::shader::code::{Lanes, TRUE, input, output};
-use super::shader::frame::Frame;
 use super::shader::{Machine, Shader};
 use super::vertex::{self, Capture, HEAD, Varying};
 use crate::device::driver::MOST_POINT;
 use crate::device::{Culled, Draw, Rect, Topology};
+use crate::limits::LINE_WIDTH;
 use crate::pixels::format::Format;
 
 /// The shaders of a draw. Without the second one only the depth is drawn.
@@ -43,7 +43,7 @@ pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> u
             for (i, a) in d.target.colors.iter().enumerate().take(8) {
                 let mask = d.raster.color_mask[i];
                 let Some(a) = a.as_ref().filter(|_| mask != 0) else { continue };
-                paints[i] = locks.surface(a).map(|surface| Paint { surface, blend: d.raster.blend[i], mask });
+                paints[i] = locks.surface(a).map(|surface| Paint::new(surface, d.raster.blend[i], mask));
             }
             depth = d.target.depth.as_ref().and_then(|a| locks.surface(a));
             stencil = d.target.stencil.as_ref().and_then(|a| locks.surface(a));
@@ -72,6 +72,7 @@ pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> u
             planes: Vec::new(),
             counts,
             passed: &passed,
+            wide: has_wide() && all.iter().all(|s| s.is_compiled()),
         };
         for instance in 0..d.instances {
             let shaded =
@@ -113,6 +114,9 @@ struct Scene<'a> {
     planes: Vec<Plane>,
     counts: bool,
     passed: &'a AtomicU64,
+    /// The processor has the instructions of the second copy of `band`.
+    #[cfg_attr(not(target_arch = "x86_64"), expect(dead_code))]
+    wide: bool,
 }
 
 impl Scene<'_> {
@@ -187,7 +191,13 @@ impl Scene<'_> {
         let raster = self.d.raster;
         if let ([a, b], [na, nb]) = (places, numbers) {
             let ends = [self.on_screen(a), self.on_screen(b)];
-            self.shapes.extend(line(ends, [na, nb], self.flat, self.d.line_width, &mut self.planes));
+            self.shapes.extend(line(
+                ends,
+                [na, nb],
+                self.flat,
+                self.d.line_width.min(LINE_WIDTH),
+                &mut self.planes,
+            ));
             return;
         }
         let corners = [0, 1, 2].map(|i| self.on_screen(&places[i]));
@@ -249,6 +259,23 @@ impl Scene<'_> {
     }
 
     fn band(&self, area: &Rect) {
+        #[cfg(target_arch = "x86_64")]
+        if self.wide {
+            // SAFETY: the processor has the instructions.
+            return unsafe { self.wide_band(area) };
+        }
+        self.any_band(area);
+    }
+
+    /// The same, compiled with wider vectors.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn wide_band(&self, area: &Rect) {
+        self.any_band(area);
+    }
+
+    #[inline(always)]
+    fn any_band(&self, area: &Rect) {
         let four = self.d.target.samples > 1;
         let samples: &[(i64, i64)] = if four { &FOUR_SAMPLES } else { &ONE_SAMPLE };
         let mut painter = Painter::new(self, samples);
@@ -257,7 +284,7 @@ impl Scene<'_> {
                 continue;
             }
             painter.start(shape);
-            cover(shape, area, samples, &mut |x, y, c| painter.pixels(shape, x, y, c));
+            cover(shape, area, samples, |x, y, c| painter.pixels(shape, x, y, c));
         }
         if self.counts {
             self.passed.fetch_add(painter.passed, Ordering::Relaxed);
@@ -279,9 +306,12 @@ struct Painter<'a> {
     early: bool,
     /// The shader gives the depth, so nobody knows it before.
     own_depth: bool,
+    /// The shader reads its place, the place in a point, and which samples it has.
+    reads: [bool; 3],
     passed: u64,
 }
 
+#[inline(always)]
 fn at(plane: &Plane, x: &Floats, y: &Floats) -> Floats {
     std::array::from_fn(|i| plane[0] + plane[1] * x[i] + plane[2] * y[i])
 }
@@ -312,6 +342,10 @@ impl<'a> Painter<'a> {
             read,
             early,
             own_depth,
+            reads: [input::POSITION, input::POINT, input::COVERAGE].map(|first| {
+                let count = if first == input::POSITION { 4 } else { 2 };
+                scene.shader.is_some_and(|s| (first..first + count).any(|i| s.code.inputs.has(i)))
+            }),
             passed: 0,
         }
     }
@@ -325,6 +359,7 @@ impl<'a> Painter<'a> {
         self.inputs[input::PRIMITIVE as usize] = [shape.primitive; 4];
     }
 
+    #[inline(always)]
     fn pixels(&mut self, shape: &Shape, x: i32, y: i32, coverage: &Coverage) {
         let scene = self.scene;
         let mut coverage = *coverage;
@@ -365,32 +400,32 @@ impl<'a> Painter<'a> {
             let n = at(&scene.planes[shape.planes + i], &px, &py);
             self.inputs[v.at as usize] = std::array::from_fn(|i| (n[i] * w[i]).to_bits());
         }
-        let place = input::POSITION as usize;
-        self.inputs[place] = [0, 1, 0, 1].map(|i| ((x + i) as f32 + 0.5).to_bits());
-        self.inputs[place + 1] = [0, 0, 1, 1].map(|i| ((y + i) as f32 + 0.5).to_bits());
-        self.inputs[place + 2] = z[0].map(f32::to_bits);
-        self.inputs[place + 3] = near.map(f32::to_bits);
-        if let Some([s, t]) = &shape.sprite {
+        let [place, point, mask] = self.reads;
+        if place {
+            let place = input::POSITION as usize;
+            self.inputs[place] = [0, 1, 0, 1].map(|i| ((x + i) as f32 + 0.5).to_bits());
+            self.inputs[place + 1] = [0, 0, 1, 1].map(|i| ((y + i) as f32 + 0.5).to_bits());
+            self.inputs[place + 2] = z[0].map(f32::to_bits);
+            self.inputs[place + 3] = near.map(f32::to_bits);
+        }
+        if let (true, Some([s, t])) = (point, &shape.sprite) {
             self.inputs[input::POINT as usize] = at(s, &px, &py).map(f32::to_bits);
             self.inputs[input::POINT as usize + 1] = at(t, &px, &py).map(f32::to_bits);
         }
         self.inputs[input::LIVE as usize] = live;
-        let mask = |i: usize| coverage.iter().enumerate().fold(0, |all, (s, c)| all | (c[i] & 1) << s);
-        self.inputs[input::COVERAGE as usize] = [0, 1, 2, 3].map(mask);
-        let mut frame = Frame::new(
-            self.inputs.as_ptr(),
-            self.outputs.as_mut_ptr(),
-            self.memory.as_mut_ptr(),
-            scene.bound.parts.as_ptr(),
-            shader.code.calls.as_ptr(),
-        );
-        (frame.pictures, frame.answer) = (std::ptr::from_ref(&scene.bound.pictures).cast(), answer);
+        if mask {
+            let mask = |i: usize| coverage.iter().enumerate().fold(0, |all, (s, c)| all | (c[i] & 1) << s);
+            self.inputs[input::COVERAGE as usize] = [0, 1, 2, 3].map(mask);
+        }
+        let (inputs, outputs) = (self.inputs.as_ptr(), self.outputs.as_mut_ptr());
+        let frame = scene.bound.frame(shader, inputs, outputs, self.memory.as_mut_ptr());
         // SAFETY: the frame has the sizes that the shader says, and the parts of uniforms were made long enough.
         unsafe { shader.run(&mut self.machine, &frame, 0) };
         self.finish(shader, tests, x, y, coverage, z);
     }
 
     /// Everything behind the shader.
+    #[inline(always)]
     fn finish(
         &mut self,
         shader: &Shader,
