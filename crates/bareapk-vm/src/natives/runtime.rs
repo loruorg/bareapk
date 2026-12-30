@@ -77,7 +77,9 @@ fn vm_runtime(reg: &mut Registry) {
         }
         // Objects do not move, so each array has a fixed address.
         let shift = shift_of(env.class_of(array).letter);
-        Ok(env.at(array.offset() + array_data(shift)) as i64)
+        let data = env.at(array.offset() + array_data(shift));
+        env.lend(data, env.length_of(array).unwrap_or(0) << shift);
+        Ok(data as i64)
     })
     .method("bootClassPath", "()Ljava/lang/String;", |env: &Env, _: Ref| boot_jars(env.vm()).join(":"))
     .method("classPath", "()Ljava/lang/String;", |env: &Env, _: Ref| env.vm().options.class_path.clone())

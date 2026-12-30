@@ -63,6 +63,12 @@ pub trait Compiler: Send + Sync + 'static {
 
     /// Methods that wait for their code still run in the interpreter, so more threads may be useful.
     fn remind(&self) {}
+
+    /// True while a thread of the compiler has a wish to fulfil. Such a thread reads classes and methods, and the runtime does
+    /// not know it.
+    fn is_at_work(&self) -> bool {
+        false
+    }
 }
 
 /// A number of a site with this bit is an index into [`MachineCode::inlined`]. Without it, the number is the position in the

@@ -28,6 +28,7 @@ mod object;
 mod peers;
 mod registry;
 mod service;
+mod sleep;
 mod strings;
 mod thread;
 mod vm;

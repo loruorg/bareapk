@@ -53,7 +53,7 @@ unsafe impl Sync for Bits {}
 impl Bits {
     /// The table at a fixed place of the range. The first `ready` bytes of it are there already.
     fn new(space: &Space, place: u32, ready: u32) -> std::io::Result<Bits> {
-        space.commit(place + ready, BITS_LEN - ready)?;
+        space.commit_late(place + ready, BITS_LEN - ready)?;
         Ok(Bits(space.at(place).cast()))
     }
 
@@ -205,7 +205,7 @@ pub(crate) struct Found {
 impl Found {
     fn new(space: &Space, table: usize) -> std::io::Result<Found> {
         let marks = Bits::new(space, MARKS_START[table], 0)?;
-        space.commit(LINES_START[table], LINES_LEN)?;
+        space.commit_late(LINES_START[table], LINES_LEN)?;
         // SAFETY: the memory is usable, aligned and full of zeros, and it lives as long as the space, which the heap keeps.
         let lines = unsafe {
             std::slice::from_raw_parts(space.at(LINES_START[table]).cast(), LINES_LEN as usize / 8)
