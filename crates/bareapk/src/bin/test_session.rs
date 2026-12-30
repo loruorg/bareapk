@@ -189,11 +189,32 @@ impl Engine for TestApp {
                 self.state().text.pop();
                 Reply::Done
             }
+            Request::Keyboard { down: true, text: Some(text), .. } => {
+                self.state().text.push_str(&text);
+                Reply::Done
+            }
+            Request::Resize { width, height, density } => {
+                {
+                    let display = &mut self.state().options.display;
+                    (display.width, display.height, display.density) = (width, height, density);
+                }
+                self.host.event(Event::Resized { width, height });
+                self.draw();
+                Reply::Done
+            }
             Request::Key { .. }
+            | Request::Keyboard { .. }
+            | Request::Compose { .. }
+            | Request::Hover { .. }
+            | Request::Focus { .. }
+            | Request::Visible { .. }
             | Request::Scroll { .. }
             | Request::Rotate { .. }
-            | Request::SetTheme { .. }
-            | Request::Stop => Reply::Done,
+            | Request::SetTheme { .. } => Reply::Done,
+            Request::Stop => {
+                self.host.event(Event::Ended(ExitReason::Stopped));
+                Reply::Done
+            }
             Request::Redraw => {
                 self.draw();
                 Reply::Done

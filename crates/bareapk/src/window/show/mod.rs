@@ -6,6 +6,8 @@ mod card;
 mod mac;
 #[cfg(any(not(target_os = "macos"), test))]
 mod pixels;
+#[cfg(any(not(target_os = "macos"), test))]
+mod strips;
 #[cfg(not(any(target_os = "macos", windows)))]
 mod unix;
 #[cfg(windows)]
@@ -23,6 +25,9 @@ use super::view::{Place, View};
 trait Surface: Send {
     /// Shows a picture at a place of a window with this size.
     fn show(&mut self, frame: &FrameView<'_>, place: Place, window: (u32, u32)) -> Result<(), String>;
+
+    /// Nothing has changed for a while. Memory that only makes the next picture faster can go.
+    fn rest(&mut self) {}
 
     /// Shows pictures that are on a graphics card. None when this one cannot.
     fn show_scene(&mut self, scene: &Scene, place: Place, window: (u32, u32)) -> Option<Result<(), String>> {
@@ -46,6 +51,7 @@ pub struct Screen {
 struct State {
     view: View,
     surface: Option<Box<dyn Surface>>,
+    /// The window has a picture.
     shown: bool,
     /// Somebody has asked for a surface of the graphics card. That happens once.
     asked: bool,
@@ -76,13 +82,25 @@ impl Screen {
     /// Takes a window. Pictures from before are lost, so the app has to give the present one again.
     pub fn open(&self, window: &Arc<Window>) -> Result<(), String> {
         #[cfg(target_os = "macos")]
-        let surface = mac::Layer::new(window)?;
+        let surface = Box::new(mac::Layer::new(window)?);
         #[cfg(windows)]
-        let surface = windows::Device::new(window)?;
+        let surface = Box::new(windows::Device::new(window)?);
         #[cfg(not(any(target_os = "macos", windows)))]
-        let surface = unix::Buffer::new(window)?;
-        self.state().surface = Some(Box::new(surface));
+        let surface = unix::open(window)?;
+        self.state().surface = Some(surface);
         Ok(())
+    }
+
+    /// Gives up memory that a window without changes does not need.
+    pub fn rest(&self) {
+        if let Some(surface) = &mut self.state().surface {
+            surface.rest();
+        }
+    }
+
+    /// Whether there is no window that shows pictures.
+    pub fn is_closed(&self) -> bool {
+        self.state().surface.is_none()
     }
 
     /// The window goes away.

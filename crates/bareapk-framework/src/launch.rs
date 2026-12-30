@@ -286,6 +286,12 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     })?;
     let descriptor = "(Ljava/util/function/Supplier;)V";
     env.call_static::<()>("libcore/content/type/MimeMap", "setDefaultSupplier", descriptor, (types,))?;
+    if let Some(window) = session.host.window() {
+        session.device.change(|state| {
+            (state.display.width, state.display.height) = (window.width.max(1), window.height.max(1));
+            state.display.density = window.density.max(1);
+        });
+    }
     let arguments = env.new_string_array::<&str>(&[])?;
     env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))
 }
