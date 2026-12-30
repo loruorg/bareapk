@@ -179,12 +179,7 @@ fn updates_come_in_all_forms() {
 
 #[test]
 fn tests_of_a_package_run_and_report() {
-    let shell = Shell::new(Plain::new(None), User::SHELL);
-    let run = |command: &str| {
-        let (out, errors) = (Kept::default(), Kept::default());
-        let code = shell.run(command, Streams::new(std::io::empty(), out.clone(), errors.clone()));
-        (code, out.text(), errors.text())
-    };
+    let run = |command: &str| run_on(Plain::new(None), command, "");
     let list = "instrumentation:com.example.test/com.example.test.Runner (target=com.example)\n";
     assert_eq!(run("pm list instrumentation com.example").1, list);
     assert_eq!(run("pm list instrumentation org.other").1, "");
