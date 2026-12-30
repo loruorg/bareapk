@@ -24,9 +24,8 @@ pub(super) type Kept = Box<(Places, Vec<(u32, u32)>)>;
 const ELSEWHERE: u32 = u32::MAX;
 
 /// True for guests whose translations hold no address that changes from one session to the next, except that of the library.
-/// Code for 32-bit Arm has numbers that count from the start of the window, so the place in the window is a part of the key.
 pub fn is_kept(guest: Abi) -> bool {
-    guest != Abi::X86_64
+    guest == Abi::Arm64
 }
 
 impl Code {

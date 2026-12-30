@@ -303,7 +303,7 @@ fn one_run() {
 }
 
 /// A second run takes its code from files, and a damaged file is no more than a missing one. Each run has a process of its
-/// own, as every session has. Code of 32 bits is kept for one address, and only a new process has its libraries there again.
+/// own, as every session has.
 fn kept(abi: Abi, name: &str) {
     if !cfg!(target_arch = "x86_64") {
         return;
@@ -366,7 +366,6 @@ macro_rules! kept_tests {
 }
 
 kept_tests!(kept_arm64, Abi::Arm64);
-kept_tests!(kept_arm32, Abi::Arm32);
 
 /// Random instructions of both instruction sets of 32-bit Arm.
 #[test]
