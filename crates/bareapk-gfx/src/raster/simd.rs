@@ -35,6 +35,23 @@ pub fn force_portable(on: bool) {
     let _ = on;
 }
 
+/// A float as an integer, without the check of `as`, which keeps x86 processors from doing several at once. Values
+/// that do not fit and values that are not numbers give the nearest limit or the lower one.
+#[inline(always)]
+pub fn to_int(v: f32) -> i32 {
+    let v = v.max(-2_000_000_000.0).min(2_000_000_000.0);
+    // SAFETY: the value is a number between the limits, because `max` drops everything that is no number.
+    unsafe { v.to_int_unchecked() }
+}
+
+/// The same for values that are known to lie between 0 and 1000.
+#[inline(always)]
+pub fn small_to_int(v: f32) -> i32 {
+    let v = v.max(0.0);
+    // SAFETY: the value is a small number, because `max` drops everything that is no number.
+    unsafe { v.min(1000.0).to_int_unchecked() }
+}
+
 /// Declares functions whose bodies are compiled for each instruction set.
 macro_rules! kernels {
     ($($(#[$meta:meta])* $vis:vis fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $body:block)*) => {$(

@@ -7,6 +7,7 @@ use crate::geom::{Matrix, Point};
 use crate::raster::blit::Px;
 use crate::raster::format::{self, PixelFormat};
 use crate::raster::lanes::Quad;
+use crate::raster::simd::kernels;
 
 /// A bitmap whose pixels are locked for reading, with the way to them.
 pub(crate) struct PreparedImage {
@@ -164,63 +165,29 @@ impl PreparedImage {
         Some(&self.row(sy as usize)[sx as usize..][..n])
     }
 
-    /// Fills a row with bytes when the matrix only scales and moves. False when it does more.
+    /// Fills a row with bytes. False when that needs floats, for example for another colour space.
     pub fn bytes(&self, x: i32, y: i32, out: &mut [Px]) -> bool {
-        if !self.plain || !self.matrix.is_scale_translate() {
+        if !self.plain || !self.matrix.is_affine() || out.is_empty() {
             return false;
         }
         let m = &self.matrix.0;
-        let v = (y as f32 + 0.5) * m[4] + m[5];
+        let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
         // Fixed point with 16 bits after the point is exact enough for the widest target.
-        let fixed = |f: f32| (f as f64 * 65536.0) as i64;
-        let step = fixed(m[0]);
-        let first = ((x as f64 + 0.5) * m[0] as f64 + m[2] as f64) * 65536.0;
-        if !first.is_finite() || first.abs() > 1e14 || !v.is_finite() {
+        let u = (px * m[0] as f64 + py * m[1] as f64 + m[2] as f64) * ONE;
+        let v = (px * m[3] as f64 + py * m[4] as f64 + m[5] as f64) * ONE;
+        if !(u.abs() < 1e14 && v.abs() < 1e14) {
             return false;
         }
+        let line = Line {
+            u: u.floor() as i64,
+            v: v.floor() as i64,
+            du: (m[0] as f64 * ONE) as i64,
+            dv: (m[3] as f64 * ONE) as i64,
+        };
         match self.filter {
-            Filter::Nearest => {
-                let Some(row) = index(floor(v), self.height, self.tile.1) else {
-                    out.fill([0; 4]);
-                    return true;
-                };
-                let row = self.row(row);
-                let mut u = first.floor() as i64;
-                for p in out.iter_mut() {
-                    *p = index((u >> 16) as i32, self.width, self.tile.0).map_or([0; 4], |i| row[i]);
-                    u += step;
-                }
-            }
-            Filter::Linear => {
-                let v = v - 0.5;
-                let vy = floor(v);
-                let fy = ((v - vy as f32) * 256.0) as u32;
-                let empty: &[Px] = &[];
-                let line = |y: i32| index(y, self.height, self.tile.1).map_or(empty, |y| self.row(y));
-                let (top, bottom) = (line(vy), line(vy + 1));
-                let mut u = first.floor() as i64 - 32768;
-                let last = u + step * (out.len() as i64 - 1);
-                let inside = |u: i64| u >= 0 && (u >> 16) + 1 < self.width as i64;
-                if inside(u) && inside(last) && !top.is_empty() && !bottom.is_empty() {
-                    for p in out.iter_mut() {
-                        let i = (u >> 16) as usize;
-                        let fx = (u >> 8) as u32 & 255;
-                        *p = mix4([top[i], top[i + 1], bottom[i], bottom[i + 1]], fx, fy);
-                        u += step;
-                    }
-                } else {
-                    let get = |row: &[Px], x: i32| {
-                        index(x, self.width, self.tile.0).and_then(|x| row.get(x)).copied().unwrap_or([0; 4])
-                    };
-                    for p in out.iter_mut() {
-                        let i = (u >> 16) as i32;
-                        let fx = (u >> 8) as u32 & 255;
-                        let four = [get(top, i), get(top, i + 1), get(bottom, i), get(bottom, i + 1)];
-                        *p = mix4(four, fx, fy);
-                        u += step;
-                    }
-                }
-            }
+            Filter::Nearest => self.nearest(line, out),
+            Filter::Linear if line.dv == 0 => self.linear_level(line, out),
+            Filter::Linear => self.linear(line, out),
         }
         if self.alpha == AlphaType::Opaque && self.tile.0 != TileMode::Decal && self.tile.1 != TileMode::Decal
         {
@@ -229,6 +196,143 @@ impl PreparedImage {
             }
         }
         true
+    }
+
+    fn pixel(&self, x: i64, y: i64) -> Px {
+        match (index(x as i32, self.width, self.tile.0), index(y as i32, self.height, self.tile.1)) {
+            (Some(x), Some(y)) => self.row(y)[x],
+            _ => [0; 4],
+        }
+    }
+
+    fn nearest(&self, l: Line, out: &mut [Px]) {
+        if l.dv != 0 {
+            for (i, p) in out.iter_mut().enumerate() {
+                let i = i as i64;
+                *p = self.pixel((l.u + l.du * i) >> 16, (l.v + l.dv * i) >> 16);
+            }
+            return;
+        }
+        let Some(row) = index((l.v >> 16) as i32, self.height, self.tile.1) else {
+            out.fill([0; 4]);
+            return;
+        };
+        let row = self.row(row);
+        let mut u = l.u;
+        for p in out.iter_mut() {
+            *p = index((u >> 16) as i32, self.width, self.tile.0).map_or([0; 4], |i| row[i]);
+            u += l.du;
+        }
+    }
+
+    /// The rows above and below a line that stays between them.
+    fn linear_level(&self, l: Line, out: &mut [Px]) {
+        let v = l.v - HALF;
+        let (vy, fy) = ((v >> 16) as i32, (v >> 8) as u32 & 255);
+        let empty: &[Px] = &[];
+        let line = |y: i32| index(y, self.height, self.tile.1).map_or(empty, |y| self.row(y));
+        let (top, bottom) = (line(vy), line(vy + 1));
+        let u = l.u - HALF;
+        let slow = |out: &mut [Px], mut u: i64| {
+            let get = |row: &[Px], x: i32| {
+                index(x, self.width, self.tile.0).and_then(|x| row.get(x)).copied().unwrap_or([0; 4])
+            };
+            for p in out.iter_mut() {
+                let i = (u >> 16) as i32;
+                let four = [get(top, i), get(top, i + 1), get(bottom, i), get(bottom, i + 1)];
+                *p = mix4(four, (u >> 8) as u32 & 255, fy);
+                u += l.du;
+            }
+        };
+        // The pixels whose neighbours are all in the bitmap: from where the position gets positive to where it
+        // reaches the last column.
+        let len = out.len() as i64;
+        let limit = (self.width as i64 - 1) << 16;
+        let (from, to) = if l.du > 0 {
+            let steps = |v: i64| (v + l.du - 1).div_euclid(l.du).clamp(0, len);
+            (steps(-u), steps(limit - u))
+        } else {
+            (0, 0)
+        };
+        let span = (l.du * (to - from - 1).max(0)) >> 16;
+        if from >= to || top.is_empty() || bottom.is_empty() || span > (to - from) * 2 {
+            return slow(out, u);
+        }
+        let (head, rest) = out.split_at_mut(from as usize);
+        let (middle, tail) = rest.split_at_mut((to - from) as usize);
+        slow(head, u);
+        slow(tail, u + l.du * to);
+        // Both rows are mixed once for all pixels, which then need only their neighbours.
+        let u = u + l.du * from;
+        let (first, end) = ((u >> 16) as usize, ((u + l.du * (to - from - 1)) >> 16) as usize + 2);
+        ROW.with_borrow_mut(|mid| {
+            mid.resize((end - first).max(mid.len()), [0; 4]);
+            let mid = &mut mid[..end - first];
+            mix_rows(mid, &top[first..end], &bottom[first..end], fy as u16);
+            between(middle, mid, u - ((first as i64) << 16), l.du);
+        });
+    }
+
+    fn linear(&self, l: Line, out: &mut [Px]) {
+        let (mut u, mut v) = (l.u - HALF, l.v - HALF);
+        let (pixels, _) = self.pixels.bytes().as_chunks::<4>();
+        let stride = self.stride / 4;
+        for p in out.iter_mut() {
+            let (x, y) = (u >> 16, v >> 16);
+            let (fx, fy) = ((u >> 8) as u32 & 255, (v >> 8) as u32 & 255);
+            let inside = x >= 0 && y >= 0 && x + 1 < self.width as i64 && y + 1 < self.height as i64;
+            let four = if inside {
+                let at = y as usize * stride + x as usize;
+                [pixels[at], pixels[at + 1], pixels[at + stride], pixels[at + stride + 1]]
+            } else {
+                [self.pixel(x, y), self.pixel(x + 1, y), self.pixel(x, y + 1), self.pixel(x + 1, y + 1)]
+            };
+            *p = mix4(four, fx, fy);
+            u += l.du;
+            v += l.dv;
+        }
+    }
+}
+
+/// One in fixed point, and the distance from the corner of a pixel to its centre.
+const ONE: f64 = 65536.0;
+const HALF: i64 = 32768;
+
+/// Positions in a bitmap for a row of the target, in fixed point.
+#[derive(Clone, Copy)]
+struct Line {
+    u: i64,
+    v: i64,
+    du: i64,
+    dv: i64,
+}
+
+thread_local! {
+    static ROW: std::cell::RefCell<Vec<Px>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+kernels! {
+    /// Mixes two rows with one weight of eight bits.
+    fn mix_rows(out: &mut [Px], a: &[Px], b: &[Px], k: u16) {
+        for ((o, a), b) in out.iter_mut().zip(a).zip(b) {
+            for c in 0..4 {
+                o[c] = ((a[c] as u16 * (256 - k) + b[c] as u16 * k + 128) >> 8) as u8;
+            }
+        }
+    }
+
+    /// Reads a row between its pixels.
+    fn between(out: &mut [Px], row: &[Px], u: i64, du: i64) {
+        let mut u = u;
+        for o in out.iter_mut() {
+            let i = (u >> 16) as usize;
+            let k = (u >> 8) as u16 & 255;
+            let (a, b) = (row[i], row[i + 1]);
+            for c in 0..4 {
+                o[c] = ((a[c] as u16 * (256 - k) + b[c] as u16 * k + 128) >> 8) as u8;
+            }
+            u += du;
+        }
     }
 }
 
@@ -299,6 +403,7 @@ mod tests {
                     Matrix::translate(3.0, 2.0),
                     Matrix::scale(2.3, 1.7).post_translate(1.3, 0.4),
                     Matrix::scale(-1.5, 0.6).post_translate(9.0, 0.0),
+                    Matrix::rotate(33.0).post_translate(5.0, 2.0),
                 ] {
                     for y in 0..12 {
                         let mut row = [[0u8; 4]; 20];

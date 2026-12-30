@@ -160,15 +160,16 @@ fn blurred(src: &Mask, sigma: f32, pad: i32, pool: &Pool) -> Mask {
     let mut small = if f > 1 { blur::shrink(&p, f, f, pool) } else { p };
     let s = sigma / f as f32;
     blur::blur(&mut small, s, s, pool);
+    let grow = blur::Enlarged::new(&small, (0.0, f as f32), w);
     blur::each_part(pool, &mut out.data, w, |y, row| {
         if f == 1 {
             for (o, v) in row.iter_mut().zip(small.row(y)) {
                 *o = (v[0] + 0.5) as u8;
             }
         } else {
-            let k = 1.0 / f as f32;
-            for (x, o) in row.iter_mut().enumerate() {
-                let v = blur::sample(&small, (x as f32 + 0.5) * k, (y as f32 + 0.5) * k);
+            let mut line = vec![[0.0f32; 1]; w];
+            grow.row((y as f32 + 0.5) / f as f32, &mut line);
+            for (o, v) in row.iter_mut().zip(&line) {
                 *o = (v[0] + 0.5) as u8;
             }
         }

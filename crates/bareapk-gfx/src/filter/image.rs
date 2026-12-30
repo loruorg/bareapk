@@ -341,16 +341,14 @@ fn blurred(p: &Placed, sx: f32, sy: f32, edge: TileMode, cx: &Context<'_>) -> Op
     let result = Placed::new(out, &info)?;
     let stride = result.bitmap.stride();
     let mut write = result.bitmap.write();
-    let (kx, ky) = (1.0 / fx as f32, 1.0 / fy as f32);
+    let grow = blur::Enlarged::new(&small, (px as f32, fx as f32), out.width() as usize);
     blur::each_part(cx.pool, write.bytes_mut(), stride, |y, row| {
+        let mut line = vec![[0.0f32; 4]; out.width() as usize];
+        grow.row((py as f32 + y as f32 + 0.5) / fy as f32, &mut line);
         let mut q = Quad::default();
-        for (i, part) in row.chunks_mut(N * size).enumerate() {
-            let n = part.len() / size;
-            for j in 0..n {
-                let (x, y) = ((px as usize + i * N + j) as f32 + 0.5, (py as usize + y) as f32 + 0.5);
-                q.set(j, blur::sample(&small, x * kx, y * ky));
-            }
-            format::store(info.format, part, n, &q);
+        for (part, colors) in row.chunks_mut(N * size).zip(line.chunks(N)) {
+            colors.iter().enumerate().for_each(|(i, c)| q.set(i, *c));
+            format::store(info.format, part, colors.len(), &q);
         }
     });
     drop(write);
