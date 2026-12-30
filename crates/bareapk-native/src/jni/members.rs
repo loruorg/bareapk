@@ -4,7 +4,6 @@ use bareapk_vm::{Env, Field, JavaType, Method, Ref};
 
 use super::call::{self, Source, Words};
 use super::{Answer, Call, Trouble, refs};
-use crate::user;
 
 pub fn define_class(c: &mut Call<'_>) -> Answer {
     // Android has no class files, so its runtime does not support this either.
@@ -195,7 +194,8 @@ pub fn monitor_exit(c: &mut Call<'_>) -> Answer {
 }
 
 pub fn java_vm(c: &mut Call<'_>) -> Answer {
-    c.write(c.arg(1), c.rt.java_vm.get().copied().unwrap_or(0))?;
+    let (at, vm) = (c.arg(1), c.rt.java_vm.get().copied().unwrap_or(0));
+    c.t().write_address(at, vm).map_err(|_| Trouble::from(call::Bad::Memory(at)))?;
     Ok(0)
 }
 
@@ -245,7 +245,7 @@ pub fn call(c: &mut Call<'_>, target: Target, source: Source) -> Answer {
         let kind = if m.is_static() { "static" } else { "non-static" };
         return Err(Trouble::Fatal(format!("call of the {kind} method {} as another kind", m.full_name())));
     }
-    call::collect(c.cpu(), source, &m.shorty()[1..], &mut words, |h| c.rt.refs.get(env, h))?;
+    call::collect(c.abi(), c.cpu(), source, &m.shorty()[1..], &mut words, |h| c.rt.refs.get(env, h))?;
     let raw = env.invoke_words(m, words.as_slice(), target != Target::Virtual)?;
     c.give(m.shorty()[0], raw)
 }
@@ -260,7 +260,7 @@ pub fn new_object(c: &mut Call<'_>, source: Source) -> Answer {
         return Err(Trouble::Fatal(format!("NewObject with {}, which is no constructor", m.full_name())));
     }
     let mut words = Words::new();
-    call::collect(c.cpu(), source, &m.shorty()[1..], &mut words, |h| c.rt.refs.get(env, h))?;
+    call::collect(c.abi(), c.cpu(), source, &m.shorty()[1..], &mut words, |h| c.rt.refs.get(env, h))?;
     let made = env.construct(class, m, words.as_slice())?;
     Ok(c.local(made))
 }
@@ -269,8 +269,13 @@ pub fn register_natives(c: &mut Call<'_>) -> Answer {
     let env = c.env;
     let (class, at, count) = (c.class(1)?, c.arg(2), c.int(3).max(0));
     for i in 0..count as u64 {
-        let [name, descriptor, function]: [u64; 3] = user::read(at + 24 * i)
-            .map_err(|_| Trouble::Fatal(format!("RegisterNatives with the invalid address {at:#x}")))?;
+        let word = c.abi().word();
+        let part = |k: u64| {
+            c.t_ref()
+                .read_address(at + word * (3 * i + k))
+                .map_err(|_| Trouble::Fatal(format!("RegisterNatives with the invalid address {at:#x}")))
+        };
+        let (name, descriptor, function) = (part(0)?, part(1)?, part(2)?);
         let text = |at| c.text(at).map(|t| String::from_utf8_lossy(&t).into_owned());
         let (name, descriptor) = (text(name)?, text(descriptor)?);
         // Old libraries mark functions that are fast with this.
@@ -354,9 +359,8 @@ pub fn set_field(c: &mut Call<'_>, letter: u8, is_static: bool) -> Answer {
             check_type(c.env, f, r)?;
             r.to_raw()
         }
-        b'F' => c.t().cpu.v[0] as u32 as u64,
-        b'D' => c.t().cpu.v[0] as u64,
-        _ => call::normalize(letter, c.arg(3)),
+        b'F' => c.value(letter)? as u32 as u64,
+        _ => call::normalize(letter, c.value(letter)?),
     };
     c.env.write_field(object, f, raw);
     Ok(0)

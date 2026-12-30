@@ -251,6 +251,30 @@ impl Host {
     }
 }
 
+/// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes on both sides.
+pub fn reserve(size: usize, guard: usize) -> Result<usize> {
+    let all = 2 * size + 2 * guard;
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
+    // SAFETY: a new mapping without permissions changes nothing that exists.
+    let p = unsafe { libc::mmap(std::ptr::null_mut(), all, libc::PROT_NONE, flags, -1, 0) };
+    if p == libc::MAP_FAILED {
+        return Err(Errno::last());
+    }
+    let start = p as usize;
+    let base = (start + guard).next_multiple_of(size);
+    let (from, to) = (base - guard, base + size + guard);
+    // SAFETY: both ranges lie in the mapping from above, and nobody knows it yet.
+    unsafe {
+        if from > start {
+            libc::munmap(p, from - start);
+        }
+        if start + all > to {
+            libc::munmap(to as *mut _, start + all - to);
+        }
+    }
+    Ok(base)
+}
+
 fn read_full(file: &File, mut buf: &mut [u8], mut at: u64) -> Result<()> {
     use std::os::unix::fs::FileExt;
     while !buf.is_empty() {

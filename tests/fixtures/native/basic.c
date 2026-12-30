@@ -21,10 +21,22 @@ static int by_value(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
+// The upper half of a product with signs.
+static uint64_t high(uint64_t a, uint64_t b) {
+#ifdef __SIZEOF_INT128__
+    return (uint64_t)(((__int128)(int64_t)a * (int64_t)b) >> 64);
+#else
+    uint64_t al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32;
+    uint64_t middle = al * bh + (al * bl >> 32), other = ah * bl + (uint32_t)middle;
+    uint64_t r = ah * bh + (middle >> 32) + (other >> 32);
+    return r - ((int64_t)a < 0 ? b : 0) - ((int64_t)b < 0 ? a : 0);
+#endif
+}
+
 __attribute__((noinline)) static uint64_t mixed(uint64_t a, uint64_t b, uint32_t c) {
     uint64_t r = a / (b | 1) + a % (b | 1);
     r ^= (uint64_t)((int64_t)a / ((int64_t)b | 1));
-    r += (uint64_t)(((__int128)(int64_t)a * (int64_t)b) >> 64);
+    r += high(a, b);
     r = (r << (c & 63)) | (r >> (64 - (c & 63) & 63));
     r += __builtin_popcountll(a) + __builtin_clzll(b | 1) + __builtin_ctzll(a | 1ull << 63);
     r ^= __builtin_bswap64(a) + __builtin_bswap32(c) + __builtin_bitreverse64(b);

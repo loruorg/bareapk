@@ -19,7 +19,8 @@ use bareapk_os::Os;
 use bareapk_vm::{Attached, Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
-use crate::a64::cpu::Cpu;
+use crate::abi::Abi;
+use crate::cpu::Cpu;
 use crate::hostlib::HostLibrary;
 use crate::process::{NativeError, Process, Start, gate};
 use crate::thread::{Exit, Thread};
@@ -98,13 +99,36 @@ impl<'a> Call<'a> {
         unsafe { &mut *self.thread }
     }
 
+    fn t_ref(&self) -> &Thread {
+        // SAFETY: as above.
+        unsafe { &*self.thread }
+    }
+
     fn cpu(&self) -> &Cpu {
         // SAFETY: as above.
         unsafe { &(*self.thread).cpu }
     }
 
+    fn abi(&self) -> Abi {
+        // SAFETY: as above.
+        unsafe { (*self.thread).abi() }
+    }
+
     fn arg(&self, i: usize) -> u64 {
-        self.cpu().x[i]
+        // SAFETY: as above.
+        unsafe { (*self.thread).argument(i) }
+    }
+
+    /// The value of the kind that `letter` names, behind three arguments that are addresses.
+    fn value(&self, letter: u8) -> Result<u64, Trouble> {
+        let mut from = crate::abi::Reader::direct(self.abi(), self.cpu(), 3);
+        let v = match letter {
+            b'F' => from.float(),
+            b'D' => from.double(),
+            b'J' => from.long(),
+            _ => from.integer(),
+        };
+        v.map_err(|at| call::Bad::Memory(at).into())
     }
 
     fn int(&self, i: usize) -> i32 {
@@ -154,9 +178,13 @@ impl<'a> Call<'a> {
     fn give(&mut self, letter: u8, raw: u64) -> Answer {
         Ok(match letter {
             b'L' => self.local(Ref::from_offset(raw as u32)),
-            b'F' | b'D' => {
+            b'F' | b'D' if self.abi().is_wide() => {
                 self.t().cpu.v[0] = raw as u128;
                 0
+            }
+            b'J' | b'D' if !self.abi().is_wide() => {
+                self.t().cpu.x[1] = raw >> 32;
+                raw
             }
             _ => raw,
         })
@@ -338,6 +366,7 @@ impl Jni {
 fn code(process: Arc<Process>, rt: Arc<Runtime>, method: &Method, function: u64) -> NativeCode {
     let shorty = method.shorty().to_vec();
     let is_static = method.is_static();
+    let wide = process.abi().is_wide();
     NativeCode::raw(move |env, method, words| {
         let before = env.locals().len();
         let setup = |w: &mut Writer<'_>| {
@@ -353,8 +382,8 @@ fn code(process: Arc<Process>, rt: Arc<Runtime>, method: &Method, function: u64)
         let r = run(&process, env, function, setup, None);
         let result = r.map(|(x, v)| match shorty[0] {
             b'L' => rt.refs.get(env, x).map(|r| r.offset() as u64).ok_or(x),
-            b'F' => Ok(v as u32 as u64),
-            b'D' => Ok(v),
+            b'F' if wide => Ok(v as u32 as u64),
+            b'D' if wide => Ok(v),
             letter => Ok(call::normalize(letter, x)),
         });
         env.locals().truncate(before);
@@ -383,17 +412,16 @@ fn run(
     };
     // SAFETY: the pointer is that of the innermost user, who waits for this call.
     let t = unsafe { &mut *p };
-    let cpu = &mut t.cpu;
-    let (pc, sp, fp, lr) = (cpu.pc, cpu.sp, cpu.x[29], cpu.x[30]);
-    cpu.sp &= !15;
-    let mut w = Writer::new(cpu);
+    let (abi, cpu) = (t.abi(), &mut t.cpu);
+    let (pc, sp, saved) = (cpu.pc, abi.sp(cpu), abi.around_call().map(|r| cpu.x[r]));
+    abi.set_sp(cpu, sp & !15);
+    let mut w = Writer::new(abi, cpu);
     setup(&mut w);
-    if w.finish().is_err() {
-        t.cpu.sp = sp;
+    let back = process.gate_address(gate::RETURN);
+    if w.finish().and_then(|()| abi.start_call(&mut t.cpu, function, back)).is_err() {
+        abi.set_sp(&mut t.cpu, sp);
         return Err(env.throw("java/lang/StackOverflowError", "the native stack is full"));
     }
-    t.cpu.pc = function;
-    t.cpu.x[30] = process.gate_address(gate::RETURN);
     let outer = std::mem::replace(
         &mut t.jni,
         ThreadState { env: Some(std::ptr::from_ref(env)), attached: None, frames: vec![], floor, loader },
@@ -401,8 +429,12 @@ fn run(
     let exit = env.blocking(|| t.run());
     let inner = std::mem::replace(&mut t.jni, outer);
     drop(inner);
-    let result = (t.cpu.x[0], t.cpu.v[0] as u64);
-    (t.cpu.pc, t.cpu.sp, t.cpu.x[29], t.cpu.x[30]) = (pc, sp, fp, lr);
+    // With 32 bits, a long result has two registers.
+    let first = if abi.is_wide() { t.cpu.x[0] } else { t.cpu.x[0] | t.cpu.x[1] << 32 };
+    let result = (first, t.cpu.v[0] as u64);
+    t.cpu.pc = pc;
+    abi.set_sp(&mut t.cpu, sp);
+    abi.around_call().into_iter().zip(saved).for_each(|(r, v)| t.cpu.x[r] = v);
     if let Some(e) = env.pending_exception() {
         return Err(e);
     }
@@ -503,10 +535,10 @@ impl NativeLinker for Jni {
 
 /// `GetEnv`, `AttachCurrentThread` and the other functions of `JavaVM`.
 fn invocation(rt: &Runtime, t: &mut Thread, index: usize) -> Result<(), Exit> {
-    let a = [t.cpu.x[0], t.cpu.x[1], t.cpu.x[2]];
+    let a = [t.argument(0), t.argument(1), t.argument(2)];
     let env = rt.env.get().copied().unwrap_or(0);
     let result = match index {
-        4 | 7 => attach(rt, t, a[2], index == 7).and_then(|()| user::write(a[1], env).map_err(|_| ERROR)),
+        4 | 7 => attach(rt, t, a[2], index == 7).and_then(|()| t.write_address(a[1], env).map_err(|_| ERROR)),
         5 => {
             // A thread of Java code cannot leave its own call.
             let own = t.jni.attached.is_some();
@@ -523,7 +555,7 @@ fn invocation(rt: &Runtime, t: &mut Thread, index: usize) -> Result<(), Exit> {
                 (_, None) => (0, Err(DETACHED)),
                 _ => (env, Ok(())),
             };
-            user::write(a[1], value).map_err(|_| ERROR).and(result)
+            t.write_address(a[1], value).map_err(|_| ERROR).and(result)
         }
         // A process has one runtime, which ends with it.
         _ => Err(ERROR),
@@ -540,7 +572,7 @@ fn attach(rt: &Runtime, t: &mut Thread, arguments: u64, daemon: bool) -> Result<
     let mut name = None;
     if arguments != 0 {
         // The version, the name and the group of the thread.
-        let [_, text, _]: [u64; 3] = user::read(arguments).map_err(|_| ERROR)?;
+        let text = t.read_address(arguments + t.abi().word()).map_err(|_| ERROR)?;
         if text != 0 {
             name = user::text(text).ok().map(|n| String::from_utf8_lossy(&n).into_owned());
         }

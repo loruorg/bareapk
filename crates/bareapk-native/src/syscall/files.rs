@@ -3,8 +3,34 @@
 use bareapk_os::{Errno, Os, Result, Stat, StatFs, Time};
 
 use super::{Answer, Args, ok};
+use crate::abi::Abi;
 use crate::thread::Thread;
 use crate::user;
+
+/// `struct stat` of x86-64. The number of links has 64 bits there, and comes before the mode.
+fn stat_bytes_x86(s: &Stat) -> [u8; 144] {
+    let mut b = [0; 144];
+    let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+    put(0, &s.dev.to_le_bytes());
+    put(8, &s.ino.to_le_bytes());
+    put(16, &(s.nlink as u64).to_le_bytes());
+    put(24, &s.mode.to_le_bytes());
+    put(28, &s.uid.to_le_bytes());
+    put(32, &s.gid.to_le_bytes());
+    put(40, &s.rdev.to_le_bytes());
+    put(48, &s.size.to_le_bytes());
+    put(56, &s.blksize.to_le_bytes());
+    put(64, &s.blocks.to_le_bytes());
+    for (i, t) in [s.atime, s.mtime, s.ctime].iter().enumerate() {
+        put(72 + 16 * i, &t.sec.to_le_bytes());
+        put(80 + 16 * i, &t.nsec.to_le_bytes());
+    }
+    b
+}
+
+fn write_stat(abi: Abi, at: u64, s: &Stat) -> Result<()> {
+    if abi == Abi::X86_64 { user::write(at, stat_bytes_x86(s)) } else { user::write(at, stat_bytes(s)) }
+}
 
 /// `struct stat` of arm64.
 fn stat_bytes(s: &Stat) -> [u8; 128] {
@@ -131,6 +157,7 @@ fn xattr(value: Result<Vec<u8>>, at: u64, size: u64) -> Result<Answer> {
 }
 
 pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
+    let abi = t.abi();
     let os = t.os().clone();
     let os = &*os;
     let (d0, i1, i2, i3, i4) = (a[0] as i32, a[1] as i32, a[2] as i32, a[3] as i32, a[4] as i32);
@@ -187,8 +214,8 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 user::write_bytes(a[2], &target[..n])?;
                 Ok(n.into())
             }
-            79 => ok(user::write(a[2], stat_bytes(&os.fstatat(d0, path(a[1])?, i3)?))),
-            80 => ok(user::write(a[1], stat_bytes(&os.fstat(d0)?))),
+            79 => ok(write_stat(abi, a[2], &os.fstatat(d0, path(a[1])?, i3)?)),
+            80 => ok(write_stat(abi, a[1], &os.fstat(d0)?)),
             291 => ok(user::write(a[4], statx_bytes(&os.fstatat(d0, path(a[1])?, i2)?))),
             81 | 267 => Ok(0u64.into()),
             82 => ok(os.fsync(d0, false)),
