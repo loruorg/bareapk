@@ -723,7 +723,7 @@ mod tests {
             assert!(less < whole / 4, "{less} and {whole} bytes");
             assert_eq!(on_fault(p as usize), Some(Touch::Closed));
             assert_eq!(sum(p), before);
-            assert_eq!((*p, *p.add(LEN - 1)), (7, bytes[LEN - 1]));
+            assert_eq!((*p, *p.add(LEN - 1)), (7 ^ 0x55, bytes[LEN - 1]));
             libc::munmap(p.cast(), LEN);
         }
         std::fs::remove_file(&path).unwrap();

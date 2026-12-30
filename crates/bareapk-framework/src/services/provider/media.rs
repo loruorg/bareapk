@@ -404,7 +404,10 @@ impl Provider for Media {
         self.compare(env, false)?;
         let (condition, values) = self.condition(uri, table, id, query);
         let limit = uri.parameters.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok());
-        let query = Query { limit: query.limit.or(limit), ..query.clone() };
+        // The device brings no sounds or pictures of its own.
+        let is_empty = uri.path.first().is_some_and(|volume| volume == "internal");
+        let limit = if is_empty { Some(0) } else { query.limit.or(limit) };
+        let query = Query { limit, ..query.clone() };
         answer(env, &self.base, table, &condition, &values, &query)
     }
 

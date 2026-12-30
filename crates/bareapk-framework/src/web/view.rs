@@ -107,6 +107,8 @@ pub(super) struct View {
     pub objects: Objects,
     pub is_destroyed: AtomicBool,
     pub initial_scale: Mutex<u32>,
+    /// What the app wants pages to believe about the network.
+    is_online: AtomicBool,
     /// How a page gets dark when the app forces it, by the numbers of `androidx.webkit`.
     pub dark_behavior: AtomicI32,
     next: AtomicU64,
@@ -130,6 +132,7 @@ pub(super) fn create(env: &Env, web: &Arc<Web>, view: Ref, access: Ref) -> Resul
         objects: Objects::default(),
         is_destroyed: AtomicBool::new(false),
         initial_scale: Mutex::new(0),
+        is_online: AtomicBool::new(true),
         dark_behavior: AtomicI32::new(THEME_OR_DARKEN),
         next: AtomicU64::new(1),
         me: me.clone(),
@@ -226,6 +229,7 @@ impl View {
         out.languages = state.locale.clone();
         out.background = self.known.lock().background;
         out.initial_scale = *self.initial_scale.lock();
+        out.is_online = self.is_online.load(Ordering::Relaxed);
         out
     }
 
@@ -556,7 +560,10 @@ fn loading(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
             }
         })
         .method("destroy", destroy)
-        .method("setNetworkAvailable", |_: &V, _: &Env, _: bool| {})
+        .method("setNetworkAvailable", |view: &V, _: &Env, is_online: bool| {
+            view.is_online.store(is_online, Ordering::Relaxed);
+            view.tell_settings();
+        })
         .method("insertVisualStateCallback", |view: &V, env: &Env, id: i64, callback: Ref| {
             requests::when_drawn(view, env, id, callback)
         })

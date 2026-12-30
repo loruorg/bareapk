@@ -124,7 +124,8 @@ fn result(value: Option<String>) -> Vec<Row> {
     vec![vec![("result".to_owned(), value)]]
 }
 
-fn cursor_rows(env: &Env, cursor: Ref) -> Result<Vec<Row>, Thrown> {
+/// All rows of a cursor as texts, which it closes.
+pub(crate) fn cursor_rows(env: &Env, cursor: Ref) -> Result<Vec<Row>, Thrown> {
     let mut rows = Vec::new();
     if cursor.is_null() {
         return Ok(rows);
@@ -150,7 +151,7 @@ fn cursor_rows(env: &Env, cursor: Ref) -> Result<Vec<Row>, Thrown> {
     Ok(rows)
 }
 
-fn ask_provider(env: &Env, question: Content) -> Result<Vec<Row>, Thrown> {
+pub(crate) fn ask_provider(env: &Env, question: Content) -> Result<Vec<Row>, Thrown> {
     let resolver = resolver(env)?;
     let null = Ref::NULL;
     let optional = |value: &Option<String>| java::text(env, value.as_deref());

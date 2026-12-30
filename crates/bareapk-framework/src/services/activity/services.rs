@@ -360,6 +360,11 @@ impl Services {
         Ok(binder.map_or(Ref::NULL, |b| b.get(env)))
     }
 
+    /// If a started service runs that shows a notification, or with `all` any started one.
+    pub fn any_goes_on(&self, all: bool) -> bool {
+        self.list.lock().iter().any(|s| s.started && (all || s.foreground.is_some()))
+    }
+
     /// `startForeground`, or `stopForeground` without an ID.
     pub fn set_foreground(
         &self,

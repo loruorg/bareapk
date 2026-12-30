@@ -11,6 +11,7 @@ pub(crate) mod parcel;
 mod process;
 mod programs;
 mod properties;
+pub(crate) mod proxy_files;
 
 use bareapk_vm::Registry;
 
@@ -26,4 +27,5 @@ pub(super) fn register(reg: &mut Registry) {
     process::register(reg);
     programs::register(reg);
     properties::register(reg);
+    proxy_files::register(reg);
 }

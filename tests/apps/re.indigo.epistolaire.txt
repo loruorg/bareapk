@@ -1,0 +1,31 @@
+# Saves the messages of the phone to a file.
+apk re.indigo.epistolaire_8.apk
+sha256 a42537070f7f403834b5e79d86619a2deaa8efdbea5e598520142ae96e552047
+
+> start
+> wait_for text~=Done! Backup was saved
+> shell content insert --uri content://sms/inbox --bind address:s:+491234567 --bind "body:s:Hello there" --bind date:l:1700000000000 --bind read:i:1
+> shell content insert --uri content://sms/sent --bind address:s:+491234567 --bind "body:s:Hi" --bind date:l:1700000060000 --bind read:i:1
+> stop
+> start
+> wait_for text~=Done! Backup was saved
+> shell cat /storage/emulated/0/Android/data/re.indigo.epistolaire/files/backup.json
+< Hello there
+< +491234567
+< 1700000060000
+> picture done
+
+> rotate landscape
+> wait_for text~=Done! Backup was saved
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text~=Done! Backup was saved
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text~=Done! Backup was saved
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text~=Done! Backup was saved
+> picture large

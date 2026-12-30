@@ -206,9 +206,9 @@ impl Contacts {
 
     /// Notes the time of a change of the people behind raw contacts.
     fn touch(&self, env: &Env, raw: i64) -> Result<(), Thrown> {
-        let sql = "UPDATE raw_contacts SET version = version + 1, dirty = 1, \
-                   changed = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE _id = ?";
-        self.0.sql(env, sql, &[Value::Int(raw)]).map(drop)
+        let now: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
+        let sql = "UPDATE raw_contacts SET version = version + 1, dirty = 1, changed = ? WHERE _id = ?";
+        self.0.sql(env, sql, &[Value::Int(now), Value::Int(raw)]).map(drop)
     }
 
     fn table(kind: Kind) -> &'static str {
@@ -235,6 +235,10 @@ impl Contacts {
 }
 
 impl Provider for Contacts {
+    fn permissions(&self) -> Option<[&'static str; 2]> {
+        Some(["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"])
+    }
+
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
         let target = target(uri).ok_or_else(|| Self::unknown(env, uri))?;
         let limit = uri.parameters.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok());
@@ -275,7 +279,8 @@ impl Provider for Contacts {
         let id = self.0.insert(env, Self::table(kind), &row)?;
         match kind {
             Kind::Raw => {
-                self.0.update(env, "raw_contacts", id, &vec![("contact_id".into(), Value::Int(id))])?
+                self.0.update(env, "raw_contacts", id, &vec![("contact_id".into(), Value::Int(id))])?;
+                self.touch(env, id)?;
             }
             Kind::Data => self.touch(env, self.owner(env, id)?)?,
             _ => {}
