@@ -37,9 +37,12 @@ struct Owner(Arc<Keeper>);
 
 impl Drop for Owner {
     fn drop(&mut self) {
-        let last = self.0.now.lock().take();
+        let last = self.0.now.lock().as_mut().map(|now| {
+            now.unwanted = true;
+            now.runtime.clone()
+        });
         if let Some(last) = last {
-            last.runtime.retire();
+            last.retire();
         }
     }
 }
@@ -57,6 +60,8 @@ struct Now {
     runtime: Runtime,
     /// A new runtime is on its way.
     starting: bool,
+    /// Nobody has the app any more.
+    unwanted: bool,
     /// When the last ones were started.
     starts: Vec<Instant>,
 }
@@ -86,7 +91,7 @@ impl App {
             // An app that ends at once waits here until its runtime is known.
             let mut now = keeper.now.lock();
             let runtime = keeper.launch(options, None)?;
-            *now = Some(Now { runtime, starting: false, starts: Vec::new() });
+            *now = Some(Now { runtime, starting: false, unwanted: false, starts: Vec::new() });
         }
         Ok(App { _owner: Some(Arc::new(Owner(keeper.clone()))), keeper })
     }
@@ -213,6 +218,9 @@ impl Keeper {
                 if let Ok(runtime) = &started {
                     runtime.vm.os().set_network_policy(os.network_policy());
                     now.runtime = runtime.clone();
+                    if now.unwanted {
+                        runtime.retire();
+                    }
                 }
             }
             keeper.changed.notify_all();
