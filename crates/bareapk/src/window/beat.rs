@@ -67,7 +67,7 @@ mod mac {
     use std::{
         ffi::c_void,
         ptr::NonNull,
-        sync::{Arc, Mutex, MutexGuard, PoisonError},
+        sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
         time::{Duration, Instant},
     };
 
@@ -92,8 +92,10 @@ mod mac {
 
     /// Listens to the refreshes of the screen for a moment, and counts on from there. A thread that wakes for each one
     /// would cost more than it gives.
+    #[derive(Default)]
     pub struct Beats {
-        link: Option<CFRetained<CVDisplayLink>>,
+        /// Made for the first frame, because it takes some time.
+        link: OnceLock<Option<CFRetained<CVDisplayLink>>>,
         reading: Arc<Shared>,
     }
 
@@ -129,23 +131,29 @@ mod mac {
 
     impl Beats {
         pub fn new() -> Self {
-            let reading: Arc<Shared> = Arc::default();
-            let mut link = std::ptr::null_mut();
-            // SAFETY: `link` is a valid place for the answer.
-            let link = unsafe {
-                let failed = CVDisplayLink::create_with_active_cg_displays(NonNull::from(&mut link));
-                NonNull::new(link).filter(|_| failed == 0).map(|link| CFRetained::from_raw(link))
-            };
-            if let Some(link) = &link {
+            Self::default()
+        }
+
+        fn link(&self) -> Option<&CVDisplayLink> {
+            let make = || {
+                let mut link = std::ptr::null_mut();
+                // SAFETY: `link` is a valid place for the answer.
+                let link = unsafe {
+                    let failed = CVDisplayLink::create_with_active_cg_displays(NonNull::from(&mut link));
+                    NonNull::new(link).filter(|_| failed == 0).map(|link| CFRetained::from_raw(link))
+                }?;
                 // SAFETY: the function has the right type, and `Drop` stops the link before the reading goes away.
-                unsafe { link.set_output_callback(Some(heard), Arc::as_ptr(&reading).cast_mut().cast()) };
-            }
-            Self { link, reading }
+                unsafe {
+                    link.set_output_callback(Some(heard), Arc::as_ptr(&self.reading).cast_mut().cast())
+                };
+                Some(link)
+            };
+            self.link.get_or_init(make).as_deref()
         }
 
         /// The next refresh. None until the first ones have been heard.
         pub fn next(&self) -> Option<Beat> {
-            let link = self.link.as_ref()?;
+            let link = self.link()?;
             let (last, stop, start) = {
                 let mut reading = lock(&self.reading);
                 let old = reading.last.is_none_or(|(at, _)| at.elapsed() > FRESH);
@@ -170,7 +178,7 @@ mod mac {
         /// No frames come for a while.
         pub fn rest(&self) {
             let runs = std::mem::take(&mut lock(&self.reading).runs);
-            if let Some(link) = self.link.as_ref().filter(|_| runs) {
+            if let Some(Some(link)) = self.link.get().filter(|_| runs) {
                 link.stop();
             }
         }
@@ -178,7 +186,7 @@ mod mac {
 
     impl Drop for Beats {
         fn drop(&mut self) {
-            if let Some(link) = &self.link {
+            if let Some(Some(link)) = self.link.get() {
                 link.stop();
             }
         }
