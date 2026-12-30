@@ -234,13 +234,11 @@ impl Stream {
                 }
                 End::Out(_) => (),
                 End::In(microphone) => {
-                    let read = microphone.read(frames, None, |_| ());
-                    self.done.fetch_add(read as u64, Ordering::Relaxed);
-                    if read < frames {
+                    buffer = microphone.read(frames, None, |_| ());
+                    self.done.fetch_add((buffer.len() / self.frame) as u64, Ordering::Relaxed);
+                    if buffer.len() < frames * self.frame {
                         return;
                     }
-                    // The app may have written into it.
-                    buffer = silence(buffer.len(), self.sample);
                 }
             }
             let arguments = [name, word, buffer.as_mut_ptr() as u64, frames as u64];
@@ -340,10 +338,10 @@ fn build(g: &Guest, Builder { mut values, callback }: Builder) -> Result<Stream,
     if values.get(Session) == 0 {
         *values.at(Session) = new_number(&vm);
     }
+    let format = self::Format { rate: rate as u32, places, sample };
     let end = if input {
-        End::In(Microphone::new(rate as u32, capacity))
+        End::In(Microphone::new(&vm, format, capacity).ok_or(INTERNAL)?)
     } else {
-        let format = self::Format { rate: rate as u32, places, sample };
         let group = stream_for(usage) as usize;
         let track =
             mixer(g).ok_or(INTERNAL)?.stream(Options { format, frames: capacity, group, listener: None });
@@ -498,11 +496,11 @@ fn transfer(stream: &Stream, t: &Thread, input: bool) -> i64 {
             Err(_) => return ILLEGAL_ARGUMENT.into(),
         },
         End::In(microphone) if input => {
-            let read = microphone.read(frames as usize, wait, |_| ());
-            if user::write_bytes(at, &silence(read * stream.frame, stream.sample)).is_err() {
+            let bytes = microphone.read(frames as usize, wait, |_| ());
+            if user::write_bytes(at, &bytes).is_err() {
                 return ILLEGAL_ARGUMENT.into();
             }
-            read
+            bytes.len() / stream.frame
         }
         _ => return INVALID_STATE.into(),
     };

@@ -12,7 +12,7 @@ use bareapk_media::player::{self, Player};
 use bareapk_native::{Thread, user};
 use parking_lot::Mutex;
 
-use super::super::{mixer, places, silence};
+use super::super::{mixer, places};
 use super::player::is_prepared;
 use super::transport::{AT_END, PAUSED, RUNNING, STOPPED, Transport};
 use super::{Call, Object, What, result};
@@ -231,9 +231,12 @@ impl Sound {
                     }
                 }
             }
-            // The buffers of the app come on top of this one.
             Kind::Microphone(format) => {
-                Made::Microphone(Microphone::new(format.rate, format.rate as usize / 5))
+                // The buffers of the app come on top of this one.
+                let frames = format.rate as usize / 5;
+                let microphone = c.guest.vm().and_then(|vm| Microphone::new(&vm, format.clone(), frames));
+                let Some(microphone) = microphone else { return result::CONTENT_UNSUPPORTED };
+                Made::Microphone(microphone)
             }
         };
         // An object is realized one time only.
@@ -434,7 +437,7 @@ impl Sound {
     fn run(&self, t: &mut Thread) -> Option<()> {
         match (self.made.get()?, &self.kind) {
             (Made::Track(track), _) => self.play(t, track),
-            (Made::Microphone(microphone), Kind::Microphone(format)) => self.record(t, microphone, format),
+            (Made::Microphone(microphone), _) => self.record(t, microphone),
             _ => self.listen(t),
         }
     }
@@ -475,8 +478,8 @@ impl Sound {
     }
 
     /// Fills the buffers of the app.
-    fn record(&self, t: &mut Thread, microphone: &Microphone, format: &Format) -> Option<()> {
-        let frame = format.frame_size();
+    fn record(&self, t: &mut Thread, microphone: &Microphone) -> Option<()> {
+        let frame = microphone.format.frame_size();
         let mut s = self.transport.state();
         loop {
             s = self.transport.tell_all(s, t).filter(|s| !s.ended)?;
@@ -488,16 +491,16 @@ impl Sound {
             };
             let part = (size - s.done).min(PART) / frame;
             drop(s);
-            let read = microphone.read(part, Some(Duration::from_millis(20)), |_| ());
+            let heard = microphone.read(part, Some(Duration::from_millis(20)), |_| ());
             s = self.transport.state();
             // The app may have taken the buffer back in the meantime.
             if s.buffers.front().is_none_or(|b| b.at != at) {
                 continue;
             }
             // A buffer that is not there any more gets nothing.
-            let _ = user::write_bytes(at + s.done as u64, &silence(read * frame, format.sample));
-            s.done += read * frame;
-            self.recorded.fetch_add(read as u64, Ordering::Relaxed);
+            let _ = user::write_bytes(at + s.done as u64, &heard);
+            s.done += heard.len();
+            self.recorded.fetch_add((heard.len() / frame) as u64, Ordering::Relaxed);
             let (now, limit) = (self.passed(), self.limit.load(Ordering::Relaxed));
             s.look(now);
             if limit > 0 && now >= limit {

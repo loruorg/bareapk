@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -11,12 +12,14 @@ use bareapk_media::codec::{BadMedia, Codec};
 use bareapk_media::container::aac::RATES;
 use bareapk_media::container::write::{Mp4, Sink};
 use bareapk_media::container::{Sound, Track};
+use bareapk_media::mixer::Format;
+use bareapk_media::pcm::{Sample, places_for};
 use bareapk_os::Fd;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::{Condvar, Mutex};
 
 use super::events::Listener;
-use super::microphone::Microphone;
+use super::microphone::{self, Microphone};
 use super::muxer::File;
 use super::system;
 use crate::raw::nothing;
@@ -73,6 +76,8 @@ struct Shared {
     phase: Mutex<Phase>,
     changed: Condvar,
     microphone: Microphone,
+    /// The loudest sample since the app asked for it, from 0 to 32767.
+    loudest: AtomicI32,
     listener: Listener,
 }
 
@@ -148,7 +153,6 @@ fn adts_head(code: usize, size: usize) -> [u8; 7] {
 impl Work {
     /// Records until the app ends it or a limit is reached. True when there is a file.
     fn run(mut self, shared: &Shared) -> bool {
-        let quiet = vec![0.0; 1024 * self.channels];
         let (mut packets, mut frames, mut heard) = (VecDeque::new(), 0u64, 0u64);
         let end = loop {
             {
@@ -160,9 +164,12 @@ impl Work {
                     break None;
                 }
             }
-            let read = shared.microphone.read(1024, Some(Duration::from_millis(50)), |_| ());
-            heard += read as u64;
-            if self.encoder.encode(&quiet[..read * self.channels], &mut packets).is_err() {
+            let bytes = shared.microphone.read(1024, Some(Duration::from_millis(50)), |_| ());
+            let sound: Vec<f32> = bytemuck::pod_collect_to_vec(&bytes);
+            let peak = sound.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+            shared.loudest.fetch_max((peak * 32768.0).min(32767.0) as i32, Ordering::Relaxed);
+            heard += (sound.len() / self.channels) as u64;
+            if self.encoder.encode(&sound, &mut packets).is_err() {
                 break None;
             }
             match self.put(&mut packets, &mut frames) {
@@ -342,10 +349,13 @@ fn start(env: &Env, this: Ref) -> Result<(), Thrown> {
     let r = recorder(env, this)?;
     let mut s = r.state.lock();
     let work = s.work.take().ok_or_else(|| wrong_state(env))?;
+    let format = Format { rate: work.rate, places: places_for(work.channels), sample: Sample::F32 };
+    let microphone = Microphone::new(env.vm(), format, work.rate as usize);
     let shared = Arc::new(Shared {
         phase: Mutex::new(Phase::Running),
         changed: Condvar::new(),
-        microphone: Microphone::new(work.rate, work.rate as usize),
+        microphone: microphone.ok_or_else(|| env.throw(RUNTIME, "start failed."))?,
+        loudest: AtomicI32::new(0),
         listener: Listener::new(env, CLASS, r.weak.get(env)),
     });
     shared.microphone.start();
@@ -426,6 +436,9 @@ pub(super) fn register(reg: &mut Registry) {
         .method("native_finalize", "()V", release)
         .method("release", "()V", release)
         .method("setAudioSource", "(I)V", |env: &Env, this: Ref, _source: i32| {
+            if !microphone::is_allowed(env.vm()) {
+                return Err(env.throw(RUNTIME, "setAudioSource failed."));
+            }
             wish(env, this, |env, w| {
                 if w.source || w.format.is_some() {
                     return Err(wrong_state(env));
@@ -475,8 +488,11 @@ pub(super) fn register(reg: &mut Registry) {
             finish(env, &mut r.state.lock());
             Ok::<_, Thrown>(())
         })
-        // The microphone gives silence.
-        .method("getMaxAmplitude", "()I", |env: &Env, this: Ref| recorder(env, this).map(|_| 0))
+        .method("getMaxAmplitude", "()I", |env: &Env, this: Ref| {
+            let r = recorder(env, this)?;
+            let s = r.state.lock();
+            Ok::<_, Thrown>(s.shared.as_ref().map_or(0, |s| s.loudest.swap(0, Ordering::Relaxed)))
+        })
         .method("setVideoSource", "(I)V", |env: &Env, _: Ref, _: i32| Err::<(), _>(no_pictures(env)))
         .method("setVideoEncoder", "(I)V", |env: &Env, _: Ref, _: i32| Err::<(), _>(no_pictures(env)))
         .method("native_getRoutedDeviceId", "()I", |_: &Env, _: Ref| system::MICROPHONE)
