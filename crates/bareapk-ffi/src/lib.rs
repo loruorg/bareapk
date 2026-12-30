@@ -53,7 +53,7 @@ fn run<T>(body: impl FnOnce() -> Result<T>) -> Option<T> {
     match catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(panicked) {
         Ok(value) => Some(value),
         Err(failure) => {
-            let message = json!({ "kind": failure.kind, "message": failure.message });
+            let message = json!(failure);
             FAILURE.with(|last| last.replace(text(message.to_string())));
             None
         }
