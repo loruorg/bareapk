@@ -4,6 +4,7 @@ mod app;
 mod device;
 mod engine;
 mod files;
+mod guest;
 mod image;
 mod java;
 mod launch;
@@ -27,6 +28,7 @@ pub use engine::Runtime;
 /// Adds the natives of the framework to a runtime that has not started yet.
 pub fn register(reg: &mut Registry) {
     natives::register(reg);
+    guest::register(reg);
 }
 
 /// Starts an app. The call returns when its runtime exists and its main thread runs. `host` gets everything that happens

@@ -42,6 +42,27 @@ pub struct Gradient {
 }
 
 impl Gradient {
+    pub fn kind(&self) -> &GradientKind {
+        &self.kind
+    }
+
+    pub fn colors(&self) -> &[Color] {
+        &self.colors
+    }
+
+    /// Where each colour is, from 0 to 1.
+    pub fn stops(&self) -> &[f32] {
+        &self.stops
+    }
+
+    pub fn space(&self) -> &ColorSpace {
+        &self.space
+    }
+
+    pub fn tile(&self) -> TileMode {
+        self.tile
+    }
+
     /// `positions` may be empty, then the colours are spread evenly. `None` without colours or when the counts
     /// differ.
     pub fn new(

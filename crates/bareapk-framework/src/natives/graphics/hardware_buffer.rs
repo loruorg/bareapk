@@ -52,7 +52,11 @@ fn number_of(format: PixelFormat) -> i32 {
     }
 }
 
-fn create(width: i32, height: i32, format: i32, layers: i32, usage: i64) -> Option<BufferPeer> {
+pub(crate) fn is_known(format: i32) -> bool {
+    pixels_of(format).is_some()
+}
+
+pub(crate) fn create(width: i32, height: i32, format: i32, layers: i32, usage: i64) -> Option<BufferPeer> {
     let pixels = pixels_of(format)?;
     let rows = height.checked_mul(layers).filter(|r| *r > 0)?;
     let size = u32::try_from(width).ok().filter(|w| *w > 0)?;
@@ -105,8 +109,13 @@ fn read_parcel(env: &Env, from: Ref) -> Result<i64, Thrown> {
 }
 
 impl BufferPeer {
+    /// Pixels from one row to the next.
+    pub fn stride(&self) -> u32 {
+        (self.bitmap.stride() / self.bitmap.info().format.bytes()) as u32
+    }
+
     /// Another name for the same memory.
-    fn share(&self) -> Self {
+    pub fn share(&self) -> Self {
         Self { bitmap: self.bitmap.clone(), ..*self }
     }
 }

@@ -65,7 +65,11 @@ pub(super) fn read_into(env: &Env, stream: Ref, storage: Ref, out: &mut Vec<u8>)
 
 /// The bytes of a file from its present place, `length` of them or all. The place stays the same.
 pub(super) fn read_descriptor(env: &Env, file: Ref, length: Option<usize>) -> Result<Vec<u8>, Thrown> {
-    let fd: i32 = env.field(file, "descriptor")?;
+    read_file(env, env.field(file, "descriptor")?, length)
+}
+
+/// As [`read_descriptor`], for the number of the file.
+pub(super) fn read_file(env: &Env, fd: i32, length: Option<usize>) -> Result<Vec<u8>, Thrown> {
     let os = env.vm().os();
     let most = length.unwrap_or(usize::MAX);
     let done = env.blocking(|| {
