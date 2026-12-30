@@ -74,14 +74,32 @@ pub enum Target {
 
 /// Instructions in a method at most. Larger ones take the compiler too long.
 const LARGEST: usize = 12_000;
-/// Instructions in a method that is inlined at most, and in all of them together.
-const SMALL: usize = 32;
-const TOGETHER: usize = 600;
-/// The same for code that is made out of what earlier code has seen. Such code runs all the time.
-const SMALL_IF_HOT: usize = 100;
-const TOGETHER_IF_HOT: usize = 1500;
-/// Units of code that a method can have to be inlined.
-pub const SMALL_UNITS: usize = SMALL * 3;
+/// How much of other methods becomes a part of the code.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Extent {
+    /// For code that is needed soon.
+    Little,
+    Usual,
+    /// For code that is made out of what earlier code has seen. Such code runs all the time.
+    Much,
+}
+
+impl Extent {
+    /// Instructions in a method that is inlined at most, and in all of them together.
+    const fn limits(self) -> (usize, usize) {
+        match self {
+            Extent::Little => (14, 200),
+            Extent::Usual => (32, 600),
+            Extent::Much => (100, 1500),
+        }
+    }
+
+    /// Units of code that a method can have to be inlined.
+    pub const fn units(self) -> usize {
+        // An instruction has three units on average, at most.
+        self.limits().0 * 3
+    }
+}
 /// Methods inside of each other.
 pub const DEEPEST: usize = 7;
 /// A method can be a part of itself this often.
@@ -122,14 +140,13 @@ fn only_classes(all: &[Option<Known>]) -> Vec<Option<Known>> {
 }
 
 impl<'a> Planner<'a> {
-    /// `is_second` is for a method that had code before and runs all the time.
     pub fn new(
         vm: &'a Vm,
         is_hot: bool,
-        is_second: bool,
+        extent: Extent,
         seen: &'a dyn Fn(u32) -> Option<Arc<Feedback>>,
     ) -> Planner<'a> {
-        let (small, left) = if is_second { (SMALL_IF_HOT, TOGETHER_IF_HOT) } else { (SMALL, TOGETHER) };
+        let (small, left) = extent.limits();
         Planner { vm, seen, open_calls: 0, is_hot, small, left, sites: Vec::new(), chain: Vec::new() }
     }
 
@@ -364,11 +381,10 @@ impl<'a> Planner<'a> {
             return Ok((plain, None));
         }
         let Some(source) = Source::new(method) else { return Ok((plain, None)) };
-        // An instruction has three units on average, at most.
         let units = source.code().map_or(usize::MAX, |c| c.insns.len());
         let limit = self.small.min(self.left);
         if units > limit * 3 {
-            self.open_calls += usize::from(units <= SMALL_IF_HOT * 3);
+            self.open_calls += usize::from(units <= Extent::Much.units());
             return Ok((plain, None));
         }
         // Next to the code there can be a call, and that needs objects in memory.

@@ -16,7 +16,7 @@ use cranelift_codegen::{Context, MachExceptionHandler, MachReloc, RelocTarget};
 use cranelift_frontend::FunctionBuilderContext;
 
 use crate::Refused;
-use crate::plan::Planner;
+use crate::plan::{Extent, Planner};
 use crate::profile::Feedback;
 use crate::translate;
 
@@ -305,7 +305,12 @@ impl Shared {
         let seen = |method: u32| lock(&self.feedback).get(&method).cloned();
         let is_second = seen(method.number()).is_some();
         let is_quick = self.is_quick_first && !is_second;
-        let mut planner = Planner::new(vm, self.is_hot() && !is_quick, is_second, &seen);
+        let extent = match (is_second, is_quick) {
+            (true, _) => Extent::Much,
+            (_, true) => Extent::Little,
+            _ => Extent::Usual,
+        };
+        let mut planner = Planner::new(vm, self.is_hot() && !is_quick, extent, &seen);
         let body = planner.method(source, loop_at)?;
         // Little can be better in code that calls nothing and has no loop.
         let is_simple = body.calls.is_empty() && !body.flow.blocks.iter().any(|b| b.is_loop);

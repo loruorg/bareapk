@@ -12,6 +12,7 @@ use cranelift_codegen::Context;
 
 use crate::Refused;
 use crate::compile::{Cells, Quality, Shared, Translated, lock};
+use crate::plan::Extent;
 use crate::profile::{self, Feedback};
 
 /// Cranelift walks through large methods by recursion.
@@ -44,7 +45,8 @@ pub fn prepare(env: &Env, methods: &[&'static Method]) {
     let mut now = methods.to_vec();
     // Methods that become a part of others count too, and those inside of them.
     for _ in 0..crate::plan::DEEPEST {
-        let small = |m: &&'static Method| m.code_units() <= crate::plan::SMALL_UNITS;
+        // Those that become a part of code only in a session have looked up what they need when they ran.
+        let small = |m: &&'static Method| m.code_units() <= Extent::Usual.units();
         let found: Vec<_> = now.iter().flat_map(|m| env.resolve_all(m)).filter(small).collect();
         now = found.into_iter().filter(|m| seen.insert(m.number())).collect();
     }
