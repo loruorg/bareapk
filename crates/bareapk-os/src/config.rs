@@ -164,6 +164,23 @@ pub struct AndroidLayout {
     pub abi: String,
 }
 
+/// What a phone has in its shared storage from the start.
+const SHARED_FOLDERS: [&str; 13] = [
+    "Alarms",
+    "Android",
+    "Audiobooks",
+    "DCIM",
+    "Documents",
+    "Download",
+    "Movies",
+    "Music",
+    "Notifications",
+    "Pictures",
+    "Podcasts",
+    "Recordings",
+    "Ringtones",
+];
+
 impl OsConfig {
     /// The files of a phone with one app.
     pub fn android(layout: &AndroidLayout) -> Result<OsConfig> {
@@ -173,8 +190,11 @@ impl OsConfig {
         for dir in ["data", "data_de", "storage", "tmp"] {
             std::fs::create_dir_all(profile.join(dir))?;
         }
-        for dir in ["data/cache", "data/code_cache", "data/files", "storage/Android", "storage/Download"] {
+        for dir in ["data/cache", "data/code_cache", "data/files"] {
             std::fs::create_dir_all(profile.join(dir))?;
+        }
+        for dir in SHARED_FOLDERS {
+            std::fs::create_dir_all(profile.join("storage").join(dir))?;
         }
         c.temp_dir = profile.join("tmp");
         let lib = format!("lib/{}", layout.abi);

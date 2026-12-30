@@ -50,7 +50,9 @@ pub(crate) fn set_unlimited(env: &Env, package: &str, on: bool) {
 }
 
 pub(super) fn idle(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let is_listed = |_: &(), env: &Env, package: String| is_unlimited(env, &package);
+    let is_listed = |_: &(), env: &Env, package: Option<String>| {
+        package.is_some_and(|package| is_unlimited(env, &package))
+    };
     context
         .service(())
         .method("isPowerSaveWhitelistApp", is_listed)
