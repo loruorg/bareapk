@@ -115,6 +115,9 @@ pub struct SessionOptions {
     /// Host folder that the app sees as `/sdcard/Computer`.
     #[serde(default)]
     pub shared_folder: Option<PathBuf>,
+    /// Note which code asks for memory, for [`Request::Memory`](crate::Request::Memory). It makes the session slower.
+    #[serde(default)]
+    pub trace_memory: bool,
     /// Port on 127.0.0.1 where `adb` can connect to the device. 0 takes a free one, and [`SessionInfo`](crate::SessionInfo)
     /// has the address. Only the `adb` keys of the current user may connect.
     #[serde(default)]
@@ -145,6 +148,7 @@ impl SessionOptions {
             sound: None,
             grant_permissions: true,
             shared_folder: None,
+            trace_memory: false,
             adb_port: None,
         }
     }

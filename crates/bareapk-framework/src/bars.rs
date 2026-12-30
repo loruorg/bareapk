@@ -18,6 +18,7 @@ use crate::java;
 use crate::screen::{self, Picture};
 use crate::services::{alarm, network};
 use crate::session::{Session, session};
+use crate::sheet::{self, Sheet};
 
 const LIGHT: Color = Color::WHITE;
 const DARK: Color = Color::new(0.0, 0.0, 0.0, 0.6);
@@ -60,7 +61,7 @@ struct Content {
 /// A bar with its place on the screen.
 #[derive(Clone)]
 pub(crate) struct Bar {
-    pub picture: Arc<Picture>,
+    pub picture: Arc<Sheet>,
     pub x: i32,
     pub y: i32,
 }
@@ -176,7 +177,7 @@ fn draw(frame: Frame, content: impl FnOnce(&mut Painter)) -> Option<Bar> {
     let stride = bitmap.stride();
     let row = width as usize * 4;
     let pixels = bitmap.read().bytes().chunks(stride).flat_map(|line| &line[..row]).copied().collect();
-    Some(Bar { picture: Arc::new(Picture { width, height, pixels }), x: frame.0, y: frame.1 })
+    Some(Bar { picture: sheet::finished(Picture { width, height, pixels }), x: frame.0, y: frame.1 })
 }
 
 impl Bars {
@@ -307,7 +308,7 @@ mod tests {
         };
         let frame = (0, 0, 400, 24);
         let bar = draw(frame, |p| draw_status(p, &content, None, frame)).unwrap();
-        let alpha = |x: usize, y: usize| bar.picture.pixels[(y * 400 + x) * 4 + 3];
+        let alpha = |x: usize, y: usize| bar.picture.look()[(y * 400 + x) * 4 + 3];
         // The lower half of the battery is full, the upper one is not, and there is nothing else.
         assert_eq!((alpha(380, 16), alpha(200, 12)), (255, 0));
         assert!((1..200).contains(&alpha(380, 9)), "{}", alpha(380, 9));

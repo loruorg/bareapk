@@ -69,11 +69,11 @@ fn check(attributes: &HashMap<String, String>, ending: &str, data: &[u8]) -> Opt
 pub(super) fn verify_jar(archive: &Archive, missing: &[&str], contents: bool) -> Result<Certificates> {
     let bad = |detail: String| Error::signature(NAME, detail);
     let manifest = archive.find(MANIFEST).ok_or_else(|| bad("the APK is not signed".into()))?;
-    let manifest = archive.read_checked(manifest)?;
+    let manifest = archive.read_checked(&manifest)?;
     let main = sections(&manifest);
     let mut signers: Vec<(Vec<Bytes>, Vec<String>)> = Vec::new();
     for entry in archive.entries() {
-        let name = archive.name(entry).into_owned();
+        let name = archive.name(&entry).into_owned();
         let upper = name.to_ascii_uppercase();
         let Some(base) = [".RSA", ".DSA", ".EC"].iter().find_map(|e| upper.strip_suffix(e)) else { continue };
         if !base.starts_with("META-INF/") || base.matches('/').count() != 1 {
@@ -81,8 +81,8 @@ pub(super) fn verify_jar(archive: &Archive, missing: &[&str], contents: bool) ->
         }
         let file = format!("{}.SF", &name[..base.len()]);
         let Some(file) = archive.find(&file) else { continue };
-        let signed = archive.read_checked(file)?;
-        let block = archive.read_checked(entry)?;
+        let signed = archive.read_checked(&file)?;
+        let block = archive.read_checked(&entry)?;
         let certificates = verify_block(&block, &signed).ok_or_else(|| bad(format!("{name} is wrong")))?;
         let names = covered(&signed, &manifest, &main, missing).map_err(bad)?;
         signers.push((certificates, names));
@@ -93,7 +93,7 @@ pub(super) fn verify_jar(archive: &Archive, missing: &[&str], contents: bool) ->
     let by_name: HashMap<&str, &Section> =
         main.iter().filter_map(|s| Some((s.name.as_deref()?, s))).collect();
     for entry in archive.entries() {
-        let name = archive.name(entry);
+        let name = archive.name(&entry);
         if name.ends_with('/') || is_signature_file(&name) {
             continue;
         }
@@ -102,7 +102,7 @@ pub(super) fn verify_jar(archive: &Archive, missing: &[&str], contents: bool) ->
         if signers.iter().any(|(_, names)| names.binary_search_by(|n| (**n).cmp(&name)).is_err()) {
             return Err(bad(format!("not every signer signed {name}")));
         }
-        if contents && check(&section.attributes, "-digest", &archive.read(entry)?) != Some(true) {
+        if contents && check(&section.attributes, "-digest", &archive.read(&entry)?) != Some(true) {
             return Err(bad(format!("{name} was changed after it was signed")));
         }
     }

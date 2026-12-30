@@ -20,12 +20,12 @@ const DATE: u16 = 0x21;
 impl Resources {
     pub fn add(&mut self, jar: &Archive) -> Result<()> {
         for entry in jar.entries() {
-            let name = jar.name(entry).into_owned();
+            let name = jar.name(&entry).into_owned();
             let is_code = name.ends_with(".dex") || name.ends_with('/') || name.starts_with("META-INF/");
             if is_code || self.names.contains(&name) {
                 continue;
             }
-            let data = jar.read_checked(entry)?;
+            let data = jar.read_checked(&entry)?;
             self.put(&name, &data);
             self.names.insert(name);
         }
@@ -97,7 +97,7 @@ mod tests {
         all.add(&jar).unwrap();
         let made = Archive::new(all.finish().unwrap().into()).unwrap();
         assert_eq!(made.entries().len(), 1);
-        assert_eq!(&*made.read_checked(made.find("a/b.properties").unwrap()).unwrap(), b"x=1");
+        assert_eq!(&*made.read_checked(&made.find("a/b.properties").unwrap()).unwrap(), b"x=1");
         assert!(Resources::default().finish().is_none());
     }
 }

@@ -307,6 +307,26 @@ fn proc_and_dev() {
 }
 
 #[test]
+fn processors_have_files() {
+    let s = session();
+    let (cpu, last) = ("/sys/devices/system/cpu", s.cpu_count() - 1);
+    let all = names(&s, cpu);
+    for name in ["cpu0", &format!("cpu{last}"), "possible", "present", "online", "kernel_max"] {
+        assert_eq!(all.iter().filter(|n| *n == name).count(), 1, "{name} in {all:?}");
+    }
+    let mut own = names(&s, &format!("{cpu}/cpu{last}"));
+    own.retain(|n| !n.starts_with('.'));
+    own.sort();
+    assert_eq!(own, ["cpufreq", "online", "topology"]);
+    assert_eq!(get(&s, &format!("{cpu}/cpu{last}/topology/core_id")).unwrap(), format!("{last}\n"));
+    assert_eq!(get(&s, &format!("{cpu}/cpu0/topology/core_siblings_list")).unwrap(), format!("0-{last}\n"));
+    assert_eq!(get(&s, &format!("{cpu}/cpu0/cpufreq/cpuinfo_max_freq")).unwrap(), "2800000\n");
+    for wrong in [format!("cpu{}", last + 1), "cpu00".into(), "cpu0/none".into(), "cpufreq".into()] {
+        assert_eq!(get(&s, &format!("{cpu}/{wrong}")), Err(Errno::ENOENT), "{wrong}");
+    }
+}
+
+#[test]
 fn descriptors() {
     let s = session();
     let f = format!("{APP}/d");

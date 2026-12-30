@@ -87,6 +87,8 @@ pub enum Request {
     Info,
     /// Memory, processor time and frames.
     Stats,
+    /// What the memory is used for.
+    Memory,
     /// One finger.
     Pointer {
         /// Down, move, up or cancel.
@@ -419,6 +421,50 @@ pub struct Stats {
     pub threads: u32,
 }
 
+/// The memory of a session by purpose. All numbers are bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryReport {
+    /// Mappings of the process by name, the most dirty first.
+    pub parts: Vec<MemoryPart>,
+    /// Objects of the allocator that are in use.
+    pub heap_objects: u64,
+    /// Room of the allocator between objects.
+    pub heap_gaps: u64,
+    /// Free pages of the allocator that did not go back to the system yet.
+    pub heap_free: u64,
+    /// Code that has memory of the allocator, the most first. Empty without [`SessionOptions::trace_memory`].
+    ///
+    /// [`SessionOptions::trace_memory`]: crate::SessionOptions::trace_memory
+    pub sites: Vec<MemorySite>,
+}
+
+/// The memory of one purpose, in bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryPart {
+    /// A file, or what the memory is for.
+    pub name: String,
+    /// Addresses in use.
+    pub size: u64,
+    /// In the memory of the computer. Files can share this with other sessions.
+    pub resident: u64,
+    /// Changed pages that only this session has.
+    pub dirty: u64,
+}
+
+/// Code that has memory of the allocator.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemorySite {
+    /// The function that asked for it, then its callers.
+    pub functions: Vec<String>,
+    /// An estimate from samples.
+    pub bytes: u64,
+    /// How many samples there are.
+    pub samples: u64,
+}
+
 /// A notification of the app.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(missing_docs)]
@@ -447,6 +493,8 @@ pub enum Reply {
     Info(SessionInfo),
     /// Answer to [`Request::Stats`].
     Stats(Stats),
+    /// Answer to [`Request::Memory`].
+    Memory(MemoryReport),
     /// Answer to [`Request::Screenshot`]. The bytes are the payload of the message.
     Screenshot {
         /// Width in pixels.
