@@ -8,6 +8,7 @@ use super::vm::{BANK, Bin, Code, Insn, Slot, Un, binary_one, unary_one};
 use crate::raster::lanes::Lanes;
 use crate::shader::Filter;
 
+mod pairs;
 mod sum;
 
 pub(super) use sum::forget_buffers;

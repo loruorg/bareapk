@@ -267,7 +267,7 @@ impl ImageFilter {
     }
 
     /// The program that makes the colours of the result, the name of its input, and the filter that makes the input.
-    fn last_program(&self) -> Option<(&Arc<RuntimeEffect>, &str, Option<&Arc<ImageFilter>>)> {
+    fn last_program(&self) -> Option<LastProgram<'_>> {
         match self {
             ImageFilter::Runtime { effect, child, input } => Some((effect, child, input.as_ref())),
             ImageFilter::Chain { outer, inner } => match outer.last_program()? {
@@ -290,6 +290,8 @@ impl ImageFilter {
         Some((if in_range { Shader::Pixels(Arc::new(shader)) } else { shader }, cx.wanted))
     }
 }
+
+type LastProgram<'a> = (&'a Arc<RuntimeEffect>, &'a str, Option<&'a Arc<ImageFilter>>);
 
 /// A program with its input, for the pixels of the context.
 fn program(
@@ -566,8 +568,9 @@ mod tests {
                 for y in (a.y..a.bounds().bottom).step_by(3) {
                     for x in (a.x..a.bounds().right).step_by(5) {
                         let (p, q) = (at(&a, x, y), at(&b, x, y));
-                        let near =
-                            [p.r - q.r, p.g - q.g, p.b - q.b, p.a - q.a].iter().all(|d| d.abs() < 0.006);
+                        // Nobody sees the colour of a transparent pixel.
+                        let seen = |c: Color| [c.r * c.a, c.g * c.a, c.b * c.a, c.a];
+                        let near = seen(p).iter().zip(seen(q)).all(|(a, b)| (a - b).abs() < 0.006);
                         assert!(near, "{edge:?} {sigma} {x},{y}: {p:?} {q:?}");
                     }
                 }

@@ -136,15 +136,19 @@ impl Brush {
                 dst.fill(c);
                 return;
             }
-            if self.rows {
-                self.paint_row(dst, x, y, cov, scratch);
+            let replaces = matches!(self.mix, Mix::Mode(BlendMode::Src))
+                && matches!(cov, Cov::Full | Cov::Const(255))
+                && !matches!(self.source, Prepared::Color(_));
+            if self.rows || replaces {
+                self.paint_row(dst, x, y, cov, self.opaque || replaces, scratch);
                 return;
             }
         }
         self.paint_slow(row, x, y, len, cov);
     }
 
-    fn paint_row(&self, dst: &mut [Px], x: i32, y: i32, cov: Cov<'_>, scratch: &mut Scratch) {
+    /// `over` tells that nothing of the target shows through where it is covered.
+    fn paint_row(&self, dst: &mut [Px], x: i32, y: i32, cov: Cov<'_>, over: bool, scratch: &mut Scratch) {
         let n = dst.len();
         if let Prepared::Image(i) = &self.source
             && self.filter.is_none()
@@ -152,7 +156,7 @@ impl Brush {
             if self.alpha >= 1.0
                 && let Some(src) = i.direct(x, y, n)
             {
-                return mix_row(dst, src, self.opaque, cov);
+                return mix_row(dst, src, over, cov);
             }
             if scratch.row.len() < n {
                 scratch.row.resize(n, [0; 4]);
@@ -162,7 +166,7 @@ impl Brush {
                 if self.alpha < 1.0 {
                     blit::scale_row(src, (self.alpha.max(0.0) * 255.0 + 0.5) as u8);
                 }
-                return mix_row(dst, src, self.opaque, cov);
+                return mix_row(dst, src, over, cov);
             }
         }
         let mut q = Quad::default();
@@ -175,7 +179,7 @@ impl Brush {
                 Cov::Mask(m) => Cov::Mask(&m[at..at + part.len()]),
                 c => c,
             };
-            mix_row(part, &bytes[..part.len()], self.opaque, cov);
+            mix_row(part, &bytes[..part.len()], over, cov);
         }
     }
 

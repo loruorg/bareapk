@@ -104,6 +104,8 @@ fn numbers_go_from_part_to_part() {
         ..Code::default()
     };
     let fast = compile(&code, bank.len()).unwrap();
-    assert_eq!(fast.insns.iter().filter(|i| matches!(i, Insn::Native(_))).count(), 4);
+    let parts = |code: &Code| code.insns.iter().filter(|i| matches!(i, Insn::Native(_))).count();
+    // Before the loop, in it, and all after it with the short branch.
+    assert_eq!((parts(&fast), fast.insns.len()), (3, 6));
     assert!(same(&outputs(&code, &bank), &outputs(&fast, &bank)));
 }

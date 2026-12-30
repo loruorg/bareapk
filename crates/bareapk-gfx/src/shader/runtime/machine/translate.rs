@@ -21,6 +21,9 @@ use crate::shader::runtime::vm::{BANK, Bin, Code, Insn, Slot, Un};
 const MOST_STEPS: usize = 4000;
 /// Steps of one part. The time for a part grows faster than its length.
 const LONGEST: usize = 400;
+/// A branch with at most this many steps always runs. Its results count only where its mask is set, and a jump would end the
+/// part.
+const SHORT_BRANCH: usize = 60;
 /// Fewer steps are not worth the call.
 const SHORTEST: usize = 2;
 /// Parts start at multiples of this.
@@ -66,6 +69,7 @@ fn isa() -> Option<OwnedTargetIsa> {
 /// The program with machine code for its straight parts. None when it has none, or when the processor or the system does not
 /// allow it. `bank` is the number of its constants.
 pub fn compile(code: &Code, bank: usize) -> Option<Code> {
+    let code = &without_short_jumps(code);
     let n = code.insns.len();
     if n > MOST_STEPS || code.registers >= BANK as usize {
         return None;
@@ -115,14 +119,41 @@ pub fn compile(code: &Code, bank: usize) -> Option<Code> {
         return None;
     }
     place[n] = insns.len() as u32;
-    for insn in &mut insns {
-        if let Insn::Jump(t) | Insn::JumpIfNone(_, t) | Insn::Repeat(_, t) = insn {
-            *t = place[*t as usize];
-        }
-    }
+    let insns = insns.into_iter().map(|insn| moved(insn, &place)).collect();
     let memory = bareapk_mem::Code::new(&bytes).ok()?;
     let machine = Machine { code: memory, starts, registers: code.registers, bank };
     Some(Code { insns, machine: Some(Arc::new(machine)), ..code.clone() })
+}
+
+fn without_short_jumps(code: &Code) -> Code {
+    let n = code.insns.len();
+    let mut gone = vec![false; n];
+    // A branch inside of another one loses its jump first.
+    for i in (0..n).rev() {
+        if let Insn::JumpIfNone(_, end) = code.insns[i] {
+            let end = end as usize;
+            let mut body = (i + 1..end.min(n)).filter(|k| !gone[*k]);
+            gone[i] = end > i && end - i <= SHORT_BRANCH && body.all(|k| is_simple(&code.insns[k]));
+        }
+    }
+    let mut place = Vec::with_capacity(n + 1);
+    let mut left = 0;
+    for gone in &gone {
+        place.push(left);
+        left += u32::from(!gone);
+    }
+    place.push(left);
+    let kept = code.insns.iter().zip(&gone).filter(|(_, gone)| !**gone);
+    let insns = kept.map(|(insn, _)| moved(*insn, &place)).collect();
+    Code { insns, ..code.clone() }
+}
+
+/// The step with the new place of its jump.
+fn moved(mut insn: Insn, place: &[u32]) -> Insn {
+    if let Insn::Jump(t) | Insn::JumpIfNone(_, t) | Insn::Repeat(_, t) = &mut insn {
+        *t = place.get(*t as usize).copied().unwrap_or(*t);
+    }
+    insn
 }
 
 /// A part gets the registers and the constants.
