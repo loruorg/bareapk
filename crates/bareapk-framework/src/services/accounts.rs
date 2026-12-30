@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::Context;
 use crate::callback::callback;
 use crate::java;
+use crate::natives::os::binder;
 use crate::session::Session;
 
 const AUTHENTICATOR: &str = "android.accounts.AccountAuthenticator";
@@ -262,7 +263,7 @@ impl Accounts {
                 let class = "android/accounts/IAccountAuthenticator$Stub";
                 let binder: Ref = call.get(env, 1)?;
                 let authenticator: Ref = env.call_static(class, "asInterface", types, (binder,))?;
-                ask(env, authenticator, result.get(env))?;
+                binder::as_system(env, || ask(env, authenticator, result.get(env)))?;
             }
             Ok(bareapk_vm::Value::Void)
         })?;

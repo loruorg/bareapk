@@ -5,6 +5,7 @@ pub(crate) mod camera;
 pub(crate) mod content;
 mod database;
 pub(crate) mod graphics;
+mod local_socket;
 pub(crate) mod media;
 mod network;
 pub(crate) mod os;
@@ -17,6 +18,7 @@ use bareapk_vm::Registry;
 
 pub(crate) fn register(reg: &mut Registry) {
     animation::register(reg);
+    local_socket::register(reg);
     media::register(reg);
     network::register(reg);
     sensors::register(reg);
