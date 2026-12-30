@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bareapk_apk::bundle::{Bundle, Device as BundleDevice, Part};
+use bareapk_apk::crc32_more;
 use bareapk_apk::manifest::{Component, ComponentKind, Manifest};
 use bareapk_apk::native::{self, AbiChoice};
 use bareapk_apk::res::{ApkAssets, AssetManager, Config, Usage};
@@ -30,6 +31,8 @@ pub(crate) struct InstalledApp {
     pub dir: String,
     /// Processor type of the machine code, when there is some.
     pub abi: Option<String>,
+    /// Folder of the host with the libraries that cannot be used inside of the APK.
+    pub unpacked: Option<PathBuf>,
     pub signature: Option<Signature>,
     pub label: String,
     /// Libraries of the platform that the app names, with those that they need.
@@ -125,6 +128,11 @@ impl InstalledApp {
             folder_text(&format!("{}/{}", manifest.package, manifest.version_code))
         );
         let apks = place(&parts, files, profile, &dir)?;
+        let extract = manifest.application.extract_native_libs.unwrap_or(true);
+        let unpacked = match &abi {
+            Some(abi) => unpack(&parts, abi, extract, profile)?,
+            None => None,
+        };
         let libraries = libraries(&manifest, image)?;
         let granted = manifest.permissions.iter().map(|p| p.name.clone());
         let granted = granted.filter(|name| grant_all || !is_dangerous(name)).collect();
@@ -136,6 +144,7 @@ impl InstalledApp {
             apks,
             dir,
             abi,
+            unpacked,
             signature,
             libraries,
             granted: RwLock::new(granted),
@@ -146,6 +155,16 @@ impl InstalledApp {
 
     pub fn package(&self) -> &str {
         &self.manifest.package
+    }
+
+    /// Guest folder for unpacked libraries. An app can ask for it when it has none.
+    pub fn library_dir(&self) -> String {
+        let folder = match self.abi.as_deref() {
+            Some("arm64-v8a") | None => "arm64",
+            Some("armeabi-v7a" | "armeabi") => "arm",
+            Some(other) => other,
+        };
+        format!("{}/lib/{folder}", self.dir)
     }
 
     pub fn data_dir(&self) -> String {
@@ -202,16 +221,56 @@ impl InstalledApp {
     }
 }
 
+fn no_room(profile: &Path) -> impl Fn(std::io::Error) -> Failure {
+    let folder = profile.display().to_string();
+    move |error| {
+        Failure::new(FailureKind::Internal, format!("cannot write files of the app to {folder}: {error}"))
+    }
+}
+
+/// Unpacks libraries as the installer of a device does: all of them if the app wants that, else those that cannot be mapped
+/// from the APK. The name of the folder has a sum over the libraries, so a new version of the app gets a new folder.
+fn unpack(parts: &[Part], abi: &str, all: bool, profile: &Path) -> Result<Option<PathBuf>, Failure> {
+    let mut wanted = Vec::new();
+    let mut sum = crc32_more(0, abi.as_bytes());
+    for part in parts {
+        for library in native::libraries(&part.archive, abi) {
+            if all || !part.archive.is_mappable(library.entry, 4096).map_err(refused)? {
+                sum = crc32_more(sum, library.name.as_bytes());
+                sum = crc32_more(sum, &library.entry.crc32.to_le_bytes());
+                wanted.push((&part.archive, library));
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let fail = no_room(profile);
+    let folder = profile.join("app").join("lib");
+    let done = folder.join(format!("{abi}-{sum:08x}"));
+    if done.is_dir() {
+        return Ok(Some(done));
+    }
+    // Libraries of versions before this one.
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).map_err(&fail)?;
+    }
+    // Only a complete folder gets the name that the next start looks for.
+    let partial = folder.join(format!("partial-{}", std::process::id()));
+    std::fs::create_dir_all(&partial).map_err(&fail)?;
+    for (archive, library) in wanted {
+        let content = archive.read(library.entry).map_err(refused)?;
+        std::fs::write(partial.join(library.name), &content).map_err(&fail)?;
+    }
+    std::fs::rename(&partial, &done).map_err(&fail)?;
+    Ok(Some(done))
+}
+
 /// Puts parts that lie in an archive into the profile, because the device needs a file for each.
 fn place(parts: &[Part], files: &[PathBuf], profile: &Path, dir: &str) -> Result<Vec<InstalledApk>, Failure> {
     let own_file =
         |part: &Part| files.iter().find(|f| f.file_name().is_some_and(|n| n.to_string_lossy() == part.file));
-    let fail = |error: std::io::Error| {
-        Failure::new(
-            FailureKind::Internal,
-            format!("cannot write the APKs of the app to {}: {error}", profile.display()),
-        )
-    };
+    let fail = no_room(profile);
     let mut out = Vec::new();
     for part in parts {
         let name = part.installed_name();
@@ -222,8 +281,8 @@ fn place(parts: &[Part], files: &[PathBuf], profile: &Path, dir: &str) -> Result
                 let file = folder.join(&name);
                 let size = part.archive.data().len() as u64;
                 if !std::fs::metadata(&file).is_ok_and(|m| m.len() == size) {
-                    std::fs::create_dir_all(&folder).map_err(fail)?;
-                    std::fs::write(&file, part.archive.data()).map_err(fail)?;
+                    std::fs::create_dir_all(&folder).map_err(&fail)?;
+                    std::fs::write(&file, part.archive.data()).map_err(&fail)?;
                 }
                 file
             }

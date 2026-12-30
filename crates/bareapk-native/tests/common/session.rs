@@ -36,8 +36,8 @@ pub const PACKAGE: &str = "org.example";
 /// The folder of the app in the guest.
 pub const APP: &str = "/data/app/~~test==/org.example-test==";
 
-/// `apks` are files that the guest sees in the folder of the app.
-pub fn start(apks: Vec<(String, PathBuf)>, start: &Start) -> Option<Session> {
+/// The kernel of a session. `apks` are files that the guest sees in the folder of the app.
+pub fn kernel(apks: Vec<(String, PathBuf)>) -> Option<(Arc<Os>, Folder)> {
     let image = image()?;
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -52,6 +52,13 @@ pub fn start(apks: Vec<(String, PathBuf)>, start: &Start) -> Option<Session> {
     };
     let os = Os::new(OsConfig::android(&layout).unwrap()).unwrap();
     os.set_property("ro.build.version.sdk", "34").unwrap();
-    let (process, main) = Process::start(os.clone(), start).unwrap_or_else(|e| panic!("{e}"));
-    Some(Session { os, process, main, dir: Folder(dir) })
+    Some((os, Folder(dir)))
+}
+
+/// The same with a guest process whose main thread is the calling one.
+pub fn start(apks: Vec<(String, PathBuf)>, start: &Start) -> Option<Session> {
+    let (os, dir) = kernel(apks)?;
+    let process = Process::start(os.clone(), start).unwrap_or_else(|e| panic!("{e}"));
+    let main = process.attach().unwrap();
+    Some(Session { os, process, main, dir })
 }

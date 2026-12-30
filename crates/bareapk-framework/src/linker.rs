@@ -1,27 +1,50 @@
 //! Where native libraries come from. Those of the platform are Rust code in this program, so loading one has nothing to
-//! do. Those of the app go to the loader for native code.
+//! do. Those of the app are guest code.
 
-use std::sync::OnceLock;
+use std::sync::Arc;
 
-use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref};
+use bareapk_control::{ExitReason, LogLevel};
+use bareapk_native::{Jni, Setup};
+use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Vm};
 
-#[derive(Default)]
+use crate::session::{Session, log_level};
+
 pub(crate) struct Linker {
-    app: OnceLock<Box<dyn NativeLinker>>,
+    app: Arc<Jni>,
+}
+
+impl Linker {
+    pub fn new(app: Arc<Jni>) -> Self {
+        Self { app }
+    }
 }
 
 impl NativeLinker for Linker {
     fn find(&self, env: &Env, method: &Method) -> Option<NativeCode> {
-        self.app.get()?.find(env, method)
+        self.app.find(env, method)
     }
 
     fn load(&self, env: &Env, path: &str, loader: Ref, caller: Option<&Class>) -> Result<(), String> {
         if loader.is_null() || env.class_of(loader).name() == "java.lang.BootClassLoader" {
             return Ok(());
         }
-        match self.app.get() {
-            Some(app) => app.load(env, path, loader, caller),
-            None => Err(format!("dlopen failed: native libraries of apps are not supported yet ({path})")),
-        }
+        self.app.load(env, path, loader, caller)
     }
+}
+
+/// Connects the machine code of the app with the session.
+pub(crate) fn connect(vm: &Arc<Vm>, session: &Arc<Session>) {
+    let log = session.clone();
+    vm.os().set_log_sink(Box::new(move |line| {
+        let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+        log.log.write(line.tid.into(), log_level(line.priority.into()), text(line.tag), text(line.text));
+    }));
+    let crash = session.clone();
+    vm.os().set_crash_log(Box::new(move |_, report| {
+        crash.log.write(0, LogLevel::Fatal, "DEBUG".to_owned(), report.to_owned());
+        crash.end(ExitReason::Crashed { trace: report.to_owned() });
+    }));
+    let jni = Arc::new(Jni::new(vm, Setup::default()));
+    session.set_jni(jni.clone());
+    vm.set_native_linker(Linker::new(jni));
 }

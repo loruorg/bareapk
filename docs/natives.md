@@ -211,18 +211,19 @@ convert references.
 `bareapk-native` has the linker for the libraries of apps:
 
 ```rust
-let (process, main) = Process::start(os.clone(), &Start::default())?;   // on the main thread of the session
-process.add_libraries(vec![
-    HostLibrary::new("libEGL.so").function("eglGetDisplay", |t| {
-        let native = t.argument(0);
-        t.give(display_for(native));
-        Ok(())
-    }),
-])?;
-vm.set_native_linker(Jni::new(&vm, process, main)?);
+let egl = HostLibrary::new("libEGL.so").function("eglGetDisplay", |t| {
+    let native = t.argument(0);
+    t.give(display_for(native));
+    Ok(())
+});
+let jni = Arc::new(Jni::new(&vm, Setup { libraries: vec![egl], ..Setup::default() }));
+vm.set_native_linker(jni.clone());
 ```
 
-- `add_libraries` puts a library of the host in the place of `libandroid.so`, `libEGL.so`, `libGLESv2.so` and the others
+The guest process starts with the first library of the app. Until then `jni.process()` is `None`, and an app without
+machine code pays nothing.
+
+- A library of the host takes the place of `libandroid.so`, `libEGL.so`, `libGLESv2.so` and the others
   that apps may link with. Each has all names of the file in the image. A function that nobody has given returns zero, and
   `process.missing()` lists it with the number of calls.
 - A function takes integers and addresses with `argument(i)`, and floating point numbers with `float_argument(i)` and

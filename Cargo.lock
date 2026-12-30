@@ -271,6 +271,7 @@ dependencies = [
  "bareapk-apk",
  "bareapk-control",
  "bareapk-gfx",
+ "bareapk-native",
  "bareapk-os",
  "bareapk-vm",
  "bytemuck",
@@ -333,6 +334,7 @@ version = "0.1.0"
 dependencies = [
  "bareapk-dex",
  "bareapk-vm",
+ "bytemuck",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-native",

@@ -63,7 +63,7 @@ pub fn is_exact(method: &Method) -> bool {
     let class = method.class_static();
     !method.is_virtual()
         || method.vindex.load(Relaxed) == u32::MAX
-        || !class.is_interface() && (method.access | class.access) & access::FINAL != 0
+        || !method.is_of_interface() && (method.access | class.access) & access::FINAL != 0
 }
 
 impl Source {
@@ -139,20 +139,48 @@ impl Source {
     }
 }
 
+impl Class {
+    /// True for classes of the platform, whose methods do what their documentation says.
+    pub fn is_from_platform(&self) -> bool {
+        self.loader.is_boot()
+    }
+}
+
 impl Method {
     /// The slot in the tables of classes, for a method that is not [exact](is_exact).
     pub fn slot(&self) -> u32 {
         self.vindex.load(Relaxed)
     }
 
-    /// True if [`Class`] initializers must have run before a call.
+    /// True if objects have the method in a list for the interface, and not in the table of their class. A class has copies
+    /// of the default methods that it inherits, and those are in its table.
+    pub fn is_of_interface(&self) -> bool {
+        self.class_static().is_interface() && self.access & mflag::COPIED == 0
+    }
+
+    /// True if no class that exists has another method in its place. That can change at any time.
+    pub fn is_only(&self) -> bool {
+        !self.is_overridden.load(Relaxed)
+    }
+
+    /// How often the interpreter has noted the method. It goes on while the method waits for the compiler.
+    pub fn heat(&self) -> u32 {
+        self.heat.load(Relaxed)
+    }
+
+    /// The number of the method, which is its offset in the memory of the runtime.
+    pub fn number(&self) -> u32 {
+        self.id
+    }
+
+    /// True if machine code can call the function of the native method on its own.
+    pub fn is_plain_native(&self) -> bool {
+        self.kind() == Kind::Native as u8 && self.access & access::SYNCHRONIZED == 0
+    }
+
+    /// The class whose static initializer must run before a call.
     pub fn needs_start(&self) -> Option<u32> {
         let class = self.class_static();
         (self.is_static() && !class.is_initialized()).then_some(class.id)
-    }
-
-    /// True for the constructors of `java.lang.String`, whose work a factory does.
-    pub fn makes_string(&self) -> bool {
-        self.is_constructor() && !self.is_static() && self.class_static().is_string()
     }
 }

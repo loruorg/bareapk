@@ -11,6 +11,6 @@ mod thread;
 pub mod user;
 
 pub use hostlib::HostLibrary;
-pub use jni::Jni;
+pub use jni::{Jni, Setup};
 pub use process::{HostFunction, NativeError, Process, Start, gate};
 pub use thread::{Exit, Thread};

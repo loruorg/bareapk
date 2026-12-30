@@ -207,7 +207,7 @@ impl Env {
                 frame = f.prev;
                 return Some(f.place());
             };
-            let (place, caller) = code.place(f.method(), inlined.unwrap_or(site));
+            let (place, caller) = code.place(inlined.unwrap_or(site));
             inlined = caller;
             if caller.is_none() {
                 frame = f.prev;

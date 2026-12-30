@@ -11,7 +11,7 @@ pub(crate) mod synth;
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
 
 use bareapk_dex::{ClassDef, Dex, access, mutf8};
 
@@ -188,6 +188,8 @@ pub struct Method {
     pub(crate) hash: u32,
     pub(crate) code_off: u32,
     pub(crate) heat: AtomicU32,
+    /// A subclass has another method in its place.
+    pub(crate) is_overridden: AtomicBool,
     /// The address of the machine code for calls from machine code, or zero.
     pub(crate) compiled: AtomicU64,
     /// Set before the kind says that there is machine code.

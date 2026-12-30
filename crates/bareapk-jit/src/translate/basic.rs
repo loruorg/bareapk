@@ -15,7 +15,7 @@ impl Translator<'_> {
         match i.code {
             0x01..=0x06 => {
                 let banks = if i.code < 0x04 { [Int, Float] } else { [Long, Double] };
-                let wanted = self.scope.facts.wanted[n];
+                let wanted = self.scope.body.facts.wanted[n];
                 // Each kind moves on its own, so no value changes its kind only because of a move.
                 let values = banks.map(|b| (wanted & b.bit() != 0).then(|| self.get(i.b, b)));
                 for (bank, value) in banks.into_iter().zip(values) {
@@ -58,7 +58,7 @@ impl Translator<'_> {
     }
 
     fn constants(&mut self, n: usize, i: &Insn) {
-        let wanted = self.scope.facts.wanted[n];
+        let wanted = self.scope.body.facts.wanted[n];
         let bits = i.literal;
         for bank in Bank::ALL.into_iter().filter(|b| wanted & b.bit() != 0) {
             let v = match bank {
@@ -211,7 +211,7 @@ impl Translator<'_> {
     }
 
     pub(super) fn branch(&mut self, n: usize, i: &Insn, block: usize) -> Result<(), Refused> {
-        let next = self.scope.flow.blocks[block].next.clone();
+        let next = self.scope.body.flow.blocks[block].next.clone();
         if matches!(i.code, 0x2b | 0x2c) {
             return self.switch(n, i, &next);
         }
@@ -242,8 +242,8 @@ impl Translator<'_> {
     }
 
     fn switch(&mut self, n: usize, i: &Insn, next: &[usize]) -> Result<(), Refused> {
-        let code = self.scope.source.code().ok_or(Refused::Damaged)?;
-        let at = self.scope.flow.insns[n].pc.wrapping_add_signed(i.offset) as usize;
+        let code = self.scope.body.source.code().ok_or(Refused::Damaged)?;
+        let at = self.scope.body.flow.insns[n].pc.wrapping_add_signed(i.offset) as usize;
         let cases = Payload::decode(code.insns, at).map_err(|_| Refused::Damaged)?.cases();
         let (otherwise, targets) = next.split_last().ok_or(Refused::Damaged)?;
         let mut switch = Switch::new();

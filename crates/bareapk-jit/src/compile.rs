@@ -13,8 +13,9 @@ use cranelift_frontend::FunctionBuilderContext;
 
 use crate::Refused;
 use crate::memory::CodeMemory;
+use crate::plan::Planner;
 use crate::shape::Shape;
-use crate::translate::{self, Job};
+use crate::translate;
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -23,8 +24,8 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The ways between the two calling conventions, for one shape.
 #[derive(Clone, Copy)]
 pub struct Stubs {
-    enter: usize,
-    leave: usize,
+    pub enter: usize,
+    pub leave: usize,
 }
 
 /// Words that machine code uses as its memory, one for each place that remembers something.
@@ -54,7 +55,7 @@ fn failed(e: impl std::fmt::Display) -> Refused {
 }
 
 impl Shared {
-    pub fn new(vm: &Vm) -> Result<Shared, Refused> {
+    pub fn new(object_class: u32, starts: usize) -> Result<Shared, Refused> {
         let mut flags = settings::builder();
         for (name, value) in [
             ("opt_level", "speed"),
@@ -74,8 +75,8 @@ impl Shared {
             memory: Mutex::default(),
             stubs: Mutex::default(),
             cells: Mutex::default(),
-            object_class: vm.object_class(),
-            starts: vm.starts(),
+            object_class,
+            starts,
             weak_stores: cfg!(not(target_arch = "x86_64")),
         })
     }
@@ -101,7 +102,7 @@ impl Shared {
         lock(&self.memory).add(made.code_buffer()).map_err(failed)
     }
 
-    fn stubs(&self, shape: &Shape) -> Result<Stubs, Refused> {
+    pub fn stubs(&self, shape: &Shape) -> Result<Stubs, Refused> {
         if let Some(known) = lock(&self.stubs).get(shape) {
             return Ok(*known);
         }
@@ -151,18 +152,18 @@ impl Shared {
         context: &mut Context,
     ) -> Result<usize, Refused> {
         let source = Source::new(method).ok_or(Refused::Damaged)?;
-        let code = vm.new_code();
+        let code = vm.new_code(method);
         let mut builder = FunctionBuilderContext::new();
-        let job = Job { source, loop_at };
-        let inlined = translate::translate(self, &job, code, &mut context.func, &mut builder)?;
+        let body = Planner::new(vm).method(source, loop_at)?;
+        let inlined = translate::translate(self, body, loop_at, code, &mut context.func, &mut builder)?;
         let entry = self.finish(context)?;
         let size = context.compiled_code().map_or(0, |c| c.code_buffer().len());
         match loop_at {
             None => {
                 let enter = self.stubs(&Shape::of(method))?.enter;
-                vm.install(method, code, Made { entry, enter, inlined });
+                vm.install(code, Made { entry, enter, inlined });
             }
-            Some(pc) => vm.install_loop(method, pc, code, Made { entry, enter: 0, inlined }),
+            Some(pc) => vm.install_loop(pc, code, Made { entry, enter: 0, inlined }),
         }
         Ok(size)
     }

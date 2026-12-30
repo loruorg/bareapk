@@ -10,11 +10,11 @@ use crate::object::Ref;
 
 /// `run` returns to Rust code when this activation ends.
 pub(crate) const ENTRY: u32 = 1;
-/// Machine code runs this activation. Its values are on the host's stack, `pc` is the number of a [site](CompiledCode)
-/// and `tables` leads to the code.
-pub(crate) const COMPILED: u32 = 2;
 /// The activation waits for machine code that has copies of the arguments.
-pub(crate) const CALLED: u32 = 4;
+pub(crate) const CALLED: u32 = 2;
+/// Added to the address of [`CompiledCode`] that a frame of machine code has in place of its method. Such a frame has only
+/// the first three fields, and `pc` is the number of a site.
+pub(crate) const COMPILED: usize = 1;
 
 #[repr(C)]
 pub(crate) struct Frame {
@@ -43,6 +43,7 @@ pub(crate) struct Region {
 impl Frame {
     #[inline(always)]
     pub fn method(&self) -> &'static Method {
+        debug_assert!(self.compiled().is_none());
         // SAFETY: activations are made for methods of the runtime, which live as long as it.
         unsafe { &*self.method }
     }
@@ -54,9 +55,10 @@ impl Frame {
 
     /// The machine code that runs this activation, and the number of the site in it.
     pub fn compiled(&self) -> Option<(&'static CompiledCode, u32)> {
-        // SAFETY: the flag says what the pointer leads to, and code lives as long as the runtime.
-        (self.flags.get() & COMPILED != 0)
-            .then(|| (unsafe { &*self.tables.cast::<CompiledCode>() }, self.pc.get() as usize as u32))
+        let code = self.method as usize;
+        // SAFETY: the bit says what the pointer leads to, and code lives as long as the runtime.
+        (code & COMPILED != 0)
+            .then(|| (unsafe { &*((code - COMPILED) as *const CompiledCode) }, self.pc.get() as usize as u32))
     }
 
     /// The method that runs and the position in it, in units. It is another one than `method` if machine code has the
@@ -64,13 +66,8 @@ impl Frame {
     pub fn place(&self) -> (&'static Method, u32) {
         match self.compiled() {
             None => (self.method(), self.pc_offset()),
-            Some((code, site)) => code.place(self.method(), site).0,
+            Some((code, site)) => code.place(site).0,
         }
-    }
-
-    /// The same for another site of the machine code that runs.
-    pub fn place_of(&self, site: u32) -> (&'static Method, u32) {
-        self.compiled().map_or((self.method(), site), |(code, _)| code.place(self.method(), site).0)
     }
 
     /// The position of the instruction in the code, in units.
