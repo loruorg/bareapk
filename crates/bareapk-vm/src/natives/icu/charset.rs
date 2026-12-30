@@ -332,7 +332,10 @@ fn encode(
                     break;
                 }
                 Action::Ignore => {}
-                Action::Replace => made.extend_from_slice(&inner.substitute),
+                Action::Replace => {
+                    c.kind.finish(&mut inner.encode, &mut made);
+                    made.extend_from_slice(&inner.substitute);
+                }
             }
         }
         if made.len() > output.len() - out {
@@ -346,6 +349,18 @@ fn encode(
     }
     if at < kept {
         inner.encode.high = units.first().copied();
+    }
+    if flush && code == 0 {
+        made.clear();
+        let before = inner.encode.clone();
+        c.kind.finish(&mut inner.encode, &mut made);
+        if made.len() > output.len() - out {
+            inner.encode = before;
+            code = NO_ROOM;
+        } else {
+            output.write(out, bytemuck::cast_slice(&made));
+            out += made.len();
+        }
     }
     // The used input is a count, and the written output a place in the array.
     env.elements::<i32>(data)?.write(0, &[at.saturating_sub(kept) as i32, (to + out) as i32, wrong]);

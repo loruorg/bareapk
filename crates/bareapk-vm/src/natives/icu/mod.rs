@@ -6,6 +6,7 @@ mod charset;
 pub(crate) mod convert;
 pub(crate) mod data;
 mod iso;
+mod jis;
 mod locale;
 mod names;
 pub(crate) mod props;
