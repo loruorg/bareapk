@@ -228,6 +228,10 @@ impl Parser {
                 if q.layout.invariant && of_block.storage != Some(Storage::Out) {
                     return self.fail("only a member of a block of outputs can be invariant");
                 }
+                let shared = matches!(of_block.storage, Some(Storage::Uniform | Storage::Buffer));
+                if shared && q.layout.location.is_some() {
+                    return self.fail("a member of a block of uniforms or a storage buffer has no location");
+                }
                 // One block has one kind of access here. A member that says more is the exception.
                 of_block.layout.coherent |= q.layout.coherent;
                 if q.interpolation {

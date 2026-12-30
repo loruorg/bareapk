@@ -317,6 +317,8 @@ impl Sight<'_> {
         let mut v = self.view.texel(l, x, y, z, sample);
         if self.stencil {
             v = [v[1], 0, 0, 1];
+        } else if self.view.format.has_stencil() {
+            v[1] = 0;
         }
         if self.order == Channel::PLAIN {
             return v;

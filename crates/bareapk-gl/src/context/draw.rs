@@ -256,10 +256,9 @@ impl Context {
     /// The equation of a draw that needs a step of its own. The fragment shader must name it, and there is one color.
     fn advanced_equation(&self, target: &device::Target, linked: &Linked) -> Gl<Option<u8>> {
         let s = &self.state;
-        let Some(own) = s.advanced.iter().zip(&s.raster.blend).find_map(|(a, on)| a.filter(|_| on.is_some()))
-        else {
-            return Ok(None);
-        };
+        let drawn = (0..target.colors.len().min(s.advanced.len())).filter(|i| target.colors[*i].is_some());
+        let mut on = drawn.filter(|i| s.raster.blend[*i].is_some());
+        let Some(own) = on.find_map(|i| s.advanced[i]) else { return Ok(None) };
         let colors = target.colors.iter().flatten().count();
         let named = linked.shader(Stage::Fragment).is_some_and(|f| f.blends >> own & 1 != 0);
         if colors > 1 || !named {
