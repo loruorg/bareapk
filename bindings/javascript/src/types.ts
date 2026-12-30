@@ -41,6 +41,8 @@ export interface Info {
   paused: boolean;
   abi: string | null;
   apiLevel: number;
+  /** Address for `adb connect`, if the app was started with `adbPort`. */
+  adb: string | null;
 }
 
 /** What an app uses. */

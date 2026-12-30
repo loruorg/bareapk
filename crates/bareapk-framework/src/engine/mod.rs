@@ -187,6 +187,7 @@ impl Runtime {
             paused: self.frozen.lock().is_some(),
             abi: app.abi.clone(),
             api_level: self.session.device.api,
+            adb: None,
         }
     }
 

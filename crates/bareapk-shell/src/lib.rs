@@ -21,7 +21,7 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bareapk_os::{Fd, Os};
+use bareapk_os::{Actor, Fd, Os, act_as};
 
 pub use device::{ActivityState, App, Content, Device, Row};
 use io::{Input, Io, Output, Stop};
@@ -41,6 +41,19 @@ impl User {
     pub const SHELL: User = User { uid: 2000, name: "shell" };
     /// The user of `adb root`.
     pub const ROOT: User = User { uid: 0, name: "root" };
+
+    /// Who owns the files that this user makes. `None` is the app.
+    pub fn actor(&self) -> Option<Actor> {
+        /// The groups of `adb shell`, and `media_rw`: a phone checks rights in shared storage in another way, which lets
+        /// this user in.
+        const GROUPS: &[u32] =
+            &[2000, 1004, 1007, 1011, 1015, 1023, 1028, 1078, 1079, 3001, 3002, 3003, 3006, 3009, 3011, 3012];
+        match self.uid {
+            0 => Some(Actor { uid: 0, gid: 0, groups: &[] }),
+            2000 => Some(Actor { uid: 2000, gid: 2000, groups: GROUPS }),
+            _ => None,
+        }
+    }
 
     /// The app itself, which starts programs with `Runtime.exec`.
     pub fn app(uid: u32) -> User {
@@ -132,7 +145,7 @@ impl Shell {
     /// Runs a command line and gives its exit code.
     pub fn run(&self, command: &str, streams: Streams) -> i32 {
         let mut env = self.env(&streams);
-        code(env.run_text(command))
+        act_as(self.user.actor(), || code(env.run_text(command)))
     }
 
     /// Runs a program with arguments that are not taken apart, as `exec` does.
@@ -150,7 +163,7 @@ impl Shell {
         if let Some(folder) = folder {
             env.folder = folder.to_owned();
         }
-        code(env.run_words(arguments))
+        act_as(self.user.actor(), || code(env.run_words(arguments)))
     }
 
     /// If there is a program with a name or path, for callers that must know before they start it.
@@ -161,13 +174,13 @@ impl Shell {
     /// Reads commands from the input until it ends or `exit` comes.
     pub fn interact(&self, streams: Streams) -> i32 {
         let mut env = self.env(&streams);
-        match streams.terminal {
+        act_as(self.user.actor(), || match streams.terminal {
             Some(size) => terminal::interact(&mut env, size),
             None => {
                 let done = env.follow_input();
                 code(done)
             }
-        }
+        })
     }
 
     fn env(&self, streams: &Streams) -> Env {
