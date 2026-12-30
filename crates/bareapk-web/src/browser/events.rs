@@ -327,17 +327,18 @@ impl Core {
             "Inspector.targetCrashed" => {
                 self.emit(Event::Gone { crashed: true });
             }
-            "Inspector.detached" => {
-                let had = self.state.lock().place.take().is_some();
-                if had && !self.is_closed() {
-                    place.link.remove_page(&place.session);
-                    self.host.count_page(false);
-                    if text("reason") == "target_closed" {
-                        self.emit(Event::Closed);
-                    }
-                }
-            }
+            "Inspector.detached" => self.window_gone(text("reason") == "target_closed"),
             _ => {}
+        }
+    }
+
+    /// The window of the page is no longer in the browser.
+    pub(super) fn window_gone(&self, is_closed: bool) {
+        let Some(place) = self.state.lock().place.take() else { return };
+        place.link.remove_page(&place.session);
+        self.host.count_page(false);
+        if is_closed && !self.is_closed() {
+            self.emit(Event::Closed);
         }
     }
 

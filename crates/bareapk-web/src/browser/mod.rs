@@ -620,6 +620,13 @@ impl Listener for Link {
                     }
                 }
             }
+            // A script has closed a window. The page itself hears nothing then.
+            "Target.detachedFromTarget" => {
+                let Some(value) = cdp::read::<Value>(params) else { return };
+                if let Some(page) = value["sessionId"].as_str().and_then(|session| self.page(session)) {
+                    page.window_gone(true);
+                }
+            }
             "Browser.downloadWillBegin" => {
                 let Some(value) = cdp::read::<Value>(params) else { return };
                 let frame = value["frameId"].as_str().unwrap_or_default();

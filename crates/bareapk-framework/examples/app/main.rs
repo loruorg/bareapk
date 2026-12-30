@@ -1,7 +1,8 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
-//! [--methods FILE.txt] app.apk`.
+//! [--methods FILE.txt] [--tree] app.apk`.
 //!
+//! `--tree` prints the words of all views at the end, also those of web pages.
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
@@ -15,7 +16,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Reply, Request, SessionOptions,
+    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Reply, Request, SessionOptions, ViewNode,
 };
 use bareapk_framework::App;
 
@@ -47,6 +48,7 @@ fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
+    let mut has_tree = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -56,6 +58,7 @@ fn main() -> ExitCode {
             "--picture" => picture = args.next(),
             "--use" => steps = args.next().and_then(|v| v.parse().ok()).unwrap_or(steps),
             "--keep" => keep = true,
+            "--tree" => has_tree = true,
             "--shell" => commands.extend(args.next()),
             "--methods" => methods = args.next(),
             _ => apks.push(std::path::PathBuf::from(arg)),
@@ -103,6 +106,12 @@ fn main() -> ExitCode {
             engine.handle(Request::Screenshot { raw: false }).map(|(_, png)| std::fs::write(&file, png));
         println!("picture {file}: {saved:?}");
     }
+    if has_tree {
+        match engine.handle(Request::ViewTree) {
+            Ok((Reply::ViewTree { windows }, _)) => windows.iter().for_each(|root| print_words(root, 0)),
+            other => println!("no views: {other:?}"),
+        }
+    }
     if missing {
         for (name, count) in engine.runtime().missing() {
             println!("missing: {name} ({count})");
@@ -114,6 +123,14 @@ fn main() -> ExitCode {
     }
     // Threads of the app end with the process.
     std::process::exit(0)
+}
+
+fn print_words(node: &ViewNode, depth: usize) {
+    let words = [&node.text, &node.description, &node.hint].into_iter().flatten().find(|t| !t.is_empty());
+    if let Some(words) = words {
+        println!("view {:depth$}{}: {words}", "", node.class.rsplit('.').next().unwrap_or_default());
+    }
+    node.children.iter().for_each(|child| print_words(child, depth + 1));
 }
 
 /// Takes steps through the app. Gives true if it has ended.

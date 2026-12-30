@@ -58,6 +58,8 @@ pub(super) struct Known {
     /// The app has cleared the history, and what the page still tells about older entries does not count.
     pub is_clearing: bool,
     pub url: Option<String>,
+    /// The address that the app has asked for last, until something of it is there.
+    pub wanted: Option<String>,
     pub title: Option<String>,
     pub progress: i32,
     /// Size of the document in pixels.
@@ -252,7 +254,14 @@ impl View {
         if self.is_destroyed.load(Ordering::Relaxed) {
             return Ok(());
         }
-        self.known.lock().is_loading = true;
+        {
+            let mut known = self.known.lock();
+            known.is_loading = true;
+            known.wanted = match &load {
+                Load::Url { url, .. } if !url.starts_with("data:") => Some(url.clone()),
+                _ => None,
+            };
+        }
         let page = self.page();
         let size = self.size(env)?;
         if size.width > 0 {
@@ -556,15 +565,21 @@ fn loading(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
 fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
     kind.method("getUrl", |view: &V, _: &Env| {
         let known = view.known.lock();
-        known.entries.get(known.current).map(|e| e.url.clone()).or_else(|| known.url.clone())
+        let shown = || known.entries.get(known.current).map(|e| e.url.clone());
+        known.wanted.clone().or_else(shown).or_else(|| known.url.clone())
     })
     .method("getOriginalUrl", |view: &V, _: &Env| {
         let known = view.known.lock();
         known.entries.get(known.current).map(|e| e.original_url.clone())
     })
+    // Without a title it is the address, and without a page it is empty. Apps rely on it that it is there.
     .method("getTitle", |view: &V, _: &Env| {
+        if view.is_destroyed.load(Ordering::Relaxed) {
+            return None;
+        }
         let known = view.known.lock();
-        known.title.clone().or_else(|| known.entries.get(known.current).map(|e| e.url.clone()))
+        let address = || known.entries.get(known.current).map(|e| e.url.clone());
+        Some(known.title.clone().or_else(address).unwrap_or_default())
     })
     .method("getFavicon", |_: &V, _: &Env| Ref::NULL)
     .method("getTouchIconUrl", |view: &V, _: &Env| view.known.lock().touch_icon.clone())
