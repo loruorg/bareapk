@@ -38,6 +38,9 @@ mod phase {
     pub const DONE: u64 = 2;
 }
 
+/// The sign of the word: the method has other code, and calls that still come here go on there.
+const PASSED_ON: u64 = 1 << 63;
+
 impl Vm {
     fn cell(&self, at: u32) -> &AtomicU64 {
         // SAFETY: units have the offsets of words that stay as long as the runtime, and all access to them is atomic.
@@ -51,6 +54,28 @@ impl Vm {
         }
         // SAFETY: the table lies behind the code as long as the code is there.
         unsafe { std::slice::from_raw_parts(self.space().at(unit.probes.load(Relaxed)).cast(), count) }
+    }
+
+    /// Lets calls of old code go on in what the method has now, if the old code counts.
+    pub(super) fn pass_on(&self, old: &Unit) {
+        let counter = old.counter.load(Relaxed);
+        if counter != 0 {
+            self.cell(counter).fetch_or(PASSED_ON, Release);
+        }
+    }
+
+    /// Lets code count from the start, because it is the code of its method again.
+    pub(super) fn look_again(&self, unit: &Unit) {
+        let counter = unit.counter.load(Relaxed);
+        if counter != 0 {
+            self.cell(counter).store(0, Release);
+        }
+    }
+
+    /// The code of a method if it stays, so that a direct call is right.
+    pub fn final_code(&self, method: &Method) -> Option<u32> {
+        let unit = self.unit_at(method.unit.load(Acquire))?;
+        method.machine_code().filter(|at| *at == unit.entry.load(Relaxed) && unit.counter.load(Relaxed) == 0)
     }
 
     /// The classes that each call of a unit has noted.
@@ -97,12 +122,16 @@ impl Env {
     /// address of better code for the rest of the activation from that loop on, or zero.
     pub(crate) fn count_is_full(&self, loop_at: u32) -> u64 {
         let vm = self.vm();
+        if vm.has_too_much_code() {
+            self.collect_garbage();
+        }
         let Some((unit, _)) = self.calling_unit() else { return 0 };
         let count = vm.cell(unit.counter.load(Relaxed));
-        let phase = count.load(Relaxed) >> 32;
+        let passed_on = count.load(Relaxed) & PASSED_ON;
+        let phase = (count.load(Relaxed) & !PASSED_ON) >> 32;
         // Several threads can come here at once. One of them goes on.
         let next = (phase + 1).min(phase::DONE);
-        if count.swap(next << 32, Relaxed) >> 32 != phase {
+        if (count.swap(next << 32 | passed_on, Relaxed) & !PASSED_ON) >> 32 != phase {
             return 0;
         }
         let Some(compiler) = vm.compiler.get() else { return 0 };

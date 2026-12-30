@@ -14,6 +14,7 @@ use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
 use crate::class::{Class, at, mirror};
 use crate::compiled::ahead::Ahead;
+use crate::compiled::evict::Evictions;
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
@@ -216,6 +217,7 @@ pub struct Vm {
     heap: Heap,
     keep: Keep,
     pub(crate) code_memory: Arc<CodeMemory>,
+    pub(crate) evictions: Evictions,
     /// The units of code of this process by the start of their code.
     pub(crate) units: RwLock<BTreeMap<u32, u32>>,
     /// Mapped files with code, by [`Part`](crate::compiled::ahead::Part).
@@ -290,6 +292,7 @@ impl Vm {
             heap,
             keep: Keep::default(),
             code_memory: Arc::new(CodeMemory::new(space.clone()).map_err(StartError::Memory)?),
+            evictions: Evictions::default(),
             units: RwLock::default(),
             ahead: Default::default(),
             ahead_misses: Mutex::default(),

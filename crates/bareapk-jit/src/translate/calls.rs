@@ -308,7 +308,7 @@ impl Translator<'_> {
         let mut all = vec![self.env, callee];
         all.extend(args);
         let own = exact.filter(|m| m.number() == self.method && !self.is_loop).map(|_| LinkTarget::Own);
-        let to = match own.or_else(|| self.shared.link_to(exact?)) {
+        let to = match own.or_else(|| self.shared.link_to(self.vm, exact?)) {
             Some(target) => Callee::Code(target),
             None => {
                 // Other threads give methods their code at any time. Until then the entry leads to the interpreter.

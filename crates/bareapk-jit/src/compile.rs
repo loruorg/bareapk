@@ -140,9 +140,9 @@ impl Shared {
     }
 
     /// How code can call a method directly, if it always reaches exactly this one.
-    pub fn link_to(&self, method: &Method) -> Option<LinkTarget> {
+    pub fn link_to(&self, vm: &Vm, method: &Method) -> Option<LinkTarget> {
         match &self.cells {
-            Cells::Run(_) => method.machine_code().map(LinkTarget::Code),
+            Cells::Run(_) => vm.final_code(method).map(LinkTarget::Code),
             Cells::Ahead(part, _, methods) => {
                 if methods.contains(&method.number()) {
                     return Some(LinkTarget::Method(method.number()));
@@ -230,9 +230,18 @@ impl Shared {
         loop_at: Option<u32>,
         context: &mut Context,
     ) -> Result<usize, Refused> {
+        let epoch = vm.code_epoch();
         let unit = vm.new_unit(method);
         let made = self.translate(vm, method, loop_at, unit.number(vm), context)?;
-        let code = MachineCode { bytes: &made.bytes, inlined: &made.inlined, calls: &made.calls, links: &made.links, probes: &made.probes, counter: made.counter };
+        let code = MachineCode {
+            bytes: &made.bytes,
+            inlined: &made.inlined,
+            calls: &made.calls,
+            links: &made.links,
+            probes: &made.probes,
+            counter: made.counter,
+            epoch,
+        };
         match loop_at {
             None => vm.install(unit, &code),
             Some(pc) => vm.install_loop(pc, unit, &code),
@@ -257,7 +266,7 @@ impl Shared {
         // Code that knows what there is to see does not look again.
         let looks = feedback.is_none() && planner.open_calls > 0;
         let mut builder = FunctionBuilderContext::new();
-        let made = translate::translate(self, body, loop_at, unit, looks, &mut context.func, &mut builder)?;
+        let made = translate::translate(self, vm, body, loop_at, unit, looks, &mut context.func, &mut builder)?;
         self.finish(context, made)
     }
 }

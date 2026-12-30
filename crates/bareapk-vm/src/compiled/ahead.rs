@@ -34,7 +34,7 @@ use crate::mem::sys;
 
 const MAGIC: &[u8; 8] = b"BareCOD\0";
 /// Changes with each change of this format, of [`Unit`] and of its tables.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const HEAD: usize = 4096;
 /// Code starts at multiples of this.
 const ALIGN: usize = 32;
@@ -159,7 +159,7 @@ fn build(part: Part, key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec
         let probes = [probes, p.probes.len() as u32, p.counter];
         words(&mut out, &[p.method.id, at, size, inlined, counts.0, calls, counts.1]);
         words(&mut out, &probes);
-        words(&mut out, &[0, 0]);
+        words(&mut out, &[0, 0, 0]);
         entries.push(entry);
         entry = (entry + p.bytes.len()).next_multiple_of(ALIGN);
     }

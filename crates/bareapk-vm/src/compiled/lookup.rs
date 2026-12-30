@@ -272,6 +272,11 @@ impl Method {
         self.heat() & !super::ASKED
     }
 
+    /// Lets the interpreter count from the start again.
+    pub(super) fn forget_heat(&self) {
+        self.heat.store(0, Relaxed);
+    }
+
     /// The offset of its machine code, if it has any.
     pub fn machine_code(&self) -> Option<u32> {
         (self.kind() == Kind::Compiled as u8).then(|| self.compiled.load(Acquire))

@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 use bareapk_vm::compiled::helper::{self, Helper};
 use bareapk_vm::compiled::feedback::HANDED_OVER;
+use bareapk_vm::Vm;
 use bareapk_vm::compiled::{INLINED, Inlined, LinkTarget, Probe, layout};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
@@ -107,6 +108,7 @@ struct Scope {
 pub struct Translator<'a> {
     b: FunctionBuilder<'a>,
     shared: &'a Shared,
+    vm: &'a Vm,
     /// The number of the unit.
     unit: u32,
     env: Value,
@@ -138,6 +140,7 @@ pub struct Tables {
 
 pub fn translate(
     shared: &Shared,
+    vm: &Vm,
     body: Body,
     loop_at: Option<u32>,
     unit: u32,
@@ -162,6 +165,7 @@ pub fn translate(
     let mut t = Translator {
         b,
         shared,
+        vm,
         unit,
         env: params[0],
         base: params[0],
@@ -179,7 +183,7 @@ pub fn translate(
     let fixed = t.fixed();
     t.base = t.b.ins().load(I64, fixed, params[0], layout::ENV_BASE);
     match loop_at {
-        None => t.start_method(&params[2..]),
+        None => t.start_method(&shape, &params),
         Some(_) => t.start_loop(params[1]),
     }
     let first = t.scope.blocks[t.scope.body.flow.entry];
@@ -235,7 +239,8 @@ impl Translator<'_> {
 
     // --- Start and end ---
 
-    fn start_method(&mut self, values: &[Value]) {
+    fn start_method(&mut self, shape: &Shape, params: &[Value]) {
+        self.pass_on(shape, params);
         // A method that calls nothing needs little of the stack.
         if !self.scope.body.is_quiet {
             // Other threads set the guard to stop this one.
@@ -255,7 +260,7 @@ impl Translator<'_> {
             self.b.seal_block(next);
         }
         self.count(None);
-        self.start_registers(values);
+        self.start_registers(&params[2..]);
     }
 
     /// Gives the registers of the current method what they have at its start.
@@ -473,6 +478,32 @@ impl Translator<'_> {
         });
     }
 
+    /// Code that counts can have a successor. Calls that still come here go on there.
+    fn pass_on(&mut self, shape: &Shape, params: &[Value]) {
+        let Some(counter) = self.counter else { return };
+        let cell = self.int(counter);
+        let cell = self.heap(cell);
+        let flags = MemFlagsData::trusted().with_volatile(true);
+        let word = self.b.ins().load(I64, flags, cell, 0);
+        let passed_on = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, word, 0);
+        self.sometimes(passed_on, |t| {
+            let entry = t.b.ins().load(I32, flags, params[1], layout::METHOD_ENTRY);
+            let entry = t.heap(entry);
+            let signature = t.signature(shape.signature(CONV));
+            t.b.set_srcloc(SourceLoc::new(HANDED_OVER));
+            let value = t.call_out(Callee::Address(entry), signature, params, t.exit);
+            t.finish_here(value);
+        });
+    }
+
+    /// Returns from the middle of the code. The caller goes on with a block that nobody reaches.
+    fn finish_here(&mut self, value: Option<Value>) {
+        self.b.ins().return_(value.as_slice());
+        let rest = self.b.create_block();
+        self.b.switch_to_block(rest);
+        self.b.seal_block(rest);
+    }
+
     /// Finishes the activation in other code, which takes the registers from memory.
     fn hand_over(&mut self, code: Value, live: &[(u16, Bank)]) {
         let count = u32::from(self.scope.body.registers).max(2);
@@ -495,11 +526,7 @@ impl Translator<'_> {
             let letter = self.scope.body.source.method.shorty()[0];
             (letter != b'V').then(|| self.value_from(raw, Bank::of(letter)))
         };
-        self.b.ins().return_(value.as_slice());
-        // Nobody comes here, but the caller goes on with a block.
-        let rest = self.b.create_block();
-        self.b.switch_to_block(rest);
-        self.b.seal_block(rest);
+        self.finish_here(value);
     }
 
     /// Where an exception of instruction `n` goes.
