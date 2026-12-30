@@ -273,3 +273,55 @@ fn a_geometry_shader_chooses_the_side_of_a_cube() {
         }
     });
 }
+
+#[test]
+fn images_count() {
+    const R32I: u32 = 0x8235;
+    const READ_WRITE: u32 = 0x88ba;
+    const RED_INTEGER: u32 = 0x8d94;
+    everywhere(32, |app| {
+        // Each invocation adds one to a texel that four of them share, and writes the order in which they came.
+        let text = "#version 320 es\nlayout(local_size_x = 8, local_size_y = 4) in;\n\
+            layout(r32i, binding = 1) uniform highp iimage2D sums; layout(r32i, binding = 2) uniform highp iimage2D low;\n\
+            layout(std430, binding = 0) buffer B { int seen[32]; };\n\
+            void main() { ivec2 at = ivec2(gl_LocalInvocationID.xy);\n\
+              seen[at.y * 8 + at.x] = imageAtomicAdd(sums, at / 2, 1) + imageSize(sums).x * 100;\n\
+              imageAtomicMin(low, ivec2(0, 1), -at.x); }";
+        let program = gl!(app, glCreateProgram()) as u32;
+        let shader = app.shader(COMPUTE_SHADER, text);
+        gl!(app, glAttachShader(program, shader));
+        app.link(program);
+        let textures = [app.object("glGenTextures"), app.object("glGenTextures")];
+        for (unit, texture) in (1u32..).zip(textures) {
+            gl!(app, glBindTexture(TEXTURE_2D, texture));
+            gl!(app, glTexStorage2D(TEXTURE_2D, 1, R32I, 5, 3));
+            gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 0, 0, 5, 3, RED_INTEGER, INT, &[10i32; 15]));
+            gl!(app, glBindImageTexture(unit, texture, 0, false, 0, READ_WRITE, R32I));
+        }
+        let buffer = app.object("glGenBuffers");
+        gl!(app, glBindBufferBase(SHADER_STORAGE_BUFFER, 0, buffer));
+        gl!(app, glBufferData(SHADER_STORAGE_BUFFER, 128, 0, DYNAMIC_DRAW));
+        gl!(app, glDispatchCompute(1, 1, 1));
+        app.check();
+        let at = gl!(app, glMapBufferRange(SHADER_STORAGE_BUFFER, 0, 128, MAP_READ_BIT));
+        // SAFETY: the buffer has 32 numbers, and it stays mapped until they are read.
+        let seen = unsafe { std::slice::from_raw_parts(at as usize as *const i32, 32) }.to_vec();
+        gl!(app, glUnmapBuffer(SHADER_STORAGE_BUFFER));
+        for group in 0..8 {
+            let (x, y) = (group % 4 * 2, group / 4 * 2);
+            let mut own = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| seen[(y + j) * 8 + x + i]);
+            own.sort_unstable();
+            assert_eq!(own, [510, 511, 512, 513], "{}: group {group}", app.name);
+        }
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        for (texture, wanted) in textures.into_iter().zip([[14, 14, 14, 14, 10], [-7, 10, 10, 10, 10]]) {
+            gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
+            let mut row = [0i32; 20];
+            gl!(app, glReadPixels(0, 1, 5, 1, RGBA_INTEGER, INT, &mut row));
+            app.check();
+            let red: Vec<i32> = row.iter().step_by(4).copied().collect();
+            assert_eq!(red, wanted, "{}", app.name);
+        }
+    });
+}

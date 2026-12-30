@@ -195,7 +195,8 @@ impl Gpu {
         tint: [f32; 4],
     ) -> Result<Bound, String> {
         let linked = r.program.linked();
-        let (slots, options) = self.slots(work, r, draw.map(|d| d.target));
+        let (slots, mut options) = self.slots(work, r, draw.map(|d| d.target));
+        options.each_sample = draw.is_some_and(|d| d.raster.each_sample && d.target.samples > 1);
         let kinds: Vec<SlotKind> = slots.iter().map(|s| s.kind).collect();
         let layouts = program.layouts(&kinds);
         let device = &self.card.device;

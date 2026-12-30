@@ -44,6 +44,8 @@ pub struct Options {
     pub tinted: u8,
     /// Attributes that come as whole numbers and are floats for the shader. True is for those with a sign.
     pub scaled: Vec<(u32, bool)>,
+    /// The fragment shader runs for each sample, and all that it gets belongs to the sample.
+    pub each_sample: bool,
     /// The near end of the depth has a larger number than the far end.
     pub reversed: bool,
     /// The vertices are done already, and the shader gives them away as they are.
@@ -119,7 +121,7 @@ type Lowered<T> = Result<T, String>;
 
 pub fn lower(linked: &Linked, stage: Stage, options: &Options) -> Lowered<Module> {
     if options.passed {
-        return Ok(pass::build(linked));
+        return Ok(pass::build(linked, options.each_sample));
     }
     let shader = linked.shader(stage).ok_or("the program has no such shader")?;
     let code = shader.code.get(stage)?;

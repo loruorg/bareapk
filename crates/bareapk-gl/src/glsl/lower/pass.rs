@@ -25,7 +25,7 @@ pub fn passed(linked: &Linked) -> Vec<Slot> {
     out
 }
 
-pub fn build(linked: &Linked) -> Module {
+pub fn build(linked: &Linked, each_sample: bool) -> Module {
     let (mut module, mut function) = (Module::default(), Function::default());
     let mut members = Vec::new();
     let mut at = 0;
@@ -34,7 +34,7 @@ pub fn build(linked: &Linked) -> Module {
     let slots = passed(linked);
     let rest = slots.iter().map(|s| {
         let shape = Shape::vector(s.scalar, width(&linked.varyings, s.location));
-        (shape, (location(s), u32::from(s.location)))
+        (shape, (location(s, each_sample), u32::from(s.location)))
     });
     let mut components: Vec<Handle<Expression>> = Vec::new();
     for (shape, (output, input)) in [(four, place)].into_iter().chain(rest) {

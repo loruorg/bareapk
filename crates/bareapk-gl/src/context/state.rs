@@ -134,6 +134,8 @@ impl State {
             mask &= self.sample_mask;
         }
         self.raster.sample_mask = mask;
+        self.raster.each_sample =
+            self.sample_shading && self.min_sample_shading * limits::SAMPLES as f32 > 1.0;
     }
 }
 
@@ -263,6 +265,11 @@ impl Context {
             Some(own) => super::convert::advanced_name(own),
             None => super::convert::equation_name(self.state.blend[index].equation[part]),
         }
+    }
+
+    pub(crate) fn set_sample_shading(&mut self, least: f32) {
+        self.state.min_sample_shading = least.clamp(0.0, 1.0);
+        self.state.refresh();
     }
 
     pub(crate) fn color_mask(&mut self, index: Option<u32>, parts: [bool; 4]) -> Gl<()> {

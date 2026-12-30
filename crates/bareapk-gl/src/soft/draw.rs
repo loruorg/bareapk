@@ -432,7 +432,8 @@ impl<'a> Painter<'a> {
         let raster = scene.d.raster;
         let own_mask = scene.shader.is_some_and(|s| s.code.outputs.has(output::COVERAGE));
         let has_own = scene.shader.is_some_and(|s| s.code.inputs.has(input::SAMPLE));
-        let each = samples.len() > 1 && (has_own || read.iter().any(|(_, v)| v.each));
+        let wanted = has_own || raster.each_sample || read.iter().any(|(_, v)| v.each);
+        let each = samples.len() > 1 && wanted;
         let alike =
             raster.sample_mask & 15 == 15 && !(raster.alpha_to_coverage || own_mask || each || reads[2]);
         let mut marked: Vec<Surface> = Vec::new();

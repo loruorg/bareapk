@@ -214,7 +214,7 @@ pub const FUNCTIONS: &[Function] = &[
     function("glGetnUniformiv", "iiip", 'v', |c, a| limited(c, a, false)),
     function("glGetnUniformuiv", "iiip", 'v', |c, a| limited(c, a, false)),
     function("glMinSampleShading", "f", 'v', |c, a| {
-        c.state.min_sample_shading = a.f(0).clamp(0.0, 1.0);
+        c.set_sample_shading(a.f(0));
         Ok(0)
     }),
     function("glPatchParameteri", "ii", 'v', |c, a| {

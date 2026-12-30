@@ -23,13 +23,15 @@ struct Outputs {
     values: Vec<H>,
 }
 
-pub(super) fn location(slot: &Slot) -> Binding {
+/// `each` puts numbers that are mixed at the place of the sample, whatever the shader says.
+pub(super) fn location(slot: &Slot, each: bool) -> Binding {
     let interpolation = match slot.interpolation {
         Interpolation::Smooth => naga::Interpolation::Perspective,
         Interpolation::Flat => naga::Interpolation::Flat,
     };
     let sampling = match (slot.interpolation, slot.sampling) {
         (Interpolation::Flat, _) => naga::Sampling::First,
+        _ if each => naga::Sampling::Sample,
         (_, Sampling::Center) => naga::Sampling::Center,
         (_, Sampling::Centroid) => naga::Sampling::Centroid,
         (_, Sampling::Sample) => naga::Sampling::Sample,
@@ -113,6 +115,10 @@ impl Writer<'_, '_> {
 
     fn inputs(&mut self) -> Lowered<()> {
         let shader = self.m.shader;
+        if self.m.options.each_sample && shader.stage == Stage::Fragment {
+            // Who asks for the number of the sample gets a run for each one.
+            self.builtin_argument(BuiltIn::SampleIndex, Shape::vector(Scalar::Uint, 1));
+        }
         // Several inputs can share a location.
         let mut arguments: Vec<Option<H>> = vec![None; 64];
         let all = shader.variables.iter().enumerate().filter(|(_, v)| v.used && v.storage == Storage::In);
@@ -140,7 +146,7 @@ impl Writer<'_, '_> {
                             if arguments[at].is_none() {
                                 let rows = width(&varyings, slot.location);
                                 let ty = self.m.ty(&Type::vector(slot.scalar, rows));
-                                arguments[at] = Some(self.argument(ty, location(slot)));
+                                arguments[at] = Some(self.argument(ty, location(slot, self.m.options.each_sample)));
                             }
                         }
                         self.gather_slots(&v.ty, &mut slots.iter(), &varyings, &arguments)?
@@ -252,7 +258,7 @@ impl Writer<'_, '_> {
                     return Ok(self.constant(&Type::Value(shape), &[0.5f32.to_bits(); 2]));
                 }
                 let ty = self.m.ty(&Type::Value(shape));
-                return Ok(self.argument(ty, location(&point_slot())));
+                return Ok(self.argument(ty, location(&point_slot(), self.m.options.each_sample)));
             }
             Known::NumWorkGroups => return Ok(self.builtin_argument(BuiltIn::NumWorkGroups, uint3)),
             Known::WorkGroupId => return Ok(self.builtin_argument(BuiltIn::WorkGroupId, uint3)),
@@ -375,7 +381,7 @@ impl Writer<'_, '_> {
         self.varying_outputs(out)?;
         if let Some(corner) = corner {
             let slot = point_slot();
-            self.add_output(out, &Type::vector(Scalar::Float, 2), corner, location(&slot));
+            self.add_output(out, &Type::vector(Scalar::Float, 2), corner, location(&slot, self.m.options.each_sample));
         }
         Ok(())
     }
@@ -453,7 +459,7 @@ impl Writer<'_, '_> {
                 });
             }
             let value = self.compose(shape, all);
-            self.add_output(out, &Type::Value(shape), value, location(slot));
+            self.add_output(out, &Type::Value(shape), value, location(slot, self.m.options.each_sample));
         }
         Ok(())
     }
