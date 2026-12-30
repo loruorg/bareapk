@@ -196,13 +196,18 @@
     const at = box["scroll" + side];
     return sign < 0 ? at > 0 : at < room - 1;
   };
+  const editing = ["Backspace", "Delete", "Enter", "Home", "End", "PageUp", "PageDown"];
+  const edits = (event) => {
+    if (event.ctrlKey || event.metaKey) return "acvxyz".includes(event.key.toLowerCase());
+    return event.key.length === 1 || event.key.startsWith("Arrow") || editing.includes(event.key);
+  };
   for (const kind of ["keydown", "keyup"]) {
     addEventListener(kind, (event) => {
       const target = document.activeElement || document.documentElement;
       const isPressed = ["Enter", " "].includes(event.key) && target.closest("a[href],button,input,select,summary");
       lastKey = event;
       hasUse = kind === "keydown"
-        && !!(event.key === "Tab" || fieldOf(target) || isPressed || scrollsFor(target, event.key));
+        && !!(event.key === "Tab" || (fieldOf(target) && edits(event)) || isPressed || scrollsFor(target, event.key));
     }, { capture: true, passive: true });
   }
 
