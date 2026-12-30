@@ -39,8 +39,12 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
     let tags: BTreeSet<&str> = expected.iter().filter_map(|l| Some(l.split_once(": ")?.0)).collect();
     let name = apk.file_stem().unwrap().to_string_lossy().into_owned();
     let profile = std::env::temp_dir().join(format!("bareapk-test-app-{name}-{}", std::process::id()));
-    let options =
-        SessionOptions { locale: Some("en-US".into()), ..SessionOptions::new(image, apk, &profile) };
+    // The files say what a phone does, which has bars on its screen.
+    let options = SessionOptions {
+        locale: Some("en-US".into()),
+        system_bars: true,
+        ..SessionOptions::new(image, apk, &profile)
+    };
     let (tell, told) = channel();
     let engine = Runtime::start(options, Arc::new(Listener(Mutex::new(tell)))).unwrap();
     let mut out = Run { lines: Vec::new(), end: "it still ran".into() };

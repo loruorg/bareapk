@@ -14,9 +14,10 @@ use bareapk_os::abi::*;
 use bareapk_os::{Errno, Os, fault};
 use parking_lot::{Condvar, Mutex, RwLock};
 
-use crate::a64::cpu::Cpu;
-use crate::a64::engine::Shared;
-use crate::elf::{Builder, EM_AARCH64, Header, Loaded, Symbol};
+use crate::abi::{Abi, LEAVE};
+use crate::cpu::Cpu;
+use crate::elf::{Builder, Header, Loaded, Symbol};
+use crate::engine::Shared;
 use crate::signal::Signals;
 use crate::thread::{Exit, Thread, ThreadLink};
 use crate::user;
@@ -37,9 +38,6 @@ pub mod gate {
 }
 
 const FUNCTIONS: usize = 1 << 16;
-/// Path of the program that the process runs.
-const PROGRAM: &str = "/system/bin/app_process64";
-const LINKER: &str = "/system/bin/linker64";
 const MAIN_STACK: usize = 8 << 20;
 const STACK_GUARD: usize = 1 << 20;
 
@@ -56,8 +54,8 @@ namespace.default.search.paths += /apex/com.android.i18n/${LIB}
 namespace.default.search.paths += /vendor/${LIB}
 ";
 
-/// `HWCAP` bits: what the guest processor can do.
-pub(crate) const HWCAP: u64 = 1 // fp
+/// `HWCAP` bits of arm64: what the guest processor can do.
+const HWCAP: u64 = 1 // fp
     | 1 << 1 // asimd
     | 1 << 3 // aes
     | 1 << 4 // pmull
@@ -69,6 +67,30 @@ pub(crate) const HWCAP: u64 = 1 // fp
     | 1 << 15 // lrcpc
     | 1 << 16 // dcpop
     | 1 << 20; // asimddp
+
+/// `HWCAP` bits of 32-bit Arm: half words, Thumb, fast multiplication, floating point (v3, v4, with 32 registers), DSP, NEON,
+/// thread register, division in both forms, 64-bit atomics.
+const HWCAP_ARM32: u64 = 1 << 1
+    | 1 << 2
+    | 1 << 4
+    | 1 << 6
+    | 1 << 7
+    | 1 << 12
+    | 1 << 13
+    | 1 << 15
+    | 1 << 16
+    | 1 << 17
+    | 1 << 18
+    | 1 << 19
+    | 1 << 20;
+
+pub(crate) fn hwcap(abi: Abi) -> u64 {
+    match abi {
+        Abi::Arm64 => HWCAP,
+        Abi::X86_64 => crate::x86::features(),
+        Abi::Arm32 => HWCAP_ARM32,
+    }
+}
 
 /// Why the native side of a session did not start, or a library did not load.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,12 +142,13 @@ pub type OnExit = Box<dyn Fn(i32) + Send + Sync>;
 
 pub struct Process {
     os: Arc<Os>,
+    abi: Abi,
     pub(crate) engine: Shared,
-    /// The code of the C library, whose allocator tags addresses. Start and end.
+    /// The code of the C library, whose allocator tags addresses on arm64. Start and end.
     tagging: RwLock<[u64; 2]>,
     functions: Functions,
     next_function: AtomicU16,
-    /// Start of the stubs, one of 8 bytes for each number of `HLT`.
+    /// Start of the stubs, one for each number of a function.
     stubs: u64,
     pub(crate) signals: Signals,
     pub(crate) threads: Mutex<HashMap<i32, Arc<ThreadLink>>>,
@@ -172,6 +195,8 @@ impl Functions {
 /// The parts of the session that the guest program starts with.
 #[derive(Clone, Debug, Default)]
 pub struct Start {
+    /// The processor type of the program. The kernel of the session must have the files of the same type.
+    pub abi: Abi,
     /// More variables, beside those of the session.
     pub environment: Vec<(String, String)>,
     /// Libraries that the program needs beside the C library.
@@ -186,13 +211,17 @@ impl Process {
     /// Starts the guest side, on any thread. The main thread of the session gets the main context from [`attach`](Self::attach).
     pub fn start(os: Arc<Os>, start: &Start) -> Result<Arc<Process>, NativeError> {
         let process = Process::new(os, start)?;
-        let mut program = Builder::new(EM_AARCH64);
-        program.interpreter = Some(LINKER.to_owned());
-        program.needed = ["libc.so", "libdl.so", "libdl_android.so"].map(str::to_owned).to_vec();
+        let abi = start.abi;
+        let mut program = Builder::new(abi.machine());
+        program.interpreter = Some(abi.linker().to_owned());
+        // The interface to namespaces was in `libdl.so` before it had its own library.
+        let libraries = ["libc.so", "libdl.so", "libdl_android.so"].into_iter();
+        let there = |name: &&str| process.os.stat(format!("{}/{name}", abi.library_folder())).is_ok();
+        program.needed = libraries.filter(there).map(str::to_owned).collect();
         program.needed.extend(start.needed.iter().cloned());
-        program.code = [hlt(gate::START), RET].concat();
-        process.os.add_file(PROGRAM, program.build(), 0o755)?;
-        let cpu = process.load_program(PROGRAM, start)?;
+        program.code = process.jump_code(process.gate_address(gate::START));
+        process.os.add_file(abi.program(), program.build(), 0o755)?;
+        let cpu = process.load_program(abi.program(), start)?;
         // A thread that has made the session and then left has taken the main task with it.
         let task = process.os.thread(process.os.getpid()).unwrap_or_else(|| process.os.new_thread("main"));
         let mut main = Thread::new(process.clone(), task, cpu);
@@ -219,14 +248,19 @@ impl Process {
 
     fn new(os: Arc<Os>, start: &Start) -> Result<Arc<Process>, NativeError> {
         fault::install();
-        let size = FUNCTIONS * 8;
+        let abi = start.abi;
+        if !abi.is_wide() {
+            bareapk_os::window::open()?;
+        }
+        let size = FUNCTIONS * abi.stub_size() as usize;
         // SAFETY: a new mapping, which lives as long as the session.
         let stubs =
             unsafe { os.mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)? } as u64;
         os.memory().set_name(stubs as usize, size, "[anon:host functions]");
         let process = Arc::new(Process {
             signals: Signals::default(),
-            engine: Shared::with_gates(stubs..stubs + size as u64),
+            abi,
+            engine: Shared::new(abi, stubs..stubs + size as u64),
             tagging: RwLock::default(),
             functions: Functions::default(),
             next_function: AtomicU16::new(gate::FIRST),
@@ -247,11 +281,17 @@ impl Process {
             jni: OnceLock::new(),
             os,
         });
+        process.engine.prepare(&process.os);
         if start.interpret_only {
             process.engine.interpret_only();
         }
         for n in [gate::RETURN, gate::START, gate::PARK] {
             process.write_stub(n)?;
+        }
+        if let Some(leave) = process.engine.way_out() {
+            user::write(stubs + LEAVE as u64 * abi.stub_size(), leave)?;
+            // SAFETY: the range is the new mapping from above. Guest code jumps into it.
+            unsafe { process.os.mprotect(stubs as usize, size, PROT_READ | PROT_WRITE | PROT_EXEC)? };
         }
         process.describe_processor()?;
         process.add_name_service()?;
@@ -263,9 +303,48 @@ impl Process {
         &self.os
     }
 
+    pub fn abi(&self) -> Abi {
+        self.abi
+    }
+
+    /// Code of a program that jumps to an address.
+    fn jump_code(&self, to: u64) -> Vec<u8> {
+        match self.abi {
+            // `ldr x16, address; br x16; address`.
+            Abi::Arm64 => {
+                let mut code = [0x5800_0050u32, 0xd61f_0200].map(u32::to_le_bytes).concat();
+                code.extend(to.to_le_bytes());
+                code
+            }
+            // `jmp [address]`, and the address behind it.
+            Abi::X86_64 => {
+                let mut code = vec![0xff, 0x25, 0, 0, 0, 0];
+                code.extend(to.to_le_bytes());
+                code
+            }
+            // `ldr pc, address; address`.
+            Abi::Arm32 => [0xe51f_f004, to as u32].map(u32::to_le_bytes).concat(),
+        }
+    }
+
     fn describe_processor(&self) -> Result<(), Errno> {
-        self.os.add_synthetic("/proc/cpuinfo", |os| {
+        let abi = self.abi;
+        self.os.add_synthetic("/proc/cpuinfo", move |os| {
             let mut s = String::new();
+            if abi == Abi::X86_64 {
+                return crate::x86::cpuinfo(os.cpu_count()).into_bytes();
+            }
+            if abi == Abi::Arm32 {
+                for i in 0..os.cpu_count() {
+                    s += &format!(
+                        "processor\t: {i}\nmodel name\t: ARMv8 Processor rev 0 (v8l)\nBogoMIPS\t: 38.40\n\
+                         Features\t: half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt vfpd32 lpae\n\
+                         CPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x1\nCPU part\t: 0xd0b\n\
+                         CPU revision\t: 0\n\n"
+                    );
+                }
+                return s.into_bytes();
+            }
             for i in 0..os.cpu_count() {
                 s += &format!(
                     "processor\t: {i}\nBogoMIPS\t: 38.40\nFeatures\t: fp asimd aes pmull sha1 sha2 crc32 atomics asimdrdm \
@@ -285,8 +364,9 @@ impl Process {
         let mut head = vec![0; 4096];
         let n = os.pread(fd, &mut head, 0)?;
         let h = Header::parse(&head[..n]).map_err(|e| bad(e.to_string()))?;
-        if h.machine != EM_AARCH64 {
-            return Err(bad(format!("it is for processor type {}, not for arm64", h.machine)));
+        if h.machine != self.abi.machine() {
+            let name = self.abi.name();
+            return Err(bad(format!("it is for processor type {}, not for {name}", h.machine)));
         }
         let (from, to) = h.span().ok_or_else(|| bad("it has nothing to load".to_owned()))?;
         let len = (to - from) as usize;
@@ -366,7 +446,7 @@ impl Process {
         for a in &start.arguments {
             arguments.push(text(a)?);
         }
-        let platform = text("aarch64")?;
+        let platform = text(self.abi.platform())?;
         let mut variables = vec![];
         for (k, v) in os.environment().iter().chain(&start.environment) {
             variables.push(text(&format!("{k}={v}"))?);
@@ -377,7 +457,7 @@ impl Process {
         let id = os.identity();
         let auxv: [(u64, u64); 18] = [
             (3, base + h.phoff),
-            (4, 56),
+            (4, if self.abi.is_wide() { 56 } else { 32 }),
             (5, h.segments.len() as u64),
             (6, 4096),
             (7, linker),
@@ -388,7 +468,7 @@ impl Process {
             (13, id.gid as u64),
             (14, id.gid as u64),
             (15, platform),
-            (16, HWCAP),
+            (16, hwcap(self.abi)),
             (17, 100),
             (23, 0),
             (25, random),
@@ -401,23 +481,28 @@ impl Process {
         words.extend(&variables);
         words.push(0);
         let auxv: Vec<u64> = auxv.iter().flat_map(|(k, v)| [*k, *v]).collect();
-        os.set_auxv(auxv.iter().flat_map(|w| w.to_le_bytes()).collect());
+        let word = self.abi.word() as usize;
+        os.set_auxv(auxv.iter().flat_map(|w| w.to_le_bytes().into_iter().take(word)).collect());
         words.extend(auxv);
-        let sp = (top - words.len() as u64 * 8) & !15;
-        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let word = self.abi.word() as usize;
+        let sp = (top - (words.len() * word) as u64) & !15;
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes().into_iter().take(word)).collect();
         user::write_bytes(sp, &bytes)?;
         os.set_start_stack(sp);
 
-        Ok(Cpu { sp, pc: entry, ..Cpu::default() })
+        let mut cpu = Cpu::default();
+        self.abi.set_sp(&mut cpu, sp);
+        cpu.pc = if self.abi.is_wide() { entry } else { entry as u32 as u64 };
+        Ok(cpu)
     }
 
     fn write_stub(&self, n: u16) -> Result<(), Errno> {
-        user::write_bytes(self.stubs + n as u64 * 8, &[hlt(n), RET].concat())
+        user::write_bytes(self.stubs + n as u64 * self.abi.stub_size(), &self.abi.stub(n))
     }
 
-    /// The address that guest code calls for a number of `HLT`.
+    /// The address that guest code calls for a number of a function.
     pub fn gate_address(&self, n: u16) -> u64 {
-        self.stubs + n as u64 * 8
+        self.stubs + n as u64 * self.abi.stub_size()
     }
 
     /// Gives a function of the host an address that guest code can call.
@@ -470,7 +555,7 @@ impl Process {
             return Ok(Symbol::At(*a));
         }
         let missing = || NativeError::Platform {
-            path: format!("/system/lib64/{library}"),
+            path: format!("{}/{library}", self.abi.library_folder()),
             reason: format!("it has no symbol {name}"),
         };
         self.library(library).and_then(|l| l.symbol(name)).ok_or_else(missing)
@@ -556,7 +641,8 @@ impl Process {
     /// Notes where the code of the C library is.
     pub(crate) fn loaded(&self, path: &str, at: u64, len: u64) {
         let platform = path.starts_with("/system/") || path.starts_with("/apex/");
-        if cfg!(target_arch = "x86_64") && platform && path.ends_with("/libc.so") {
+        let tags = cfg!(target_arch = "x86_64") && self.abi == Abi::Arm64;
+        if tags && platform && path.ends_with("/libc.so") {
             *self.tagging.write() = [at, at + len];
         }
     }
@@ -578,10 +664,4 @@ impl Process {
     pub fn system_call_count(&self) -> u64 {
         self.system_calls.load(Ordering::Relaxed)
     }
-}
-
-const RET: [u8; 4] = 0xd65f_03c0u32.to_le_bytes();
-
-fn hlt(n: u16) -> [u8; 4] {
-    (0xd440_0000 | (n as u32) << 5).to_le_bytes()
 }

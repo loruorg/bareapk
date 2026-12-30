@@ -3,8 +3,34 @@
 use bareapk_os::{Errno, Os, Result, Stat, StatFs, Time};
 
 use super::{Answer, Args, ok};
+use crate::abi::Abi;
 use crate::thread::Thread;
 use crate::user;
+
+/// `struct stat` of x86-64. The number of links has 64 bits there, and comes before the mode.
+fn stat_bytes_x86(s: &Stat) -> [u8; 144] {
+    let mut b = [0; 144];
+    let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+    put(0, &s.dev.to_le_bytes());
+    put(8, &s.ino.to_le_bytes());
+    put(16, &(s.nlink as u64).to_le_bytes());
+    put(24, &s.mode.to_le_bytes());
+    put(28, &s.uid.to_le_bytes());
+    put(32, &s.gid.to_le_bytes());
+    put(40, &s.rdev.to_le_bytes());
+    put(48, &s.size.to_le_bytes());
+    put(56, &s.blksize.to_le_bytes());
+    put(64, &s.blocks.to_le_bytes());
+    for (i, t) in [s.atime, s.mtime, s.ctime].iter().enumerate() {
+        put(72 + 16 * i, &t.sec.to_le_bytes());
+        put(80 + 16 * i, &t.nsec.to_le_bytes());
+    }
+    b
+}
+
+fn write_stat(abi: Abi, at: u64, s: &Stat) -> Result<()> {
+    if abi == Abi::X86_64 { user::write(at, stat_bytes_x86(s)) } else { user::write(at, stat_bytes(s)) }
+}
 
 /// `struct stat` of arm64.
 fn stat_bytes(s: &Stat) -> [u8; 128] {
@@ -130,26 +156,49 @@ fn xattr(value: Result<Vec<u8>>, at: u64, size: u64) -> Result<Answer> {
     Ok(v.len().into())
 }
 
+/// `setxattr`, `getxattr`, `listxattr` and `removexattr`. Each has a form for a path, one that follows no link at its end, and
+/// one for a descriptor.
+fn attributes(os: &Os, number: u32, a: Args) -> Result<Answer> {
+    let (what, form) = ((number - 5) / 3, (number - 5) % 3);
+    let file = if form == 2 {
+        let path = os.file(a[0] as i32)?.path().to_owned();
+        if !path.starts_with('/') {
+            return Err(if what == 1 { Errno::ENODATA } else { Errno::EOPNOTSUPP });
+        }
+        path.into_bytes()
+    } else {
+        user::text(a[0])?
+    };
+    let follow = form != 1;
+    let name = || user::text(a[1]).map(|n| String::from_utf8_lossy(&n).into_owned());
+    match what {
+        0 => {
+            // `XATTR_SIZE_MAX`.
+            if a[3] > 65536 {
+                return Err(Errno::E2BIG);
+            }
+            let value = if a[3] == 0 { Vec::new() } else { user::read_bytes(a[2], a[3] as usize)? };
+            ok(os.setxattr(file, &name()?, &value, a[4] as i32, follow))
+        }
+        1 => xattr(os.getxattr(file, &name()?, follow), a[2], a[3]),
+        2 => {
+            let names = os.listxattr(file, follow)?;
+            let all = names.iter().flat_map(|n| n.bytes().chain([0])).collect();
+            xattr(Ok(all), a[1], a[2])
+        }
+        _ => ok(os.removexattr(file, &name()?, follow)),
+    }
+}
+
 pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
+    let abi = t.abi();
     let os = t.os().clone();
     let os = &*os;
     let (d0, i1, i2, i3, i4) = (a[0] as i32, a[1] as i32, a[2] as i32, a[3] as i32, a[4] as i32);
     let path = user::text;
-    let name = |at: u64| path(at).map(|n| String::from_utf8_lossy(&n).into_owned());
     let run = || -> Result<Answer> {
         match number {
-            8 | 9 => xattr(os.getxattr(path(a[0])?, &name(a[1])?), a[2], a[3]),
-            10 => {
-                let file = os.file(d0)?.path();
-                xattr(
-                    if file.starts_with('/') { os.getxattr(file, &name(a[1])?) } else { Err(Errno::ENODATA) },
-                    a[2],
-                    a[3],
-                )
-            }
-            5..=7 => Err(Errno::EOPNOTSUPP),
-            11..=13 => Ok(0u64.into()),
-            14..=16 => Err(Errno::ENODATA),
+            5..=16 => attributes(os, number, a),
             17 => {
                 let mut cwd = os.getcwd();
                 cwd.push(0);
@@ -187,8 +236,8 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 user::write_bytes(a[2], &target[..n])?;
                 Ok(n.into())
             }
-            79 => ok(user::write(a[2], stat_bytes(&os.fstatat(d0, path(a[1])?, i3)?))),
-            80 => ok(user::write(a[1], stat_bytes(&os.fstat(d0)?))),
+            79 => ok(write_stat(abi, a[2], &os.fstatat(d0, path(a[1])?, i3)?)),
+            80 => ok(write_stat(abi, a[1], &os.fstat(d0)?)),
             291 => ok(user::write(a[4], statx_bytes(&os.fstatat(d0, path(a[1])?, i2)?))),
             81 | 267 => Ok(0u64.into()),
             82 => ok(os.fsync(d0, false)),

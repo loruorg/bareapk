@@ -2,6 +2,7 @@
 //! a permission. They are activities of the package `android` in the process of the app, and their code is here.
 
 mod files;
+mod home;
 pub(crate) mod permissions;
 mod settings;
 mod share;
@@ -23,21 +24,50 @@ struct Screen {
     /// Name of the style.
     theme: &'static str,
     open: Open,
+    /// What it does when it comes to the front, when it leaves it, and with the result of another activity.
+    more: Option<More>,
+}
+
+struct More {
+    resume: Open,
+    pause: Open,
+    /// The activity, the request code and the result code.
+    result: fn(&Env, Ref, i32, i32) -> Result<(), Thrown>,
 }
 
 /// A theme that shows what lies below, for screens that are a dialog.
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 4] = [
-    Screen { class: "com/bareapk/system/Files", label: "Files", theme: FULL, open: files::open },
-    Screen { class: "com/bareapk/system/Share", label: "Share", theme: DIALOG, open: share::open },
-    Screen { class: "com/bareapk/system/Settings", label: "Settings", theme: FULL, open: settings::open },
+static SCREENS: [Screen; 5] = [
+    Screen { class: "com/bareapk/system/Files", label: "Files", theme: FULL, open: files::open, more: None },
+    Screen {
+        class: "com/bareapk/system/Share",
+        label: "Share",
+        theme: DIALOG,
+        open: share::open,
+        more: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Settings",
+        label: "Settings",
+        theme: FULL,
+        open: settings::open,
+        more: None,
+    },
     Screen {
         class: "com/bareapk/system/Permissions",
         label: "Permissions",
         theme: DIALOG,
         open: permissions::open,
+        more: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Home",
+        label: "Home",
+        theme: FULL,
+        open: home::open,
+        more: Some(More { resume: home::resume, pause: home::pause, result: home::result }),
     },
 ];
 
@@ -92,6 +122,16 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
     screen.map(|s| info(env, s)).transpose()
 }
 
+/// `ActivityInfo` of the home screen.
+pub(crate) fn home(env: &Env) -> Result<Ref, Thrown> {
+    info(env, &SCREENS[4])
+}
+
+/// `ActivityInfo` of the screen where a person chooses one of several activities.
+pub(crate) fn resolver(env: &Env) -> Result<Ref, Thrown> {
+    info(env, &SCREENS[1])
+}
+
 fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     prepare(env, screen)?;
     let out = env.new_object("android/content/pm/ActivityInfo", "()V", ())?;
@@ -118,11 +158,35 @@ fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
         env.catch(thrown);
         let spec = ClassSpec { name: screen.class, superclass: "android/app/Activity", interfaces: &[] };
         let run = move |env: &Env, call: &Invocation<'_>| {
+            let (own, name) = (call.this(), call.method().name());
+            match (&*name, &screen.more) {
+                ("onPause", Some(more)) => (more.pause)(env, own)?,
+                ("onActivityResult", Some(more)) => {
+                    (more.result)(env, own, call.get(env, 0)?, call.get(env, 1)?)?;
+                }
+                _ => {}
+            }
             call.inherited(env)?;
-            (screen.open)(env, call.this())?;
+            match (&*name, &screen.more) {
+                ("onCreate", _) => {
+                    (screen.open)(env, own)?;
+                    if screen.theme == FULL {
+                        ui::fit_bars(env, own)?;
+                    }
+                }
+                ("onResume", Some(more)) => (more.resume)(env, own)?,
+                _ => {}
+            }
             Ok(Value::Void)
         };
-        let made = env.make_subclass(&spec, &[("onCreate", "(Landroid/os/Bundle;)V")], Arc::new(run));
+        let all = [
+            ("onCreate", "(Landroid/os/Bundle;)V"),
+            ("onResume", "()V"),
+            ("onPause", "()V"),
+            ("onActivityResult", "(IILandroid/content/Intent;)V"),
+        ];
+        let used = if screen.more.is_some() { &all[..] } else { &all[..1] };
+        let made = env.make_subclass(&spec, used, Arc::new(run));
         if let Err(thrown) = made.map(|_| ()) {
             // Another thread was faster if the class is there now.
             env.catch(thrown);

@@ -1,5 +1,6 @@
 //! Runs the programs of `tests/fixtures/java` and compares what they print with the JVM: by the interpreter alone, with the
-//! compiler as in normal use, and with all methods compiled before their first call.
+//! compiler as in normal use, with all methods or half of them compiled before their first call, and with code for a part
+//! of the platform that was made ahead of time.
 //!
 //! `cargo xtask java-fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
 //! picks programs.
@@ -53,8 +54,34 @@ fn session(image: &Path, programs: &Path, out: &Printed) -> Result<Arc<Os>, bare
     Ok(os)
 }
 
+/// Who runs the code.
+#[derive(Default)]
+struct Mode {
+    jit: Option<Jit>,
+    /// Methods for the file with code are chosen by this number.
+    ahead: Option<usize>,
+}
+
+/// Makes a file with the code of some methods of the platform, and lets the runtime use it.
+fn make_ahead(env: &Env, seed: usize) -> Result<(), Box<dyn std::error::Error>> {
+    const ONE_OF: usize = 2;
+    static FILES: AtomicUsize = AtomicUsize::new(0);
+    let all = env.vm().linked_methods();
+    let some: Vec<_> = all.into_iter().skip(seed % ONE_OF).step_by(ONE_OF).collect();
+    let name = format!("bareapk-ahead-{}-{}", std::process::id(), FILES.fetch_add(1, Relaxed));
+    let (path, key) = (std::env::temp_dir().join(name), [seed as u8; 32]);
+    bareapk_jit::ahead::prepare(env, &some);
+    let made = bareapk_jit::ahead::make(env, &some, &path, &key)?;
+    let mapped = env.vm().map_ahead(&path, &key, Some(made.name));
+    std::fs::remove_file(&path)?;
+    mapped?;
+    env.vm().enter_ahead();
+    assert!(made.methods > 1000 && made.refused.is_empty(), "{made:?}");
+    Ok(())
+}
+
 /// Runs one program in a runtime of its own. Several run in this process at the same time.
-fn run(image: &Path, programs: &Path, name: &str, jit: Option<&Jit>) -> Result<String, String> {
+fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String, String> {
     let out = Printed::default();
     let os = session(image, programs, &out).map_err(|e| e.message().to_string())?;
     let mut registry = Registry::new();
@@ -71,12 +98,15 @@ fn run(image: &Path, programs: &Path, name: &str, jit: Option<&Jit>) -> Result<S
     let mut options = Options::new(image, os);
     // Machine code can keep a dead object until its method ends. With all methods compiled, that is also true for a `main`
     // that has just used up all memory.
-    let is_eager = jit.is_some_and(|j| j.wait);
+    let is_eager = mode.jit.as_ref().is_some_and(|j| j.wait);
     options.heap_max = if is_eager { 768 << 20 } else { 256 << 20 };
     options.class_path = "/data/app/test/programs.dex".into();
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
     let env = Vm::start(options, registry).map_err(|e| e.to_string())?;
-    if let Some(jit) = jit {
+    if let Some(seed) = mode.ahead {
+        make_ahead(&env, seed).map_err(|e| e.to_string())?;
+    }
+    if let Some(jit) = &mode.jit {
         bareapk_jit::install(env.vm(), jit.clone()).map_err(|e| e.to_string())?;
     }
     if let Err(t) = call_main(&env, name) {
@@ -152,14 +182,14 @@ struct Outcome {
     problem: Option<String>,
 }
 
-fn run_all(image: &Path, folder: &Path, names: &[String], jit: Option<&Jit>) -> Vec<Outcome> {
+fn run_all(image: &Path, folder: &Path, names: &[String], mode: &Mode) -> Vec<Outcome> {
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Outcome>> = Mutex::default();
     let work = || {
         while let Some(name) = names.get(next.fetch_add(1, Relaxed)) {
             let want = std::fs::read_to_string(folder.join(format!("{name}.expected"))).unwrap();
             let start = Instant::now();
-            let problem = match run(image, folder, name, jit) {
+            let problem = match run(image, folder, name, mode) {
                 Ok(got) if got == want => None,
                 Ok(got) => Some(difference(&want, &got)),
                 Err(text) => Some(shorten(&text)),
@@ -184,20 +214,32 @@ static ONE: Mutex<()> = Mutex::new(());
 
 #[test]
 fn interpreter() {
-    check("interpreter", None);
+    check("interpreter", Mode::default());
 }
 
 #[test]
 fn compiler() {
-    check("compiler", Some(Jit::default()));
+    check("compiler", Mode { jit: Some(Jit::default()), ..Mode::default() });
 }
 
 #[test]
 fn everything_compiled() {
-    check("everything compiled", Some(Jit::eager()));
+    check("everything compiled", Mode { jit: Some(Jit::eager()), ..Mode::default() });
 }
 
-fn check(mode: &str, jit: Option<Jit>) {
+#[test]
+fn half_compiled() {
+    let seed = std::process::id();
+    check(&format!("half compiled, seed {seed}"), Mode { jit: Some(Jit::random(seed)), ..Mode::default() });
+}
+
+#[test]
+fn made_ahead() {
+    let seed = std::process::id() as usize;
+    check(&format!("made ahead, seed {seed}"), Mode { jit: Some(Jit::default()), ahead: Some(seed) });
+}
+
+fn check(name: &str, mode: Mode) {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
@@ -218,7 +260,7 @@ fn check(mode: &str, jit: Option<Jit>) {
         .filter(|n| wanted.is_empty() || wanted.split(',').any(|w| w == n))
         .collect();
     names.sort();
-    let mut results = run_all(&image, &folder, &names, jit.as_ref());
+    let mut results = run_all(&image, &folder, &names, &mode);
     let failed: Vec<String> =
         results.iter().filter(|r| r.problem.is_some()).map(|r| r.name.clone()).collect();
     for r in &results {
@@ -229,6 +271,6 @@ fn check(mode: &str, jit: Option<Jit>) {
     results.sort_by_key(|r| std::cmp::Reverse(r.time));
     let slow: Vec<String> =
         results.iter().take(5).map(|r| format!("{} {:.1} s", r.name, r.time.as_secs_f32())).collect();
-    eprintln!("{mode}: {} programs, {} failed. Slowest: {}", results.len(), failed.len(), slow.join(", "));
+    eprintln!("{name}: {} programs, {} failed. Slowest: {}", results.len(), failed.len(), slow.join(", "));
     assert!(failed.is_empty(), "failed: {failed:?}");
 }

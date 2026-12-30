@@ -3,18 +3,21 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 
 use super::ui::{self, Answer, Dialog};
 use crate::java;
 use crate::services::activity::open_url;
+use crate::services::package::component_name;
 use crate::services::provider::create_document;
 
+/// This screen.
+const CLASS: &str = "com.bareapk.system.Share";
 const DOWNLOADS: &str = "/storage/emulated/0/Download";
 
 enum Target {
-    /// An activity of the app: package and class.
-    Activity(String, String),
+    /// An intent that names its activity.
+    Activity(Global),
     Copy(String),
     /// Files behind addresses.
     Keep(Vec<String>),
@@ -50,8 +53,15 @@ fn streams(env: &Env, intent: Ref) -> Result<Vec<String>, Thrown> {
     Ok(out)
 }
 
-/// Everything that can be done with an intent, with the texts for the list.
-fn targets(env: &Env, activity: Ref, intent: Ref) -> Result<Vec<(String, Target)>, Thrown> {
+/// An array of parcelables among the extras of an intent.
+fn objects_extra(env: &Env, intent: Ref, name: &str) -> Result<Vec<Ref>, Thrown> {
+    let types = "(Ljava/lang/String;)[Landroid/os/Parcelable;";
+    let array: Ref = env.call(intent, "getParcelableArrayExtra", types, (env.new_string(name)?,))?;
+    if array.is_null() { Ok(Vec::new()) } else { Ok(env.elements::<Ref>(array)?.iter().collect()) }
+}
+
+/// The activities for an intent, each with its label and an intent that names it.
+fn activities(env: &Env, activity: Ref, intent: Ref) -> Result<Vec<(String, Target)>, Thrown> {
     let mut out = Vec::new();
     let packages: Ref =
         env.call(activity, "getPackageManager", "()Landroid/content/pm/PackageManager;", ())?;
@@ -60,15 +70,45 @@ fn targets(env: &Env, activity: Ref, intent: Ref) -> Result<Vec<(String, Target)
     let found = env.call(packages, "queryIntentActivities", types, (intent, 0x1_0000))?;
     java::for_each(env, found, |one| {
         let info: Ref = env.field(one, "activityInfo")?;
-        let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
-        if package != super::PACKAGE {
-            let types = "(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;";
-            let label = java::string(env, env.call(one, "loadLabel", types, (packages,))?)?;
-            let class = java::text_field(env, info, "name")?.unwrap_or_default();
-            out.push((label.unwrap_or_else(|| class.clone()), Target::Activity(package, class)));
+        let class = java::text_field(env, info, "name")?.unwrap_or_default();
+        if class == CLASS {
+            return Ok(());
         }
+        let types = "(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;";
+        let label = java::string(env, env.call(one, "loadLabel", types, (packages,))?)?;
+        let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
+        let named = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
+        let names = (env.new_string(&package)?, env.new_string(&class)?);
+        let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
+        env.call::<Ref>(named, "setClassName", types, names)?;
+        out.push((label.unwrap_or(class), Target::Activity(env.global(named))));
         Ok(())
     })?;
+    Ok(out)
+}
+
+/// Everything that can be done with an intent, with the texts for the list. `own` is the intent of this screen, which can
+/// name more activities or leave some out.
+fn targets(env: &Env, activity: Ref, own: Ref, intent: Ref) -> Result<Vec<(String, Target)>, Thrown> {
+    let mut out = Vec::new();
+    for more in objects_extra(env, own, "android.intent.extra.INITIAL_INTENTS")? {
+        out.extend(activities(env, activity, more)?);
+    }
+    out.extend(activities(env, activity, intent)?);
+    let mut hidden = Vec::new();
+    for name in objects_extra(env, own, "android.intent.extra.EXCLUDE_COMPONENTS")? {
+        hidden.extend(component_name(env, name)?.map(|(_, class)| class));
+    }
+    let mut seen = Vec::new();
+    for (label, target) in std::mem::take(&mut out) {
+        let Target::Activity(named) = &target else { continue };
+        let component: Ref = env.field(named.get(env), "mComponent")?;
+        let class = component_name(env, component)?.map(|(_, class)| class).unwrap_or_default();
+        if !hidden.contains(&class) && !seen.contains(&class) {
+            seen.push(class);
+            out.push((label, target));
+        }
+    }
     let data = java::string(env, env.field(intent, "mData")?)?;
     if let Some(address) = data.filter(|d| is_for_host(d)) {
         out.push(("Open on this computer".into(), Target::Host(address)));
@@ -149,12 +189,12 @@ fn toast(env: &Env, activity: Ref, text: &str) -> Result<(), Thrown> {
     env.call(toast, "show", "()V", ())
 }
 
-fn run(env: &Env, activity: Ref, intent: Ref, target: &Target) -> Result<(), Thrown> {
+fn run(env: &Env, activity: Ref, target: &Target) -> Result<(), Thrown> {
     match target {
-        Target::Activity(package, class) => {
-            let names = (env.new_string(package)?, env.new_string(class)?);
-            let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
-            env.call::<Ref>(intent, "setClassName", types, names)?;
+        Target::Activity(intent) => {
+            let intent = intent.get(env);
+            // `FLAG_ACTIVITY_FORWARD_RESULT`: the result goes to the one who asked for this screen.
+            env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (0x0200_0000,))?;
             env.call(activity, "startActivity", "(Landroid/content/Intent;)V", (intent,))
         }
         Target::Copy(text) => {
@@ -181,6 +221,19 @@ fn run(env: &Env, activity: Ref, intent: Ref, target: &Target) -> Result<(), Thr
     }
 }
 
+/// The text of the platform above a list of activities for an action.
+fn title_for(action: &str) -> &'static str {
+    match action.rsplit('.').next().unwrap_or_default() {
+        "VIEW" => "whichViewApplication",
+        "EDIT" => "whichEditApplication",
+        "SEND" | "SEND_MULTIPLE" => "whichSendApplication",
+        "SENDTO" => "whichSendToApplication",
+        "IMAGE_CAPTURE" => "whichImageCaptureApplication",
+        "MAIN" => "whichHomeApplication",
+        _ => "whichApplication",
+    }
+}
+
 pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let own = ui::intent(env, activity)?;
     let is_chooser = java::text_field(env, own, "mAction")?.is_some_and(|a| a.ends_with(".CHOOSER"));
@@ -189,17 +242,18 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
         return ui::finish(env, activity, Ref::NULL);
     }
     let action = java::text_field(env, inner, "mAction")?.unwrap_or_default();
-    if is_chooser && super::screen_for(&action, None).is_some_and(|s| s.class != "com/bareapk/system/Share") {
-        // One screen can do it, so there is nothing to choose. It gives its result to the one who asked for this one.
-        // `FLAG_ACTIVITY_FORWARD_RESULT`.
-        env.call::<Ref>(inner, "addFlags", "(I)Landroid/content/Intent;", (0x0200_0000,))?;
-        env.call::<()>(activity, "startActivity", "(Landroid/content/Intent;)V", (inner,))?;
+    let (labels, targets): (Vec<String>, Vec<Target>) =
+        targets(env, activity, own, inner)?.into_iter().unzip();
+    if let [only @ Target::Activity(_)] = &targets[..]
+        && !action.contains(".SEND")
+    {
+        // There is nothing to choose.
+        run(env, activity, only)?;
         return env.call(activity, "finish", "()V", ());
     }
-    let (labels, targets): (Vec<String>, Vec<Target>) = targets(env, activity, inner)?.into_iter().unzip();
     let title = ui::text_extra(env, own, "android.intent.extra.TITLE")?.filter(|_| is_chooser);
-    let title = title.map_or_else(|| ui::text(env, activity, "share"), Ok)?;
-    let (screen, inner) = (env.global(activity), env.global(inner));
+    let title = title.map_or_else(|| ui::text(env, activity, title_for(&action)), Ok)?;
+    let screen = env.global(activity);
     let targets = Arc::new(targets);
     let nothing = targets.is_empty().then_some("This device has no app for it.");
     let ok = ui::text(env, activity, "ok")?;
@@ -215,7 +269,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
         if let Answer::Item(at) = answer
             && let Some(target) = targets.get(at)
         {
-            run(env, activity, inner.get(env), target)?;
+            run(env, activity, target)?;
         }
         ui::finish(env, activity, Ref::NULL)
     })

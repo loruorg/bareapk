@@ -99,6 +99,20 @@ pub(super) fn add(env: &Env, parent: Ref, child: Ref) -> Result<(), Thrown> {
     env.call(parent, "addView", "(Landroid/view/View;)V", (child,))
 }
 
+/// Lets the bar above a screen have dark signs while the theme is light.
+pub(super) fn fit_bars(env: &Env, activity: Ref) -> Result<(), Thrown> {
+    if crate::session::session(env).device.state().is_dark() {
+        return Ok(());
+    }
+    let window: Ref = env.call(activity, "getWindow", "()Landroid/view/Window;", ())?;
+    let bars: Ref = env.call(window, "getInsetsController", "()Landroid/view/WindowInsetsController;", ())?;
+    if bars.is_null() {
+        return Ok(());
+    }
+    // `WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS`.
+    env.call(bars, "setSystemBarsAppearance", "(II)V", (8, 8))
+}
+
 /// Shows a view as the content of a screen.
 pub(super) fn show(env: &Env, activity: Ref, view: Ref) -> Result<(), Thrown> {
     env.call(activity, "setContentView", "(Landroid/view/View;)V", (view,))
