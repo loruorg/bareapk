@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bareapk_control::{Engine, ExitReason, Failure, LogLevel, LogLine, Payload, Reply, Request};
+use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request};
 use bareapk_os::Os;
 use bareapk_shell::{ActivityState, App, Content, Device, Row, Shell, Streams, User};
 use bareapk_vm::{Env, Ref, Thrown, Vm};
@@ -297,9 +297,7 @@ impl Device for Runtime {
     }
 
     fn clear_data(&self) -> Result<(), String> {
-        let folder = self.session.app.data_dir();
-        // The app must not write again what is deleted.
-        self.session.end(ExitReason::Stopped);
-        crate::files::remove_all(self.vm.os(), &folder).map_err(|e| format!("{folder}: {}", e.message()))
+        let erased = self.session.erase(&self.vm);
+        erased.map_err(|e| format!("{}: {}", self.session.app.data_dir(), e.message()))
     }
 }

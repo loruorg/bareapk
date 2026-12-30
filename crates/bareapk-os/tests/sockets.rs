@@ -478,7 +478,11 @@ fn a_proxy_that_is_not_there() {
     let p = Proxy { kind: ProxyKind::Http, host: "127.0.0.1".into(), port: gone, user: None };
     s.set_network_policy(NetworkPolicy::Proxy(p));
     let c = s.socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
-    assert_eq!(s.connect(c, &inet("198.18.0.1:80")), Err(Errno::EINPROGRESS));
+    match s.connect(c, &inet("198.18.0.1:80")) {
+        // Linux says so at once when the refusal comes before the call ends. Then the socket has no error any more.
+        Err(Errno::ECONNREFUSED) => return,
+        other => assert_eq!(other, Err(Errno::EINPROGRESS)),
+    }
     let mut p = [PollFd { fd: c, events: POLLOUT as i16, revents: 0 }];
     assert_eq!(s.poll(&mut p, Some(Duration::from_secs(20))).unwrap(), 1);
     assert_ne!(p[0].revents & POLLERR as i16, 0);

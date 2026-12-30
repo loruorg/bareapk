@@ -126,6 +126,22 @@ impl Session {
         }
     }
 
+    /// Deletes the data of the app and ends the session. The host hears it last, because then it can end the process.
+    pub fn erase(&self, vm: &Arc<Vm>) -> bareapk_os::Result<()> {
+        // No code of the app runs again, so that it cannot write what is deleted.
+        if let Ok(frozen) = vm.freeze() {
+            std::mem::forget(frozen);
+        }
+        if let Some(jni) = self.jni()
+            && let Some(process) = jni.process()
+        {
+            process.freeze();
+        }
+        let erased = crate::files::remove_all(vm.os(), &self.app.data_dir());
+        self.end(ExitReason::Stopped);
+        erased
+    }
+
     /// Another process takes the place of this one. Its threads that do not run Java code see that it has ended.
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Relaxed);
