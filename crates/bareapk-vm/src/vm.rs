@@ -454,11 +454,6 @@ impl Vm {
         self.maker.is_some()
     }
 
-    /// See [`Space::read_ahead`].
-    pub(crate) fn read_ahead(&self) {
-        self.space.read_ahead();
-    }
-
     /// True while the session does the calls of its start image again.
     pub(crate) fn repeats_calls(&self) -> bool {
         self.repeats_calls.load(Relaxed)
@@ -607,6 +602,11 @@ impl Vm {
     #[inline(always)]
     pub(crate) fn space(&self) -> &Space {
         &self.space
+    }
+
+    /// The range for a thread that can live longer than the runtime.
+    pub(crate) fn share_space(&self) -> Arc<Space> {
+        self.space.clone()
     }
 
     #[inline(always)]

@@ -100,9 +100,17 @@ fn an_app_leaves_an_image_for_its_next_start() {
     let first = start(&runtime, &apk);
     let info = first.info().unwrap();
     assert!(info.start_image && !info.app_image);
-    wait_for_file(&runtime.app(&apk).options().unwrap().profile.join("app/image"), "new");
+    let images = runtime.app(&apk).options().unwrap().profile.join("app/image");
+    wait_for_file(&images, "new");
     first.stop().unwrap();
     let second = start(&runtime, &apk);
     assert!(second.info().unwrap().app_image);
+    // A session with everything that it can have says which pages the next one needs. Only Linux knows them.
+    if cfg!(target_os = "linux") {
+        wait_for_file(&images, "pages");
+    }
     second.stop().unwrap();
+    let third = start(&runtime, &apk);
+    assert!(third.info().unwrap().app_image);
+    third.stop().unwrap();
 }

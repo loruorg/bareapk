@@ -82,14 +82,17 @@ pub(crate) fn make_after_start(platform: PathBuf, app: &Arc<bareapk_framework::A
     }
 }
 
-/// Makes the image of an app that still runs.
+/// Makes the image of an app that still runs. With a good one, or if the app needs none, it keeps the list of pages for the
+/// next start.
 fn make_for_app(
     platform: &Path,
     app: &Weak<bareapk_framework::App>,
     addresses: Addresses,
 ) -> std::result::Result<(), String> {
     let Some(app) = app.upgrade() else { return Ok(()) };
-    let Some((plan, to)) = app.runtime().plan_app_image() else { return Ok(()) };
+    let Some((plan, to)) = app.runtime().plan_app_image() else {
+        return app.runtime().keep_pages().map_err(|e| format!("no list of pages: {e}"));
+    };
     drop(app);
     let file = to.with_extension("plan");
     let write = || {

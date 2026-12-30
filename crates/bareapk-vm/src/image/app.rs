@@ -17,13 +17,14 @@ use std::sync::atomic::Ordering::*;
 use sha2::{Digest, Sha256};
 
 use super::format::{self, Key, Kind};
+use super::pages;
 use super::table::Row;
 use crate::class::Class;
 use crate::class::at::{APP_LOADER, At, Many, offset_of};
 use crate::class::dexfile::DexFile;
 use crate::class::loader::Loader;
 use crate::compiled::ahead::{Digest32, Part};
-use crate::mem::space::FILES_START;
+use crate::mem::space::{FILES_START, Source};
 use crate::object::Ref;
 use crate::{Env, Thrown, Vm};
 
@@ -169,11 +170,20 @@ pub(super) fn code_of(image: &Path, digest: &[u8; 32]) -> PathBuf {
 pub(crate) struct AppImage {
     /// None if there is no file yet.
     roots: Option<&'static AppRoots>,
+    /// When the file was made. Zero without one.
+    date: u64,
     files: Vec<PlannedFile>,
     /// Where the data of the classes lies or would lie.
     start: u32,
     key: Key,
     state: Mutex<State>,
+}
+
+impl AppImage {
+    /// What a list of pages depends on.
+    pub(super) fn pages_key(&self) -> pages::App {
+        pages::App { key: self.key, image: self.date }
+    }
 }
 
 #[derive(Default)]
@@ -212,7 +222,9 @@ impl Vm {
         // Fails when there is no newer one, or when another session has the old one and the system keeps it then.
         let _ = std::fs::rename(newer(&file), &file);
         let roots = self.map_app_image(&file, &key, start);
-        let _ = self.app_image.set(AppImage { roots, files: planned, start, key, state: Mutex::default() });
+        let date = roots.and_then(|_| file.metadata().ok()).map_or(0, |file| pages::date(&file));
+        let _ = self.app_image.set(AppImage { roots, date, files: planned, start, key, state: Mutex::default() });
+        self.read_ahead();
     }
 
     /// Maps an image at its places. None if there is no good one.
@@ -230,9 +242,8 @@ impl Vm {
         }
         let space = self.space();
         space.add_sections(&image).ok()?;
-        image.head.sections.iter().for_each(|s| space.want(s.place, s.length));
+        image.head.sections.iter().for_each(|s| space.note_area(s.place, s.length, Source::AppImage));
         space.hold(image.file);
-        self.read_ahead();
         // SAFETY: the section is long enough, and the maker wrote a value of this type at its start.
         let roots: &'static AppRoots = unsafe { &*space.at(members.0).cast() };
         let is_whole =

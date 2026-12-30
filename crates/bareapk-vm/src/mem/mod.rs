@@ -8,6 +8,7 @@ pub mod handles;
 pub mod heap;
 pub(crate) mod idle;
 pub(crate) mod mark;
+pub mod present;
 pub mod range;
 pub mod space;
 pub mod sys;

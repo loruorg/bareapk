@@ -93,8 +93,26 @@ pub struct Space {
     mapped: Mutex<Vec<(usize, usize)>>,
     /// Images with a lock that tells makers to leave them.
     held: Mutex<Vec<File>>,
-    /// Parts of files that code will need soon, see [`read_ahead`](Self::read_ahead).
-    wanted: Mutex<Vec<(u32, u32)>>,
+    /// Mapped files whose pages can come from another thread, and how many of them are in its hands.
+    areas: Mutex<(Vec<Area>, usize)>,
+}
+
+/// A mapped file in the range, or a part of it.
+#[derive(Clone, Copy, Debug)]
+pub struct Area {
+    pub start: u32,
+    pub length: u32,
+    pub of: Source,
+}
+
+/// What a mapped file is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    /// The start image or its machine code.
+    StartImage,
+    /// The same of an app.
+    AppImage,
+    Dex,
 }
 
 /// A part of the range that becomes usable step by step.
@@ -170,8 +188,9 @@ impl Space {
             shared,
             mapped: Mutex::default(),
             held: Mutex::default(),
-            wanted: Mutex::new(sections.iter().map(|s| (s.place, s.length)).collect()),
+            areas: Mutex::default(),
         };
+        sections.iter().for_each(|s| space.note_area(s.place, s.length, Source::StartImage));
         if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
             space.continue_meta(classes.place + classes.length)?;
         }
@@ -234,25 +253,22 @@ impl Space {
         Ok(())
     }
 
-    /// Notes a part of a file for [`read_ahead`](Self::read_ahead): start and length.
-    pub fn want(&self, start: u32, len: u32) {
-        self.wanted.lock().unwrap_or_else(|e| e.into_inner()).push((start, len));
+    /// Notes a mapped file for [`new_areas`](Self::new_areas).
+    pub fn note_area(&self, start: u32, length: u32, of: Source) {
+        let area = Area { start, length, of };
+        self.areas.lock().unwrap_or_else(|e| e.into_inner()).0.push(area);
     }
 
-    /// Lets another thread bring the noted parts into the memory of the process. A start needs pages all over them, and each
-    /// one costs a fault, or a read of a slow disk.
-    pub fn read_ahead(self: &Arc<Self>) {
-        let parts = std::mem::take(&mut *self.wanted.lock().unwrap_or_else(|e| e.into_inner()));
-        if parts.is_empty() {
-            return;
-        }
-        let space = self.clone();
-        let work = move || {
-            // SAFETY: the parts are mappings of the range, which lives as long as `space`.
-            parts.iter().for_each(|(start, len)| unsafe { sys::read_ahead(space.at(*start), *len as usize) });
-        };
-        // Without the thread the pages come one by one.
-        let _ = std::thread::Builder::new().name("read ahead".into()).spawn(work);
+    /// The mapped files that came since the last call.
+    pub fn new_areas(&self) -> Vec<Area> {
+        let mut areas = self.areas.lock().unwrap_or_else(|e| e.into_inner());
+        let known = std::mem::replace(&mut areas.1, areas.0.len());
+        areas.0[known..].to_vec()
+    }
+
+    /// All mapped files.
+    pub fn areas(&self) -> Vec<Area> {
+        self.areas.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
     }
 
     /// Keeps makers from removing the file of an image as long as this session uses it.
@@ -406,6 +422,7 @@ impl Space {
         // Their pages can leave the session while it rests.
         bareapk_mem::note_file_pages(start, skip + len);
         self.mapped.lock().unwrap_or_else(|e| e.into_inner()).push((start.addr(), skip + len));
+        self.note_area(place, (skip + len) as u32, Source::Dex);
         // SAFETY: the mapping has this many bytes behind its start, and stays as long as the runtime.
         Ok(unsafe { std::slice::from_raw_parts(self.at(place).add(skip), len) })
     }

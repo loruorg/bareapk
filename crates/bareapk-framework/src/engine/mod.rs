@@ -219,6 +219,13 @@ impl Runtime {
         })
     }
 
+    /// Writes down which pages of files the session has, for the next start of the app, see
+    /// [`Vm::keep_pages`](bareapk_vm::Vm::keep_pages).
+    pub fn keep_pages(&self) -> std::io::Result<()> {
+        let _awake = self.vm.attach("prepare", true)?;
+        self.vm.keep_pages()
+    }
+
     /// All threads of the app with what they do and where, for whoever looks for slow or stuck code.
     pub fn threads(&self) -> String {
         self.vm.describe_threads()

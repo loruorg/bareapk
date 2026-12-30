@@ -189,6 +189,11 @@ pub(crate) struct Waiting {
     pub intent: Vec<u8>,
 }
 
+/// Where the images of the app are, in the folder of its data.
+fn app_images(profile: &Path) -> std::path::PathBuf {
+    profile.join("app").join("image")
+}
+
 pub(crate) fn start(
     options: SessionOptions,
     host: Arc<dyn EngineHost>,
@@ -201,6 +206,7 @@ pub(crate) fn start(
     if options.apks.is_empty() {
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
     }
+    bareapk_vm::bring_program_ahead(&app_images(&options.profile));
     std::fs::create_dir_all(&options.profile)
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
     bareapk_mem::keep_unpacked_files_in(options.profile.join("app").join("unpacked"));
@@ -248,7 +254,7 @@ fn main_thread(
     options.heap_max = LARGE_HEAP;
     options.heap_growth = HEAP;
     options.unpacked_dex = Some(session.options.profile.join("app").join("dex"));
-    options.app_images = Some(session.options.profile.join("app").join("image"));
+    options.app_images = Some(app_images(&session.options.profile));
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&session.options.image));
     let env = match Vm::start(options, registry()) {

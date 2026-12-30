@@ -201,6 +201,9 @@ fn main() -> ExitCode {
             bareapk_framework::make_app_image(image.as_ref(), &plan, &to, engine.runtime().addresses())
         });
         println!("image for the next session: {made:?} in {:?}", start.elapsed());
+        if made.is_none() {
+            println!("list of pages: {:?}", engine.runtime().keep_pages());
+        }
     }
     // Threads of the app end with the process.
     std::process::exit(0)
