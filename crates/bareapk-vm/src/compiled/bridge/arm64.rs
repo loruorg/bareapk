@@ -3,7 +3,7 @@
 use std::arch::naked_asm;
 use std::mem::offset_of;
 
-use super::{Raw, Registers, run};
+use super::{Raw, Registers, land, run};
 use crate::Env;
 use crate::class::Method;
 use crate::interp::frame::{COMPILED, Frame};
@@ -95,9 +95,20 @@ pub(crate) unsafe extern "C" fn leave() {
         "ldr x9, [sp, #24]",
         "ldr x10, [sp, #{prev}]",
         "str x10, [x9, #{frame}]",
+        "ldr w10, [x9, #{exception}]",
+        "cbnz w10, 2f",
         "mov sp, x29",
         "ldp x29, x30, [sp], #16",
         "ret",
+        "2:",
+        "mov x0, x9",
+        "mov x1, x29",
+        "bl {land}",
+        "mov sp, x29",
+        "ldp x29, x30, [sp], #16",
+        "ret",
+        land = sym land,
+        exception = const offset_of!(Env, exception),
         frame = const offset_of!(Env, frame),
         prev = const offset_of!(Frame, prev),
         method = const offset_of!(Frame, method),
@@ -105,6 +116,15 @@ pub(crate) unsafe extern "C" fn leave() {
         compiled = const COMPILED,
         run = sym run,
     )
+}
+
+/// Machine code that goes on in [`leave`]. It has no address inside.
+pub(crate) fn leave_stub() -> Vec<u8> {
+    let load = |to: u32, from: u32, offset: usize| 0xf940_0000 | (offset as u32 / 8) << 10 | from << 5 | to;
+    // ldr x16, [x0, table]; ldr x16, [x16, place]; br x16
+    let table = load(16, 0, offset_of!(Env, helpers));
+    let place = load(16, 16, crate::compiled::helper::LEAVE * 8);
+    [table, place, 0xd61f_0200].iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
 /// The body of a naked function that calls `$f` with the same arguments and leaves a record for it.
@@ -126,9 +146,22 @@ macro_rules! record {
             "ldr x9, [sp, #24]",
             "ldr x10, [sp, #{prev}]",
             "str x10, [x9, #{frame}]",
+            "ldr w10, [x9, #{exception}]",
+            "cbnz w10, 2f",
             "mov sp, x29",
             "ldp x29, x30, [sp], #16",
             "ret",
+            "2:",
+            "str x0, [sp, #24]",
+            "mov x0, x9",
+            "mov x1, x29",
+            "bl {land}",
+            "ldr x0, [sp, #24]",
+            "mov sp, x29",
+            "ldp x29, x30, [sp], #16",
+            "ret",
+            land = sym crate::compiled::bridge::land,
+            exception = const std::mem::offset_of!(crate::Env, exception),
             frame = const std::mem::offset_of!(crate::Env, frame),
             prev = const std::mem::offset_of!(crate::interp::frame::Frame, prev),
             method = const std::mem::offset_of!(crate::interp::frame::Frame, method),

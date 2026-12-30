@@ -103,9 +103,9 @@ serve /rest/scrobble.view text/xml
 | <subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.15.0">
 | </subsonic-response>
 serve /rest/stream.view audio/x-wav
-|~ wave 440 8
+|~ tone 440 8000
 serve /rest/download.view audio/x-wav
-|~ wave 440 8
+|~ tone 440 8000
 
 > start
 > wait_for text=Welcome!

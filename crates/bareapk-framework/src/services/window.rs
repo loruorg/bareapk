@@ -45,6 +45,9 @@ const LIGHT_STATUS_BARS: i32 = 1 << 3;
 const LIGHT_NAVIGATION_BARS: i32 = 1 << 4;
 const WINDOWING_FULLSCREEN: i32 = 1;
 
+/// Values of `PixelFormat` without transparency: `OPAQUE`, `RGBX_8888`, `RGB_888` and `RGB_565`.
+const OPAQUE: [i32; 4] = [-1, 2, 3, 4];
+
 struct Window {
     /// `IWindow`.
     object: Global,
@@ -552,6 +555,25 @@ impl Windows {
     }
 
     /// The channel of the window that has the focus.
+    /// How high a window lies, if a person can see it: a window without transparent parts that fills the screen hides all
+    /// below it. `window` is its `IWindow`.
+    pub fn height(&self, env: &Env, window: Ref) -> Result<Option<usize>, Thrown> {
+        let (width, height) = self.session.device.state().size();
+        let list = self.list.lock();
+        let mut found = None;
+        for (at, w) in list.iter().enumerate().filter(|(_, w)| w.visible) {
+            let (left, top, right, bottom) = w.frame;
+            let fills = left <= 0 && top <= 0 && right >= width && bottom >= height;
+            if fills && OPAQUE.contains(&env.field::<i32>(w.params.get(env), "format")?) {
+                found = None;
+            }
+            if w.object.get(env) == window {
+                found = Some(at);
+            }
+        }
+        Ok(found)
+    }
+
     pub fn focused(&self) -> Option<Arc<Channel>> {
         self.list.lock().iter().find(|w| w.focused).and_then(|w| w.channel.clone())
     }

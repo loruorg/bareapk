@@ -38,15 +38,15 @@ fn title(action: &str) -> String {
 
 /// If a page is about what the app may do.
 fn is_about_app(action: &str) -> bool {
-    // From a home screen, the settings have only this page.
-    [
-        "intent.action.MAIN",
+    const PAGES: [&str; 5] = [
         "APPLICATION_DETAILS_SETTINGS",
         "MANAGE_APP_PERMISSIONS",
         "APP_NOTIFICATION_SETTINGS",
-    ]
-    .iter()
-    .any(|end| action.ends_with(end))
+        // The first page, which a home screen opens.
+        "android.settings.SETTINGS",
+        "android.intent.action.MAIN",
+    ];
+    PAGES.iter().any(|end| action.ends_with(end))
 }
 
 /// The permissions that a person can switch, with their state.

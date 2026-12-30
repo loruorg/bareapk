@@ -1,0 +1,14 @@
+Place: on true true true
+Place: last nowhere
+Place: moon provider "moon" does not exist
+Place: receiver on
+Place: ready
+> {"request":"set_location","latitude":52.52,"longitude":13.405,"altitude":35.0,"accuracy":5.0}
+Place: at gps 52.5200 13.4050 35.0 5.0 true
+Place: fix
+Place: satellites true true
+> {"request":"set_location","latitude":52.5201,"longitude":13.405,"altitude":35.0,"accuracy":5.0}
+> {"request":"set_location","latitude":52.54,"longitude":13.405,"altitude":36.0,"accuracy":5.0}
+Place: at gps 52.5400 13.4050 36.0 5.0 true
+Place: last network 52.5400 13.4050 36.0 5.0
+Place: receiver off

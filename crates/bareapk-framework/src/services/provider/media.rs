@@ -16,9 +16,9 @@ use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::documents::{STORAGE, create, mime_of, open_flags};
+use super::rows::{cursor, failed, values_of};
 use super::{Provider, Query, Uri};
 use crate::files;
-use crate::java;
 use crate::session::Session;
 
 /// A second question within this time gets the same rows.
@@ -96,32 +96,6 @@ fn default_folder(table: &str) -> &'static str {
     }
 }
 
-fn failed(env: &Env, error: bareapk_sql::Error) -> Thrown {
-    env.throw("java/lang/IllegalArgumentException", &format!("the media table refuses: {}", error.message))
-}
-
-/// `ContentValues` as names and values.
-fn values_of(env: &Env, values: Ref) -> Result<Vec<(String, Value)>, Thrown> {
-    let mut out = Vec::new();
-    if values.is_null() {
-        return Ok(out);
-    }
-    let keys: Ref = env.call(values, "keySet", "()Ljava/util/Set;", ())?;
-    let keys = env.new_object("java/util/ArrayList", "(Ljava/util/Collection;)V", (keys,))?;
-    java::for_each(env, keys, |key| {
-        let value: Ref = env.call(values, "get", "(Ljava/lang/String;)Ljava/lang/Object;", (key,))?;
-        let text = java::string(env, value)?;
-        let value = match text {
-            None => Value::Null,
-            Some(t) if t == "true" || t == "false" => Value::Int(i64::from(t == "true")),
-            Some(t) => t.parse().map_or_else(|_| Value::from(t.as_str()), Value::Int),
-        };
-        out.push((env.string(key)?.to_lowercase(), value));
-        Ok(())
-    })?;
-    Ok(out)
-}
-
 fn text_value<'a>(values: &'a [(String, Value)], name: &str) -> Option<std::borrow::Cow<'a, str>> {
     let value = &values.iter().find(|(n, _)| n == name)?.1;
     (!matches!(value, Value::Null)).then(|| value.to_text().text().into_owned().into())
@@ -136,13 +110,14 @@ impl Media {
             Ok(base)
         };
         // A damaged file loses only the numbers of the rows.
-        let base = open(&file.to_string_lossy()).or_else(|_| open(":memory:")).map_err(|e| failed(env, e))?;
+        let base =
+            open(&file.to_string_lossy()).or_else(|_| open(":memory:")).map_err(|e| failed(env, &e))?;
         Ok(Self { session: session.clone(), base: Mutex::new(base), compared: Mutex::default() })
     }
 
     fn sql(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Vec<Vec<Value>>, Thrown> {
         let result = self.base.lock().query(sql, values);
-        result.map_err(|e| failed(env, e))
+        result.map_err(|e| failed(env, &e))
     }
 
     /// Brings the rows in line with the files.
@@ -227,7 +202,7 @@ impl Media {
         let result = base.query(sql, &values);
         let id = base.last_insert_rowid();
         drop(base);
-        result.map_err(|e| failed(env, e))?;
+        result.map_err(|e| failed(env, &e))?;
         if kind == schema::AUDIO {
             self.number_names(env, id)?;
         }
@@ -331,23 +306,6 @@ fn java_hash(text: &str) -> i64 {
     i64::from(text.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c))))
 }
 
-/// A cursor with the rows of a statement.
-fn cursor(env: &Env, names: &[String], rows: Vec<Vec<Value>>) -> Result<Ref, Thrown> {
-    let array = env.new_string_array(names)?;
-    let types = "([Ljava/lang/String;I)V";
-    let cursor = env.new_object("android/database/MatrixCursor", types, (array, rows.len() as i32))?;
-    for row in rows {
-        let cells = java::array(env, "java/lang/Object", row, |value| match value {
-            Value::Null => Ok(Ref::NULL),
-            Value::Int(n) => env.call_static("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", (n,)),
-            Value::Real(n) => env.call_static("java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", (n,)),
-            other => env.new_string(&other.to_text().text()),
-        })?;
-        env.call::<()>(cursor, "addRow", "([Ljava/lang/Object;)V", (cells,))?;
-    }
-    Ok(cursor)
-}
-
 impl Provider for Media {
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
         if uri.path.last().is_some_and(|p| p == "version") {
@@ -375,7 +333,7 @@ impl Provider for Media {
                 Ok((statement.columns().iter().map(|c| c.name.clone()).collect::<Vec<_>>(), rows))
             })
         };
-        let (names, rows) = result.map_err(|e| failed(env, e))?;
+        let (names, rows) = result.map_err(|e| failed(env, &e))?;
         cursor(env, &names, rows)
     }
 

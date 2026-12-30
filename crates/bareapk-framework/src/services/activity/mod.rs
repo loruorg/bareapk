@@ -103,6 +103,7 @@ impl ActivityManager {
         crate::services::widgets::start(env)?;
         accessibility::start(env)?;
         crate::services::listeners::start(env)?;
+        crate::services::provider::wait_for_reminders(env, &self.session)?;
         boot::start(env, &self.session);
         Ok(())
     }

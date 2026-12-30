@@ -1,0 +1,17 @@
+# TODO-APPSA
+apk com.github.mrrar.gps_locker_11.apk
+sha256 88b1310c94d5e8c0e9992388789bce8d02fa71ba5610487749ea93af32071fec
+
+# Keeps the receiver for satellites on.
+> start
+! "text":"Service Started"
+> wait_for text=GPS Enabled
+> set_location {"latitude":52.52,"longitude":13.405,"altitude":35}
+> wait_for text=GPS Locked
+> wait_for text~=Satellites used: 8 of 8
+> picture locked
+> notifications
+< GPS Locked
+
+> tap id=lockGpsToggle
+> picture off

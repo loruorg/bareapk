@@ -87,7 +87,7 @@ impl BreakRules {
     }
 
     /// Every place where a line may end, but for the ones that hyphens and web addresses change.
-    fn boundaries(&self, text: &[u16], locale: &Locale, style: LineBreakStyle) -> Vec<usize> {
+    pub fn boundaries(&self, text: &[u16], locale: &Locale, style: LineBreakStyle) -> Vec<usize> {
         match self.rules(locale, style) {
             Some(rules) => rules.boundaries(text, |rules, start, end, out| {
                 let words = |c| {

@@ -13,7 +13,7 @@ serve http://geokrety.org/ruchy.php text/xml
 | <?xml version="1.0"?>
 | <gkxml version="1.0"><errors><error></error></errors></gkxml>
 
-> start {"proxy":"{server}"}
+> start
 ! "event":"toast","text":"You must configure your account!"
 > wait_for text=Choose which portal to use
 > tap text=geokrety.org (required)

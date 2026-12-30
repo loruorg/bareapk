@@ -288,7 +288,7 @@ impl Vm {
             early_error: Mutex::default(),
             heap,
             keep: Keep::default(),
-            code_memory: Arc::new(CodeMemory::new(space.clone())),
+            code_memory: Arc::new(CodeMemory::new(space.clone()).map_err(StartError::Memory)?),
             units: RwLock::default(),
             ahead: OnceLock::new(),
             ahead_misses: Mutex::default(),

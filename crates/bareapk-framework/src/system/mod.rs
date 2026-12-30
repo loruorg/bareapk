@@ -138,16 +138,22 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
     screen.map(|s| info(env, s)).transpose()
 }
 
-/// `ActivityInfo` of the screens that are on a home screen themselves, if an intent asks for these.
-pub(crate) fn launchers(env: &Env, intent: Ref) -> Result<Vec<Ref>, Thrown> {
-    let is_main = java::text_field(env, intent, "mAction")?.as_deref() == Some("android.intent.action.MAIN");
-    let named = java::text_field(env, intent, "mPackage")?.is_some_and(|p| p != PACKAGE)
-        || !env.field::<Ref>(intent, "mComponent")?.is_null();
-    let category = env.new_string("android.intent.category.LAUNCHER")?;
-    if !is_main || named || !env.call::<bool>(intent, "hasCategory", "(Ljava/lang/String;)Z", (category,))? {
-        return Ok(Vec::new());
-    }
-    [&SCREENS[0], &SCREENS[2]].into_iter().map(|screen| info(env, screen)).collect()
+/// `ActivityInfo` of a screen by its `ComponentName`.
+pub(crate) fn activity(env: &Env, component: Ref) -> Result<Option<Ref>, Thrown> {
+    let Some((package, class)) = crate::services::package::component_name(env, component)? else {
+        return Ok(None);
+    };
+    let class = class.replace('.', "/");
+    let screen = SCREENS.iter().find(|s| package == PACKAGE && s.class == class);
+    screen.map(|s| info(env, s)).transpose()
+}
+
+/// Runs `each` for the `ActivityInfo` of the screens that a home screen can start.
+pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
+    ["Files", "Settings"]
+        .iter()
+        .filter_map(|label| SCREENS.iter().find(|s| s.label == *label))
+        .try_for_each(|screen| each(info(env, screen)?))
 }
 
 /// `ActivityInfo` of the home screen.

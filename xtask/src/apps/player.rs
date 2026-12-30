@@ -1,5 +1,7 @@
 //! Does the steps of a script with one app.
 
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -14,6 +16,8 @@ use super::server::Server;
 const PATIENCE: Duration = Duration::from_secs(5);
 /// How often a check looks again.
 const PAUSE: Duration = Duration::from_millis(50);
+/// Characters of an answer in the story of a run.
+const MOST_ANSWER: usize = 4000;
 /// Swipes until a list must have ended.
 const MOST_SWIPES: usize = 40;
 
@@ -29,13 +33,16 @@ pub struct Places {
 pub struct Player<'a> {
     driver: &'a mut Driver,
     places: &'a Places,
-    server: &'a Server,
+    /// None for an app without a network.
+    server: Option<&'a Server>,
     /// Number of the running app.
     app: Option<String>,
     /// The last request that only reads, and its answer.
     last: (Value, Value),
     /// Events from here on belong to the last request.
     from: usize,
+    /// Each request with its answer.
+    pub story: String,
 }
 
 type Outcome = Result<Value, String>;
@@ -90,8 +97,8 @@ fn scrollable(windows: &Value) -> Option<Value> {
 }
 
 impl<'a> Player<'a> {
-    pub fn new(driver: &'a mut Driver, places: &'a Places, server: &'a Server) -> Self {
-        Self { driver, places, server, app: None, last: Default::default(), from: 0 }
+    pub fn new(driver: &'a mut Driver, places: &'a Places, server: Option<&'a Server>) -> Self {
+        Self { driver, places, server, app: None, last: Default::default(), from: 0, story: String::new() }
     }
 
     /// Does all steps. An error names the line that failed.
@@ -110,25 +117,25 @@ impl<'a> Player<'a> {
                     self.settle();
                 }
                 self.from = self.driver.event_count();
-                let filled = self.fill(&arguments.to_string());
+                let filled = super::fill(&arguments.to_string());
                 let arguments: Value = serde_json::from_str(&filled).map_err(|e| e.to_string())?;
-                let answer = self.request(name, &arguments)?;
+                let answer = self.request(name, &arguments);
+                let shown = answer.as_ref().map_or_else(Clone::clone, Value::to_string);
+                let shown: String = shown.chars().take(MOST_ANSWER).collect();
+                self.story += &format!("{}\n    {shown}\n", step.text);
+                let answer = answer?;
                 self.last = (json!({ "name": name, "arguments": arguments }), answer);
                 Ok(())
             }
-            What::Answer { part, present } => self.check_answer(&self.fill(part), *present),
+            What::Answer { part, present } => self.check_answer(&super::fill(part), *present),
             What::Event { part } => {
-                let part = self.fill(part);
+                let part = super::fill(part);
                 let found = self.driver.event(self.from, PATIENCE, |e| e.to_string().contains(&part));
                 let (at, _) = found.ok_or("it did not happen")?;
                 self.from = at + 1;
                 Ok(())
             }
         }
-    }
-
-    fn fill(&self, text: &str) -> String {
-        super::fill_text(text, self.server.address)
     }
 
     /// Looks at the answer, and asks again while an app can still change it.
@@ -180,7 +187,7 @@ impl<'a> Player<'a> {
     fn request(&mut self, name: &str, arguments: &Value) -> Outcome {
         match name {
             "start" => return self.start(arguments),
-            "requests" => return Ok(json!(self.server.requests())),
+            "requests" => return Ok(json!(self.server.map(Server::requests))),
             "read_file" => {
                 let file = self.places.shared.join(arguments["name"].as_str().unwrap_or_default());
                 let content = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -202,6 +209,7 @@ impl<'a> Player<'a> {
                 self.driver.ask("stop", &json!({ "app": app })).map_err(|e| text(&e))
             }
             "gone" => self.gone(arguments),
+            "fetch" => self.fetch(arguments),
             "picture" => {
                 let label = arguments["name"].as_str().unwrap_or("picture").to_owned();
                 self.picture(&label)
@@ -228,6 +236,10 @@ impl<'a> Player<'a> {
             "time_zone": "UTC",
             "shared_folder": self.places.shared,
         });
+        match self.server {
+            Some(server) => all["proxy"] = json!(format!("http://{}", server.address)),
+            None => all["offline"] = json!(true),
+        }
         for (name, value) in options.as_object().into_iter().flatten() {
             all[name] = value.clone();
         }
@@ -257,6 +269,28 @@ impl<'a> Player<'a> {
             }
             std::thread::sleep(PAUSE);
         }
+    }
+
+    /// Loads the web address that a view shows, as another computer would. `path` is added to it.
+    fn fetch(&mut self, arguments: &Value) -> Outcome {
+        let node = self.do_action("wait_for", &json!({ "selector": arguments["selector"] }))?;
+        let text = node["text"].as_str().unwrap_or_default();
+        let rest = text.split_once("http://").map(|(_, rest)| rest).unwrap_or_default();
+        let url = rest.split_whitespace().next().unwrap_or_default().trim_end_matches('/');
+        let (host, path) = url.split_once('/').unwrap_or((url, ""));
+        if host.is_empty() {
+            return Err(format!("the view shows no address: {text}"));
+        }
+        let more = arguments["path"].as_str().unwrap_or_default();
+        let fail = |e: std::io::Error| format!("http://{url}{more}: {e}");
+        let host = if host.contains(':') { host.to_owned() } else { format!("{host}:80") };
+        let mut server = TcpStream::connect(&host).map_err(fail)?;
+        server.set_read_timeout(Some(PATIENCE)).map_err(fail)?;
+        let request = format!("GET /{path}{more} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        server.write_all(request.as_bytes()).map_err(fail)?;
+        let mut answer = Vec::new();
+        server.read_to_end(&mut answer).map_err(fail)?;
+        Ok(json!(String::from_utf8_lossy(&answer)))
     }
 
     pub fn picture(&mut self, label: &str) -> Outcome {

@@ -141,7 +141,7 @@ pub(super) fn add(env: &Env, activity: Ref, content: Ref, only: Option<Kind>) ->
 }
 
 /// Opens an activity of the app by its name.
-fn open_part(env: &Env, activity: Ref, name: &str) -> Result<(), Thrown> {
+pub(super) fn open_part(env: &Env, activity: Ref, name: &str) -> Result<(), Thrown> {
     let session = session(env);
     let class = session.app.full_name(name);
     let intent = bound::intent_for(env, &session, "android.intent.action.MAIN", &class)?;

@@ -46,6 +46,12 @@ Project):
 - crates/bareapk-gfx/src/text/hyphen.rs: the list of languages with hyphenation from
   core/java/android/text/Hyphenator.java.
 
+From packages/providers/CalendarProvider and frameworks/opt/calendar, android-14.0.0_r1 (Copyright 2006-2023 The Android
+Open Source Project):
+
+- crates/bareapk-framework/src/services/provider/calendar: what a new event must have and the words for what is missing,
+  the columns that only synchronization may write, which events have repetitions, and the days and minutes of these.
+
 From external/skia, android-14.0.0_r1 (Copyright 2011-2023 Google Inc.), rules and formulas, but no code:
 
 - crates/bareapk-gfx/src/filter/mask.rs: the box widths for blurred masks.

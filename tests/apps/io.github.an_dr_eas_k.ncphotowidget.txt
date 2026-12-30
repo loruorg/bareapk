@@ -21,7 +21,7 @@ serve PROPFIND /remote.php/dav/systemtags/ application/xml 207
 | <?xml version="1.0"?>
 | <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"></d:multistatus>
 serve /index.php/core/preview image/png
-|= iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAWUlEQVR42u3QMQ0AQAwDsUIJtIdcSI+hQzZLt0fObFItb6sNAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAZ0B5oHwQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcO4DDXUBHoZ7PuIAAAAASUVORK5CYII=
+|~ image 64 64
 
 > start
 > wait_for text=Widgets

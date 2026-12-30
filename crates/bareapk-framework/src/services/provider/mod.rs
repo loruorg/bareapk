@@ -1,8 +1,12 @@
 //! Content providers of the system: settings, documents and media, and empty ones for what this device has none of.
 
+mod calendar;
+mod contacts;
 mod documents;
 mod empty;
 mod media;
+mod messages;
+mod rows;
 pub(crate) mod settings;
 mod uri;
 
@@ -18,7 +22,25 @@ use crate::session::Session;
 pub(crate) use documents::{
     AUTHORITY as DOCUMENTS, create as create_document, id_of as document_id, mime_of,
 };
+pub(crate) use messages::{FAILED as FAILED_MESSAGE, messages};
 pub(crate) use uri::{Uri, decode, fits_mime};
+
+thread_local! {
+    /// If the shell of the device asks now, which may more than an app.
+    static FROM_SHELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn is_from_shell() -> bool {
+    FROM_SHELL.get()
+}
+
+/// Runs something with the rights of the shell, as `content insert` has them.
+pub(crate) fn as_shell<R>(work: impl FnOnce() -> R) -> R {
+    let before = FROM_SHELL.replace(true);
+    let result = work();
+    FROM_SHELL.set(before);
+    result
+}
 
 const INTERFACE: &str = "android/content/IContentProvider";
 
@@ -26,6 +48,11 @@ const INTERFACE: &str = "android/content/IContentProvider";
 pub(crate) trait Provider: Send + Sync + 'static {
     /// Gives a `Cursor`.
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown>;
+
+    /// The permissions to read and to write. Other providers are open to every app or have their own rules.
+    fn permissions(&self) -> Option<[&'static str; 2]> {
+        None
+    }
 
     fn mime(&self, _env: &Env, _uri: &Uri) -> Result<Option<String>, Thrown> {
         Ok(None)
@@ -164,8 +191,29 @@ pub(crate) fn file_object(env: &Env, fd: Fd) -> Result<Ref, Thrown> {
 struct Transport(Box<dyn Provider>);
 
 impl Transport {
+    /// Refuses an app that may not read or not write here.
+    fn check(&self, env: &Env, writes: bool, uri: &Uri) -> Result<(), Thrown> {
+        let Some(needed) = self.0.permissions().map(|p| p[usize::from(writes)]) else { return Ok(()) };
+        if is_from_shell() || crate::session::session(env).app.has_permission(needed) {
+            return Ok(());
+        }
+        let what = if writes { "writing" } else { "reading" };
+        let text = format!(
+            "Permission Denial: {what} provider uri {uri} requires {needed}, or grantUriPermission()"
+        );
+        Err(env.throw("java/lang/SecurityException", &text))
+    }
+
+    /// The address of a call that changes something.
+    fn to_write(&self, env: &Env, uri: Ref) -> Result<Uri, Thrown> {
+        let uri = Uri::read(env, uri)?;
+        self.check(env, true, &uri).map(|()| uri)
+    }
+
     fn query(&self, env: &Env, _: Ref, uri: Ref, columns: Ref, bundle: Ref) -> Result<Ref, Thrown> {
-        self.0.query(env, &Uri::read(env, uri)?, &Query::read(env, columns, bundle)?)
+        let uri = Uri::read(env, uri)?;
+        self.check(env, false, &uri)?;
+        self.0.query(env, &uri, &Query::read(env, columns, bundle)?)
     }
 
     fn mime(&self, env: &Env, _: Ref, uri: Ref) -> Result<Option<String>, Thrown> {
@@ -186,11 +234,11 @@ impl Transport {
     }
 
     fn insert(&self, env: &Env, _: Ref, uri: Ref, values: Ref) -> Result<Ref, Thrown> {
-        self.0.insert(env, &Uri::read(env, uri)?, values)
+        self.0.insert(env, &self.to_write(env, uri)?, values)
     }
 
     fn insert_all(&self, env: &Env, _: Ref, uri: Ref, values: Ref) -> Result<i32, Thrown> {
-        let uri = Uri::read(env, uri)?;
+        let uri = self.to_write(env, uri)?;
         let mut count = 0;
         for one in env.elements::<Ref>(values)?.iter() {
             count += i32::from(!self.0.insert(env, &uri, one)?.is_null());
@@ -199,11 +247,11 @@ impl Transport {
     }
 
     fn update(&self, env: &Env, _: Ref, uri: Ref, values: Ref, bundle: Ref) -> Result<i32, Thrown> {
-        self.0.update(env, &Uri::read(env, uri)?, values, &Query::read(env, Ref::NULL, bundle)?)
+        self.0.update(env, &self.to_write(env, uri)?, values, &Query::read(env, Ref::NULL, bundle)?)
     }
 
     fn delete(&self, env: &Env, _: Ref, uri: Ref, bundle: Ref) -> Result<i32, Thrown> {
-        self.0.delete(env, &Uri::read(env, uri)?, &Query::read(env, Ref::NULL, bundle)?)
+        self.0.delete(env, &self.to_write(env, uri)?, &Query::read(env, Ref::NULL, bundle)?)
     }
 
     fn open(&self, env: &Env, _: Ref, uri: Ref, mode: Option<String>) -> Result<Ref, Thrown> {
@@ -297,6 +345,15 @@ fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Th
     super::publish(env, service, INTERFACE)
 }
 
+/// Waits for the reminders of a calendar that an earlier session has made.
+pub(crate) fn wait_for_reminders(env: &Env, session: &Arc<Session>) -> Result<(), Thrown> {
+    if session.options.profile.join(calendar::FILE).exists() {
+        calendar::calendar(env, session)?.wait_for_reminder(env)
+    } else {
+        Ok(())
+    }
+}
+
 /// The providers that run, by their authority.
 #[derive(Default)]
 struct Running(Mutex<HashMap<String, Arc<Global>>>);
@@ -312,6 +369,15 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
         "settings" => settings::make(env, session)?,
         DOCUMENTS => publish(env, authority, Box::new(documents::Documents))?,
         "media" => publish(env, authority, Box::new(media::Media::new(env, session)?))?,
+        contacts::AUTHORITY | "contacts" => {
+            publish(env, authority, Box::new(contacts::Contacts::new(env, session)?))?
+        }
+        calendar::AUTHORITY => {
+            publish(env, authority, Box::new(calendar::Shown(calendar::calendar(env, session)?)))?
+        }
+        _ if messages::AUTHORITIES.contains(&authority) => {
+            publish(env, authority, Box::new(messages::Telephony(messages::messages(env)?)))?
+        }
         _ if empty::has(authority) => publish(env, authority, Box::new(empty::Empty))?,
         _ => return Ok(None),
     };
@@ -323,7 +389,10 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
 
 /// `ProviderInfo` of a provider of the system.
 pub(crate) fn system_info(env: &Env, authority: &str) -> Result<Option<Ref>, Thrown> {
-    if !["settings", DOCUMENTS, "media"].contains(&authority) && !empty::has(authority) {
+    let known = ["settings", DOCUMENTS, "media", contacts::AUTHORITY, "contacts", calendar::AUTHORITY]
+        .contains(&authority)
+        || messages::AUTHORITIES.contains(&authority);
+    if !known && !empty::has(authority) {
         return Ok(None);
     }
     let info = env.new_object("android/content/pm/ProviderInfo", "()V", ())?;
