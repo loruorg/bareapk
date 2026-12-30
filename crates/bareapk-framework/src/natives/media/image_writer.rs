@@ -94,7 +94,8 @@ fn queue(env: &Env, words: &[u32]) -> Result<u64, Thrown> {
     let writer = words.peer::<Writer>(env)?;
     let object = words.object();
     let (time, space) = (words.long(), words.int());
-    writer.send(env, &picture(env, object)?, time, space);
+    let image = picture(env, object)?;
+    writer.send(env, &image, time, space);
     cancel(env, this, 0, object)?;
     Ok(0)
 }

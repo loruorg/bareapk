@@ -76,7 +76,7 @@ fn without_texts(path: &str, kind: i64) -> Facts {
     set(&mut out, "track", Value::Null);
     if kind == AUDIO {
         let low = path.to_lowercase();
-        PURPOSES.iter().for_each(|(folder, column)| set(&mut out, *column, low.contains(folder)));
+        PURPOSES.iter().for_each(|(folder, column)| set(&mut out, column, low.contains(folder)));
         if !PURPOSES.iter().any(|(folder, _)| low.contains(folder)) {
             set(&mut out, MUSIC, true);
         }

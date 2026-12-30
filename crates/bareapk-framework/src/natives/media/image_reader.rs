@@ -165,7 +165,8 @@ pub(super) fn register(reg: &mut Registry) {
             "(Landroid/media/Image;Z)I",
             |env: &Env, this: Ref, object: Ref, _: bool| {
                 // The picture stays with its object.
-                reader(env, this)?.give_back(&picture(env, object)?);
+                let image = picture(env, object)?;
+                reader(env, this)?.give_back(&image);
                 Ok::<_, Thrown>(0)
             },
         );
