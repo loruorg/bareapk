@@ -91,7 +91,7 @@ impl Extent {
         match self {
             Extent::Little => (14, 200),
             Extent::Usual => (32, 600),
-            Extent::Much => (100, 1500),
+            Extent::Much => (100, 800),
         }
     }
 
@@ -168,6 +168,7 @@ impl<'a> Planner<'a> {
         limit: usize,
         given: &[Option<Known>],
     ) -> Result<(Body, Option<Known>), Refused> {
+        self.vm.look_ahead(source.method);
         let code = source.code().ok_or(Refused::Damaged)?;
         let flow = Flow::new(&code, loop_at.unwrap_or(0), limit)?;
         let shape = Shape::of(source.method);
