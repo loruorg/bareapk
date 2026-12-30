@@ -44,7 +44,10 @@ pub(crate) fn connect(vm: &Arc<Vm>, session: &Arc<Session>) {
         crash.log.write(0, LogLevel::Fatal, "DEBUG".to_owned(), report.to_owned());
         crash.end(ExitReason::Crashed { trace: report.to_owned() });
     }));
-    let jni = Arc::new(Jni::new(vm, Setup::default()));
+    let runtime = Arc::downgrade(vm);
+    let libraries = move || runtime.upgrade().map(|vm| crate::guest::libraries(&vm)).unwrap_or_default();
+    let setup = Setup { libraries: Box::new(libraries), ..Setup::default() };
+    let jni = Arc::new(Jni::new(vm, setup));
     session.set_jni(jni.clone());
     vm.set_native_linker(Linker::new(jni));
 }

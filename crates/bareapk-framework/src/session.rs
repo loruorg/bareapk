@@ -57,6 +57,10 @@ impl Session {
         let _ = self.jni.set(jni);
     }
 
+    pub fn jni(&self) -> Option<Arc<Jni>> {
+        self.jni.get().cloned()
+    }
+
     /// What the machine code of the app wanted and nobody has written, with the number of calls.
     pub fn missing_native(&self) -> Vec<(String, u64)> {
         self.jni.get().and_then(|j| j.process()).map(|p| p.missing()).unwrap_or_default()
@@ -79,7 +83,11 @@ impl Session {
 /// # Panics
 /// In a runtime that was started without [`start`](crate::start), which only tests of single natives do.
 pub(crate) fn session(env: &Env) -> Arc<Session> {
-    env.vm().extension::<Slot>().0.get().expect("this runtime has no session").clone()
+    of(env.vm()).expect("this runtime has no session")
+}
+
+pub(crate) fn of(vm: &Vm) -> Option<Arc<Session>> {
+    vm.extension::<Slot>().0.get().cloned()
 }
 
 /// The level of a priority as Android counts them.

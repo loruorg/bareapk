@@ -206,6 +206,11 @@ impl<T: Send + Sync + 'static> Peer<T> {
         Self::pin(env.vm().peers.clone(), raw)
     }
 
+    /// The same for code that runs on a thread without an environment.
+    pub fn from_raw_in(vm: &crate::Vm, raw: i64) -> Option<Peer<T>> {
+        Self::pin(vm.peers.clone(), raw)
+    }
+
     /// The number for the `long` field. It is never zero.
     pub fn raw(&self) -> i64 {
         self.raw

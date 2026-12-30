@@ -34,9 +34,9 @@ pub struct Region {
     pub uses: Vec<Uses>,
     /// For each instruction: somebody reads the flags that are there after it.
     pub flags_live: Vec<bool>,
+    /// For each block: its successors in the region, and whether it can leave the region with flags that matter.
+    edges: Vec<([Option<usize>; 2], bool)>,
     pub entry: u64,
-    /// As in `Cpu`.
-    tagging: [u64; 2],
 }
 
 /// Where a block goes: the target of its jump, and the next address if it can go on there.
@@ -63,26 +63,30 @@ fn read(pc: u64, tagging: [u64; 2]) -> (u32, Inst) {
     unsafe { decode_at(pc, tagging) }
 }
 
-/// True when the code at `pc` writes the flags before it reads them.
-fn flags_dead_at(pc: u64, tagging: [u64; 2]) -> bool {
-    let mut at = pc;
-    for _ in 0..12 {
-        // The next page may not be there.
-        if at & 0xfff == 0 && at != pc {
-            return false;
+/// True when the code at `pc` writes the flags before it reads them. A return says nothing: compilers move a comparison that
+/// several functions share into a small function, and the caller reads its flags.
+fn flags_dead_at(pc: u64, tagging: [u64; 2], runnable: &impl Fn(u64) -> bool) -> bool {
+    let (mut at, mut page) = (pc, None);
+    for _ in 0..16 {
+        if page != Some(at >> 12) {
+            page = Some(at >> 12);
+            if !runnable(at) {
+                return false;
+            }
         }
         let (_, i) = read(at, tagging);
         let u = Uses::of(&i);
         if u.reads_flags {
             return false;
         }
-        if u.writes_flags || matches!(i, Inst::Bl { .. } | Inst::Blr { .. } | Inst::Ret { .. }) {
+        if u.writes_flags {
             return true;
         }
-        if i.ends_block() {
-            return false;
-        }
-        at += 4;
+        at = match i {
+            Inst::B { offset } | Inst::Bl { offset } => at.wrapping_add(offset as i64 as u64),
+            _ if i.ends_block() => return false,
+            _ => at + 4,
+        };
     }
     false
 }
@@ -116,12 +120,13 @@ impl Region {
         let mut next = 0;
         while next < starts.len() {
             let mut pc = starts[next];
+            let first = pc;
             next += 1;
             loop {
                 if code.contains_key(&pc) || code.len() >= MOST {
                     break;
                 }
-                if (pc & 0xfff == 0 || code.is_empty()) && !runnable(pc) {
+                if (pc & 0xfff == 0 || pc == first) && !runnable(pc) {
                     break;
                 }
                 let (raw, i) = read(pc, tagging);
@@ -153,8 +158,8 @@ impl Region {
             pcs: vec![],
             uses: vec![],
             flags_live: vec![],
+            edges: vec![],
             entry,
-            tagging,
         };
         for (&pc, &(raw, i)) in &code {
             let fresh = match r.blocks.last() {
@@ -175,6 +180,7 @@ impl Region {
             r.uses.push(Uses::of(&i));
         }
         r.find_loops();
+        r.edges = r.blocks.iter().map(|b| r.edges_of(b, tagging, &runnable)).collect();
         r.find_flags();
         r
     }
@@ -188,22 +194,33 @@ impl Region {
         (&self.code[b.first + b.len - 1], b.end() - 4)
     }
 
-    /// Successors of a block that lie in the region, and whether it can leave the region with flags that matter.
-    fn edges(&self, b: &Block) -> ([Option<usize>; 2], bool) {
+    fn edges_of(
+        &self,
+        b: &Block,
+        tagging: [u64; 2],
+        runnable: &impl Fn(u64) -> bool,
+    ) -> ([Option<usize>; 2], bool) {
         let (last, pc) = self.last(b);
         let (jump, on) = successors(last, pc);
-        let mut leaves =
-            matches!(last, Inst::Br { .. } | Inst::Svc { .. } | Inst::Hlt { .. } | Inst::Brk { .. })
-                || matches!(last, Inst::Undefined | Inst::Cache { op: Cache::Instructions, .. });
+        let mut leaves = false;
         let mut look = |to: Option<u64>| {
             let to = to?;
             let inside = self.block_at(to);
             if inside.is_none() {
-                leaves |= !flags_dead_at(to, self.tagging);
+                leaves |= !flags_dead_at(to, tagging, runnable);
             }
             inside
         };
-        ([look(jump), look(on)], leaves)
+        let to = [look(jump), look(on)];
+        if (jump, on) == (None, None) {
+            leaves = match last {
+                Inst::Bl { offset } => {
+                    !flags_dead_at(pc.wrapping_add(*offset as i64 as u64), tagging, runnable)
+                }
+                _ => true,
+            };
+        }
+        (to, leaves)
     }
 
     /// Moves each instruction that sets the flags behind the instructions that do not care, so that the flags of the host
@@ -250,14 +267,13 @@ impl Region {
     }
 
     fn find_flags(&mut self) {
-        let edges: Vec<_> = self.blocks.iter().map(|b| self.edges(b)).collect();
         // For each block: flags are read before they are written, and flags pass through it.
         let mut live_in = vec![false; self.blocks.len()];
         let mut live = vec![false; self.code.len()];
         loop {
             let mut changed = false;
             for (k, b) in self.blocks.iter().enumerate().rev() {
-                let ([x, y], leaves) = edges[k];
+                let ([x, y], leaves) = self.edges[k];
                 let mut now = leaves || x.is_some_and(|i| live_in[i]) || y.is_some_and(|i| live_in[i]);
                 for i in (b.first..b.first + b.len).rev() {
                     live[i] = now;

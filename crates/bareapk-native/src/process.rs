@@ -144,6 +144,8 @@ pub struct Process {
     /// Why the program ends itself, for the crash report.
     abort_message: Mutex<Option<String>>,
     pub(crate) hosted: crate::hostlib::Hosted,
+    /// Set when the process works for a runtime.
+    pub(crate) jni: OnceLock<Arc<crate::jni::Runtime>>,
 }
 
 /// Functions of the host by their number. Few of the numbers are in use, so they have memory in parts.
@@ -236,6 +238,7 @@ impl Process {
             system_calls: AtomicU64::new(0),
             abort_message: Mutex::new(None),
             hosted: Default::default(),
+            jni: OnceLock::new(),
             os,
         });
         if start.interpret_only {

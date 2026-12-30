@@ -387,3 +387,43 @@ fn reduce(p: &[u32], state: &Cpu, content: &[u8], buffer: &mut [u8]) -> String {
     }
     "none without the loop".into()
 }
+
+/// Compilers move a comparison into a small function, and use its flags after the return. Calls pass flags too.
+#[test]
+fn flags_pass_calls() {
+    let main = [
+        0xaa1e03f3u32, // mov x19, x30
+        0xeb01001f,    // cmp x0, x1
+        0x94000007,    // bl f
+        0x9a9f17e2,    // cset x2, eq
+        0x9a9f27e3,    // cset x3, cc
+        0x10000085,    // adr x5, g
+        0xd63f00a0,    // blr x5
+        0x9a9fa7e4,    // cset x4, lt
+        END,
+        // g: add x8, x0, #1; cmp x8, x1; ret
+        0x91000408,
+        0xeb01011f,
+        0xd65f03c0,
+    ];
+    let (f, g) = (9, 12);
+    let mut p = main.to_vec();
+    // f: cset x6, hi; cmp x1, x0; ret
+    p.splice(f..f, [0x9a9f97e6, 0xeb00003f, 0xd65f03c0]);
+    p[5] = 0x10000005 | ((g - 5) as u32) << 5;
+    let (shared, mut engine) = (Shared::default(), Engine::default());
+    let mut code = Code::new();
+    let pc = code.put(0, &p);
+    for (x, y) in [(1, 1), (1, 2), (2, 1), (0, u64::MAX), (u64::MAX, 0), (1 << 63, 1)] {
+        let mut a = Cpu::default();
+        (a.pc, a.x[0], a.x[1]) = (pc, x, y);
+        let mut b = a.clone();
+        assert!(interpret(&mut a, 200));
+        for at in [0, 3, 7, f, g] {
+            engine.heat(&shared, &b, pc + 4 * at as u64);
+        }
+        translate(&shared, &mut engine, &mut b);
+        assert_eq!(difference(&a, &b), None, "{x:x} and {y:x}");
+        assert_eq!((a.x[2], a.x[3], a.x[6]), ((x == y) as u64, (y < x) as u64, (x > y) as u64));
+    }
+}
