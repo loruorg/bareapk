@@ -324,10 +324,4 @@ impl Method {
     pub fn is_plain_native(&self) -> bool {
         self.kind() == Kind::Native as u8 && self.access & access::SYNCHRONIZED == 0
     }
-
-    /// The class whose static initializer must run before a call.
-    pub fn needs_start(&self) -> Option<u32> {
-        let class = self.class_static();
-        (self.is_static() && !class.is_initialized()).then_some(class.id)
-    }
 }
