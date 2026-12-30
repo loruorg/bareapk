@@ -2,6 +2,7 @@
 
 pub(crate) mod cards;
 pub(crate) mod changed;
+pub(crate) mod check;
 pub mod collect;
 pub mod handles;
 pub mod heap;

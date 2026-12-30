@@ -8,6 +8,7 @@ use super::heap::{Bits, Found, Heap};
 use super::space::{CARD_SHIFT, CODE_END, CODE_RUN, HEAP_LIMIT, HEAP_START};
 use crate::class::flag;
 use crate::interp::frame::{CALLED, ENTRY, Frame};
+use crate::thread::NATIVE;
 use crate::object::{ARRAY_LENGTH, STRING_COUNT, STRING_DATA, array_data, shift_of};
 use crate::{Env, Vm};
 
@@ -46,6 +47,8 @@ pub(super) struct Marker<'a> {
     /// Offsets of machine code on the stacks, if code is to be freed.
     pub code: Option<Vec<u32>>,
     clear_soft: bool,
+    /// Leaves out the stacks of threads that run code of the host now.
+    skips_hosts: bool,
     /// Small objects of the start image lie in front of this place. They live as long as the runtime.
     first: u32,
 }
@@ -84,13 +87,14 @@ impl<'a> Marker<'a> {
             found: Vec::new(),
             code: None,
             clear_soft,
+            skips_hosts: false,
             first,
         }
     }
 
     /// One that puts its marks into another table and changes nothing else.
-    pub fn for_check(vm: &'a Vm, marks: &'a Bits) -> Self {
-        Marker { marks, purpose: Purpose::Check, ..Marker::new(vm, false) }
+    pub fn for_check(vm: &'a Vm, marks: &'a Bits, skips_hosts: bool) -> Self {
+        Marker { marks, purpose: Purpose::Check, skips_hosts, ..Marker::new(vm, false) }
     }
 
     /// One that works beside the app and fills the other table.
@@ -317,6 +321,9 @@ impl<'a> Marker<'a> {
             frame = f.prev;
         }
         self.mark_if_object(env.held.get() as u32);
+        if self.skips_hosts && env.state.load(Relaxed) == NATIVE {
+            return;
+        }
         let base = self.vm.space().base() as usize;
         for p in env.native_stack_used().into_iter().flat_map(|(low, high)| (low..high).step_by(8)) {
             // SAFETY: as above, for the stack of the host.
