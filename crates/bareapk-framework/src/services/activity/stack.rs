@@ -99,6 +99,8 @@ struct Record {
     /// Orientation that the activity asked for.
     orientation: i32,
     results: Vec<Outcome>,
+    /// `ReferrerIntent`s that came before the activity was made.
+    new_intents: Vec<Global>,
     /// `Bundle` of a stopped activity.
     saved: Option<Global>,
     /// Changes of the device that the activity has not heard of, as `ActivityInfo.CONFIG_*`.
@@ -318,7 +320,7 @@ impl Stack {
         let again = |mode: i32| flags & FLAG_SINGLE_TOP != 0 || mode == LAUNCH_SINGLE_TOP;
         let top = self.top();
         if let Some(id) = top
-            && self.with(id, |r| r.class == class) == Some(true)
+            && self.with(id, |r| r.class == class && r.state != State::Waiting) == Some(true)
             && again(mode)
         {
             self.new_intent(env, id, intent)?;
@@ -394,6 +396,7 @@ impl Stack {
             result_to,
             orientation,
             results: Vec::new(),
+            new_intents: Vec::new(),
             saved: None,
             changes: 0,
         };
@@ -522,6 +525,8 @@ impl Stack {
         let config = self.session.device.configuration(env)?;
         let overrides = self.session.device.overrides(env)?;
         let results = self.results(env, id)?;
+        let intents = self.with(id, |r| std::mem::take(&mut r.new_intents)).unwrap_or_default();
+        let intents = java::list(env, intents, |i| Ok(i.get(env)))?;
         let controller = self.controller.lock().clone();
         let referrer = env.new_string(self.session.app.package())?;
         let shareable = env.new_object("android/os/Binder", "()V", ())?;
@@ -536,6 +541,7 @@ impl Stack {
             .set("mProcState", PROCESS_STATE_TOP)
             .set("mState", saved.map_or(Ref::NULL, |s| s.get(env)))
             .set("mPendingResults", results.unwrap_or_default())
+            .set("mPendingNewIntents", intents)
             .set("mIsForward", true)
             .set("mAssistToken", assist)
             .set("mShareableActivityToken", shareable)
@@ -621,6 +627,11 @@ impl Stack {
         let text = "(Landroid/content/Intent;Ljava/lang/String;)V";
         let intent =
             env.new_object("com/android/internal/content/ReferrerIntent", text, (intent, referrer))?;
+        if self.with(id, |r| r.state) == Some(State::Waiting) {
+            let intent = env.global(intent);
+            self.with(id, |r| r.new_intents.push(intent));
+            return Ok(());
+        }
         let list = java::list(env, [intent], Ok)?;
         let resumed = self.with(id, |r| r.state == State::Resumed).unwrap_or(false);
         let item = Item::new(env, "NewIntentItem")?.set("mIntents", list).set("mResume", resumed);
