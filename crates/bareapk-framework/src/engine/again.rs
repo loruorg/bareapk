@@ -1,11 +1,13 @@
 //! A session whose process is replaced: an app that ends its process while an activity of another process waits, and an update
 //! of the app, and its tests. A phone starts another process then. Here a new runtime takes the place of the old one in the same session.
 
+use std::any::Any;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Engine, EngineHost, Event, ExitReason, Failure, FrameView, Payload, Reply, Request, SessionOptions,
+    Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, Payload, Reply, Request, SessionOptions,
+    WindowSize,
 };
 use bareapk_shell::{Shell, User};
 use bareapk_vm::Vm;
@@ -316,6 +318,18 @@ impl EngineHost for Relay {
         }
     }
 
+    fn window(&self) -> Option<WindowSize> {
+        self.host.window()
+    }
+
+    fn beat(&self) -> Option<Beat> {
+        self.host.beat()
+    }
+
+    fn present_scene(&self, scene: &(dyn Any + Send + Sync)) -> bool {
+        self.is_over() || self.host.present_scene(scene)
+    }
+
     fn pass(&self) -> bool {
         // Nobody looks at a process that is over.
         self.is_over() || self.host.pass()
@@ -323,5 +337,49 @@ impl EngineHost for Relay {
 
     fn rest(&self) -> bool {
         self.is_over() || self.host.rest()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: WindowSize = WindowSize { width: 3, height: 4, density: 5 };
+    const BEAT: Beat = Beat { until: Duration::from_millis(1), interval: Duration::from_millis(2) };
+
+    /// Gives other answers than a host that does not know a question.
+    struct Host;
+
+    impl EngineHost for Host {
+        fn event(&self, _: Event) {}
+
+        fn present(&self, _: FrameView<'_>) {}
+
+        fn window(&self) -> Option<WindowSize> {
+            Some(SIZE)
+        }
+
+        fn beat(&self) -> Option<Beat> {
+            Some(BEAT)
+        }
+
+        fn present_scene(&self, _: &(dyn Any + Send + Sync)) -> bool {
+            true
+        }
+
+        fn pass(&self) -> bool {
+            true
+        }
+
+        fn rest(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_relay_leaves_no_question_out() {
+        let relay = Relay { host: Arc::new(Host), keeper: Weak::new(), own: OnceLock::new() };
+        assert_eq!((relay.window(), relay.beat()), (Some(SIZE), Some(BEAT)));
+        assert_eq!((relay.present_scene(&()), relay.pass(), relay.rest()), (true, true, false));
     }
 }

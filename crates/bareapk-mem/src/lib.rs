@@ -24,11 +24,13 @@ mod rest;
 #[cfg(not(target_family = "wasm"))]
 mod stack;
 mod store;
+#[cfg(not(target_family = "wasm"))]
+mod words;
 
 #[cfg(not(target_family = "wasm"))]
 pub use code::{Code, publish_code, writable};
 #[cfg(not(target_family = "wasm"))]
-pub use cold::{Cold, Touch, on_fault};
+pub use cold::{Cold, Contents, Mapped, Touch, on_fault, release_unchanged};
 pub use file::MappedFile;
 #[cfg(not(target_family = "wasm"))]
 pub use file::{forget_file_pages, is_in_file, note_file_pages, release_files, release_pages};
@@ -42,7 +44,7 @@ pub use map::{Part, forget_range, name_range, parts, writable_parts};
 pub use names::{Site, sites, trace_allocations};
 pub use pack::{pack, unpack};
 #[cfg(not(target_family = "wasm"))]
-pub use pages::page_size;
+pub use pages::{page_size, populate};
 #[cfg(not(target_family = "wasm"))]
 pub use rest::Rest;
 #[cfg(not(target_family = "wasm"))]
@@ -59,6 +61,12 @@ pub fn prepare_process() {
     // SAFETY: the call changes a setting of this process and touches no memory. Old kernels refuse it, which is harmless.
     unsafe {
         let _ = libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: the call changes a setting of the C library, and nobody uses its memory yet.
+    unsafe {
+        // Otherwise it reserves 64 MB for each thread, for a few bytes. Here only the libraries of the system use it.
+        libc::mallopt(libc::M_ARENA_MAX, 1);
     }
     rest::start();
 }

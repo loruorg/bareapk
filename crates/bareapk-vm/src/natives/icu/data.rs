@@ -153,24 +153,23 @@ impl Trie {
         Some(Trie { index, data, high_start, high_value })
     }
 
-    /// Where the values of the 32 characters around this one are. Blocks at the same place have the same values. None for the
-    /// last characters, which all have one value.
+    /// The number of a block of 32 characters. Those with the same number have the same values. None behind the last block.
     #[inline]
-    pub fn block(&self, c: u32) -> Option<u16> {
-        let at = |i: usize| self.index.get(i).copied().unwrap_or(0);
+    pub fn block(&self, c: u32) -> Option<usize> {
+        let at = |i: usize| usize::from(self.index.get(i).copied().unwrap_or(0));
         Some(match c {
             0..0xd800 | 0xdc00..=0xffff => at((c >> 5) as usize),
             // Lead surrogates as code points have a place of their own.
             0xd800..0xdc00 => at((c >> 5) as usize + 320),
             _ if c >= self.high_start => return None,
-            _ => at(usize::from(at(2080 + (c >> 11) as usize)) + (c >> 5 & 0x3f) as usize),
+            _ => at(at(2080 + (c >> 11) as usize) + (c >> 5 & 0x3f) as usize),
         })
     }
 
     #[inline]
     pub fn get(&self, c: u32) -> u32 {
         let Some(block) = self.block(c) else { return self.high_value };
-        let i = (usize::from(block) << 2) + (c & 0x1f) as usize;
+        let i = (block << 2) + (c & 0x1f) as usize;
         if self.data.is_empty() {
             self.index.get(i).copied().unwrap_or(0).into()
         } else {

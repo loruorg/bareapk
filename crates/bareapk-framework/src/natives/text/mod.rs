@@ -60,6 +60,13 @@ fn of(vm: &Vm) -> Arc<Shared> {
     })
 }
 
+/// Drops what the next text reads again.
+pub(crate) fn release_memory(vm: &Vm) {
+    if let Some(rules) = vm.known_extension::<Shared>().as_ref().and_then(|shared| shared.rules.get()) {
+        rules.release_memory();
+    }
+}
+
 impl Shared {
     /// The typeface of a paint that has none of its own.
     fn default_typeface(&self) -> Option<Arc<Typeface>> {

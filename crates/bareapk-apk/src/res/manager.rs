@@ -194,6 +194,11 @@ impl AssetManager {
         }
     }
 
+    /// Drops what saves the way through the tables. It comes back with each use.
+    pub fn release_memory(&mut self) {
+        (self.bags, self.parents, self.resolved) = Default::default();
+    }
+
     fn forget(&mut self, changed: u32) {
         self.parents.clear();
         self.resolved.clear();

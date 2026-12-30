@@ -3,6 +3,7 @@
 mod animated;
 mod bmp;
 mod encode;
+mod exif;
 mod extras;
 mod formats;
 mod gain;
@@ -26,6 +27,7 @@ use crate::raster::PixelFormat;
 
 pub use animated::{Animation, Frame};
 pub use encode::{EncodeFormat, encode};
+pub use exif::Taken;
 pub use extras::{Insets, NinePatchFile, Orientation};
 pub use moving::{After, Look, Moving, Shape};
 pub use pair::YuvPair;
