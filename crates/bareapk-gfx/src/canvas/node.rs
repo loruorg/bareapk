@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use super::difference::{self, Versions};
+use super::difference::{self, Drawn, Extent, Versions};
 use super::op::{DisplayList, Op};
 use super::stretch::Stretch;
 use super::{Blender, LayerPaint, Painter, dark};
@@ -226,6 +226,39 @@ impl Properties {
     fn is_visible(&self) -> bool {
         self.alpha > 0.0 && self.scale[0] != 0.0 && self.scale[1] != 0.0
     }
+
+    /// Smooth edges of shapes that become smaller on their way to the screen need more room here.
+    fn with_edge(&self, r: &Rect) -> Rect {
+        let scale = self.matrix().min_scale(crate::geom::Point::ZERO);
+        if r.is_empty() || scale >= 1.0 {
+            return *r;
+        }
+        let edge = 1.0 / scale.max(0.01);
+        r.outset(edge, edge)
+    }
+
+    /// What the node can paint with its shadow, in the space of its parent. `content` is what its list can paint.
+    fn outer(&self, content: &Rect) -> Rect {
+        if !self.is_visible() {
+            return Rect::EMPTY;
+        }
+        let bounds = self.bounds();
+        let mut r = self.with_edge(content);
+        if self.needs_picture() {
+            r = r.intersect(&bounds);
+        }
+        if let Some(effect) = &self.effect {
+            let reach = effect.reach(r.round_out(), &Matrix::IDENTITY);
+            r = reach.map_or(HUGE, |r| r.to_rect());
+        }
+        if self.stretch.is_active() {
+            r = r.union(&bounds);
+        }
+        if self.clip_to_bounds {
+            r = r.intersect(&bounds);
+        }
+        shadowed(self, &r, &self.matrix())
+    }
 }
 
 /// The two sides of a node: apps change the first one, frames show the second one.
@@ -239,6 +272,12 @@ struct State {
     list: Option<Arc<DisplayList>>,
     /// What the calls of the list with pictures looked like when a frame drew them first.
     versions: Versions,
+    /// What the nodes of the list could paint in the last frame, each in the space of its call.
+    nodes: Vec<Rect>,
+    /// What the list could paint in the last frame.
+    extent: Extent,
+    /// The same with all properties and the shadow, in the space of the parent.
+    outer: Rect,
     /// The picture of a node that is a layer.
     picture: Option<Picture>,
     animators: Vec<Arc<NodeAnimator>>,
@@ -386,27 +425,9 @@ impl Node {
             }
         }
         let changed = take && s.changed;
-        let had_list = s.list.is_some();
-        let mut dirty = Rect::EMPTY;
-        // The list of before, and where it could paint.
-        let mut replaced = None;
-        let around = |p: &Properties, list: bool| {
-            if !list && p.stretch == Stretch::default() {
-                Rect::EMPTY
-            } else if p.clip_to_bounds {
-                p.bounds()
-            } else {
-                HUGE
-            }
-        };
-        if changed || !s.animators.is_empty() {
-            // Where it was and where it will be.
-            let old = around(&s.shown, had_list);
-            if !old.is_empty() && s.shown.is_visible() {
-                let m = s.shown.matrix();
-                let p = path.last_mut().expect("the root frame stays");
-                p.dirty = p.dirty.union(&shadowed(&s.shown, &old, &m));
-            }
+        // Whether it has to go from its old place and come to its new one.
+        let mut moves = changed || !s.animators.is_empty();
+        if moves {
             let State { shown, staged, animators, .. } = &mut *s;
             if changed {
                 shown.clone_from(staged);
@@ -416,19 +437,23 @@ impl Node {
             if changed {
                 s.changed = false;
             }
-            dirty = around(&s.shown, had_list || s.staged_list.is_some());
         }
+        // The list of before with its versions and nodes.
+        let mut replaced = None;
         if take && s.list_changed {
             s.list_changed = false;
-            let old = around(&s.shown, had_list);
-            replaced = Some((s.list.take(), std::mem::take(&mut s.versions), old));
+            let old = s.list.take();
             s.list = s.staged_list.clone();
+            // Without a list there is no shadow either.
+            moves |= old.is_some() != s.list.is_some();
+            replaced = Some((old, std::mem::take(&mut s.versions), std::mem::take(&mut s.nodes)));
             if let Some(list) = s.list.as_deref().filter(|_| dark) {
                 let look = dark::look_of(list, s.staged.background);
                 s.list = Some(Arc::new(dark::recolor(list, look)));
             }
         }
         let (list, shown, observed) = (s.list.clone(), s.shown.clone(), s.observed);
+        let (mut nodes, old_extent, old_outer) = (std::mem::take(&mut s.nodes), s.extent, s.outer);
         drop(s);
         let receives = list.as_ref().is_some_and(|l| l.receiver().is_some());
         path.push(Frame { node: Some(receives), matrix: shown.matrix(), dirty: Rect::EMPTY });
@@ -436,74 +461,94 @@ impl Node {
             let m = path.iter().fold(Matrix::IDENTITY, |m, f| m.concat(&f.matrix));
             out.places.push((self.clone(), m.map_rect(&shown.bounds())));
         }
+        let mut is_new = moves || replaced.is_some();
+        nodes.resize(list.as_ref().map_or(0, |l| l.nodes.len()), Rect::EMPTY);
         if let Some(list) = &list {
-            for (index, m) in &list.nodes {
+            for ((index, m), place) in list.nodes.iter().zip(&mut nodes) {
                 if let Op::Node(child) = &list.ops[*index] {
                     path.push(Frame { node: None, matrix: *m, dirty: Rect::EMPTY });
                     child.sync_in(turn, path, out);
                     pop(path);
+                    let now = child.state.lock().outer;
+                    is_new |= now != *place;
+                    *place = now;
                 }
             }
         }
-        // The part of the own content that looks different.
-        let mut content = Rect::EMPTY;
+        let mut lives = false;
         if let Some(list) = list.as_ref().filter(|l| l.live) {
             for op in &list.ops {
                 if let Op::Live(l) = op {
-                    if l.advance(nanos, take) && replaced.is_none() {
-                        content = around(&shown, true);
-                    }
+                    lives |= l.advance(nanos, take);
                     out.animates |= l.is_running();
                 }
             }
         }
-        if let Some((old, versions, area)) = replaced {
+        let clip = if shown.clip_to_bounds { shown.bounds() } else { HUGE };
+        let extent = match &list {
+            None => Extent::default(),
+            // Nodes that are projected on it paint outside of their parents.
+            Some(_) if receives => Extent { all: clip, live: clip, spreads: false },
+            Some(list) if is_new || lives => difference::extent(list, &nodes, clip),
+            Some(_) => old_extent,
+        };
+        // The part of the own content that looks different.
+        let mut content = Rect::EMPTY;
+        let mut versions = None;
+        if let Some((old, old_versions, old_nodes)) = replaced {
             let now = list.as_deref().map(difference::versions).unwrap_or_default();
             let part = match (&old, &list) {
                 (Some(old), Some(new)) if !receives => {
-                    let clip = if shown.clip_to_bounds { shown.bounds() } else { HUGE };
-                    difference::difference((old, &versions), (new, &now), clip)
+                    let old = Drawn { list: old, versions: &old_versions, nodes: &old_nodes };
+                    difference::difference(old, Drawn { list: new, versions: &now, nodes: &nodes }, clip)
                 }
                 _ => None,
             };
-            content = part.unwrap_or_else(|| {
-                let all = area.union(&around(&shown, list.is_some()));
-                // Without a list there is no shadow either.
-                dirty = dirty.union(&all);
-                all
-            });
-            self.state.lock().versions = now;
-        } else if !content.is_empty() {
-            self.state.lock().versions = list.as_deref().map(difference::versions).unwrap_or_default();
+            content = part.unwrap_or_else(|| old_extent.all.union(&extent.all));
+            versions = Some(now);
+        } else if lives {
+            content = old_extent.live.union(&extent.live);
+            versions = list.as_deref().map(difference::versions);
         }
+        let outer = if list.is_some() { shown.outer(&extent.all) } else { Rect::EMPTY };
         let frame = path.last_mut().expect("pushed above");
-        let inner = frame.dirty.union(&content);
-        frame.dirty = inner;
-        if !inner.is_empty()
-            && let Some(p) = &mut self.state.lock().picture
+        if extent.spreads && !frame.dirty.is_empty() {
+            content = content.union(&old_extent.all).union(&extent.all);
+        }
+        frame.dirty = frame.dirty.union(&content);
         {
-            p.damage(&inner.intersect(&shown.bounds()));
+            let mut s = self.state.lock();
+            if let Some(p) = s.picture.as_mut().filter(|_| !frame.dirty.is_empty()) {
+                p.damage(&frame.dirty.intersect(&shown.bounds()));
+            }
+            (s.nodes, s.extent, s.outer) = (nodes, extent, outer);
+            if let Some(versions) = versions {
+                s.versions = versions;
+            }
         }
         // Effects spread a change over the whole node.
-        if shown.needs_picture() && (shown.effect.is_some() || shown.stretch.is_active()) && !inner.is_empty()
-        {
-            frame.dirty = HUGE;
-        }
-        frame.dirty = frame.dirty.union(&dirty);
-        if !shown.is_visible() {
-            path.pop();
+        moves |= (shown.effect.is_some() || shown.stretch.is_active()) && !frame.dirty.is_empty();
+        if moves || !shown.is_visible() {
+            let is_projected = shown.project_backwards && shown.is_visible();
+            if is_projected {
+                frame.dirty = shadowed(&shown, &clip, &Matrix::IDENTITY);
+                project(path);
+            } else {
+                path.pop();
+            }
+            if moves {
+                let parent = path.last_mut().expect("the root frame stays");
+                parent.dirty = parent.dirty.union(&old_outer).union(&outer);
+            }
             return;
-        }
-        if shown.clip_to_bounds && !dirty.is_empty() {
-            // The shadow lies outside of the bounds.
-            let grown = shadowed(&shown, &dirty, &Matrix::IDENTITY);
-            frame.dirty = frame.dirty.intersect(&shown.bounds()).union(&grown);
-        } else if shown.clip_to_bounds {
-            frame.dirty = frame.dirty.intersect(&shown.bounds());
         }
         if shown.project_backwards {
             project(path);
             return;
+        }
+        frame.dirty = shown.with_edge(&frame.dirty);
+        if shown.clip_to_bounds {
+            frame.dirty = frame.dirty.intersect(&shown.bounds());
         }
         pop(path);
     }
