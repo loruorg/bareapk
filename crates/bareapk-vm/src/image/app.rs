@@ -181,6 +181,8 @@ struct State {
     /// The app has asked for its first class.
     is_decided: bool,
     is_used: bool,
+    /// The session has made a string of the image itself before, so the image cannot be used.
+    has_conflict: bool,
     /// See [`Plan::early`].
     early: Vec<Vec<u8>>,
 }
@@ -255,14 +257,27 @@ impl Vm {
         if !state.is_decided || new < least.max(1) || new * 10 < used.len() {
             return None;
         }
+        let file = file_in(folder, &app.key);
+        let mut early = state.early.clone();
+        if app.roots.is_some() && !state.is_used {
+            if !state.has_conflict {
+                // The loader of this app finds other classes, and a new image would not change that.
+                return None;
+            }
+            // Sessions differ in what they do first. No string of the last ones gets a fixed place.
+            let last = std::fs::read_to_string(file.with_extension("plan")).ok();
+            early.extend(last.and_then(|text| Plan::read(&text)).into_iter().flat_map(|plan| plan.early));
+            early.sort_unstable();
+            early.dedup();
+        }
         let plan = Plan {
             files: app.files.clone(),
             start: app.start,
             classes: used.iter().map(|c| (c.file_number(), c.def_index)).collect(),
-            early: state.early.clone(),
+            early,
             methods: methods.into(),
         };
-        Some((plan.write(), file_in(folder, &app.key)))
+        Some((plan.write(), file))
     }
 }
 
@@ -281,10 +296,12 @@ impl Env {
         state.early = self.own_interned();
         if let Some(roots) = app.roots
             && self.finds_the_same(loader, app, roots)?
-            && self.take_app_strings(roots.strings.get())
         {
-            self.take_classes(loader, roots);
-            state.is_used = true;
+            state.is_used = self.take_app_strings(roots.strings.get());
+            state.has_conflict = !state.is_used;
+            if state.is_used {
+                self.take_classes(loader, roots);
+            }
         }
         Ok(())
     }
