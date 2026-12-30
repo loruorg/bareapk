@@ -93,11 +93,14 @@ pub fn make_app_image(
         all.into_iter().filter(|c| c.id >= heads).partition(|c| space.has_fixed_place(c));
     own.iter().for_each(|c| env.settle_class(c));
     let made = Made { classes: own.len(), ..Made::default() };
-    let roots_of_app = roots_of(vm, &own, &others)?;
-    let strings = roots_of_app.strings.get().iter().filter(|r| r[1] != 0).count();
-    let objects_end = roots_of_app.objects_end;
-    // SAFETY: the memory was made for this value.
-    unsafe { roots.write(roots_of_app) };
+    let made_roots = roots_of(vm, &own, &others)?;
+    // SAFETY: the memory was made for this value. Its lists can be read only when it is in the range.
+    let roots: &AppRoots = unsafe {
+        roots.write(made_roots);
+        &*roots
+    };
+    let strings = roots.strings.get().iter().filter(|r| r[1] != 0).count();
+    let objects_end = roots.objects_end;
     let heads_end = space.heads_end().unwrap_or(heads);
     let parts = [
         (Kind::Classes, heads, space.bytes(heads, heads_end)),
