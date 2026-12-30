@@ -9,10 +9,19 @@ use parking_lot::Mutex;
 use super::places::{self, Document};
 use super::{ui, work};
 use crate::java;
-use crate::services::provider::{DOCUMENTS, Uri, create_document, document_id, fits_mime, mime_of};
+use crate::services::provider::{
+    DOCUMENTS, Uri, create_document, document_id, document_path, fits_mime, mime_of,
+};
 
 const STORAGE: &str = "/storage/emulated/0";
 const STORAGE_NAME: &str = "Internal storage";
+/// The package of the file picker of phones.
+pub(super) const OF_PHONES: &str = "com.android.documentsui";
+
+/// If a view of this type is one of the file picker.
+pub(super) fn has_type(mime: &str) -> bool {
+    ["vnd.android.document/root", places::FOLDER].contains(&mime)
+}
 
 /// What the app wants.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +88,40 @@ impl Line {
     }
 }
 
+/// The folders that lead to an address of a document, or nothing for an address that is none.
+fn way_to(env: &Env, uri: &Uri) -> Vec<Place> {
+    let parts = uri.parts();
+    let id = match parts[..] {
+        ["document", id] | ["tree", id] | ["tree", _, "document", id] => id,
+        _ => return Vec::new(),
+    };
+    if uri.authority != DOCUMENTS {
+        let name = id.rsplit(['/', ':']).find(|part| !part.is_empty()).unwrap_or(id).to_owned();
+        let document = Document { id: id.to_owned(), name, mime: places::FOLDER.into() };
+        return vec![Place::Offered { authority: uri.authority.clone(), document }];
+    }
+    let path = document_path(id).unwrap_or_default();
+    let mut folder = STORAGE.to_owned();
+    let mut way = vec![Place::Device(folder.clone())];
+    for part in path.strip_prefix(STORAGE).unwrap_or_default().split('/').filter(|part| !part.is_empty()) {
+        folder = format!("{folder}/{part}");
+        // The last part can be a file.
+        if !env.vm().os().stat(&folder).is_ok_and(|s| s.is_dir()) {
+            break;
+        }
+        way.push(Place::Device(folder.clone()));
+    }
+    way
+}
+
+/// The address where the screen shall start, if the intent has one.
+fn first_address(env: &Env, intent: Ref) -> Result<Option<Uri>, Thrown> {
+    // `DocumentsContract.EXTRA_INITIAL_URI`.
+    let extra = ui::object_extra(env, intent, "android.provider.extra.INITIAL_URI")?;
+    let given = if extra.is_null() { env.field(intent, "mData")? } else { extra };
+    Ok(java::string(env, given)?.map(|text| Uri::parse(&text)))
+}
+
 struct State {
     wish: Wish,
     screen: Global,
@@ -87,6 +130,8 @@ struct State {
     button: OnceLock<Global>,
     /// The folder that is shown, after those that lead to it.
     way: Mutex<Vec<Place>>,
+    /// The authority and the name of a place that opens when the places are known.
+    wanted: Mutex<Option<(String, String)>>,
     lines: Mutex<Vec<Line>>,
     /// Counts the folders that were shown, so what comes too late is known.
     turn: AtomicU32,
@@ -95,7 +140,7 @@ struct State {
 fn wish(env: &Env, intent: Ref) -> Result<Wish, Thrown> {
     let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
     let mime = java::text_field(env, intent, "mType")?;
-    if action.ends_with(".MAIN") {
+    if action.ends_with(".MAIN") || action.ends_with(".VIEW") {
         return Ok(Wish::Look);
     }
     if action.ends_with("OPEN_DOCUMENT_TREE") {
@@ -172,8 +217,16 @@ impl State {
                 let storage = Line::Folder(Place::Device(STORAGE.into()));
                 self.put(env, vec![storage.clone()], "")?;
                 work::apart(env, places::roots, move |env, roots| {
-                    let mut lines = vec![storage];
-                    lines.extend(roots.unwrap_or_default().into_iter().filter_map(|r| own.root(r)));
+                    let (mut lines, roots) = (vec![storage], roots.unwrap_or_default());
+                    let wanted = own.wanted.lock().take();
+                    if let Some((authority, name)) = wanted
+                        && let Some(root) = roots.iter().find(|r| r.authority == authority && r.name == name)
+                        && let Some(Line::Folder(place)) = own.root(root.clone())
+                    {
+                        own.way.lock().push(place);
+                        return own.show(env);
+                    }
+                    lines.extend(roots.into_iter().filter_map(|r| own.root(r)));
                     own.put_later(env, turn, lines, "")
                 })
             }
@@ -312,13 +365,24 @@ impl State {
 }
 
 pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
-    let first = if places::exist(env) { Place::All } else { Place::Device(STORAGE.into()) };
+    let intent = ui::intent(env, activity)?;
+    let first = first_address(env, intent)?;
+    let mut way = if places::exist(env) { vec![Place::All] } else { Vec::new() };
+    way.extend(first.iter().flat_map(|uri| way_to(env, uri)));
+    let wanted = first.and_then(|uri| match uri.parts()[..] {
+        ["root", name] => Some((uri.authority.clone(), name.to_owned())),
+        _ => None,
+    });
+    if way.is_empty() {
+        way.push(Place::Device(STORAGE.into()));
+    }
     let state = Arc::new(State {
-        wish: wish(env, ui::intent(env, activity)?)?,
+        wish: wish(env, intent)?,
         screen: env.global(activity),
         list: OnceLock::new(),
         button: OnceLock::new(),
-        way: Mutex::new(vec![first]),
+        way: Mutex::new(way),
+        wanted: Mutex::new(wanted),
         lines: Mutex::default(),
         turn: AtomicU32::new(0),
     });

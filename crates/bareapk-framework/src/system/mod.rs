@@ -176,6 +176,7 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
     let at = match action {
         "android.intent.action.INSTALL_PACKAGE" => 7,
         "android.intent.action.VIEW" if mime == Some(install::TYPE) => 7,
+        "android.intent.action.VIEW" if mime.is_some_and(files::has_type) => 0,
         "android.intent.action.GET_CONTENT"
         | "android.intent.action.OPEN_DOCUMENT"
         | "android.intent.action.OPEN_DOCUMENT_TREE"
@@ -205,6 +206,7 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
             SCREENS.iter().find(|s| s.class == class)
         }
         Some((package, _)) if package == vpn::PACKAGE => Some(&SCREENS[8]),
+        Some((package, _)) if package == files::OF_PHONES => Some(&SCREENS[0]),
         Some((package, class)) if package == settings::OF_PHONES => {
             // The page is lost with the name of the class, so the intent gets its action.
             let action = env.new_string(settings::action_of(&class))?;
@@ -214,9 +216,8 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
         }
         Some(_) => None,
         None => {
-            if java::text_field(env, intent, "mPackage")?
-                .is_some_and(|p| p != PACKAGE && !p.starts_with("com.android."))
-            {
+            let package = java::text_field(env, intent, "mPackage")?;
+            if package.as_deref().is_some_and(|p| p != PACKAGE && !p.starts_with("com.android.")) {
                 return Ok(None);
             }
             let scheme = env.call(intent, "getScheme", "()Ljava/lang/String;", ())?;
@@ -224,6 +225,9 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
             let address = java::string(env, env.field(intent, "mData")?)?;
             let mime = java::text_field(env, intent, "mType")?;
             let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
+            if package.as_deref() == Some(files::OF_PHONES) && action == "android.intent.action.MAIN" {
+                return info(env, &SCREENS[0]).map(Some);
+            }
             let mut subjects = [mime.as_deref(), address.as_deref()].into_iter().flatten();
             let about = subjects.find_map(|about| screen_about(&action, about));
             about.or_else(|| screen_for(&action, scheme.as_deref(), mime.as_deref()))

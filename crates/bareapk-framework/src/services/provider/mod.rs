@@ -23,6 +23,7 @@ use crate::java;
 use crate::session::Session;
 pub(crate) use documents::{
     AUTHORITY as DOCUMENTS, create as create_document, id_of as document_id, mime_of,
+    path_of as document_path,
 };
 pub(crate) use messages::{FAILED as FAILED_MESSAGE, messages};
 pub(crate) use uri::{Uri, decode, fits_mime};

@@ -12,7 +12,7 @@ use crate::session::{Session, session};
 const ACTION: &str = "android.content.action.DOCUMENTS_PROVIDER";
 const CONTRACT: &str = "android/provider/DocumentsContract";
 /// The type of folders.
-const FOLDER: &str = "vnd.android.document/directory";
+pub(super) const FOLDER: &str = "vnd.android.document/directory";
 /// `Root.FLAG_SUPPORTS_CREATE` and `Root.FLAG_SUPPORTS_IS_CHILD`.
 const CAN_CREATE: i32 = 1;
 const HAS_TREES: i32 = 1 << 4;
@@ -20,10 +20,13 @@ const HAS_TREES: i32 = 1 << 4;
 const ROUNDS: u32 = 100;
 const PAUSE: Duration = Duration::from_millis(200);
 
-/// The first folder of a place.
+/// A place with files.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Root {
     pub authority: String,
+    /// Its own name, which is not that of its first folder.
+    pub name: String,
+    /// The first folder.
     pub id: String,
     pub title: String,
     flags: i32,
@@ -106,11 +109,12 @@ pub(super) fn roots(env: &Env) -> Result<Vec<Root>, Thrown> {
     for authority in authorities(&session(env)) {
         let types = "(Ljava/lang/String;)Landroid/net/Uri;";
         let uri: Ref = env.call_static(CONTRACT, "buildRootsUri", types, (env.new_string(&authority)?,))?;
-        let found =
-            env.ignore(rows(env, uri, ["document_id", "title", "summary", "flags"])).unwrap_or_default();
-        out.extend(found.into_iter().map(|[id, title, summary, flags]| {
+        let found = env
+            .ignore(rows(env, uri, ["root_id", "document_id", "title", "summary", "flags"]))
+            .unwrap_or_default();
+        out.extend(found.into_iter().map(|[name, id, title, summary, flags]| {
             let title = [title, summary].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ");
-            Root { authority: authority.clone(), id, title, flags: flags.parse().unwrap_or_default() }
+            Root { authority: authority.clone(), name, id, title, flags: flags.parse().unwrap_or_default() }
         }));
     }
     Ok(out)
