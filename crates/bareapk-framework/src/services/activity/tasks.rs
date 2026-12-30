@@ -10,6 +10,7 @@ use super::{open_url, stack};
 use crate::java;
 use crate::services::Context;
 use crate::services::package::info;
+use crate::services::window;
 use crate::session::Session;
 
 /// Results of `startActivity`.
@@ -186,7 +187,10 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
                 c.stack.stopped(env, token, saved)
             })
             .method("activityDestroyed", |c: &C, env: &Env, token: Ref| c.stack.destroyed(env, token))
-            .method("activityRelaunched", |_: &C, _: &Env, _: Ref| {})
+            .method("activityRelaunched", |_: &C, env: &Env, token: Ref| match window::windows_of(env.vm()) {
+                Some(windows) => windows.release(env, token),
+                None => Ok(()),
+            })
             .method("finishActivity", C::finish)
             .method("finishActivityAffinity", |c: &C, env: &Env, token: Ref| {
                 c.stack.finish_affinity(env, token)
@@ -210,7 +214,7 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             .method("getLaunchedFromUid", |_: &C, env: &Env, _: Ref| env.vm().os().getuid() as i32)
             .method("getLaunchedFromPackage", |c: &C, _: &Env, _: Ref| c.session.app.package().to_owned())
             .method("setRequestedOrientation", |c: &C, env: &Env, token: Ref, orientation: i32| {
-                c.stack.set_orientation(env, token, orientation);
+                c.stack.set_orientation(env, token, orientation)
             })
             .method("getRequestedOrientation", |c: &C, env: &Env, token: Ref| c.stack.orientation(env, token))
             .method("convertToTranslucent", |c: &C, env: &Env, token: Ref| {
