@@ -470,3 +470,78 @@ fn lines_can_be_wide() {
         assert_eq!(rows, 1, "{}", app.name);
     });
 }
+
+#[test]
+fn a_blend_uses_the_constant_color_and_its_alpha() {
+    const CONSTANT_COLOR: u32 = 0x8001;
+    const ONE_MINUS_CONSTANT_ALPHA: u32 = 0x8004;
+    everywhere(20, |app| {
+        let vertex = "attribute vec4 at; void main() { gl_Position = at; }";
+        let fragment = "precision mediump float; void main() { gl_FragColor = vec4(2.0, 1.0, 1.0, 1.0); }";
+        let p = app.program(vertex, fragment);
+        let at = app.attribute(p, "at");
+        app.floats(at, 2, &[-1.0, -3.0, -1.0, 1.0, 3.0, 1.0]);
+        gl!(app, glEnable(BLEND));
+        gl!(app, glBlendColor(0.2f32, 0.4f32, 0.6f32, 0.8f32));
+        for (source, target, wanted) in [
+            (CONSTANT_COLOR, ONE_MINUS_CONSTANT_ALPHA, [77, 128, 179, 255]),
+            (ONE_MINUS_CONSTANT_ALPHA, CONSTANT_COLOR, [77, 102, 128, 255]),
+        ] {
+            app.clear([0.5, 0.5, 0.5, 1.0]);
+            gl!(app, glBlendFunc(source, target));
+            gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+            app.expect(20, 20, wanted);
+        }
+    });
+}
+
+#[test]
+fn a_structure_of_samplers_goes_to_a_function() {
+    everywhere(20, |app| {
+        let vertex = "attribute vec4 at; void main() { gl_Position = at; }";
+        let fragment = "precision mediump float; struct S { sampler2D map; }; struct T { float scale; S own[2]; };\n\
+            uniform S s; uniform T t; vec4 read(S s) { return texture2D(s.map, vec2(0.5)); }\n\
+            vec4 second(T t) { return read(t.own[1]) * t.scale; }\n\
+            void main() { gl_FragColor = read(s) + second(t); }";
+        let p = app.program(vertex, fragment);
+        for (unit, (name, color)) in [("s.map", R), ("t.own[1].map", BLUE)].into_iter().enumerate() {
+            let texture = app.object("glGenTextures");
+            gl!(app, glActiveTexture(TEXTURE0 + unit as u32));
+            gl!(app, glBindTexture(TEXTURE_2D, texture));
+            gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST));
+            gl!(app, glTexImage2D(TEXTURE_2D, 0, RGBA, 1, 1, 0, RGBA, UNSIGNED_BYTE, &color));
+            let place = app.uniform(p, name);
+            gl!(app, glUniform1i(place, unit as i32));
+        }
+        let scale = app.uniform(p, "t.scale");
+        gl!(app, glUniform1f(scale, 0.5f32));
+        let at = app.attribute(p, "at");
+        app.floats(at, 2, &[-1.0, -3.0, -1.0, 1.0, 3.0, 1.0]);
+        gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+        app.expect(20, 20, [255, 0, 128, 255]);
+    });
+}
+
+#[test]
+fn parts_of_a_cube_can_be_copied_from_the_screen() {
+    everywhere(20, |app| {
+        app.clear([1.0, 0.0, 0.0, 1.0]);
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_CUBE_MAP, texture));
+        // The last side comes first, and the others are not there yet.
+        for side in (0..6u32).rev() {
+            let place = TEXTURE_CUBE_MAP_POSITIVE_X + side;
+            gl!(app, glCopyTexImage2D(place, 0, ALPHA, 0, 0, 8, 8, 0));
+        }
+        app.check();
+        gl!(app, glTexParameteri(TEXTURE_CUBE_MAP, TEXTURE_MIN_FILTER, NEAREST));
+        let vertex = "attribute vec4 at; void main() { gl_Position = at; }";
+        let fragment = "precision mediump float; uniform samplerCube map;\n\
+            void main() { gl_FragColor = vec4(textureCube(map, vec3(0.1, -1.0, 0.1)).aa, 0.0, 1.0); }";
+        let p = app.program(vertex, fragment);
+        let at = app.attribute(p, "at");
+        app.floats(at, 2, &[-1.0, -3.0, -1.0, 1.0, 3.0, 1.0]);
+        gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+        app.expect(20, 20, [255, 255, 0, 255]);
+    });
+}

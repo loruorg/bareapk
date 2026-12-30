@@ -129,13 +129,16 @@ tables of an app are unpacked once into the profile and mapped from there. The p
 session empties its caches, packs its pictures and takes the pages of files out of its memory
 (`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. An app with a cursor that blinks rests
 again after 4, 16 and at last every 32 seconds. While the app plays sound there is no collection, because apps forget to keep
-their players. An app that never stops takes the pages of files out of its memory after 3, 12 and then
-every 48 seconds.
+their players. An app that never stops takes the pages of files out of its memory after 5, 20 and then
+every 64 seconds.
 
 At the end of a rest the runtime sleeps on Linux (`Vm::sleep`). All threads stand still outside of managed code, as for a
-collection. Then the changed pages of class data and of the Java heap are packed, and the parts are closed
-(`bareapk_mem::Cold`). The world stays stopped, so the first thread that wants to run managed code brings all pages back before
-it goes on. The runtime does not fall asleep while a thread or the compiler works. Two rules make it safe:
+collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed, and the parts are closed
+(`bareapk_mem::Cold`). Of a page of the start image only the difference to the file is packed, and free places between
+objects count as zeros. After a wake-up the system notes which pages are written, so the next sleep packs only those again. The world stays stopped, so the first thread that wants to run managed code brings all pages back before
+it goes on. The runtime does not fall asleep while a thread or the compiler works. When it wakes up and shows few pictures, it
+sleeps again after a quarter of a second, and after twice as long each further time, up to 64 seconds. After a sleep of 5 seconds the first of these times comes again.
+The thread of Java that watches finalizers does not wake it. Two rules make it safe:
 
 - Code in `Env::blocking` does not use memory of the runtime. If it does, the fault brings the pages back, and the test
   `drowsy` fails.
@@ -143,6 +146,8 @@ it goes on. The runtime does not fall asleep while a thread or the compiler work
   `Env::lend`, and the pages of such arrays stay as they are.
 
 A session that is paused is packed after a second, too.
+
+A thread that waits for more than a second gives back its free objects and the part of its stack that it does not use.
 
 A window that rests has no pixels when they do not pack well. Its display list draws them again (`Sheet`).
 

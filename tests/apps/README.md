@@ -24,6 +24,7 @@ Then come files that the app finds in `/sdcard/Computer`, the pages of servers, 
 file notes/one.txt
 | First line
 tone music/a.wav 440 2000
+song music/b.flac 440 2000 Title / Artist / Album
 image photo.png 640 480
 film video/b.mp4 320 180 5000
 serve /feed.xml application/xml
@@ -34,7 +35,7 @@ header ETag: "a"
 allow java.net.UnknownHostException
 ```
 
-`tone` makes a sound with a frequency and a length in milliseconds, `image` a picture with a width and a height, and `film` a
+`tone` makes a sound with a frequency and a length in milliseconds, `song` the same with texts and a cover, `image` a picture with a width and a height, and `film` a
 video with sound that has all three. A page can have them too, with `|~ tone 440 2000`, `|~ image 640 480` or
 `|~ film 640 480 2000` as its content. `|= iVBORw0K` adds bytes in Base64.
 

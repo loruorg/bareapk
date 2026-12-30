@@ -3,11 +3,13 @@
 mod codec;
 pub(crate) mod codec_list;
 mod drm;
+mod dynamics;
 mod effect;
 mod events;
 pub(crate) mod extractor;
 pub(crate) mod format;
 mod image_reader;
+mod image_writer;
 pub(crate) mod images;
 pub(crate) mod machine;
 pub(crate) mod microphone;
@@ -17,7 +19,8 @@ mod policy;
 mod profiles;
 mod record;
 mod recorder;
-mod retriever;
+mod recording;
+pub(crate) mod retriever;
 pub(crate) mod screen;
 mod sound_pool;
 pub(crate) mod source;
@@ -26,7 +29,7 @@ mod tones;
 mod track;
 mod visualizer;
 
-pub(crate) use system::SPEAKER;
+pub(crate) use system::{OUT_SPEAKER, SPEAKER};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
@@ -50,6 +53,7 @@ pub(super) fn register(reg: &mut Registry) {
     effect::register(reg);
     extractor::register(reg);
     image_reader::register(reg);
+    image_writer::register(reg);
     muxer::register(reg);
     policy::register(reg);
     profiles::register(reg);

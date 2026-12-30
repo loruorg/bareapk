@@ -63,6 +63,9 @@ impl Shared {
     }
 }
 
+/// Settings of the GNU C library for a program that starts.
+const TUNABLES: &str = "GLIBC_TUNABLES";
+
 fn failed(action: &str, error: impl std::fmt::Display) -> Failure {
     Failure::new(FailureKind::Internal, format!("cannot {action}: {error}"))
 }
@@ -79,6 +82,10 @@ impl Process {
 
         let mut command = Command::new(program);
         command.arg("session").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // The GNU C library keeps the stacks of threads that have ended, up to 40 MB.
+        if cfg!(all(target_os = "linux", target_env = "gnu")) && std::env::var_os(TUNABLES).is_none() {
+            command.env(TUNABLES, "glibc.pthread.stack_cache_size=0");
+        }
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;

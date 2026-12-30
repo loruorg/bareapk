@@ -25,6 +25,5 @@ Shelf: ask 3
 > {"request":"wait_for_idle","quiet_ms":700,"timeout_ms":9000}
 > {"request":"pointer","action":"down","id":0,"x":540,"y":273}
 > {"request":"pointer","action":"up","id":0,"x":540,"y":273}
-> {"request":"wait_for_idle","quiet_ms":700,"timeout_ms":9000}
 Shelf: got 3 content://com.bareapk.shelf.books/tree/shelf
 Shelf: tree shelf

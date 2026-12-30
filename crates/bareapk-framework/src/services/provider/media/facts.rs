@@ -1,136 +1,237 @@
-//! What a file says about itself: the size of a picture, the length and the names of a sound or a video.
+//! What sounds, films and pictures say about themselves, as columns of the table of files, and pictures for the first two.
 
 use std::sync::Arc;
 
+use bareapk_gfx::picture::{Orientation, Taken, inspect};
 use bareapk_media::container::{Container, open};
 use bareapk_os::Os;
 use bareapk_sql::Value;
 
-use super::schema;
+use super::super::documents::STORAGE;
+use super::schema::{AUDIO, IMAGE, VIDEO};
 use crate::files;
+use crate::natives::media::retriever;
 use crate::natives::media::source::File;
 
-/// As much of a picture as has its size in most files.
-const HEAD: usize = 256 << 10;
-/// `MediaStore.UNKNOWN_STRING`.
-const UNKNOWN: &str = "<unknown>";
+/// A path, the kind of the file and the time of its last change in seconds.
+pub(super) type Asked<'a> = (&'a str, i64, i64);
 
-/// Columns of the table `files` with their values.
+/// Columns with their values.
 pub(super) type Facts = Vec<(&'static str, Value)>;
 
-/// The use of a sound, which on a phone comes from its folder.
-const USES: [(&str, &str); 6] = [
+/// How many files are read at the same time.
+const SIDE_BY_SIDE: usize = 4;
+
+/// Folders that say what a sound is for, and the columns for it.
+const PURPOSES: [(&str, &str); 7] = [
     ("/ringtones/", "is_ringtone"),
     ("/notifications/", "is_notification"),
     ("/alarms/", "is_alarm"),
     ("/podcasts/", "is_podcast"),
     ("/audiobooks/", "is_audiobook"),
     ("/recordings/", "is_recording"),
+    ("/music/", MUSIC),
 ];
+const MUSIC: &str = "is_music";
+/// As much of a picture as has its size and its EXIF data in most files.
+const HEAD: usize = 256 << 10;
 
-/// The first number in a text such as `3/12` or `2001-05-04`.
-fn first_number(text: &str) -> Option<i64> {
-    let digits = text.trim_start().split(|c: char| !c.is_ascii_digit()).next()?;
-    digits.parse().ok()
-}
-
-fn uses(path: &str) -> Facts {
-    let path = path.to_lowercase();
-    let mut out: Facts =
-        USES.iter().map(|(folder, column)| (*column, Value::Int(path.contains(folder).into()))).collect();
-    let is_music = out.iter().all(|(_, value)| value.to_int() == 0);
-    out.push(("is_music", Value::Int(is_music.into())));
-    out
-}
-
-fn text(value: Option<String>) -> Option<Value> {
-    value.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).map(|t| Value::from(t.as_str()))
-}
-
-/// Length, tags and streams. A file that cannot be read has only the names that come from its path.
-fn of_stream(file: Option<&dyn Container>, path: &str, is_video: bool) -> Facts {
-    let mut out = Facts::new();
-    let (folder, name) = path.rsplit_once('/').unwrap_or_default();
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let tags = file.map(Container::tags).unwrap_or_default();
-    let tracks = file.map(Container::tracks).unwrap_or_default();
-    let or = |value: Option<Value>, other: &str| value.unwrap_or_else(|| Value::from(other));
-    out.push(("title", or(text(tags.title), stem)));
-    out.push(("artist", or(text(tags.artist), UNKNOWN)));
-    out.push(("album", or(text(tags.album), folder.rsplit('/').next().unwrap_or_default())));
-    out.push(("album_artist", text(tags.album_artist).unwrap_or(Value::Null)));
-    out.push(("composer", text(tags.composer).unwrap_or(Value::Null)));
-    out.push(("genre", text(tags.genre).unwrap_or(Value::Null)));
-    let year = tags.date.as_deref().and_then(first_number).filter(|year| *year > 0);
-    out.push(("year", year.map_or(Value::Null, Value::Int)));
-    // `MediaStore` has the disc in front of the last three digits.
-    let disc = tags.disc_number.as_deref().and_then(first_number).unwrap_or(0);
-    let track = tags.track_number.as_deref().and_then(first_number);
-    out.push(("track", track.map_or(Value::Null, |track| Value::Int(disc * 1000 + track))));
-    let length = tracks.iter().filter_map(|t| t.duration).max();
-    out.push(("duration", length.map_or(Value::Null, |micros| Value::Int(micros / 1000))));
-    let rate: i64 = tracks.iter().filter_map(|t| t.bit_rate).map(i64::from).sum();
-    out.push(("bitrate", if rate > 0 { Value::Int(rate) } else { Value::Null }));
-    if is_video {
-        let picture = tracks.iter().find_map(|t| t.picture);
-        let number = |of: Option<usize>| of.map_or(Value::Null, |n| Value::Int(n as i64));
-        out.push(("width", number(picture.map(|p| p.width))));
-        out.push(("height", number(picture.map(|p| p.height))));
-        let resolution = picture.map(|p| Value::from(format!("{}\u{d7}{}", p.width, p.height).as_str()));
-        out.push(("resolution", resolution.unwrap_or(Value::Null)));
-        out.push(("orientation", number(picture.map(|p| p.rotation as usize))));
-    } else {
-        out.extend(uses(path));
+/// Reads files. The answers have the order of the files. Other kinds than sounds, films and pictures have none.
+pub(super) fn read_all(os: &Arc<Os>, all: &[Asked]) -> Vec<Facts> {
+    let read = |part: &[Asked]| part.iter().map(|asked| read(os, *asked)).collect::<Vec<_>>();
+    if all.len() < 2 * SIDE_BY_SIDE {
+        return read(all);
     }
-    out
+    let parts: Vec<_> = all.chunks(all.len().div_ceil(SIDE_BY_SIDE)).collect();
+    std::thread::scope(|s| {
+        let read = &read;
+        let work: Vec<_> = parts.iter().map(|part| s.spawn(move || read(part))).collect();
+        let done = work.into_iter().zip(&parts);
+        // A file that breaks its reader costs only the facts of its part.
+        done.flat_map(|(w, part)| w.join().unwrap_or_else(|_| vec![Facts::new(); part.len()])).collect()
+    })
 }
 
-pub(super) fn of(os: &Arc<Os>, path: &str, kind: i64) -> Facts {
+fn container(os: &Arc<Os>, path: &str) -> Option<Box<dyn Container>> {
+    open(Arc::new(File::open(os, path).ok()?)).ok()
+}
+
+fn read(os: &Arc<Os>, (path, kind, changed): Asked) -> Facts {
     match kind {
-        schema::IMAGE => {
-            let head = files::read_some(os, path, HEAD).unwrap_or_default();
-            let size = bareapk_gfx::picture::inspect(&head).ok().map(|info| (info.width, info.height));
-            let [width, height] = [size.map(|s| s.0), size.map(|s| s.1)]
-                .map(|n| n.map_or(Value::Null, |n| Value::Int(n.into())));
-            vec![("width", width), ("height", height)]
-        }
-        schema::AUDIO | schema::VIDEO => {
-            let file = File::open(os, path).ok().and_then(|file| open(Arc::new(file)).ok());
-            of_stream(file.as_deref(), path, kind == schema::VIDEO)
-        }
-        _ => Facts::new(),
+        IMAGE => return picture(&files::read_some(os, path, HEAD).unwrap_or_default(), changed),
+        AUDIO | VIDEO => {}
+        _ => return Facts::new(),
     }
+    let mut out = without_texts(path, kind);
+    if let Some(file) = container(os, path) {
+        tell(&*file, &mut out);
+    }
+    out
+}
+
+fn picture(head: &[u8], changed: i64) -> Facts {
+    let mut out = Facts::new();
+    let size = inspect(head).ok().map(|info| (i64::from(info.width), i64::from(info.height)));
+    set(&mut out, "width", size.map_or(Value::Null, |s| s.0.into()));
+    set(&mut out, "height", size.map_or(Value::Null, |s| s.1.into()));
+    if let Some((width, height)) = size {
+        set(&mut out, "resolution", format!("{width}\u{d7}{height}"));
+    }
+    set(&mut out, "orientation", i64::from(Orientation::read(head).degrees()));
+    let taken = Taken::read(head).and_then(|t| moment(t, changed));
+    set(&mut out, "datetaken", taken.unwrap_or(changed * 1000));
+    out
+}
+
+/// When a photo was taken, in milliseconds. A camera that knew no time zone has written the file soon after, so the
+/// difference to that time is the zone.
+fn moment(taken: Taken, changed: i64) -> Option<i64> {
+    const DAY: i64 = 24 * 3_600_000;
+    /// Zones differ by a multiple of this.
+    const QUARTER: i64 = 15 * 60_000;
+    let zone = taken.zone.or_else(|| {
+        let ahead = taken.clock - changed * 1000;
+        (ahead.abs() < DAY).then(|| (ahead + QUARTER / 2).div_euclid(QUARTER) * QUARTER)
+    })?;
+    Some(taken.clock - zone)
+}
+
+fn set(out: &mut Facts, name: &'static str, value: impl Into<Value>) {
+    out.retain(|(known, _)| *known != name);
+    out.push((name, value.into()));
+}
+
+/// What the place of a file says.
+fn without_texts(path: &str, kind: i64) -> Facts {
+    let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let mut out = Facts::new();
+    set(&mut out, "artist", "<unknown>");
+    set(&mut out, "album", folder.rsplit('/').next().unwrap_or_default());
+    set(&mut out, "track", Value::Null);
+    if kind == AUDIO {
+        let low = path.to_lowercase();
+        PURPOSES.iter().for_each(|(folder, column)| set(&mut out, column, low.contains(folder)));
+        if !PURPOSES.iter().any(|(folder, _)| low.contains(folder)) {
+            set(&mut out, MUSIC, true);
+        }
+    }
+    out
+}
+
+/// The number before the slash in a text such as `3/12`.
+fn number(text: Option<&String>) -> Option<i64> {
+    text?.split('/').next()?.trim().parse().ok().filter(|n| *n >= 0)
+}
+
+/// The first four digits that stand alone.
+fn year(date: &str) -> Option<i64> {
+    date.split(|c: char| !c.is_ascii_digit()).find(|part| part.len() == 4)?.parse().ok()
+}
+
+/// What the file itself says. It counts more than its place.
+fn tell(file: &dyn Container, out: &mut Facts) {
+    let (tags, tracks) = (file.tags(), file.tracks());
+    for (name, text) in [
+        ("title", &tags.title),
+        ("artist", &tags.artist),
+        ("album", &tags.album),
+        ("album_artist", &tags.album_artist),
+        ("composer", &tags.composer),
+        ("genre", &tags.genre),
+        ("cd_track_number", &tags.track_number),
+        ("disc_number", &tags.disc_number),
+    ] {
+        if let Some(text) = text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            set(out, name, text);
+        }
+    }
+    if let Some(track) = number(tags.track_number.as_ref()) {
+        set(out, "track", track + 1000 * number(tags.disc_number.as_ref()).unwrap_or(0));
+    }
+    if let Some(year) = tags.date.as_deref().and_then(year) {
+        set(out, "year", year);
+    }
+    set(out, "num_tracks", tracks.len() as i64);
+    if let Some(longest) = tracks.iter().filter_map(|t| t.duration).max() {
+        set(out, "duration", longest / 1000);
+    }
+    let bits: i64 = tracks.iter().filter_map(|t| t.bit_rate).map(i64::from).sum();
+    if bits > 0 {
+        set(out, "bitrate", bits);
+    }
+    if let Some(p) = tracks.iter().find_map(|t| t.picture) {
+        set(out, "width", p.width as i64);
+        set(out, "height", p.height as i64);
+        set(out, "resolution", format!("{}\u{d7}{}", p.width, p.height));
+        set(out, "orientation", i64::from(p.rotation));
+    }
+}
+
+/// The cover of a sound, as a picture file: from the sound itself, or the best one beside it.
+pub(super) fn cover(os: &Arc<Os>, path: &str) -> Option<Vec<u8>> {
+    if let Some(cover) = container(os, path)?.tags().cover {
+        return Some(cover);
+    }
+    let (folder, _) = path.rsplit_once('/')?;
+    // Pictures in these folders belong to something else.
+    if folder == STORAGE || folder.ends_with("/Download") {
+        return None;
+    }
+    let name = files::list(os, folder).into_iter().filter(|n| rank(n).is_some()).max_by_key(|n| rank(n))?;
+    files::read(os, &format!("{folder}/{name}")).ok()
+}
+
+/// How good a picture is as a cover, by its name.
+fn rank(name: &str) -> Option<u32> {
+    let low = name.to_lowercase();
+    if low.ends_with(".png") {
+        return Some(0);
+    }
+    low.strip_suffix(".jpg").map(|stem| match stem.find("albumart") {
+        Some(0) if stem == "albumart" => 4,
+        Some(0) => 3,
+        Some(_) => 2,
+        None => 1,
+    })
+}
+
+/// A picture for a film, as a picture file: its cover, or what it shows in the middle.
+pub(super) fn still(os: &Arc<Os>, path: &str) -> Option<Vec<u8>> {
+    /// As large as the largest that an app asks for.
+    const LARGEST: u32 = 1024;
+    let file = container(os, path)?;
+    file.tags().cover.or_else(|| retriever::still(file, LARGEST))
 }
 
 #[cfg(test)]
 mod tests {
-    use bareapk_media::container::{Result, Seek, Tags, Track};
+    use bareapk_media::container::{Packet, Pictures, Result, Seek, Tags, Track};
 
     use super::*;
 
-    struct Song;
+    struct Film(Vec<Track>);
 
-    impl Container for Song {
+    impl Container for Film {
         fn mime(&self) -> &'static str {
-            "audio/flac"
+            "video/mp4"
         }
 
         fn tracks(&self) -> &[Track] {
-            static TRACKS: std::sync::OnceLock<Vec<Track>> = std::sync::OnceLock::new();
-            TRACKS.get_or_init(|| vec![Track { duration: Some(61_500_000), ..Track::default() }])
+            &self.0
         }
 
         fn tags(&self) -> Tags {
             Tags {
-                title: Some(" Low ".into()),
-                date: Some("2001-05-04".into()),
+                title: Some(" Two ".into()),
+                artist: Some(String::new()),
                 track_number: Some("3/12".into()),
                 disc_number: Some("2".into()),
+                date: Some("20240229T101500 2023-01-01".into()),
                 ..Tags::default()
             }
         }
 
-        fn read(&mut self, _: usize) -> Result<Option<bareapk_media::container::Packet>> {
+        fn read(&mut self, _: usize) -> Result<Option<Packet>> {
             Ok(None)
         }
 
@@ -139,25 +240,51 @@ mod tests {
         }
     }
 
-    fn value(facts: &Facts, name: &str) -> String {
-        let value = facts.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
-        value.map_or_else(|| "missing".into(), |v| v.to_text().text().into_owned())
+    fn get(facts: &Facts, name: &str) -> String {
+        facts.iter().find(|(n, _)| *n == name).map_or("-".into(), |(_, v)| v.to_text().text().into_owned())
     }
 
     #[test]
-    fn a_song_has_its_names_and_its_length() {
-        let facts = of_stream(Some(&Song), "/sdcard/Music/Bells/b.flac", false);
-        let all =
-            ["title", "artist", "album", "year", "track", "duration", "is_music"].map(|n| value(&facts, n));
-        assert_eq!(all, ["Low", "<unknown>", "Bells", "2001", "2003", "61500", "1"]);
-        let broken = of_stream(None, "/sdcard/Music/no tags.mp3", false);
-        assert_eq!([value(&broken, "title"), value(&broken, "duration")], ["no tags", ""]);
+    fn a_file_says_more_than_its_place() {
+        let mut facts = without_texts("/storage/emulated/0/Music/Tones/a.mp3", AUDIO);
+        assert_eq!(
+            ["album", "artist", MUSIC, "is_alarm"].map(|n| get(&facts, n)),
+            ["Tones", "<unknown>", "1", "0"]
+        );
+        let picture = Pictures { width: 64, height: 48, rotation: 90, ..Pictures::default() };
+        let track = |duration, picture| Track { duration: Some(duration), picture, ..Track::default() };
+        tell(&Film(vec![track(1_500_000, Some(picture)), track(1_499_000, None)]), &mut facts);
+        let names = ["title", "artist", "album", "track", "year", "duration", "resolution", "orientation"];
+        let wanted = ["Two", "<unknown>", "Tones", "2003", "2023", "1500", "64\u{d7}48", "90"];
+        assert_eq!(names.map(|n| get(&facts, n)), wanted);
+        assert_eq!(facts.iter().filter(|(n, _)| *n == "track").count(), 1);
     }
 
     #[test]
-    fn folders_say_what_a_sound_is_for() {
-        let ring = uses("/storage/emulated/0/Ringtones/ring.ogg");
-        assert_eq!([value(&ring, "is_ringtone"), value(&ring, "is_music")], ["1", "0"]);
-        assert_eq!(value(&uses("/storage/emulated/0/Computer/a.ogg"), "is_music"), "1");
+    fn a_folder_says_what_a_sound_is_for() {
+        let facts = |path: &str| without_texts(path, AUDIO);
+        assert_eq!(get(&facts("/s/Alarms/x.ogg"), "is_alarm"), "1");
+        assert_eq!(get(&facts("/s/Alarms/x.ogg"), MUSIC), "0");
+        assert_eq!(get(&facts("/s/Other/x.ogg"), MUSIC), "1");
+        assert_eq!(get(&without_texts("/s/DCIM/x.mp4", VIDEO), MUSIC), "-");
+    }
+
+    #[test]
+    fn a_photo_has_its_own_day() {
+        let clock = 1_709_201_701_000;
+        let at = |zone, changed| moment(Taken { clock, zone }, changed);
+        assert_eq!(at(Some(3_600_000), 0), Some(clock - 3_600_000));
+        // Written two seconds later by a clock in Paris.
+        assert_eq!(at(None, clock / 1000 - 3600 + 2), Some(clock - 3_600_000));
+        assert_eq!(at(None, clock / 1000 + 86_400), None);
+        let facts = picture(b"no picture", 7);
+        assert_eq!(["width", "orientation", "datetaken"].map(|n| get(&facts, n)), ["", "0", "7000"]);
+    }
+
+    #[test]
+    fn covers_have_an_order() {
+        let names =
+            ["a.txt", "back.png", "front.jpg", "my_albumart.jpg", "AlbumArt_small.JPG", "albumart.jpg"];
+        assert_eq!(names.map(rank), [None, Some(0), Some(1), Some(2), Some(3), Some(4)]);
     }
 }

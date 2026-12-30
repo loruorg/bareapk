@@ -244,6 +244,22 @@ impl Script {
                     out.files.push(File { name: name.into(), content: Content::Bytes(content) });
                     continue;
                 }
+                "song" => {
+                    let wrong = || {
+                        fail(
+                            "`song` needs a name without spaces, two numbers, and `TITLE / ARTIST / ALBUM`"
+                                .into(),
+                        )
+                    };
+                    let parts: Vec<&str> = rest.splitn(4, ' ').collect();
+                    let &[name, hertz, millis, texts] = &parts[..] else { return Err(wrong()) };
+                    let number = |text: &str| text.parse::<u32>().map_err(|_| wrong());
+                    let texts: Vec<_> =
+                        ["TITLE", "ARTIST", "ALBUM"].into_iter().zip(texts.split(" / ")).collect();
+                    let content = make::song(number(hertz)?, number(millis)?, &texts)?;
+                    out.files.push(File { name: name.into(), content: Content::Bytes(content) });
+                    continue;
+                }
                 "serve" => {
                     let page = Page::parse(rest);
                     out.pages.push(page.ok_or_else(|| fail("a page needs a path or an address".into()))?);
@@ -295,13 +311,14 @@ mod tests {
     #[test]
     fn reads_all_kinds_of_lines() {
         let s = script(
-            "allow java.io.IOException\nfile a.txt\n| one\n|\n| two\ntone my tone.wav 440 10\nserve /x text/html\n| <p>\n\
+            "allow java.io.IOException\nfile a.txt\n| one\n|\n| two\ntone my tone.wav 440 10\nsong b.flac 440 10 A song / Me\nserve /x text/html\n| <p>\n\
              > start {\"dark\":true}\n> tap text=A & class=Button\n< \"checked\":true\n~ no\n! \"text\":\"Saved\"\n> set_theme dark\n",
         )
         .unwrap();
         assert_eq!((s.apk.as_str(), s.allowed.len()), ("a.apk", 1));
         assert_eq!(s.files[0], File { name: "a.txt".into(), content: Content::Text("one\n\ntwo\n".into()) });
         assert!(s.files[1].name == "my tone.wav" && matches!(s.files[1].content, Content::Bytes(_)));
+        assert!(s.files[2].name == "b.flac" && matches!(s.files[2].content, Content::Bytes(_)));
         assert_eq!(
             (s.pages[0].mime_type.as_str(), &s.pages[0].content),
             ("text/html", &Content::Text("<p>\n".into()))
@@ -321,7 +338,7 @@ mod tests {
         assert_eq!(*steps[3], What::Answer { part: "no".into(), present: false });
         assert_eq!(*steps[4], What::Event { part: "\"text\":\"Saved\"".into() });
         assert_eq!(*steps[5], request("set_theme", json!({ "dark": true })));
-        assert_eq!(s.steps[0].line, 12);
+        assert_eq!(s.steps[0].line, 13);
     }
 
     #[test]
@@ -341,6 +358,7 @@ mod tests {
         for (steps, part) in [
             ("tap a", "line 4: no line begins with `tap`"),
             ("| a", "line 4: `|` needs"),
+            ("song a.flac 440 x One", "line 4: `song` needs"),
             ("> swipe left", "takes its arguments as JSON"),
             ("> tap {a", "not JSON"),
             ("", "no steps"),

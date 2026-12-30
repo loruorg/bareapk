@@ -57,6 +57,11 @@ impl BreakRules {
         BreakRules::new(icu, Hyphenators::open(&image.join("hyphen")))
     }
 
+    /// Drops the rules. The next text reads those that it needs again.
+    pub fn release_memory(&self) {
+        *self.rules.lock().unwrap_or_else(PoisonError::into_inner) = HashMap::new();
+    }
+
     /// The rules for a language. Tables of the data tell which file it is.
     fn rules(&self, locale: &Locale, style: LineBreakStyle) -> Option<Arc<Rules>> {
         let icu = self.icu.as_ref()?;

@@ -1,0 +1,16 @@
+# A map of the sky.
+apk com.google.android.stardroid_1816.apk
+sha256 d995ce2f3924b1da3fc355b4ff7c85d5751a3e3f4f0af7eb048b51ef2c4f71ec
+
+> start
+> wait {"ms":2500}
+> tap text=Accept
+> pixel {"at":"860 2316 #ffc107","ms":10000}
+> wait {"ms":1500}
+> tap text=Skip
+> pixel 545 2317 #ffc107
+> wait {"ms":1500}
+> picture sky
+> swipe {"from":[800, 1200],"to":[300, 1000],"duration_ms":400}
+> wait {"ms":800}
+> picture moved

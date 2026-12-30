@@ -30,7 +30,6 @@ bareapk-native = { path = "crates/bareapk-native", version = "0.1.0" }
 bareapk-gl = { path = "crates/bareapk-gl", version = "0.1.0" }
 bareapk-web = { path = "crates/bareapk-web", version = "0.1.0" }
 bareapk-framework = { path = "crates/bareapk-framework", version = "0.1.0" }
-bareapk-ffi = { path = "crates/bareapk-ffi", version = "0.1.0" }
 bareapk = { path = "crates/bareapk", version = "0.1.0" }
 
 aead = "0.6"
@@ -64,6 +63,7 @@ gamut-av1 = "0.6"
 getrandom = "0.4"
 gif = "0.14"
 harfrust = "0.16"
+hashbrown = { version = "0.17", default-features = false }
 hayro-interpret = "0.10"
 html5ever = "0.40.1"
 iana-time-zone = "0.1.65"

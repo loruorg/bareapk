@@ -1,0 +1,26 @@
+# Small games for two to four players on one phone.
+apk xyz.deepdaikon.quinb_10.apk
+sha256 bd720d019b85bac7aa08013bf2b50f331d76d736bfe681753a43c8215e002d69
+
+> start
+> pixel {"at":"200 1150 #ffffff","ms":20000}
+> wait {"ms":4000}
+> tap_at {"x":1000,"y":2340}
+> wait {"ms":900}
+> tap_at {"x":1000,"y":2340}
+> wait {"ms":900}
+> tap_at {"x":1000,"y":2340}
+> wait {"ms":900}
+> tap_at {"x":1000,"y":2340}
+> wait {"ms":900}
+> tap_at {"x":1000,"y":2340}
+> wait {"ms":900}
+> tap_at {"x":1000,"y":2340}
+> pixel {"at":"900 2340 #0061a3","ms":5000}
+> tap_at {"x":1000,"y":2340}
+> pixel 400 1745 #ffffff
+> wait {"ms":1000}
+> picture menu
+> tap_at {"x":536,"y":1745}
+> wait {"ms":2500}
+> picture game
