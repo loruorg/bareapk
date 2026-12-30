@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bareapk_gfx::text::{BreakRules, LocaleList, Metrics, SystemFonts, TextStyle, Typeface};
+use bareapk_gfx::text::{BreakRules, LocaleList, Metrics, SystemFonts, TextStyle, Typeface, Variant};
 
 use super::style::Style;
 
@@ -83,6 +83,8 @@ impl Fonts {
             letter_spacing: if size > 0.0 { i.letter_spacing * self.density / size } else { 0.0 },
             word_spacing: i.word_spacing * self.density,
             locales: self.locales.clone(),
+            // Pages have room for tall letters, which other texts of the platform do not have.
+            variant: Variant::Elegant,
             features: if i.is_small_caps { "'smcp'".into() } else { "".into() },
             subpixel: true,
             linear: true,

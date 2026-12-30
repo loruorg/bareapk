@@ -4,6 +4,7 @@ pub mod aac;
 mod amr;
 mod ebml;
 mod flac;
+mod hls;
 mod id3;
 mod midi;
 mod mkv;
@@ -11,6 +12,7 @@ mod mp3;
 mod mp4;
 pub(crate) mod ogg;
 mod reader;
+mod ts;
 mod wav;
 pub mod write;
 
@@ -114,8 +116,11 @@ pub trait Container: Send {
 
 /// Opens a file of any kind. An error means that the kind is not known, or that the file is damaged.
 pub fn open(source: Arc<dyn Source>) -> Result<Box<dyn Container>> {
-    let mut r = Reader::new(source);
+    let mut r = Reader::new(source.clone());
     let mut head = r.up_to(0, 4096)?;
+    if hls::is_here(&head) {
+        return Ok(Box::new(hls::Film::open(source)?));
+    }
     // Text and pictures can come before the sound.
     let start = id3::length(&head);
     if start > 0 {
@@ -141,6 +146,9 @@ pub fn open(source: Arc<dyn Source>) -> Result<Box<dyn Container>> {
     }
     if head.starts_with(b"#!AMR") {
         return Ok(Box::new(amr::File::open(r)?));
+    }
+    if ts::is_here(&head) {
+        return Ok(Box::new(ts::File::open(r)?));
     }
     if midi::is_here(&head) {
         return Ok(Box::new(midi::File::open(r)?));
@@ -221,6 +229,47 @@ fn only_one(track: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stream without an end, that remembers how far it was read.
+    struct Live(Vec<u8>, Arc<std::sync::atomic::AtomicU64>);
+
+    impl Source for Live {
+        fn read_at(&self, at: u64, out: &mut [u8]) -> std::io::Result<usize> {
+            // The same part comes again and again after the head.
+            let head = self.0.len() / 2;
+            let byte = |n: usize| if n < head { self.0[n] } else { self.0[head + (n - head) % head] };
+            out.iter_mut().enumerate().for_each(|(n, o)| *o = byte(at as usize + n));
+            self.1.fetch_max(at + out.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            Ok(out.len())
+        }
+
+        fn size(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_live_stream_starts_with_little_of_it() {
+        // 128 kbit in a second at 44.1 kHz, and AAC with 200 bytes in a frame.
+        let mp3 = [&[0xff, 0xfb, 0x90, 0][..], &[0; 413]].concat();
+        let aac = [&[0xff, 0xf1, 0x50, 0x80, 25, 0x1f, 0xfc][..], &[0; 193]].concat();
+        let mut wav = b"RIFF\xff\xff\xff\xffWAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        wav.extend([44_100u32.to_le_bytes(), 88_200u32.to_le_bytes(), [2, 0, 16, 0]].concat());
+        wav.extend(b"data\xff\xff\xff\xff");
+        wav.resize(88, 0);
+        for (kind, data) in
+            [("audio/mpeg", mp3.repeat(2)), ("audio/aac-adts", aac.repeat(2)), ("audio/x-wav", wav)]
+        {
+            let most = Arc::default();
+            let mut f = open(Arc::new(Live(data, Arc::clone(&most)))).unwrap();
+            assert_eq!((f.mime(), f.tracks()[0].duration), (kind, None));
+            for _ in 0..3 {
+                assert!(f.read(0).unwrap().is_some());
+            }
+            let most = most.load(std::sync::atomic::Ordering::Relaxed);
+            assert!(most <= 9000, "{kind} has read {most} bytes");
+        }
+    }
 
     #[test]
     fn nonsense_is_an_error() {

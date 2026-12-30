@@ -20,6 +20,8 @@ type StartOptions struct {
 	Height *int `json:"height,omitempty"`
 	// Language tag such as `de-DE`.
 	Locale string `json:"locale,omitempty"`
+	// Let the app hear the microphone of this computer. Without it the app records silence.
+	Microphone *bool `json:"microphone,omitempty"`
 	// Start without a network.
 	Offline *bool `json:"offline,omitempty"`
 	// Name of the profile. Each profile has its own data.
@@ -28,6 +30,8 @@ type StartOptions struct {
 	Proxy string `json:"proxy,omitempty"`
 	// Folder of this computer that the app sees as `/sdcard/Computer`.
 	SharedFolder string `json:"shared_folder,omitempty"`
+	// Draw OpenGL on the processor, also when the computer has a graphics card.
+	SoftwareGraphics *bool `json:"software_graphics,omitempty"`
 	// Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.
 	Sound *bool `json:"sound,omitempty"`
 	// Split APKs of the same app.
@@ -51,7 +55,7 @@ type WaitForOptions struct {
 // WaitForIdleOptions are the optional arguments of [App.WaitForIdle].
 type WaitForIdleOptions struct {
 	// How long the app has to be quiet.
-	QuietMs   *int `json:"quiet_ms,omitempty"`
+	QuietMs *int `json:"quiet_ms,omitempty"`
 	TimeoutMs *int `json:"timeout_ms,omitempty"`
 }
 
@@ -94,16 +98,16 @@ type TypeTextOptions struct {
 // SendIntentOptions are the optional arguments of [App.SendIntent].
 type SendIntentOptions struct {
 	// For example `android.intent.action.VIEW`.
-	Action     string   `json:"action,omitempty"`
+	Action string `json:"action,omitempty"`
 	Categories []string `json:"categories,omitempty"`
 	// Class name of the receiver, full or as `.Name`.
 	Component string `json:"component,omitempty"`
 	// Address of the data.
-	Data   string         `json:"data,omitempty"`
+	Data string `json:"data,omitempty"`
 	Extras map[string]any `json:"extras,omitempty"`
-	Flags  *int           `json:"flags,omitempty"`
+	Flags *int `json:"flags,omitempty"`
 	// One of activity, service, broadcast.
-	Kind     string `json:"kind,omitempty"`
+	Kind string `json:"kind,omitempty"`
 	MimeType string `json:"mime_type,omitempty"`
 }
 
@@ -144,7 +148,7 @@ type DismissNotificationOptions struct {
 type LogsOptions struct {
 	// Least important level. One of verbose, debug, info, warn, error, fatal.
 	Level string `json:"level,omitempty"`
-	Limit *int   `json:"limit,omitempty"`
+	Limit *int `json:"limit,omitempty"`
 }
 
 // Info: Package, version, visible activity, screen size and state of the app.

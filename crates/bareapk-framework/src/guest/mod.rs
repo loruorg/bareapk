@@ -28,6 +28,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_native::{Exit, HostLibrary, Loan, Objects, Thread, user};
 use bareapk_vm::{Env, Registry, Vm};
+use lent::{addresses, long, signed};
 use parking_lot::Mutex;
 
 /// The place of the tables in the extensions of a runtime.
@@ -59,6 +60,7 @@ pub(crate) struct Guest {
     input: input::Tables,
     numbers: lent::Numbers,
     pixels: lent::Pixels,
+    texts: lent::Texts,
     /// Something to point at for managers without any state.
     manager: OnceLock<Loan>,
     /// By the address of what the app knows.
@@ -139,6 +141,7 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
         input: input::Tables::default(),
         numbers: lent::Numbers::default(),
         pixels: lent::Pixels::default(),
+        texts: lent::Texts::default(),
         manager: OnceLock::new(),
         activities: Mutex::default(),
         audio_builders: Objects::default(),

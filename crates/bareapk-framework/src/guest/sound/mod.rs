@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bareapk_media::pcm::places_for;
 
 use super::worker::Busy;
-use super::{Answer, Function, Guest, Library};
+use super::{Answer, Function, Guest, Library, addresses, long};
 
 /// The places of the channels for a mask in the order that both libraries have. A mask that does not fit is not used.
 fn places(channels: usize, mask: u32) -> u32 {

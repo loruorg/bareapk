@@ -571,6 +571,7 @@ dependencies = [
 name = "bareapk-media"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "amr-nb",
  "amr-wb",
  "av1oxide",
