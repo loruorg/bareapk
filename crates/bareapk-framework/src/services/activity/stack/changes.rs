@@ -94,11 +94,10 @@ impl Stack {
             let item = Item::new(env, "ActivityConfigurationChangeItem")?.set("mConfiguration", overrides);
             return Ok(vec![item.object]);
         }
-        if let (Some(windows), Some(token)) =
-            (window::windows_of(env.vm()), self.with(id, |r| r.token.clone()))
-        {
-            windows.hold(env, token.get(env));
-        }
+        let token = self.with(id, |r| r.token.clone());
+        let has_window = window::windows_of(env.vm())
+            .zip(token)
+            .is_some_and(|(windows, token)| windows.hold(env, token.get(env)));
         let config = self.session.device.configuration(env)?;
         let text = "(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)V";
         let merged = env.new_object("android/util/MergedConfiguration", text, (config, overrides))?;
@@ -107,8 +106,8 @@ impl Stack {
             .set("mConfigChanges", changes)
             .set("mConfig", merged)
             .set("mPendingResults", results.unwrap_or_default())
-            // The old window stays until the new one has drawn.
-            .set("mPreserveWindow", true);
+            // The old window stays until the new one has drawn. An activity that has none yet must add its own.
+            .set("mPreserveWindow", has_window);
         Ok(vec![item.object])
     }
 

@@ -19,6 +19,7 @@
             android:exported="true" />
         <activity android:name=".Wide" android:exported="true" android:screenOrientation="landscape" />
         <activity android:name=".Below" android:exported="true" />
+        <activity android:name=".Doorway" android:exported="true" />
         <activity
             android:name=".Glass"
             android:exported="true"
