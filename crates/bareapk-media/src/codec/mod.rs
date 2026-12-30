@@ -1,6 +1,7 @@
 //! Decoders for compressed sound and pictures.
 
 mod av1;
+mod encode;
 pub mod h264;
 mod h265;
 mod nal;
@@ -11,6 +12,7 @@ mod vpx;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+pub use encode::{Coded, SoundEncoder, sound_encoder};
 pub use nal::{BitReader, start_codes, to_start_codes};
 pub use picture::{Colors, Picture, PictureDecoder, Plane};
 pub use sound::{Pcm, SoundDecoder};

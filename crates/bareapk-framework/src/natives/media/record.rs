@@ -7,7 +7,8 @@ use bareapk_media::pcm::Sample;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
-use super::{BAD_VALUE, ERROR, Listener, SUCCESS, new_number, places_of, sample_of, system};
+use super::events::Listener;
+use super::{BAD_VALUE, ERROR, SUCCESS, new_number, places_of, sample_of, system};
 use crate::raw::nothing;
 
 const CLASS: &str = "android/media/AudioRecord";

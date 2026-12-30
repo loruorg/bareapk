@@ -1,0 +1,17 @@
+Codecs: decoder for HD c2.android.avc.decoder
+Codecs: capabilities true true true levels 5 encoder false software true
+Codecs: none: Failed to initialize video/nothing, error 0xfffffffe (NAME_NOT_FOUND)
+Codecs: track video/avc 1000000 64x48 config 28
+Codecs: track audio/mp4a-latm 1000000 44100/1 config 5
+Codecs: packets 10 and 45 true end -1 -1
+Codecs: back at 50 key 1
+Codecs: sound 44100/1 true loud true tone 440
+Codecs: released
+Codecs: pictures [0r81, 100r81, 200r81, 300r81, 400r81, 500b41, 600b41, 700b41, 800b41, 900b41]
+Codecs: format 64x48
+Codecs: called true 10 shown true
+Codecs: facts Two colors 1000 64 yes
+Codecs: frames 64x48 red, 64x48 blue, 32x24 blue
+Codecs: size 64x48
+Codecs: played true ok first true
+Codecs: done

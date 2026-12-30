@@ -1,6 +1,10 @@
 //! `android.media`: sound and moving pictures.
 
-mod codecs;
+mod codec;
+mod codec_list;
+mod events;
+mod extractor;
+mod format;
 mod player;
 mod policy;
 mod record;
@@ -11,22 +15,23 @@ mod source;
 mod system;
 mod track;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, Weak};
 
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
 use bareapk_media::mixer::Mixer;
 use bareapk_media::pcm::{Sample, places_for};
 use bareapk_native::user;
-use bareapk_vm::{Env, Global, Ref, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 
 use crate::natives::graphics::bitmap::{self, NewBitmap};
-use crate::natives::os::looper;
 use crate::raw::nothing;
 use crate::screen::Picture;
 
 pub(super) fn register(reg: &mut Registry) {
-    codecs::register(reg);
+    codec::register(reg);
+    codec_list::register(reg);
+    extractor::register(reg);
     policy::register(reg);
     player::register(reg);
     record::register(reg);
@@ -162,35 +167,6 @@ pub(crate) fn stream_for(usage: i32) -> i32 {
 /// The volume group for an `AudioAttributes` object.
 fn stream_of(env: &Env, attributes: Ref) -> Result<i32, Thrown> {
     if attributes.is_null() { Ok(3) } else { Ok(stream_for(env.field(attributes, "mUsage")?)) }
-}
-
-/// A Java object that hears about events, through a static method of its class with the usual five arguments. The weak
-/// reference of the object goes along.
-struct Listener {
-    vm: Weak<Vm>,
-    class: &'static str,
-    object: Arc<Global>,
-}
-
-impl Listener {
-    fn new(env: &Env, class: &'static str, object: Ref) -> Listener {
-        Listener { vm: Arc::downgrade(env.vm()), class, object: Arc::new(env.global(object)) }
-    }
-
-    /// Calls the method on the main thread. It only puts a message into the queue of the right one.
-    fn tell(&self, what: i32, first: i32, second: i32) {
-        let Some(main) = self.vm.upgrade().and_then(|vm| looper::main(&vm)) else { return };
-        let (class, object) = (self.class, self.object.clone());
-        main.post(move |env| {
-            let text = "(Ljava/lang/Object;IIILjava/lang/Object;)V";
-            env.call_static(
-                class,
-                "postEventFromNative",
-                text,
-                (object.get(env), what, first, second, Ref::NULL),
-            )
-        });
-    }
 }
 
 /// A part of a direct `ByteBuffer`. `None` when the buffer has no address or the part lies outside.

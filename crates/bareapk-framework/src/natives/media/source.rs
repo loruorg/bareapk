@@ -63,7 +63,7 @@ fn with_java<R>(vm: &Weak<Vm>, f: impl FnOnce(&Env) -> Result<R, Thrown>) -> io:
     match vm.current() {
         // Whoever reads has left the runtime for that time.
         Some(env) => env.managed(|| run(env)),
-        None => run(&*vm.attach("media reader", true)?),
+        None => run(&*vm.attach_java("media reader", true)?),
     }
 }
 

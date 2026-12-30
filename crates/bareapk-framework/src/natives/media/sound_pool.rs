@@ -7,12 +7,12 @@ use bareapk_media::codec::{Codec, Pcm, sound_decoder};
 use bareapk_media::container::{Result as Media, Source, open};
 use bareapk_media::mixer::{Format, Options, Track};
 use bareapk_media::pcm::{Sample, places_for};
-use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::events::Owner;
 use super::source::File;
 use super::{mixer, stream_of};
-use crate::natives::os::looper;
 
 const CLASS: &str = "android/media/SoundPool";
 const CONTEXT: &str = "mNativeContext";
@@ -55,8 +55,7 @@ struct Pool {
     most: usize,
     group: usize,
     state: Mutex<State>,
-    /// A `WeakReference` to the Java object.
-    object: Arc<Global>,
+    owner: Owner,
 }
 
 /// Decodes a whole file, up to the longest sound that is allowed.
@@ -104,13 +103,12 @@ fn set_up(env: &Env, this: Ref, most: i32, attributes: Ref, _package: Ref) -> Re
         files: VecDeque::new(),
         decoding: false,
     };
-    let weak = env.new_object("java/lang/ref/WeakReference", "(Ljava/lang/Object;)V", (this,))?;
     let pool = Pool {
         vm: Arc::downgrade(env.vm()),
         most: most.clamp(1, 32) as usize,
         group: stream_of(env, attributes)? as usize,
         state: Mutex::new(state),
-        object: Arc::new(env.global(weak)),
+        owner: Owner::new(env, this)?,
     };
     env.set_field(this, CONTEXT, Peer::new(env, Arc::new(pool)).raw())?;
     Ok(0)
@@ -159,15 +157,7 @@ impl Pool {
     }
 
     fn tell(&self, id: i32, status: i32) {
-        let Some(main) = self.vm.upgrade().and_then(|vm| looper::main(&vm)) else { return };
-        let object = self.object.clone();
-        main.post(move |env| {
-            let pool = env.call::<Ref>(object.get(env), "get", "()Ljava/lang/Object;", ())?;
-            if pool.is_null() {
-                return Ok(());
-            }
-            env.call(pool, "postEventFromNative", "(IIILjava/lang/Object;)V", (LOADED, id, status, Ref::NULL))
-        });
+        self.owner.tell(LOADED, id, status, |_| Ok(Ref::NULL));
     }
 
     fn with(&self, id: i32, f: impl FnOnce(&mut Stream)) {

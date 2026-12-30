@@ -1,6 +1,6 @@
 //! Files with sound and pictures: which streams they have, and the packets of each stream.
 
-mod aac;
+pub(crate) mod aac;
 mod amr;
 mod ebml;
 mod flac;
@@ -8,9 +8,10 @@ mod id3;
 mod mkv;
 mod mp3;
 mod mp4;
-mod ogg;
+pub(crate) mod ogg;
 mod reader;
 mod wav;
+pub mod write;
 
 use std::sync::Arc;
 

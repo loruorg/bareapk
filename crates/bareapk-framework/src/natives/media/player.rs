@@ -7,8 +7,9 @@ use bareapk_media::player::{Event, Options, Player};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::events::Listener;
 use super::source::{Callback, Download, File, headers};
-use super::{Listener, new_number, screen, system};
+use super::{new_number, screen, system};
 use crate::natives::os::parcel;
 use crate::natives::view::surface::{self, Target};
 use crate::raw::nothing;

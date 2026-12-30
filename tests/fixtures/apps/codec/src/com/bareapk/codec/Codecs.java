@@ -1,0 +1,302 @@
+package com.bareapk.codec;
+
+import android.app.Activity;
+import android.content.res.AssetFileDescriptor;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.media.Image;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.util.Log;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/** Takes a file apart and decodes it in all ways that the platform has. The first half of it is red, the second one blue. */
+public class Codecs extends Activity implements SurfaceHolder.Callback {
+    private static void log(String text) {
+        Log.i("Codecs", text);
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        SurfaceView view = new SurfaceView(this);
+        view.getHolder().addCallback(this);
+        setContentView(view);
+    }
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        new Thread(() -> {
+            try {
+                list();
+                extract();
+                old();
+                pictures();
+                callbacks(holder);
+                facts();
+                play(holder);
+                log("done");
+            } catch (Throwable t) {
+                log("failed: " + t);
+                Log.e("CodecsError", "failed", t);
+            }
+        }).start();
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {}
+
+    private AssetFileDescriptor file() throws IOException {
+        return getAssets().openFd("colors.mp4");
+    }
+
+    private MediaExtractor open(String kind) throws IOException {
+        MediaExtractor e = new MediaExtractor();
+        try (AssetFileDescriptor f = file()) {
+            e.setDataSource(f.getFileDescriptor(), f.getStartOffset(), f.getLength());
+        }
+        for (int i = 0; i < e.getTrackCount(); i++) {
+            if (kind != null && e.getTrackFormat(i).getString(MediaFormat.KEY_MIME).startsWith(kind)) e.selectTrack(i);
+        }
+        return e;
+    }
+
+    private static MediaFormat chosen(MediaExtractor e) {
+        return e.getTrackFormat(e.getSampleTrackIndex());
+    }
+
+    private void list() {
+        MediaCodecList all = new MediaCodecList(MediaCodecList.ALL_CODECS);
+        MediaFormat hd = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1920, 1080);
+        log("decoder for HD " + all.findDecoderForFormat(hd));
+        for (MediaCodecInfo info : all.getCodecInfos()) {
+            if (!info.getName().equals("c2.android.avc.decoder")) continue;
+            MediaCodecInfo.CodecCapabilities c = info.getCapabilitiesForType("video/avc");
+            log("capabilities " + c.getVideoCapabilities().isSizeSupported(1920, 1080) + " "
+                    + c.getVideoCapabilities().areSizeAndRateSupported(1920, 1080, 60) + " "
+                    + c.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback) + " levels "
+                    + c.profileLevels.length + " encoder " + info.isEncoder() + " software " + info.isSoftwareOnly());
+        }
+        try {
+            MediaCodec.createDecoderByType("video/nothing");
+        } catch (Exception e) {
+            log("none: " + e.getMessage());
+        }
+    }
+
+    private void extract() throws IOException {
+        MediaExtractor e = open(null);
+        for (int i = 0; i < e.getTrackCount(); i++) {
+            MediaFormat f = e.getTrackFormat(i);
+            boolean video = f.containsKey(MediaFormat.KEY_WIDTH);
+            log("track " + f.getString(MediaFormat.KEY_MIME) + " " + f.getLong(MediaFormat.KEY_DURATION) + " "
+                    + (video ? f.getInteger(MediaFormat.KEY_WIDTH) + "x" + f.getInteger(MediaFormat.KEY_HEIGHT)
+                            : f.getInteger(MediaFormat.KEY_SAMPLE_RATE) + "/" + f.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+                    + " config " + f.getByteBuffer("csd-0").remaining());
+            e.selectTrack(i);
+        }
+        int[] counts = new int[2];
+        ByteBuffer buffer = ByteBuffer.allocate(100_000);
+        long last = Long.MIN_VALUE;
+        boolean inOrder = true;
+        do {
+            int size = e.readSampleData(buffer, 0);
+            inOrder &= size == e.getSampleSize() && buffer.remaining() == size && (e.getSampleTrackIndex() == 0 || e.getSampleTime() >= last);
+            if (e.getSampleTrackIndex() == 1) last = e.getSampleTime();
+            counts[e.getSampleTrackIndex()]++;
+        } while (e.advance());
+        log("packets " + counts[0] + " and " + counts[1] + " " + inOrder + " end " + e.getSampleTime() + " "
+                + e.readSampleData(buffer, 0));
+        e.seekTo(700_000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+        log("back at " + e.getSampleTime() / 10_000 + " key " + e.getSampleFlags());
+        e.release();
+    }
+
+    /** The way of the first versions, with lists of buffers. */
+    private void old() throws IOException {
+        MediaExtractor e = open("audio/");
+        MediaCodec c = MediaCodec.createDecoderByType(chosen(e).getString(MediaFormat.KEY_MIME));
+        c.configure(chosen(e), null, null, 0);
+        c.start();
+        ByteBuffer[] in = c.getInputBuffers(), out = c.getOutputBuffers();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        long frames = 0;
+        double sum = 0;
+        int crossings = 0, last = 0;
+        boolean fed = false;
+        String format = "";
+        while ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0) {
+            int i = fed ? -1 : c.dequeueInputBuffer(1000);
+            if (i >= 0) {
+                int size = e.readSampleData(in[i], 0);
+                fed = size < 0;
+                c.queueInputBuffer(i, 0, Math.max(size, 0), fed ? 0 : e.getSampleTime(), fed ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                e.advance();
+            }
+            int o = c.dequeueOutputBuffer(info, 1000);
+            if (o == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) out = c.getOutputBuffers();
+            if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                format = c.getOutputFormat().getInteger(MediaFormat.KEY_SAMPLE_RATE) + "/"
+                        + c.getOutputFormat().getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+            }
+            if (o < 0) continue;
+            for (ByteBuffer b = out[o]; b.remaining() >= 2;) {
+                int v = b.getShort();
+                sum += v * v;
+                if (last < 0 && v >= 0 && frames >= 4410 && frames < 39690) crossings++;
+                last = v;
+                frames++;
+            }
+            c.releaseOutputBuffer(o, false);
+        }
+        log("sound " + format + " " + (Math.abs(frames - 44100) < 2200) + " loud " + (Math.sqrt(sum / frames) > 1500) + " tone "
+                + Math.round(crossings * 44100.0 / 35280 / 10) * 10);
+        c.stop();
+        c.release();
+        try {
+            c.start();
+        } catch (IllegalStateException x) {
+            log("released");
+        }
+        e.release();
+    }
+
+    private void pictures() throws IOException {
+        MediaExtractor e = open("video/");
+        MediaCodec c = MediaCodec.createByCodecName("OMX.google.h264.decoder");
+        c.configure(chosen(e), null, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        List<String> seen = new ArrayList<>();
+        boolean fed = false;
+        while ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0) {
+            int i = fed ? -1 : c.dequeueInputBuffer(1000);
+            if (i >= 0) {
+                int size = e.readSampleData(c.getInputBuffer(i), 0);
+                fed = size < 0;
+                c.queueInputBuffer(i, 0, Math.max(size, 0), fed ? 0 : e.getSampleTime(), fed ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                e.advance();
+            }
+            int o = c.dequeueOutputBuffer(info, 1000);
+            if (o < 0) continue;
+            if (info.size > 0) {
+                Image image = c.getOutputImage(o);
+                Image.Plane[] p = image.getPlanes();
+                int at = 10 * p[1].getRowStride() + 20 * p[1].getPixelStride();
+                boolean red = (p[2].getBuffer().get(at) & 255) > 200, blue = (p[1].getBuffer().get(at) & 255) > 200;
+                seen.add(info.presentationTimeUs / 1000 + (red ? "r" : blue ? "b" : "?") + (p[0].getBuffer().get(5 * p[0].getRowStride()) & 255)
+                        + (image.getWidth() == 64 && image.getHeight() == 48 && c.getOutputBuffer(o).remaining() == 64 * 72 ? "" : "!"));
+            }
+            c.releaseOutputBuffer(o, false);
+        }
+        log("pictures " + seen);
+        c.release();
+        e.release();
+    }
+
+    private void callbacks(SurfaceHolder holder) throws Exception {
+        MediaExtractor e = open("video/");
+        HandlerThread thread = new HandlerThread("codec");
+        thread.start();
+        CountDownLatch end = new CountDownLatch(1), shown = new CountDownLatch(10);
+        int[] outputs = new int[1];
+        MediaCodec c = MediaCodec.createDecoderByType("video/avc");
+        c.setCallback(new MediaCodec.Callback() {
+            @Override
+            public void onInputBufferAvailable(MediaCodec c, int i) {
+                int size = e.readSampleData(c.getInputBuffer(i), 0);
+                if (size < 0) {
+                    c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                } else {
+                    c.queueInputBuffer(i, 0, size, e.getSampleTime(), 0);
+                    e.advance();
+                }
+            }
+
+            @Override
+            public void onOutputBufferAvailable(MediaCodec c, int i, MediaCodec.BufferInfo info) {
+                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) end.countDown();
+                if (info.size > 0) outputs[0]++;
+                c.releaseOutputBuffer(i, System.nanoTime() + 5_000_000);
+            }
+
+            @Override
+            public void onError(MediaCodec c, MediaCodec.CodecException x) {
+                log("error " + x);
+            }
+
+            @Override
+            public void onOutputFormatChanged(MediaCodec c, MediaFormat f) {
+                log("format " + f.getInteger(MediaFormat.KEY_WIDTH) + "x" + f.getInteger(MediaFormat.KEY_HEIGHT));
+            }
+        }, new Handler(thread.getLooper()));
+        c.setOnFrameRenderedListener((m, time, nanos) -> shown.countDown(), new Handler(thread.getLooper()));
+        c.configure(chosen(e), holder.getSurface(), null, 0);
+        c.start();
+        log("called " + end.await(5, TimeUnit.SECONDS) + " " + outputs[0] + " shown " + shown.await(5, TimeUnit.SECONDS));
+        c.stop();
+        c.release();
+        thread.quit();
+        e.release();
+    }
+
+    private static String color(Bitmap b) {
+        int c = b.getPixel(b.getWidth() / 2, b.getHeight() / 2);
+        return b.getWidth() + "x" + b.getHeight() + " " + (Color.red(c) > 240 ? "red" : Color.blue(c) > 240 ? "blue" : Integer.toHexString(c));
+    }
+
+    private void facts() throws IOException {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try (AssetFileDescriptor f = file()) {
+            r.setDataSource(f.getFileDescriptor(), f.getStartOffset(), f.getLength());
+        }
+        log("facts " + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE) + " "
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION) + " "
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) + " "
+                + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
+        log("frames " + color(r.getFrameAtTime(0)) + ", " + color(r.getFrameAtTime(900_000, MediaMetadataRetriever.OPTION_CLOSEST)) + ", "
+                + color(r.getScaledFrameAtTime(800_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 32, 32)));
+        r.release();
+    }
+
+    private void play(SurfaceHolder holder) throws Exception {
+        CountDownLatch end = new CountDownLatch(1), first = new CountDownLatch(1);
+        MediaPlayer p = new MediaPlayer();
+        try (AssetFileDescriptor f = file()) {
+            p.setDataSource(f);
+        }
+        p.setDisplay(holder);
+        p.setOnVideoSizeChangedListener((m, w, h) -> log("size " + w + "x" + h));
+        p.setOnInfoListener((m, what, extra) -> {
+            if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) first.countDown();
+            return false;
+        });
+        p.setOnCompletionListener(m -> end.countDown());
+        p.prepare();
+        long start = System.nanoTime();
+        p.start();
+        boolean done = end.await(9, TimeUnit.SECONDS);
+        long took = (System.nanoTime() - start) / 1_000_000;
+        log("played " + done + " " + (took > 800 && took < 4000 ? "ok" : "in " + took) + " first " + (first.getCount() == 0));
+        p.release();
+    }
+}
