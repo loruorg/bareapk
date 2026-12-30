@@ -1,13 +1,13 @@
-//! `android.media.AudioRecord`. The microphone gives silence, at the speed of a real one: the program does not listen to the
-//! room of the user.
+//! `android.media.AudioRecord`.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bareapk_media::pcm::Sample;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
 use super::events::Listener;
+use super::microphone::Microphone;
 use super::{BAD_VALUE, ERROR, SUCCESS, new_number, places_of, sample_of, system};
 use crate::raw::nothing;
 
@@ -20,10 +20,6 @@ const EVENT_MARKER: i32 = 2;
 const EVENT_NEW_POSITION: i32 = 3;
 
 struct State {
-    /// When the microphone was turned on, or `None`.
-    since: Option<Instant>,
-    /// Frames that the app has read since then, or that were lost because it did not.
-    read: u64,
     /// Frames of all recordings, which positions count.
     total: u64,
     marker: u32,
@@ -32,25 +28,17 @@ struct State {
 }
 
 struct Recorder {
-    rate: u32,
+    microphone: Microphone,
     sample: Sample,
     frame: usize,
-    /// Frames of the buffer.
-    frames: usize,
     state: Mutex<State>,
     listener: Listener,
 }
 
 impl Recorder {
-    /// Takes up to `count` frames that the microphone has made. `None` when it is off.
-    fn take(&self, count: usize) -> Option<usize> {
+    fn count(&self, frames: usize) {
         let mut s = self.state.lock();
-        let made = (s.since?.elapsed().as_secs_f64() * f64::from(self.rate)) as u64;
-        // What does not fit into the buffer is lost.
-        s.read = s.read.max(made.saturating_sub(self.frames as u64));
-        let taken = (made.saturating_sub(s.read) as usize).min(count);
-        s.read += taken as u64;
-        s.total += taken as u64;
+        s.total += frames as u64;
         if s.marker != 0 && s.total >= u64::from(s.marker) {
             s.marker = 0;
             self.listener.tell(EVENT_MARKER, 0, 0);
@@ -59,21 +47,6 @@ impl Recorder {
             s.next_period = s.total + u64::from(s.period);
             self.listener.tell(EVENT_NEW_POSITION, 0, 0);
         }
-        Some(taken)
-    }
-
-    /// Reads whole frames and returns their number.
-    fn read(&self, count: usize, wait: bool) -> usize {
-        let mut done = 0;
-        while let Some(taken) = self.take(count - done) {
-            done += taken;
-            if done == count || !wait {
-                break;
-            }
-            let left = (count - done) as f64 / f64::from(self.rate);
-            std::thread::sleep(Duration::from_secs_f64(left.clamp(0.001, 0.02)));
-        }
-        done
     }
 }
 
@@ -113,9 +86,10 @@ fn set_up(
         return Ok(NOT_MADE);
     }
     rates.set(0, rate);
-    let state = State { since: None, read: 0, total: 0, marker: 0, period: 0, next_period: 0 };
+    let state = State { total: 0, marker: 0, period: 0, next_period: 0 };
     let listener = Listener::new(env, CLASS, weak);
-    let recorder = Recorder { rate: rate as u32, sample, frame, frames, state: Mutex::new(state), listener };
+    let microphone = Microphone::new(rate as u32, frames);
+    let recorder = Recorder { microphone, sample, frame, state: Mutex::new(state), listener };
     let ids = env.elements::<i32>(session)?;
     if ids.get(0) == 0 {
         ids.set(0, new_number(env.vm()));
@@ -128,7 +102,7 @@ fn release(env: &Env, this: Ref) -> Result<(), Thrown> {
     let raw = env.field::<i64>(this, RECORDER)?;
     if let Some(r) = Peer::<Recorder>::from_raw(env, raw) {
         env.set_field(this, RECORDER, 0i64)?;
-        r.state.lock().since = None;
+        r.microphone.stop();
         r.free();
     }
     Ok(())
@@ -138,7 +112,8 @@ fn release(env: &Env, this: Ref) -> Result<(), Thrown> {
 fn read(env: &Env, this: Ref, bytes: usize, wait: bool) -> Result<Vec<u8>, Thrown> {
     let r = recorder(env, this)?;
     let count = bytes / r.frame;
-    let done = env.blocking(|| r.read(count, wait));
+    let wait = if wait { None } else { Some(Duration::ZERO) };
+    let done = env.blocking(|| r.microphone.read(count, wait, |n| r.count(n)));
     // Samples of one byte have their middle at 128.
     let quiet = if r.sample == Sample::U8 { 128 } else { 0 };
     Ok(vec![quiet; done * r.frame])
@@ -177,9 +152,8 @@ fn read_buffer(env: &Env, this: Ref, buffer: Ref, count: i32, wait: bool) -> Res
 
 fn stamp(env: &Env, this: Ref, out: Ref, _base: i32) -> Result<i32, Thrown> {
     let r = recorder(env, this)?;
-    let since = r.state.lock().since;
-    let Some(since) = since else { return Ok(super::INVALID_OPERATION) };
-    env.set_field(out, "framePosition", (since.elapsed().as_secs_f64() * f64::from(r.rate)) as i64)?;
+    let Some(made) = r.microphone.made() else { return Ok(super::INVALID_OPERATION) };
+    env.set_field(out, "framePosition", made as i64)?;
     env.set_field(out, "nanoTime", env.vm().os().monotonic_nanos())?;
     Ok(SUCCESS)
 }
@@ -195,13 +169,13 @@ pub(super) fn register(reg: &mut Registry) {
         .method("native_release", "()V", release)
         .method("native_start", "(II)I", |env: &Env, this: Ref, _: i32, _: i32| {
             let r = recorder(env, this)?;
+            r.microphone.start();
             let mut s = r.state.lock();
-            (s.since, s.read) = (Some(Instant::now()), 0);
             s.next_period = s.total + u64::from(s.period);
             Ok::<_, Thrown>(SUCCESS)
         })
         .method("native_stop", "()V", |env: &Env, this: Ref| {
-            recorder(env, this)?.state.lock().since = None;
+            recorder(env, this)?.microphone.stop();
             Ok::<_, Thrown>(())
         })
         .method("native_read_in_byte_array", "([BIIZ)I", read_array::<i8>)
@@ -209,7 +183,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("native_read_in_float_array", "([FIIZ)I", read_array::<f32>)
         .method("native_read_in_direct_buffer", "(Ljava/lang/Object;IZ)I", read_buffer)
         .method("native_get_buffer_size_in_frames", "()I", |env: &Env, this: Ref| {
-            Ok::<_, Thrown>(recorder(env, this)?.frames as i32)
+            Ok::<_, Thrown>(recorder(env, this)?.microphone.frames as i32)
         })
         .method("native_get_marker_pos", "()I", |env: &Env, this: Ref| {
             Ok::<_, Thrown>(recorder(env, this)?.state.lock().marker as i32)

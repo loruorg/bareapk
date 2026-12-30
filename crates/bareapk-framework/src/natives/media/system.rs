@@ -8,11 +8,11 @@ use super::{ERROR, INVALID_OPERATION, OUTPUT_FRAMES, OUTPUT_LATENCY_MS, SUCCESS,
 use crate::java;
 use crate::raw::nothing;
 
-pub(super) const LOWEST_RATE: i32 = 4000;
-pub(super) const HIGHEST_RATE: i32 = 192_000;
+pub(crate) const LOWEST_RATE: i32 = 4000;
+pub(crate) const HIGHEST_RATE: i32 = 192_000;
 /// Numbers of the two devices.
-pub(super) const SPEAKER: i32 = 2;
-pub(super) const MICROPHONE: i32 = 3;
+pub(crate) const SPEAKER: i32 = 2;
+pub(crate) const MICROPHONE: i32 = 3;
 
 /// `AudioSystem.DEVICE_OUT_SPEAKER` and `DEVICE_IN_BUILTIN_MIC`.
 const OUT_SPEAKER: i32 = 0x2;

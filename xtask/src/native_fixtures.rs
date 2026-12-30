@@ -39,12 +39,15 @@ pub fn app_library(folder: &Path, library: &Path) -> Result<(), Box<dyn std::err
     clang
         .args(["-O2", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-shared", "-fPIC", "-I"])
         .arg(&glue);
-    clang.args(["-Wl,-z,max-page-size=16384", "-u", "ANativeActivity_onCreate"]);
+    clang.args(["-Wl,-z,max-page-size=16384", "-Wl,--as-needed", "-u", "ANativeActivity_onCreate"]);
     clang.arg("-o").arg(library).arg(glue.join("android_native_app_glue.c"));
     for entry in std::fs::read_dir(folder)? {
-        clang.arg(entry?.path());
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "c") {
+            clang.arg(path);
+        }
     }
-    execute(clang.args(["-landroid", "-llog"]))?;
+    execute(clang.args(["-landroid", "-llog", "-laaudio", "-lOpenSLES", "-lm"]))?;
     Ok(())
 }
 

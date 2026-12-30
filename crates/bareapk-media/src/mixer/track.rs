@@ -439,6 +439,11 @@ impl Track {
         self.state.lock().played
     }
 
+    /// Frames that have left the buffer since the track was made, by the mixer or by a flush.
+    pub fn taken(&self) -> u64 {
+        self.state.lock().source.read
+    }
+
     /// Moves a clip to another frame.
     pub fn set_position(&self, frame: u64) {
         let mut s = self.state.lock();

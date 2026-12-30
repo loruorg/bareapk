@@ -1,5 +1,5 @@
-//! A decoder that works beside its owner: packets go in through numbered places, and sound or pictures come out in the same
-//! way. This is what `MediaCodec` is.
+//! A decoder or encoder that works beside its owner: packets go in through numbered places, and sound or pictures come out in
+//! the same way, or the other way round. This is what `MediaCodec` is.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use crate::codec::{
-    BadMedia, Codec, Colors, Pcm, Picture, PictureDecoder, Result, SoundDecoder, picture_decoder,
-    sound_decoder,
+    BadMedia, Codec, Colors, Pcm, Picture, PictureDecoder, Result, SoundDecoder, SoundEncoder,
+    picture_decoder, sound_decoder, sound_encoder,
 };
 use crate::pcm::Sample;
 use crate::player::Show;
@@ -38,6 +38,8 @@ pub enum Layout {
 
 pub struct Setup {
     pub codec: Codec,
+    /// Sound goes in and packets come out, with this many bits in a second.
+    pub encode: Option<u32>,
     /// What the decoder must see first.
     pub config: Vec<Vec<u8>>,
     pub rate: u32,
@@ -45,7 +47,7 @@ pub struct Setup {
     /// Frames of sound at the start and at the end that are taken away.
     pub delay: usize,
     pub padding: usize,
-    /// How samples come out.
+    /// How samples come out, or how they go in.
     pub sample: Sample,
     pub layout: Layout,
     /// Where pictures go. Without it they come out as bytes.
@@ -69,8 +71,20 @@ pub enum Event {
 /// What outputs are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
-    Sound { rate: u32, channels: usize },
-    Pictures { width: usize, height: usize, colors: Colors },
+    Sound {
+        rate: u32,
+        channels: usize,
+    },
+    Pictures {
+        width: usize,
+        height: usize,
+        colors: Colors,
+    },
+    /// Compressed sound.
+    Packets {
+        rate: u32,
+        channels: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,6 +133,10 @@ struct State {
     outputs: Vec<Option<(Info, Content)>>,
     ready: VecDeque<Next>,
     form: Option<Form>,
+    /// What a decoder must see before the packets of an encoder.
+    config: Vec<Vec<u8>>,
+    /// The owner has given the last packet. No place is offered from then on.
+    ended: bool,
     /// Counts the flushes. What the thread makes from older packets is thrown away.
     era: u64,
     /// Pictures that are shown at a later moment.
@@ -140,12 +158,14 @@ impl Coder {
     pub fn start(setup: Setup) -> Result<Coder> {
         // An error in the setup shows here, and not later in the thread.
         let work = Work::new(&setup)?;
+        let config = if let Work::Encoder { encoder, .. } = &work { encoder.config() } else { Vec::new() };
         let places = if setup.codec.is_sound() { SOUNDS } else { PICTURES };
         let state = State {
             running: true,
             free: (0..INPUTS).collect(),
             outputs: (0..places).map(|_| None).collect(),
             show: setup.show.clone(),
+            config,
             ..State::default()
         };
         let shared = Arc::new(Shared { setup, state: Mutex::new(state), changed: Condvar::new() });
@@ -169,7 +189,10 @@ impl Coder {
 
     /// Gives a packet to a place that the owner has. An end can come alone or with the last packet.
     pub fn queue(&self, place: usize, data: Vec<u8>, time: i64, flags: u32) {
-        self.0.state.lock().packets.push_back(Packet { place, data, time, flags });
+        let mut s = self.0.state.lock();
+        s.ended |= flags & flag::END != 0;
+        s.packets.push_back(Packet { place, data, time, flags });
+        drop(s);
         self.0.changed.notify_all();
     }
 
@@ -225,6 +248,7 @@ impl Coder {
     pub fn flush(&self) {
         let mut s = self.0.state.lock();
         s.era += 1;
+        s.ended = false;
         s.packets.clear();
         s.ready.clear();
         s.outputs.iter_mut().for_each(|o| *o = None);
@@ -245,6 +269,11 @@ impl Coder {
     /// The form of the last output that was made.
     pub fn form(&self) -> Option<Form> {
         self.0.state.lock().form
+    }
+
+    /// What a decoder must see before the packets of this encoder.
+    pub fn config(&self) -> Vec<Vec<u8>> {
+        self.0.state.lock().config.clone()
     }
 
     pub fn set_screen(&self, show: Show) {
@@ -378,7 +407,7 @@ impl Shared {
                 }
             }
             let mut s = self.state.lock();
-            if s.era == known {
+            if s.era == known && !s.ended {
                 match &self.setup.tell {
                     Some(tell) => MutexGuard::unlocked(&mut s, || tell(Event::Input(place))),
                     None => s.free.push_back(place),
@@ -445,10 +474,21 @@ enum Work {
         errors: usize,
         last: i64,
     },
+    Encoder {
+        encoder: Box<dyn SoundEncoder>,
+        /// The time of the first sound, and the frames that have come out since then.
+        start: Option<i64>,
+        frames: u64,
+        told: bool,
+    },
 }
 
 impl Work {
     fn new(setup: &Setup) -> Result<Work> {
+        if let Some(bits) = setup.encode {
+            let encoder = sound_encoder(setup.codec, setup.rate, setup.channels, bits)?;
+            return Ok(Work::Encoder { encoder, start: None, frames: 0, told: false });
+        }
         if setup.codec.is_sound() {
             let decoder = sound_decoder(setup.codec, &setup.config, setup.rate, setup.channels);
             // The headers can also come with the first packets.
@@ -525,6 +565,43 @@ impl Work {
                     ));
                 }
             }
+            Work::Encoder { encoder, start, frames, told } => {
+                let mut coded = VecDeque::new();
+                let size = setup.sample.size();
+                let samples: Vec<f32> =
+                    packet.data.chunks_exact(size).map(|b| setup.sample.read(b)).collect();
+                if !samples.is_empty() {
+                    start.get_or_insert(packet.time);
+                    encoder.encode(&samples, &mut coded)?;
+                }
+                if end {
+                    encoder.finish(&mut coded)?;
+                }
+                let start = start.unwrap_or(packet.time);
+                let rate = u64::from(setup.rate.max(1));
+                let time = |frames: u64| start + (u128::from(frames) * 1_000_000 / u128::from(rate)) as i64;
+                let form = Form::Packets { rate: setup.rate, channels: setup.channels };
+                if !coded.is_empty()
+                    && !std::mem::replace(told, true)
+                    && let Some(first) = encoder.config().into_iter().next()
+                {
+                    let info = Info { size: first.len(), time: start, flags: flag::CONFIG };
+                    if give(info, Content::Sound(Arc::new(first)), Some(form)).is_err() {
+                        return Ok(Err(Over));
+                    }
+                }
+                for c in coded {
+                    let info = Info { size: c.data.len(), time: time(*frames), flags: flag::KEY };
+                    *frames += c.frames as u64;
+                    if give(info, Content::Sound(Arc::new(c.data)), Some(form)).is_err() {
+                        return Ok(Err(Over));
+                    }
+                }
+                if end {
+                    let info = Info { size: 0, time: time(*frames), flags: flag::END };
+                    return Ok(give(info, Content::Nothing, None));
+                }
+            }
             Work::Pictures { decoder, errors, last } => {
                 let mut out = Vec::new();
                 if !packet.data.is_empty() {
@@ -571,6 +648,7 @@ mod tests {
     fn setup(tell: Option<Tell>) -> Setup {
         Setup {
             codec: Codec::Pcm(Sample::I16),
+            encode: None,
             config: vec![],
             rate: 8000,
             channels: 1,
@@ -631,6 +709,23 @@ mod tests {
     }
 
     #[test]
+    fn sound_becomes_packets() {
+        let c = Coder::start(Setup { codec: Codec::AmrNb, encode: Some(12_200), ..setup(None) }).unwrap();
+        let wait = Some(Duration::from_secs(5));
+        let place = c.input(wait).unwrap().unwrap();
+        c.queue(place, bytes((0..500).map(|n| n * 50 % 9000)), 7000, flag::END);
+        assert_eq!(c.output(wait), Ok(Taken::Form(Form::Packets { rate: 8000, channels: 1 })));
+        // 500 samples need four packets of 160.
+        for n in 0..4 {
+            let Ok(Taken::Output(place, info)) = c.output(wait) else { panic!("no output") };
+            assert_eq!(info, Info { size: 32, time: 7000 + n * 20_000, flags: flag::KEY });
+            c.release(place, None);
+        }
+        let end = Info { size: 0, time: 87_000, flags: flag::END };
+        assert!(matches!(c.output(wait), Ok(Taken::Output(_, i)) if i == end));
+    }
+
+    #[test]
     fn an_owner_can_be_told() {
         let (tell, told) = std::sync::mpsc::channel();
         let tell = Mutex::new(tell);
@@ -646,5 +741,12 @@ mod tests {
         assert_eq!(next(), Event::Form(Form::Sound { rate: 8000, channels: 1 }));
         assert_eq!(next(), Event::Output(0, Info { size: 10, time: 70, flags: 0 }));
         assert_eq!(next(), Event::Input(5));
+        c.queue(5, vec![], 80, flag::END);
+        assert!(matches!(next(), Event::Output(1, Info { size: 0, flags: flag::END, .. })));
+        // No place is offered after the end, until everything starts again.
+        assert!(told.recv_timeout(Duration::from_millis(100)).is_err());
+        c.flush();
+        c.go_on();
+        assert_eq!(next(), Event::Input(0));
     }
 }

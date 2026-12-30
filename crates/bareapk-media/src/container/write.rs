@@ -225,10 +225,10 @@ impl<S: Sink> Mp4<S> {
         let mdia = one(b"mdia", &[head, handler, minf].concat());
 
         let picture = s.track.picture.unwrap_or_default();
-        let mut head = numbers(&[0, 0, id, 0, length + gap, 0, 0, 0]);
+        let mut head = numbers(&[0, 0, id, 0, length + gap, 0, 0, 0, 0]);
         if sound.is_some() {
             // Full volume.
-            head[28..].copy_from_slice(&[1, 0, 0, 0]);
+            head[32..].copy_from_slice(&[1, 0, 0, 0]);
         }
         head.extend(numbers(&if sound.is_some() { UNITY } else { matrix(self.rotation) }));
         head.extend(numbers(&[(picture.width as u32) << 16, (picture.height as u32) << 16]));
@@ -299,7 +299,7 @@ fn entry(t: &Track) -> Result<Vec<u8>> {
         let mut body = vec![0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
         body.extend((s.channels as u16).to_be_bytes());
         body.extend([0, 16, 0, 0, 0, 0]);
-        body.extend((s.rate << 16).to_be_bytes());
+        body.extend((s.rate.min(0xffff) << 16).to_be_bytes());
         return Ok(match t.codec {
             Some(Codec::Opus) => {
                 let h = first.get(..19).ok_or_else(|| BadMedia::new("Opus without its header"))?;
@@ -320,7 +320,7 @@ fn entry(t: &Track) -> Result<Vec<u8>> {
                 let mut all = vec![0, 0, 0, 4, config.len() as u8];
                 all.extend(config);
                 all.extend([6, 1, 2]);
-                body.extend(full(b"esds", 0, &[&[3, all.len() as u8 - 1][..], &all[1..]].concat()));
+                body.extend(full(b"esds", 0, &[&[3, all.len() as u8][..], &all].concat()));
                 one(b"mp4a", &body)
             }
         });

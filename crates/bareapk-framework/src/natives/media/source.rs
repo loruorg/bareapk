@@ -4,6 +4,7 @@ use std::io;
 use std::sync::{Arc, Weak};
 
 use bareapk_media::container::Source;
+use bareapk_os::abi::{O_CLOEXEC, O_RDONLY};
 use bareapk_os::{Fd, Os};
 use bareapk_vm::{Env, Global, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
@@ -11,7 +12,7 @@ use parking_lot::Mutex;
 use crate::raw::nothing;
 
 /// A part of an open file.
-pub(super) struct File {
+pub(crate) struct File {
     os: Arc<Os>,
     fd: Fd,
     start: u64,
@@ -27,6 +28,17 @@ impl File {
         let whole = (file.os.fstat(fd).map_err(bad)?.size as u64).saturating_sub(file.start);
         file.size = whole.min(size.max(0) as u64);
         Ok(file)
+    }
+
+    /// Opens a whole file by its path, or by an address that starts with `file://`.
+    pub fn open(os: &Arc<Os>, name: &str) -> io::Result<File> {
+        let bad = |e: bareapk_os::Errno| io::Error::other(e.message().to_owned());
+        let fd =
+            os.open(name.strip_prefix("file://").unwrap_or(name), O_RDONLY | O_CLOEXEC, 0).map_err(bad)?;
+        let file = File::new(os, fd, 0, i64::MAX);
+        // The file has a copy.
+        let _ = os.close(fd);
+        file
     }
 }
 

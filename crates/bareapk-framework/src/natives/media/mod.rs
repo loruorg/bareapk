@@ -1,18 +1,21 @@
 //! `android.media`: sound and moving pictures.
 
 mod codec;
-mod codec_list;
+pub(crate) mod codec_list;
 mod events;
-mod extractor;
-mod format;
+pub(crate) mod extractor;
+pub(crate) mod format;
+pub(crate) mod machine;
+pub(crate) mod microphone;
+pub(crate) mod muxer;
 mod player;
 mod policy;
 mod record;
 mod retriever;
-mod screen;
+pub(crate) mod screen;
 mod sound_pool;
-mod source;
-mod system;
+pub(crate) mod source;
+pub(crate) mod system;
 mod track;
 
 use std::sync::Arc;
@@ -32,6 +35,7 @@ pub(super) fn register(reg: &mut Registry) {
     codec::register(reg);
     codec_list::register(reg);
     extractor::register(reg);
+    muxer::register(reg);
     policy::register(reg);
     player::register(reg);
     record::register(reg);
@@ -173,6 +177,25 @@ fn stream_of(env: &Env, attributes: Ref) -> Result<i32, Thrown> {
 fn direct_bytes(env: &Env, buffer: Ref, from: i32, count: i32) -> Result<Option<Vec<u8>>, Thrown> {
     let Some(at) = direct_place(env, buffer, from, count)? else { return Ok(None) };
     Ok(user::read_bytes(at, count as usize).ok())
+}
+
+/// A part of any `ByteBuffer`, counted from its start. `None` when the part lies outside.
+fn buffer_bytes(env: &Env, buffer: Ref, from: i32, count: i32) -> Result<Option<Vec<u8>>, Thrown> {
+    if buffer.is_null() || from < 0 || count < 0 {
+        return Ok(None);
+    }
+    let array = env.field::<Ref>(buffer, "hb")?;
+    if array.is_null() {
+        return direct_bytes(env, buffer, from, count);
+    }
+    let start = env.field::<i32>(buffer, "offset")?.max(0) as usize + from as usize;
+    let all = env.elements::<i8>(array)?;
+    if start + count as usize > all.len() {
+        return Ok(None);
+    }
+    let mut out = vec![0i8; count as usize];
+    all.read(start, &mut out);
+    Ok(Some(bytemuck::cast_vec(out)))
 }
 
 /// The address of a part of a direct `ByteBuffer`.

@@ -11,7 +11,7 @@ use bareapk_os::SockAddr;
 use bareapk_os::abi::{AF_UNIX, O_CLOEXEC, O_RDONLY, SOCK_CLOEXEC, SOCK_STREAM};
 use parking_lot::RwLock;
 
-use crate::elf::exports::{self, Exports};
+use crate::elf::exports::{self, Exports, Variable};
 use crate::elf::{Builder, EM_AARCH64};
 use crate::process::{HostFunction, NativeError, Process};
 use crate::thread::{Exit, Thread};
@@ -43,12 +43,13 @@ const FOLDER: &str = "/system/lib64";
 pub struct HostLibrary {
     name: String,
     functions: BTreeMap<String, HostFunction>,
+    pointers: BTreeMap<String, Vec<u8>>,
 }
 
 impl HostLibrary {
     /// `name` is that of the file, such as `libEGL.so`.
     pub fn new(name: &str) -> HostLibrary {
-        HostLibrary { name: name.to_owned(), functions: BTreeMap::new() }
+        HostLibrary { name: name.to_owned(), functions: BTreeMap::new(), pointers: BTreeMap::new() }
     }
 
     /// Adds a function. It takes its arguments from the thread, with [`Thread::argument`] and [`Thread::float_argument`], and
@@ -59,6 +60,12 @@ impl HostLibrary {
         f: impl Fn(&mut Thread) -> Result<(), Exit> + Send + Sync + 'static,
     ) -> HostLibrary {
         self.functions.insert(name.to_owned(), Box::new(f));
+        self
+    }
+
+    /// Adds a variable that points at these bytes. The original has it empty when the bytes are in another library.
+    pub fn pointer(mut self, name: &str, bytes: &[u8]) -> HostLibrary {
+        self.pointers.insert(name.to_owned(), bytes.to_owned());
         self
     }
 }
@@ -85,8 +92,8 @@ impl Process {
     /// Puts the libraries of the host into the file system of the guest. Everything that `given` lacks is reported when it is
     /// called. This must happen before the guest loads one of them.
     pub fn add_libraries(&self, given: Vec<HostLibrary>) -> Result<(), NativeError> {
-        let mut given: HashMap<String, BTreeMap<String, HostFunction>> =
-            given.into_iter().map(|l| (l.name, l.functions)).collect();
+        let mut given: HashMap<String, HostLibrary> =
+            given.into_iter().map(|l| (l.name.clone(), l)).collect();
         // Names that a library which stays wants from one that does not exist here.
         let mut orphans: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for name in KEPT {
@@ -108,20 +115,21 @@ impl Process {
             }
         }
         for name in HOSTED {
-            let functions = given.remove(name).unwrap_or_default();
+            let library = given.remove(name).unwrap_or_else(|| HostLibrary::new(name));
             let original = self.exports(name)?;
-            if original.is_none() && functions.is_empty() {
+            if original.is_none() && library.functions.is_empty() {
                 continue;
             }
-            self.add_library(name, functions, original.unwrap_or_default())?;
+            self.add_library(library, original.unwrap_or_default())?;
         }
-        for (name, functions) in given {
-            self.add_library(&name, functions, Exports::default())?;
+        for library in given.into_values() {
+            self.add_library(library, Exports::default())?;
         }
         for (name, mut wanted) in orphans {
             wanted.sort();
             wanted.dedup();
-            self.add_library(&name, BTreeMap::new(), Exports { functions: wanted, ..Exports::default() })?;
+            let original = Exports { functions: wanted, ..Exports::default() };
+            self.add_library(HostLibrary::new(&name), original)?;
         }
         Ok(())
     }
@@ -140,13 +148,13 @@ impl Process {
             t.give(opened.unwrap_or(-1) as i64 as u64);
             Ok(())
         }))?;
-        let start: HostFunction = Box::new(move |t| {
-            // The argument is the place for the address of the function.
-            let _ = crate::user::write(t.argument(0), open);
-            Ok(())
-        });
-        let functions = BTreeMap::from([("netdClientInitDnsOpenProxy".to_owned(), start)]);
-        self.add_library("libnetd_client.so", functions, Exports::default())
+        let library =
+            HostLibrary::new("libnetd_client.so").function("netdClientInitDnsOpenProxy", move |t| {
+                // The argument is the place for the address of the function.
+                let _ = crate::user::write(t.argument(0), open);
+                Ok(())
+            });
+        self.add_library(library, Exports::default())
     }
 
     /// The names of a library in the image.
@@ -162,19 +170,15 @@ impl Process {
         exports::read(&bytes[..n]).map(Some).map_err(bad)
     }
 
-    fn add_library(
-        &self,
-        name: &str,
-        functions: BTreeMap<String, HostFunction>,
-        original: Exports,
-    ) -> Result<(), NativeError> {
+    fn add_library(&self, library: HostLibrary, original: Exports) -> Result<(), NativeError> {
+        let HostLibrary { name, functions, pointers } = library;
         let mut b = Builder::new(EM_AARCH64);
-        b.soname = Some(name.to_owned());
+        b.soname = Some(name.clone());
         b.needed = vec!["libc.so".to_owned()];
         let missing: Vec<String> =
             original.functions.into_iter().filter(|f| !functions.contains_key(f)).collect();
         let names = Arc::new(missing);
-        let library = name.to_owned();
+        let library = name.clone();
         let known = names.clone();
         let report = self.add_function(Box::new(move |t| {
             let f = known.get(t.cpu.x[17] as usize).map_or("?", String::as_str);
@@ -192,10 +196,17 @@ impl Process {
         }
         for (f, code) in functions {
             let address = self.add_function(code)?;
-            self.hosted.0.write().insert((name.to_owned(), f.clone()), address);
+            self.hosted.0.write().insert((name.clone(), f.clone()), address);
             add(f, 0, address);
         }
-        for v in original.variables {
+        let others = original.variables.into_iter().filter(|v| !pointers.contains_key(&v.name));
+        let empty = vec![0; 8];
+        let own = pointers.iter().map(|(name, bytes)| Variable {
+            name: name.clone(),
+            content: empty.clone(),
+            target: Some(bytes.clone()),
+        });
+        for v in others.chain(own) {
             let at = b.data.len() as u64;
             b.data.extend(&v.content);
             b.objects.push((v.name, at, v.content.len() as u64));

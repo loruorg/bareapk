@@ -14,4 +14,5 @@ Codecs: facts Two colors 1000 64 yes
 Codecs: frames 64x48 red, 64x48 blue, 32x24 blue
 Codecs: size 64x48
 Codecs: played true ok first true
+Codecs: saved true true true audio/mp4a-latm 44100/2 550 ms true
 Codecs: done

@@ -11,6 +11,7 @@ mod graphics;
 mod input;
 mod looper;
 mod misc;
+mod sound;
 mod vulkan;
 mod window;
 
@@ -50,6 +51,9 @@ pub(crate) struct Guest {
     input: input::Tables,
     /// By the address of what the app knows.
     activities: Mutex<HashMap<u64, Arc<activity::Activity>>>,
+    audio_builders: Objects<Mutex<sound::aaudio::Builder>>,
+    audio_streams: Objects<sound::aaudio::Stream>,
+    opensl: sound::opensl::State,
 }
 
 /// The result of a function: what it returns, or the end of the thread.
@@ -57,22 +61,34 @@ type Answer = Result<u64, Exit>;
 type Function = fn(&Guest, &mut Thread) -> Answer;
 type FloatFunction = fn(&Guest, &mut Thread) -> f32;
 
-/// Puts functions into a library.
+/// Puts functions and variables into a library.
 struct Library {
     library: HostLibrary,
     guest: Arc<Guest>,
 }
 
 impl Library {
-    fn functions(mut self, all: &[(&str, Function)]) -> Self {
-        for (name, f) in all {
-            let (guest, f) = (self.guest.clone(), *f);
-            self.library = self.library.function(name, move |t| {
-                let result = f(&guest, t)?;
-                t.give(result);
-                Ok(())
-            });
-        }
+    fn function(
+        mut self,
+        name: &str,
+        f: impl Fn(&Guest, &mut Thread) -> Answer + Send + Sync + 'static,
+    ) -> Self {
+        let guest = self.guest.clone();
+        self.library = self.library.function(name, move |t| {
+            let result = f(&guest, t)?;
+            t.give(result);
+            Ok(())
+        });
+        self
+    }
+
+    fn functions(self, all: &[(&str, Function)]) -> Self {
+        all.iter().fold(self, |library, (name, f)| library.function(name, *f))
+    }
+
+    /// A variable that points at these bytes.
+    fn pointer(mut self, name: &str, bytes: &[u8]) -> Self {
+        self.library = self.library.pointer(name, bytes);
         self
     }
 
@@ -103,6 +119,9 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
         buffers: Objects::default(),
         input: input::Tables::default(),
         activities: Mutex::default(),
+        audio_builders: Objects::default(),
+        audio_streams: Objects::default(),
+        opensl: sound::opensl::State::default(),
     });
     let _ = vm.extension::<Slot>().0.set(guest.clone());
     let library = |name: &str| Library { library: HostLibrary::new(name), guest: guest.clone() };
@@ -118,7 +137,10 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let native_window = buffer::register(window::register(library("libnativewindow.so")));
     let graphics = graphics::register(library("libjnigraphics.so"));
     let vulkan = vulkan::register(library("libvulkan.so"));
-    vec![android.library, native_window.library, graphics.library, vulkan.library]
+    let streams = sound::aaudio::register(library("libaaudio.so"));
+    let objects = sound::opensl::register(library("libOpenSLES.so"));
+    let all = [android, native_window, graphics, vulkan, streams, objects];
+    all.into_iter().map(|l| l.library).collect()
 }
 
 /// `-1` as C code has it.

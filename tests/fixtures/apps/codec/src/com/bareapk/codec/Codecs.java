@@ -12,6 +12,7 @@ import android.media.MediaCodecList;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaMuxer;
 import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.os.Handler;
@@ -19,6 +20,7 @@ import android.os.HandlerThread;
 import android.util.Log;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -51,6 +53,7 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
                 callbacks(holder);
                 facts();
                 play(holder);
+                save();
                 log("done");
             } catch (Throwable t) {
                 log("failed: " + t);
@@ -298,5 +301,59 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
         long took = (System.nanoTime() - start) / 1_000_000;
         log("played " + done + " " + (took > 800 && took < 4000 ? "ok" : "in " + took) + " first " + (first.getCount() == 0));
         p.release();
+    }
+
+    /** Half a second of a tone, through the encoder into a file. */
+    private void save() throws IOException {
+        File file = new File(getCacheDir(), "tone.m4a");
+        MediaFormat f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 2);
+        f.setInteger(MediaFormat.KEY_BIT_RATE, 96000);
+        f.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+        MediaCodec c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+        c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        c.start();
+        MediaMuxer muxer = new MediaMuxer(file.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        int written = 0, packets = 0, track = -1, all = 22050;
+        boolean config = false, fed = false;
+        while ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0) {
+            int i = fed ? -1 : c.dequeueInputBuffer(1000);
+            if (i >= 0) {
+                ByteBuffer b = c.getInputBuffer(i);
+                int start = written;
+                for (int n = Math.min(all - written, 2000); n > 0; n--, written++) {
+                    short v = (short) (9000 * Math.sin(2 * Math.PI * 500 * written / 44100));
+                    b.putShort(v).putShort(v);
+                }
+                fed = written == all;
+                c.queueInputBuffer(i, 0, b.position(), start * 1_000_000L / 44100, fed ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+            }
+            int o = c.dequeueOutputBuffer(info, 1000);
+            if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                track = muxer.addTrack(c.getOutputFormat());
+                muxer.start();
+            }
+            if (o < 0) continue;
+            if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                config = info.size == 2;
+            } else if (info.size > 0) {
+                muxer.writeSampleData(track, c.getOutputBuffer(o), info);
+                packets++;
+            }
+            c.releaseOutputBuffer(o, false);
+        }
+        c.release();
+        muxer.stop();
+        muxer.release();
+        MediaExtractor e = new MediaExtractor();
+        e.setDataSource(file.getPath());
+        MediaFormat back = e.getTrackFormat(0);
+        e.selectTrack(0);
+        int count = 1;
+        while (e.advance()) count++;
+        log("saved " + config + " " + (packets >= 22 && packets <= 24) + " " + (count == packets) + " " + back.getString(MediaFormat.KEY_MIME) + " "
+                + back.getInteger(MediaFormat.KEY_SAMPLE_RATE) + "/" + back.getInteger(MediaFormat.KEY_CHANNEL_COUNT) + " "
+                + Math.round(back.getLong(MediaFormat.KEY_DURATION) / 50_000f) * 50 + " ms " + (file.length() < 9000));
+        e.release();
     }
 }
