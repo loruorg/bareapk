@@ -366,6 +366,7 @@ macro_rules! kept_tests {
 }
 
 kept_tests!(kept_arm64, Abi::Arm64);
+kept_tests!(kept_arm32, Abi::Arm32);
 
 /// Random instructions of both instruction sets of 32-bit Arm.
 #[test]

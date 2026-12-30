@@ -25,7 +25,7 @@ const ELSEWHERE: u32 = u32::MAX;
 
 /// True for guests whose translations hold no address that changes from one session to the next, except that of the library.
 pub fn is_kept(guest: Abi) -> bool {
-    guest == Abi::Arm64
+    guest != Abi::X86_64
 }
 
 impl Code {
