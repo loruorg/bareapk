@@ -233,6 +233,8 @@ pub struct Vm {
     pub(crate) old_classes: AtomicUsize,
     /// See [`Vm::check_collections`].
     pub(crate) checks_collections: AtomicBool,
+    /// The interpreter marks what it runs, because no image of the app has code for that yet.
+    pub(crate) marks_runs: AtomicBool,
     /// How many the table of the session has.
     loaders: Mutex<usize>,
     boot: OnceLock<&'static Loader>,
@@ -384,6 +386,7 @@ impl Vm {
             ahead_classes: AtomicUsize::new(0),
             old_classes: AtomicUsize::new(0),
             checks_collections: AtomicBool::new(false),
+            marks_runs: AtomicBool::new(options.app_images.is_some() && key.is_some()),
             loaders: Mutex::default(),
             boot: OnceLock::new(),
             class_class: OnceLock::new(),

@@ -268,6 +268,8 @@ impl Vm {
         if !state.is_decided || used.is_empty() || !has_classes && !has_code {
             return None;
         }
+        // Threads that run already go on with it, and nobody asks again.
+        self.marks_runs.store(false, Relaxed);
         let file = file_in(folder, &app.key);
         let mut early = state.early.clone();
         if app.roots.is_some() && !state.is_used {
@@ -311,6 +313,8 @@ impl Env {
             state.is_used = self.take_app_strings(roots.strings.get());
             state.has_conflict = !state.is_used;
             if state.is_used {
+                self.vm().marks_runs.store(false, Relaxed);
+                self.marks_runs.set(false);
                 self.take_classes(loader, roots);
             }
         }

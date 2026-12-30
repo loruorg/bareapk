@@ -909,7 +909,7 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                 }
                 kind = target.kind();
             }
-            if kind != Kind::Native as u8 && kind != Kind::Compiled as u8 && env.uses_fuel() {
+            if kind != Kind::Native as u8 && kind != Kind::Compiled as u8 && env.counts_call(target) {
                 env.note_call(target);
                 kind = target.kind();
             }

@@ -178,6 +178,11 @@ impl crate::Vm {
         all.filter(|(_, count)| *count > 0).collect()
     }
 
+    /// The methods that the interpreter has run at least once in a session that can leave an image of its app and has none.
+    pub fn ran_methods(&self) -> Vec<&'static Method> {
+        self.linked_methods().into_iter().filter(|m| m.has_run()).collect()
+    }
+
     /// True if the image of an app can have code for the method: it belongs to the app, or to a class of the start image.
     pub fn can_have_code_ahead(&self, method: &Method) -> bool {
         let class = method.class();
@@ -309,7 +314,7 @@ impl Method {
 
     /// How often the interpreter has noted the method. It goes on while the method waits for the compiler.
     pub fn heat(&self) -> u32 {
-        self.counter().load(Relaxed)
+        self.counter().load(Relaxed) & !super::RAN
     }
 
     /// The same without the mark that somebody has asked for code.
@@ -317,9 +322,23 @@ impl Method {
         self.heat() & !super::ASKED
     }
 
+    /// Notes that the interpreter runs the method, for the image of the app.
+    #[inline(always)]
+    pub(crate) fn mark_run(&self) {
+        let counter = self.counter();
+        if counter.load(Relaxed) & super::RAN == 0 {
+            counter.fetch_or(super::RAN, Relaxed);
+        }
+    }
+
+    /// True if the interpreter has run the method while the session [looked](crate::Vm::ran_methods).
+    fn has_run(&self) -> bool {
+        self.counter().load(Relaxed) & super::RAN != 0
+    }
+
     /// Lets the interpreter count from the start again.
     pub(super) fn forget_heat(&self) {
-        self.counter().store(0, Relaxed);
+        self.counter().fetch_and(super::RAN, Relaxed);
     }
 
     /// The offset of its machine code, if it has any.
