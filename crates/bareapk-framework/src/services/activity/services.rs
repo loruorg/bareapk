@@ -98,6 +98,7 @@ impl Services {
         if let Some(name) = self.with(&class, |s| s.name.clone()) {
             return Ok((class, name.get(env)));
         }
+        super::loading::prepare(env, &java::text_field(env, info, "packageName")?.unwrap_or_default())?;
         let token = env.new_object("android/os/Binder", "()V", ())?;
         let name = info::name_of(env, info)?;
         self.list.lock().push(Running {

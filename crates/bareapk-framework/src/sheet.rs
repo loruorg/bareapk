@@ -135,7 +135,7 @@ impl Sheet {
 
     fn unpacked(&self, packed: &[u8]) -> Vec<u8> {
         let mut pixels = vec![0; Self::bytes(self.width, self.height)];
-        let whole = bareapk_mem::unpack(packed, &mut pixels);
+        let whole = bareapk_mem::unpack_words(packed, &mut pixels);
         debug_assert!(whole, "packed pixels come back");
         pixels
     }
@@ -245,7 +245,7 @@ impl Sheet {
         if let Pixels::Plain(pixels) = &*guard {
             let mut out = Vec::new();
             let can_go = self.again.lock().is_some();
-            if bareapk_mem::pack(pixels, &mut out, if can_go { SMALL } else { pixels.len() / 2 }) {
+            if bareapk_mem::pack_words(pixels, &mut out, if can_go { SMALL } else { pixels.len() / 2 }) {
                 *guard = Pixels::Packed(Packed { bytes: out.into(), looked: AtomicBool::new(false) });
             } else if can_go {
                 *guard = Pixels::Gone;

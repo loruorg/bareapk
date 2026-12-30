@@ -9,10 +9,11 @@ use bareapk::{App, LogLevel, MemoryPart, MemoryReport, Network, Runtime};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// A name, the most that a small app may have after its rest in MB, and where the report says it.
+/// A name, the most that a small app may have after its rest in MB, and where the report says it. The numbers are for a platform
+/// without a start image. With one, an app has about half of the first.
 type Limit = (&'static str, f64, fn(&MemoryPart) -> u64);
 
-const LIMITS: [Limit; 2] = [("changed", 18.0, |p| p.dirty), ("resident", 30.0, |p| p.resident)];
+const LIMITS: [Limit; 2] = [("changed", 9.0, |p| p.dirty), ("resident", 17.0, |p| p.resident)];
 
 struct Session {
     app: App,

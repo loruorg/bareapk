@@ -633,7 +633,14 @@ impl Context {
         if texture.shape().external {
             return fail(gl::INVALID_ENUM);
         }
-        let (region, i) = Self::part_of_level(&texture.content.lock(), texture.shape().kind, face, level, place, [w, h, 1])?;
+        let (region, i) = Self::part_of_level(
+            &texture.content.lock(),
+            texture.shape().kind,
+            face,
+            level,
+            place,
+            [w, h, 1],
+        )?;
         let source = self.read_picture()?;
         if source.internal.format.class() != i.format.class() || matches!(i.format, Format::Compressed(_)) {
             return fail(gl::INVALID_OPERATION);

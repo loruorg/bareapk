@@ -1,4 +1,4 @@
-//! `VelocityTracker`: how fast a finger moves, by a parabola through its last samples.
+//! `VelocityTracker`: how fast a finger moves, by a parabola through its last samples, and how fast a wheel turns.
 
 use std::collections::VecDeque;
 
@@ -13,6 +13,8 @@ const HORIZON: i64 = 100_000_000;
 const STOPPED: i64 = 40_000_000;
 const MOST_SAMPLES: usize = 20;
 const AXES: [usize; 3] = [axis::X, axis::Y, axis::SCROLL];
+/// The place in [`AXES`] of the one that gives steps in place of positions.
+const STEPS: usize = 2;
 
 const DOWN: i32 = 0;
 const UP: i32 = 1;
@@ -60,13 +62,14 @@ impl State {
             }
             _ => {}
         }
-        for sample in &event.samples {
+        for (at, sample) in event.samples.iter().enumerate() {
             if sample.time - self.last_time > STOPPED && self.last_time != 0 {
                 self.tracks.clear();
             }
             self.last_time = sample.time;
-            for (pointer, coords) in event.pointers.iter().zip(&sample.coords) {
-                let place = AXES.map(|a| coords.get(a));
+            for (index, pointer) in event.pointers.iter().enumerate() {
+                // As the view sees it. A list that moves its own window adds that to the event.
+                let place = AXES.map(|a| event.axis(a, index, at as i32, false).unwrap_or_default());
                 let track = match self.tracks.iter().position(|t| t.id == pointer.id) {
                     Some(at) => &mut self.tracks[at],
                     None => {
@@ -99,7 +102,7 @@ impl Track {
             .filter(|(time, _)| now - time <= HORIZON)
             .map(|(time, place)| ((time - now) as f64 / 1e9, f64::from(place[axis])))
             .collect();
-        slope(&recent) as f32
+        (if axis == STEPS { push(&recent) } else { slope(&recent) }) as f32
     }
 }
 
@@ -123,6 +126,29 @@ fn slope(samples: &[(f64, f64)]) -> f64 {
         }
     }
     cov_tx / cov_tt
+}
+
+/// The speed of something that gives steps. Each step does work on a body without friction, and the body has the speed that
+/// belongs to its energy.
+fn push(samples: &[(f64, f64)]) -> f64 {
+    let speed = |work: f64| work.signum() * (2.0 * work.abs()).sqrt();
+    let mut work = 0.0;
+    for (n, pair) in samples.windows(2).enumerate() {
+        let &[(before, _), (now, step)] = pair else { continue };
+        if now == before {
+            continue;
+        }
+        let current = step / (now - before);
+        if samples.len() == 2 {
+            return current;
+        }
+        work += (current - speed(work)) * current.abs();
+        if n == 0 {
+            // The body had this speed already when the first step came.
+            work *= 0.5;
+        }
+    }
+    speed(work)
 }
 
 type T = Peer<Tracker>;
@@ -178,5 +204,16 @@ mod tests {
             (0..8).map(|n| f64::from(n - 7) * 0.01).map(|t| (t, 1000.0 * t * t + 200.0 * t)).collect();
         assert!((slope(&faster) - 200.0).abs() < 1e-6);
         assert_eq!(slope(&[(0.0, 4.0)]), 0.0);
+    }
+
+    #[test]
+    fn steps_of_a_wheel() {
+        let steady: Vec<_> = (0..6).map(|n| (f64::from(n - 5) * 0.01, -30.0)).collect();
+        assert!((push(&steady) + 3000.0).abs() < 1e-6);
+        assert!((push(&steady[..2]) + 3000.0).abs() < 1e-6);
+        assert_eq!(push(&steady[..1]), 0.0);
+        // 1000 at first, then a push of 3000: the work is 500,000 and 6,000,000.
+        let faster = push(&[(-0.02, 0.0), (-0.01, 10.0), (0.0, 30.0)]);
+        assert!((faster - 13_000_000f64.sqrt()).abs() < 1e-6, "{faster}");
     }
 }

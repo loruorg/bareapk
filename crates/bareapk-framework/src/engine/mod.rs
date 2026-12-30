@@ -8,6 +8,7 @@ mod idle;
 pub(crate) mod input;
 mod intents;
 mod picture;
+pub(crate) mod samples;
 pub(crate) mod shell;
 mod views;
 
@@ -32,7 +33,8 @@ use crate::launch::{self, Started};
 use crate::natives::media;
 use crate::natives::os::looper;
 use crate::services::activity::{self, broadcasts};
-use crate::services::{clipboard, location, notification, traffic};
+use crate::services::package::installer;
+use crate::services::{clipboard, location, notification, shortcut, traffic};
 use crate::session::Session;
 use crate::{Addresses, guest, screen};
 
@@ -141,6 +143,7 @@ impl Runtime {
         media::silence(&self.vm);
         // Threads that stand still cannot end.
         self.resume();
+        shortcut::save(&self.vm);
         if let Err(e) = self.vm.end_threads() {
             // Without memory for the end they stand still for ever, so nothing of the old process happens any more.
             self.session.log_error("ActivityManager", &format!("the threads of the old process stay: {e}"));
@@ -287,6 +290,7 @@ impl Runtime {
             uptime_ms: os.monotonic_nanos() as u64 / 1_000_000,
             frames: screen::of(&self.vm).frames(),
             threads: crate::files::list(os, "/proc/self/task").len() as u32,
+            start: self.session.timeline.parts(),
             ..Stats::default()
         }
     }
@@ -342,6 +346,13 @@ impl Engine for Runtime {
         let reply = match request {
             Request::Info => Reply::Info(self.info()),
             Request::Stats => Reply::Stats(self.stats()),
+            Request::InstallAnswer { number, error } => {
+                if !self.on_main(move |env| installer::host_answers(env, number, error))? {
+                    let text = format!("the app did not ask for an installation with the number {number}");
+                    return Err(Failure::new(FailureKind::NotFound, text));
+                }
+                Reply::Done
+            }
             Request::Memory => Reply::Memory(memory(&self.vm)),
             Request::Logs { level, limit } => {
                 Reply::Logs { lines: self.session.log.last(level, limit as usize) }
@@ -388,7 +399,7 @@ impl Engine for Runtime {
                 self.redraw();
                 Reply::Done
             }
-            Request::Icon { size } => return self.icon(size),
+            Request::Icon { size, shortcut } => return self.icon(size, shortcut),
             Request::Screenshot { raw } => return self.screenshot(raw),
             Request::ViewTree => Reply::ViewTree { windows: self.on_main(views::tree)? },
             Request::SetPermission { permission, granted } => {
@@ -454,6 +465,15 @@ impl Engine for Runtime {
                 }
                 Reply::Done
             }
+            Request::Shortcuts => Reply::Shortcuts { items: self.on_main(shortcut::infos)? },
+            Request::OpenShortcut { id } => {
+                let name = id.clone();
+                if !self.on_main(move |env| shortcut::open(env, &name))? {
+                    let text = format!("the app has no shortcut {id:?}. `shortcuts` lists them");
+                    return Err(Failure::new(FailureKind::NotFound, text));
+                }
+                Reply::Done
+            }
             Request::Send(intent) => {
                 self.send(intent)?;
                 Reply::Done
@@ -483,6 +503,7 @@ impl Engine for Runtime {
                 self.say_goodbye();
                 crate::web::end(&self.vm);
                 traffic::save(&self.vm, &self.session);
+                shortcut::save(&self.vm);
                 self.session.end(ExitReason::Stopped);
                 Reply::Done
             }

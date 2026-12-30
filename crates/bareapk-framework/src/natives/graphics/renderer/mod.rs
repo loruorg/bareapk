@@ -22,6 +22,7 @@ use super::texture::{self, LayerPeer};
 use super::vector::VectorAnimatorPeer;
 use crate::natives::view::surface::target_of;
 use crate::raw::nothing;
+use crate::timeline::Part;
 
 /// The Rust side of a `HardwareRenderer`.
 struct WindowPeer(Arc<Window>);
@@ -48,6 +49,9 @@ pub(crate) fn is_busy(vm: &Vm) -> bool {
 }
 
 fn draw_frame(env: &Env, w: W, info: Ref, count: i32) -> Result<i32, Thrown> {
+    if let Some(session) = crate::session::of(env.vm()) {
+        session.timeline.end(Part::Draw);
+    }
     let numbers = env.array_range::<i64>(info, 0, count)?.to_vec();
     let nanos = numbers.get(VSYNC).copied().filter(|n| *n > 0);
     let nanos = nanos.unwrap_or_else(|| env.vm().os().monotonic_nanos());

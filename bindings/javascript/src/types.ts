@@ -82,6 +82,14 @@ export interface Notification {
   ongoing: boolean;
 }
 
+/** Something that an app offers to open from outside. */
+export interface Shortcut {
+  id: string;
+  label: string;
+  /** A longer name, for a place with more room. */
+  long_label: string | null;
+}
+
 export type LogLevel = "verbose" | "debug" | "info" | "warn" | "error" | "fatal";
 
 /** A line of the log. */
@@ -107,7 +115,9 @@ export type AppEvent =
   | ({ event: "log" } & LogLine)
   | { event: "toast"; text: string }
   | { event: "notifications"; count: number }
+  | { event: "shortcuts"; count: number }
   | { event: "open_url"; url: string }
+  | { event: "install_app"; number: number; files: string[]; package: string; label: string }
   | { event: "open_ports"; ports: OpenPort[] }
   | { event: "resized"; width: number; height: number }
   | { event: "not_responding"; trace: string }

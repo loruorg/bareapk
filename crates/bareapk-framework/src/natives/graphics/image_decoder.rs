@@ -6,22 +6,26 @@ use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::canvas::{Op, Recorder};
 use bareapk_gfx::geom::IRect;
 use bareapk_gfx::picture::{
-    After, DecodeOptions, Flaw, Moving, NinePatchFile, Orientation, PictureError, PictureInfo, Shape, Target,
-    decode_to, inspect, needs_scaling, sampled_size,
+    After, DecodeOptions, Flaw, Moving, NinePatchFile, Orientation, Picture, PictureError, PictureInfo,
+    Shape, Target, decode_later, decode_to, inspect, needs_scaling, sampled_size,
 };
 use bareapk_gfx::raster::PixelFormat;
 use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown};
+use bytes::Bytes;
 
 use super::bitmap::{NewBitmap, color_space_object, new_object};
 use super::canvas::CanvasPeer;
 use super::decode::{bytes_object, insets_object, note};
 use super::peers::{ColorFilterPeer, SpacePeer, read_rect, write_rect};
 use super::streams::{read_all, read_asset, read_buffer, read_descriptor, read_into};
+use crate::natives::content::assets::is_system;
 use crate::natives::os::looper::Looper;
 
 /// The Rust side of an `ImageDecoder`.
 struct Decoder {
-    bytes: Arc<[u8]>,
+    bytes: Bytes,
+    /// The file is known to be good, so nobody has to look at its pixels before they are drawn.
+    is_system: bool,
     file: PictureInfo,
     turn: Orientation,
     nine: NinePatchFile,
@@ -71,10 +75,16 @@ impl Decoder {
 }
 
 fn create(env: &Env, bytes: Vec<u8>, source: Ref) -> Result<Ref, Thrown> {
-    create_from(env, bytes, None, source)
+    create_from(env, bytes.into(), false, None, source)
 }
 
-fn create_from(env: &Env, bytes: Vec<u8>, failure: Option<Global>, source: Ref) -> Result<Ref, Thrown> {
+fn create_from(
+    env: &Env,
+    bytes: Bytes,
+    is_system: bool,
+    failure: Option<Global>,
+    source: Ref,
+) -> Result<Ref, Thrown> {
     let file = match (inspect(&bytes), &failure) {
         (Ok(file), None) => file,
         // The frames of an animation are counted at once, so all of them must be there.
@@ -89,7 +99,7 @@ fn create_from(env: &Env, bytes: Vec<u8>, failure: Option<Global>, source: Ref) 
     };
     let (turn, nine) = (Orientation::read(&bytes), NinePatchFile::read(&bytes));
     let (animated, is_nine) = (file.animated, nine.patch.is_some());
-    let decoder = Decoder { bytes: bytes.into(), turn, nine, file, failure };
+    let decoder = Decoder { bytes, is_system, turn, nine, file, failure };
     let (width, height) = decoder.upright((decoder.file.width, decoder.file.height));
     let peer = Peer::new(env, decoder);
     env.new_object(CLASS, "(JIIZZ)V", (peer.raw(), width as i32, height as i32, animated, is_nine))
@@ -162,7 +172,13 @@ fn decode(
         ..DecodeOptions::default()
     };
     let target = Target { width: width as u32, height: height as u32, crop };
-    let made = env.blocking(|| decode_to(&d.bytes, &target, &options));
+    let later = (d.is_system && !processed)
+        .then(|| decode_later(d.bytes.clone(), &d.file, &target, &options))
+        .flatten();
+    let made = match later {
+        Some(bitmap) => Ok(Picture { bitmap, flaw: None }),
+        None => env.blocking(|| decode_to(&d.bytes, &target, &options)),
+    };
     let picture = made.map_err(|error| {
         note(env, &error);
         env.throw_io(&format!("getPixels failed with error {error}"))
@@ -213,8 +229,7 @@ fn register_decoder(reg: &mut Registry) {
     }
     reg.class(CLASS)
         .method("nCreate", descriptor!("(J"), |env: &Env, asset: i64, _animated: bool, source: Ref| {
-            let bytes = read_asset(env, asset)?.to_vec();
-            create(env, bytes, source)
+            create_from(env, read_asset(env, asset)?, is_system(env, asset), None, source)
         })
         .method(
             "nCreate",
@@ -238,7 +253,7 @@ fn register_decoder(reg: &mut Registry) {
                 let mut bytes = Vec::new();
                 let read = read_into(env, stream, storage, &mut bytes);
                 let failure = read.err().map(|thrown| env.global(env.catch(thrown)));
-                create_from(env, bytes, failure, source)
+                create_from(env, bytes.into(), false, failure, source)
             },
         )
         .method(
