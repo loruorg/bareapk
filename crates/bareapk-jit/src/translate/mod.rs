@@ -73,6 +73,8 @@ struct Scope {
     last_site: Option<(u32, u32)>,
     variables: HashMap<(u16, Bank), Variable>,
     blocks: Vec<Block>,
+    /// The current block runs rarely.
+    is_cold: bool,
     /// For each list of handlers, where exceptions go, and the site that stands for the list.
     landings: HashMap<usize, (Block, u32)>,
     caught: Variable,
@@ -151,6 +153,7 @@ impl Scope {
     fn new(b: &mut FunctionBuilder, body: Rc<Body>, returns: Returns, outer: Block, caller: Option<u32>) -> Scope {
         Scope {
             blocks: body.flow.blocks.iter().map(|_| b.create_block()).collect(),
+            is_cold: false,
             body,
             returns,
             outer,
@@ -507,6 +510,10 @@ impl Translator<'_> {
             self.b.switch_to_block(self.scope.blocks[block]);
             self.scope.result = None;
             self.scope.compared = None;
+            self.scope.is_cold = self.scope.body.flow.blocks[block].is_cold;
+            if self.scope.is_cold {
+                self.b.set_cold_block(self.scope.blocks[block]);
+            }
             let range = self.scope.body.flow.blocks[block].insns.clone();
             if self.scope.body.flow.blocks[block].is_loop {
                 self.poll(self.scope.body.flow.insns[range.start].pc);
