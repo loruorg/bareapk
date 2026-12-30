@@ -22,21 +22,53 @@ pub enum Kind {
     Image,
 }
 
+impl Kind {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Display => "android/opengl/EGLDisplay",
+            Self::Config => "android/opengl/EGLConfig",
+            Self::Context => "android/opengl/EGLContext",
+            Self::Surface => "android/opengl/EGLSurface",
+            Self::Sync => "android/opengl/EGLSync",
+            Self::Image => "android/opengl/EGLImage",
+        }
+    }
+
+    /// The constant for number 0, and whether only the newer class has it.
+    fn none(self) -> Option<(&'static str, bool)> {
+        match self {
+            Self::Config => None,
+            Self::Display => Some(("EGL_NO_DISPLAY", false)),
+            Self::Context => Some(("EGL_NO_CONTEXT", false)),
+            Self::Surface => Some(("EGL_NO_SURFACE", false)),
+            Self::Sync => Some(("EGL_NO_SYNC", true)),
+            Self::Image => Some(("EGL_NO_IMAGE", true)),
+        }
+    }
+}
+
+const CLASS: &str = "android/opengl/EGL14";
+const NEW_CLASS: &str = "android/opengl/EGL15";
+
 /// An object of `android.opengl` for a number.
 pub fn new(env: &Env, kind: Kind, number: u64) -> Result<Ref, Thrown> {
-    let (class, holder, none) = match kind {
-        Kind::Display => ("android/opengl/EGLDisplay", "android/opengl/EGL14", "EGL_NO_DISPLAY"),
-        Kind::Config => ("android/opengl/EGLConfig", "", ""),
-        Kind::Context => ("android/opengl/EGLContext", "android/opengl/EGL14", "EGL_NO_CONTEXT"),
-        Kind::Surface => ("android/opengl/EGLSurface", "android/opengl/EGL14", "EGL_NO_SURFACE"),
-        Kind::Sync => ("android/opengl/EGLSync", "android/opengl/EGL15", "EGL_NO_SYNC"),
-        Kind::Image => ("android/opengl/EGLImage", "android/opengl/EGL15", "EGL_NO_IMAGE"),
-    };
-    if number == 0 && !holder.is_empty() {
+    match kind.none() {
         // Apps compare these with `==`.
-        return env.static_field(holder, none);
+        Some((name, is_new)) if number == 0 => env.static_field(if is_new { NEW_CLASS } else { CLASS }, name),
+        _ => env.new_object(kind.class(), "(J)V", (number as i64,)),
     }
-    env.new_object(class, "(J)V", (number as i64,))
+}
+
+/// Makes the objects that stand for nothing, when their class starts.
+pub fn set_constants(env: &Env, is_new: bool) -> Result<(), Thrown> {
+    for kind in [Kind::Display, Kind::Context, Kind::Surface, Kind::Sync, Kind::Image] {
+        let Some((name, only_new)) = kind.none().filter(|(_, only_new)| is_new || !only_new) else {
+            continue;
+        };
+        let object = env.new_object(kind.class(), "(J)V", (0i64,))?;
+        env.set_static_field(if only_new || is_new { NEW_CLASS } else { CLASS }, name, object)?;
+    }
+    Ok(())
 }
 
 /// The number in an object of `javax.microedition.khronos.egl`.

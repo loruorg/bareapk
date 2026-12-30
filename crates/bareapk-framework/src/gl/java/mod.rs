@@ -25,7 +25,13 @@ pub(crate) fn find(env: &Env, method: &Method) -> Option<NativeCode> {
     let (name, descriptor) = (method.name(), method.descriptor());
     let name = name.as_ref();
     if name == "_nativeClassInit" {
-        return Some(NativeCode::raw(|_, _, _| Ok(0)));
+        let is_new = class == "EGL15";
+        return Some(match class {
+            "EGL14" | "EGL15" => {
+                NativeCode::raw(move |env, _, _| handles::set_constants(env, is_new).map(|()| 0))
+            }
+            _ => NativeCode::raw(|_, _, _| Ok(0)),
+        });
     }
     let native = match class {
         "EGL14" | "EGL15" | "EGLExt" => egl14::find(name, &descriptor),

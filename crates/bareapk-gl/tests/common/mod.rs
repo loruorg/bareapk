@@ -30,6 +30,21 @@ impl Memory for Everything {
     }
 }
 
+/// Far more than all tests of a program need. The driver of a graphics card can wait for something that never comes.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Ends the program when its tests do not end by themselves.
+fn watch() {
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    WATCH.call_once(|| {
+        std::thread::spawn(|| {
+            std::thread::sleep(PATIENCE);
+            eprintln!("the tests did not end after {PATIENCE:?}");
+            std::process::exit(99);
+        });
+    });
+}
+
 /// Something that a function of OpenGL takes.
 pub trait Argument {
     fn word(self) -> u64;
