@@ -1,0 +1,21 @@
+Player: facts 400 audio/x-wav yes null null null null
+Player: not ready
+Player: Prepare failed.: status=0x1
+Player: released
+Player: prepared 400 at 0 size 0 tracks 1 type 2 chosen 0
+Player: playing true
+Player: completed in ok playing false at 400
+Player: moved to 250 playing false
+Player: the rest in ok
+Player: repeats true true ok
+Player: paused false true
+Player: again at 0
+Player: error -38 0
+Player: object 200
+Player: first is over, second plays true
+Player: second is over in ok
+Player: loaded 0 status true
+Player: loaded 1 status false
+Player: streams truetruetrue and none 0
+Player: unload true false play 0
+Player: done

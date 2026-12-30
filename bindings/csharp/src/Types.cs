@@ -67,7 +67,7 @@ public sealed record Info(
     int ApiLevel);
 
 /// <summary>What an app uses.</summary>
-public sealed record Stats(long MemoryBytes, long JavaHeapBytes, long CpuMs, long UptimeMs, long Frames, long JankyFrames, int Threads);
+public sealed record Stats(long MemoryBytes, long ResidentBytes, long JavaHeapBytes, long CpuMs, long UptimeMs, long Frames, long JankyFrames, int Threads);
 
 /// <summary>A notification of an app.</summary>
 public sealed record Notification(int Id, string? Tag, string? Channel, string Title, string Text);

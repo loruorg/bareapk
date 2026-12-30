@@ -12,26 +12,25 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use bareapk_vm::compiled::helper::{self, Helper};
-use bareapk_vm::compiled::{CompiledCode, INLINED, Inlined, layout};
+use bareapk_vm::compiled::{INLINED, Inlined, layout};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    AliasRegionData, Block, Function, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature, StackSlot,
-    StackSlotData, StackSlotKind, Type, Value, types::*,
+    AliasRegionData, Block, Function, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature, SourceLoc,
+    StackSlot, StackSlotData, StackSlotKind, Type, Value, types::*,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
 use crate::flow::is_call;
 use crate::operands::Bank;
 use crate::plan::Body;
-use crate::shape::{Shape, enter_signature, helper_signature, loop_signature, type_of};
+use crate::shape::{Shape, helper_signature, loop_signature};
 use crate::Refused;
-use crate::compile::Shared;
+use crate::compile::{CONV, Shared};
 
 /// Parts of memory that no two accesses of different parts share, so that the compiler can keep values from one part while
 /// another one changes.
 mod region {
     pub const ENV: u32 = 1;
-    pub const FRAME: u32 = 2;
     pub const WORDS: u32 = 3;
     /// Classes, methods, and the words of objects that never change.
     pub const FIXED: u32 = 4;
@@ -43,15 +42,6 @@ mod region {
     pub const FIELD: u32 = 0x100;
     /// Plus the place.
     pub const STATIC: u32 = 0x8000_0000;
-}
-
-/// Where the frame record is.
-#[derive(Clone, Copy)]
-enum Frame {
-    /// On the stack of the machine code.
-    Own(StackSlot),
-    /// On the stack of the interpreter, whose activation the code finishes.
-    Given(Value),
 }
 
 /// What a comparison put into a register, for the branch after it.
@@ -93,12 +83,12 @@ struct Scope {
 pub struct Translator<'a> {
     b: FunctionBuilder<'a>,
     shared: &'a Shared,
-    code: &'static CompiledCode,
+    /// The number of the unit.
+    unit: u32,
     env: Value,
     base: Value,
-    frame: Frame,
-    /// The frame is only linked where something is called, because the normal way calls nothing.
-    lazy: bool,
+    /// The code finishes an activation of the interpreter.
+    is_loop: bool,
     /// Exceptions that nobody handles go here.
     exit: Block,
     words: Option<StackSlot>,
@@ -113,12 +103,12 @@ pub fn translate(
     shared: &Shared,
     body: Body,
     loop_at: Option<u32>,
-    code: &'static CompiledCode,
+    unit: u32,
     f: &mut Function,
     context: &mut FunctionBuilderContext,
 ) -> Result<Vec<Inlined>, Refused> {
     let shape = Shape::of(body.source.method);
-    f.signature = if loop_at.is_some() { loop_signature(shared.conv) } else { shape.signature(shared.conv) };
+    f.signature = if loop_at.is_some() { loop_signature(CONV) } else { shape.signature(CONV) };
     let mut b = FunctionBuilder::new(f, context);
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
@@ -127,22 +117,14 @@ pub fn translate(
     let params: Vec<Value> = b.block_params(entry).to_vec();
     let exit = b.create_block();
     b.set_cold_block(exit);
-    let frame = if loop_at.is_some() {
-        Frame::Given(params[1])
-    } else {
-        let data = StackSlotData::new(StackSlotKind::ExplicitSlot, layout::FRAME_SIZE, 3);
-        Frame::Own(b.create_sized_stack_slot(data))
-    };
-    let lazy = body.is_quiet;
     let scope = Scope::new(&mut b, Rc::new(body), Returns::Caller, exit, None);
     let mut t = Translator {
         b,
         shared,
-        code,
+        unit,
         env: params[0],
         base: params[0],
-        frame,
-        lazy,
+        is_loop: loop_at.is_some(),
         exit,
         words: None,
         native_frame: None,
@@ -154,7 +136,7 @@ pub fn translate(
     t.base = t.b.ins().load(I64, fixed, params[0], layout::ENV_BASE);
     match loop_at {
         None => t.start_method(&params[2..]),
-        Some(pc) => t.start_loop(pc),
+        Some(_) => t.start_loop(params[1]),
     }
     let first = t.scope.blocks[0];
     t.b.ins().jump(first, &[]);
@@ -205,42 +187,20 @@ impl Translator<'_> {
         self.b.ins().iconst(I32, i64::from(v))
     }
 
-    fn store_frame(&mut self, v: Value, at: i32) {
-        let flags = self.flags(region::FRAME);
-        match self.frame {
-            Frame::Own(slot) => {
-                let p = self.b.ins().stack_addr(I64, slot, 0);
-                self.b.ins().store(flags, v, p, at)
-            }
-            Frame::Given(p) => self.b.ins().store(flags, v, p, at),
-        };
-    }
-
-    fn load_frame(&mut self, ty: Type, at: i32) -> Value {
-        let flags = self.flags(region::FRAME);
-        match self.frame {
-            Frame::Own(slot) => {
-                let p = self.b.ins().stack_addr(I64, slot, 0);
-                self.b.ins().load(ty, flags, p, at)
-            }
-            Frame::Given(p) => self.b.ins().load(ty, flags, p, at),
-        }
-    }
-
     // --- Start and end ---
 
     fn start_method(&mut self, values: &[Value]) {
-        if !self.lazy {
+        // A method that calls nothing needs little of the stack.
+        if !self.scope.body.is_quiet {
             let env = self.flags(region::ENV);
             let floor = self.b.ins().load(I64, env, self.env, layout::ENV_FLOOR);
             let sp = self.b.ins().get_stack_pointer(I64);
             let fits = self.b.ins().icmp(IntCC::UnsignedGreaterThan, sp, floor);
+            self.at_site(0);
             self.guard(fits, |t| {
-                // The exception comes from the caller, whose frame is still the youngest.
                 t.call_helper(helper::OVERFLOW, &[]);
                 t.return_nothing();
             });
-            self.link();
             if self.scope.body.flow.insns.iter().any(|s| is_call(s.insn.code)) {
                 self.poll(0);
             }
@@ -270,46 +230,12 @@ impl Translator<'_> {
         }
     }
 
-    fn start_loop(&mut self, pc: u32) {
-        let site = self.constant(pc.into());
-        self.store_frame(site, layout::FRAME_SITE);
+    fn start_loop(&mut self, registers: Value) {
         for (register, bank) in self.scope.body.facts.at_entry.clone() {
-            let at = layout::FRAME_REGISTERS + i32::from(register) * 4;
             // Two registers lie at any multiple of 4.
-            let Frame::Given(p) = self.frame else { return };
             let any = MemFlagsData::new().with_notrap();
-            let v = self.b.ins().load(bank_type(bank), any, p, at);
+            let v = self.b.ins().load(bank_type(bank), any, registers, i32::from(register) * 4);
             self.define(register, bank, v, bank.bit());
-        }
-        // From here on the collector does not look at the registers any more.
-        let code = self.code_word();
-        self.store_frame(code, layout::FRAME_CODE);
-    }
-
-    /// What a frame has to tell which code runs.
-    fn code_word(&mut self) -> Value {
-        self.constant(std::ptr::from_ref(self.code) as i64 | layout::FRAME_IS_CODE)
-    }
-
-    /// Makes the frame the youngest one.
-    fn link(&mut self) {
-        let env = self.flags(region::ENV);
-        let prev = self.b.ins().load(I64, env, self.env, layout::ENV_FRAME);
-        self.store_frame(prev, layout::FRAME_PREV);
-        let code = self.code_word();
-        self.store_frame(code, layout::FRAME_CODE);
-        if let Frame::Own(slot) = self.frame {
-            let p = self.b.ins().stack_addr(I64, slot, 0);
-            self.b.ins().store(env, p, self.env, layout::ENV_FRAME);
-        }
-    }
-
-    fn unlink(&mut self) {
-        // The interpreter takes its own frame away.
-        if matches!(self.frame, Frame::Own(_)) {
-            let prev = self.load_frame(I64, layout::FRAME_PREV);
-            let env = self.flags(region::ENV);
-            self.b.ins().store(env, prev, self.env, layout::ENV_FRAME);
         }
     }
 
@@ -336,7 +262,6 @@ impl Translator<'_> {
     fn finish_exit(&mut self) {
         self.b.switch_to_block(self.exit);
         self.b.seal_block(self.exit);
-        self.unlink();
         self.return_nothing();
     }
 
@@ -346,10 +271,7 @@ impl Translator<'_> {
             self.b.ins().jump(block, value.as_slice());
             return;
         }
-        if !self.lazy {
-            self.unlink();
-        }
-        let raw = matches!(self.frame, Frame::Given(_));
+        let raw = self.is_loop;
         let value = match value {
             Some((v, bank)) if raw => Some(self.raw_from(v, bank)),
             Some((v, _)) => Some(v),
@@ -428,19 +350,15 @@ impl Translator<'_> {
             return site;
         }
         let site = INLINED | self.inlined.len() as u32;
-        self.inlined.push(Inlined { method: self.scope.body.source.method, pc, caller });
+        self.inlined.push(Inlined { method: self.scope.body.source.method.number(), pc, caller });
         self.scope.last_site = Some((pc, site));
         site
     }
 
-    /// Tells the frame where the code is, before something is called that wants to know.
+    /// Gives the calls that follow a site, which stack traces and handlers of exceptions need.
     fn at_site(&mut self, pc: u32) {
-        if self.lazy {
-            self.link();
-        }
         let site = self.site(pc);
-        let site = self.constant(site.into());
-        self.store_frame(site, layout::FRAME_SITE);
+        self.b.set_srcloc(SourceLoc::new(site));
     }
 
     /// Goes on if `ok` is not zero. Else `fail` runs, which must leave.
@@ -475,9 +393,6 @@ impl Translator<'_> {
         self.sometimes(wanted, |t| {
             t.at_site(pc);
             t.call_helper(helper::STOP, &[]);
-            if t.lazy {
-                t.unlink();
-            }
         });
     }
 
@@ -506,6 +421,7 @@ impl Translator<'_> {
         for (list, block, site) in landings {
             self.b.switch_to_block(block);
             self.b.seal_block(block);
+            self.b.set_srcloc(SourceLoc::new(site));
             let site = self.int(site);
             let Some(found) = self.call_helper(helper::HANDLER, &[site]) else { continue };
             let number = self.b.ins().ireduce(I32, found);
@@ -529,11 +445,18 @@ impl Translator<'_> {
         *self.signatures.entry(s.clone()).or_insert_with(|| b.import_signature(s))
     }
 
+    /// The address of a function of the runtime.
+    fn helper(&mut self, number: usize) -> Value {
+        let fixed = self.fixed();
+        let table = self.b.ins().load(I64, fixed, self.env, layout::ENV_HELPERS);
+        self.b.ins().load(I64, fixed, table, number as i32 * 8)
+    }
+
     /// Calls a function of the runtime. The caller cares about the site and exceptions.
     fn call_helper(&mut self, h: Helper, args: &[Value]) -> Option<Value> {
         debug_assert_eq!(h.args.len(), args.len());
-        let signature = self.signature(helper_signature(&h, self.shared.conv));
-        let address = self.constant(h.address as i64);
+        let signature = self.signature(helper_signature(&h, CONV));
+        let address = self.helper(h.number);
         let mut all = vec![self.env];
         all.extend(args);
         let call = self.b.ins().call_indirect(signature, address, &all);
@@ -686,80 +609,5 @@ fn bank_type(bank: Bank) -> Type {
         Bank::Float => F32,
         Bank::Long => I64,
         Bank::Double => F64,
-    }
-}
-
-/// Machine code between callers that have the arguments in memory and those that have them in registers.
-pub mod stub {
-    use super::*;
-
-    /// `fn(env, method, words, entry) -> raw`: takes the arguments out of memory and calls `entry`.
-    pub fn enter(shared: &Shared, shape: &Shape, f: &mut Function, context: &mut FunctionBuilderContext) {
-        f.signature = enter_signature(shared.conv);
-        let mut b = FunctionBuilder::new(f, context);
-        let p = start(&mut b);
-        let (env, method, words, entry) = (p[0], p[1], p[2], p[3]);
-        let mut args = vec![env, method];
-        let mut at = 0;
-        let any = MemFlagsData::new().with_notrap();
-        for letter in &shape.args {
-            args.push(b.ins().load(type_of(*letter), any, words, at));
-            at += if Bank::of(*letter).is_wide() { 8 } else { 4 };
-        }
-        let signature = b.import_signature(shape.signature(shared.conv));
-        let call = b.ins().call_indirect(signature, entry, &args);
-        let raw = match b.inst_results(call).first().copied() {
-            None => b.ins().iconst(I64, 0),
-            Some(v) => match shape.result {
-                b'J' => v,
-                b'D' => b.ins().bitcast(I64, MemFlagsData::new(), v),
-                b'F' => {
-                    let bits = b.ins().bitcast(I32, MemFlagsData::new(), v);
-                    b.ins().uextend(I64, bits)
-                }
-                _ => b.ins().uextend(I64, v),
-            },
-        };
-        b.ins().return_(&[raw]);
-        b.finalize(shared.isa.frontend_config());
-    }
-
-    /// The code for methods that have none: puts the arguments into memory and calls the runtime.
-    pub fn leave(shared: &Shared, shape: &Shape, f: &mut Function, context: &mut FunctionBuilderContext) {
-        f.signature = shape.signature(shared.conv);
-        let mut b = FunctionBuilder::new(f, context);
-        let p = start(&mut b);
-        let size: u32 = shape.args.iter().map(|l| if Bank::of(*l).is_wide() { 8 } else { 4 }).sum();
-        let slot = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size.max(8), 3));
-        let words = b.ins().stack_addr(I64, slot, 0);
-        let mut at = 0;
-        for (letter, value) in shape.args.iter().zip(&p[2..]) {
-            b.ins().store(MemFlagsData::new().with_notrap(), *value, words, at);
-            at += if Bank::of(*letter).is_wide() { 8 } else { 4 };
-        }
-        let signature = b.import_signature(helper_signature(&helper::CALL, shared.conv));
-        let address = b.ins().iconst(I64, helper::CALL.address as i64);
-        let call = b.ins().call_indirect(signature, address, &[p[0], p[1], words]);
-        let raw = b.inst_results(call)[0];
-        let value = match shape.result {
-            b'V' => None,
-            b'J' => Some(raw),
-            b'D' => Some(b.ins().bitcast(F64, MemFlagsData::new(), raw)),
-            b'F' => {
-                let bits = b.ins().ireduce(I32, raw);
-                Some(b.ins().bitcast(F32, MemFlagsData::new(), bits))
-            }
-            _ => Some(b.ins().ireduce(I32, raw)),
-        };
-        b.ins().return_(value.as_slice());
-        b.finalize(shared.isa.frontend_config());
-    }
-
-    fn start(b: &mut FunctionBuilder) -> Vec<Value> {
-        let entry = b.create_block();
-        b.append_block_params_for_function_params(entry);
-        b.switch_to_block(entry);
-        b.seal_block(entry);
-        b.block_params(entry).to_vec()
     }
 }

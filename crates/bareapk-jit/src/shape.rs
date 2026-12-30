@@ -70,15 +70,15 @@ pub fn helper_signature(h: &Helper, conv: CallConv) -> Signature {
     s
 }
 
-/// `fn(env, method, words, entry) -> raw`.
-pub fn enter_signature(conv: CallConv) -> Signature {
+/// The function of a native method: `fn(data, env, method, words) -> raw`.
+pub fn native_signature(conv: CallConv) -> Signature {
     let mut s = Signature::new(conv);
     s.params.extend([value(I64); 4]);
     s.returns.push(value(I64));
     s
 }
 
-/// `fn(env, frame) -> raw`.
+/// `fn(env, registers) -> raw`.
 pub fn loop_signature(conv: CallConv) -> Signature {
     let mut s = Signature::new(conv);
     s.params.extend([value(I64); 2]);

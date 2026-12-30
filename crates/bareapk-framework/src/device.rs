@@ -39,6 +39,8 @@ pub(crate) struct State {
     pub app_theme: Option<Theme>,
     /// BCP 47 tag.
     pub locale: String,
+    /// Languages that the app has chosen for itself, as a list of tags with commas. Empty for those of the device.
+    pub app_locales: String,
     pub battery_percent: u8,
     pub charging: bool,
     /// The system shows its bars. In a window of the host they would only be empty.
@@ -141,9 +143,15 @@ impl State {
         };
         let is_long = size != 1 && long * 3 / 5 >= short - 1;
         let long = if is_long { value::LAYOUT_LONG_YES } else { value::LAYOUT_LONG_NO };
-        let direction = if is_right_to_left(&self.locale) { value::LAYOUT_RTL } else { value::LAYOUT_LTR };
+        let direction =
+            if is_right_to_left(self.shown_locale()) { value::LAYOUT_RTL } else { value::LAYOUT_LTR };
         // Not round.
         size | long | direction | 0x100
+    }
+
+    /// The language that the app sees first.
+    fn shown_locale(&self) -> &str {
+        self.app_locales.split(',').next().filter(|l| !l.is_empty()).unwrap_or(&self.locale)
     }
 
     pub fn is_dark(&self) -> bool {
@@ -158,7 +166,7 @@ impl State {
     pub fn config(&self, api: u32) -> Config {
         let (w, h) = self.size();
         let mut config = Config::default();
-        config.set_locale(&self.locale);
+        config.set_locale(self.shown_locale());
         config.orientation = if w > h { 2 } else { 1 };
         config.touchscreen = value::TOUCHSCREEN_FINGER as u8;
         config.density = self.display.density as u16;
@@ -195,6 +203,7 @@ impl Device {
             theme: options.theme,
             app_theme: None,
             locale: options.locale.clone().unwrap_or_else(host_locale),
+            app_locales: String::new(),
             battery_percent: 100,
             charging: true,
             bars: !options.window,
@@ -230,7 +239,12 @@ impl Device {
         let object = env.new_object("android/content/res/Configuration", "()V", ())?;
         let set = |name: &str, value: i32| env.set_field(object, name, value);
         env.set_field(object, "fontScale", 1.0f32)?;
-        let locale = env.new_string(&state.locale)?;
+        // The languages of the device come after those of the app.
+        let tags = match state.app_locales.as_str() {
+            "" => state.locale.clone(),
+            own => format!("{own},{}", state.locale),
+        };
+        let locale = env.new_string(&tags)?;
         let locales: Ref = env.call_static(
             "android/os/LocaleList",
             "forLanguageTags",
@@ -296,6 +310,7 @@ mod tests {
             theme: Theme::Light,
             app_theme: None,
             locale: "en-US".into(),
+            app_locales: String::new(),
             battery_percent: 100,
             charging: true,
             bars: true,

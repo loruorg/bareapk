@@ -40,6 +40,10 @@ pub(crate) const CALL_CACHE: usize = 512;
 #[repr(C)]
 pub struct Env {
     pub(crate) base: *mut u8,
+    /// Functions that machine code calls.
+    pub(crate) helpers: *const crate::compiled::helper::Address,
+    /// The bits for the starts of objects.
+    pub(crate) starts: usize,
     /// Not zero if the thread must call [`safepoint`](Self::safepoint).
     pub(crate) poll: AtomicU32,
     pub(crate) state: AtomicU32,
@@ -84,6 +88,8 @@ impl Env {
         let (host_low, host_high) = sys::stack_bounds();
         Ok(Env {
             base: vm.space().base(),
+            helpers: crate::compiled::helper::TABLE.as_ptr(),
+            starts: vm.heap().starts.address(),
             poll: AtomicU32::new(0),
             state: AtomicU32::new(NATIVE),
             fuel: Cell::new(1),

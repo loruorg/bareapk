@@ -51,6 +51,7 @@ type Info struct {
 // Stats is what an app uses.
 type Stats struct {
 	MemoryBytes   uint64 `json:"memory_bytes"`
+	ResidentBytes uint64 `json:"resident_bytes"`
 	JavaHeapBytes uint64 `json:"java_heap_bytes"`
 	CPUMillis     uint64 `json:"cpu_ms"`
 	UptimeMillis  uint64 `json:"uptime_ms"`

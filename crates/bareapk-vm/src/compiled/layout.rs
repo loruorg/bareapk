@@ -4,7 +4,7 @@ use std::mem::offset_of;
 
 use crate::Env;
 use crate::class::{Class, Method, VTABLE};
-use crate::interp::frame::{COMPILED, Frame};
+use crate::interp::frame::{Frame, MACHINE};
 use crate::mem::heap::Bump;
 use crate::mem::space;
 use crate::registry::NativeCode;
@@ -16,11 +16,15 @@ pub use crate::object::{
 
 /// In [`Env`]: the start of the memory that references count from.
 pub const ENV_BASE: i32 = offset_of!(Env, base) as i32;
+/// The address of the table with the functions in [`helper`](super::helper).
+pub const ENV_HELPERS: i32 = offset_of!(Env, helpers) as i32;
+/// The address of the table that has a bit for the start of each object.
+pub const ENV_STARTS: i32 = offset_of!(Env, starts) as i32;
 /// 32 bits. Not zero if the thread must call [`STOP`](super::helper::STOP).
 pub const ENV_POLL: i32 = offset_of!(Env, poll) as i32;
 /// The pending exception, or zero.
 pub const ENV_EXCEPTION: i32 = offset_of!(Env, exception) as i32;
-/// The address of the youngest frame.
+/// The address of the youngest record of an activation.
 pub const ENV_FRAME: i32 = offset_of!(Env, frame) as i32;
 /// The lowest address that the stack pointer may have when a method starts.
 pub const ENV_FLOOR: i32 = offset_of!(Env, floor) as i32;
@@ -28,21 +32,25 @@ pub const ENV_FLOOR: i32 = offset_of!(Env, floor) as i32;
 pub const ENV_FREE: i32 = (offset_of!(Env, bump) + offset_of!(Bump, cur)) as i32;
 pub const ENV_FREE_END: i32 = (offset_of!(Env, bump) + offset_of!(Bump, end)) as i32;
 
+/// The record of a native method that machine code calls on its own.
 pub const FRAME_SIZE: u32 = size_of::<Frame>() as u32;
+/// The youngest record before.
 pub const FRAME_PREV: i32 = offset_of!(Frame, prev) as i32;
-/// 64 bits: the number of the site.
+/// The address of the native method.
+pub const FRAME_METHOD: i32 = offset_of!(Frame, method) as i32;
+/// 64 bits: the number of the unit in the high half and the site in the low half.
 pub const FRAME_SITE: i32 = offset_of!(Frame, pc) as i32;
-/// The address of the [`CompiledCode`](super::CompiledCode) plus [`FRAME_IS_CODE`]. For a native method, the address of
-/// the method.
-pub const FRAME_CODE: i32 = offset_of!(Frame, method) as i32;
-pub const FRAME_IS_CODE: i64 = COMPILED as i64;
-/// 64 bits that are zero for a native method.
+/// The frame pointer of the machine code.
+pub const FRAME_POINTER: i32 = offset_of!(Frame, tables) as i32;
+/// 64 bits: [`FRAME_FROM_CODE`].
 pub const FRAME_FLAGS: i32 = offset_of!(Frame, flags) as i32;
-const _: () = assert!(offset_of!(Frame, lock) == offset_of!(Frame, flags) + 4);
-/// The registers of an activation of the interpreter or the arguments of a native method, 32 bits each.
+pub const FRAME_FROM_CODE: i64 = MACHINE as i64;
+const _: () =
+    assert!(offset_of!(Frame, lock) == offset_of!(Frame, flags) + 4 && cfg!(target_endian = "little"));
+/// The arguments of a native method, 32 bits each.
 pub const FRAME_REGISTERS: i32 = size_of::<Frame>() as i32;
 
-/// In a method: the address of its machine code, or zero.
+/// In a method, 32 bits: the offset of its machine code, or zero.
 pub const METHOD_ENTRY: i32 = offset_of!(Method, compiled) as i32;
 /// In a native method: the address of its [`NativeCode`].
 pub const METHOD_NATIVE: i32 = offset_of!(Method, native) as i32;
@@ -62,5 +70,10 @@ pub const CLASS_COMPONENT: i32 = offset_of!(Class, component) as i32;
 /// The offsets of the methods in the table, 32 bits each.
 pub const CLASS_TABLE: i32 = VTABLE as i32;
 
-/// Objects start here, and each bit of [`Vm::starts`](crate::Vm::starts) stands for 8 bytes from here on.
+/// Machine code that was made ahead of time starts here.
+pub const CODE_START: u32 = space::CODE_START;
+/// Its words that remember something start here.
+pub const CELLS_START: u32 = space::CELLS_START;
+
+/// Objects start here, and each bit of the table at [`ENV_STARTS`] stands for 8 bytes from here on.
 pub const HEAP_START: u32 = space::HEAP_START;

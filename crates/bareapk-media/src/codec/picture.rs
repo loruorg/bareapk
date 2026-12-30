@@ -1,0 +1,205 @@
+//! Decoded pictures: three planes with brightness and color, and the way from there to red, green and blue.
+
+use std::sync::Arc;
+
+use super::Result;
+
+/// Which numbers stand for which color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Colors {
+    /// Brightness goes from 0 to 255, not from 16 to 235.
+    pub full: bool,
+    /// The number of the matrix in the standards: 1 for HD, 5 and 6 for older video, 9 for UHD. Zero when the stream does not
+    /// say it.
+    pub matrix: u8,
+    /// The number of the curve: 16 for PQ, 18 for HLG.
+    pub transfer: u8,
+    /// The number of the base colors.
+    pub primaries: u8,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plane {
+    pub data: Arc<Vec<u8>>,
+    /// Bytes from one row to the next.
+    pub stride: usize,
+}
+
+impl Plane {
+    pub fn new(data: Vec<u8>, stride: usize) -> Plane {
+        Plane { data: Arc::new(data), stride }
+    }
+
+    pub fn row(&self, y: usize) -> &[u8] {
+        self.data.get(y * self.stride..).map_or(&[], |d| &d[..d.len().min(self.stride)])
+    }
+}
+
+/// One picture with 8 bits for each sample. Color has half the width and half the height.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    /// Brightness, blue and red.
+    pub planes: [Plane; 3],
+    pub colors: Colors,
+    /// When it is shown, in microseconds.
+    pub time: i64,
+}
+
+impl Picture {
+    /// Weights of red, green and blue in the brightness.
+    fn weights(&self) -> (f32, f32) {
+        match self.colors.matrix {
+            1 => (0.2126, 0.0722),
+            9 | 10 => (0.2627, 0.0593),
+            4..=7 => (0.299, 0.114),
+            // Without a word from the stream, large pictures are HD.
+            _ if self.height >= 720 => (0.2126, 0.0722),
+            _ => (0.299, 0.114),
+        }
+    }
+
+    /// Writes the picture as red, green, blue and 255, row by row. `out` has at least `stride * height` bytes.
+    pub fn to_rgba(&self, out: &mut [u8], stride: usize) {
+        let (red, blue) = self.weights();
+        let green = 1.0 - red - blue;
+        let (black, light, color) =
+            if self.colors.full { (0, 1.0, 1.0) } else { (16, 255.0 / 219.0, 255.0 / 224.0) };
+        // Numbers with 13 bits behind the point.
+        let fixed = |v: f32| (v * 8192.0).round() as i32;
+        let y1 = fixed(light);
+        let rv = fixed(2.0 * (1.0 - red) * color);
+        let gu = fixed(2.0 * (1.0 - blue) * blue / green * color);
+        let gv = fixed(2.0 * (1.0 - red) * red / green * color);
+        let bu = fixed(2.0 * (1.0 - blue) * color);
+        for (y, out) in out.chunks_mut(stride.max(1)).take(self.height).enumerate() {
+            let light = self.planes[0].row(y);
+            let (u, v) = (self.planes[1].row(y / 2), self.planes[2].row(y / 2));
+            let pairs = light[..self.width.min(light.len())].chunks(2);
+            for (((out, light), u), v) in out.chunks_mut(8).zip(pairs).zip(u).zip(v) {
+                let (u, v) = (i32::from(*u) - 128, i32::from(*v) - 128);
+                let (r, g, b) = (rv * v, gu * u + gv * v, bu * u);
+                for (out, l) in out.as_chunks_mut::<4>().0.iter_mut().zip(light) {
+                    let l = (i32::from(*l) - black) * y1 + 4096;
+                    let byte = |v: i32| (v >> 13).clamp(0, 255) as u8;
+                    *out = [byte(l + r), byte(l - g), byte(l + b), 255];
+                }
+            }
+        }
+    }
+
+    /// The three planes one behind the other, without gaps.
+    pub fn to_planar(&self) -> Vec<u8> {
+        let (w, h) = (self.width.div_ceil(2), self.height.div_ceil(2));
+        let mut out = Vec::with_capacity(self.width * self.height + 2 * w * h);
+        for (plane, width, height) in
+            [(&self.planes[0], self.width, self.height), (&self.planes[1], w, h), (&self.planes[2], w, h)]
+        {
+            for y in 0..height {
+                let row = plane.row(y);
+                out.extend(&row[..width.min(row.len())]);
+                out.resize(out.len() + width.saturating_sub(row.len()), 128);
+            }
+        }
+        out
+    }
+}
+
+/// Decodes a stream of pictures. After an error it must be made again.
+pub trait PictureDecoder: Send {
+    /// Takes one packet, which has all of one picture, and adds the pictures that are ready, in the order in which they are
+    /// shown. `time` is in microseconds.
+    fn decode(&mut self, packet: &[u8], time: i64, out: &mut Vec<Picture>) -> Result<()>;
+
+    /// The stream has ended. Adds the pictures that waited for others.
+    fn finish(&mut self, out: &mut Vec<Picture>) -> Result<()>;
+
+    /// The next packet is from another place of the stream.
+    fn reset(&mut self);
+}
+
+/// Gives pictures the times of the packets in the right order: the picture that is shown next has the smallest time that is
+/// left.
+#[derive(Default)]
+pub(super) struct Times(Vec<i64>);
+
+impl Times {
+    pub fn push(&mut self, time: i64) {
+        let at = self.0.partition_point(|t| *t <= time);
+        self.0.insert(at, time);
+    }
+
+    pub fn next(&mut self) -> i64 {
+        if self.0.is_empty() { 0 } else { self.0.remove(0) }
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// A plane of samples with more than 8 bits, made shorter to 8.
+pub(super) fn shorten(
+    rows: impl Iterator<Item = impl Iterator<Item = u16>>,
+    bits: u32,
+    width: usize,
+) -> Plane {
+    let mut data = Vec::new();
+    for row in rows {
+        data.extend(row.take(width).map(|v| (v >> (bits - 8)).min(255) as u8));
+    }
+    Plane::new(data, width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(y: u8, u: u8, v: u8, colors: Colors) -> Picture {
+        let plane = |v, w: usize, h| Plane::new(vec![v; w * h], w);
+        Picture {
+            width: 3,
+            height: 3,
+            planes: [plane(y, 3, 3), plane(u, 2, 2), plane(v, 2, 2)],
+            colors,
+            time: 0,
+        }
+    }
+
+    #[test]
+    fn known_colors_come_out() {
+        let old = Colors { matrix: 6, ..Colors::default() };
+        let full = Colors { full: true, matrix: 6, ..Colors::default() };
+        let hd = Colors { matrix: 1, ..Colors::default() };
+        for (p, want) in [
+            (picture(16, 128, 128, old), [0, 0, 0]),
+            (picture(235, 128, 128, old), [255, 255, 255]),
+            (picture(81, 90, 240, old), [254, 0, 0]),
+            (picture(145, 54, 34, old), [0, 255, 1]),
+            (picture(41, 240, 110, old), [0, 0, 255]),
+            (picture(63, 102, 240, hd), [255, 0, 0]),
+            (picture(76, 85, 255, full), [254, 0, 0]),
+        ] {
+            let mut out = [0; 40];
+            p.to_rgba(&mut out, 13);
+            for y in 0..3 {
+                for x in 0..3 {
+                    let at = y * 13 + x * 4;
+                    let near = (0..3).all(|c| i32::from(out[at + c]).abs_diff(want[c]) <= 1);
+                    assert!(near && out[at + 3] == 255, "{:?} for {want:?}", &out[at..at + 4]);
+                }
+            }
+            assert_eq!(out[12], 0);
+        }
+    }
+
+    #[test]
+    fn times_are_given_in_order() {
+        let mut t = Times::default();
+        for v in [0, 120, 40, 80] {
+            t.push(v);
+        }
+        assert_eq!([t.next(), t.next(), t.next(), t.next(), t.next()], [0, 40, 80, 120, 0]);
+    }
+}
