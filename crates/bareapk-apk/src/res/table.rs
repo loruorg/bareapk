@@ -73,8 +73,20 @@ pub(super) struct TypeSpec {
     variants: Vec<u32>,
 }
 
-/// For each type, the numbers of the variants that match a configuration.
-pub(super) type Fitting = Vec<Box<[u16]>>;
+/// For each type, the variants that match a configuration.
+pub(super) type Fitting = Vec<Box<[Place]>>;
+
+/// Where a table has the entries of a type for one configuration.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Place {
+    config: Config,
+    at: u32,
+    len: u32,
+    entry_count: u32,
+    entries: u32,
+    offsets: u16,
+    flags: u8,
+}
 
 /// The entries of a type for one configuration.
 #[derive(Clone, Copy, Debug)]
@@ -267,8 +279,8 @@ impl Package {
         let mut out = Fitting::new();
         for (number, spec) in self.specs() {
             out.resize_with(usize::from(number), Box::default);
-            let fitting = spec.variants().enumerate().filter(|(_, v)| v.config.matches(config));
-            out[usize::from(number) - 1] = fitting.map(|(n, _)| n as u16).collect();
+            let fitting = spec.variants().filter(|v| v.config.matches(config));
+            out[usize::from(number) - 1] = fitting.map(|v| v.place()).collect();
         }
         let out = Arc::new(out);
         known.push((*config, Arc::downgrade(&out)));
@@ -291,9 +303,12 @@ impl Package {
 
     /// The ID of an entry, without the number of the package.
     pub fn find(&self, type_name: &str, entry_name: &str) -> Option<u32> {
-        let (type_index, key) = (self.types.find(type_name)?, self.keys.find(entry_name)?);
+        let type_index = self.types.find(type_name)?;
         let spec = self.specs.get(type_index as usize)?.as_ref()?;
-        let entry = spec.variants().find_map(|v| v.find_key(key))?;
+        let wanted = self.keys.encode(entry_name);
+        // The entries of one type are few among all names of a platform. An entry has the same name in each configuration.
+        let mut seen = vec![false; spec.entry_count as usize];
+        let entry = spec.variants().find_map(|v| v.find_named(&self.keys, &wanted, &mut seen))?;
         Some((type_index + u32::from(self.type_offset) + 1) << 16 | u32::from(entry))
     }
 
@@ -360,6 +375,21 @@ impl TypeSpec {
         Variant::read(&self.data, &chunk).ok()
     }
 
+    /// The entries at a place that a variant of this table gave.
+    pub fn at(&self, place: &Place) -> Option<Variant<'_>> {
+        let at = place.at as usize;
+        Some(Variant {
+            config: place.config,
+            table: &self.data,
+            at,
+            data: self.data.get(at..at + place.len as usize)?,
+            flags: place.flags,
+            entry_count: place.entry_count,
+            offsets: place.offsets.into(),
+            entries: place.entries as usize,
+        })
+    }
+
     pub fn variants(&self) -> impl Iterator<Item = Variant<'_>> {
         (0..self.variants.len()).filter_map(|n| self.variant(n))
     }
@@ -380,6 +410,19 @@ impl<'a> Variant<'a> {
         }
         let (at, offsets) = (chunk.at, chunk.header_len);
         Ok(Self { config, table, at, data, flags, entry_count, offsets, entries })
+    }
+
+    /// The numbers in a table have at most 32 bits, and the length of a header has 16.
+    fn place(&self) -> Place {
+        Place {
+            config: self.config,
+            at: self.at as u32,
+            len: self.data.len() as u32,
+            entry_count: self.entry_count,
+            entries: self.entries as u32,
+            offsets: self.offsets as u16,
+            flags: self.flags,
+        }
     }
 
     /// Position of an entry in the chunk, if this configuration has it.
@@ -463,7 +506,11 @@ impl<'a> Variant<'a> {
         }
     }
 
-    fn find_key(&self, key: u32) -> Option<u16> {
-        self.numbers().find(|n| self.offset(*n).and_then(|at| self.key_at(at)) == Some(key))
+    /// The entry with a name. Those that `seen` marks have another one.
+    fn find_named(&self, keys: &StringPool, name: &[u8], seen: &mut [bool]) -> Option<u16> {
+        self.numbers().find(|n| {
+            let is_new = seen.get_mut(usize::from(*n)).is_none_or(|seen| !std::mem::replace(seen, true));
+            is_new && self.offset(*n).and_then(|at| self.key_at(at)).is_some_and(|key| keys.is(key, name))
+        })
     }
 }
