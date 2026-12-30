@@ -6,6 +6,7 @@ mod idle;
 mod input;
 mod intents;
 mod picture;
+pub(crate) mod shell;
 mod views;
 
 pub(crate) use editor::area as editor_area;
@@ -31,11 +32,12 @@ use crate::session::Session;
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// A running app.
+/// A running app. Copies are the same one.
+#[derive(Clone)]
 pub struct Runtime {
     session: Arc<Session>,
     vm: Arc<Vm>,
-    fingers: input::Fingers,
+    fingers: Arc<input::Fingers>,
     held: input::Held,
     hover: input::Hover,
 }
@@ -250,6 +252,10 @@ impl Engine for Runtime {
             Request::SetClipboard { text } => {
                 self.on_main(move |env| clipboard::of(env.vm()).set_text(env, &text))?;
                 Reply::Done
+            }
+            Request::Shell { command } => {
+                let (code, output) = self.run_command(&command);
+                Reply::Shell { code, output }
             }
             Request::Stop => {
                 self.session.end(ExitReason::Stopped);

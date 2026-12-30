@@ -142,18 +142,20 @@ pub(super) fn install(rt: &Arc<Runtime>, process: &Process) -> Result<(), Native
         let rt = rt.clone();
         *f = process.add_function(Box::new(move |t| invocation(&rt, t, i)))?;
     }
-    let size = 8 * (FUNCTIONS + INVOCATIONS + 4);
+    let word = process.abi().word() as usize;
+    let size = word * (FUNCTIONS + INVOCATIONS + 4);
     // SAFETY: a new mapping, which lives as long as the session.
     let at = unsafe {
         process.os().mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)? as u64
     };
     process.os().memory().set_name(at as usize, size, "[anon:JNI]");
     // Both values are pointers to a structure that begins with the address of its table.
-    let (table, vm_table) = (at + 32, at + 32 + 8 * FUNCTIONS as u64);
-    user::write(at, [table, 0, vm_table, 0])?;
-    user::write(table, functions)?;
-    user::write(vm_table, invocations)?;
+    let word = word as u64;
+    let (table, vm_table) = (at + 4 * word, at + (4 + FUNCTIONS as u64) * word);
+    let all: Vec<u64> = [table, 0, vm_table, 0].into_iter().chain(functions).chain(invocations).collect();
+    let bytes: Vec<u8> = all.iter().flat_map(|a| a.to_le_bytes().into_iter().take(word as usize)).collect();
+    user::write_bytes(at, &bytes)?;
     let _ = rt.env.set(at);
-    let _ = rt.java_vm.set(at + 16);
+    let _ = rt.java_vm.set(at + 2 * word);
     Ok(())
 }

@@ -73,7 +73,7 @@ impl Env {
     }
 
     /// The field of an index, whatever kind it has.
-    fn lookup_field(&self, from: &'static Class, index: u32) -> Result<&'static Field, Thrown> {
+    pub(crate) fn lookup_field(&self, from: &'static Class, index: u32) -> Result<&'static Field, Thrown> {
         let file = file_of(from);
         // SAFETY: only fields of the runtime are stored, and they live as long as it.
         if let Some(f) = unsafe { file.tables().fields[index as usize & 0xffff].load(Acquire).as_ref() } {

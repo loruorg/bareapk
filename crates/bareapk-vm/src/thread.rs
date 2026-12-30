@@ -14,6 +14,8 @@ pub(crate) const NATIVE: u32 = 1;
 
 /// Reasons why a thread must call [`Env::safepoint`].
 pub(crate) const POLL_STOP: u32 = 1;
+/// A collection is over, and the dead part of the stack can have old references.
+pub(crate) const POLL_CLEAR: u32 = 2;
 
 /// What `Thread.getState` tells while a thread is blocked.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -269,6 +271,7 @@ impl Drop for Stopped<'_> {
     fn drop(&mut self) {
         let guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
         for env in &self.others {
+            env.poll.fetch_or(POLL_CLEAR, Relaxed);
             env.poll.fetch_and(!POLL_STOP, SeqCst);
         }
         drop(guard);
@@ -361,6 +364,7 @@ impl Env {
     #[cold]
     #[inline(never)]
     pub(crate) fn stop_here(&self) {
+        self.poll.fetch_and(!POLL_CLEAR, Relaxed);
         self.blocking(|| {});
     }
 

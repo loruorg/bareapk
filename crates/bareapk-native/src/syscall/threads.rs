@@ -8,8 +8,8 @@ use bareapk_os::{Errno, Result};
 
 use super::files::{here, not_here};
 use super::io::time_limit;
-use super::{Answer, Args, ok};
-use crate::a64::cpu::Cpu;
+use super::{Answer, Args, ok, x86_64};
+use crate::cpu::Cpu;
 use crate::signal::{self, AltStack, Handler, Info, UNBLOCKABLE};
 use crate::thread::{Exit, Thread};
 use crate::user;
@@ -39,7 +39,7 @@ fn clone(t: &mut Thread, a: Args) -> Result<Answer> {
     let mut cpu = Cpu { exclusive_size: 0, attention: 0, ..(*t.cpu).clone() };
     cpu.x[0] = 0;
     if stack != 0 {
-        cpu.sp = stack;
+        t.abi().set_sp(&mut cpu, stack);
     }
     if flags & CLONE_SETTLS != 0 {
         cpu.tpidr = tls;
@@ -269,7 +269,7 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
             }
             132 => {
                 let old = t.alt_stack;
-                let sp = t.cpu.sp;
+                let sp = t.abi().sp(&t.cpu);
                 let on = old.size != 0 && sp > old.start && sp <= old.start + old.size;
                 if a[0] != 0 {
                     let [start, flags, size]: [u64; 3] = user::read(a[0])?;
@@ -370,6 +370,16 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
             },
             178 => Ok(t.tid().into()),
             220 => clone(t, a),
+            x86_64::FORK => {
+                t.process().note_missing("fork");
+                Err(Errno::EAGAIN)
+            }
+            x86_64::PAUSE => {
+                while signal::waiting(t).is_none() && t.process().exit_code().is_none() {
+                    let _ = os.sleep_until(Instant::now() + Duration::from_secs(3600));
+                }
+                Err(Errno::EINTR)
+            }
             293 => Err(Errno::ENOSYS),
             _ => not_here(),
         }

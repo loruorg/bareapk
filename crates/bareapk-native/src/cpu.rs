@@ -1,4 +1,6 @@
-//! The state of a guest arm64 processor.
+//! The state of a guest processor.
+//!
+//! It has the form of arm64. The other types keep their registers in the same places, see [`Abi`](crate::Abi).
 
 /// Registers of one guest thread. The translators know the offsets of the fields, so the layout is fixed.
 #[repr(C, align(16))]
@@ -26,7 +28,7 @@ pub struct Cpu {
     pub(crate) control: [u32; 2],
     /// The table of this thread with the translations of jump targets.
     pub(crate) targets: u64,
-    /// Code whose allocator tags its addresses, see [`super::decode::decode_at`]. Start and end.
+    /// Code whose allocator tags its addresses, see [`decode_at`](crate::a64::decode::decode_at). Start and end.
     pub(crate) tagging: [u64; 2],
 }
 

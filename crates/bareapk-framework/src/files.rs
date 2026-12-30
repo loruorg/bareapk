@@ -1,6 +1,6 @@
 //! Whole files and folders of the guest.
 
-use bareapk_os::abi::{O_CLOEXEC, O_CREAT, O_DIRECTORY, O_TRUNC, O_WRONLY};
+use bareapk_os::abi::{AT_FDCWD, AT_REMOVEDIR, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_TRUNC, O_WRONLY};
 use bareapk_os::{Os, Result};
 use bytes::Bytes;
 
@@ -77,4 +77,15 @@ pub(crate) fn list(os: &Os, path: &str) -> Vec<String> {
     let _ = os.close(fd);
     names.retain(|n| n != "." && n != "..");
     names
+}
+
+/// Removes a file, or a folder with everything in it.
+pub(crate) fn remove_all(os: &Os, path: &str) -> Result<()> {
+    if os.lstat(path)?.is_dir() {
+        for name in list(os, path) {
+            remove_all(os, &format!("{path}/{name}"))?;
+        }
+        return os.unlinkat(AT_FDCWD, path, AT_REMOVEDIR);
+    }
+    os.unlinkat(AT_FDCWD, path, 0)
 }

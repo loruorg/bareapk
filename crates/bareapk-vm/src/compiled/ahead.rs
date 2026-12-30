@@ -1,0 +1,266 @@
+//! The file with machine code that was made ahead of time. All sessions map the same file, and none of them writes to it.
+//!
+//! The file lies at [`CODE_START`] in the memory of each runtime, so the offsets in it are right as they are. All numbers
+//! are little-endian. The head has 4096 bytes:
+//!
+//! | Offset | Bytes | Contents |
+//! |---|---|---|
+//! | 0 | 8 | `BareCOD` and a zero |
+//! | 8 | 4 | version of the format |
+//! | 12 | 4 | number of units |
+//! | 16 | 32 | the key: what the code depends on |
+//! | 48 | 32 | SHA-256 of the contents behind the head |
+//! | 80 | 8 | length of the file |
+//! | 88 | 4 | length of the head and the contents |
+//! | 92 | 4 | number of cells that the code uses |
+//! | 4092 | 4 | CRC-32 of everything before |
+//!
+//! Then come the [`Unit`]s in the order of their code, their tables, the code, and the signature that macOS wants.
+
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering::*};
+
+use sha2::{Digest, Sha256};
+
+use super::{CallSite, Inlined, Unit, signature};
+use crate::Vm;
+use crate::class::{Kind, Method};
+use crate::mem::space::{CELLS_RUN, CELLS_START, CODE_RUN, CODE_START};
+use crate::mem::sys;
+
+const MAGIC: &[u8; 8] = b"BareCOD\0";
+/// Changes with each change of this format, of [`Unit`] and of its tables.
+const VERSION: u32 = 1;
+const HEAD: usize = 4096;
+/// Code starts at multiples of this.
+const ALIGN: usize = 32;
+
+/// Names a file by its contents. The start image has it, because its methods have entries into the code.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Digest32 {
+    pub digest: [u8; 32],
+    pub length: u64,
+}
+
+/// Why a file with code is not used.
+#[derive(Debug)]
+pub enum Refused {
+    Io(io::Error),
+    /// It is for another processor, platform or program, or belongs to another start image.
+    Other,
+    Damaged,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Io(e) => write!(f, "the file with machine code cannot be used: {e}"),
+            Refused::Other => f.write_str("the file with machine code belongs to something else"),
+            Refused::Damaged => f.write_str("the file with machine code is damaged"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl From<io::Error> for Refused {
+    fn from(e: io::Error) -> Refused {
+        Refused::Io(e)
+    }
+}
+
+/// The machine code of one method for the file.
+pub struct Piece {
+    pub method: &'static Method,
+    pub bytes: Vec<u8>,
+    pub inlined: Vec<Inlined>,
+    pub calls: Vec<CallSite>,
+}
+
+/// The number of the unit for a piece, which its code needs before the file exists.
+pub fn unit_number(index: usize) -> u32 {
+    CODE_START + (HEAD + index * size_of::<Unit>()) as u32
+}
+
+/// The most cells that the code of a file can use.
+pub const MOST_CELLS: u32 = (CELLS_RUN - CELLS_START) / 8;
+
+/// Mapped code.
+pub(crate) struct Ahead {
+    units: &'static [Unit],
+}
+
+fn words(out: &mut Vec<u8>, words: &[u32]) {
+    words.iter().for_each(|w| out.extend(w.to_le_bytes()));
+}
+
+/// The contents of a file with these pieces.
+fn build(key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Vec<u8>, Refused> {
+    let mut tables = Vec::new();
+    let tables_at = HEAD + pieces.len() * size_of::<Unit>();
+    let table = |tables: &mut Vec<u8>| CODE_START + (tables_at + tables.len()) as u32;
+    let mut places = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        let inlined = table(&mut tables);
+        p.inlined.iter().for_each(|i| words(&mut tables, &[i.method, i.pc, i.caller]));
+        let calls = table(&mut tables);
+        p.calls.iter().for_each(|c| words(&mut tables, &[c.back, c.site]));
+        places.push((inlined, calls));
+    }
+    // The code has pages of its own, so that what stack traces need does not lie between.
+    let mut entry = (tables_at + tables.len()).next_multiple_of(sys::PAGE);
+    let mut out = vec![0; HEAD];
+    let mut entries = Vec::with_capacity(pieces.len());
+    for (p, (inlined, calls)) in pieces.iter().zip(places) {
+        let (at, size) = (CODE_START + entry as u32, p.bytes.len() as u32);
+        let counts = (p.inlined.len() as u32, p.calls.len() as u32);
+        // The order of the fields of `Unit`.
+        words(&mut out, &[p.method.id, at, size, inlined, counts.0, calls, counts.1, 0, 0]);
+        entries.push(entry);
+        entry = (entry + p.bytes.len()).next_multiple_of(ALIGN);
+    }
+    debug_assert_eq!(out.len(), tables_at);
+    if entry > (CODE_RUN - CODE_START) as usize {
+        return Err(io::Error::other("there is too much code for one file").into());
+    }
+    out.extend(tables);
+    for (p, entry) in pieces.iter().zip(entries) {
+        out.resize(entry, 0);
+        out.extend(&p.bytes);
+    }
+    out.resize(out.len().next_multiple_of(sys::PAGE), 0);
+    let contents = out.len();
+    let signature = if cfg!(target_vendor = "apple") { signature::space_for(contents) } else { 0 };
+    let digest: [u8; 32] = Sha256::digest(&out[HEAD..]).into();
+    let mut head = Vec::with_capacity(HEAD);
+    head.extend(MAGIC);
+    words(&mut head, &[VERSION, pieces.len() as u32]);
+    head.extend(key);
+    head.extend(digest);
+    head.extend(((contents + signature) as u64).to_le_bytes());
+    words(&mut head, &[contents as u32, cells]);
+    head.resize(HEAD - 4, 0);
+    let checksum = crc32fast::hash(&head);
+    words(&mut head, &[checksum]);
+    out[..HEAD].copy_from_slice(&head);
+    if signature != 0 {
+        out.extend(signature::sign(&out));
+        debug_assert_eq!(out.len(), contents + signature);
+    }
+    Ok(out)
+}
+
+/// Writes a file with these pieces, in the order of their units. Nobody sees half a file, because it gets its name last.
+pub fn write(path: &Path, key: &[u8; 32], pieces: &[Piece], cells: u32) -> Result<Digest32, Refused> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let bytes = build(key, pieces, cells)?;
+    let mut own = path.as_os_str().to_owned();
+    own.push(format!(".{}-{}.new", std::process::id(), NEXT.fetch_add(1, Relaxed)));
+    let work = || -> io::Result<()> {
+        let mut file = File::create_new(&own)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&own, path)
+    };
+    if let Err(e) = work() {
+        // The first error counts. A file that stays behind has a name that nobody opens.
+        let _ = std::fs::remove_file(&own);
+        // Windows keeps the name of a file that somebody has mapped. If it is the same file, it does the same service.
+        if !std::fs::read(path).is_ok_and(|there| there == bytes) {
+            return Err(e.into());
+        }
+    }
+    Ok(Head::read(&bytes)?.name)
+}
+
+struct Head {
+    units: usize,
+    key: [u8; 32],
+    name: Digest32,
+    contents: usize,
+    cells: u32,
+}
+
+impl Head {
+    fn read(b: &[u8]) -> Result<Head, Refused> {
+        let word = |at: usize| u32::from_le_bytes(std::array::from_fn(|i| b[at + i]));
+        if b.len() < HEAD || &b[..8] != MAGIC || crc32fast::hash(&b[..HEAD - 4]) != word(HEAD - 4) {
+            return Err(Refused::Damaged);
+        }
+        if word(8) != VERSION {
+            return Err(Refused::Other);
+        }
+        let head = Head {
+            units: word(12) as usize,
+            key: std::array::from_fn(|i| b[16 + i]),
+            name: Digest32 {
+                digest: std::array::from_fn(|i| b[48 + i]),
+                length: u64::from(word(80)) | u64::from(word(84)) << 32,
+            },
+            contents: word(88) as usize,
+            cells: word(92),
+        };
+        let fits = head.contents.is_multiple_of(sys::PAGE)
+            && head.contents <= (CODE_RUN - CODE_START) as usize
+            && head.contents as u64 <= head.name.length
+            && head.units.checked_mul(size_of::<Unit>()).is_some_and(|n| n + HEAD <= head.contents)
+            && head.cells <= MOST_CELLS;
+        if fits { Ok(head) } else { Err(Refused::Damaged) }
+    }
+}
+
+impl Vm {
+    /// Maps a file with machine code to its place. `key` is what the code must have been made for, and `name` the file that a
+    /// start image belongs to, if there is one. Methods do not use the code before they get their entries.
+    pub fn map_ahead(&self, path: &Path, key: &[u8; 32], name: Option<Digest32>) -> Result<(), Refused> {
+        let mut file = File::open(path)?;
+        let mut bytes = [0; HEAD];
+        file.read_exact(&mut bytes)?;
+        let head = Head::read(&bytes)?;
+        if head.key != *key || name.is_some_and(|n| n != head.name) {
+            return Err(Refused::Other);
+        }
+        if file.metadata()?.len() != head.name.length {
+            return Err(Refused::Damaged);
+        }
+        let mut failed = None;
+        self.ahead.get_or_init(|| {
+            let to = self.space().at(CODE_START);
+            let cells = (head.cells as usize * 8).next_multiple_of(sys::PAGE);
+            // SAFETY: this part of the range is for this file and its cells, and nobody uses it before `ahead` is set.
+            let work = || unsafe {
+                sys::map_code(to, head.contents, &file, head.name.length as usize - head.contents)?;
+                if cells > 0 { sys::commit(self.space().at(CELLS_START), cells) } else { Ok(()) }
+            };
+            if let Err(e) = work() {
+                failed = Some(e);
+                return Ahead { units: &[] };
+            }
+            // SAFETY: the head was checked, so the table lies in the file. `Unit` is made of words that can have any value.
+            let units = unsafe { std::slice::from_raw_parts(to.add(HEAD).cast::<Unit>(), head.units) };
+            Ahead { units }
+        });
+        failed.map_or(Ok(()), |e| Err(e.into()))
+    }
+
+    /// Lets the methods of the mapped file use its code. A start image has methods that do so already.
+    pub fn enter_ahead(&self) {
+        for unit in self.ahead.get().map_or(&[][..], |a| a.units) {
+            let method = self.method_at(unit.method);
+            // A method that the compiler refused has a unit without code.
+            if method.kind() == Kind::Bytecode as u8 && unit.size.load(Relaxed) != 0 {
+                self.enter(method, unit);
+            }
+        }
+    }
+}
+
+impl Ahead {
+    /// The last unit whose code starts before an offset.
+    pub fn before(&self, offset: u32) -> Option<&'static Unit> {
+        let n = self.units.partition_point(|u| u.entry.load(Relaxed) < offset);
+        self.units.get(n.checked_sub(1)?)
+    }
+}

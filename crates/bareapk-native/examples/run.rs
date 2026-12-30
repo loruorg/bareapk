@@ -1,6 +1,6 @@
-//! Runs an arm64 program of Android on this computer.
+//! Runs a program of Android on this computer.
 //!
-//! `cargo run --release -p bareapk-native --example run -- --image DIR [--interpret] program [arguments]`
+//! `cargo run --release -p bareapk-native --example run -- --image DIR [--abi TYPE] [--interpret] program [arguments]`
 //!
 //! `program` is a file of the host. Its folder is `/data/local/tmp` in the guest, and libraries in it are found.
 
@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bareapk_native::{Exit, Process, Start};
+use bareapk_native::{Abi, Exit, Process, Start};
 use bareapk_os::abi::*;
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
 
@@ -19,12 +19,21 @@ fn main() -> ExitCode {
         arguments.next();
         image = arguments.next().map(PathBuf::from);
     }
+    let mut abi = Abi::Arm64;
+    if arguments.next_if(|a| a == "--abi").is_some() {
+        let name = arguments.next().unwrap_or_default();
+        let Some(known) = Abi::from_name(&name) else {
+            eprintln!("error: {name} is not a processor type of guests");
+            return ExitCode::FAILURE;
+        };
+        abi = known;
+    }
     let interpret_only = arguments.next_if(|a| a == "--interpret").is_some();
     let (Some(image), Some(program)) = (image, arguments.next().map(PathBuf::from)) else {
-        eprintln!("usage: run --image DIR [--interpret] program [arguments]");
+        eprintln!("usage: run --image DIR [--abi TYPE] [--interpret] program [arguments]");
         return ExitCode::FAILURE;
     };
-    match run(image, program, arguments.collect(), interpret_only) {
+    match run(image, abi, program, arguments.collect(), interpret_only) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("error: {e}");
@@ -35,6 +44,7 @@ fn main() -> ExitCode {
 
 fn run(
     image: PathBuf,
+    abi: Abi,
     program: PathBuf,
     arguments: Vec<String>,
     interpret_only: bool,
@@ -49,7 +59,7 @@ fn run(
         package: "org.example".into(),
         app_dir: "/data/app/example".into(),
         apks: vec![],
-        abi: "arm64-v8a".into(),
+        abi: abi.name().into(),
     })?;
     config.mounts.push(Mount::host("/data/local/tmp", HostFolder::read_only(folder)));
     let os = Os::new(config)?;
@@ -80,6 +90,7 @@ fn run(
         }));
     }
     let start = Start {
+        abi,
         environment: vec![("LD_LIBRARY_PATH".into(), "/data/local/tmp".into())],
         arguments,
         interpret_only,

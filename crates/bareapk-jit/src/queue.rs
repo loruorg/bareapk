@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use bareapk_vm::compiled::Compiler;
 use bareapk_vm::{Env, Method, Vm};
 
-use crate::compile::{Shared, lock};
+use crate::compile::{Cells, Shared, lock};
 use crate::{Options, Refused, Report};
 
 /// Cranelift walks through large methods by recursion.
@@ -35,7 +35,7 @@ impl Options {
 }
 
 pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
-    let shared = Shared::new(vm.code_memory().clone(), vm.object_class())?;
+    let shared = Shared::new(Cells::Run(vm.code_memory().clone()), vm.object_class())?;
     let jit = Jit { work: Arc::new(Work { shared, options, state: Mutex::default(), changed: Condvar::new(), notes: AtomicU32::new(0) }) };
     if vm.set_compiler(jit) { Ok(()) } else { Err(Refused::Failed("the runtime has a compiler already".into())) }
 }
@@ -139,6 +139,12 @@ impl Work {
     }
 }
 
+/// Numbers without a pattern out of those of methods.
+fn scatter(n: u32) -> u32 {
+    let n = (n >> 3).wrapping_mul(0x9e37_79b1);
+    (n ^ n >> 15).wrapping_mul(0x85eb_ca77) >> 16
+}
+
 impl Compiler for Jit {
     fn request(&self, env: &Env, method: &'static Method, loop_at: Option<u32>) {
         let (sender, receiver) = mpsc::channel();
@@ -161,6 +167,9 @@ impl Compiler for Jit {
     }
 
     fn is_worth(&self, method: &Method, heat: u32) -> bool {
+        if self.work.options.seed != 0 && scatter(method.number() ^ self.work.options.seed) & 1 != 0 {
+            return false;
+        }
         let is_young = self.work.notes.fetch_add(1, Relaxed) < self.work.options.young;
         heat >= self.work.options.threshold(method, is_young)
     }
