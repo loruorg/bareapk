@@ -159,6 +159,8 @@ fn ioctl(os: &Os, fd: i32, request: u32, arg: u64) -> Result<Answer> {
         FIONBIO => (4, false),
         FIONREAD => (4, true),
         0x4004_667f | 0x5450 | 0x5451 => (0, false),
+        // About a network interface, with a name and a value.
+        0x8910..=0x8933 => (40, true),
         ASHMEM_SET_SIZE | ASHMEM_SET_PROT_MASK => (0, false),
         _ => ((request >> 16 & 0x3fff) as usize, request >> 31 != 0),
     };

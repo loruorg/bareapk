@@ -701,7 +701,7 @@ impl FileObject for UnixSocket {
         Some(&self.end.queue)
     }
 
-    fn ioctl(&self, _io: &Io<'_>, request: u32, _value: usize, data: &mut [u8]) -> Result<i32> {
-        super::socket_ioctl(self.end.unread(), request, data)
+    fn ioctl(&self, io: &Io<'_>, request: u32, _value: usize, data: &mut [u8]) -> Result<i32> {
+        super::socket_ioctl(io.os, self.end.unread(), request, data)
     }
 }

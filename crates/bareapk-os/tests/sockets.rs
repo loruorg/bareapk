@@ -446,3 +446,37 @@ fn the_log_goes_to_the_host() {
     s.write(fd, &[&[2][..], &message[1..]].concat()).unwrap();
     assert_eq!(*seen.lock().unwrap(), [(0, 261, 4, "tag".to_owned(), "hello".to_owned())]);
 }
+
+#[test]
+fn interfaces_answer_requests() {
+    let s = session();
+    let fd = s.socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, 0).unwrap();
+    // `RTM_GETADDR` for everything, with the sequence number 7.
+    let request = [&20u32.to_le_bytes()[..], &[22, 0, 1, 3, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]].concat();
+    assert_eq!(s.sendto(fd, &request, 0, None).unwrap(), 20);
+    let mut b = [0; 100];
+    let mut all = vec![];
+    loop {
+        let n = s.recvfrom(fd, &mut b, 0).unwrap().0;
+        // Each part has whole messages.
+        all.extend_from_slice(&b[..n]);
+        if b[4] == 3 || all.len() > 4 && all[all.len() - 16] == 3 {
+            break;
+        }
+    }
+    let len = u32::from_le_bytes(all[..4].try_into().unwrap()) as usize;
+    assert_eq!((&all[4..6], &all[8..12]), (&[20, 0][..], &[7, 0, 0, 0][..]));
+    assert_eq!((&all[16..20], &all[20..24]), (&[2, 8, 0x80, 254][..], &[1, 0, 0, 0][..]));
+    assert_eq!(&all[24..32], &[8, 0, 1, 0, 127, 0, 0, 1]);
+    assert!(len < all.len());
+    assert_eq!(s.sendto(fd, &[&request[..4], &[18], &request[5..]].concat(), 0, None), Err(Errno::EACCES));
+    let udp = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+    let mut r = [0; 40];
+    r[..2].copy_from_slice(b"lo");
+    assert_eq!(s.ioctl(udp, 0x8933, 0, &mut r).unwrap(), 0);
+    assert_eq!(&r[16..20], &[1, 0, 0, 0]);
+    assert_eq!(s.ioctl(udp, 0x8915, 0, &mut r).unwrap(), 0);
+    assert_eq!(&r[16..24], &[2, 0, 0, 0, 127, 0, 0, 1]);
+    r[..4].copy_from_slice(b"none");
+    assert_eq!(s.ioctl(udp, 0x8913, 0, &mut r), Err(Errno::ENODEV));
+}

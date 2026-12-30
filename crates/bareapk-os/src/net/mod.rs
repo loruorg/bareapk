@@ -6,6 +6,7 @@ mod host;
 mod inet;
 mod interfaces;
 mod local;
+mod netlink;
 mod options;
 mod policy;
 mod system;
@@ -112,6 +113,9 @@ pub(crate) fn as_socket(file: &OpenFile) -> Result<&dyn Socket> {
     if let Some(s) = file.downcast::<inet::InetSocket>() {
         return Ok(s);
     }
+    if let Some(s) = file.downcast::<netlink::NetlinkSocket>() {
+        return Ok(s);
+    }
     Err(Errno::ENOTSOCK)
 }
 
@@ -143,6 +147,7 @@ impl Os {
         let object: Box<dyn FileObject> = match domain {
             AF_UNIX => Box::new(UnixSocket::new(Endpoint::new(Flavor::of(kind)?), kind)),
             AF_INET | AF_INET6 => Box::new(inet::InetSocket::new(domain, kind, protocol)?),
+            AF_NETLINK => Box::new(netlink::NetlinkSocket::new(kind, protocol)?),
             AF_PACKET => return Err(Errno::EPERM),
             _ => return Err(Errno::EAFNOSUPPORT),
         };
@@ -350,7 +355,10 @@ fn write_socket(socket: &dyn Socket, io: &crate::file::Io<'_>, buf: &[u8]) -> Re
     socket.send(io.os, Outgoing { bytes: buf, to: None, rights: vec![] }, wait).map_err(timed_out)
 }
 
-fn socket_ioctl(unread: usize, request: u32, data: &mut [u8]) -> Result<i32> {
+fn socket_ioctl(os: &Os, unread: usize, request: u32, data: &mut [u8]) -> Result<i32> {
+    if let Some(r) = netlink::interface_ioctl(os, request, data) {
+        return r.map(|()| 0);
+    }
     if request != FIONREAD {
         return Err(Errno::ENOTTY);
     }
