@@ -78,13 +78,14 @@ struct Savepoint {
 }
 
 /// What a changed page is, for the map of an auto-vacuum database.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Note {
-    Node,
-    Root,
-    Free,
-    /// The part of a long payload that comes after another page.
-    After(u32),
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Note {
+    /// Its entry in the map: what it is and which page points to it.
+    pub own: Option<(u8, u32)>,
+    /// It points to other pages.
+    pub is_node: bool,
+    /// Older notes do not count.
+    pub is_new: bool,
 }
 
 pub(crate) struct Pager {
@@ -138,7 +139,12 @@ fn next_id() -> u64 {
 
 impl Pager {
     /// Opens a file, or a database in memory if the path is empty.
-    pub fn open(vfs: Arc<dyn Vfs>, path: &str, mode: OpenMode, interrupted: Arc<AtomicBool>) -> Result<Pager> {
+    pub fn open(
+        vfs: Arc<dyn Vfs>,
+        path: &str,
+        mode: OpenMode,
+        interrupted: Arc<AtomicBool>,
+    ) -> Result<Pager> {
         let mut read_only = mode == OpenMode::Read;
         let (full, file) = if path.is_empty() {
             (String::new(), None)
@@ -195,7 +201,8 @@ impl Pager {
 
     pub fn set_cache_size(&mut self, setting: i64) {
         self.cache_setting = setting;
-        let pages = if setting < 0 { setting.unsigned_abs() * 1024 / self.page_size as u64 } else { setting as u64 };
+        let pages =
+            if setting < 0 { setting.unsigned_abs() * 1024 / self.page_size as u64 } else { setting as u64 };
         self.cache_size = usize::try_from(pages).unwrap_or(usize::MAX).max(32);
     }
 
@@ -343,8 +350,11 @@ impl Pager {
         }
         self.count = u32::MAX;
         let head = self.page(1)?;
-        let (count, changes, valid) =
-            (u32_at(&head, header::PAGE_COUNT), u32_at(&head, header::CHANGES), u32_at(&head, header::VALID_FOR));
+        let (count, changes, valid) = (
+            u32_at(&head, header::PAGE_COUNT),
+            u32_at(&head, header::CHANGES),
+            u32_at(&head, header::VALID_FOR),
+        );
         self.count = if count > 0 && (changes == valid || self.wal_last.is_some()) {
             count
         } else {
@@ -530,13 +540,22 @@ impl Pager {
         if self.auto_vacuum > 0
             && let Some(savepoint) = self.savepoints.last_mut()
         {
-            savepoint.notes.insert(number, note);
+            add_note(&mut savepoint.notes, number, note);
         }
     }
 
     /// What the changed pages are.
-    pub fn take_notes(&mut self) -> PageMap<Note> {
-        self.savepoints.last_mut().map(|s| std::mem::take(&mut s.notes)).unwrap_or_default()
+    pub fn all_notes(&self) -> PageMap<Note> {
+        let mut out = PageMap::default();
+        for savepoint in &self.savepoints {
+            savepoint.notes.iter().for_each(|(number, note)| add_note(&mut out, *number, *note));
+        }
+        out
+    }
+
+    /// Forgets notes about pages that the file does not have any more.
+    pub fn forget_notes_after(&mut self, last: u32) {
+        self.savepoints.iter_mut().for_each(|s| s.notes.retain(|number, _| *number <= last));
     }
 
     /// The page that must stay unused because of its place in the file.
@@ -575,7 +594,7 @@ impl Pager {
         while self.savepoints.len() > savepoint.max(1) {
             let Some(last) = self.savepoints.pop() else { break };
             let Some(outer) = self.savepoints.last_mut() else { break };
-            outer.notes.extend(last.notes);
+            last.notes.into_iter().for_each(|(number, note)| add_note(&mut outer.notes, number, note));
             if outer.pages.is_empty() && outer.count == last.count {
                 outer.pages = last.pages;
                 continue;
@@ -594,7 +613,8 @@ impl Pager {
             return Ok(());
         }
         self.release(0);
-        let has_changes = self.savepoints.first().is_some_and(|s| !s.pages.is_empty() || s.count != self.count);
+        let has_changes =
+            self.savepoints.first().is_some_and(|s| !s.pages.is_empty() || s.count != self.count);
         if has_changes {
             super::vacuum::before_commit(self)?;
             self.stamp_header()?;
@@ -693,13 +713,24 @@ impl Pager {
 
     fn write_file(&mut self, file: &dyn File) -> Result<()> {
         let first = &self.savepoints[0];
-        let mut old: Vec<(u32, &[u8])> =
-            first.pages.iter().filter_map(|(n, p)| Some((*n, &**p.as_ref()?))).filter(|(n, _)| *n <= first.count).collect();
+        let mut old: Vec<(u32, &[u8])> = first
+            .pages
+            .iter()
+            .filter_map(|(n, p)| Some((*n, &**p.as_ref()?)))
+            .filter(|(n, _)| *n <= first.count)
+            .collect();
         old.sort_unstable_by_key(|(n, _)| *n);
         let old_count = first.count;
         let path = self.side_file("-journal");
-        let journal =
-            journal::write(&*self.vfs, &path, self.mode, self.sync, self.page_size, old_count, old.into_iter())?;
+        let journal = journal::write(
+            &*self.vfs,
+            &path,
+            self.mode,
+            self.sync,
+            self.page_size,
+            old_count,
+            old.into_iter(),
+        )?;
         let pages = self.sorted_changes();
         let result = write_pages(file, self.page_size, pages.iter().map(|(n, p)| (*n, &**p)), self.count)
             .and_then(|()| if self.sync > 0 { Ok(file.sync()?) } else { Ok(()) })
@@ -879,6 +910,15 @@ impl Pager {
             (self.page_size, self.usable) = (size, size);
         }
     }
+}
+
+fn add_note(notes: &mut PageMap<Note>, number: u32, note: Note) {
+    let old = notes.entry(number).or_default();
+    *old = if note.is_new {
+        note
+    } else {
+        Note { own: note.own.or(old.own), is_node: note.is_node || old.is_node, is_new: old.is_new }
+    };
 }
 
 fn write_pages<'a>(

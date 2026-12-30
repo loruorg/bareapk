@@ -114,7 +114,8 @@ impl Connection {
         self.core.flush()?;
         let is_transaction = self.auto_commit;
         self.auto_commit = false;
-        let writes = |d: &mut crate::exec::Db| (d.pager.access() == Access::Write).then(|| d.pager.savepoint());
+        let writes =
+            |d: &mut crate::exec::Db| (d.pager.access() == Access::Write).then(|| d.pager.savepoint());
         let pagers = self.core.dbs.iter_mut().map(writes).collect();
         let violations = self.core.violations;
         self.savepoints.push(Mark { name: name.to_owned(), pagers, violations, is_transaction });

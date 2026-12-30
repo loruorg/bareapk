@@ -179,7 +179,8 @@ pub(crate) fn random() -> u64 {
         let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |t| t.as_nanos() as u64);
         let place = std::ptr::from_ref(&STATE) as usize as u64;
         // Another thread may have been first, and its start is as good.
-        let _ = STATE.compare_exchange(0, time ^ place.rotate_left(32) | 1, Ordering::Relaxed, Ordering::Relaxed);
+        let _ =
+            STATE.compare_exchange(0, time ^ place.rotate_left(32) | 1, Ordering::Relaxed, Ordering::Relaxed);
     }
     let mut z = STATE.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
     z = (z ^ z >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);

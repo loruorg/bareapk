@@ -77,10 +77,13 @@ impl Query {
                 rows.min(limit(&select.tail.limit))
             }
             Body::Compound(compound) => {
-                let sum = compound.first.estimate() + compound.rest.iter().map(|(_, q)| q.estimate()).sum::<f64>();
+                let sum =
+                    compound.first.estimate() + compound.rest.iter().map(|(_, q)| q.estimate()).sum::<f64>();
                 sum.min(limit(&compound.tail.limit))
             }
-            Body::Recursive(recursive) => (recursive.first.estimate() * 10.0).min(limit(&recursive.tail.limit)),
+            Body::Recursive(recursive) => {
+                (recursive.first.estimate() * 10.0).min(limit(&recursive.tail.limit))
+            }
         }
     }
 }
@@ -108,7 +111,12 @@ enum Sorted {
 }
 
 /// Compares the order in which rows come with a wish. Gives also which tables must be read backward.
-fn is_sorted(tables: &[&Choice], wish: &[(Ex, SortPart)], fixed: &[Ex], can_reverse: bool) -> (Sorted, Vec<bool>) {
+fn is_sorted(
+    tables: &[&Choice],
+    wish: &[(Ex, SortPart)],
+    fixed: &[Ex],
+    can_reverse: bool,
+) -> (Sorted, Vec<bool>) {
     let mut backward = vec![false; tables.len()];
     let is_fixed = |ex: &Ex| fixed.contains(ex) || terms::is_fixed(ex);
     let mut next = 0;
@@ -205,7 +213,13 @@ impl Compiler<'_> {
     }
 
     /// Plans the join. Gives true if the rows come as wished.
-    pub(super) fn join(&mut self, tables: Tables, used: &[usize], wish: &Wish, plan: &mut Select) -> Result<bool> {
+    pub(super) fn join(
+        &mut self,
+        tables: Tables,
+        used: &[usize],
+        wish: &Wish,
+        plan: &mut Select,
+    ) -> Result<bool> {
         let Tables { mut drafts, conditions, on, .. } = tables;
         if drafts.len() > 64 {
             return Err(Error::sql("at most 64 tables in a join"));
@@ -261,13 +275,20 @@ impl Compiler<'_> {
         let fixed = fixed_values(&all);
         let (best, rows) = search(&drafts, &infos, &all, wish, &fixed, plan)?;
         let can_reverse = !wish.is_group();
-        let (sorted, backward) = is_sorted(&best.iter().collect::<Vec<_>>(), wish.terms(), &fixed, can_reverse);
+        let (sorted, backward) =
+            is_sorted(&best.iter().collect::<Vec<_>>(), wish.terms(), &fixed, can_reverse);
         plan.estimate = rows;
         self.levels(drafts, infos, all, best, &backward, used, plan)?;
         Ok(sorted == Sorted::Yes && !matches!(wish, Wish::Nothing) && !has_right)
     }
 
-    fn table_infos(&mut self, drafts: &[Draft], terms: &[Term], used: &[usize], has_right: bool) -> Result<Vec<TableInfo>> {
+    fn table_infos(
+        &mut self,
+        drafts: &[Draft],
+        terms: &[Term],
+        used: &[usize],
+        has_right: bool,
+    ) -> Result<Vec<TableInfo>> {
         let mut out = Vec::with_capacity(drafts.len());
         for (i, draft) in drafts.iter().enumerate() {
             let mut info = TableInfo::of_rows(TableInfo::guess_rows(draft));
@@ -339,14 +360,19 @@ impl Compiler<'_> {
             let is_outer = matches!(draft.join, Join::Left | Join::Right | Join::Full);
             let (mut checks, mut filter) = (Vec::new(), Vec::new());
             for (number, term) in terms.iter().enumerate() {
-                let is_ready = term.mask & !seen == 0 && last_right.is_none_or(|r| term.join.is_some() || term.is_on || r <= place);
+                let is_ready = term.mask & !seen == 0
+                    && last_right.is_none_or(|r| term.join.is_some() || term.is_on || r <= place);
                 if !open[number] || !is_ready || term.join.is_some_and(|j| j != *i) {
                     continue;
                 }
                 open[number] = false;
                 // The path of this table can still need the term.
                 let ex = term.ex.clone();
-                if term.join.is_none() && (is_outer || last_right == Some(place) && !term.is_on) { filter.push(ex) } else { checks.push(ex) }
+                if term.join.is_none() && (is_outer || last_right == Some(place) && !term.is_on) {
+                    filter.push(ex)
+                } else {
+                    checks.push(ex)
+                }
             }
             checks.sort_by(terms::by_cost);
             filter.sort_by(terms::by_cost);
@@ -414,9 +440,7 @@ impl Compiler<'_> {
                 self.size.caches += caches.len();
                 match shared {
                     Some(cache) => Input::Rows { query: query.clone(), cache: *cache, lookup },
-                    None if is_first && !is_kept && lookup.is_none() => {
-                        Input::Pipe(query.clone())
-                    }
+                    None if is_first && !is_kept && lookup.is_none() => Input::Pipe(query.clone()),
                     None => {
                         let cache = self.cache();
                         if *correlated {
@@ -478,7 +502,8 @@ impl Compiler<'_> {
         let mut wanted: Vec<usize> = Vec::new();
         for column in 0..table.columns.len() {
             // An index that is made at run time needs its own columns also.
-            let is_key = matches!(path, Path::Lookup(lookup, _) if lookup.keys.iter().any(|(c, ..)| *c == column));
+            let is_key =
+                matches!(path, Path::Lookup(lookup, _) if lookup.keys.iter().any(|(c, ..)| *c == column));
             let is_needed = is_key || needed.contains(&(draft.slots.start + column));
             if is_needed && table.rowid_column != Some(column) {
                 wanted.push(column);
@@ -494,7 +519,9 @@ impl Compiler<'_> {
         for column in &wanted {
             defaults.push(match &table.columns[*column].default {
                 Some((expr, _)) => match self.expr(expr) {
-                    Ok(super::Typed { ex: Ex::Const(value), .. }) => value.apply(table.columns[*column].affinity),
+                    Ok(super::Typed { ex: Ex::Const(value), .. }) => {
+                        value.apply(table.columns[*column].affinity)
+                    }
                     _ => Value::Null,
                 },
                 None => Value::Null,
@@ -518,10 +545,8 @@ impl Compiler<'_> {
         if let Path::Index(index) = path {
             let place = |column: usize| index.index.place_of(column);
             if index.covering {
-                level.first = wanted
-                    .iter()
-                    .filter_map(|c| Some(field(*c, place(*c)?, Value::Null)))
-                    .collect();
+                level.first =
+                    wanted.iter().filter_map(|c| Some(field(*c, place(*c)?, Value::Null))).collect();
                 by_position(&mut level.first);
                 return Ok(());
             }
@@ -532,11 +557,12 @@ impl Compiler<'_> {
                     || !draft.slots.contains(&s)
                     || s < rowid && place(s - draft.slots.start).is_some()
             };
-            let (early, late): (Vec<Ex>, Vec<Ex>) = std::mem::take(&mut level.checks).into_iter().partition(|e| {
-                let mut fits = !e.has_plan();
-                e.slots(&mut |s| fits &= in_index(s));
-                fits
-            });
+            let (early, late): (Vec<Ex>, Vec<Ex>) =
+                std::mem::take(&mut level.checks).into_iter().partition(|e| {
+                    let mut fits = !e.has_plan();
+                    e.slots(&mut |s| fits &= in_index(s));
+                    fits
+                });
             level.late_checks = late;
             if !early.is_empty() {
                 level.first_from_index = true;
@@ -558,7 +584,8 @@ impl Compiler<'_> {
             by_position(&mut level.then);
             return Ok(());
         }
-        let (first, then): (Vec<_>, Vec<_>) = row_fields.into_iter().partition(|(_, f)| checked.contains(&f.slot));
+        let (first, then): (Vec<_>, Vec<_>) =
+            row_fields.into_iter().partition(|(_, f)| checked.contains(&f.slot));
         level.first = first.into_iter().map(|(_, f)| f).collect();
         level.then = then.into_iter().map(|(_, f)| f).collect();
         by_position(&mut level.first);
@@ -593,7 +620,9 @@ fn constraint_slots(constraint: &terms::Constraint, see: &mut dyn FnMut(usize)) 
             Ex::In(Box::new((**set).clone())).slots(see);
         }
         ConstraintKind::Many(KeyValue::One(ex) | KeyValue::Is(ex), _) => ex.slots(see),
-        ConstraintKind::Low(bound) | ConstraintKind::High(bound) => bound.value.iter().for_each(|v| v.slots(see)),
+        ConstraintKind::Low(bound) | ConstraintKind::High(bound) => {
+            bound.value.iter().for_each(|v| v.slots(see))
+        }
     }
 }
 

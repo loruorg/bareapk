@@ -23,7 +23,9 @@ impl Core {
         }
         if table.is_view() {
             let what = match action {
-                AlterAction::RenameTable(_) => return Err(Error::sql(format!("view {} may not be altered", table.name))),
+                AlterAction::RenameTable(_) => {
+                    return Err(Error::sql(format!("view {} may not be altered", table.name)));
+                }
                 AlterAction::RenameColumn(..) => "rename columns of",
                 AlterAction::AddColumn(..) => return Err(Error::sql("Cannot add a column to a view")),
                 AlterAction::DropColumn(_) => "drop column from",
@@ -33,7 +35,9 @@ impl Core {
         if table.is_virtual() && !matches!(action, AlterAction::RenameTable(_)) {
             return Err(match action {
                 AlterAction::AddColumn(..) => Error::sql("virtual tables may not be altered"),
-                AlterAction::DropColumn(_) => Error::sql(format!("cannot drop column from virtual table \"{}\"", table.name)),
+                AlterAction::DropColumn(_) => {
+                    Error::sql(format!("cannot drop column from virtual table \"{}\"", table.name))
+                }
                 _ => Error::sql(format!("cannot rename columns of virtual table \"{}\"", table.name)),
             });
         }
@@ -118,7 +122,11 @@ impl Core {
                     && own.foreign_keys.iter().any(|k| same(&k.table, &table.name))
                 {
                     let is_parent = |k: &&crate::parse::ast::ForeignKey| same(&k.table, &table.name);
-                    let has = own.foreign_keys.iter().filter(is_parent).any(|k| k.parent_columns.iter().any(|c| same(c, name)));
+                    let has = own
+                        .foreign_keys
+                        .iter()
+                        .filter(is_parent)
+                        .any(|k| k.parent_columns.iter().any(|c| same(c, name)));
                     if has && !is_own && own.column(name).is_none() {
                         out.extend(column_places(sql, name));
                     } else if has && !is_own {
@@ -152,7 +160,12 @@ impl Core {
                     let head = sql.to_ascii_uppercase().find(" ON ").unwrap_or(0);
                     out.extend(column_places(sql, name).into_iter().filter(|p| *p < head));
                 }
-                let trigger = crate::schema::Trigger { name: create.name.clone(), db, create: *create, sql: String::new() };
+                let trigger = crate::schema::Trigger {
+                    name: create.name.clone(),
+                    db,
+                    create: *create,
+                    sql: String::new(),
+                };
                 compiler.in_trigger = true;
                 let _ = compiler.trigger(&own, &trigger);
                 // Columns after `SET` and in the list of an `INSERT` belong to the table of their statement.
@@ -187,7 +200,10 @@ impl Core {
     fn rename_column(&mut self, db: usize, table: &Arc<Table>, old: &str, new: &str) -> Result<()> {
         let column = table.column(old).ok_or_else(|| Error::sql(format!("no such column: \"{old}\"")))?;
         if table.column(new).is_some_and(|c| c != column) {
-            return Err(Error::sql(format!("error in table {} after rename: duplicate column name: {new}", table.name)));
+            return Err(Error::sql(format!(
+                "error in table {} after rename: duplicate column name: {new}",
+                table.name
+            )));
         }
         let mut changes = Vec::new();
         for row in self.schema_rows(db)? {
@@ -256,7 +272,9 @@ impl Core {
         let all = parts(&table.sql);
         let last = all.get(table.columns.len() - 1).copied().ok_or_else(Error::corrupt)?;
         let sql = format!("{}, {}{}", &table.sql[..last.1], text.trim_end(), &table.sql[last.1..]);
-        let Some(Statement::CreateTable(create)) = parse(&sql)?.statement else { return Err(Error::corrupt()) };
+        let Some(Statement::CreateTable(create)) = parse(&sql)?.statement else {
+            return Err(Error::corrupt());
+        };
         Table::of_create(&create, sql.clone())?;
         self.set_sql(db, &table.name, &sql)?;
         if !is_empty && (!def.checks.is_empty() || def.generated.is_some() && def.not_null.is_some()) {
@@ -279,7 +297,8 @@ impl Core {
 
     fn drop_column(&mut self, db: usize, table: &Arc<Table>, name: &str) -> Result<()> {
         let column = table.column(name).ok_or_else(|| Error::sql(format!("no such column: \"{name}\"")))?;
-        let is_unique = |i: &&Arc<crate::schema::Index>| i.origin == Origin::Unique && i.place_of(column).is_some();
+        let is_unique =
+            |i: &&Arc<crate::schema::Index>| i.origin == Origin::Unique && i.place_of(column).is_some();
         if table.columns[column].key > 0 || table.indexes.iter().any(|i| is_unique(&i)) {
             let kind = if table.columns[column].key > 0 { "PRIMARY KEY" } else { "UNIQUE" };
             return Err(Error::sql(format!("cannot drop {kind} column: \"{name}\"")));
@@ -311,8 +330,11 @@ impl Core {
         } else {
             format!("{}{}", &table.sql[..start - 1], &table.sql[end..])
         };
-        let failed = |e: Error| Error::sql(format!("error in table {} after drop column: {}", table.name, e.message));
-        let Some(Statement::CreateTable(create)) = parse(&sql)?.statement else { return Err(Error::corrupt()) };
+        let failed =
+            |e: Error| Error::sql(format!("error in table {} after drop column: {}", table.name, e.message));
+        let Some(Statement::CreateTable(create)) = parse(&sql)?.statement else {
+            return Err(Error::corrupt());
+        };
         let mut new = Table::of_create(&create, sql.clone()).map_err(failed)?;
         new.root = table.root;
         new.indexes.clone_from(&table.indexes);
@@ -336,7 +358,10 @@ impl Core {
         let table = self.dbs[db].schema.table(&table.name).cloned().ok_or_else(Error::corrupt)?;
         let writer = self.writer(db, &table)?;
         if writer.primary.is_some() {
-            btree::clear(&mut self.dbs[db].pager, writer.primary.as_ref().map_or(table.root, |p| p.index.root))?;
+            btree::clear(
+                &mut self.dbs[db].pager,
+                writer.primary.as_ref().map_or(table.root, |p| p.index.root),
+            )?;
         }
         let mut x = Exec::new(self, &[], Frame::default());
         for mut row in rows {

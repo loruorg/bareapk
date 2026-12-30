@@ -10,7 +10,9 @@ use crate::exec::Core;
 use crate::exec::eval::Ex;
 use crate::exec::plan::{OutColumn, Query};
 use crate::key::SortPart;
-use crate::parse::ast::{Binary, Cte, Expr, FromItem, IndexHint, Join, ResultColumn, Select, Source as FromSource};
+use crate::parse::ast::{
+    Binary, Cte, Expr, FromItem, IndexHint, Join, ResultColumn, Select, Source as FromSource,
+};
 use crate::schema::{Table, TableKind, same};
 use crate::virt;
 
@@ -30,11 +32,21 @@ pub(crate) struct Draft {
 }
 
 pub(crate) enum DraftInput {
-    Table { db: usize, table: Arc<Table> },
+    Table {
+        db: usize,
+        table: Arc<Table>,
+    },
     /// `shared` is the cache of a query that is read at several places.
-    Query { query: Arc<Query>, shared: Option<usize>, correlated: bool },
+    Query {
+        query: Arc<Query>,
+        shared: Option<usize>,
+        correlated: bool,
+    },
     Current(usize),
-    Virtual { db: usize, table: Arc<Table> },
+    Virtual {
+        db: usize,
+        table: Arc<Table>,
+    },
 }
 
 /// What the tables of a query give to the rest of it.
@@ -94,8 +106,14 @@ impl Compiler<'_> {
         }
         let sources = &self.scope()?.sources;
         let (left, right) = sources.split_at(first_source);
-        let is_left = |name: &str| left.iter().flat_map(|s| &s.columns).any(|c| !c.hidden && same(&c.name, name));
-        Ok(right.iter().flat_map(|s| &s.columns).filter(|c| !c.hidden && is_left(&c.name)).map(|c| c.name.clone()).collect())
+        let is_left =
+            |name: &str| left.iter().flat_map(|s| &s.columns).any(|c| !c.hidden && same(&c.name, name));
+        Ok(right
+            .iter()
+            .flat_map(|s| &s.columns)
+            .filter(|c| !c.hidden && is_left(&c.name))
+            .map(|c| c.name.clone())
+            .collect())
     }
 
     fn join_names(&mut self, item: &FromItem, first_source: usize) -> Result<()> {
@@ -118,7 +136,8 @@ impl Compiler<'_> {
         let (left, right) = sources.split_at_mut(first_source);
         let find = |s: &mut [Source], skip_joined: bool| -> Option<(usize, usize)> {
             s.iter().enumerate().find_map(|(i, s)| {
-                let place = s.columns.iter().position(|c| same(&c.name, name) && !(skip_joined && c.joined))?;
+                let place =
+                    s.columns.iter().position(|c| same(&c.name, name) && !(skip_joined && c.joined))?;
                 Some((i, place))
             })
         };
@@ -166,7 +185,9 @@ impl Compiler<'_> {
     fn from_nested_join(&mut self, item: &FromItem, items: &[FromItem], out: &mut Tables) -> Result<()> {
         self.scopes.push(Scope::default());
         let mut inner = Tables::default();
-        let names = self.from(items, &mut inner).map(|()| self.scopes.last().map(|s| s.sources.clone()).unwrap_or_default());
+        let names = self
+            .from(items, &mut inner)
+            .map(|()| self.scopes.last().map(|s| s.sources.clone()).unwrap_or_default());
         self.scopes.pop();
         let names = names?;
         let core = crate::parse::ast::Core {
@@ -213,7 +234,11 @@ impl Compiler<'_> {
     }
 
     /// Compiles something where a table of a `WITH` clause was written. Its own name means nothing there.
-    fn inside_cte<T>(&mut self, (frame, i): (usize, usize), inner: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    fn inside_cte<T>(
+        &mut self,
+        (frame, i): (usize, usize),
+        inner: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let later = self.ctes.split_off(frame + 1);
         let old = std::mem::replace(&mut self.ctes[frame][i].state, CteState::Circular);
         let result = inner(self);
@@ -222,28 +247,46 @@ impl Compiler<'_> {
         result
     }
 
-    fn from_cte(&mut self, place: Place<'_>, name: &str, (frame, i): (usize, usize), out: &mut Tables) -> Result<()> {
+    fn from_cte(
+        &mut self,
+        place: Place<'_>,
+        name: &str,
+        (frame, i): (usize, usize),
+        out: &mut Tables,
+    ) -> Result<()> {
         let entry = &self.ctes[frame][i];
         let (cte, state, scopes) = (entry.cte.clone(), entry.state.clone(), entry.scopes);
         let alias = place.item.alias.clone().unwrap_or_else(|| name.to_owned());
         let (query, cache) = match state {
             CteState::Circular => return Err(Error::sql(format!("circular reference: {}", cte.name))),
             CteState::Current(cache, columns) => {
-                let slots = self.add_draft(place.item, &alias, columns.len(), DraftInput::Current(cache), out);
+                let slots =
+                    self.add_draft(place.item, &alias, columns.len(), DraftInput::Current(cache), out);
                 return self.add_source(&alias, &columns, &cte.columns, slots, &cte.name);
             }
             CteState::Kept(query, cache) => (query, cache),
             CteState::Plain => {
                 let is_recursive = recursive_parts(&cte.select, &cte.name) > 0;
-                let keep = is_recursive || cte.materialized == Some(true) || cte.uses > 1 && cte.materialized.is_none();
+                let keep = is_recursive
+                    || cte.materialized == Some(true)
+                    || cte.uses > 1 && cte.materialized.is_none();
                 if !keep {
                     return self.inside_cte((frame, i), |c| {
-                        c.from_select(place, &cte.select, &cte.columns, (&alias, &cte.name), Some(scopes), out)
+                        c.from_select(
+                            place,
+                            &cte.select,
+                            &cte.columns,
+                            (&alias, &cte.name),
+                            Some(scopes),
+                            out,
+                        )
                     });
                 }
                 self.scopes.push(Scope { jump: Some(scopes), ..Scope::default() });
                 let result = self.inside_cte((frame, i), |c| {
-                    c.tracked(|c| if is_recursive { c.recursive(&cte, (frame, i)) } else { c.query(&cte.select) })
+                    c.tracked(
+                        |c| if is_recursive { c.recursive(&cte, (frame, i)) } else { c.query(&cte.select) },
+                    )
                 });
                 self.scopes.pop();
                 let (query, outer) = result?;
@@ -289,7 +332,8 @@ impl Compiler<'_> {
             let ctes = std::mem::take(&mut self.ctes);
             let home = self.home.replace(db);
             // Queries around the view are not visible in it.
-            let result = self.from_select(place, &view.select, &view.columns, (&alias, &table.name), Some(0), out);
+            let result =
+                self.from_select(place, &view.select, &view.columns, (&alias, &table.name), Some(0), out);
             self.home = home;
             self.ctes = ctes;
             self.views.pop();
@@ -313,7 +357,8 @@ impl Compiler<'_> {
         } else {
             DraftInput::Table { db, table: table.clone() }
         };
-        let label = if same(&alias, &table.name) { table.name.clone() } else { format!("{} AS {alias}", table.name) };
+        let label =
+            if same(&alias, &table.name) { table.name.clone() } else { format!("{} AS {alias}", table.name) };
         if !matches!(item.join, Join::Left | Join::Right | Join::Full) {
             out.conditions.append(&mut on);
         }
@@ -354,7 +399,8 @@ impl Compiler<'_> {
         }
         source.rowid = table.has_rowid().then_some(rowid);
         // Columns that are computed when they are read can use each other, so one pass for each may be necessary.
-        let computed: Vec<usize> = (0..table.columns.len()).filter(|i| table.columns[*i].is_virtual()).collect();
+        let computed: Vec<usize> =
+            (0..table.columns.len()).filter(|i| table.columns[*i].is_virtual()).collect();
         let mut open = computed.clone();
         while !open.is_empty() {
             let before = open.len();
@@ -465,7 +511,7 @@ impl Compiler<'_> {
     /// Whether the tables of a query can be tables of the query around it.
     fn is_simple(&self, select: &Select, place: Place<'_>) -> bool {
         let (join, core) = (place.item.join, &select.first);
-                let has_outer = core.from.iter().any(|i| i.join != Join::Inner);
+        let has_outer = core.from.iter().any(|i| i.join != Join::Inner);
         let is_right_side = join == Join::Left;
         !place.has_right
             && select.with.is_empty()
@@ -500,7 +546,8 @@ impl Compiler<'_> {
                 let count = if call.star { 0 } else { call.args.len() };
                 let function = self.core.functions.find(&call.name, count);
                 found |= call.over.is_some()
-                    || function.is_ok_and(|f| !f.deterministic || !matches!(f.body, crate::func::Body::Scalar(_)));
+                    || function
+                        .is_ok_and(|f| !f.deterministic || !matches!(f.body, crate::func::Body::Scalar(_)));
             }
             Expr::Subquery(_) | Expr::Exists(_) | Expr::InSelect { .. } => found = true,
             _ => {}
@@ -595,9 +642,9 @@ pub(super) fn recursive_parts(select: &Select, name: &str) -> usize {
     let reads = |core: &crate::parse::ast::Core| {
         core.from.iter().any(|i| match &i.source {
             FromSource::Table { schema: None, name: own, .. } => same(own, name),
-            FromSource::Join(items) => {
-                items.iter().any(|i| matches!(&i.source, FromSource::Table { schema: None, name: own, .. } if same(own, name)))
-            }
+            FromSource::Join(items) => items.iter().any(
+                |i| matches!(&i.source, FromSource::Table { schema: None, name: own, .. } if same(own, name)),
+            ),
             _ => false,
         })
     };

@@ -28,8 +28,14 @@ pub(super) fn columns(name: &str) -> Option<&'static [&'static str]> {
 }
 
 /// What this crate has of the options with which SQLite is built.
-const OPTIONS: [&str; 6] =
-    ["DEFAULT_FILE_FORMAT=4", "ENABLE_FTS3", "ENABLE_FTS4", "ENABLE_MATH_FUNCTIONS", "TEMP_STORE=3", "THREADSAFE=2"];
+const OPTIONS: [&str; 6] = [
+    "DEFAULT_FILE_FORMAT=4",
+    "ENABLE_FTS3",
+    "ENABLE_FTS4",
+    "ENABLE_MATH_FUNCTIONS",
+    "TEMP_STORE=3",
+    "THREADSAFE=2",
+];
 
 const MODULES: [&str; 4] = ["fts3", "fts4", "json_each", "json_tree"];
 
@@ -127,9 +133,10 @@ pub(super) fn rows(core: &mut Core, schema: Option<&str>, name: &str, value: Opt
                 Some((table, index)) => index_info(table, index, name == "index_xinfo"),
                 // For a table without row numbers its name is also that of the index with the rows.
                 None => match core.find_table(schema, wanted, None).filter(|(_, t)| t.without_rowid) {
-                    Some((_, table)) => {
-                        table.primary().map(|p| index_info(&table, p, name == "index_xinfo")).unwrap_or_default()
-                    }
+                    Some((_, table)) => table
+                        .primary()
+                        .map(|p| index_info(&table, p, name == "index_xinfo"))
+                        .unwrap_or_default(),
                     None => Vec::new(),
                 },
             }
@@ -145,7 +152,8 @@ pub(super) fn rows(core: &mut Core, schema: Option<&str>, name: &str, value: Opt
                 .collect()
         }
         "collation_list" => {
-            let mut names: Vec<String> = core.functions.collations.values().map(|c| c.name().to_owned()).collect();
+            let mut names: Vec<String> =
+                core.functions.collations.values().map(|c| c.name().to_owned()).collect();
             names.sort();
             names.extend(["RTRIM", "NOCASE", "BINARY"].map(str::to_owned));
             names.into_iter().enumerate().map(|(i, n)| vec![Value::Int(i as i64), n.into()]).collect()
@@ -161,7 +169,14 @@ pub(super) fn rows(core: &mut Core, schema: Option<&str>, name: &str, value: Opt
                     };
                     let count = f.most.filter(|m| *m == f.least).map_or(-1, |m| m as i64);
                     let flags = if f.deterministic { 2048 } else { 0 };
-                    vec![f.name.as_str().into(), Value::Int(1), kind.into(), "utf8".into(), Value::Int(count), Value::Int(flags)]
+                    vec![
+                        f.name.as_str().into(),
+                        Value::Int(1),
+                        kind.into(),
+                        "utf8".into(),
+                        Value::Int(count),
+                        Value::Int(flags),
+                    ]
                 })
                 .collect()
         }
@@ -217,7 +232,8 @@ fn table_list(core: &Core, schema: Option<&str>, name: Option<&str>) -> Result<R
                 TableKind::View(_) => "view",
                 TableKind::Virtual(_) => "virtual",
             };
-            let count = if table.is_view() { core.view_columns(i, table)?.len() } else { table.columns.len() };
+            let count =
+                if table.is_view() { core.view_columns(i, table)?.len() } else { table.columns.len() };
             let shown = match table.name.as_str() {
                 "sqlite_master" => "sqlite_schema",
                 "sqlite_temp_master" => "sqlite_temp_schema",
@@ -261,13 +277,19 @@ fn index_info(table: &Table, index: &Index, all: bool) -> Rows {
     let extra = if all { &index.extra[..] } else { &[] };
     for (i, term) in index.terms.iter().chain(extra).enumerate() {
         let (number, name) = match &term.key {
-            IndexKey::Column(c) if table.rowid_column == Some(*c) => (*c as i64, Some(table.columns[*c].name.clone())),
+            IndexKey::Column(c) if table.rowid_column == Some(*c) => {
+                (*c as i64, Some(table.columns[*c].name.clone()))
+            }
             IndexKey::Column(c) => (*c as i64, Some(table.columns[*c].name.clone())),
             IndexKey::Expr(_) => (-2, None),
         };
         let mut row = vec![Value::Int(i as i64), Value::Int(number), name.into()];
         if all {
-            row.extend([term.descending.into(), term.collation.as_str().into(), (i < index.terms.len()).into()]);
+            row.extend([
+                term.descending.into(),
+                term.collation.as_str().into(),
+                (i < index.terms.len()).into(),
+            ]);
         }
         out.push(row);
     }

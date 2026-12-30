@@ -43,7 +43,8 @@ impl Encoding {
 
     pub fn of_file(self, bytes: &[u8]) -> Vec<u8> {
         let units = bytes.as_chunks::<2>().0.iter();
-        let units = units.map(|b| if self == Encoding::Utf16Le { u16::from_le_bytes(*b) } else { u16::from_be_bytes(*b) });
+        let units = units
+            .map(|b| if self == Encoding::Utf16Le { u16::from_le_bytes(*b) } else { u16::from_be_bytes(*b) });
         char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')).collect::<String>().into_bytes()
     }
 }
@@ -76,7 +77,11 @@ fn int_type(i: i64) -> (u64, usize) {
 }
 
 /// Writes values as a record.
-pub(crate) fn encode<'a>(values: impl Iterator<Item = &'a Value> + Clone, encoding: Encoding, out: &mut Vec<u8>) {
+pub(crate) fn encode<'a>(
+    values: impl Iterator<Item = &'a Value> + Clone,
+    encoding: Encoding,
+    out: &mut Vec<u8>,
+) {
     if encoding != Encoding::Utf8 && values.clone().any(|v| matches!(v, Value::Text(_))) {
         // The type stays, and the bytes are those of the file.
         let own: Vec<Value> = values

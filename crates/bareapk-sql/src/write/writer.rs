@@ -100,7 +100,12 @@ impl Writer {
                 parts.push(KeyPart::default());
             }
             let filter = index.filter.as_ref().map(|f| compiler.expr(f)).transpose()?.map(|t| t.ex);
-            Ok(IndexWriter { index: index.clone(), order: Arc::new(KeyOrder { parts, encoding }), values, filter })
+            Ok(IndexWriter {
+                index: index.clone(),
+                order: Arc::new(KeyOrder { parts, encoding }),
+                values,
+                filter,
+            })
         };
         let mut indexes = Vec::with_capacity(table.indexes.len());
         let mut primary = None;
@@ -147,7 +152,12 @@ impl Writer {
     }
 
     /// Runs code whose expressions see the row in their slots.
-    pub fn with_row<T>(&self, x: &mut Exec<'_>, row: &mut Row, inner: impl FnOnce(&mut Exec<'_>) -> Result<T>) -> Result<T> {
+    pub fn with_row<T>(
+        &self,
+        x: &mut Exec<'_>,
+        row: &mut Row,
+        inner: impl FnOnce(&mut Exec<'_>) -> Result<T>,
+    ) -> Result<T> {
         let width = row.len();
         let mut frame = Frame::new(FrameSize { slots: 0, ..self.size });
         frame.slots = std::mem::take(row);

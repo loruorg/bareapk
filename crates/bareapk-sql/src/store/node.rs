@@ -215,7 +215,10 @@ fn compact(page: &mut [u8], head: &Head, usable: usize) -> Result<()> {
     for i in 0..head.count {
         let cell = head.cell(&old, i, usable)?;
         let from = old.get(cell.at..cell.at + cell.len).ok_or_else(Error::corrupt)?;
-        end = end.checked_sub(cell.size()).filter(|e| *e >= head.slot(head.count)).ok_or_else(Error::corrupt)?;
+        end = end
+            .checked_sub(cell.size())
+            .filter(|e| *e >= head.slot(head.count))
+            .ok_or_else(Error::corrupt)?;
         page[end..end + cell.len].copy_from_slice(from);
         put_u16(page, head.slot(i), end);
     }

@@ -7,8 +7,11 @@ impl Expr {
     pub fn walk(&self, see: &mut dyn FnMut(&Expr)) {
         see(self);
         match self {
-            Expr::Literal(_) | Expr::Column { .. } | Expr::Param(_) | Expr::Exists(_) | Expr::Subquery(_) => {}
-            Expr::Unary(_, a) | Expr::IsNull { expr: a, .. } | Expr::Cast(a, _) | Expr::Collate(a, _) => a.walk(see),
+            Expr::Literal(_) | Expr::Column { .. } | Expr::Param(_) | Expr::Exists(_) | Expr::Subquery(_) => {
+            }
+            Expr::Unary(_, a) | Expr::IsNull { expr: a, .. } | Expr::Cast(a, _) | Expr::Collate(a, _) => {
+                a.walk(see)
+            }
             Expr::InSelect { expr, .. } => expr.walk(see),
             Expr::Binary(_, a, b) => {
                 a.walk(see);
@@ -27,7 +30,9 @@ impl Expr {
                 }
             }
             Expr::Call(call) => {
-                let order = |terms: &[OrderTerm], see: &mut dyn FnMut(&Expr)| terms.iter().for_each(|t| t.expr.walk(see));
+                let order = |terms: &[OrderTerm], see: &mut dyn FnMut(&Expr)| {
+                    terms.iter().for_each(|t| t.expr.walk(see))
+                };
                 call.args.iter().chain(&call.filter).for_each(|e| e.walk(see));
                 order(&call.order, see);
                 if let Some(over) = &call.over {

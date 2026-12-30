@@ -6,7 +6,6 @@ use crate::exec::Core;
 use crate::parse::ast::ObjectKind;
 use crate::parse::token::quote_name;
 use crate::schema::{Origin, Table, lower, same};
-use crate::store::btree;
 use crate::value::Value;
 
 fn full(schema: Option<&str>, name: &str) -> String {
@@ -14,7 +13,13 @@ fn full(schema: Option<&str>, name: &str) -> String {
 }
 
 impl Core {
-    pub(super) fn drop_object(&mut self, kind: ObjectKind, if_exists: bool, schema: Option<&str>, name: &str) -> Result<()> {
+    pub(super) fn drop_object(
+        &mut self,
+        kind: ObjectKind,
+        if_exists: bool,
+        schema: Option<&str>,
+        name: &str,
+    ) -> Result<()> {
         if let Some(schema) = schema {
             self.db(schema)?;
         }
@@ -24,7 +29,8 @@ impl Core {
         };
         match kind {
             ObjectKind::Table | ObjectKind::View => {
-                let found = places.iter().find_map(|i| self.dbs[*i].schema.table(name).map(|t| (*i, t.clone())));
+                let found =
+                    places.iter().find_map(|i| self.dbs[*i].schema.table(name).map(|t| (*i, t.clone())));
                 let word = if kind == ObjectKind::View { "view" } else { "table" };
                 let Some((db, table)) = found.filter(|(_, t)| t.root != 1) else {
                     if if_exists {
@@ -35,16 +41,23 @@ impl Core {
                 if table.is_view() != (kind == ObjectKind::View) {
                     let other = if table.is_view() { "VIEW" } else { "TABLE" };
                     let name = &table.name;
-                    return Err(Error::sql(format!("use DROP {other} to delete {} {name}", other.to_ascii_lowercase())));
+                    return Err(Error::sql(format!(
+                        "use DROP {other} to delete {} {name}",
+                        other.to_ascii_lowercase()
+                    )));
                 }
-                if lower(name).starts_with("sqlite_") && !lower(name).starts_with("sqlite_stat") && !self.is_internal {
+                if lower(name).starts_with("sqlite_")
+                    && !lower(name).starts_with("sqlite_stat")
+                    && !self.is_internal
+                {
                     return Err(Error::sql(format!("table {} may not be dropped", table.name)));
                 }
                 self.begin_write(db)?;
                 self.drop_table(db, &table)
             }
             ObjectKind::Index => {
-                let found = places.iter().find_map(|i| self.dbs[*i].schema.index(name).map(|(_, x)| (*i, x.clone())));
+                let found =
+                    places.iter().find_map(|i| self.dbs[*i].schema.index(name).map(|(_, x)| (*i, x.clone())));
                 let Some((db, index)) = found else {
                     if if_exists {
                         return Ok(());
@@ -67,7 +80,8 @@ impl Core {
                 self.load(db)
             }
             ObjectKind::Trigger => {
-                let found = places.into_iter().find(|i| self.dbs[*i].schema.triggers.contains_key(&lower(name)));
+                let found =
+                    places.into_iter().find(|i| self.dbs[*i].schema.triggers.contains_key(&lower(name)));
                 let Some(db) = found else {
                     if if_exists {
                         return Ok(());
@@ -98,7 +112,10 @@ impl Core {
             }
         } else if !table.is_view() && self.settings.foreign_keys && self.is_parent(db, name) {
             // Rows of other tables can depend on those that go.
-            self.internal(&format!("DELETE FROM {}.{}", quote_name(&self.dbs[db].name), quote_name(name)), &[])?;
+            self.internal(
+                &format!("DELETE FROM {}.{}", quote_name(&self.dbs[db].name), quote_name(name)),
+                &[],
+            )?;
             crate::write::fk::check_statement(self)?;
         }
         self.change_schema_rows(db, |row| {
@@ -115,14 +132,16 @@ impl Core {
         for trigger in own {
             self.drop_object(ObjectKind::Trigger, true, Some("temp"), &trigger)?;
         }
-        let mut roots: Vec<u32> = table.indexes.iter().map(|i| i.root).chain([table.root]).filter(|r| *r > 1).collect();
+        let mut roots: Vec<u32> =
+            table.indexes.iter().map(|i| i.root).chain([table.root]).filter(|r| *r > 1).collect();
         roots.sort_unstable();
         roots.dedup();
         for root in roots.into_iter().rev() {
             self.drop_root(db, root)?;
         }
         if table.autoincrement && self.dbs[db].schema.table("sqlite_sequence").is_some() {
-            let sql = format!("DELETE FROM {}.sqlite_sequence WHERE name = ?", quote_name(&self.dbs[db].name));
+            let sql =
+                format!("DELETE FROM {}.sqlite_sequence WHERE name = ?", quote_name(&self.dbs[db].name));
             self.internal(&sql, &[Value::from(name.as_str())])?;
         }
         self.drop_stats(db, "tbl", name)?;
@@ -145,8 +164,8 @@ impl Core {
 
     /// Removes a tree. Another one can move to its first page, and then its schema row changes.
     pub fn drop_root(&mut self, db: usize, root: u32) -> Result<()> {
-        btree::drop_tree(&mut self.dbs[db].pager, root)?;
-        let Some((old, new)) = crate::store::vacuum::fill_root(&mut self.dbs[db].pager, root)? else { return Ok(()) };
+        let moved = crate::store::vacuum::drop_root(&mut self.dbs[db].pager, root)?;
+        let Some((old, new)) = moved else { return Ok(()) };
         self.change_schema_rows(db, |row| {
             if row[3].to_int() != i64::from(old) {
                 return Ok(RowChange::Keep);

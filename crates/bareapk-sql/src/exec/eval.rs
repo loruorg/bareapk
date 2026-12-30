@@ -204,7 +204,9 @@ impl Ex {
         }
         match self {
             Ex::Const(_) | Ex::Slot(_) | Ex::Param(_) | Ex::Scalar(..) | Ex::Exists(_) => {}
-            Ex::Unary(_, a) | Ex::IsNull(a, _) | Ex::IsTruth(a, ..) | Ex::Cast(a, _) | Ex::Apply(a, _) => a.walk(see),
+            Ex::Unary(_, a) | Ex::IsNull(a, _) | Ex::IsTruth(a, ..) | Ex::Cast(a, _) | Ex::Apply(a, _) => {
+                a.walk(see)
+            }
             Ex::Math(_, s) | Ex::And(s) | Ex::Or(s) => {
                 s.0.walk(see);
                 s.1.walk(see);
@@ -304,7 +306,8 @@ impl Ex {
     pub fn has_plan(&self) -> bool {
         let mut found = false;
         self.walk(&mut |ex| {
-            found |= matches!(ex, Ex::Scalar(..) | Ex::Exists(_)) || matches!(ex, Ex::In(i) if matches!(i.set, Set::Plan(_)));
+            found |= matches!(ex, Ex::Scalar(..) | Ex::Exists(_))
+                || matches!(ex, Ex::In(i) if matches!(i.set, Set::Plan(_)));
             !found
         });
         found
@@ -543,7 +546,8 @@ impl In {
                 }
             }
             Set::Plan(plan) => plan.query.run(x, &mut |_, row| {
-                let row = row.iter_mut().zip(&self.affinities).map(|(v, a)| std::mem::take(v).apply(*a)).collect();
+                let row =
+                    row.iter_mut().zip(&self.affinities).map(|(v, a)| std::mem::take(v).apply(*a)).collect();
                 set.insert(row, &self.parts);
                 Ok(true)
             })?,

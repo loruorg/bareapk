@@ -60,7 +60,13 @@ impl Event<'_> {
 
 impl Core {
     /// The triggers of a table for an event.
-    pub fn triggers(&self, db: usize, table: &Table, event: Event<'_>, time: TriggerTime) -> Vec<Arc<Trigger>> {
+    pub fn triggers(
+        &self,
+        db: usize,
+        table: &Table,
+        event: Event<'_>,
+        time: TriggerTime,
+    ) -> Vec<Arc<Trigger>> {
         let mut out = Vec::new();
         for i in [crate::exec::core::TEMP, db] {
             let own = self.dbs[i].schema.triggers_of(db, &table.name);
@@ -109,7 +115,13 @@ pub(crate) fn fire(
     Ok(Flow::Go)
 }
 
-fn run(x: &mut Exec<'_>, program: &Program<TriggerProgram>, width: usize, old: Option<&Row>, new: Option<&Row>) -> Result<()> {
+fn run(
+    x: &mut Exec<'_>,
+    program: &Program<TriggerProgram>,
+    width: usize,
+    old: Option<&Row>,
+    new: Option<&Row>,
+) -> Result<()> {
     let mut frame = Frame::new(program.size);
     for (start, row) in [(0, old), (width, new)] {
         for (i, value) in row.into_iter().flatten().enumerate() {

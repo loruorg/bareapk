@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use crate::error::{Error, OnConflict, Result};
 use crate::parse::ast::{
-    CreateIndex, CreateTable, CreateTrigger, CreateView, CreateVirtual, Expr, ForeignKey, OrderTerm, Statement, TableBody,
-    TableConstraint,
+    CreateIndex, CreateTable, CreateTrigger, CreateView, CreateVirtual, Expr, ForeignKey, OrderTerm,
+    Statement, TableBody, TableConstraint,
 };
 use crate::parse::parse;
 use crate::value::{Affinity, Value};
@@ -49,8 +49,12 @@ impl Column {
         if self.affinity.is_numeric() || self.type_name.is_empty() {
             return 1;
         }
-        let digits: String =
-            self.type_name.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+        let digits: String = self
+            .type_name
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(char::is_ascii_digit)
+            .collect();
         (digits.parse().unwrap_or(16) / 4 + 1).min(255)
     }
 
@@ -179,7 +183,8 @@ impl Schema {
     /// Adds an index to its table.
     pub fn put_index(&mut self, index: Index) -> Result<()> {
         let key = lower(&index.table);
-        let old = self.tables.get(&key).ok_or_else(|| Error::sql(format!("no such table: {}", index.table)))?;
+        let old =
+            self.tables.get(&key).ok_or_else(|| Error::sql(format!("no such table: {}", index.table)))?;
         let mut table = old.copy();
         table.indexes.retain(|i| !same(&i.name, &index.name));
         table.indexes.push(Arc::new(index));
@@ -235,7 +240,8 @@ impl Table {
 
     /// The table that has the schema itself.
     pub fn of_schema(name: &str) -> Table {
-        let columns = [("type", "TEXT"), ("name", "TEXT"), ("tbl_name", "TEXT"), ("rootpage", "INT"), ("sql", "TEXT")];
+        let columns =
+            [("type", "TEXT"), ("name", "TEXT"), ("tbl_name", "TEXT"), ("rootpage", "INT"), ("sql", "TEXT")];
         let columns = columns.iter().map(|(n, t)| Column::plain(n, t)).collect();
         Table { root: 1, ..Table::new(name, TableKind::Table, columns) }
     }
@@ -324,7 +330,13 @@ impl Table {
                 key_count += 1;
                 let is_rowid = same(&def.type_name, "INTEGER") && !key.descending;
                 table.columns.push(column);
-                table.set_primary_key(&[term(key.descending)], key.conflict, key.autoincrement, is_rowid, &mut keys)?;
+                table.set_primary_key(
+                    &[term(key.descending)],
+                    key.conflict,
+                    key.autoincrement,
+                    is_rowid,
+                    &mut keys,
+                )?;
             } else {
                 table.columns.push(column);
             }
@@ -340,7 +352,9 @@ impl Table {
                         if table.column(name).is_some_and(|i| same(&table.columns[i].type_name, "INTEGER")));
                     table.set_primary_key(terms, *conflict, *autoincrement, is_rowid, &mut keys)?;
                 }
-                TableConstraint::Unique(terms, conflict) => keys.push((terms.clone(), *conflict, false, true)),
+                TableConstraint::Unique(terms, conflict) => {
+                    keys.push((terms.clone(), *conflict, false, true))
+                }
                 TableConstraint::Check(name, expr, text) => {
                     table.checks.push((name.clone(), expr.clone(), text.clone()));
                 }
@@ -374,7 +388,10 @@ impl Table {
         }
         if !key.parent_columns.is_empty() && key.parent_columns.len() != key.columns.len() {
             return Err(Error::sql(if key.columns.len() == 1 {
-                format!("foreign key on {} should reference only one column of table {}", key.columns[0], key.table)
+                format!(
+                    "foreign key on {} should reference only one column of table {}",
+                    key.columns[0], key.table
+                )
             } else {
                 "number of columns in foreign key does not match the number of columns in the referenced table".to_owned()
             }));
@@ -538,7 +555,8 @@ impl Table {
         let Some(primary) = primary else { return Vec::new() };
         if index.origin == Origin::PrimaryKey {
             let known: Vec<usize> = index.columns().collect();
-            let others = (0..self.columns.len()).filter(|i| !known.contains(i) && !self.columns[*i].is_virtual());
+            let others =
+                (0..self.columns.len()).filter(|i| !known.contains(i) && !self.columns[*i].is_virtual());
             return others
                 .map(|i| IndexTerm {
                     key: IndexKey::Column(i),
@@ -547,7 +565,8 @@ impl Table {
                 })
                 .collect();
         }
-        let is_known = |t: &IndexTerm| index.terms.iter().any(|o| o.key == t.key && same(&o.collation, &t.collation));
+        let is_known =
+            |t: &IndexTerm| index.terms.iter().any(|o| o.key == t.key && same(&o.collation, &t.collation));
         primary.terms.iter().filter(|t| !is_known(t)).cloned().collect()
     }
 
@@ -624,7 +643,8 @@ impl Index {
 
     /// As [`Table::width`], for an entry.
     pub fn width(&self, table: &Table) -> usize {
-        let width = |t: &IndexTerm| if let IndexKey::Column(c) = t.key { table.columns[c].width() } else { 1 };
+        let width =
+            |t: &IndexTerm| if let IndexKey::Column(c) = t.key { table.columns[c].width() } else { 1 };
         self.terms.iter().chain(&self.extra).map(width).sum::<usize>() + usize::from(table.has_rowid())
     }
 
@@ -677,7 +697,9 @@ impl Schema {
             }
         }
         for row in rows.iter().filter(|r| r.kind == "index") {
-            let Some(table) = schema.table(&row.table).cloned() else { return Err(broken(row, "orphan index".into())) };
+            let Some(table) = schema.table(&row.table).cloned() else {
+                return Err(broken(row, "orphan index".into()));
+            };
             let Some(sql) = row.sql.clone() else {
                 let mut table = table.copy();
                 let Some(index) = table.indexes.iter_mut().find(|i| same(&i.name, &row.name)) else {
@@ -690,12 +712,15 @@ impl Schema {
                 continue;
             };
             let parsed = parse(&sql).map_err(|e| broken(row, e.message))?;
-            let Some(Statement::CreateIndex(create)) = parsed.statement else { return Err(broken(row, String::new())) };
+            let Some(Statement::CreateIndex(create)) = parsed.statement else {
+                return Err(broken(row, String::new()));
+            };
             let mut index = Index::of_create(&create, &table, sql).map_err(|e| broken(row, e.message))?;
             index.root = row.root;
             schema.put_index(index)?;
         }
-        let without: Vec<String> = schema.tables.iter().filter(|(_, t)| t.without_rowid).map(|(k, _)| k.clone()).collect();
+        let without: Vec<String> =
+            schema.tables.iter().filter(|(_, t)| t.without_rowid).map(|(k, _)| k.clone()).collect();
         for key in without {
             // The rows are in the index of the primary key, which has no row of its own in the schema table.
             let mut table = schema.tables[&key].copy();

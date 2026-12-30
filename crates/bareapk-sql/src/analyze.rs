@@ -14,12 +14,16 @@ use crate::value::Value;
 /// Counts the rows of tables and writes the results to `sqlite_stat1`.
 pub(crate) fn analyze(core: &mut Core, schema: Option<&str>, name: Option<&str>) -> Result<()> {
     // One name can be a database, a table or an index.
-    let as_db = name.filter(|_| schema.is_none()).and_then(|n| core.dbs.iter().position(|d| same(&d.name, n)));
+    let as_db =
+        name.filter(|_| schema.is_none()).and_then(|n| core.dbs.iter().position(|d| same(&d.name, n)));
     let name = name.filter(|_| as_db.is_none());
     let mut found = name.is_none();
     for db in 0..core.dbs.len() {
-        let is_wanted = schema.is_none_or(|s| same(&core.dbs[db].name, s)) && as_db.is_none_or(|own| own == db);
-        if !is_wanted || db == crate::exec::core::TEMP && as_db != Some(db) && schema.is_none() && name.is_none() {
+        let is_wanted =
+            schema.is_none_or(|s| same(&core.dbs[db].name, s)) && as_db.is_none_or(|own| own == db);
+        if !is_wanted
+            || db == crate::exec::core::TEMP && as_db != Some(db) && schema.is_none() && name.is_none()
+        {
             continue;
         }
         let tables: Vec<Arc<Table>> = crate::connection::plain_tables(&core.dbs[db])
@@ -37,7 +41,10 @@ pub(crate) fn analyze(core: &mut Core, schema: Option<&str>, name: Option<&str>)
             core.internal(&format!("CREATE TABLE {place}.sqlite_stat1(tbl,idx,stat)"), &[])?;
         }
         for table in tables {
-            core.internal(&format!("DELETE FROM {place}.sqlite_stat1 WHERE tbl = ?"), &[table.name.as_str().into()])?;
+            core.internal(
+                &format!("DELETE FROM {place}.sqlite_stat1 WHERE tbl = ?"),
+                &[table.name.as_str().into()],
+            )?;
             for (index, stat) in stats_of(core, db, &table)? {
                 let row = [table.name.as_str().into(), index.into(), stat.into()];
                 core.internal(&format!("INSERT INTO {place}.sqlite_stat1 VALUES (?, ?, ?)"), &row)?;
@@ -70,7 +77,9 @@ fn stats_of(core: &mut Core, db: usize, table: &Arc<Table>) -> Result<Vec<(Optio
             entry.truncate(terms);
             rows += 1;
             let equal = last.as_ref().map_or(0, |last| {
-                let same = |((a, b), p): ((&Value, &Value), &crate::store::record::KeyPart)| a.compare(b, &p.collation).is_eq();
+                let same = |((a, b), p): ((&Value, &Value), &crate::store::record::KeyPart)| {
+                    a.compare(b, &p.collation).is_eq()
+                };
                 last.iter().zip(&entry).zip(&index.order.parts).take_while(|z| same(*z)).count()
             });
             changes[equal..].iter_mut().for_each(|c| *c += 1);
@@ -78,7 +87,8 @@ fn stats_of(core: &mut Core, db: usize, table: &Arc<Table>) -> Result<Vec<(Optio
             valid = cursor.next(&mut own.pager)?;
         }
         if rows > 0 {
-            let counts: Vec<String> = changes.iter().map(|c| rows.div_ceil((*c).max(1)).to_string()).collect();
+            let counts: Vec<String> =
+                changes.iter().map(|c| rows.div_ceil((*c).max(1)).to_string()).collect();
             let name = if table.without_rowid && index.index.origin == crate::schema::Origin::PrimaryKey {
                 table.name.clone()
             } else {
@@ -110,14 +120,18 @@ pub(crate) fn load_stats(core: &mut Core, db: usize) -> Result<()> {
     let schema = Arc::make_mut(&mut own.schema);
     for row in rows {
         let [table, index, stat] = &row[..] else { continue };
-        let Some(old) = schema.table(&table.to_text().text()).filter(|t| matches!(t.kind, TableKind::Table)) else { continue };
+        let Some(old) = schema.table(&table.to_text().text()).filter(|t| matches!(t.kind, TableKind::Table))
+        else {
+            continue;
+        };
         let stat = stat.to_text().text().into_owned();
         let counts: Vec<f64> = stat.split(' ').map_while(|n| n.parse().ok()).collect();
         let Some((rows, each)) = counts.split_first() else { continue };
         let mut table = old.copy();
         table.row_count = Some(rows.max(1.0));
         let name = index.to_text().text().into_owned();
-        let name = if same(&name, &table.name) { table.primary().map_or(name, |p| p.name.clone()) } else { name };
+        let name =
+            if same(&name, &table.name) { table.primary().map_or(name, |p| p.name.clone()) } else { name };
         if let Some(own) = table.indexes.iter_mut().find(|i| same(&i.name, &name)) {
             let mut index = own.copy();
             index.stats = Some(each.to_vec());

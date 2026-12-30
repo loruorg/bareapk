@@ -11,7 +11,11 @@ use crate::schema::same;
 
 impl Compiler<'_> {
     /// Compiles something at a place where other functions are allowed.
-    pub(super) fn allowing<T>(&mut self, allow: Allow, inner: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    pub(super) fn allowing<T>(
+        &mut self,
+        allow: Allow,
+        inner: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let old = std::mem::replace(&mut self.scope()?.allow, allow);
         let result = inner(self);
         self.scope()?.allow = old;
@@ -130,7 +134,9 @@ impl Compiler<'_> {
             };
             let has_offset = [&start, &end].iter().any(|e| matches!(e, Edge::Before(_) | Edge::After(_)));
             if unit == FrameUnit::Range && has_offset && order.len() != 1 {
-                return Err(Error::sql("RANGE with offset PRECEDING/FOLLOWING requires one ORDER BY expression"));
+                return Err(Error::sql(
+                    "RANGE with offset PRECEDING/FOLLOWING requires one ORDER BY expression",
+                ));
             }
             if unit == FrameUnit::Groups && order.is_empty() {
                 return Err(Error::sql("GROUPS mode requires an ORDER BY clause"));

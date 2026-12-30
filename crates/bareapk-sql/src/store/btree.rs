@@ -24,8 +24,12 @@ type Path = Vec<Step>;
 pub(crate) fn create(pager: &mut Pager, is_table: bool) -> Result<u32> {
     let number = super::vacuum::allocate_root(pager)?;
     let usable = pager.usable;
-    node::clear(&mut pager.page_mut(number)?[..usable], 0, if is_table { Kind::TableLeaf } else { Kind::IndexLeaf });
-    pager.note(number, Note::Root);
+    node::clear(
+        &mut pager.page_mut(number)?[..usable],
+        0,
+        if is_table { Kind::TableLeaf } else { Kind::IndexLeaf },
+    );
+    pager.note(number, Note::ROOT);
     Ok(number)
 }
 
@@ -82,7 +86,7 @@ fn make_cell(pager: &mut Pager, rowid: Option<i64>, payload: &[u8]) -> Result<Ve
             put_u32(page, 0, pages.get(i + 1).copied().unwrap_or(0));
             page[4..4 + part.len()].copy_from_slice(part);
             if i > 0 {
-                pager.note(pages[i], Note::After(pages[i - 1]));
+                pager.note(pages[i], Note::after(pages[i - 1]));
             }
         }
         cell.extend(pages[0].to_be_bytes());
@@ -126,7 +130,13 @@ pub(crate) fn insert_row(pager: &mut Pager, root: u32, rowid: i64, payload: &[u8
 }
 
 /// Adds an entry to an index. `key` has the values of the record that count for the order.
-pub(crate) fn insert_key(pager: &mut Pager, root: u32, record: &[u8], key: &[Value], order: &KeyOrder) -> Result<()> {
+pub(crate) fn insert_key(
+    pager: &mut Pager,
+    root: u32,
+    record: &[u8],
+    key: &[Value],
+    order: &KeyOrder,
+) -> Result<()> {
     let (mut path, found) = find_key(pager, root, key, order)?;
     if found {
         remove_found(pager, root, path, order)?;
@@ -164,7 +174,7 @@ fn remove_found(pager: &mut Pager, root: u32, mut path: Path, order: &KeyOrder) 
     if head.kind.is_leaf() {
         drop(page);
         node::remove(pager.page_mut(step.page)?, step.page, step.at, usable)?;
-        pager.note(step.page, Note::Node);
+        pager.note(step.page, Note::NODE);
         return refill(pager, path);
     }
     // The entry divides two children. The one before it, which is in a leaf, takes its place.
@@ -189,7 +199,7 @@ fn remove_found(pager: &mut Pager, root: u32, mut path: Path, order: &KeyOrder) 
     key.truncate(order.parts.len().max(1));
     drop((page, leaf));
     node::remove(pager.page_mut(number)?, number, leaf_head.count - 1, usable)?;
-    pager.note(number, Note::Node);
+    pager.note(number, Note::NODE);
     let inner = pager.page_mut(step.page)?;
     node::remove(inner, step.page, step.at, usable)?;
     place(pager, path, &new)?;
@@ -234,7 +244,7 @@ fn refill(pager: &mut Pager, path: Path) -> Result<()> {
 fn place(pager: &mut Pager, path: Path, cell: &[u8]) -> Result<()> {
     let step = path[path.len() - 1];
     let usable = pager.usable;
-    pager.note(step.page, Note::Node);
+    pager.note(step.page, Note::NODE);
     if node::insert(pager.page_mut(step.page)?, step.page, step.at, cell, usable)? {
         return Ok(());
     }
@@ -265,7 +275,7 @@ fn append(pager: &mut Pager, mut path: Path, leaf: &Page, head: &Head, cell: &[u
     let usable = pager.usable;
     let new = allocate(pager)?;
     node::build(pager.page_mut(new)?, 0, Kind::TableLeaf, [cell].into_iter(), 0, usable)?;
-    pager.note(new, Note::Node);
+    pager.note(new, Note::NODE);
     let mut divider = path[path.len() - 1].page.to_be_bytes().to_vec();
     put_varint(&mut divider, head.rowid(leaf, head.count - 1) as u64);
     path.pop();
@@ -344,7 +354,7 @@ impl Content {
         let usable = pager.usable;
         let cells = self.cells[cells].iter().map(|c| self.bytes(*c));
         node::build(pager.page_mut(number)?, base_of(number), self.kind, cells, right, usable)?;
-        pager.note(number, Note::Node);
+        pager.note(number, Note::NODE);
         Ok(())
     }
 }
@@ -511,7 +521,7 @@ pub(crate) fn clear(pager: &mut Pager, root: u32) -> Result<()> {
     let usable = pager.usable;
     let kind = if head.kind.is_table() { Kind::TableLeaf } else { Kind::IndexLeaf };
     node::clear(&mut pager.page_mut(root)?[..usable], base_of(root), kind);
-    pager.note(root, Note::Root);
+    pager.note(root, Note::ROOT);
     Ok(())
 }
 
@@ -534,12 +544,6 @@ fn empty(pager: &mut Pager, number: u32, depth: usize) -> Result<()> {
         free(pager, head.right(&page))?;
     }
     Ok(())
-}
-
-/// Removes a tree.
-pub(crate) fn drop_tree(pager: &mut Pager, root: u32) -> Result<()> {
-    empty(pager, root, 0)?;
-    free(pager, root)
 }
 
 /// Copies a tree to another database. Gives its first page there.

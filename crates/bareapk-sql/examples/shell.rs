@@ -22,7 +22,11 @@ fn steps(connection: &mut Connection, sql: &str, out: &mut Vec<u8>) {
         let result = connection.prepare(step).and_then(|mut statement| {
             connection.run(&mut statement, &[], |row| {
                 for value in row {
-                    if matches!(value, Value::Null) { out.push(1) } else { out.extend(text(value)) }
+                    if matches!(value, Value::Null) {
+                        out.push(1)
+                    } else {
+                        out.extend(text(value))
+                    }
                     out.push(0);
                 }
                 Ok(true)

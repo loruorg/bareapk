@@ -20,7 +20,9 @@ impl Compiler<'_> {
         if !is_scalar && own.is_ok() {
             return self.many_rows_call(call);
         }
-        if own.is_err() && !matches!(name, "coalesce" | "ifnull" | "iif" | "if" | "likely" | "unlikely" | "likelihood") {
+        if own.is_err()
+            && !matches!(name, "coalesce" | "ifnull" | "iif" | "if" | "likely" | "unlikely" | "likelihood")
+        {
             own?;
         }
         if call.over.is_some() {
@@ -91,8 +93,10 @@ impl Compiler<'_> {
         }
         let function = self.core.functions.find(name, args.len())?.clone();
         let explicit = args.iter().find(|a| a.is_explicit).and_then(|a| a.collation.clone());
-        let collation = explicit.or_else(|| args.iter().find_map(|a| a.collation.clone())).unwrap_or_default();
-        let json = args.iter().take(32).enumerate().fold(0, |m, (i, a)| m | u32::from(self.is_json(&a.ex)) << i);
+        let collation =
+            explicit.or_else(|| args.iter().find_map(|a| a.collation.clone())).unwrap_or_default();
+        let json =
+            args.iter().take(32).enumerate().fold(0, |m, (i, a)| m | u32::from(self.is_json(&a.ex)) << i);
         let args = args.into_iter().map(|a| a.ex).collect();
         Ok(Typed::plain(Ex::Call(Box::new(CallEx { function, args, collation, json }))))
     }
@@ -100,7 +104,8 @@ impl Compiler<'_> {
     fn many_rows_call(&mut self, call: &Call) -> Result<Typed> {
         let allow = self.scopes.last().map_or(Allow::Nothing, |s| s.allow);
         let name = &call.name;
-        let is_window = self.core.functions.find(name, call.args.len()).is_ok_and(|f| matches!(f.body, Body::Window(_)));
+        let is_window =
+            self.core.functions.find(name, call.args.len()).is_ok_and(|f| matches!(f.body, Body::Window(_)));
         if call.over.is_some() {
             if allow != Allow::Windows {
                 return Err(Error::sql(format!("misuse of window function {name}()")));

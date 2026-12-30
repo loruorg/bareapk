@@ -142,7 +142,11 @@ pub(crate) fn register(f: &mut Functions) {
     f.scalar("total_changes", (0, 0), |c, _| Ok(Value::Int(c.core.total_changes)));
     f.scalar("last_insert_rowid", (0, 0), |c, _| Ok(Value::Int(c.core.last_rowid)));
     f.scalar("sqlite_version", (0, 0), |_, _| Ok(version().into()));
-    f.scalar("sqlite_source_id", (0, 0), |_, _| Ok(concat!("bareapk-sql ", env!("CARGO_PKG_VERSION")).into()));
+    f.scalar(
+        "sqlite_source_id",
+        (0, 0),
+        |_, _| Ok(concat!("bareapk-sql ", env!("CARGO_PKG_VERSION")).into()),
+    );
     for name in ["printf", "format"] {
         f.scalar(name, (0, usize::MAX), |_, a| {
             let Some(text) = a.first().filter(|t| !t.is_null()) else { return Ok(Value::Null) };

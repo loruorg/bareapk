@@ -55,7 +55,9 @@ pub(crate) fn register(f: &mut Functions) {
                 return Ok(value);
             }
             let is_log = matches!(name, "ln" | "log10" | "log2");
-            Ok(number(&value).filter(|x| !is_log || *x > 0.0).map_or(Value::Null, |x| Value::from(function(x))))
+            Ok(number(&value)
+                .filter(|x| !is_log || *x > 0.0)
+                .map_or(Value::Null, |x| Value::from(function(x))))
         });
     }
     f.scalar("log", (1, 2), |_, a| Ok(log(a)));

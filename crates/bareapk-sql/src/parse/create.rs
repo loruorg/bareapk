@@ -2,8 +2,9 @@
 
 use super::Parser;
 use super::ast::{
-    ColumnDef, CreateIndex, CreateTable, CreateTrigger, CreateView, CreateVirtual, Expr, ForeignKey, KeyAction, OrderTerm,
-    PrimaryKey, Statement, TableBody, TableConstraint, TriggerEvent, TriggerTime, Unary,
+    ColumnDef, CreateIndex, CreateTable, CreateTrigger, CreateView, CreateVirtual, Expr, ForeignKey,
+    KeyAction, OrderTerm, PrimaryKey, Statement, TableBody, TableConstraint, TriggerEvent, TriggerTime,
+    Unary,
 };
 use super::token::Kind;
 use crate::error::{Error, OnConflict, Result};
@@ -83,7 +84,14 @@ impl Parser<'_> {
             }
             TableBody::Columns { columns, constraints, without_rowid, strict }
         };
-        Ok(Statement::CreateTable(Box::new(CreateTable { temporary, if_not_exists, schema, name, body, text_from })))
+        Ok(Statement::CreateTable(Box::new(CreateTable {
+            temporary,
+            if_not_exists,
+            schema,
+            name,
+            body,
+            text_from,
+        })))
     }
 
     fn is_constraint(&self) -> bool {

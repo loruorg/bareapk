@@ -61,7 +61,15 @@ impl Core {
     }
 
     /// Adds a row to the schema table.
-    pub fn add_schema_row(&mut self, db: usize, kind: &str, name: &str, table: &str, root: u32, sql: Option<&str>) -> Result<()> {
+    pub fn add_schema_row(
+        &mut self,
+        db: usize,
+        kind: &str,
+        name: &str,
+        table: &str,
+        root: u32,
+        sql: Option<&str>,
+    ) -> Result<()> {
         let own = &mut self.dbs[db];
         let mut cursor = Cursor::new(1);
         let rowid = if cursor.last(&mut own.pager)? { cursor.rowid() + 1 } else { 1 };
@@ -70,7 +78,11 @@ impl Core {
     }
 
     /// Goes through the rows of the schema table and changes them.
-    pub fn change_schema_rows(&mut self, db: usize, mut change: impl FnMut(&[Value]) -> Result<RowChange>) -> Result<()> {
+    pub fn change_schema_rows(
+        &mut self,
+        db: usize,
+        mut change: impl FnMut(&[Value]) -> Result<RowChange>,
+    ) -> Result<()> {
         let own = &mut self.dbs[db];
         let mut cursor = Cursor::new(1);
         let mut rows = Vec::new();
@@ -98,7 +110,10 @@ impl Core {
         use crate::exec::Exec;
         use crate::exec::frame::Frame;
         let statement = crate::parse::parse(sql)?.statement.ok_or_else(Error::corrupt)?;
-        if !matches!(statement, Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)) {
+        if !matches!(
+            statement,
+            Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
+        ) {
             let was_internal = std::mem::replace(&mut self.is_internal, true);
             let result = self.define(&statement, sql);
             self.is_internal = was_internal;
@@ -117,7 +132,12 @@ impl Core {
     }
 }
 
-fn write_row(pager: &mut crate::store::pager::Pager, encoding: Encoding, rowid: i64, row: &[Value]) -> Result<()> {
+fn write_row(
+    pager: &mut crate::store::pager::Pager,
+    encoding: Encoding,
+    rowid: i64,
+    row: &[Value],
+) -> Result<()> {
     let mut record = Vec::new();
     encode(row.iter(), encoding, &mut record);
     btree::insert_row(pager, 1, rowid, &record)

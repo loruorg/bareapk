@@ -181,7 +181,13 @@ impl Cursor {
 
     /// Goes to the first entry that is not before the key, or with `after` to the first one behind all that start with
     /// the key.
-    pub fn seek_key(&mut self, pager: &mut Pager, key: &[Value], order: &KeyOrder, after: bool) -> Result<bool> {
+    pub fn seek_key(
+        &mut self,
+        pager: &mut Pager,
+        key: &[Value],
+        order: &KeyOrder,
+        after: bool,
+    ) -> Result<bool> {
         self.restart(pager)?;
         loop {
             let Some(top) = self.levels.last_mut() else { return Err(Error::corrupt()) };
@@ -233,7 +239,13 @@ impl Cursor {
 }
 
 /// Reads at least `most` bytes of a payload that goes on in other pages.
-pub(crate) fn read_long(pager: &mut Pager, page: &[u8], cell: &Cell, most: usize, out: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn read_long(
+    pager: &mut Pager,
+    page: &[u8],
+    cell: &Cell,
+    most: usize,
+    out: &mut Vec<u8>,
+) -> Result<()> {
     out.clear();
     out.extend_from_slice(&page[cell.start..cell.start + cell.local]);
     let mut next = cell.overflow;

@@ -106,7 +106,8 @@ fn time(s: &[u8]) -> Option<(i64, bool)> {
         }
         ms = second * 1000;
         rest = more;
-        if let Some(fraction) = more.strip_prefix(b".").filter(|f| f.first().is_some_and(u8::is_ascii_digit)) {
+        if let Some(fraction) = more.strip_prefix(b".").filter(|f| f.first().is_some_and(u8::is_ascii_digit))
+        {
             let len = fraction.iter().take_while(|c| c.is_ascii_digit()).count();
             let text = format!("0.{}", String::from_utf8_lossy(&fraction[..len]));
             ms += (text.parse::<f64>().unwrap_or(0.0) * 1000.0 + 0.5) as i64;
@@ -247,7 +248,9 @@ fn modify(context: &Context<'_>, m: &mut Moment, text: &str, is_first: bool) -> 
         return Some(());
     }
     if let Some(day) = text.strip_prefix("weekday ") {
-        let Some(Value::Int(day @ 0..=6)) = number::parse(day.as_bytes()).map(|v| v.apply(crate::value::Affinity::Integer)) else {
+        let Some(Value::Int(day @ 0..=6)) =
+            number::parse(day.as_bytes()).map(|v| v.apply(crate::value::Affinity::Integer))
+        else {
             return None;
         };
         let own = ((m.ms + 129_600_000) / DAY).rem_euclid(7);
@@ -284,7 +287,8 @@ fn distance(m: &mut Moment, text: &str) -> Option<()> {
         m.ms += sign * ms;
         return Some(());
     }
-    let len = bytes.iter().enumerate().take_while(|(i, c)| c.is_ascii_digit() || **c == b'.' || *i == 0).count();
+    let len =
+        bytes.iter().enumerate().take_while(|(i, c)| c.is_ascii_digit() || **c == b'.' || *i == 0).count();
     let r: f64 = text[..len].trim_start_matches('+').parse().ok()?;
     let unit = text[len..].trim();
     let unit = unit.strip_suffix('s').unwrap_or(unit);
@@ -295,7 +299,8 @@ fn distance(m: &mut Moment, text: &str) -> Option<()> {
         "hour" => (1.2897e11, 3_600_000.0),
         "day" => (5_373_485.0, DAY as f64),
         "month" | "year" => {
-            let (limit, months, days) = if unit == "month" { (176_546.0, 1, 30.0) } else { (14713.0, 12, 365.0) };
+            let (limit, months, days) =
+                if unit == "month" { (176_546.0, 1, 30.0) } else { (14713.0, 12, 365.0) };
             if r.abs() >= limit {
                 return None;
             }
@@ -417,7 +422,10 @@ pub(crate) fn register(f: &mut Functions) {
     f.scalar("date", ANY, |c, a| Ok(moment(c, a).map(|m| date_text(&m.parts())).into()));
     f.scalar("time", ANY, |c, a| Ok(moment(c, a).map(|m| time_text(&m, &m.parts())).into()));
     f.scalar("datetime", ANY, |c, a| {
-        Ok(moment(c, a).map(|m| (m, m.parts())).map(|(m, p)| format!("{} {}", date_text(&p), time_text(&m, &p))).into())
+        Ok(moment(c, a)
+            .map(|m| (m, m.parts()))
+            .map(|(m, p)| format!("{} {}", date_text(&p), time_text(&m, &p)))
+            .into())
     });
     f.scalar("julianday", ANY, |c, a| Ok(moment(c, a).map(|m| m.ms as f64 / DAY as f64).into()));
     f.scalar("unixepoch", ANY, |c, a| {
@@ -431,9 +439,11 @@ pub(crate) fn register(f: &mut Functions) {
         let Some(m) = moment(c, &a[1..]) else { return Ok(Value::Null) };
         Ok(strftime(&m, &a[0].to_text().text()).into())
     });
-    for (name, format) in
-        [("current_date", "%Y-%m-%d"), ("current_time", "%H:%M:%S"), ("current_timestamp", "%Y-%m-%d %H:%M:%S")]
-    {
+    for (name, format) in [
+        ("current_date", "%Y-%m-%d"),
+        ("current_time", "%H:%M:%S"),
+        ("current_timestamp", "%Y-%m-%d %H:%M:%S"),
+    ] {
         f.scalar(name, (0, 0), move |c, _| Ok(strftime(&now(c), format).into()));
     }
     f.make_volatile(&["current_date", "current_time", "current_timestamp"]);

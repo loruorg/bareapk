@@ -10,7 +10,12 @@ use crate::parse::ast::TriggerTime;
 use crate::store::{btree, cursor};
 
 /// Removes a row with its triggers and the keys that point to it. Gives false if a trigger keeps it.
-pub(crate) fn delete_with_triggers(x: &mut Exec<'_>, writer: &Writer, mut old: Row, counts: bool) -> Result<bool> {
+pub(crate) fn delete_with_triggers(
+    x: &mut Exec<'_>,
+    writer: &Writer,
+    mut old: Row,
+    counts: bool,
+) -> Result<bool> {
     let place = (writer.db, &writer.table);
     let before = x.core.triggers(writer.db, &writer.table, Event::Delete, TriggerTime::Before);
     if !before.is_empty() {

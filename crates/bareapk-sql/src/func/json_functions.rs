@@ -77,7 +77,8 @@ pub(crate) fn register(f: &mut Functions) {
         if a[0].is_null() { Ok(Value::Null) } else { Ok(Json::of_argument(&a[0])?.to_text().into()) }
     });
     f.scalar("json_array", ANY, |c, a| {
-        let all = a.iter().enumerate().map(|(i, v)| Json::of_value(v, is_json(c, i))).collect::<Result<_>>()?;
+        let all =
+            a.iter().enumerate().map(|(i, v)| Json::of_value(v, is_json(c, i))).collect::<Result<_>>()?;
         Ok(Json::Array(all).to_text().into())
     });
     f.scalar("json_object", ANY, |c, a| {

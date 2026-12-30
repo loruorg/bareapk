@@ -1,8 +1,8 @@
 //! `SELECT` and what it reads from.
 
+use super::Parser;
 use super::ast::{Compound, Core, Cte, Expr, FromItem, IndexHint, Join, ResultColumn, Select, Source};
 use super::token::{self, Kind};
-use super::Parser;
 use crate::error::{Error, Result};
 
 impl Select {
@@ -73,7 +73,8 @@ impl Parser<'_> {
             if p.is("UNION") || p.is("INTERSECT") || p.is("EXCEPT") {
                 let clause = if select.limit.is_some() { "LIMIT" } else { "ORDER BY" };
                 let name = p.text().to_ascii_uppercase();
-                let all = if name == "UNION" && p.peek()?.1.eq_ignore_ascii_case("ALL") { " ALL" } else { "" };
+                let all =
+                    if name == "UNION" && p.peek()?.1.eq_ignore_ascii_case("ALL") { " ALL" } else { "" };
                 return Err(Error::sql(format!("{clause} clause should come after {name}{all} not before")));
             }
             p.count_uses(&mut select.with, names);
@@ -84,7 +85,9 @@ impl Parser<'_> {
     /// Counts how often the text since the name number `from` reads each table of a `WITH`.
     pub(super) fn count_uses(&self, with: &mut [Cte], from: usize) {
         for cte in with {
-            let uses = self.table_names[from..].iter().filter(|n| n.is_source && n.name.eq_ignore_ascii_case(&cte.name));
+            let uses = self.table_names[from..]
+                .iter()
+                .filter(|n| n.is_source && n.name.eq_ignore_ascii_case(&cte.name));
             cte.uses = uses.count();
         }
     }
@@ -214,7 +217,8 @@ impl Parser<'_> {
                     _ => Join::Inner,
                 };
                 let is_outer = matches!(join, Join::Left | Join::Right | Join::Full);
-                if words.len() > 3 || is_outer && (has("INNER") || has("CROSS")) || has("OUTER") && !is_outer {
+                if words.len() > 3 || is_outer && (has("INNER") || has("CROSS")) || has("OUTER") && !is_outer
+                {
                     return Err(Error::sql(format!("unknown join type: {text}")));
                 }
                 self.expect("JOIN")?;

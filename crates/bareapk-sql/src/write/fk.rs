@@ -65,12 +65,14 @@ impl Core {
     fn link(&self, db: usize, child: &Arc<Table>, key: &ForeignKey) -> Result<Link> {
         let database = &self.dbs[db];
         let parent = database.schema.table(&key.table).cloned();
-        let parent = parent.ok_or_else(|| Error::sql(format!("no such table: {}.{}", database.name, key.table)))?;
+        let parent =
+            parent.ok_or_else(|| Error::sql(format!("no such table: {}.{}", database.name, key.table)))?;
         let mismatch =
             || Error::sql(format!("foreign key mismatch - \"{}\" referencing \"{}\"", child.name, key.table));
         let child_columns: Vec<usize> = key.columns.iter().filter_map(|c| child.column(c)).collect();
         let parent_columns = if key.parent_columns.is_empty() {
-            let mut own: Vec<usize> = (0..parent.columns.len()).filter(|i| parent.columns[*i].key > 0).collect();
+            let mut own: Vec<usize> =
+                (0..parent.columns.len()).filter(|i| parent.columns[*i].key > 0).collect();
             own.sort_by_key(|i| parent.columns[*i].key);
             own
         } else {
@@ -81,7 +83,8 @@ impl Core {
             return Err(mismatch());
         }
         // The parent columns must be unique, else a child could have several parents.
-        let is_rowid = parent.rowid_column.is_some() && parent.rowid_column == parent_columns.first().copied();
+        let is_rowid =
+            parent.rowid_column.is_some() && parent.rowid_column == parent_columns.first().copied();
         let is_unique = parent_columns.len() == 1 && is_rowid
             || parent.indexes.iter().any(|i| {
                 i.unique
@@ -98,14 +101,32 @@ impl Core {
             return Err(mismatch());
         }
         let find_parent = crate::compile::write::find_by_columns(self, db, &parent, &parent_columns, None)?;
-        let find_children =
-            crate::compile::write::find_by_columns(self, db, child, &child_columns, Some((&parent, &parent_columns)))?;
-        Ok(Link { key: key.clone(), child: child.clone(), child_columns, parent, parent_columns, find_parent, find_children })
+        let find_children = crate::compile::write::find_by_columns(
+            self,
+            db,
+            child,
+            &child_columns,
+            Some((&parent, &parent_columns)),
+        )?;
+        Ok(Link {
+            key: key.clone(),
+            child: child.clone(),
+            child_columns,
+            parent,
+            parent_columns,
+            find_parent,
+            find_children,
+        })
     }
 }
 
 /// Runs a small query with its own memory.
-fn run(x: &mut Exec<'_>, program: &Program<Query>, params: &[Value], each: &mut dyn FnMut(&mut Vec<Value>) -> bool) -> Result<()> {
+fn run(
+    x: &mut Exec<'_>,
+    program: &Program<Query>,
+    params: &[Value],
+    each: &mut dyn FnMut(&mut Vec<Value>) -> bool,
+) -> Result<()> {
     let mut inner = Exec::new(x.core, params, Frame::new(program.size));
     inner.depth = x.depth;
     program.plan.run(&mut inner, &mut |_, row| Ok(each(row)))
@@ -136,7 +157,11 @@ impl Link {
         let mut out = Vec::new();
         let has_rowid = self.child.has_rowid();
         run(x, &self.find_children, values, &mut |row| {
-            out.push(if has_rowid { RowKey::Rowid(row[0].to_int()) } else { RowKey::Key(std::mem::take(row)) });
+            out.push(if has_rowid {
+                RowKey::Rowid(row[0].to_int())
+            } else {
+                RowKey::Key(std::mem::take(row))
+            });
             true
         })?;
         Ok(out)
@@ -255,9 +280,12 @@ fn set_children(
         for (i, column) in link.child_columns.iter().enumerate() {
             let value = match (action, new) {
                 (KeyAction::Cascade, Some(new)) => new[i].clone(),
-                (KeyAction::SetDefault, _) => {
-                    child.fields.iter().find(|f| f.slot == *column).map(|f| f.default.clone()).unwrap_or_default()
-                }
+                (KeyAction::SetDefault, _) => child
+                    .fields
+                    .iter()
+                    .find(|f| f.slot == *column)
+                    .map(|f| f.default.clone())
+                    .unwrap_or_default(),
                 _ => Value::Null,
             };
             if child.table.rowid_column == Some(*column) {

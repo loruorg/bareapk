@@ -122,7 +122,9 @@ struct Best {
 
 impl Aggregate for Best {
     fn step(&mut self, args: &[Value]) -> Result<()> {
-        if !args[0].is_null() && (self.value.is_null() || args[0].compare(&self.value, &self.collation) == self.better) {
+        if !args[0].is_null()
+            && (self.value.is_null() || args[0].compare(&self.value, &self.collation) == self.better)
+        {
             self.value = args[0].clone();
         }
         Ok(())
@@ -212,16 +214,17 @@ impl Aggregate for JsonGroup {
 }
 
 pub(crate) fn register(f: &mut Functions) {
-    let mut add = |name: &str, (least, most): (usize, usize), json, make: fn(&Collation) -> Box<dyn Aggregate>| {
-        f.add(Function {
-            name: name.to_owned(),
-            least,
-            most: Some(most),
-            deterministic: true,
-            gives_json: json,
-            body: Body::Aggregate(Arc::new(make)),
-        });
-    };
+    let mut add =
+        |name: &str, (least, most): (usize, usize), json, make: fn(&Collation) -> Box<dyn Aggregate>| {
+            f.add(Function {
+                name: name.to_owned(),
+                least,
+                most: Some(most),
+                deterministic: true,
+                gives_json: json,
+                body: Body::Aggregate(Arc::new(make)),
+            });
+        };
     add("count", (0, 1), false, |_| Box::new(Count::default()));
     add("sum", (1, 1), false, |_| Box::new(Sum::default()));
     add("total", (1, 1), false, |_| Box::new(Sum { kind: SumKind::Total, ..Sum::default() }));

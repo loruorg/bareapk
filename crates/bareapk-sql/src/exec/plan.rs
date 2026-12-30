@@ -129,14 +129,30 @@ pub(crate) struct Level {
 }
 
 pub(crate) enum Input {
-    Table { db: usize, table: Arc<Table>, path: Path },
+    Table {
+        db: usize,
+        table: Arc<Table>,
+        path: Path,
+    },
     /// Rows go on as they come. Only for the first table.
     Pipe(Arc<Query>),
     /// Rows are kept in a cache.
-    Rows { query: Arc<Query>, cache: usize, lookup: Option<Lookup> },
+    Rows {
+        query: Arc<Query>,
+        cache: usize,
+        lookup: Option<Lookup>,
+    },
     /// The current row of a recursive query.
-    Current { cache: usize, lookup: Option<Lookup> },
-    Virtual { db: usize, table: Arc<Table>, plan: VirtualPlan, args: Vec<Ex> },
+    Current {
+        cache: usize,
+        lookup: Option<Lookup>,
+    },
+    Virtual {
+        db: usize,
+        table: Arc<Table>,
+        plan: VirtualPlan,
+        args: Vec<Ex>,
+    },
 }
 
 /// Finds kept rows by an index that is made at run time.
@@ -167,10 +183,16 @@ pub(crate) enum KeyValue {
 
 pub(crate) enum Path {
     /// All rows in the order of their numbers.
-    Scan { reverse: bool },
+    Scan {
+        reverse: bool,
+    },
     /// The value says if a list is read backward.
     Rowid(KeyValue, bool),
-    RowidRange { low: Option<Bound>, high: Option<Bound>, reverse: bool },
+    RowidRange {
+        low: Option<Bound>,
+        high: Option<Bound>,
+        reverse: bool,
+    },
     Index(Box<IndexPath>),
     /// Rows that one of several paths finds.
     Any(Vec<Path>),

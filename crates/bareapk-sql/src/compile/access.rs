@@ -46,7 +46,13 @@ pub(super) enum Way {
     /// The place of the constraint in the list.
     Rowid(usize),
     RowidRange(Option<usize>, Option<usize>),
-    Index { index: usize, equal: Vec<usize>, low: Option<usize>, high: Option<usize>, covering: bool },
+    Index {
+        index: usize,
+        equal: Vec<usize>,
+        low: Option<usize>,
+        high: Option<usize>,
+        covering: bool,
+    },
     /// Paths for the alternatives of a term.
     Any(usize),
     Lookup(Vec<usize>),
@@ -114,7 +120,8 @@ impl Compiler<'_> {
             }
             // An index with an order that nobody knows is of no use for reading.
             let Ok(order) = self.key_order(*db, index) else { continue };
-            let has_text = index.filter.is_some() || index.terms.iter().any(|t| matches!(t.key, IndexKey::Expr(_)));
+            let has_text =
+                index.filter.is_some() || index.terms.iter().any(|t| matches!(t.key, IndexKey::Expr(_)));
             if has_text {
                 let source = self.row_source(table, &table.name, draft.slots.clone())?;
                 self.scopes.push(Scope { sources: vec![source], jump: Some(0), ..Scope::default() });
@@ -125,7 +132,9 @@ impl Compiler<'_> {
             let result: Result<()> = (|| {
                 for term in index.terms.iter().chain(&index.extra) {
                     let (value, affinity) = match &term.key {
-                        IndexKey::Column(i) => (self.column_ex(table, *i, draft)?, table.columns[*i].affinity),
+                        IndexKey::Column(i) => {
+                            (self.column_ex(table, *i, draft)?, table.columns[*i].affinity)
+                        }
                         IndexKey::Expr(expr) => {
                             let value = self.expr(expr)?;
                             (value.ex, value.affinity.unwrap_or_default())
@@ -166,7 +175,13 @@ impl Compiler<'_> {
 
 impl TableInfo {
     pub fn of_rows(rows: f64) -> TableInfo {
-        TableInfo { rows, indexes: Vec::new(), constraints: Vec::new(), used: Vec::new(), primary_order: None }
+        TableInfo {
+            rows,
+            indexes: Vec::new(),
+            constraints: Vec::new(),
+            used: Vec::new(),
+            primary_order: None,
+        }
     }
 
     pub fn guess_rows(draft: &Draft) -> f64 {
@@ -197,14 +212,23 @@ impl TableInfo {
     }
 
     /// All ways to the rows of a table, if the tables in `available` are read before it.
-    pub fn candidates(&self, draft: &Draft, own: usize, terms: &[Term], available: Mask, wishes_order: bool) -> Vec<Candidate> {
+    pub fn candidates(
+        &self,
+        draft: &Draft,
+        own: usize,
+        terms: &[Term],
+        available: Mask,
+        wishes_order: bool,
+    ) -> Vec<Candidate> {
         let mut out = Vec::new();
         match &draft.input {
             // Its rows are kept, because those without a partner come later.
             _ if matches!(draft.join, crate::parse::ast::Join::Right | crate::parse::ast::Join::Full) => {
                 return vec![self.scan(self.rows)];
             }
-            DraftInput::Table { table, .. } => self.table_ways(table, draft, own, terms, available, wishes_order, &mut out),
+            DraftInput::Table { table, .. } => {
+                self.table_ways(table, draft, own, terms, available, wishes_order, &mut out)
+            }
             DraftInput::Virtual { table, .. } => self.virtual_ways(table, draft, available, &mut out),
             _ => out.push(self.scan(self.rows)),
         }
@@ -217,7 +241,8 @@ impl TableInfo {
             for (i, term) in terms.iter().enumerate() {
                 let is_new = term.mask & 1 << own != 0 && term.mask & !seen == 0;
                 if is_new && !candidate.done.contains(&i) && term.join.is_none_or(|j| j == own) {
-                    let is_equal = matches!(&term.ex, Ex::Compare(c) if c.operator == crate::parse::ast::Binary::Eq);
+                    let is_equal =
+                        matches!(&term.ex, Ex::Compare(c) if c.operator == crate::parse::ast::Binary::Eq);
                     candidate.rows *= 0.93;
                     if is_equal {
                         candidate.rows = candidate.rows.min(self.rows * 0.25).max(1.0);
@@ -246,7 +271,9 @@ impl TableInfo {
         if matches!(draft.hint, Some(_)) {
             return;
         }
-        let is_equal = |c: &Constraint| matches!(&c.kind, ConstraintKind::Equal(KeyValue::One(_))) && matches!(c.target, Ex::Slot(_));
+        let is_equal = |c: &Constraint| {
+            matches!(&c.kind, ConstraintKind::Equal(KeyValue::One(_))) && matches!(c.target, Ex::Slot(_))
+        };
         let mut keys: Vec<usize> = Vec::new();
         for (i, constraint) in self.usable(available).filter(|(_, c)| is_equal(c)) {
             if !keys.iter().any(|k| self.constraints[*k].target == constraint.target) {
@@ -379,10 +406,11 @@ impl TableInfo {
     fn done(&self, used: impl Iterator<Item = usize>) -> Vec<usize> {
         let used: Vec<&Constraint> = used.map(|i| &self.constraints[i]).collect();
         let is_done = |c: &&&Constraint| {
-            c.is_exact || matches!(c.how.affinity, Affinity::Blob | Affinity::Numeric) && {
-                let same_term = used.iter().filter(|o| o.term == c.term).count();
-                same_term == 2
-            }
+            c.is_exact
+                || matches!(c.how.affinity, Affinity::Blob | Affinity::Numeric) && {
+                    let same_term = used.iter().filter(|o| o.term == c.term).count();
+                    same_term == 2
+                }
         };
         used.iter().filter(is_done).map(|c| c.term).collect()
     }
@@ -393,14 +421,17 @@ impl TableInfo {
         let (mut runs, mut steps) = (1.0, Vec::with_capacity(info.index.terms.len() + 1));
         for (place, part) in info.order.parts.iter().enumerate() {
             let fits = |c: &Constraint| {
-                let is_null = matches!(&c.kind, ConstraintKind::Equal(KeyValue::Is(Ex::Const(v))) if v.is_null());
+                let is_null =
+                    matches!(&c.kind, ConstraintKind::Equal(KeyValue::Is(Ex::Const(v))) if v.is_null());
                 // The entries have values as the column has them, so a comparison that changes them cannot use the index.
                 let is_right_type = match c.how.affinity {
                     Affinity::Blob => true,
                     Affinity::Text => info.affinities[place] == Affinity::Text,
                     _ => info.affinities[place].is_numeric(),
                 };
-                c.target == info.values[place] && is_right_type && (is_null || part.collation == c.how.collation)
+                c.target == info.values[place]
+                    && is_right_type
+                    && (is_null || part.collation == c.how.collation)
             };
             let all: Vec<(usize, &Constraint)> = self.usable(available).filter(|(_, c)| fits(c)).collect();
             let one = all.iter().find(|(_, c)| matches!(c.kind, ConstraintKind::Equal(_)));
@@ -421,11 +452,14 @@ impl TableInfo {
             steps.extend(rest.map(|(p, v)| Step { ex: v.clone(), part: p.clone(), is_fixed: false }));
             break;
         }
-        let mut rows = if equal.is_empty() { self.rows } else { default_rows(&info.index, equal.len()).min(self.rows) };
+        let mut rows =
+            if equal.is_empty() { self.rows } else { default_rows(&info.index, equal.len()).min(self.rows) };
         rows = self.range_rows(rows, low.is_some(), high.is_some()) * runs;
         let is_single = info.index.unique
             && equal.len() == info.index.terms.len()
-            && equal.iter().all(|i| matches!(&self.constraints[*i].kind, ConstraintKind::Equal(KeyValue::One(_))));
+            && equal
+                .iter()
+                .all(|i| matches!(&self.constraints[*i].kind, ConstraintKind::Equal(KeyValue::One(_))));
         let mut used = equal.clone();
         used.extend(low.into_iter().chain(high));
         let is_search = !used.is_empty();
@@ -449,7 +483,8 @@ impl TableInfo {
                 continue;
             }
             let Some(all) = terms::alternatives(&term.ex) else { continue };
-            let ways: Option<Vec<Candidate>> = all.iter().map(|one| self.one_way(one, draft).map(|w| w.1)).collect();
+            let ways: Option<Vec<Candidate>> =
+                all.iter().map(|one| self.one_way(one, draft).map(|w| w.1)).collect();
             if let Some(ways) = ways {
                 return Some(Candidate {
                     way: Way::Any(i),
@@ -474,7 +509,11 @@ impl TableInfo {
             let term = Term { ex: ex.clone(), mask: 1, join: None, is_on: false };
             terms::constraints(i, &term, 0, std::slice::from_ref(draft), &mut constraints);
         }
-        let info = TableInfo { constraints, primary_order: self.primary_order.clone(), ..TableInfo::of_rows(self.rows) };
+        let info = TableInfo {
+            constraints,
+            primary_order: self.primary_order.clone(),
+            ..TableInfo::of_rows(self.rows)
+        };
         let mut ways = Vec::new();
         let rowid = Ex::Slot(draft.slots.end - 1);
         let step = Step { ex: rowid.clone(), part: KeyPart::default(), is_fixed: false };
@@ -487,7 +526,8 @@ impl TableInfo {
                 ways.push(way);
             }
         }
-        let best = ways.into_iter().min_by(|a, b| (a.cost + a.rows * 4.7).total_cmp(&(b.cost + b.rows * 4.7)))?;
+        let best =
+            ways.into_iter().min_by(|a, b| (a.cost + a.rows * 4.7).total_cmp(&(b.cost + b.rows * 4.7)))?;
         Some((info, best))
     }
 
@@ -513,7 +553,11 @@ impl TableInfo {
         let Some(plan) = module.plan(&plain) else { return };
         let used: Vec<usize> = plan.args.iter().map(|a| offers[*a].0).collect();
         out.push(Candidate {
-            done: if plan.is_exact { used.iter().map(|u| self.constraints[*u].term).collect() } else { Vec::new() },
+            done: if plan.is_exact {
+                used.iter().map(|u| self.constraints[*u].term).collect()
+            } else {
+                Vec::new()
+            },
             setup: 0.0,
             cost: plan.cost,
             rows: plan.rows,
@@ -552,7 +596,15 @@ impl TableInfo {
             Way::Index { index, equal, low, high, covering } => {
                 let info = &self.indexes[*index];
                 let equal = equal.iter().map(|i| key(*i)).collect::<Result<Vec<_>>>()?;
-                Path::Index(Box::new(self.index_path(info, table, equal, bound(low), bound(high), *covering, reverse)))
+                Path::Index(Box::new(self.index_path(
+                    info,
+                    table,
+                    equal,
+                    bound(low),
+                    bound(high),
+                    *covering,
+                    reverse,
+                )))
             }
             Way::Any(term) => {
                 let all = terms::alternatives(&terms[*term].ex).ok_or_else(Error::corrupt)?;
@@ -577,7 +629,8 @@ impl TableInfo {
     pub fn value_of(&self, constraint: usize) -> Result<Ex> {
         match &self.constraints[constraint].kind {
             ConstraintKind::Equal(KeyValue::One(ex) | KeyValue::Is(ex)) => Ok(ex.clone()),
-            ConstraintKind::Low(Bound { value: Some(ex), .. }) | ConstraintKind::High(Bound { value: Some(ex), .. }) => Ok(ex.clone()),
+            ConstraintKind::Low(Bound { value: Some(ex), .. })
+            | ConstraintKind::High(Bound { value: Some(ex), .. }) => Ok(ex.clone()),
             _ => Err(Error::corrupt()),
         }
     }
@@ -593,11 +646,18 @@ impl TableInfo {
         })))
     }
 
-    pub fn make_lookup(&self, keys: &[usize], draft: &Draft, caches: &mut impl FnMut() -> usize) -> Result<Lookup> {
+    pub fn make_lookup(
+        &self,
+        keys: &[usize],
+        draft: &Draft,
+        caches: &mut impl FnMut() -> usize,
+    ) -> Result<Lookup> {
         let mut out = Vec::with_capacity(keys.len());
         for i in keys {
             let constraint = &self.constraints[*i];
-            let (Ex::Slot(slot), ConstraintKind::Equal(KeyValue::One(value))) = (&constraint.target, &constraint.kind) else {
+            let (Ex::Slot(slot), ConstraintKind::Equal(KeyValue::One(value))) =
+                (&constraint.target, &constraint.kind)
+            else {
                 return Err(Error::corrupt());
             };
             out.push((slot - draft.slots.start, value.clone(), constraint.how.clone()));
@@ -620,17 +680,25 @@ impl TableInfo {
         let descending = info.order.parts.get(equal.len()).is_some_and(|p| p.descending);
         let has_range = low.is_some() || high.is_some();
         // `NULL` is in no range, and it is at the low end.
-        let low = low.or_else(|| {
-            has_range.then_some(Bound { value: None, inclusive: false })
-        });
+        let low = low.or_else(|| has_range.then_some(Bound { value: None, inclusive: false }));
         let (low, high) = if descending { (high, low) } else { (low, high) };
         let is_primary = !table.has_rowid() && table.primary().is_some_and(|p| p.name == info.index.name);
         let primary = table.primary().filter(|_| !covering && !is_primary).map(|p| {
-            let columns = p.terms.iter().filter_map(|t| if let IndexKey::Column(c) = t.key { Some(c) } else { None });
+            let columns =
+                p.terms.iter().filter_map(|t| if let IndexKey::Column(c) = t.key { Some(c) } else { None });
             let places = columns.map(|c| info.index.place_of(c).unwrap_or(0)).collect();
             (places, p.root, self.primary_order.clone().unwrap_or_default())
         });
-        IndexPath { index: info.index.clone(), order: info.order.clone(), covering, equal, low, high, reverse, primary }
+        IndexPath {
+            index: info.index.clone(),
+            order: info.order.clone(),
+            covering,
+            equal,
+            low,
+            high,
+            reverse,
+            primary,
+        }
     }
 }
 

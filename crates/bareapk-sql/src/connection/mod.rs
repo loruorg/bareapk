@@ -101,7 +101,11 @@ impl Statement {
     /// Whether it changes nothing in the database files.
     pub fn is_read_only(&self) -> bool {
         match &*self.ast {
-            Ast::Select(_) | Ast::Explain { .. } | Ast::Begin(ast::Begin::Deferred) | Ast::Commit | Ast::Rollback(_) => true,
+            Ast::Select(_)
+            | Ast::Explain { .. }
+            | Ast::Begin(ast::Begin::Deferred)
+            | Ast::Commit
+            | Ast::Rollback(_) => true,
             Ast::Savepoint(_) | Ast::Release(_) | Ast::Attach { .. } | Ast::Detach(_) => true,
             Ast::Pragma { name, value, .. } => crate::pragma::is_read_only(name, value.is_some()),
             _ => false,
@@ -185,7 +189,14 @@ impl Connection {
 
     fn add_any_function(&mut self, name: &str, args: Option<usize>, deterministic: bool, body: Body) {
         let name = name.to_ascii_lowercase();
-        self.core.functions.add(Function { name, least: args.unwrap_or(0), most: args, deterministic, gives_json: false, body });
+        self.core.functions.add(Function {
+            name,
+            least: args.unwrap_or(0),
+            most: args,
+            deterministic,
+            gives_json: false,
+            body,
+        });
         self.core.new_generation();
     }
 
@@ -200,7 +211,13 @@ impl Connection {
     pub fn prepare_first(&mut self, sql: &str) -> Result<(Option<Statement>, usize)> {
         let Parsed { statement, end, params } = parse(sql)?;
         let Some(ast) = statement else { return Ok((None, end)) };
-        let mut own = Statement { sql: sql[..end].to_owned(), ast: Arc::new(ast), params, program: None, columns: Vec::new() };
+        let mut own = Statement {
+            sql: sql[..end].to_owned(),
+            ast: Arc::new(ast),
+            params,
+            program: None,
+            columns: Vec::new(),
+        };
         self.reading(|c| c.compile(&mut own))?;
         Ok((Some(own), end))
     }
@@ -244,11 +261,13 @@ impl Connection {
             }
             Ast::Pragma { name, value, .. } => {
                 let names = crate::pragma::columns(name, value.is_some());
-                statement.columns = names.iter().map(|n| Column { name: (*n).to_owned(), type_name: None }).collect();
+                statement.columns =
+                    names.iter().map(|n| Column { name: (*n).to_owned(), type_name: None }).collect();
             }
             Ast::Explain { .. } => {
                 let names = ["id", "parent", "notused", "detail"];
-                statement.columns = names.iter().map(|n| Column { name: (*n).to_owned(), type_name: None }).collect();
+                statement.columns =
+                    names.iter().map(|n| Column { name: (*n).to_owned(), type_name: None }).collect();
             }
             _ => {}
         }

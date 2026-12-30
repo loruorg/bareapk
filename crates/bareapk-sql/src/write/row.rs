@@ -3,8 +3,8 @@
 use super::fk;
 use super::writer::{IndexWriter, Row, Writer};
 use crate::error::{Error, OnConflict, Result, code};
-use crate::exec::scan::load;
 use crate::exec::Exec;
+use crate::exec::scan::load;
 use crate::schema::{IndexKey, Origin, TableKind};
 use crate::store::btree;
 use crate::store::cursor::Cursor;
@@ -30,7 +30,11 @@ pub(crate) enum Verdict {
 
 impl Writer {
     pub fn key_of(&self, row: &Row) -> RowKey {
-        if self.primary.is_some() { RowKey::Key(self.key(row)) } else { RowKey::Rowid(row[row.len() - 1].to_int()) }
+        if self.primary.is_some() {
+            RowKey::Key(self.key(row))
+        } else {
+            RowKey::Rowid(row[row.len() - 1].to_int())
+        }
     }
 
     /// Reads a row, also the columns that are computed when they are read.
@@ -119,7 +123,8 @@ impl Writer {
             }
             let mut action = action.unwrap_or(own);
             if action == OnConflict::Replace {
-                let default = self.fields.iter().find(|f| f.slot == i).map(|f| f.default.clone()).unwrap_or_default();
+                let default =
+                    self.fields.iter().find(|f| f.slot == i).map(|f| f.default.clone()).unwrap_or_default();
                 if default.is_null() {
                     action = OnConflict::Abort;
                 } else {
@@ -150,13 +155,19 @@ impl Writer {
             (Some(name), action) => {
                 // `REPLACE` has no meaning for a check.
                 let action = action.filter(|a| *a != OnConflict::Replace).unwrap_or_default();
-                Err(Error::new(code::CONSTRAINT_CHECK, format!("CHECK constraint failed: {name}")).with_action(action))
+                Err(Error::new(code::CONSTRAINT_CHECK, format!("CHECK constraint failed: {name}"))
+                    .with_action(action))
             }
         }
     }
 
     /// The row that has the same key as a new one, if there is one.
-    fn same_key(&self, x: &mut Exec<'_>, index: Option<&IndexWriter>, row: &mut Row) -> Result<Option<RowKey>> {
+    fn same_key(
+        &self,
+        x: &mut Exec<'_>,
+        index: Option<&IndexWriter>,
+        row: &mut Row,
+    ) -> Result<Option<RowKey>> {
         let Some(index) = index else {
             // The row number itself.
             let rowid = row[row.len() - 1].to_int();
@@ -183,7 +194,9 @@ impl Writer {
             IndexKey::Column(c) => index.index.place_of(c),
             IndexKey::Expr(_) => None,
         });
-        Ok(Some(RowKey::Key(places.map(|p| p.and_then(|p| other.get(p).cloned()).unwrap_or_default()).collect())))
+        Ok(Some(RowKey::Key(
+            places.map(|p| p.and_then(|p| other.get(p).cloned()).unwrap_or_default()).collect(),
+        )))
     }
 
     /// Looks for rows with the same unique values. With `REPLACE` they are removed. `own` is the row that is changed.
@@ -207,7 +220,9 @@ impl Writer {
             upserts.iter().position(|u| u.as_ref().is_none_or(|u| *u == name))
         };
         // What removes rows comes last, so that another constraint can still stop everything.
-        all.sort_by_key(|(index, own)| (upsert_of(*index).is_none() && action.unwrap_or(*own) == OnConflict::Replace));
+        all.sort_by_key(|(index, own)| {
+            (upsert_of(*index).is_none() && action.unwrap_or(*own) == OnConflict::Replace)
+        });
         for (index, default) in all {
             let Some(other) = self.same_key(x, index, row)? else { continue };
             if own.is_some_and(|own| self.is_same_row(own, &other)) {
@@ -230,9 +245,11 @@ impl Writer {
 
     fn is_same_row(&self, a: &RowKey, b: &RowKey) -> bool {
         match (a, b, &self.primary) {
-            (RowKey::Key(a), RowKey::Key(b), Some(primary)) => {
-                a.iter().zip(b).zip(&primary.order.parts).all(|((a, b), p)| a.compare(b, &p.collation).is_eq())
-            }
+            (RowKey::Key(a), RowKey::Key(b), Some(primary)) => a
+                .iter()
+                .zip(b)
+                .zip(&primary.order.parts)
+                .all(|((a, b), p)| a.compare(b, &p.collation).is_eq()),
             _ => a == b,
         }
     }
@@ -243,13 +260,21 @@ impl Writer {
             return match self.table.rowid_column {
                 Some(column) => {
                     let name = &self.table.columns[column].name;
-                    Error::new(code::CONSTRAINT_PRIMARYKEY, format!("UNIQUE constraint failed: {table}.{name}"))
+                    Error::new(
+                        code::CONSTRAINT_PRIMARYKEY,
+                        format!("UNIQUE constraint failed: {table}.{name}"),
+                    )
                 }
-                None => Error::new(code::CONSTRAINT_ROWID, format!("UNIQUE constraint failed: {table}.rowid")),
+                None => {
+                    Error::new(code::CONSTRAINT_ROWID, format!("UNIQUE constraint failed: {table}.rowid"))
+                }
             };
         };
-        let code =
-            if index.origin == Origin::PrimaryKey { code::CONSTRAINT_PRIMARYKEY } else { code::CONSTRAINT_UNIQUE };
+        let code = if index.origin == Origin::PrimaryKey {
+            code::CONSTRAINT_PRIMARYKEY
+        } else {
+            code::CONSTRAINT_UNIQUE
+        };
         let mut names = Vec::with_capacity(index.terms.len());
         for term in &index.terms {
             match term.key {

@@ -10,9 +10,9 @@ use super::{ColumnSource, Insert, Returned, UpsertUpdate, count_change, fk, read
 use crate::error::{Error, OnConflict, Result, code};
 use crate::exec::{Exec, Sink};
 use crate::parse::ast::TriggerTime;
+use crate::store::btree;
 use crate::store::cursor::Cursor;
 use crate::store::record::{decode, encode};
-use crate::store::btree;
 use crate::value::{Affinity, Value};
 use crate::virt::NewRow;
 
@@ -205,7 +205,10 @@ fn new_rowid(x: &mut Exec<'_>, writer: &Writer) -> Result<(i64, Option<Option<i6
     let highest = if cursor.last(pager)? { cursor.rowid() } else { 0 };
     if writer.table.autoincrement {
         let (number, known) = read_sequence(x, writer)?;
-        let next = highest.max(known).checked_add(1).ok_or_else(|| Error::new(code::FULL, "database or disk is full"))?;
+        let next = highest
+            .max(known)
+            .checked_add(1)
+            .ok_or_else(|| Error::new(code::FULL, "database or disk is full"))?;
         return Ok((next, Some(number)));
     }
     if highest < i64::MAX {

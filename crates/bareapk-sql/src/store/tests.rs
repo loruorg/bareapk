@@ -87,7 +87,8 @@ fn exercise(path: &str, mode: JournalMode, page_size: usize, seed: u64) {
     pager.set_empty_page_size(page_size);
     pager.set_journal_mode(mode).unwrap();
     pager.begin_write().unwrap();
-    let (table, index) = (btree::create(&mut pager, true).unwrap(), btree::create(&mut pager, false).unwrap());
+    let (table, index) =
+        (btree::create(&mut pager, true).unwrap(), btree::create(&mut pager, false).unwrap());
     let order = KeyOrder {
         parts: vec![KeyPart { collation: Collation::NoCase, descending: true }, KeyPart::default()],
         encoding: Encoding::Utf8,
@@ -112,7 +113,8 @@ fn exercise(path: &str, mode: JournalMode, page_size: usize, seed: u64) {
         let savepoint = pager.savepoint();
         let grows = random.below(3) > 0;
         for _ in 0..random.below(150) {
-            let rowid = if random.below(4) == 0 { model.len() as i64 + 1000 } else { random.below(2000) as i64 };
+            let rowid =
+                if random.below(4) == 0 { model.len() as i64 + 1000 } else { random.below(2000) as i64 };
             if let Some(key) = keys.remove(&rowid) {
                 assert!(btree::delete_key(&mut pager, index, &[key, Value::Int(rowid)], &order).unwrap());
             }
@@ -131,7 +133,10 @@ fn exercise(path: &str, mode: JournalMode, page_size: usize, seed: u64) {
                 model.insert(rowid, data);
                 keys.insert(rowid, key);
             } else {
-                assert_eq!(btree::delete_row(&mut pager, table, rowid).unwrap(), model.remove(&rowid).is_some());
+                assert_eq!(
+                    btree::delete_row(&mut pager, table, rowid).unwrap(),
+                    model.remove(&rowid).is_some()
+                );
             }
         }
         match random.below(6) {
@@ -166,7 +171,7 @@ fn exercise(path: &str, mode: JournalMode, page_size: usize, seed: u64) {
     }
     pager.begin_write().unwrap();
     btree::clear(&mut pager, table).unwrap();
-    btree::drop_tree(&mut pager, index).unwrap();
+    super::vacuum::drop_root(&mut pager, index).unwrap();
     check(&mut pager, &[table]);
     let head = pager.page(1).unwrap();
     assert!(u32_at(&head, header::FREE_COUNT) > 0);

@@ -2,7 +2,8 @@
 
 use super::Parser;
 use super::ast::{
-    AlterAction, Assignment, Begin, Delete, Expr, Insert, InsertSource, ObjectKind, ResultColumn, Statement, Update, Upsert,
+    AlterAction, Assignment, Begin, Delete, Expr, Insert, InsertSource, ObjectKind, ResultColumn, Statement,
+    Update, Upsert,
 };
 use super::token::{self, Kind};
 use crate::error::{Error, OnConflict, Result};
@@ -14,7 +15,9 @@ impl Parser<'_> {
         }
         let word = self.text().to_ascii_uppercase();
         match word.as_str() {
-            "SELECT" | "VALUES" | "WITH" | "INSERT" | "REPLACE" | "UPDATE" | "DELETE" => return self.data_statement(),
+            "SELECT" | "VALUES" | "WITH" | "INSERT" | "REPLACE" | "UPDATE" | "DELETE" => {
+                return self.data_statement();
+            }
             _ => {}
         }
         self.advance()?;
@@ -75,13 +78,22 @@ impl Parser<'_> {
                 } else {
                     (None, None)
                 };
-                if word == "REINDEX" { Statement::Reindex { schema, name } } else { Statement::Analyze { schema, name } }
+                if word == "REINDEX" {
+                    Statement::Reindex { schema, name }
+                } else {
+                    Statement::Analyze { schema, name }
+                }
             }
             "EXPLAIN" => {
                 let query_plan = self.eat_all(&["QUERY", "PLAN"])?;
                 Statement::Explain { query_plan, statement: Box::new(self.statement()?) }
             }
-            _ => return Err(Error::sql(format!("near \"{}\": syntax error", &self.sql[self.last_end - word.len()..self.last_end]))),
+            _ => {
+                return Err(Error::sql(format!(
+                    "near \"{}\": syntax error",
+                    &self.sql[self.last_end - word.len()..self.last_end]
+                )));
+            }
         })
     }
 
@@ -172,7 +184,18 @@ impl Parser<'_> {
             InsertSource::Select(select)
         };
         let returning = self.returning()?;
-        Ok(Insert { with: Vec::new(), recursive: false, action, schema, table, alias, columns, source, upserts, returning })
+        Ok(Insert {
+            with: Vec::new(),
+            recursive: false,
+            action,
+            schema,
+            table,
+            alias,
+            columns,
+            source,
+            upserts,
+            returning,
+        })
     }
 
     fn upsert(&mut self) -> Result<Upsert> {

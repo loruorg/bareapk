@@ -52,7 +52,11 @@ impl WindowStep {
                     Some(filter) => filter.test(x)? == Some(true),
                     None => true,
                 };
-                args.push(if counts { Some(call.args.iter().map(|a| a.eval(x)).collect::<Result<_>>()?) } else { None });
+                args.push(if counts {
+                    Some(call.args.iter().map(|a| a.eval(x)).collect::<Result<_>>()?)
+                } else {
+                    None
+                });
             }
             own.push(Row {
                 values,
@@ -62,7 +66,8 @@ impl WindowStep {
             });
         }
         own.sort_by(|a, b| a.partition.cmp(&b.partition).then_with(|| a.order.cmp(&b.order)));
-        let places: Vec<Option<usize>> = self.calls.iter().map(|c| keep.iter().position(|k| *k == c.slot)).collect();
+        let places: Vec<Option<usize>> =
+            self.calls.iter().map(|c| keep.iter().position(|k| *k == c.slot)).collect();
         let mut start = 0;
         while start < own.len() {
             let len = own[start..].iter().take_while(|r| r.partition == own[start].partition).count();
@@ -86,7 +91,9 @@ impl WindowStep {
 
     fn offsets(&self, x: &mut Exec<'_>) -> Result<Offsets> {
         let mut out = [Value::Null, Value::Null];
-        for (edge, (value, name)) in [&self.start, &self.end].into_iter().zip(out.iter_mut().zip(["starting", "ending"])) {
+        for (edge, (value, name)) in
+            [&self.start, &self.end].into_iter().zip(out.iter_mut().zip(["starting", "ending"]))
+        {
             let (Edge::Before(ex) | Edge::After(ex)) = edge else { continue };
             let offset = ex.eval(x)?;
             let is_number = match (&offset, self.unit) {
@@ -157,9 +164,14 @@ impl WindowStep {
         };
         let function = match &call.function.body {
             Body::Window(function) => *function,
-            Body::Aggregate(make) => return self.aggregate(x, &**make, &call.collation, number, partition, offsets),
+            Body::Aggregate(make) => {
+                return self.aggregate(x, &**make, &call.collation, number, partition, offsets);
+            }
             Body::Scalar(_) => {
-                return Err(Error::sql(format!("{}() may not be used as a window function", call.function.name)));
+                return Err(Error::sql(format!(
+                    "{}() may not be used as a window function",
+                    call.function.name
+                )));
             }
         };
         let mut out = Vec::with_capacity(count);
@@ -187,21 +199,30 @@ impl WindowStep {
                         1
                     };
                     let by = if function == WindowFunction::Lag { by.saturating_neg() } else { by };
-                    match (i as i64).checked_add(by).and_then(|t| usize::try_from(t).ok()).filter(|t| *t < count) {
+                    match (i as i64)
+                        .checked_add(by)
+                        .and_then(|t| usize::try_from(t).ok())
+                        .filter(|t| *t < count)
+                    {
                         Some(target) => arg(target, 0),
                         None => arg(i, 2),
                     }
                 }
                 WindowFunction::FirstValue | WindowFunction::LastValue | WindowFunction::NthValue => {
-                    let mut frame = self.frame(partition, i, offsets).filter(|r| !self.is_excluded(partition, i, *r));
+                    let mut frame =
+                        self.frame(partition, i, offsets).filter(|r| !self.is_excluded(partition, i, *r));
                     let row = match function {
                         WindowFunction::FirstValue => frame.next(),
                         WindowFunction::LastValue => frame.next_back(),
                         _ => {
                             let place = arg(i, 1);
                             let number = place.to_int();
-                            if number <= 0 || !matches!(place.apply(crate::value::Affinity::Numeric), Value::Int(_)) {
-                                return Err(Error::sql("second argument to nth_value must be a positive integer"));
+                            if number <= 0
+                                || !matches!(place.apply(crate::value::Affinity::Numeric), Value::Int(_))
+                            {
+                                return Err(Error::sql(
+                                    "second argument to nth_value must be a positive integer",
+                                ));
                             }
                             frame.nth(number as usize - 1)
                         }
@@ -242,7 +263,8 @@ impl WindowStep {
                 out.push(out[i - 1].clone());
                 continue;
             }
-            let mut fits = frame.start >= inside.start && frame.end >= inside.end && frame.start <= inside.end;
+            let mut fits =
+                frame.start >= inside.start && frame.end >= inside.end && frame.start <= inside.end;
             while fits && inside.start < frame.start {
                 fits = args(inside.start).map_or(Ok(true), |a| aggregate.undo(a))?;
                 inside.start += 1;
@@ -296,7 +318,11 @@ impl Partition<'_> {
             }
             FrameUnit::Groups => {
                 let own = self.group_of[i];
-                let group = if before { own.checked_sub(by) } else { own.checked_add(by).filter(|g| *g < self.groups.len()) };
+                let group = if before {
+                    own.checked_sub(by)
+                } else {
+                    own.checked_add(by).filter(|g| *g < self.groups.len())
+                };
                 match group {
                     Some(group) if is_start => self.groups[group].start,
                     Some(group) => self.groups[group].end,
@@ -305,14 +331,20 @@ impl Partition<'_> {
                 }
             }
             FrameUnit::Range => {
-                let (Some(own), Some(part)) = (self.rows[i].order.values.first(), self.rows[i].order.parts.first()) else {
+                let (Some(own), Some(part)) =
+                    (self.rows[i].order.values.first(), self.rows[i].order.parts.first())
+                else {
                     return if is_start { 0 } else { count };
                 };
                 if !matches!(own, Value::Int(_) | Value::Real(_)) {
                     // Only numbers have a distance. All others are together with their equals.
                     return if is_start { self.peers[i].start } else { self.peers[i].end };
                 }
-                let sign = if before != part.part.descending { crate::parse::ast::Binary::Sub } else { crate::parse::ast::Binary::Add };
+                let sign = if before != part.part.descending {
+                    crate::parse::ast::Binary::Sub
+                } else {
+                    crate::parse::ast::Binary::Add
+                };
                 let limit = super::eval::math(sign, own.clone(), offset.clone()).unwrap_or_default();
                 let order = |row: &Row| part.compare(&row.order.values[0], &limit);
                 if is_start {

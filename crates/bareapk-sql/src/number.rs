@@ -129,7 +129,8 @@ pub(crate) fn fixed_or_exponent(r: f64, letter: u8, precision: usize, more: bool
         precision = precision.max(1);
         let exponent = if r == 0.0 { 0 } else { decimal(r, most.min(precision as i64)).1 };
         is_exponent = exponent < -4 || exponent >= precision as i32;
-        precision = if is_exponent { precision - 1 } else { (precision as i32 - 1 - exponent).max(0) as usize };
+        precision =
+            if is_exponent { precision - 1 } else { (precision as i32 - 1 - exponent).max(0) as usize };
     }
     let mut out;
     let mut end = String::new();
@@ -253,7 +254,8 @@ pub(crate) fn prefix_int(s: &[u8]) -> i64 {
     let mut out: i64 = 0;
     while let Some(d) = s.get(i).filter(|c| c.is_ascii_digit()) {
         let d = i64::from(d - b'0');
-        let next = out.checked_mul(10).and_then(|v| if negative { v.checked_sub(d) } else { v.checked_add(d) });
+        let next =
+            out.checked_mul(10).and_then(|v| if negative { v.checked_sub(d) } else { v.checked_add(d) });
         let Some(next) = next else { return if negative { i64::MIN } else { i64::MAX } };
         out = next;
         i += 1;
@@ -268,7 +270,17 @@ mod tests {
     #[test]
     fn writes_numbers() {
         let all = [0.1 + 0.2, 1e100, 1.0 / 3.0, 1e15, 123456789012345680.0, -0.5, 1e-5, 100.0, 1.5e-7];
-        let texts = ["0.3", "1.0e+100", "0.333333333333333", "1.0e+15", "1.23456789012346e+17", "-0.5", "1.0e-05", "100.0", "1.5e-07"];
+        let texts = [
+            "0.3",
+            "1.0e+100",
+            "0.333333333333333",
+            "1.0e+15",
+            "1.23456789012346e+17",
+            "-0.5",
+            "1.0e-05",
+            "100.0",
+            "1.5e-07",
+        ];
         assert_eq!(all.map(real_text), texts);
         assert_eq!(int_text(i64::MIN).bytes(), b"-9223372036854775808");
     }

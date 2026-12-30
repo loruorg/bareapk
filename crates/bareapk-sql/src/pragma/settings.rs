@@ -23,7 +23,8 @@ fn one(value: impl Into<Value>) -> Rows {
 }
 
 fn truth(value: &str) -> bool {
-    matches!(value.to_ascii_lowercase().as_str(), "on" | "yes" | "true") || value.parse::<i64>().is_ok_and(|n| n != 0)
+    matches!(value.to_ascii_lowercase().as_str(), "on" | "yes" | "true")
+        || value.parse::<i64>().is_ok_and(|n| n != 0)
 }
 
 fn number(value: &str) -> i64 {
@@ -163,15 +164,16 @@ impl Connection {
                         return Ok(());
                     }
                     c.core.begin_write(db)?;
-                    let moved = crate::store::vacuum::shrink(&mut c.core.dbs[db].pager, u32::try_from(most).ok().filter(|m| *m > 0))?;
-                    let _ = moved;
-                    Ok(())
+                    let most = u32::try_from(most).ok().filter(|m| *m > 0);
+                    crate::store::vacuum::shrink(&mut c.core.dbs[db].pager, most)
                 })?;
                 Vec::new()
             }
             "wal_checkpoint" => {
                 let kind = value.unwrap_or("passive").to_ascii_lowercase();
-                if !self.is_auto_commit() && self.core.dbs[db].pager.access() == crate::store::pager::Access::Write {
+                if !self.is_auto_commit()
+                    && self.core.dbs[db].pager.access() == crate::store::pager::Access::Write
+                {
                     return Err(Error::new(crate::code::LOCKED, "database table is locked"));
                 }
                 let pager = &mut self.core.dbs[db].pager;
@@ -199,7 +201,13 @@ impl Connection {
                 Some(value) if same(value, "exclusive") => "exclusive",
                 _ => "normal",
             }),
-            "temp_store" => if value.is_some() { Vec::new() } else { one(2_i64) },
+            "temp_store" => {
+                if value.is_some() {
+                    Vec::new()
+                } else {
+                    one(2_i64)
+                }
+            }
             "journal_size_limit" => one(value.map_or(-1, number)),
             "secure_delete" => one(value.is_some_and(truth)),
             "mmap_size" | "threads" | "soft_heap_limit" | "hard_heap_limit" | "analysis_limit" => one(0_i64),
@@ -207,9 +215,19 @@ impl Connection {
                 if value.is_some() { Vec::new() } else { one(0_i64) }
             }
             "automatic_index" | "trusted_schema" | "short_column_names" => {
-                if value.is_some() { Vec::new() } else { one(1_i64) }
+                if value.is_some() {
+                    Vec::new()
+                } else {
+                    one(1_i64)
+                }
             }
-            "cache_spill" => if value.is_some() { Vec::new() } else { one(2000_i64) },
+            "cache_spill" => {
+                if value.is_some() {
+                    Vec::new()
+                } else {
+                    one(2000_i64)
+                }
+            }
             // SQLite says nothing about pragmas that it does not know.
             _ => Vec::new(),
         })
@@ -283,7 +301,13 @@ impl Connection {
     }
 }
 
-fn pages(pager: &mut Pager, tables: &[std::sync::Arc<Table>], all: bool, most: usize, out: &mut Vec<String>) -> Result<()> {
+fn pages(
+    pager: &mut Pager,
+    tables: &[std::sync::Arc<Table>],
+    all: bool,
+    most: usize,
+    out: &mut Vec<String>,
+) -> Result<()> {
     let mut check = Check::new(pager, most);
     if all {
         check.free_list()?;
@@ -303,7 +327,13 @@ fn pages(pager: &mut Pager, tables: &[std::sync::Arc<Table>], all: bool, most: u
 }
 
 /// Checks the constraints of the rows, and that each index has an entry for each row.
-fn rows(core: &mut Core, db: usize, table: &std::sync::Arc<Table>, quick: bool, out: &mut Vec<String>) -> Result<()> {
+fn rows(
+    core: &mut Core,
+    db: usize,
+    table: &std::sync::Arc<Table>,
+    quick: bool,
+    out: &mut Vec<String>,
+) -> Result<()> {
     let writer = core.writer(db, table)?;
     let mut x = Exec::new(core, &[], Frame::default());
     let mut counts = vec![0_i64; writer.indexes.len()];

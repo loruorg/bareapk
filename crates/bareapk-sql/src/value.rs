@@ -417,11 +417,15 @@ mod tests {
     #[test]
     fn values_have_an_order() {
         let c = Collation::Binary;
-        let all = [Value::Null, Value::Int(-1), Value::Real(0.5), Value::Int(1), "a".into(), Value::blob(b"a")];
+        let all =
+            [Value::Null, Value::Int(-1), Value::Real(0.5), Value::Int(1), "a".into(), Value::blob(b"a")];
         for pair in all.windows(2) {
             assert_eq!(pair[0].compare(&pair[1], &c), Ordering::Less, "{pair:?}");
         }
-        assert_eq!(Value::Int(i64::MAX).compare(&Value::Real(9_223_372_036_854_775_807.0), &c), Ordering::Less);
+        assert_eq!(
+            Value::Int(i64::MAX).compare(&Value::Real(9_223_372_036_854_775_807.0), &c),
+            Ordering::Less
+        );
         assert_eq!(Collation::NoCase.compare(b"aB", b"Ab"), Ordering::Equal);
         assert_eq!(Collation::RTrim.compare(b"a  ", b"a"), Ordering::Equal);
     }

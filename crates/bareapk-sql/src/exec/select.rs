@@ -311,7 +311,10 @@ impl CompoundQuery {
                     rows.extend(right);
                     rows
                 }
-                Compound::Union => as_set(rows.into_iter().chain(right), parts, keeps_first).into_keys().map(|k| k.values).collect(),
+                Compound::Union => as_set(rows.into_iter().chain(right), parts, keeps_first)
+                    .into_keys()
+                    .map(|k| k.values)
+                    .collect(),
                 Compound::Intersect | Compound::Except => {
                     let (right, keep) = (as_set(right, parts, keeps_first), *kind == Compound::Intersect);
                     let left = as_set(rows, parts, keeps_first).into_keys();
@@ -374,7 +377,11 @@ impl Recursive {
     fn run(&self, x: &mut Exec<'_>, sink: &mut Sink<'_>) -> Result<()> {
         self.resets.iter().for_each(|r| x.frame.caches[*r] = Cache::Empty);
         // The order says which row is next, so the rows come out sorted already.
-        let plain = super::plan::Tail { order: Vec::new(), limit: self.tail.limit.clone(), offset: self.tail.offset.clone() };
+        let plain = super::plan::Tail {
+            order: Vec::new(),
+            limit: self.tail.limit.clone(),
+            offset: self.tail.offset.clone(),
+        };
         let mut tail = TailRun::new(x, &plain)?;
         if tail.is_empty() {
             return Ok(());

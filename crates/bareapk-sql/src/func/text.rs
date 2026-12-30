@@ -135,7 +135,14 @@ fn next_char(text: &[u8]) -> Option<(u32, &[u8])> {
     if first < 0xc0 {
         return Some((first.into(), &text[1..]));
     }
-    let mut code = u32::from(first) & if first < 0xe0 { 0x1f } else if first < 0xf0 { 0x0f } else { 0x07 };
+    let mut code = u32::from(first)
+        & if first < 0xe0 {
+            0x1f
+        } else if first < 0xf0 {
+            0x0f
+        } else {
+            0x07
+        };
     let more = text[1..].iter().take(3).take_while(|b| **b & 0xc0 == 0x80).count();
     for byte in &text[1..=more] {
         code = code << 6 | u32::from(byte & 0x3f);
@@ -289,7 +296,8 @@ fn like_call(context: &mut Context<'_>, args: &[Value]) -> Result<Value> {
 }
 
 fn concat(parts: &[Value], between: &str) -> Value {
-    let all: Vec<_> = parts.iter().filter(|p| !p.is_null()).map(|p| p.to_text().text().into_owned()).collect();
+    let all: Vec<_> =
+        parts.iter().filter(|p| !p.is_null()).map(|p| p.to_text().text().into_owned()).collect();
     all.join(between).into()
 }
 
@@ -306,17 +314,26 @@ pub(crate) fn register(f: &mut Functions) {
     f.scalar("ltrim", (1, 2), |_, a| Ok(trim(a, true, false)));
     f.scalar("rtrim", (1, 2), |_, a| Ok(trim(a, false, true)));
     f.scalar("lower", (1, 1), |_, a| {
-        Ok(if a[0].is_null() { Value::Null } else { Value::Text(a[0].to_text().bytes().to_ascii_lowercase().into()) })
+        Ok(if a[0].is_null() {
+            Value::Null
+        } else {
+            Value::Text(a[0].to_text().bytes().to_ascii_lowercase().into())
+        })
     });
     f.scalar("upper", (1, 1), |_, a| {
-        Ok(if a[0].is_null() { Value::Null } else { Value::Text(a[0].to_text().bytes().to_ascii_uppercase().into()) })
+        Ok(if a[0].is_null() {
+            Value::Null
+        } else {
+            Value::Text(a[0].to_text().bytes().to_ascii_uppercase().into())
+        })
     });
     f.scalar("unicode", (1, 1), |_, a| {
         let text = a[0].to_text();
         Ok(next_char(text.bytes()).map_or(Value::Null, |(c, _)| Value::Int(c.into())))
     });
     f.scalar("char", (0, usize::MAX), |_, a| {
-        let char_of = |v: &Value| u32::try_from(v.to_int()).ok().and_then(char::from_u32).unwrap_or('\u{fffd}');
+        let char_of =
+            |v: &Value| u32::try_from(v.to_int()).ok().and_then(char::from_u32).unwrap_or('\u{fffd}');
         Ok(a.iter().map(char_of).collect::<String>().into())
     });
     f.scalar("concat", (1, usize::MAX), |_, a| Ok(concat(a, "")));

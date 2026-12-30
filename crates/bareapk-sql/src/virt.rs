@@ -61,7 +61,14 @@ pub(crate) trait VirtualTable: Send + Sync {
     /// Chooses a way to the rows. None if a value that the table needs is not known yet.
     fn plan(&self, offers: &[Offer]) -> Option<VirtualPlan>;
 
-    fn scan(&self, x: &mut Exec<'_>, db: usize, plan: &VirtualPlan, args: &[Value], each: &mut Each<'_>) -> Result<()>;
+    fn scan(
+        &self,
+        x: &mut Exec<'_>,
+        db: usize,
+        plan: &VirtualPlan,
+        args: &[Value],
+        each: &mut Each<'_>,
+    ) -> Result<()>;
 
     /// Makes the tables that hold the content.
     fn create(&self, core: &mut Core, db: usize) -> Result<()> {

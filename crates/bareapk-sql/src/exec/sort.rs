@@ -52,7 +52,9 @@ impl<'t> TailRun<'t> {
         }
         if let Some(limit) = self.limit {
             let most = limit.saturating_add(self.offset);
-            if self.sorted == most && compare(&self.tail.order, &key, &self.rows[most - 1].0) != Ordering::Less {
+            if self.sorted == most
+                && compare(&self.tail.order, &key, &self.rows[most - 1].0) != Ordering::Less
+            {
                 return Ok(true);
             }
             self.rows.push((key, std::mem::take(row)));

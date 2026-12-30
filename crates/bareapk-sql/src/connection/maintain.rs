@@ -7,7 +7,7 @@ use crate::exec::frame::Frame;
 use crate::exec::{Db, Exec};
 use crate::parse::ast::{Expr, Statement as Ast};
 use crate::parse::token::quote_name;
-use crate::schema::{same, TableKind};
+use crate::schema::{TableKind, same};
 use crate::store::btree;
 use crate::store::pager::{Access, Pager};
 use crate::value::Value;
@@ -25,7 +25,9 @@ impl Connection {
             Ast::Rollback(Some(name)) => self.rollback_to(name)?,
             Ast::Savepoint(name) => self.savepoint(name)?,
             Ast::Release(name) => self.release(name)?,
-            Ast::Pragma { schema, name, value } => return self.pragma(schema.as_deref(), name, value.as_deref()),
+            Ast::Pragma { schema, name, value } => {
+                return self.pragma(schema.as_deref(), name, value.as_deref());
+            }
             Ast::Attach { file, name } => self.attach(file, name, params)?,
             Ast::Detach(name) => self.detach(name, params)?,
             Ast::Vacuum { schema, into } => self.vacuum(schema.as_deref(), into.as_ref(), params)?,
@@ -69,7 +71,8 @@ impl Connection {
         }
         let path = if file == ":memory:" { "" } else { &file };
         let main = &self.core.dbs[0].pager;
-        let (busy, sync, mode) = (main.busy, main.sync, if main.read_only { OpenMode::Read } else { OpenMode::Create });
+        let (busy, sync, mode) =
+            (main.busy, main.sync, if main.read_only { OpenMode::Read } else { OpenMode::Create });
         let mut db = Db::open(&name, &self.core.vfs, path, mode, self.core.interrupted.clone())
             .map_err(|e| Error::new(e.code, format!("unable to open database: {file}")))?;
         (db.pager.busy, db.pager.sync) = (busy, sync);
@@ -132,7 +135,8 @@ impl Connection {
 
     /// A connection to a new database with the same content.
     fn copy_of(&mut self, place: usize, into: Option<&str>) -> Result<Connection> {
-        let mut copy = Connection::open_with(self.core.vfs.clone(), into.unwrap_or(""), super::Flags::default())?;
+        let mut copy =
+            Connection::open_with(self.core.vfs.clone(), into.unwrap_or(""), super::Flags::default())?;
         let own = &mut self.core.dbs[place];
         if own.pager.count() == 0 {
             return Ok(copy);
@@ -163,7 +167,9 @@ impl Connection {
             }
             use crate::store::pager::header;
             let page = c.core.dbs[0].pager.page_mut(1)?;
-            for place in [header::USER_VERSION, header::APPLICATION, header::CACHE_SIZE, header::SCHEMA_COOKIE] {
+            for place in
+                [header::USER_VERSION, header::APPLICATION, header::CACHE_SIZE, header::SCHEMA_COOKIE]
+            {
                 page[place..place + 4].copy_from_slice(&head[place..place + 4]);
             }
             Ok(())
@@ -235,7 +241,8 @@ impl crate::exec::Core {
 
 /// The tables of a database that a check looks at.
 pub(crate) fn plain_tables(db: &Db) -> Vec<std::sync::Arc<crate::schema::Table>> {
-    let mut all: Vec<_> = db.schema.tables.values().filter(|t| matches!(t.kind, TableKind::Table)).cloned().collect();
+    let mut all: Vec<_> =
+        db.schema.tables.values().filter(|t| matches!(t.kind, TableKind::Table)).cloned().collect();
     all.sort_by_key(|t| (t.root, quote_name(&t.name)));
     all
 }

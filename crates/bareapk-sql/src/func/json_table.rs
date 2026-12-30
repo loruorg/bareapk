@@ -30,7 +30,9 @@ impl VirtualTable for JsonTable {
     }
 
     fn plan(&self, offers: &[Offer]) -> Option<VirtualPlan> {
-        let find = |column: usize| offers.iter().position(|o| o.column == Some(column) && o.kind == OfferKind::Equal);
+        let find = |column: usize| {
+            offers.iter().position(|o| o.column == Some(column) && o.kind == OfferKind::Equal)
+        };
         let (json, root) = (find(JSON), find(ROOT));
         // Without its text the table has no rows, and a text that comes later must be waited for.
         if json.or(root).is_none() {
@@ -43,7 +45,14 @@ impl VirtualTable for JsonTable {
         Some(VirtualPlan { number: args.len() as i32, args, is_exact: true, cost: 50.0, rows: 25.0 })
     }
 
-    fn scan(&self, x: &mut Exec<'_>, _db: usize, plan: &VirtualPlan, args: &[Value], each: &mut Each<'_>) -> Result<()> {
+    fn scan(
+        &self,
+        x: &mut Exec<'_>,
+        _db: usize,
+        plan: &VirtualPlan,
+        args: &[Value],
+        each: &mut Each<'_>,
+    ) -> Result<()> {
         if plan.number == 0 || args.iter().any(Value::is_null) {
             return Ok(());
         }
@@ -57,9 +66,10 @@ impl VirtualTable for JsonTable {
             // The value itself has the last part of the path as its key.
             let cut = root_path.rfind(['.', '[']).filter(|_| root_path.len() > 1);
             let (parent, key) = match cut {
-                Some(i) if root_path[i..].starts_with('[') => {
-                    (root_path[..i].to_owned(), root_path[i + 1..root_path.len() - 1].parse().map_or(Value::Null, Value::Int))
-                }
+                Some(i) if root_path[i..].starts_with('[') => (
+                    root_path[..i].to_owned(),
+                    root_path[i + 1..root_path.len() - 1].parse().map_or(Value::Null, Value::Int),
+                ),
                 Some(i) => (root_path[..i].to_owned(), root_path[i + 1..].trim_matches('"').into()),
                 None => (root_path.clone(), Value::Null),
             };

@@ -128,14 +128,21 @@ fn one<'v>(spec: &Spec, letter: u8, next: &mut impl Iterator<Item = &'v Value>, 
             if value.is_null() && letter == b'Q' {
                 b"NULL".to_vec()
             } else {
-                let text = if value.is_null() && letter != b's' && letter != b'z' { "(NULL)".into() } else { value.to_text() };
+                let text = if value.is_null() && letter != b's' && letter != b'z' {
+                    "(NULL)".into()
+                } else {
+                    value.to_text()
+                };
                 let mut bytes = text.bytes().to_vec();
                 if let Some(zero) = bytes.iter().position(|b| *b == 0) {
                     bytes.truncate(zero);
                 }
                 if let Some(most) = spec.precision {
                     let end = if spec.more {
-                        String::from_utf8_lossy(&bytes).char_indices().nth(most).map_or(bytes.len(), |(i, _)| i)
+                        String::from_utf8_lossy(&bytes)
+                            .char_indices()
+                            .nth(most)
+                            .map_or(bytes.len(), |(i, _)| i)
                     } else {
                         most
                     };
@@ -143,7 +150,10 @@ fn one<'v>(spec: &Spec, letter: u8, next: &mut impl Iterator<Item = &'v Value>, 
                 }
                 let quote = if letter == b'w' { b'"' } else { b'\'' };
                 if matches!(letter, b'q' | b'Q' | b'w') {
-                    bytes = bytes.iter().flat_map(|b| std::iter::repeat_n(*b, 1 + usize::from(*b == quote))).collect();
+                    bytes = bytes
+                        .iter()
+                        .flat_map(|b| std::iter::repeat_n(*b, 1 + usize::from(*b == quote)))
+                        .collect();
                 }
                 if letter == b'Q' {
                     bytes.insert(0, b'\'');
@@ -182,7 +192,14 @@ fn with_commas(digits: &str) -> String {
 }
 
 /// Writes a number with its sign and zeros before it.
-fn pad_number(spec: &Spec, negative: bool, prefix: &str, digits: String, commas: bool, out: &mut Vec<u8>) -> bool {
+fn pad_number(
+    spec: &Spec,
+    negative: bool,
+    prefix: &str,
+    digits: String,
+    commas: bool,
+    out: &mut Vec<u8>,
+) -> bool {
     let sign = if negative {
         "-"
     } else if spec.plus {
@@ -209,18 +226,36 @@ fn pad_number(spec: &Spec, negative: bool, prefix: &str, digits: String, commas:
 
 fn real(spec: &Spec, letter: u8, value: f64, out: &mut Vec<u8>) -> bool {
     if value.is_nan() || value.is_infinite() {
-        let text = if value.is_nan() { "NaN" } else if spec.zero && value > 0.0 { "9.0e+999" } else { "Inf" };
+        let text = if value.is_nan() {
+            "NaN"
+        } else if spec.zero && value > 0.0 {
+            "9.0e+999"
+        } else {
+            "Inf"
+        };
         if spec.zero && value.is_infinite() {
             let sign = if value < 0.0 { "-9.0e+999" } else { "9.0e+999" };
             pad(spec, sign.len(), sign.as_bytes(), out);
             return true;
         }
-        let sign = if value < 0.0 { "-" } else if spec.plus && !value.is_nan() { "+" } else { "" };
+        let sign = if value < 0.0 {
+            "-"
+        } else if spec.plus && !value.is_nan() {
+            "+"
+        } else {
+            ""
+        };
         let body = format!("{sign}{text}");
         pad(spec, body.len(), body.as_bytes(), out);
         return true;
     }
-    let digits = number::fixed_or_exponent(value.abs(), letter, spec.precision.unwrap_or(6), spec.more, spec.alternate);
+    let digits = number::fixed_or_exponent(
+        value.abs(),
+        letter,
+        spec.precision.unwrap_or(6),
+        spec.more,
+        spec.alternate,
+    );
     // The precision was for the digits after the point.
     let plain = Spec { precision: None, ..*spec };
     let is_negative = value < 0.0 && digits.bytes().any(|b| (b'1'..=b'9').contains(&b));
@@ -234,9 +269,18 @@ mod tests {
     #[test]
     fn values_get_a_form() {
         let f = |t: &str, a: &[Value]| String::from_utf8(format(t, a)).unwrap();
-        assert_eq!(f("%05d|%-5d|%+d|%,d", &[7.into(), 7.into(), 7.into(), 1_234_567.into()]), "00007|7    |+7|1,234,567");
-        assert_eq!(f("%.2f %e %g", &[1.005.into(), 12345.678.into(), 0.0001.into()]), "1.00 1.234568e+04 0.0001");
-        assert_eq!(f("%s %q %Q %w", &["a".into(), "it's".into(), "it's".into(), "a\"b".into()]), "a it''s 'it''s' a\"\"b");
+        assert_eq!(
+            f("%05d|%-5d|%+d|%,d", &[7.into(), 7.into(), 7.into(), 1_234_567.into()]),
+            "00007|7    |+7|1,234,567"
+        );
+        assert_eq!(
+            f("%.2f %e %g", &[1.005.into(), 12345.678.into(), 0.0001.into()]),
+            "1.00 1.234568e+04 0.0001"
+        );
+        assert_eq!(
+            f("%s %q %Q %w", &["a".into(), "it's".into(), "it's".into(), "a\"b".into()]),
+            "a it''s 'it''s' a\"\"b"
+        );
         assert_eq!(f("%x %X %#o %c%%", &[255.into(), 255.into(), 8.into(), "xyz".into()]), "ff FF 010 x%");
         assert_eq!(f("%*d|%.3s", &[4.into(), 5.into(), "abcdef".into()]), "   5|abc");
     }

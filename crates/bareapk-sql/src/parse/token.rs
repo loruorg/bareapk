@@ -99,7 +99,9 @@ pub(crate) fn next(sql: &str, mut at: usize) -> Result<Token> {
             }
             done(Kind::Word, at)
         }
-        c if c.is_ascii_digit() || c == b'.' && peek(at + 1).is_ascii_digit() => number(s, start).or_else(bad),
+        c if c.is_ascii_digit() || c == b'.' && peek(at + 1).is_ascii_digit() => {
+            number(s, start).or_else(bad)
+        }
         b'?' => {
             at += 1;
             while peek(at).is_ascii_digit() {
@@ -127,7 +129,10 @@ pub(crate) fn next(sql: &str, mut at: usize) -> Result<Token> {
             let len = if three == b"->>" {
                 3
             } else if three.len() > 1
-                && matches!(&three[..2], b"||" | b"<=" | b">=" | b"<>" | b"!=" | b"==" | b"<<" | b">>" | b"->")
+                && matches!(
+                    &three[..2],
+                    b"||" | b"<=" | b">=" | b"<>" | b"!=" | b"==" | b"<<" | b">>" | b"->"
+                )
             {
                 2
             } else if b"+-*/%(),.;<>=&|~".contains(&s[at]) {
@@ -149,7 +154,10 @@ fn number(s: &[u8], start: usize) -> std::result::Result<Token, usize> {
             *at += 1;
         }
     };
-    if s[at] == b'0' && matches!(s.get(at + 1), Some(b'x' | b'X')) && s.get(at + 2).is_some_and(u8::is_ascii_hexdigit) {
+    if s[at] == b'0'
+        && matches!(s.get(at + 1), Some(b'x' | b'X'))
+        && s.get(at + 2).is_some_and(u8::is_ascii_hexdigit)
+    {
         at += 2;
         digits(&mut at, u8::is_ascii_hexdigit);
     } else {
@@ -192,11 +200,63 @@ pub(crate) fn unquote(text: &str) -> String {
 
 /// Keywords that cannot be names without quotes.
 const RESERVED: [&str; 58] = [
-    "ADD", "ALL", "ALTER", "AND", "AS", "AUTOINCREMENT", "BETWEEN", "CASE", "CHECK", "COLLATE", "COMMIT",
-    "CONSTRAINT", "CREATE", "DEFAULT", "DEFERRABLE", "DELETE", "DISTINCT", "DROP", "ELSE", "ESCAPE", "EXCEPT",
-    "EXISTS", "FOREIGN", "FROM", "GROUP", "HAVING", "IN", "INDEX", "INSERT", "INTERSECT", "INTO", "IS", "ISNULL",
-    "JOIN", "LIMIT", "NOT", "NOTHING", "NOTNULL", "NULL", "ON", "OR", "ORDER", "PRIMARY", "REFERENCES", "RETURNING",
-    "SELECT", "SET", "TABLE", "THEN", "TO", "TRANSACTION", "UNION", "UNIQUE", "UPDATE", "USING", "VALUES", "WHEN",
+    "ADD",
+    "ALL",
+    "ALTER",
+    "AND",
+    "AS",
+    "AUTOINCREMENT",
+    "BETWEEN",
+    "CASE",
+    "CHECK",
+    "COLLATE",
+    "COMMIT",
+    "CONSTRAINT",
+    "CREATE",
+    "DEFAULT",
+    "DEFERRABLE",
+    "DELETE",
+    "DISTINCT",
+    "DROP",
+    "ELSE",
+    "ESCAPE",
+    "EXCEPT",
+    "EXISTS",
+    "FOREIGN",
+    "FROM",
+    "GROUP",
+    "HAVING",
+    "IN",
+    "INDEX",
+    "INSERT",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "ISNULL",
+    "JOIN",
+    "LIMIT",
+    "NOT",
+    "NOTHING",
+    "NOTNULL",
+    "NULL",
+    "ON",
+    "OR",
+    "ORDER",
+    "PRIMARY",
+    "REFERENCES",
+    "RETURNING",
+    "SELECT",
+    "SET",
+    "TABLE",
+    "THEN",
+    "TO",
+    "TRANSACTION",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USING",
+    "VALUES",
+    "WHEN",
     "WHERE",
 ];
 

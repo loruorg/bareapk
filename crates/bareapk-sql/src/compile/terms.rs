@@ -104,14 +104,18 @@ pub(super) fn or_to_list(ex: Ex, caches: &mut impl FnMut() -> usize) -> Ex {
 pub(super) fn rejects_null(ex: &Ex, draft: &Draft) -> bool {
     let strict = |e: &Ex| is_null_with(e, draft);
     match ex {
-        Ex::Compare(c) => !matches!(c.operator, Binary::Is | Binary::IsNot) && (strict(&c.left) || strict(&c.right)),
+        Ex::Compare(c) => {
+            !matches!(c.operator, Binary::Is | Binary::IsNot) && (strict(&c.left) || strict(&c.right))
+        }
         Ex::Between(b) => strict(&b.value) || !b.not && (strict(&b.low) || strict(&b.high)),
         Ex::In(i) => i.values.iter().any(strict) && !i.not,
         Ex::IsNull(inner, true) => strict(inner),
         Ex::And(sides) => rejects_null(&sides.0, draft) || rejects_null(&sides.1, draft),
         Ex::Or(sides) => rejects_null(&sides.0, draft) && rejects_null(&sides.1, draft),
         Ex::IsTruth(inner, true, false) => rejects_null(inner, draft),
-        Ex::Call(call) if matches!(call.function.name.as_str(), "like" | "glob") => call.args.iter().any(strict),
+        Ex::Call(call) if matches!(call.function.name.as_str(), "like" | "glob") => {
+            call.args.iter().any(strict)
+        }
         other => strict(other),
     }
 }
@@ -135,17 +139,32 @@ fn applied(value: &Ex, affinity: Affinity) -> Ex {
 }
 
 /// Finds what a condition says about the table number `source`.
-pub(super) fn constraints(number: usize, term: &Term, source: usize, drafts: &[Draft], out: &mut Vec<Constraint>) {
+pub(super) fn constraints(
+    number: usize,
+    term: &Term,
+    source: usize,
+    drafts: &[Draft],
+    out: &mut Vec<Constraint>,
+) {
     if term.mask & 1 << source == 0 {
         return;
     }
     let own: Mask = 1 << source;
     let mut add = |target: &Ex, kind, needs: Mask, how: &Comparison, is_exact| {
-        out.push(Constraint { term: number, target: target.clone(), kind, needs, how: how.clone(), is_exact });
+        out.push(Constraint {
+            term: number,
+            target: target.clone(),
+            kind,
+            needs,
+            how: how.clone(),
+            is_exact,
+        });
     };
     match &term.ex {
         Ex::Compare(compare) => {
-            for (target, value, flipped) in [(&compare.left, &compare.right, false), (&compare.right, &compare.left, true)] {
+            for (target, value, flipped) in
+                [(&compare.left, &compare.right, false), (&compare.right, &compare.left, true)]
+            {
                 let needs = mask(value, drafts);
                 if mask(target, drafts) != own || needs & own != 0 || value.is_volatile() {
                     continue;
@@ -197,7 +216,9 @@ pub(super) fn constraints(number: usize, term: &Term, source: usize, drafts: &[D
             let needs = match &set.set {
                 Set::List(list) => list.iter().fold(0, |m, e| m | mask(e, drafts)),
                 Set::Plan(plan) => {
-                    let of = |slot: &usize| drafts.iter().position(|d| d.slots.contains(slot)).map_or(0, |i| 1 << i);
+                    let of = |slot: &usize| {
+                        drafts.iter().position(|d| d.slots.contains(slot)).map_or(0, |i| 1 << i)
+                    };
                     plan.outer.iter().fold(0, |m, slot| m | of(slot))
                 }
             };
@@ -208,7 +229,8 @@ pub(super) fn constraints(number: usize, term: &Term, source: usize, drafts: &[D
                 Set::List(list) => list.len() as f64,
                 Set::Plan(_) => 25.0,
             };
-            let how = Comparison { affinity: set.affinities[0], collation: set.parts[0].part.collation.clone() };
+            let how =
+                Comparison { affinity: set.affinities[0], collation: set.parts[0].part.collation.clone() };
             let key = KeyValue::Many(std::sync::Arc::new((**set).clone()), Affinity::Blob);
             add(&set.values[0], ConstraintKind::Many(key, count), needs, &how, true);
         }
@@ -218,10 +240,18 @@ pub(super) fn constraints(number: usize, term: &Term, source: usize, drafts: &[D
                 "glob" => Collation::Binary,
                 _ => return,
             };
-            let (Ex::Const(Value::Text(pattern)), target @ Ex::Slot(_)) = (&call.args[0], &call.args[1]) else { return };
-            let Some((low, high)) = prefix_range(pattern.bytes(), collation == Collation::NoCase) else { return };
+            let (Ex::Const(Value::Text(pattern)), target @ Ex::Slot(_)) = (&call.args[0], &call.args[1])
+            else {
+                return;
+            };
+            let Some((low, high)) = prefix_range(pattern.bytes(), collation == Collation::NoCase) else {
+                return;
+            };
             let how = Comparison { affinity: Affinity::Text, collation };
-            let bound = |bytes: Vec<u8>, inclusive| Bound { value: Some(Ex::Const(Value::Text(bytes.into()))), inclusive };
+            let bound = |bytes: Vec<u8>, inclusive| Bound {
+                value: Some(Ex::Const(Value::Text(bytes.into()))),
+                inclusive,
+            };
             add(target, ConstraintKind::Low(bound(low, true)), 0, &how, false);
             add(target, ConstraintKind::High(bound(high, false)), 0, &how, false);
         }
@@ -272,7 +302,8 @@ pub(super) fn implies(terms: &[&Ex], filter: &[Ex]) -> bool {
             }
             match (wanted, term) {
                 (Ex::IsNull(inner, true), Ex::Compare(c)) => {
-                    !matches!(c.operator, Binary::Is | Binary::IsNot) && (c.left == **inner || c.right == **inner)
+                    !matches!(c.operator, Binary::Is | Binary::IsNot)
+                        && (c.left == **inner || c.right == **inner)
                 }
                 (Ex::IsNull(inner, true), Ex::Between(b)) => b.value == **inner && !b.not,
                 (Ex::IsNull(inner, true), Ex::In(i)) => i.values[0] == **inner && !i.not,

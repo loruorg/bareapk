@@ -10,7 +10,9 @@ use crate::error::{Error, Result};
 use crate::exec::Core;
 use crate::exec::eval::Ex;
 use crate::exec::plan::{Body, OutColumn, Program, Query, Select};
-use crate::parse::ast::{self, Assignment, Binary, Cte, Expr, FromItem, InsertSource, ResultColumn, Statement, TriggerEvent};
+use crate::parse::ast::{
+    self, Assignment, Binary, Cte, Expr, FromItem, InsertSource, ResultColumn, Statement, TriggerEvent,
+};
 use crate::schema::{Column, IndexKey, Table, Trigger, lower, same};
 use crate::value::{Affinity, Value};
 use crate::write::trigger::TriggerProgram;
@@ -25,7 +27,12 @@ pub(crate) fn compile(core: &Core, statement: &Statement) -> Result<Program<Acti
 
 impl Core {
     /// The compiled form of a trigger.
-    pub fn trigger_program(&mut self, db: usize, table: &Arc<Table>, trigger: &Trigger) -> Result<Arc<Program<TriggerProgram>>> {
+    pub fn trigger_program(
+        &mut self,
+        db: usize,
+        table: &Arc<Table>,
+        trigger: &Trigger,
+    ) -> Result<Arc<Program<TriggerProgram>>> {
         let key = (db, lower(&trigger.name));
         if let Some(known) = self.programs.get(&key) {
             return Ok(known.clone());
@@ -64,7 +71,12 @@ impl Core {
     }
 
     /// A table for a statement. A view gets its columns.
-    pub fn target(&self, schema: Option<&str>, name: &str, home: Option<usize>) -> Result<(usize, Arc<Table>)> {
+    pub fn target(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        home: Option<usize>,
+    ) -> Result<(usize, Arc<Table>)> {
         let (db, table) = self.find_table(schema, name, home).ok_or_else(|| Core::no_table(schema, name))?;
         if !table.is_view() {
             return Ok((db, table));
@@ -159,7 +171,13 @@ impl Compiler<'_> {
         Ok(Query { columns: Vec::new(), body: Body::Select(Box::new(plan)) })
     }
 
-    fn returning(&mut self, db: usize, table: &Table, alias: &str, columns: &[ResultColumn]) -> Result<Option<Returning>> {
+    fn returning(
+        &mut self,
+        db: usize,
+        table: &Table,
+        alias: &str,
+        columns: &[ResultColumn],
+    ) -> Result<Option<Returning>> {
         if columns.is_empty() {
             return Ok(None);
         }
@@ -199,9 +217,9 @@ impl Compiler<'_> {
             }
         } else {
             for column in &insert.columns {
-                let target = self.target_column(&table, column).ok_or_else(|| {
-                    Error::sql(format!("table {name} has no column named {column}"))
-                })?;
+                let target = self
+                    .target_column(&table, column)
+                    .ok_or_else(|| Error::sql(format!("table {name} has no column named {column}")))?;
                 if table.columns.get(target).is_some_and(|c| c.generated.is_some()) {
                     return Err(Error::sql(format!("cannot INSERT into generated column \"{column}\"")));
                 }
@@ -331,8 +349,9 @@ impl Compiler<'_> {
                 )));
             }
             for (name, value) in assignment.columns.iter().zip(values) {
-                let column =
-                    self.target_column(table, name).ok_or_else(|| Error::sql(format!("no such column: {name}")))?;
+                let column = self
+                    .target_column(table, name)
+                    .ok_or_else(|| Error::sql(format!("no such column: {name}")))?;
                 if table.columns.get(column).is_some_and(|c| c.generated.is_some()) {
                     return Err(Error::sql(format!("cannot UPDATE generated column \"{name}\"")));
                 }

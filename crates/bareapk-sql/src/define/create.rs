@@ -7,7 +7,8 @@ use crate::error::{Error, Result, code};
 use crate::exec::frame::Frame;
 use crate::exec::{Core, Exec};
 use crate::parse::ast::{
-    CreateIndex, CreateTable, CreateTrigger, CreateView, CreateVirtual, Select, Statement, TableBody, TriggerTime,
+    CreateIndex, CreateTable, CreateTrigger, CreateView, CreateVirtual, Select, Statement, TableBody,
+    TriggerTime,
 };
 use crate::parse::token::quote_name;
 use crate::schema::{Index, Origin, Table, Trigger, same};
@@ -206,13 +207,17 @@ impl Core {
         entries.sort_by(|a, b| compare(a, b, parts.len()));
         let terms = own.index.terms.len();
         let has_null = |e: &Vec<Value>| e[..terms].iter().any(Value::is_null);
-        if own.index.unique && entries.windows(2).any(|w| !has_null(&w[0]) && compare(&w[0], &w[1], terms).is_eq()) {
+        if own.index.unique
+            && entries.windows(2).any(|w| !has_null(&w[0]) && compare(&w[0], &w[1], terms).is_eq())
+        {
             let names: Option<Vec<String>> = own
                 .index
                 .terms
                 .iter()
                 .map(|t| match t.key {
-                    crate::schema::IndexKey::Column(c) => Some(format!("{}.{}", table.name, table.columns[c].name)),
+                    crate::schema::IndexKey::Column(c) => {
+                        Some(format!("{}.{}", table.name, table.columns[c].name))
+                    }
                     crate::schema::IndexKey::Expr(_) => None,
                 })
                 .collect();
@@ -253,11 +258,10 @@ impl Core {
         }
         let home = create.schema.as_deref().map(|s| self.db(s)).transpose()?;
         let wanted = create.table_schema.as_deref().or(create.schema.as_deref());
-        let (table_db, table) =
-            self.find_table(wanted, &create.table, None).ok_or_else(|| {
-                let schema = wanted.unwrap_or(if create.temporary { "temp" } else { "main" });
-                Core::no_table(Some(schema).filter(|_| !create.temporary || wanted.is_some()), &create.table)
-            })?;
+        let (table_db, table) = self.find_table(wanted, &create.table, None).ok_or_else(|| {
+            let schema = wanted.unwrap_or(if create.temporary { "temp" } else { "main" });
+            Core::no_table(Some(schema).filter(|_| !create.temporary || wanted.is_some()), &create.table)
+        })?;
         let db = if create.temporary { crate::exec::core::TEMP } else { home.unwrap_or(table_db) };
         if self.dbs[db].schema.triggers.contains_key(&name.to_ascii_lowercase()) {
             if create.if_not_exists {
@@ -302,7 +306,8 @@ impl Core {
 }
 
 fn count_params(select: &Select, found: &mut usize) {
-    let mut see = |e: &crate::parse::ast::Expr| *found += usize::from(matches!(e, crate::parse::ast::Expr::Param(_)));
+    let mut see =
+        |e: &crate::parse::ast::Expr| *found += usize::from(matches!(e, crate::parse::ast::Expr::Param(_)));
     for core in std::iter::once(&select.first).chain(select.rest.iter().map(|(_, c)| c)) {
         core.filter.iter().chain(&core.having).chain(&core.group).for_each(|e| e.walk(&mut see));
         for column in &core.columns {
@@ -329,7 +334,12 @@ impl crate::write::writer::Writer {
             x.tick()?;
             let db = &mut x.core.dbs[self.db];
             let mut row = vec![Value::Null; width + 1];
-            crate::exec::scan::load(&self.fields, cursor.payload(&mut db.pager, usize::MAX)?, &mut row, db.encoding)?;
+            crate::exec::scan::load(
+                &self.fields,
+                cursor.payload(&mut db.pager, usize::MAX)?,
+                &mut row,
+                db.encoding,
+            )?;
             if self.primary.is_none() {
                 row[width] = Value::Int(cursor.rowid());
                 if let Some(column) = self.table.rowid_column {

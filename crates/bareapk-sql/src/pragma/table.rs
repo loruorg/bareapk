@@ -37,7 +37,14 @@ impl VirtualTable for PragmaTable {
         Some(VirtualPlan { number, args, is_exact: true, cost: 20.0, rows: 20.0 })
     }
 
-    fn scan(&self, x: &mut Exec<'_>, _db: usize, plan: &VirtualPlan, args: &[Value], each: &mut Each<'_>) -> Result<()> {
+    fn scan(
+        &self,
+        x: &mut Exec<'_>,
+        _db: usize,
+        plan: &VirtualPlan,
+        args: &[Value],
+        each: &mut Each<'_>,
+    ) -> Result<()> {
         let text = |v: &Value| v.to_text().text().into_owned();
         let mut args = args.iter();
         let arg = if plan.number & 1 != 0 { args.next().map(text) } else { None };

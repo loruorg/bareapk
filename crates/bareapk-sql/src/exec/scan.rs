@@ -51,7 +51,8 @@ impl Level {
     pub fn scan(&self, x: &mut Exec<'_>, next: &mut Next<'_>) -> Result<bool> {
         match &self.input {
             Input::Table { db, table, path } => {
-                let mut scan = Scan { level: self, db: *db, table, root: table.root, encoding: Encoding::Utf8 };
+                let mut scan =
+                    Scan { level: self, db: *db, table, root: table.root, encoding: Encoding::Utf8 };
                 scan.encoding = x.core.dbs[*db].encoding;
                 scan.path(x, path, &mut |_, _| Ok(true), next)
             }
@@ -75,7 +76,9 @@ impl Level {
                 self.scan_rows(x, &rows, lookup.as_ref(), next)
             }
             Input::Virtual { db, table, plan, args } => {
-                let crate::schema::TableKind::Virtual(module) = &table.kind else { return Err(Error::corrupt()) };
+                let crate::schema::TableKind::Virtual(module) = &table.kind else {
+                    return Err(Error::corrupt());
+                };
                 let args = args.iter().map(|a| a.eval(x)).collect::<Result<Vec<_>>>()?;
                 let mut wanted = true;
                 let rowid = self.slots.end - 1;
@@ -102,7 +105,13 @@ impl Level {
         Ok(true)
     }
 
-    fn scan_rows(&self, x: &mut Exec<'_>, rows: &[Vec<Value>], lookup: Option<&Lookup>, next: &mut Next<'_>) -> Result<bool> {
+    fn scan_rows(
+        &self,
+        x: &mut Exec<'_>,
+        rows: &[Vec<Value>],
+        lookup: Option<&Lookup>,
+        next: &mut Next<'_>,
+    ) -> Result<bool> {
         let mut one = |x: &mut Exec<'_>, number: usize| -> Result<bool> {
             x.tick()?;
             for (slot, value) in self.slots.clone().zip(&rows[number]) {
@@ -169,7 +178,8 @@ impl Lookup {
     }
 
     fn add(&self, index: &mut RowIndex, row: &[Value], number: usize) {
-        let values: Vec<Value> = self.keys.iter().map(|(c, _, how)| row[*c].clone().apply(how.affinity)).collect();
+        let values: Vec<Value> =
+            self.keys.iter().map(|(c, _, how)| row[*c].clone().apply(how.affinity)).collect();
         if !values.iter().any(Value::is_null) {
             index.entry(Key { values, parts: self.parts.clone() }).or_default().push(number);
         }
@@ -188,7 +198,13 @@ struct Scan<'l> {
 type Accept<'a> = dyn FnMut(&mut Exec<'_>, i64) -> Result<bool> + 'a;
 
 impl Scan<'_> {
-    fn path(&self, x: &mut Exec<'_>, path: &Path, accept: &mut Accept<'_>, next: &mut Next<'_>) -> Result<bool> {
+    fn path(
+        &self,
+        x: &mut Exec<'_>,
+        path: &Path,
+        accept: &mut Accept<'_>,
+        next: &mut Next<'_>,
+    ) -> Result<bool> {
         match path {
             Path::Index(path) => self.by_index(x, path, accept, next),
             Path::Any(paths) => {
@@ -227,8 +243,15 @@ impl Scan<'_> {
 
     /// Reads the whole table and makes an index on some columns.
     #[expect(clippy::type_complexity, reason = "an index and its rows")]
-    fn row_index(&self, x: &mut Exec<'_>, lookup: &Lookup, cache: usize) -> Result<(Arc<RowIndex>, Arc<Vec<Vec<Value>>>)> {
-        if let (Some(index), Some(rows)) = (x.frame.caches[lookup.cache].as_index(), x.frame.caches[cache].as_rows()) {
+    fn row_index(
+        &self,
+        x: &mut Exec<'_>,
+        lookup: &Lookup,
+        cache: usize,
+    ) -> Result<(Arc<RowIndex>, Arc<Vec<Vec<Value>>>)> {
+        if let (Some(index), Some(rows)) =
+            (x.frame.caches[lookup.cache].as_index(), x.frame.caches[cache].as_rows())
+        {
             return Ok((index, rows));
         }
         let (mut rows, mut index) = (Vec::new(), RowIndex::new());
@@ -257,7 +280,13 @@ impl Scan<'_> {
 
     /// Takes the values of the row at the cursor, and goes on if they pass.
     #[inline]
-    fn row(&self, x: &mut Exec<'_>, cursor: &mut Cursor, accept: &mut Accept<'_>, next: &mut Next<'_>) -> Result<bool> {
+    fn row(
+        &self,
+        x: &mut Exec<'_>,
+        cursor: &mut Cursor,
+        accept: &mut Accept<'_>,
+        next: &mut Next<'_>,
+    ) -> Result<bool> {
         x.tick()?;
         let level = self.level;
         if self.table.has_rowid() {
@@ -307,7 +336,9 @@ impl Scan<'_> {
                 }
                 for value in values {
                     let Some(rowid) = as_rowid(&value) else { continue };
-                    if cursor.seek_row(&mut x.core.dbs[self.db].pager, rowid)? && !self.row(x, cursor, accept, next)? {
+                    if cursor.seek_row(&mut x.core.dbs[self.db].pager, rowid)?
+                        && !self.row(x, cursor, accept, next)?
+                    {
                         return Ok(false);
                     }
                 }
@@ -375,7 +406,13 @@ impl Scan<'_> {
         Ok(true)
     }
 
-    fn by_index(&self, x: &mut Exec<'_>, path: &IndexPath, accept: &mut Accept<'_>, next: &mut Next<'_>) -> Result<bool> {
+    fn by_index(
+        &self,
+        x: &mut Exec<'_>,
+        path: &IndexPath,
+        accept: &mut Accept<'_>,
+        next: &mut Next<'_>,
+    ) -> Result<bool> {
         let id = self.level.cursor;
         let mut rows = x.frame.cursors[id].take().unwrap_or_else(|| Cursor::new(self.root));
         let mut entries = x.frame.cursors[id + 1].take().unwrap_or_else(|| Cursor::new(path.index.root));
@@ -458,8 +495,11 @@ impl Scan<'_> {
         } else {
             entries.seek_key(pager, &low, order, !low_inclusive)?
         };
-        let (stop, stop_inclusive, beyond) =
-            if path.reverse { (&low, low_inclusive, Ordering::Less) } else { (&high, high_inclusive, Ordering::Greater) };
+        let (stop, stop_inclusive, beyond) = if path.reverse {
+            (&low, low_inclusive, Ordering::Less)
+        } else {
+            (&high, high_inclusive, Ordering::Greater)
+        };
         let terms = path.index.terms.len();
         while valid {
             let pager = &mut x.core.dbs[self.db].pager;
@@ -500,7 +540,8 @@ impl Scan<'_> {
             }
             let pager = &mut x.core.dbs[self.db].pager;
             let values = record::decode(entries.payload(pager, usize::MAX)?, self.encoding)?;
-            let key: Vec<Value> = places.iter().map(|p| values.get(*p).cloned().unwrap_or_default()).collect();
+            let key: Vec<Value> =
+                places.iter().map(|p| values.get(*p).cloned().unwrap_or_default()).collect();
             rows.root = *root;
             if !rows.seek_key(pager, &key, order, false)? {
                 return Err(Error::corrupt());
@@ -524,7 +565,8 @@ impl Scan<'_> {
             if !accept(x, rowid)? {
                 return Ok(true);
             }
-            let data = entries.payload(&mut x.core.dbs[self.db].pager, width(&level.first).max(width(&level.then)))?;
+            let data = entries
+                .payload(&mut x.core.dbs[self.db].pager, width(&level.first).max(width(&level.then)))?;
             load(&level.first, data, &mut x.frame.slots, self.encoding)?;
             load(&level.then, data, &mut x.frame.slots, self.encoding)?;
             if !level.passes(x)? {
@@ -589,7 +631,13 @@ fn rowid_limit(value: &Value, is_low: bool, inclusive: bool) -> Option<i64> {
     match value {
         Value::Null => None,
         Value::Int(i) if inclusive => Some(i),
-        Value::Int(i) => if is_low { i.checked_add(1) } else { i.checked_sub(1) },
+        Value::Int(i) => {
+            if is_low {
+                i.checked_add(1)
+            } else {
+                i.checked_sub(1)
+            }
+        }
         Value::Real(r) => {
             let near = crate::number::real_to_int(if is_low { r.ceil() } else { r.floor() });
             let fits = compare_int_real(near, r);
@@ -597,7 +645,13 @@ fn rowid_limit(value: &Value, is_low: bool, inclusive: bool) -> Option<i64> {
             match (is_inside, fits == Ordering::Equal && !inclusive) {
                 (false, _) => None,
                 (true, false) => Some(near),
-                (true, true) => if is_low { near.checked_add(1) } else { near.checked_sub(1) },
+                (true, true) => {
+                    if is_low {
+                        near.checked_add(1)
+                    } else {
+                        near.checked_sub(1)
+                    }
+                }
             }
         }
         // All numbers are less than a text.

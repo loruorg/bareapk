@@ -19,10 +19,9 @@ pub(crate) fn columns(name: &str, has_value: bool) -> Vec<&'static str> {
         "wal_checkpoint" => vec!["busy", "log", "checkpointed"],
         "busy_timeout" => vec!["timeout"],
         "foreign_key_check" => vec!["table", "rowid", "parent", "fkid"],
-        "journal_mode" | "journal_size_limit" | "wal_autocheckpoint" | "locking_mode" | "integrity_check" | "quick_check"
-        | "max_page_count" | "mmap_size" | "threads" | "analysis_limit" | "soft_heap_limit" | "hard_heap_limit" => {
-            settings::own_name(name).into_iter().collect()
-        }
+        "journal_mode" | "journal_size_limit" | "wal_autocheckpoint" | "locking_mode" | "integrity_check"
+        | "quick_check" | "max_page_count" | "mmap_size" | "threads" | "analysis_limit"
+        | "soft_heap_limit" | "hard_heap_limit" => settings::own_name(name).into_iter().collect(),
         _ if has_value => Vec::new(),
         _ => settings::own_name(name).into_iter().collect(),
     }

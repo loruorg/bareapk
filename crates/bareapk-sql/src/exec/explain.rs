@@ -1,6 +1,6 @@
 //! `EXPLAIN QUERY PLAN`
 
-use super::plan::{Body, Input, IndexPath, KeyValue, Level, Path, Query, Select};
+use super::plan::{Body, IndexPath, Input, KeyValue, Level, Path, Query, Select};
 use crate::parse::ast::Compound;
 use crate::schema::{IndexKey, Origin, Table};
 use crate::value::Value;
@@ -64,7 +64,11 @@ impl Lines {
     fn select(&mut self, select: &Select, parent: i64) {
         if select.levels.is_empty() {
             let count = select.values.len();
-            let text = if count > 1 { format!("SCAN {count} CONSTANT ROWS") } else { "SCAN CONSTANT ROW".to_owned() };
+            let text = if count > 1 {
+                format!("SCAN {count} CONSTANT ROWS")
+            } else {
+                "SCAN CONSTANT ROW".to_owned()
+            };
             self.add(parent, text);
         }
         for level in &select.levels {
@@ -104,7 +108,10 @@ impl Lines {
                 let id = self.add(parent, format!("MATERIALIZE {label}"));
                 self.query(query, id);
                 let text = match lookup {
-                    Some(lookup) => format!("SEARCH {label} USING AUTOMATIC COVERING INDEX ({} columns)", lookup.keys.len()),
+                    Some(lookup) => format!(
+                        "SEARCH {label} USING AUTOMATIC COVERING INDEX ({} columns)",
+                        lookup.keys.len()
+                    ),
                     None => format!("SCAN {label}"),
                 };
                 self.add(parent, text + join);
@@ -129,7 +136,8 @@ fn path_text(path: &Path, label: &str, table: &Table) -> String {
             format!("SEARCH {label} USING INTEGER PRIMARY KEY ({})", range.join(" AND "))
         }
         Path::Lookup(lookup, _) => {
-            let names: Vec<String> = lookup.keys.iter().map(|(c, ..)| format!("{}=?", table.columns[*c].name)).collect();
+            let names: Vec<String> =
+                lookup.keys.iter().map(|(c, ..)| format!("{}=?", table.columns[*c].name)).collect();
             format!("SEARCH {label} USING AUTOMATIC COVERING INDEX ({})", names.join(" AND "))
         }
         Path::Index(index) => index_text(index, label, table),
@@ -145,12 +153,16 @@ fn index_text(path: &IndexPath, label: &str, table: &Table) -> String {
         .equal
         .iter()
         .enumerate()
-        .map(|(i, key)| if matches!(key, KeyValue::Is(_)) { format!("{} IS ?", name(i)) } else { format!("{}=?", name(i)) })
+        .map(|(i, key)| {
+            if matches!(key, KeyValue::Is(_)) {
+                format!("{} IS ?", name(i))
+            } else {
+                format!("{}=?", name(i))
+            }
+        })
         .collect();
     let next = path.equal.len();
-    let real = |b: &Option<super::plan::Bound>| {
-        b.as_ref().is_some_and(|b| b.value.is_some())
-    };
+    let real = |b: &Option<super::plan::Bound>| b.as_ref().is_some_and(|b| b.value.is_some());
     let descending = path.order.parts.get(next).is_some_and(|p| p.descending);
     let (low, high) = if descending { (&path.high, &path.low) } else { (&path.low, &path.high) };
     if real(low) {
@@ -168,5 +180,9 @@ fn index_text(path: &IndexPath, label: &str, table: &Table) -> String {
     } else {
         format!("{}INDEX {}", if path.covering { "COVERING " } else { "" }, path.index.name)
     };
-    if parts.is_empty() { format!("SCAN {label} USING {how}") } else { format!("SEARCH {label} USING {how} ({})", parts.join(" AND ")) }
+    if parts.is_empty() {
+        format!("SCAN {label} USING {how}")
+    } else {
+        format!("SEARCH {label} USING {how} ({})", parts.join(" AND "))
+    }
 }

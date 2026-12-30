@@ -53,11 +53,8 @@ impl Compiler<'_> {
         }
         self.push_with(&select.with);
         let resets = std::mem::take(&mut self.resets);
-        let mut result = if select.rest.is_empty() {
-            self.simple(select, &select.first)
-        } else {
-            self.compound(select)
-        };
+        let mut result =
+            if select.rest.is_empty() { self.simple(select, &select.first) } else { self.compound(select) };
         let own = std::mem::replace(&mut self.resets, resets);
         if let Ok(query) = &mut result {
             match &mut query.body {
@@ -95,8 +92,10 @@ impl Compiler<'_> {
                 column.collation = later().find_map(|c| c.collation.clone());
             }
             let all: Vec<&OutColumn> = std::iter::once(&first.columns[i]).chain(later()).collect();
-            let typed = all.iter().position(|c| c.affinity.is_some_and(|a| a != Affinity::Blob || c.kinds == 7));
-            let kinds = all.iter().enumerate().filter(|(n, _)| Some(*n) != typed).fold(0, |k, (_, c)| k | c.kinds);
+            let typed =
+                all.iter().position(|c| c.affinity.is_some_and(|a| a != Affinity::Blob || c.kinds == 7));
+            let kinds =
+                all.iter().enumerate().filter(|(n, _)| Some(*n) != typed).fold(0, |k, (_, c)| k | c.kinds);
             column.kinds |= kinds;
             column.affinity = typed.and_then(|t| all[t].affinity).map(|a| match a {
                 // A column with several kinds of values changes none of them.
@@ -132,7 +131,9 @@ impl Compiler<'_> {
             Some(i) => Some(check_place(i, number, columns.len(), "ORDER")?),
             None => {
                 let by_name = match expr {
-                    Expr::Column { table: None, name, .. } => columns.iter().position(|c| same(&c.name, name)),
+                    Expr::Column { table: None, name, .. } => {
+                        columns.iter().position(|c| same(&c.name, name))
+                    }
                     _ => None,
                 };
                 by_name.or_else(|| {
@@ -149,7 +150,10 @@ impl Compiler<'_> {
             }
         };
         let place = place.ok_or_else(|| {
-            Error::sql(format!("{} ORDER BY term does not match any column in the result set", ordinal(number)))
+            Error::sql(format!(
+                "{} ORDER BY term does not match any column in the result set",
+                ordinal(number)
+            ))
         })?;
         let collation = collation.or_else(|| columns[place].collation.clone()).unwrap_or_default();
         Ok((OrderKey::Output(place), super::aggregate::sort_part(term, collation)))
@@ -219,7 +223,13 @@ impl Compiler<'_> {
         result
     }
 
-    fn values(&mut self, core: &Core, select: &ast::Select, limit: Option<Ex>, offset: Option<Ex>) -> Result<Query> {
+    fn values(
+        &mut self,
+        core: &Core,
+        select: &ast::Select,
+        limit: Option<Ex>,
+        offset: Option<Ex>,
+    ) -> Result<Query> {
         self.scopes.push(Scope::default());
         let rows = core.values.iter().map(|r| self.exprs(r)).collect::<Result<Vec<_>>>();
         self.scopes.pop();
@@ -248,7 +258,13 @@ impl Compiler<'_> {
         Ok(Query { columns, body: Body::Select(Box::new(plan)) })
     }
 
-    fn select_core(&mut self, select: &ast::Select, core: &Core, limit: Option<Ex>, offset: Option<Ex>) -> Result<Query> {
+    fn select_core(
+        &mut self,
+        select: &ast::Select,
+        core: &Core,
+        limit: Option<Ex>,
+        offset: Option<Ex>,
+    ) -> Result<Query> {
         let mut tables = Tables::default();
         self.from(&core.from, &mut tables)?;
         let outputs = self.allowing(Allow::Windows, |c| c.result_columns(&core.columns))?;
@@ -288,7 +304,9 @@ impl Compiler<'_> {
         // The first window decides the order of the result, so it is the last one that sorts.
         windows.reverse();
         let columns: Vec<OutColumn> = outputs.iter().map(|(c, _)| c.clone()).collect();
-        let distinct = core.distinct.then(|| parts(outputs.iter().map(|(_, t)| t.collation.clone().unwrap_or_default())));
+        let distinct = core
+            .distinct
+            .then(|| parts(outputs.iter().map(|(_, t)| t.collation.clone().unwrap_or_default())));
         let outputs: Vec<Ex> = outputs.into_iter().map(|(_, t)| t.ex).collect();
 
         let mut plan = Select { having, outputs, distinct, ..Select::default() };
@@ -333,7 +351,8 @@ impl Compiler<'_> {
         }
         let is_sorted = is_ordered && matches!(wish, Wish::Order(_));
         if !is_sorted && !self.is_order_of_groups(&plan, &order) {
-            plan.tail.order = order.into_iter().map(|(ex, part)| (order_key(ex, &plan.outputs), part)).collect();
+            plan.tail.order =
+                order.into_iter().map(|(ex, part)| (order_key(ex, &plan.outputs), part)).collect();
         }
         Ok(Query { columns, body: Body::Select(Box::new(plan)) })
     }
@@ -342,7 +361,10 @@ impl Compiler<'_> {
     fn is_order_of_groups(&self, plan: &Select, order: &[(Ex, SortPart)]) -> bool {
         let Some(group) = plan.group.as_ref().filter(|_| plan.windows.is_empty()) else { return false };
         order.len() <= group.keys.len()
-            && order.iter().zip(group.keys.iter().zip(group.parts.iter())).all(|((ex, part), (key, own))| ex == key && part == own)
+            && order
+                .iter()
+                .zip(group.keys.iter().zip(group.parts.iter()))
+                .all(|((ex, part), (key, own))| ex == key && part == own)
     }
 
     /// The database and the first page of the smallest tree that has all rows, if the query only counts them.
@@ -359,7 +381,11 @@ impl Compiler<'_> {
             e.slots(&mut |s| found |= level.slots.contains(&s));
             found
         });
-        let free = !has_columns && level.checks.is_empty() && level.late_checks.is_empty() && level.filter.is_empty() && plan.before.is_empty();
+        let free = !has_columns
+            && level.checks.is_empty()
+            && level.late_checks.is_empty()
+            && level.filter.is_empty()
+            && plan.before.is_empty();
         if !plain || !keys.is_empty() || !free || level.matched.is_some() {
             return None;
         }
@@ -383,7 +409,11 @@ impl Compiler<'_> {
                     }
                     for source in fits {
                         let shown = |c: &&super::SourceColumn| !c.hidden && (table.is_some() || !c.joined);
-                        out.extend(source.columns.iter().filter(shown).map(|c| (out_column(&c.name, &c.value, c.type_name.clone()), c.value.clone())));
+                        out.extend(
+                            source.columns.iter().filter(shown).map(|c| {
+                                (out_column(&c.name, &c.value, c.type_name.clone()), c.value.clone())
+                            }),
+                        );
                     }
                     let scope = self.scopes.len() - 1;
                     for (_, value) in &out {
@@ -397,7 +427,11 @@ impl Compiler<'_> {
                     let mut name = text.clone();
                     if let Expr::Column { table, name: own, .. } = expr {
                         // The name is as in the table, not as in the query.
-                        let found = self.scope()?.sources.iter().filter(|s| table.as_ref().is_none_or(|t| same(t, &s.name)));
+                        let found = self
+                            .scope()?
+                            .sources
+                            .iter()
+                            .filter(|s| table.as_ref().is_none_or(|t| same(t, &s.name)));
                         let found = found.flat_map(|s| &s.columns).find(|c| same(&c.name, own));
                         name.clone_from(found.map_or(own, |c| &c.name));
                         type_name = found.and_then(|c| c.type_name.clone());
@@ -429,7 +463,11 @@ impl Compiler<'_> {
     }
 
     /// The values that `ORDER BY` names: numbers and names of result columns, or expressions.
-    pub(super) fn order_values(&mut self, terms: &[OrderTerm], outputs: &Outputs) -> Result<Vec<(Ex, SortPart)>> {
+    pub(super) fn order_values(
+        &mut self,
+        terms: &[OrderTerm],
+        outputs: &Outputs,
+    ) -> Result<Vec<(Ex, SortPart)>> {
         let mut out = Vec::with_capacity(terms.len());
         for (i, term) in terms.iter().enumerate() {
             let (expr, collation) = match &term.expr {
@@ -468,7 +506,11 @@ fn aliases(columns: &[ResultColumn], outputs: &Outputs) -> Vec<(String, Typed)> 
         .iter()
         .filter_map(|c| if let ResultColumn::Expr { alias, .. } = c { alias.as_ref() } else { None })
         .collect();
-    outputs.iter().filter(|(c, _)| names.contains(&&c.name)).map(|(c, v)| (c.name.clone(), v.clone())).collect()
+    outputs
+        .iter()
+        .filter(|(c, _)| names.contains(&&c.name))
+        .map(|(c, v)| (c.name.clone(), v.clone()))
+        .collect()
 }
 
 fn out_column(name: &str, value: &Typed, type_name: Option<String>) -> OutColumn {
@@ -499,5 +541,7 @@ fn check_width(width: usize, query: &Query, kind: Compound) -> Result<()> {
         return Err(Error::sql("all VALUES must have the same number of terms"));
     }
     let name = compound_name(kind);
-    Err(Error::sql(format!("SELECTs to the left and right of {name} do not have the same number of result columns")))
+    Err(Error::sql(format!(
+        "SELECTs to the left and right of {name} do not have the same number of result columns"
+    )))
 }

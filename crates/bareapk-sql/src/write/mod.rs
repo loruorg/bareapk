@@ -172,6 +172,10 @@ fn found_keys(x: &mut Exec<'_>, find: &Query, writer: Option<&Writer>) -> Result
 }
 
 fn read_only(table: &Table) -> Error {
-    let kind = if table.is_view() { "cannot modify {} because it is a view" } else { "table {} may not be modified" };
+    let kind = if table.is_view() {
+        "cannot modify {} because it is a view"
+    } else {
+        "table {} may not be modified"
+    };
     Error::sql(kind.replace("{}", &table.name))
 }

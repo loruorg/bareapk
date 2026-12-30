@@ -107,7 +107,13 @@ pub(crate) const MAIN: usize = 0;
 pub(crate) const TEMP: usize = 1;
 
 impl Db {
-    pub fn open(name: &str, vfs: &Arc<dyn Vfs>, path: &str, mode: OpenMode, interrupted: Arc<AtomicBool>) -> Result<Db> {
+    pub fn open(
+        name: &str,
+        vfs: &Arc<dyn Vfs>,
+        path: &str,
+        mode: OpenMode,
+        interrupted: Arc<AtomicBool>,
+    ) -> Result<Db> {
         Ok(Db {
             name: name.to_owned(),
             pager: Pager::open(vfs.clone(), path, mode, interrupted)?,
@@ -167,11 +173,8 @@ impl Core {
 
     fn refresh_one(&mut self, i: usize) -> Result<()> {
         let db = &mut self.dbs[i];
-        let cookie = if db.pager.count() == 0 {
-            0
-        } else {
-            u32_at(&db.pager.page(1)?, header::SCHEMA_COOKIE)
-        };
+        let cookie =
+            if db.pager.count() == 0 { 0 } else { u32_at(&db.pager.page(1)?, header::SCHEMA_COOKIE) };
         if !db.is_loaded || db.schema.cookie != cookie {
             self.load(i)?;
         }
@@ -263,7 +266,12 @@ impl Core {
     }
 
     /// Finds a table. Without a schema `temp` comes first, then `main` and the others. `home` comes before all.
-    pub fn find_table(&self, schema: Option<&str>, name: &str, home: Option<usize>) -> Option<(usize, Arc<Table>)> {
+    pub fn find_table(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        home: Option<usize>,
+    ) -> Option<(usize, Arc<Table>)> {
         let is_schema_name = |i: usize| match lower(name).as_str() {
             "sqlite_master" | "sqlite_schema" => true,
             "sqlite_temp_master" | "sqlite_temp_schema" => i == TEMP,

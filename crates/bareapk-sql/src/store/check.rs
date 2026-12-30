@@ -72,7 +72,14 @@ impl<'a> Check<'a> {
     }
 
     /// Looks at a node and all below it. Gives its height.
-    fn node(&mut self, root: u32, number: u32, depth: usize, low: Option<i64>, high: Option<i64>) -> Result<usize> {
+    fn node(
+        &mut self,
+        root: u32,
+        number: u32,
+        depth: usize,
+        low: Option<i64>,
+        high: Option<i64>,
+    ) -> Result<usize> {
         let place = format!("Tree {root} page {number}: ");
         if !self.take(number, &place) {
             return Ok(0);
@@ -108,7 +115,13 @@ impl<'a> Check<'a> {
                 }
             }
             if !head.kind.is_leaf() && depth < MAX_DEPTH {
-                let below = self.node(root, cell.child, depth + 1, low, Some(cell.rowid).filter(|_| head.kind.is_table()))?;
+                let below = self.node(
+                    root,
+                    cell.child,
+                    depth + 1,
+                    low,
+                    Some(cell.rowid).filter(|_| head.kind.is_table()),
+                )?;
                 if i > 0 && below != height {
                     self.say(format!("{place}Child page depth differs"));
                 }
@@ -134,7 +147,8 @@ impl<'a> Check<'a> {
         }
         match node::free_space(&page, &head, usable) {
             Ok(free) if free + used == usable => {}
-            Ok(free) => self.say(format!("{place}Fragmentation: {} bytes are free, {free} are in lists", usable - used)),
+            Ok(free) => self
+                .say(format!("{place}Fragmentation: {} bytes are free, {free} are in lists", usable - used)),
             Err(_) => self.say(format!("{place}free space corruption")),
         }
         Ok(height + 1)
@@ -144,7 +158,7 @@ impl<'a> Check<'a> {
     pub fn unused(&mut self) -> Result<()> {
         for number in 1..self.used.len() {
             let page = number as u32;
-            if !self.used[number] && page != self.pager.lock_page() && !vacuum::is_map(self.pager, page)? {
+            if !self.used[number] && page != self.pager.lock_page() && !vacuum::is_map(self.pager, page) {
                 self.say(format!("Page {number} is never used"));
             }
         }

@@ -1,8 +1,8 @@
 //! Expressions.
 
+use super::Parser;
 use super::ast::{At, Binary, Bound, Call, Exclude, Expr, FrameUnit, OrderTerm, Select, Unary, Window};
 use super::token::{self, Kind};
-use super::Parser;
 use crate::error::{Error, OnConflict, Result};
 use crate::number;
 use crate::value::Value;
@@ -101,7 +101,9 @@ impl Parser<'_> {
             "OR" => (level::OR, false),
             "AND" => (level::AND, false),
             "COLLATE" => (level::COLLATE, false),
-            "IS" | "IN" | "LIKE" | "GLOB" | "MATCH" | "REGEXP" | "BETWEEN" | "ISNULL" | "NOTNULL" => (level::EQUAL, false),
+            "IS" | "IN" | "LIKE" | "GLOB" | "MATCH" | "REGEXP" | "BETWEEN" | "ISNULL" | "NOTNULL" => {
+                (level::EQUAL, false)
+            }
             "NOT" => {
                 let next = self.peek()?.1;
                 let follows = ["IN", "LIKE", "GLOB", "MATCH", "REGEXP", "BETWEEN", "NULL"];
@@ -188,7 +190,9 @@ impl Parser<'_> {
             Kind::Sign => match self.text() {
                 "-" => {
                     self.advance()?;
-                    if self.token.kind == Kind::Integer && self.text().replace('_', "") == "9223372036854775808" {
+                    if self.token.kind == Kind::Integer
+                        && self.text().replace('_', "") == "9223372036854775808"
+                    {
                         self.advance()?;
                         return Ok(Expr::Literal(Value::Int(i64::MIN)));
                     }
@@ -227,8 +231,9 @@ impl Parser<'_> {
             }
             Kind::Blob => {
                 let digits = &self.text()[2..self.text().len() - 1];
-                let bytes: Vec<u8> =
-                    (0..digits.len() / 2).filter_map(|i| u8::from_str_radix(&digits[i * 2..i * 2 + 2], 16).ok()).collect();
+                let bytes: Vec<u8> = (0..digits.len() / 2)
+                    .filter_map(|i| u8::from_str_radix(&digits[i * 2..i * 2 + 2], 16).ok())
+                    .collect();
                 self.advance()?;
                 Ok(Expr::Literal(Value::blob(&bytes)))
             }
@@ -349,9 +354,9 @@ impl Parser<'_> {
         let start = match last {
             ']' => text.rfind('['),
             '"' | '`' | '\'' => text[..text.len() - 1].rfind(last),
-            _ => text.rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$' || c >= '\u{80}')).map(|i| {
-                i + text[i..].chars().next().map_or(1, char::len_utf8)
-            }),
+            _ => text
+                .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$' || c >= '\u{80}'))
+                .map(|i| i + text[i..].chars().next().map_or(1, char::len_utf8)),
         };
         text.len() - start.unwrap_or(0)
     }
@@ -465,7 +470,10 @@ impl Parser<'_> {
         };
         let wrong = matches!(start, Bound::Last)
             || matches!(end, Bound::First)
-            || matches!((&start, &end), (Bound::Current, Bound::Before(_)) | (Bound::After(_), Bound::Before(_) | Bound::Current));
+            || matches!(
+                (&start, &end),
+                (Bound::Current, Bound::Before(_)) | (Bound::After(_), Bound::Before(_) | Bound::Current)
+            );
         if wrong {
             return Err(Error::sql("unsupported frame specification"));
         }

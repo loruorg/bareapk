@@ -88,7 +88,9 @@ pub(crate) fn unescape(raw: &str) -> String {
                 }
                 // The second half of a character follows as another escape.
                 let mut ahead = chars.clone();
-                let second = (ahead.next() == Some('\\') && ahead.next() == Some('u')).then(|| hex(&mut ahead, 4)).flatten();
+                let second = (ahead.next() == Some('\\') && ahead.next() == Some('u'))
+                    .then(|| hex(&mut ahead, 4))
+                    .flatten();
                 match second.filter(|s| (0xdc00..0xe000).contains(s)) {
                     Some(second) => {
                         chars = ahead;
@@ -237,7 +239,8 @@ impl<'t> Parser<'t> {
                 b'\\' => {
                     let next = *bytes.get(self.at + 1)?;
                     is_plain &= b"\"\\/bfnrtu".contains(&next);
-                    if next == b'u' && !bytes.get(self.at + 2..self.at + 6)?.iter().all(u8::is_ascii_hexdigit) {
+                    if next == b'u' && !bytes.get(self.at + 2..self.at + 6)?.iter().all(u8::is_ascii_hexdigit)
+                    {
                         return None;
                     }
                     self.at += 2;
@@ -317,7 +320,9 @@ impl Json {
         Ok(match value {
             Value::Null => Json::Null,
             Value::Int(i) => Json::Int(i.to_string()),
-            Value::Real(r) if r.is_infinite() => Json::Real(if *r > 0.0 { "9e999" } else { "-9e999" }.to_owned()),
+            Value::Real(r) if r.is_infinite() => {
+                Json::Real(if *r > 0.0 { "9e999" } else { "-9e999" }.to_owned())
+            }
             Value::Real(r) => Json::Real(number::real_text(*r)),
             Value::Text(t) if is_json => Json::parse(&t.text()).map_err(|_| malformed())?,
             Value::Text(t) => {
@@ -441,7 +446,9 @@ impl Json {
         let mut own = self;
         for step in path {
             own = match (step, own) {
-                (Step::Key(key), Json::Object(all)) => all.iter().find(|(k, _)| same_key(k, key)).map(|(_, v)| v)?,
+                (Step::Key(key), Json::Object(all)) => {
+                    all.iter().find(|(k, _)| same_key(k, key)).map(|(_, v)| v)?
+                }
                 (Step::Index(_) | Step::FromEnd(_), Json::Array(all)) => all.get(step.place(all.len())?)?,
                 _ => return None,
             };
@@ -489,7 +496,8 @@ impl Json {
                 Some(_) => Json::Array(Vec::new()),
             };
             own.set(rest, value, true, true);
-            let is_empty = matches!(&own, Json::Object(o) if o.is_empty()) || matches!(&own, Json::Array(a) if a.is_empty());
+            let is_empty = matches!(&own, Json::Object(o) if o.is_empty())
+                || matches!(&own, Json::Array(a) if a.is_empty());
             (!is_empty).then_some(own)
         };
         match (step, self) {
@@ -610,7 +618,10 @@ mod tests {
         for text in [r#"{"a":[1,2.50,-3e2,"x\ny\u00e4"],"b":{},"c":[null,true,false]}"#, "[]", "\"\""] {
             assert_eq!(Json::parse(text).unwrap().to_text(), text);
         }
-        assert_eq!(Json::parse(" { a : 'it\"s', b : +.5 , } ").unwrap().to_text(), r#"{"a":"it\"s","b":0.5}"#);
+        assert_eq!(
+            Json::parse(" { a : 'it\"s', b : +.5 , } ").unwrap().to_text(),
+            r#"{"a":"it\"s","b":0.5}"#
+        );
         for text in ["", "{", "[1 2]", "01", "nul", "{\"a\"}", "\"\\u12\"", "[1]x"] {
             assert!(Json::parse(text).is_err(), "{text}");
         }

@@ -17,7 +17,10 @@ pub(crate) fn comparison(left: &Typed, right: &Typed) -> Comparison {
     } else {
         right.collation.clone()
     };
-    Comparison { affinity: common_affinity(left.affinity, right.affinity), collation: collation.unwrap_or_default() }
+    Comparison {
+        affinity: common_affinity(left.affinity, right.affinity),
+        collation: collation.unwrap_or_default(),
+    }
 }
 
 pub(crate) fn common_affinity(left: Option<Affinity>, right: Option<Affinity>) -> Affinity {
@@ -179,9 +182,15 @@ impl Compiler<'_> {
             _ => {
                 let (left, right) = (self.expr(left)?, self.expr(right)?);
                 // Only `COLLATE` reaches through an operator.
-                let explicit = [&left, &right].into_iter().find(|t| t.is_explicit).and_then(|t| t.collation.clone());
+                let explicit =
+                    [&left, &right].into_iter().find(|t| t.is_explicit).and_then(|t| t.collation.clone());
                 let ex = Ex::Math(operator, Box::new((left.ex, right.ex)));
-                return Ok(Typed { ex, affinity: None, is_explicit: explicit.is_some(), collation: explicit });
+                return Ok(Typed {
+                    ex,
+                    affinity: None,
+                    is_explicit: explicit.is_some(),
+                    collation: explicit,
+                });
             }
         }))
     }
@@ -228,7 +237,10 @@ impl Compiler<'_> {
             if list.iter().any(|e| !matches!(e, Expr::Row(r) if r.len() == all.len())) {
                 return Err(misused_row());
             }
-            let each = list.iter().map(|e| self.compare(Binary::Eq, expr, e).map(|t| t.ex)).collect::<Result<Vec<_>>>()?;
+            let each = list
+                .iter()
+                .map(|e| self.compare(Binary::Eq, expr, e).map(|t| t.ex))
+                .collect::<Result<Vec<_>>>()?;
             let any = each.into_iter().reduce(|a, b| both(Ex::Or, a, b)).unwrap_or(Ex::Const(Value::Int(0)));
             return Ok(Typed::plain(if not { Ex::Unary(Unary::Not, Box::new(any)) } else { any }));
         }
@@ -263,7 +275,8 @@ impl Compiler<'_> {
         if columns.len() != values.len() {
             return Err(wrong_columns(columns.len(), values.len()));
         }
-        let affinities = values.iter().zip(columns).map(|(v, c)| common_affinity(v.affinity, c.affinity)).collect();
+        let affinities =
+            values.iter().zip(columns).map(|(v, c)| common_affinity(v.affinity, c.affinity)).collect();
         let collations = values.iter().map(|v| v.collation.clone().unwrap_or_default());
         let cache = if plan.outer.is_empty() { Some(self.cache()) } else { None };
         Ok(Typed::plain(Ex::In(Box::new(In {
