@@ -201,8 +201,13 @@ impl Scene<'_> {
         let vertex = |i: u32| &shaded[i as usize * stride..][..stride];
         let place = |v: &[f32]| [v[0], v[1], v[2], v[3]];
         let view = self.d.viewport;
-        let guard = (16000.0 / view.width.max(view.height).max(1) as f32).max(1.0);
         let corners = self.corners;
+        // Triangles end at the edge of the viewport by themselves. Lines have to be cut there.
+        let guard = if corners == 2 {
+            1.0
+        } else {
+            (16000.0 / view.width.max(view.height).max(1) as f32).max(1.0)
+        };
         for (number, one) in order.chunks_exact(corners).enumerate() {
             if self.shapes.len() >= BATCH {
                 self.paint();
