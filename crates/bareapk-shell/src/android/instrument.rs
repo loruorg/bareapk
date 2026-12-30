@@ -111,13 +111,16 @@ pub(super) fn run(env: &mut Env, words: &[String]) -> Done {
         Ok(reports) => reports,
         Err(reason) => return failure(env, &wish.name, &reason),
     };
-    while wish.waits {
+    if !wish.waits {
+        return Ok(0);
+    }
+    loop {
         env.check()?;
         match reports.recv_timeout(LOOK) {
             Ok(report) => {
                 env.print(text(&report, wish.is_raw))?;
                 if matches!(report, Report::Finished { .. }) {
-                    break;
+                    return Ok(0);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -126,7 +129,6 @@ pub(super) fn run(env: &mut Env, words: &[String]) -> Done {
             }
         }
     }
-    Ok(0)
 }
 
 #[cfg(test)]
