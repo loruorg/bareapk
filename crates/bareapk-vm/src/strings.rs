@@ -4,8 +4,8 @@ use std::sync::atomic::Ordering::*;
 use std::sync::{Mutex, OnceLock};
 
 use bareapk_dex::mutf8;
+use hashbrown::HashTable;
 
-use crate::hash::Map;
 use crate::image::table::{self, Row};
 use crate::mem::heap::BlockState;
 use crate::object::{CLASS_WORD, Ref, STRING_COUNT, STRING_DATA, STRING_HASH};
@@ -87,33 +87,45 @@ fn copy_narrow(units: &[u16], to: &mut [u8]) {
 /// Strings of which only one with the same text exists.
 #[derive(Default)]
 pub(crate) struct Interned {
-    own: Mutex<Map<u32, Vec<Entry>>>,
+    own: Mutex<HashTable<Entry>>,
     /// The strings of the start image by their hash. They stay.
     pub ahead: OnceLock<&'static [Row]>,
 }
 
+/// Apps have many thousands of them, so an entry is small.
 #[derive(Clone, Copy)]
 struct Entry {
-    string: Ref,
-    /// Literals stay, because the tables of DEX files name them.
-    literal: bool,
+    hash: u32,
+    /// The offset of the string. The lowest bit is set for a literal, which stays, because the tables of DEX files name it.
+    word: u32,
+}
+
+impl Entry {
+    fn string(self) -> Ref {
+        Ref::from_offset(self.word & !1)
+    }
+
+    fn is_literal(self) -> bool {
+        self.word & 1 != 0
+    }
+
+    /// The table wants bits that differ at both ends.
+    fn spread(hash: u32) -> u64 {
+        u64::from(hash).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
 }
 
 impl Interned {
     /// Drops strings that nobody uses.
     pub fn sweep(&self, is_alive: impl Fn(Ref) -> bool) {
-        let mut map = self.own.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, list| {
-            list.retain(|e| e.literal || is_alive(e.string));
-            !list.is_empty()
-        });
+        let mut own = self.own.lock().unwrap_or_else(|e| e.into_inner());
+        own.retain(|e| e.is_literal() || is_alive(e.string()));
     }
 
     /// Hash and place of all strings.
     pub fn rows(&self) -> Vec<(u32, u32)> {
-        let map = self.own.lock().unwrap_or_else(|e| e.into_inner());
-        let mut rows: Vec<_> =
-            map.iter().flat_map(|(hash, list)| list.iter().map(|e| (*hash, e.string.offset()))).collect();
+        let own = self.own.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rows: Vec<_> = own.iter().map(|e| (e.hash, e.string().offset())).collect();
         rows.sort_unstable_by_key(|r| r.1);
         rows
     }
@@ -283,13 +295,14 @@ impl Env {
             return Ref::from_offset(known);
         }
         // The thread stays managed while it holds the lock, so no collection starts before it is free again.
-        let mut map = self.vm().interned.own.lock().unwrap_or_else(|e| e.into_inner());
-        let list = map.entry(hash).or_default();
-        if let Some(e) = list.iter_mut().find(|e| self.text(e.string).same(&text)) {
-            e.literal |= literal;
-            return e.string;
+        let mut own = self.vm().interned.own.lock().unwrap_or_else(|e| e.into_inner());
+        let is_same = |e: &Entry| e.hash == hash && self.text(e.string()).same(&text);
+        if let Some(e) = own.find_mut(Entry::spread(hash), is_same) {
+            e.word |= u32::from(literal);
+            return e.string();
         }
-        list.push(Entry { string: s, literal });
+        let entry = Entry { hash, word: s.offset() | u32::from(literal) };
+        own.insert_unique(Entry::spread(hash), entry, |e| Entry::spread(e.hash));
         s
     }
 

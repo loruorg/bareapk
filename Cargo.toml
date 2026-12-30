@@ -64,6 +64,7 @@ gamut-av1 = "0.6"
 getrandom = "0.4"
 gif = "0.14"
 harfrust = "0.16"
+hashbrown = { version = "0.17", default-features = false }
 hayro-interpret = "0.10"
 html5ever = "0.40.1"
 iana-time-zone = "0.1.65"

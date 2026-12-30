@@ -190,6 +190,7 @@ fn give_up(vm: &Arc<Vm>) {
         }
     }
     natives::database::release_memory(vm);
+    natives::content::asset_manager::release_memory(vm);
     bareapk_gfx::clear_caches();
     bareapk_gfx::bitmap::rest_bitmaps();
     bareapk_mem::release_pages();

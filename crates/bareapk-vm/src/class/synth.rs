@@ -11,14 +11,17 @@ use crate::object::{Ref, Value};
 use crate::registry::{Arg, NativeCode};
 use crate::{Env, Thrown};
 
-/// A method of a runtime-made class.
-#[derive(Clone)]
-pub(crate) struct Member {
-    pub name: &'static [u8],
-    pub params: Vec<&'static [u8]>,
-    pub ret: &'static [u8],
-    /// The method of an interface or superclass that it stands for.
-    pub origin: Option<&'static Method>,
+/// A method of a runtime-made class. A session has more than a thousand, so most are only the name of another one.
+pub(crate) enum Member {
+    /// Stands for the method of an interface or superclass.
+    Of(&'static Method),
+    Own(Box<Signature>),
+}
+
+pub(crate) struct Signature {
+    name: &'static [u8],
+    params: Vec<&'static [u8]>,
+    ret: &'static [u8],
 }
 
 /// What belongs to a runtime-made class.
@@ -48,11 +51,11 @@ pub(super) fn field_type(f: &Field) -> &[u8] {
 }
 
 pub(super) fn method_name(m: &Method) -> Cow<'_, str> {
-    mutf8_str(member(m).name)
+    mutf8_str(member(m).name())
 }
 
 pub(super) fn method_name_bytes(m: &Method) -> &'static [u8] {
-    member(m).name
+    member(m).name()
 }
 
 pub(super) fn method_descriptor(m: &Method) -> String {
@@ -60,24 +63,46 @@ pub(super) fn method_descriptor(m: &Method) -> String {
 }
 
 pub(super) fn method_types(m: &Method) -> (Vec<&'static [u8]>, &'static [u8]) {
-    let m = member(m);
-    (m.params.clone(), m.ret)
+    member(m).types()
 }
 
 /// The method that a member stands for.
 pub(crate) fn origin(m: &Method) -> Option<&'static Method> {
-    member(m).origin
+    match member(m) {
+        Member::Of(origin) => Some(origin),
+        Member::Own(_) => None,
+    }
 }
 
 impl Member {
-    fn descriptor(&self) -> String {
-        let params: String = self.params.iter().map(|p| mutf8_str(p)).collect();
-        format!("({params}){}", mutf8_str(self.ret))
+    fn own(name: &'static [u8], params: Vec<&'static [u8]>, ret: &'static [u8]) -> Member {
+        Member::Own(Box::new(Signature { name, params, ret }))
     }
 
-    pub fn of(origin: &'static Method) -> Member {
-        let (params, ret) = origin.types();
-        Member { name: origin.name_bytes(), params, ret, origin: Some(origin) }
+    /// A constructor like that of the superclass.
+    pub fn like(init: &'static Method) -> Member {
+        let (params, ret) = init.types();
+        Member::own(init.name_bytes(), params, ret)
+    }
+
+    fn name(&self) -> &'static [u8] {
+        match self {
+            Member::Of(origin) => origin.name_bytes(),
+            Member::Own(own) => own.name,
+        }
+    }
+
+    fn types(&self) -> (Vec<&'static [u8]>, &'static [u8]) {
+        match self {
+            Member::Of(origin) => origin.types(),
+            Member::Own(own) => (own.params.clone(), own.ret),
+        }
+    }
+
+    fn descriptor(&self) -> String {
+        let (params, ret) = self.types();
+        let params: String = params.iter().map(|p| mutf8_str(p)).collect();
+        format!("({params}){}", mutf8_str(ret))
     }
 }
 
@@ -168,7 +193,7 @@ pub(crate) fn finish(
     env: &Env,
     class: Draft,
     members: Vec<Member>,
-    codes: Vec<NativeCode>,
+    codes: Vec<&'static NativeCode>,
     direct: u32,
     fields: Vec<(&'static str, &'static str)>,
 ) -> Result<&'static Class, Thrown> {
@@ -187,7 +212,7 @@ fn finish_parts(
     env: &Env,
     mut class: Draft,
     members: Vec<Member>,
-    codes: Vec<NativeCode>,
+    codes: Vec<&'static NativeCode>,
     direct: Direct,
     fields: Vec<(&'static str, &'static str)>,
     static_fields: usize,
@@ -201,23 +226,28 @@ fn finish_parts(
     let rows: Vec<link::FieldRow> = fields.iter().enumerate().map(row).collect();
     link::set_fields(vm, &mut class, &rows, static_fields);
     let mut methods = Vec::with_capacity(members.len());
+    // Many methods in a row can have the same code.
+    let mut last: Option<(&NativeCode, u32)> = None;
     for (i, (m, code)) in members.iter().zip(codes).enumerate() {
-        let code = vm.keep(code);
         let flags = if (i as u32) < direct.constructors {
             access::PUBLIC | access::CONSTRUCTOR
         } else if (i as u32) < direct.constructors + direct.statics {
             access::PUBLIC | access::STATIC
         } else {
             let keep = access::PUBLIC | access::PROTECTED | access::VARARGS;
-            m.origin.map_or(access::PUBLIC, |o| o.access & keep) | access::FINAL
+            let Member::Of(origin) = m else { return Err(env.throw("java/lang/InternalError", "a method of nobody")) };
+            origin.access & keep | access::FINAL
         };
         let descriptor = hash::add(hash::START, m.descriptor().as_bytes());
-        let shorty = vm.keep_slice(&shorty_of(&m.params, m.ret));
-        let mut method = link::new_method(shorty, flags, i as u32, hash::method(m.name, descriptor));
+        let (params, ret) = m.types();
+        let shorty = vm.keep_slice(&shorty_of(&params, ret));
+        let mut method = link::new_method(shorty, flags, i as u32, hash::method(m.name(), descriptor));
         method.access |= super::mflag::REPLACED;
-        let Some(at) = vm.space().add_native(code) else {
+        let known = last.filter(|(same, _)| std::ptr::eq(*same, code)).map(|(_, at)| at);
+        let Some(at) = known.or_else(|| vm.space().add_native(code)) else {
             return Err(env.throw("java/lang/OutOfMemoryError", "too many native methods"));
         };
+        last = Some((code, at));
         method.native = std::sync::atomic::AtomicU32::new(at);
         methods.push(method);
     }
@@ -280,12 +310,10 @@ impl Env {
             let text = format!("{} has no constructor without parameters", superclass.name());
             return Err(self.throw("java/lang/NoSuchMethodError", &text));
         };
-        let mut members = vec![Member { name: b"<init>", params: vec![], ret: b"V", origin: None }];
-        let mut codes = vec![NativeCode::raw(move |env, _, args| env.invoke_raw(init, args))];
-        for m in wanted {
-            members.push(Member::of(m));
-            codes.push(dispatched(m, dispatch.clone()));
-        }
+        let mut members = vec![Member::own(b"<init>", vec![], b"V")];
+        let mut codes = vec![self.vm().keep(NativeCode::raw(move |env, _, args| env.invoke_raw(init, args)))];
+        codes.resize(1 + wanted.len(), self.vm().keep(dispatched(dispatch)));
+        members.extend(wanted.into_iter().map(Member::Of));
         Ok(loader.note(finish(self, class, members, codes, 1, Vec::new())?))
     }
 }
@@ -315,14 +343,14 @@ impl Env {
         let class = link::made_class(self, loader, &descriptor, superclass, &interfaces)?;
         let (mut members, mut codes) = (Vec::new(), Vec::new());
         for init in superclass.direct_methods().iter().filter(|m| m.is_constructor() && !m.is_static()) {
-            members.push(Member { origin: None, ..Member::of(init) });
-            codes.push(NativeCode::raw(move |env, _, args| env.invoke_raw(init, args)));
+            members.push(Member::like(init));
+            codes.push(self.vm().keep(NativeCode::raw(move |env, _, args| env.invoke_raw(init, args))));
         }
         let direct = Direct { constructors: members.len() as u32, statics: statics.len() as u32 };
         for (name, params, ret, code) in statics {
             let params = params.into_iter().map(str::as_bytes).collect();
-            members.push(Member { name: name.as_bytes(), params, ret: ret.as_bytes(), origin: None });
-            codes.push(code);
+            members.push(Member::own(name.as_bytes(), params, ret.as_bytes()));
+            codes.push(self.vm().keep(code));
         }
         let mut wanted: Vec<&'static Method> = Vec::new();
         let inherited = (0..superclass.vtable_len).map(|s| superclass.vtable_method(s));
@@ -339,18 +367,19 @@ impl Env {
                 wanted.push(m);
             }
         }
-        for m in wanted {
-            members.push(Member::of(m));
-            codes.push(dispatched(m, dispatch.clone()));
-        }
+        codes.resize(members.len() + wanted.len(), self.vm().keep(dispatched(dispatch)));
+        members.extend(wanted.into_iter().map(Member::Of));
         let fields = vec![(PEER, "J")];
         Ok(loader.note(finish_parts(self, class, members, codes, direct, fields, 0)?))
     }
 }
 
-/// Code of a method that hands each call to `dispatch`.
-fn dispatched(m: &'static Method, dispatch: Arc<dyn Dispatch>) -> NativeCode {
-    NativeCode::raw(move |env, _, args| {
+/// Code for all methods that hand their calls to `dispatch`.
+fn dispatched(dispatch: Arc<dyn Dispatch>) -> NativeCode {
+    NativeCode::raw(move |env, me, args| {
+        let Some(m) = origin(me) else {
+            return Err(env.throw("java/lang/InternalError", &format!("{} stands for no method", me.full_name())));
+        };
         let call = Invocation { this: Ref::from_offset(args[0]), method: m, args: &args[1..] };
         let value = dispatch.call(env, &call)?;
         if value.letter() != m.letters()[0] {
