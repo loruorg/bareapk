@@ -62,9 +62,9 @@ pub fn make_app_image(
     let files = open_files(vm, &plan.files)?;
     // A plan of another program, or for files that have changed since then, leads to another name.
     let key = key_of(&start_image, files.iter().copied(), plan.start);
-    if to.parent().is_none_or(|folder| file_in(folder, &key) != to) {
-        return Err(wrong("the plan is for other files"));
-    }
+    let folder = to.parent().filter(|folder| file_in(folder, &key) == to);
+    let folder = folder.ok_or_else(|| wrong("the plan is for other files"))?;
+    std::fs::create_dir_all(folder).map_err(|e| MakeError::Write(e.into()))?;
     let (heads, members) = (plan.start, plan.start + HEADS);
     let fixed = Fixed { classes: heads, objects: vm.heap().ahead_end, started };
     let _ = space.fixed.set(fixed);
@@ -110,10 +110,8 @@ pub fn make_app_image(
     let bytes = parts.iter().map(|p| p.2.len()).sum();
     let named = code.map(|c| Code { digest: c.digest, length: c.length });
     format::write(&newer(to), &key, named, &parts).map_err(MakeError::Write)?;
-    if let Some(folder) = to.parent() {
-        remove_old(folder, "classes");
-        remove_other_code(to, code);
-    }
+    remove_old(folder, "classes");
+    remove_other_code(to, code);
     Ok(Made { strings, bytes, ..made })
 }
 

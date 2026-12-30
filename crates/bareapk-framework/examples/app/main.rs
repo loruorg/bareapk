@@ -9,6 +9,7 @@
 //!
 //! `--samples FILE` writes the stacks of all threads again and again in the first half of a second.
 //! `--link` makes the image of the app for the next run with `--keep`.
+//! `--jit-log` prints what is compiled during the run.
 //! `--list-code` writes the names of Java methods with machine code to `/tmp/perf-PID.map`, so that `perf` on Linux shows them.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
@@ -60,7 +61,7 @@ fn main() -> ExitCode {
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
-    let (mut link, mut samples, mut lists_code) = (false, None, false);
+    let (mut link, mut samples, mut lists_code, mut jit_log) = (false, None, false, false);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
     let mut network = Network::default();
     let mut args = std::env::args().skip(1);
@@ -80,6 +81,7 @@ fn main() -> ExitCode {
             "--link" => link = true,
             "--samples" => samples = args.next(),
             "--list-code" => lists_code = true,
+            "--jit-log" => jit_log = true,
             "--no-image" => use_image = false,
             "--shared" => shared = args.next().map(std::path::PathBuf::from),
             "--request" => requests.extend(args.next()),
@@ -124,6 +126,14 @@ fn main() -> ExitCode {
     let mut settings = Settings { start_image: use_image && !is_survey, lists_code, ..Settings::default() };
     if methods.is_some() {
         settings.compiler = bareapk_jit::Options::count();
+    }
+    if jit_log {
+        let start = Instant::now();
+        settings.compiler.report = Some(Arc::new(move |r| {
+            let at = r.loop_at.map_or(String::new(), |pc| format!(" loop at {pc}"));
+            let result = r.result.map_or_else(|e| e.to_string(), |size| format!("{size} bytes"));
+            println!("{:>6} compiled {}{at}: {result} in {:?}", start.elapsed().as_millis(), r.method, r.time);
+        }));
     }
     let engine = match App::with_settings(options, host, settings) {
         Ok(engine) => engine,
