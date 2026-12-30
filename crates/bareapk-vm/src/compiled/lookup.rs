@@ -152,7 +152,37 @@ impl crate::Vm {
     }
 }
 
+impl crate::Vm {
+    /// The methods that the interpreter has noted, and how often.
+    pub fn noted_methods(&self) -> Vec<(&'static Method, u32)> {
+        let all = self.linked_methods().into_iter().map(|m| (m, m.times_noted()));
+        all.filter(|(_, count)| *count > 0).collect()
+    }
+
+    /// The method that a class declares with bytecode of its own, if it has one.
+    pub fn bytecode_of(
+        &self,
+        class: &'static Class,
+        name: &str,
+        descriptor: &str,
+    ) -> Option<&'static Method> {
+        let method = class.find_own_method(name, descriptor)?;
+        (method.code_off != 0 && !method.is_native() && method.native.load(Relaxed).is_null())
+            .then_some(method)
+    }
+}
+
 impl Env {
+    /// The class with a descriptor as a `java.lang.ClassLoader` sees it, linked and not initialized. Null stands for the boot
+    /// loader. None if there is no such class.
+    pub fn link_class(&self, loader: Ref, descriptor: &str) -> Option<&'static Class> {
+        let found = self.loader_of_object(loader).and_then(|l| self.load(l, descriptor.as_bytes()));
+        if found.is_err() {
+            self.exception.set(Ref::NULL);
+        }
+        found.ok().flatten()
+    }
+
     /// Looks up everything that the code of a method names, without running static initializers. The result has the methods
     /// that it calls, as far as they are certain. What cannot be found stays unknown, and the code fails when it gets there.
     pub fn resolve_all(&self, method: &'static Method) -> Vec<&'static Method> {
@@ -235,6 +265,11 @@ impl Method {
     /// The same without the mark that somebody has asked for code.
     pub fn times_noted(&self) -> u32 {
         self.heat() & !super::ASKED
+    }
+
+    /// The offset of its machine code, if it has any.
+    pub fn machine_code(&self) -> Option<u32> {
+        (self.kind() == Kind::Compiled as u8).then(|| self.compiled.load(Acquire))
     }
 
     /// Units of bytecode.

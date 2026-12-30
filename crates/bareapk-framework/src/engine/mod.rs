@@ -26,7 +26,7 @@ use crate::launch::{self, Started};
 use crate::natives::os::looper;
 use crate::screen;
 use crate::services::activity::{self, broadcasts};
-use crate::services::{clipboard, notification};
+use crate::services::{clipboard, location, notification, traffic};
 use crate::session::Session;
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
@@ -43,8 +43,22 @@ pub struct Runtime {
 impl Runtime {
     /// Starts an app, as [`start`](crate::start) does.
     pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Self, Failure> {
-        let Started { session, vm } = launch::start(options, host)?;
+        Self::with_compiler(options, host, bareapk_jit::Options::default())
+    }
+
+    /// The same with other settings of the compiler for Java code.
+    pub fn with_compiler(
+        options: SessionOptions,
+        host: Arc<dyn EngineHost>,
+        compiler: bareapk_jit::Options,
+    ) -> Result<Self, Failure> {
+        let Started { session, vm } = launch::start(options, host, compiler)?;
         Ok(Self { session, vm, fingers: Default::default() })
+    }
+
+    /// The methods that ran often: those of the platform, then those of the app, see [`bareapk_jit::profile`].
+    pub fn noted_methods(&self) -> [String; 2] {
+        bareapk_jit::profile::noted(&self.vm)
     }
 
     /// Runs code on the main thread of the app and waits for its result.
@@ -208,6 +222,13 @@ impl Engine for Runtime {
                 self.show_bars();
                 Reply::Done
             }
+            Request::SetLocation { latitude, longitude, altitude, accuracy } => {
+                let position = location::Position { latitude, longitude, altitude, accuracy };
+                position.check()?;
+                self.session.device.change(|s| s.position = Some(position));
+                self.on_main(location::changed)?;
+                Reply::Done
+            }
             Request::WaitForIdle { quiet_ms, timeout_ms } => {
                 self.wait_for_idle(quiet_ms, timeout_ms)?;
                 Reply::Done
@@ -265,6 +286,8 @@ impl Engine for Runtime {
                 Reply::Shell { code, output }
             }
             Request::Stop => {
+                crate::web::end(&self.vm);
+                traffic::save(&self.vm, &self.session);
                 self.session.end(ExitReason::Stopped);
                 Reply::Done
             }

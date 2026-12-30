@@ -113,13 +113,21 @@ pub(crate) fn open(
         matches!(action.as_deref(), Some("android.intent.action.VIEW" | "android.intent.action.SENDTO"));
     if shows && !data.is_null() {
         let url: Ref = env.call(data, "toString", "()Ljava/lang/String;", ())?;
-        let url = env.string(url)?;
-        if ["http:", "https:", "mailto:"].iter().any(|scheme| url.starts_with(scheme)) {
+        if let Some(url) = for_host(&env.string(url)?) {
             open_url(&crate::session::session(env), url);
             return Ok(SUCCESS);
         }
     }
     Ok(NOT_RESOLVED)
+}
+
+/// The address that a program of the host can open, if there is one. The store of a phone has the same pages on the web.
+fn for_host(url: &str) -> Option<String> {
+    if let Some(page) = url.strip_prefix("market://") {
+        let page = page.strip_prefix("details").map_or(page.to_owned(), |rest| format!("apps/details{rest}"));
+        return Some(format!("https://play.google.com/store/{page}"));
+    }
+    ["http:", "https:", "mailto:"].iter().any(|scheme| url.starts_with(scheme)).then(|| url.to_owned())
 }
 
 pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
@@ -255,4 +263,18 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             .method("setTurnScreenOn", |_: &C, _: &Env, _: Ref| {})
             .build(env)?;
     crate::services::publish(env, service, INTERFACE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_for_the_host() {
+        let store = "https://play.google.com/store/";
+        assert_eq!(for_host("market://details?id=a.b"), Some(format!("{store}apps/details?id=a.b")));
+        assert_eq!(for_host("market://search?q=a.b"), Some(format!("{store}search?q=a.b")));
+        assert_eq!(for_host("mailto:a@b.example").as_deref(), Some("mailto:a@b.example"));
+        assert_eq!(for_host("content://sms"), None);
+    }
 }

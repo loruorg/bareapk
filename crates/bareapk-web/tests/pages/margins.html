@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>
+body { margin: 0; font: 16px/20px sans-serif } div { background: #eee }
+.a { margin: 20px } .b { margin: 30px 0 } .c { margin: -10px 0 0 } .p { padding: 1px } .e { height: 0 } .h { height: 30px }
+</style></head><body>
+<div class="a h"></div><div class="b h"></div><div class="c h"></div>
+<div class="b"><div class="a"><div class="b h"></div></div></div>
+<div class="p b"><div class="a h"></div></div>
+<div class="b"></div><div class="a"></div><div class="h"></div>
+<div style="overflow:hidden"><div class="b h"></div></div>
+<div style="min-height:80px"><div class="b h"></div></div>
+<div style="width:200px;margin:0 auto" class="h"></div><div style="width:50%;margin-left:auto" class="h"></div>
+<div style="max-width:150px;padding:5%">text in a box that is not wide</div>
+<div style="width:calc(100% - 40px);height:2em;border:5px solid"></div>
+</body></html>

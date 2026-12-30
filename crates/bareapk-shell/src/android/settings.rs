@@ -173,17 +173,57 @@ pub(super) fn location(env: &mut Env, arguments: &[String]) -> Done {
 }
 
 /// The keyboard of the host is the only input method.
+/// Settings with the keyboard that is used, and with those that a person can choose.
+const KEYBOARD: &str = "default_input_method";
+const KEYBOARDS: &str = "enabled_input_methods";
+
 pub(super) fn ime(env: &mut Env, arguments: &[String]) -> Done {
-    if arguments.first().is_some_and(|a| a == "list") {
-        let id = env.device.settings("secure").into_iter().find(|(n, _)| n == "default_input_method");
-        let id = id.map(|(_, v)| v).unwrap_or_default();
-        env.print(if arguments.iter().any(|a| a == "-s") {
-            format!("{id}\n")
-        } else {
-            format!("mId={id}\n")
-        })?;
+    let secure = |env: &Env, name: &str| {
+        env.device.settings("secure").into_iter().find(|(n, _)| n == name).map_or(String::new(), |(_, v)| v)
+    };
+    let (enabled, known) = (secure(env, KEYBOARDS), env.device.keyboards());
+    let is_enabled = |id: &str| enabled.split(':').any(|e| e.split(';').next() == Some(id));
+    let words: Vec<&str> =
+        arguments.iter().map(String::as_str).filter(|a| *a != "--user" && *a != "0").collect();
+    match words[..] {
+        ["list", ..] => {
+            let all = words.contains(&"-a");
+            for id in known.iter().filter(|id| all || is_enabled(id)) {
+                env.print(if words.contains(&"-s") {
+                    format!("{id}\n")
+                } else {
+                    format!("{id}:\n  mId={id}\n")
+                })?;
+            }
+            Ok(0)
+        }
+        [action @ ("enable" | "disable" | "set"), id] => {
+            let done = if action == "set" { "selected" } else { action.strip_suffix('e').unwrap_or(action) };
+            let Some(id) = known.iter().find(|k| *k == id) else {
+                let done = if action == "set" { done.to_owned() } else { format!("{done}ed") };
+                return env.fail(255, format!("Unknown input method {id} cannot be {done} for user #0"));
+            };
+            if action == "set" {
+                env.device.set_setting("secure", KEYBOARD, Some(id));
+                env.print(format!("Input method {id} selected for user #0\n"))?;
+                return Ok(0);
+            }
+            let (before, after) = (is_enabled(id), action == "enable");
+            if before != after {
+                let others = enabled.split(':').filter(|e| !e.is_empty() && *e != id);
+                let all: Vec<&str> = others.chain(after.then_some(id.as_str())).collect();
+                env.device.set_setting("secure", KEYBOARDS, Some(&all.join(":")));
+            }
+            let when = if before == after { "already" } else { "now" };
+            env.print(format!("Input method {id}: {when} {done}ed for user #0\n"))?;
+            Ok(0)
+        }
+        ["reset"] => {
+            env.device.reset_keyboard();
+            Ok(0)
+        }
+        _ => env.fail(255, "usage: ime list [-a] [-s] | enable ID | disable ID | set ID | reset"),
     }
-    Ok(0)
 }
 
 /// If the session has stopped drawing.

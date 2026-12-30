@@ -26,8 +26,9 @@ pub const ENV_POLL: i32 = offset_of!(Env, poll) as i32;
 pub const ENV_EXCEPTION: i32 = offset_of!(Env, exception) as i32;
 /// The address of the youngest record of an activation.
 pub const ENV_FRAME: i32 = offset_of!(Env, frame) as i32;
-/// The lowest address that the stack pointer may have when a method starts.
-pub const ENV_FLOOR: i32 = offset_of!(Env, floor) as i32;
+/// 64 bits. A method whose stack pointer is not above this address when it starts must call
+/// [`START`](super::helper::START).
+pub const ENV_GUARD: i32 = offset_of!(Env, guard) as i32;
 /// The next free place for objects, and where the free places end.
 pub const ENV_FREE: i32 = (offset_of!(Env, bump) + offset_of!(Bump, cur)) as i32;
 pub const ENV_FREE_END: i32 = (offset_of!(Env, bump) + offset_of!(Bump, end)) as i32;
@@ -50,7 +51,7 @@ const _: () =
 /// The arguments of a native method, 32 bits each.
 pub const FRAME_REGISTERS: i32 = size_of::<Frame>() as i32;
 
-/// In a method, 32 bits: the offset of its machine code, or zero.
+/// In a method, 32 bits: the offset of its machine code. Without any, it is that of code that leads to the interpreter.
 pub const METHOD_ENTRY: i32 = offset_of!(Method, compiled) as i32;
 /// In a native method: the address of its [`NativeCode`].
 pub const METHOD_NATIVE: i32 = offset_of!(Method, native) as i32;

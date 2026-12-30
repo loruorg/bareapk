@@ -3,7 +3,7 @@
 use std::arch::naked_asm;
 use std::mem::offset_of;
 
-use super::{Raw, Registers, run};
+use super::{Raw, Registers, land, run};
 use crate::Env;
 use crate::class::Method;
 use crate::interp::frame::{COMPILED, Frame};
@@ -102,8 +102,18 @@ pub(crate) unsafe extern "sysv64" fn leave() {
         "mov rcx, [rsp + 24]",
         "mov rdx, [rsp + {prev}]",
         "mov [rcx + {frame}], rdx",
+        "cmp dword ptr [rcx + {exception}], 0",
+        "jne 2f",
         "leave",
         "ret",
+        "2:",
+        "mov rdi, rcx",
+        "mov rsi, rbp",
+        "call {land}",
+        "leave",
+        "ret",
+        land = sym land,
+        exception = const offset_of!(Env, exception),
         frame = const offset_of!(Env, frame),
         prev = const offset_of!(Frame, prev),
         method = const offset_of!(Frame, method),
@@ -111,6 +121,14 @@ pub(crate) unsafe extern "sysv64" fn leave() {
         compiled = const COMPILED,
         run = sym run,
     )
+}
+
+/// Machine code that goes on in [`leave`]. It has no address inside.
+pub(crate) fn leave_stub() -> Vec<u8> {
+    let table = offset_of!(Env, helpers) as u32;
+    let place = crate::compiled::helper::LEAVE as u32 * 8;
+    // mov r11, [rdi + table]; jmp [r11 + place]
+    [&[0x4c, 0x8b, 0x9f][..], &table.to_le_bytes(), &[0x41, 0xff, 0xa3], &place.to_le_bytes()].concat()
 }
 
 /// The body of a naked function that calls `$f` with the same arguments and leaves a record for it.
@@ -130,8 +148,20 @@ macro_rules! record {
             "mov rcx, [rsp + 24]",
             "mov rdx, [rsp + {prev}]",
             "mov [rcx + {frame}], rdx",
+            "cmp dword ptr [rcx + {exception}], 0",
+            "jne 2f",
             "leave",
             "ret",
+            "2:",
+            "mov [rsp + 24], rax",
+            "mov rdi, rcx",
+            "mov rsi, rbp",
+            "call {land}",
+            "mov rax, [rsp + 24]",
+            "leave",
+            "ret",
+            land = sym crate::compiled::bridge::land,
+            exception = const std::mem::offset_of!(crate::Env, exception),
             frame = const std::mem::offset_of!(crate::Env, frame),
             prev = const std::mem::offset_of!(crate::interp::frame::Frame, prev),
             method = const std::mem::offset_of!(crate::interp::frame::Frame, method),
