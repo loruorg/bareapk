@@ -1,0 +1,81 @@
+use super::*;
+
+fn heap() -> Heap {
+    Heap::new(Arc::new(Space::new(false).unwrap()), 64 << 20, HeapImage::default()).unwrap()
+}
+
+#[test]
+fn finds_whole_free_pages() {
+    let lines: Vec<AtomicU64> = (0..LINES / 64).map(|_| AtomicU64::new(0)).collect();
+    assert_eq!(free_pages(&lines, 4096), [(0, BLOCK)]);
+    lines[0].store(1 << 33, Relaxed);
+    assert_eq!(free_pages(&lines, 4096), [(0, 4096), (8192, BLOCK)]);
+    assert_eq!(free_pages(&lines, 16384), [(16384, BLOCK)]);
+    assert_eq!(free_pages(&lines, 65536), []);
+}
+
+/// Fills some blocks, keeps one object in every third block, and gives the rest back.
+#[test]
+fn free_memory_goes_back_and_living_objects_stay() {
+    let heap = heap();
+    let bump = Bump::default();
+    let mut all = Vec::new();
+    for i in 0..4000u32 {
+        let at = heap.alloc(&bump, 1024, Until::Full).unwrap();
+        // SAFETY: the object is new and has 1024 bytes.
+        unsafe { heap.space.at(at).cast::<[u32; 256]>().write([i + 1; 256]) };
+        all.push((at, i + 1));
+    }
+    let used = heap.used();
+    assert!((4000 * 1024..6000 * 1024).contains(&used), "{used}");
+    bump.reset();
+    heap.forget(heap.found());
+    let kept: Vec<_> = all.iter().step_by(96).copied().collect();
+    for (at, _) in &kept {
+        heap.found().marks.set(*at);
+        heap.found().mark_lines(*at, 1024);
+    }
+    let live = heap.sweep(true);
+    assert_eq!(live, kept.len() * 1024);
+    // Without new marks, a collection of new objects frees what came since then and nothing else.
+    for _ in 0..1000 {
+        heap.alloc(&bump, 1024, Until::Full).unwrap();
+    }
+    bump.reset();
+    assert_eq!(heap.sweep(false), live);
+    heap.trim();
+    for (at, value) in &kept {
+        // SAFETY: the object is alive.
+        assert_eq!(unsafe { heap.space.at(*at).cast::<[u32; 256]>().read() }, [*value; 256]);
+        assert!(heap.is_object(*at));
+    }
+    assert_eq!(all.iter().filter(|(at, _)| heap.is_object(*at)).count(), kept.len());
+    // New objects are full of zeros, wherever they lie.
+    for _ in 0..4000 {
+        let at = heap.alloc(&bump, 1024, Until::Full).unwrap();
+        // SAFETY: as above.
+        assert_eq!(unsafe { heap.space.at(at).cast::<[u32; 256]>().read() }, [0; 256]);
+    }
+}
+
+#[test]
+fn the_step_follows_the_time_that_collections_take() {
+    let heap = heap();
+    let ms = Duration::from_millis;
+    let wants_after = |bytes: usize| {
+        heap.since.store(bytes, Relaxed);
+        heap.wants_collection()
+    };
+    assert!(!wants_after(START_STEP - 1) && wants_after(START_STEP));
+    heap.settle();
+    assert!(!wants_after(LEAST_STEP - 1) && wants_after(LEAST_STEP));
+    heap.adapt(ms(1), ms(10));
+    assert!(!wants_after(LEAST_STEP) && wants_after(LEAST_STEP * 2));
+    heap.adapt(ms(1), ms(100));
+    assert!(!wants_after(LEAST_STEP) && wants_after(LEAST_STEP * 2), "2 percent of the time is fine");
+    heap.adapt(ms(1), ms(1000));
+    assert!(wants_after(LEAST_STEP));
+    heap.adapt(ms(1), ms(10));
+    heap.adapt(ms(10), ms(100));
+    assert!(wants_after(LEAST_STEP), "a long pause leads to shorter ones");
+}

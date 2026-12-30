@@ -265,6 +265,8 @@ pub struct Vm {
     extensions: Mutex<Map<TypeIdKey, Arc<dyn Any + Send + Sync>>>,
     /// What went wrong before exceptions could be made.
     pub(crate) early_error: Mutex<Option<String>>,
+    /// What a thread throws when there is no memory for an error of its own.
+    pub(crate) last_error: OnceLock<Global>,
     /// When the runtime started.
     pub(crate) started: Instant,
     /// The order matters: natives and files go after the heap that names them.
@@ -410,6 +412,7 @@ impl Vm {
             daemons: AtomicBool::new(false),
             extensions: Mutex::default(),
             early_error: Mutex::default(),
+            last_error: OnceLock::new(),
             started: Instant::now(),
             heap,
             keep: Keep::default(),
