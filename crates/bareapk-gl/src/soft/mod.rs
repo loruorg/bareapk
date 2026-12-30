@@ -326,10 +326,10 @@ impl Device for Soft {
     fn finish(&self) {}
 
     fn discard(&self, target: &Target, colors: u8, depth: bool, stencil: bool) {
-        let whole = |a: &Attachment| {
+        fn whole(a: &Attachment) -> Option<&SoftTexture> {
             let own = own(&a.texture)?;
             (own.description().levels <= 1 && own.description().depth <= 1).then_some(own)
-        };
+        }
         let colors = target.colors.iter().enumerate().filter(|(i, _)| colors >> i & 1 != 0);
         colors.filter_map(|(_, a)| whole(a.as_ref()?)).for_each(SoftTexture::give_up);
         // Depth and stencil can share a picture, and it goes only when neither is needed.
