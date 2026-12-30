@@ -262,7 +262,7 @@ pub fn make(
         if let Err(thrown) = result {
             // Without these classes there is no image.
             let text = env.describe(env.catch(thrown));
-            let why: Vec<String> = refused.iter().map(|(c, why)| format!("{}: {why}", dotted(c))).collect();
+            let why: Vec<String> = refused.iter().map(|(c, why)| format!("{}: {why}", shown(c))).collect();
             return Err(MakeError::Native(format!("{text}\n{}", why.join("\n"))));
         }
         let next = this.aside.first_of_next();
@@ -278,6 +278,11 @@ pub fn make(
         let aside = Aside::with_first(next);
         maker = Maker { refused: Mutex::new(refused), aside, ..Maker::default() };
     }
+}
+
+/// What a refused thing is for people: a class by its descriptor, or a step by its name.
+fn shown(name: &[u8]) -> String {
+    if name.ends_with(b";") { dotted(name) } else { format!("the step `{}`", mutf8_str(name)) }
 }
 
 /// Runs the static initializers of a list without an image, and gives the natives without a mark that they call, with the
@@ -299,7 +304,7 @@ pub fn survey(
     let maker = env.vm().maker.as_ref().expect("it was given above");
     let calls = maker.survey.iter().map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone());
     let refused = maker.refused.lock().unwrap_or_else(|e| e.into_inner());
-    Ok((calls.flatten().collect(), refused.iter().map(|(name, why)| (dotted(name), why.clone())).collect()))
+    Ok((calls.flatten().collect(), refused.iter().map(|(name, why)| (shown(name), why.clone())).collect()))
 }
 
 impl Vm {
@@ -423,17 +428,12 @@ fn finalize_next(env: &Env) -> Result<bool, Thrown> {
 }
 
 /// True for a system property that differs between sessions.
+///
+/// Those for the language are not among them. Each session starts with the same ones, and an app gets the language of the
+/// user with its configuration, as on a phone whose language changes. A session that sets such a property has no image.
 pub(crate) fn is_of_session(property: &str) -> bool {
     const NAMES: &[&str] = &["java.io.tmpdir", "java.class.path", "os.arch"];
-    const STARTS: &[&str] = &[
-        "user.language",
-        "user.locale",
-        "user.region",
-        "user.script",
-        "user.timezone",
-        "user.variant",
-        "http",
-    ];
+    const STARTS: &[&str] = &["user.timezone", "http"];
     NAMES.contains(&property) || STARTS.iter().any(|start| property.starts_with(start))
 }
 
@@ -563,7 +563,7 @@ fn write(
     Ok(Made {
         classes: classes.len(),
         started: classes.iter().filter(|c| c.is_initialized()).count(),
-        refused: refused.iter().map(|(name, why)| (dotted(name), why.clone())).collect(),
+        refused: refused.iter().map(|(name, why)| (shown(name), why.clone())).collect(),
         class_bytes: (space.meta_end() - META_START) as usize,
         table_bytes: (tables.1 - tables.0 + names_end - names_start) as usize,
         heap_bytes: (heap_end - HEAP_START + APP_OBJECTS - large_start) as usize,

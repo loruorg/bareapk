@@ -189,6 +189,10 @@ pub(super) fn register(reg: &mut Registry) {
         .ahead_if(&["access", "lstat", "open", "readlink", "realpath", "stat"], |env, args| {
             of_session(env, args, 1)
         });
+    // The thread that asks is running, in the maker and in each session.
+    reg.class("java/lang/Thread").ahead_if(&["nativeGetStatus"], |env, args| {
+        (args.first() != Some(&env.peer.get().offset())).then(|| "another thread".into())
+    });
     // `System` reads these for its properties.
     reg.class("libcore/io/Linux")
         .ahead_if(&["getpid", "uname"], |env, _| env.needs_other_start("the process"))
