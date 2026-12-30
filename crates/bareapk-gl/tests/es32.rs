@@ -136,3 +136,140 @@ fn a_patch_becomes_a_surface() {
         app.expect(32, 24, R);
     });
 }
+
+#[test]
+fn colors_mix_with_equations_of_their_own() {
+    const MULTIPLY: u32 = 0x9294;
+    const SCREEN: u32 = 0x9295;
+    const OVERLAY: u32 = 0x9296;
+    const DIFFERENCE: u32 = 0x929e;
+    const HSL_LUMINOSITY: u32 = 0x92b0;
+    const INVALID_ENUM: u32 = 0x500;
+    const INVALID_OPERATION: u32 = 0x502;
+    everywhere(32, |app| {
+        let vertex = "in vec2 at; void main() { gl_Position = vec4(at, 0, 1); }";
+        let fragment = "layout(blend_support_all_equations) out; out vec4 result; uniform vec4 color;\n\
+            void main() { result = color; }";
+        let p = program(app, &[(VERTEX_SHADER, vertex), (FRAGMENT_SHADER, fragment)]);
+        let (at, color) = (app.attribute(p, "at"), app.uniform(p, "color"));
+        // Two triangles that leave the right half as it is.
+        app.floats(at, 2, &[-1.0, -1.0, 0.0, -1.0, -1.0, 1.0, 0.0, 1.0]);
+        gl!(app, glEnable(BLEND));
+        let below = [0.8, 0.4, 0.2, 1.0];
+        let scenes = [
+            (MULTIPLY, 1.0, [51, 51, 51]),
+            (MULTIPLY, 0.5, [128, 77, 51]),
+            (SCREEN, 1.0, [217, 179, 255]),
+            (OVERLAY, 1.0, [179, 102, 102]),
+            (DIFFERENCE, 1.0, [140, 26, 204]),
+            (HSL_LUMINOSITY, 1.0, [199, 97, 46]),
+        ];
+        for (equation, alpha, [r, g, b]) in scenes {
+            app.clear(below);
+            gl!(app, glUniform4f(color, 0.25f32 * alpha, 0.5f32 * alpha, alpha, alpha));
+            gl!(app, glBlendEquation(equation));
+            gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
+            app.check();
+            app.expect(10, 10, [r, g, b, 255]);
+            app.expect(40, 10, [204, 102, 51, 255]);
+        }
+        gl!(app, glBlendEquationSeparate(MULTIPLY, MULTIPLY));
+        assert_eq!(app.context.take_error(), INVALID_ENUM);
+        // The shader must say that it knows the equation.
+        let other = "layout(blend_support_screen) out; out vec4 result; void main() { result = vec4(1); }";
+        program(app, &[(VERTEX_SHADER, vertex), (FRAGMENT_SHADER, other)]);
+        gl!(app, glBlendEquation(MULTIPLY));
+        gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
+        assert_eq!(app.context.take_error(), INVALID_OPERATION);
+    });
+}
+
+#[test]
+fn messages_and_names_are_kept() {
+    const DEBUG_OUTPUT: u32 = 0x92e0;
+    const MESSAGES: u32 = 0x9145;
+    const DEPTH: u32 = 0x826d;
+    const APPLICATION: u32 = 0x824a;
+    const PUSH_GROUP: u32 = 0x8269;
+    const NOTIFICATION: u32 = 0x826b;
+    const TEXTURE: u32 = 0x1702;
+    const DONT_CARE: u32 = 0x1100;
+    let device = bareapk_gl::soft::open(bareapk_gl::soft::Settings {
+        threads: Some(1),
+        compile: bareapk_gl::soft::Compile::WhenWorth,
+    });
+    let mut app = App::new(std::sync::Arc::new(device), 32, 8, 8);
+    let number = |app: &mut App, what: u32| {
+        let mut out = [0i32];
+        gl!(app, glGetIntegerv(what, &mut out));
+        out[0]
+    };
+    // Without the switch nothing is written.
+    gl!(app, glEnable(0));
+    assert_eq!((app.context.take_error(), number(&mut app, MESSAGES)), (0x500, 0));
+    gl!(app, glEnable(DEBUG_OUTPUT));
+    gl!(app, glEnable(0));
+    gl!(app, glPushDebugGroup(APPLICATION, 7, -1, c"part"));
+    assert_eq!((app.context.take_error(), number(&mut app, MESSAGES), number(&mut app, DEPTH)), (0x500, 2, 2));
+    let (mut kinds, mut ids, mut lengths, mut text) = ([0u32; 4], [0u32; 4], [0i32; 4], [0u8; 64]);
+    let count = gl!(app, glGetDebugMessageLog(4, 64, 0, &mut kinds, &mut ids, 0, &mut lengths, &mut text));
+    assert_eq!((count, kinds[0], kinds[1], ids[1]), (2, 0x824c, PUSH_GROUP, 7));
+    assert_eq!(&text[..lengths.iter().sum::<i32>() as usize], b"glEnable: GL_INVALID_ENUM\0part\0");
+    // What a group switches off comes back at its end.
+    gl!(app, glDebugMessageControl(DONT_CARE, DONT_CARE, DONT_CARE, 0, 0, false));
+    gl!(app, glEnable(0));
+    assert_eq!((app.context.take_error(), number(&mut app, MESSAGES)), (0x500, 0));
+    gl!(app, glPopDebugGroup());
+    app.check();
+    assert_eq!((number(&mut app, MESSAGES), number(&mut app, DEPTH)), (1, 1));
+    gl!(app, glPopDebugGroup());
+    assert_eq!(app.context.take_error(), 0x504);
+    gl!(app, glDebugMessageCallback(0x1234u64, 5));
+    gl!(app, glDebugMessageInsert(APPLICATION, 0x824c, 9, NOTIFICATION, 2, c"okay"));
+    let (function, messages) = app.context.take_messages().expect("a message");
+    assert_eq!((function, messages[0].id, &*messages[0].text), ((0x1234, 5), 9, "ok"));
+    let texture = app.object("glGenTextures");
+    gl!(app, glObjectLabel(TEXTURE, texture, -1, c"wall"));
+    assert_eq!(app.context.take_error(), 0x501, "the number has no texture yet");
+    gl!(app, glBindTexture(TEXTURE_2D, texture));
+    gl!(app, glObjectLabel(TEXTURE, texture, -1, c"wall"));
+    let mut name = [1u8; 3];
+    gl!(app, glGetObjectLabel(TEXTURE, texture, 3, 0, &mut name));
+    app.check();
+    assert_eq!(&name, b"wa\0");
+}
+
+#[test]
+fn a_geometry_shader_chooses_the_side_of_a_cube() {
+    everywhere(32, |app| {
+        let vertex = "void main() { gl_Position = vec4(0, 0, 0, 1); }";
+        // A triangle over all of the third and of the fifth side.
+        let geometry = "layout(points) in; layout(triangle_strip, max_vertices = 6) out; flat out int side;\n\
+            void main() { for (int i = 0; i < 2; i++) { for (int c = 0; c < 3; c++) {\n\
+              gl_Layer = i * 2 + 2; side = i; gl_Position = vec4(vec2(c & 1, c >> 1) * 4.0 - 1.0, 0, 1); EmitVertex(); }\n\
+              EndPrimitive(); } }";
+        let fragment = "flat in int side; out vec4 result;\n\
+            void main() { result = vec4(side, float(gl_Layer) / 5.0, 0, 1); }";
+        let p = program(
+            app,
+            &[(VERTEX_SHADER, vertex), (GEOMETRY_SHADER, geometry), (FRAGMENT_SHADER, fragment)],
+        );
+        gl!(app, glUseProgram(p));
+        let cube = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_CUBE_MAP, cube));
+        gl!(app, glTexStorage2D(TEXTURE_CUBE_MAP, 1, RGBA8, 8, 8));
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        gl!(app, glFramebufferTexture(FRAMEBUFFER, COLOR_ATTACHMENT0, cube, 0));
+        gl!(app, glViewport(0, 0, 8, 8));
+        app.clear([0.0, 0.0, 1.0, 1.0]);
+        gl!(app, glDrawArrays(POINTS, 0, 1));
+        app.check();
+        let wanted = [common::BLUE, common::BLUE, [0, 102, 0, 255], common::BLUE, [255, 204, 0, 255], common::BLUE];
+        for (side, color) in (0u32..).zip(wanted) {
+            let target = TEXTURE_CUBE_MAP_POSITIVE_X + side;
+            gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, target, cube, 0));
+            app.expect(4, 4, color);
+        }
+    });
+}
