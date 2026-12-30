@@ -6,8 +6,10 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 
 use super::ui::{self, Answer, Dialog};
+use super::work;
 use crate::java;
 use crate::services::activity::open_url;
+use crate::services::bound;
 use crate::services::package::component_name;
 use crate::services::provider::create_document;
 
@@ -158,9 +160,9 @@ fn name_of(env: &Env, resolver: Ref, address: &str, uri: Ref) -> Result<String, 
 }
 
 /// Copies files into the folder `Download`. Gives the names that they have there.
-fn keep(env: &Env, activity: Ref, files: &[String]) -> Result<Vec<String>, Thrown> {
-    let resolver: Ref =
-        env.call(activity, "getContentResolver", "()Landroid/content/ContentResolver;", ())?;
+fn keep(env: &Env, files: &[String]) -> Result<Vec<String>, Thrown> {
+    let context = bound::application(env)?;
+    let resolver: Ref = env.call(context, "getContentResolver", "()Landroid/content/ContentResolver;", ())?;
     // A folder that exists is fine.
     let _ = env.vm().os().mkdirat(bareapk_os::abi::AT_FDCWD, DOWNLOADS, 0o770);
     let mut names = Vec::new();
@@ -182,13 +184,6 @@ fn keep(env: &Env, activity: Ref, files: &[String]) -> Result<Vec<String>, Throw
     Ok(names)
 }
 
-fn toast(env: &Env, activity: Ref, text: &str) -> Result<(), Thrown> {
-    let types = "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;";
-    let toast: Ref =
-        env.call_static("android/widget/Toast", "makeText", types, (activity, env.new_string(text)?, 0))?;
-    env.call(toast, "show", "()V", ())
-}
-
 fn run(env: &Env, activity: Ref, target: &Target) -> Result<(), Thrown> {
     match target {
         Target::Activity(intent) => {
@@ -207,13 +202,21 @@ fn run(env: &Env, activity: Ref, target: &Target) -> Result<(), Thrown> {
                 env.call_static("android/content/ClipData", "newPlainText", types, (text, text))?;
             env.call(clipboard, "setPrimaryClip", "(Landroid/content/ClipData;)V", (data,))
         }
-        Target::Keep(files) => match keep(env, activity, files) {
-            Ok(names) => toast(env, activity, &format!("Saved to Download: {}", names.join(", "))),
-            Err(thrown) => {
-                let reason = java::string(env, env.catch(thrown))?.unwrap_or_default();
-                toast(env, activity, &format!("The file cannot be saved: {reason}"))
-            }
-        },
+        Target::Keep(files) => {
+            // A file can come from a server.
+            let files = files.clone();
+            work::apart(
+                env,
+                move |env| keep(env, &files),
+                |env, kept| {
+                    let text = match kept {
+                        Ok(names) => format!("Saved to Download: {}", names.join(", ")),
+                        Err(reason) => format!("The file cannot be saved: {reason}"),
+                    };
+                    ui::toast(env, bound::application(env)?, &text)
+                },
+            )
+        }
         Target::Host(address) => open_url(env, address.clone()),
     }
 }

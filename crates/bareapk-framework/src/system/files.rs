@@ -1,15 +1,18 @@
-//! The file picker: opens, makes and chooses files and folders of the shared storage.
+//! The file picker: opens, makes and chooses files and folders of the shared storage and of the places that the app offers.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
-use super::ui;
+use super::places::{self, Document};
+use super::{ui, work};
 use crate::java;
-use crate::services::provider::{DOCUMENTS, create_document, document_id, fits_mime, mime_of};
+use crate::services::provider::{DOCUMENTS, Uri, create_document, document_id, fits_mime, mime_of};
 
 const STORAGE: &str = "/storage/emulated/0";
+const STORAGE_NAME: &str = "Internal storage";
 
 /// What the app wants.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,18 +26,70 @@ enum Wish {
     New(String, String),
 }
 
-/// An entry of the folder that is shown.
+/// A file, a folder, or the list of all places.
 #[derive(Clone, Debug, PartialEq)]
-struct Line {
-    label: String,
-    path: String,
-    is_folder: bool,
+enum Place {
+    All,
+    /// A path of the shared storage.
+    Device(String),
+    Offered {
+        authority: String,
+        document: Document,
+    },
+}
+
+impl Place {
+    fn name(&self) -> &str {
+        match self {
+            Self::All => "Files",
+            Self::Device(path) if path == STORAGE => STORAGE_NAME,
+            Self::Device(path) => path.rsplit('/').next().unwrap_or_default(),
+            Self::Offered { document, .. } => &document.name,
+        }
+    }
+
+    /// The address for apps. `method` says of what kind.
+    fn address(&self, env: &Env, method: &str) -> Result<Ref, Thrown> {
+        match self {
+            Self::All => Ok(Ref::NULL),
+            Self::Device(path) => {
+                places::address(env, method, DOCUMENTS, &document_id(path).unwrap_or_default())
+            }
+            Self::Offered { authority, document } => places::address(env, method, authority, &document.id),
+        }
+    }
+}
+
+/// What a tap on a line opens.
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    /// The folder before this one.
+    Back,
+    Folder(Place),
+    File(Place),
+}
+
+impl Line {
+    fn label(&self) -> String {
+        match self {
+            Self::Back => "..".into(),
+            Self::Folder(place) => format!("{}/", place.name()),
+            Self::File(place) => place.name().to_owned(),
+        }
+    }
 }
 
 struct State {
     wish: Wish,
-    folder: Mutex<String>,
+    screen: Global,
+    list: OnceLock<Global>,
+    /// The button that takes the folder that is shown.
+    button: OnceLock<Global>,
+    /// The folder that is shown, after those that lead to it.
+    way: Mutex<Vec<Place>>,
     lines: Mutex<Vec<Line>>,
+    /// Counts the folders that were shown, so what comes too late is known.
+    turn: AtomicU32,
 }
 
 fn wish(env: &Env, intent: Ref) -> Result<Wish, Thrown> {
@@ -76,135 +131,217 @@ fn wish(env: &Env, intent: Ref) -> Result<Wish, Thrown> {
 }
 
 impl State {
-    /// Reads the folder again and shows it.
-    fn show(&self, env: &Env, activity: Ref, list: Ref) -> Result<(), Thrown> {
-        let folder = self.folder.lock().clone();
+    fn here(&self) -> Place {
+        self.way.lock().last().cloned().unwrap_or(Place::All)
+    }
+
+    fn is_wanted(&self, mime: &str) -> bool {
+        match &self.wish {
+            Wish::Look => true,
+            Wish::File(types) => types.iter().any(|t| fits_mime(t, mime)),
+            Wish::Folder | Wish::New(..) => false,
+        }
+    }
+
+    fn device_lines(&self, env: &Env, folder: &str) -> Result<Vec<Line>, Thrown> {
         let os = env.vm().os();
         let mut lines = Vec::new();
-        for name in crate::files::list(os, &folder).into_iter().filter(|n| !n.starts_with('.')) {
+        for name in crate::files::list(os, folder).into_iter().filter(|n| !n.starts_with('.')) {
             let path = format!("{folder}/{name}");
-            let is_folder = os.stat(&path).is_ok_and(|s| s.is_dir());
-            let shown = match &self.wish {
-                _ if is_folder => true,
-                Wish::Look => true,
-                Wish::File(types) => {
-                    let mime = mime_of(env, &name)?;
-                    types.iter().any(|t| fits_mime(t, &mime))
-                }
-                Wish::Folder | Wish::New(..) => false,
-            };
-            if shown {
-                let label = if is_folder { format!("{name}/") } else { name };
-                lines.push(Line { label, path, is_folder });
+            if os.stat(&path).is_ok_and(|s| s.is_dir()) {
+                lines.push(Line::Folder(Place::Device(path)));
+            } else if self.is_wanted(&mime_of(env, &name)?) {
+                lines.push(Line::File(Place::Device(path)));
             }
         }
-        lines.sort_by_key(|l| (!l.is_folder, l.label.to_lowercase()));
-        if folder != STORAGE {
-            let up = folder.rsplit_once('/').map_or(STORAGE, |(up, _)| up).to_owned();
-            lines.insert(0, Line { label: "..".into(), path: up, is_folder: true });
-        }
-        let title = if folder == STORAGE {
-            "Internal storage"
-        } else {
-            folder.rsplit('/').next().unwrap_or_default()
-        };
-        ui::set_title(env, activity, title)?;
-        let labels: Vec<String> = if lines.is_empty() {
-            vec!["No files here".into()]
-        } else {
-            lines.iter().map(|l| l.label.clone()).collect()
-        };
-        *self.lines.lock() = lines;
-        ui::fill(env, activity, list, &labels)
+        Ok(lines)
     }
-}
 
-/// The address of a file or folder for apps.
-fn address(env: &Env, path: &str, tree: bool) -> Result<Ref, Thrown> {
-    let id = env.new_string(&document_id(path).unwrap_or_default())?;
-    let method = if tree { "buildTreeDocumentUri" } else { "buildDocumentUri" };
-    let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;";
-    env.call_static("android/provider/DocumentsContract", method, types, (env.new_string(DOCUMENTS)?, id))
-}
+    /// Reads the folder and shows it. What an app offers comes later.
+    fn show(self: &Arc<Self>, env: &Env) -> Result<(), Thrown> {
+        let turn = self.turn.fetch_add(1, Relaxed) + 1;
+        let here = self.here();
+        ui::set_title(env, self.screen.get(env), here.name())?;
+        if let Some(button) = self.button.get() {
+            env.call::<()>(button.get(env), "setEnabled", "(Z)V", (here != Place::All,))?;
+        }
+        let own = self.clone();
+        match here {
+            Place::Device(folder) => self.put(env, self.device_lines(env, &folder)?, "No files here"),
+            Place::All => {
+                let storage = Line::Folder(Place::Device(STORAGE.into()));
+                self.put(env, vec![storage.clone()], "")?;
+                work::apart(env, places::roots, move |env, roots| {
+                    let mut lines = vec![storage];
+                    lines.extend(roots.unwrap_or_default().into_iter().filter_map(|r| own.root(r)));
+                    own.put_later(env, turn, lines, "")
+                })
+            }
+            Place::Offered { authority, document } => {
+                self.put(env, Vec::new(), "Loading\u{2026}")?;
+                let from = authority.clone();
+                let ask = move |env: &Env| places::children(env, &from, &document.id);
+                work::apart(env, ask, move |env, found| {
+                    let empty = found.as_ref().err().cloned().unwrap_or_else(|| "No files here".into());
+                    let lines = found.unwrap_or_default().into_iter().filter_map(|document| {
+                        let (is_folder, fits) = (document.is_folder(), own.is_wanted(&document.mime));
+                        let place = Place::Offered { authority: authority.clone(), document };
+                        if is_folder { Some(Line::Folder(place)) } else { fits.then_some(Line::File(place)) }
+                    });
+                    own.put_later(env, turn, lines.collect(), &empty)
+                })
+            }
+        }
+    }
 
-/// Opens a file with whatever can show it.
-fn view(env: &Env, activity: Ref, path: &str) -> Result<(), Thrown> {
-    let name = path.rsplit('/').next().unwrap_or_default();
-    let mime = env.new_string(&mime_of(env, name)?)?;
-    let action = env.new_string("android.intent.action.VIEW")?;
-    let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
-    let types = "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;";
-    env.call::<Ref>(intent, "setDataAndType", types, (address(env, path, false)?, mime))?;
-    // `FLAG_GRANT_READ_URI_PERMISSION`.
-    env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (1,))?;
-    env.call(activity, "startActivity", "(Landroid/content/Intent;)V", (intent,))
-}
+    /// The line of a place, if it can do what the app wants.
+    fn root(&self, root: places::Root) -> Option<Line> {
+        let fits = match self.wish {
+            Wish::Folder => root.has_trees(),
+            Wish::New(..) => root.can_create(),
+            Wish::File(_) | Wish::Look => true,
+        };
+        let document = Document { id: root.id, name: root.title, mime: String::new() };
+        fits.then_some(Line::Folder(Place::Offered { authority: root.authority, document }))
+    }
 
-fn give_file(env: &Env, activity: Ref, path: &str) -> Result<(), Thrown> {
-    give(env, activity, path, false)
-}
+    /// Shows lines, if the person did not go to another folder meanwhile.
+    fn put_later(&self, env: &Env, turn: u32, lines: Vec<Line>, empty: &str) -> Result<(), Thrown> {
+        if self.turn.load(Relaxed) == turn { self.put(env, lines, empty) } else { Ok(()) }
+    }
 
-/// Ends the screen with the address of a file or folder.
-fn give(env: &Env, activity: Ref, path: &str, tree: bool) -> Result<(), Thrown> {
-    let uri = address(env, path, tree)?;
-    let data = env.new_object("android/content/Intent", "()V", ())?;
-    env.call::<Ref>(data, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", (uri,))?;
-    // The rights to read and to write, for good, and for a tree also for all that is in it.
-    let flags = 1 | 2 | 0x40 | if tree { 0x80 } else { 0 };
-    env.call::<Ref>(data, "addFlags", "(I)Landroid/content/Intent;", (flags,))?;
-    ui::finish(env, activity, data)
+    /// Shows lines, or a text in place of none.
+    fn put(&self, env: &Env, mut lines: Vec<Line>, empty: &str) -> Result<(), Thrown> {
+        if self.here() != Place::All {
+            lines.sort_by_cached_key(|l| (matches!(l, Line::File(_)), l.label().to_lowercase()));
+        }
+        let mut labels: Vec<String> = lines.iter().map(Line::label).collect();
+        if lines.is_empty() && !empty.is_empty() {
+            labels.push(empty.to_owned());
+        }
+        if self.way.lock().len() > 1 {
+            lines.insert(0, Line::Back);
+            labels.insert(0, Line::Back.label());
+        }
+        *self.lines.lock() = lines;
+        let Some(list) = self.list.get() else { return Ok(()) };
+        ui::fill(env, self.screen.get(env), list.get(env), &labels)
+    }
+
+    fn tapped(self: &Arc<Self>, env: &Env, at: usize) -> Result<(), Thrown> {
+        let Some(line) = self.lines.lock().get(at).cloned() else { return Ok(()) };
+        match line {
+            Line::Back => drop(self.way.lock().pop()),
+            Line::Folder(place) => self.way.lock().push(place),
+            Line::File(place) if self.wish == Wish::Look => return self.view(env, &place),
+            Line::File(place) => return self.give(env, place.address(env, "buildDocumentUri")?, false),
+        }
+        self.show(env)
+    }
+
+    /// Opens a file with whatever can show it.
+    fn view(&self, env: &Env, file: &Place) -> Result<(), Thrown> {
+        let mime = match file {
+            Place::Offered { document, .. } => document.mime.clone(),
+            other => mime_of(env, other.name())?,
+        };
+        let (mime, action) = (env.new_string(&mime)?, env.new_string("android.intent.action.VIEW")?);
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
+        let types = "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;";
+        let uri = file.address(env, "buildDocumentUri")?;
+        env.call::<Ref>(intent, "setDataAndType", types, (uri, mime))?;
+        // `FLAG_GRANT_READ_URI_PERMISSION`.
+        env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (1,))?;
+        env.call(self.screen.get(env), "startActivity", "(Landroid/content/Intent;)V", (intent,))
+    }
+
+    /// Ends the screen with the address of a file or folder.
+    fn give(&self, env: &Env, uri: Ref, tree: bool) -> Result<(), Thrown> {
+        let data = env.new_object("android/content/Intent", "()V", ())?;
+        env.call::<Ref>(data, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", (uri,))?;
+        // The rights to read and to write, for good, and for a tree also for all that is in it.
+        let flags = 1 | 2 | 0x40 | if tree { 0x80 } else { 0 };
+        env.call::<Ref>(data, "addFlags", "(I)Landroid/content/Intent;", (flags,))?;
+        ui::finish(env, self.screen.get(env), data)
+    }
+
+    /// Makes the new file in the folder that is shown and ends the screen with it.
+    fn create(self: &Arc<Self>, env: &Env, mime: &str, name: &str) -> Result<(), Thrown> {
+        match self.here() {
+            Place::All => Ok(()),
+            Place::Device(folder) => {
+                let file = Place::Device(create_document(env, &folder, mime, name)?);
+                self.give(env, file.address(env, "buildDocumentUri")?, false)
+            }
+            Place::Offered { authority, document } => {
+                let (own, mime, name) = (self.clone(), mime.to_owned(), name.to_owned());
+                let make = move |env: &Env| places::create(env, &authority, &document.id, &mime, &name);
+                work::apart(env, make, move |env, made| match made {
+                    Ok(address) => own.give(env, Uri::object(env, &address)?, false),
+                    Err(reason) => ui::toast(env, own.screen.get(env), &reason),
+                })
+            }
+        }
+    }
+
+    /// The button that takes the folder, with the field for a name before it.
+    fn add_button(self: &Arc<Self>, env: &Env, content: Ref) -> Result<(), Thrown> {
+        let (own, activity) = (self.clone(), self.screen.get(env));
+        let button = match &self.wish {
+            Wish::File(_) | Wish::Look => return Ok(()),
+            Wish::Folder => ui::button(env, activity, "Use this folder", move |env| {
+                own.give(env, own.here().address(env, "buildTreeDocumentUri")?, true)
+            })?,
+            Wish::New(mime, name) => {
+                let types = "(Landroid/content/Context;)V";
+                let field = env.new_object("android/widget/EditText", types, (activity,))?;
+                env.call::<()>(field, "setSingleLine", "(Z)V", (true,))?;
+                ui::set_text(env, field, name)?;
+                ui::add(env, content, field)?;
+                let (field, mime) = (env.global(field), mime.clone());
+                ui::button(env, activity, &ui::text(env, activity, "ok")?, move |env| {
+                    let name = env.call(field.get(env), "getText", "()Landroid/text/Editable;", ())?;
+                    own.create(env, &mime, &java::string(env, name)?.unwrap_or_default())
+                })?
+            }
+        };
+        ui::add(env, content, button)?;
+        let _ = self.button.set(env.global(button));
+        Ok(())
+    }
 }
 
 pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
+    let first = if places::exist(env) { Place::All } else { Place::Device(STORAGE.into()) };
     let state = Arc::new(State {
         wish: wish(env, ui::intent(env, activity)?)?,
-        folder: Mutex::new(STORAGE.to_owned()),
+        screen: env.global(activity),
+        list: OnceLock::new(),
+        button: OnceLock::new(),
+        way: Mutex::new(vec![first]),
         lines: Mutex::default(),
+        turn: AtomicU32::new(0),
     });
-    let screen = Arc::new(env.global(activity));
     let content = ui::column(env, activity)?;
-    // The list is in its own listener, so it is found through a slot.
-    let slot = Arc::new(Mutex::new(None::<Arc<bareapk_vm::Global>>));
-    let (own, seen, place) = (state.clone(), screen.clone(), slot.clone());
-    let list = ui::list(env, activity, move |env, at| {
-        let Some(line) = own.lines.lock().get(at).cloned() else { return Ok(()) };
-        if !line.is_folder {
-            let act = if own.wish == Wish::Look { view } else { give_file };
-            return act(env, seen.get(env), &line.path);
-        }
-        *own.folder.lock() = line.path;
-        let list = place.lock().clone();
-        list.map_or(Ok(()), |list| own.show(env, seen.get(env), list.get(env)))
-    })?;
-    *slot.lock() = Some(Arc::new(env.global(list)));
-    match &state.wish {
-        Wish::File(_) | Wish::Look => {}
-        Wish::Folder => {
-            let (own, seen) = (state.clone(), screen.clone());
-            let use_it = move |env: &Env| {
-                let folder = own.folder.lock().clone();
-                give(env, seen.get(env), &folder, true)
-            };
-            ui::add(env, content, ui::button(env, activity, "Use this folder", use_it)?)?;
-        }
-        Wish::New(mime, name) => {
-            let field =
-                env.new_object("android/widget/EditText", "(Landroid/content/Context;)V", (activity,))?;
-            env.call::<()>(field, "setSingleLine", "(Z)V", (true,))?;
-            ui::set_text(env, field, name)?;
-            ui::add(env, content, field)?;
-            let (own, seen, field, mime) = (state.clone(), screen.clone(), env.global(field), mime.clone());
-            let save = move |env: &Env| {
-                let name = env.call(field.get(env), "getText", "()Landroid/text/Editable;", ())?;
-                let name = java::string(env, name)?.unwrap_or_default();
-                let folder = own.folder.lock().clone();
-                let path = create_document(env, &folder, &mime, &name)?;
-                give(env, seen.get(env), &path, false)
-            };
-            ui::add(env, content, ui::button(env, activity, &ui::text(env, activity, "ok")?, save)?)?;
-        }
-    }
+    state.add_button(env, content)?;
+    let own = state.clone();
+    let list = ui::list(env, activity, move |env, at| own.tapped(env, at))?;
+    let _ = state.list.set(env.global(list));
     ui::add(env, content, list)?;
     ui::show(env, activity, content)?;
-    state.show(env, activity, list)
+    state.show(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_have_names() {
+        let label = |path: &str| Line::Folder(Place::Device(path.into())).label();
+        assert_eq!(label(STORAGE), "Internal storage/");
+        assert_eq!(label("/storage/emulated/0/Music"), "Music/");
+        assert_eq!(Line::File(Place::Device("/storage/emulated/0/a.txt".into())).label(), "a.txt");
+        assert_eq!(Line::Back.label(), "..");
+    }
 }

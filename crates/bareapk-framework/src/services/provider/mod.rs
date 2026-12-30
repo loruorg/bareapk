@@ -52,12 +52,13 @@ pub(crate) fn grant(env: &Env, address: &str) {
     env.vm().extension::<Granted>().0.lock().push(address.to_owned());
 }
 
+/// If an address is the granted one or lies below it.
+fn covers(granted: &str, asked: &str) -> bool {
+    asked.strip_prefix(granted).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 fn is_granted(env: &Env, uri: &Uri) -> bool {
-    let all = env.vm().extension::<Granted>();
-    let fits = |address: &String| {
-        uri.text.strip_prefix(address.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('/'))
-    };
-    all.0.lock().iter().any(fits)
+    env.vm().extension::<Granted>().0.lock().iter().any(|granted| covers(granted, &uri.text))
 }
 
 const INTERFACE: &str = "android/content/IContentProvider";
@@ -405,9 +406,10 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
 
 /// `ProviderInfo` of a provider of the system.
 pub(crate) fn system_info(env: &Env, authority: &str) -> Result<Option<Ref>, Thrown> {
-    let known = ["settings", DOCUMENTS, "downloads", "media", contacts::AUTHORITY, "contacts", calendar::AUTHORITY]
-        .contains(&authority)
-        || messages::AUTHORITIES.contains(&authority);
+    let known =
+        ["settings", DOCUMENTS, "downloads", "media", contacts::AUTHORITY, "contacts", calendar::AUTHORITY]
+            .contains(&authority)
+            || messages::AUTHORITIES.contains(&authority);
     if !known && !empty::has(authority) {
         return Ok(None);
     }
@@ -445,4 +447,17 @@ pub(crate) fn holder(env: &Env, session: &Arc<Session>, authority: &str) -> Resu
     env.set_field(holder, "provider", provider)?;
     env.set_field(holder, "noReleaseNeeded", true)?;
     Ok(holder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::covers;
+
+    #[test]
+    fn a_grant_is_for_one_row() {
+        let one = "content://com.android.contacts/data/1";
+        assert!(covers(one, one) && covers(one, "content://com.android.contacts/data/1/x"));
+        assert!(!covers(one, "content://com.android.contacts/data/12"));
+        assert!(!covers(one, "content://com.android.contacts/data"));
+    }
 }

@@ -9,12 +9,14 @@ mod home;
 mod install;
 mod keys;
 pub(crate) mod permissions;
+mod places;
 mod print;
 mod settings;
 mod share;
 mod switches;
 mod ui;
 mod vpn;
+mod work;
 
 use std::sync::Arc;
 
@@ -114,7 +116,14 @@ static SCREENS: [Screen; 11] = [
         open: install::open,
         more: None,
     },
-    Screen { class: "com/bareapk/system/Vpn", label: "VPN", theme: DIALOG, icon: None, open: vpn::open, more: None },
+    Screen {
+        class: "com/bareapk/system/Vpn",
+        label: "VPN",
+        theme: DIALOG,
+        icon: None,
+        open: vpn::open,
+        more: None,
+    },
     Screen {
         class: "com/bareapk/system/Contacts",
         label: "Contacts",
