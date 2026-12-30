@@ -156,6 +156,7 @@ fn release_files(vm: &Arc<Vm>) {
         quiet.releases.fetch_add(1, Relaxed);
     }
     bareapk_mem::release_files();
+    vm.release_image();
 }
 
 fn give_up(vm: &Arc<Vm>) {
@@ -172,6 +173,7 @@ fn give_up(vm: &Arc<Vm>) {
     bareapk_gfx::clear_caches();
     bareapk_gfx::bitmap::rest_bitmaps();
     bareapk_mem::release_pages();
+    vm.release_image();
     if let Some(quiet) = screen.quiet.get() {
         // The daemons of Java have work after a collection. They would wake the runtime at once.
         quiet.nap.used();

@@ -34,6 +34,8 @@ struct Place {
 struct Inner {
     /// Start and length of each part.
     parts: Vec<(usize, usize)>,
+    /// Start and length of the pages between those that are changed.
+    unchanged: Vec<(usize, usize)>,
     runs: Vec<Run>,
     bytes: Vec<u8>,
 }
@@ -62,7 +64,8 @@ unsafe impl Sync for Place {}
 
 impl Place {
     const fn new() -> Place {
-        let inner = Inner { parts: Vec::new(), runs: Vec::new(), bytes: Vec::new() };
+        let inner =
+            Inner { parts: Vec::new(), unchanged: Vec::new(), runs: Vec::new(), bytes: Vec::new() };
         Place { is_taken: AtomicBool::new(false), state: AtomicU32::new(OPEN), inner: UnsafeCell::new(inner) }
     }
 
@@ -191,23 +194,24 @@ pub fn on_fault(address: usize) -> Option<Touch> {
 
 impl Inner {
     fn forget(&mut self) {
-        (self.runs, self.bytes) = (Vec::new(), Vec::new());
+        (self.unchanged, self.runs, self.bytes) = (Vec::new(), Vec::new(), Vec::new());
     }
 
     /// Packs the changed pages. The parts can only be read afterwards.
     fn pack(&mut self) -> Option<(usize, usize)> {
         let mut found = Vec::new();
         for &(start, len) in &self.parts {
-            found.extend(crate::map::changed_pages(start, len)?);
+            // First the protection, so that no change comes after the list.
+            if !protect(start, len, Access::Read) {
+                return None;
+            }
+            let changed = crate::map::changed_pages(start, len)?;
+            self.unchanged.extend(gaps((start, len), &changed));
+            found.extend(changed);
         }
         let all: usize = found.iter().map(|(_, len)| len).sum();
         if all < WORTH {
             return None;
-        }
-        for &(start, len) in &self.parts {
-            if !protect(start, len, Access::Read) {
-                return None;
-            }
         }
         // Pages of it that stay unused cost nothing.
         self.bytes = Vec::with_capacity(all + RUN);
@@ -247,6 +251,9 @@ impl Inner {
             // SAFETY: the contents are packed, and the caller says that nobody uses the pages.
             unsafe { drop_pages(run.start, run.len) };
         }
+        for &(start, len) in &self.unchanged {
+            forget_pages(start, len);
+        }
     }
 
     fn bring_back(&mut self) {
@@ -275,6 +282,43 @@ impl Inner {
             }
         }
     }
+}
+
+/// The places between pages that lie in a part, in order. All are start and length.
+fn gaps((start, len): (usize, usize), pages: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut from = start;
+    let mut out = Vec::with_capacity(pages.len() + 1);
+    for &(at, size) in pages.iter().chain(&[(start + len, 0)]) {
+        if at > from {
+            out.push((from, at - from));
+        }
+        from = at + size;
+    }
+    out
+}
+
+/// Takes pages that are as in their file out of the memory of this process. A later use brings them back.
+///
+/// # Safety
+/// Each part has whole pages of private memory, and nobody writes to them until this returns, also not the system.
+pub unsafe fn release_unchanged(parts: &[(usize, usize)]) {
+    for &(start, len) in parts {
+        let Some(changed) = crate::map::changed_pages(start, len) else { return };
+        for (start, len) in gaps((start, len), &changed) {
+            forget_pages(start, len);
+        }
+    }
+}
+
+/// Drops pages without a change. Only Linux says surely which ones have none.
+fn forget_pages(start: usize, len: usize) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the range has pages as they are in a file, or as zeros, and the system brings them back in the same way.
+    unsafe {
+        libc::madvise(start as *mut _, len, libc::MADV_DONTNEED);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = (start, len);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -413,6 +457,39 @@ mod tests {
         }
         drop(cold);
         assert_eq!(on_fault(other), None);
+    }
+
+    #[test]
+    fn unchanged_pages_of_a_file_go_too() {
+        let path = std::env::temp_dir().join(format!("bareapk-cold-{}", std::process::id()));
+        let bytes: Vec<u8> = (0..LEN).map(|i| (i / 5) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        // SAFETY: nobody changes the file, and nobody else knows the mapping.
+        unsafe {
+            use std::os::fd::AsRawFd;
+            let (all, flags) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE);
+            let p = libc::mmap(std::ptr::null_mut(), LEN, all, flags, file.as_raw_fd(), 0).cast::<u8>();
+            std::ptr::write_bytes(p, 7, 1 << 20);
+            let before = sum(p);
+            let parts = vec![(p as usize, LEN)];
+            release_unchanged(&parts);
+            assert_eq!(sum(p), before);
+            let cold = Cold::new().unwrap();
+            assert!(cold.close(parts).is_some());
+            cold.open();
+            assert_eq!(sum(p), before);
+            assert_eq!((*p, *p.add(LEN - 1)), (7, bytes[LEN - 1]));
+            libc::munmap(p.cast(), LEN);
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn gaps_lie_between_pages() {
+        assert_eq!(gaps((10, 30), &[]), [(10, 30)]);
+        assert_eq!(gaps((10, 30), &[(10, 5), (20, 10)]), [(15, 5), (30, 10)]);
+        assert_eq!(gaps((10, 30), &[(12, 28)]), [(10, 2)]);
     }
 
     #[test]

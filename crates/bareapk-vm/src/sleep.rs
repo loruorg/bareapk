@@ -121,6 +121,24 @@ impl Vm {
         unsafe { cold.as_ref()?.close(parts) }
     }
 
+    /// Takes the pages of the start image that this session has not changed out of its memory. They come back from the file. The
+    /// threads stand still for a moment. Nothing happens when one of them works.
+    pub fn release_image(&self) {
+        let _turn = locked(&self.sleep.turn);
+        if self.sleep.is_asleep() {
+            return;
+        }
+        if let Ok(world) = self.threads.world.try_lock()
+            && let Some(_stopped) = self.stop_world_soon(world, LIMIT)
+            && !self.compiler.get().is_some_and(|compiler| compiler.is_at_work())
+        {
+            let parts = without(self.space().usable_parts(), &self.sleep.lent.pages(self));
+            // SAFETY: no thread runs managed code, the compiler has nothing to do, and pages that the kernel can write to are
+            // left out.
+            unsafe { bareapk_mem::release_unchanged(&parts) };
+        }
+    }
+
     /// Brings the pages back that [`pack`](Self::pack) has packed.
     pub(crate) fn unpack(&self) {
         if let Some(cold) = self.sleep.cold.get().and_then(Option::as_ref) {

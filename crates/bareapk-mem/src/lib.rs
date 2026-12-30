@@ -24,7 +24,7 @@ mod stack;
 mod store;
 
 #[cfg(not(target_family = "wasm"))]
-pub use cold::{Cold, Touch, on_fault};
+pub use cold::{Cold, Touch, on_fault, release_unchanged};
 pub use file::MappedFile;
 #[cfg(not(target_family = "wasm"))]
 pub use file::{forget_file_pages, is_in_file, note_file_pages, release_files, release_pages};
