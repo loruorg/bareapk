@@ -152,6 +152,18 @@ pub(in crate::guest) struct State {
     objects: Mutex<HashMap<u64, Arc<Object>>>,
 }
 
+impl State {
+    /// Ends all players and recorders, and forgets every object.
+    pub fn close(&self) {
+        // An object stands there once for each of its interfaces.
+        for object in std::mem::take(&mut *self.objects.lock()).into_values() {
+            if let What::Sound(sound) = &object.what {
+                sound.close();
+            }
+        }
+    }
+}
+
 /// Every interface that has code.
 fn interfaces() -> Vec<&'static Interface> {
     let classes = [&engine::ENGINES, &engine::MIXES, &player::QUEUES, &player::FILES, &recorder::RECORDERS];

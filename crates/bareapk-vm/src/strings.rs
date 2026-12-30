@@ -154,6 +154,18 @@ impl Env {
         })
     }
 
+    /// Makes a `java.lang.String` from characters with one byte each. Strings keep only ASCII in that form.
+    pub(crate) fn new_string_latin1(&self, bytes: &[u8]) -> Result<Ref, Thrown> {
+        let is_wide = !bytes.iter().fold(true, |all, b| all & is_narrow((*b).into()));
+        self.string_with(bytes.len(), is_wide, |narrow, wide| {
+            if is_wide {
+                wide.iter_mut().zip(bytes).for_each(|(to, b)| *to = (*b).into());
+            } else {
+                narrow.copy_from_slice(bytes);
+            }
+        })
+    }
+
     /// Makes a `java.lang.String` from modified UTF-8, as DEX files and JNI have it.
     pub fn new_string_mutf8(&self, bytes: &[u8]) -> Result<Ref, Thrown> {
         self.string_mutf8(bytes, false)

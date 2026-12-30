@@ -27,11 +27,12 @@ use parking_lot::Mutex;
 
 use crate::device::State;
 use crate::launch::{self, Started};
+use crate::natives::media;
 use crate::natives::os::looper;
-use crate::screen;
 use crate::services::activity::{self, broadcasts};
 use crate::services::{clipboard, location, notification, traffic};
 use crate::session::Session;
+use crate::{guest, screen};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -126,6 +127,8 @@ impl Runtime {
     /// The end of a process whose session goes on: none of its threads runs again. Their memory stays, as they cannot end.
     fn retire(&self) {
         self.session.retire();
+        media::silence(&self.vm);
+        guest::end(&self.vm);
         if let Ok(frozen) = self.vm.freeze() {
             std::mem::forget(frozen);
         }

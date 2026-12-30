@@ -1,7 +1,8 @@
 //! Runs the `main` method of a class: `run --image DIR [--heap MB] [-Dkey=value] app.dex[:more.dex] Main [arguments]`.
 //!
 //! `--jit off` leaves all code to the interpreter, and `--jit all` compiles every method before its first call. `--jit-log`
-//! prints what was compiled, and `--explain TEXT` also the machine code of methods whose name has the text.
+//! prints what was compiled, and `--explain TEXT` also the machine code of methods whose name has the text. `--ahead FILE`
+//! first makes the file with machine code for the platform and uses it.
 //!
 //! `--classes FILE` writes the names of the platform's classes that the program used. `--make-image LIST FOLDER` makes a start
 //! image from such a list, and `--start-images FOLDER` uses it.
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use bareapk_os::{HostFolder, Mount};
 use bareapk_vm::{Env, Options, Ref, Registry, StartImages, Thrown, Vm};
 
-const USAGE: &str = "usage: run --image DIR [--heap MB] [--jit off|on|all] [--jit-log] [--explain TEXT] [--missing] [--classes FILE] [--start-images FOLDER] [--watch SECONDS] [-Dkey=value] app.dex[:more.dex] Main [arguments]";
+const USAGE: &str = "usage: run --image DIR [--heap MB] [--jit off|on|all] [--jit-log] [--explain TEXT] [--ahead FILE] [--missing] [--classes FILE] [--start-images FOLDER] [--watch SECONDS] [-Dkey=value] app.dex[:more.dex] Main [arguments]";
 
 /// The compiler for `--jit`, or None for `off`.
 fn compiler(mode: &str, log: bool, explain: Option<String>) -> Option<bareapk_jit::Options> {
@@ -75,6 +76,32 @@ fn make_image(image: &str, list: &str, folder: &str) -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// Makes the machine code of the platform and lets the runtime use it.
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
+fn make_ahead(env: &Env, file: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use bareapk_jit::{ahead, profile};
+    use bareapk_vm::compiled::ahead::Part;
+    const KEY: [u8; 32] = [0; 32];
+    let methods = profile::methods(env, Ref::NULL, profile::PLATFORM);
+    let start = std::time::Instant::now();
+    ahead::prepare(env, &methods);
+    let prepared = start.elapsed();
+    let made = ahead::make(env, Part::Platform, &methods, file.as_ref(), &KEY)?;
+    env.vm().map_ahead(Part::Platform, file.as_ref(), &KEY, Some(made.name))?;
+    env.vm().enter_ahead(Part::Platform);
+    eprintln!(
+        "{} methods, {} bytes of code, {prepared:?} to look things up, {:?} to compile",
+        made.methods, made.code, made.time
+    );
+    made.refused.iter().for_each(|(m, why)| eprintln!("refused {}: {why}", m.full_name()));
+    Ok(())
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
+fn make_ahead(_: &Env, _: &str) -> Result<(), Box<dyn std::error::Error>> {
+    Err("the compiler does not know this processor".into())
+}
+
 /// Prints the native methods without code in files of the boot class path.
 fn list_unwritten(image: &str, names: Vec<String>) -> ExitCode {
     let work = || -> Result<(), Box<dyn std::error::Error>> {
@@ -110,7 +137,7 @@ fn main() -> ExitCode {
         (512, false, false, false, false, Vec::new());
     let mut watch: Option<u64> = None;
     let (mut classes, mut new_image, mut start_images) = (None, None, None);
-    let (mut jit, mut jit_log, mut explain) = ("on".to_string(), false, None);
+    let (mut jit, mut jit_log, mut explain, mut ahead) = ("on".to_string(), false, None, None);
     let mut args = std::env::args().skip(1).peekable();
     while let Some(a) = args.next_if(|a| a.starts_with('-')) {
         match a.as_str() {
@@ -119,6 +146,7 @@ fn main() -> ExitCode {
             "--jit" => jit = args.next().unwrap_or_default(),
             "--jit-log" => jit_log = true,
             "--explain" => explain = args.next(),
+            "--ahead" => ahead = args.next(),
             "--missing" => missing = true,
             "--check" => check = true,
             "--stats" => stats = true,
@@ -184,6 +212,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(file) = ahead
+        && let Err(e) = make_ahead(&env, &file)
+    {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
     if let Some(options) = compiler(&jit, jit_log, explain)
         && let Err(e) = bareapk_jit::install(env.vm(), options)
     {

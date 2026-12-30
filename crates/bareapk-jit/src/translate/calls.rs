@@ -123,7 +123,7 @@ impl Translator<'_> {
     }
 
     fn start_class_of(&mut self, n: usize, method: &Method) {
-        if let Some(class) = method.needs_start() {
+        if let Some(class) = self.names.needs_start(method) {
             self.start_class(n, class);
         }
     }

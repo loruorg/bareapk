@@ -17,6 +17,7 @@ use crate::class::loader::{BootPath, Loader};
 use crate::class::{Class, at, mirror};
 use crate::compiled::ahead::{Ahead, Digest32, Part};
 use crate::compiled::evict::Evictions;
+use crate::compiled::kept::Kept;
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
@@ -246,6 +247,7 @@ pub struct Vm {
     keep: Keep,
     pub(crate) code_memory: Arc<CodeMemory>,
     pub(crate) evictions: Evictions,
+    pub(crate) kept: Kept,
     /// The units of code of this process by the start of their code.
     pub(crate) units: RwLock<BTreeMap<u32, u32>>,
     /// Mapped files with code, by [`Part`](crate::compiled::ahead::Part).
@@ -360,6 +362,7 @@ impl Vm {
             keep: Keep::default(),
             code_memory: Arc::new(CodeMemory::new(space.clone()).map_err(StartError::Memory)?),
             evictions: Evictions::default(),
+            kept: Kept::default(),
             units: RwLock::default(),
             ahead: Default::default(),
             ahead_misses: Mutex::default(),
@@ -564,6 +567,7 @@ impl Vm {
 
     pub(crate) fn add_class(&self, class: &'static Class) {
         self.classes.write().unwrap_or_else(|e| e.into_inner()).push(class);
+        self.note_class(class.id);
     }
 
     pub(crate) fn class_class(&self) -> Option<&'static Class> {
