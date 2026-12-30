@@ -311,6 +311,7 @@ name = "bareapk-gfx"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "gamut-av1",
  "gif",
  "harfrust",
  "icu_locale",
@@ -325,6 +326,7 @@ dependencies = [
  "png",
  "quick-xml",
  "read-fonts 0.47.0",
+ "rust_h265",
  "unicode-bidi",
  "zune-jpeg",
 ]
@@ -1259,6 +1261,52 @@ dependencies = [
  "pin-project-lite",
  "slab",
 ]
+
+[[package]]
+name = "gamut-av1"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "892b9af7d43bb7f181e33f4ab067fd2fa9c0fbd18628408ada386f11f11cec3b"
+dependencies = [
+ "gamut-bitstream",
+ "gamut-color",
+ "gamut-core",
+ "gamut-dsp",
+]
+
+[[package]]
+name = "gamut-bitstream"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6225409de654789b8805a3bd1be932b01a1d5c826b09dfb2f3eb0a6fcd92ab4b"
+dependencies = [
+ "gamut-core",
+]
+
+[[package]]
+name = "gamut-color"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e944c7ca78ab295edc40575e75ae05f37e06fb5ea88860f6afda82f66e01e37d"
+dependencies = [
+ "gamut-core",
+ "gamut-dsp",
+]
+
+[[package]]
+name = "gamut-core"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab2429bb8cc3e34450dd0c60851ad406c1369f868a19bdfff5f18e9ccf2a77b4"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "gamut-dsp"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51f9f89dc21b03214a3bcde5732d3d3b3760f8087a9aeecfbe9b7c19683430bd"
 
 [[package]]
 name = "generic-array"
@@ -2488,6 +2536,12 @@ dependencies = [
  "spki",
  "zeroize",
 ]
+
+[[package]]
+name = "rust_h265"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "136c8cbd70fc2e95b3d40a089a06f8af6a5d913aae29954ef26faf78369773f6"
 
 [[package]]
 name = "rustc-hash"

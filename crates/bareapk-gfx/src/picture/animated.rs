@@ -2,7 +2,7 @@
 
 use std::io::Cursor;
 
-use super::{FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw, formats};
+use super::{Depth, FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw, formats};
 use crate::bitmap::{AlphaType, Bitmap, ImageInfo};
 use crate::color::ColorSpace;
 
@@ -254,7 +254,7 @@ pub(super) fn gif_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         width,
         height,
         has_alpha: true,
-        deep: false,
+        depth: Depth::Eight,
         gray: false,
         space: ColorSpace::SRGB,
         animated: frames > 1,
