@@ -19,7 +19,7 @@ pub(crate) struct Sleep {
     asleep: AtomicBool,
     /// Held while the runtime falls asleep or wakes up.
     turn: Mutex<Option<OnWake>>,
-    cold: OnceLock<Option<Box<Cold>>>,
+    cold: OnceLock<Option<Cold>>,
     pub lent: Lent,
 }
 
@@ -114,6 +114,11 @@ impl Vm {
         *turn = Some(Box::new(on_wake));
         stopped.stay(|| self.sleep.asleep.store(true, SeqCst));
         Some(packed)
+    }
+
+    /// Whether the memory of the runtime is packed.
+    pub fn is_asleep(&self) -> bool {
+        self.sleep.is_asleep()
     }
 
     /// How often code in this process has touched the memory of a runtime that sleeps. It works, but it is a mistake: code

@@ -4,7 +4,7 @@
 //! only where somebody has set it up.
 
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 
 /// Pages next to each other are packed together, up to this many bytes.
 const RUN: usize = 64 << 10;
@@ -18,17 +18,19 @@ const OPEN: u32 = 0;
 const CHANGING: u32 = 1;
 const CLOSED: u32 = 2;
 
-/// Those whose pages [`on_fault`] can bring back.
-static ALL: [AtomicPtr<Cold>; 32] = [const { AtomicPtr::new(std::ptr::null_mut()) }; 32];
+/// All that there can be in a process. They are never freed, because a fault in any thread looks at each of them.
+static ALL: [Place; 32] = [const { Place::new() }; 32];
 
 /// Parts of the memory that are packed together.
-pub struct Cold {
+pub struct Cold(&'static Place);
+
+struct Place {
+    is_taken: AtomicBool,
     state: AtomicU32,
     /// Belongs to whoever has changed the state to `CHANGING`.
     inner: UnsafeCell<Inner>,
 }
 
-#[derive(Default)]
 struct Inner {
     /// Start and length of each part.
     parts: Vec<(usize, usize)>,
@@ -56,23 +58,47 @@ pub enum Touch {
 }
 
 // SAFETY: only the thread that has set the state to `CHANGING` uses `inner`.
-unsafe impl Send for Cold {}
-// SAFETY: as above.
-unsafe impl Sync for Cold {}
+unsafe impl Sync for Place {}
+
+impl Place {
+    const fn new() -> Place {
+        let inner = Inner { parts: Vec::new(), runs: Vec::new(), bytes: Vec::new() };
+        Place { is_taken: AtomicBool::new(false), state: AtomicU32::new(OPEN), inner: UnsafeCell::new(inner) }
+    }
+
+    /// Calls `f` with the state and the contents. `f` returns the new state. Others wait meanwhile, also in a handler for faults.
+    fn change<R>(&self, f: impl FnOnce(u32, &mut Inner) -> (u32, R)) -> R {
+        let before = loop {
+            let now = self.state.load(Relaxed);
+            if now != CHANGING && self.state.compare_exchange_weak(now, CHANGING, Acquire, Relaxed).is_ok() {
+                break now;
+            }
+            std::thread::yield_now();
+        };
+        // SAFETY: the state says that this thread has it.
+        let (after, result) = f(before, unsafe { &mut *self.inner.get() });
+        self.state.store(after, Release);
+        result
+    }
+
+    fn open(&self) {
+        self.change(|state, inner| {
+            if state == CLOSED {
+                inner.bring_back();
+            }
+            (OPEN, ())
+        });
+    }
+}
 
 impl Cold {
     /// `None` when the process has too many of them. Then a fault could not find the pages.
-    pub fn new() -> Option<Box<Cold>> {
-        let new = Box::into_raw(Box::new(Cold { state: AtomicU32::new(OPEN), inner: UnsafeCell::default() }));
-        let null = std::ptr::null_mut();
-        let known = ALL.iter().any(|place| place.compare_exchange(null, new, AcqRel, Relaxed).is_ok());
-        // SAFETY: the pointer comes from the box above, and nobody else frees it.
-        let new = unsafe { Box::from_raw(new) };
-        known.then_some(new)
+    pub fn new() -> Option<Cold> {
+        ALL.iter().find(|place| !place.is_taken.swap(true, AcqRel)).map(Cold)
     }
 
     pub fn is_closed(&self) -> bool {
-        self.state.load(Acquire) == CLOSED
+        self.0.state.load(Acquire) == CLOSED
     }
 
     /// Packs the changed pages of these parts, gives their memory back, and closes the parts. Returns the bytes of the pages and
@@ -83,68 +109,53 @@ impl Cold {
     /// open again, as it would for a call that writes into a buffer. A thread that touches them gets a fault, which has to go to
     /// [`on_fault`].
     pub unsafe fn close(&self, parts: Vec<(usize, usize)>) -> Option<(usize, usize)> {
-        self.state.compare_exchange(OPEN, CHANGING, AcqRel, Acquire).ok()?;
-        // SAFETY: the state says that this thread has it.
-        let inner = unsafe { &mut *self.inner.get() };
-        inner.parts = parts;
-        let packed = inner.pack();
-        let done = packed.is_some_and(|(before, after)| before - after >= WORTH);
-        if done {
-            // SAFETY: the caller gives the parts away, and the runs are packed.
-            unsafe { inner.shut() };
-            self.state.store(CLOSED, Release);
-            return packed;
-        }
-        inner.parts.iter().for_each(|&(start, len)| make_usable(start, len));
-        *inner = Inner::default();
-        self.state.store(OPEN, Release);
-        None
+        self.0.change(|state, inner| {
+            if state == CLOSED {
+                return (CLOSED, None);
+            }
+            inner.parts = parts;
+            match inner.pack() {
+                Some((before, after)) if before >= after + WORTH => {
+                    // SAFETY: the caller gives the parts away, and the runs are packed.
+                    unsafe { inner.shut() };
+                    (CLOSED, Some((before, after)))
+                }
+                _ => {
+                    inner.parts.iter().for_each(|&(start, len)| make_usable(start, len));
+                    inner.forget();
+                    (OPEN, None)
+                }
+            }
+        })
     }
 
     /// Brings everything back. It takes no memory from the allocator, so a handler for faults can call it. When another thread
     /// does it already, this waits for the end.
     pub fn open(&self) {
-        loop {
-            match self.state.compare_exchange(CLOSED, CHANGING, AcqRel, Acquire) {
-                Ok(_) => break,
-                Err(OPEN) => return,
-                Err(_) => std::thread::yield_now(),
-            }
-        }
-        // SAFETY: the state says that this thread has it.
-        unsafe { (*self.inner.get()).bring_back() };
-        self.state.store(OPEN, Release);
+        self.0.open();
     }
 
-    /// Frees the packed bytes after [`open`](Self::open).
+    /// Frees the packed bytes after [`open`](Self::open). The parts stay known, for a thread whose fault is still on its way to
+    /// the handler.
     pub fn forget(&self) {
-        if self.state.compare_exchange(OPEN, CHANGING, AcqRel, Acquire).is_ok() {
-            // SAFETY: the state says that this thread has it.
-            let inner = unsafe { &mut *self.inner.get() };
-            // The parts stay, for a thread whose fault is still on its way to the handler.
-            (inner.runs, inner.bytes) = (Vec::new(), Vec::new());
-            self.state.store(OPEN, Release);
-        }
-    }
-
-    /// Whether the address lies in a part that is or was closed.
-    fn has(&self, address: usize) -> bool {
-        while self.state.load(Acquire) == CHANGING {
-            std::thread::yield_now();
-        }
-        // SAFETY: only `close` changes the parts. It comes seconds after the last `open`, and a fault takes microseconds.
-        let parts = unsafe { &(*self.inner.get()).parts };
-        parts.iter().any(|&(start, len)| (start..start + len).contains(&address))
+        self.0.change(|state, inner| {
+            if state == OPEN {
+                inner.forget();
+            }
+            (state, ())
+        });
     }
 }
 
 impl Drop for Cold {
     fn drop(&mut self) {
-        self.open();
-        let own = std::ptr::from_mut(self);
-        for place in &ALL {
-            let _ = place.compare_exchange(own, std::ptr::null_mut(), AcqRel, Relaxed);
-        }
+        self.0.open();
+        self.0.change(|state, inner| {
+            inner.forget();
+            inner.parts = Vec::new();
+            (state, ())
+        });
+        self.0.is_taken.store(false, Release);
     }
 }
 
@@ -152,16 +163,20 @@ impl Drop for Cold {
 /// when the address belongs to nothing of that.
 pub fn on_fault(address: usize) -> Option<Touch> {
     let mut known = false;
-    for place in &ALL {
-        // SAFETY: a `Cold` leaves the list before its memory goes away, and its owner uses the pages for longer than that.
-        if let Some(cold) = unsafe { place.load(Acquire).as_ref() }
-            && cold.has(address)
-        {
-            if cold.is_closed() {
-                cold.open();
-                return Some(Touch::Closed);
+    for place in ALL.iter().filter(|place| place.is_taken.load(Acquire)) {
+        let found = place.change(|state, inner| {
+            if !inner.parts.iter().any(|&(start, len)| (start..start + len).contains(&address)) {
+                return (state, None);
             }
-            known = true;
+            if state == CLOSED {
+                inner.bring_back();
+            }
+            (OPEN, Some(state == CLOSED))
+        });
+        match found {
+            Some(true) => return Some(Touch::Closed),
+            Some(false) => known = true,
+            None => {}
         }
     }
     if crate::late::commit_at(address) {
@@ -171,6 +186,10 @@ pub fn on_fault(address: usize) -> Option<Touch> {
 }
 
 impl Inner {
+    fn forget(&mut self) {
+        (self.runs, self.bytes) = (Vec::new(), Vec::new());
+    }
+
     /// Packs the changed pages. The parts can only be read afterwards.
     fn pack(&mut self) -> Option<(usize, usize)> {
         let mut found = Vec::new();

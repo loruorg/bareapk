@@ -435,6 +435,8 @@ pub struct MemoryReport {
     pub heap_free: u64,
     /// How often the session has given its memory up because nothing happened.
     pub rests: u32,
+    /// The memory of Java is packed until the app has something to do.
+    pub asleep: bool,
     /// How often a session that works has only given the pages of files back.
     pub releases: u32,
     /// Code that has memory of the allocator, the most first. Empty without [`SessionOptions::trace_memory`].

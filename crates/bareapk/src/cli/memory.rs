@@ -77,7 +77,12 @@ fn print(report: &MemoryReport, lines: usize) {
         kilobytes(report.heap_gaps),
         kilobytes(report.heap_free)
     );
-    println!("Rests: {}, releases of files: {}", report.rests, report.releases);
+    println!(
+        "Rests: {}, releases of files: {}{}",
+        report.rests,
+        report.releases,
+        if report.asleep { ", the runtime sleeps" } else { "" }
+    );
     if report.sites.is_empty() {
         return;
     }
