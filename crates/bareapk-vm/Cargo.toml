@@ -31,6 +31,7 @@ ecdsa.workspace = true
 elliptic-curve.workspace = true
 libm.workspace = true
 md-5.workspace = true
+memmap2.workspace = true
 miniz_oxide.workspace = true
 num-bigint.workspace = true
 p224 = { workspace = true, features = ["ecdh"] }
@@ -49,7 +50,7 @@ x25519-dalek.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # Without a version, because this crate is published first. The compiler needs it, and only tests and examples need the compiler.
