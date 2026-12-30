@@ -353,6 +353,9 @@ impl Context {
         }
         let from_buffer;
         let data: &[u8] = if let Some(buffer) = &self.buffers.unpack.object {
+            if buffer.info.lock().mapped.is_some() {
+                return fail(gl::INVALID_OPERATION);
+            }
             self.bring_back(&buffer.data);
             from_buffer = buffer.data.read();
             let offset = a.address(at) as usize;
@@ -397,7 +400,7 @@ impl Context {
         if (shape.kind == Kind::D3 && flat) || texture.content.lock().immutable > 0 {
             return fail(gl::INVALID_OPERATION);
         }
-        if a.is_null(at) && self.buffers.unpack.object.is_none() {
+        if a.is_null(at) && self.buffers.unpack.object.is_none() && bytes != 0 {
             return fail(gl::INVALID_VALUE);
         }
         let data = self.blocks(a, at, format, shape.kind, size, bytes)?;
@@ -425,6 +428,10 @@ impl Context {
             let (region, i) = Self::part_of_level(&own, face, level, place, size)?;
             (region, i, own.level(face, region.level).map_or([0; 3], |l| l.size))
         };
+        let [width, height, depth] = region.size.map(|v| v as usize);
+        if positive(bytes)? as usize != format.1.size(width, height) * depth {
+            return fail(gl::INVALID_VALUE);
+        }
         if i.name != format.0.name {
             return fail(gl::INVALID_OPERATION);
         }
@@ -450,6 +457,7 @@ impl Context {
         internal: u32,
         size: [i32; 3],
         samples: i32,
+        fixed_places: bool,
     ) -> Gl<()> {
         let place = self.target_index(target)?;
         let texture = self.textures.texture(self.textures.active, place).clone();
@@ -477,14 +485,15 @@ impl Context {
         {
             return fail(gl::INVALID_OPERATION);
         }
-        // Two and three samples become four.
-        let samples = if samples > 1 { limits::SAMPLES as u32 } else { 1 };
+        // One to three samples become four.
+        let samples = if shape.multisample { limits::SAMPLES as u32 } else { 1 };
         let faces = if shape.kind == Kind::Cube { 6 } else { 1 };
         {
             let mut own = texture.content.lock();
             own.levels = Default::default();
             own.store = None;
             own.immutable = levels;
+            own.fixed_places = fixed_places;
             for list in &mut own.levels[..faces] {
                 *list = (0..levels)
                     .map(|l| {

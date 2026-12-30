@@ -83,6 +83,18 @@ impl Content {
     }
 }
 
+/// Writes the texels of a texture that is a buffer into the buffer, after a shader has changed them as an image.
+pub(super) fn write_buffer(own: &mut Content) {
+    let (Some(part), Some(store)) = (&mut own.buffer, &own.store) else { return };
+    let d = store.description();
+    let texels = store.read(Region { level: 0, at: [0; 3], size: [d.width, d.height, 1] });
+    let len = (part.texels() as usize * part.texel()).min(texels.len());
+    let start = part.offset as usize;
+    let mut to = part.buffer.data.write();
+    to.change(start..start + len).copy_from_slice(&texels[..len]);
+    part.version = to.version;
+}
+
 impl Context {
     /// The picture of a texture for a shader that reads and writes its texels by their numbers.
     pub(crate) fn prepare_stored(&self, texture: &Arc<Texture>) -> Option<Arc<dyn device::Texture>> {
@@ -201,8 +213,7 @@ impl Context {
         let all = &bytes.bytes()[(part.offset as usize).min(bytes.len())..];
         let all = &all[..part.size.map_or(all.len(), |s| (s as usize).min(all.len()))];
         // Three numbers in the buffer are four in the picture.
-        let texel = part.internal.format.bytes();
-        let packed = if part.internal.base == Base::Rgb { texel / 4 * 3 } else { texel };
+        let (texel, packed) = (part.internal.format.bytes(), part.texel());
         let count = (all.len() / packed).max(1);
         let width = BUFFER_TEXTURE_WIDTH as usize;
         let rows = count.div_ceil(width);
@@ -230,7 +241,7 @@ impl Context {
             levels: 1,
             samples: 1,
             target: false,
-            storage: false,
+            storage: own.stored,
         };
         let keeps = own.store.as_ref().filter(|s| *s.description() == description).cloned();
         let store = match keeps {

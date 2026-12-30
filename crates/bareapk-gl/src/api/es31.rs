@@ -1,6 +1,6 @@
 //! Functions of versions 3.1 and 3.2.
 
-use super::es2::{direct, listed, matrix, put_settings, settings, uniform_numbers};
+use super::es2::{direct, listed, matrix, put_whole_settings, uniform_numbers, whole_settings};
 use super::es3::texts;
 use super::{Args, Function, Gl, Run, Stop, function};
 use crate::context::Context;
@@ -115,7 +115,10 @@ pub const FUNCTIONS: &[Function] = &[
     function("glMemoryBarrier", "i", 'v', |c, a| done(c.memory_barrier(a.u(0), false))),
     function("glMemoryBarrierByRegion", "i", 'v', |c, a| done(c.memory_barrier(a.u(0), true))),
     function("glTexStorage2DMultisample", "iiiiii", 'v', |c, a| {
-        done(c.texture_storage(a.u(0), 1, a.u(2), [a.i(3), a.i(4), 1], a.i(1)))
+        if a.u(0) != gl::TEXTURE_2D_MULTISAMPLE {
+            return Err(gl::INVALID_ENUM.into());
+        }
+        done(c.texture_storage(a.u(0), 1, a.u(2), [a.i(3), a.i(4), 1], a.i(1), a.b(5)))
     }),
     function("glGetMultisamplefv", "iip", 'v', |_, a| {
         if a.u(0) != gl::SAMPLE_POSITION {
@@ -149,23 +152,26 @@ pub const FUNCTIONS: &[Function] = &[
     // Version 3.2.
     function("glBlendBarrier", "", 'v', NOTHING),
     function("glCopyImageSubData", "iiiiiiiiiiiiiii", 'v', |c, a| done(c.copy_image(a))),
-    // Notes for developers. Nobody reads them here, and nothing depends on them.
-    function("glDebugMessageControl", "iiiipi", 'v', NOTHING),
-    function("glDebugMessageInsert", "iiiiip", 'v', NOTHING),
-    function("glDebugMessageCallback", "pp", 'v', NOTHING),
-    function("glGetDebugMessageLog", "iipppppp", 'i', NOTHING),
-    function("glPushDebugGroup", "iiip", 'v', NOTHING),
-    function("glPopDebugGroup", "", 'v', NOTHING),
-    function("glObjectLabel", "iiip", 'v', NOTHING),
-    function("glGetObjectLabel", "iiipp", 'v', |_, a| done(a.put_text(4, a.i(2), 3, ""))),
-    function("glObjectPtrLabel", "pip", 'v', NOTHING),
-    function("glGetObjectPtrLabel", "pipp", 'v', |_, a| done(a.put_text(3, a.i(1), 2, ""))),
+    function("glDebugMessageControl", "iiiipi", 'v', |c, a| done(c.control_messages(a))),
+    function("glDebugMessageInsert", "iiiiip", 'v', |c, a| done(c.insert_message(a))),
+    function("glDebugMessageCallback", "pp", 'v', |c, a| {
+        c.messages.callback = (a.address(0), a.address(1));
+        Ok(0)
+    }),
+    function("glGetDebugMessageLog", "iipppppp", 'i', |c, a| c.read_messages(a)),
+    function("glPushDebugGroup", "iiip", 'v', |c, a| done(c.push_group(a))),
+    function("glPopDebugGroup", "", 'v', |c, _| done(c.pop_group())),
+    function("glObjectLabel", "iiip", 'v', |c, a| done(c.label_object(a))),
+    function("glGetObjectLabel", "iiipp", 'v', |c, a| done(c.object_label(a))),
+    function("glObjectPtrLabel", "pip", 'v', |c, a| done(c.label_sync(a))),
+    function("glGetObjectPtrLabel", "pipp", 'v', |c, a| done(c.sync_label(a))),
+    // Notes for tools that nobody uses here, and nothing depends on them.
     function("glInsertEventMarker", "ip", 'v', NOTHING),
     function("glPushGroupMarker", "ip", 'v', NOTHING),
     function("glPopGroupMarker", "", 'v', NOTHING),
     function("glEnablei", "ii", 'v', |c, a| done(c.switch_indexed(a.u(0), a.u(1), true))),
     function("glDisablei", "ii", 'v', |c, a| done(c.switch_indexed(a.u(0), a.u(1), false))),
-    function("glBlendEquationi", "ii", 'v', |c, a| done(c.blend_equation(Some(a.u(0)), a.u(1), a.u(1)))),
+    function("glBlendEquationi", "ii", 'v', |c, a| done(c.whole_blend_equation(Some(a.u(0)), a.u(1)))),
     function("glBlendEquationSeparatei", "iii", 'v', |c, a| {
         done(c.blend_equation(Some(a.u(0)), a.u(1), a.u(2)))
     }),
@@ -222,28 +228,28 @@ pub const FUNCTIONS: &[Function] = &[
         Ok(0)
     }),
     function("glTexParameterIiv", "iip", 'v', |c, a| {
-        done(c.texture_parameter(a.u(0), a.u(1), &settings(a, a.u(1), 2, false)?))
+        done(c.texture_parameter(a.u(0), a.u(1), &whole_settings(a, a.u(1), 2)?))
     }),
     function("glTexParameterIuiv", "iip", 'v', |c, a| {
-        done(c.texture_parameter(a.u(0), a.u(1), &settings(a, a.u(1), 2, false)?))
+        done(c.texture_parameter(a.u(0), a.u(1), &whole_settings(a, a.u(1), 2)?))
     }),
     function("glGetTexParameterIiv", "iip", 'v', |c, a| {
-        put_settings(a, 2, false, &c.get_texture_parameter(a.u(0), a.u(1))?)
+        put_whole_settings(a, 2, &c.get_texture_parameter(a.u(0), a.u(1))?)
     }),
     function("glGetTexParameterIuiv", "iip", 'v', |c, a| {
-        put_settings(a, 2, false, &c.get_texture_parameter(a.u(0), a.u(1))?)
+        put_whole_settings(a, 2, &c.get_texture_parameter(a.u(0), a.u(1))?)
     }),
     function("glSamplerParameterIiv", "iip", 'v', |c, a| {
-        done(c.sampler_parameter(a.u(0), a.u(1), &settings(a, a.u(1), 2, false)?))
+        done(c.sampler_parameter(a.u(0), a.u(1), &whole_settings(a, a.u(1), 2)?))
     }),
     function("glSamplerParameterIuiv", "iip", 'v', |c, a| {
-        done(c.sampler_parameter(a.u(0), a.u(1), &settings(a, a.u(1), 2, false)?))
+        done(c.sampler_parameter(a.u(0), a.u(1), &whole_settings(a, a.u(1), 2)?))
     }),
     function("glGetSamplerParameterIiv", "iip", 'v', |c, a| {
-        put_settings(a, 2, false, &c.get_sampler_parameter(a.u(0), a.u(1))?)
+        put_whole_settings(a, 2, &c.get_sampler_parameter(a.u(0), a.u(1))?)
     }),
     function("glGetSamplerParameterIuiv", "iip", 'v', |c, a| {
-        put_settings(a, 2, false, &c.get_sampler_parameter(a.u(0), a.u(1))?)
+        put_whole_settings(a, 2, &c.get_sampler_parameter(a.u(0), a.u(1))?)
     }),
     function("glTexBuffer", "iii", 'v', |c, a| {
         if a.u(0) != gl::TEXTURE_BUFFER {
@@ -258,7 +264,10 @@ pub const FUNCTIONS: &[Function] = &[
         done(c.texture_buffer(a.u(1), a.u(2), Some((a.l(3), a.l(4)))))
     }),
     function("glTexStorage3DMultisample", "iiiiiii", 'v', |c, a| {
-        done(c.texture_storage(a.u(0), 1, a.u(2), [a.i(3), a.i(4), a.i(5)], a.i(1)))
+        if a.u(0) != gl::TEXTURE_2D_MULTISAMPLE_ARRAY {
+            return Err(gl::INVALID_ENUM.into());
+        }
+        done(c.texture_storage(a.u(0), 1, a.u(2), [a.i(3), a.i(4), a.i(5)], a.i(1), a.b(6)))
     }),
 ];
 

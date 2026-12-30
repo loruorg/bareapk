@@ -90,6 +90,20 @@ pub(super) fn put_settings(a: &Args<'_>, at: usize, float: bool, list: &[Setting
     Ok(0)
 }
 
+/// The same for functions that take the color of a border as whole numbers.
+pub(super) fn whole_settings(a: &Args<'_>, what: u32, at: usize) -> Gl<Vec<Setting>> {
+    if what == gl::TEXTURE_BORDER_COLOR {
+        return Ok(a.list::<u32>(at, 4)?.iter().map(|v| Setting::Bits(*v)).collect());
+    }
+    settings(a, what, at, false)
+}
+
+pub(super) fn put_whole_settings(a: &Args<'_>, at: usize, list: &[Setting]) -> Gl<u64> {
+    let whole = |v: &Setting| if let Setting::Bits(bits) = v { *bits as i32 } else { v.int() };
+    a.put(at, &list.iter().map(whole).collect::<Vec<_>>())?;
+    Ok(0)
+}
+
 /// Name, length, size and type of an attribute or uniform: arguments 2 to 6.
 pub(super) fn put_active(a: &Args<'_>, (name, size, ty): (String, i32, u32)) -> Gl<u64> {
     a.put_text(6, a.i(2), 3, &name)?;
@@ -138,7 +152,7 @@ pub const FUNCTIONS: &[Function] = &[
         c.state.blend_color = [0, 1, 2, 3].map(|i| a.f(i));
         Ok(0)
     }),
-    function("glBlendEquation", "i", 'v', |c, a| done(c.blend_equation(None, a.u(0), a.u(0)))),
+    function("glBlendEquation", "i", 'v', |c, a| done(c.whole_blend_equation(None, a.u(0)))),
     function("glBlendEquationSeparate", "ii", 'v', |c, a| done(c.blend_equation(None, a.u(0), a.u(1)))),
     function("glBlendFunc", "ii", 'v', |c, a| done(c.blend_function(None, [a.u(0), a.u(1), a.u(0), a.u(1)]))),
     function("glBlendFuncSeparate", "iiii", 'v', |c, a| {

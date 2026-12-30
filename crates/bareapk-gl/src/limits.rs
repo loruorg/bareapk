@@ -7,10 +7,11 @@ pub const FRAGMENT_UNIFORM_VECTORS: usize = 1024;
 pub const VARYING_VECTORS: usize = 15;
 /// Units of one stage, and of all stages.
 pub const TEXTURE_UNITS: usize = 16;
-pub const COMBINED_TEXTURE_UNITS: usize = 48;
+pub const COMBINED_TEXTURE_UNITS: usize = 96;
 pub const DRAW_BUFFERS: usize = 8;
 pub const UNIFORM_BLOCKS: usize = 12;
-pub const UNIFORM_BUFFER_BINDINGS: usize = 36;
+pub const COMBINED_UNIFORM_BLOCKS: usize = 60;
+pub const UNIFORM_BUFFER_BINDINGS: usize = 72;
 pub const UNIFORM_BLOCK_SIZE: usize = 65536;
 pub const UNIFORM_BUFFER_ALIGNMENT: usize = 256;
 pub const STORAGE_BLOCKS: usize = 4;

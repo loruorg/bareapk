@@ -37,6 +37,8 @@ impl Default for Sampling {
 pub enum Setting {
     Int(i32),
     Float(f32),
+    /// The color of a border in the type that the app gave it.
+    Bits(u32),
 }
 
 impl Setting {
@@ -44,6 +46,7 @@ impl Setting {
         match self {
             Self::Int(v) => v as u32,
             Self::Float(v) => v as i32 as u32,
+            Self::Bits(v) => v,
         }
     }
 
@@ -51,6 +54,8 @@ impl Setting {
         match self {
             Self::Int(v) => v,
             Self::Float(v) => v.round() as i32,
+            // Whole numbers stand for colors from -1 to 1.
+            Self::Bits(v) => (f64::from(f32::from_bits(v)) * f64::from(i32::MAX)).round() as i32,
         }
     }
 
@@ -58,6 +63,7 @@ impl Setting {
         match self {
             Self::Int(v) => v as f32,
             Self::Float(v) => v,
+            Self::Bits(v) => f32::from_bits(v),
         }
     }
 }
@@ -223,7 +229,7 @@ impl Context {
         let sampler = self.sampler(name)?;
         let own = sampler.0.lock();
         if what == gl::TEXTURE_BORDER_COLOR && self.version >= 31 {
-            return Ok(own.state.border.map(|b| Setting::Float(f32::from_bits(b))).to_vec());
+            return Ok(own.state.border.map(Setting::Bits).to_vec());
         }
         own.get(what, self.version).map_or(fail(gl::INVALID_ENUM), |v| Ok(vec![v]))
     }
@@ -232,7 +238,8 @@ impl Context {
 /// The color of a border is kept with the type that it was given.
 pub fn border_bits(v: Setting) -> u32 {
     match v {
-        Setting::Int(v) => v as u32,
+        Setting::Int(v) => (v as f32 / i32::MAX as f32).max(-1.0).to_bits(),
         Setting::Float(v) => v.to_bits(),
+        Setting::Bits(v) => v,
     }
 }

@@ -29,6 +29,8 @@ pub struct State {
     pub raster: Raster,
     /// Blending as it is set, also while it is off.
     pub blend: [Blend; limits::DRAW_BUFFERS],
+    /// Equations that need a step of their own. They stand in the place of those in `blend`.
+    pub advanced: [Option<u8>; limits::DRAW_BUFFERS],
     pub blend_color: [f32; 4],
     pub depth_function: crate::device::Compare,
     pub depth_test: bool,
@@ -71,6 +73,7 @@ impl Default for State {
         Self {
             raster: Raster::default(),
             blend: [Blend::default(); limits::DRAW_BUFFERS],
+            advanced: [None; limits::DRAW_BUFFERS],
             blend_color: [0.0; 4],
             depth_function: crate::device::Compare::Less,
             depth_test: false,
@@ -163,8 +166,8 @@ impl Context {
             gl::RASTERIZER_DISCARD if self.version >= 30 => s.raster.discard = on,
             gl::SAMPLE_MASK if self.version >= 31 => s.sample_mask_on = on,
             gl::SAMPLE_SHADING if self.version >= 32 => s.sample_shading = on,
-            gl::DEBUG_OUTPUT if self.version >= 32 => s.debug = on,
-            gl::DEBUG_OUTPUT_SYNCHRONOUS if self.version >= 32 => s.debug_synchronous = on,
+            gl::DEBUG_OUTPUT if self.version >= 30 => s.debug = on,
+            gl::DEBUG_OUTPUT_SYNCHRONOUS if self.version >= 30 => s.debug_synchronous = on,
             _ => return fail(gl::INVALID_ENUM),
         }
         s.refresh();
@@ -192,8 +195,8 @@ impl Context {
             gl::RASTERIZER_DISCARD if self.version >= 30 => s.raster.discard,
             gl::SAMPLE_MASK if self.version >= 31 => s.sample_mask_on,
             gl::SAMPLE_SHADING if self.version >= 32 => s.sample_shading,
-            gl::DEBUG_OUTPUT if self.version >= 32 => s.debug,
-            gl::DEBUG_OUTPUT_SYNCHRONOUS if self.version >= 32 => s.debug_synchronous,
+            gl::DEBUG_OUTPUT if self.version >= 30 => s.debug,
+            gl::DEBUG_OUTPUT_SYNCHRONOUS if self.version >= 30 => s.debug_synchronous,
             _ => return fail(gl::INVALID_ENUM),
         })
     }
@@ -239,9 +242,27 @@ impl Context {
         let equation = [equation(color)?, equation(alpha)?];
         for i in Self::colors(index)? {
             self.state.blend[i].equation = equation;
+            self.state.advanced[i] = None;
         }
         self.state.refresh();
         Ok(())
+    }
+
+    /// `glBlendEquation`: one equation for all of a color.
+    pub(crate) fn whole_blend_equation(&mut self, index: Option<u32>, equation: u32) -> Gl<()> {
+        match super::convert::advanced(equation).filter(|_| self.version >= 32) {
+            Some(own) => self.state.advanced[Self::colors(index)?].fill(Some(own)),
+            None => self.blend_equation(index, equation, equation)?,
+        }
+        Ok(())
+    }
+
+    /// What `glGet...` says about the equation of a color.
+    pub(crate) fn blend_equation_name(&self, index: usize, part: usize) -> u32 {
+        match self.state.advanced[index] {
+            Some(own) => super::convert::advanced_name(own),
+            None => super::convert::equation_name(self.state.blend[index].equation[part]),
+        }
     }
 
     pub(crate) fn color_mask(&mut self, index: Option<u32>, parts: [bool; 4]) -> Gl<()> {

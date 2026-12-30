@@ -137,6 +137,7 @@ enum Resource<'a> {
         count: u32,
         location: Option<u32>,
         stage: Option<Stage>,
+        patch: bool,
     },
     Counters {
         binding: u32,
@@ -214,7 +215,8 @@ impl Context {
                 gl::INFO_LOG_LENGTH => Some(length(&p.log)),
                 gl::ATTACHED_SHADERS => Some(p.shaders.len() as i32),
                 gl::TRANSFORM_FEEDBACK_BUFFER_MODE if v >= 30 => {
-                    let mode = if p.together { gl::INTERLEAVED_ATTRIBS } else { gl::SEPARATE_ATTRIBS };
+                    let apart = !p.together && !p.wishes.captured.is_empty();
+                    let mode = if apart { gl::SEPARATE_ATTRIBS } else { gl::INTERLEAVED_ATTRIBS };
                     Some(mode as i32)
                 }
                 gl::PROGRAM_BINARY_RETRIEVABLE_HINT if v >= 30 => Some(p.retrievable.into()),
@@ -412,7 +414,8 @@ impl Context {
             }
             gl::SHADER_STORAGE_BLOCK => {
                 let values = e.values.lock();
-                l.storage.iter().zip(&values.storage).map(|(b, i)| Resource::Block(b, *i)).collect()
+                let own = l.storage.iter().zip(&values.storage).filter(|(b, _)| b.image.is_none());
+                own.map(|(b, i)| Resource::Block(b, *i)).collect()
             }
             gl::PROGRAM_INPUT => {
                 let first = l.shaders.first();
@@ -424,6 +427,7 @@ impl Context {
                         count: 1,
                         location: a.location,
                         stage,
+                        patch: false,
                     };
                     l.attributes.iter().map(port).collect()
                 } else {
@@ -443,6 +447,7 @@ impl Context {
                             count,
                             location: (!o.name.starts_with("gl_")).then_some(o.location),
                             stage,
+                            patch: false,
                         }
                     };
                     l.outputs.iter().map(port).collect()
@@ -457,6 +462,7 @@ impl Context {
                     count: c.count,
                     location: None,
                     stage: None,
+                    patch: false,
                 };
                 l.captured.iter().map(port).collect()
             }
@@ -519,10 +525,28 @@ impl Context {
     }
 
     pub(crate) fn resource_location(&self, program: u32, interface: u32, name: &str) -> Gl<i32> {
+        let e = self.executable(program)?;
+        let first = e.linked.shaders.first().map(|s| s.stage);
+        let last = e.linked.shaders.last().map(|s| s.stage);
         match interface {
             gl::UNIFORM => self.uniform_location(program, name),
-            gl::PROGRAM_INPUT => self.attribute_location(program, name),
-            gl::PROGRAM_OUTPUT => self.output_location(program, name),
+            gl::PROGRAM_INPUT if first == Some(Stage::Vertex) => self.attribute_location(program, name),
+            gl::PROGRAM_OUTPUT if last == Some(Stage::Fragment) => self.output_location(program, name),
+            gl::PROGRAM_INPUT | gl::PROGRAM_OUTPUT => {
+                let (plain, index) = split_index(name);
+                let whole = format!("{plain}[0]");
+                let list = self.resources(&e, interface)?;
+                let found = list.iter().find_map(|r| match r {
+                    Resource::Port { name: own, ty, count, location, .. }
+                        if (own == name && index == 0) || (*own == whole && index < *count) =>
+                    {
+                        let columns = ty.shape().map_or(1, |s| u32::from(s.columns));
+                        Some(location.map_or(-1, |l| (l + index * columns) as i32))
+                    }
+                    _ => None,
+                });
+                Ok(found.unwrap_or(-1))
+            }
             _ => fail(gl::INVALID_ENUM),
         }
     }
@@ -563,12 +587,16 @@ fn ports<'a>(
     let mut out = Vec::new();
     for v in own {
         let mut at = v.layout.location;
-        let mut add = |name: String, ty: &Type| spread_port(name, ty, shader.stage, &mut at, &mut out);
+        let mut add = |name: String, ty: &Type| spread_port(name, ty, (shader.stage, v.layout.patch), &mut at, &mut out);
         match (&v.block, v.ty.innermost().0) {
             // The program knows the members by the name of the block, and not by that of the variable.
             (Some(block), Type::Struct(s)) => {
                 let prefix = if v.name.is_empty() { String::new() } else { format!("{block}.") };
                 s.members.iter().for_each(|m| add(format!("{prefix}{}", m.name), &m.ty));
+            }
+            // The blocks behind `gl_in` and `gl_out`.
+            (None, Type::Struct(s)) if v.known.is_some() => {
+                s.members.iter().for_each(|m| add(format!("{}.{}", s.name, m.name), &m.ty));
             }
             _ => add(v.name.to_string(), &v.ty),
         }
@@ -577,13 +605,20 @@ fn ports<'a>(
 }
 
 /// Adds an input or output with all its parts. `at` is the next location, if the shader says one.
-fn spread_port(name: String, ty: &Type, stage: Stage, at: &mut Option<u32>, out: &mut Vec<Resource<'_>>) {
+fn spread_port(
+    name: String,
+    ty: &Type,
+    from: (Stage, bool),
+    at: &mut Option<u32>,
+    out: &mut Vec<Resource<'_>>,
+) {
+    let (stage, patch) = from;
     match ty {
         Type::Struct(s) => {
-            s.members.iter().for_each(|m| spread_port(format!("{name}.{}", m.name), &m.ty, stage, at, out));
+            s.members.iter().for_each(|m| spread_port(format!("{name}.{}", m.name), &m.ty, from, at, out));
         }
         Type::Array(of, Some(len)) if matches!(**of, Type::Struct(_) | Type::Array(..)) => {
-            (0..*len).for_each(|i| spread_port(format!("{name}[{i}]"), of, stage, at, out));
+            (0..*len).for_each(|i| spread_port(format!("{name}[{i}]"), of, from, at, out));
         }
         _ => {
             let (inner, count) = ty.innermost();
@@ -594,6 +629,7 @@ fn spread_port(name: String, ty: &Type, stage: Stage, at: &mut Option<u32>, out:
                 count,
                 location: *at,
                 stage: Some(stage),
+                patch,
             };
             *at = at.map(|at| at + columns * count.max(1));
             out.push(port);
@@ -696,7 +732,7 @@ impl Resource<'_> {
             (Self::Port { ty, .. }, gl::TYPE) => type_name(ty) as i32,
             (Self::Port { count, .. }, gl::ARRAY_SIZE) => *count as i32,
             (Self::Port { location, stage: Some(_), .. }, gl::LOCATION) => signed(*location),
-            (Self::Port { stage: Some(_), .. }, gl::IS_PER_PATCH) => 0,
+            (Self::Port { stage: Some(_), patch, .. }, gl::IS_PER_PATCH) => (*patch).into(),
             _ => return fail(gl::INVALID_OPERATION),
         });
         Ok(())
