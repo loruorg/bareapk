@@ -76,6 +76,7 @@ impl Env {
         m.tables.store(std::ptr::from_ref(file.tables()).cast_mut(), Relaxed);
         // The code of a synchronized method enters and leaves the monitor by its own instructions.
         m.kind.store(Kind::Bytecode as u8, Release);
+        self.vm().note_prepared(m);
         Ok(())
     }
 
