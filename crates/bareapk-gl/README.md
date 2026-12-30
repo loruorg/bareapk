@@ -20,6 +20,16 @@ BAREAPK_GL_SOFT_ONLY=1 cargo test -p bareapk-gl     # without the graphics card
 BAREAPK_GL=dx12 cargo test -p bareapk-gl            # or vulkan, metal
 ```
 
+What does not work yet:
+
+- `glCopyImageSubData` between a compressed and a plain format.
+- Images whose format differs from that of their texture (`glBindImageTexture` with another format of the same size).
+- Colors of a border other than black, white and nothing, on the card. The processor has all of them.
+- `textureLod` and `textureGrad` with a level above 0 on textures that compare depth.
+- A framebuffer whose pictures have different sizes.
+- `eglPresentationTimeANDROID` has no effect. Pictures are shown as soon as they are done.
+- On some cards a line of width 1 covers more pixels than OpenGL ES says.
+
 `examples/speed.rs` measures how fast each back end makes programs and draws a flat and a solid scene:
 
 ```bash
