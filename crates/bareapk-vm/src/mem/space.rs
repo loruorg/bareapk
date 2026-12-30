@@ -261,9 +261,9 @@ impl Space {
 
     /// The mapped files that came since the last call.
     pub fn new_areas(&self) -> Vec<Area> {
-        let mut areas = self.areas.lock().unwrap_or_else(|e| e.into_inner());
-        let known = std::mem::replace(&mut areas.1, areas.0.len());
-        areas.0[known..].to_vec()
+        let mut noted = self.areas.lock().unwrap_or_else(|e| e.into_inner());
+        let (areas, known) = &mut *noted;
+        areas[std::mem::replace(known, areas.len())..].to_vec()
     }
 
     /// All mapped files.
