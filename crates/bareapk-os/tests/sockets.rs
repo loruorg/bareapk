@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use bareapk_os::abi::*;
 use bareapk_os::{
     Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, OpenPorts, Os, PollFd, Proxy, ProxyKind, SockAddr,
-    UnixAddr, name_of,
+    UnixAddr,
+    net::name_of,
 };
 use common::{APP, session};
 
