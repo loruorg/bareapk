@@ -1,0 +1,25 @@
+Web: scripts false zoom 100 files false fonts sans-serif
+Web: agent Mozilla/N (Linux; Android N; BareAPK Build/X; wv) AppleWebKit/N (KHTML, like Gecko) Version/N Chrome/N Mobile Safari/N
+Web: url null back false progress 100
+Web: started https://bareapk.test/base/
+Web: console LOG here https://bareapk.test/base/
+Web: finished https://bareapk.test/base/ title Data progress 100
+Web: url about:blank
+Web: result [1,2.5,"a\u003Cb",null,{"b":true}]
+Web: result "true 3 5 0.5 text [1, 2] JavaBridge false"
+Web: result "false 0 0 0.0 7 null JavaBridge false"
+Web: result "nineundefinedundefined"
+Web: result "Error: Java exception was raised during method invocation"
+Web: confirm Sure?
+Web: prompt Name? Zoe
+Web: result "trueZoe!yes"
+Web: started file:///android_asset/first.html
+Web: finished file:///android_asset/first.html title First progress 100
+Web: url file:///android_asset/first.html back true
+Web: result "rgb(0, 100, 0) 40"
+Web: ready
+> {"request":"wait_for_idle","quiet_ms":300,"timeout_ms":9000}
+> {"request":"view_tree"}
+< "class":"android.webkit.WebView"
+< "class":"android.widget.EditText","id":"city","hint":"City"
+< "text":"Press me"

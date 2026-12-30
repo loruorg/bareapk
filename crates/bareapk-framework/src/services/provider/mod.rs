@@ -1,8 +1,11 @@
 //! Content providers of the system: settings, documents and media, and empty ones for what this device has none of.
 
+mod contacts;
 mod documents;
 mod empty;
 mod media;
+mod messages;
+mod rows;
 pub(crate) mod settings;
 mod uri;
 
@@ -18,7 +21,25 @@ use crate::session::Session;
 pub(crate) use documents::{
     AUTHORITY as DOCUMENTS, create as create_document, id_of as document_id, mime_of,
 };
+pub(crate) use messages::{FAILED as FAILED_MESSAGE, messages};
 pub(crate) use uri::{Uri, decode, fits_mime};
+
+thread_local! {
+    /// If the shell of the device asks now, which may more than an app.
+    static FROM_SHELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn is_from_shell() -> bool {
+    FROM_SHELL.get()
+}
+
+/// Runs something with the rights of the shell, as `content insert` has them.
+pub(crate) fn as_shell<R>(work: impl FnOnce() -> R) -> R {
+    let before = FROM_SHELL.replace(true);
+    let result = work();
+    FROM_SHELL.set(before);
+    result
+}
 
 const INTERFACE: &str = "android/content/IContentProvider";
 
@@ -312,6 +333,12 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
         "settings" => settings::make(env, session)?,
         DOCUMENTS => publish(env, authority, Box::new(documents::Documents))?,
         "media" => publish(env, authority, Box::new(media::Media::new(env, session)?))?,
+        contacts::AUTHORITY | "contacts" => {
+            publish(env, authority, Box::new(contacts::Contacts::new(env, session)?))?
+        }
+        _ if messages::AUTHORITIES.contains(&authority) => {
+            publish(env, authority, Box::new(messages::Telephony(messages::messages(env)?)))?
+        }
         _ if empty::has(authority) => publish(env, authority, Box::new(empty::Empty))?,
         _ => return Ok(None),
     };
@@ -323,7 +350,9 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
 
 /// `ProviderInfo` of a provider of the system.
 pub(crate) fn system_info(env: &Env, authority: &str) -> Result<Option<Ref>, Thrown> {
-    if !["settings", DOCUMENTS, "media"].contains(&authority) && !empty::has(authority) {
+    let known = ["settings", DOCUMENTS, "media", contacts::AUTHORITY, "contacts"].contains(&authority)
+        || messages::AUTHORITIES.contains(&authority);
+    if !known && !empty::has(authority) {
         return Ok(None);
     }
     let info = env.new_object("android/content/pm/ProviderInfo", "()V", ())?;

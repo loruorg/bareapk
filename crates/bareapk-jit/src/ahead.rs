@@ -54,7 +54,10 @@ pub fn prepare(env: &Env, methods: &[&'static Method]) {
 pub fn make(env: &Env, methods: &[&'static Method], path: &Path, key: &[u8; 32]) -> Result<Made, Refused> {
     let start = Instant::now();
     let failed = |e: &dyn std::fmt::Display| Refused::Failed(e.to_string());
-    let shared = Shared::new(Cells::Ahead(AtomicU32::new(0)), env.vm().object_class())?;
+    let shared = Shared::new(
+        Cells::Ahead(AtomicU32::new(0), methods.iter().map(|m| m.number()).collect()),
+        env.vm().object_class(),
+    )?;
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, Piece, Option<Refused>)>> = Mutex::default();
     let vm: &Arc<Vm> = env.vm();
@@ -67,9 +70,18 @@ pub fn make(env: &Env, methods: &[&'static Method], path: &Path, key: &[u8; 32])
                 shared.translate(vm, method, None, ahead::unit_number(n), &mut context)
             }));
             // The units have their places already, so a method without code keeps its own.
-            let empty = || Piece { method, bytes: Vec::new(), inlined: Vec::new(), calls: Vec::new() };
+            let empty = || Piece {
+                method,
+                bytes: Vec::new(),
+                inlined: Vec::new(),
+                calls: Vec::new(),
+                links: Vec::new(),
+            };
             let (piece, refused) = match made {
-                Ok(Ok(m)) => (Piece { method, bytes: m.bytes, inlined: m.inlined, calls: m.calls }, None),
+                Ok(Ok(m)) => (
+                    Piece { method, bytes: m.bytes, inlined: m.inlined, calls: m.calls, links: m.links },
+                    None,
+                ),
                 Ok(Err(e)) => (empty(), Some(e)),
                 Err(_) => (empty(), Some(Refused::Failed("the compiler panicked".into()))),
             };

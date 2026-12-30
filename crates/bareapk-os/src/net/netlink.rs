@@ -18,6 +18,7 @@ const ROUTE: i32 = 0;
 const ERROR: u16 = 2;
 const DONE: u16 = 3;
 const NEW_ADDRESS: u16 = 20;
+const NEW_LINK: u16 = 16;
 const GET_LINK: u16 = 18;
 const GET_ADDRESS: u16 = 22;
 /// More messages follow.
@@ -67,6 +68,22 @@ fn mask(bits: u8) -> Ipv4Addr {
 
 fn broadcast(ip: Ipv4Addr, bits: u8) -> Ipv4Addr {
     Ipv4Addr::from(u32::from(ip) | !u32::from(mask(bits)))
+}
+
+/// One `RTM_NEWLINK` for each interface, without the address of the hardware.
+fn links(all: &[Interface], sequence: u32, port: u32) -> Vec<u8> {
+    let mut out = vec![];
+    for i in all {
+        let hardware: u16 = if i.index == 1 { 772 } else { 1 };
+        let mut body = vec![0, 0];
+        body.extend(hardware.to_le_bytes());
+        body.extend([i.index, i.flags, u32::MAX].iter().flat_map(|n| n.to_le_bytes()));
+        attribute(3, &[i.name.as_bytes(), &[0]].concat(), &mut body);
+        attribute(4, &i.mtu.to_le_bytes(), &mut body);
+        out.extend(message(NEW_LINK, MULTI, sequence, port, &body));
+    }
+    out.extend(message(DONE, MULTI, sequence, port, &[0; 4]));
+    out
 }
 
 /// One `RTM_NEWADDR` for each address.
@@ -120,7 +137,9 @@ impl NetlinkSocket {
         let port = *self.port.lock();
         let answer = match kinds as u16 {
             GET_ADDRESS => addresses(&os.interfaces(), sequence, port),
-            // Apps must not see the addresses of the hardware.
+            // Old apps may look at the interfaces, and the old C library of 32-bit apps does.
+            GET_LINK if os.is_small() => links(&os.interfaces(), sequence, port),
+            // New ones must not, because the answer has the addresses of the hardware.
             GET_LINK => return Err(Errno::EACCES),
             _ => {
                 let code = (-Errno::EPERM.raw()).to_le_bytes();

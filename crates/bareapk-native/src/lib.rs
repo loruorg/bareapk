@@ -1,5 +1,6 @@
 //! Loads and runs the native libraries of Android apps: ELF, guest processors, Linux system calls and JNI.
 
+mod a32;
 pub mod a64;
 mod abi;
 pub mod cpu;

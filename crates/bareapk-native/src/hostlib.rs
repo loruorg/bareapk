@@ -184,16 +184,38 @@ impl Process {
         }))?;
         let start: HostFunction = Box::new(move |t| {
             // The argument is the place for the address of the function.
-            let _ = crate::user::write(t.argument(0), open);
+            let _ = t.write_address(t.argument(0), open);
             Ok(())
         });
         let functions = BTreeMap::from([("netdClientInitDnsOpenProxy".to_owned(), start)]);
         self.add_library("libnetd_client.so", Parts { functions, rest: None }, Exports::default())
     }
 
-    /// The names of a library in the image.
+    /// The names of a library in the image. The libraries for 32-bit Arm are old, so names that came later are taken from those
+    /// of the platform for another type.
     fn exports(&self, name: &str) -> Result<Option<Exports>, NativeError> {
-        let path = format!("{}/{name}", self.abi().library_folder());
+        let folder = self.abi().library_folder();
+        let own = self.exports_in(folder, name)?;
+        if self.abi().is_wide() {
+            return Ok(own);
+        }
+        let Some(newer) = self.exports_in("/system/lib64", name)? else { return Ok(own) };
+        let mut all = own.unwrap_or_default();
+        let known: HashSet<String> =
+            all.functions.iter().chain(all.variables.iter().map(|v| &v.name)).cloned().collect();
+        all.functions.extend(newer.functions.into_iter().filter(|f| !known.contains(f)));
+        for mut v in newer.variables.into_iter().filter(|v| !known.contains(&v.name)) {
+            // An address has another size here.
+            if v.target.is_some() {
+                v.content.truncate(self.abi().word() as usize);
+            }
+            all.variables.push(v);
+        }
+        Ok(Some(all))
+    }
+
+    fn exports_in(&self, folder: &str, name: &str) -> Result<Option<Exports>, NativeError> {
+        let path = format!("{folder}/{name}");
         let os = self.os();
         let Ok(fd) = os.open(&path, O_RDONLY | O_CLOEXEC, 0) else { return Ok(None) };
         let len = os.fstat(fd)?.size as usize;
@@ -301,10 +323,19 @@ impl Thread {
 
     /// Sets the result of the function.
     pub fn give(&mut self, v: u64) {
-        self.cpu.x[0] = v;
+        if self.abi().is_wide() {
+            self.cpu.x[0] = v;
+        } else {
+            // A result of 64 bits has two registers. Nobody looks at the second one for a smaller result.
+            (self.cpu.x[0], self.cpu.x[1]) = (v & 0xffff_ffff, v >> 32);
+        }
     }
 
     pub fn give_float(&mut self, v: f32) {
-        self.cpu.v[0] = v.to_bits() as u128;
+        if self.abi().is_wide() {
+            self.cpu.v[0] = v.to_bits() as u128;
+        } else {
+            self.cpu.x[0] = v.to_bits() as u64;
+        }
     }
 }

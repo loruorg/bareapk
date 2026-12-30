@@ -1,0 +1,60 @@
+# TODO-APPSA
+apk com.mablanco.pricegrab_18.apk
+sha256 c4943fd8ab803d90f5a34a0665769cae70ca2695e87a34cc6ef7974813c28c75
+
+> start
+> wait_for text=Compare offers
+> type_text {"selector":"desc~=Price for Offer A","text":"2.50"}
+> type_text {"selector":"desc~=Quantity for Offer A","text":"500"}
+> type_text {"selector":"desc~=Price for Offer B","text":"4"}
+> type_text {"selector":"desc~=Quantity for Offer B","text":"1000"}
+> wait_for text=Offer B is cheaper
+> wait_for text=Save $1 per kg vs Offer A
+> wait_for text=20% less
+> picture result
+
+# 1000 kg in place of 1000 g cost much less.
+> tap desc~=Quantity unit for Offer B
+> tap text=kg
+> wait_for desc~=Quantity for Offer B, kilograms
+> wait_for text=99.9% less
+
+# A third offer, and the way back.
+> scroll_to text=Add offer
+> tap text=Add offer
+> scroll_to text=Offer C
+> picture three
+> set_theme dark
+> scroll_to text=Offer A
+> find text=2.50
+< "text":"2.50"
+> picture dark
+> set_theme light
+> rotate landscape
+> scroll_to text=2.50
+> picture landscape
+> rotate portrait
+> tap desc~=Clear all fields
+> gone text=2.50
+> wait_for text~=Enter
+
+> tap desc=Open settings
+> tap text=Dark
+> find class=View & checked=true
+> tap text=Custom
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"zł"}
+> picture settings
+> tap desc=Back to comparison
+> wait_for text=Price (zł)
+
+# The settings stay.
+> stop
+> start
+> wait_for text=Price (zł)
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Offer A
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Offer A
+> picture large

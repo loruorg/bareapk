@@ -57,7 +57,7 @@ impl Window for SurfaceWindow {
     fn show(&self, frame: Frame, paced: bool) {
         let (width, height) = self.target.size();
         if (frame.width as i32, frame.height as i32) == (width, height) {
-            self.target.present_content(Content::of_frame(frame));
+            self.target.present_frame(frame);
         } else {
             let picture = Content::of_frame(frame).picture();
             self.target.present_scaled(&picture);

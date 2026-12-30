@@ -162,24 +162,51 @@ fn shorty_of(params: &[&'static [u8]], ret: &[u8]) -> Vec<u8> {
     std::iter::once(letter(ret)).chain(params.iter().map(|p| letter(p))).collect()
 }
 
-/// Finishes a class whose members are `members` with the code in `codes`. The first `direct` ones are constructors.
+/// Finishes a class whose members are `members` with the code in `codes`. The first `direct` ones are constructors. All
+/// fields are static.
 pub(crate) fn finish(
     env: &Env,
-    mut class: Draft,
+    class: Draft,
     members: Vec<Member>,
     codes: Vec<NativeCode>,
     direct: u32,
     fields: Vec<(&'static str, &'static str)>,
 ) -> Result<&'static Class, Thrown> {
+    let statics = fields.len();
+    finish_parts(env, class, members, codes, Direct { constructors: direct, statics: 0 }, fields, statics)
+}
+
+/// How many of the first members are constructors, and how many after them are static methods.
+struct Direct {
+    constructors: u32,
+    statics: u32,
+}
+
+/// Finishes a class. The first `static_fields` fields are static, and the others belong to each object.
+fn finish_parts(
+    env: &Env,
+    mut class: Draft,
+    members: Vec<Member>,
+    codes: Vec<NativeCode>,
+    direct: Direct,
+    fields: Vec<(&'static str, &'static str)>,
+    static_fields: usize,
+) -> Result<&'static Class, Thrown> {
     let vm = env.vm();
-    let rows: Vec<link::FieldRow> =
-        (0..fields.len()).map(|i| (i as u32, access::PRIVATE | access::STATIC, b'L')).collect();
-    link::set_fields(vm, &mut class, &rows, rows.len());
+    let row = |(i, (_, ty)): (usize, &(&str, &str))| {
+        let kind = if i < static_fields { access::STATIC } else { 0 };
+        let letter = if ty.len() == 1 { ty.as_bytes()[0] } else { b'L' };
+        (i as u32, access::PRIVATE | kind, letter)
+    };
+    let rows: Vec<link::FieldRow> = fields.iter().enumerate().map(row).collect();
+    link::set_fields(vm, &mut class, &rows, static_fields);
     let mut methods = Vec::with_capacity(members.len());
     for (i, (m, code)) in members.iter().zip(codes).enumerate() {
         let code = vm.keep(code);
-        let flags = if (i as u32) < direct {
+        let flags = if (i as u32) < direct.constructors {
             access::PUBLIC | access::CONSTRUCTOR
+        } else if (i as u32) < direct.constructors + direct.statics {
+            access::PUBLIC | access::STATIC
         } else {
             let keep = access::PUBLIC | access::PROTECTED | access::VARARGS;
             m.origin.map_or(access::PUBLIC, |o| o.access & keep) | access::FINAL
@@ -191,7 +218,7 @@ pub(crate) fn finish(
         method.native = std::sync::atomic::AtomicPtr::new(std::ptr::from_ref(code).cast_mut());
         methods.push(method);
     }
-    class.direct_count = direct;
+    class.direct_count = direct.constructors + direct.statics;
     class.attached = Some(Attached { members, fields, throws: std::sync::OnceLock::new() });
     link::finish(env, class, methods)
 }
@@ -254,19 +281,78 @@ impl Env {
         let mut codes = vec![NativeCode::raw(move |env, _, args| env.invoke_raw(init, args))];
         for m in wanted {
             members.push(Member::of(m));
-            let dispatch = dispatch.clone();
-            codes.push(NativeCode::raw(move |env, _, args| {
-                let call = Invocation { this: Ref::from_offset(args[0]), method: m, args: &args[1..] };
-                let value = dispatch.call(env, &call)?;
-                if value.letter() != m.shorty[0] {
-                    let text = format!("Rust code returned {value:?} for {}", m.full_name());
-                    return Err(env.throw("java/lang/InternalError", &text));
-                }
-                Ok(value.to_raw())
-            }));
+            codes.push(dispatched(m, dispatch.clone()));
         }
         Ok(loader.note(finish(self, class, members, codes, 1, Vec::new())?))
     }
+}
+
+/// A static method of a runtime-made class: its name, its parameter types, its result and its code.
+pub(crate) type StaticMethod = (&'static str, Vec<&'static str>, &'static str, NativeCode);
+
+/// The field of a class made with [`Env::make_kind`] that names the Rust value of an object.
+pub(crate) const PEER: &str = "peer";
+
+impl Env {
+    /// Makes a class like [`Env::make_class`] that can also extend an abstract class and replace methods of it. It has all
+    /// constructors of its superclass, and a field for a Rust value. `replaces` picks the methods of the superclass that
+    /// have code and go to `dispatch` all the same.
+    pub(crate) fn make_kind(
+        &self,
+        spec: &ClassSpec<'_>,
+        statics: Vec<StaticMethod>,
+        replaces: impl Fn(&Method) -> bool,
+        dispatch: Arc<dyn Dispatch>,
+    ) -> Result<&'static Class, Thrown> {
+        let superclass = self.find_class_static(spec.superclass)?;
+        let interfaces: Vec<&'static Class> =
+            spec.interfaces.iter().map(|i| self.find_class_static(i)).collect::<Result<_, _>>()?;
+        let descriptor = super::loader::descriptor_of(spec.name);
+        let loader = self.vm().boot_loader();
+        let class = link::made_class(self, loader, &descriptor, superclass, &interfaces)?;
+        let (mut members, mut codes) = (Vec::new(), Vec::new());
+        for init in superclass.direct_methods().iter().filter(|m| m.is_constructor() && !m.is_static()) {
+            members.push(Member { origin: None, ..Member::of(init) });
+            codes.push(NativeCode::raw(move |env, _, args| env.invoke_raw(init, args)));
+        }
+        let direct = Direct { constructors: members.len() as u32, statics: statics.len() as u32 };
+        for (name, params, ret, code) in statics {
+            let params = params.into_iter().map(str::as_bytes).collect();
+            members.push(Member { name: name.as_bytes(), params, ret: ret.as_bytes(), origin: None });
+            codes.push(code);
+        }
+        let mut wanted: Vec<&'static Method> = Vec::new();
+        let inherited = (0..superclass.vtable_len).map(|s| superclass.vtable_method(s));
+        for m in inherited.filter(|m| m.is_abstract() || m.access & access::FINAL == 0 && replaces(m)) {
+            if !wanted.iter().any(|w| w.same_signature(m)) {
+                wanted.push(m);
+            }
+        }
+        for m in abstract_methods(superclass, &interfaces) {
+            if !wanted.iter().any(|w| w.same_signature(m)) {
+                wanted.push(m);
+            }
+        }
+        for m in wanted {
+            members.push(Member::of(m));
+            codes.push(dispatched(m, dispatch.clone()));
+        }
+        let fields = vec![(PEER, "J")];
+        Ok(loader.note(finish_parts(self, class, members, codes, direct, fields, 0)?))
+    }
+}
+
+/// Code of a method that hands each call to `dispatch`.
+fn dispatched(m: &'static Method, dispatch: Arc<dyn Dispatch>) -> NativeCode {
+    NativeCode::raw(move |env, _, args| {
+        let call = Invocation { this: Ref::from_offset(args[0]), method: m, args: &args[1..] };
+        let value = dispatch.call(env, &call)?;
+        if value.letter() != m.shorty[0] {
+            let text = format!("Rust code returned {value:?} for {}", m.full_name());
+            return Err(env.throw("java/lang/InternalError", &text));
+        }
+        Ok(value.to_raw())
+    })
 }
 
 /// The methods of the interfaces that need code, each signature once.

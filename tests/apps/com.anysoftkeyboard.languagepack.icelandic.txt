@@ -1,0 +1,39 @@
+# TODO-APPSA
+apk com.anysoftkeyboard.languagepack.icelandic_6158.apk
+sha256 07bb511f04dbeb2b619449ccd9ae9a68f211cad2eb8858c5c265d9ff387f8bc0
+
+# A pack for a keyboard app. Alone it has one page, with a link and a button that opens the store.
+> start
+> wait_for text=Icelandic for AnySoftKeyboard
+> wait_for text~=Thank you for installing Icelandic
+> wait_for desc=A screenshot of the addon
+> tap id=add_on_web_site
+! "url":"https://anysoftkeyboard.github.io/"
+> scroll_to id=action_description
+> find id=action_description
+< AnySoftKeyboard is not installed on your device
+> scroll_to id=action_button
+> tap id=action_button
+! "url":"https://play.google.com/store/search?q=com.menny.android.anysoftkeyboard"
+> scroll_to id=release_notes
+> find id=release_notes
+< Completely revised pack
+> picture end
+
+> rotate landscape
+> scroll_to id=action_button
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Welcome
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> scroll_to id=release_notes
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> scroll_to id=release_notes
+> picture large
+> stop
+> start
+> wait_for text=Welcome

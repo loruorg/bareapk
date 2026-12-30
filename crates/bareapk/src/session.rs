@@ -15,12 +15,16 @@ use bareapk_control::{
     FromController, FromSession, Receiver, Reply, Request, Sender, SessionOptions,
 };
 
+use crate::window;
+
 /// Starts an engine. `bareapk_framework::start` is the real one.
 pub type StartEngine = fn(SessionOptions, Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure>;
 
 struct ToController<W: Write> {
     sender: Mutex<Sender<W>>,
     frames: Option<FrameBuffer>,
+    /// Whether the controller knows that the app runs. Before, it waits for that or for a refusal.
+    ready: AtomicBool,
     /// Whether the last event was sent. Nothing comes after it.
     ended: AtomicBool,
     end: mpsc::Sender<Result<(), Failure>>,
@@ -59,17 +63,14 @@ impl<W: Write + Send> EngineHost for ToController<W> {
 
 /// Runs a session over two byte streams until the app ends, or the controller stops it or goes away.
 ///
-/// Every request has its own thread, so a request that waits does not hold back the others. Input is the exception: it
-/// keeps its order.
+/// A session with a window has to run on the main thread of its process. Every request has its own thread, so a request
+/// that waits does not hold back the others. Input is the exception: it keeps its order.
 pub fn serve<R, W>(input: R, output: W, start: StartEngine) -> Result<(), Failure>
 where
     R: Read + Send + 'static,
     W: Write + Send + 'static,
 {
     let Channel { mut receiver, sender } = Channel::new(input, output);
-    let lost = |error: std::io::Error| {
-        Failure::new(FailureKind::Ended, format!("the controller sent something unknown: {error}"))
-    };
     let Some((FromController::Start { options, frames }, _)) = receiver.receive().map_err(lost)? else {
         return Err(Failure::new(FailureKind::InvalidRequest, "the first message must say what to start"));
     };
@@ -80,37 +81,77 @@ where
         None => (None, None),
     };
     let (end, ended) = mpsc::channel();
-    let host = Arc::new(ToController {
+    let controller = Arc::new(ToController {
         sender: Mutex::new(sender),
         frames,
+        ready: AtomicBool::new(false),
         ended: AtomicBool::new(false),
-        end: end.clone(),
+        end,
     });
-    let engine = match bad_frames {
+    let session = Session { receiver, controller: Arc::clone(&controller), ended };
+    let window = options.window;
+    let result = match bad_frames {
         Some(error) => {
             Err(Failure::new(FailureKind::InvalidRequest, format!("cannot open the screen file: {error}")))
         }
-        None => start(*options, host.clone()),
-    };
-    let engine = match engine {
-        Ok(engine) => engine,
-        Err(failure) => {
-            host.send(&FromSession::Refused { failure: failure.clone() }, &[]);
-            return Err(failure);
+        None if window => {
+            let run =
+                Box::new(move |options, host, opened: Opened| session.run(options, host, start, opened));
+            window::run(*options, controller.clone(), run)
         }
+        None => session.run(*options, controller.clone(), start, Box::new(|_| Ok(()))),
     };
-    host.send(&FromSession::Ready, &[]);
-    let (orders, answers) = (Arc::clone(&engine), Arc::clone(&host));
-    // The input can stay open after the app has ended, so another thread waits for it.
-    thread::spawn(move || {
-        let _ = end.send(obey(&mut receiver, &orders, &answers).map_err(lost));
-    });
-    let result = ended.recv().unwrap_or(Ok(()));
-    if !host.ended.load(Ordering::Acquire) {
-        let _ = engine.handle(Request::Stop);
-        host.event(Event::Ended(ExitReason::Stopped));
+    if let Err(failure) = &result
+        && !controller.ready.load(Ordering::Acquire)
+    {
+        controller.send(&FromSession::Refused { failure: failure.clone() }, &[]);
     }
     result
+}
+
+fn lost(error: std::io::Error) -> Failure {
+    Failure::new(FailureKind::Ended, format!("the controller sent something unknown: {error}"))
+}
+
+/// Gets the engine before the controller hears that the app runs.
+type Opened = Box<dyn FnOnce(&Arc<dyn Engine>) -> Result<(), Failure> + Send>;
+
+/// The app and its controller, from the start of the engine to its end.
+struct Session<R: Read, W: Write> {
+    receiver: Receiver<R>,
+    controller: Arc<ToController<W>>,
+    ended: mpsc::Receiver<Result<(), Failure>>,
+}
+
+impl<R: Read + Send + 'static, W: Write + Send + 'static> Session<R, W> {
+    fn run(
+        self,
+        options: SessionOptions,
+        host: Arc<dyn EngineHost>,
+        start: StartEngine,
+        opened: Opened,
+    ) -> Result<(), Failure> {
+        let Self { mut receiver, controller, ended } = self;
+        let engine = start(options, host)?;
+        if let Err(failure) = opened(&engine) {
+            let _ = engine.handle(Request::Stop);
+            return Err(failure);
+        }
+        controller.ready.store(true, Ordering::Release);
+        controller.send(&FromSession::Ready, &[]);
+        let (orders, answers) = (Arc::clone(&engine), Arc::clone(&controller));
+        let end = controller.end.clone();
+        // The input can stay open after the app has ended, so another thread waits for it.
+        thread::spawn(move || {
+            let _ = end.send(obey(&mut receiver, &orders, &answers).map_err(lost));
+        });
+        let result = ended.recv().unwrap_or(Ok(()));
+        if !controller.ended.load(Ordering::Acquire) {
+            let _ = engine.handle(Request::Stop);
+            controller.event(Event::Ended(ExitReason::Stopped));
+        }
+        result
+    }
 }
 
 /// Does what the controller asks, until it says stop or closes the stream.
