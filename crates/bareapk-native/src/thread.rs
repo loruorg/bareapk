@@ -41,12 +41,17 @@ pub struct ThreadLink {
 impl ThreadLink {
     /// Makes the thread look at its signals and at the end of the process.
     pub fn poke(&self) {
+        self.look_up();
+        self.task.interrupt();
+    }
+
+    /// Makes the thread leave guest code for a moment, and does not wake it when it waits.
+    pub(crate) fn look_up(&self) {
         let p = self.attention.load(Ordering::Acquire);
         if !p.is_null() {
             // SAFETY: `Thread::drop` clears the pointer while it holds the list of threads, through which every caller goes.
             unsafe { AtomicU32::from_ptr(p) }.store(1, Ordering::Release);
         }
-        self.task.interrupt();
     }
 }
 
@@ -120,6 +125,7 @@ impl Thread {
     /// Runs guest code until it reaches a gate or ends.
     pub fn run(&mut self) -> Exit {
         loop {
+            self.process.wait_for_thaw();
             if self.process.exit_code().is_some() {
                 return Exit::Process(self.process.exit_code().unwrap_or(0));
             }

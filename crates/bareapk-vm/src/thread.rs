@@ -265,6 +265,45 @@ impl Vm {
     }
 }
 
+/// Java code of a runtime stands still while this exists.
+pub struct Frozen {
+    /// Dropping it is the sign to go on.
+    end: Option<std::sync::mpsc::Sender<()>>,
+    holder: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Vm {
+    /// Stops all threads in managed code, for a session that is paused. A thread that waits or computes in native code goes on
+    /// until it comes back. While this lasts, attaching a thread and every call into the runtime wait.
+    pub fn freeze(self: &Arc<Self>) -> std::io::Result<Frozen> {
+        let (end, over) = std::sync::mpsc::channel::<()>();
+        let (tell, told) = std::sync::mpsc::channel();
+        let vm = self.clone();
+        // The guards of a stopped world belong to a thread, so one holds them.
+        let holder = std::thread::Builder::new().name("frozen".into()).spawn(move || {
+            let world = vm.threads.world.lock().unwrap_or_else(|e| e.into_inner());
+            let stopped = vm.stop_world(None, world);
+            let _ = tell.send(());
+            // The sender only ever goes away.
+            let _ = over.recv();
+            drop(stopped);
+        })?;
+        // The thread ends early only after a panic, and then nothing is frozen.
+        let _ = told.recv();
+        Ok(Frozen { end: Some(end), holder: Some(holder) })
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        self.end = None;
+        if let Some(holder) = self.holder.take() {
+            // A panic of the holder has let the threads go already.
+            let _ = holder.join();
+        }
+    }
+}
+
 impl Drop for Stopped<'_> {
     fn drop(&mut self) {
         let guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());

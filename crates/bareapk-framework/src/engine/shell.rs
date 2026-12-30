@@ -70,7 +70,8 @@ impl Runtime {
 pub(crate) fn of_app(vm: &Arc<Vm>) -> Option<Shell> {
     let session = crate::session::of(vm)?;
     let user = User::app(vm.os().getuid());
-    Some(Runtime { session, vm: vm.clone(), fingers: Arc::default() }.shell(user))
+    let runtime = Runtime { session, vm: vm.clone(), fingers: Arc::default(), frozen: Arc::default() };
+    Some(runtime.shell(user))
 }
 
 fn text(env: &Env, value: &str) -> Result<Ref, Thrown> {

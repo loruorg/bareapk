@@ -6,6 +6,7 @@
 mod changes;
 
 use std::sync::Arc;
+use std::sync::mpsc::SyncSender;
 
 use bareapk_control::{Event, ExitReason};
 use bareapk_vm::{Env, Global, Ref, Thrown};
@@ -97,6 +98,8 @@ pub(crate) struct Stack {
     thread: Mutex<Option<Arc<Global>>>,
     /// `IActivityClientController`.
     controller: Mutex<Option<Arc<Global>>>,
+    /// The end of the session: activities that have not stopped yet, and who waits for them.
+    closing: Mutex<Option<(Vec<u64>, SyncSender<()>)>>,
 }
 
 /// Everything that a start needs beside the intent.
@@ -129,7 +132,13 @@ impl<'a> Item<'a> {
 
 impl Stack {
     pub fn new(session: Arc<Session>) -> Self {
-        Self { session, records: Mutex::default(), thread: Mutex::default(), controller: Mutex::default() }
+        Self {
+            session,
+            records: Mutex::default(),
+            thread: Mutex::default(),
+            controller: Mutex::default(),
+            closing: Mutex::default(),
+        }
     }
 
     pub fn set_thread(&self, env: &Env, thread: Ref) {
@@ -327,6 +336,9 @@ impl Stack {
 
     /// Brings the activities into the state that their order asks for: the top one resumed, all others paused.
     fn settle(&self, env: &Env) -> Result<(), Thrown> {
+        if self.closing.lock().is_some() {
+            return Ok(());
+        }
         let (top, resumed) = {
             let records = self.records.lock();
             let top = records.list.iter().rev().find(|r| !r.finishing).map(|r| (r.id, r.state));
@@ -548,7 +560,35 @@ impl Stack {
         let saved = saved.non_null().map(|s| env.global(s));
         if let Some(id) = self.find(env, token) {
             self.with(id, |r| r.saved = saved);
+            let mut closing = self.closing.lock();
+            if let Some((waiting, tell)) = &mut *closing {
+                waiting.retain(|w| *w != id);
+                if waiting.is_empty() {
+                    // Whoever waited may have given up.
+                    let _ = tell.try_send(());
+                }
+            }
         }
+    }
+
+    /// Stops all activities because the session ends, and tells `done` when they have saved their state. The platform waits
+    /// in `onStop` for settings that are still to be written.
+    pub fn close(&self, env: &Env, done: SyncSender<()>) -> Result<(), Thrown> {
+        let open: Vec<u64> = {
+            let records = self.records.lock();
+            let is_open = |r: &&Record| matches!(r.state, State::Resumed | State::Pausing | State::Paused);
+            records.list.iter().filter(is_open).map(|r| r.id).collect()
+        };
+        if open.is_empty() {
+            let _ = done.try_send(());
+        }
+        *self.closing.lock() = Some((open.clone(), done));
+        for id in open {
+            // The app goes through the states in between by itself.
+            let item = Item::new(env, "StopActivityItem")?;
+            self.send(env, id, &[], Some(item.object))?;
+        }
+        Ok(())
     }
 
     fn destroy(&self, env: &Env, id: u64) -> Result<(), Thrown> {

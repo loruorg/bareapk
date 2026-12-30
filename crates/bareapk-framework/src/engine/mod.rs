@@ -15,7 +15,8 @@ use bareapk_control::{
     Engine, EngineHost, ExitReason, Failure, FailureKind, Payload, Reply, Request, SessionInfo,
     SessionOptions, Stats,
 };
-use bareapk_vm::{Env, Thrown, Vm};
+use bareapk_vm::{Env, Frozen, Thrown, Vm};
+use parking_lot::Mutex;
 
 use crate::device::State;
 use crate::launch::{self, Started};
@@ -28,19 +29,25 @@ use crate::session::Session;
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// Longest time that an app has to save its state when the session stops.
+const FAREWELL: Duration = Duration::from_secs(2);
+const PAUSED: &str = "the app is paused. Send `resume` first";
+
 /// A running app. Copies are the same one.
 #[derive(Clone)]
 pub struct Runtime {
     session: Arc<Session>,
     vm: Arc<Vm>,
     fingers: Arc<input::Fingers>,
+    /// Holds the threads of the app while it is paused.
+    frozen: Arc<Mutex<Option<Frozen>>>,
 }
 
 impl Runtime {
     /// Starts an app, as [`start`](crate::start) does.
     pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Self, Failure> {
         let Started { session, vm } = launch::start(options, host)?;
-        Ok(Self { session, vm, fingers: Default::default() })
+        Ok(Self { session, vm, fingers: Default::default(), frozen: Arc::default() })
     }
 
     /// Runs code on the main thread of the app and waits for its result.
@@ -48,6 +55,9 @@ impl Runtime {
         &self,
         work: impl FnOnce(&Env) -> Result<R, Thrown> + Send + 'static,
     ) -> Result<R, Failure> {
+        if self.frozen.lock().is_some() {
+            return Err(Failure::new(FailureKind::InvalidRequest, PAUSED));
+        }
         let main = looper::main(&self.vm);
         let main =
             main.ok_or_else(|| Failure::new(FailureKind::Unsupported, "the app has not started yet"))?;
@@ -63,6 +73,41 @@ impl Runtime {
             Ok(Err(trace)) => Err(Failure::new(FailureKind::Internal, trace)),
             Err(_) => Err(Failure::new(FailureKind::Timeout, "the main thread of the app does not answer")),
         }
+    }
+
+    /// Lets no code of the app run. The last picture stays.
+    fn pause(&self) -> Result<(), Failure> {
+        let mut frozen = self.frozen.lock();
+        if frozen.is_none() {
+            let held = self.vm.freeze();
+            let failed = |e| Failure::new(FailureKind::Internal, format!("the app cannot be paused: {e}"));
+            *frozen = Some(held.map_err(failed)?);
+            if let Some(jni) = self.session.jni()
+                && let Some(process) = jni.process()
+            {
+                process.freeze();
+            }
+        }
+        Ok(())
+    }
+
+    fn resume(&self) {
+        let mut frozen = self.frozen.lock();
+        if let Some(jni) = self.session.jni()
+            && let Some(process) = jni.process()
+        {
+            process.thaw();
+        }
+        *frozen = None;
+    }
+
+    /// Tells the activities that nobody sees them any more, so that they save what they have. An app that takes too long
+    /// loses it, as on a phone.
+    fn say_goodbye(&self) {
+        let Some(main) = looper::main(&self.vm).filter(|_| !self.session.has_ended()) else { return };
+        let (tell, told) = sync_channel(1);
+        main.post(move |env| activity::stack(env).close(env, tell));
+        let _ = told.recv_timeout(FAREWELL);
     }
 
     fn change_device(&self, change: impl FnOnce(&mut State) + Send + 'static) -> Result<Reply, Failure> {
@@ -89,7 +134,7 @@ impl Runtime {
             height: height as u32,
             density: state.display.density,
             orientation: state.shown_orientation(),
-            paused: false,
+            paused: self.frozen.lock().is_some(),
             abi: app.abi.clone(),
             api_level: self.session.device.api,
         }
@@ -115,6 +160,21 @@ impl Engine for Runtime {
     fn handle(&self, request: Request) -> Result<(Reply, Payload), Failure> {
         if self.session.has_ended() {
             return Err(Failure::new(FailureKind::Ended, "the session has ended"));
+        }
+        // Everything else needs code of the app.
+        let is_quiet = matches!(
+            request,
+            Request::Info
+                | Request::Stats
+                | Request::Logs { .. }
+                | Request::Screenshot { .. }
+                | Request::Shell { .. }
+                | Request::Pause
+                | Request::Resume
+                | Request::Stop
+        );
+        if !is_quiet && self.frozen.lock().is_some() {
+            return Err(Failure::new(FailureKind::InvalidRequest, PAUSED));
         }
         let reply = match request {
             Request::Info => Reply::Info(self.info()),
@@ -198,7 +258,17 @@ impl Engine for Runtime {
                 let (code, output) = self.run_command(&command);
                 Reply::Shell { code, output }
             }
+            Request::Pause => {
+                self.pause()?;
+                Reply::Done
+            }
+            Request::Resume => {
+                self.resume();
+                Reply::Done
+            }
             Request::Stop => {
+                self.resume();
+                self.say_goodbye();
                 self.session.end(ExitReason::Stopped);
                 Reply::Done
             }

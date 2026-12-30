@@ -7,12 +7,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bareapk_os::abi::*;
 use bareapk_os::{Errno, Os, fault};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
 
 use crate::a64::cpu::Cpu;
 use crate::a64::engine::Shared;
@@ -138,6 +138,8 @@ pub struct Process {
     symbols: RwLock<HashMap<String, u64>>,
     libraries: Mutex<HashMap<String, Arc<Loaded>>>,
     exit: OnceLock<i32>,
+    /// True while no guest code may run. Threads that are frozen wait for the end of it.
+    frozen: (AtomicBool, Mutex<()>, Condvar),
     /// Calls and options that nobody has written yet, with their number of uses.
     missing: Mutex<BTreeMap<String, u64>>,
     /// Called with the code when the guest ends the process.
@@ -236,6 +238,7 @@ impl Process {
             symbols: RwLock::default(),
             libraries: Mutex::default(),
             exit: OnceLock::new(),
+            frozen: Default::default(),
             missing: Mutex::default(),
             on_exit: Mutex::new(None),
             system_calls: AtomicU64::new(0),
@@ -488,6 +491,30 @@ impl Process {
         }
         if let Some(f) = &*self.on_exit.lock() {
             f(code);
+        }
+    }
+
+    /// Lets no guest code run until [`thaw`](Self::thaw). Threads stop a little later, each at its next jump. One that waits
+    /// in a system call stays there.
+    pub fn freeze(&self) {
+        self.frozen.0.store(true, Ordering::SeqCst);
+        self.threads.lock().values().for_each(|t| t.look_up());
+    }
+
+    pub fn thaw(&self) {
+        let guard = self.frozen.1.lock();
+        self.frozen.0.store(false, Ordering::SeqCst);
+        drop(guard);
+        self.frozen.2.notify_all();
+    }
+
+    /// Waits as long as the process is frozen.
+    pub(crate) fn wait_for_thaw(&self) {
+        if self.frozen.0.load(Ordering::Relaxed) {
+            let mut guard = self.frozen.1.lock();
+            while self.frozen.0.load(Ordering::SeqCst) {
+                self.frozen.2.wait(&mut guard);
+            }
         }
     }
 
