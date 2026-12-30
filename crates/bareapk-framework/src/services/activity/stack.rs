@@ -165,6 +165,19 @@ impl Stack {
         records.list.iter().rev().find(|r| r.state == State::Resumed).map(|r| r.class.clone())
     }
 
+    /// Class and state of every activity, the highest first.
+    pub fn states(&self) -> Vec<(String, &'static str)> {
+        let name = |state: State| match state {
+            State::Waiting => "INITIALIZING",
+            State::Resumed => "RESUMED",
+            State::Pausing => "PAUSING",
+            State::Paused => "PAUSED",
+            State::Stopped => "STOPPED",
+            State::Destroying => "DESTROYING",
+        };
+        self.records.lock().list.iter().rev().map(|r| (r.class.clone(), name(r.state))).collect()
+    }
+
     pub fn is_root(&self, env: &Env, token: Ref) -> bool {
         self.records.lock().list.first().is_some_and(|r| r.token.get(env) == token)
     }
