@@ -98,6 +98,9 @@ fn apply_free(env: &Env, function: i64, object: i64) -> Result<(), Thrown> {
     }
 }
 
+/// The field of a thread that has not started and has got the permit of `LockSupport` already.
+pub(super) const EARLY_PERMIT: &str = "unparkedBeforeStart";
+
 fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown> {
     if thread.is_null() {
         return Err(env.throw_null("thread == null"));
@@ -111,6 +114,9 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
         env.throw("java/lang/OutOfMemoryError", &text)
     };
     let Some(shared) = vm.threads.add(&name, daemon) else { return Err(no_memory("too many threads")) };
+    if env.field::<bool>(thread, EARLY_PERMIT)? {
+        shared.unpark();
+    }
     let handle = env.global(thread);
     env.store_at(thread, known.thread_peer, i64::from(shared.id), SeqCst);
     let (child, id) = (vm.clone(), shared.id);

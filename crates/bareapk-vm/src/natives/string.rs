@@ -66,8 +66,8 @@ pub(super) fn register(reg: &mut Registry) {
             "newStringFromUtf16Bytes",
             "([BII)Ljava/lang/String;",
             |env: &Env, bytes: Ref, at: i32, len: i32| {
-                // `at` and `len` count characters.
-                let part = env.array_range::<i8>(bytes, at.saturating_mul(2), len.saturating_mul(2))?;
+                // `at` counts bytes, and `len` characters.
+                let part = env.array_range::<i8>(bytes, at, len.saturating_mul(2))?;
                 let units: Vec<u16> = (0..len as usize)
                     .map(|i| u16::from_le_bytes([part.get(i * 2) as u8, part.get(i * 2 + 1) as u8]))
                     .collect();

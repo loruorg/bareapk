@@ -93,21 +93,32 @@ impl Class {
         let own = |c: &'static Class| {
             c.methods().iter().find(|m| m.hash == hash && m.access & mflag::COPIED == 0 && same(m))
         };
-        let mut up = Some(self);
-        while let Some(c) = up {
-            if let Some(m) = own(c) {
+        if let Some(m) = own(self) {
+            return Some(m);
+        }
+        if let Some(parent) = self.parent().filter(|_| !self.is_interface()) {
+            // What the class inherits, or got from interfaces in place of that. The linker has used this index already. With an
+            // obfuscator, methods that cannot see each other share a name. Then the nearest one counts.
+            let inherited = parent.slots_with(hash).map(|slot| self.vtable_method(slot)).filter(|m| same(m));
+            let nearest = inherited.max_by_key(|m| (m.access & mflag::COPIED == 0, m.class().depth));
+            // Then methods of its own interfaces, which have a slot too, and what no table has.
+            let new = || {
+                let new = (parent.vtable_len..self.vtable_len).map(|slot| self.vtable_method(slot));
+                new.filter(|m| m.hash == hash).find(|m| same(m))
+            };
+            let direct = || {
+                let mut up = Some(parent);
+                while let Some(c) = up {
+                    if let Some(m) = c.direct_methods().iter().find(|m| m.hash == hash && same(m)) {
+                        return Some(m);
+                    }
+                    up = c.parent();
+                }
+                None
+            };
+            if let Some(m) = nearest.or_else(new).or_else(direct) {
                 return Some(m);
             }
-            up = c.parent();
-        }
-        // Methods that classes got from interfaces have a slot in the table, which makes calls simple.
-        if !self.is_interface()
-            && let Some(m) = self
-                .slots_with(hash)
-                .map(|s| self.vtable_method(s))
-                .find(|m| m.access & mflag::COPIED != 0 && same(m))
-        {
-            return Some(m);
         }
         let mut found: Option<&'static Method> = None;
         for m in self.rows().iter().filter_map(|i| own(i.interface())) {
