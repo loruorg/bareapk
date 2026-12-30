@@ -1,10 +1,12 @@
 //! One sound that plays: a buffer that somebody fills while it plays, or a whole clip that is there from the start.
 
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
+use super::effects::{Chain, Effects};
 use super::resample::{Frame, Resampler};
 use super::shape::Shaper;
 use super::stretch::Stretch;
@@ -141,6 +143,8 @@ pub(super) struct State {
     speed: f32,
     pitch: f32,
     volume: [f32; 2],
+    /// Made when an effect belongs to the session.
+    chain: Option<Box<Chain>>,
     /// Curves for the volume, with their numbers.
     shapers: Vec<(i32, Shaper)>,
     /// Volume at the end of the last block, from which the next one starts, so that a change makes no noise.
@@ -177,6 +181,8 @@ pub struct Track {
     format: Format,
     /// Index of the volume that the user sets for this kind of sound.
     pub(super) group: usize,
+    /// Number of the audio session that the sound belongs to.
+    session: AtomicI32,
     pub(super) state: Mutex<State>,
     room: Condvar,
     mixer: Weak<Shared>,
@@ -191,6 +197,14 @@ pub struct Options {
     pub group: usize,
     /// Called when something happens. It must return quickly.
     pub listener: Option<Listener>,
+}
+
+/// What happens with the frames of a track.
+pub(super) struct Output {
+    /// The volume of its group.
+    pub level: f32,
+    pub heard: bool,
+    pub effects: Option<Arc<Effects>>,
 }
 
 impl Track {
@@ -224,6 +238,7 @@ impl Track {
             speed: 1.0,
             pitch: 1.0,
             volume: [1.0; 2],
+            chain: None,
             shapers: Vec::new(),
             heard: [1.0; 2],
             limit: capacity,
@@ -240,6 +255,7 @@ impl Track {
         Track {
             format: o.format,
             group: o.group,
+            session: AtomicI32::new(0),
             state: Mutex::new(state),
             room: Condvar::new(),
             mixer,
@@ -249,6 +265,15 @@ impl Track {
 
     pub fn format(&self) -> &Format {
         &self.format
+    }
+
+    pub fn session(&self) -> i32 {
+        self.session.load(Ordering::Relaxed)
+    }
+
+    /// Effects change the sound of a whole session.
+    pub fn set_session(&self, session: i32) {
+        self.session.store(session, Ordering::Relaxed);
     }
 
     fn wake_mixer(&self) {
@@ -439,6 +464,11 @@ impl Track {
         self.state.lock().played
     }
 
+    /// Frames that have left the buffer since the track was made, by the mixer or by a flush.
+    pub fn taken(&self) -> u64 {
+        self.state.lock().source.read
+    }
+
     /// Moves a clip to another frame.
     pub fn set_position(&self, frame: u64) {
         let mut s = self.state.lock();
@@ -515,7 +545,7 @@ impl Track {
     }
 
     /// Adds the next frames of the track to `out`, or only lets the time pass when nobody listens.
-    pub(super) fn play(&self, out: &mut [Frame], block: &mut [Frame], level: f32, heard: bool, now: Instant) {
+    pub(super) fn play(&self, out: &mut [Frame], block: &mut [Frame], to: Output, now: Instant) {
         let mut events = [None; 4];
         let mut count = 0;
         let mut tell = |e: Event| {
@@ -549,12 +579,15 @@ impl Track {
                 None => s.resampler.run(step, block, next),
             };
             debug_assert!(clip || s.source.read - before == taken);
-            let mut level = level;
+            let mut level = to.level;
             for (_, shaper) in &mut s.shapers {
                 shaper.advance(made as f64 / f64::from(RATE));
                 level *= shaper.volume();
             }
-            if heard {
+            if let Some(effects) = to.effects {
+                s.chain.get_or_insert_default().run(&effects, &mut block[..made]);
+            }
+            if to.heard {
                 let want = [s.volume[0] * level, s.volume[1] * level];
                 let from = s.heard;
                 let part = 1.0 / made.max(1) as f32;

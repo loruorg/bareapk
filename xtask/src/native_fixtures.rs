@@ -31,21 +31,29 @@ fn compiler() -> Result<PathBuf, String> {
     Ok(host.join("bin"))
 }
 
+/// The compiler for a processor type and a version of Android. On Windows, the NDK has scripts in their place.
+fn clang(bin: &Path, name: &str) -> Command {
+    Command::new(bin.join(if cfg!(windows) { format!("{name}.cmd") } else { name.to_owned() }))
+}
+
 /// Makes the library of an app from all files of a folder, with the glue code for `NativeActivity` that the NDK has.
 pub fn app_library(folder: &Path, library: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let bin = compiler()?;
     let ndk = bin.ancestors().nth(5).ok_or("the NDK has another form")?;
     let glue = ndk.join("sources/android/native_app_glue");
-    let mut clang = Command::new(bin.join("aarch64-linux-android29-clang"));
+    let mut clang = clang(&bin, "aarch64-linux-android29-clang");
     clang
         .args(["-O2", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-shared", "-fPIC", "-I"])
         .arg(&glue);
-    clang.args(["-Wl,-z,max-page-size=16384", "-u", "ANativeActivity_onCreate"]);
+    clang.args(["-Wl,-z,max-page-size=16384", "-Wl,--as-needed", "-u", "ANativeActivity_onCreate"]);
     clang.arg("-o").arg(library).arg(glue.join("android_native_app_glue.c"));
     for entry in std::fs::read_dir(folder)? {
-        clang.arg(entry?.path());
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "c") {
+            clang.arg(path);
+        }
     }
-    execute(clang.args(["-landroid", "-llog"]))?;
+    execute(clang.args(["-landroid", "-llog", "-laaudio", "-lOpenSLES", "-lmediandk", "-lm"]))?;
     Ok(())
 }
 
@@ -122,7 +130,7 @@ fn run_kind(kind: &Kind, names: &[String]) -> Result<(), String> {
                 _ => 28,
             };
             let language = if cxx { "++" } else { "" };
-            let mut c = Command::new(bin.join(format!("{}{level}-clang{language}", kind.compiler)));
+            let mut c = clang(&bin, &format!("{}{level}-clang{language}", kind.compiler));
             c.args(["-O2", "-g1", "-Wall"]).args(kind.options);
             if kind.abi == "armeabi-v7a" {
                 // Both instruction sets of 32-bit Arm. Apps have mostly the second one.
@@ -181,7 +189,7 @@ fn build_jni(
     let classes = out.join("classes");
     std::fs::create_dir_all(&classes)?;
     let level = if kind.abi == "armeabi-v7a" { 24 } else { 28 };
-    let mut clang = Command::new(bin.join(format!("{}{level}-clang", kind.compiler)));
+    let mut clang = clang(bin, &format!("{}{level}-clang", kind.compiler));
     clang.args(["-O2", "-g1", "-Wall", "-Wextra", "-shared", "-fPIC", "-Wl,-soname,libjnifixture.so", "-o"]);
     execute(clang.arg(out.join("libjnifixture.so")).arg(folder.join("jni.c")))?;
     let tools = Tools::find()?;
