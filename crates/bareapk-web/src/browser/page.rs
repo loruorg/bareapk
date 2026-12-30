@@ -108,6 +108,8 @@ pub(super) struct State {
     pub is_loading: bool,
     /// The browser has begun with what the embedder wants to see.
     pub has_begun: bool,
+    /// Addresses for which the proxy wanted to know who asks.
+    pub asked_by_proxy: HashSet<String>,
     /// Address of a document that is on its way.
     pub pending: Option<String>,
     pub was_visible: bool,
@@ -227,6 +229,11 @@ impl Core {
     /// Prepares a new window of the browser.
     fn settle(&self, place: &Place) {
         self.host.count_page(true);
+        if self.host.proxy().is_some_and(|proxy| !proxy.takes_login()) {
+            let text =
+                "a browser cannot give a name and a password to a SOCKS proxy, so pages have no network";
+            self.emit(Event::Note(text.into()));
+        }
         place.link.add_page(&place.session, self.me.clone());
         {
             let mut state = self.state.lock();

@@ -346,6 +346,7 @@ impl Core {
             let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
             state.own = None;
             state.pending = None;
+            state.asked_by_proxy.clear();
             if url == "about:blank"
                 && state.first_entry.is_none()
                 && state.entries.is_empty()

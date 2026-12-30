@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_vm::{Env, Kind, Ref, This, Thrown};
 use parking_lot::Mutex;

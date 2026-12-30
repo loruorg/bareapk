@@ -1,0 +1,51 @@
+---
+title: Web pages in apps
+description: Which browser BareAPK uses for a WebView, what it keeps, and what happens without one.
+order: 8
+---
+
+Many apps show web pages inside of their own screen, in a `WebView`. BareAPK draws simple pages itself: help, licences and
+other pages from the app that have no script. For all other pages it uses a browser that is installed on your computer:
+
+- Google Chrome
+- Chromium
+- Microsoft Edge
+- Brave
+
+Firefox and Safari do not work for this.
+
+The browser has no window. It starts with the first page that needs it, which takes about half a second, and ends 10 seconds
+after the last such page is closed. It needs about 400 MB of memory while it runs.
+
+## Your data
+
+BareAPK never opens your own browser profile. The pages of an app cannot see your logins, cookies or extensions. Their cookies and
+files are in the profile of the app, in the folder `web`. When you delete the profile, they are gone too.
+
+Pages use the network settings of the app. With `--proxy` they go through the proxy, and without a network they load nothing.
+An app without the `INTERNET` permission gets no page from the network.
+
+## Without a browser
+
+BareAPK shows each page as well as it can, but scripts do not run. The log says so:
+
+```text
+W/chromium: this computer has no browser, so https://example.com may look wrong: the page has scripts
+```
+
+## Control a page
+
+The parts of a page are in the view tree, so the same selectors work for them. A link is found by its text, a field by its `id`
+or its placeholder:
+
+```text
+text=Sign in
+hint=Email
+```
+
+## Differences from a phone
+
+On Linux, pages have the fonts of Android. On macOS and Windows they have the fonts of the computer, so lines can end at other
+places.
+
+A page sees the version of the browser on your computer. On a phone it sees the version of its WebView.

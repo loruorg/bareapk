@@ -13,6 +13,7 @@ mod frames;
 mod input;
 mod page;
 mod pipe;
+mod proxy;
 mod requests;
 mod service;
 mod setup;
@@ -49,7 +50,7 @@ pub struct Options {
     pub folder: PathBuf,
     /// Pixels of the screen for each pixel of a page.
     pub density: f32,
-    /// `http://host:port` or `socks5://host:port`.
+    /// `http://name:password@host:port` or `socks5://host:port`.
     pub proxy: Option<String>,
     /// The device has no network.
     pub is_offline: bool,
@@ -156,6 +157,10 @@ impl Host {
     /// Who answers the requests of service workers. Without one, they go to the network.
     pub fn set_service_load(&self, load: Option<ServiceLoad>) {
         *self.service_load.lock() = load;
+    }
+
+    pub(crate) fn proxy(&self) -> Option<proxy::Proxy> {
+        self.options.lock().proxy.as_deref().map(proxy::Proxy::read)
     }
 
     /// Pages reach servers without a proxy between.
@@ -441,7 +446,7 @@ fn arguments(options: &Options) -> Vec<String> {
         out.push("--proxy-server=http://127.0.0.1:9".into());
         out.push("--proxy-bypass-list=<-loopback>".into());
     } else if let Some(proxy) = &options.proxy {
-        out.push(format!("--proxy-server={proxy}"));
+        out.push(format!("--proxy-server={}", proxy::Proxy::read(proxy).address));
         out.push("--proxy-bypass-list=<-loopback>".into());
     }
     // The sandbox of the browser needs rights that a container or a process of the administrator does not have.

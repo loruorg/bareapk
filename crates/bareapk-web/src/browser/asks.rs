@@ -12,6 +12,16 @@ use super::page::{Core, Place};
 use super::values;
 use crate::page::*;
 
+fn answer_login(place: &Place, id: &Value, login: Option<(String, String)>) {
+    let response = match login {
+        Some((name, word)) => {
+            json!({ "response": "ProvideCredentials", "username": name, "password": word })
+        }
+        None => json!({ "response": "CancelAuth" }),
+    };
+    place.send("Fetch.continueWithAuth", json!({ "requestId": id, "authChallengeResponse": response }));
+}
+
 impl Core {
     pub(super) fn dialog(&self, place: Place, value: &Value) {
         let text = |name: &str| value[name].as_str().unwrap_or_default().to_owned();
@@ -67,6 +77,13 @@ impl Core {
     pub(super) fn login(&self, place: Place, value: &Value) {
         let challenge = &value["authChallenge"];
         let id = value["requestId"].clone();
+        if challenge["source"].as_str() == Some("Proxy") {
+            let url = value["request"]["url"].as_str().unwrap_or_default().to_owned();
+            // A proxy that asks twice does not know this name.
+            let is_first = self.state.lock().asked_by_proxy.insert(url);
+            let login = self.host.proxy().and_then(|p| p.login).filter(|_| is_first);
+            return answer_login(&place, &id, login);
+        }
         let origin = challenge["origin"].as_str().unwrap_or_default();
         let host = origin.split("://").nth(1).unwrap_or(origin).split(['/', ':']).next().unwrap_or_default();
         let has_tried = {
@@ -77,16 +94,7 @@ impl Core {
             host: host.to_owned(),
             realm: challenge["realm"].as_str().unwrap_or_default().to_owned(),
             is_first: !has_tried,
-            reply: Box::new(move |answer: Option<(String, String)>| {
-                let response = match answer {
-                    Some((name, word)) => {
-                        json!({ "response": "ProvideCredentials", "username": name, "password": word })
-                    }
-                    None => json!({ "response": "CancelAuth" }),
-                };
-                let params = json!({ "requestId": id, "authChallengeResponse": response });
-                place.send("Fetch.continueWithAuth", params);
-            }),
+            reply: Box::new(move |answer| answer_login(&place, &id, answer)),
         });
     }
 

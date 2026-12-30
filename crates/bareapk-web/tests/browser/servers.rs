@@ -201,3 +201,19 @@ fn service_workers_ask_the_embedder() {
     s.page.load(Load::Url { url: format!("http://127.0.0.1:{port}/"), headers: Vec::new() });
     s.wait("title from the embedder");
 }
+
+#[test]
+fn a_proxy_gets_its_name_and_password() {
+    let Some(mut s) = open_with_network() else { return };
+    let port = serve(|line, head, _| {
+        // "me:word"
+        if head.contains("Proxy-Authorization: Basic bWU6d29yZA==") {
+            http("200 OK", "Content-Type: text/html\r\n", &format!("<title>{line}</title>"))
+        } else {
+            http("407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"p\"\r\n", "")
+        }
+    });
+    s.host.set_options(|o| o.proxy = Some(format!("http://me:word@127.0.0.1:{port}")));
+    s.page.load(Load::Url { url: "http://far.test/page".into(), headers: Vec::new() });
+    s.wait("title GET http://far.test/page HTTP/1.1");
+}
