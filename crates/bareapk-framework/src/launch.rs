@@ -32,7 +32,16 @@ fn read_properties(path: &Path) -> Vec<(String, String)> {
 fn properties(options: &SessionOptions, image: &Image, device: &Device) -> Vec<(String, String)> {
     let mut out = read_properties(&image.path("etc/build.prop"));
     let state = device.state();
-    let abis = image.abis.join(",");
+    let list = |wide: Option<bool>| {
+        let abis = image.abis.iter().filter_map(|name| bareapk_native::Abi::from_name(name));
+        let mut names: Vec<_> =
+            abis.filter(|abi| wide.is_none_or(|w| w == abi.is_wide())).map(|abi| abi.name()).collect();
+        // Every device with the newer 32-bit type also runs libraries for the older one.
+        if names.contains(&"armeabi-v7a") {
+            names.push("armeabi");
+        }
+        names.join(",")
+    };
     let zone = options.time_zone.clone().or_else(host_time_zone).unwrap_or_else(|| "UTC".into());
     let product =
         |name: &str| out.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
@@ -54,9 +63,9 @@ fn properties(options: &SessionOptions, image: &Image, device: &Device) -> Vec<(
         ("ro.debuggable", "0"),
         ("ro.secure", "1"),
         ("ro.product.cpu.abi", image.abis.first().map_or("", String::as_str)),
-        ("ro.product.cpu.abilist", &abis),
-        ("ro.product.cpu.abilist64", &abis),
-        ("ro.product.cpu.abilist32", ""),
+        ("ro.product.cpu.abilist", &list(None)),
+        ("ro.product.cpu.abilist64", &list(Some(true))),
+        ("ro.product.cpu.abilist32", &list(Some(false))),
         ("ro.sf.lcd_density", &state.display.density.to_string()),
         ("ro.boot.hardware", "bareapk"),
         ("ro.crypto.state", "encrypted"),
