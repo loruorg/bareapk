@@ -175,7 +175,7 @@ pub(crate) fn save(vm: &Arc<Vm>) {
     if own.state.lock().is_changed
         && !vm.is_over()
         // Without a thread the file stays as it is, and the app makes its shortcuts again.
-        && let Ok(env) = vm.attach("shortcuts", true)
+        && let Ok(env) = vm.attach_java("shortcuts", true)
     {
         own.save(&env);
     }

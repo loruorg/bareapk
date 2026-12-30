@@ -28,6 +28,8 @@ const END: &str = "IIJLandroid/view/MagnificationSpec;[F";
 struct Connection {
     all: A,
     class: String,
+    /// The name of this connection for the other side.
+    number: i32,
 }
 
 /// Who asks, and where the answer goes: the number of the question, `IAccessibilityInteractionConnectionCallback`, and the
@@ -177,14 +179,14 @@ impl Connection {
 
     fn windows(&self, env: &Env) -> Result<Ref, Thrown> {
         if self.sees_windows(env)? {
-            return self.all.windows.infos(env);
+            return self.all.windows.infos(env, self.number);
         }
         let class = "android/view/accessibility/AccessibilityWindowInfo$WindowListSparseArray";
         env.new_object(class, "()V", ())
     }
 
     fn window(&self, env: &Env, id: i32) -> Result<Ref, Thrown> {
-        if self.sees_windows(env)? { self.all.windows.info(env, id) } else { Ok(Ref::NULL) }
+        if self.sees_windows(env)? { self.all.windows.info(env, id, self.number) } else { Ok(Ref::NULL) }
     }
 
     fn disable(&self, env: &Env) -> Result<(), Thrown> {
@@ -201,7 +203,7 @@ pub(super) fn make(env: &Env, all: A, class: String, number: i32) -> Result<Ref,
     const INTERFACE: &str = "android/accessibilityservice/IAccessibilityServiceConnection";
     const TEXT: &str = "Ljava/lang/String;";
     let name = format!("com/bareapk/service/accessibility_connection_{number}");
-    let service = Service::new(&name, "android/os/Binder", &[INTERFACE], C { all, class })
+    let service = Service::new(&name, "android/os/Binder", &[INTERFACE], C { all, class, number })
         .otherwise(java::empty)
         .method("getServiceInfo", |c: &C, env: &Env| c.info(env))
         .method("setServiceInfo", C::set_info)

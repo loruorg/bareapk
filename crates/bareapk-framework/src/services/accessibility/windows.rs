@@ -100,21 +100,22 @@ impl Known {
         Ok(active.map(|s| s.views.clone()))
     }
 
-    /// `AccessibilityWindowInfo` of every window, by the numbers of their screens.
-    pub fn infos(&self, env: &Env) -> Result<Ref, Thrown> {
+    /// `AccessibilityWindowInfo` of every window, by the numbers of their screens. They ask for their views through the
+    /// connection with this number.
+    pub fn infos(&self, env: &Env, connection: i32) -> Result<Ref, Thrown> {
         let shown = self.shown(env)?;
         let count = shown.len() as i32;
-        let list = java::list(env, (0..count).zip(&shown), |(above, s)| info(env, s, count - above - 1))?;
+        let list = java::list(env, (0..count).zip(&shown), |(above, s)| info(env, s, count - above - 1, connection))?;
         let class = "android/view/accessibility/AccessibilityWindowInfo$WindowListSparseArray";
         let out = env.new_object(class, "()V", ())?;
         env.call::<()>(out, "put", "(ILjava/lang/Object;)V", (0, list))?;
         Ok(out)
     }
 
-    pub fn info(&self, env: &Env, id: i32) -> Result<Ref, Thrown> {
+    pub fn info(&self, env: &Env, id: i32, connection: i32) -> Result<Ref, Thrown> {
         let shown = self.shown(env)?;
         let at = shown.iter().position(|s| s.id == id);
-        at.map_or(Ok(Ref::NULL), |at| info(env, &shown[at], (shown.len() - at - 1) as i32))
+        at.map_or(Ok(Ref::NULL), |at| info(env, &shown[at], (shown.len() - at - 1) as i32, connection))
     }
 
     /// If the windows are not those that services know. After this they are.
@@ -131,7 +132,7 @@ impl Known {
     }
 }
 
-fn info(env: &Env, shown: &Shown, layer: i32) -> Result<Ref, Thrown> {
+fn info(env: &Env, shown: &Shown, layer: i32, connection: i32) -> Result<Ref, Thrown> {
     let class = "android/view/accessibility/AccessibilityWindowInfo";
     let out = env.new_object(class, "()V", ())?;
     let kind: i32 = env.field(shown.seen.params, "type")?;
@@ -140,7 +141,13 @@ fn info(env: &Env, shown: &Shown, layer: i32) -> Result<Ref, Thrown> {
         FIRST_SYSTEM.. => TYPE_SYSTEM,
         _ => TYPE_APPLICATION,
     };
-    for (name, value) in [("setId", shown.id), ("setType", kind), ("setLayer", layer), ("setDisplayId", 0)] {
+    for (name, value) in [
+        ("setId", shown.id),
+        ("setType", kind),
+        ("setLayer", layer),
+        ("setDisplayId", 0),
+        ("setConnectionId", connection),
+    ] {
         env.call::<()>(out, name, "(I)V", (value,))?;
     }
     let region = env.new_object("android/graphics/Region", "(IIII)V", shown.seen.frame)?;
