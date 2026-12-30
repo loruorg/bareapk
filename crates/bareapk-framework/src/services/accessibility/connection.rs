@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use bareapk_vm::{Env, Global, JavaType, Ref, Service, Thrown};
 
-use super::{A, TOOL};
+use super::{A, TOOL, gesture};
 use crate::java;
 
 /// `AccessibilityService.GLOBAL_ACTION_BACK` and `GLOBAL_ACTION_HOME`, with their keys.
 const GLOBAL_KEYS: [(i32, i32); 2] = [(1, 4), (2, 3)];
-/// `AccessibilityServiceInfo.CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT`.
+/// `AccessibilityServiceInfo.CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT` and `CAPABILITY_CAN_PERFORM_GESTURES`.
 const CAN_READ: i32 = 1;
+const CAN_TOUCH: i32 = 0x20;
 /// `AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS`, `FLAG_REPORT_VIEW_IDS` and
 /// `FLAG_RETRIEVE_INTERACTIVE_WINDOWS`.
 const ALL_VIEWS: i32 = 0x2;
@@ -64,15 +65,27 @@ impl Connection {
         Ok(true)
     }
 
-    /// If the manifest of the service lets it read what windows show.
-    fn can_read(&self, env: &Env) -> Result<bool, Thrown> {
+    /// If the manifest of the service lets it do something.
+    fn can(&self, env: &Env, capability: i32) -> Result<bool, Thrown> {
         let info = self.info(env);
-        Ok(!info.is_null() && env.call::<i32>(info, "getCapabilities", "()I", ())? & CAN_READ != 0)
+        Ok(!info.is_null() && env.call::<i32>(info, "getCapabilities", "()I", ())? & capability != 0)
+    }
+
+    fn gesture(&self, env: &Env, number: i32, steps: Ref) -> Result<(), Thrown> {
+        let client = {
+            let state = self.all.state.lock();
+            state.running.iter().find(|r| r.class == self.class).and_then(|r| r.client.clone())
+        };
+        let Some(client) = client else { return Ok(()) };
+        if self.can(env, CAN_TOUCH)? {
+            return gesture::start(env, client, number, steps);
+        }
+        env.call(client.get(env), "onPerformGestureResult", "(IZ)V", (number, false))
     }
 
     /// The way to the views of a window, or none if the service may not see them.
     fn views(&self, env: &Env, window: i32) -> Result<Option<Arc<Global>>, Thrown> {
-        if self.can_read(env)? { self.all.windows.views(env, window) } else { Ok(None) }
+        if self.can(env, CAN_READ)? { self.all.windows.views(env, window) } else { Ok(None) }
     }
 
     /// Flags of a question that the service has set once for all of them.
@@ -159,7 +172,7 @@ impl Connection {
 
     /// If the service has asked for the list of windows.
     fn sees_windows(&self, env: &Env) -> Result<bool, Thrown> {
-        Ok(self.can_read(env)? && env.field::<i32>(self.info(env), "flags")? & WINDOWS != 0)
+        Ok(self.can(env, CAN_READ)? && env.field::<i32>(self.info(env), "flags")? & WINDOWS != 0)
     }
 
     fn windows(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -234,6 +247,7 @@ pub(super) fn make(env: &Env, all: A, class: String, number: i32) -> Result<Ref,
             },
         )
         .method("performAccessibilityAction", C::act)
+        .method("dispatchGesture", C::gesture)
         .method("getWindows", C::windows)
         .method("getWindow", C::window)
         .method("setAttributionTag", |_: &C, _: &Env| {})

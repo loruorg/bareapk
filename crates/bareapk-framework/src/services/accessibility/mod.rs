@@ -3,6 +3,7 @@
 //! and press them. Tests and tools that control an app are such a service too.
 
 mod connection;
+mod gesture;
 mod windows;
 
 use std::path::PathBuf;
@@ -27,8 +28,9 @@ const ENABLED: i32 = 1;
 const FILTER_KEYS: i32 = 0x20;
 /// `AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS`.
 const REPORT_VIEW_IDS: i32 = 0x10;
-/// `CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT`, `CAN_REQUEST_TOUCH_EXPLORATION` and `CAN_REQUEST_FILTER_KEY_EVENTS`.
-const TOOL_CAPABILITIES: i32 = 1 | 2 | 8;
+/// `CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT`, `CAN_REQUEST_TOUCH_EXPLORATION`, `CAN_REQUEST_FILTER_KEY_EVENTS` and
+/// `CAN_PERFORM_GESTURES`.
+const TOOL_CAPABILITIES: i32 = 1 | 2 | 8 | 0x20;
 /// `AccessibilityEvent.TYPES_ALL_MASK` and `AccessibilityServiceInfo.FEEDBACK_GENERIC`.
 const ALL_EVENTS: i32 = -1;
 const FEEDBACK: i32 = 0x10;
