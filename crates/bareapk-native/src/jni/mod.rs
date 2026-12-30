@@ -296,7 +296,14 @@ impl Jni {
     /// Starts the guest process if that has not happened yet. The error is the same each time.
     fn started(&self) -> Result<&Arc<Process>, String> {
         let make = || {
-            let setup = self.setup.lock().take().unwrap_or_default();
+            let setup = {
+                let mut waiting = self.setup.lock();
+                let mut setup = waiting.take().unwrap_or_default();
+                if setup.start.environment.is_none() {
+                    setup.start.environment = self.rt.vm.upgrade().map(|vm| vm.variables());
+                }
+                setup
+            };
             let process = Process::start(self.os.clone(), &setup.start)?;
             process.add_libraries((setup.libraries)())?;
             table::install(&self.rt, &process)?;
@@ -545,6 +552,19 @@ impl NativeLinker for Jni {
         // Other threads can wait here for the one that starts the guest side.
         let process = env.blocking(|| self.started())?;
         self.libraries.load(self, process, env, path, loader)
+    }
+
+    fn variable_changed(&self, env: &Env, name: &str, value: Option<&str>) {
+        // A process that starts later reads the list of the runtime.
+        if self.setup.lock().is_some() {
+            return;
+        }
+        let result = env
+            .blocking(|| self.started())
+            .and_then(|process| library::set_variable(process, env, name, value));
+        if let Err(e) = result {
+            self.os.log_line(5, "linker", &format!("setenv {name}: {e}"));
+        }
     }
 }
 

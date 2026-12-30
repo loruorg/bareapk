@@ -208,8 +208,8 @@ impl Functions {
 pub struct Start {
     /// The processor type of the program. The kernel of the session must have the files of the same type.
     pub abi: Abi,
-    /// More variables, beside those of the session.
-    pub environment: Vec<(String, String)>,
+    /// All variables. Without a list, the program gets those of the session.
+    pub environment: Option<Vec<(String, String)>>,
     /// Libraries that the program needs beside the C library.
     pub needed: Vec<String>,
     /// Arguments of [`Process::execute`], without the name of the program.
@@ -529,7 +529,7 @@ impl Process {
         }
         let platform = text(self.abi.platform())?;
         let mut variables = vec![];
-        for (k, v) in os.environment().iter().chain(&start.environment) {
+        for (k, v) in start.environment.as_deref().unwrap_or(os.environment()) {
             variables.push(text(&format!("{k}={v}"))?);
         }
         let mut random = [0; 16];

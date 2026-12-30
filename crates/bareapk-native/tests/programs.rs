@@ -112,7 +112,9 @@ fn run_with(abi: Abi, name: &str, arguments: &[&str], how: How, code: Option<&Pa
     };
     let start = Start {
         abi,
-        environment: vec![("LD_LIBRARY_PATH".into(), "/data/local/tmp".into())],
+        environment: Some(
+            [os.environment(), &[("LD_LIBRARY_PATH".into(), "/data/local/tmp".into())]].concat(),
+        ),
         arguments: arguments.iter().map(|a| a.to_string()).collect(),
         interpret_only: how == How::Interpreted,
         translate_all: how == How::Translated,

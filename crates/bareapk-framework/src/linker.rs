@@ -30,6 +30,10 @@ impl NativeLinker for Linker {
         }
         self.app.load(env, path, loader, caller)
     }
+
+    fn variable_changed(&self, env: &Env, name: &str, value: Option<&str>) {
+        self.app.variable_changed(env, name, value);
+    }
 }
 
 /// Connects the machine code of the app with the session.

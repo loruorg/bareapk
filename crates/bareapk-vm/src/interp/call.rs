@@ -21,6 +21,9 @@ pub trait NativeLinker: Send + Sync + 'static {
     /// `System.loadLibrary` and `System.load`: loads a file for the classes of a loader.
     /// The error is the text of the `UnsatisfiedLinkError`.
     fn load(&self, env: &Env, path: &str, loader: Ref, caller: Option<&Class>) -> Result<(), String>;
+
+    /// `Os.setenv` or `Os.unsetenv` has changed a variable. Machine code has its own list of them.
+    fn variable_changed(&self, env: &Env, name: &str, value: Option<&str>);
 }
 
 /// The code that made the linker often needs it too.
@@ -31,6 +34,10 @@ impl<T: NativeLinker + ?Sized> NativeLinker for std::sync::Arc<T> {
 
     fn load(&self, env: &Env, path: &str, loader: Ref, caller: Option<&Class>) -> Result<(), String> {
         (**self).load(env, path, loader, caller)
+    }
+
+    fn variable_changed(&self, env: &Env, name: &str, value: Option<&str>) {
+        (**self).variable_changed(env, name, value);
     }
 }
 
