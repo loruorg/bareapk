@@ -31,14 +31,15 @@ impl Strips {
         Self { fit: Fit::new((1, 1), (1, 1)), strip: Vec::new(), last: None }
     }
 
-    /// Copies what has changed. After a failure the next picture is copied completely.
+    /// Copies what has changed. After a failure the next picture is copied completely. True when everything in the window is
+    /// new.
     pub fn show(
         &mut self,
         frame: &FrameView<'_>,
         place: Place,
         window: (u32, u32),
         paint: &mut impl Paint,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let (from, to) = ((frame.width, frame.height), (place.width, place.height));
         let same = self.last.take() == Some((place, window)) && self.fit.is_for(from, to);
         let damage = if same {
@@ -64,7 +65,7 @@ impl Strips {
             }
         }
         self.last = Some((place, window));
-        Ok(())
+        Ok(!same)
     }
 }
 

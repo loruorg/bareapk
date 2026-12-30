@@ -20,6 +20,6 @@ pub(super) fn open(window: &Arc<Window>) -> Result<Box<dyn Surface>, String> {
             Ok(Box::new(x11::Connected::new(id)?))
         }
         RawWindowHandle::Xcb(handle) => Ok(Box::new(x11::Connected::new(handle.window.get())?)),
-        _ => Ok(Box::new(wayland::Buffer::new(window)?)),
+        _ => Ok(Box::new(wayland::Shared::new(window)?)),
     }
 }

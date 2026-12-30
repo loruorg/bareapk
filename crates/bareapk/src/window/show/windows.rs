@@ -89,6 +89,6 @@ impl Device {
 impl Surface for Device {
     fn show(&mut self, frame: &FrameView<'_>, place: Place, window: (u32, u32)) -> Result<(), String> {
         let mut context = Context::new(self.window as HWND)?;
-        self.strips.show(frame, place, window, &mut context)
+        self.strips.show(frame, place, window, &mut context).map(|_| ())
     }
 }
