@@ -32,10 +32,6 @@ impl Microphone {
         self.state.lock().since = None;
     }
 
-    pub fn is_on(&self) -> bool {
-        self.state.lock().since.is_some()
-    }
-
     /// Frames that it has made since the start. `None` when it is off.
     pub fn made(&self) -> Option<u64> {
         let since = self.state.lock().since?;
@@ -89,6 +85,6 @@ mod tests {
         // The buffer has 0.1 s.
         assert_eq!(m.read(8000, Some(Duration::ZERO), |_| ()), 800);
         m.stop();
-        assert!(!m.is_on());
+        assert_eq!(m.made(), None);
     }
 }

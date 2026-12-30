@@ -7,7 +7,7 @@ use super::format::Format;
 use crate::java;
 
 /// One decoder or encoder as the platform knows it.
-pub(super) struct Entry {
+pub(crate) struct Entry {
     pub name: &'static str,
     /// The name that programs for old versions look for.
     pub alias: &'static str,
@@ -210,11 +210,11 @@ const SOFTWARE_ONLY: i32 = 1 << 2;
 const ENCODER: i32 = 1;
 
 /// The decoder with a name, new or old.
-pub(super) fn by_name(name: &str) -> Option<&'static Entry> {
+pub(crate) fn by_name(name: &str) -> Option<&'static Entry> {
     ALL.iter().find(|e| e.name == name || e.alias == name)
 }
 
-pub(super) fn by_mime(mime: &str, encoder: bool) -> Option<&'static Entry> {
+pub(crate) fn by_mime(mime: &str, encoder: bool) -> Option<&'static Entry> {
     ALL.iter().find(|e| e.encoder == encoder && e.codec.mime().eq_ignore_ascii_case(mime))
 }
 

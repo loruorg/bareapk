@@ -53,7 +53,7 @@ enum Kind {
 /// What a realized object works with.
 enum Made {
     Track(Arc<Track>),
-    File(Player),
+    File(Box<Player>),
     Microphone(Microphone),
 }
 
@@ -224,7 +224,7 @@ impl Sound {
                 let object = Arc::downgrade(&c.object);
                 let tell = Box::new(move |event| hear(&object, event));
                 match Player::open(source.clone(), mixer, player::Options { group, tell }) {
-                    Ok(p) => Made::File(p),
+                    Ok(p) => Made::File(Box::new(p)),
                     Err(e) => {
                         c.missing(&format!("a player for a file: {e}"));
                         return result::CONTENT_CORRUPTED;
@@ -427,7 +427,7 @@ impl Sound {
             None => (),
         }
         self.transport.changed.notify_all();
-        self.transport.busy.wait();
+        self.transport.busy.end();
     }
 
     /// The work of the thread. `None` when it must end.

@@ -4,6 +4,7 @@ use bareapk_apk::manifest::{Attributes, Component, ComponentKind, Match, MetaDat
 use bareapk_apk::res::kind;
 use bareapk_vm::{Env, Ref, Thrown};
 
+use crate::image::Library;
 use crate::java;
 use crate::session::Session;
 
@@ -189,10 +190,38 @@ pub(crate) fn application(env: &Env, session: &Session, flags: i64) -> Result<Re
         app.libraries.iter().filter(|l| !l.files.is_empty()).map(|l| l.jar.as_str()).collect();
     if !jars.is_empty() {
         env.set_field(out, "sharedLibraryFiles", env.new_string_array(&jars)?)?;
+        let used: Vec<&Library> = app.libraries.iter().filter(|l| !l.files.is_empty()).collect();
+        // Since Android 10 the class loader takes JARs only from here.
+        java::set_known(env, out, "sharedLibraryInfos", library_infos(env, &used, &app.libraries, 0)?)?;
     }
     let storage = env.static_field::<Ref>("android/os/storage/StorageManager", "UUID_DEFAULT")?;
     env.set_field(out, "storageUuid", storage)?;
     Ok(out)
+}
+
+/// Deeper chains come only from libraries that need each other.
+const MOST_LIBRARIES: usize = 8;
+
+/// A list of `SharedLibraryInfo`, each with those that it needs.
+fn library_infos(env: &Env, wanted: &[&Library], all: &[Library], depth: usize) -> Result<Ref, Thrown> {
+    const CLASS: &str = "android/content/pm/SharedLibraryInfo";
+    java::list(env, wanted.iter().copied(), |library| {
+        let needs: Vec<&Library> =
+            all.iter().filter(|l| depth < MOST_LIBRARIES && library.dependencies.contains(&l.name)).collect();
+        let out = env.alloc_object(env.find_class(CLASS)?)?;
+        for (field, value) in
+            [("mPath", &library.jar), ("mPackageName", &library.name), ("mName", &library.name)]
+        {
+            java::set_known(env, out, field, env.new_string(value)?)?;
+        }
+        let empty = java::list(env, [], Ok)?;
+        java::set_known(env, out, "mCodePaths", java::list(env, [()], |()| env.new_string(&library.jar))?)?;
+        java::set_known(env, out, "mDependentPackages", empty)?;
+        java::set_known(env, out, "mDependencies", library_infos(env, &needs, all, depth + 1)?)?;
+        // `VERSION_UNDEFINED`. The type 0 is a library of the platform.
+        java::set_known(env, out, "mVersion", -1i64)?;
+        Ok(out)
+    })
 }
 
 fn application_flags(session: &Session) -> i32 {

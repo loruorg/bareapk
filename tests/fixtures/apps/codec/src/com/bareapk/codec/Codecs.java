@@ -3,9 +3,13 @@ package com.bareapk.codec;
 import android.app.Activity;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ImageFormat;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.media.Image;
+import android.media.ImageReader;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -20,6 +24,7 @@ import android.os.HandlerThread;
 import android.util.Log;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -54,6 +59,7 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
                 facts();
                 play(holder);
                 save();
+                read();
                 log("done");
             } catch (Throwable t) {
                 log("failed: " + t);
@@ -304,6 +310,70 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
     }
 
     /** Half a second of a tone, through the encoder into a file. */
+    // The pictures of a video and of a canvas, as an app gets them from a surface.
+    private void read() throws Exception {
+        HandlerThread thread = new HandlerThread("images");
+        thread.start();
+        CountDownLatch seen = new CountDownLatch(10);
+        ImageReader r = ImageReader.newInstance(64, 48, ImageFormat.YUV_420_888, 2);
+        ArrayList<String> all = new ArrayList<>();
+        r.setOnImageAvailableListener(reader -> {
+            try (Image i = reader.acquireNextImage()) {
+                Image.Plane[] p = i.getPlanes();
+                boolean red = (p[2].getBuffer().get(10 * p[2].getRowStride() + 20) & 255) > 200;
+                all.add(i.getTimestamp() / 1_000_000 + (red ? "r" : "b") + (i.getWidth() == 64 && i.getHeight() == 48 ? p.length : 0));
+            }
+            seen.countDown();
+        }, new Handler(thread.getLooper()));
+        MediaExtractor e = open("video/");
+        MediaCodec c = MediaCodec.createDecoderByType("video/avc");
+        c.configure(chosen(e), r.getSurface(), null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        long shown = 10;
+        while ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0) {
+            int i = c.dequeueInputBuffer(1000);
+            if (i >= 0) {
+                int size = e.readSampleData(c.getInputBuffer(i), 0);
+                c.queueInputBuffer(i, 0, Math.max(size, 0), e.getSampleTime(), size < 0 ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                e.advance();
+            }
+            int o = c.dequeueOutputBuffer(info, 1000);
+            if (o < 0) {
+                info.flags = 0;
+                continue;
+            }
+            c.releaseOutputBuffer(o, info.size > 0);
+            // The reader has room for two.
+            while (info.size > 0 && seen.getCount() == shown) Thread.sleep(1);
+            shown = seen.getCount();
+        }
+        log("read " + seen.await(5, TimeUnit.SECONDS) + " " + all);
+        c.release();
+        e.release();
+        r.close();
+
+        ImageReader pixels = ImageReader.newInstance(20, 10, PixelFormat.RGBA_8888, 1);
+        log("nothing " + pixels.acquireLatestImage());
+        Canvas canvas = pixels.getSurface().lockCanvas(null);
+        canvas.drawColor(Color.rgb(10, 200, 30));
+        pixels.getSurface().unlockCanvasAndPost(canvas);
+        Image i = pixels.acquireLatestImage();
+        Image.Plane p = i.getPlanes()[0];
+        ByteBuffer b = p.getBuffer();
+        int at = 3 * p.getRowStride() + 4 * p.getPixelStride();
+        log("canvas " + i.getWidth() + "x" + i.getHeight() + " " + b.get(at) + " " + (b.get(at + 1) & 255) + " " + b.get(at + 2) + " "
+                + i.getHardwareBuffer().getWidth() + " " + (i.getTimestamp() > 0));
+        try {
+            pixels.acquireNextImage();
+        } catch (IllegalStateException x) {
+            log("one at a time");
+        }
+        i.close();
+        pixels.close();
+        thread.quit();
+    }
+
     private void save() throws IOException {
         File file = new File(getCacheDir(), "tone.m4a");
         MediaFormat f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 2);

@@ -94,6 +94,17 @@ impl Listener {
     }
 }
 
+impl Listener {
+    /// The same for a class whose method has only the object.
+    pub fn tell_plainly(&self) {
+        let Some(vm) = self.vm.upgrade() else { return };
+        let (class, object) = (self.class, self.object.clone());
+        post(&vm, move |env| {
+            env.call_static(class, "postEventFromNative", "(Ljava/lang/Object;)V", (object.get(env),))
+        });
+    }
+}
+
 /// The same for classes whose method is not static. The object is held by a `WeakReference`.
 pub(super) struct Owner {
     vm: Weak<Vm>,

@@ -45,4 +45,22 @@ Tones: events 101 length 500 state 2 ok
 Tones: recorder 0
 Tones: realize 0
 Tones: recorded 2 ok
+Tones: format 1 7 1099511627776 1.5 audio/x abc 3
+Tones: other kind 0 no value 0
+Tones: encoder 0
+Tones: start 0
+Tones: muxer 0 stop 0
+Tones: delete 0
+Tones: open 0
+Tones: tracks 1
+Tones: decoder for audio/mp4a-latm 0
+Tones: heard 1
+Tones: own source 0
+Tones: decoder for audio/mp4a-latm 0
+Tones: callback 0
+Tones: heard 1 form 1 read 1
+Tones: reader 0
+Tones: window 0 nothing -30001
+Tones: image 0 after a call 1
+Tones: 20x10 planes 1 color ff112233 size 1
 Tones: end

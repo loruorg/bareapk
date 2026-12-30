@@ -15,4 +15,8 @@ Codecs: frames 64x48 red, 64x48 blue, 32x24 blue
 Codecs: size 64x48
 Codecs: played true ok first true
 Codecs: saved true true true audio/mp4a-latm 44100/2 550 ms true
+Codecs: read true [0r3, 100r3, 200r3, 300r3, 400r3, 500b3, 600b3, 700b3, 800b3, 900b3]
+Codecs: nothing null
+Codecs: canvas 20x10 10 200 30 20 true
+Codecs: one at a time
 Codecs: done

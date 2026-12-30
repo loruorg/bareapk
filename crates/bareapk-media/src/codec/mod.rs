@@ -1,7 +1,7 @@
 //! Decoders for compressed sound and pictures.
 
 mod av1;
-mod encode;
+pub mod encode;
 pub mod h264;
 mod h265;
 mod nal;

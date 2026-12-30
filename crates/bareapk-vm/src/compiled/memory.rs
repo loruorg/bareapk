@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use crate::mem::space::{CODE_END, CODE_RUN, Space};
+use crate::mem::space::{CELLS_END, CELLS_RUN, CODE_END, CODE_RUN, Space};
 use crate::mem::sys;
 
 /// Code starts at multiples of this.
@@ -21,12 +21,18 @@ struct Places {
 pub struct CodeMemory {
     space: Arc<Space>,
     places: Mutex<Places>,
+    /// The next free cell, and where the usable pages end.
+    cells: Mutex<(u32, u32)>,
 }
 
 impl CodeMemory {
     pub(crate) fn new(space: Arc<Space>) -> CodeMemory {
         let free = BTreeMap::from([(CODE_RUN, CODE_END - CODE_RUN)]);
-        CodeMemory { space, places: Mutex::new(Places { free, ready: CODE_RUN, used: 0 }) }
+        CodeMemory {
+            space,
+            places: Mutex::new(Places { free, ready: CODE_RUN, used: 0 }),
+            cells: Mutex::new((CELLS_RUN, CELLS_RUN)),
+        }
     }
 
     /// Memory without a runtime, for tests of a compiler.
@@ -42,6 +48,24 @@ impl CodeMemory {
     /// Bytes that code takes.
     pub fn used(&self) -> usize {
         self.places.lock().unwrap_or_else(|e| e.into_inner()).used
+    }
+
+    /// Words of 64 bits that machine code uses to remember something, by the offset of the first one. They are zero.
+    pub fn new_cells(&self, count: u32) -> io::Result<u32> {
+        let mut cells = self.cells.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, ready) = *cells;
+        let end = at + count * 8;
+        if end > CELLS_END {
+            return Err(io::Error::other("the memory for cells is full"));
+        }
+        if end > ready {
+            let to = end.next_multiple_of(sys::PAGE as u32);
+            // SAFETY: the pages lie between those that are usable and the end of the part for cells.
+            unsafe { sys::commit(self.space.at(ready), (to - ready) as usize)? };
+            cells.1 = to;
+        }
+        cells.0 = end;
+        Ok(at)
     }
 
     /// Copies code to a free place and lets all processors see it. Other threads can run other code meanwhile. The result is

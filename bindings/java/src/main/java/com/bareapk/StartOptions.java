@@ -74,6 +74,12 @@ public final class StartOptions {
         return this;
     }
 
+    /** Show the bars of a phone: time and battery above, the buttons for back and home below. */
+    public StartOptions systemBars(boolean systemBars) {
+        values.put("system_bars", systemBars);
+        return this;
+    }
+
     /** Time zone such as `Europe/Berlin`. */
     public StartOptions timeZone(String timeZone) {
         values.put("time_zone", timeZone);

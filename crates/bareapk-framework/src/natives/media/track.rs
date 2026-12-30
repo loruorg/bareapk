@@ -83,6 +83,7 @@ fn set_up(env: &Env, words: &[u32]) -> Result<i32, Thrown> {
     if ids.get(0) == 0 {
         ids.set(0, new_number(env.vm()));
     }
+    player.track.set_session(ids.get(0));
     env.set_field(this, TRACK, Peer::new(env, player).raw())?;
     env.set_field(this, "mStreamType", stream)?;
     Ok(SUCCESS)

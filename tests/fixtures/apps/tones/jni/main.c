@@ -1,4 +1,4 @@
-// Sound from machine code: AAudio and OpenSL ES.
+// Sound and media files from machine code: AAudio, OpenSL ES and the media library.
 
 #include "tones.h"
 #include <time.h>
@@ -18,6 +18,7 @@ const char* lasted(double start, double seconds) {
 void android_main(struct android_app* app) {
     play_streams();
     play_objects(app->activity->internalDataPath);
+    use_files(app->activity->internalDataPath);
     LOG("end");
     ANativeActivity_finish(app->activity);
     while (!app->destroyRequested) {

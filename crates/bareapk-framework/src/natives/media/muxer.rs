@@ -16,12 +16,12 @@ const CLASS: &str = "android/media/MediaMuxer";
 /// `OutputFormat.MUXER_OUTPUT_MPEG_4` and `MUXER_OUTPUT_3GPP`, which have the same form here.
 const MP4: i32 = 0;
 const GPP: i32 = 2;
-const KEY: i32 = 1;
-const CONFIG: i32 = 2;
-const END: i32 = 4;
+const KEY: u32 = 1;
+const CONFIG: u32 = 2;
+const END: u32 = 4;
 
 /// A file of the app that is written.
-struct File {
+pub(crate) struct File {
     os: Arc<Os>,
     fd: Fd,
 }
@@ -47,29 +47,25 @@ impl Drop for File {
     }
 }
 
-type Slot = Mutex<Option<Mp4<File>>>;
-type M = Peer<Slot>;
-
-fn set_up(env: &Env, descriptor: Ref, kind: i32) -> Result<M, Thrown> {
-    if !matches!(kind, MP4 | GPP) {
-        env.vm().note_missing(&format!("the file kind {kind} of MediaMuxer"));
-        return Err(env.throw("java/lang/IllegalArgumentException", "Invalid argument"));
+impl File {
+    /// The descriptor stays with the caller.
+    pub fn copy_of(os: &Arc<Os>, fd: Fd) -> Option<File> {
+        Some(File { os: os.clone(), fd: os.dup_from(fd, 0, true).ok()? })
     }
-    let bad = || env.throw("java/io/IOException", "the file cannot be written");
-    let os = env.vm().os().clone();
-    let fd = env.field::<i32>(descriptor, "descriptor")?;
-    let fd = os.dup_from(fd, 0, true).map_err(|_| bad())?;
-    let file = Mp4::new(File { os, fd }).map_err(|_| bad())?;
-    Ok(Peer::new(env, Mutex::new(Some(file))))
 }
 
-fn add(env: &Env, muxer: M, names: Ref, values: Ref) -> Result<i32, Thrown> {
-    let f = Format::from_arrays(env, names, values)?;
+/// Starts a file. The descriptor stays with the caller.
+pub(crate) fn begin(os: &Arc<Os>, fd: Fd) -> Option<Mp4<File>> {
+    Mp4::new(File::copy_of(os, fd)?).ok()
+}
+
+/// The stream that a format describes.
+pub(crate) fn stream_of(f: &Format) -> Track {
     let number = |name: &str| f.get_int(name).unwrap_or(0).max(0) as usize;
     let mime = f.get_text("mime").unwrap_or_default().to_owned();
     let codec = Codec::from_mime(&mime);
     let sound = codec.is_some_and(Codec::is_sound);
-    let track = Track {
+    Track {
         codec,
         config: f.config(),
         bit_rate: f.get_int("bitrate").map(|b| b.max(0) as u32),
@@ -85,7 +81,40 @@ fn add(env: &Env, muxer: M, names: Ref, values: Ref) -> Result<i32, Thrown> {
         }),
         mime,
         ..Track::default()
-    };
+    }
+}
+
+/// Writes what a codec has made: a packet, or what a decoder needs before the first one.
+pub(crate) fn write_packet(
+    file: &mut Mp4<File>,
+    track: usize,
+    bytes: Vec<u8>,
+    time: i64,
+    flags: u32,
+) -> bool {
+    if flags & CONFIG != 0 {
+        file.set_config(track, vec![bytes]);
+        return true;
+    }
+    // An empty end only tells how long the last packet is.
+    (bytes.is_empty() && flags & END != 0) || file.write(track, &bytes, time, flags & KEY != 0).is_ok()
+}
+
+type Slot = Mutex<Option<Mp4<File>>>;
+type M = Peer<Slot>;
+
+fn set_up(env: &Env, descriptor: Ref, kind: i32) -> Result<M, Thrown> {
+    if !matches!(kind, MP4 | GPP) {
+        env.vm().note_missing(&format!("the file kind {kind} of MediaMuxer"));
+        return Err(env.throw("java/lang/IllegalArgumentException", "Invalid argument"));
+    }
+    let file = begin(env.vm().os(), env.field::<i32>(descriptor, "descriptor")?);
+    let file = file.ok_or_else(|| env.throw("java/io/IOException", "the file cannot be written"))?;
+    Ok(Peer::new(env, Mutex::new(Some(file))))
+}
+
+fn add(env: &Env, muxer: M, names: Ref, values: Ref) -> Result<i32, Thrown> {
+    let track = stream_of(&Format::from_arrays(env, names, values)?);
     let mut slot = muxer.lock();
     let Some(file) = slot.as_mut() else { return Err(env.throw_state("Muxer has been released!")) };
     file.add(track).map(|n| n as i32).map_err(|_| env.throw_state("Failed to add the track to the muxer"))
@@ -107,16 +136,11 @@ fn write(
     let (bytes, track) = (bytes.ok_or_else(bad)?, usize::try_from(track).map_err(|_| bad())?);
     let mut slot = muxer.lock();
     let Some(file) = slot.as_mut() else { return Err(env.throw_state("Muxer has been released!")) };
-    if flags & CONFIG != 0 {
-        file.set_config(track, vec![bytes]);
-        return Ok(());
+    if env.blocking(|| write_packet(file, track, bytes, time, flags as u32)) {
+        Ok(())
+    } else {
+        Err(env.throw_state("writeSampleData returned an error"))
     }
-    // An empty end only tells how long the last packet is.
-    if bytes.is_empty() && flags & END != 0 {
-        return Ok(());
-    }
-    let done = env.blocking(|| file.write(track, &bytes, time, flags & KEY != 0));
-    done.map_err(|_| env.throw_state("writeSampleData returned an error"))
 }
 
 fn stop(env: &Env, muxer: M) -> Result<(), Thrown> {

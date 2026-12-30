@@ -17,7 +17,7 @@ pub(crate) fn unwind(env: &Env, mut frame: *mut Frame) -> Option<(*mut Frame, *c
     loop {
         // SAFETY: `frame` is the youngest activation of this thread.
         let f = unsafe { &*frame };
-        let (method, pc) = f.place(env.base);
+        let (method, pc) = (f.method(), f.pc_offset());
         if let Some((_, at)) = handler(env, method, pc, class, exception) {
             env.exception.set(Ref::NULL);
             let pc = method.insns.load(Relaxed).cast_const().wrapping_add(at as usize);
@@ -41,7 +41,7 @@ pub(crate) fn handler(
     exception: Ref,
 ) -> Option<(u32, u32)> {
     let from = method.class_static();
-    let file = from.dex?;
+    let file = from.file()?;
     for (n, c) in (0..).zip(method.code()?.catches_at(pc).ok()??) {
         let c = c.ok()?;
         let Some(ty) = c.ty else { return Some((n, c.address)) };

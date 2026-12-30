@@ -1,6 +1,6 @@
 //! Files with sound and pictures: which streams they have, and the packets of each stream.
 
-pub(crate) mod aac;
+pub mod aac;
 mod amr;
 mod ebml;
 mod flac;

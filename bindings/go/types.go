@@ -67,6 +67,10 @@ type Notification struct {
 	Channel string `json:"channel"`
 	Title   string `json:"title"`
 	Text    string `json:"text"`
+	// Actions are the labels of its buttons.
+	Actions []string `json:"actions"`
+	// Ongoing says that it stays until the app removes it.
+	Ongoing bool `json:"ongoing"`
 }
 
 // LogLine is a line of the log.

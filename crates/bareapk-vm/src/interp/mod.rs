@@ -167,6 +167,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     if env.poll.load(Relaxed) != 0 {
                                         save!();
                                         env.stop_here();
+                                        sys::clear_dead_stack();
                                     }
                                     if env.uses_fuel() {
                                         let to = pc.offset(offset);
@@ -676,7 +677,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     let v = r!(inst >> 8);
                                     if v != 0 {
                                         let array = r!(u!(1) & 0xff);
-                                        let of = env.class_of_static(Ref::from_offset(array)).component;
+                                        let of = env.class_of_static(Ref::from_offset(array)).element();
                                         let is = env.class_of_static(Ref::from_offset(v));
                                         if !of.is_some_and(|c| c.id == is.id || is.is_subclass_of(c)) {
                                             throw!(env.throw_store(v, array));
@@ -1032,6 +1033,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                 if env.poll.load(Relaxed) != 0 {
                     env.held.set(ret);
                     env.stop_here();
+                    sys::clear_dead_stack();
                     env.held.set(0);
                 }
                 pc = pc.add(3);

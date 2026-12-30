@@ -1,27 +1,53 @@
-//! Guest programs from `tests/fixtures/native`, compared with what `qemu-aarch64` prints for them.
+//! Guest programs from `tests/fixtures/native`, compared with what the same program prints on Linux: with `qemu-aarch64` or
+//! `qemu-arm`, and x86-64 programs without help.
 
 #[path = "common/session.rs"]
 mod session;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
-use bareapk_native::{Exit, Process, Start};
+use bareapk_native::{Abi, Exit, Process, Start};
 use bareapk_os::abi::*;
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
 
 /// The folder that `cargo xtask native-fixtures` fills.
-fn built() -> Option<PathBuf> {
+fn built(abi: Abi) -> Option<PathBuf> {
     let target = std::env::var_os("BAREAPK_FIXTURES").map(PathBuf::from).or_else(|| {
         // The test program is in `<target>/debug/...`.
         let exe = std::env::current_exe().ok()?;
         exe.ancestors().map(|a| a.join("fixtures")).find(|p| p.is_dir())
     });
-    let folder = target.map(|t| t.join("native")).filter(|p| p.is_dir());
+    let name = if abi == Abi::Arm64 { "native".to_owned() } else { format!("native-{}", abi.name()) };
+    let folder = target.map(|t| t.join(name)).filter(|p| p.is_dir());
     if folder.is_none() {
         eprintln!("SKIPPED: run `cargo xtask native-fixtures` first");
     }
     folder
+}
+
+/// What a program prints on Linux.
+fn expected(abi: Abi, name: &str) -> &'static str {
+    macro_rules! text {
+        ($name:literal) => {
+            include_str!(concat!("../../../tests/fixtures/native/", $name, ".expected"))
+        };
+    }
+    match (name, abi) {
+        ("basic", _) => text!("basic"),
+        ("bench", _) => text!("bench"),
+        ("crypto", _) => text!("crypto"),
+        ("cxx", _) => text!("cxx"),
+        // The sign of a NaN that a calculation makes is not the same on all processors.
+        ("floats", Abi::X86_64) => text!("floats.x86_64"),
+        ("floats", _) => text!("floats"),
+        ("linux", _) => text!("linux"),
+        ("loader", _) => text!("loader"),
+        ("neon", _) => text!("neon"),
+        ("signals", _) => text!("signals"),
+        ("threads", _) => text!("threads"),
+        _ => panic!("no text for {name}"),
+    }
 }
 
 struct Run {
@@ -31,16 +57,16 @@ struct Run {
 }
 
 /// Runs a program and collects what it prints.
-fn run(name: &str, arguments: &[&str]) -> Option<Run> {
-    let (image, folder) = (session::image()?, built()?);
-    let dir = std::env::temp_dir().join(format!("bareapk-program-{}-{name}", std::process::id()));
+fn run(abi: Abi, name: &str, arguments: &[&str]) -> Option<Run> {
+    let (image, folder) = (session::image_for(abi)?, built(abi)?);
+    let dir = std::env::temp_dir().join(format!("bareapk-program-{}-{abi:?}-{name}", std::process::id()));
     let layout = AndroidLayout {
         image,
         profile: dir.clone(),
         package: session::PACKAGE.into(),
         app_dir: session::APP.into(),
         apks: vec![],
-        abi: "arm64-v8a".into(),
+        abi: abi.name().into(),
     };
     let mut config = OsConfig::android(&layout).unwrap();
     config.mounts.push(Mount::host("/data/local/tmp", HostFolder::read_only(folder)));
@@ -63,6 +89,7 @@ fn run(name: &str, arguments: &[&str]) -> Option<Run> {
         })
     };
     let start = Start {
+        abi,
         environment: vec![("LD_LIBRARY_PATH".into(), "/data/local/tmp".into())],
         arguments: arguments.iter().map(|a| a.to_string()).collect(),
         ..Start::default()
@@ -83,11 +110,14 @@ fn run(name: &str, arguments: &[&str]) -> Option<Run> {
 }
 
 fn compare(name: &str, exit: Exit) {
+    compare_as(Abi::Arm64, name, exit);
+}
+
+/// The same for another processor type.
+fn compare_as(abi: Abi, name: &str, exit: Exit) {
     let begin = Instant::now();
-    let Some(r) = run(name, &[]) else { return };
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/native");
-    let expected =
-        std::fs::read_to_string(folder.join(format!("{name}.expected"))).unwrap().replace("\r\n", "\n");
+    let Some(r) = run(abi, name, &[]) else { return };
+    let expected = expected(abi, name).replace("\r\n", "\n");
     if let Exit::Signal { report, number } = &r.exit
         && !matches!(exit, Exit::Signal { number: n, .. } if n == *number)
     {
@@ -102,7 +132,7 @@ fn compare(name: &str, exit: Exit) {
         (a, b) => assert_eq!(a, b),
     }
     assert_eq!(r.missing, vec![], "{name}");
-    eprintln!("{name}: {:?}", begin.elapsed());
+    eprintln!("{abi:?} {name}: {:?}", begin.elapsed());
 }
 
 #[test]
@@ -155,12 +185,64 @@ fn bench() {
     compare("bench", Exit::Process(0));
 }
 
+macro_rules! programs {
+    ($module:ident, $abi:expr) => {
+        mod $module {
+            use super::*;
+
+            #[test]
+            fn basic() {
+                compare_as($abi, "basic", Exit::Process(7));
+            }
+
+            #[test]
+            fn floats() {
+                compare_as($abi, "floats", Exit::Process(0));
+            }
+
+            #[test]
+            fn threads() {
+                compare_as($abi, "threads", Exit::Process(0));
+            }
+
+            #[test]
+            fn signals() {
+                compare_as($abi, "signals", Exit::Signal { number: 6, report: "".into() });
+            }
+
+            #[test]
+            fn cxx() {
+                compare_as($abi, "cxx", Exit::Process(0));
+            }
+
+            #[test]
+            fn linux() {
+                compare_as($abi, "linux", Exit::Process(0));
+            }
+
+            #[test]
+            fn loader() {
+                compare_as($abi, "loader", Exit::Process(0));
+            }
+
+            #[test]
+            fn bench() {
+                compare_as($abi, "bench", Exit::Process(0));
+            }
+        }
+    };
+}
+
+programs!(x86_64, Abi::X86_64);
+
 /// Prints the times of the parts, for `docs/performance.md`: `cargo test --release -- --ignored speed --nocapture`.
 #[test]
 #[ignore = "a measurement, not a check"]
 fn speed() {
     let scale = std::env::var("SCALE").unwrap_or_else(|_| "20".into());
-    if let Some(r) = run("bench", &[&scale]) {
-        println!("{}", r.output);
+    for abi in Abi::ALL {
+        if let Some(r) = run(abi, "bench", &[&scale]) {
+            println!("{}\n{}", abi.name(), r.output);
+        }
     }
 }

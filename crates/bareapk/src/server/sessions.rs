@@ -30,6 +30,9 @@ pub struct StartApp {
     /// Dots per inch.
     #[serde(default = "density")]
     density: u32,
+    /// Show the bars of a phone: time and battery above, the buttons for back and home below.
+    #[serde(default)]
+    system_bars: bool,
     /// Language tag such as `de-DE`.
     locale: Option<String>,
     /// Time zone such as `Europe/Berlin`.
@@ -57,6 +60,7 @@ impl StartApp {
         let mut app = runtime
             .app(self.apk)
             .screen(self.width, self.height, self.density)
+            .system_bars(self.system_bars)
             .theme(if self.dark { Theme::Dark } else { Theme::Light })
             .window(self.window)
             .network(match (self.offline, self.proxy) {

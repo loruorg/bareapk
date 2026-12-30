@@ -12,3 +12,4 @@ const char* lasted(double start, double seconds);
 
 void play_streams(void);
 void play_objects(const char* folder);
+void use_files(const char* folder);

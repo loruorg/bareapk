@@ -102,6 +102,11 @@ impl<S: Sink> Mp4<S> {
         Ok(self.streams.len() - 1)
     }
 
+    /// Bytes that were written until now.
+    pub fn size(&self) -> u64 {
+        self.at
+    }
+
     /// Changes what a decoder must see first, which some encoders tell late.
     pub fn set_config(&mut self, n: usize, config: Vec<Vec<u8>>) {
         if let Some(s) = self.streams.get_mut(n) {

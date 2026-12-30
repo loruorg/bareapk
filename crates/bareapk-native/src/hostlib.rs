@@ -11,8 +11,9 @@ use bareapk_os::SockAddr;
 use bareapk_os::abi::{AF_UNIX, O_CLOEXEC, O_RDONLY, SOCK_CLOEXEC, SOCK_STREAM};
 use parking_lot::RwLock;
 
+use crate::abi::{Abi, Reader};
+use crate::elf::Builder;
 use crate::elf::exports::{self, Exports, Variable};
-use crate::elf::{Builder, EM_AARCH64};
 use crate::process::{HostFunction, NativeError, Process};
 use crate::thread::{Exit, Thread};
 
@@ -37,7 +38,6 @@ const HOSTED: [&str; 16] = [
 ];
 /// Libraries of the platform that can run as they are, if everything that they want is there.
 const KEPT: [&str; 5] = ["libicuuc.so", "libicui18n.so", "libicu.so", "libandroidicu.so", "liblog.so"];
-const FOLDER: &str = "/system/lib64";
 
 /// Functions of the host for one library of the platform.
 pub struct HostLibrary {
@@ -74,18 +74,39 @@ impl HostLibrary {
 #[derive(Default)]
 pub(crate) struct Hosted(RwLock<HashMap<(String, String), u64>>);
 
-/// Bytes of the code of one function.
-const STUB: usize = 24;
-
-/// `movz x17, #index; ldr x16, address; br x16; nop; address`: the function behind the address finds the index in `x17`.
-fn stub(index: u16, address: u64) -> [u8; STUB] {
-    let mut out = [0; STUB];
-    let code = [0xd280_0011 | (index as u32) << 5, 0x5800_0070, 0xd61f_0200, 0xd503_201f];
-    for (to, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(code) {
-        *to = word.to_le_bytes();
+/// The code of one function, which leads to a function of the host. That one finds the index with [`index`].
+fn stub(abi: Abi, index: u16, address: u64) -> Vec<u8> {
+    let index = index as u32;
+    match abi {
+        // `movz x17, #index; ldr x16, address; br x16; nop; address`.
+        Abi::Arm64 => {
+            let code = [0xd280_0011 | index << 5, 0x5800_0070, 0xd61f_0200, 0xd503_201f];
+            [code.map(u32::to_le_bytes).concat(), address.to_le_bytes().to_vec()].concat()
+        }
+        // `mov r10d, index; jmp [address]; nop; address`.
+        Abi::X86_64 => {
+            let mut code = vec![0x41, 0xba];
+            code.extend(index.to_le_bytes());
+            code.extend([0xff, 0x25, 4, 0, 0, 0, 0x0f, 0x1f, 0x40, 0]);
+            code.extend(address.to_le_bytes());
+            code
+        }
+        // `movw ip, #index; ldr pc, address; address; nop`.
+        Abi::Arm32 => {
+            let movw = 0xe300_c000 | (index & 0xf000) << 4 | index & 0xfff;
+            [movw, 0xe51f_f004, address as u32, 0xe320_f000].map(u32::to_le_bytes).concat()
+        }
     }
-    out[16..].copy_from_slice(&address.to_le_bytes());
-    out
+}
+
+/// The index that [`stub`] has left.
+fn index(t: &Thread) -> usize {
+    let register = match t.abi() {
+        Abi::Arm64 => 17,
+        Abi::X86_64 => 10,
+        Abi::Arm32 => 12,
+    };
+    t.cpu.x[register] as usize
 }
 
 impl Process {
@@ -159,7 +180,7 @@ impl Process {
 
     /// The names of a library in the image.
     fn exports(&self, name: &str) -> Result<Option<Exports>, NativeError> {
-        let path = format!("{FOLDER}/{name}");
+        let path = format!("{}/{name}", self.abi().library_folder());
         let os = self.os();
         let Ok(fd) = os.open(&path, O_RDONLY | O_CLOEXEC, 0) else { return Ok(None) };
         let len = os.fstat(fd)?.size as usize;
@@ -172,7 +193,8 @@ impl Process {
 
     fn add_library(&self, library: HostLibrary, original: Exports) -> Result<(), NativeError> {
         let HostLibrary { name, functions, pointers } = library;
-        let mut b = Builder::new(EM_AARCH64);
+        let abi = self.abi();
+        let mut b = Builder::new(abi.machine());
         b.soname = Some(name.clone());
         b.needed = vec!["libc.so".to_owned()];
         let missing: Vec<String> =
@@ -181,14 +203,14 @@ impl Process {
         let library = name.clone();
         let known = names.clone();
         let report = self.add_function(Box::new(move |t| {
-            let f = known.get(t.cpu.x[17] as usize).map_or("?", String::as_str);
+            let f = known.get(index(t)).map_or("?", String::as_str);
             t.process().note_missing(format!("{library}: {f}"));
             t.give(0);
             Ok(())
         }))?;
         let mut add = |name: String, index: usize, address: u64| {
             b.functions.push((name, b.code.len() as u64));
-            b.code.extend(stub(index as u16, address));
+            b.code.extend(stub(abi, index as u16, address));
         };
         // The index has 16 bits. No library of the platform has as many functions.
         for (i, f) in names.iter().enumerate().take(1 << 16) {
@@ -200,7 +222,7 @@ impl Process {
             add(f, 0, address);
         }
         let others = original.variables.into_iter().filter(|v| !pointers.contains_key(&v.name));
-        let empty = vec![0; 8];
+        let empty = vec![0; if abi.is_wide() { 8 } else { 4 }];
         let own = pointers.iter().map(|(name, bytes)| Variable {
             name: name.clone(),
             content: empty.clone(),
@@ -219,7 +241,7 @@ impl Process {
             }
             b.data.resize(b.data.len().next_multiple_of(16), 0);
         }
-        self.os().add_file(&format!("{FOLDER}/{name}"), b.build(), 0o644)?;
+        self.os().add_file(&format!("{}/{name}", abi.library_folder()), b.build(), 0o644)?;
         Ok(())
     }
 
@@ -233,10 +255,10 @@ impl Process {
 impl Thread {
     /// An argument that is an integer or an address. `i` counts these only.
     pub fn argument(&self, i: usize) -> u64 {
-        match self.cpu.x[..8].get(i) {
-            Some(v) => *v,
+        match self.abi().arguments().get(i) {
+            Some(r) => self.cpu.x[*r],
             // The rest is on the stack.
-            None => crate::user::read(self.cpu.sp + 8 * (i as u64 - 8)).unwrap_or(0),
+            None => Reader::direct(self.abi(), &self.cpu, i).integer().unwrap_or(0),
         }
     }
 
@@ -248,6 +270,16 @@ impl Thread {
     /// A `double`, counted as in [`float_argument`](Self::float_argument).
     pub fn double_argument(&self, i: usize) -> f64 {
         f64::from_bits(self.cpu.v[i & 7] as u64)
+    }
+
+    /// Writes an address in the size that addresses have in the guest.
+    pub fn write_address(&self, at: u64, v: u64) -> bareapk_os::Result<()> {
+        if self.abi().is_wide() { crate::user::write(at, v) } else { crate::user::write(at, v as u32) }
+    }
+
+    /// Reads an address in the size that addresses have in the guest.
+    pub fn read_address(&self, at: u64) -> bareapk_os::Result<u64> {
+        if self.abi().is_wide() { crate::user::read(at) } else { crate::user::read::<u32>(at).map(u64::from) }
     }
 
     /// Sets the result of the function.

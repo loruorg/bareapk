@@ -6,14 +6,17 @@
 mod activity;
 mod assets;
 mod buffer;
+mod camera;
 mod configuration;
 mod graphics;
 mod input;
 mod looper;
+mod media;
 mod misc;
 mod sound;
 mod vulkan;
 mod window;
+mod worker;
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
@@ -54,6 +57,13 @@ pub(crate) struct Guest {
     audio_builders: Objects<Mutex<sound::aaudio::Builder>>,
     audio_streams: Objects<sound::aaudio::Stream>,
     opensl: sound::opensl::State,
+    codecs: Objects<media::Coding>,
+    extractors: Objects<media::Reading>,
+    formats: Objects<media::SharedFormat>,
+    images: Objects<media::Taken>,
+    readers: Objects<media::ImageReader>,
+    muxers: Objects<media::Writing>,
+    sources: Objects<media::Custom>,
 }
 
 /// The result of a function: what it returns, or the end of the thread.
@@ -122,6 +132,13 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
         audio_builders: Objects::default(),
         audio_streams: Objects::default(),
         opensl: sound::opensl::State::default(),
+        codecs: Objects::default(),
+        extractors: Objects::default(),
+        formats: Objects::default(),
+        images: Objects::default(),
+        readers: Objects::default(),
+        muxers: Objects::default(),
+        sources: Objects::default(),
     });
     let _ = vm.extension::<Slot>().0.set(guest.clone());
     let library = |name: &str| Library { library: HostLibrary::new(name), guest: guest.clone() };
@@ -139,7 +156,9 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let vulkan = vulkan::register(library("libvulkan.so"));
     let streams = sound::aaudio::register(library("libaaudio.so"));
     let objects = sound::opensl::register(library("libOpenSLES.so"));
-    let all = [android, native_window, graphics, vulkan, streams, objects];
+    let media = media::register(library("libmediandk.so"));
+    let camera = camera::register(library("libcamera2ndk.so"));
+    let all = [android, native_window, graphics, vulkan, streams, objects, media, camera];
     all.into_iter().map(|l| l.library).collect()
 }
 

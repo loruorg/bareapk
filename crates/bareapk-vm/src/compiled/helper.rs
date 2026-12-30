@@ -1,25 +1,36 @@
 //! Functions of the runtime that machine code calls. Each does what the interpreter does in the same case.
 //!
 //! All of them can throw, except where their description says that they cannot. Some start a collection or run other Java
-//! code, so the frame of the caller must be linked and name its site.
+//! code, so each call needs a site.
 
 use std::sync::atomic::{AtomicU64, Ordering::*};
 
+use super::bridge::{self, machine_fn};
 use crate::class::Method;
 use crate::class::resolve::Call;
 use crate::interp::unwind::handler;
+use crate::mem::sys;
 use crate::object::Ref;
 use crate::{Env, Thrown};
 
-/// A function with the C calling convention. Its first argument is the environment.
+/// A function of the runtime. Its first argument is the environment. [`layout::ENV_HELPERS`](super::layout::ENV_HELPERS)
+/// leads to a table with the addresses, so that code is the same in each process.
 #[derive(Clone, Copy)]
 pub struct Helper {
-    pub address: *const (),
+    /// The place in the table.
+    pub number: usize,
     /// Letters of the arguments after the environment: `I` for 32 bits, `J` for 64 bits and addresses, `F` and `D`.
     pub args: &'static [u8],
     /// The same for the result, or `V`.
     pub result: u8,
 }
+
+/// An address in the table.
+#[repr(transparent)]
+pub(crate) struct Address(*const ());
+
+// SAFETY: these are functions of the program, which any thread can call.
+unsafe impl Sync for Address {}
 
 trait Word {
     const LETTER: u8;
@@ -35,13 +46,39 @@ impl<T> Word for *const T {
 }
 
 macro_rules! helpers {
-    ($($(#[$doc:meta])* $name:ident = |$env:ident $(, $arg:ident: $t:ty)*| -> $r:ty { $($body:tt)* })*) => {$(
-        $(#[$doc])*
-        pub const $name: Helper = {
-            extern "C" fn code($env: &Env $(, $arg: $t)*) -> $r { $($body)* }
-            Helper { address: code as *const (), args: &[$(<$t as Word>::LETTER),*], result: <$r as Word>::LETTER }
-        };
-    )*};
+    ($($(#[$doc:meta])* $name:ident = |$env:ident $(, $arg:ident: $t:ty)*| -> $r:ty { $($body:tt)* })*) => {
+        /// The places in the table.
+        #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+        enum Number { $($name,)* LEAVE }
+
+        $(
+            $(#[$doc])*
+            pub const $name: Helper = Helper {
+                number: Number::$name as usize,
+                args: &[$(<$t as Word>::LETTER),*],
+                result: <$r as Word>::LETTER,
+            };
+        )*
+
+        /// The place of the address that takes calls of methods without machine code. It has the arguments of the method.
+        pub const LEAVE: usize = Number::LEAVE as usize;
+
+        pub(crate) static TABLE: [Address; LEAVE + 1] = [
+            $({
+                machine_fn! { fn code($env: &Env $(, $arg: $t)*) -> $r { $($body)* } }
+                #[cfg(target_arch = "x86_64")]
+                #[unsafe(naked)]
+                unsafe extern "sysv64" fn bridge() { bridge::record!(code) }
+                #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+                #[unsafe(naked)]
+                unsafe extern "C" fn bridge() { bridge::record!(code) }
+                #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
+                fn bridge() { bridge::record!(code) }
+                Address(bridge as *const ())
+            },)*
+            Address(bridge::leave as *const ()),
+        ];
+    };
 }
 
 /// How a call reaches its method, for [`FIND_METHOD`] and [`NULL_CALL`].
@@ -84,14 +121,9 @@ fn words_at<'a>(words: *const u32, count: usize) -> &'a [u32] {
 
 helpers! {
     /// Lets a collection run. Does not throw.
-    STOP = |env| -> () { env.stop_here() }
-
-    /// Calls a method that has no machine code. The words are the arguments with the object first.
-    CALL = |env, method: *const Method, words: *const u32| -> u64 {
-        let m = method_at(env, method);
-        // The way from machine code to the interpreter is long, so these calls count more than others.
-        env.fuel.set(env.fuel.get().saturating_sub(16));
-        done(env.invoke_raw(m, words_at(words, m.ins.into())))
+    STOP = |env| -> () {
+        env.stop_here();
+        sys::clear_dead_stack();
     }
 
     /// Throws `StackOverflowError`.
@@ -102,8 +134,7 @@ helpers! {
     /// exception stays pending.
     HANDLER = |env, site: u32| -> u64 {
         let exception = env.exception();
-        // SAFETY: the caller has linked its frame.
-        let Some((unit, _)) = unsafe { &*env.frame.get() }.compiled(env.base) else { return u32::MAX.into() };
+        let Some((unit, _)) = env.calling_unit() else { return u32::MAX.into() };
         let (method, pc) = unit.place(env.base, site).0;
         match handler(env, method, pc, env.class_of_static(exception), exception) {
             Some((n, _)) => {
@@ -127,7 +158,7 @@ helpers! {
     ELEMENT = |env, array: u32, index: u32, write: u32| -> () { let _ = env.throw_element(array, index, write != 0); }
     /// Throws if a value cannot be an element of an array. Both are not null.
     CHECK_ELEMENT = |env, value: u32, array: u32| -> () {
-        let of = env.class_of_static(Ref::from_offset(array)).component;
+        let of = env.class_of_static(Ref::from_offset(array)).element();
         if !of.is_some_and(|c| env.class_of_static(Ref::from_offset(value)).is_subclass_of(c)) {
             let _ = env.throw_store(value, array);
         }
@@ -192,7 +223,7 @@ helpers! {
     /// The string of an index.
     STRING = |env, index: u32| -> u32 {
         env.note_miss();
-        let file = env.current_class().dex.expect("machine code comes from a DEX file");
+        let file = env.current_class().file().expect("machine code comes from a DEX file");
         done(env.resolve_string(file, index)).offset()
     }
     /// The `Class` object for the type of an index.

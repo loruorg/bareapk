@@ -12,6 +12,9 @@
 //! 5. The code goes to the memory of the runtime for it, and the runtime sends the next calls there. An activation that is in a loop enters the
 //!    code of the loop when it comes to its head.
 
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
+pub mod ahead;
+
 /// The parts for processors that Cranelift knows.
 macro_rules! parts {
     ($($name:ident)*) => { $(
@@ -27,7 +30,7 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bareapk_vm::{Method, Vm};
+use bareapk_vm::Vm;
 
 /// Why a method stays with the interpreter.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -79,6 +82,8 @@ pub struct Options {
     pub young: u32,
     /// A young program needs this many times more. Most code of the start of an app never runs again.
     pub patience: f32,
+    /// Not zero: about half of the methods, chosen by this number, stay with the interpreter. For tests.
+    pub seed: u32,
     /// The thread that asks for code waits for it. For tests, because it makes programs do the same in each run.
     pub wait: bool,
     /// Gets a report after each compilation.
@@ -99,6 +104,7 @@ impl Default for Options {
             per_unit: 1.0,
             young: 1 << 16,
             patience: 10.0,
+            seed: 0,
             wait: false,
             report: None,
             explain: false,
@@ -112,12 +118,9 @@ impl Options {
         Options { period: 1, threshold: 1, per_unit: 0.0, patience: 1.0, wait: true, ..Options::default() }
     }
 
-    /// How often a method must be seen before it is compiled.
-    pub(crate) fn threshold(&self, method: &Method, is_young: bool) -> u32 {
-        /// Code that runs for this long is worth any work.
-        const MOST: f32 = 10_000.0;
-        let least = self.threshold as f32 + method.code_units() as f32 * self.per_unit;
-        (least * if is_young { self.patience } else { 1.0 }).min(MOST) as u32
+    /// The same for about half of all methods. So machine code and the interpreter call each other in many ways.
+    pub fn random(seed: u32) -> Options {
+        Options { seed: seed.max(1), ..Options::eager() }
     }
 }
 

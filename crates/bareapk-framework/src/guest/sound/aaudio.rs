@@ -264,7 +264,7 @@ impl Stream {
 
 fn new_builder(g: &Guest, t: &mut Thread) -> Answer {
     let name = g.audio_builders.lend(Arc::default());
-    if user::write(t.argument(0), name).is_err() {
+    if t.write_address(t.argument(0), name).is_err() {
         g.audio_builders.release(name);
         return Ok(NULL as u64);
     }
@@ -289,7 +289,7 @@ fn open_stream(g: &Guest, t: &mut Thread) -> Answer {
     Ok(match result {
         Ok(stream) => {
             let name = g.audio_streams.lend(Arc::new(stream));
-            if user::write(t.argument(1), name).is_ok() { OK } else { NULL }
+            if t.write_address(t.argument(1), name).is_ok() { OK } else { NULL }
         }
         Err(e) => e,
     } as u64)
@@ -452,7 +452,7 @@ fn release(_: &Guest, stream: &Arc<Stream>, _: &mut Thread) -> i64 {
         }
         End::In(microphone) => microphone.stop(),
     }
-    stream.busy.wait();
+    stream.busy.end();
     OK.into()
 }
 

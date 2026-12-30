@@ -18,7 +18,7 @@ const CONTEXT: &str = "mNativeContext";
 const SYNC: i32 = 1;
 
 /// The packets of a file, with one that waits for each chosen stream.
-pub(super) struct Reader {
+pub(crate) struct Reader {
     file: Box<dyn Container>,
     chosen: Vec<(usize, Option<Packet>)>,
 }

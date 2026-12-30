@@ -103,8 +103,6 @@ fn unpack(b: &[u8], mut f: impl FnMut(u64, u64, u64)) -> Option<()> {
     Some(())
 }
 
-const RELATIVE: u64 = 0x403;
-
 /// Reads the names that a library exports, and its variables.
 pub fn read(bytes: &[u8]) -> Result<Exports, BadElf> {
     let f = File { bytes, header: Header::parse(bytes)? };
@@ -129,7 +127,7 @@ pub fn read(bytes: &[u8]) -> Result<Exports, BadElf> {
     // Addresses in variables come from relocations.
     let mut pointers = std::collections::HashMap::new();
     let mut note = |place: u64, kind: u64, addend: u64| {
-        if kind == RELATIVE {
+        if kind == super::relative(f.header.machine) {
             pointers.insert(place, addend);
         }
     };

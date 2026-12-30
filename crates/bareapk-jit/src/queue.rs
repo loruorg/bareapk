@@ -5,6 +5,7 @@
 //! the app waits for it.
 
 use std::collections::VecDeque;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 use bareapk_vm::compiled::Compiler;
 use bareapk_vm::{Env, Method, Vm};
 
-use crate::compile::{Shared, lock};
+use crate::compile::{Cells, Shared, lock};
 use crate::{Options, Refused, Report};
 
 /// Cranelift walks through large methods by recursion.
@@ -23,8 +24,18 @@ const IDLE: Duration = Duration::from_millis(500);
 /// it runs all the time, and nothing else is as useful as its code.
 const URGENT: u32 = 4;
 
+impl Options {
+    /// How often a method must be seen before it is compiled.
+    fn threshold(&self, method: &Method, is_young: bool) -> u32 {
+        /// Code that runs for this long is worth any work.
+        const MOST: f32 = 10_000.0;
+        let least = self.threshold as f32 + method.code_units() as f32 * self.per_unit;
+        (least * if is_young { self.patience } else { 1.0 }).min(MOST) as u32
+    }
+}
+
 pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
-    let shared = Shared::new(vm.code_memory().clone(), vm.object_class(), vm.starts())?;
+    let shared = Shared::new(Cells::Run(vm.code_memory().clone()), vm.object_class())?;
     let jit = Jit { work: Arc::new(Work { shared, options, state: Mutex::default(), changed: Condvar::new(), notes: AtomicU32::new(0) }) };
     if vm.set_compiler(jit) { Ok(()) } else { Err(Refused::Failed("the runtime has a compiler already".into())) }
 }
@@ -96,7 +107,10 @@ impl Work {
 
     fn fulfil(&self, vm: &Vm, method: &'static Method, loop_at: Option<u32>) {
         let start = Instant::now();
-        let (result, text) = self.shared.compile(vm, method, loop_at, self.options.explain);
+        // Cranelift panics when it meets a case that it does not expect. The method then stays with the interpreter.
+        let work = || self.shared.compile(vm, method, loop_at, self.options.explain);
+        let (result, text) = std::panic::catch_unwind(AssertUnwindSafe(work))
+            .unwrap_or_else(|_| (Err(Refused::Failed("the compiler panicked".into())), String::new()));
         if let Some(report) = &self.options.report {
             report(Report { method: method.full_name(), loop_at, result, time: start.elapsed(), text });
         }
@@ -126,6 +140,12 @@ impl Work {
     }
 }
 
+/// Numbers without a pattern out of those of methods.
+fn scatter(n: u32) -> u32 {
+    let n = (n >> 3).wrapping_mul(0x9e37_79b1);
+    (n ^ n >> 15).wrapping_mul(0x85eb_ca77) >> 16
+}
+
 impl Compiler for Jit {
     fn request(&self, env: &Env, method: &'static Method, loop_at: Option<u32>) {
         let (sender, receiver) = mpsc::channel();
@@ -148,6 +168,9 @@ impl Compiler for Jit {
     }
 
     fn is_worth(&self, method: &Method, heat: u32) -> bool {
+        if self.work.options.seed != 0 && scatter(method.number() ^ self.work.options.seed) & 1 != 0 {
+            return false;
+        }
         let is_young = self.work.notes.fetch_add(1, Relaxed) < self.work.options.young;
         heat >= self.work.options.threshold(method, is_young)
     }

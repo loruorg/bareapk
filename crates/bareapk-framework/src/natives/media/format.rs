@@ -8,20 +8,31 @@ use bareapk_native::user;
 use bareapk_vm::{Env, Ref, Thrown};
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Value {
+pub(crate) enum Value {
     Int(i32),
     Long(i64),
     Float(f32),
+    /// Only machine code sets these two. Java code gets a rectangle as four numbers.
+    Double(f64),
+    Rect([i32; 4]),
     Text(String),
     Bytes(Vec<u8>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Format(BTreeMap<String, Value>);
+pub(crate) struct Format(BTreeMap<String, Value>);
 
 impl Format {
     pub fn set(&mut self, name: &str, value: Value) {
         self.0.insert(name.to_owned(), value);
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.0.get(name)
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
     }
 
     pub fn int(&mut self, name: &str, value: impl TryInto<i32>) {
@@ -83,15 +94,17 @@ impl Format {
     /// The `HashMap` that Java code makes a `MediaFormat` of.
     pub fn to_map(&self, env: &Env) -> Result<Ref, Thrown> {
         let map = env.new_object("java/util/HashMap", "()V", ())?;
-        for (name, value) in &self.0 {
-            let value = match value {
+        for (name, value) in self.for_java() {
+            let value = match &value {
                 Value::Int(v) => env.new_object("java/lang/Integer", "(I)V", (*v,))?,
                 Value::Long(v) => env.new_object("java/lang/Long", "(J)V", (*v,))?,
                 Value::Float(v) => env.new_object("java/lang/Float", "(F)V", (*v,))?,
+                Value::Double(v) => env.new_object("java/lang/Double", "(D)V", (*v,))?,
+                Value::Rect(_) => continue,
                 Value::Text(v) => env.new_string(v)?,
                 Value::Bytes(v) => new_buffer(env, v)?,
             };
-            let name = env.new_string(name)?;
+            let name = env.new_string(&name)?;
             env.call::<Ref>(
                 map,
                 "put",
@@ -100,6 +113,21 @@ impl Format {
             )?;
         }
         Ok(map)
+    }
+
+    fn for_java(&self) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        for (name, value) in &self.0 {
+            match value {
+                Value::Rect(sides) => {
+                    for (side, v) in ["left", "top", "right", "bottom"].iter().zip(sides) {
+                        out.push((format!("{name}-{side}"), Value::Int(*v)));
+                    }
+                }
+                other => out.push((name.clone(), other.clone())),
+            }
+        }
+        out
     }
 
     pub fn set_colors(&mut self, colors: Colors) {
@@ -188,6 +216,25 @@ impl Format {
             }
         }
         f
+    }
+}
+
+/// All names with their values, for a log.
+impl std::fmt::Display for Format {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (n, (name, value)) in self.0.iter().enumerate() {
+            f.write_str(if n > 0 { ", " } else { "" })?;
+            match value {
+                Value::Int(v) => write!(f, "{name}: int32({v})"),
+                Value::Long(v) => write!(f, "{name}: int64({v})"),
+                Value::Float(v) => write!(f, "{name}: float({v})"),
+                Value::Double(v) => write!(f, "{name}: double({v})"),
+                Value::Rect([l, t, r, b]) => write!(f, "{name}: Rect({l}, {t}, {r}, {b})"),
+                Value::Text(v) => write!(f, "{name}: string({v})"),
+                Value::Bytes(v) => write!(f, "{name}: data[{}]", v.len()),
+            }?;
+        }
+        Ok(())
     }
 }
 

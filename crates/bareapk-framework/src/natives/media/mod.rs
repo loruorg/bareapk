@@ -2,21 +2,28 @@
 
 mod codec;
 pub(crate) mod codec_list;
+mod effect;
 mod events;
 pub(crate) mod extractor;
 pub(crate) mod format;
+mod image_reader;
+pub(crate) mod images;
 pub(crate) mod machine;
 pub(crate) mod microphone;
 pub(crate) mod muxer;
 mod player;
 mod policy;
 mod record;
+mod recorder;
 mod retriever;
 pub(crate) mod screen;
 mod sound_pool;
 pub(crate) mod source;
 pub(crate) mod system;
+mod tones;
 mod track;
+
+pub(crate) use system::SPEAKER;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -34,15 +41,19 @@ use crate::screen::Picture;
 pub(super) fn register(reg: &mut Registry) {
     codec::register(reg);
     codec_list::register(reg);
+    effect::register(reg);
     extractor::register(reg);
+    image_reader::register(reg);
     muxer::register(reg);
     policy::register(reg);
     player::register(reg);
     record::register(reg);
+    recorder::register(reg);
     retriever::register(reg);
     sound_pool::register(reg);
     source::register(reg);
     system::register(reg);
+    tones::register(reg);
     track::register(reg);
     // These look for fields and methods in the platform, which is not necessary here.
     for class in ["MediaRecorder", "MediaPlayer", "MediaExtractor", "MediaCodec", "MediaMetadataRetriever"] {

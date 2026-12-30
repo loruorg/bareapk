@@ -125,7 +125,6 @@ fn id(name: &str) -> Id {
 
 struct Table {
     interface: &'static Interface,
-    id: Box<Id>,
     methods: Box<[u64]>,
 }
 
@@ -171,11 +170,7 @@ impl Table {
             // Without room for more functions, a call ends the app where it happens.
             t.process().add_function(Box::new(run)).unwrap_or(0)
         };
-        Table {
-            interface,
-            id: Box::new(id(interface.id)),
-            methods: interface.methods.iter().map(add).collect(),
-        }
+        Table { interface, methods: interface.methods.iter().map(add).collect() }
     }
 }
 
@@ -222,6 +217,11 @@ fn read_id(at: u64) -> Option<Id> {
 }
 
 fn create_engine(g: &Guest, t: &mut Thread) -> Answer {
+    if !t.abi().is_wide() {
+        // The tables lie where 32-bit code cannot see them.
+        t.process().note_missing(format!("{LIBRARY} for 32-bit code"));
+        return Ok(result::FEATURE_UNSUPPORTED.into());
+    }
     // The options only say whether calls from several threads are safe, and they always are.
     let asked = (t.argument(3) as u32, t.argument(4), t.argument(5));
     Ok(create(g, t, t.argument(0), &engine::ENGINES, What::Engine, asked).into())

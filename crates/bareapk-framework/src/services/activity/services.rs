@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use bareapk_vm::{Env, Global, Ref, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::stack::Stack;
@@ -61,6 +61,12 @@ struct Slot(OnceLock<Arc<Services>>);
 pub(crate) fn services(env: &Env) -> Arc<Services> {
     let make = || Arc::new(Services { stack: super::stack(env), list: Mutex::default() });
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
+}
+
+/// Class names of the services that run.
+pub(crate) fn running(vm: &Vm) -> Vec<String> {
+    let services = vm.extension::<Slot>().0.get().cloned();
+    services.map(|s| s.list.lock().iter().map(|r| r.class.clone()).collect()).unwrap_or_default()
 }
 
 impl Services {

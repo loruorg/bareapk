@@ -1,5 +1,6 @@
 //! Classes, methods and fields as the runtime sees them.
 
+pub(crate) mod at;
 pub(crate) mod dexfile;
 pub(crate) mod init;
 pub(crate) mod link;
@@ -17,6 +18,7 @@ use bareapk_dex::{ClassDef, Dex, access, mutf8};
 
 use crate::object::Ref;
 use crate::registry::NativeCode;
+use at::{At, Later, Many};
 use dexfile::DexFile;
 use loader::Loader;
 
@@ -58,16 +60,35 @@ pub const DISPLAY: usize = 8;
 
 /// One interface that a class implements, with the methods of the class for each method of the interface.
 #[repr(C)]
-#[derive(Clone, Copy)]
 pub(crate) struct Implements {
-    pub interface: &'static Class,
-    pub methods: &'static [u32],
+    interface: At<Class>,
+    methods: Many<u32>,
+}
+
+impl Implements {
+    pub fn new(interface: &'static Class, methods: &'static [u32]) -> Implements {
+        Implements { interface: At::of(Some(interface)), methods: Many::of(methods) }
+    }
+
+    /// Only for a row in the range.
+    #[inline(always)]
+    pub fn interface(&self) -> &'static Class {
+        self.interface.get().expect("each row names its interface")
+    }
+
+    #[inline(always)]
+    pub fn methods(&self) -> &'static [u32] {
+        self.methods.get()
+    }
 }
 
 /// A class, an interface, an array type or a primitive type.
 ///
 /// It is created once and lives as long as the runtime, so a `&Class` stays valid as long as the
 /// [`Vm`](crate::Vm) that it is borrowed from.
+///
+/// It has no addresses, only offsets in the memory range of the runtime and numbers in the tables of the session. So a
+/// class in a start image is the same for all sessions.
 #[repr(C)]
 pub struct Class {
     /// The place of this structure in the range of the runtime. The first word of each object has it.
@@ -88,34 +109,61 @@ pub struct Class {
     pub(crate) status: AtomicU8,
     /// The letter of a primitive type or of the elements of an array. References have `L`.
     pub(crate) letter: u8,
+    /// The number of its loader in the session.
+    loader: u16,
     pub(crate) display: [u32; DISPLAY],
-    pub(crate) superclass: Option<&'static Class>,
-    pub(crate) component: Option<&'static Class>,
-    pub(crate) array: AtomicPtr<Class>,
-    pub(crate) descriptor: &'static [u8],
-    pub(crate) loader: &'static Loader,
-    pub(crate) dex: Option<&'static DexFile>,
-    pub(crate) def: ClassDef,
+    superclass: At<Class>,
+    pub(crate) component: At<Class>,
+    /// The type of arrays with elements of this class.
+    pub(crate) array: Later<Class>,
+    /// The number of its DEX file in the session, or zero.
+    file: u32,
+    descriptor: Many<u8>,
     pub(crate) def_index: u32,
     pub(crate) direct_count: u32,
     pub(crate) static_count: u32,
-    /// Direct methods, then virtual methods.
-    pub(crate) methods: &'static [Method],
-    pub(crate) fields: &'static [Field],
-    pub(crate) interfaces: &'static [&'static Class],
-    pub(crate) implements: &'static [Implements],
-    /// Ranges of reference fields, as offsets and counts, superclasses included.
-    pub(crate) ref_fields: &'static [(u32, u32)],
-    /// The same for static fields in the `Class` object.
-    pub(crate) static_refs: (u32, u32),
     /// The size of the `Class` object with the static fields.
     pub(crate) mirror_size: u32,
+    /// Direct methods, then virtual methods.
+    methods: Many<Method>,
+    fields: Many<Field>,
+    interfaces: Many<At<Class>>,
+    implements: Many<Implements>,
+    /// Ranges of reference fields, as offsets and counts, superclasses included.
+    ref_fields: Many<(u32, u32)>,
+    /// The same for static fields in the `Class` object.
+    pub(crate) static_refs: (u32, u32),
     /// The thread that runs the static initializer.
     pub(crate) init_thread: AtomicU32,
     /// Methods of the table by hash, made when somebody first looks for one.
-    pub(crate) by_hash: AtomicPtr<lookup::Index>,
-    /// What the maker of a runtime-made class attached to it.
-    pub(crate) attached: std::sync::OnceLock<synth::Attached>,
+    pub(crate) by_hash: Later<lookup::Index>,
+    /// Where the address of what the maker of a runtime-made class attached is kept.
+    attached: At<AtomicPtr<synth::Attached>>,
+}
+
+/// A class that the linker still works on. It has normal references, and becomes a [`Class`] when it is complete.
+pub(crate) struct Draft {
+    pub access: u32,
+    pub flags: u32,
+    pub object_size: u32,
+    pub fields_end: u32,
+    pub letter: u8,
+    pub initialized: bool,
+    pub superclass: Option<&'static Class>,
+    pub component: Option<&'static Class>,
+    pub descriptor: &'static [u8],
+    pub loader: &'static Loader,
+    pub dex: Option<&'static DexFile>,
+    pub def_index: u32,
+    pub direct_count: u32,
+    pub static_count: u32,
+    pub fields: &'static [Field],
+    pub interfaces: Vec<&'static Class>,
+    pub implements: &'static [Implements],
+    pub ref_fields: &'static [(u32, u32)],
+    pub static_refs: (u32, u32),
+    pub mirror_size: u32,
+    pub attached: Option<synth::Attached>,
 }
 
 /// Offset of the table of virtual methods, which follows the structure.
@@ -242,26 +290,97 @@ pub(crate) fn primitive_name(letter: u8) -> &'static str {
 impl Class {
     /// The name as Java writes it: `java.lang.String`, `[I`, `int`.
     pub fn name(&self) -> String {
-        dotted(self.descriptor)
+        dotted(self.desc())
     }
 
     /// The descriptor in modified UTF-8: `Ljava/lang/String;`.
     pub fn descriptor(&self) -> &[u8] {
-        self.descriptor
+        self.descriptor.get()
     }
 
     pub fn superclass(&self) -> Option<&Class> {
-        self.superclass
+        self.superclass.get()
     }
 
     /// The interfaces that the class names itself.
-    pub fn interfaces(&self) -> &[&Class] {
-        self.interfaces
+    pub fn interfaces(&self) -> impl ExactSizeIterator<Item = &Class> + use<'_> {
+        self.own_interfaces().map(|i| -> &Class { i })
     }
 
     /// The type of the elements, if this is an array type.
     pub fn component(&self) -> Option<&Class> {
-        self.component
+        self.component.get()
+    }
+
+    // The same for the runtime itself, which knows that classes live as long as it.
+
+    #[inline(always)]
+    pub(crate) fn desc(&self) -> &'static [u8] {
+        self.descriptor.get()
+    }
+
+    #[inline(always)]
+    pub(crate) fn parent(&self) -> Option<&'static Class> {
+        self.superclass.get()
+    }
+
+    #[inline(always)]
+    pub(crate) fn element(&self) -> Option<&'static Class> {
+        self.component.get()
+    }
+
+    pub(crate) fn own_interfaces(&self) -> impl ExactSizeIterator<Item = &'static Class> + use<> {
+        self.interfaces.get().iter().map(|i| i.get().expect("only classes are in the list"))
+    }
+
+    #[inline(always)]
+    pub(crate) fn rows(&self) -> &'static [Implements] {
+        self.implements.get()
+    }
+
+    #[inline(always)]
+    pub(crate) fn methods(&self) -> &'static [Method] {
+        self.methods.get()
+    }
+
+    /// The methods that have a slot in the table, or in the list of an interface.
+    pub(crate) fn virtual_methods(&self) -> &'static [Method] {
+        &self.methods()[self.direct_count as usize..]
+    }
+
+    pub(crate) fn direct_methods(&self) -> &'static [Method] {
+        &self.methods()[..self.direct_count as usize]
+    }
+
+    #[inline(always)]
+    pub(crate) fn fields(&self) -> &'static [Field] {
+        self.fields.get()
+    }
+
+    #[inline(always)]
+    pub(crate) fn ref_fields(&self) -> &'static [(u32, u32)] {
+        self.ref_fields.get()
+    }
+
+    #[inline(always)]
+    pub(crate) fn loader(&self) -> &'static Loader {
+        at::tables(self).loader(self.loader).expect("the loader of a class is in the table of the session")
+    }
+
+    /// The DEX file that the class comes from. Arrays, primitive types and classes made at run time have none.
+    #[inline(always)]
+    pub(crate) fn file(&self) -> Option<&'static DexFile> {
+        at::tables(self).file(self.file)
+    }
+
+    /// The row in the class table of the DEX file.
+    pub(crate) fn def(&self) -> Option<ClassDef> {
+        self.dex()?.class_def(self.def_index).ok()
+    }
+
+    pub(crate) fn attached(&self) -> Option<&'static synth::Attached> {
+        // SAFETY: the linker stores what it keeps as long as the runtime.
+        self.attached.get().and_then(|a| unsafe { a.load(Acquire).as_ref() })
     }
 
     /// Access flags as the DEX file has them, see [`bareapk_dex::access`].
@@ -291,12 +410,12 @@ impl Class {
 
     /// Methods that the class declares: constructors, static and private methods first.
     pub fn declared_methods(&self) -> &[Method] {
-        self.methods
+        self.methods()
     }
 
     /// Fields that the class declares, static ones first.
     pub fn declared_fields(&self) -> &[Field] {
-        self.fields
+        self.fields()
     }
 
     #[inline(always)]
@@ -347,38 +466,39 @@ impl Class {
     #[inline(never)]
     fn is_subclass_slow(&self, other: &Class) -> bool {
         if other.is_interface() {
-            return self.implements.iter().any(|i| i.interface.id == other.id);
+            return self.rows().iter().any(|i| i.interface().id == other.id);
         }
-        if let (Some(a), Some(b)) = (self.component, other.component) {
+        if let (Some(a), Some(b)) = (self.element(), other.element()) {
             return !a.is_primitive() && !b.is_primitive() && a.is_subclass_of(b);
         }
-        let mut up = self.superclass;
+        let mut up = self.parent();
         while let Some(c) = up {
             if c.id == other.id {
                 return true;
             }
-            up = c.superclass;
+            up = c.parent();
         }
         false
     }
 
     /// The package part of the descriptor, for access checks.
     pub(crate) fn package(&self) -> &[u8] {
-        let end = self.descriptor.iter().rposition(|c| *c == b'/').unwrap_or(0);
-        &self.descriptor[..end]
+        let descriptor = self.desc();
+        let end = descriptor.iter().rposition(|c| *c == b'/').unwrap_or(0);
+        &descriptor[..end]
     }
 
     pub(crate) fn same_package(&self, other: &Class) -> bool {
-        std::ptr::eq(self.loader, other.loader) && self.package() == other.package()
+        self.loader == other.loader && self.package() == other.package()
     }
 
     /// The DEX file, for classes that come from one.
     pub(crate) fn dex(&self) -> Option<&'static Dex<'static>> {
-        self.dex.map(|d| &d.dex)
+        self.file().map(|d| &d.dex)
     }
 
     pub(crate) fn source_file(&self) -> Option<String> {
-        self.dex()?.string_opt(self.def.source_file).ok()?.map(|s| s.to_string())
+        self.dex()?.string_opt(self.def()?.source_file).ok()?.map(|s| s.to_string())
     }
 }
 
@@ -551,7 +671,7 @@ impl Method {
         if self.hash != other.hash || self.shorty != other.shorty {
             return false;
         }
-        if let (Some(a), Some(b)) = (self.class().dex, other.class().dex)
+        if let (Some(a), Some(b)) = (self.class().file(), other.class().file())
             && std::ptr::eq(a, b)
             && let (Ok(x), Ok(y)) = (a.dex.method(self.index), b.dex.method(other.index))
         {

@@ -189,6 +189,7 @@ impl Media {
         };
         player.set_volume(inner.wishes.volume.0, inner.wishes.volume.1);
         player.set_looping(inner.wishes.looping);
+        player.set_session(inner.wishes.session);
         player.set_screen(inner.wishes.screen.clone().map(|t| screen::show_on(t, turned(&player))));
         let size = player.size();
         (inner.player, inner.state) = (Some(player), State::Prepared);
@@ -615,7 +616,12 @@ pub(super) fn register(reg: &mut Registry) {
         .method("setPlaybackParams", "(Landroid/media/PlaybackParams;)V", set_speed)
         .method("getPlaybackParams", "()Landroid/media/PlaybackParams;", speed)
         .method("native_setAudioSessionId", "(I)V", |env: &Env, this: Ref, id: i32| {
-            media(env, this)?.inner.lock().wishes.session = id;
+            let m = media(env, this)?;
+            let mut inner = m.inner.lock();
+            inner.wishes.session = id;
+            if let Some(player) = &inner.player {
+                player.set_session(id);
+            }
             Ok::<_, Thrown>(())
         })
         .method("getAudioSessionId", "()I", |env: &Env, this: Ref| {

@@ -1,0 +1,162 @@
+//! A device without an app process, for tests of the shell.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bareapk_control::{
+    Failure, FailureKind, LogLevel, LogLine, Orientation, Payload, Reply, Request, SessionInfo, ViewNode,
+};
+use bareapk_os::{HostFolder, Mount, Os, OsConfig};
+use bareapk_shell::{ActivityState, App, Content, Device, Row};
+use parking_lot::Mutex;
+
+pub struct Plain {
+    os: Arc<Os>,
+    settings: Mutex<Vec<(String, String, String)>>,
+    log: Mutex<Vec<LogLine>>,
+    /// What the commands asked the session for.
+    pub asked: Mutex<Vec<Request>>,
+}
+
+impl Plain {
+    /// `folder` of the host is `/work` on the device.
+    pub fn new(folder: Option<&Path>) -> Arc<Plain> {
+        let mut config = OsConfig::default();
+        config.folders.push(("/tmp".into(), 0o1777, 2000, 2000));
+        config.folders.push(("/data/local/tmp".into(), 0o777, 2000, 2000));
+        config.properties = vec![
+            ("ro.product.device".into(), "bareapk".into()),
+            ("persist.sys.timezone".into(), "UTC".into()),
+            ("ro.build.version.sdk".into(), "34".into()),
+        ];
+        if let Some(folder) = folder {
+            let uid = config.identity.uid;
+            config.mounts.push(Mount::host("/work", HostFolder::shared(folder, uid)));
+        }
+        let os = Os::new(config).expect("a kernel without files starts");
+        let line = |level, tag: &str, message: &str, time_ms| LogLine {
+            time_ms,
+            level,
+            tag: tag.into(),
+            message: message.into(),
+            thread: 7,
+        };
+        let log = vec![
+            line(LogLevel::Info, "App", "started", 1_709_210_096_123),
+            line(LogLevel::Debug, "Net", "two\nlines", 1_709_210_097_000),
+            line(LogLevel::Error, "AndroidRuntime", "FATAL EXCEPTION: main", 1_709_210_098_000),
+        ];
+        let settings = vec![("system".into(), "font_scale".into(), "1.0".into())];
+        Arc::new(Plain { os, settings: Mutex::new(settings), log: Mutex::new(log), asked: Mutex::default() })
+    }
+}
+
+impl Device for Plain {
+    fn os(&self) -> &Arc<Os> {
+        &self.os
+    }
+
+    fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {
+        let reply = match &request {
+            Request::Info => Reply::Info(SessionInfo {
+                package: "com.example".into(),
+                label: "Example".into(),
+                version_name: "1.2".into(),
+                version_code: 12,
+                activity: Some("com.example.Main".into()),
+                width: 1080,
+                height: 2400,
+                density: 420,
+                orientation: Orientation::Portrait,
+                paused: false,
+                abi: Some("arm64-v8a".into()),
+                api_level: 34,
+            }),
+            Request::Screenshot { .. } => {
+                return Ok((Reply::Screenshot { width: 2, height: 1 }, vec![9; 8]));
+            }
+            Request::ViewTree => Reply::ViewTree {
+                windows: vec![ViewNode {
+                    class: "a.B".into(),
+                    text: Some("Hi".into()),
+                    ..ViewNode::default()
+                }],
+            },
+            Request::Send(intent) if intent.component.as_deref() == Some("com.example.Missing") => {
+                return Err(Failure::new(FailureKind::NotFound, "activity not found"));
+            }
+            _ => Reply::Done,
+        };
+        self.asked.lock().push(request);
+        Ok((reply, Vec::new()))
+    }
+
+    fn app(&self) -> App {
+        App {
+            package: "com.example".into(),
+            label: "Example".into(),
+            version_name: "1.2".into(),
+            version_code: 12,
+            apks: vec!["/data/app/com.example/base.apk".into()],
+            data: "/data/local/tmp".into(),
+            uid: 10_100,
+            min_sdk: 21,
+            target_sdk: 34,
+            debuggable: true,
+            main_activity: Some("com.example.Main".into()),
+            activities: vec!["com.example.Main".into()],
+            permissions: vec![("android.permission.CAMERA".into(), false)],
+            ..App::default()
+        }
+    }
+
+    fn activities(&self) -> Vec<ActivityState> {
+        let intent = "act=android.intent.action.MAIN".into();
+        vec![ActivityState { class: "com.example.Main".into(), state: "RESUMED", intent }]
+    }
+
+    fn services(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn settings(&self, table: &str) -> Vec<(String, String)> {
+        let all = self.settings.lock();
+        all.iter().filter(|(t, ..)| t == table).map(|(_, n, v)| (n.clone(), v.clone())).collect()
+    }
+
+    fn set_setting(&self, table: &str, name: &str, value: Option<&str>) {
+        let mut all = self.settings.lock();
+        all.retain(|(t, n, _)| t != table || n != name);
+        all.extend(value.map(|v| (table.to_owned(), name.to_owned(), v.to_owned())));
+    }
+
+    fn logs(&self, after: u64, _wait: Duration) -> Vec<(u64, LogLine)> {
+        let numbered = self.log.lock().clone().into_iter().enumerate().map(|(i, line)| (i as u64 + 1, line));
+        numbered.filter(|(number, _)| *number > after).collect()
+    }
+
+    fn log(&self, level: LogLevel, tag: &str, text: &str) {
+        let line = LogLine { time_ms: 0, level, tag: tag.into(), message: text.into(), thread: 1 };
+        self.log.lock().push(line);
+    }
+
+    fn clear_logs(&self) {
+        self.log.lock().clear();
+    }
+
+    fn battery(&self) -> (u8, bool) {
+        (80, true)
+    }
+
+    fn content(&self, question: Content) -> Result<Vec<Row>, String> {
+        match question {
+            Content::Query { .. } => Ok(vec![vec![("_id".into(), Some("1".into())), ("name".into(), None)]]),
+            _ => Err("no provider".into()),
+        }
+    }
+
+    fn clear_data(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
