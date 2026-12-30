@@ -223,6 +223,9 @@ impl Core {
             callers.extend(state.main);
             (state.key.clone(), callers)
         };
+        if callers.is_empty() {
+            return self.done(number);
+        }
         let left = Arc::new(AtomicUsize::new(callers.len()));
         for context in callers {
             let (me, left) = (self.me.clone(), left.clone());
