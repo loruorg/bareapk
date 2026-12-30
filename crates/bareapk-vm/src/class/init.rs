@@ -38,7 +38,10 @@ impl Env {
             return Ok(());
         };
         let exception = self.catch(thrown);
-        let why = self.describe(exception).lines().next().unwrap_or_default().to_owned();
+        let text = self.describe(exception);
+        // The last cause, and the place where it was thrown.
+        let cause = text.rsplit("Caused by: ").next().unwrap_or(&text);
+        let why = cause.lines().take(2).map(str::trim).collect::<Vec<_>>().join(" ");
         maker.leave(class, Some(why));
         maker.end_aside(self.vm(), class);
         Err(self.throw_object(exception))
