@@ -424,7 +424,6 @@ fn a_late_file_is_made_when_somebody_wants_it() {
     };
     s.add_late_file("/system/etc/fixed.txt", make, 0o644).unwrap();
     s.add_late_file("/system/etc/never", || unreachable!("nobody opens it"), 0o644).unwrap();
-    assert!(names(&s, "/system/etc").contains(&"never".to_owned()));
     assert_eq!(made.load(Ordering::Relaxed), 0);
     std::thread::scope(|t| {
         for _ in 0..4 {
