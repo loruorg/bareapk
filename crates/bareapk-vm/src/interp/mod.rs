@@ -529,9 +529,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 0x1d => {
                                     let o = r!(inst >> 8);
                                     if o == 0 {
-                                        throw!(env.throw_null(
-                                            "Attempt to do a synchronize operation on a null object"
-                                        ));
+                                        throw!(env.throw_null_lock());
                                     }
                                     save!();
                                     env.monitor_enter(Ref::from_offset(o));
@@ -540,9 +538,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 0x1e => {
                                     let o = r!(inst >> 8);
                                     if o == 0 {
-                                        throw!(env.throw_null(
-                                            "Attempt to do a synchronize operation on a null object"
-                                        ));
+                                        throw!(env.throw_null_lock());
                                     }
                                     may!(env.monitor_exit(Ref::from_offset(o)));
                                     next!(1)

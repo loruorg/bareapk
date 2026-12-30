@@ -189,14 +189,14 @@ helpers! {
     /// Enters the monitor of an object, and throws for null.
     ENTER = |env, object: u32| -> () {
         if object == 0 {
-            let _ = env.throw_null("Attempt to do a synchronize operation on a null object");
+            let _ = env.throw_null_lock();
         } else {
             env.monitor_enter(Ref::from_offset(object));
         }
     }
     EXIT = |env, object: u32| -> () {
         if object == 0 {
-            let _ = env.throw_null("Attempt to do a synchronize operation on a null object");
+            let _ = env.throw_null_lock();
         } else {
             // The exception stays pending.
             let _ = env.monitor_exit(Ref::from_offset(object));
