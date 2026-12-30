@@ -159,7 +159,10 @@ pub(crate) fn save_later(vm: &Vm) {
         && let Some(main) = looper::main(vm)
     {
         main.post(move |env| {
-            own.save(env);
+            // Whoever has the lock writes the same.
+            if let Some(_turn) = own.file.try_lock() {
+                own.save(env);
+            }
             Ok(())
         });
     }
@@ -167,7 +170,10 @@ pub(crate) fn save_later(vm: &Vm) {
 
 /// The same at once, at the end of a process. The calling thread is none of the runtime.
 pub(crate) fn save(vm: &Arc<Vm>) {
-    if let Some(own) = known(vm).filter(|own| own.state.lock().is_changed && !vm.is_over())
+    let Some(own) = known(vm) else { return };
+    let _turn = own.file.lock();
+    if own.state.lock().is_changed
+        && !vm.is_over()
         // Without a thread the file stays as it is, and the app makes its shortcuts again.
         && let Ok(env) = vm.attach("shortcuts", true)
     {
@@ -176,6 +182,7 @@ pub(crate) fn save(vm: &Arc<Vm>) {
 }
 
 impl Shortcuts {
+    /// The caller has the lock of the file.
     fn save(&self, env: &Env) {
         let lists: Vec<List> = {
             let mut state = self.state.lock();

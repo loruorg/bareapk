@@ -73,6 +73,8 @@ struct State {
 pub(crate) struct Shortcuts {
     session: Arc<Session>,
     state: Mutex<State>,
+    /// Held by whoever writes the file, so the end of the process waits until it is whole.
+    file: Mutex<()>,
 }
 
 type S = Arc<Shortcuts>;
@@ -81,7 +83,7 @@ type S = Arc<Shortcuts>;
 struct Slot(OnceLock<S>);
 
 pub(crate) fn shortcuts(env: &Env) -> S {
-    let make = || Arc::new(Shortcuts { session: session(env), state: Mutex::default() });
+    let make = || Arc::new(Shortcuts { session: session(env), state: Mutex::default(), file: Mutex::default() });
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use bareapk_control::{EngineHost, Event, FrameView, SessionOptions};
+use bareapk_os::{HostFolder, Mount};
 use bareapk_vm::{Attached, Env, Options, Ref, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
@@ -35,7 +36,8 @@ pub(crate) fn runtime() -> Option<Attached> {
     let config = device.state().config(folder.api);
     let chosen = Chosen::open(&options.apks, &profile, &folder, &config).unwrap();
     let app = InstalledApp::install(chosen, &options.apks, &profile, &folder, &config, true).unwrap();
-    let os = bareapk_vm::plain_os(image.as_ref(), Vec::new()).unwrap();
+    let fonts = HostFolder::read_only(PathBuf::from(&image).join("fonts"));
+    let os = bareapk_vm::plain_os(image.as_ref(), vec![Mount::host("/system/fonts", fonts)]).unwrap();
     let session = Session::new(
         options,
         Arc::new(Silent),

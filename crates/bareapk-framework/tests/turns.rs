@@ -67,6 +67,17 @@ impl Use {
     }
 }
 
+/// What the open files of the process are, for the message of a failed test.
+fn open_files() -> Vec<String> {
+    let files = std::fs::read_dir("/proc/self/fd").unwrap().flatten();
+    let mut names: Vec<String> = files
+        .filter_map(|file| std::fs::read_link(file.path()).ok())
+        .map(|to| to.to_string_lossy().into_owned())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 /// How often the threads of the process gave their processor away, by their numbers, with their names.
 fn switches() -> HashMap<OsString, (String, u64)> {
     let mut out = HashMap::new();
@@ -146,6 +157,7 @@ fn a_long_session_does_not_grow() {
     (1..=turns).for_each(|n| turn(&app, n));
     let time = start.elapsed();
     let after = Use::at_rest();
+    let files = open_files();
     // The platform watches each finalizer for 10 seconds.
     std::thread::sleep(Duration::from_secs(12));
     let awake = wake_ups(Duration::from_secs(8));
@@ -158,9 +170,10 @@ fn a_long_session_does_not_grow() {
     std::fs::remove_dir_all(&profile).unwrap();
 
     assert!(after.threads <= before.threads + 2, "threads: {before:?}, then {after:?}");
-    assert!(after.files <= before.files + 2, "open files: {before:?}, then {after:?}");
+    assert!(after.files <= before.files + 2, "open files: {before:?}, then {after:?}: {files:#?}");
     assert!(after.megabytes <= before.megabytes + 12, "memory: {before:?}, then {after:?}");
     assert!(awake.iter().map(|(_, count)| count).sum::<u64>() <= 2, "an idle session wakes up: {awake:?}");
     // Without the app only what the whole program shares stays.
     assert!(gone.threads <= empty.threads + 4, "threads: {empty:?}, then {gone:?}");
+    assert!(gone.files <= empty.files + 4, "open files: {empty:?}, then {gone:?}: {:#?}", open_files());
 }
