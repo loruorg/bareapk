@@ -277,16 +277,26 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 
 - One front end keeps the whole state, checks every call, and turns GLSL ES into modules of `naga`. It calls a back end
   (trait `Device`) only with work that makes sense.
-- The back end `gpu` uses `wgpu`: Metal, Direct3D 12 or Vulkan. The back end `soft` runs on the processor when no graphics
-  card is there. It turns a shader into steps for four pixels at once. Cranelift compiles the steps, and an interpreter runs
-  them on every other processor. Both give the same bits.
+- The back end `gpu` uses `wgpu`: Metal, Direct3D 12 or Vulkan. The back end `soft` runs on the processor. It turns a shader
+  into steps for four pixels at once. An interpreter runs the steps, and Cranelift compiles them when a shader has much to
+  do. Both give the same bits.
+- Every app starts on `soft`, because the driver of a card needs more memory and time than the few pictures that most apps
+  draw. When the app has used 15 % of a processor for some time, `auto` opens the card in a thread of its own. At the end of a
+  frame it gives all pictures to the card, and buffers, programs and counters follow when a draw needs them. There is no way
+  back. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for tests.
+- `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
+  mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
+  samples.
+- The syntax tree of a shader goes when a back end has made its program. The text brings it back when a card needs another
+  variant. While an app rests, `soft` packs its pictures and drops those that the app has given up.
+- The driver of a card is never called after the program has begun to end, because it gives up its state first
+  (`gpu/exit.rs`).
 - `wgpu` has no geometry shaders, no tessellation, no wide lines and no command that keeps the outputs of vertices. For these
   draws the processor runs all shaders before the pixels, and the card gets triangles that are ready.
 - The first row of a picture is the lowest one in every back end, as OpenGL has it. Each back end turns its pictures only
   where they leave it.
 - Java methods (`crates/bareapk-framework/src/gl`) and functions of `libEGL.so` and `libGLESv*.so` lead to one table of
-  functions, found by name at the first call. The device starts with the first context. An app that never makes one has no
-  device, no thread and no table.
+  functions, found by name at the first call. An app that never calls one has no device, no thread and no table.
 - `eglSwapBuffers` gives a layer a picture that stays on the graphics card. The screen puts all layers together on the card,
   in the order of their windows. A window shows the result directly. Without a window it is read once, into the frame file.
   Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.

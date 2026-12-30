@@ -13,6 +13,7 @@ keywords = ["android", "opengl", "gles", "egl", "wgpu"]
 categories = ["graphics", "rendering", "emulators"]
 
 [dependencies]
+bareapk-mem.workspace = true
 bytemuck.workspace = true
 naga.workspace = true
 parking_lot.workspace = true

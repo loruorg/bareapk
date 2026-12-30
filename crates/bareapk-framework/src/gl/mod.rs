@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use bareapk_gl::api::{Lent, Memory, Stop};
+use bareapk_gl::auto::{Auto, PATIENCE};
 use bareapk_gl::context::Context;
 use bareapk_gl::device::Device;
 use bareapk_gl::egl::{DISPLAY, Egl};
@@ -35,10 +36,18 @@ pub(crate) struct Gl {
     guest: guest::Tables,
 }
 
-/// The graphics card. The processor does its work on a computer without one, or when the session wants it so.
+/// The processor draws until the app draws much. Then the graphics card does it, if there is one and the session allows it.
 fn open(software: bool) -> Option<Arc<dyn Device>> {
-    let card = (!software).then(|| gpu::open(None)).flatten().map(|gpu| Arc::new(gpu) as Arc<dyn Device>);
-    card.or_else(|| Some(Arc::new(soft::open(soft::Settings::default()))))
+    let soft = soft::open(soft::Settings::default());
+    if software {
+        return Some(Arc::new(soft));
+    }
+    let card = |wish: Option<&str>| gpu::open(wish).map(|gpu| Arc::new(gpu) as Arc<dyn Device>);
+    // Tests of a graphics card do not want to wait for much work.
+    if let Some(card) = std::env::var("BAREAPK_GL").ok().and_then(|wish| card(Some(&wish))) {
+        return Some(card);
+    }
+    Some(Arc::new(Auto::new(soft, PATIENCE, Arc::new(move || card(None)))))
 }
 
 /// The state, which the first call makes.

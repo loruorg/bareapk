@@ -52,6 +52,11 @@ impl<T> Names<T> {
         name
     }
 
+    /// All objects that exist.
+    pub fn objects(&self) -> impl Iterator<Item = &Arc<T>> {
+        self.all.values().flatten()
+    }
+
     pub fn remove(&mut self, name: u32) -> Option<Arc<T>> {
         self.all.remove(&name).flatten()
     }

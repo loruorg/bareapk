@@ -24,6 +24,12 @@ pub struct Arguments {
     /// Show which code has the memory of the allocator. The app gets slower.
     #[arg(long)]
     code: bool,
+    /// Draw OpenGL on the processor, without the graphics card.
+    #[arg(long)]
+    software_graphics: bool,
+    /// Give the app no network.
+    #[arg(long)]
+    offline: bool,
     /// Lines of each list.
     #[arg(long, default_value_t = 40)]
     lines: usize,
@@ -42,6 +48,8 @@ pub fn run(runtime: &Runtime, arguments: Arguments) -> Result<ExitCode> {
         .screen(width, height, arguments.density)
         .network(if arguments.network { Network::Host } else { Network::Off })
         .trace_memory(arguments.code)
+        .software_graphics(arguments.software_graphics)
+        .network(if arguments.offline { Network::Off } else { Network::Host })
         .start()?;
     let events = app.events();
     loop {

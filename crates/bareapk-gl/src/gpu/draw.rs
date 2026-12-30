@@ -17,7 +17,7 @@ use crate::device::{
 use crate::glsl::Stage;
 use crate::glsl::lower::{
     COUNTERS, Component, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, Options, PASSED_PLACE,
-    has_middle, passed,
+    driver, has_middle, passed,
 };
 use crate::glsl::types::{Dim, Sampler, Scalar};
 use crate::limits;
@@ -192,6 +192,7 @@ impl Gpu {
         program: &CardProgram,
         r: &Resources<'_>,
         target: Option<(&Target, crate::device::Rect, (f32, f32))>,
+        instance: u32,
     ) -> Result<Bound, String> {
         let linked = r.program.linked();
         let (slots, options) = self.slots(work, r, target.map(|t| t.0));
@@ -204,6 +205,7 @@ impl Gpu {
         uniforms.resize(uniforms.len().next_multiple_of(16).max(16), 0);
         let own = work.stream.put(self, &uniforms, 256);
         let mut numbers = numbers(r, target);
+        numbers[driver::INSTANCE as usize..][..4].copy_from_slice(&instance.to_le_bytes());
         numbers.resize(numbers.len().next_multiple_of(16), 0);
         let given = work.stream.put(self, &numbers, 256);
         let mut key = vec![0, own.number, uniforms.len() as u64, given.number, numbers.len() as u64];
@@ -429,7 +431,8 @@ impl Gpu {
         };
         let mut work = self.work.lock();
         let work = &mut *work;
-        let bound = self.bind(work, program, &d.resources, Some((d.target, d.viewport, d.depth_range)))?;
+        let target = Some((d.target, d.viewport, d.depth_range));
+        let mut bound = self.bind(work, program, &d.resources, target, 0)?;
         // The state of the card that depends on the vertices.
         let strip = matches!(d.topology, Topology::LineStrip | Topology::TriangleStrip);
         let indexed = matches!(d.vertices, Vertices::Indexed { .. });
@@ -445,6 +448,10 @@ impl Gpu {
             None => 1,
         };
         for instance in 0..instances {
+            if instance > 0 {
+                // The number of the instance is among the numbers of the driver.
+                bound = self.bind(work, program, &d.resources, target, instance)?;
+            }
             let span = self.span(d, points, instance);
             let Some(inputs) = self.inputs(work, &linked, d.attributes, &span) else {
                 return Err("the card has no memory for vertices".into());
@@ -773,7 +780,7 @@ impl Gpu {
             super::program::own(d.resources.program).ok_or("the program belongs to another device")?;
         let mut work = self.work.lock();
         let work = &mut *work;
-        let bound = self.bind(work, program, &d.resources, None)?;
+        let bound = self.bind(work, program, &d.resources, None, 0)?;
         let kinds: Vec<SlotKind> = bound.slots.iter().map(|s| s.kind).collect();
         let pipeline = program.compute(&bound.options, &kinds)?;
         let encoder = work.encoder(self);

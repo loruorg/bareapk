@@ -288,7 +288,8 @@ impl Builder<'_> {
             return Ok(*known);
         }
         let shader = self.shader;
-        let f = &shader.functions[id as usize];
+        let code = self.code;
+        let f = &code.functions[id as usize];
         let mut writer = Writer::new(self);
         let mut slots = key.1.iter();
         for p in &f.parameters {
