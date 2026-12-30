@@ -641,6 +641,9 @@ impl Process {
     pub fn end(&self) {
         self.exit(0);
         self.thaw();
+        // These two hold the process.
+        let (maker, main) = (self.maker.lock().take(), self.main.lock().take());
+        drop((maker, main));
     }
 
     /// Lets no guest code run until [`thaw`](Self::thaw). Threads stop a little later, each at its next jump. One that waits

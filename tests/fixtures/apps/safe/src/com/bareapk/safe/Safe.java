@@ -79,6 +79,7 @@ public class Safe extends Activity {
             log("all " + Collections.list(store.aliases()));
             store.deleteEntry("gcm");
             log("deleted " + store.containsAlias("gcm") + " " + store.getKey("gcm", null) + " " + store.size());
+            Kept.ask(this);
         } catch (Throwable t) {
             log("failed " + t);
             Log.e("SafeError", "failed", t);

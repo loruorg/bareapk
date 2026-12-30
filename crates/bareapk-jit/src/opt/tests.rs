@@ -30,7 +30,7 @@ fn optimized(make: impl FnOnce(&mut FunctionBuilder, [Value; 3])) -> impl Fn(Opc
     let params = [0, 1, 2].map(|i| b.block_params(entry)[i]);
     make(&mut b, params);
     b.seal_all_blocks();
-    let isa = crate::compile::isa().unwrap();
+    let isa = crate::compile::isa(crate::compile::Quality::Best).unwrap();
     b.finalize(isa.frontend_config());
     let mut context = cranelift_codegen::Context::for_function(f);
     context.compute_cfg();
@@ -82,7 +82,54 @@ fn checks_go_only_when_the_counter_proves_them() {
     assert_eq!(count_up(3, 1, true), 1);
     assert_eq!(count_up(-1, 1, true), 2, "the first index is wrong");
     assert_eq!(count_up(0, 1, false), 2, "nothing is known about the limit");
+    assert_eq!(count_up(0, 4, true), 1, "a step after an index of an array does not overflow");
     assert_eq!(count_up(0, 1 << 30, true), 2, "the counter can overflow");
+}
+
+/// Three rounds behind each other, below a limit that is `ahead` lower than the length of the array.
+fn three_rounds(ahead: i64) -> usize {
+    let count = optimized(|b, [_, array, _]| {
+        let (head, bad, end) = (b.create_block(), b.create_block(), b.create_block());
+        let counter = b.append_block_param(head, I32);
+        let lengths = flags(b, region::LENGTH, true);
+        let length = b.ins().load(I32, lengths, array, layout::ARRAY_LENGTH as i32);
+        let least = i64::from(i32::MIN);
+        let fits = b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, length, least + ahead);
+        let (lower, least) = (b.ins().iadd_imm_s(length, -ahead), b.ins().iconst(I32, least));
+        let limit = b.ins().select(fits, lower, least);
+        let zero = b.ins().iconst(I32, 0);
+        b.ins().jump(head, &[zero.into()]);
+        b.switch_to_block(head);
+        let stays = b.ins().icmp(IntCC::SignedLessThan, counter, limit);
+        let mut next = b.create_block();
+        b.ins().brif(stays, next, &[], end, &[]);
+        let mut i = counter;
+        for _ in 0..3 {
+            b.switch_to_block(next);
+            let inside = b.ins().icmp(IntCC::UnsignedLessThan, i, length);
+            next = b.create_block();
+            b.ins().brif(inside, next, &[], bad, &[]);
+            b.switch_to_block(next);
+            i = b.ins().iadd_imm_s(i, 1);
+            let stays = b.ins().icmp(IntCC::SignedLessThanOrEqual, i, length);
+            next = b.create_block();
+            b.ins().brif(stays, next, &[], end, &[]);
+        }
+        b.switch_to_block(next);
+        b.ins().jump(head, &[i.into()]);
+        b.switch_to_block(bad);
+        b.ins().return_(&[]);
+        b.switch_to_block(end);
+        b.ins().return_(&[]);
+    });
+    count(Opcode::Brif)
+}
+
+#[test]
+fn a_lower_limit_is_enough_for_several_rounds() {
+    assert_eq!(three_rounds(2), 1, "the head of the loop is the only test");
+    assert_eq!(three_rounds(9), 1);
+    assert_eq!(three_rounds(1), 2, "the last index can be the length");
 }
 
 /// Loads the same field twice with a call in between, whose function has a place in the table of the runtime.

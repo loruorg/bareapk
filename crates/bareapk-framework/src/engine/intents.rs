@@ -4,7 +4,9 @@ use bareapk_control::{Failure, FailureKind, Intent, IntentKind, IntentValue};
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Runtime;
+use crate::java;
 use crate::services::activity::{broadcasts, services, stack::StartOptions, tasks};
+use crate::services::package::info;
 use crate::session::session;
 
 const TEXT: &str = "(Ljava/lang/String;)Landroid/content/Intent;";
@@ -52,31 +54,76 @@ fn object(env: &Env, intent: &Intent) -> Result<Ref, Thrown> {
         env.call::<Ref>(out, "setClassName", text, (package, class))?;
     }
     env.call::<Ref>(out, "setFlags", "(I)Landroid/content/Intent;", (intent.flags as i32,))?;
-    for (name, value) in &intent.extras {
-        put(env, out, name, value)?;
+    if !intent.extras.is_empty() {
+        let text = "(Landroid/os/Bundle;)Landroid/content/Intent;";
+        env.call::<Ref>(out, "putExtras", text, (extras(env, intent)?,))?;
     }
     Ok(out)
 }
 
-fn put(env: &Env, intent: Ref, name: &str, value: &IntentValue) -> Result<(), Thrown> {
-    let name = env.new_string(name)?;
-    const RESULT: &str = "Landroid/content/Intent;";
-    let text = |kind: &str| format!("(Ljava/lang/String;{kind}){RESULT}");
-    let done: Result<Ref, Thrown> = match value {
-        IntentValue::String(v) => {
-            let v = env.new_string(v)?;
-            env.call(intent, "putExtra", &text("Ljava/lang/String;"), (name, v))
+/// The value of an extra as an object.
+fn boxed(env: &Env, value: &IntentValue) -> Result<Ref, Thrown> {
+    match value {
+        IntentValue::String(v) => env.new_string(v),
+        IntentValue::Bool(v) => env.new_object("java/lang/Boolean", "(Z)V", (*v,)),
+        IntentValue::Int(v) => env.new_object("java/lang/Integer", "(I)V", (*v,)),
+        IntentValue::Long(v) => env.new_object("java/lang/Long", "(J)V", (*v,)),
+        IntentValue::Float(v) => env.new_object("java/lang/Float", "(F)V", (*v,)),
+        IntentValue::Double(v) => env.new_object("java/lang/Double", "(D)V", (*v,)),
+        IntentValue::Uri(v) => {
+            let text = "(Ljava/lang/String;)Landroid/net/Uri;";
+            env.call_static("android/net/Uri", "parse", text, (env.new_string(v)?,))
         }
-        IntentValue::Bool(v) => env.call(intent, "putExtra", &text("Z"), (name, *v)),
-        IntentValue::Int(v) => env.call(intent, "putExtra", &text("I"), (name, *v)),
-        IntentValue::Long(v) => env.call(intent, "putExtra", &text("J"), (name, *v)),
-        IntentValue::Float(v) => env.call(intent, "putExtra", &text("F"), (name, *v)),
-        IntentValue::Strings(v) => {
-            let v = env.new_string_array(v)?;
-            env.call(intent, "putExtra", &text("[Ljava/lang/String;"), (name, v))
+        IntentValue::Component(v) => {
+            let text = "(Ljava/lang/String;)Landroid/content/ComponentName;";
+            let class = "android/content/ComponentName";
+            env.call_static(class, "unflattenFromString", text, (env.new_string(v)?,))
         }
-    };
-    done.map(|_| ())
+        IntentValue::Strings(v) => env.new_string_array(v),
+        IntentValue::Ints(v) => env.new_array_from(v),
+        IntentValue::Longs(v) => env.new_array_from(v),
+        IntentValue::Floats(v) => env.new_array_from(v),
+        IntentValue::Doubles(v) => env.new_array_from(v),
+        IntentValue::List(v) => {
+            let list = env.new_object("java/util/ArrayList", "()V", ())?;
+            for item in v {
+                env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (boxed(env, item)?,))?;
+            }
+            Ok(list)
+        }
+    }
+}
+
+fn extras(env: &Env, intent: &Intent) -> Result<Ref, Thrown> {
+    let out = env.new_object("android/os/Bundle", "()V", ())?;
+    for (name, value) in &intent.extras {
+        // The method takes each kind of value that an extra can have.
+        let value = boxed(env, value)?;
+        let text = "(Ljava/lang/String;Ljava/lang/Object;)V";
+        env.call::<()>(out, "putObject", text, (env.new_string(name)?, value))?;
+    }
+    Ok(out)
+}
+
+/// An intent from outside is for the app. If one of its activities takes it, the system asks nobody who else could.
+fn name_own(env: &Env, intent: Ref, mime: Option<&str>) -> Result<(), Thrown> {
+    let set_package = "(Ljava/lang/String;)Landroid/content/Intent;";
+    let named = java::text_field(env, intent, "mPackage")?.is_some();
+    if named || !env.field::<Ref>(intent, "mComponent")?.is_null() {
+        return Ok(());
+    }
+    let own = env.new_string(session(env).app.package())?;
+    env.call::<Ref>(intent, "setPackage", set_package, (own,))?;
+    let packages = crate::services::find(env, "package")?;
+    let types = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
+    let found: Ref = env.call(packages, "resolveIntent", types, (intent, java::text(env, mime)?, 0i64, 0))?;
+    env.call::<Ref>(intent, "setPackage", set_package, (Ref::NULL,))?;
+    if !found.is_null() {
+        let name = info::name_of(env, env.field(found, "activityInfo")?)?;
+        let types = "(Landroid/content/ComponentName;)Landroid/content/Intent;";
+        env.call::<Ref>(intent, "setComponent", types, (name,))?;
+    }
+    Ok(())
 }
 
 impl Runtime {
@@ -89,8 +136,10 @@ impl Runtime {
             let object = object(env, &intent)?;
             match intent.kind {
                 IntentKind::Activity => {
+                    let mime = intent.mime_type;
+                    name_own(env, object, mime.as_deref())?;
                     let options = StartOptions { request_code: -1, ..StartOptions::default() };
-                    Ok(tasks::open(env, object, None, options)? >= 0)
+                    Ok(tasks::open(env, object, mime, options)? >= 0)
                 }
                 IntentKind::Service => Ok(!services::services(env).start(env, object, None)?.is_null()),
                 IntentKind::Broadcast => {

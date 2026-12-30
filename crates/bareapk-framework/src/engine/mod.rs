@@ -28,12 +28,13 @@ use parking_lot::Mutex;
 
 use crate::device::State;
 use crate::launch::{self, Started};
+use crate::natives::media;
 use crate::natives::os::looper;
-use crate::screen;
 use crate::services::activity::{self, broadcasts};
 use crate::services::package::installer;
 use crate::services::{clipboard, location, notification, traffic};
 use crate::session::Session;
+use crate::{guest, screen};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -114,6 +115,8 @@ impl Runtime {
     /// free.
     fn retire(&self) {
         self.session.retire();
+        media::silence(&self.vm);
+        guest::end(&self.vm);
         // Threads that stand still cannot end.
         self.resume();
         if let Err(e) = self.vm.end_threads() {

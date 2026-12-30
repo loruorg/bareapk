@@ -48,7 +48,18 @@ pub enum IntentValue {
     Int(i32),
     Long(i64),
     Float(f32),
+    Double(f64),
+    /// An address, which the app gets as a `Uri`.
+    Uri(String),
+    /// Package and class with a slash between them, which the app gets as a `ComponentName`.
+    Component(String),
     Strings(Vec<String>),
+    Ints(Vec<i32>),
+    Longs(Vec<i64>),
+    Floats(Vec<f32>),
+    Doubles(Vec<f64>),
+    /// An `ArrayList`.
+    List(Vec<IntentValue>),
 }
 
 /// An Android intent.

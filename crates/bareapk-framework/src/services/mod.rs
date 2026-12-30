@@ -6,6 +6,7 @@
 pub(crate) mod accessibility;
 mod accounts;
 pub(crate) mod activity;
+pub(crate) mod admin;
 pub(crate) mod alarm;
 mod assist;
 pub(crate) mod audio;

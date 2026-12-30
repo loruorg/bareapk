@@ -50,7 +50,9 @@ pub(crate) fn inject(env: &Env, event: Ref, mode: i32) -> Result<bool, Thrown> {
             }
             return Ok(true);
         }
-        let Some(to) = windows_of(env.vm()).and_then(|w| w.focused()) else { return Ok(false) };
+        let Some(windows) = windows_of(env.vm()) else { return Ok(false) };
+        // Without a window the key waits for the one that comes.
+        let Some(to) = windows.focused() else { return Ok(windows.send_key(key)) };
         (to, InputEvent::Key(key))
     } else {
         let event = motion::of_object(env, event)?;

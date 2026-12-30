@@ -1,0 +1,143 @@
+//! Which window gets keys and touches.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use bareapk_vm::{Env, Global, Ref};
+
+use super::{
+    FIRST_SYSTEM, FLAG_NOT_FOCUSABLE, FLAG_NOT_TOUCH_MODAL, FLAG_NOT_TOUCHABLE, FLAG_WATCH_OUTSIDE_TOUCH,
+    Window, Windows,
+};
+use crate::natives::view::input::{Channel, InputEvent, Key};
+
+/// How long a key waits for a window. After this time a phone says that the app does not answer.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// A window that gets a touch, and where it is.
+#[derive(Clone)]
+pub(crate) struct Touched {
+    pub channel: Arc<Channel>,
+    pub left: i32,
+    pub top: i32,
+}
+
+/// The activity in front.
+#[derive(Default)]
+pub(super) struct Front {
+    token: Option<Global>,
+    /// Keys that came before it had a window.
+    waiting: Vec<(Instant, Key)>,
+}
+
+impl Front {
+    /// If windows of `owner` can have the focus. Without any activity, all can.
+    pub fn is_owner(&self, env: &Env, owner: Ref) -> bool {
+        self.token.as_ref().is_none_or(|t| t.get(env) == owner)
+    }
+}
+
+impl Windows {
+    /// An activity comes to the front. Keys are for its windows from now on, also when none is there yet.
+    pub fn set_front(&self, env: &Env, token: Ref) {
+        {
+            let mut list = self.list.lock();
+            self.front.lock().token = Some(env.global(token));
+            list.iter_mut().for_each(|w| w.in_front = w.owner.get(env) == token);
+        }
+        self.update_focus();
+    }
+
+    /// The window of the host has the focus or not. Input of a controller needs the focus too.
+    pub fn set_host_focus(&self, focused: bool) {
+        if self.away.swap(!focused, Ordering::Relaxed) == focused {
+            self.update_focus();
+        }
+    }
+
+    /// The user leaves the app, so the focus goes to something else on the screen.
+    pub fn leave(&self) {
+        self.left.store(true, Ordering::Relaxed);
+        self.update_focus();
+    }
+
+    fn is_unseen(&self) -> bool {
+        self.left.load(Ordering::Relaxed) || self.away.load(Ordering::Relaxed)
+    }
+
+    /// The highest visible window of the front activity or of the system that wants keys has the focus.
+    pub(super) fn update_focus(&self) {
+        let mut list = self.list.lock();
+        let unseen = self.is_unseen();
+        let is_front = |w: &Window| w.in_front || w.kind >= FIRST_SYSTEM;
+        let wants =
+            |w: &Window| !unseen && w.visible && is_front(w) && w.style.flags & FLAG_NOT_FOCUSABLE == 0;
+        let top = list.iter().rposition(wants);
+        for (n, window) in list.iter_mut().enumerate() {
+            let focused = Some(n) == top;
+            if focused != window.focused {
+                window.focused = focused;
+                if let Some(channel) = &window.channel {
+                    channel.send(InputEvent::Focus(focused));
+                }
+            }
+        }
+        if let Some(channel) = top.and_then(|n| list[n].channel.as_ref()) {
+            let waiting = std::mem::take(&mut self.front.lock().waiting);
+            for (_, key) in waiting.into_iter().filter(|(since, _)| since.elapsed() < PATIENCE) {
+                channel.send(InputEvent::Key(key));
+            }
+        }
+    }
+
+    /// The way to the window with the focus.
+    pub fn focused(&self) -> Option<Arc<Channel>> {
+        self.list.lock().iter().find(|w| w.focused).and_then(|w| w.channel.clone())
+    }
+
+    /// Sends a key to the window with the focus. False if there is none, and none will come.
+    pub fn send_key(&self, key: Key) -> bool {
+        let list = self.list.lock();
+        if let Some(channel) = list.iter().find(|w| w.focused).and_then(|w| w.channel.as_ref()) {
+            channel.send(InputEvent::Key(key));
+            return true;
+        }
+        let mut front = self.front.lock();
+        let will_come = front.token.is_some() && !self.is_unseen();
+        if will_come {
+            front.waiting.push((Instant::now(), key));
+        }
+        will_come
+    }
+
+    /// The window that a finger at this place touches, and those that want to know of touches outside of them. An activity
+    /// that is about to close lies above the one in front and gets none.
+    pub fn touched(&self, x: f32, y: f32) -> (Option<Touched>, Vec<Touched>) {
+        let mut outside = Vec::new();
+        let list = self.list.lock();
+        let front = list.iter().position(|w| w.visible && w.in_front);
+        let closes = |at: usize, w: &Window| {
+            w.kind < FIRST_SYSTEM && !w.in_front && front.is_some_and(|front| at > front)
+        };
+        let seen = list.iter().enumerate().rev().filter(|(at, w)| w.visible && !closes(*at, w));
+        for (_, window) in seen {
+            let Some(channel) =
+                window.channel.clone().filter(|_| window.style.flags & FLAG_NOT_TOUCHABLE == 0)
+            else {
+                continue;
+            };
+            let (left, top, right, bottom) = window.frame;
+            let inside = x >= left as f32 && y >= top as f32 && x < right as f32 && y < bottom as f32;
+            let found = Touched { channel, left, top };
+            // A window that takes keys takes all touches too, unless it says otherwise.
+            if inside || window.style.flags & (FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL) == 0 {
+                return (Some(found), outside);
+            }
+            if window.style.flags & FLAG_WATCH_OUTSIDE_TOUCH != 0 {
+                outside.push(found);
+            }
+        }
+        (None, outside)
+    }
+}

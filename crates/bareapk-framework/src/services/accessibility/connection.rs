@@ -207,8 +207,8 @@ pub(super) fn make(env: &Env, all: A, class: String, number: i32) -> Result<Ref,
         .method("setServiceInfo", C::set_info)
         .method("performGlobalAction", C::global_action)
         .method("disableSelf", C::disable)
-        .method("setOnKeyEventResult", |c: &C, _: &Env, handled: bool, sequence: i32| {
-            c.all.key_done(handled, sequence);
+        .method("setOnKeyEventResult", |c: &C, env: &Env, handled: bool, sequence: i32| {
+            c.all.key_done(env, handled, sequence);
         })
         .method("findAccessibilityNodeInfoByAccessibilityId", C::node)
         .method(

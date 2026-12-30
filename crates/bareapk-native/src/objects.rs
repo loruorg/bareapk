@@ -91,6 +91,13 @@ impl<T> Objects<T> {
     pub fn remove(&self, name: u64) -> Option<Arc<T>> {
         self.0.lock().take(name)
     }
+
+    /// Ends all names, and gives the objects back.
+    pub fn take_all(&self) -> Vec<Arc<T>> {
+        let mut table = self.0.lock();
+        table.names.clear();
+        table.all.drain().map(|(_, (object, _))| object).collect()
+    }
 }
 
 #[cfg(test)]
@@ -113,5 +120,7 @@ mod tests {
         assert_ne!(all.name(&one), all.lend(Arc::new(6)));
         assert!(all.remove(all.name(&one)).is_some());
         assert_eq!(Arc::strong_count(&one), 1);
+        let name = all.lend(one.clone());
+        assert_eq!((all.take_all().len(), all.get(name), all.take_all().len()), (2, None, 0));
     }
 }
