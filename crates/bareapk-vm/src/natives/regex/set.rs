@@ -8,6 +8,8 @@ use crate::natives::icu::data::{Data, Package};
 use crate::natives::icu::props::{Props, category as cat};
 
 pub(super) const LAST: u32 = 0x10_ffff;
+/// Tests name no single characters behind this one.
+const PLAIN: u32 = 0x3000;
 
 /// Ranges in order, without overlaps, with a bitmap for the first 256 characters.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -35,20 +37,31 @@ impl Set {
         Set { ranges: merged, low }
     }
 
-    pub fn from_test(test: impl Fn(u32) -> bool) -> Set {
+    /// All characters that pass a test. From [`PLAIN`] on, the test only looks at properties.
+    pub fn from_test(p: &Props, test: impl Fn(u32) -> bool) -> Set {
         let mut ranges = Vec::new();
         let mut start = None;
-        for c in 0..=LAST + 1 {
-            let is_in = c <= LAST && test(c);
-            match (is_in, start) {
-                (true, None) => start = Some(c),
-                (false, Some(s)) => {
-                    ranges.push((s, c - 1));
-                    start = None;
-                }
-                _ => {}
+        // The last block, if all of its characters have the same answer. Most of Unicode is empty or one large script.
+        let mut last = None;
+        for first in (0..=LAST).step_by(32) {
+            let block = p.block(first);
+            if first > PLAIN && last == Some(block) {
+                continue;
             }
+            let answers = (0..32).fold(0u32, |answers, i| answers | u32::from(test(first + i)) << i);
+            for c in first..first + 32 {
+                match (answers >> (c - first) & 1 != 0, start) {
+                    (true, None) => start = Some(c),
+                    (false, Some(s)) => {
+                        ranges.push((s, c - 1));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            last = matches!(answers, 0 | u32::MAX).then_some(block);
         }
+        ranges.extend(start.map(|s| (s, LAST)));
         Set::from_ranges(ranges)
     }
 
@@ -212,31 +225,31 @@ impl NamedSets {
         let p = &icu.props;
         // The names with one lower case letter are those of the escapes.
         match name {
-            "d" => return Some(Set::from_test(|c| p.category(c) == cat::DECIMAL)),
+            "d" => return Some(Set::from_test(p, |c| p.category(c) == cat::DECIMAL)),
             "w" => {
                 let wanted = MARK | 1 << cat::DECIMAL | 1 << cat::CONNECTOR;
-                return Some(Set::from_test(|c| {
+                return Some(Set::from_test(p, |c| {
                     p.is_alphabetic(c) || p.is_in(c, wanted) || matches!(c, 0x200c | 0x200d)
                 }));
             }
-            "s" => return Some(Set::from_test(|c| p.is_white_space(c))),
-            "h" => return Some(Set::from_test(|c| c == 9 || p.category(c) == cat::SPACE)),
-            "v" => return Some(Set::from_test(is_line_end)),
+            "s" => return Some(Set::from_test(p, |c| p.is_white_space(c))),
+            "h" => return Some(Set::from_test(p, |c| c == 9 || p.category(c) == cat::SPACE)),
+            "v" => return Some(Set::from_test(p, is_line_end)),
             _ => {}
         }
         let (name, value) = name.split_once(['=', ':']).map_or((name, None), |(n, v)| (n, Some(v)));
         let names = self.names.get_or_init(|| PropertyNames::load(icu.package));
         let script = |n: &str| {
             let code = *names.scripts.get(n)?;
-            Some(Set::from_test(|c| script_of(p, c) == code))
+            Some(Set::from_test(p, |c| script_of(p, c) == code))
         };
         let block = |n: &str| {
             let code = *names.blocks.get(n)?;
-            Some(Set::from_test(|c| p.vector(c, 0) >> 8 & 0x1ff == code))
+            Some(Set::from_test(p, |c| p.vector(c, 0) >> 8 & 0x1ff == code))
         };
         let category = |n: &str| {
             let mask = *names.categories.get(n)?;
-            Some(Set::from_test(|c| p.is_in(c, mask)))
+            Some(Set::from_test(p, |c| p.is_in(c, mask)))
         };
         if let Some(v) = value {
             let v = plain(v);
@@ -274,12 +287,12 @@ fn script_of(p: &Props, c: u32) -> u32 {
 }
 
 fn binary_set(p: &Props, name: &str) -> Option<Set> {
-    let has = |bit: u32| Some(Set::from_test(|c| p.has(c, bit)));
+    let has = |bit: u32| Some(Set::from_test(p, |c| p.has(c, bit)));
     let graph = |c: u32| !p.is_white_space(c) && !matches!(p.category(c), 0 | cat::CONTROL | 18);
     match name {
         "all" | "any" => Some(Set::from_ranges(vec![(0, LAST)])),
         "ascii" => Some(Set::from_ranges(vec![(0, 0x7f)])),
-        "assigned" => Some(Set::from_test(|c| p.category(c) != cat::UNASSIGNED)),
+        "assigned" => Some(Set::from_test(p, |c| p.category(c) != cat::UNASSIGNED)),
         "whitespace" | "space" | "wspace" => has(0),
         "dash" => has(1),
         "hyphen" => has(2),
@@ -298,17 +311,17 @@ fn binary_set(p: &Props, name: &str) -> Option<Set> {
         "xidcontinue" => has(23),
         "idstart" | "ids" => has(24),
         "idcontinue" | "idc" => has(25),
-        "lowercase" | "lower" => Some(Set::from_test(|c| p.case_type(c) == 1)),
-        "uppercase" | "upper" => Some(Set::from_test(|c| p.case_type(c) == 2)),
-        "alnum" => Some(Set::from_test(|c| p.is_alphabetic(c) || p.category(c) == cat::DECIMAL)),
-        "digit" => Some(Set::from_test(|c| p.category(c) == cat::DECIMAL)),
-        "xdigit" => Some(Set::from_test(|c| p.has(c, 6) || p.category(c) == cat::DECIMAL)),
-        "punct" => Some(Set::from_test(|c| p.is_in(c, PUNCTUATION))),
-        "blank" => Some(Set::from_test(|c| c == 9 || p.category(c) == cat::SPACE)),
-        "cntrl" => Some(Set::from_test(|c| p.category(c) == cat::CONTROL)),
-        "graph" => Some(Set::from_test(graph)),
-        "print" => Some(Set::from_test(|c| graph(c) || p.category(c) == cat::SPACE)),
-        "word" => Some(Set::from_test(|c| {
+        "lowercase" | "lower" => Some(Set::from_test(p, |c| p.case_type(c) == 1)),
+        "uppercase" | "upper" => Some(Set::from_test(p, |c| p.case_type(c) == 2)),
+        "alnum" => Some(Set::from_test(p, |c| p.is_alphabetic(c) || p.category(c) == cat::DECIMAL)),
+        "digit" => Some(Set::from_test(p, |c| p.category(c) == cat::DECIMAL)),
+        "xdigit" => Some(Set::from_test(p, |c| p.has(c, 6) || p.category(c) == cat::DECIMAL)),
+        "punct" => Some(Set::from_test(p, |c| p.is_in(c, PUNCTUATION))),
+        "blank" => Some(Set::from_test(p, |c| c == 9 || p.category(c) == cat::SPACE)),
+        "cntrl" => Some(Set::from_test(p, |c| p.category(c) == cat::CONTROL)),
+        "graph" => Some(Set::from_test(p, graph)),
+        "print" => Some(Set::from_test(p, |c| graph(c) || p.category(c) == cat::SPACE)),
+        "word" => Some(Set::from_test(p, |c| {
             p.is_alphabetic(c) || p.is_in(c, MARK | 1 << cat::DECIMAL | 1 << cat::CONNECTOR)
         })),
         "latin1" => Some(Set::from_ranges(vec![(0, 0xff)])),
@@ -337,12 +350,36 @@ fn java_set(p: &Props, name: &str) -> Option<Set> {
         }),
         _ => return None,
     };
-    Some(Set::from_test(test))
+    Some(Set::from_test(p, test))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_blocks_have_one_answer() {
+        let Some(image) = std::env::var_os("BAREAPK_IMAGE") else {
+            eprintln!("skipped: BAREAPK_IMAGE is not set");
+            return;
+        };
+        let package = Package::open(&std::path::Path::new(&image).join("icu")).unwrap();
+        let p = Props::load(Box::leak(Box::new(package))).unwrap();
+        let tests: [&dyn Fn(u32) -> bool; 6] = [
+            &|c| p.is_alphabetic(c),
+            &|c| p.is_white_space(c) || c == 0x202f,
+            &|c| p.category(c) != cat::UNASSIGNED,
+            &|c| p.case_type(c) == 1,
+            &|c| p.is_mirrored(c),
+            &|c| script_of(&p, c) == 25,
+        ];
+        for (n, test) in tests.into_iter().enumerate() {
+            let set = Set::from_test(&p, test);
+            let wrong = (0..=LAST).find(|c| set.has(*c) != test(*c));
+            assert_eq!(wrong, None, "test {n}");
+            assert!(!set.ranges.is_empty());
+        }
+    }
 
     #[test]
     fn algebra_of_sets() {
