@@ -255,6 +255,8 @@ fn main_thread(
     let reason = match run(&env, session) {
         // The main looper never ends by itself.
         Ok(()) => ExitReason::Finished { code: 0 },
+        // Another process has taken the place of this one, or nobody has the app any more.
+        Err(_) if env.vm().is_over() => return,
         Err(thrown) => ExitReason::Crashed { trace: env.describe(env.catch(thrown)) },
     };
     session.end(reason);

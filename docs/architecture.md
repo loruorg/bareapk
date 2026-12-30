@@ -417,7 +417,8 @@ bindings, the HTTP API, the MCP server and the adb server all send the same requ
 All parts of an app run in one process of the host, also those with their own `android:process`. When an app ends its
 process while an activity of another one waits, and when `pm install` or the app itself brings a new version,
 `engine/again.rs` stops the threads of the old runtime and starts a new one in the same session. The controller, the
-shell and `adb` stay connected. The memory of the old runtime is free only at the end of the session.
+shell and `adb` stay connected. `Vm::end_threads` ends the old runtime: every wait returns, and an exception that no handler
+gets takes each thread out of its methods. With the last thread the memory of the old runtime is free.
 
 A person and a program can do the same things to an app: touch, type, read the view tree, take pictures. Nothing is
 limited to debuggable apps.

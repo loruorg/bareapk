@@ -62,6 +62,15 @@ impl Monitors {
         self.unused.lock().unwrap_or_else(|e| e.into_inner()).push(index);
     }
 
+    /// Lets every thread go that waits for a monitor. The runtime is over.
+    pub fn end(&self) {
+        for m in self.all.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            // The lock makes sure that a thread is either before its test or already waiting.
+            drop(m.state.lock().unwrap_or_else(|e| e.into_inner()));
+            m.free.notify_all();
+        }
+    }
+
     /// The monitor of a lock word, if it has one.
     pub fn of_word(word: u32) -> Option<u32> {
         (word & HEAVY != 0).then_some(word & !HEAVY)
@@ -164,7 +173,9 @@ impl Env {
         m.users.fetch_add(1, SeqCst);
         self.wait_blocked(|| {
             let guard = m.state.lock().unwrap_or_else(|e| e.into_inner());
-            let mut s = m.free.wait_while(guard, |s| s.owner != 0).unwrap_or_else(|e| e.into_inner());
+            // The owner may be gone when the runtime is over, and then nobody looks at what the monitor protects.
+            let is_taken = |s: &mut State| s.owner != 0 && !self.shared.over.load(SeqCst);
+            let mut s = m.free.wait_while(guard, is_taken).unwrap_or_else(|e| e.into_inner());
             (s.owner, s.again) = (me, again);
         });
         m.users.fetch_sub(1, SeqCst);
@@ -212,6 +223,11 @@ impl Env {
     }
 
     fn not_owner(&self, o: Ref) -> Thrown {
+        if self.vm().is_over() {
+            // Threads that end do not wait for monitors, so this is no fault of the code.
+            self.stop_here();
+            return self.pending();
+        }
         let name = self.class_of(o).name();
         let text = format!("object of type {name} is not locked by this thread");
         self.throw("java/lang/IllegalMonitorStateException", &text)
