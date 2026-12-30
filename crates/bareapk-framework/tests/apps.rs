@@ -1,7 +1,8 @@
 //! Runs the apps of `tests/fixtures/apps` that have a file `expected.txt`, and compares what they log.
 //!
 //! Each line of the file is `Tag: text`. Only lines with these tags count. The texts are what a phone logs. A line that
-//! starts with `> ` is a request to the session, as JSON. It is sent when the app has logged the line before it.
+//! starts with `> ` is a request to the session, as JSON. It is sent when the app has logged the line before it. A line
+//! with `< ` names a part of the reply, in its JSON form.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{Engine, EngineHost, Event, FrameView, Request, SessionOptions};
+use bareapk_control::{Engine, EngineHost, Event, FrameView, SessionOptions};
 use bareapk_framework::Runtime;
 
 /// Far more than an app needs, also on a computer with much other work.
@@ -44,14 +45,21 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
     let engine = Runtime::start(options, Arc::new(Listener(Mutex::new(tell)))).unwrap();
     let mut out = Run { lines: Vec::new(), end: "it still ran".into() };
     let start = Instant::now();
+    let mut reply = String::new();
     loop {
-        while let Some(request) = expected.get(out.lines.len()).and_then(|l| l.strip_prefix("> ")) {
-            let parsed: Request = serde_json::from_str(request).unwrap();
-            let answer = engine.handle(parsed);
-            out.lines.push(match answer {
-                Ok(_) => format!("> {request}"),
-                Err(e) => format!("> {request}: {e}"),
-            });
+        while let Some(next) = expected.get(out.lines.len()) {
+            if let Some(request) = next.strip_prefix("> ") {
+                let (line, json) = match engine.handle(serde_json::from_str(request).unwrap()) {
+                    Ok((reply, _)) => (next.to_string(), serde_json::to_string(&reply).unwrap()),
+                    Err(e) => (format!("{next}: {e}"), String::new()),
+                };
+                out.lines.push(line);
+                reply = json;
+            } else if let Some(part) = next.strip_prefix("< ") {
+                out.lines.push(if reply.contains(part) { next.to_string() } else { format!("< {reply}") });
+            } else {
+                break;
+            }
         }
         // A line too much would come soon after the last one.
         let wait = if out.lines.len() < expected.len() { PATIENCE } else { Duration::from_millis(300) };

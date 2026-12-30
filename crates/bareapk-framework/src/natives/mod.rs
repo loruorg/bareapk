@@ -3,7 +3,6 @@
 mod animation;
 mod audio;
 pub(crate) mod content;
-#[allow(dead_code, private_interfaces)] // Parts of it wait for the natives of `RecordingCanvas`.
 pub(crate) mod graphics;
 mod network;
 pub(crate) mod os;

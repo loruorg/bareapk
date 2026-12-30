@@ -71,6 +71,36 @@ impl Tasks {
     }
 }
 
+/// `PackageManager.ACTION_REQUEST_PERMISSIONS` and the names of its extras.
+const ASK: &str = "android.content.pm.action.REQUEST_PERMISSIONS";
+const ASK_NAMES: &str = "android.content.pm.extra.REQUEST_PERMISSIONS_NAMES";
+const ASK_RESULTS: &str = "android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS";
+/// `Activity.RESULT_OK`.
+const RESULT_OK: i32 = -1;
+
+/// Answers a request for permissions at once. The person or program that runs the session has decided before.
+fn answer_request(env: &Env, intent: Ref, options: &StartOptions) -> Result<i32, Thrown> {
+    let session = crate::session::session(env);
+    let key = env.new_string(ASK_NAMES)?;
+    let names: Ref =
+        env.call(intent, "getStringArrayExtra", "(Ljava/lang/String;)[Ljava/lang/String;", (key,))?;
+    let mut results = Vec::new();
+    if !names.is_null() {
+        for name in env.elements::<Ref>(names)?.iter() {
+            let granted = java::string(env, name)?.is_some_and(|name| session.app.has_permission(&name));
+            results.push(if granted { super::GRANTED } else { super::DENIED });
+        }
+    }
+    let data = env.new_object("android/content/Intent", "()V", ())?;
+    let text = "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;";
+    env.call::<Ref>(data, "putExtra", text, (key, names))?;
+    let (key, results) = (env.new_string(ASK_RESULTS)?, env.new_array_from(&results)?);
+    env.call::<Ref>(data, "putExtra", "(Ljava/lang/String;[I)Landroid/content/Intent;", (key, results))?;
+    let (to, who) = (options.result_to, options.result_who.clone());
+    stack(env).add_result(env, to, who, options.request_code, RESULT_OK, data)?;
+    Ok(SUCCESS)
+}
+
 /// Starts an activity of the app, or lets the host open an address. Gives a result of `startActivity`.
 pub(crate) fn open(
     env: &Env,
@@ -78,6 +108,9 @@ pub(crate) fn open(
     mime: Option<String>,
     options: StartOptions,
 ) -> Result<i32, Thrown> {
+    if java::text_field(env, intent, "mAction")?.as_deref() == Some(ASK) {
+        return answer_request(env, intent, &options);
+    }
     let packages = crate::services::find(env, "package")?;
     let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
     let mime = java::text(env, mime.as_deref())?;

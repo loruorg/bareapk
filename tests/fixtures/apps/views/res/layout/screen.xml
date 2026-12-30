@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Heights are multiples of 8 dp, which are whole pixels at 420 dpi. So the places of all views are known. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <TextView
+        android:id="@+id/title"
+        android:layout_width="wrap_content"
+        android:layout_height="64dp"
+        android:textSize="24sp" />
+
+    <TextView
+        android:id="@+id/paragraph"
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:text="@string/paragraph"
+        android:textSize="16sp" />
+
+    <EditText
+        android:id="@+id/edit"
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:hint="Name"
+        android:inputType="textCapWords" />
+
+    <Button
+        android:id="@+id/press"
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:text="Press" />
+
+    <CheckBox
+        android:id="@+id/check"
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:text="Check" />
+
+    <ListView
+        android:id="@+id/list"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+</LinearLayout>
