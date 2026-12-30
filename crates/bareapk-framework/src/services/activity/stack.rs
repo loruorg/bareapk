@@ -16,7 +16,7 @@ use parking_lot::Mutex;
 
 use crate::java;
 use crate::launch::Waiting;
-use crate::natives::os::looper;
+use crate::natives::os::{binder, looper};
 use crate::services::package::info;
 use crate::services::window;
 use crate::session::Session;
@@ -360,7 +360,7 @@ impl Stack {
         result_to: Option<ResultTo>,
     ) -> Result<(), Thrown> {
         let process = java::text_field(env, info, "processName")?.unwrap_or_default();
-        let token = env.new_object("android/os/Binder", "()V", ())?;
+        let token = binder::proxy(env)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         // Who answers the intent is decided here, and the app must not decide again.
         let types = "(Landroid/content/ComponentName;)Landroid/content/Intent;";
@@ -524,7 +524,7 @@ impl Stack {
     }
 
     fn resume(&self, env: &Env, id: u64) -> Result<(), Thrown> {
-        let mut items = self.missed_changes(env, id)?;
+        let mut items = self.missed_changes(env, id)?.items;
         let has_missed = !items.is_empty();
         if let Some(results) = self.results(env, id)? {
             items.push(Item::new(env, "ActivityResultItem")?.set("mResultInfoList", results).object);
