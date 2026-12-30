@@ -288,7 +288,8 @@ fn a_blur_in_a_loop_becomes_a_list_of_samples() {
                 // too many different pixels.
                 let program = place.0.fract() != 0.0 || way[0] * way[1] != 0.0;
                 assert!(program || blocks > 300, "{radius} {way:?} {place:?}: {blocks}");
-                assert!(worst < 2e-4, "{radius} {way:?} {place:?}: {worst}");
+                // A quarter of the smallest step of a pixel.
+                assert!(worst < 1e-3, "{radius} {way:?} {place:?}: {worst}");
             }
         }
     }

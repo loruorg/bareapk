@@ -4,14 +4,13 @@
 //! uniforms and with a place that stays unknown. What comes out is a list of distances and weights, and a loop over rows
 //! of the picture does the rest. Everything else gives no list, and then the program runs for each pixel.
 
-use std::ops::Range;
-
 use super::vm::{BANK, Bin, Code, Insn, Slot, Un, binary_one, unary_one};
-use crate::raster::blit::Px;
-use crate::raster::lanes::{Lanes, N, Quad};
-use crate::raster::simd::kernels;
+use crate::raster::lanes::Lanes;
 use crate::shader::Filter;
-use crate::shader::image::PreparedImage;
+
+mod sum;
+
+pub(super) use sum::forget_buffers;
 
 /// Steps after which a program is not worth the attempt.
 const MOST_STEPS: usize = 50_000;
@@ -267,6 +266,8 @@ pub(super) struct Taps {
     /// For each row of the picture: its distance from the row of the pixel, and the weights of its columns.
     rows: Vec<TapRow>,
     weights: Vec<f32>,
+    /// The weights as whole numbers, when all colours stay in the range of bytes.
+    whole: Vec<i16>,
     /// Added to each channel, as the program computes it.
     add: [f32; 4],
     /// The first and the last column and row that the program reads.
@@ -376,204 +377,23 @@ pub(super) fn find(code: &Code, bank: &[Lanes], point: [f32; 2], children: &[Chi
         weights.push(w);
     }
     (rows.shrink_to_fit(), weights.shrink_to_fit());
-    Some(Taps { child: first.child, rows, weights, add, limits, range: trace.range })
+    let whole = whole(&weights);
+    Some(Taps { child: first.child, rows, weights, whole, add, limits, range: trace.range })
 }
 
-type Sums = [f32; N * 4];
-
-impl Taps {
-    /// Whether the list is right for a pixel, in the space of the program.
-    pub fn covers(&self, x: f32, y: f32) -> bool {
-        let [rx, ry] = self.range;
-        rx.0 < x && x < rx.1 && ry.0 < y && y < ry.1
+/// The weights in steps of 1/32768. Empty when a colour could leave the range of bytes.
+fn whole(weights: &[f32]) -> Vec<i16> {
+    const ONE: f64 = 32768.0;
+    let sum: f64 = weights.iter().map(|w| f64::from(*w)).sum();
+    if weights.iter().any(|w| *w < 0.0) || sum.is_nan() || sum > 1.001 {
+        return Vec::new();
     }
-
-    /// For how many pixels from `x` on, at least one and at most `n`, the list is right.
-    pub fn length(&self, x: f32, n: usize) -> usize {
-        // A range without an end gives the largest number.
-        ((self.range[0].1 - x).ceil() as usize).clamp(1, n.max(1))
-    }
-
-    fn weights(&self, row: &TapRow) -> &[f32] {
-        &self.weights[row.first..row.first + row.count]
-    }
-
-    /// The pixels of the picture for a row of the list, for `n` pixels from `x`, `y` on.
-    fn pixels<'a>(
-        &self,
-        image: &'a PreparedImage,
-        row: &TapRow,
-        (x, y, n): (i32, i32, usize),
-        buffer: &'a mut Vec<Px>,
-    ) -> Option<&'a [Px]> {
-        let count = n + row.count;
-        if buffer.len() < count {
-            buffer.resize(count, [0; 4]);
-        }
-        let y = (y + row.y).clamp(self.limits[1].0, self.limits[1].1);
-        image.pixels(x + row.x, y, self.limits[0], &mut buffer[..count])
-    }
-
-    /// The colours for a part of a block that starts at the pixel `x`, `y`.
-    pub fn eval(&self, image: &PreparedImage, x: i32, y: i32, part: Range<usize>, out: &mut Quad) {
-        /// Fewer pixels are faster one by one.
-        const FEWEST: usize = 12;
-        let x = x + part.start as i32;
-        BUFFERS.with_borrow_mut(|buffers| {
-            if part.len() < FEWEST && self.rows.iter().any(|r| r.count > 1) {
-                self.single(image, (x, y), part, buffers, out);
-                return;
-            }
-            let mut sums: Sums = [0.0; N * 4];
-            self.block(image, (x, y, N), buffers, &mut sums);
-            if part.start == 0 {
-                spread(&sums, &self.add, out);
-                return;
-            }
-            let mut q = Quad::default();
-            spread(&sums, &self.add, &mut q);
-            for i in part.clone() {
-                out.set(i, q.get(i - part.start));
-            }
-        });
-    }
-
-    /// Adds up `N` pixels at once.
-    fn block(
-        &self,
-        image: &PreparedImage,
-        at: (i32, i32, usize),
-        [one, two]: &mut [Vec<Px>; 2],
-        sums: &mut Sums,
-    ) {
-        if self.rows.iter().any(|r| r.count > 1) {
-            for row in &self.rows {
-                if let Some(pixels) = self.pixels(image, row, at, one) {
-                    add_columns(sums, pixels, self.weights(row));
-                }
-            }
-            return;
-        }
-        // One pixel of each row. The upper and the lower half of a blur have the same weights, so both ends go together.
-        let (mut first, mut last) = (0, self.rows.len());
-        while first < last {
-            last -= 1;
-            let (a, b) = (&self.rows[first], &self.rows[last]);
-            let above = self.pixels(image, a, at, one).unwrap_or(&NONE);
-            if first < last {
-                let below = self.pixels(image, b, at, two).unwrap_or(&NONE);
-                add_both(sums, (above, self.weights[a.first]), (below, self.weights[b.first]));
-            } else {
-                add_row(sums, above, self.weights[a.first]);
-            }
-            first += 1;
-        }
-    }
-
-    /// Adds up pixel after pixel.
-    fn single(
-        &self,
-        image: &PreparedImage,
-        (x, y): (i32, i32),
-        part: Range<usize>,
-        [one, _]: &mut [Vec<Px>; 2],
-        out: &mut Quad,
-    ) {
-        let mut sums = [[0.0f32; 4]; N];
-        for row in &self.rows {
-            let Some(pixels) = self.pixels(image, row, (x, y, part.len()), one) else { continue };
-            for (i, s) in sums[..part.len()].iter_mut().enumerate() {
-                weighed(s, &pixels[i..], self.weights(row));
-            }
-        }
-        for (i, s) in part.zip(&sums) {
-            out.set(i, std::array::from_fn(|c| s[c] * (1.0 / 255.0) + self.add[c]));
-        }
-    }
-}
-
-const NONE: [Px; N + 1] = [[0; 4]; N + 1];
-
-thread_local! {
-    static BUFFERS: std::cell::RefCell<[Vec<Px>; 2]> = const { std::cell::RefCell::new([Vec::new(), Vec::new()]) };
-}
-
-/// Frees the buffers of the calling thread.
-pub(super) fn forget_buffers() {
-    BUFFERS.take();
-}
-
-/// Adds the columns of a row, those from both ends together.
-fn add_columns(sums: &mut Sums, pixels: &[Px], weights: &[f32]) {
-    let (mut first, mut last) = (0, weights.len());
-    while first < last {
-        last -= 1;
-        if first < last {
-            add_both(sums, (&pixels[first..], weights[first]), (&pixels[last..], weights[last]));
-        } else {
-            add_row(sums, &pixels[first..], weights[first]);
-        }
-        first += 1;
-    }
-}
-
-/// Adds two rows, with one multiplication when they have the same weight.
-fn add_both(sums: &mut Sums, (a, v): (&[Px], f32), (b, w): (&[Px], f32)) {
-    if (v - w).abs() < SAME {
-        add_pair(sums, a, b, (v + w) * 0.5);
-    } else {
-        add_row(sums, a, v);
-        add_row(sums, b, w);
-    }
-}
-
-kernels! {
-    /// One pixel from the pixels of a row.
-    fn weighed(sum: &mut [f32; 4], pixels: &[Px], weights: &[f32]) {
-        // Four sums at a time, so that no addition waits for the one before.
-        let mut sums = [[0.0f32; 4]; 4];
-        let (pixels, weights) = (&pixels[..weights.len()], weights);
-        let (p4, p1) = pixels.as_chunks::<4>();
-        let (w4, w1) = weights.as_chunks::<4>();
-        for (p, w) in p4.iter().zip(w4) {
-            for k in 0..4 {
-                for c in 0..4 {
-                    sums[k][c] += p[k][c] as f32 * w[k];
-                }
-            }
-        }
-        for (p, w) in p1.iter().zip(w1) {
-            for c in 0..4 {
-                sums[0][c] += p[c] as f32 * w;
-            }
-        }
-        for c in 0..4 {
-            sum[c] += sums[0][c] + sums[1][c] + sums[2][c] + sums[3][c];
-        }
-    }
-
-    fn add_row(sums: &mut Sums, row: &[Px], weight: f32) {
-        let row = row[..N].as_flattened();
-        for i in 0..N * 4 {
-            sums[i] += row[i] as f32 * weight;
-        }
-    }
-
-    fn add_pair(sums: &mut Sums, a: &[Px], b: &[Px], weight: f32) {
-        let (a, b) = (a[..N].as_flattened(), b[..N].as_flattened());
-        for i in 0..N * 4 {
-            sums[i] += (a[i] as u16 + b[i] as u16) as f32 * weight;
-        }
-    }
-
-    /// One array for each channel, from bytes to numbers up to one.
-    fn spread(sums: &Sums, add: &[f32; 4], out: &mut Quad) {
-        let k = 1.0 / 255.0;
-        for i in 0..N {
-            out.r.0[i] = sums[i * 4] * k + add[0];
-            out.g.0[i] = sums[i * 4 + 1] * k + add[1];
-            out.b.0[i] = sums[i * 4 + 2] * k + add[2];
-            out.a.0[i] = sums[i * 4 + 3] * k + add[3];
-        }
-    }
+    // What one weight loses by rounding goes to the next one, so the sum stays right.
+    let mut before = 0.0;
+    let step = |w: &f32| {
+        let from = f64::round(before * ONE);
+        before += f64::from(*w);
+        (f64::round(before * ONE) - from) as i16
+    };
+    weights.iter().map(step).collect()
 }
