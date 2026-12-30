@@ -20,6 +20,8 @@ const GUARD: usize = 1 << 16;
 /// The part for guests, as distances from the start.
 const FIRST: usize = 0x4000_0000;
 const LAST: usize = 0xe000_0000;
+/// On Windows, memory that two mappings share can only lie in a part for it, from here on.
+pub(super) const VIEWS: std::ops::Range<usize> = 0xd000_0000..LAST;
 /// The last page and those before it belong to the kernel of the guest, also when there is a runtime.
 const KERNEL: usize = SIZE - (1 << 16);
 
@@ -39,7 +41,7 @@ pub fn base() -> u64 {
 pub fn open() -> Result<u64> {
     let _one = USED.lock();
     if base() == 0 {
-        BASE.store(super::host::reserve(SIZE, GUARD)? as u64, Ordering::Release);
+        BASE.store(super::host::reserve(SIZE, GUARD, VIEWS)? as u64, Ordering::Release);
     }
     Ok(base())
 }
@@ -71,9 +73,13 @@ pub fn contains(at: usize) -> bool {
 }
 
 /// Finds a free part for guests, as high as possible, and notes it as used. `len` and `page` are multiples of a page.
-pub(super) fn take(len: usize, page: usize) -> Result<usize> {
+pub(super) fn take(len: usize, page: usize, shared: bool) -> Result<usize> {
     let mut used = USED.lock();
-    let mut end = LAST;
+    let (first, mut end) = match (cfg!(windows), shared) {
+        (true, true) => (VIEWS.start, VIEWS.end),
+        (true, false) => (FIRST, VIEWS.start),
+        _ => (FIRST, LAST),
+    };
     // From the highest used part to the lowest, with the gap above each.
     for (&start, &stop) in used.iter().rev() {
         if stop <= end && end - stop >= len {
@@ -81,7 +87,7 @@ pub(super) fn take(len: usize, page: usize) -> Result<usize> {
         }
         end = end.min(start);
     }
-    let at = end.checked_sub(len).map(|s| s & !(page - 1)).filter(|s| *s >= FIRST).ok_or(Errno::ENOMEM)?;
+    let at = end.checked_sub(len).map(|s| s & !(page - 1)).filter(|s| *s >= first).ok_or(Errno::ENOMEM)?;
     used.insert(at, at + len);
     Ok(base() as usize + at)
 }
