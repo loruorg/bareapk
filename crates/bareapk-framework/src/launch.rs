@@ -261,8 +261,7 @@ fn main_thread(
 
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
-    // The first one gives the class library the platform's table of file types.
-    env.call_static::<()>("com/android/internal/os/RuntimeInit", "preForkInit", "()V", ())?;
+    env.run_steps(crate::start::STEPS)?;
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
@@ -274,7 +273,6 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     })?;
     let descriptor = "(Ljava/util/function/Supplier;)V";
     env.call_static::<()>("libcore/content/type/MimeMap", "setDefaultSupplier", descriptor, (types,))?;
-    env.call_static::<()>("android/security/keystore2/AndroidKeyStoreProvider", "install", "()V", ())?;
     let arguments = env.new_string_array::<&str>(&[])?;
     env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))
 }

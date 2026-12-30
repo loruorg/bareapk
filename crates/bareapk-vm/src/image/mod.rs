@@ -23,4 +23,5 @@ pub(crate) mod load;
 pub mod make;
 pub(crate) mod roots;
 mod settle;
+pub mod steps;
 pub(crate) mod table;

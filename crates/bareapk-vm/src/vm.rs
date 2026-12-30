@@ -209,6 +209,8 @@ pub struct Vm {
     pub(crate) live: Mutex<Map<(u32, u32, bool), Arc<Live>>>,
     /// The ring of references that wait for their queues.
     pub(crate) pending: AtomicU32,
+    /// Hashes of the steps that the start image has.
+    pub(crate) steps_ahead: OnceLock<&'static [u32]>,
     pub(crate) tasks: Tasks,
     /// Threads that wait for a static initializer.
     pub(crate) init_gate: (Mutex<()>, Condvar),
@@ -351,6 +353,7 @@ impl Vm {
             gc_workers: cores.div_ceil(2).min(4),
             live: Mutex::default(),
             pending: AtomicU32::new(0),
+            steps_ahead: OnceLock::new(),
             tasks: Tasks::default(),
             init_gate: (Mutex::new(()), Condvar::new()),
             classes: RwLock::default(),
@@ -504,6 +507,7 @@ impl Vm {
         let _ = self.primitives.set(std::array::from_fn(|i| primitives[i]));
         let _ = self.known.set(Known::load(env)?);
         self.pending.store(roots.pending, Relaxed);
+        let _ = self.steps_ahead.set(roots.steps.get());
         self.fill_natives(roots.natives);
         roots.proxies.get().iter().try_for_each(|p| env.connect_proxy(p))?;
         env.repeat_calls(roots.calls.get()).map_err(|text| env.throw("java/lang/InternalError", &text))

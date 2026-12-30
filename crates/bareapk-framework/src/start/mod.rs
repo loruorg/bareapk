@@ -3,6 +3,7 @@
 
 mod code;
 mod natives;
+mod steps;
 
 use std::path::Path;
 
@@ -15,6 +16,8 @@ use bareapk_vm::{Options, Registry, StartImages};
 use crate::device::Device;
 use crate::image::Image;
 use crate::launch;
+
+pub(crate) use steps::STEPS;
 
 /// Sessions use a start image if there is one, and the program makes it. Not on Windows yet, because a test of the runtime ends
 /// there with an access violation. Tests ask for the image on every system.
@@ -56,7 +59,7 @@ pub fn make_app_image(platform: &Path, plan: &str, to: &Path) -> Result<MadeForA
 pub fn survey_start_image(platform: &Path, classes: Option<&str>) -> Result<Vec<String>, Failure> {
     let failed = |e: String| Failure::new(FailureKind::Internal, e);
     let options = maker_options(&SessionOptions::new(platform, "", ""))?;
-    let survey = make::survey(&options, launch::registry(), classes.unwrap_or(CLASSES));
+    let survey = make::survey(&options, launch::registry(), classes.unwrap_or(CLASSES), STEPS);
     let (calls, refused) = survey.map_err(|e| failed(e.to_string()))?;
     let calls = calls.into_iter().map(|(native, classes)| {
         let classes: Vec<String> = classes.into_iter().collect();
@@ -76,7 +79,7 @@ fn make_in(
     let mut options = maker_options(session)?;
     options.start_images = Some(images);
     let failed = |e: make::MakeError| Failure::new(FailureKind::Internal, e.to_string());
-    make::make(&options, launch::registry, classes, Some(code)).map_err(failed)
+    make::make(&options, launch::registry, classes, STEPS, Some(code)).map_err(failed)
 }
 
 /// A device without an app.

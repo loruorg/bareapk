@@ -15,6 +15,7 @@ use super::format::{self, Key, Kind, Refused};
 use super::journal::{Journal, is_direct_buffer};
 use super::key;
 use super::roots::Roots;
+use super::steps::Step;
 use super::{AGAIN, STARTED_FOR_OTHERS, table};
 use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
@@ -33,10 +34,13 @@ use crate::{Env, Thrown, Vm};
 /// The state of a runtime that makes a start image.
 #[derive(Default)]
 pub(crate) struct Maker {
-    /// Classes that stay without their first values, by descriptor, and why.
+    /// Classes that stay without their first values, by descriptor, and steps that sessions do, by name. The text says why.
     refused: Mutex<BTreeMap<Vec<u8>, String>>,
     /// The classes whose static initializers run now, the oldest first.
     running: Mutex<Vec<&'static Class>>,
+    /// The step that runs now, and those that are done.
+    step: Mutex<Option<&'static str>>,
+    steps_done: Mutex<Vec<&'static str>>,
     pub journal: Journal,
     pub(super) aside: Aside,
     /// Nothing on the stack of the maker counts, because it names all objects that it still needs.
@@ -52,6 +56,26 @@ impl Maker {
         for class in self.running.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             refused.entry(class.desc().to_vec()).or_insert_with(|| why.to_owned());
         }
+        if let Some(step) = *self.step.lock().unwrap_or_else(|e| e.into_inner()) {
+            refused.entry(step.into()).or_insert_with(|| why.to_owned());
+        }
+    }
+
+    /// Notes that a step starts. False if it did not work in an earlier round.
+    pub(super) fn begin_step(&self, step: &Step) -> bool {
+        let refused = self.refused.lock().unwrap_or_else(|e| e.into_inner());
+        let may_run = !refused.contains_key(step.name.as_bytes());
+        *self.step.lock().unwrap_or_else(|e| e.into_inner()) = may_run.then_some(step.name);
+        may_run
+    }
+
+    /// Notes that it has ended. `failed` has its exception.
+    pub(super) fn end_step(&self, failed: Option<&str>) {
+        if let Some(why) = failed {
+            self.refuse_running(why);
+        }
+        let done = self.step.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.steps_done.lock().unwrap_or_else(|e| e.into_inner()).extend(done.filter(|_| failed.is_none()));
     }
 
     /// Notes that a static initializer starts. The error says why it must not.
@@ -201,11 +225,14 @@ pub type MakeCode<'a> = &'a dyn Fn(&Env, &Path, &Key) -> Result<Option<Digest32>
 /// [`start_images`](Options::start_images) of the options leads. `list` has the classes in the order in which a session needs them, one on
 /// each line with slashes: `java/lang/String`. A line that begins with `-` names a class that is only linked.
 ///
+/// `steps` run after them.
+///
 /// None if the image is there already, or if another process makes it now.
 pub fn make(
     options: &Options,
     natives: impl Fn() -> Registry,
     list: &str,
+    steps: &[Step],
     code: Option<MakeCode<'_>>,
 ) -> Result<Option<Made>, MakeError> {
     let Some(StartImages { folder, target }) = &options.start_images else { return Ok(None) };
@@ -229,7 +256,7 @@ pub fn make(
         let memory = Memory::new(options)?;
         let tables = memory.tables;
         let env = Vm::begin(options.clone(), Arc::new(natives()), memory, Some(maker))?;
-        let result = run(&env, list);
+        let result = run(&env, list, steps);
         let this = env.vm().maker.as_ref().expect("it was given above");
         let mut refused = this.refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Err(thrown) = result {
@@ -261,10 +288,11 @@ pub fn survey(
     options: &Options,
     natives: Registry,
     list: &str,
+    steps: &[Step],
 ) -> Result<(BTreeMap<String, BTreeSet<String>>, Vec<(String, String)>), MakeError> {
     let maker = Maker { survey: Some(Mutex::default()), ..Maker::default() };
     let env = Vm::begin(options.clone(), Arc::new(natives), Memory::new(options)?, Some(maker))?;
-    let result = run(&env, list);
+    let result = run(&env, list, steps);
     if let Err(thrown) = result {
         return Err(MakeError::Native(env.describe(env.catch(thrown))));
     }
@@ -289,7 +317,7 @@ impl Vm {
     }
 }
 
-fn run(env: &Env, list: &str) -> Result<(), Thrown> {
+fn run(env: &Env, list: &str, steps: &[Step]) -> Result<(), Thrown> {
     let vm = env.vm();
     vm.peers.set_apart(true);
     // Code that asks for the current thread gets one that has no name, no group and no place in the image.
@@ -323,6 +351,7 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
             env.catch(t);
         }
     }
+    vm.maker.iter().for_each(|maker| env.run_steps_ahead(maker, steps));
     let others: Result<Vec<_>, _> =
         STARTED_FOR_OTHERS.iter().map(|name| env.find_class_static(name)).collect();
     forget_starts(vm, &others?);
@@ -479,6 +508,8 @@ fn write(
     check(env)?;
 
     let names_start = space.files_end();
+    let steps = maker.steps_done.lock().unwrap_or_else(|e| e.into_inner());
+    let steps = space.keep_all(steps.iter().map(|name| hash_of(name.as_bytes())).collect());
     let boot = vm.boot_loader().path.get().expect("the boot loader has its files since the start");
     boot.build_index(space).map_err(memory)?;
     let index = boot.index.get().copied().unwrap_or(&[]);
@@ -508,6 +539,7 @@ fn write(
         files_end: space.files_end(),
         calls: Many::of(journal.keep(vm)),
         proxies: Many::of(space.keep_all(proxies)),
+        steps: Many::of(steps),
         natives: space.natives(),
     };
     // SAFETY: the memory is new, large enough and aligned to a page.

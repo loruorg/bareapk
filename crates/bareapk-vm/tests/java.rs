@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use bareapk_jit::ahead::Made;
 use bareapk_jit::{Options as Jit, Refused, Report};
 use bareapk_vm::compiled::ahead::Part;
+use bareapk_vm::image::steps::Step;
 use bareapk_vm::{Env, Options, Ref, StartImages, Thrown, Vm};
 
 mod common;
@@ -92,6 +93,9 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     let env = Vm::start(options, registry()).map_err(|e| e.to_string())?;
     if mode.start_images.is_some() != env.vm().has_start_image() {
         return Err("\nmissing: the start image".into());
+    }
+    if mode.start_images.is_some() {
+        assert_eq!(["charset", "random"].map(|step| env.vm().is_done_ahead(step)), [true, false]);
     }
     if let Some(seed) = mode.ahead {
         make_ahead(&env, seed).map_err(|e| e.to_string())?;
@@ -347,6 +351,27 @@ fn make_app_image(options: &Options, plans: Vec<(String, PathBuf)>, folder: &Pat
     assert!(made.classes > 100 && made.strings > 100, "{made:?}");
 }
 
+/// The first one is the same in each session, and the other one needs random numbers.
+const STEPS: &[Step] = &[
+    Step {
+        name: "charset",
+        run: |env| {
+            let name = env.new_string("UTF-16BE")?;
+            env.call_static::<Ref>(
+                "java/nio/charset/Charset",
+                "forName",
+                "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+                (name,),
+            )
+            .map(drop)
+        },
+    },
+    Step {
+        name: "random",
+        run: |env| env.call_static::<Ref>("java/util/UUID", "randomUUID", "()Ljava/util/UUID;", ()).map(drop),
+    },
+];
+
 /// The image has all classes of the platform that the programs use, started as far as that is possible ahead of time.
 #[test]
 fn start_image() {
@@ -357,7 +382,7 @@ fn start_image() {
     let images = StartImages { folder: folder.clone(), target: String::new() };
     let mut options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
     options.start_images = Some(images.clone());
-    let made = bareapk_vm::image::make::make(&options, registry, &list, None).unwrap().unwrap();
+    let made = bareapk_vm::image::make::make(&options, registry, &list, STEPS, None).unwrap().unwrap();
     eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
     mode.start_images = Some(images);
     let classes = folder.join("app");
