@@ -1,0 +1,16 @@
+# A world of blocks.
+apk net.minetest.minetest_5180001.apk
+sha256 6244e68e0d40caec7864b852aea1a15b8b43d650a6ea21d2e76b925b4d89dfac
+
+> start
+> pixel {"at":"1000 660 #3e3e3e","ms":60000}
+> picture start
+> tap_at {"x":1960,"y":125}
+> pixel 400 200 #467832
+> picture settings
+> press_key back
+> wait {"ms":1000}
+> tap_at {"x":1015,"y":125}
+> pixel 700 500 #729fcf
+> picture about
+> rate {"ms":2000,"least":20}

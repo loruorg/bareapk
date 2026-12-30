@@ -7,7 +7,7 @@ use super::token::{self, Kind, Token};
 use super::{Failure, Stage};
 
 /// Extensions that a shader can ask for.
-pub const EXTENSIONS: [&str; 22] = [
+pub const EXTENSIONS: [&str; 31] = [
     "GL_OES_standard_derivatives",
     "GL_OES_EGL_image_external",
     "GL_OES_EGL_image_external_essl3",
@@ -30,6 +30,15 @@ pub const EXTENSIONS: [&str; 22] = [
     "GL_EXT_gpu_shader5",
     "GL_EXT_separate_shader_objects",
     "GL_EXT_shader_non_constant_global_initializers",
+    "GL_ANDROID_extension_pack_es31a",
+    "GL_EXT_geometry_shader",
+    "GL_EXT_geometry_point_size",
+    "GL_EXT_tessellation_shader",
+    "GL_EXT_tessellation_point_size",
+    "GL_OES_geometry_shader",
+    "GL_OES_geometry_point_size",
+    "GL_OES_tessellation_shader",
+    "GL_OES_tessellation_point_size",
 ];
 
 #[derive(Clone)]
@@ -341,7 +350,8 @@ impl Processor {
         if let Some(old) = self.macros.get(name) {
             let same = old.parameters == new.parameters
                 && old.body.len() == new.body.len()
-                && old.body.iter().zip(&new.body).all(|(a, b)| a.kind == b.kind);
+                && old.body.iter().zip(&new.body).all(|(a, b)| a.kind == b.kind)
+                && old.body.iter().zip(&new.body).skip(1).all(|(a, b)| a.spaced == b.spaced);
             if !same {
                 return fail(format!("the macro {name} has another meaning already"));
             }
@@ -352,6 +362,11 @@ impl Processor {
 
     /// Puts the text of macros in the place of their names.
     fn expand(&self, tokens: Vec<Token>) -> Result<Vec<Token>, Failure> {
+        self.expand_for(tokens, false)
+    }
+
+    /// In a condition the name behind `defined` stays as it is, also when `defined` comes out of a macro.
+    fn expand_for(&self, tokens: Vec<Token>, condition: bool) -> Result<Vec<Token>, Failure> {
         let mut waiting: VecDeque<Token> = tokens.into();
         let mut out = Vec::new();
         let mut steps = 0;
@@ -364,6 +379,13 @@ impl Processor {
                 out.push(token);
                 continue;
             };
+
+            if condition && &*name == "defined" {
+                let len = if waiting.front().is_some_and(|t| t.is("(")) { 3 } else { 1 };
+                out.push(token);
+                out.extend(waiting.drain(..len.min(waiting.len())));
+                continue;
+            }
             let number = match &*name {
                 "__LINE__" => Some((i64::from(token.line) + self.line_shift) as i32),
                 "__FILE__" => Some(self.source),
@@ -422,7 +444,7 @@ impl Processor {
     }
 
     fn condition(&self, line: u32, tokens: &[Token]) -> Result<bool, Failure> {
-        // `defined` looks at names before macros are replaced.
+        let tokens = self.expand_for(tokens.to_vec(), true)?;
         let (mut plain, mut at) = (Vec::new(), 0);
         while at < tokens.len() {
             if tokens[at].name().is_some_and(|n| &**n == "defined") {
@@ -439,10 +461,9 @@ impl Processor {
                 at += 1;
             }
         }
-        let tokens = self.expand(plain)?;
-        let mut c = Condition { tokens: &tokens, at: 0, line, skip: 0 };
+        let mut c = Condition { tokens: &plain, at: 0, line, skip: 0 };
         let value = c.binary(0)?;
-        if c.at < tokens.len() {
+        if c.at < plain.len() {
             return Err(c.fail("there is text after the condition"));
         }
         Ok(value != 0)
@@ -582,6 +603,9 @@ mod tests {
             "#if defined(X) || __VERSION__ == 300\na\n#elif 1 + 1 == 2 && !defined Y\nb\n#else\nc\n#endif";
         assert_eq!(run(text).unwrap(), "b");
         assert_eq!(run(&format!("#version 300 es\n{text}")).unwrap(), "a");
+        let named = "#define HAS defined(X)\n#if !HAS\nno\n#else\nyes\n#endif";
+        assert_eq!(run(named).unwrap(), "no");
+        assert_eq!(run(&format!("#define X 1\n{named}")).unwrap(), "yes");
         assert_eq!(run("#if 0\n#if X Y\n#bad\n#endif\nx\n#endif\ny").unwrap(), "y");
         assert_eq!(run("#ifdef GL_ES\nprecision\n#endif").unwrap(), "precision");
         assert_eq!(run("#if 1 || UNKNOWN\na\n#endif").unwrap(), "a");

@@ -20,6 +20,8 @@ pub(super) struct Qualifiers {
     pub others: Vec<(String, Option<u32>)>,
     /// Any `layout(...)` was there.
     pub has_layout: bool,
+    /// One of them says where the members of a block lie.
+    pub has_packing: bool,
 }
 
 /// Formats of images with their GL numbers.
@@ -63,12 +65,33 @@ const BLENDS: [&str; 15] = [
     "hsl_luminosity",
 ];
 
+/// The place of a word among those before a type.
+fn rank(word: &str) -> Option<u8> {
+    Some(match word {
+        "invariant" => 0,
+        "flat" | "smooth" | "layout" => 1,
+        "centroid" => 2,
+        "const" => 3,
+        "attribute" | "varying" | "uniform" | "in" | "out" | "inout" => 4,
+        "highp" | "mediump" | "lowp" => 5,
+        _ => return None,
+    })
+}
+
 impl Parser {
     /// Reads words until something else comes.
     pub(super) fn qualifiers(&mut self, parameter: bool) -> Parsed<Qualifiers> {
         let mut q = Qualifiers::default();
+        let mut before = 0;
         loop {
             let word = self.word().to_owned();
+            // Version 3.10 is the first one that takes them in any order.
+            if self.version < 310
+                && let Some(rank) = rank(&word)
+                && std::mem::replace(&mut before, rank) > rank
+            {
+                return self.fail(format!("'{word}' stands behind a word that has to follow it"));
+            }
             let v300 = self.version >= 300;
             let set = |own: &mut Option<Storage>, storage| {
                 if own.is_some() {
@@ -201,10 +224,17 @@ impl Parser {
             ("binding", Some(v)) if self.version >= 310 => l.binding = Some(v),
             ("offset", Some(v)) if self.version >= 310 => l.offset = Some(v),
             ("index", Some(v)) => l.index = Some(v),
-            ("shared", None) => l.packing = Packing::Shared,
-            ("packed", None) => l.packing = Packing::Packed,
-            ("std140", None) => l.packing = Packing::Std140,
-            ("std430", None) if self.version >= 310 => l.packing = Packing::Std430,
+            ("shared" | "packed" | "std140", None) => {
+                q.has_packing = true;
+                l.packing = match key {
+                    "shared" => Packing::Shared,
+                    "packed" => Packing::Packed,
+                    _ => Packing::Std140,
+                };
+            }
+            ("std430", None) if self.version >= 310 => {
+                (q.has_packing, l.packing) = (true, Packing::Std430);
+            }
             ("row_major", None) => q.row_major = Some(true),
             ("column_major", None) => q.row_major = Some(false),
             (name, None) if self.version >= 310 && FORMATS.iter().any(|f| f.0 == name) => {

@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 use parking_lot::Mutex;
 
 use super::bind::{Layouts, SlotKind};
+use super::exit::Held;
 use super::texture::next_number;
 use super::{Gpu, formats};
 use crate::device::{BlendEquation, BlendFactor, Program, StencilSide};
@@ -77,10 +78,10 @@ type ComputeKey = (Options, Vec<SlotKind>);
 pub struct CardProgram {
     gpu: Arc<Gpu>,
     linked: Arc<Linked>,
-    modules: Mutex<HashMap<(Stage, Options), wgpu::ShaderModule>>,
-    layouts: Mutex<HashMap<Vec<SlotKind>, Arc<Layouts>>>,
-    pipelines: Mutex<HashMap<Key, Made<wgpu::RenderPipeline>>>,
-    compute: Mutex<HashMap<ComputeKey, Made<wgpu::ComputePipeline>>>,
+    modules: Held<Mutex<HashMap<(Stage, Options), wgpu::ShaderModule>>>,
+    layouts: Held<Mutex<HashMap<Vec<SlotKind>, Arc<Layouts>>>>,
+    pipelines: Held<Mutex<HashMap<Key, Made<wgpu::RenderPipeline>>>>,
+    compute: Held<Mutex<HashMap<ComputeKey, Made<wgpu::ComputePipeline>>>>,
     captures: OnceLock<Result<Captures, String>>,
     /// Some numbers go to the fragment shader from one corner of a triangle, and it matters from which.
     pub has_flat: bool,
@@ -104,10 +105,10 @@ impl CardProgram {
         let own = Self {
             gpu: gpu.clone(),
             linked,
-            modules: Mutex::default(),
-            layouts: Mutex::default(),
-            pipelines: Mutex::default(),
-            compute: Mutex::default(),
+            modules: Held::default(),
+            layouts: Held::default(),
+            pipelines: Held::default(),
+            compute: Held::default(),
             captures: OnceLock::new(),
             has_flat,
         };

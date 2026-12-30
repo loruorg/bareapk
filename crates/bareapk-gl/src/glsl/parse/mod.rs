@@ -29,6 +29,8 @@ enum Symbol {
     Struct(Arc<Struct>),
     /// All functions of this name.
     Functions(Vec<FunctionId>),
+    /// The name of a block, which has no other use.
+    Block,
 }
 
 /// Brackets and lists inside each other at most. Deeper ones would need too much stack.
@@ -65,11 +67,15 @@ struct Parser {
 type Parsed<T> = Result<T, Failure>;
 
 pub fn parse(processed: Processed, stage: Stage) -> Parsed<Shader> {
+    let own = processed.version;
+    // Version 3.20 is 3.10 with these extensions. A shader that asks for one of them gets all of it.
+    let more = ["extension_pack", "geometry_", "tessellation_"];
+    let more = processed.extensions.iter().any(|e| more.iter().any(|m| e.contains(m)));
     let mut parser = Parser {
         tokens: processed.tokens,
         at: 0,
         stage,
-        version: processed.version,
+        version: if own == 310 && more { 320 } else { own },
         extensions: processed.extensions,
         scopes: vec![HashMap::new()],
         precisions: vec![HashSet::new()],
@@ -93,7 +99,8 @@ pub fn parse(processed: Processed, stage: Stage) -> Parsed<Shader> {
     while !parser.ends() {
         parser.external()?;
     }
-    parser.finish()
+    let shader = parser.finish()?;
+    Ok(Shader { version: own, ..shader })
 }
 
 /// Words that later versions or other dialects use. No shader may use them as names.
