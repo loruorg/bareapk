@@ -71,6 +71,8 @@ pub struct Status {
     odd: bool,
     flush: bool,
     default_nan: bool,
+    /// See [`FPCR_AH`].
+    alternate: bool,
     pub flags: u32,
     /// Inexact is set already, so only results that are not normal numbers can change a flag.
     fast: bool,
@@ -90,6 +92,7 @@ impl Status {
             odd: false,
             flush,
             default_nan: cpu.fpcr & FPCR_DN != 0,
+            alternate: cpu.fpcr & FPCR_AH != 0,
             flags: cpu.fpsr,
             fast: cpu.fpsr & FPSR_IXC != 0 && round == Round::Nearest && !flush,
         }
@@ -212,13 +215,13 @@ fn pick_nan(st: &mut Status, f: Format, all: &[u64]) -> Option<u64> {
     if signaling.is_some() {
         st.flags |= FPSR_IOC;
     }
-    let v = signaling.or_else(|| all.iter().copied().find(|&v| f.is_nan(v)))?;
+    let v = signaling.filter(|_| !st.alternate).or_else(|| all.iter().copied().find(|&v| f.is_nan(v)))?;
     Some(if st.default_nan { f.default_nan() } else { v | f.quiet_bit() })
 }
 
 fn invalid(st: &mut Status, f: Format) -> u64 {
     st.flags |= FPSR_IOC;
-    f.default_nan()
+    if st.alternate { f.default_nan() | f.sign_bit() } else { f.default_nan() }
 }
 
 /// The sum of two numbers that are not both zero, halved with `scale` -1.
@@ -666,8 +669,15 @@ pub fn reciprocal_estimate(st: &mut Status, f: Format, a: u64) -> u64 {
     let scaled = (x.sig << (127 - top) >> 119) as u32;
     let estimate = estimate_reciprocal(scaled);
     // The estimate has 9 bits and stands for a number from 1 to 2, times 2^(-1 - e).
-    let mut quiet =
-        Status { round: Round::Zero, odd: false, flush: false, default_nan: false, flags: 0, fast: false };
+    let mut quiet = Status {
+        round: Round::Zero,
+        odd: false,
+        flush: false,
+        default_nan: false,
+        alternate: false,
+        flags: 0,
+        fast: false,
+    };
     pack(&mut quiet, f, sign != 0, estimate as u128, -1 - e - 8, false)
 }
 

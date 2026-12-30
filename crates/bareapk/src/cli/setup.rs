@@ -4,7 +4,7 @@ use std::{
     process::ExitCode,
 };
 
-use bareapk::{Result, Runtime};
+use bareapk::{Failure, FailureKind, Result, Runtime};
 use bareapk_image::{Abi, Event, License};
 
 pub fn run(
@@ -38,6 +38,21 @@ pub fn run(
     let abis: Vec<_> = platform.info.abis.iter().map(|abi| abi.name()).collect();
     println!("Android {} for {} is in {}", platform.info.release, abis.join(", "), platform.folder.display());
     Ok(ExitCode::SUCCESS)
+}
+
+/// True when the libraries that an app lacks can be added now: the failure names them, and somebody can accept the licence.
+pub fn can_add(failure: &Failure, accept_license: bool) -> bool {
+    failure.kind == FailureKind::MissingAbi && (accept_license || std::io::stdin().is_terminal())
+}
+
+/// Adds the libraries that a failure names to the platform that apps use.
+pub fn add(runtime: &Runtime, failure: &Failure, accept_license: bool) -> Result<()> {
+    let abi = failure.abi.as_deref().and_then(|abi| abi.parse().ok());
+    let platform = runtime.platforms().into_iter().next();
+    // A platform folder that somebody has given with an option is not changed.
+    let used = platform.filter(|p| runtime.image().is_ok_and(|image| image == p.folder));
+    let (Some(abi), Some(platform)) = (abi, used) else { return Err(failure.clone()) };
+    run(runtime, platform.info.api, Some(abi), &[], accept_license).map(drop)
 }
 
 fn ask(license: &License) -> bool {

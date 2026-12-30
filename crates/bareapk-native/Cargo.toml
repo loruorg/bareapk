@@ -17,6 +17,7 @@ bareapk-mem.workspace = true
 bareapk-os.workspace = true
 bareapk-vm.workspace = true
 parking_lot.workspace = true
+sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

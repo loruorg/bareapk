@@ -59,8 +59,33 @@ pub(super) fn show_text(env: &Env, token: Ref, text: Ref, duration: i32) -> Resu
     Ok(())
 }
 
-pub(super) fn show_view(env: &Env, token: Ref, object: Ref, duration: i32) {
+pub(super) fn show_view(env: &Env, token: Ref, object: Ref, duration: i32) -> Result<(), Thrown> {
+    // The object is that of the app itself, so its view can be read.
+    let class = env.find_class("android/widget/Toast$TN")?;
+    if env.class_of(object).is_subclass_of(class) {
+        let mut words = Vec::new();
+        let view: Ref = env.field(object, "mNextView")?;
+        texts(env, env.call(view, "get", "()Ljava/lang/Object;", ())?, &mut words)?;
+        session(env).host.event(Event::Toast { text: words.join(" ") });
+    }
     add(env, token, What::View(Arc::new(env.global(object))), duration);
+    Ok(())
+}
+
+/// The texts of a view and of all in it.
+fn texts(env: &Env, view: Ref, out: &mut Vec<String>) -> Result<(), Thrown> {
+    let is = |class: &str| -> Result<bool, Thrown> {
+        Ok(!view.is_null() && env.class_of(view).is_subclass_of(env.find_class(class)?))
+    };
+    if is("android/widget/TextView")? {
+        let text = env.call(view, "getText", "()Ljava/lang/CharSequence;", ())?;
+        out.extend(java::string(env, text)?);
+    } else if is("android/view/ViewGroup")? {
+        for n in 0..env.call::<i32>(view, "getChildCount", "()I", ())? {
+            texts(env, env.call(view, "getChildAt", "(I)Landroid/view/View;", (n,))?, out)?;
+        }
+    }
+    Ok(())
 }
 
 fn add(env: &Env, token: Ref, what: What, duration: i32) {
