@@ -500,7 +500,8 @@ impl Painter {
 /// Pixels outside of the target that a filtered layer may draw.
 const FAR: i32 = 2048;
 
-fn keeps(p: &LayerPaint) -> bool {
+/// Whether a layer with this paint changes nothing where nobody has painted on it.
+pub(super) fn keeps(p: &LayerPaint) -> bool {
     matches!(&p.blender, Blender::Mode(m) if m.transparent_keeps_dst())
         && p.color_filter.as_ref().is_none_or(|f| f.color(Color::TRANSPARENT).a <= 0.0)
 }

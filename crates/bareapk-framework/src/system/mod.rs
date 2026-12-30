@@ -2,16 +2,22 @@
 //! a permission. They are activities of the package `android` in the process of the app, and their code is here.
 
 mod admin;
+mod calendar;
+mod contacts;
 mod files;
+mod form;
 mod home;
 mod install;
 mod keys;
 pub(crate) mod permissions;
+mod places;
 mod print;
 mod settings;
 mod share;
+mod switches;
 mod ui;
 mod vpn;
+mod work;
 
 use std::sync::Arc;
 
@@ -22,15 +28,22 @@ use crate::java;
 /// What a screen does when it opens. It gets its activity.
 type Open = fn(&Env, Ref) -> Result<(), Thrown>;
 
+/// What a screen does when the back key is pressed. It gives false when the key closes the screen.
+type Back = fn(&Env, Ref) -> Result<bool, Thrown>;
+
 struct Screen {
     /// With slashes.
     class: &'static str,
     label: &'static str,
     /// Name of the style.
     theme: &'static str,
+    /// A picture of the platform. It must be seen on a dark and on a bright home screen.
+    icon: Option<&'static str>,
     open: Open,
     /// What it does when it comes to the front, when it leaves it, and with the result of another activity.
     more: Option<More>,
+    /// What the back key does. Without it, or when it gives false, the key closes the screen.
+    back: Option<Back>,
 }
 
 struct More {
@@ -44,64 +57,114 @@ struct More {
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 10] = [
-    Screen { class: "com/bareapk/system/Files", label: "Files", theme: FULL, open: files::open, more: None },
+static SCREENS: [Screen; 12] = [
+    Screen {
+        class: "com/bareapk/system/Files",
+        label: "Files",
+        theme: FULL,
+        icon: Some("ic_menu_archive"),
+        open: files::open,
+        more: None,
+        back: Some(files::back),
+    },
     Screen {
         class: "com/bareapk/system/Share",
         label: "Share",
         theme: DIALOG,
+        icon: None,
         open: share::open,
         more: None,
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Settings",
         label: "Settings",
         theme: FULL,
+        icon: Some("ic_menu_preferences"),
         open: settings::open,
         more: None,
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Permissions",
         label: "Permissions",
         theme: DIALOG,
+        icon: None,
         open: permissions::open,
         more: None,
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Home",
         label: "Home",
         theme: FULL,
+        icon: None,
         open: home::open,
         more: Some(More { resume: home::resume, pause: home::pause, result: home::result }),
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Print",
         label: "Print",
         theme: FULL,
+        icon: None,
         open: print::open,
         more: Some(More { resume: print::resume, pause: print::pause, result: print::result }),
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Keys",
         label: "Certificates",
         theme: DIALOG,
+        icon: None,
         open: keys::open,
         more: None,
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Install",
         label: "Install",
         theme: DIALOG,
+        icon: None,
         open: install::open,
         more: None,
+        back: None,
     },
-    Screen { class: "com/bareapk/system/Vpn", label: "VPN", theme: DIALOG, open: vpn::open, more: None },
+    Screen {
+        class: "com/bareapk/system/Vpn",
+        label: "VPN",
+        theme: DIALOG,
+        icon: None,
+        open: vpn::open,
+        more: None,
+        back: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Contacts",
+        label: "Contacts",
+        theme: FULL,
+        icon: Some("ic_menu_allfriends"),
+        open: contacts::open,
+        more: None,
+        back: None,
+    },
+    Screen {
+        class: "com/bareapk/system/Calendar",
+        label: "Calendar",
+        theme: FULL,
+        icon: Some("ic_menu_my_calendar"),
+        open: calendar::open,
+        more: None,
+        back: None,
+    },
     Screen {
         class: "com/bareapk/system/Admin",
         label: "Administrator",
         theme: DIALOG,
+        icon: None,
         open: admin::open,
         more: None,
+        back: None,
     },
 ];
 
@@ -109,14 +172,37 @@ pub(crate) use ui::resource;
 
 /// The package of the screens.
 pub(crate) const PACKAGE: &str = "android";
+/// The class of the home screen.
+pub(crate) const HOME: &str = "com.bareapk.system.Home";
 /// `PackageManager.ACTION_REQUEST_PERMISSIONS`.
 pub(crate) const ASK: &str = "android.content.pm.action.REQUEST_PERMISSIONS";
+
+/// The screen for people or events, if an intent is about them. `about` is its type or its address.
+fn screen_about(action: &str, about: &str) -> Option<&'static Screen> {
+    const ACTIONS: [&str; 7] = [
+        "android.intent.action.EDIT",
+        "android.intent.action.GET_CONTENT",
+        "android.intent.action.INSERT",
+        "android.intent.action.INSERT_OR_EDIT",
+        "android.intent.action.PICK",
+        "android.intent.action.VIEW",
+        "com.android.contacts.action.SHOW_OR_CREATE_CONTACT",
+    ];
+    if !ACTIONS.contains(&action) {
+        return None;
+    }
+    if contacts::is_about(about) {
+        return Some(&SCREENS[9]);
+    }
+    calendar::is_about(about).then(|| &SCREENS[10])
+}
 
 /// The screen for an intent that names no component. `scheme` is that of its data, and `mime` its type.
 fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<&'static Screen> {
     let at = match action {
         "android.intent.action.INSTALL_PACKAGE" => 7,
         "android.intent.action.VIEW" if mime == Some(install::TYPE) => 7,
+        "android.intent.action.VIEW" if mime.is_some_and(files::has_type) => 0,
         "android.intent.action.GET_CONTENT"
         | "android.intent.action.OPEN_DOCUMENT"
         | "android.intent.action.OPEN_DOCUMENT_TREE"
@@ -131,11 +217,22 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
         }
         ASK => 3,
         keys::ACTION => 6,
-        admin::ACTION => 9,
+        admin::ACTION => 11,
         _ if settings::has(action) => 2,
         _ => return None,
     };
     Some(&SCREENS[at])
+}
+
+/// If an intent asks for the home screen, and the app is none itself.
+fn is_for_home(env: &Env, intent: Ref) -> Result<bool, Thrown> {
+    const CATEGORY: &str = "android.intent.category.HOME";
+    let has_own = |app: &crate::app::InstalledApp| {
+        app.manifest.activities.iter().any(|a| a.filters.iter().any(|f| f.has_category(CATEGORY)))
+    };
+    let asks: bool =
+        env.call(intent, "hasCategory", "(Ljava/lang/String;)Z", (env.new_string(CATEGORY)?,))?;
+    Ok(asks && !has_own(&crate::session::session(env).app))
 }
 
 /// `ActivityInfo` of the screen that answers an intent, or None if there is none.
@@ -147,18 +244,34 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
             SCREENS.iter().find(|s| s.class == class)
         }
         Some((package, _)) if package == vpn::PACKAGE => Some(&SCREENS[8]),
+        Some((package, _)) if package == files::OF_PHONES => Some(&SCREENS[0]),
+        Some((package, class)) if package == settings::OF_PHONES => {
+            // The page is lost with the name of the class, so the intent gets its action.
+            let action = env.new_string(settings::action_of(&class))?;
+            let types = "(Ljava/lang/String;)Landroid/content/Intent;";
+            env.call::<Ref>(intent, "setAction", types, (action,))?;
+            Some(&SCREENS[2])
+        }
         Some(_) => None,
         None => {
-            if java::text_field(env, intent, "mPackage")?
-                .is_some_and(|p| p != PACKAGE && !p.starts_with("com.android."))
-            {
+            let package = java::text_field(env, intent, "mPackage")?;
+            if package.as_deref().is_some_and(|p| p != PACKAGE && !p.starts_with("com.android.")) {
                 return Ok(None);
             }
             let scheme = env.call(intent, "getScheme", "()Ljava/lang/String;", ())?;
             let scheme = java::string(env, scheme)?;
-            let action = java::text_field(env, intent, "mAction")?;
+            let address = java::string(env, env.field(intent, "mData")?)?;
             let mime = java::text_field(env, intent, "mType")?;
-            action.and_then(|a| screen_for(&a, scheme.as_deref(), mime.as_deref()))
+            let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
+            if package.as_deref() == Some(files::OF_PHONES) && action == "android.intent.action.MAIN" {
+                return info(env, &SCREENS[0]).map(Some);
+            }
+            if action == "android.intent.action.MAIN" && is_for_home(env, intent)? {
+                return home(env).map(Some);
+            }
+            let mut subjects = [mime.as_deref(), address.as_deref()].into_iter().flatten();
+            let about = subjects.find_map(|about| screen_about(&action, about));
+            about.or_else(|| screen_for(&action, scheme.as_deref(), mime.as_deref()))
         }
     };
     screen.map(|s| info(env, s)).transpose()
@@ -176,10 +289,21 @@ pub(crate) fn activity(env: &Env, component: Ref) -> Result<Option<Ref>, Thrown>
 
 /// Runs `each` for the `ActivityInfo` of the screens that a home screen can start.
 pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
-    ["Files", "Settings"]
+    ["Files", "Contacts", "Calendar", "Settings"]
         .iter()
         .filter_map(|label| SCREENS.iter().find(|s| s.label == *label))
         .try_for_each(|screen| each(info(env, screen)?))
+}
+
+/// Opens a screen by its label, over another one.
+fn start(env: &Env, activity: Ref, label: &str) -> Result<(), Thrown> {
+    let Some(screen) = SCREENS.iter().find(|s| s.label == label) else { return Ok(()) };
+    let action = env.new_string("android.intent.action.MAIN")?;
+    let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
+    let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
+    let class = env.new_string(&screen.class.replace('/', "."))?;
+    env.call::<Ref>(intent, "setClassName", types, (env.new_string(PACKAGE)?, class))?;
+    env.call(activity, "startActivity", "(Landroid/content/Intent;)V", (intent,))
 }
 
 /// `ActivityInfo` of the home screen.
@@ -223,6 +347,9 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     java::set_text(env, out, "processName", Some(PACKAGE))?;
     java::set_text(env, out, "nonLocalizedLabel", Some(screen.label))?;
     env.set_field(out, "theme", ui::resource(env, "style", screen.theme)?)?;
+    if let Some(icon) = screen.icon {
+        env.set_field(out, "icon", ui::resource(env, "drawable", icon)?)?;
+    }
     env.set_field(out, "exported", true)?;
     env.set_field(out, "enabled", true)?;
     // `ActivityInfo.FLAG_HARDWARE_ACCELERATED`.
@@ -242,6 +369,12 @@ fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
         let spec = ClassSpec { name: screen.class, superclass: "android/app/Activity", interfaces: &[] };
         let run = move |env: &Env, call: &Invocation<'_>| {
             let (own, name) = (call.this(), call.method().name());
+            if &*name == "onBackPressed"
+                && let Some(back) = screen.back
+                && back(env, own)?
+            {
+                return Ok(Value::Void);
+            }
             match (&*name, &screen.more) {
                 ("onPause", Some(more)) => (more.pause)(env, own)?,
                 ("onActivityResult", Some(more)) => {
@@ -268,8 +401,9 @@ fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
             ("onPause", "()V"),
             ("onActivityResult", "(IILandroid/content/Intent;)V"),
         ];
-        let used = if screen.more.is_some() { &all[..] } else { &all[..1] };
-        let made = env.make_subclass(&spec, used, Arc::new(run));
+        let mut used = if screen.more.is_some() { all.to_vec() } else { all[..1].to_vec() };
+        used.extend(screen.back.map(|_| ("onBackPressed", "()V")));
+        let made = env.make_subclass(&spec, &used, Arc::new(run));
         if let Err(thrown) = made.map(|_| ()) {
             // Another thread was faster if the class is there now.
             env.catch(thrown);
@@ -294,5 +428,10 @@ mod tests {
         assert_eq!(name("android.settings.WIFI_SETTINGS", None), Some("Settings"));
         assert_eq!(name("com.android.keychain.CHOOSER", None), Some("Certificates"));
         assert_eq!(name("android.intent.action.DIAL", Some("tel")), None);
+        let about = |action: &str, about: &str| screen_about(action, about).map(|s| s.label);
+        let pick = "android.intent.action.PICK";
+        assert_eq!(about(pick, "content://com.android.contacts/contacts"), Some("Contacts"));
+        assert_eq!(about("android.intent.action.INSERT", "vnd.android.cursor.item/event"), Some("Calendar"));
+        assert_eq!(about(pick, "image/*"), None);
     }
 }

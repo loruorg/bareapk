@@ -1,10 +1,11 @@
-//! `IDevicePolicyManager`: apps that a person has made an administrator of the device. The device has no lock and no other app,
-//! so what an administrator can do is to erase the data.
+//! `IDevicePolicyManager`: apps that a person has made an administrator of the device. The device has no code to unlock it and
+//! no other app, so what an administrator can do is to turn the screen off and to erase the data.
 
+use bareapk_apk::manifest::Component;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
-use super::activity::broadcasts;
+use super::activity::{broadcasts, sleep};
 use super::package::component_name;
 use super::provider::settings;
 use crate::java;
@@ -24,6 +25,19 @@ fn active(env: &Env) -> Vec<String> {
     let all = settings::of(env.vm()).map(|s| s.all(TABLE)).unwrap_or_default();
     let value = all.into_iter().find(|(name, _)| name == SETTING).map(|(_, value)| value).unwrap_or_default();
     value.split(':').filter(|c| !c.is_empty()).map(str::to_owned).collect()
+}
+
+/// The receivers that can be administrators.
+pub(crate) fn components(env: &Env) -> Vec<Component> {
+    const ACTION: &str = "android.app.action.DEVICE_ADMIN_ENABLED";
+    let session = session(env);
+    let is_admin =
+        |c: &&Component| c.filters.iter().any(|f| f.has_action(ACTION)) && session.app.is_enabled(c);
+    session.app.manifest.receivers.iter().filter(is_admin).cloned().collect()
+}
+
+pub(crate) fn is_on(env: &Env, class: &str) -> bool {
+    active(env).iter().any(|c| c == class)
 }
 
 /// The class of a receiver of the app.
@@ -57,6 +71,13 @@ pub(crate) fn switch(env: &Env, component: Ref, on: bool) -> Result<(), Thrown> 
     let text = "(Landroid/content/ComponentName;)Landroid/content/Intent;";
     env.call::<Ref>(intent, "setComponent", text, (component,))?;
     broadcasts::broadcasts(env).send(env, intent, broadcasts::Options::default()).map(drop)
+}
+
+/// Like [`switch`], for the class of a receiver.
+pub(crate) fn switch_class(env: &Env, class: &str, on: bool) -> Result<(), Thrown> {
+    let names = (env.new_string(session(env).app.package())?, env.new_string(class)?);
+    let types = "(Ljava/lang/String;Ljava/lang/String;)V";
+    switch(env, env.new_object("android/content/ComponentName", types, names)?, on)
 }
 
 impl Policy {
@@ -104,6 +125,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             switch(env, component, false)
         })
         .method("isRemovingAdmin", |_: &P, _: &Env, _component: Ref, _user: i32| false)
+        .method("lockNow", |_: &P, env: &Env| sleep::sleep(env))
         .method("wipeDataWithReason", Policy::wipe)
         .method("isDeviceProvisioned", |_: &P, _: &Env| true)
         .method("getDeviceOwnerComponent", nothing)

@@ -1,0 +1,17 @@
+# A race of small cars.
+apk com.agateau.tinywheels.android_33.apk
+sha256 61a50936e728518ce90e7191f8454a98ff24a80b866fa58292a0b474d2dabcd1
+
+> start
+> wait {"ms":4000}
+> tap_at {"x":1200,"y":544}
+> wait {"ms":1500}
+> tap_at {"x":2064,"y":984}
+> pixel 300 600 #534e6e
+> tap_at {"x":2064,"y":984}
+> wait {"ms":4000}
+> picture race
+> rate {"ms":2000,"least":20}
+> tap_at {"x":130,"y":110}
+> pixel 1100 395 #b55088
+> picture pause

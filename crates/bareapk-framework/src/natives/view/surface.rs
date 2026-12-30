@@ -14,9 +14,9 @@ use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::super::os::parcel;
-use super::scale::scale;
+use super::scale::{Rows, scale};
 use super::transaction::{
-    Changes, Transaction, Waiting, apply_waiting, gather, merge_with_picture, move_waiting,
+    Changes, Done, Transaction, Waiting, apply_waiting, gather, merge_with_picture, move_waiting,
 };
 use crate::raw::{Words, nothing};
 use crate::screen::{self, Content, Picture, Screen};
@@ -67,14 +67,26 @@ pub(crate) struct Layer {
     pub listener: Mutex<Option<Listener>>,
     /// Gets all pictures in the place of the screen, for an `ImageReader`.
     pub taker: Mutex<Option<Taker>>,
+    /// The number of the format that the reader of the pictures wants. The screen takes `RGBA_8888`.
+    pub format: AtomicI32,
     pub waiting: Mutex<Waiting>,
 }
 
-/// A picture on its way to a surface.
+/// A picture on its way to a surface, with the time that the app gave it in nanoseconds.
 pub(crate) enum Frame {
-    Pixels(Arc<Picture>),
+    Pixels(Arc<Picture>, Option<i64>),
     /// Just as a decoder has made it.
-    Decoded(bareapk_media::codec::Picture),
+    Decoded(bareapk_media::codec::Picture, Option<i64>),
+}
+
+impl Frame {
+    /// In nanoseconds. A picture that somebody has drawn has no time of its own.
+    pub fn time(&self) -> Option<i64> {
+        match self {
+            Frame::Pixels(_, time) => *time,
+            Frame::Decoded(p, time) => time.or(Some(p.time * 1000)),
+        }
+    }
 }
 
 pub(crate) type Taker = Arc<dyn Fn(Frame) + Send + Sync>;
@@ -124,6 +136,7 @@ impl Layer {
             on_screen: Mutex::default(),
             listener: Mutex::default(),
             taker: Mutex::default(),
+            format: AtomicI32::new(1),
             waiting: Mutex::default(),
         }
     }
@@ -243,25 +256,34 @@ impl Target {
         self.layer.taker.lock().clone()
     }
 
+    /// Whether somebody else than the screen gets the pictures.
+    pub fn is_off_screen(&self) -> bool {
+        self.layer.taker.lock().is_some() || self.layer.listener.lock().is_some()
+    }
+
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Picture) {
         let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
         if let Some(taker) = self.taker() {
             self.count();
-            return taker(Frame::Pixels(Arc::new(picture)));
+            return taker(Frame::Pixels(Arc::new(picture), None));
         }
         self.present_part(sheet::finished(picture), all);
     }
 
     /// Shows a picture that `fill` writes, in the memory of the last one where that is possible.
     pub fn present_filled(&self, width: u32, height: u32, fill: impl FnOnce(&mut [u8])) {
-        let last = self.layer.content().and_then(|c| c.in_memory());
-        let last = last.filter(|p| (p.width, p.height) == (width, height));
-        // The layer has one of the two. A renderer that keeps its sheet draws only changes into it.
-        let own = last.filter(|p| Arc::strong_count(p) <= 2);
-        let sheet = own.unwrap_or_else(|| Arc::new(Sheet::new(width, height)));
+        let sheet = self.own_sheet(width, height).unwrap_or_else(|| Arc::new(Sheet::new(width, height)));
+        sheet.forget();
         sheet.fill(fill);
         self.present_part(sheet, IRect::new(0, 0, width as i32, height as i32));
+    }
+
+    /// The sheet of the last picture, when nobody else has it.
+    fn own_sheet(&self, width: u32, height: u32) -> Option<Arc<Sheet>> {
+        let last = self.layer.content()?.in_memory()?;
+        // The layer has one of the two. A renderer that keeps its sheet draws only changes into it.
+        ((last.width, last.height) == (width, height) && Arc::strong_count(&last) <= 2).then_some(last)
     }
 
     fn count(&self) {
@@ -276,9 +298,34 @@ impl Target {
         self.count();
         if let Some(taker) = self.taker() {
             // It can keep several pictures, and the next frame is drawn into the same sheet.
-            return taker(Frame::Pixels(Arc::new(picture.copy())));
+            return taker(Frame::Pixels(Arc::new(picture.copy()), None));
         }
         self.show(Content::Memory(picture.clone()), Some((&picture, part)));
+    }
+
+    /// Shows a picture that `draw` makes in the memory of the last one. When other layers change with it, nobody sees the screen
+    /// before both are done.
+    pub fn present_in_place(&self, part: IRect, draw: impl FnOnce() -> Arc<Sheet>) {
+        let is_alone = !self.layer.waiting.lock().needs(self.next_number());
+        if is_alone || self.taker().is_some() || self.layer.listener.lock().is_some() {
+            return self.present_part(draw(), part);
+        }
+        self.count();
+        let done = self.screen.together(|| {
+            let content = Content::Memory(draw());
+            self.place(content)
+        });
+        self.screen.show(&self.session);
+        if let Some((_, done)) = done {
+            done.tell();
+        }
+    }
+
+    /// Gives the layer its picture and does what waits for it.
+    fn place(&self, content: Content) -> Option<(bool, Done)> {
+        self.layer.keep(content);
+        let number = self.layer.state.lock().frames;
+        self.layer.waiting.lock().take(number).map(Changes::place)
     }
 
     /// Shows a picture that OpenGL has drawn. The screen scales it when it has another size than the surface.
@@ -286,18 +333,14 @@ impl Target {
         self.count();
         let content = Content::of_frame(frame);
         if let Some(taker) = self.taker() {
-            return taker(Frame::Pixels(Arc::new(content.picture().copy())));
+            return taker(Frame::Pixels(Arc::new(content.picture().copy()), None));
         }
         self.show(content, None);
     }
 
     /// Gives the layer a new picture, together with the transactions that wait for it.
     fn show(&self, content: Content, change: Option<(&Arc<Sheet>, IRect)>) {
-        let number = self.layer.state.lock().frames;
-        let done = self.screen.together(|| {
-            self.layer.keep(content);
-            self.layer.waiting.lock().take(number).map(Changes::place)
-        });
+        let done = self.screen.together(|| self.place(content));
         let listener = self.layer.listener.lock().clone();
         match (listener, change, &done) {
             // The picture is not on the screen by itself.
@@ -321,13 +364,21 @@ impl Target {
 
     /// Shows a picture of any size on the whole surface.
     pub fn present_scaled(&self, picture: Picture) {
-        let (width, height) = self.size();
-        let picture = if (picture.width as i32, picture.height as i32) == (width, height) {
-            picture
+        if (picture.width as i32, picture.height as i32) == self.size() {
+            self.present(picture);
         } else {
-            scale(&picture, width.max(1) as u32, height.max(1) as u32)
-        };
-        self.present(picture);
+            self.present_rows(picture);
+        }
+    }
+
+    /// The same for any kind of picture. Its colors and its size are made only when somebody looks.
+    pub fn present_rows(&self, picture: impl Rows + Send + 'static) {
+        let (width, height) = self.size();
+        let (width, height) = (width.max(1) as u32, height.max(1) as u32);
+        let sheet = self.own_sheet(width, height);
+        let sheet = sheet.unwrap_or_else(|| Arc::new(Sheet::without_memory(width, height)));
+        sheet.later(Box::new(move |to| scale(&picture, width, height, to)));
+        self.present_part(sheet, IRect::new(0, 0, width as i32, height as i32));
     }
 
     pub fn size(&self) -> (i32, i32) {

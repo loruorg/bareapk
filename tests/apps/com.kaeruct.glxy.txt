@@ -1,0 +1,17 @@
+# Stars that pull each other.
+apk com.kaeruct.glxy_23.apk
+sha256 05838298c9d70edff22dcc3590c287a36bf9cd62fc73b64beb2bbc24ba281bca
+
+> start
+> pixel {"at":"1100 725 #14191e","ms":20000}
+> tap_at {"x":1225,"y":720}
+> wait {"ms":800}
+> tap_at {"x":1402,"y":998}
+> pixel 1330 998 #6d7881
+> tap_at {"x":1200,"y":500}
+> tap_at {"x":1500,"y":300}
+> swipe {"from":[700, 300],"to":[900, 500],"duration_ms":300}
+> picture stars
+> rate {"ms":2000,"least":20}
+> tap_at {"x":2362,"y":998}
+> pixel 400 600 #28333b

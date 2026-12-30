@@ -1,13 +1,18 @@
-//! Pictures that an app reads from a surface, for `ImageReader` in Java code and `AImageReader` in machine code.
+//! Pictures that an app reads from a surface or writes to one, for `ImageReader` and `ImageWriter` in Java code and
+//! `AImageReader` in machine code.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
+use bareapk_media::codec::{Colors, Picture as Decoded, Plane as Samples};
+use bareapk_native::user;
 use bareapk_os::Os;
 use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
 use super::screen;
+use crate::natives::view::scale::{Rows, scaled};
 use crate::natives::view::surface::{Frame, Layer, Target};
 use crate::screen::Picture;
 
@@ -17,7 +22,7 @@ const RGBA: i32 = 1;
 const RGBX: i32 = 2;
 const RGB_565: i32 = 4;
 const YUV: i32 = 0x23;
-const PRIVATE: i32 = 0x22;
+pub(crate) const PRIVATE: i32 = 0x22;
 
 /// Hears that there is a new picture.
 type Tell = Box<dyn Fn() + Send + Sync>;
@@ -49,6 +54,7 @@ impl Images {
     /// `None` when the session has ended. Pictures in other formats come only from a camera, which nobody has.
     pub fn new(vm: &Arc<Vm>, width: i32, height: i32, format: i32, most: usize) -> Option<Arc<Images>> {
         let target = Target::new(vm, &Layer::new(vm, width, height))?;
+        target.layer.format.store(format, Ordering::Relaxed);
         let state = Mutex::new(State { ready: VecDeque::new(), taken: 0, tell: None });
         let images = Arc::new(Images { format, most, target, state });
         let (own, vm) = (Arc::downgrade(&images), Arc::downgrade(vm));
@@ -68,17 +74,14 @@ impl Images {
     }
 
     fn add(&self, os: &Os, frame: Frame) {
-        let time = match &frame {
-            Frame::Pixels(_) => os.monotonic_nanos(),
-            Frame::Decoded(p) => p.time * 1000,
-        };
+        let time = frame.time().unwrap_or_else(|| os.monotonic_nanos());
         let tell = {
             let mut s = self.state.lock();
             // An app that is too slow misses the oldest ones.
             if s.ready.len() >= self.most {
                 s.ready.pop_front();
             }
-            s.ready.push_back(Arc::new(Image { frame, time, format: self.format, memory: OnceLock::new() }));
+            s.ready.push_back(Arc::new(Image::new(frame, time, self.format)));
             s.tell.clone()
         };
         if let Some(tell) = tell {
@@ -109,8 +112,11 @@ impl Images {
         Ok(image)
     }
 
-    /// The app has given a picture back.
-    pub fn give_back(&self) {
+    /// The app has given a picture back, or taken it for another surface. One picture counts once.
+    pub fn give_back(&self, image: &Image) {
+        if image.is_apart.swap(true, Ordering::Relaxed) {
+            return;
+        }
         let mut s = self.state.lock();
         s.taken = s.taken.saturating_sub(1);
     }
@@ -134,34 +140,62 @@ pub(crate) struct Plane {
 }
 
 pub(crate) struct Image {
-    frame: Frame,
+    size: (usize, usize),
+    /// `None` when only the app has written into it.
+    frame: Option<Frame>,
     /// In nanoseconds.
     pub time: i64,
     pub format: i32,
     /// The bytes in the form that the app wants. Made when it asks for them.
     memory: OnceLock<Vec<u8>>,
+    /// Its reader does not count it any more.
+    is_apart: AtomicBool,
 }
 
 impl Image {
-    pub fn size(&self) -> (usize, usize) {
-        match &self.frame {
-            Frame::Pixels(p) => (p.width as usize, p.height as usize),
-            Frame::Decoded(p) => (p.width, p.height),
+    fn new(frame: Frame, time: i64, format: i32) -> Image {
+        let size = match &frame {
+            Frame::Pixels(p, _) => (p.width as usize, p.height as usize),
+            Frame::Decoded(p, _) => (p.width, p.height),
+        };
+        Image {
+            size,
+            frame: Some(frame),
+            time,
+            format,
+            memory: OnceLock::new(),
+            is_apart: AtomicBool::new(false),
         }
+    }
+
+    /// Black, for an app that draws it. `None` for a format that an app cannot write here.
+    pub fn blank(format: i32, width: usize, height: usize) -> Option<Image> {
+        let is_known = matches!(format, RGBA | RGBX | RGB_565 | YUV | PRIVATE);
+        let (size, is_apart) = ((width, height), AtomicBool::new(true));
+        is_known.then(|| Image { size, frame: None, time: 0, format, memory: OnceLock::new(), is_apart })
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        self.size
     }
 
     /// Red, green, blue and how solid it is.
     pub fn pixels(&self) -> Arc<Picture> {
         match &self.frame {
-            Frame::Pixels(p) => p.clone(),
-            Frame::Decoded(p) => Arc::new(screen::to_picture(p, 0)),
+            Some(Frame::Pixels(p, _)) => p.clone(),
+            Some(Frame::Decoded(p, _)) => Arc::new(screen::to_picture(p, 0)),
+            None => match self.written(0, Colors::default()) {
+                Frame::Pixels(p, _) => p,
+                Frame::Decoded(p, _) => Arc::new(screen::to_picture(&p, 0)),
+            },
         }
     }
 
     fn make(&self) -> Vec<u8> {
         match (self.format, &self.frame) {
-            (YUV, Frame::Decoded(p)) => p.to_planar(),
-            (YUV, Frame::Pixels(p)) => to_yuv(p),
+            (format, None) => vec![0; layout(format, self.size).iter().map(|p| p.size).sum()],
+            (YUV, Some(Frame::Decoded(p, _))) => p.to_planar(),
+            (YUV, Some(Frame::Pixels(p, _))) => to_yuv(p),
             (RGB_565, _) => {
                 let one = |p: &[u8; 4]| {
                     let v = u16::from(p[0] >> 3) << 11 | u16::from(p[1] >> 2) << 5 | u16::from(p[2] >> 3);
@@ -175,33 +209,96 @@ impl Image {
 
     /// The parts of the picture. A picture for the graphics chip has none.
     pub fn planes(&self) -> Vec<Plane> {
-        if self.format == PRIVATE {
-            return Vec::new();
+        let mut parts = layout(self.format, self.size);
+        if !parts.is_empty() {
+            let start = self.memory.get_or_init(|| self.make()).as_ptr() as u64;
+            parts.iter_mut().for_each(|p| p.address += start);
         }
-        let start = self.memory.get_or_init(|| self.make()).as_ptr() as u64;
-        let (width, height) = self.size();
-        if self.format == YUV {
+        parts
+    }
+
+    /// The picture for the next surface, with all that the app has written into it. The time is in nanoseconds.
+    pub fn send(&self, time: i64, colors: Colors) -> Frame {
+        match (&self.frame, self.memory.get()) {
+            (Some(Frame::Pixels(p, _)), None) => Frame::Pixels(p.clone(), Some(time)),
+            (Some(Frame::Decoded(p, _)), None) => {
+                Frame::Decoded(Decoded { time: time / 1000, ..p.clone() }, Some(time))
+            }
+            _ => self.written(time, colors),
+        }
+    }
+
+    /// What is in the memory of the app.
+    fn written(&self, time: i64, colors: Colors) -> Frame {
+        let (width, height) = self.size;
+        let parts = self.planes();
+        // The app may write there at the same time. The memory is as long as its parts.
+        let bytes = |p: &Plane| user::read_bytes(p.address, p.size).unwrap_or_default();
+        if let [light, blue, red] = parts.as_slice() {
+            let planes = [light, blue, red].map(|p| Samples::new(bytes(p), p.row));
+            let picture = Decoded { width, height, planes, colors, time: time / 1000 };
+            return Frame::Decoded(picture, Some(time));
+        }
+        let mut pixels = parts.first().map(bytes).unwrap_or_default();
+        match self.format {
+            RGBX => pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255),
+            RGB_565 => {
+                let wide =
+                    |v: u16, bits: u32| ((u32::from(v) * 255 + (1 << bits) / 2) / ((1 << bits) - 1)) as u8;
+                let one = |b: &[u8; 2]| {
+                    let v = u16::from_le_bytes(*b);
+                    [wide(v >> 11, 5), wide(v >> 5 & 63, 6), wide(v & 31, 5), 255]
+                };
+                pixels = pixels.as_chunks::<2>().0.iter().flat_map(one).collect();
+            }
+            _ => {}
+        }
+        // A picture that nobody can write into is black.
+        pixels.resize(width * height * 4, 0);
+        let picture = Picture { width: width as u32, height: height as u32, pixels };
+        Frame::Pixels(Arc::new(picture), Some(time))
+    }
+}
+
+/// The parts of a picture in one piece of memory. Their addresses count from its start.
+fn layout(format: i32, (width, height): (usize, usize)) -> Vec<Plane> {
+    let part = |at: usize, row: usize, rows: usize, pixel: usize| Plane {
+        address: at as u64,
+        size: row * rows,
+        row,
+        pixel,
+    };
+    match format {
+        PRIVATE => Vec::new(),
+        YUV => {
             let (half, rows) = (width.div_ceil(2), height.div_ceil(2));
             let light = width * height;
-            let part = |at: usize, row: usize, rows: usize| Plane {
-                address: start + at as u64,
-                size: row * rows,
-                row,
-                pixel: 1,
-            };
-            return vec![
-                part(0, width, height),
-                part(light, half, rows),
-                part(light + half * rows, half, rows),
-            ];
+            vec![
+                part(0, width, height, 1),
+                part(light, half, rows, 1),
+                part(light + half * rows, half, rows, 1),
+            ]
         }
-        let pixel = if self.format == RGB_565 { 2 } else { 4 };
-        vec![Plane { address: start, size: width * height * pixel, row: width * pixel, pixel }]
+        _ => {
+            let pixel = if format == RGB_565 { 2 } else { 4 };
+            vec![part(0, width * pixel, height, pixel)]
+        }
+    }
+}
+
+/// A picture from a surface as an encoder wants it: the three planes one after the other, in the size of the film.
+pub(super) fn to_planar(frame: &Frame, width: usize, height: usize) -> Vec<u8> {
+    let size = (width as u32, height as u32);
+    match frame {
+        Frame::Pixels(p, _) if p.size() == size => to_yuv(p),
+        Frame::Decoded(p, _) if p.size() == size => p.to_planar(),
+        Frame::Pixels(p, _) => to_yuv(&scaled(&**p, size.0, size.1)),
+        Frame::Decoded(p, _) => to_yuv(&scaled(p, size.0, size.1)),
     }
 }
 
 /// Brightness and color in the range of older video, one after the other.
-pub(super) fn to_yuv(p: &Picture) -> Vec<u8> {
+fn to_yuv(p: &Picture) -> Vec<u8> {
     let (width, height) = (p.width as usize, p.height as usize);
     let (half, rows) = (width.div_ceil(2), height.div_ceil(2));
     let pixels = p.pixels.as_chunks::<4>().0;
@@ -232,7 +329,7 @@ mod tests {
     fn image(format: i32, pixels: &[[u8; 4]], width: u32) -> Image {
         let height = pixels.len() as u32 / width;
         let picture = Picture { width, height, pixels: pixels.concat() };
-        Image { frame: Frame::Pixels(Arc::new(picture)), time: 0, format, memory: OnceLock::new() }
+        Image::new(Frame::Pixels(Arc::new(picture), None), 0, format)
     }
 
     #[test]
@@ -250,5 +347,44 @@ mod tests {
         let i = image(RGB_565, &[[255, 0, 0, 255], [0, 255, 0, 255]], 2);
         assert_eq!(i.make(), [0x00, 0xf8, 0xe0, 0x07]);
         assert!(image(PRIVATE, &[[0; 4]], 1).planes().is_empty());
+    }
+
+    /// What an app writes into a picture, as the next surface gets it.
+    fn written(format: i32, size: (usize, usize), bytes: &[u8]) -> Frame {
+        let image = Image::blank(format, size.0, size.1).unwrap();
+        let start = image.planes()[0].address;
+        user::write_bytes(start, bytes).unwrap();
+        image.send(7_000, Colors::default())
+    }
+
+    #[test]
+    fn an_app_writes_pictures() {
+        let Frame::Pixels(p, time) = written(RGB_565, (2, 1), &[0x00, 0xf8, 0xff, 0x07]) else { panic!() };
+        assert_eq!((p.pixels.as_slice(), time), ([255, 0, 0, 255, 0, 255, 255, 255].as_slice(), Some(7_000)));
+        let Frame::Pixels(p, _) = written(RGBX, (1, 1), &[1, 2, 3, 0]) else { panic!() };
+        assert_eq!(p.pixels, [1, 2, 3, 255]);
+        let Frame::Decoded(p, time) = written(YUV, (3, 1), &[1, 2, 3, 4, 5, 6, 7]) else { panic!() };
+        assert_eq!((p.time, time), (7, Some(7_000)));
+        assert_eq!(p.planes.map(|p| p.data.to_vec()), [vec![1, 2, 3], vec![4, 5], vec![6, 7]]);
+        assert!(Image::blank(0x100, 1, 1).is_none());
+    }
+
+    #[test]
+    fn a_picture_goes_on_with_its_changes() {
+        let i = image(RGBA, &[[9; 4]], 1);
+        let Frame::Pixels(p, time) = i.send(5, Colors::default()) else { panic!() };
+        assert_eq!((p.pixels.as_slice(), time), ([9; 4].as_slice(), Some(5)));
+        user::write_bytes(i.planes()[0].address + 1, &[1]).unwrap();
+        let Frame::Pixels(p, _) = i.send(5, Colors::default()) else { panic!() };
+        assert_eq!(p.pixels, [9, 1, 9, 9]);
+    }
+
+    #[test]
+    fn a_film_has_one_size() {
+        let grey = Picture { width: 2, height: 2, pixels: vec![128; 16] };
+        let frame = Frame::Pixels(Arc::new(grey), None);
+        let (own, other) = (to_planar(&frame, 2, 2), to_planar(&frame, 4, 6));
+        assert_eq!((own.len(), other.len()), (6, 36));
+        assert!(other[..24].iter().all(|y| *y == own[0]) && other[24..].iter().all(|c| *c == 128));
     }
 }

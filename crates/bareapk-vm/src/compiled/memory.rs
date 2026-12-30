@@ -71,6 +71,7 @@ impl CodeMemory {
             let to = end.next_multiple_of(sys::PAGE as u32);
             // SAFETY: the pages lie between those that are usable and the end of the part for cells.
             unsafe { sys::commit(self.space.at(ready), (to - ready) as usize)? };
+            self.space.note_change();
             cells.1 = to;
         }
         cells.0 = end;

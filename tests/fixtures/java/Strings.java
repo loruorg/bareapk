@@ -44,5 +44,12 @@ public class Strings {
         System.out.println("titleI".toUpperCase(new Locale("tr")) + "TITLE".toLowerCase(new Locale("tr")));
         System.out.println("  x ".stripLeading() + "|" + "  x ".stripTrailing() + "|" + "a\\tb".translateEscapes() + "%d-%s".formatted(5, "z"));
         System.out.println(a.regionMatches(true, 7, "WORLD", 0, 5) + " " + a.matches("H.*d") + " " + "b".compareTo("a\u00e9") + " " + a.subSequence(0, 4) + a.contentEquals(new StringBuilder(a)));
+        // Equal and different texts of both widths, the same object, other types, and null.
+        Object[] all = {"", new String(""), "a", "ab", "abc", new String("abc"), "abd", "\u00e9a", "\u0416a", new String("\u0416a"), "\u0416b", null, 'a', new StringBuilder("ab"), 7};
+        for (Object x : all) {
+            StringBuilder row = new StringBuilder();
+            for (Object y : all) row.append(x instanceof String ? (((String) x).equals(y) ? '1' : '0') : '-');
+            System.out.println(row);
+        }
     }
 }

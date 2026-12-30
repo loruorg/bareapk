@@ -118,6 +118,14 @@ pub(super) fn show(env: &Env, activity: Ref, view: Ref) -> Result<(), Thrown> {
     env.call(activity, "setContentView", "(Landroid/view/View;)V", (view,))
 }
 
+/// Shows a short text over all screens for a moment.
+pub(super) fn toast(env: &Env, context: Ref, text: &str) -> Result<(), Thrown> {
+    let types = "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;";
+    let toast: Ref =
+        env.call_static("android/widget/Toast", "makeText", types, (context, env.new_string(text)?, 0))?;
+    env.call(toast, "show", "()V", ())
+}
+
 /// A list of texts. `tapped` gets the number of a line.
 pub(super) fn list(
     env: &Env,

@@ -4,7 +4,7 @@ use super::uniforms::{Walk, same_type, template};
 use super::{Linked, Place, Stages, Wishes};
 use crate::glsl::builtin::Variable as Known;
 use crate::glsl::layout::Rules;
-use crate::glsl::tree::{ExprKind, FunctionId, Shader, Storage, Variable, VariableId};
+use crate::glsl::tree::{ExprKind, FunctionId, Packing, Shader, Storage, Variable, VariableId};
 use crate::glsl::types::Type;
 use crate::glsl::{Code, Stage};
 use crate::limits;
@@ -53,9 +53,15 @@ pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
     let mut known: Vec<(Variable, u32)> = Vec::new();
     for shader in linked.shaders.clone() {
         for (id, v) in shader.variables.iter().enumerate() {
-            let Some(name) = v.block.as_ref().filter(|_| v.used) else { continue };
-            if !matches!(v.storage, Storage::Uniform | Storage::Buffer) {
+            // Only a packed block can be left out when nobody reads it.
+            let stays = v.used || v.layout.packing != Packing::Packed;
+            let Some(name) = v.block.as_ref().filter(|_| stays) else { continue };
+            if !matches!(v.storage, Storage::Uniform | Storage::Buffer) || v.known.is_some() {
                 continue;
+            }
+            let mut stages = Stages::default();
+            if v.used {
+                stages.add(shader.stage);
             }
             let old = known.iter().find(|(o, _)| o.block.as_ref() == Some(name) && o.storage == v.storage);
             let first = if let Some((old, first)) = old {
@@ -69,14 +75,14 @@ pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
                 }
                 let (_, count) = v.ty.innermost();
                 let own = &mut list(linked, v.storage)[*first as usize..][..count as usize];
-                own.iter_mut().for_each(|b| b.stages.add(shader.stage));
+                own.iter_mut().for_each(|b| b.stages.join(stages));
                 // All elements have the same members.
                 let members = own.first().map(|b| b.members.clone()).unwrap_or_default();
                 let variables = variables(linked, v.storage);
-                members.iter().for_each(|m| variables[*m as usize].stages.add(shader.stage));
+                members.iter().for_each(|m| variables[*m as usize].stages.join(stages));
                 *first
             } else {
-                let first = add_block(linked, v, name, shader.stage)?;
+                let first = add_block(linked, v, name, stages)?;
                 known.push((v.clone(), first));
                 first
             };
@@ -100,11 +106,9 @@ fn variables(linked: &mut Linked, storage: Storage) -> &mut Vec<super::Uniform> 
     if storage == Storage::Buffer { &mut linked.buffer_variables } else { &mut linked.uniforms }
 }
 
-fn add_block(linked: &mut Linked, v: &Variable, name: &str, stage: Stage) -> Result<u32, String> {
+fn add_block(linked: &mut Linked, v: &Variable, name: &str, stages: Stages) -> Result<u32, String> {
     let (Type::Struct(s), count) = v.ty.innermost() else { return Err(format!("'{name}' is no block")) };
     let rules = Rules::from(v.layout.packing);
-    let mut stages = Stages::default();
-    stages.add(stage);
     let (offsets, extent) = rules.offsets(s, false);
     let most =
         if v.storage == Storage::Buffer { limits::STORAGE_BLOCK_SIZE } else { limits::UNIFORM_BLOCK_SIZE };

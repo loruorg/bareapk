@@ -1,0 +1,11 @@
+# A game about closed loops of color.
+apk paper.loop2_32.apk
+sha256 68efbdcfe4f23d8f4ef434df890698ab04d9a9cb569113f697f2b786065055d5
+
+> start
+> colors {"least":30,"ms":30000}
+> picture title
+> tap_at {"x":540,"y":2140}
+> swipe {"from":[540, 1500],"to":[900, 1200],"duration_ms":300}
+> picture game
+> rate {"ms":2000,"least":10}

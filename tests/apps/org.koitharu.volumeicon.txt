@@ -1,0 +1,85 @@
+# Shows the volume in the bar of notifications. It has no start activity: the home screen of the system switches it on.
+apk org.koitharu.volumeicon_5.apk
+sha256 37ba1dee29f1b0edc063b49526616904d45b12c9e20ca8d591b3fde5203e5e89
+
+> start {"system_bars":true}
+> find class=Switch
+< "checked":false
+> notifications
+~ Volume level
+
+# The person switches the service on, as in the settings of a phone.
+> tap class=Switch
+! "count":1,"event":"notifications"
+> notifications
+< "title":"Volume level: 100%"
+< "text":"Built-in speaker (Speaker)"
+< "actions":["Mute"]
+< "ongoing":true
+> picture on
+
+# Keys for the volume, which the service sees too.
+> press_key 25
+> notifications
+< "title":"Volume level: 93%"
+> press_key 25
+> notifications
+< "title":"Volume level: 86%"
+> press_key 24
+> notifications
+< "title":"Volume level: 93%"
+
+# The button of the notification, by request and on the screen.
+> tap_notification {"id":6,"action":"Mute"}
+! "event":"toast","text":"Volume is muted"
+> notifications
+< "title":"Volume is muted"
+< "actions":["Unmute"]
+# The app sets three tenths of the highest volume then.
+> tap text=UNMUTE
+> notifications
+< "title":"Volume level: 26%"
+
+# Its settings.
+> tap text=SETTINGS
+> wait_for text=Show notification
+> find text=Always
+< "text":"Always"
+> tap text=Show notification
+> tap text=Never
+> notifications
+~ Volume
+> find text=Never
+< "text":"Never"
+> tap text=Show notification
+> tap text=Always
+> notifications
+< Volume level
+> tap text=Show notification for built-in speaker only
+> find class=Switch
+< "checked":true
+> set_theme dark
+> picture settings
+> set_theme light
+> rotate landscape
+> wait_for text=Show notification
+> rotate portrait
+> press_key back
+> wait_for text=SETTINGS
+
+# It is on again after the next start.
+> stop
+> start
+> find class=Switch
+< "checked":true
+> notifications
+< Volume level
+> resize {"width":720,"height":1280,"density":320}
+> find class=Switch
+< "checked":true
+> resize {"width":1600,"height":2560,"density":320}
+> find class=Switch
+< "checked":true
+> tap class=Switch
+> notifications
+~ Volume level

@@ -61,7 +61,7 @@ impl Taken {
 
 impl Drop for Taken {
     fn drop(&mut self) {
-        self.reader.give_back();
+        self.reader.give_back(&self.image);
     }
 }
 

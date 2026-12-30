@@ -13,7 +13,7 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::bars::{Bar, Bars};
 use crate::mix::{Piece, Stack};
-use crate::natives::view::scale::scale as scale_picture;
+use crate::natives::view::scale::scaled;
 use crate::natives::view::surface::Layer;
 use crate::quiet::Quiet;
 use crate::session::Session;
@@ -119,7 +119,7 @@ impl Part {
     fn piece(&self) -> Piece {
         let mut picture = self.content.picture();
         if (picture.width, picture.height) != self.size {
-            picture = sheet::finished(scale_picture(&picture.copy(), self.size.0, self.size.1));
+            picture = sheet::finished(scaled(&picture.copy(), self.size.0, self.size.1));
         }
         Piece { picture, x: self.x, y: self.y, alpha: self.alpha, dim: self.dim }
     }
@@ -298,6 +298,8 @@ impl Screen {
     /// The present picture, or None before the app has drawn.
     pub fn picture(&self, session: &Session) -> Option<Picture> {
         let (width, height) = size(session);
+        // Nobody changes several layers meanwhile.
+        let _still = self.buffer.lock();
         let pieces: Vec<_> = self.parts(session).iter().map(Part::piece).collect();
         if pieces.is_empty() {
             return None;

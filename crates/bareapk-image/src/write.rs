@@ -1,6 +1,6 @@
 //! Writes the folder. It appears under its name only when it is complete.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,9 @@ use crate::{Error, Result};
 pub struct Info {
     /// [`FORMAT`](crate::FORMAT) of the program that wrote it.
     pub version: u32,
+    /// [`RULES`](crate::RULES) of the program that wrote it. Zero in a folder from before there were numbers.
+    #[serde(default)]
+    pub rules: u32,
     pub api: u32,
     /// The version that users see, for example `14`.
     pub release: String,
@@ -23,6 +26,9 @@ pub struct Info {
     pub abis: Vec<Abi>,
     #[serde(default)]
     pub packages: Vec<Source>,
+    /// The files and folders beside `image.json`. A folder without one of them is a part of a copy.
+    #[serde(default)]
+    pub parts: BTreeSet<String>,
 }
 
 /// A package that a folder was made from.
@@ -126,7 +132,8 @@ impl Writer {
 
     /// Writes the description and gives the folder its name. With `replace`, a folder that is there goes away after the
     /// new one is complete.
-    pub fn finish(mut self, info: &Info, replace: bool) -> Result<(usize, u64)> {
+    pub fn finish(mut self, info: &mut Info, replace: bool) -> Result<(usize, u64)> {
+        info.parts = parts(&self.stamps);
         self.write_json("image.json", info)?;
         let list = json(&self.stamps)?;
         fs::write(self.place.join("files.json"), list).map_err(Error::io("write", &self.place))?;
@@ -152,7 +159,7 @@ impl Writer {
     }
 
     /// Moves one folder of this writer into a finished image and updates its descriptions.
-    pub fn merge(mut self, folder: &str, info: &Info, mut stamps: BTreeMap<String, Stamp>) -> Result<()> {
+    pub fn merge(mut self, folder: &str, info: &mut Info, mut stamps: BTreeMap<String, Stamp>) -> Result<()> {
         let to = self.target.join(folder);
         if to.exists() {
             fs::remove_dir_all(&to).map_err(Error::io("remove", &to))?;
@@ -161,9 +168,10 @@ impl Writer {
             fs::create_dir_all(dir).map_err(Error::io("create", dir))?;
         }
         fs::rename(self.place.join(folder), &to).map_err(Error::io("create", &to))?;
-        let info = json(info)?;
         stamps.retain(|name, _| !name.starts_with(&format!("{folder}/")));
         stamps.append(&mut self.stamps);
+        info.parts = parts(&stamps);
+        let info = json(info)?;
         stamps.insert(
             "image.json".into(),
             Stamp { size: info.len() as u64, sha256: hex(&Sha256::digest(&info)) },
@@ -181,6 +189,12 @@ impl Drop for Writer {
             let _ = fs::remove_dir_all(&self.place);
         }
     }
+}
+
+/// The first name in the path of each file, without the descriptions of the folder itself.
+fn parts(stamps: &BTreeMap<String, Stamp>) -> BTreeSet<String> {
+    let first = stamps.keys().filter_map(|name| name.split('/').next()).filter(|name| *name != "image.json");
+    first.map(str::to_owned).collect()
 }
 
 fn replace_file(path: &Path, data: &[u8]) -> Result<()> {
@@ -227,5 +241,26 @@ impl Info {
             ));
         }
         Ok(info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_knows_its_parts() {
+        let stamp = || Stamp { size: 0, sha256: String::new() };
+        let names =
+            ["framework/boot.json", "framework/core.dex", "framework-res.apk", "etc/a/b.xml", "image.json"];
+        let stamps = names.into_iter().map(|name| (name.to_owned(), stamp())).collect();
+        assert_eq!(parts(&stamps).into_iter().collect::<Vec<_>>(), ["etc", "framework", "framework-res.apk"]);
+    }
+
+    #[test]
+    fn an_old_folder_has_the_rules_zero() {
+        let info: Info =
+            serde_json::from_str(r#"{"version":1,"api":34,"release":"14","abis":["arm64-v8a"]}"#).unwrap();
+        assert_eq!((info.rules, info.parts.len()), (0, 0));
     }
 }

@@ -31,22 +31,60 @@ pub fn mappings() -> Vec<Mapping> {
     out
 }
 
-/// Start and length of the pages next to each other that a process has for itself.
-pub fn changed_pages(start: usize, len: usize) -> Option<Vec<(usize, usize)>> {
+/// Bits of an entry of `pagemap`: the page is in memory, it is on the disk, it belongs to a file, it was written.
+const PRESENT: u64 = 1 << 63;
+const SWAPPED: u64 = 1 << 62;
+const OF_FILE: u64 = 1 << 61;
+const WRITTEN: u64 = 1 << 55;
+
+/// Calls `see` for each page of a range that this process has for itself, in order. The second argument says whether somebody
+/// has written to it since [`watch_writes`]. None when the system does not answer.
+pub fn own_pages(start: usize, len: usize, mut see: impl FnMut(usize, bool)) -> Option<()> {
     use std::os::unix::fs::FileExt;
-    /// Bits of an entry: the page is in memory, it is on the disk, it belongs to a file.
-    const PRESENT: u64 = 1 << 63;
-    const SWAPPED: u64 = 1 << 62;
-    const OF_FILE: u64 = 1 << 61;
     let page = crate::pages::page_size();
     let map = std::fs::File::open("/proc/self/pagemap").ok()?;
-    let mut entries = vec![0u8; len / page * 8];
-    map.read_exact_at(&mut entries, (start / page * 8) as u64).ok()?;
-    let own = entries.as_chunks::<8>().0.iter().map(|entry| {
-        let entry = u64::from_ne_bytes(*entry);
-        entry & (PRESENT | SWAPPED) != 0 && entry & OF_FILE == 0
+    let mut entries = vec![0u8; (len / page * 8).min(32 << 10)];
+    let end = start + len;
+    let mut from = start;
+    while from < end {
+        let count = ((end - from) / page).min(entries.len() / 8);
+        let part = &mut entries[..count * 8];
+        map.read_exact_at(part, (from / page * 8) as u64).ok()?;
+        for (i, entry) in part.as_chunks::<8>().0.iter().enumerate() {
+            let entry = u64::from_ne_bytes(*entry);
+            if entry & (PRESENT | SWAPPED) != 0 && entry & OF_FILE == 0 {
+                see(from + i * page, entry & WRITTEN != 0);
+            }
+        }
+        from += count * page;
+    }
+    Some(())
+}
+
+/// Lets the system note from now on which pages of this process are written. False when it cannot do that.
+pub fn watch_writes() -> bool {
+    static IS_KNOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let is_known = IS_KNOWN.get_or_init(|| {
+        // Where the kernel keeps notes, a page that was written a moment ago has one.
+        let page = crate::pages::page_size();
+        let mut some = vec![0u8; 2 * page];
+        std::hint::black_box(&mut some).fill(1);
+        let first = (some.as_ptr() as usize).next_multiple_of(page);
+        let mut is_noted = false;
+        own_pages(first, page, |_, is_written| is_noted = is_written).is_some() && is_noted
     });
-    Some(super::runs(start, page, own))
+    *is_known && std::fs::write("/proc/self/clear_refs", "4").is_ok()
+}
+
+/// Start and length of the pages next to each other that a process has for itself.
+pub fn changed_pages(start: usize, len: usize) -> Option<Vec<(usize, usize)>> {
+    let page = crate::pages::page_size();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    own_pages(start, len, |at, _| match out.last_mut() {
+        Some((first, len)) if *first + *len == at => *len += page,
+        _ => out.push((at, page)),
+    })?;
+    Some(out)
 }
 
 /// Start and length of the private memory in a range that can be read and written, without code.
