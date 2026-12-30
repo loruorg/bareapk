@@ -1,0 +1,178 @@
+package com.bareapk.work;
+
+import android.accounts.Account;
+import android.accounts.AccountManager;
+import android.app.Activity;
+import android.app.DownloadManager;
+import android.app.SearchManager;
+import android.app.SearchableInfo;
+import android.app.usage.StorageStats;
+import android.app.usage.StorageStatsManager;
+import android.content.BroadcastReceiver;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.PeriodicSync;
+import android.content.SyncAdapterType;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.os.Process;
+import android.os.storage.StorageManager;
+import android.util.Log;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+/** Work that the system does for an app: synchronization, downloads, search. */
+public class Work extends Activity {
+    private static final String AUTHORITY = "com.bareapk.work.data";
+
+    private final LinkedBlockingQueue<Long> finished = new LinkedBlockingQueue<>();
+
+    private static void log(String text) {
+        Log.i("Work", text);
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        SearchManager search = getSystemService(SearchManager.class);
+        SearchableInfo info = search.getSearchableInfo(getComponentName());
+        log("search " + info.getSearchActivity().getShortClassName() + " " + getString(info.getHintId()));
+        registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                finished.add(intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1));
+            }
+        }, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), Context.RECEIVER_EXPORTED);
+        new Thread(() -> {
+            try {
+                room();
+                synchronize();
+                download();
+            } catch (Exception e) {
+                log("failed " + Log.getStackTraceString(e));
+            }
+        }).start();
+    }
+
+    private void room() throws Exception {
+        StorageStatsManager manager = getSystemService(StorageStatsManager.class);
+        long free = manager.getFreeBytes(StorageManager.UUID_DEFAULT);
+        StorageStats own = manager.queryStatsForPackage(StorageManager.UUID_DEFAULT, getPackageName(),
+                Process.myUserHandle());
+        log("room " + (free > 0) + " " + (manager.getTotalBytes(StorageManager.UUID_DEFAULT) >= free) + " "
+                + (own.getAppBytes() > 0));
+    }
+
+    private void synchronize() throws Exception {
+        for (SyncAdapterType type : ContentResolver.getSyncAdapterTypes()) {
+            log("adapter " + type.authority + " " + type.accountType + " " + type.isUserVisible());
+        }
+        Account account = new Account("me", "com.bareapk.work");
+        log("added " + AccountManager.get(this).addAccountExplicitly(account, "secret", null));
+        log("syncable " + ContentResolver.getIsSyncable(account, AUTHORITY));
+
+        Bundle extras = new Bundle();
+        extras.putString("why", "wanted");
+        // Without its own switch an account is synchronized only when somebody asks for it by hand.
+        ContentResolver.requestSync(account, AUTHORITY, new Bundle(extras));
+        extras.putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true);
+        ContentResolver.requestSync(account, AUTHORITY, extras);
+        log("ran " + Sync.done.await(20, TimeUnit.SECONDS));
+        while (ContentResolver.isSyncActive(account, AUTHORITY)) {
+            Thread.sleep(20);
+        }
+        log("syncable " + ContentResolver.getIsSyncable(account, AUTHORITY));
+
+        CountDownLatch again = new CountDownLatch(1);
+        Sync.done = again;
+        ContentResolver.setSyncAutomatically(account, AUTHORITY, true);
+        log("ran " + again.await(20, TimeUnit.SECONDS) + " "
+                + ContentResolver.getSyncAutomatically(account, AUTHORITY));
+
+        Bundle regular = new Bundle();
+        regular.putString("why", "regular");
+        ContentResolver.addPeriodicSync(account, AUTHORITY, regular, 3600);
+        List<PeriodicSync> periods = ContentResolver.getPeriodicSyncs(account, AUTHORITY);
+        log("periods " + periods.size() + " " + periods.get(0).period + " "
+                + periods.get(0).extras.getString("why"));
+        ContentResolver.removePeriodicSync(account, AUTHORITY, regular);
+        log("periods " + ContentResolver.getPeriodicSyncs(account, AUTHORITY).size());
+    }
+
+    /** Answers each request with the text `hello`, or with 404. */
+    private static void serve(ServerSocket server) {
+        while (true) {
+            try (Socket socket = server.accept()) {
+                InputStream in = socket.getInputStream();
+                StringBuilder head = new StringBuilder();
+                while (head.indexOf("\r\n\r\n") < 0) {
+                    int next = in.read();
+                    if (next < 0) {
+                        break;
+                    }
+                    head.append((char) next);
+                }
+                boolean known = head.indexOf("GET /file") == 0;
+                String body = known ? "hello " + (head.indexOf("X-Test: yes") > 0) : "no";
+                String answer = "HTTP/1.1 " + (known ? "200 OK" : "404 Not Found")
+                        + "\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: " + body.length()
+                        + "\r\n\r\n" + body;
+                OutputStream out = socket.getOutputStream();
+                out.write(answer.getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+            } catch (Exception e) {
+                return;
+            }
+        }
+    }
+
+    private void describe(DownloadManager manager, long id) {
+        try (Cursor row = manager.query(new DownloadManager.Query().setFilterById(id))) {
+            if (!row.moveToFirst()) {
+                log("no row");
+                return;
+            }
+            log("status " + row.getInt(row.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) + " "
+                    + row.getInt(row.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)) + " "
+                    + row.getLong(row.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)) + " "
+                    + row.getString(row.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)) + " "
+                    + row.getString(row.getColumnIndexOrThrow(DownloadManager.COLUMN_MEDIA_TYPE)));
+        }
+    }
+
+    private void download() throws Exception {
+        ServerSocket server = new ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"));
+        new Thread(() -> serve(server)).start();
+        String base = "http://127.0.0.1:" + server.getLocalPort();
+        DownloadManager manager = getSystemService(DownloadManager.class);
+        long id = manager.enqueue(new DownloadManager.Request(Uri.parse(base + "/file")).setTitle("A file")
+                .addRequestHeader("X-Test", "yes").setDestinationInExternalFilesDir(this, null, "file.txt"));
+        log("done " + (finished.poll(20, TimeUnit.SECONDS) == id));
+        describe(manager, id);
+        try (ParcelFileDescriptor file = manager.openDownloadedFile(id);
+                FileInputStream in = new FileInputStream(file.getFileDescriptor())) {
+            log("text " + new String(in.readAllBytes(), StandardCharsets.US_ASCII));
+        }
+        log("type " + manager.getMimeTypeForDownloadedFile(id));
+        log("removed " + manager.remove(id) + " " + getExternalFilesDir(null).list().length);
+        describe(manager, id);
+
+        long missing = manager.enqueue(new DownloadManager.Request(Uri.parse(base + "/other")).setTitle("None"));
+        log("done " + (finished.poll(20, TimeUnit.SECONDS) == missing));
+        describe(manager, missing);
+        server.close();
+    }
+}

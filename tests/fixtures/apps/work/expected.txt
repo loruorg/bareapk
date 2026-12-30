@@ -1,0 +1,20 @@
+Work: search .Search Search work
+Work: room true true true
+Work: adapter com.bareapk.work.data com.bareapk.work false
+Work: added true
+Work: syncable -1
+Work: sync me com.bareapk.work.data wanted true
+Work: ran true
+Work: syncable 1
+Work: sync me com.bareapk.work.data null true
+Work: ran true true
+Work: periods 1 3600 regular
+Work: periods 0
+Work: done true
+Work: status 8 0 10 A file text/plain
+Work: text hello true
+Work: type text/plain
+Work: removed 1 0
+Work: no row
+Work: done true
+Work: status 16 404 -1 None null
