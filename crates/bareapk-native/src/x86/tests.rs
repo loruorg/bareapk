@@ -103,8 +103,13 @@ fn integers() -> Vec<Form> {
     for op in 4..8 {
         all.push(group(&[0x0f, 0xba], op, 1, bits));
     }
-    all.extend([sized(&[0x0f, 0xa4], 1, O), sized(&[0x0f, 0xac], 1, O)]);
-    all.extend([sized(&[0x0f, 0xa5], 0, O), sized(&[0x0f, 0xad], 0, O)]);
+    // With 16 bits, more than all of them can go, and then nothing is defined.
+    all.extend(
+        [form(&[], &[0x0f, 0xa4], 1), form(&[], &[0x0f, 0xac], 1)].map(|f| Form { undefined: O, ..f }),
+    );
+    all.extend(
+        [form(&[], &[0x0f, 0xa5], 0), form(&[], &[0x0f, 0xad], 0)].map(|f| Form { undefined: O, ..f }),
+    );
     all.extend([sized(&[0x0f, 0xb0], 0, 0), sized(&[0x0f, 0xb1], 0, 0)]);
     all.extend([sized(&[0x0f, 0xc0], 0, 0), sized(&[0x0f, 0xc1], 0, 0)]);
     all.extend([sized(&[0x0f, 0xb6], 0, 0), sized(&[0x0f, 0xb7], 0, 0)]);
@@ -333,8 +338,13 @@ fn difference(a: &Cpu, b: &Cpu, undefined: u8) -> String {
 
 /// Runs to the instruction at `end`, which does not exist. `None` when something else has stopped the program.
 fn finish(e: &mut Engine, shared: &Shared, c: &mut Cpu, end: u64) -> Option<()> {
-    let stop = e.run(c, shared, 100_000, &|_| true);
-    (matches!(stop, Ok(Stop::Undefined)) && c.pc == end).then_some(())
+    for _ in 0..1000 {
+        match e.run(c, shared, 100, &|_| true) {
+            Ok(Stop::Budget) => {}
+            stop => return (matches!(stop, Ok(Stop::Undefined)) && c.pc == end).then_some(()),
+        }
+    }
+    None
 }
 
 /// `ud2`.
@@ -449,19 +459,17 @@ fn program(r: &mut Random, forms: &[Form]) -> Vec<u8> {
         let f = forms[r.below(forms.len() as u32) as usize];
         parts.push(instruction(r, &f, true));
     }
-    let mut out = vec![];
-    let mut k = 0;
-    while k < count {
+    // Before some parts, a jump over the next ones. What lies between has jumps too, so it goes from the end to the start.
+    for k in (0..count).rev() {
         if r.below(4) == 0 {
-            let over = (r.below(4) as usize).min(count - k - 1);
-            let bytes: usize = parts[k..=k + over].iter().map(Vec::len).sum();
+            let over = 1 + (r.below(4) as usize).min(count - k - 1);
+            let bytes: usize = parts[k..k + over].iter().map(Vec::len).sum();
             if bytes < 120 {
-                out.extend([0x70 | r.below(16) as u8, bytes as u8]);
+                parts[k].splice(0..0, [0x70 | r.below(16) as u8, bytes as u8]);
             }
         }
-        out.extend(&parts[k]);
-        k += 1;
     }
+    let mut out = parts.concat();
     // `dec r8d`, and back to the start.
     out.extend([0x41, 0xff, 0xc8, 0x0f, 0x85]);
     let back = -(out.len() as i32 + 4);
@@ -496,7 +504,8 @@ fn programs_do_the_same_in_both_engines() {
             results.push((ended, c, memory.buffer().to_vec()));
         }
         let [(a_end, a, a_memory), (b_end, b, b_memory)] = &results[..] else { unreachable!() };
-        let mut text = difference(a, b, 0);
+        // An instruction that does not exist shows flags that no program reads.
+        let mut text = difference(a, b, if a_end.is_some() { 0 } else { ALL });
         if a_end != b_end || a.pc != b.pc {
             text += &format!("  ends at {:x} and {:x}\n", a.pc - pc, b.pc - pc);
         }
