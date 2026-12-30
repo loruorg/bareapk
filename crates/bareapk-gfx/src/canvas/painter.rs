@@ -13,7 +13,7 @@ use crate::path::Path;
 use crate::raster::brush::{Brush, Mix};
 use crate::raster::scene::{Geom, Item, Scene};
 use crate::raster::{BlendMode, PixelFormat, Pool};
-use crate::shader::{Prepared, Shader, TileMode};
+use crate::shader::{Prepared, Shader};
 
 /// How a layer is laid on what is below it.
 #[derive(Clone, Debug)]
@@ -83,6 +83,8 @@ pub struct Painter {
     pub(crate) target: Option<Bitmap>,
     /// The lamp for shadows of nodes.
     pub light: Light,
+    /// Factor for the alpha of each call. Layers do not use it, because it is already in what is drawn on them.
+    pub(super) fade: f32,
 }
 
 impl Painter {
@@ -106,6 +108,7 @@ impl Painter {
             layers: 0,
             target: None,
             light: Light::default(),
+            fade: 1.0,
         }
     }
 
@@ -209,7 +212,8 @@ impl Painter {
                 wide = wide.intersect(&s.matrix.map_rect(b).round_out());
             }
             let wide = wide.intersect(&self.scene.bounds.outset(FAR, FAR)).union(&IRect::EMPTY);
-            let scene = Scene::new(wide, self.scene.layer_format(), self.scene.space);
+            let mut scene = Scene::new(wide, self.scene.layer_format(), self.scene.space);
+            scene.items.push(clear(wide, self.scene.space));
             self.below.push(std::mem::replace(&mut self.scene, scene));
             let matrix = s.matrix;
             s.clip = ClipState::new(wide);
@@ -288,28 +292,31 @@ impl Painter {
                     space: inner.space,
                     ..ImageInfo::rgba(inner.bounds.width().max(1) as u32, inner.bounds.height().max(1) as u32)
                 };
+                // The first step only clears.
                 let picture =
-                    if inner.items.is_empty() && filter.reach(IRect::EMPTY, &matrix) == Some(IRect::EMPTY) {
+                    if inner.items.len() <= 1 && filter.reach(IRect::EMPTY, &matrix) == Some(IRect::EMPTY) {
                         None
                     } else {
                         let inner = if inner.bounds.is_empty() {
                             // Filters that make their own picture still need an input.
-                            Scene::new(IRect::new(0, 0, 1, 1), inner.format, inner.space)
+                            let one = IRect::new(0, 0, 1, 1);
+                            let mut scene = Scene::new(one, inner.format, inner.space);
+                            scene.items.push(clear(one, inner.space));
+                            scene
                         } else {
                             inner
                         };
                         draw(&inner, &info, self.pool)
-                            .and_then(|p| filter.run(&p, &Context { matrix, wanted, pool: self.pool }))
+                            .and_then(|p| filter.shader(&p, &Context { matrix, wanted, pool: self.pool }))
                     };
-                let Some(p) = picture else { return };
-                let shader = p.shader(TileMode::Decal);
+                let Some((shader, changed)) = picture else { return };
                 let Some(source) = shader.prepare(&Matrix::IDENTITY, &self.scene.space, Color::BLACK) else {
                     return;
                 };
                 let mix = self.mix(&paint.blender);
                 let brush =
                     Brush::new(source, false, paint.alpha, paint.color_filter.clone(), mix, self.scene.space);
-                let bounds = if brush.keeps_dst() { p.bounds().intersect(&wanted) } else { wanted };
+                let bounds = if brush.keeps_dst() { changed.intersect(&wanted) } else { wanted };
                 let mut clip = clip;
                 self.push(bounds, &mut clip, Geom::All, brush);
                 self.learn(&clip);
@@ -439,12 +446,12 @@ impl Painter {
         Some(match shader {
             Some(s) => {
                 let opaque = p.shader.as_ref().is_some_and(|s| s.is_opaque());
-                Brush::new(s?, opaque, p.color.a, p.color_filter.clone(), mix, space)
+                Brush::new(s?, opaque, p.color.a * self.fade, p.color_filter.clone(), mix, space)
             }
             None => {
                 let c = crate::color::Xform::new(&ColorSpace::SRGB, &space).color(p.color);
                 let c = Prepared::Color(c.premultiplied());
-                Brush::new(c, p.color.is_opaque(), 1.0, p.color_filter.clone(), mix, space)
+                Brush::new(c, p.color.is_opaque(), self.fade, p.color_filter.clone(), mix, space)
             }
         })
     }
@@ -456,16 +463,20 @@ impl Painter {
 
     /// Runs a filter on a bitmap. `wanted` are the pixels of the result that can be seen.
     pub(crate) fn filtered(&self, b: &Bitmap, filter: &ImageFilter, wanted: IRect) -> Option<Placed> {
-        let all = b.info().bounds();
-        let wanted = match filter.reach(all, &Matrix::IDENTITY) {
-            Some(r) => r.intersect(&wanted),
-            None => wanted.intersect(&all.outset(FAR, FAR)),
-        };
-        if wanted.is_empty() {
-            return None;
-        }
-        let src = Placed { bitmap: b.clone(), x: 0, y: 0 };
+        let (src, wanted) = filter_input(b, filter, wanted)?;
         filter.run(&src, &Context { matrix: Matrix::IDENTITY, wanted, pool: self.pool })
+    }
+
+    /// The same result as a shader, for a canvas that moves it only by whole pixels. The rectangle is the part that shows
+    /// something.
+    pub(crate) fn filtered_shader(
+        &self,
+        b: &Bitmap,
+        filter: &ImageFilter,
+        wanted: IRect,
+    ) -> Option<(Shader, IRect)> {
+        let (src, wanted) = filter_input(b, filter, wanted)?;
+        filter.shader(&src, &Context { matrix: Matrix::IDENTITY, wanted, pool: self.pool })
     }
 
     /// Draws the steps on a part of a bitmap that was made for them.
@@ -492,4 +503,21 @@ const FAR: i32 = 2048;
 fn keeps(p: &LayerPaint) -> bool {
     matches!(&p.blender, Blender::Mode(m) if m.transparent_keeps_dst())
         && p.color_filter.as_ref().is_none_or(|f| f.color(Color::TRANSPARENT).a <= 0.0)
+}
+
+/// The picture for a filter, and those of the wanted pixels that it can change.
+fn filter_input(b: &Bitmap, filter: &ImageFilter, wanted: IRect) -> Option<(Placed, IRect)> {
+    let all = b.info().bounds();
+    let wanted = match filter.reach(all, &Matrix::IDENTITY) {
+        Some(r) => r.intersect(&wanted),
+        None => wanted.intersect(&all.outset(FAR, FAR)),
+    };
+    (!wanted.is_empty()).then(|| (Placed { bitmap: b.clone(), x: 0, y: 0 }, wanted))
+}
+
+/// The step that makes all pixels transparent.
+fn clear(bounds: IRect, space: ColorSpace) -> Item {
+    let nothing = Prepared::Color([0.0; 4]);
+    let brush = Brush::new(nothing, false, 1.0, None, Mix::Mode(BlendMode::Src), space);
+    Item::Draw { bounds, clip: 0, geom: Geom::All, brush }
 }

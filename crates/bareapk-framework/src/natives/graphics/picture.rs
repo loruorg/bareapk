@@ -32,7 +32,7 @@ fn end(env: &Env, picture: &Mutex<State>) {
 }
 
 fn begin(env: &Env, picture: P, width: i32, height: i32) -> Peer<CanvasPeer> {
-    let canvas = Peer::new(env, CanvasPeer::recording(width.max(1), height.max(1)));
+    let canvas = Peer::new(env, CanvasPeer::for_picture(width.max(1), height.max(1)));
     *picture.lock() = State { width, height, list: Arc::default(), canvas: canvas.raw() };
     canvas
 }

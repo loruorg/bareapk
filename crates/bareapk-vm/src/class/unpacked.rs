@@ -37,18 +37,18 @@ fn mark(path: &Path) -> PathBuf {
     path.with_extension("complete")
 }
 
-/// The unpacked file. `fill` writes the contents if they are not there yet.
+/// The unpacked file with its path. `fill` writes the contents if they are not there yet.
 pub(crate) fn open(
     folder: &Path,
     name: &Name<'_>,
     fill: impl FnOnce(&mut [u8]) -> io::Result<()>,
-) -> io::Result<File> {
+) -> io::Result<(File, PathBuf)> {
     let path = name.path(folder)?;
     if mark(&path).exists()
         && let Ok(file) = File::open(&path)
         && file.metadata()?.len() == name.size
     {
-        return Ok(file);
+        return Ok((file, path));
     }
     std::fs::create_dir_all(folder)?;
     let own = path.with_extension(format!("{}.new", std::process::id()));
@@ -56,9 +56,11 @@ pub(crate) fn open(
     if let Err(e) = made {
         // Another session can have made and mapped the same file, which some systems then do not replace.
         let _ = std::fs::remove_file(&own);
-        return File::open(&path).and_then(|f| if f.metadata()?.len() == name.size { Ok(f) } else { Err(e) });
+        let there = File::open(&path)?;
+        return if there.metadata()?.len() == name.size { Ok((there, path)) } else { Err(e) };
     }
     let file = File::open(&path)?;
+    let place = path.clone();
     // To wait for the disk would make the start of the app longer.
     let finish =
         move || File::options().write(true).open(&path)?.sync_all().and_then(|()| File::create(mark(&path)));
@@ -68,7 +70,7 @@ pub(crate) fn open(
         }
     };
     drop(std::thread::Builder::new().name("unpacked dex".into()).spawn(work));
-    Ok(file)
+    Ok((file, place))
 }
 
 fn write(path: &Path, size: u64, fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<()> {
@@ -100,7 +102,7 @@ mod tests {
                 }
                 None => Err(io::Error::other("it is there already")),
             };
-            let file = open(&dex, &name, fill)?;
+            let (file, _) = open(&dex, &name, fill)?;
             // SAFETY: the test does not change the file.
             Ok::<_, io::Error>(unsafe { memmap2::Mmap::map(&file)? }.to_vec())
         };

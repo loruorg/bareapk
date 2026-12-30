@@ -4,12 +4,15 @@ mod setup;
 use std::{
     path::{Path, PathBuf},
     process::{ExitCode, Stdio},
+    sync::Arc,
 };
 
 use bareapk::{
-    AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Result,
-    Runtime, Theme, actions, platform, server,
+    AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Reply,
+    Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, platform, prepare, server,
+    session,
 };
+use bareapk_control::{Engine, EngineHost};
 use clap::{Args, Parser, Subcommand};
 
 /// Runs Android apps on this computer without an emulator.
@@ -82,7 +85,15 @@ enum Command {
     Token,
     /// Make the start image of a platform folder. `setup` and the first app do it.
     #[command(hide = true)]
-    Prepare { platform: PathBuf },
+    Prepare {
+        platform: PathBuf,
+        /// Make the image of an app instead, from the plan that a session has written.
+        #[arg(long, value_name = "PLAN")]
+        app: Option<PathBuf>,
+        /// For apps with 32-bit machine code.
+        #[arg(long)]
+        small: bool,
+    },
     /// The process of one app. Programs start it, not people.
     #[command(hide = true)]
     Session,
@@ -110,9 +121,12 @@ struct Run {
     /// Hold the device sideways.
     #[arg(long)]
     landscape: bool,
-    /// Use the dark theme.
-    #[arg(long)]
+    /// Use the dark theme. Without --dark and --light, a window has the theme of this computer.
+    #[arg(long, conflicts_with = "light")]
     dark: bool,
+    /// Use the light theme.
+    #[arg(long)]
+    light: bool,
     /// Language, for example de-DE.
     #[arg(long)]
     locale: Option<String>,
@@ -141,6 +155,9 @@ struct Run {
     /// Play no sound.
     #[arg(long)]
     mute: bool,
+    /// Show the notifications of the app as notifications of this computer.
+    #[arg(long, conflicts_with = "headless")]
+    notifications: bool,
     /// Draw OpenGL on the processor, without the graphics card.
     #[arg(long)]
     software_graphics: bool,
@@ -217,14 +234,17 @@ pub fn run() -> Result<ExitCode> {
             println!("{}", server::token(runtime.data_folder())?);
             Ok(ExitCode::SUCCESS)
         }
-        Command::Prepare { platform } => {
-            if let Some(made) = bareapk::prepare::run(&platform)? {
-                println!("{made}");
-            }
+        Command::Prepare { platform, app, small } => {
+            let addresses = if small { prepare::Addresses::Bits32 } else { prepare::Addresses::Bits64 };
+            let made = match app {
+                Some(plan) => Some(prepare::run_for_app(&platform, &plan, addresses)?),
+                None => prepare::run(&platform, addresses)?,
+            };
+            made.iter().for_each(|made| println!("{made}"));
             Ok(ExitCode::SUCCESS)
         }
         Command::Session => {
-            bareapk::session::serve(std::io::stdin(), std::io::stdout(), bareapk::engine::start)?;
+            session::serve(std::io::stdin(), std::io::stdout(), engine::start)?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -256,8 +276,10 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         .profile(run.profile)
         .fixed_screen(run.size.is_some() || run.density.is_some())
         .system_bars(run.system_bars)
+        .host_notifications(run.notifications)
         .orientation(if run.landscape { Orientation::Landscape } else { Orientation::Portrait })
         .theme(if run.dark { Theme::Dark } else { Theme::Light })
+        .follow_theme(!run.dark && !run.light)
         .network(match (run.offline, run.proxy) {
             (true, _) => Network::Off,
             (false, Some(url)) => Network::Proxy { url },
@@ -287,30 +309,31 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     if let Some(port) = run.adb {
         app = app.adb(port);
     }
-    let app = match app.start() {
+    let (level, headless) = (run.log, run.headless);
+    // The app runs in this process. Nobody else controls it, and a second process would only take memory.
+    let reason = session::run_here(app.options()?, start, move |event| match event {
+        Event::Log(line) if level.is_some_and(|level| line.level >= level) => {
+            println!("{} {}: {}", line.level.letter(), line.tag, line.message);
+        }
+        // A window opens it in the browser.
+        Event::OpenUrl { url } if headless => eprintln!("The app opens {url}"),
+        Event::OpenApp { path } => {
+            if let Err(failure) = open_another(&path) {
+                eprintln!("error: {failure}");
+            }
+        }
+        _ => {}
+    });
+    let reason = match reason {
         // The user can get the libraries for the processor type of the app at once.
         Err(failure) if setup::can_add(&failure, run.accept_license) => {
             eprintln!("{failure}.");
             setup::add(runtime, &failure, run.accept_license)?;
-            app.start()?
+            return again();
         }
         other => other?,
     };
-    if let Some(address) = app.info()?.adb {
-        eprintln!("adb connect {address}");
-    }
-    for event in app.events() {
-        match event {
-            Event::Log(line) if run.log.is_some_and(|level| line.level >= level) => {
-                println!("{} {}: {}", line.level.letter(), line.tag, line.message);
-            }
-            // A window opens it in the browser.
-            Event::OpenUrl { url } if run.headless => eprintln!("The app opens {url}"),
-            Event::OpenApp { path } => open_another(&path)?,
-            _ => {}
-        }
-    }
-    Ok(match app.wait() {
+    Ok(match reason {
         ExitReason::Stopped => ExitCode::SUCCESS,
         ExitReason::Finished { code } => u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from),
         ExitReason::Crashed { trace } => {
@@ -318,6 +341,23 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
             ExitCode::FAILURE
         }
     })
+}
+
+/// Runs the same command in another process, because one process can have only one session.
+fn again() -> Result<ExitCode> {
+    let failed = |error| Failure::new(FailureKind::Internal, format!("cannot start the app again: {error}"));
+    let mut command = std::process::Command::new(std::env::current_exe().map_err(failed)?);
+    let status = command.args(std::env::args_os().skip(1)).status().map_err(failed)?;
+    Ok(status.code().and_then(|code| u8::try_from(code).ok()).map_or(ExitCode::FAILURE, ExitCode::from))
+}
+
+/// Starts the engine and says how `adb` reaches it.
+fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>> {
+    let engine = engine::start(options, host)?;
+    if let (Reply::Info(SessionInfo { adb: Some(address), .. }), _) = engine.handle(Request::Info)? {
+        eprintln!("adb connect {address}");
+    }
+    Ok(engine)
 }
 
 /// Runs another app beside this one, with the same platform and data.

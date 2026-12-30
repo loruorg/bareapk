@@ -1,6 +1,8 @@
 //! Measures frames as an app draws them. `BAREAPK_IMAGE` names the platform folder with the fonts:
 //! `cargo run --release --example bench [-- <picture.png>]`.
 
+mod programs;
+
 use std::error::Error;
 use std::path::Path as FilePath;
 use std::sync::Arc;
@@ -214,7 +216,7 @@ fn main() -> Result<()> {
             middle(&mut t.total)
         );
     }
-    if let Some(file) = std::env::args().nth(1) {
+    if let Some(file) = std::env::args().nth(1).filter(|name| !name.is_empty()) {
         save(&target, FilePath::new(&file))?;
     }
     println!("\n{:<26} {:>8} {:>8}", "one call, best of 40", "1", "8");
@@ -275,14 +277,17 @@ fn calls(kit: &Kit) -> Result<Vec<(&'static str, DisplayList)>> {
         filter: Filter::Linear,
         local: Matrix::scale(WIDTH as f32 / 480.0, HEIGHT as f32 / 360.0),
     };
-    let mut blur = Recorder::new(WIDTH, HEIGHT);
-    let f = ImageFilter::Blur { sigma_x: 12.0, sigma_y: 12.0, edge: TileMode::Clamp, input: None };
-    blur.push(Op::SaveLayer(
-        None,
-        Arc::new(LayerPaint { image_filter: Some(Arc::new(f)), ..LayerPaint::default() }),
-    ));
-    blur.push(Op::Rect(all, Arc::new(Paint::with_shader(image(Filter::Nearest, Matrix::IDENTITY)?))));
-    blur.push(Op::Restore);
+    let photos = image(Filter::Nearest, Matrix::IDENTITY)?;
+    let through = |f: ImageFilter| {
+        let mut out = Recorder::new(WIDTH, HEIGHT);
+        let filter = LayerPaint { image_filter: Some(Arc::new(f)), ..LayerPaint::default() };
+        out.push(Op::SaveLayer(None, Arc::new(filter)));
+        out.push(Op::Rect(all, Arc::new(Paint::with_shader(photos.clone()))));
+        out.push(Op::Restore);
+        out.finish()
+    };
+    let blur =
+        through(ImageFilter::Blur { sigma_x: 12.0, sigma_y: 12.0, edge: TileMode::Clamp, input: None });
     let mut words = Recorder::new(WIDTH, HEIGHT);
     let line = kit.text("The quick brown fox jumps over the lazy dog and runs away again", 32.0, 400);
     for y in 1..60 {
@@ -316,7 +321,10 @@ fn calls(kit: &Kit) -> Result<Vec<(&'static str, DisplayList)>> {
         ("bitmap tiles, turned", with(image(Filter::Linear, Matrix::rotate(20.0))?)),
         ("runtime shader", with(Shader::Runtime(Arc::new(e), Matrix::IDENTITY))),
         ("layer with alpha", layer.finish()),
-        ("blur, sigma 12", blur.finish()),
+        ("blur, sigma 12", blur),
+        ("blur program, radius 20", through(programs::blur(20.0, WIDTH as f32, HEIGHT as f32)?)),
+        ("blur program, radius 52", through(programs::blur(52.0, WIDTH as f32, HEIGHT as f32)?)),
+        ("tint program", through(programs::tint(photo(2)?)?)),
         ("60 lines of text", words.finish()),
     ])
 }

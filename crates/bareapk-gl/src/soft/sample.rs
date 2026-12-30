@@ -43,12 +43,15 @@ impl<'a> View<'a> {
 
     fn place(&self, level: &Level, x: u32, y: u32, z: u32, sample: u32) -> *mut u8 {
         debug_assert!(x < level.width && y < level.height && z < level.depth);
-        let bytes = self.format.bytes();
-        let skip = level.start
+        let mut skip = level.start
             + level.layer * z as usize
             + level.row * y as usize
-            + self.texture.texel() * x as usize
-            + bytes * sample as usize;
+            + self.texture.texel() * x as usize;
+        if let Some(planes) = self.texture.planes().filter(|_| sample > 0) {
+            // SAFETY: the mark of the pixel lies in the memory of the texture.
+            let split = unsafe { self.at.add(planes.mark(x, y, z)).read() } != 0;
+            skip += planes.plane * if split { sample as usize } else { 0 };
+        }
         // SAFETY: the texel lies in the level, which lies in the memory of the texture.
         unsafe { self.at.add(skip) }
     }

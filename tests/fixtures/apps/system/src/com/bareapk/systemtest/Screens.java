@@ -3,6 +3,7 @@ package com.bareapk.systemtest;
 import android.accounts.Account;
 import android.accounts.AccountManager;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.LocaleManager;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
@@ -42,6 +43,9 @@ public class Screens extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         log("ready");
+        ActivityManager manager = getSystemService(ActivityManager.class);
+        log("memory " + manager.getMemoryClass() + " " + manager.getLargeMemoryClass() + " "
+                + (Runtime.getRuntime().maxMemory() >> 20));
     }
 
     @Override

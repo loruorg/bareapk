@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 
 use super::{Animation, Orientation, PictureError};
 use crate::bitmap::Bitmap;
-use crate::canvas::{DisplayList, LayerPaint, Live, Paint, Painter};
+use crate::canvas::{DisplayList, LayerPaint, Live, Op, Paint, Painter};
 use crate::color::{Color, ColorFilter};
 use crate::geom::{IRect, Matrix, Rect};
 
@@ -206,8 +206,9 @@ impl Moving {
     }
 }
 
-impl Live for Moving {
-    fn draw(&self, c: &mut Painter) {
+impl Moving {
+    /// The calls that draw the present frame.
+    fn calls(&self) -> DisplayList {
         let (frame, look) = {
             let s = self.state.lock();
             (s.frame.clone(), s.look.clone())
@@ -219,14 +220,14 @@ impl Live for Moving {
             anti_alias: false,
             ..Paint::default()
         };
-        let count = c.save();
+        let mut calls = Vec::with_capacity(6);
         if look.mirrored {
-            c.concat(&Matrix::scale(-1.0, 1.0).around(look.bounds.center().x, 0.0));
+            calls.push(Op::Concat(Matrix::scale(-1.0, 1.0).around(look.bounds.center().x, 0.0)));
         }
-        c.translate(look.bounds.left, look.bounds.top);
         let part = self.part;
-        c.concat(&Matrix::scale(look.bounds.width() / part.width(), look.bounds.height() / part.height()));
-        c.clip_rect(&self.part, false);
+        let scale = Matrix::scale(look.bounds.width() / part.width(), look.bounds.height() / part.height());
+        calls.push(Op::Concat(Matrix::translate(look.bounds.left, look.bounds.top).concat(&scale)));
+        calls.push(Op::ClipRect(part, false));
         if self.overlay.is_some() {
             let layer = LayerPaint {
                 alpha: paint.color.a,
@@ -234,13 +235,21 @@ impl Live for Moving {
                 ..LayerPaint::default()
             };
             paint.color = Color::BLACK;
-            c.save_layer(Some(&self.part), &layer);
+            calls.push(Op::SaveLayer(Some(part), Arc::new(layer)));
         }
-        c.draw_bitmap_matrix(&frame, &self.placed, &paint);
-        if let Some(overlay) = &self.overlay {
-            overlay.play(c);
-        }
-        c.restore_to_count(count);
+        calls.push(Op::BitmapMatrix(frame, self.placed, Arc::new(paint)));
+        calls.extend(self.overlay.clone().map(Op::Picture));
+        calls.into_iter().collect()
+    }
+}
+
+impl Live for Moving {
+    fn draw(&self, c: &mut Painter) {
+        self.calls().play(c);
+    }
+
+    fn still(&self) -> Option<Op> {
+        Some(Op::Picture(Arc::new(self.calls())))
     }
 
     fn advance(&self, nanos: i64, _: bool) -> bool {

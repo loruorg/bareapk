@@ -130,7 +130,7 @@ impl Env {
     pub(crate) fn count_is_full(&self, loop_at: u32) -> u64 {
         let vm = self.vm();
         if vm.has_too_much_code() {
-            self.collect_garbage();
+            self.collect_new_garbage();
         }
         let Some((unit, _)) = self.calling_unit() else { return 0 };
         let count = vm.cell(unit.counter.load(Relaxed));

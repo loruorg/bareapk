@@ -179,6 +179,12 @@ fn register_old(reg: &mut Registry) {
 /// `Surface.attachAndQueueBufferWithColorSpace`: shows a buffer as the next picture of a surface.
 fn show(env: &Env, target: Peer<Target>, buffer: Ref, _space: i32) -> Result<i32, Thrown> {
     let bitmap = of_object(env, buffer)?.bitmap.clone();
+    target.present(picture_of(env, &bitmap)?);
+    Ok(0)
+}
+
+/// The pixels of a buffer as a picture for the screen.
+pub(crate) fn picture_of(env: &Env, bitmap: &Bitmap) -> Result<Picture, Thrown> {
     let info =
         ImageInfo { alpha: AlphaType::Premultiplied, ..ImageInfo::rgba(bitmap.width(), bitmap.height()) };
     let picture = env.blocking(|| {
@@ -186,8 +192,7 @@ fn show(env: &Env, target: Peer<Target>, buffer: Ref, _space: i32) -> Result<i32
         let pixels = shown.read().bytes()[..shown.byte_count()].to_vec();
         Some(Picture { width: info.width, height: info.height, pixels })
     });
-    target.present(picture.ok_or_else(|| no_memory(env, info.width, info.height))?);
-    Ok(0)
+    picture.ok_or_else(|| no_memory(env, info.width, info.height))
 }
 
 pub(super) fn register(reg: &mut Registry) {

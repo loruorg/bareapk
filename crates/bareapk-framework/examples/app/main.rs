@@ -7,6 +7,9 @@
 //! platform folder, from the built-in list or from the list in the file that follows. `--survey` lists the natives that keep
 //! classes of such a list out of the image, and `--no-image` starts without it.
 //!
+//! `--samples FILE` writes the stacks of all threads again and again in the first half of a second.
+//! `--link` makes the image of the app for the next run with `--keep`.
+//! `--jit-log` prints what is compiled during the run.
 //! `--list-code` writes the names of Java methods with machine code to `/tmp/perf-PID.map`, so that `perf` on Linux shows them.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
@@ -27,7 +30,7 @@ use std::time::{Duration, Instant};
 use bareapk_control::{
     Engine, EngineHost, Event, ExitReason, FrameView, Network, Orientation, Reply, Request, SessionOptions,
 };
-use bareapk_framework::{App, Settings};
+use bareapk_framework::{Addresses, App, Settings};
 
 struct Terminal {
     start: Instant,
@@ -49,7 +52,8 @@ impl EngineHost for Terminal {
     }
 
     fn present(&self, frame: FrameView<'_>) {
-        println!("{:>6} frame {}x{}", self.start.elapsed().as_millis(), frame.width, frame.height);
+        let ms = self.start.elapsed().as_millis();
+        println!("{ms:>6} frame {}x{}, changed {:?}", frame.width, frame.height, frame.damage);
     }
 }
 
@@ -58,7 +62,7 @@ fn main() -> ExitCode {
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
-    let mut lists_code = false;
+    let (mut link, mut samples, mut lists_code, mut jit_log) = (false, None, false, false);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
     let mut network = Network::default();
     let mut args = std::env::args().skip(1);
@@ -75,7 +79,10 @@ fn main() -> ExitCode {
             "--classes" => classes = args.next(),
             "--make-image" => make = true,
             "--survey" => survey = true,
+            "--link" => link = true,
+            "--samples" => samples = args.next(),
             "--list-code" => lists_code = true,
+            "--jit-log" => jit_log = true,
             "--no-image" => use_image = false,
             "--shared" => shared = args.next().map(std::path::PathBuf::from),
             "--request" => requests.extend(args.next()),
@@ -111,7 +118,7 @@ fn main() -> ExitCode {
         shared_folder: shared,
         software_graphics: software,
         network,
-        ..SessionOptions::new(image, first, profile)
+        ..SessionOptions::new(&image, first, profile)
     };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
@@ -120,6 +127,19 @@ fn main() -> ExitCode {
     let mut settings = Settings { start_image: use_image && !is_survey, lists_code, ..Settings::default() };
     if methods.is_some() {
         settings.compiler = bareapk_jit::Options::count();
+    }
+    if jit_log {
+        let start = Instant::now();
+        settings.compiler.report = Some(Arc::new(move |r| {
+            let at = r.loop_at.map_or(String::new(), |pc| format!(" loop at {pc}"));
+            let result = r.result.map_or_else(|e| e.to_string(), |size| format!("{size} bytes"));
+            println!(
+                "{:>6} compiled {}{at}: {result} in {:?}",
+                start.elapsed().as_millis(),
+                r.method,
+                r.time
+            );
+        }));
     }
     let engine = match App::with_settings(options, host, settings) {
         Ok(engine) => engine,
@@ -154,6 +174,9 @@ fn main() -> ExitCode {
             other => println!("$ {command}: {other:?}"),
         }
     }
+    if let Some(file) = samples {
+        write_samples(engine.runtime(), file);
+    }
     let mut is_over = false;
     if steps > 0 {
         is_over = use_app(&engine, &ended, steps, picture.as_deref());
@@ -179,15 +202,37 @@ fn main() -> ExitCode {
         let [platform, _] = engine.runtime().noted_methods();
         println!("methods {file}: {:?}", std::fs::write(&file, platform));
     }
+    println!("classes of the image of the app: {}", engine.runtime().app_classes_used());
+    if link {
+        let start = Instant::now();
+        let made = engine.runtime().plan_app_image().map(|(plan, to)| {
+            bareapk_framework::make_app_image(image.as_ref(), &plan, &to, engine.runtime().addresses())
+        });
+        println!("image for the next session: {made:?} in {:?}", start.elapsed());
+    }
     // Threads of the app end with the process.
     std::process::exit(0)
+}
+
+/// Shows where the time of a start goes.
+fn write_samples(runtime: bareapk_framework::Runtime, file: String) {
+    const TIME: Duration = Duration::from_millis(500);
+    const STEP: Duration = Duration::from_micros(300);
+    std::thread::spawn(move || {
+        let (start, mut all) = (Instant::now(), String::new());
+        while start.elapsed() < TIME {
+            all += &format!("=== {}\n{}", start.elapsed().as_micros(), runtime.threads());
+            std::thread::sleep(STEP);
+        }
+        println!("samples {file}: {:?}", std::fs::write(&file, all));
+    });
 }
 
 /// Makes the start image and prints which classes start later, and why.
 fn make_image(platform: &std::path::Path, list: Option<&std::path::Path>) -> ExitCode {
     let list = list.map(|file| std::fs::read_to_string(file).expect("the list can be read"));
     let start = Instant::now();
-    match bareapk_framework::make_start_image(platform, list.as_deref()) {
+    match bareapk_framework::make_start_image(platform, list.as_deref(), Addresses::Bits64) {
         Ok(None) => {
             println!("the image is there already");
             ExitCode::SUCCESS
@@ -201,6 +246,7 @@ fn make_image(platform: &std::path::Path, list: Option<&std::path::Path>) -> Exi
                 "classes {}, tables {}, heap {} bytes",
                 made.class_bytes, made.table_bytes, made.heap_bytes
             );
+            println!("{} calls that each session does again", made.calls);
             println!("made {} in {:?}", made.file.display(), start.elapsed());
             ExitCode::SUCCESS
         }

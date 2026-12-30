@@ -25,17 +25,19 @@ pub mod shader;
 pub mod text;
 pub mod vector;
 
-/// Empties what the process keeps to draw faster: masks of letters, words and shadows. Everything is made again on use.
+/// Empties what the process keeps to draw faster: masks of letters, words, shadows and
+/// samples of blur programs. Everything is made again on use.
 pub fn clear_caches() {
     canvas::clear_glyph_cache();
     text::clear_cache();
     filter::clear_shadows();
+    shader::runtime::clear_caches();
 }
 
 /// Frees what the calling thread keeps to draw faster. For a thread that has nothing to draw for some time.
 pub fn forget_thread_buffers() {
     raster::band::forget_buffers();
     shader::image::forget_buffers();
-    shader::runtime::vm::forget_buffers();
+    shader::runtime::forget_buffers();
     text::shape::forget_buffers();
 }

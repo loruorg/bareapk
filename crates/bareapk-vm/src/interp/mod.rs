@@ -4,6 +4,7 @@ pub(crate) mod call;
 pub(crate) mod frame;
 pub(crate) mod handles;
 pub(crate) mod slow;
+mod switch;
 pub(crate) mod unwind;
 mod varhandles;
 
@@ -15,83 +16,17 @@ use crate::class::at::Later;
 use crate::class::dexfile::Tables;
 use crate::class::resolve::Call;
 use crate::class::{Class, Kind, Method, VTABLE, flag};
+use crate::debug::BREAK;
 use crate::mem::sys;
 use crate::object::{ARRAY_LENGTH, Ref};
-use frame::{CALLED, ENTRY, Frame, HEADER, Region};
+pub(crate) use frame::run;
+use frame::{CALLED, ENTRY, Frame, HEADER, WATCHED};
+use switch::{compare, packed_switch, sparse_switch};
 use unwind::unwind;
-
-/// Offset of the branch of a `packed-switch`, or 3 for the next instruction.
-///
-/// # Safety
-/// `pc` is a checked `packed-switch`.
-#[inline(always)]
-unsafe fn packed_switch(pc: *const u16, value: i32) -> isize {
-    // SAFETY: the code was checked, so the payload is complete.
-    unsafe {
-        let data = pc.offset(pc.add(1).cast::<i32>().read_unaligned() as isize);
-        let (size, first) = (u32::from(*data.add(1)), data.add(2).cast::<i32>().read_unaligned());
-        let i = value.wrapping_sub(first) as u32;
-        if i < size { data.add(4).cast::<i32>().add(i as usize).read_unaligned() as isize } else { 3 }
-    }
-}
-
-/// The same for a `sparse-switch`, whose keys are sorted.
-///
-/// # Safety
-/// `pc` is a checked `sparse-switch`.
-#[inline(always)]
-unsafe fn sparse_switch(pc: *const u16, value: i32) -> isize {
-    // SAFETY: as above.
-    unsafe {
-        let data = pc.offset(pc.add(1).cast::<i32>().read_unaligned() as isize);
-        let size = usize::from(*data.add(1));
-        let keys = data.add(2).cast::<i32>();
-        let (mut low, mut high) = (0, size);
-        while low < high {
-            let middle = (low + high) / 2;
-            let key = keys.add(middle).read_unaligned();
-            if key == value {
-                return keys.add(size + middle).read_unaligned() as isize;
-            }
-            if key < value { low = middle + 1 } else { high = middle }
-        }
-        3
-    }
-}
-
-fn compare<T: PartialOrd>(a: T, b: T, unordered: i32) -> u32 {
-    let r = if a > b {
-        1
-    } else if a == b {
-        0
-    } else if a < b {
-        -1
-    } else {
-        unordered
-    };
-    r as u32
-}
-
-/// Runs the activation `entry` until it returns or throws. The result is raw, and an exception stays pending.
-pub(crate) fn run(env: &Env, entry: *mut Frame) -> u64 {
-    let mut out = 0;
-    // The registers of the callers can hold references. The loop's own part of the stack starts below their copies.
-    sys::with_registers(&mut |high| out = run_loop(env, entry, high));
-    out
-}
-
-#[inline(never)]
-fn run_loop(env: &Env, entry: *mut Frame, high: usize) -> u64 {
-    let region = Region { low: sys::stack_pointer(), high, outer: env.region.get() };
-    env.region.set(&region);
-    let out = interpret(env, entry);
-    env.region.set(region.outer);
-    out
-}
 
 /// Part of `run_loop`, so its variables are in the region that the collector leaves out.
 #[inline(always)]
-fn interpret(env: &Env, entry: *mut Frame) -> u64 {
+pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
     let base = env.base;
     let mut frame = entry;
     let mut regs: *mut u32 = Frame::regs(frame);
@@ -99,6 +34,8 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
     let (mut tables, mut pc): (*const Tables, *const u16) = unsafe { ((*frame).tables, (*frame).pc.get()) };
     // The result of the last call, or the exception that a handler gets.
     let mut ret: u64 = 0;
+    // The first unit of the instruction that runs.
+    let mut inst: u16;
 
     // SAFETY: this holds for the whole loop. `Code::check` has made sure that `pc` stays on instructions of the method, that all
     // register operands are in the frame, and that all indexes are in their tables. References come from the heap, whose
@@ -141,6 +78,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                         macro_rules! next {
                             ($n:expr) => {{
                                 pc = pc.add($n);
+                                inst = *pc;
                                 continue;
                             }};
                         }
@@ -167,7 +105,8 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 if offset <= 0 {
                                     if env.poll.load(Relaxed) != 0 {
                                         save!();
-                                        env.stop_here();
+                                        env.stop_in_code();
+                                        pc = (*frame).pc.get();
                                         sys::clear_dead_stack();
                                         if !env.exception.get().is_null() {
                                             break 'throw;
@@ -185,6 +124,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     }
                                 }
                                 pc = pc.offset(offset);
+                                inst = *pc;
                                 continue;
                             }};
                         }
@@ -192,15 +132,23 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                             ($v:expr) => {{
                                 ret = $v;
                                 let f = &*frame;
-                                let is_entry = f.flags.get() & ENTRY != 0;
+                                let special = f.flags.get() & (ENTRY | WATCHED);
                                 env.pop(frame);
-                                if is_entry {
-                                    return ret;
+                                if special != 0 {
+                                    if special & WATCHED != 0 {
+                                        env.held.set(ret);
+                                        env.note_end(f);
+                                        env.held.set(0);
+                                    }
+                                    if special & ENTRY != 0 {
+                                        return ret;
+                                    }
                                 }
                                 frame = f.prev;
                                 regs = Frame::regs(frame);
                                 tables = (*frame).tables;
                                 pc = (*frame).pc.get().add(3);
+                                inst = *pc;
                                 continue;
                             }};
                         }
@@ -237,9 +185,10 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                         // Stores a reference. Whoever reads it must see the object behind it complete: its class, its zeros, and
                         // what the constructor wrote to final fields. So everything before goes first.
                         macro_rules! publish {
-                            ($p:expr, $v:expr) => {
-                                AtomicU32::from_ptr($p.cast()).store($v, Release)
-                            };
+                            ($p:expr, $v:expr, $object:expr) => {{
+                                AtomicU32::from_ptr($p.cast()).store($v, Release);
+                                env.note_refs(Ref::from_offset($object));
+                            }};
                         }
                         macro_rules! aput {
                             ($inst:ident, $t:ty, $shift:expr) => {{
@@ -432,8 +381,8 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                             }};
                         }
 
+                        inst = *pc;
                         loop {
-                            let inst = *pc;
                             match inst as u8 {
                                 0x00 => next!(1),
                                 0x01 | 0x07 => {
@@ -673,16 +622,15 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 }
                                 0x4d => {
                                     let p = element!(2, 12, true);
-                                    let v = r!(inst >> 8);
+                                    let (v, array) = (r!(inst >> 8), r!(u!(1) & 0xff));
                                     if v != 0 {
-                                        let array = r!(u!(1) & 0xff);
                                         let of = env.class_of_static(Ref::from_offset(array)).element();
                                         let is = env.class_of_static(Ref::from_offset(v));
                                         if !of.is_some_and(|c| c.id == is.id || is.is_subclass_of(c)) {
                                             throw!(env.throw_store(v, array));
                                         }
                                     }
-                                    publish!(p, v);
+                                    publish!(p, v, array);
                                     next!(2)
                                 }
                                 0x4e | 0x4f => aput!(inst, u8, 0),
@@ -708,7 +656,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     let v = r!(inst >> 8 & 0xf);
                                     let at = (*tables).field_unchecked(u!(1).into()).instance();
                                     if at != 0 && object != 0 {
-                                        publish!(heap!(object, at), v);
+                                        publish!(heap!(object, at), v, object);
                                     } else {
                                         may!(env.put_field(u!(1).into(), object, v.into()));
                                     }
@@ -746,7 +694,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     let v = r!(inst >> 8);
                                     let at = (*tables).field_unchecked(u!(1).into()).fixed();
                                     if at != 0 {
-                                        publish!(base.add(at as usize), v);
+                                        publish!(base.add(at as usize), v, at);
                                     } else {
                                         may!(env.put_static(u!(1).into(), v.into()));
                                     }
@@ -901,6 +849,11 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     set!(inst >> 8, may!(env.dynamic(regs)) as u32);
                                     next!(2)
                                 }
+                                BREAK => {
+                                    save!();
+                                    inst = env.at_break();
+                                    continue;
+                                }
                                 0x3e..=0x43 | 0x73 | 0x79 | 0x7a | 0xe3..=0xf9 => {
                                     throw!(env.throw("java/lang/VerifyError", "unknown instruction"))
                                 }
@@ -974,7 +927,6 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                 unwind!()
             }
             let args = new_regs.add(count - ins);
-            let inst = *pc;
             let is_range = inst as u8 >= 0x74;
             let given = if is_range { inst >> 8 } else { inst >> 12 };
             if usize::from(given) != ins {
@@ -1031,14 +983,15 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                 }
                 if env.poll.load(Relaxed) != 0 {
                     env.held.set(ret);
-                    env.stop_here();
+                    env.stop_in_code();
                     sys::clear_dead_stack();
                     env.held.set(0);
                     if !env.exception.get().is_null() {
                         unwind!()
                     }
                 }
-                pc = pc.add(3);
+                // A debugger can have moved the code meanwhile.
+                pc = (*frame).pc.get().add(3);
                 continue 'resume;
             }
             // Old contents of the stack would keep dead objects alive.
@@ -1051,7 +1004,8 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
             tables = env.at(target.tables.load(Relaxed)).cast();
             if env.poll.load(Relaxed) != 0 {
                 (*frame).pc.set(pc);
-                env.stop_here();
+                env.stop_in_code();
+                pc = (*frame).pc.get();
                 if !env.exception.get().is_null() {
                     unwind!()
                 }

@@ -1,6 +1,7 @@
 //! `org.apache.harmony.xml.ExpatParser`, the engine of SAX on Android.
 
 mod parser;
+mod text;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
