@@ -3,15 +3,19 @@
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use bareapk_media::codec::film::Film;
 use bareapk_media::codec::{BadMedia, Codec};
-use bareapk_media::coder::{self, Coder, Form, Info, Layout, Setup, Taken};
+use bareapk_media::coder::{self, Coder, Encode, Form, Info, Layout, Setup, Taken};
 use bareapk_media::pcm::Sample;
 use bareapk_media::player::Show;
 use bareapk_native::user;
+use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
 use super::codec_list::Entry;
 use super::format::{Format, Value};
+use super::images::to_yuv;
+use crate::natives::view::surface::{Frame, Layer, Target};
 
 /// `COLOR_FormatYUV420SemiPlanar` and `Planar`.
 const MIXED: i32 = 21;
@@ -93,6 +97,8 @@ struct State {
     input_size: usize,
     outputs: [Memory; OUTPUTS],
     infos: [Info; OUTPUTS],
+    /// The surface whose pictures go in, for an encoder that has one.
+    surface: Option<Target>,
     /// The app has the list of all outputs, so their places cannot change without a word.
     shares_outputs: bool,
     /// An output that waits until the app has heard of new places.
@@ -119,6 +125,7 @@ impl Machine {
             input_size: 0,
             outputs: Default::default(),
             infos: Default::default(),
+            surface: None,
             shares_outputs: false,
             waiting: None,
         };
@@ -135,7 +142,11 @@ impl Machine {
         }
         let number = |name: &str| format.get_int(name).unwrap_or(0).max(0) as usize;
         let area = number("width").saturating_mul(number("height"));
-        let usual = if self.entry.codec.is_sound() { 64 << 10 } else { (area / 4 * 3).max(1 << 20) };
+        let usual = match (self.entry.codec.is_sound(), encodes) {
+            (true, _) => 64 << 10,
+            (false, true) => area / 2 * 3,
+            (false, false) => (area / 4 * 3).max(1 << 20),
+        };
         s.input_size = usual.max(number("max-input-size")).min(64 << 20);
         (s.format, s.show, s.phase) = (format, show, Phase::Configured);
         Ok(())
@@ -164,7 +175,7 @@ impl Machine {
         let number = |name: &str| f.get_int(name).unwrap_or(0).max(0) as usize;
         let setup = Setup {
             codec: self.entry.codec,
-            encode: self.entry.encoder.then(|| number("bitrate").max(1) as u32),
+            encode: self.entry.encoder.then(|| encode(f, self.entry.codec)),
             config: f.config(),
             rate: number("sample-rate").max(1) as u32,
             channels: number("channel-count").max(1),
@@ -189,11 +200,13 @@ impl Machine {
     pub fn stop(&self) {
         let mut s = self.state.lock();
         (s.phase, s.waiting, s.shares_outputs, s.halted) = (Phase::New, None, false, false);
-        s.show = None;
+        (s.show, s.surface) = (None, None);
         let coder = s.coder.take();
         drop(s);
-        // Its threads may be on their way to the lock.
-        drop(coder);
+        // Its threads may be on their way to the lock, and others can still have it.
+        if let Some(c) = coder {
+            c.stop();
+        }
     }
 
     fn coder(&self) -> Done<Arc<Coder>> {
@@ -219,7 +232,11 @@ impl Machine {
     }
 
     pub fn dequeue_input(&self, wait: Option<Duration>) -> Done<Option<usize>> {
-        self.asked()?.input(wait).map_err(Trouble::Broken)
+        let coder = self.asked()?;
+        if self.state.lock().surface.is_some() {
+            return Err(Trouble::State);
+        }
+        coder.input(wait).map_err(Trouble::Broken)
     }
 
     /// Gives a packet to the codec: a part of the input with that number.
@@ -307,6 +324,42 @@ impl Machine {
         Ok(s.outputs.iter().map(Memory::place).collect())
     }
 
+    /// A surface whose pictures the codec encodes, between `configure` and `start`.
+    pub fn input_surface(self: &Arc<Self>, vm: &Vm) -> Done<Target> {
+        let mut s = self.state.lock();
+        if s.phase != Phase::Configured || !self.entry.encoder || self.entry.codec.is_sound() {
+            return Err(Trouble::State);
+        }
+        let size = |name: &str| s.format.get_int(name).unwrap_or(0);
+        let layer = Layer::new(vm, size("width"), size("height"));
+        let target = Target::new(vm, &layer).ok_or(Trouble::State)?;
+        let (own, clock) = (Arc::downgrade(self), vm.os().clone());
+        *layer.taker.lock() = Some(Arc::new(move |frame| {
+            // What comes before the start or after the end is for nobody.
+            let Some(coder) = own.upgrade().and_then(|m| m.coder().ok()) else { return };
+            let (picture, time) = to_input(frame);
+            coder.draw(picture, time.unwrap_or(clock.monotonic_nanos() / 1000));
+        }));
+        s.surface = Some(target.clone());
+        Ok(target)
+    }
+
+    /// The end of what comes from the surface.
+    pub fn end_input(&self) -> Done {
+        let coder = self.coder()?;
+        if self.state.lock().surface.is_none() {
+            return Err(Trouble::State);
+        }
+        coder.draw(Vec::new(), 0);
+        Ok(())
+    }
+
+    /// Makes the next picture of an encoder one that stands for itself.
+    pub fn ask_for_key(&self) -> Done {
+        self.coder()?.ask_for_key();
+        Ok(())
+    }
+
     /// Another screen for the pictures.
     pub fn set_show(&self, show: Show) -> Done {
         let coder = self.coder()?;
@@ -329,6 +382,16 @@ impl Machine {
         Ok(output_format(&wishes, form, config))
     }
 
+    /// The same as [`picture_form`](Self::picture_form) for the pictures that go into an encoder.
+    pub fn input_form(&self) -> Done<Option<(usize, usize, bool)>> {
+        self.coder()?;
+        let f = &self.state.lock().format;
+        let size = |name: &str| f.get_int(name).and_then(|n| usize::try_from(n).ok());
+        let pictures = self.entry.encoder && !self.entry.codec.is_sound();
+        let form = size("width").zip(size("height")).filter(|_| pictures);
+        Ok(form.map(|(w, h)| (w, h, f.get_int("color-format") == Some(MIXED))))
+    }
+
     /// Width and height of the pictures, and whether the two parts of the color are mixed.
     pub fn picture_form(&self) -> Done<Option<(usize, usize, bool)>> {
         let coder = self.coder()?;
@@ -338,6 +401,27 @@ impl Machine {
             _ => None,
         })
     }
+}
+
+/// What an encoder makes for the wishes of the app.
+fn encode(f: &Format, codec: Codec) -> Encode {
+    let number = |name: &str| f.get_int(name).unwrap_or(0).max(0) as usize;
+    let bits = number("bitrate").max(1) as u32;
+    if codec.is_sound() {
+        return Encode::Sound(bits);
+    }
+    let real = |name: &str, other: f32| f.get_real(name).unwrap_or(other);
+    Encode::Film(Film {
+        width: number("width"),
+        height: number("height"),
+        bits,
+        rate: real("frame-rate", 30.0),
+        // A number below zero means that only the first picture stands for itself.
+        key_every: match real("i-frame-interval", 1.0) {
+            n if n < 0.0 => f32::MAX,
+            n => n,
+        },
+    })
 }
 
 /// Copies an output into the memory that the app sees. False when it has no room there.
@@ -357,6 +441,14 @@ fn fill(s: &mut State, coder: &Coder, n: usize) -> bool {
     true
 }
 
+/// A picture from a surface as an encoder wants it, and its time if it has one.
+fn to_input(frame: Frame) -> (Vec<u8>, Option<i64>) {
+    match frame {
+        Frame::Pixels(p) => (to_yuv(&p), None),
+        Frame::Decoded(p) => (p.to_planar(), Some(p.time)),
+    }
+}
+
 /// Prepares the memory for each event before the app hears of it.
 fn pass_on(machine: Weak<Machine>, tell: Tell) -> coder::Tell {
     Arc::new(move |event| {
@@ -364,6 +456,9 @@ fn pass_on(machine: Weak<Machine>, tell: Tell) -> coder::Tell {
         let news = match event {
             coder::Event::Input(n) => {
                 let mut s = m.state.lock();
+                if s.surface.is_some() {
+                    return;
+                }
                 let size = s.input_size;
                 s.inputs[n].grow(size);
                 News::Input(n)
@@ -421,6 +516,14 @@ fn output_format(wishes: &Format, form: Option<Form>, config: Vec<Vec<u8>>) -> F
             f = wishes.clone();
             f.int("sample-rate", rate);
             f.int("channel-count", channels);
+            for (n, part) in config.into_iter().enumerate() {
+                f.set(&format!("csd-{n}"), Value::Bytes(part));
+            }
+        }
+        Some(Form::Film { width, height }) => {
+            f = wishes.clone();
+            f.int("width", width);
+            f.int("height", height);
             for (n, part) in config.into_iter().enumerate() {
                 f.set(&format!("csd-{n}"), Value::Bytes(part));
             }

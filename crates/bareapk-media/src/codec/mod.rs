@@ -2,6 +2,7 @@
 
 mod av1;
 pub mod encode;
+pub mod film;
 pub mod h264;
 mod h265;
 mod nal;
