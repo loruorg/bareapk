@@ -127,7 +127,7 @@ fn blank(loader: &'static Loader, descriptor: &'static [u8]) -> Draft {
 /// Gives a class its place, with room for a table of `slots` methods that is still empty.
 fn place(env: &Env, draft: Draft, methods: &'static [Method], slots: usize) -> NonNull<Class> {
     let vm = env.vm();
-    let p = vm.space().alloc_meta(VTABLE + slots * 4).cast::<Class>();
+    let p = vm.space().alloc_head(VTABLE + slots * 4).cast::<Class>();
     let id = vm.space().offset_of(p);
     let mut display = [0; DISPLAY];
     let mut depth = 0;
@@ -157,7 +157,7 @@ fn place(env: &Env, draft: Draft, methods: &'static [Method], slots: usize) -> N
         depth,
         status: AtomicU8::new(if draft.initialized { Status::Initialized } else { Status::Linked } as u8),
         letter: draft.letter,
-        loader: draft.loader.id as u16,
+        loader: AtomicU16::new(draft.loader.id() as u16),
         display,
         superclass: At::of(draft.superclass),
         component: At::of(draft.component),

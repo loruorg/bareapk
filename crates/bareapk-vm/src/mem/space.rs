@@ -1,17 +1,18 @@
 //! The one address range that holds class data and objects, so that 32 bits name any of them.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, Ordering::Release};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use bareapk_mem::Mapped;
 
 use super::range::{Access, Range};
 use super::sys;
-use crate::class::METHOD_SIZE;
 use crate::class::at::Tables;
-use crate::image::format::{ALIGN, ImageFile, Kind, Section};
+use crate::class::{Class, METHOD_SIZE};
+use crate::image::format::{self, ALIGN, ImageFile, Kind, Section};
 use crate::registry::NativeCode;
 
 /// Class data starts here. Lower offsets are never mapped, so a null reference that slips through faults.
@@ -20,6 +21,18 @@ pub const META_START: u32 = 0x0010_0000;
 pub const HEAP_START: u32 = 0x1000_0000;
 /// The heap cannot grow past this offset.
 pub const HEAP_LIMIT: u32 = 0x3c00_0000;
+/// Objects of the image of an app lie between here and the end of the heap. All others lie in front.
+pub const APP_OBJECTS: u32 = 0x3b00_0000;
+/// The [cards](super::cards): a byte for each part of the range with this many bytes as a power of two, from its start to the
+/// end of the heap.
+pub const CARDS_START: u32 = HEAP_LIMIT;
+pub const CARD_SHIFT: u32 = 9;
+const _: () = assert!(CARDS_START + (HEAP_LIMIT >> CARD_SHIFT) <= MARKS_START[1]);
+const _: () = assert!(MARKS_START[1] + BITS_LEN <= LINES_START[0]);
+/// Two tables with a bit for each line of the heap, for the collector too.
+pub const LINES_START: [u32; 2] = [0x3cd0_0000, 0x3ce0_0000];
+pub const LINES_LEN: u32 = (HEAP_LIMIT - HEAP_START) / super::heap::LINE / 8;
+const _: () = assert!(LINES_START[1] + LINES_LEN <= SESSION_START && LINES_LEN <= 0x10_0000);
 /// The tables of loaders and DEX files, which are different in each session.
 pub const SESSION_START: u32 = 0x3d00_0000;
 /// Words with the addresses of native code, which methods name by their offset.
@@ -27,12 +40,12 @@ const NATIVES_START: u32 = 0x3d10_0000;
 const NATIVES_END: u32 = HEAT_START;
 /// How often methods were called: 4 bytes for each [`METHOD_SIZE`] bytes of class data.
 pub const HEAT_START: u32 = 0x3d40_0000;
-/// A bit for each 8 bytes of the heap: first those that say where objects start, then the marks of the collector.
+/// A bit for each 8 bytes of the heap: those that say where objects start, and two tables with marks of the collector.
 pub const STARTS_START: u32 = 0x3e40_0000;
-pub const MARKS_START: u32 = STARTS_START + BITS_LEN;
+pub const MARKS_START: [u32; 2] = [STARTS_START + BITS_LEN, 0x3c20_0000];
 pub const BITS_LEN: u32 = (HEAP_LIMIT - HEAP_START) / 64;
 const _: () = assert!(HEAT_START + (HEAP_START - META_START) / METHOD_SIZE * 4 <= STARTS_START);
-const _: () = assert!(MARKS_START + BITS_LEN <= FILES_START);
+const _: () = assert!(MARKS_START[0] + BITS_LEN <= FILES_START);
 /// DEX files and their tables lie between here and [`CODE_START`].
 pub const FILES_START: u32 = 0x4000_0000;
 /// The part for files ends here in sessions with 32-bit guest code, which gets the rest of it.
@@ -71,21 +84,30 @@ pub struct Space {
     natives: Mutex<Grown>,
     /// Guest code with addresses of 32 bits lives in the range too.
     shared: bool,
+    /// Class data of the start image ends here.
+    image_end: u32,
+    /// Classes go to a part of their own, away from their methods and fields, while the image of an app is made. A session
+    /// writes to each class that it starts, and to few methods.
+    heads: Mutex<Option<Grown>>,
+    /// What has a fixed place, while the image of an app is made.
+    pub(crate) fixed: OnceLock<Fixed>,
     /// Mapped files that nobody writes to: start and length.
     mapped: Mutex<Vec<(usize, usize)>>,
-    /// The parts of a start image.
-    image: Option<Mapped>,
+    /// The parts of start images.
+    images: Mutex<Vec<Mapped>>,
 }
 
 /// A part of the range that becomes usable step by step.
 struct Grown {
     next: u32,
     ready: u32,
+    /// It never goes past this place.
+    limit: u32,
 }
 
 impl Grown {
-    fn at(start: u32) -> Mutex<Grown> {
-        Mutex::new(Grown { next: start, ready: start })
+    fn between(start: u32, limit: u32) -> Grown {
+        Grown { next: start, ready: start, limit }
     }
 }
 
@@ -113,15 +135,11 @@ impl Space {
             range.map_file(s.place as usize, file, s.offset, s.length as usize, Access::Copy)?;
             // Files go behind this place, each to a place of its own. In front of it everything else is memory.
             if s.place < FILES_START {
-                if s.place > free {
-                    range.open(free as usize, (s.place - free) as usize)?;
-                }
+                open_between(&range, free, s.place)?;
                 free = (s.place + s.length).next_multiple_of(ALIGN);
             }
         }
-        if free < FILES_START {
-            range.open(free as usize, (FILES_START - free) as usize)?;
-        }
+        open_between(&range, free, FILES_START)?;
         // The window of a guest has closed memory behind it already.
         let (rest, end) = if shared { (GUESTS_START, RESERVED) } else { (CODE_START, RESERVED + GUARD) };
         range.open(rest as usize, end - rest as usize)?;
@@ -142,14 +160,16 @@ impl Space {
             base,
             range,
             files_next: Mutex::new(FILES_START),
-            meta: Grown::at(META_START),
-            natives: Grown::at(NATIVES_START),
+            meta: Mutex::new(Grown::between(META_START, HEAP_START)),
+            natives: Mutex::new(Grown::between(NATIVES_START, NATIVES_END)),
+            image_end: image
+                .and_then(|i| i.head.section(Kind::Classes))
+                .map_or(META_START, |c| c.place + c.length),
+            heads: Mutex::default(),
+            fixed: OnceLock::new(),
             shared,
             mapped: Mutex::default(),
-            image: image.and_then(|image| {
-                let part = |s: &Section| (base as usize + s.place as usize, s.length as usize, s.offset);
-                Some(Mapped { file: image.file.try_clone().ok()?, parts: sections.iter().map(part).collect() })
-            }),
+            images: Mutex::new(image.and_then(|i| mapped(base, i)).into_iter().collect()),
         };
         if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
             space.continue_meta(classes.place + classes.length)?;
@@ -167,8 +187,83 @@ impl Space {
             self.commit(start, ready - start)?;
         }
         self.commit(HEAT_START, (ready - META_START) / METHOD_SIZE * 4)?;
-        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = Grown { next: start, ready };
+        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) =
+            Grown { next: start, ready, limit: HEAP_START };
         Ok(())
+    }
+
+    /// Lets class data go to two parts between the files from now on: the classes to the first one, and the rest to the second
+    /// one, which lies behind it.
+    pub fn put_classes_at(&self, start: u32, heads: u32, rest: u32) -> io::Result<()> {
+        if self.files_end() > start || !self.skip_files_to(start + heads + rest) {
+            return Err(io::Error::other("the place for class data is not free"));
+        }
+        self.range.open(start as usize, (heads + rest) as usize)?;
+        *self.heads.lock().unwrap_or_else(|e| e.into_inner()) = Some(Grown::between(start, start + heads));
+        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) =
+            Grown::between(start + heads, start + heads + rest);
+        Ok(())
+    }
+
+    /// The end of the part for classes, if they have one.
+    pub fn heads_end(&self) -> Option<u32> {
+        self.heads.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|h| h.next)
+    }
+
+    /// Makes the part for the objects of an app usable.
+    pub fn open_app_objects(&self) -> io::Result<()> {
+        self.range.open(APP_OBJECTS as usize, (HEAP_LIMIT - APP_OBJECTS) as usize)?;
+        self.commit(APP_OBJECTS, HEAP_LIMIT - APP_OBJECTS)
+    }
+
+    /// Maps the sections of a file behind everything that the session has so far, and its objects to their part of the heap.
+    /// Writes to them stay in this process.
+    pub fn add_sections(&self, image: &ImageFile) -> io::Result<()> {
+        let (free, limit) = (self.files_end(), self.files_limit());
+        let fits = |s: &format::Section| {
+            let (from, to) = if s.kind == Kind::Heap { (APP_OBJECTS, HEAP_LIMIT) } else { (free, limit) };
+            s.place >= from && s.length <= to - from && s.place + s.length <= to
+        };
+        if !image.head.sections.iter().all(fits) {
+            return Err(io::Error::other("the place of a section is not free"));
+        }
+        for s in &image.head.sections {
+            self.range.map_file(s.place as usize, &image.file, s.offset, s.length as usize, Access::Copy)?;
+        }
+        self.images().extend(mapped(self.base, image));
+        Ok(())
+    }
+
+    /// Makes room for the counters of methods in class data between the files.
+    pub fn add_counters(&self, start: u32, len: u32) -> io::Result<()> {
+        let counters = self.add_zeros((len / METHOD_SIZE * 4 + 4) as usize)?;
+        self.tables().set_counters(start, self.offset_of(counters));
+        Ok(())
+    }
+
+    /// Maps a part of a file so that its bytes start at a certain place, as [`add_file`](Self::add_file) did it in another
+    /// session.
+    pub fn place_file(&self, place: u32, file: &File, offset: u64, len: usize) -> io::Result<&'static [u8]> {
+        let skip = (offset % sys::PAGE as u64) as u32;
+        if place % sys::PAGE as u32 != skip || !self.skip_files_to(place - skip) {
+            return Err(io::Error::other("the place of a file is not free"));
+        }
+        let bytes = self.add_file(file, offset, len)?;
+        debug_assert_eq!(self.offset_of(bytes.as_ptr()), place);
+        Ok(bytes)
+    }
+
+    /// New memory at a certain place, as [`add_zeros`](Self::add_zeros) gave it in another session.
+    pub fn place_zeros(&self, place: u32, len: usize) -> io::Result<()> {
+        if !self.skip_files_to(place) {
+            return Err(io::Error::other("the place of the tables is not free"));
+        }
+        self.add_zeros(len).map(|_| ())
+    }
+
+    /// Class data of the start image ends here.
+    pub fn image_end(&self) -> u32 {
+        self.image_end
     }
 
     /// How far class data goes.
@@ -203,9 +298,9 @@ impl Space {
         bareapk_mem::writable_parts(self.at(META_START) as usize, (end - META_START) as usize)
     }
 
-    /// The start image, whose pages come back from the file.
-    pub fn image(&self) -> Option<&Mapped> {
-        self.image.as_ref()
+    /// The start images, whose pages come back from their files.
+    pub fn images(&self) -> MutexGuard<'_, Vec<Mapped>> {
+        self.images.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// What classes name by number.
@@ -328,7 +423,7 @@ impl Space {
         let at = part.next;
         if at == part.ready {
             let more = sys::PAGE as u32;
-            if at + more > NATIVES_END {
+            if at + more > part.limit {
                 return None;
             }
             // SAFETY: the pages lie in the part for these words, and nobody uses them yet.
@@ -371,12 +466,27 @@ impl Space {
         }
     }
 
+    /// The same for a class with its table of methods.
+    pub fn alloc_head(&self, size: usize) -> *mut u8 {
+        let mut heads = self.heads.lock().unwrap_or_else(|e| e.into_inner());
+        match heads.as_mut() {
+            Some(part) => self.alloc_in(part, size),
+            None => {
+                drop(heads);
+                self.alloc_meta(size)
+            }
+        }
+    }
+
     /// Permanent zeroed memory for class data.
     pub fn alloc_meta(&self, size: usize) -> *mut u8 {
+        self.alloc_in(&mut self.meta.lock().unwrap_or_else(|e| e.into_inner()), size)
+    }
+
+    fn alloc_in(&self, part: &mut Grown, size: usize) -> *mut u8 {
         let size = (size.next_multiple_of(8)) as u32;
-        let mut part = self.meta.lock().unwrap_or_else(|e| e.into_inner());
         let start = part.next;
-        let end = start.checked_add(size).filter(|e| *e <= HEAP_START);
+        let end = start.checked_add(size).filter(|e| *e <= part.limit);
         let Some(end) = end else { panic!("the class data of this app needs more than 255 MB") };
         if end > part.ready {
             let to = end.next_multiple_of(META_STEP);
@@ -385,6 +495,10 @@ impl Space {
             // counters for them.
             let done = unsafe {
                 sys::commit(self.at(part.ready), (to - part.ready) as usize).and_then(|()| {
+                    if part.ready >= HEAP_START {
+                        // Methods of the maker of app classes never run.
+                        return Ok(());
+                    }
                     sys::commit(self.at(heat(part.ready)), (heat(to) - heat(part.ready)) as usize)
                 })
             };
@@ -404,6 +518,62 @@ impl Drop for Space {
             bareapk_mem::forget_file_pages(start as *const u8, len);
         }
         bareapk_mem::forget_range(self.base, RESERVED);
+    }
+}
+
+/// Where the sections of an image are. None if the system has no more descriptors, which costs only memory.
+fn mapped(base: *mut u8, image: &ImageFile) -> Option<Mapped> {
+    let part = |s: &Section| (base as usize + s.place as usize, s.length as usize, s.offset);
+    let parts = image.head.sections.iter().filter(|s| s.length > 0).map(part).collect();
+    Some(Mapped { file: image.file.try_clone().ok()?, parts })
+}
+
+/// Opens a part of the range for memory, but not the place for the objects of an app. A file can go there later.
+fn open_between(range: &Range, from: u32, to: u32) -> io::Result<()> {
+    for (from, to) in [(from, to.min(APP_OBJECTS)), (from.max(HEAP_LIMIT), to)] {
+        if from < to {
+            range.open(from as usize, (to - from) as usize)?;
+        }
+    }
+    Ok(())
+}
+
+/// What has the same place in each session, for the maker of the image of an app. Machine code may name only that.
+pub(crate) struct Fixed {
+    /// Classes of the app lie from here on.
+    pub classes: u32,
+    /// Small objects of the start image lie in front of this place.
+    pub objects: u32,
+    /// Classes of the start image that are initialized in it. A session starts others at other times.
+    pub started: HashSet<u32>,
+}
+
+impl Space {
+    /// True if a class has the same place in each session. That is certain while no image of an app is made.
+    pub(crate) fn has_fixed_place(&self, class: &Class) -> bool {
+        let Some(fixed) = self.fixed.get() else { return true };
+        if class.id < self.image_end {
+            return true;
+        }
+        let parents = class.parent().into_iter().chain(class.element()).chain(class.own_interfaces());
+        class.id >= fixed.classes
+            && class.is_of_app_image()
+            && parents.into_iter().all(|c| self.has_fixed_place(c))
+    }
+
+    /// True if a class is in the start image, or will be in the image of the app that this process makes.
+    pub(crate) fn is_in_image(&self, class: &Class) -> bool {
+        class.id < self.image_end || self.fixed.get().is_some() && self.has_fixed_place(class)
+    }
+
+    /// The same for an object that stays as long as the runtime. False if no image of an app is made.
+    pub(crate) fn is_object_in_image(&self, object: u32) -> bool {
+        self.fixed.get().is_some_and(|f| object < f.objects || object >= APP_OBJECTS)
+    }
+
+    /// True if the maker of the image of an app has found the class initialized in the start image.
+    pub(crate) fn is_started_in_image(&self, class: &Class) -> bool {
+        self.fixed.get().is_some_and(|f| f.started.contains(&class.id))
     }
 }
 

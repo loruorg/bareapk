@@ -90,6 +90,8 @@ pub(crate) struct Interned {
     own: Mutex<HashTable<Entry>>,
     /// The strings of the start image by their hash. They stay.
     pub ahead: OnceLock<&'static [Row]>,
+    /// The same for the image of an app.
+    pub app: OnceLock<&'static [Row]>,
 }
 
 /// Apps have many thousands of them, so an entry is small.
@@ -289,10 +291,11 @@ impl Env {
     fn intern_as(&self, s: Ref, literal: bool) -> Ref {
         let hash = self.string_hash(s) as u32;
         let text = self.text(s);
-        if let Some(rows) = self.vm().interned.ahead.get()
-            && let Some(known) = table::find(rows, hash, |o| self.text(Ref::from_offset(o)).same(&text))
-        {
-            return Ref::from_offset(known);
+        let interned = &self.vm().interned;
+        for rows in [&interned.ahead, &interned.app].into_iter().filter_map(OnceLock::get) {
+            if let Some(known) = table::find(rows, hash, |o| self.text(Ref::from_offset(o)).same(&text)) {
+                return Ref::from_offset(known);
+            }
         }
         // The thread stays managed while it holds the lock, so no collection starts before it is free again.
         let mut own = self.vm().interned.own.lock().unwrap_or_else(|e| e.into_inner());
@@ -304,6 +307,30 @@ impl Env {
         let entry = Entry { hash, word: s.offset() | u32::from(literal) };
         own.insert_unique(Entry::spread(hash), entry, |e| Entry::spread(e.hash));
         s
+    }
+
+    /// The texts of the strings that this session has interned itself, as modified UTF-8.
+    pub(crate) fn own_interned(&self) -> Vec<Vec<u8>> {
+        let own = self.vm().interned.own.lock().unwrap_or_else(|e| e.into_inner());
+        let texts = own.iter().map(|e| self.text(e.string()));
+        texts.map(|text| mutf8::encode(text.units())).collect()
+    }
+
+    /// Adds the strings of an app image. False if this session has one of them already at another place.
+    pub(crate) fn take_app_strings(&self, rows: &'static [Row]) -> bool {
+        let interned = &self.vm().interned;
+        let own = interned.own.lock().unwrap_or_else(|e| e.into_inner());
+        let is_there = |[hash, place]: &Row| {
+            let text = self.text(Ref::from_offset(*place));
+            let is_same = |e: &Entry| e.hash == *hash && self.text(e.string()).same(&text);
+            own.find(Entry::spread(*hash), is_same).is_some()
+        };
+        // The session has fewer strings than the image, but a look into a small table costs little.
+        let is_free = !rows.iter().any(|r| r[1] != 0 && is_there(r));
+        if is_free {
+            let _ = interned.app.set(rows);
+        }
+        is_free
     }
 
     /// The string of a literal in code.

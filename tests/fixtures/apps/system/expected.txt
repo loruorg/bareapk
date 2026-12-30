@@ -1,4 +1,5 @@
 Screens: ready
+Screens: memory 256 512 256
 > {"request": "shell", "command": "mkdir -p /tmp /sdcard/Download/Docs; echo hello > /sdcard/Download/a.txt; echo x > /sdcard/Download/b.png; pm revoke com.bareapk.systemtest android.permission.CAMERA"}
 < "code":0
 > {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a ask >/dev/null"}

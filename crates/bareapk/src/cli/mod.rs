@@ -9,7 +9,8 @@ use std::{
 
 use bareapk::{
     AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Reply,
-    Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, platform, server, session,
+    Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, platform, prepare, server,
+    session,
 };
 use bareapk_control::{Engine, EngineHost};
 use clap::{Args, Parser, Subcommand};
@@ -84,7 +85,15 @@ enum Command {
     Token,
     /// Make the start image of a platform folder. `setup` and the first app do it.
     #[command(hide = true)]
-    Prepare { platform: PathBuf },
+    Prepare {
+        platform: PathBuf,
+        /// Make the image of an app instead, from the plan that a session has written.
+        #[arg(long, value_name = "PLAN")]
+        app: Option<PathBuf>,
+        /// For apps with 32-bit machine code.
+        #[arg(long)]
+        small: bool,
+    },
     /// The process of one app. Programs start it, not people.
     #[command(hide = true)]
     Session,
@@ -225,10 +234,13 @@ pub fn run() -> Result<ExitCode> {
             println!("{}", server::token(runtime.data_folder())?);
             Ok(ExitCode::SUCCESS)
         }
-        Command::Prepare { platform } => {
-            if let Some(made) = bareapk::prepare::run(&platform)? {
-                println!("{made}");
-            }
+        Command::Prepare { platform, app, small } => {
+            let addresses = if small { prepare::Addresses::Bits32 } else { prepare::Addresses::Bits64 };
+            let made = match app {
+                Some(plan) => Some(prepare::run_for_app(&platform, &plan, addresses)?),
+                None => prepare::run(&platform, addresses)?,
+            };
+            made.iter().for_each(|made| println!("{made}"));
             Ok(ExitCode::SUCCESS)
         }
         Command::Session => {

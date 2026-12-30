@@ -128,7 +128,7 @@ impl Cold {
     /// Each part has whole pages of private memory that can be read and written. The system does not touch them until they are
     /// open again, as it would for a call that writes into a buffer. A thread that touches them gets a fault, which has to go to
     /// [`on_fault`].
-    pub unsafe fn close(&self, parts: Vec<(usize, usize)>, mapped: Option<&Mapped>) -> Option<(usize, usize)> {
+    pub unsafe fn close(&self, parts: Vec<(usize, usize)>, mapped: &[Mapped]) -> Option<(usize, usize)> {
         self.0.change(|state, inner| {
             if state == CLOSED {
                 return (CLOSED, None);
@@ -211,7 +211,7 @@ impl Inner {
     }
 
     /// Packs the changed pages. The parts can only be read afterwards.
-    fn pack(&mut self, mapped: Option<&Mapped>) -> Option<(usize, usize)> {
+    fn pack(&mut self, mapped: &[Mapped]) -> Option<(usize, usize)> {
         let mut found = Vec::new();
         for &(start, len) in &self.parts {
             // First the protection, so that no change comes after the list.
@@ -236,7 +236,7 @@ impl Inner {
                 // SAFETY: these pages lie in a part, which can be read, and nobody can write to it now.
                 let pages = unsafe { std::slice::from_raw_parts(start as *const u8, len) };
                 let at = self.bytes.len();
-                let is_difference = mapped.is_some_and(|mapped| mapped.read(start, &mut room[..len]));
+                let is_difference = mapped.iter().any(|mapped| mapped.read(start, &mut room[..len]));
                 if is_difference {
                     change_by(&mut room[..len], pages);
                 }
@@ -499,12 +499,12 @@ mod tests {
             let pages = resident(p);
             let parts = vec![(p as usize, 1 << 20), (other, LEN - (2 << 20))];
             // SAFETY: nobody else knows the memory.
-            let (from, to) = unsafe { cold.close(parts, None) }.expect("it is worth it");
+            let (from, to) = unsafe { cold.close(parts, &[]) }.expect("it is worth it");
             assert!(cold.is_closed() && to < from / 4, "{from} bytes became {to}");
             // Closed pages of Windows cannot be read.
             assert!(cfg!(windows) || resident(p) <= pages - from);
             // SAFETY: as above. It is closed already.
-            assert!(unsafe { cold.close(Vec::new(), None) }.is_none());
+            assert!(unsafe { cold.close(Vec::new(), &[]) }.is_none());
             assert_eq!(on_fault(p as usize + (1 << 20)), None, "it lies between the parts");
             assert_eq!(on_fault(other + 5), Some(Touch::Closed));
             assert_eq!(on_fault(other + 5), Some(Touch::Done), "a second thread with the same fault goes on");
@@ -540,20 +540,20 @@ mod tests {
             release_unchanged(&parts);
             assert_eq!(sum(p), before);
             let cold = Cold::new().unwrap();
-            assert!(cold.close(parts.clone(), None).is_some());
+            assert!(cold.close(parts.clone(), &[]).is_some());
             cold.open();
             assert_eq!(sum(p), before);
             // One byte of each page changes, and all of one page.
             (0..LEN).step_by(4096).for_each(|at| *p.add(at + at / 4096) ^= 0x55);
             (0..4096).for_each(|i| *p.add((3 << 20) + i) = (i / 9) as u8);
             let before = sum(p);
-            let whole = cold.close(parts.clone(), None).unwrap().1;
+            let whole = cold.close(parts.clone(), &[]).unwrap().1;
             cold.open();
             assert_eq!(sum(p), before);
             // The file is mapped in two parts with two pages between them, and the last page is not whole.
             let half = LEN / 2 - 4096;
             let mapped = vec![(p as usize, half, 0), (p as usize + half + 8192, half - 100, half as u64 + 8192)];
-            let less = cold.close(parts, Some(&Mapped { file, parts: mapped })).unwrap().1;
+            let less = cold.close(parts, &[Mapped { file, parts: mapped }]).unwrap().1;
             assert!(less < whole / 4, "{less} and {whole} bytes");
             assert_eq!(on_fault(p as usize), Some(Touch::Closed));
             assert_eq!(sum(p), before);
@@ -575,11 +575,11 @@ mod tests {
         let (p, cold) = (area(), Cold::new().unwrap());
         let before = sum(p);
         // SAFETY: nobody else knows the memory.
-        assert!(unsafe { cold.close(vec![(p as usize, 128 << 10)], None) }.is_none());
+        assert!(unsafe { cold.close(vec![(p as usize, 128 << 10)], &[]) }.is_none());
         assert!(!cold.is_closed());
         assert_eq!(sum(p), before);
         // SAFETY: as above. The end of a closed part comes back when its owner goes away.
-        assert!(unsafe { cold.close(vec![(p as usize, LEN)], None) }.is_some());
+        assert!(unsafe { cold.close(vec![(p as usize, LEN)], &[]) }.is_some());
         drop(cold);
         assert_eq!(sum(p), before);
     }

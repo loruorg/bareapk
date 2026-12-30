@@ -26,6 +26,7 @@ pub(crate) mod start;
 mod strict;
 mod string;
 mod threads;
+mod traces;
 mod unsafe_;
 mod walker;
 mod watch;

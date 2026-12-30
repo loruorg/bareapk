@@ -107,6 +107,8 @@ impl Vm {
 
     /// Packs the changed pages while the world stands still. [`unpack`](Self::unpack) comes before it goes on.
     pub(crate) fn pack(&self, _: &Stopped<'_>) -> Option<(usize, usize)> {
+        // A collection marks objects while the threads of the app stand still for somebody else.
+        let _turn = self.gc_turn.try_lock().ok()?;
         // Only threads that stand still now could give it new work.
         if self.compiler.get().is_some_and(|compiler| compiler.is_at_work()) {
             return None;
@@ -119,7 +121,7 @@ impl Vm {
         parts.extend(self.natives().pages());
         // SAFETY: all threads are outside of managed code, and stay there. Pages with bytes that the kernel can know are left
         // out. The handler above gets the faults of all others.
-        unsafe { cold.as_ref()?.close(parts, self.space().image()) }
+        unsafe { cold.as_ref()?.close(parts, &self.space().images()) }
     }
 
     /// Takes the pages of the start image that this session has not changed out of its memory. They come back from the file. The
@@ -129,7 +131,9 @@ impl Vm {
         if self.sleep.is_asleep() {
             return;
         }
-        if let Ok(world) = self.threads.world.try_lock()
+        // A collection writes to the pages while the threads of the app work.
+        if let Ok(_turn) = self.gc_turn.try_lock()
+            && let Ok(world) = self.threads.world.try_lock()
             && let Some(_stopped) = self.stop_world_soon(world, LIMIT)
             && !self.compiler.get().is_some_and(|compiler| compiler.is_at_work())
         {

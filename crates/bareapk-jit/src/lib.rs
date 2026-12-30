@@ -154,7 +154,19 @@ impl Options {
 pub use queue::Keeper;
 /// Keeps what the compiler of a runtime has made. There is none for this processor.
 #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
+#[derive(Clone)]
 pub enum Keeper {}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
+impl Keeper {
+    pub fn has_news(&self, _: &Vm) -> bool {
+        match *self {}
+    }
+
+    pub fn notes_of_start(&self, _: &Vm) -> String {
+        match *self {}
+    }
+}
 
 /// Gives a runtime a compiler. On a processor that Cranelift does not know, the result is an error, and the interpreter
 /// goes on to run all code.

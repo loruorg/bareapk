@@ -45,6 +45,8 @@ export interface Info {
   adb: string | null;
   /** The app began with the start image of the platform, which makes its start faster. */
   startImage: boolean;
+  /** The app got its classes from the image that an earlier start of it left. */
+  appImage: boolean;
 }
 
 /** What an app uses. */

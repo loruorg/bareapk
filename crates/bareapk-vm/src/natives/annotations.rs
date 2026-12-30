@@ -307,6 +307,42 @@ fn signature(env: &Env, class: &'static Class, set: Set) -> Result<Ref, Thrown> 
     list.to_array(env.vm().known().string)
 }
 
+/// The pieces of a generic signature as one text. It is empty if the compiler wrote none.
+fn signature_text(class: &Class, set: Set) -> String {
+    let array = find(set, dex(class), b"Ldalvik/annotation/Signature;")
+        .and_then(|a| element(dex(class)?, &a.value, "value"));
+    let (Some(DexValue::Array(array)), Some(dex)) = (array, dex(class)) else { return String::new() };
+    let text = |v| if let DexValue::String(i) = v { dex.string(i).ok().map(|s| s.to_string()) } else { None };
+    array.iter().flatten().filter_map(text).collect()
+}
+
+/// What a debugger wants to know from the annotations of the compiler.
+impl Class {
+    pub(crate) fn generic_signature(&self) -> String {
+        signature_text(self, class_set(self))
+    }
+
+    /// The table that says which lines of other files a class has, as compilers of other languages write it.
+    pub(crate) fn source_table(&self) -> Option<String> {
+        match system_value(self, b"Ldalvik/annotation/SourceDebugExtension;", "value")? {
+            DexValue::String(i) => self.dex()?.string(i).ok().map(|s| s.to_string()),
+            _ => None,
+        }
+    }
+}
+
+impl Field {
+    pub(crate) fn generic_signature(&self) -> String {
+        signature_text(self.class(), field_set(self))
+    }
+}
+
+impl Method {
+    pub(crate) fn generic_signature(&'static self) -> String {
+        signature_text(self.class(), method_set(self))
+    }
+}
+
 fn parameters(env: &Env, this: Ref) -> Result<Ref, Thrown> {
     let m = env.method_of_object(this);
     let class = m.class_static();

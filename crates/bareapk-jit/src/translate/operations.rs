@@ -96,15 +96,23 @@ impl Translator<'_> {
         let zero = self.constant(0);
         let start = self.b.ins().select(args[1], object, zero);
         let at = self.b.ins().iadd(start, args[2]);
-        Some(self.atomic(op, letter, at, &args[3..]))
+        Some(self.atomic(op, letter, args[1], at, &args[3..]))
     }
 
     /// Reads or changes a variable in one step.
-    pub(super) fn atomic(&mut self, op: Op, letter: u8, at: Value, values: &[Value]) -> Option<Value> {
+    /// `object` has the variable. Null stands for the memory of the host, which has no references.
+    pub(super) fn atomic(
+        &mut self,
+        op: Op,
+        letter: u8,
+        object: Value,
+        at: Value,
+        values: &[Value],
+    ) -> Option<Value> {
         let ty = if letter == b'J' { I64 } else { I32 };
         // The place can be any field or element, so nobody may keep or move this access.
         let flags = MemFlagsData::trusted().with_volatile(true);
-        match op {
+        let made = match op {
             Op::Read(_) => Some(self.b.ins().load(ty, flags, at, 0)),
             Op::ReadVolatile(_) => Some(self.b.ins().atomic_load(ty, flags, at)),
             Op::WriteVolatile(_) => {
@@ -118,7 +126,14 @@ impl Translator<'_> {
             }
             Op::GetAndAdd(_) => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Add, at, values[0])),
             _ => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Xchg, at, values[0])),
+        };
+        // Without an object the note is for the place zero, which nobody asks for.
+        match op {
+            Op::WriteVolatile(b'L') | Op::GetAndSet(b'L') => self.note_refs(values[0], object),
+            Op::CompareAndSet(b'L') => self.note_refs(values[1], object),
+            _ => {}
         }
+        made
     }
 
     /// Adds a character to a builder that has one byte for each, if there is room. The native method does all else.

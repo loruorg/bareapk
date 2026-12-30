@@ -1,23 +1,38 @@
-//! Makes the start image of a platform, which lets apps start faster and share memory.
+//! Makes the start image of a platform, which lets apps start faster and share memory, and the image of an app for its next
+//! start.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
+
+pub use bareapk_framework::Addresses;
 
 use crate::{Failure, FailureKind, Result};
 
 /// The work takes a processor for some seconds. An app that has no picture yet needs it more, but some never have one.
 const AT_MOST: Duration = Duration::from_secs(8);
+/// What an app does right after its first picture also belongs to its start.
+const SETTLED: Duration = Duration::from_secs(1);
 
 /// What the `prepare` command does. The image belongs to this program, so another one does not find it. The result says what
 /// was made, and it is None if there was nothing to do.
-pub fn run(platform: &Path) -> Result<Option<String>> {
-    let made = bareapk_framework::make_start_image(platform, None)?;
+pub fn run(platform: &Path, addresses: Addresses) -> Result<Option<String>> {
+    let made = bareapk_framework::make_start_image(platform, None, addresses)?;
     Ok(made.map(|made| {
         let size = made.class_bytes + made.table_bytes + made.heap_bytes;
         format!("Prepared {} classes, {} MB", made.classes, size >> 20)
     }))
+}
+
+/// Makes the image of an app for its next sessions. `plan` is the file that [`make_after_start`] writes, and the result gets its
+/// place next to it.
+pub fn run_for_app(platform: &Path, plan: &Path, addresses: Addresses) -> Result<String> {
+    let text = std::fs::read_to_string(plan)
+        .map_err(|e| Failure::new(FailureKind::NotFound, format!("cannot read {}: {e}", plan.display())))?;
+    let to = plan.with_extension("classes");
+    let made = bareapk_framework::make_app_image(platform, &text, &to, addresses)?;
+    Ok(format!("Prepared {} classes, {} KB", made.classes, made.bytes >> 10))
 }
 
 /// The same in a process of the program that runs the sessions.
@@ -42,25 +57,63 @@ fn command(program: &Path, platform: &Path) -> Command {
     command
 }
 
-/// Lets another process make the image for an app that started without one, after its first picture. That process goes on when
-/// the app ends, so also a short run leaves an image for the next one.
-pub(crate) fn make_after_start(platform: PathBuf, app: Arc<bareapk_framework::App>) {
+/// Lets another process make what the app has started without: the start image for the next app, or the image of this app for
+/// its next start. That process goes on when the app ends, so also a short run leaves an image.
+pub(crate) fn make_after_start(platform: PathBuf, app: &Arc<bareapk_framework::App>) {
+    let runtime = app.runtime();
+    let app = Arc::downgrade(app);
     let work = move || {
-        app.runtime().wait_for_picture(AT_MOST);
-        drop(app);
-        let made = std::env::current_exe().and_then(|program| apart(&mut command(&program, &platform)));
-        let why = match made {
-            Ok(status) if status.success() => return,
-            Ok(status) => status.to_string(),
-            Err(error) => error.to_string(),
+        runtime.wait_for_picture(AT_MOST);
+        let (has_start_image, addresses) = (runtime.has_start_image(), runtime.addresses());
+        drop(runtime);
+        let made = if has_start_image {
+            std::thread::sleep(SETTLED);
+            make_for_app(&platform, &app, addresses)
+        } else {
+            make(&platform, None, addresses)
         };
         // Apps work without it, so this is only a note in the log of the program.
-        let platform = platform.display();
-        eprintln!("the start image was not made: {why}. `bareapk prepare {platform}` tells more");
+        if let Err(why) = made {
+            eprintln!("the next start will not be faster: {why}");
+        }
     };
-    if let Err(error) = std::thread::Builder::new().name("start image".into()).spawn(work) {
-        eprintln!("the start image was not made: {error}");
+    if let Err(error) = std::thread::Builder::new().name("prepare".into()).spawn(work) {
+        eprintln!("the next start will not be faster: {error}");
     }
+}
+
+/// Makes the image of an app that still runs.
+fn make_for_app(
+    platform: &Path,
+    app: &Weak<bareapk_framework::App>,
+    addresses: Addresses,
+) -> std::result::Result<(), String> {
+    let Some(app) = app.upgrade() else { return Ok(()) };
+    let Some((plan, to)) = app.runtime().plan_app_image() else { return Ok(()) };
+    drop(app);
+    let file = to.with_extension("plan");
+    let write = || {
+        std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
+        std::fs::write(&file, plan)
+    };
+    write().map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    make(platform, Some(&file), addresses)
+}
+
+fn make(platform: &Path, plan: Option<&Path>, addresses: Addresses) -> std::result::Result<(), String> {
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = command(&program, platform);
+    let mut by_hand = format!("bareapk prepare {}", platform.display());
+    if let Some(plan) = plan {
+        command.arg("--app").arg(plan);
+        by_hand += &format!(" --app {}", plan.display());
+    }
+    if addresses == Addresses::Bits32 {
+        command.arg("--small");
+        by_hand += " --small";
+    }
+    let status = apart(&mut command).map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err(format!("{status}. `{by_hand}` tells more")) }
 }
 
 /// Runs a program that does not end with this one. It gets no stream of this program, because whoever reads one waits for the

@@ -20,8 +20,10 @@ use crate::compiled::evict::Evictions;
 use crate::compiled::kept::Kept;
 use crate::compiled::listing::Listing;
 use crate::compiled::{CodeMemory, Compiler, Unit};
+use crate::debug::Debug;
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
+use crate::image::app::AppImage;
 use crate::image::format::Key;
 use crate::image::load;
 use crate::image::make::Maker;
@@ -45,8 +47,10 @@ use crate::{Env, Thrown};
 pub struct Options {
     /// The folder with the platform files.
     pub image: PathBuf,
-    /// The largest size of the Java heap in bytes.
+    /// The largest size of the Java heap in bytes, for an app that asks for a large one.
     pub heap_max: usize,
+    /// The largest size for all others.
+    pub heap_growth: usize,
     /// System properties in addition to those of the platform. They win over those.
     pub properties: Vec<(String, String)>,
     /// The value of `java.class.path`.
@@ -56,6 +60,8 @@ pub struct Options {
     pub start_images: Option<StartImages>,
     /// A folder for DEX files that the app has in compressed form. Without it each start unpacks them into memory.
     pub unpacked_dex: Option<PathBuf>,
+    /// A folder for the [image of the app](Vm::plan_app_image). It has an effect only with a start image.
+    pub app_images: Option<PathBuf>,
     /// Write the names of all machine code to `/tmp/perf-PID.map`, where `perf` looks for them. For Linux only.
     pub lists_code: bool,
     /// The Linux that the code sees.
@@ -96,6 +102,7 @@ impl std::fmt::Debug for Options {
         f.debug_struct("Options")
             .field("image", &self.image)
             .field("heap_max", &self.heap_max)
+            .field("heap_growth", &self.heap_growth)
             .finish_non_exhaustive()
     }
 }
@@ -105,10 +112,12 @@ impl Options {
         Options {
             image: image.into(),
             heap_max: 512 << 20,
+            heap_growth: usize::MAX,
             properties: Vec::new(),
             class_path: ".".into(),
             start_images: None,
             unpacked_dex: None,
+            app_images: None,
             lists_code: false,
             os,
         }
@@ -204,11 +213,15 @@ pub struct Vm {
     pub(crate) interned: Interned,
     pub(crate) peers: Arc<Peers>,
     pub(crate) gc_stats: Mutex<GcStats>,
+    /// Who collects garbage has it, also while the app goes on.
+    pub(crate) gc_turn: Mutex<()>,
     pub(crate) gc_workers: usize,
     /// Registers that are alive, by method and position, and if the call there has started.
     pub(crate) live: Mutex<Map<(u32, u32, bool), Arc<Live>>>,
     /// The ring of references that wait for their queues.
     pub(crate) pending: AtomicU32,
+    /// Hashes of the steps that the start image has.
+    pub(crate) steps_ahead: OnceLock<&'static [u32]>,
     pub(crate) tasks: Tasks,
     /// Threads that wait for a static initializer.
     pub(crate) init_gate: (Mutex<()>, Condvar),
@@ -216,6 +229,10 @@ pub struct Vm {
     classes: RwLock<Vec<&'static Class>>,
     /// How many of them the start image has.
     pub(crate) ahead_classes: AtomicUsize,
+    /// How many of them were there at the last collection.
+    pub(crate) old_classes: AtomicUsize,
+    /// See [`Vm::check_collections`].
+    pub(crate) checks_collections: AtomicBool,
     /// How many the table of the session has.
     loaders: Mutex<usize>,
     boot: OnceLock<&'static Loader>,
@@ -258,6 +275,7 @@ pub struct Vm {
     pub(crate) listing: Option<Listing>,
     pub(crate) evictions: Evictions,
     pub(crate) kept: Kept,
+    pub(crate) debug: Debug,
     /// The units of code of this process by the start of their code.
     pub(crate) units: RwLock<BTreeMap<u32, u32>>,
     /// Mapped files with code, by [`Part`](crate::compiled::ahead::Part).
@@ -267,7 +285,11 @@ pub struct Vm {
     natives: Arc<Natives>,
     /// Only while a start image is made.
     pub(crate) maker: Option<Maker>,
-    has_image: bool,
+    /// True while the session does the calls of its start image again.
+    pub(crate) repeats_calls: AtomicBool,
+    /// The key of the start image, if there is one.
+    start_image: Option<Key>,
+    pub(crate) app_image: OnceLock<AppImage>,
     space: Arc<Space>,
 }
 
@@ -294,6 +316,15 @@ impl Drop for Vm {
 impl Vm {
     /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
+        Vm::start_with(options, registry, |_| ())
+    }
+
+    /// The same with something to do before the first code runs.
+    pub(crate) fn start_with(
+        options: Options,
+        registry: Registry,
+        first: impl FnOnce(&Vm),
+    ) -> Result<Attached, StartError> {
         let natives = Arc::new(Natives::from(registry));
         let ahead = match load::open(&options, &natives) {
             Ok(Some(memory)) => Vm::begin(options.clone(), natives.clone(), memory, None).map(Some),
@@ -310,6 +341,7 @@ impl Vm {
                 Vm::begin(options, natives, memory, None)?
             }
         };
+        first(env.vm());
         crate::natives::start::run(&env).map_err(|_| env.vm().start_error(&env))?;
         env.vm().watch_heap();
         Ok(env)
@@ -322,9 +354,10 @@ impl Vm {
         memory: Memory,
         maker: Option<Maker>,
     ) -> Result<Attached, StartError> {
-        let Memory { space, files, roots, code, .. } = memory;
+        let Memory { space, files, roots, key, code, .. } = memory;
         let ahead = roots.map_or(HeapImage::default(), |r| r.heap());
-        let heap = Heap::new(space.clone(), options.heap_max, ahead).map_err(StartError::Memory)?;
+        let heap = Heap::new(space.clone(), options.heap_max.min(options.heap_growth), ahead)
+            .map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let lists_code = options.lists_code && cfg!(target_os = "linux");
         let listing = lists_code
@@ -341,14 +374,18 @@ impl Vm {
             interned: Interned::default(),
             peers: Arc::default(),
             gc_stats: Mutex::default(),
+            gc_turn: Mutex::default(),
             sleep: Default::default(),
             gc_workers: cores.div_ceil(2).min(4),
             live: Mutex::default(),
             pending: AtomicU32::new(0),
+            steps_ahead: OnceLock::new(),
             tasks: Tasks::default(),
             init_gate: (Mutex::new(()), Condvar::new()),
             classes: RwLock::default(),
             ahead_classes: AtomicUsize::new(0),
+            old_classes: AtomicUsize::new(0),
+            checks_collections: AtomicBool::new(false),
             loaders: Mutex::default(),
             boot: OnceLock::new(),
             class_class: OnceLock::new(),
@@ -382,12 +419,15 @@ impl Vm {
             listing,
             evictions: Evictions::default(),
             kept: Kept::default(),
+            debug: Debug::default(),
             units: RwLock::default(),
             ahead: Default::default(),
             ahead_misses: Mutex::default(),
             natives,
             maker,
-            has_image: roots.is_some(),
+            repeats_calls: AtomicBool::new(false),
+            start_image: key,
+            app_image: OnceLock::new(),
             space,
         });
         let env = vm.attach("main", false).map_err(StartError::Memory)?;
@@ -412,9 +452,18 @@ impl Vm {
         self.maker.is_some()
     }
 
+    /// True while the session does the calls of its start image again.
+    pub(crate) fn repeats_calls(&self) -> bool {
+        self.repeats_calls.load(Relaxed)
+    }
+
     /// True if this runtime uses a start image.
     pub fn has_start_image(&self) -> bool {
-        self.has_image
+        self.start_image.is_some()
+    }
+
+    pub(crate) fn start_image_key(&self) -> Option<&Key> {
+        self.start_image.as_ref()
     }
 
     fn start_error(&self, env: &Env) -> StartError {
@@ -494,6 +543,7 @@ impl Vm {
         let _ = self.primitives.set(std::array::from_fn(|i| primitives[i]));
         let _ = self.known.set(Known::load(env)?);
         self.pending.store(roots.pending, Relaxed);
+        let _ = self.steps_ahead.set(roots.steps.get());
         self.fill_natives(roots.natives);
         roots.proxies.get().iter().try_for_each(|p| env.connect_proxy(p))?;
         env.repeat_calls(roots.calls.get()).map_err(|text| env.throw("java/lang/InternalError", &text))
@@ -585,6 +635,10 @@ impl Vm {
         self.classes.read().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub(crate) fn add_classes(&self, classes: &[&'static Class]) {
+        self.classes.write().unwrap_or_else(|e| e.into_inner()).extend(classes);
+    }
+
     pub(crate) fn add_class(&self, class: &'static Class) {
         self.classes.write().unwrap_or_else(|e| e.into_inner()).push(class);
         self.note_class(class.id);
@@ -649,6 +703,12 @@ impl Vm {
         Some(file)
     }
 
+    /// Leaves out numbers of DEX files, so that the next one gets this number or a higher one.
+    pub(crate) fn skip_dex_files_to(&self, number: u32) {
+        let mut count = self.dex_files.lock().unwrap_or_else(|e| e.into_inner());
+        *count = (*count).max(number as usize - 1);
+    }
+
     /// The file of a number that Java code has.
     pub(crate) fn dex_file(&self, number: i64) -> Option<&'static DexFile> {
         self.space.tables().file(u32::try_from(number).ok()?)
@@ -682,6 +742,9 @@ impl Vm {
 
     /// Ends the process as `System.exit` does.
     pub fn exit(&self, code: i32) {
+        if let Some(env) = self.current() {
+            self.tell_debugger_of_end(env);
+        }
         match self.exit.get() {
             Some(f) => f(code),
             None => std::process::exit(code),
@@ -790,6 +853,8 @@ pub(crate) struct Memory {
     /// The part with the tables of the files.
     pub tables: (u32, u32),
     pub roots: Option<&'static Roots>,
+    /// The key of the image.
+    pub key: Option<Key>,
     /// The file with machine code that belongs to the image.
     pub code: Option<CodeFile>,
 }
@@ -813,7 +878,7 @@ impl Memory {
             files.push(made.map_err(|e| StartError::Damaged { path: image.into(), reason: e.to_string() })?);
         }
         let tables = (start, space.files_end());
-        Ok(Memory { space, files, tables, roots: None, code: None })
+        Ok(Memory { space, files, tables, roots: None, key: None, code: None })
     }
 }
 

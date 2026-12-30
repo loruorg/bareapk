@@ -1,6 +1,7 @@
 //! Native methods written in Rust.
 
 use std::any::type_name;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use crate::class::{Class, Method, dotted};
@@ -346,11 +347,15 @@ impl Entry {
 #[derive(Default)]
 pub struct Registry {
     classes: Map<Vec<u8>, Vec<Entry>>,
+    /// Descriptors of the classes with [`ClassNatives::starts_aside`].
+    aside: BTreeSet<Vec<u8>>,
 }
 
 /// The natives of one class, while they are written down.
 pub struct ClassNatives<'a> {
     entries: &'a mut Vec<Entry>,
+    aside: &'a mut BTreeSet<Vec<u8>>,
+    descriptor: Vec<u8>,
 }
 
 impl Registry {
@@ -360,7 +365,9 @@ impl Registry {
 
     /// Starts or continues the list of a class. `name` has slashes: `android/os/Parcel`.
     pub fn class(&mut self, name: &str) -> ClassNatives<'_> {
-        ClassNatives { entries: self.classes.entry(crate::class::loader::descriptor_of(name)).or_default() }
+        let descriptor = crate::class::loader::descriptor_of(name);
+        let entries = self.classes.entry(descriptor.clone()).or_default();
+        ClassNatives { entries, aside: &mut self.aside, descriptor }
     }
 
     /// Compares every entry with the classes of the platform. Returns one line for each entry that has no method, or
@@ -406,6 +413,8 @@ pub(crate) struct Natives {
     /// In the order of their names.
     classes: Box<[Row]>,
     entries: Box<[Entry]>,
+    /// As in [`Registry`].
+    aside: BTreeSet<Vec<u8>>,
 }
 
 /// Where the name of a class and its natives are.
@@ -427,7 +436,7 @@ impl From<Registry> for Natives {
             Row { name: first..names.len() as u32, entries: start..entries.len() as u32 }
         };
         let classes = lists.into_iter().map(add).collect();
-        Natives { names: names.into(), classes, entries: entries.into() }
+        Natives { names: names.into(), classes, entries: entries.into(), aside: registry.aside }
     }
 }
 
@@ -450,6 +459,10 @@ impl Natives {
         Some(self.list(&self.classes[found]))
     }
 
+    pub fn is_aside(&self, descriptor: &[u8]) -> bool {
+        self.aside.contains(descriptor)
+    }
+
     /// The entry for a method of the boot class path.
     pub fn entry_of(&self, m: &Method) -> Option<&Entry> {
         if !m.class().loader().is_boot() {
@@ -461,6 +474,9 @@ impl Natives {
     /// A number that changes with the names of the natives and their marks, but not with their order.
     pub fn digest(&self) -> u64 {
         let mut sum = 0u64;
+        for class in &self.aside {
+            sum = sum.wrapping_add(u64::from(hash::add(hash::START, class)) << 32);
+        }
         for (class, entries) in self.all() {
             let class = hash::add(hash::START, class);
             for e in entries {
@@ -536,6 +552,13 @@ impl ClassNatives<'_> {
     /// As [`ahead`](Self::ahead).
     pub fn ahead_if(&mut self, names: &[&str], needs: Needs) -> &mut Self {
         self.mark(names, Ahead::RunsIf(needs))
+    }
+
+    /// Says that the static initializer of the class has the same result in each session, although it asks for the language,
+    /// files or other things of the session. So it runs while a start image is made, and may call all natives.
+    pub fn starts_aside(&mut self) -> &mut Self {
+        self.aside.insert(self.descriptor.clone());
+        self
     }
 
     fn mark(&mut self, names: &[&str], ahead: Ahead) -> &mut Self {
