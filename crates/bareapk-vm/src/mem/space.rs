@@ -5,11 +5,13 @@ use std::io;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, Ordering::Release};
 
+use bareapk_mem::Mapped;
+
 use super::range::{Access, Range};
 use super::sys;
 use crate::class::METHOD_SIZE;
 use crate::class::at::Tables;
-use crate::image::format::{ALIGN, ImageFile, Kind};
+use crate::image::format::{ALIGN, ImageFile, Kind, Section};
 use crate::registry::NativeCode;
 
 /// Class data starts here. Lower offsets are never mapped, so a null reference that slips through faults.
@@ -71,6 +73,8 @@ pub struct Space {
     shared: bool,
     /// Mapped files that nobody writes to: start and length.
     mapped: Mutex<Vec<(usize, usize)>>,
+    /// The parts of a start image.
+    image: Option<Mapped>,
 }
 
 /// A part of the range that becomes usable step by step.
@@ -142,6 +146,10 @@ impl Space {
             natives: Grown::at(NATIVES_START),
             shared,
             mapped: Mutex::default(),
+            image: image.and_then(|image| {
+                let part = |s: &Section| (base as usize + s.place as usize, s.length as usize, s.offset);
+                Some(Mapped { file: image.file.try_clone().ok()?, parts: sections.iter().map(part).collect() })
+            }),
         };
         if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
             space.continue_meta(classes.place + classes.length)?;
@@ -193,6 +201,11 @@ impl Space {
     pub fn usable_parts(&self) -> Vec<(usize, usize)> {
         let end = if self.shared { GUESTS_START } else { CODE_START };
         bareapk_mem::writable_parts(self.at(META_START) as usize, (end - META_START) as usize)
+    }
+
+    /// The start image, whose pages come back from the file.
+    pub fn image(&self) -> Option<&Mapped> {
+        self.image.as_ref()
     }
 
     /// What classes name by number.

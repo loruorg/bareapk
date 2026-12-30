@@ -4,6 +4,7 @@
 //! only where somebody has set it up.
 
 use std::cell::UnsafeCell;
+use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 
 /// Pages next to each other are packed together, up to this many bytes.
@@ -31,6 +32,14 @@ struct Place {
     inner: UnsafeCell<Inner>,
 }
 
+/// Parts of a file that are private memory. When a changed page of them is dropped, it is again as in the file. So only the
+/// difference is packed, which is often a few words.
+pub struct Mapped {
+    pub file: File,
+    /// The address of each part, its length, and its place in the file.
+    pub parts: Vec<(usize, usize, u64)>,
+}
+
 struct Inner {
     /// Start and length of each part.
     parts: Vec<(usize, usize)>,
@@ -38,6 +47,8 @@ struct Inner {
     unchanged: Vec<(usize, usize)>,
     runs: Vec<Run>,
     bytes: Vec<u8>,
+    /// Room for the difference of one run. Its pages stay unused until somebody wakes up.
+    room: Vec<u8>,
 }
 
 /// Pages that were packed.
@@ -46,6 +57,8 @@ struct Run {
     len: usize,
     /// The end in `bytes`. It starts where the one before ends. Noise has as many bytes there as in its pages.
     end: usize,
+    /// The bytes are the difference to the file.
+    is_difference: bool,
 }
 
 /// What a fault was about.
@@ -64,7 +77,8 @@ unsafe impl Sync for Place {}
 
 impl Place {
     const fn new() -> Place {
-        let inner = Inner { parts: Vec::new(), unchanged: Vec::new(), runs: Vec::new(), bytes: Vec::new() };
+        let (runs, bytes, room) = (Vec::new(), Vec::new(), Vec::new());
+        let inner = Inner { parts: Vec::new(), unchanged: Vec::new(), runs, bytes, room };
         Place { is_taken: AtomicBool::new(false), state: AtomicU32::new(OPEN), inner: UnsafeCell::new(inner) }
     }
 
@@ -108,19 +122,19 @@ impl Cold {
     }
 
     /// Packs the changed pages of these parts, gives their memory back, and closes the parts. Returns the bytes of the pages and
-    /// what is left of them, or `None` when everything is as before.
+    /// what is left of them, or `None` when everything is as before. `mapped` says which pages come from a file.
     ///
     /// # Safety
     /// Each part has whole pages of private memory that can be read and written. The system does not touch them until they are
     /// open again, as it would for a call that writes into a buffer. A thread that touches them gets a fault, which has to go to
     /// [`on_fault`].
-    pub unsafe fn close(&self, parts: Vec<(usize, usize)>) -> Option<(usize, usize)> {
+    pub unsafe fn close(&self, parts: Vec<(usize, usize)>, mapped: Option<&Mapped>) -> Option<(usize, usize)> {
         self.0.change(|state, inner| {
             if state == CLOSED {
                 return (CLOSED, None);
             }
             inner.parts = parts;
-            match inner.pack() {
+            match inner.pack(mapped) {
                 Some((before, after)) if before >= after + WORTH => {
                     // SAFETY: the caller gives the parts away, and the runs are packed.
                     unsafe { inner.shut() };
@@ -193,11 +207,11 @@ pub fn on_fault(address: usize) -> Option<Touch> {
 
 impl Inner {
     fn forget(&mut self) {
-        (self.unchanged, self.runs, self.bytes) = (Vec::new(), Vec::new(), Vec::new());
+        (self.unchanged, self.runs, self.bytes, self.room) = Default::default();
     }
 
     /// Packs the changed pages. The parts can only be read afterwards.
-    fn pack(&mut self) -> Option<(usize, usize)> {
+    fn pack(&mut self, mapped: Option<&Mapped>) -> Option<(usize, usize)> {
         let mut found = Vec::new();
         for &(start, len) in &self.parts {
             // First the protection, so that no change comes after the list.
@@ -215,25 +229,32 @@ impl Inner {
         // Pages of it that stay unused cost nothing.
         self.bytes = Vec::with_capacity(all + RUN);
         let mut before = 0;
+        let mut room = vec![0; RUN];
         for (first, len) in found {
             for start in (first..first + len).step_by(RUN) {
                 let len = RUN.min(first + len - start);
                 // SAFETY: these pages lie in a part, which can be read, and nobody can write to it now.
                 let pages = unsafe { std::slice::from_raw_parts(start as *const u8, len) };
                 let at = self.bytes.len();
-                if crate::pack(pages, &mut self.bytes, len / 8 * 7) {
-                    self.runs.push(Run { start, len, end: self.bytes.len() });
+                let is_difference = mapped.is_some_and(|mapped| mapped.read(start, &mut room[..len]));
+                if is_difference {
+                    change_by(&mut room[..len], pages);
+                }
+                let contents = if is_difference { &room[..len] } else { pages };
+                if crate::pack(contents, &mut self.bytes, len / 8 * 7) {
+                    self.runs.push(Run { start, len, end: self.bytes.len(), is_difference });
                     before += len;
                 } else {
                     self.bytes.truncate(at);
                     if CLOSES_ALL {
                         self.bytes.extend_from_slice(pages);
-                        self.runs.push(Run { start, len, end: self.bytes.len() });
+                        self.runs.push(Run { start, len, end: self.bytes.len(), is_difference: false });
                         before += len;
                     }
                 }
             }
         }
+        self.room = vec![0; RUN];
         Some((before, self.bytes.len()))
     }
 
@@ -256,9 +277,10 @@ impl Inner {
     }
 
     fn bring_back(&mut self) {
-        let mut runs = self.runs.iter().peekable();
+        let Inner { parts, runs, bytes, room, .. } = self;
+        let mut runs = runs.iter().peekable();
         let mut from = 0;
-        for &(start, len) in &self.parts {
+        for &(start, len) in parts.iter() {
             let mut open = start;
             while let Some(run) = runs.next_if(|run| (start..start + len).contains(&run.start)) {
                 // Pages behind the run stay closed until they are right, for threads that touch them meanwhile.
@@ -267,10 +289,19 @@ impl Inner {
                 crate::pages::populate(run.start, run.len);
                 // SAFETY: the pages belong to the part and are open now.
                 let pages = unsafe { std::slice::from_raw_parts_mut(run.start as *mut u8, run.len) };
-                let bytes = &self.bytes[from..run.end];
-                if bytes.len() == run.len {
+                let bytes = &bytes[from..run.end];
+                let is_right = if run.is_difference {
+                    let difference = &mut room[..run.len];
+                    let is_right = crate::unpack(bytes, difference);
+                    change_by(pages, difference);
+                    is_right
+                } else if bytes.len() == run.len {
                     pages.copy_from_slice(bytes);
-                } else if !crate::unpack(bytes, pages) {
+                    true
+                } else {
+                    crate::unpack(bytes, pages)
+                };
+                if !is_right {
                     // Somebody has written over the packed bytes.
                     std::process::abort();
                 }
@@ -281,6 +312,46 @@ impl Inner {
             }
         }
     }
+}
+
+impl Mapped {
+    /// Reads how some pages were before somebody has changed them. False when they do not all belong to one part.
+    fn read(&self, start: usize, out: &mut [u8]) -> bool {
+        let page = crate::pages::page_size();
+        let is_in = |(at, len, _): &&(usize, usize, u64)| {
+            *at <= start && start + out.len() <= (at + len).next_multiple_of(page)
+        };
+        let Some((at, _, offset)) = self.parts.iter().find(is_in) else { return false };
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::unix::fs::FileExt;
+            let (mut done, from) = (0, offset + (start - at) as u64);
+            while done < out.len() {
+                match self.file.read_at(&mut out[done..], from + done as u64) {
+                    // Behind its end a mapped file has zeros.
+                    Ok(0) => {
+                        out[done..].fill(0);
+                        return true;
+                    }
+                    Ok(n) => done += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => return false,
+                }
+            }
+            true
+        }
+        // Elsewhere a dropped page does not become that of the file again.
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = (at, offset, &self.file);
+            false
+        }
+    }
+}
+
+/// Makes a difference from two contents, or one content from the other and the difference.
+fn change_by(contents: &mut [u8], other: &[u8]) {
+    contents.iter_mut().zip(other).for_each(|(a, b)| *a ^= b);
 }
 
 /// The places between pages that lie in a part, in order. All are start and length.
@@ -428,12 +499,12 @@ mod tests {
             let pages = resident(p);
             let parts = vec![(p as usize, 1 << 20), (other, LEN - (2 << 20))];
             // SAFETY: nobody else knows the memory.
-            let (from, to) = unsafe { cold.close(parts) }.expect("it is worth it");
+            let (from, to) = unsafe { cold.close(parts, None) }.expect("it is worth it");
             assert!(cold.is_closed() && to < from / 4, "{from} bytes became {to}");
             // Closed pages of Windows cannot be read.
             assert!(cfg!(windows) || resident(p) <= pages - from);
             // SAFETY: as above. It is closed already.
-            assert!(unsafe { cold.close(Vec::new()) }.is_none());
+            assert!(unsafe { cold.close(Vec::new(), None) }.is_none());
             assert_eq!(on_fault(p as usize + (1 << 20)), None, "it lies between the parts");
             assert_eq!(on_fault(other + 5), Some(Touch::Closed));
             assert_eq!(on_fault(other + 5), Some(Touch::Done), "a second thread with the same fault goes on");
@@ -449,7 +520,13 @@ mod tests {
     #[test]
     fn unchanged_pages_of_a_file_go_too() {
         let path = std::env::temp_dir().join(format!("bareapk-cold-{}", std::process::id()));
-        let bytes: Vec<u8> = (0..LEN).map(|i| (i / 5) as u8).collect();
+        // Half of it is noise.
+        let mut seed = 1u32;
+        let mut next = |i: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            if i % 8 < 4 { (seed >> 16) as u8 } else { 0 }
+        };
+        let bytes: Vec<u8> = (0..LEN).map(&mut next).collect();
         std::fs::write(&path, &bytes).unwrap();
         let file = std::fs::File::open(&path).unwrap();
         // SAFETY: nobody changes the file, and nobody else knows the mapping.
@@ -463,8 +540,22 @@ mod tests {
             release_unchanged(&parts);
             assert_eq!(sum(p), before);
             let cold = Cold::new().unwrap();
-            assert!(cold.close(parts).is_some());
+            assert!(cold.close(parts.clone(), None).is_some());
             cold.open();
+            assert_eq!(sum(p), before);
+            // One byte of each page changes, and all of one page.
+            (0..LEN).step_by(4096).for_each(|at| *p.add(at + at / 4096) ^= 0x55);
+            (0..4096).for_each(|i| *p.add((3 << 20) + i) = (i / 9) as u8);
+            let before = sum(p);
+            let whole = cold.close(parts.clone(), None).unwrap().1;
+            cold.open();
+            assert_eq!(sum(p), before);
+            // The file is mapped in two parts with two pages between them, and the last page is not whole.
+            let half = LEN / 2 - 4096;
+            let mapped = vec![(p as usize, half, 0), (p as usize + half + 8192, half - 100, half as u64 + 8192)];
+            let less = cold.close(parts, Some(&Mapped { file, parts: mapped })).unwrap().1;
+            assert!(less < whole / 4, "{less} and {whole} bytes");
+            assert_eq!(on_fault(p as usize), Some(Touch::Closed));
             assert_eq!(sum(p), before);
             assert_eq!((*p, *p.add(LEN - 1)), (7, bytes[LEN - 1]));
             libc::munmap(p.cast(), LEN);
@@ -484,11 +575,11 @@ mod tests {
         let (p, cold) = (area(), Cold::new().unwrap());
         let before = sum(p);
         // SAFETY: nobody else knows the memory.
-        assert!(unsafe { cold.close(vec![(p as usize, 128 << 10)]) }.is_none());
+        assert!(unsafe { cold.close(vec![(p as usize, 128 << 10)], None) }.is_none());
         assert!(!cold.is_closed());
         assert_eq!(sum(p), before);
         // SAFETY: as above. The end of a closed part comes back when its owner goes away.
-        assert!(unsafe { cold.close(vec![(p as usize, LEN)]) }.is_some());
+        assert!(unsafe { cold.close(vec![(p as usize, LEN)], None) }.is_some());
         drop(cold);
         assert_eq!(sum(p), before);
     }

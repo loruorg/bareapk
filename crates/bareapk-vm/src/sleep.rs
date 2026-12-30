@@ -119,7 +119,7 @@ impl Vm {
         parts.extend(self.natives().pages());
         // SAFETY: all threads are outside of managed code, and stay there. Pages with bytes that the kernel can know are left
         // out. The handler above gets the faults of all others.
-        unsafe { cold.as_ref()?.close(parts) }
+        unsafe { cold.as_ref()?.close(parts, self.space().image()) }
     }
 
     /// Takes the pages of the start image that this session has not changed out of its memory. They come back from the file. The
