@@ -160,6 +160,10 @@ impl Notifications {
         tell_watcher(env);
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.posted.lock().is_empty()
+    }
+
     fn object(&self, id: i32, tag: Option<&str>) -> Option<Arc<Global>> {
         let posted = self.posted.lock();
         posted.iter().find(|p| p.id == id && p.tag.as_deref() == tag).map(|p| p.object.clone())

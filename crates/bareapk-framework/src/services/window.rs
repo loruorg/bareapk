@@ -3,11 +3,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
 use crate::bars::Look;
+use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
 use crate::java;
 use crate::natives::view::input::{self, Channel, InputEvent};
@@ -482,6 +483,29 @@ impl Windows {
         self.changed(env);
     }
 
+    /// `IWindowId`, by which views find out if they are in the same window. Null for a window that is gone.
+    fn window_id(self: &Arc<Self>, env: &Env, window: Ref) -> Result<Ref, Thrown> {
+        if !self.list.lock().iter().any(|w| w.object.get(env) == window) {
+            return Ok(Ref::NULL);
+        }
+        let (own, window) = (self.clone(), env.global(window));
+        callback(env, "android/view/IWindowId", move |env, call| {
+            let window = window.get(env);
+            Ok(match &*call.method().name() {
+                // The window is the binder, so two of these for one window are equal.
+                "asBinder" => Value::Ref(window),
+                "isFocused" => {
+                    let list = own.list.lock();
+                    Value::Boolean(list.iter().any(|w| w.focused && w.object.get(env) == window))
+                }
+                other => {
+                    env.vm().note_missing(&format!("android.view.IWindowId.{other}"));
+                    Value::Void
+                }
+            })
+        })
+    }
+
     /// The window that a finger at this place touches, and those that want to know of touches outside of them.
     pub fn touched(&self, x: f32, y: f32) -> (Option<Touched>, Vec<Touched>) {
         let mut outside = Vec::new();
@@ -589,6 +613,7 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
             .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
                 w.show_bars(env, window, types)
             })
+            .method("getWindowId", |w: &W, env: &Env, window: Ref| w.window_id(env, window))
             .method("cancelDraw", |_: &W, _: &Env, _: Ref| false)
             .method("outOfMemory", |_: &W, _: &Env, _: Ref| false)
             .method("performHapticFeedback", |_: &W, _: &Env| false)
@@ -661,11 +686,15 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerProposedRotationListener", |m: &M, _: &Env| m.state().rotation())
         .method("attachWindowContextToDisplayArea", M::configuration)
         .method("attachToDisplayContent", M::configuration)
+        // Windows of other programs are not behind these, so there is nothing to blur.
+        .method("registerCrossWindowBlurEnabledListener", |_: &M, _: &Env| false)
+        .method("unregisterCrossWindowBlurEnabledListener", |_: &M, _: &Env| {})
         .method("useBLAST", |_: &M, _: &Env| true)
         .method("hasNavigationBar", |_: &M, _: &Env| true)
         .method("isKeyguardLocked", |_: &M, _: &Env| false)
         .method("isKeyguardSecure", |_: &M, _: &Env| false)
         .method("isInTouchMode", |_: &M, _: &Env| true)
+        .method("setInTouchMode", |_: &M, _: &Env| {})
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
         .method("getDockedStackSide", |_: &M, _: &Env| -1)

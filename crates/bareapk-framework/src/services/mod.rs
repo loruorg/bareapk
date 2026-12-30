@@ -17,6 +17,7 @@ mod fixed;
 mod grants;
 mod input;
 mod jobs;
+pub(crate) mod launcher;
 pub(crate) mod locale;
 mod media_session;
 mod names;

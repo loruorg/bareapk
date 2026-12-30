@@ -13,11 +13,14 @@ use parking_lot::Mutex;
 
 use crate::java;
 use crate::natives::os::looper;
+use crate::services::alarm;
 use crate::services::package::info;
 use crate::services::window;
 use crate::session::Session;
 
 const PROCESS_STATE_TOP: i32 = 2;
+/// Milliseconds after which a phone no longer waits until a new activity rests.
+const IDLE_TIMEOUT: i64 = 10_000;
 /// Results of `startActivity`.
 const START_SUCCESS: i32 = 0;
 const START_DELIVERED_TO_TOP: i32 = 3;
@@ -436,7 +439,15 @@ impl Stack {
         self.with(id, |r| r.state = State::Resumed);
         self.tell_visible(id);
         let resume = self.resume_item(env)?;
-        self.send(env, id, &[item.object], Some(resume))
+        self.send(env, id, &[item.object], Some(resume))?;
+        self.expect_idle(env, id);
+        Ok(())
+    }
+
+    /// A main thread that never rests does not say so. After some time the activities that it covers are stopped anyway.
+    fn expect_idle(&self, env: &Env, id: u64) {
+        let Some(token) = self.with(id, |r| r.token.clone()) else { return };
+        alarm::after(env, IDLE_TIMEOUT, move |env| super::stack(env).idle(env, token.get(env)));
     }
 
     fn resume(&self, env: &Env, id: u64) -> Result<(), Thrown> {
@@ -573,8 +584,13 @@ impl Stack {
         Ok(())
     }
 
-    /// Nothing is left to show. The last activities go away, and then the session ends.
+    /// Nothing is left to show. The last activities go away, and then the session ends. When the app has left notifications
+    /// or services, a person still needs them, and the home screen comes.
     fn end(&self, env: &Env) -> Result<(), Thrown> {
+        let was_home = self.records.lock().list.iter().any(|r| r.class == crate::system::HOME);
+        if !was_home && super::has_remains(env, &self.session) {
+            return self.open_home(env);
+        }
         window::windows(env).leave();
         // The windows hear first that they have lost the focus.
         match looper::main(env.vm()) {

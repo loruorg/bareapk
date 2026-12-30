@@ -1,5 +1,6 @@
 //! `IActivityManager`: the process of the app, its providers, and what crosses between its parts.
 
+mod boot;
 pub(crate) mod broadcasts;
 mod compat;
 pub(crate) mod pending;
@@ -13,6 +14,7 @@ use bareapk_control::{Event, ExitReason};
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 
 use super::Context;
+use super::accessibility;
 use super::package::{info, providers_of};
 use super::provider;
 use crate::java;
@@ -99,7 +101,9 @@ impl ActivityManager {
         self.stack.open_main(env)?;
         // What was on when the device was last used is on again.
         crate::services::widgets::start(env)?;
-        crate::services::accessibility::start(env)
+        accessibility::start(env)?;
+        boot::start(env, &self.session);
+        Ok(())
     }
 
     fn content_provider(
@@ -355,6 +359,16 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getLaunchedFromUid", |_: &M, env: &Env| env.vm().os().getuid() as i32)
         .method("getLaunchedFromPackage", |m: &M, _: &Env| m.session.app.package().to_owned())
         .build(env)
+}
+
+/// Android 8 stops the services of an app that has no window, unless they show a notification.
+const STOPS_SERVICES_FROM: i32 = 26;
+
+/// If something of the app goes on after its last activity: notifications, or services that a phone lets run.
+fn has_remains(env: &Env, session: &Session) -> bool {
+    let shown = crate::services::notification::of(env.vm()).is_some_and(|all| !all.is_empty());
+    let keeps_all = session.app.manifest.target_sdk < STOPS_SERVICES_FROM;
+    shown || services(env).any_goes_on(keeps_all) || accessibility::of(env.vm()).is_some_and(|a| a.runs())
 }
 
 /// Tells the host about an address that another program must open.

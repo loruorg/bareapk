@@ -23,6 +23,8 @@ struct Screen {
     label: &'static str,
     /// Name in `com.android.internal.R.style`.
     theme: &'static str,
+    /// Name in `com.android.internal.R.drawable`.
+    icon: Option<&'static str>,
     open: Open,
     /// What it does when it comes to the front, when it leaves it, and with the result of another activity.
     more: Option<More>,
@@ -40,11 +42,19 @@ const DIALOG: &str = "Theme_Translucent_NoTitleBar";
 const FULL: &str = "Theme_DeviceDefault_DayNight";
 
 static SCREENS: [Screen; 5] = [
-    Screen { class: "com/bareapk/system/Files", label: "Files", theme: FULL, open: files::open, more: None },
+    Screen {
+        class: "com/bareapk/system/Files",
+        label: "Files",
+        theme: FULL,
+        icon: Some("ic_folder_24dp"),
+        open: files::open,
+        more: None,
+    },
     Screen {
         class: "com/bareapk/system/Share",
         label: "Share",
         theme: DIALOG,
+        icon: None,
         open: share::open,
         more: None,
     },
@@ -52,6 +62,7 @@ static SCREENS: [Screen; 5] = [
         class: "com/bareapk/system/Settings",
         label: "Settings",
         theme: FULL,
+        icon: Some("ic_settings_24dp"),
         open: settings::open,
         more: None,
     },
@@ -59,6 +70,7 @@ static SCREENS: [Screen; 5] = [
         class: "com/bareapk/system/Permissions",
         label: "Permissions",
         theme: DIALOG,
+        icon: None,
         open: permissions::open,
         more: None,
     },
@@ -66,6 +78,7 @@ static SCREENS: [Screen; 5] = [
         class: "com/bareapk/system/Home",
         label: "Home",
         theme: FULL,
+        icon: None,
         open: home::open,
         more: Some(More { resume: home::resume, pause: home::pause, result: home::result }),
     },
@@ -73,6 +86,8 @@ static SCREENS: [Screen; 5] = [
 
 /// The package of the screens.
 pub(crate) const PACKAGE: &str = "android";
+/// The class of the home screen.
+pub(crate) const HOME: &str = "com.bareapk.system.Home";
 /// `PackageManager.ACTION_REQUEST_PERMISSIONS`.
 pub(crate) const ASK: &str = "android.content.pm.action.REQUEST_PERMISSIONS";
 
@@ -122,6 +137,18 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
     screen.map(|s| info(env, s)).transpose()
 }
 
+/// `ActivityInfo` of the screens that are on a home screen themselves, if an intent asks for these.
+pub(crate) fn launchers(env: &Env, intent: Ref) -> Result<Vec<Ref>, Thrown> {
+    let is_main = java::text_field(env, intent, "mAction")?.as_deref() == Some("android.intent.action.MAIN");
+    let named = java::text_field(env, intent, "mPackage")?.is_some_and(|p| p != PACKAGE)
+        || !env.field::<Ref>(intent, "mComponent")?.is_null();
+    let category = env.new_string("android.intent.category.LAUNCHER")?;
+    if !is_main || named || !env.call::<bool>(intent, "hasCategory", "(Ljava/lang/String;)Z", (category,))? {
+        return Ok(Vec::new());
+    }
+    [&SCREENS[0], &SCREENS[2]].into_iter().map(|screen| info(env, screen)).collect()
+}
+
 /// `ActivityInfo` of the home screen.
 pub(crate) fn home(env: &Env) -> Result<Ref, Thrown> {
     info(env, &SCREENS[4])
@@ -140,6 +167,9 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     java::set_text(env, out, "processName", Some(PACKAGE))?;
     java::set_text(env, out, "nonLocalizedLabel", Some(screen.label))?;
     env.set_field(out, "theme", ui::style(env, screen.theme)?)?;
+    if let Some(icon) = screen.icon {
+        env.set_field(out, "icon", env.static_field::<i32>("com/android/internal/R$drawable", icon)?)?;
+    }
     env.set_field(out, "exported", true)?;
     env.set_field(out, "enabled", true)?;
     // `ActivityInfo.FLAG_HARDWARE_ACCELERATED`.

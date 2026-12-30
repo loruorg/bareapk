@@ -144,10 +144,11 @@ impl Packages {
     ) -> Result<Ref, Thrown> {
         let found = self.intents.query(env, &self.session, kind, intent, kind_text.as_deref(), flags)?;
         let list = java::list(env, found, |m| m.resolve_info(env, &self.session, flags))?;
-        if kind == ComponentKind::Activity
-            && let Some(screen) = system_screen(env, intent)?
-        {
-            env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (screen,))?;
+        if kind == ComponentKind::Activity {
+            let launchers = crate::system::launchers(env, intent)?;
+            for screen in crate::system::resolve(env, intent)?.into_iter().chain(launchers) {
+                env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (resolve_info(env, screen)?,))?;
+            }
         }
         java::slice(env, list)
     }
@@ -325,11 +326,6 @@ impl Packages {
             (Ref::NULL, Ref::NULL, Ref::NULL, Ref::NULL),
         )
     }
-}
-
-/// `ResolveInfo` of a screen of the system that answers an intent.
-fn system_screen(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
-    crate::system::resolve(env, intent)?.map(|info| resolve_info(env, info)).transpose()
 }
 
 /// `ResolveInfo` of a screen of the system by its `ActivityInfo`.

@@ -59,8 +59,35 @@ pub(super) fn show_text(env: &Env, token: Ref, text: Ref, duration: i32) -> Resu
     Ok(())
 }
 
-pub(super) fn show_view(env: &Env, token: Ref, object: Ref, duration: i32) {
+pub(super) fn show_view(env: &Env, token: Ref, object: Ref, duration: i32) -> Result<(), Thrown> {
+    let mut view = java::known_field(env, object, "mNextView")?.unwrap_or_default();
+    // Newer platforms keep the view behind a weak reference.
+    if !view.is_null() && env.is_instance(view, env.find_class("java/lang/ref/Reference")?) {
+        view = env.call(view, "get", "()Ljava/lang/Object;", ())?;
+    }
+    let words = view_text(env, view)?;
+    session(env).host.event(Event::Toast { text: words.join("\n") });
     add(env, token, What::View(Arc::new(env.global(object))), duration);
+    Ok(())
+}
+
+/// The texts in a view, from top to bottom. Apps for old platforms make the view of a toast themselves.
+fn view_text(env: &Env, view: Ref) -> Result<Vec<String>, Thrown> {
+    if view.is_null() {
+        return Ok(Vec::new());
+    }
+    let is = |class: &str| Ok::<bool, Thrown>(env.is_instance(view, env.find_class(class)?));
+    if is("android/widget/TextView")? {
+        let text = java::string(env, env.call(view, "getText", "()Ljava/lang/CharSequence;", ())?)?;
+        return Ok(text.into_iter().filter(|t| !t.is_empty()).collect());
+    }
+    let mut out = Vec::new();
+    if is("android/view/ViewGroup")? {
+        for n in 0..env.call::<i32>(view, "getChildCount", "()I", ())? {
+            out.extend(view_text(env, env.call(view, "getChildAt", "(I)Landroid/view/View;", (n,))?)?);
+        }
+    }
+    Ok(out)
 }
 
 fn add(env: &Env, token: Ref, what: What, duration: i32) {

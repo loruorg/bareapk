@@ -17,6 +17,8 @@ enum Wish {
     /// A file with one of these types.
     File(Vec<String>),
     Folder,
+    /// Nothing: a person opened the screen, and taps files to see them.
+    Look,
     /// A new file with a type and a proposed name.
     New(String, String),
 }
@@ -38,6 +40,9 @@ struct State {
 fn wish(env: &Env, intent: Ref) -> Result<Wish, Thrown> {
     let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
     let mime = java::text_field(env, intent, "mType")?;
+    if action.ends_with(".MAIN") {
+        return Ok(Wish::Look);
+    }
     if action.ends_with("OPEN_DOCUMENT_TREE") {
         return Ok(Wish::Folder);
     }
@@ -81,6 +86,7 @@ impl State {
             let is_folder = os.stat(&path).is_ok_and(|s| s.is_dir());
             let shown = match &self.wish {
                 _ if is_folder => true,
+                Wish::Look => true,
                 Wish::File(types) => {
                     let mime = mime_of(env, &name)?;
                     types.iter().any(|t| fits_mime(t, &mime))
@@ -113,13 +119,34 @@ impl State {
     }
 }
 
-/// Ends the screen with the address of a file or folder.
-fn give(env: &Env, activity: Ref, path: &str, tree: bool) -> Result<(), Thrown> {
+/// The address of a file or folder for apps.
+fn address(env: &Env, path: &str, tree: bool) -> Result<Ref, Thrown> {
     let id = env.new_string(&document_id(path).unwrap_or_default())?;
     let method = if tree { "buildTreeDocumentUri" } else { "buildDocumentUri" };
     let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;";
-    let authority = env.new_string(DOCUMENTS)?;
-    let uri: Ref = env.call_static("android/provider/DocumentsContract", method, types, (authority, id))?;
+    env.call_static("android/provider/DocumentsContract", method, types, (env.new_string(DOCUMENTS)?, id))
+}
+
+/// Opens a file with whatever can show it.
+fn view(env: &Env, activity: Ref, path: &str) -> Result<(), Thrown> {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let mime = env.new_string(&mime_of(env, name)?)?;
+    let action = env.new_string("android.intent.action.VIEW")?;
+    let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
+    let types = "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;";
+    env.call::<Ref>(intent, "setDataAndType", types, (address(env, path, false)?, mime))?;
+    // `FLAG_GRANT_READ_URI_PERMISSION`.
+    env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (1,))?;
+    env.call(activity, "startActivity", "(Landroid/content/Intent;)V", (intent,))
+}
+
+fn give_file(env: &Env, activity: Ref, path: &str) -> Result<(), Thrown> {
+    give(env, activity, path, false)
+}
+
+/// Ends the screen with the address of a file or folder.
+fn give(env: &Env, activity: Ref, path: &str, tree: bool) -> Result<(), Thrown> {
+    let uri = address(env, path, tree)?;
     let data = env.new_object("android/content/Intent", "()V", ())?;
     env.call::<Ref>(data, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", (uri,))?;
     // The rights to read and to write, for good, and for a tree also for all that is in it.
@@ -142,7 +169,8 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let list = ui::list(env, activity, move |env, at| {
         let Some(line) = own.lines.lock().get(at).cloned() else { return Ok(()) };
         if !line.is_folder {
-            return give(env, seen.get(env), &line.path, false);
+            let act = if own.wish == Wish::Look { view } else { give_file };
+            return act(env, seen.get(env), &line.path);
         }
         *own.folder.lock() = line.path;
         let list = place.lock().clone();
@@ -150,7 +178,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     })?;
     *slot.lock() = Some(Arc::new(env.global(list)));
     match &state.wish {
-        Wish::File(_) => {}
+        Wish::File(_) | Wish::Look => {}
         Wish::Folder => {
             let (own, seen) = (state.clone(), screen.clone());
             let use_it = move |env: &Env| {

@@ -55,7 +55,7 @@ pub(super) const TABLE: &[Entry] = &[
     plain("iphonesubinfo", "com/android/internal/telephony/IPhoneSubInfo"),
     plain("isub", "com/android/internal/telephony/ISub"),
     made("jobscheduler", "android/app/job/IJobScheduler", super::jobs::make),
-    plain("launcherapps", "android/content/pm/ILauncherApps"),
+    made("launcherapps", "android/content/pm/ILauncherApps", super::launcher::make),
     plain("legacy_permission", "android/permission/ILegacyPermissionManager"),
     plain("lights", "android/hardware/lights/ILightsManager"),
     made("locale", "android/app/ILocaleManager", super::locale::make),

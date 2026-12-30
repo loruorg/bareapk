@@ -37,9 +37,15 @@ fn title(action: &str) -> String {
 
 /// If a page is about what the app may do.
 fn is_about_app(action: &str) -> bool {
-    ["APPLICATION_DETAILS_SETTINGS", "MANAGE_APP_PERMISSIONS", "APP_NOTIFICATION_SETTINGS"]
-        .iter()
-        .any(|end| action.ends_with(end))
+    // From a home screen, the settings have only this page.
+    [
+        "intent.action.MAIN",
+        "APPLICATION_DETAILS_SETTINGS",
+        "MANAGE_APP_PERMISSIONS",
+        "APP_NOTIFICATION_SETTINGS",
+    ]
+    .iter()
+    .any(|end| action.ends_with(end))
 }
 
 /// The permissions that a person can switch, with their state.

@@ -1,0 +1,64 @@
+# Pins a text as a notification.
+apk de.dotwee.micropinner_29.apk
+sha256 f973e9a6bcf44b0bddff0cf740129ae5a927af22f58f584859734021e86f73f8
+# The app looks for a class that its own build has renamed.
+allow java.lang.ClassNotFoundException
+
+> start
+> wait_for text=MicroPinner
+
+# A pin needs a title.
+> tap text=PIN
+! "event":"toast","text":"The title has to contain text."
+
+> type_text {"selector":"id=editTextTitle","text":"Milk"}
+> type_text {"selector":"id=editTextContent","text":"Two bottles"}
+> tap id=switchAdvanced
+> tap text=Make pin persistent
+> tap text=Show notification actions
+> picture new
+> tap text=PIN
+! "count":1,"event":"notifications"
+> notifications
+< "title":"Milk"
+< "text":"Two bottles"
+< "ongoing":true
+
+# The app has closed. Its pin is still there, on the home screen.
+> wait_for text~=Two bottles
+> picture pinned
+
+# A tap opens the pin again.
+> tap text~=Two bottles
+> wait_for text=Edit Pin
+> find id=editTextTitle
+< "text":"Milk"
+> clear id=editTextTitle
+> type_text {"selector":"id=editTextTitle","text":"Bread"}
+> tap text=PIN
+> notifications
+< "title":"Bread"
+~ "title":"Milk"
+
+# Pins come back after a restart.
+> stop
+> start
+> notifications
+< "title":"Bread"
+< "text":"Two bottles"
+> rotate landscape
+> wait_for text=PIN
+> rotate portrait
+> set_theme dark
+> wait_for text=PIN
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=PIN
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=PIN
+
+> tap text=CANCEL
+> tap text~=Two bottles
+> tap text=DELETE
+> notifications
+~ "title":"Bread"

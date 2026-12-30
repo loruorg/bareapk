@@ -42,6 +42,18 @@ pub(crate) fn set_known<T: JavaType>(env: &Env, object: Ref, name: &str, value: 
     Ok(())
 }
 
+/// Reads a field with an object that some versions of the platform do not have.
+pub(crate) fn known_field(env: &Env, object: Ref, name: &str) -> Result<Option<Ref>, Thrown> {
+    let mut class = Some(env.class_of(object));
+    while let Some(c) = class {
+        if c.declared_fields().iter().any(|f| f.name() == name) {
+            return env.field(object, name).map(Some);
+        }
+        class = c.superclass();
+    }
+    Ok(None)
+}
+
 /// A `java.util.ArrayList` of objects that `each` makes.
 pub(crate) fn list<T>(
     env: &Env,
