@@ -4,6 +4,8 @@
 //! In a browser there are only the files, which are read into memory there.
 
 #[cfg(not(target_family = "wasm"))]
+mod code;
+#[cfg(not(target_family = "wasm"))]
 mod cold;
 mod file;
 #[cfg(not(target_family = "wasm"))]
@@ -23,6 +25,8 @@ mod rest;
 mod stack;
 mod store;
 
+#[cfg(not(target_family = "wasm"))]
+pub use code::{Code, publish_code, writable};
 #[cfg(not(target_family = "wasm"))]
 pub use cold::{Cold, Touch, on_fault, release_unchanged};
 pub use file::MappedFile;

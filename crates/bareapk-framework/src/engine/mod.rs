@@ -59,11 +59,17 @@ pub struct Settings {
     pub compiler: bareapk_jit::Options,
     /// Use the start image of the platform if there is one.
     pub start_image: bool,
+    /// Write the names of Java methods with machine code to `/tmp/perf-PID.map`, where the profiler of Linux looks for them.
+    pub lists_code: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { compiler: bareapk_jit::Options::default(), start_image: crate::USES_START_IMAGE }
+        Settings {
+            compiler: bareapk_jit::Options::default(),
+            start_image: crate::USES_START_IMAGE,
+            lists_code: false,
+        }
     }
 }
 
@@ -125,19 +131,27 @@ impl Runtime {
         Ok(())
     }
 
-    /// The end of a process whose session goes on: none of its threads runs again. Their memory stays, as they cannot end.
+    /// The end of a process. No Java code of it calls anything after this. Its threads end, and with the last one its memory is
+    /// free.
     fn retire(&self) {
         self.session.retire();
         media::silence(&self.vm);
-        guest::end(&self.vm);
-        if let Ok(frozen) = self.vm.freeze() {
-            std::mem::forget(frozen);
+        // Threads that stand still cannot end.
+        self.resume();
+        if let Err(e) = self.vm.end_threads() {
+            // Without memory for the end they stand still for ever, so nothing of the old process happens any more.
+            self.session.log_error("ActivityManager", &format!("the threads of the old process stay: {e}"));
+            if let Ok(frozen) = self.vm.freeze() {
+                std::mem::forget(frozen);
+            }
         }
         if let Some(jni) = self.session.jni()
             && let Some(process) = jni.process()
         {
-            process.freeze();
+            process.end();
         }
+        guest::end(&self.vm);
+        self.vm.os().end();
     }
 
     fn resume(&self) {

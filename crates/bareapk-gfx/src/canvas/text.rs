@@ -279,7 +279,14 @@ impl Painter {
                         continue;
                     };
                     let mix = self.mix(&p.blender);
-                    let b = Brush::new(s, false, p.color.a, p.color_filter.clone(), mix, self.scene.space);
+                    let b = Brush::new(
+                        s,
+                        false,
+                        p.color.a * self.fade,
+                        p.color_filter.clone(),
+                        mix,
+                        self.scene.space,
+                    );
                     self.step(r, Geom::All, b);
                 }
             }
@@ -302,13 +309,17 @@ impl Painter {
         }
         let upem = f.face.units_per_em() as f32;
         let (ex, ey) = f.em();
-        let paint = super::LayerPaint::from_paint(p);
+        // The parts of a letter lie on each other.
+        let fade = std::mem::replace(&mut self.fade, 1.0);
+        let mut paint = super::LayerPaint::from_paint(p);
+        paint.alpha *= fade;
         let outer = self.save();
         self.translate(x + g.x, y + g.y);
         self.concat(&Matrix([ex / upem, f.skew_x * ey / upem, 0.0, 0.0, ey / upem, 0.0, 0.0, 0.0, 1.0]));
         self.save_layer(None, &paint);
         let drawn = draw_color_glyph(self, &f.face, g.id, p.color.with_alpha(1.0));
         self.restore_to_count(outer);
+        self.fade = fade;
         drawn
     }
 

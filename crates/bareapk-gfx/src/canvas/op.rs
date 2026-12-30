@@ -25,6 +25,16 @@ pub trait Live: Send + Sync {
 
     /// The place that it can change.
     fn bounds(&self) -> Rect;
+
+    /// The same with other colours. None when it has none of its own.
+    fn recolored(&self, _change: &dyn Fn(Color) -> Color) -> Option<Arc<dyn Live>> {
+        None
+    }
+
+    /// A call that shows what it looks like now, for a `Picture`. None when it cannot be in one.
+    fn still(&self) -> Option<Op> {
+        None
+    }
 }
 
 /// One call on a canvas.
@@ -286,6 +296,7 @@ pub struct Recorder {
     list: DisplayList,
     stack: Vec<(Matrix, Rect)>,
     size: (i32, i32),
+    still: bool,
 }
 
 impl Recorder {
@@ -300,7 +311,13 @@ impl Recorder {
             list: DisplayList::default(),
             stack: vec![(Matrix::IDENTITY, clip)],
             size: (width, height),
+            still: false,
         }
+    }
+
+    /// The canvas of a `Picture`, which keeps what things look like while it is recorded.
+    pub fn for_picture(width: i32, height: i32) -> Recorder {
+        Recorder { still: true, ..Recorder::new(width, height) }
     }
 
     pub fn width(&self) -> i32 {
@@ -339,6 +356,10 @@ impl Recorder {
 
     /// Records a call.
     pub fn push(&mut self, op: Op) {
+        let op = match &op {
+            Op::Live(live) if self.still => live.still().unwrap_or(op),
+            _ => op,
+        };
         let top = self.stack.len() - 1;
         match &op {
             Op::Save | Op::SaveLayer(..) | Op::SaveBehind(_) => {

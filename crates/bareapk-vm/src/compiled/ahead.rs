@@ -326,7 +326,8 @@ impl Vm {
             let cells = (head.cells as usize * 8).next_multiple_of(sys::PAGE);
             // SAFETY: this part of the range is for this file and its cells, and nobody uses it before `ahead` is set.
             let work = || unsafe {
-                if sys::map_code(to, head.contents, &file, head.name.length as usize - head.contents)? {
+                let signature = head.name.length as usize - head.contents;
+                if sys::map_code(to, head.contents, &file, signature, self.listing.is_some())? {
                     self.space().note_mapped(to, head.contents);
                 }
                 if cells > 0 { sys::commit(self.space().at(part.cells().start), cells) } else { Ok(()) }
@@ -347,7 +348,8 @@ impl Vm {
     /// Lets the methods of the mapped file use its code. A start image has methods that do so already. Code that was made for
     /// an app takes the place of the platform's, and waits for the [classes that it names](super::kept).
     pub fn enter_ahead(&self, part: Part) {
-        let units = self.ahead[part as usize].get().map_or(&[][..], |a| a.units);
+        let units = self.units_ahead(part);
+        self.list_ahead(part);
         if part == Part::App {
             let there: std::collections::HashSet<u32> = self.classes().iter().map(|c| c.id).collect();
             return self.wait_for_classes(units, |id| there.contains(&id));
@@ -359,6 +361,10 @@ impl Vm {
                 self.enter(method, unit);
             }
         }
+    }
+
+    pub(super) fn units_ahead(&self, part: Part) -> &'static [Unit] {
+        self.ahead[part as usize].get().map_or(&[], |a| a.units)
     }
 }
 

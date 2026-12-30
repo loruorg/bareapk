@@ -98,11 +98,18 @@ pub unsafe fn commit_code(p: *mut u8, len: usize) -> io::Result<()> {
 }
 
 /// Puts the first `len` bytes of a file with code in the place of a part of a reservation. `signature` bytes behind them tell
-/// macOS that the code may run. True if the pages are those of the file, false if they are a copy.
+/// macOS that the code may run. With `copies`, other systems read the file into memory of the process. True if the pages are
+/// those of the file, false if they are a copy.
 ///
 /// # Safety
 /// `p..p + len` consists of whole pages of one reservation, nobody uses it, and nobody changes the file.
-pub unsafe fn map_code(p: *mut u8, len: usize, file: &std::fs::File, signature: usize) -> io::Result<bool> {
+pub unsafe fn map_code(
+    p: *mut u8,
+    len: usize,
+    file: &std::fs::File,
+    signature: usize,
+    copies: bool,
+) -> io::Result<bool> {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -125,9 +132,10 @@ pub unsafe fn map_code(p: *mut u8, len: usize, file: &std::fs::File, signature: 
         }
         #[cfg(not(target_vendor = "apple"))]
         let _ = signature;
+        let maps = !copies || cfg!(target_vendor = "apple");
         let (all, flags) = (libc::PROT_READ | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_FIXED);
         // SAFETY: the caller owns the range.
-        if unsafe { libc::mmap(p.cast(), len, all, flags, file.as_raw_fd(), 0) } != libc::MAP_FAILED {
+        if maps && unsafe { libc::mmap(p.cast(), len, all, flags, file.as_raw_fd(), 0) } != libc::MAP_FAILED {
             return Ok(true);
         }
         // Some file systems have no files that run. Then the process gets a copy.
@@ -137,7 +145,7 @@ pub unsafe fn map_code(p: *mut u8, len: usize, file: &std::fs::File, signature: 
     #[cfg(not(target_vendor = "apple"))]
     {
         use std::io::{Read, Seek, SeekFrom};
-        let _ = signature;
+        let _ = (signature, copies);
         // SAFETY: the caller owns the range.
         unsafe { commit_code(p, len)? };
         let mut from = file;
