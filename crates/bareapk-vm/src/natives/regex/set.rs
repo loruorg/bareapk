@@ -9,7 +9,7 @@ use crate::natives::icu::props::{Props, category as cat};
 
 pub(super) const LAST: u32 = 0x10_ffff;
 /// Characters whose properties are together in the tables of ICU.
-const BLOCK: u32 = 32;
+const TOGETHER: u32 = 32;
 /// From here on, characters with the same properties are alike for every test.
 const ALIKE: u32 = 0x3000;
 
@@ -52,7 +52,7 @@ impl Set {
         };
         // The block before, if all its characters gave the same. Most of Unicode is like the block before it.
         let mut before = None;
-        for first in (0..=LAST).step_by(BLOCK as usize) {
+        for first in (0..=LAST).step_by(TOGETHER as usize) {
             let block = p.block(first);
             if first >= ALIKE
                 && let Some((same, is_in)) = before
@@ -63,7 +63,7 @@ impl Set {
             }
             let is_in = test(first);
             let mut is_even = true;
-            for c in first..first + BLOCK {
+            for c in first..first + TOGETHER {
                 let own = test(c);
                 is_even &= own == is_in;
                 note(c, own);
