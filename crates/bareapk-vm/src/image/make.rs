@@ -277,6 +277,7 @@ pub fn make(
         if refused.len() == before && next == first {
             let made = write(&env, tables, folder, &key, code, &refused)?;
             remove_old(folder, "image");
+            remove_parts(folder);
             return Ok(Some(made));
         }
         let aside = Aside::with_first(next);
@@ -595,10 +596,10 @@ fn add_code(env: &Env, path: &Path, key: &Key, make: MakeCode<'_>) -> Result<Opt
     Ok(Some(name))
 }
 
-/// Removes images of programs and platforms that are no longer in use. Which ones that are nobody knows, so the newest
-/// stay.
+/// Removes images of other programs and platforms that no session [holds](crate::mem::space::Space::hold). A few new ones
+/// stay, because somebody can use two versions of the program in turns.
 pub(super) fn remove_old(folder: &Path, extension: &str) {
-    const KEPT: usize = 8;
+    const KEPT: usize = 3;
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
     let mut images: Vec<_> = files
         .filter(|p| p.extension().is_some_and(|e| e == extension))
@@ -607,12 +608,24 @@ pub(super) fn remove_old(folder: &Path, extension: &str) {
     images.sort();
     let old = images.len().saturating_sub(KEPT);
     for (_, path) in &images[..old] {
+        // The lock ends with this round.
+        let file = std::fs::File::open(path);
+        if !file.as_ref().is_ok_and(|f| f.try_lock().is_ok()) {
+            continue;
+        }
         // Windows keeps a file that a session has mapped. The next maker tries it again.
         let _ = std::fs::remove_file(path);
         for other in ["code", "plan", "classes.new"] {
             let _ = std::fs::remove_file(path.with_extension(other));
         }
     }
+}
+
+/// Removes what makers have left that did not come to their end. The caller has the lock of the folder, so no other one works.
+fn remove_parts(folder: &Path) {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
+    // Such a file has a name that nobody opens, so an error here costs only the space.
+    files.filter(|p| p.extension().is_some_and(|e| e == "new")).for_each(|p| _ = std::fs::remove_file(p));
 }
 
 /// The field of an object that names something of this process: one of `numbers`, or a file.
