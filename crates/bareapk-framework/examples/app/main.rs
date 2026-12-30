@@ -1,7 +1,7 @@
 //! Runs an app without a window and prints its log:
-//! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] app.apk`.
+//! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND] app.apk`.
 //!
-//! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
+//! `--shell` runs a command line of the device after a second, and can be there more than once. `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 
 mod explore;
 
@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Request, SessionOptions,
+    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Reply, Request, SessionOptions,
 };
 use bareapk_framework::Runtime;
 
@@ -43,7 +43,7 @@ impl EngineHost for Terminal {
 fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
-    let (mut steps, mut keep) = (0, false);
+    let (mut steps, mut keep, mut commands) = (0, false, Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -53,6 +53,7 @@ fn main() -> ExitCode {
             "--picture" => picture = args.next(),
             "--use" => steps = args.next().and_then(|v| v.parse().ok()).unwrap_or(steps),
             "--keep" => keep = true,
+            "--shell" => commands.extend(args.next()),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -75,6 +76,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if !commands.is_empty() {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    for command in commands {
+        match engine.handle(Request::Shell { command: command.clone() }) {
+            Ok((Reply::Shell { code, output }, _)) => println!("$ {command}\n{output}exit code {code}"),
+            other => println!("$ {command}: {other:?}"),
+        }
+    }
     let mut is_over = false;
     if steps > 0 {
         is_over = use_app(&engine, &ended, steps, picture.as_deref());

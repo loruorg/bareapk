@@ -81,10 +81,12 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
         if out.lines.last().is_some_and(|line| expected.get(last) != Some(&line.as_str())) {
             // What the app logs next helps to see why.
             while let Ok(event) = told.recv_timeout(Duration::from_millis(300)) {
-                if let Event::Log(line) = event
-                    && tags.contains(line.tag.as_str())
-                {
-                    out.lines.push(format!("{}: {}", line.tag, line.message));
+                match event {
+                    Event::Log(line) if tags.contains(line.tag.as_str()) => {
+                        out.lines.push(format!("{}: {}", line.tag, line.message));
+                    }
+                    Event::Ended(reason) => out.end = format!("{reason:?}"),
+                    _ => {}
                 }
             }
             break;

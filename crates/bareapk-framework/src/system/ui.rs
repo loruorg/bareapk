@@ -5,14 +5,21 @@ use bareapk_vm::{Env, Ref, Thrown, Value};
 use crate::callback::callback;
 use crate::java;
 
-/// The number of a style of the platform.
-pub(super) fn style(env: &Env, name: &str) -> Result<i32, Thrown> {
-    env.static_field("com/android/internal/R$style", name)
+/// The number of a resource of the platform. The class with these numbers has only those that its own code uses.
+pub(super) fn resource(env: &Env, kind: &str, name: &str) -> Result<i32, Thrown> {
+    let class = "android/content/res/Resources";
+    let resources: Ref = env.call_static(class, "getSystem", "()Landroid/content/res/Resources;", ())?;
+    let types = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I";
+    let names = (env.new_string(name)?, env.new_string(kind)?, env.new_string("android")?);
+    match env.call::<i32>(resources, "getIdentifier", types, names)? {
+        0 => Err(env.throw_state(&format!("the platform has no {kind} {name}"))),
+        id => Ok(id),
+    }
 }
 
 /// A text of the platform in the language of the device.
 pub(super) fn text(env: &Env, context: Ref, name: &str) -> Result<String, Thrown> {
-    let id: i32 = env.static_field("com/android/internal/R$string", name)?;
+    let id = resource(env, "string", name)?;
     let text: Ref = env.call(context, "getString", "(I)Ljava/lang/String;", (id,))?;
     env.string(text)
 }
@@ -114,7 +121,7 @@ pub(super) fn list(
 
 /// Puts new texts into a list.
 pub(super) fn fill(env: &Env, activity: Ref, list: Ref, lines: &[String]) -> Result<(), Thrown> {
-    let row: i32 = env.static_field("android/R$layout", "simple_list_item_1")?;
+    let row = resource(env, "layout", "simple_list_item_1")?;
     let types = "(Landroid/content/Context;I[Ljava/lang/Object;)V";
     let adapter =
         env.new_object("android/widget/ArrayAdapter", types, (activity, row, env.new_string_array(lines)?))?;
@@ -150,7 +157,7 @@ pub(super) fn dialog(
     const CLICK: &str = "android/content/DialogInterface$OnClickListener";
     const BUILDER: &str = "Landroid/app/AlertDialog$Builder;";
     const TEXT: &str = "Ljava/lang/CharSequence;";
-    let theme = style(env, "Theme_DeviceDefault_Dialog_Alert_DayNight")?;
+    let theme = resource(env, "style", "Theme.DeviceDefault.Dialog.Alert.DayNight")?;
     let builder = env.new_object(
         "android/app/AlertDialog$Builder",
         "(Landroid/content/Context;I)V",

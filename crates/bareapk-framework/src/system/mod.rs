@@ -20,14 +20,14 @@ struct Screen {
     /// With slashes.
     class: &'static str,
     label: &'static str,
-    /// Name in `com.android.internal.R.style`.
+    /// Name of the style.
     theme: &'static str,
     open: Open,
 }
 
 /// A theme that shows what lies below, for screens that are a dialog.
-const DIALOG: &str = "Theme_Translucent_NoTitleBar";
-const FULL: &str = "Theme_DeviceDefault_DayNight";
+const DIALOG: &str = "Theme.Translucent.NoTitleBar";
+const FULL: &str = "Theme.DeviceDefault.DayNight";
 
 static SCREENS: [Screen; 4] = [
     Screen { class: "com/bareapk/system/Files", label: "Files", theme: FULL, open: files::open },
@@ -99,7 +99,7 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     java::set_text(env, out, "packageName", Some(PACKAGE))?;
     java::set_text(env, out, "processName", Some(PACKAGE))?;
     java::set_text(env, out, "nonLocalizedLabel", Some(screen.label))?;
-    env.set_field(out, "theme", ui::style(env, screen.theme)?)?;
+    env.set_field(out, "theme", ui::resource(env, "style", screen.theme)?)?;
     env.set_field(out, "exported", true)?;
     env.set_field(out, "enabled", true)?;
     // `ActivityInfo.FLAG_HARDWARE_ACCELERATED`.

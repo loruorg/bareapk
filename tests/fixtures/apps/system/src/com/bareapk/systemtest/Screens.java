@@ -1,0 +1,251 @@
+package com.bareapk.systemtest;
+
+import android.accounts.Account;
+import android.accounts.AccountManager;
+import android.app.Activity;
+import android.app.LocaleManager;
+import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.UriPermission;
+import android.content.res.Configuration;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.LocaleList;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.util.Log;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Arrays;
+
+/** Uses the screens and the content that belong to the system of a phone. */
+public class Screens extends Activity {
+    private MediaSession session;
+
+    private static void log(String text) {
+        Log.i("Screens", text);
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        log("ready");
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        try {
+            run(intent.getAction());
+        } catch (Exception e) {
+            log("failed " + Log.getStackTraceString(e));
+        }
+    }
+
+    private void run(String step) throws Exception {
+        switch (step) {
+            case "ask":
+                log("explain " + shouldShowRequestPermissionRationale("android.permission.CAMERA"));
+                requestPermissions(new String[] {"android.permission.CAMERA"}, 7);
+                break;
+            case "open":
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("text/*")
+                        .addCategory(Intent.CATEGORY_OPENABLE), 1);
+                break;
+            case "create":
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
+                        .putExtra(Intent.EXTRA_TITLE, "new"), 2);
+                break;
+            case "tree":
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 3);
+                break;
+            case "share":
+                Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "shared text");
+                startActivity(Intent.createChooser(send, "Pick one"));
+                break;
+            case "settings":
+                Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName()));
+                log("resolves " + (details.resolveActivity(getPackageManager()) != null));
+                startActivity(details);
+                break;
+            case "nobody":
+                try {
+                    startActivity(new Intent("com.example.NOBODY"));
+                } catch (android.content.ActivityNotFoundException e) {
+                    log("nobody");
+                }
+                break;
+            case "media":
+                media();
+                break;
+            case "accounts":
+                accounts();
+                break;
+            case "session":
+                session();
+                break;
+            case "language":
+                getSystemService(LocaleManager.class).setApplicationLocales(LocaleList.forLanguageTags("ar"));
+                break;
+            default:
+                log("unknown " + step);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+        log("asked " + code + " " + names[0] + " " + results[0]);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (data == null) {
+            log("result " + request + " " + result);
+            return;
+        }
+        Uri uri = data.getData();
+        log("result " + request + " " + result + " " + uri);
+        ContentResolver resolver = getContentResolver();
+        try {
+            if (request == 1) {
+                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try (InputStream in = resolver.openInputStream(uri);
+                        Cursor row = resolver.query(uri, new String[] {"_display_name", "_size"}, null, null, null)) {
+                    row.moveToFirst();
+                    log("read " + new String(in.readAllBytes()).trim() + " " + row.getString(0) + " " + row.getLong(1) + " "
+                            + resolver.getType(uri));
+                }
+                for (UriPermission permission : resolver.getPersistedUriPermissions()) {
+                    log("keeps " + permission.getUri().getLastPathSegment() + " " + permission.isWritePermission());
+                }
+            } else if (request == 2) {
+                try (OutputStream out = resolver.openOutputStream(uri)) {
+                    out.write("written".getBytes());
+                }
+            } else if (request == 3) {
+                Uri folder = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
+                Uri made = DocumentsContract.createDocument(resolver, folder, "text/plain", "in tree");
+                log("made " + DocumentsContract.getDocumentId(made));
+                Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
+                try (Cursor rows = resolver.query(children, new String[] {"_display_name"}, null, null, null)) {
+                    String[] names = new String[rows.getCount()];
+                    while (rows.moveToNext()) {
+                        names[rows.getPosition()] = rows.getString(0);
+                    }
+                    Arrays.sort(names);
+                    log("children " + String.join(",", names));
+                }
+                log("deleted " + DocumentsContract.deleteDocument(resolver, made));
+            }
+        } catch (IOException e) {
+            log("failed " + Log.getStackTraceString(e));
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        getWindow().getDecorView().post(() -> {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard.hasPrimaryClip()) {
+                log("clipboard " + clipboard.getPrimaryClip().getItemAt(0).getText());
+                clipboard.clearPrimaryClip();
+            }
+        });
+    }
+
+    private void media() throws IOException {
+        ContentResolver resolver = getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, "dot.png");
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Test");
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+        Uri uri = resolver.insert(collection, values);
+        try (OutputStream out = resolver.openOutputStream(uri)) {
+            Bitmap.createBitmap(3, 2, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out);
+        }
+        values.clear();
+        values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+        log("updated " + resolver.update(uri, values, null, null));
+        String[] columns = {"_display_name", "width", "height", "bucket_display_name", "mime_type", "is_pending", "relative_path"};
+        try (Cursor rows = resolver.query(collection, columns, "_size > ?", new String[] {"10"}, "date_added DESC")) {
+            while (rows.moveToNext()) {
+                StringBuilder text = new StringBuilder("image");
+                for (int i = 0; i < columns.length; i++) {
+                    text.append(' ').append(rows.getString(i));
+                }
+                log(text.toString());
+            }
+        }
+        log("type " + resolver.getType(uri) + " deleted " + resolver.delete(uri, null, null));
+        try (Cursor rows = resolver.query(collection, null, null, null, null)) {
+            log("images " + rows.getCount());
+        }
+    }
+
+    private void accounts() {
+        AccountManager manager = AccountManager.get(this);
+        Account account = new Account("me", "com.bareapk.systemtest");
+        Bundle data = new Bundle();
+        data.putString("server", "a.b");
+        log("added " + manager.addAccountExplicitly(account, "secret", data) + " "
+                + manager.addAccountExplicitly(account, "secret", null));
+        manager.setAuthToken(account, "full", "t1");
+        manager.setUserData(account, "server", manager.getUserData(account, "server") + "/x");
+        log("accounts " + manager.getAccounts().length + " " + manager.getPassword(account) + " "
+                + manager.getUserData(account, "server") + " " + manager.peekAuthToken(account, "full"));
+        log("removed " + manager.removeAccountExplicitly(account) + " " + manager.getAccountsByType("com.bareapk.systemtest").length);
+    }
+
+    private void session() {
+        session = new MediaSession(this, "player");
+        session.setCallback(new MediaSession.Callback() {
+            @Override
+            public void onPause() {
+                log("onPause");
+                session.setPlaybackState(new PlaybackState.Builder().setState(PlaybackState.STATE_PAUSED, 5, 0).build());
+            }
+        });
+        MediaController controller = new MediaController(this, session.getSessionToken());
+        controller.registerCallback(new MediaController.Callback() {
+            @Override
+            public void onMetadataChanged(MediaMetadata metadata) {
+                log("metadata " + metadata.getString(MediaMetadata.METADATA_KEY_TITLE));
+                controller.getTransportControls().pause();
+            }
+
+            @Override
+            public void onPlaybackStateChanged(PlaybackState state) {
+                log("state " + state.getState() + " " + controller.getPlaybackState().getPosition());
+                session.release();
+            }
+
+            @Override
+            public void onSessionDestroyed() {
+                log("destroyed");
+            }
+        });
+        session.setActive(true);
+        session.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, "Song").build());
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        log("language " + configuration.getLocales().toLanguageTags() + " " + configuration.getLayoutDirection() + " "
+                + getSystemService(LocaleManager.class).getApplicationLocales().toLanguageTags());
+    }
+}
