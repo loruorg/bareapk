@@ -203,8 +203,8 @@ impl<'a> Marker<'a> {
         self.mark(env.peer.get().offset());
         env.each_rooted(|r| self.mark(r.offset()));
         let mut frame = env.frame.get();
-        // SAFETY: the thread is stopped, so its activations do not change.
         let mut called = false;
+        // SAFETY: the thread is stopped, so its activations do not change.
         while let Some(f) = unsafe { frame.as_ref() } {
             self.scan_frame(f, called);
             // Host code between two activations can still need the arguments of the call, for example while it starts a

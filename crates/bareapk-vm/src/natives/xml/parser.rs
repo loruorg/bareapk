@@ -142,6 +142,9 @@ fn is_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
 }
 
+/// The public and the system part of a place outside of the document.
+type Place = (Option<String>, Option<String>);
+
 /// Reads parts of one piece of markup.
 struct Cursor<'a> {
     rest: &'a str,
@@ -177,7 +180,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// `SYSTEM "x"` or `PUBLIC "y" "x"`. A notation can have only the public part.
-    fn external(&mut self) -> Result<Option<(Option<String>, Option<String>)>, Error> {
+    fn external(&mut self) -> Result<Option<Place>, Error> {
         if self.eat("SYSTEM") {
             self.space();
             return Ok(Some((None, Some(self.quoted()?.to_owned()))));
@@ -424,15 +427,15 @@ impl Parser {
                 n => Ok(Some(n)),
             };
         }
-        if rest.starts_with('&') {
-            let Some(end) = rest.find(';') else {
+        if let Some(reference) = rest.strip_prefix('&') {
+            let Some(end) = reference.find(';') else {
                 // A reference that never ends is an error as soon as something is in it that no name has.
-                let is_name = rest[1..].chars().all(|c| is_name(c) || c == '#');
+                let is_name = reference.chars().all(|c| is_name(c) || c == '#');
                 return if is_name { Ok(None) } else { Err(INVALID) };
             };
-            let name = rest[1..end].to_owned();
-            self.reference(&name, end + 1)?;
-            return Ok(Some(end + 1));
+            let name = reference[..end].to_owned();
+            self.reference(&name, end + 2)?;
+            return Ok(Some(end + 2));
         }
         let end = rest.find(['<', '&']);
         let n =
@@ -527,12 +530,12 @@ impl Parser {
             self.in_cdata = true;
             return Ok(Some(9));
         }
-        if rest.starts_with("<!DOCTYPE") {
-            let Some(end) = end_of_type(&rest[9..]) else { return Ok(None) };
+        if let Some(inside) = rest.strip_prefix("<!DOCTYPE") {
+            let Some(end) = end_of_type(inside) else { return Ok(None) };
             if self.has_root {
                 return Err(SYNTAX);
             }
-            let inside = rest[9..9 + end].to_owned();
+            let inside = inside[..end].to_owned();
             self.document_type(&inside)?;
             return Ok(Some(end + 10));
         }
@@ -728,10 +731,10 @@ impl Parser {
                 let end = rest.find(';').ok_or(INVALID)?;
                 self.declared.is_partial = true;
                 c.rest = &rest[end + 1..];
-            } else if rest.starts_with("<!--") {
-                let end = rest[4..].find("-->").ok_or(UNCLOSED)?;
-                self.ready.push_back(Event::Comment(lines(&rest[4..4 + end])?));
-                c.rest = &rest[end + 7..];
+            } else if let Some(comment) = rest.strip_prefix("<!--") {
+                let end = comment.find("-->").ok_or(UNCLOSED)?;
+                self.ready.push_back(Event::Comment(lines(&comment[..end])?));
+                c.rest = &comment[end + 3..];
             } else if rest.starts_with("<?") {
                 let end = rest.find("?>").ok_or(UNCLOSED)?;
                 let mut p = Cursor { rest: &rest[2..end] };
