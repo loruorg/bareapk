@@ -13,7 +13,7 @@ pub(crate) struct Sheet {
     pixels: RwLock<Pixels>,
 }
 
-enum Pixels {
+pub(crate) enum Pixels {
     Plain(Vec<u8>),
     Packed(Box<[u8]>),
 }

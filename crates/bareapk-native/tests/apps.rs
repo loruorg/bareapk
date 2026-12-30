@@ -51,8 +51,8 @@ fn install(os: &Os, apk: &Path) -> Vec<String> {
     let archive = Archive::open(apk).unwrap();
     let all = native::libraries(&archive, ABI);
     for l in &all {
-        if !archive.is_mappable(l.entry, 4096).unwrap() {
-            let content = archive.read(l.entry).unwrap().to_vec();
+        if !archive.is_mappable(&l.entry, 4096).unwrap() {
+            let content = archive.read(&l.entry).unwrap().to_vec();
             os.add_file(&format!("{APP}/lib/arm64/{}", l.name), content, 0o755).unwrap();
         }
     }
