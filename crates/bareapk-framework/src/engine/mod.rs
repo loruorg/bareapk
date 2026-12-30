@@ -115,6 +115,7 @@ impl Runtime {
             paused: false,
             abi: app.abi.clone(),
             api_level: self.session.device.api,
+            adb: None,
         }
     }
 

@@ -35,6 +35,7 @@ required-features = ["test-engine"]
 
 [dependencies]
 bareapk-control.workspace = true
+bareapk-adb.workspace = true
 bareapk-apk.workspace = true
 bareapk-framework.workspace = true
 bareapk-image.workspace = true

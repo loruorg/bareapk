@@ -1,0 +1,30 @@
+[package]
+name = "bareapk-adb"
+description = "The device side of the Android Debug Bridge: adb connect, shell, push, pull, forward and reverse for BareAPK sessions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["android", "adb", "adbd", "debugging"]
+categories = ["emulators", "network-programming"]
+
+[dependencies]
+bareapk-control.workspace = true
+bareapk-os.workspace = true
+bareapk-shell.workspace = true
+base64.workspace = true
+directories.workspace = true
+getrandom.workspace = true
+parking_lot.workspace = true
+rsa.workspace = true
+sha1.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

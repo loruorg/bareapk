@@ -45,6 +45,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-pdf` | writes display lists as PDF files, draws PDF pages | `gfx` |
 | `bareapk-media` | audio and video containers, decoders, mixing | |
 | `bareapk-shell` | Shell of the device with streams: `sh`, file and text commands, `am`, `pm`, `input`, `dumpsys`, `logcat` and others over a trait `Device` | |
+| `bareapk-adb` | the device side of `adb`: keys, streams, files, `forward` and `reverse` over a `Device` of the shell | `shell`, `os`, `control` |
 | `bareapk-sql` | SQL database that reads and writes SQLite 3 files: journals, planner, full-text search, JSON | |
 | `bareapk-os` | the Linux that guests see: descriptors, path mapping, files, pipes, sockets, epoll, shared memory, clocks, `/proc` | |
 | `bareapk-vm` | object model, heap, class linker, interpreter, threads, `java.*` natives | `dex`, `os` |
@@ -242,7 +243,8 @@ Translated and copied code must give the same result, and tests compare them wit
 
 `bareapk` as a library starts each session as a child process (`bareapk session`). A crash in guest machine code ends one
 session and nothing else. Control messages (`bareapk-control`) go through the standard input and output of the child, so
-there is no port, no path and no permission to manage, and a session ends when its controller ends. Screens travel through
+there is no port, no path and no permission to manage, and a session ends when its controller ends. Only `adb` needs a
+port. The session opens it when the options ask for one, on 127.0.0.1, for the `adb` keys of the current user. Screens travel through
 a memory-mapped file with a sequence counter.
 
 `bareapk-framework` implements the trait `Engine`: it answers requests and calls an `EngineHost` with events and frames.

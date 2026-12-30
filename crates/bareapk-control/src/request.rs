@@ -330,6 +330,9 @@ pub struct SessionInfo {
     pub abi: Option<String>,
     /// Android API level of the platform.
     pub api_level: u32,
+    /// Address for `adb connect`, when the session was started with a port for it.
+    #[serde(default)]
+    pub adb: Option<String>,
 }
 
 /// What a session uses.
