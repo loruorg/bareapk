@@ -169,6 +169,9 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                         save!();
                                         env.stop_here();
                                         sys::clear_dead_stack();
+                                        if !env.exception.get().is_null() {
+                                            break 'throw;
+                                        }
                                     }
                                     if env.uses_fuel() {
                                         // The look for code can stop for a collection.
@@ -1035,6 +1038,9 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                     env.stop_here();
                     sys::clear_dead_stack();
                     env.held.set(0);
+                    if !env.exception.get().is_null() {
+                        unwind!()
+                    }
                 }
                 pc = pc.add(3);
                 continue 'resume;
@@ -1047,7 +1053,13 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
             regs = new_regs;
             pc = target.insns();
             tables = env.at(target.tables.load(Relaxed)).cast();
-            env.safepoint();
+            if env.poll.load(Relaxed) != 0 {
+                (*frame).pc.set(pc);
+                env.stop_here();
+                if !env.exception.get().is_null() {
+                    unwind!()
+                }
+            }
         }
     }
 }
