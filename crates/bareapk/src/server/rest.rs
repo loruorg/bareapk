@@ -37,6 +37,7 @@ impl IntoResponse for Problem {
             FailureKind::InvalidRequest => StatusCode::BAD_REQUEST,
             FailureKind::NotFound => StatusCode::NOT_FOUND,
             FailureKind::Unsupported => StatusCode::NOT_IMPLEMENTED,
+            FailureKind::SetupNeeded => StatusCode::SERVICE_UNAVAILABLE,
             FailureKind::Timeout => StatusCode::REQUEST_TIMEOUT,
             FailureKind::Ended => StatusCode::GONE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,

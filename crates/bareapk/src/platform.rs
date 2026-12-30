@@ -72,8 +72,14 @@ impl Runtime {
     ) -> Result<Platform> {
         let installed = self.platforms().into_iter().find(|p| p.info.api == api).ok_or_else(|| {
             let text = format!("Android with API level {api} is not installed. Run `bareapk setup` first");
-            Failure::new(FailureKind::NotFound, text)
+            Failure::new(FailureKind::SetupNeeded, text)
         })?;
+        if installed.info.rules < bareapk_image::RULES {
+            let text = format!(
+                "the files of API level {api} are from an older BareAPK. Run `bareapk setup --api {api}` first"
+            );
+            return Err(Failure::new(FailureKind::SetupNeeded, text));
+        }
         self.with_package(api, abi, accept, progress, |file, progress| {
             let info = bareapk_image::add_abi(file, abi, &installed.folder, progress).map_err(failure)?;
             Ok(Platform { folder: installed.folder.clone(), info })
@@ -130,5 +136,14 @@ impl Runtime {
         }
         std::fs::rename(&work, &folder).map_err(failed)?;
         Ok(Platform { folder, info })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_runtime_wants_what_the_setup_makes() {
+        assert_eq!(bareapk_framework::IMAGE_RULES, bareapk_image::RULES);
+        assert_eq!(bareapk_framework::IMAGE_FORMAT, bareapk_image::FORMAT);
     }
 }

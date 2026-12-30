@@ -104,6 +104,7 @@ An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`,
 | `not_found` | there is no such app, action or file |
 | `timeout` | the view did not come, or the app did not become quiet |
 | `unsupported` | BareAPK cannot do this yet |
+| `setup_needed` | the Android platform files are missing, incomplete, or from an older BareAPK. `bareapk setup` makes them |
 | `ended` | the app has ended. The message has the stack trace of a crash |
 | `internal` | a mistake in BareAPK. Please [report it](https://github.com/loruorg/bareapk/issues) |
 

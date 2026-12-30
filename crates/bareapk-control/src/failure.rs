@@ -11,6 +11,9 @@ pub enum FailureKind {
     NotFound,
     /// The runtime cannot do this yet, or not on this host.
     Unsupported,
+    /// The Android platform files are missing, incomplete, or made for an older BareAPK. The message names the command that
+    /// makes them.
+    SetupNeeded,
     /// The app did not answer in time.
     Timeout,
     /// The session has ended.

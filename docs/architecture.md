@@ -67,7 +67,7 @@ releases never contain platform files.
 
 ```
 image/
-  image.json            format version, API level, release, ABI list, source packages
+  image.json            format version, number of the file rules, API level, release, ABI list, source packages, parts
   files.json            size and SHA-256 of each file
   framework/*.dex       every DEX file of the boot class path, uncompressed
   framework/boot.json   those files in boot order, each with the path of its JAR on a device
@@ -87,6 +87,9 @@ image/
 ```
 
 The folder appears under its name only when it is complete. `image.json` has `version` 1. A program refuses a larger number.
+`rules` is the number of the rules that choose the files, `RULES` in `bareapk-image`. It grows when the runtime needs files that
+older folders do not have. A start with a smaller number, or without a file or folder that `parts` names, ends with
+`setup_needed` and the command that makes the folder again. The check is one listing of the folder.
 
 ## Object model and heap
 

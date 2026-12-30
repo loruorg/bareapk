@@ -31,6 +31,7 @@ use bareapk_vm::Registry;
 
 pub use engine::Runtime;
 pub use engine::again::App;
+pub use image::{FORMAT as IMAGE_FORMAT, RULES as IMAGE_RULES};
 
 /// Adds the natives of the framework to a runtime that has not started yet.
 pub fn register(reg: &mut Registry) {
