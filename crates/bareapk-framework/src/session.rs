@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, SessionOptions};
 use bareapk_native::Jni;
@@ -15,6 +15,7 @@ use parking_lot::{Condvar, Mutex};
 use crate::app::InstalledApp;
 use crate::device::Device;
 use crate::launch::{Begin, Waiting};
+use crate::timeline::Timeline;
 
 /// Another version of the app that was checked and waits.
 #[derive(Clone, Debug)]
@@ -47,7 +48,7 @@ pub(crate) struct Session {
     pub device: Device,
     pub os: Arc<Os>,
     pub log: Arc<Log>,
-    pub start: Instant,
+    pub timeline: Timeline,
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
     jni: OnceLock<Arc<Jni>>,
@@ -66,6 +67,7 @@ impl Session {
         device: Device,
         os: Arc<Os>,
         begin: Option<Begin>,
+        timeline: Timeline,
     ) -> Arc<Self> {
         let is_update = begin.as_ref().is_some_and(|b| b.waiting.is_none());
         let (log, waiting) = match begin {
@@ -87,7 +89,7 @@ impl Session {
             device,
             os,
             log,
-            start: Instant::now(),
+            timeline,
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
             jni: OnceLock::new(),

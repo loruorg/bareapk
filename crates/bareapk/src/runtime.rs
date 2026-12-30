@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use bareapk_control::{Display, Failure, FailureKind, Network, Orientation, SessionOptions, Theme};
 
@@ -259,7 +260,8 @@ impl AppBuilder {
 
     /// Starts the app and returns when it answers requests.
     pub fn start(&self) -> Result<App> {
-        App::start(&self.runtime.program, self.options()?)
+        let asked = UNIX_EPOCH.elapsed().ok().and_then(|t| u64::try_from(t.as_micros()).ok());
+        App::start(&self.runtime.program, SessionOptions { asked_at: asked, ..self.options()? })
     }
 }
 

@@ -392,7 +392,7 @@ pub struct SessionInfo {
 }
 
 /// What a session uses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[allow(missing_docs)]
 pub struct Stats {
     /// Memory of the process that only it uses, in bytes.
@@ -408,6 +408,22 @@ pub struct Stats {
     /// Frames that came too late.
     pub janky_frames: u64,
     pub threads: u32,
+    /// The parts of the start until the first picture, in their order.
+    #[serde(default)]
+    pub start: Vec<StartPart>,
+}
+
+/// A part of the start of an app.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct StartPart {
+    pub name: String,
+    /// How long it took, in milliseconds.
+    pub ms: f64,
+    /// Processor time of all threads in that time, in milliseconds.
+    pub cpu_ms: f64,
+    /// How often a page of memory was not there when a thread touched it.
+    pub page_faults: u64,
 }
 
 /// The memory of a session by purpose. All numbers are bytes.

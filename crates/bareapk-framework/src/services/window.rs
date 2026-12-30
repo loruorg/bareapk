@@ -16,6 +16,7 @@ use crate::natives::view::input::{self, Channel, InputEvent};
 use crate::natives::view::surface::{self, Layer};
 use crate::screen::{self, Shown};
 use crate::session::Session;
+use crate::timeline::Part;
 
 const SESSION: &str = "android/view/IWindowSession";
 /// Results of `addToDisplay`: the app is visible and the device has a touch screen.
@@ -220,6 +221,7 @@ impl Windows {
         attached: Ref,
         scale: Ref,
     ) -> Result<i32, Thrown> {
+        self.session.timeline.end(Part::Activity);
         let state = self.session.device.state();
         fill_insets(env, &state, requested_types, insets)?;
         let way = if channel.is_null() {
@@ -294,6 +296,7 @@ impl Windows {
         _controls: Ref,
         _extra: Ref,
     ) -> Result<i32, Thrown> {
+        self.session.timeline.end(Part::Measure);
         let style = params.non_null().map(|p| Style::read(env, p)).transpose()?;
         let visible = visibility == VISIBLE;
         let (layer, first, types, params) = self.with(env, window, |w| {

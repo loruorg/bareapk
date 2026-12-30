@@ -33,7 +33,15 @@ fn runtime() -> Option<Attached> {
     let config = device.state().config(folder.api);
     let app = InstalledApp::install(&options.apks, &profile, &folder, &config, true).unwrap();
     let os = bareapk_vm::plain_os(image.as_ref(), Vec::new()).unwrap();
-    let session = Session::new(options, Arc::new(Silent), app, device, os.clone(), None);
+    let session = Session::new(
+        options,
+        Arc::new(Silent),
+        app,
+        device,
+        os.clone(),
+        None,
+        crate::timeline::Timeline::new(None),
+    );
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);
     crate::register(&mut registry);

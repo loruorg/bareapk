@@ -122,6 +122,10 @@ pub struct SessionOptions {
     /// has the address. Only the `adb` keys of the current user may connect.
     #[serde(default)]
     pub adb_port: Option<u16>,
+    /// When somebody asked for the app, in microseconds since 1970. The time of the first picture counts from it. Without it
+    /// the time counts from the first step of the session.
+    #[serde(default)]
+    pub asked_at: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -150,6 +154,7 @@ impl SessionOptions {
             shared_folder: None,
             trace_memory: false,
             adb_port: None,
+            asked_at: None,
         }
     }
 }

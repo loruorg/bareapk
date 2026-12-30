@@ -17,6 +17,7 @@ use super::package::{info, providers_of};
 use super::provider;
 use crate::java;
 use crate::session::Session;
+use crate::timeline::Part;
 use broadcasts::{Outcome, broadcasts};
 use pending::{Wanted, senders};
 use services::services;
@@ -63,6 +64,7 @@ struct ActivityManager {
 impl ActivityManager {
     /// The app process is ready. It is told what it is, and then its first activity opens.
     fn attach(&self, env: &Env, thread: Ref, _start: i64) -> Result<(), Thrown> {
+        self.session.timeline.end(Part::Attach);
         self.stack.set_thread(env, thread);
         let data = env.new_object("android/app/ActivityThread$AppBindData", "()V", ())?;
         self.fill_bind_data(env, data)?;
@@ -100,6 +102,7 @@ impl ActivityManager {
     }
 
     fn finish_attach(&self, env: &Env, _start: i64) -> Result<(), Thrown> {
+        self.session.timeline.end(Part::Application);
         self.stack.open_main(env)?;
         // What was on when the device was last used is on again.
         crate::services::widgets::start(env)?;

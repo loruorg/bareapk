@@ -38,6 +38,7 @@ mod props;
 mod shm;
 mod stream;
 mod sysinfo;
+mod usage;
 mod wait;
 
 use std::path::PathBuf;
@@ -61,6 +62,7 @@ pub use net::{
 pub use net::{SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
+pub use usage::{Usage, usage};
 pub use wait::{Task, deadline_after};
 
 /// Gets the number of the signal and the report when guest code crashes.

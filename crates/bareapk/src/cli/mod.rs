@@ -1,5 +1,6 @@
 mod memory;
 mod setup;
+mod timing;
 
 use std::{
     path::{Path, PathBuf},
@@ -140,6 +141,9 @@ struct Run {
     /// Let adb connect to the app on this port of 127.0.0.1. Without a number it takes a free one.
     #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "0")]
     adb: Option<u16>,
+    /// Print how long each part of the start took, and stop the app after its first picture.
+    #[arg(long)]
+    timing: bool,
     /// Print the log of the app from this level: verbose, debug, info, warn, error.
     #[arg(long, value_name = "LEVEL", value_parser = level)]
     log: Option<LogLevel>,
@@ -272,6 +276,10 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     }
     for event in app.events() {
         match event {
+            Event::FirstFrame { .. } if run.timing => {
+                timing::print(&app.stats()?.start);
+                app.stop()?;
+            }
             Event::Log(line) if run.log.is_some_and(|level| line.level >= level) => {
                 println!("{} {}: {}", line.level.letter(), line.tag, line.message);
             }

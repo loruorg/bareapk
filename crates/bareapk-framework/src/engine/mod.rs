@@ -8,6 +8,7 @@ mod idle;
 pub(crate) mod input;
 mod intents;
 mod picture;
+pub(crate) mod samples;
 pub(crate) mod shell;
 mod views;
 
@@ -205,6 +206,7 @@ impl Runtime {
             uptime_ms: os.monotonic_nanos() as u64 / 1_000_000,
             frames: screen::of(&self.vm).frames(),
             threads: crate::files::list(os, "/proc/self/task").len() as u32,
+            start: self.session.timeline.parts(),
             ..Stats::default()
         }
     }

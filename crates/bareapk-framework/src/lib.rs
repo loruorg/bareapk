@@ -22,6 +22,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod text;
+mod timeline;
 mod web;
 
 use std::sync::Arc;

@@ -12,6 +12,7 @@ use crate::app::InstalledApp;
 use crate::device::Device;
 use crate::image::Image;
 use crate::session::{Log, Session};
+use crate::timeline::{Part, Timeline};
 
 /// As the main thread of a device, with room for deep views.
 const MAIN_STACK: usize = 64 << 20;
@@ -176,6 +177,8 @@ pub(crate) fn start(
     compiler: bareapk_jit::Options,
     begin: Option<Begin>,
 ) -> Result<Started, Failure> {
+    // The next process of an app begins when the one before it ends, not when somebody asked for the first one.
+    let timeline = Timeline::new(options.asked_at.filter(|_| begin.is_none()));
     if options.trace_memory {
         bareapk_mem::trace_allocations();
     }
@@ -193,10 +196,12 @@ pub(crate) fn start(
     let config = device.state().config(image.api);
     let app =
         InstalledApp::install(&options.apks, &options.profile, &image, &config, options.grant_permissions)?;
+    timeline.end(Part::Files);
     let network = crate::services::network::policy(&options.network)?;
     let os = kernel(&options, &image, &app, &device, begin.as_ref())?;
     os.set_network_policy(network);
-    let session = Session::new(options, host, app, device, os.clone(), begin);
+    timeline.end(Part::Kernel);
+    let session = Session::new(options, host, app, device, os.clone(), begin, timeline);
 
     let (tell, told) = sync_channel(1);
     let own = session.clone();
@@ -219,6 +224,7 @@ fn main_thread(
     let mut registry = Registry::new();
     bareapk_vm::natives::register(&mut registry);
     crate::register(&mut registry);
+    session.timeline.end(Part::Natives);
     let env = match Vm::start(options, registry) {
         Ok(env) => env,
         Err(error) => {
@@ -234,6 +240,7 @@ fn main_thread(
     session.attach(env.vm());
     crate::linker::connect(env.vm(), session);
     crate::quiet::watch(env.vm());
+    session.timeline.end(Part::Runtime);
     let _ = tell.send(Ok(env.vm().clone()));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));
@@ -248,6 +255,7 @@ fn main_thread(
 
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
+    crate::engine::samples::note_main_thread(env)?;
     // The first one gives the class library the platform's table of file types.
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "preForkInit", "()V", ())?;
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
@@ -255,6 +263,7 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.app.manifest.target_sdk,))?;
     env.call_static::<()>("android/security/keystore2/AndroidKeyStoreProvider", "install", "()V", ())?;
+    session.timeline.end(Part::Zygote);
     let arguments = env.new_string_array::<&str>(&[])?;
     env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))
 }

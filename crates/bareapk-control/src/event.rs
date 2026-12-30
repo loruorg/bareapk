@@ -76,7 +76,7 @@ pub enum Event {
     },
     /// The first complete picture of the app is on the screen.
     FirstFrame {
-        /// Milliseconds since the session began.
+        /// Milliseconds since somebody asked for the app, see [`SessionOptions::asked_at`](crate::SessionOptions::asked_at).
         after_ms: u64,
     },
     /// The visible activity changed.
