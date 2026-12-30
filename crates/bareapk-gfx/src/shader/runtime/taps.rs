@@ -292,8 +292,8 @@ pub(super) fn find(code: &Code, bank: &[Lanes], point: [f32; 2], children: &[Chi
         *regs.get_mut(code.input as usize + axis)? =
             Value::Place(Place { axis, slope: 1.0, add: 0.0, low: f32::NEG_INFINITY, high: f32::INFINITY });
     }
-    let whole = (f32::NEG_INFINITY, f32::INFINITY);
-    let mut trace = Trace { bank, regs, point, range: [whole; 2] };
+    let everywhere = (f32::NEG_INFINITY, f32::INFINITY);
+    let mut trace = Trace { bank, regs, point, range: [everywhere; 2] };
     trace.run(code, children)?;
     let mut channels = Vec::new();
     let mut add = [0.0; 4];
@@ -378,12 +378,12 @@ pub(super) fn find(code: &Code, bank: &[Lanes], point: [f32; 2], children: &[Chi
     }
     rows.shrink_to_fit();
     weights.shrink_to_fit();
-    let whole = whole(&weights);
+    let whole = in_whole_steps(&weights);
     Some(Taps { child: first.child, rows, weights, whole, add, limits, range: trace.range })
 }
 
 /// The weights in steps of 1/32768. Empty when a colour could leave the range of bytes.
-fn whole(weights: &[f32]) -> Vec<i16> {
+fn in_whole_steps(weights: &[f32]) -> Vec<i16> {
     const ONE: f64 = 32768.0;
     let sum: f64 = weights.iter().map(|w| f64::from(*w)).sum();
     if weights.iter().any(|w| *w < 0.0) || sum.is_nan() || sum > 1.001 {

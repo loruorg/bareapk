@@ -13,7 +13,7 @@ use crate::path::Path;
 use crate::raster::brush::{Brush, Mix};
 use crate::raster::scene::{Geom, Item, Scene};
 use crate::raster::{BlendMode, PixelFormat, Pool};
-use crate::shader::{Prepared, Shader, TileMode};
+use crate::shader::{Prepared, Shader};
 
 /// How a layer is laid on what is below it.
 #[derive(Clone, Debug)]

@@ -188,7 +188,7 @@ impl Adder for Wholes<'_> {
 
     fn both(&mut self, (a, i): Tap<'_>, (b, k): Tap<'_>) {
         let (v, w) = (self.weights[i], self.weights[k]);
-        // The weights of a pair can differ by the rounding of `whole`.
+        // The weights of a pair can differ by the rounding of [`super::in_whole_steps`].
         if v.abs_diff(w) <= 1 {
             add_whole_pair(&mut self.sums, a, b, v.saturating_add(w));
         } else {
