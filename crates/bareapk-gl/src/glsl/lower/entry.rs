@@ -61,7 +61,8 @@ impl<'a> Builder<'a> {
         let shader = self.shader;
         let mut w = Writer::new(&mut self);
         w.inputs()?;
-        for (id, value) in &shader.start {
+        let code = w.m.code;
+        for (id, value) in &code.start {
             let value = w.value(value)?;
             let global = w.m.global(*id);
             let pointer = w.push(Expression::GlobalVariable(global));
@@ -228,7 +229,10 @@ impl Writer<'_, '_> {
             // Each point is an instance, and its corners are the vertices.
             Known::VertexId if points => BuiltIn::InstanceIndex,
             Known::VertexId => BuiltIn::VertexIndex,
-            Known::InstanceId if points => return Ok(self.int(0)),
+            Known::InstanceId if points => {
+                let number = Memory::driver(driver::INSTANCE, Type::INT);
+                return self.load_spot(&Spot::Memory(number), &Type::INT);
+            }
             Known::InstanceId => BuiltIn::InstanceIndex,
             Known::SampleId => BuiltIn::SampleIndex,
             Known::PrimitiveId => BuiltIn::PrimitiveIndex,

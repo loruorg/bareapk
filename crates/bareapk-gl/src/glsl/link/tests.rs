@@ -77,6 +77,16 @@ fn varyings_fill_locations() {
 }
 
 #[test]
+fn the_first_attribute_that_is_used_has_the_first_location() {
+    let vertex = "attribute vec2 uv; attribute vec4 color; attribute vec3 at; varying vec4 c; varying vec2 t;\n\
+        vec4 place() { return vec4(at, 1); } void main() { gl_Position = place() + place(); t = uv; c = color; }";
+    let linked = program(vertex, "void main() {}", &Wishes::default()).unwrap();
+    let mut places: Vec<_> = linked.attributes.iter().map(|a| (a.location.unwrap(), &*a.name)).collect();
+    places.sort_unstable();
+    assert_eq!(places, [(0, "at"), (1, "uv"), (2, "color")]);
+}
+
+#[test]
 fn attributes_and_captures_are_found() {
     let wishes = Wishes {
         attributes: [("normal".to_owned(), 3)].into(),
@@ -93,4 +103,17 @@ fn attributes_and_captures_are_found() {
     assert_eq!((slots.len(), slots[0].component), (1, 2));
     let list = linked.shaders[0].variables.iter().position(|v| &*v.name == "list").unwrap();
     assert!(matches!(linked.place(Stage::Vertex, list as u32), Some(Place::Slots(s)) if s.len() == 2));
+}
+
+#[test]
+fn code_comes_back_from_the_text() {
+    let vertex = "#version 300 es\nin vec4 at; float half_of(float v) { return v * 0.5; } float start = 2.0;\n\
+        void main() { gl_Position = at * half_of(start); }";
+    // Long texts are packed.
+    let vertex = format!("{vertex}\n{}", "// This line says nothing.\n".repeat(200));
+    let linked = program(&vertex, "#version 300 es\nvoid main() {}", &Wishes::default()).unwrap();
+    let shader = linked.shader(Stage::Vertex).unwrap();
+    let before = format!("{:?}", shader.code.get(Stage::Vertex).unwrap());
+    linked.forget_code();
+    assert_eq!(format!("{:?}", shader.code.get(Stage::Vertex).unwrap()), before);
 }

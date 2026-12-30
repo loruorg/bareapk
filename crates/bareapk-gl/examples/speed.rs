@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bareapk_gl::device::Device;
-use bareapk_gl::soft::{self, Settings};
+use bareapk_gl::soft::{self, Compile, Settings};
 use common::App;
 use common::words::*;
 
@@ -139,7 +139,8 @@ fn main() {
         };
         Arc::new(gpu)
     } else {
-        Arc::new(soft::open(Settings { threads, interpret: kind == "slow" }))
+        let compile = if kind == "slow" { Compile::Never } else { Compile::WhenWorth };
+        Arc::new(soft::open(Settings { threads, compile }))
     };
     for scene in [programs, sprites, mesh] {
         let mut app = App::new(device.clone(), 30, SIZE.0, SIZE.1);

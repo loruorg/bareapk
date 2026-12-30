@@ -18,7 +18,10 @@ pub fn dispatch(pool: &Pool, d: &Dispatch<'_>, shader: &Shader) {
     let mut locks = Locks::default();
     let bound = Bound::new(&mut locks, &d.resources, &[shader], None);
     let count = d.groups.iter().map(|g| *g as usize).product();
-    pool.run(count, &|i| {
+    let size: u32 = shader.code.local_size.iter().product();
+    shader.expect(count as u64 * u64::from(size.div_ceil(4)));
+    // Nobody knows what a group costs.
+    pool.run(count, usize::MAX, &|i| {
         let (x, y) = (d.groups[0] as usize, d.groups[1] as usize);
         group(&bound, shader, d.groups, [i % x, i / x % y, i / x / y].map(|v| v as u32));
     });
@@ -45,8 +48,8 @@ fn group(bound: &Bound<'_>, shader: &Shader, groups: [u32; 3], own: [u32; 3]) {
             inputs[input::LOCAL_INDEX as usize] = lanes(&|n| n);
             inputs[input::LIVE as usize] = [0, 1, 2, 3].map(|i| if number(i) < count { TRUE } else { 0 });
             let mut machine = Machine::default();
-            shader.prepare(&mut machine);
-            Four { inputs, memory: vec![[0; 4]; shader.memory()], machine }
+            let memory = vec![[0; 4]; shader.prepare(&mut machine)];
+            Four { inputs, memory, machine }
         })
         .collect();
     let mut outputs = Box::new([[0; 4]; output::COUNT]);
@@ -63,6 +66,7 @@ fn group(bound: &Bound<'_>, shader: &Shader, groups: [u32; 3], own: [u32; 3]) {
         }
         from = next;
         if from == 0 {
+            all.iter().for_each(|f| shader.count(&f.machine));
             return;
         }
     }
