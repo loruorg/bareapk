@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use bareapk::{App, LogLevel, MemoryPart, MemoryReport, Runtime};
+use bareapk::{App, LogLevel, MemoryPart, MemoryReport, Network, Runtime};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -34,7 +34,7 @@ fn start(name: &str, view: &str) -> Option<Session> {
         .unwrap()
         .with_image(image)
         .with_program(env!("CARGO_BIN_EXE_bareapk"));
-    let app = runtime.app(apk).screen(720, 1280, 320).start().unwrap();
+    let app = runtime.app(apk).screen(720, 1280, 320).network(Network::Off).start().unwrap();
     // An app that has just started answers with an error.
     until("the app shows its views", || app.find(view).is_ok_and(|found| found.is_some()));
     app.wait_for_idle(Duration::from_millis(300), PATIENCE).unwrap();

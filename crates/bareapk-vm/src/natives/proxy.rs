@@ -46,16 +46,19 @@ fn generate(
     Ok(loader.note(class).object())
 }
 
+type Parts = (Vec<Member>, Vec<&'static NativeCode>);
+
 /// The constructor, and a method for each `java.lang.reflect.Method` in an array.
-fn parts(env: &Env, init: &'static Method, methods: Ref) -> Result<(Vec<Member>, Vec<NativeCode>), Thrown> {
-    let mut members = vec![Member::constructor(init)];
-    let mut codes = vec![NativeCode::raw(move |env, _, args| env.invoke_raw(init, args))];
+fn parts(env: &Env, init: &'static Method, methods: Ref) -> Result<Parts, Thrown> {
+    let mut members = vec![Member::like(init)];
+    let mut codes = vec![env.vm().keep(NativeCode::raw(move |env, _, args| env.invoke_raw(init, args)))];
     for (i, m) in env.elements::<Ref>(methods)?.iter().enumerate() {
         let origin = env.method_of_object(m);
-        members.push(Member::For(origin));
+        members.push(Member::Of(origin));
         // The same `Method` object for each call, as handlers can expect.
         let object = env.global(m);
-        codes.push(NativeCode::raw(move |env, me, args| call(env, me, origin, object.get(env), i, args)));
+        let code = NativeCode::raw(move |env, me, args| call(env, me, origin, object.get(env), i, args));
+        codes.push(env.vm().keep(code));
     }
     Ok((members, codes))
 }
@@ -79,7 +82,7 @@ impl Env {
         };
         let (members, codes) = parts(self, init, proxy.methods)?;
         for (method, code) in class.methods().iter().zip(codes) {
-            self.vm().space().set_native(method.native.load(Relaxed), self.vm().keep(code));
+            self.vm().space().set_native(method.native.load(Relaxed), code);
         }
         let throws = std::sync::OnceLock::from(self.global(proxy.throws));
         class.attach(self.vm().keep(synth::Attached { members, fields: Vec::new(), throws }));

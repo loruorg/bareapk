@@ -1,5 +1,7 @@
 //! Memory pages of the host.
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// The page size of the host, at least that of the processor.
@@ -55,6 +57,31 @@ pub unsafe fn commit(p: *mut u8, len: usize) -> bool {
     unsafe {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
         !VirtualAlloc(p.cast(), len, MEM_COMMIT, PAGE_READWRITE).is_null()
+    }
+}
+
+/// Gives usable pages their memory at once, which takes less time than a fault for each. Their contents stay. False when the
+/// system cannot do it, and then each page comes with its first use.
+pub fn populate(start: usize, len: usize) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        const MADV_POPULATE_WRITE: i32 = 23;
+        // Linux has it since 5.14.
+        static IS_MISSING: AtomicBool = AtomicBool::new(false);
+        if IS_MISSING.load(Relaxed) {
+            return false;
+        }
+        // SAFETY: the call does not change the contents of the pages.
+        let done = unsafe { libc::madvise(start as *mut _, len, MADV_POPULATE_WRITE) } == 0;
+        if !done {
+            IS_MISSING.store(true, Relaxed);
+        }
+        done
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (start, len);
+        false
     }
 }
 

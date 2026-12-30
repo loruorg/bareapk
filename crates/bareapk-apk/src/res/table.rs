@@ -52,7 +52,7 @@ pub struct Package {
     pub(super) types: StringPool,
     pub(super) keys: StringPool,
     /// By type number, from 1.
-    specs: Vec<Option<TypeSpec>>,
+    specs: Vec<Option<Box<TypeSpec>>>,
     /// What fits to the configurations that are in use. An app has many asset managers with the same one.
     known: Mutex<Vec<(Config, Weak<Fitting>)>>,
     /// Libraries that this package uses, with the numbers that the compiler gave them.
@@ -236,7 +236,7 @@ impl Package {
             // Some packers cut the flags off. Then nobody knows how the values vary, and the platform reads zeros.
             let flags = (flags.end <= chunk.end()).then_some(flags.start as u32);
             let (data, variants) = (data.clone(), Vec::new());
-            self.specs[slot] = Some(TypeSpec { data, flags, entry_count: count, variants });
+            self.specs[slot] = Some(Box::new(TypeSpec { data, flags, entry_count: count, variants }));
         }
         Ok(())
     }
@@ -253,7 +253,7 @@ impl Package {
 
     /// `index` counts types as resource IDs do, from 0.
     pub(super) fn spec(&self, index: u8) -> Option<&TypeSpec> {
-        self.specs.get(usize::from(index.checked_sub(self.type_offset)?))?.as_ref()
+        self.specs.get(usize::from(index.checked_sub(self.type_offset)?))?.as_deref()
     }
 
     /// The variants that match a configuration.
@@ -281,7 +281,7 @@ impl Package {
         self.specs
             .iter()
             .enumerate()
-            .filter_map(move |(n, spec)| Some(((n + offset + 1) as u8, spec.as_ref()?)))
+            .filter_map(move |(n, spec)| Some(((n + offset + 1) as u8, spec.as_deref()?)))
     }
 
     /// The name of a type by its number in resource IDs, from 1.

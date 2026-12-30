@@ -12,7 +12,7 @@ use crate::class::dexfile::DexFile;
 use crate::compiled::ahead::Digest32;
 use crate::mem::heap::HeapImage;
 use crate::mem::space::Space;
-use crate::registry::Registry;
+use crate::registry::Natives;
 use crate::vm::{CodeFile, Memory, Options, open_boot_files};
 
 impl Roots {
@@ -23,13 +23,13 @@ impl Roots {
 }
 
 /// The memory of a runtime with an image from the folder that the options name. None if there is none.
-pub(crate) fn open(options: &Options, registry: &Registry) -> Result<Option<Memory>, Refused> {
+pub(crate) fn open(options: &Options, natives: &Natives) -> Result<Option<Memory>, Refused> {
     let Some(images) = &options.start_images else { return Ok(None) };
     // The image can have what code has made of the other properties.
     if options.properties.iter().any(|(name, _)| !is_of_session(name)) {
         return Ok(None);
     }
-    let key = key::of(options, registry, &images.target)?;
+    let key = key::of(options, natives, &images.target)?;
     let image = match format::open(&key::image_in(&images.folder, &key), &key) {
         Err(Refused::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         other => other?,

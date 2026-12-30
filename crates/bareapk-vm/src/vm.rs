@@ -37,7 +37,7 @@ use crate::mem::space::Space;
 use crate::monitor::Monitors;
 use crate::natives::icu::Icu;
 use crate::peers::Peers;
-use crate::registry::{NativeCode, Registry};
+use crate::registry::{NativeCode, Natives, Registry};
 use crate::strings::Interned;
 use crate::thread::{Attached, Threads};
 use crate::{Env, Thrown};
@@ -284,7 +284,7 @@ pub struct Vm {
     pub(crate) ahead: [OnceLock<Ahead>; 2],
     /// How often the units of the file had to look for something.
     pub(crate) ahead_misses: Mutex<Map<u32, u32>>,
-    registry: Arc<Registry>,
+    natives: Arc<Natives>,
     /// Only while a start image is made.
     pub(crate) maker: Option<Maker>,
     /// True while the session does the calls of its start image again.
@@ -310,6 +310,8 @@ const PRIMITIVES: &[u8; 9] = b"VZBCSIJFD";
 impl Drop for Vm {
     fn drop(&mut self) {
         self.heap.activity.stop();
+        // What lies in packed pages is dropped, too.
+        self.unpack();
     }
 }
 
@@ -325,9 +327,9 @@ impl Vm {
         registry: Registry,
         first: impl FnOnce(&Vm),
     ) -> Result<Attached, StartError> {
-        let registry = Arc::new(registry);
-        let ahead = match load::open(&options, &registry) {
-            Ok(Some(memory)) => Vm::begin(options.clone(), registry.clone(), memory, None).map(Some),
+        let natives = Arc::new(Natives::from(registry));
+        let ahead = match load::open(&options, &natives) {
+            Ok(Some(memory)) => Vm::begin(options.clone(), natives.clone(), memory, None).map(Some),
             Ok(None) => Ok(None),
             Err(e) => Err(StartError::Platform(e.to_string())),
         };
@@ -338,7 +340,7 @@ impl Vm {
                     eprintln!("this session starts without the start image: {e}");
                 }
                 let memory = Memory::new(&options)?;
-                Vm::begin(options, registry, memory, None)?
+                Vm::begin(options, natives, memory, None)?
             }
         };
         first(env.vm());
@@ -350,7 +352,7 @@ impl Vm {
     /// Makes a runtime that has its first classes and has run no code.
     pub(crate) fn begin(
         options: Options,
-        registry: Arc<Registry>,
+        natives: Arc<Natives>,
         memory: Memory,
         maker: Option<Maker>,
     ) -> Result<Attached, StartError> {
@@ -424,7 +426,7 @@ impl Vm {
             units: RwLock::default(),
             ahead: Default::default(),
             ahead_misses: Mutex::default(),
-            registry,
+            natives,
             maker,
             repeats_calls: AtomicBool::new(false),
             start_image: key,
@@ -608,8 +610,8 @@ impl Vm {
         &self.heap
     }
 
-    pub(crate) fn registry(&self) -> &Registry {
-        &self.registry
+    pub(crate) fn natives(&self) -> &Natives {
+        &self.natives
     }
 
     pub(crate) fn boot_loader(&self) -> &'static Loader {
