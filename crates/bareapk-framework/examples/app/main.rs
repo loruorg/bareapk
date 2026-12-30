@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Reply, Request, SessionOptions,
+    Engine, EngineHost, Event, ExitReason, FrameView, Network, Orientation, Reply, Request, SessionOptions,
 };
 use bareapk_framework::App;
 
@@ -51,11 +51,13 @@ fn main() -> ExitCode {
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
+    let mut network = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--image" => image = args.next().unwrap_or_default(),
             "--seconds" => seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(seconds),
+            "--network" => network = true,
             "--missing" => missing = true,
             "--picture" => picture = args.next(),
             "--use" => steps = args.next().and_then(|v| v.parse().ok()).unwrap_or(steps),
@@ -83,6 +85,7 @@ fn main() -> ExitCode {
         apks,
         shared_folder: shared,
         software_graphics: software,
+        network: if network { Network::Host } else { Network::Off },
         ..SessionOptions::new(image, first, profile)
     };
     let (tell, ended) = channel();

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::{Coords, Prepared};
 use crate::raster::blit::Px;
 use crate::raster::format::{self, PixelFormat};
-use crate::raster::lanes::{N, Quad};
+use crate::raster::lanes::Quad;
 
 /// Programs inside of programs that have a row at the same time.
 const MOST_ROWS: usize = 3;
@@ -67,13 +67,13 @@ impl AsPixels {
     }
 
     pub fn eval(&self, at: &Coords, n: usize, out: &mut Quad) {
-        if !self.shader.has_bytes() || !self.from_row(at, n, out) {
+        if !self.shader.has_bytes() || !self.read_row(at, n, out) {
             self.shader.eval(at, n, out);
             out.clamp01(n);
         }
     }
 
-    fn from_row(&self, at: &Coords, n: usize, out: &mut Quad) -> bool {
+    fn read_row(&self, at: &Coords, n: usize, out: &mut Quad) -> bool {
         let Some((x, y)) = at.pixel() else { return false };
         // The shader can have another one inside, which needs the list too.
         let mut rows = ROWS.take();
