@@ -29,6 +29,8 @@ pub(crate) enum InputEvent {
     Key(Key),
     /// The window gets or loses the focus.
     Focus(bool),
+    /// The user works with touches, or with keys.
+    TouchMode(bool),
 }
 
 /// The way of input to one window.
@@ -174,6 +176,7 @@ impl Receiver {
         }
         let object = match event {
             InputEvent::Focus(on) => return env.call(receiver, "onFocusEvent", "(Z)V", (on,)),
+            InputEvent::TouchMode(on) => return env.call(receiver, "onTouchModeChanged", "(Z)V", (on,)),
             InputEvent::Motion(event) => motion::object(env, event)?,
             InputEvent::Key(key) => key_object(env, &key, FROM_SYSTEM)?,
         };

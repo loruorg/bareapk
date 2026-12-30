@@ -64,6 +64,20 @@ impl Windows {
         self.update_focus();
     }
 
+    /// If the user works with touches and not with keys.
+    pub fn is_touched(&self) -> bool {
+        !self.by_keys.load(Ordering::Relaxed)
+    }
+
+    /// Changes between touches and keys, for all windows together. A window that comes later asks for it.
+    pub fn set_touched(&self, on: bool) {
+        if self.by_keys.swap(!on, Ordering::Relaxed) == on {
+            let list = self.list.lock();
+            let channels = list.iter().filter_map(|w| w.channel.as_ref());
+            channels.for_each(|c| c.send(InputEvent::TouchMode(on)));
+        }
+    }
+
     fn is_unseen(&self) -> bool {
         self.left.load(Ordering::Relaxed) || self.away.load(Ordering::Relaxed)
     }

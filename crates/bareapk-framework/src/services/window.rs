@@ -23,8 +23,9 @@ use focus::Front;
 pub(crate) use focus::Touched;
 
 const SESSION: &str = "android/view/IWindowSession";
-/// Results of `addToDisplay`: the app is visible and the device has a touch screen.
-const ADDED: i32 = 0x1 | 0x2;
+/// Results of `addToDisplay`: `ADD_FLAG_IN_TOUCH_MODE` and `ADD_FLAG_APP_VISIBLE`.
+const IN_TOUCH_MODE: i32 = 0x1;
+const APP_VISIBLE: i32 = 0x2;
 /// `RELAYOUT_RES_FIRST_TIME` and `RELAYOUT_RES_SURFACE_CHANGED`.
 const FIRST_TIME: i32 = 0x1;
 const SURFACE_CHANGED: i32 = 0x2;
@@ -135,6 +136,8 @@ pub(crate) struct Windows {
     away: AtomicBool,
     /// A visible window wants the screen to stay on.
     awake: AtomicBool,
+    /// The user works with keys. Views show which one of them has the focus then.
+    by_keys: AtomicBool,
 }
 
 pub(crate) fn windows(env: &Env) -> Arc<Windows> {
@@ -148,6 +151,7 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
             left: AtomicBool::new(false),
             away: AtomicBool::new(false),
             awake: AtomicBool::new(false),
+            by_keys: AtomicBool::new(false),
         })
     };
     slot.0.get_or_init(make).clone()
@@ -286,7 +290,7 @@ impl Windows {
         let known: Vec<(i32, bool)> = list.iter().map(|w| (w.kind, belongs(w))).collect();
         let at = place_in_list(&known, new.kind);
         list.insert(at, new);
-        Ok(ADDED)
+        Ok(APP_VISIBLE | if self.is_touched() { IN_TOUCH_MODE } else { 0 })
     }
 
     fn with<R>(&self, env: &Env, window: Ref, run: impl FnOnce(&mut Window) -> R) -> Result<R, Thrown> {
@@ -774,10 +778,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         // It never locks, so there is nothing to tell.
         .method("addKeyguardLockedStateListener", |_: &M, _: &Env| {})
         .method("removeKeyguardLockedStateListener", |_: &M, _: &Env| {})
-        .method("isInTouchMode", |_: &M, _: &Env| true)
-        // Only the system and tests of a device can change it.
-        .method("setInTouchMode", |_: &M, _: &Env| {})
-        .method("setInTouchModeOnAllDisplays", |_: &M, _: &Env| {})
+        .method("isInTouchMode", |m: &M, _: &Env| m.windows.is_touched())
+        .method("setInTouchMode", |m: &M, _: &Env, on: bool| m.windows.set_touched(on))
+        .method("setInTouchModeOnAllDisplays", |m: &M, _: &Env, on: bool| m.windows.set_touched(on))
         .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
         .method("getImeDisplayId", |_: &M, _: &Env| 0)
         // The screen has no blur behind windows.
