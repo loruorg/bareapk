@@ -424,7 +424,7 @@ impl<'a> Player<'a> {
     /// Taps a text field and deletes what is in it.
     fn clear(&mut self, arguments: &Value) -> Outcome {
         const ROUNDS: usize = 3;
-        for round in 0..ROUNDS {
+        for round in 0..=ROUNDS {
             let node = self.do_action("wait_for", arguments)?;
             // An empty field shows its hint.
             let text =
@@ -435,6 +435,8 @@ impl<'a> Player<'a> {
                 self.settle();
             } else if text.is_empty() {
                 return Ok(Value::Null);
+            } else if round == ROUNDS {
+                break;
             }
             // The end of the text, wherever the tap has put the cursor.
             self.do_action("press_key", &json!({ "key": "123" }))?;
