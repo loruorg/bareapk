@@ -1,10 +1,11 @@
 //! Compares the Rust side with the classes of the platform in `BAREAPK_IMAGE`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use bareapk_control::{EngineHost, Event, FrameView, SessionOptions};
-use bareapk_vm::{Attached, Options, Registry, Vm};
+use bareapk_vm::{Attached, Env, Options, Ref, Registry, Thrown, Vm};
 
 use crate::app::{Chosen, InstalledApp};
 use crate::device::Device;
@@ -38,6 +39,7 @@ fn runtime() -> Option<Attached> {
         options,
         Arc::new(Silent),
         app,
+        Vec::new(),
         device,
         os.clone(),
         None,
@@ -71,4 +73,50 @@ fn every_service_can_be_made() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Name, style, weight and axes of the typefaces in a map.
+fn faces(env: &Env, map: Ref) -> Result<BTreeMap<String, (i32, i32, Vec<i32>)>, Thrown> {
+    let mut out = BTreeMap::new();
+    let entries: Ref = env.call(map, "entrySet", "()Ljava/util/Set;", ())?;
+    let entries: Ref = env.call(entries, "toArray", "()[Ljava/lang/Object;", ())?;
+    for entry in env.elements::<Ref>(entries)?.iter() {
+        let name: Ref = env.call(entry, "getKey", "()Ljava/lang/Object;", ())?;
+        let face: Ref = env.call(entry, "getValue", "()Ljava/lang/Object;", ())?;
+        let axes: Ref = env.call_static(
+            "android/graphics/Typeface",
+            "nativeGetSupportedAxes",
+            "(J)[I",
+            (env.field::<i64>(face, "native_instance")?,),
+        )?;
+        let axes = if axes.is_null() { Vec::new() } else { env.read_array::<i32>(axes)?.to_vec() };
+        let number = |name: &str| env.call::<i32>(face, name, "()I", ());
+        out.insert(env.string(name)?, (number("getStyle")?, number("getWeight")?, axes));
+    }
+    Ok(out)
+}
+
+/// The list of typefaces that this crate gives to each app is the one that the platform's own code makes.
+#[test]
+fn typefaces_are_those_of_the_platform() {
+    let Some(env) = runtime() else { return };
+    let compare = || -> Result<_, Thrown> {
+        const FONTS: &str = "android/graphics/fonts/SystemFonts";
+        let types = "()Landroid/text/FontConfig;";
+        let config: Ref = env.call_static(FONTS, "getSystemPreinstalledFontConfig", types, ())?;
+        let types = "(Landroid/text/FontConfig;)Ljava/util/Map;";
+        let families: Ref = env.call_static(FONTS, "buildSystemFallback", types, (config,))?;
+        let types = "(Landroid/text/FontConfig;Ljava/util/Map;)Ljava/util/Map;";
+        let expected: Ref = env.call_static(FONTS, "buildSystemTypefaces", types, (config, families))?;
+
+        let memory = crate::natives::text::system_map(&env)?;
+        let buffer: Ref = env.call(memory, "mapReadOnly", "()Ljava/nio/ByteBuffer;", ())?;
+        let map = env.new_object("android/util/ArrayMap", "()V", ())?;
+        let types = "(Ljava/nio/ByteBuffer;Ljava/util/Map;)[J";
+        env.call_static::<Ref>("android/graphics/Typeface", "deserializeFontMap", types, (buffer, map))?;
+        Ok((faces(&env, expected)?, faces(&env, map)?))
+    };
+    let (expected, found) = compare().unwrap_or_else(|thrown| panic!("{}", env.describe(env.catch(thrown))));
+    assert!(expected.len() > 20, "{expected:?}");
+    assert_eq!(expected, found);
 }

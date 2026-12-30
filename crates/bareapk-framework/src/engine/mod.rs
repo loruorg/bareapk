@@ -116,7 +116,6 @@ impl Runtime {
     fn retire(&self) {
         self.session.retire();
         media::silence(&self.vm);
-        guest::end(&self.vm);
         // Threads that stand still cannot end.
         self.resume();
         if let Err(e) = self.vm.end_threads() {
@@ -131,6 +130,7 @@ impl Runtime {
         {
             process.end();
         }
+        guest::end(&self.vm);
         self.vm.os().end();
     }
 

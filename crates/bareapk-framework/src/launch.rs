@@ -241,6 +241,8 @@ pub(crate) fn start(
     // This thread has time until the runtime is ready.
     session.disabled_changes();
     let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
+    // The first text needs this, and this thread has nothing else to do.
+    crate::natives::text::prepare(&vm);
     Ok(Started { session, vm })
 }
 

@@ -165,8 +165,16 @@ fn attribute(t: &BytesStart<'_>, name: &str) -> Option<String> {
 /// All typefaces of the platform by name.
 #[derive(Clone, Debug)]
 pub struct SystemFonts {
-    typefaces: BTreeMap<String, Typeface>,
+    typefaces: BTreeMap<String, Named>,
     default: Typeface,
+}
+
+/// A typeface with the style of its family. Another name for one weight of a family has that weight, but the style of the
+/// family.
+#[derive(Clone, Debug)]
+struct Named {
+    face: Typeface,
+    style: FontStyle,
 }
 
 impl SystemFonts {
@@ -210,19 +218,20 @@ impl SystemFonts {
         let mut typefaces = BTreeMap::new();
         let mut default = None;
         for (name, chain) in chains {
+            let style = chain[0].closest_style(FontStyle::default()).unwrap_or_default();
             let Some(c) = FontCollection::new(chain, host.clone()) else { continue };
-            let t = Typeface::new(c, FontStyle::default());
+            let face = Typeface::new(c, style);
             if default.is_none() || name == "sans-serif" {
-                default = Some(t.clone());
+                default = Some(face.clone());
             }
-            typefaces.insert(name, t);
+            typefaces.insert(name, Named { face, style });
         }
         for a in &list.aliases {
             if let Some(t) = typefaces.get(&a.to) {
-                let mut t: Typeface = t.clone();
+                let mut t: Named = t.clone();
                 if let Some(w) = a.weight {
-                    t.base_weight = w;
-                    t.style.weight = w;
+                    t.face.base_weight = w;
+                    t.face.style.weight = w;
                 }
                 typefaces.entry(a.name.clone()).or_insert(t);
             }
@@ -250,13 +259,18 @@ impl SystemFonts {
     }
 
     pub fn typeface(&self, name: &str) -> Option<&Typeface> {
-        self.typefaces.get(name)
+        self.typefaces.get(name).map(|t| &t.face)
+    }
+
+    /// All typefaces in the order of their names, each with the style of its family.
+    pub fn typefaces(&self) -> impl Iterator<Item = (&str, &Typeface, FontStyle)> {
+        self.typefaces.iter().map(|(name, t)| (name.as_str(), &t.face, t.style))
     }
 
     /// The families of all typefaces, each one once.
     pub fn families(&self) -> Vec<Arc<FontFamily>> {
         let mut out: Vec<Arc<FontFamily>> = Vec::new();
-        for family in self.typefaces.values().flat_map(|t| t.fonts.families()) {
+        for family in self.typefaces.values().flat_map(|t| t.face.fonts.families()) {
             if !out.iter().any(|own| Arc::ptr_eq(own, family)) {
                 out.push(family.clone());
             }

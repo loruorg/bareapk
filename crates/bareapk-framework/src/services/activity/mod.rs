@@ -18,6 +18,7 @@ use super::package::{info, providers_of};
 use super::provider;
 use crate::instrument;
 use crate::java;
+use crate::natives::text;
 use crate::session::Session;
 use crate::timeline::Part;
 use broadcasts::{Outcome, broadcasts};
@@ -93,6 +94,8 @@ impl ActivityManager {
         let compat = "android/content/res/CompatibilityInfo";
         env.set_field(data, "compatInfo", env.static_field::<Ref>(compat, "DEFAULT_COMPATIBILITY_INFO")?)?;
         java::set_text(env, data, "buildSerial", Some("unknown"))?;
+        // Without it the app reads the list of fonts itself, which takes longer than everything else in its start.
+        java::set_known(env, data, "mSerializedSystemFontMap", text::system_map(env)?)?;
         let changes = env.new_array_from(self.session.disabled_changes())?;
         env.set_field(data, "disabledCompatChanges", changes)?;
         let os = env.vm().os();
