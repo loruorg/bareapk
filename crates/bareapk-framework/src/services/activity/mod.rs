@@ -102,6 +102,7 @@ impl ActivityManager {
         // What was on when the device was last used is on again.
         crate::services::widgets::start(env)?;
         accessibility::start(env)?;
+        crate::services::listeners::start(env)?;
         boot::start(env, &self.session);
         Ok(())
     }

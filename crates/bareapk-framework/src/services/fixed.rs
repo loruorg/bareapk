@@ -109,14 +109,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("isHardwareDetectedDeprecated", never)
             .method("hasEnrolledFingerprints", never)
             .method("hasEnrolledFingerprintsDeprecated", never),
-        "device_policy" => service
-            .method("isAdminActive", never)
-            .method("getActiveAdmins", nothing)
-            .method("isDeviceProvisioned", |_: &(), _: &Env| true)
-            .method("getDeviceOwnerComponent", nothing)
-            .method("getProfileOwnerAsUser", nothing)
-            .method("getCameraDisabled", never)
-            .method("getStorageEncryptionStatus", |_: &(), _: &Env| 5),
         "wallpaper" => service
             .method("isWallpaperSupported", never)
             .method("isSetWallpaperAllowed", never)
@@ -127,10 +119,9 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             env.new_object_array(env.find_class("android/media/midi/MidiDeviceInfo")?, 0)
         }),
         "country_detector" => service.method("addCountryListener", no).method("removeCountryListener", no),
-        "launcherapps" => {
-            service.method("addOnAppsChangedListener", no).method("removeOnAppsChangedListener", no)
-        }
-        "statusbar" => service.method("requestTileServiceListeningState", no),
+        "statusbar" => service.method("requestTileServiceListeningState", |_: &(), env: &Env, name: Ref| {
+            super::tiles::tiles(env).listen_again(env, name)
+        }),
         // Numbers of sessions whose statistics nobody reads.
         "media_metrics" => service
             .method("getPlaybackSessionId", |_: &(), _: &Env| "playback")

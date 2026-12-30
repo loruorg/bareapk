@@ -128,7 +128,7 @@ impl<'a> Player<'a> {
     }
 
     fn fill(&self, text: &str) -> String {
-        super::fill(text, self.server.address)
+        super::fill_text(text, self.server.address)
     }
 
     /// Looks at the answer, and asks again while an app can still change it.

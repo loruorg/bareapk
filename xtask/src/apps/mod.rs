@@ -88,7 +88,15 @@ impl Options {
 }
 
 /// Puts the address of the web server into a text of a script.
-fn fill(text: &str, server: SocketAddr) -> String {
+fn fill(content: &[u8], server: SocketAddr) -> Vec<u8> {
+    // Bytes that are no text have no place for an address.
+    match std::str::from_utf8(content) {
+        Ok(text) => fill_text(text, server).into_bytes(),
+        Err(_) => content.to_vec(),
+    }
+}
+
+fn fill_text(text: &str, server: SocketAddr) -> String {
     text.replace("{server}", &format!("http://{server}")).replace("{host}", &server.to_string())
 }
 

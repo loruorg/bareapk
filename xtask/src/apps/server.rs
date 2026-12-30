@@ -62,23 +62,29 @@ fn answer(
     let mut body = vec![0; length];
     input.read_exact(&mut body)?;
     let first = first.trim().trim_end_matches(" HTTP/1.1").to_owned();
-    let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
+    let mut words = first.split(' ');
+    let (method, path) =
+        (words.next().unwrap_or_default().to_owned(), words.next().unwrap_or_default().to_owned());
     let entry = format!("{first} {}", String::from_utf8_lossy(&body)).trim_end().to_owned();
     seen.lock().unwrap_or_else(PoisonError::into_inner).push(entry);
     // A page with a question mark in its path wants exactly this question.
     let plain = path.split('?').next().unwrap_or_default();
-    let page = pages.iter().find(|p| p.path == path).or_else(|| pages.iter().find(|p| p.path == plain));
+    let find = |path: &str| {
+        let fits = |p: &&Page| p.path == path && p.method.as_ref().is_none_or(|m| *m == method);
+        pages.iter().find(fits)
+    };
+    let page = find(&path).or_else(|| find(plain));
     let (status, mime_type, content) = match page {
-        Some(page) => ("200 OK", page.mime_type.as_str(), super::fill(&page.content, address)),
-        None => ("404 Not Found", "text/plain", "no such page\n".to_owned()),
+        Some(page) => (page.status, page.mime_type.as_str(), super::fill(&page.content, address)),
+        None => (404, "text/plain", b"no such page\n".to_vec()),
     };
     write!(
         client,
-        "HTTP/1.1 {status}\r\nContent-Type: {mime_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Status\r\nContent-Type: {mime_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         content.len()
     )?;
-    if !first.starts_with("HEAD ") {
-        client.write_all(content.as_bytes())?;
+    if method != "HEAD" {
+        client.write_all(&content)?;
     }
     client.flush()
 }
@@ -89,7 +95,13 @@ mod tests {
 
     #[test]
     fn serves_pages_and_keeps_requests() {
-        let page = Page { path: "/a".into(), mime_type: "text/html".into(), content: "at {server}".into() };
+        let page = Page {
+            path: "/a".into(),
+            mime_type: "text/html".into(),
+            status: 200,
+            content: "at {server}".into(),
+            ..Page::default()
+        };
         let server = Server::start(vec![page]).unwrap();
         let ask = |request: &str| {
             let mut client = TcpStream::connect(server.address).unwrap();
@@ -99,7 +111,7 @@ mod tests {
             out
         };
         let out = ask("GET /a?b=1 HTTP/1.1\r\nHost: x\r\n\r\n");
-        assert!(out.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"), "{out}");
+        assert!(out.starts_with("HTTP/1.1 200 Status\r\nContent-Type: text/html\r\n"), "{out}");
         assert!(out.ends_with(&format!("at http://{}", server.address)), "{out}");
         assert!(ask("POST /b HTTP/1.1\r\ncontent-length: 2\r\n\r\nhi").starts_with("HTTP/1.1 404"));
         assert_eq!(server.requests(), ["GET /a?b=1", "POST /b hi"]);

@@ -26,6 +26,10 @@ serve /feed.xml application/xml
 allow java.net.UnknownHostException
 ```
 
+A line with `|=` adds bytes as Base64, and `|~ wave 440 2` a sound file (WAV) with a tone of 440 Hz and 2 seconds. A page can name
+a method and a status: `serve PROPFIND /files application/xml 207`. The server is also a proxy: start the app with
+`{"proxy":"{server}"}`, and `serve http://example.org/a` answers for that address.
+
 The steps:
 
 | Line | Meaning |

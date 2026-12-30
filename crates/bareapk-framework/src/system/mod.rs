@@ -6,6 +6,7 @@ mod home;
 pub(crate) mod permissions;
 mod settings;
 mod share;
+mod switches;
 mod ui;
 
 use std::sync::Arc;

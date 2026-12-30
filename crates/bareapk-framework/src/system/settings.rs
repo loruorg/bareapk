@@ -6,6 +6,7 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
+use super::switches::{self, Kind};
 use super::ui;
 use crate::app::is_dangerous;
 use crate::java;
@@ -64,6 +65,11 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let action = java::text_field(env, ui::intent(env, activity)?, "mAction")?.unwrap_or_default();
     let content = ui::column(env, activity)?;
     ui::set_title(env, activity, &title(&action))?;
+    if let Some(kind) = Kind::of_page(&action) {
+        ui::set_title(env, activity, kind.title())?;
+        switches::add(env, activity, content, Some(kind))?;
+        return ui::show(env, activity, content);
+    }
     if !is_about_app(&action) {
         let text = "BareAPK has no such setting. Go back to the app.";
         ui::add(env, content, ui::paragraph(env, activity, text)?)?;

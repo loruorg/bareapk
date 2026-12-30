@@ -1,7 +1,6 @@
 //! `IAccessibilityManager`: the accessibility services of the app. A person switches them on in `system::home`, as in the
 //! settings of a phone. A service then hears what the windows of the app do, and can look at keys first.
 
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use bareapk_apk::manifest::Component;
@@ -10,6 +9,7 @@ use parking_lot::Mutex;
 
 use super::Context;
 use super::bound::{self, Bound};
+use super::enabled::Enabled;
 use super::package::info;
 use crate::java;
 use crate::natives::view::input::{Channel, FROM_SYSTEM, InputEvent, Key};
@@ -43,8 +43,6 @@ struct Held {
 
 #[derive(Default)]
 struct State {
-    /// Classes of the services that are switched on.
-    enabled: Vec<String>,
     running: Vec<Running>,
     /// `IAccessibilityManagerClient` of the app.
     listeners: Vec<Arc<Global>>,
@@ -54,6 +52,7 @@ struct State {
 
 pub(crate) struct Accessibility {
     session: Arc<Session>,
+    enabled: Enabled,
     state: Mutex<State>,
 }
 
@@ -62,16 +61,10 @@ type A = Arc<Accessibility>;
 #[derive(Default)]
 struct Slot(OnceLock<A>);
 
-fn file(session: &Session) -> PathBuf {
-    session.options.profile.join(FILE)
-}
-
 pub(crate) fn accessibility(env: &Env) -> A {
     let make = || {
         let session = session(env);
-        let text = std::fs::read(file(&session)).unwrap_or_default();
-        let enabled = serde_json::from_slice(&text).unwrap_or_default();
-        Arc::new(Accessibility { session, state: Mutex::new(State { enabled, ..State::default() }) })
+        Arc::new(Accessibility { enabled: Enabled::open(&session, FILE), session, state: Mutex::default() })
     };
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
@@ -83,12 +76,11 @@ pub(crate) fn of(vm: &Vm) -> Option<A> {
 
 /// Starts the services that were on when the device was last used.
 pub(crate) fn start(env: &Env) -> Result<(), Thrown> {
-    if !file(&session(env)).exists() {
+    if !Enabled::exists(&session(env), FILE) {
         return Ok(());
     }
     let all = accessibility(env);
-    let enabled = all.state.lock().enabled.clone();
-    enabled.iter().try_for_each(|class| all.connect(env, class))
+    all.enabled.all().iter().try_for_each(|class| all.connect(env, class))
 }
 
 impl Accessibility {
@@ -98,7 +90,7 @@ impl Accessibility {
     }
 
     pub fn is_on(&self, class: &str) -> bool {
-        self.state.lock().enabled.iter().any(|c| c == class)
+        self.enabled.has(class)
     }
 
     /// `AccessibilityServiceInfo` of a service.
@@ -115,17 +107,7 @@ impl Accessibility {
     }
 
     pub fn switch(self: &Arc<Self>, env: &Env, class: &str, on: bool) -> Result<(), Thrown> {
-        {
-            let mut state = self.state.lock();
-            state.enabled.retain(|c| c != class);
-            if on {
-                state.enabled.push(class.to_owned());
-            }
-            // A profile that cannot be written loses this only at its next start.
-            if let Ok(text) = serde_json::to_vec(&state.enabled) {
-                let _ = std::fs::write(file(&self.session), text);
-            }
-        }
+        self.enabled.set(class, on);
         if on { self.connect(env, class) } else { self.disconnect(env, class) }
     }
 
