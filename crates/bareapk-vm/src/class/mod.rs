@@ -401,6 +401,13 @@ impl Class {
         }
     }
 
+    /// Forgets what is attached, because it has an address of this process.
+    pub(crate) fn detach(&self) {
+        if let Some(word) = self.attached.get() {
+            word.store(std::ptr::null_mut(), Release);
+        }
+    }
+
     /// Access flags as the DEX file has them, see [`bareapk_dex::access`].
     pub fn access_flags(&self) -> u32 {
         self.access
