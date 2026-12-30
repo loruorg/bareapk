@@ -489,7 +489,7 @@ impl Compiler<'_> {
         // A query in `FROM` does not see the tables beside it.
         let own = self.scopes.pop();
         self.scopes.push(Scope { jump: Some(jump.unwrap_or(self.scopes.len())), ..Scope::default() });
-        if self.is_simple(select, place) {
+        if self.is_simple(select, place, own.as_ref().is_some_and(|s| s.needs_order)) {
             let result = self.inline(place.item, select, names, (alias, name), out);
             self.scopes.pop();
             self.scopes.extend(own);
@@ -509,7 +509,7 @@ impl Compiler<'_> {
     }
 
     /// Whether the tables of a query can be tables of the query around it.
-    fn is_simple(&self, select: &Select, place: Place<'_>) -> bool {
+    fn is_simple(&self, select: &Select, place: Place<'_>, needs_order: bool) -> bool {
         let (join, core) = (place.item.join, &select.first);
         let has_outer = core.from.iter().any(|i| i.join != Join::Inner);
         let is_right_side = join == Join::Left;
@@ -517,7 +517,7 @@ impl Compiler<'_> {
             && select.with.is_empty()
             && select.rest.is_empty()
             && select.limit.is_none()
-            && (select.order.is_empty() || place.is_only)
+            && (select.order.is_empty() || place.is_only && !needs_order)
             && !core.distinct
             && core.values.is_empty()
             && core.group.is_empty()
@@ -551,6 +551,20 @@ impl Compiler<'_> {
             }
             Expr::Subquery(_) | Expr::Exists(_) | Expr::InSelect { .. } => found = true,
             _ => {}
+        });
+        found
+    }
+
+    /// Whether an expression has a function whose result depends on the order of the rows.
+    pub(super) fn needs_order(&self, expr: &Expr) -> bool {
+        let mut found = false;
+        expr.walk(&mut |e| {
+            if let Expr::Call(call) = e
+                && let Ok(function) = self.core.functions.find(&call.name, call.args.len())
+                && matches!(function.body, crate::func::Body::Aggregate(_))
+            {
+                found |= !matches!(call.name.as_str(), "count" | "sum" | "total" | "avg" | "min" | "max");
+            }
         });
         found
     }

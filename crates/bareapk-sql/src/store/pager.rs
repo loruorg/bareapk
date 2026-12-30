@@ -129,6 +129,8 @@ pub(crate) struct Pager {
     pub auto_vacuum: u8,
     /// Settings for a file that is still empty.
     pub new_auto_vacuum: u8,
+    /// What `VACUUM` changes the file to.
+    pub next_auto_vacuum: Option<u8>,
     pub new_encoding: u32,
 }
 
@@ -195,6 +197,7 @@ impl Pager {
             edition: 0,
             auto_vacuum: 0,
             new_auto_vacuum: 0,
+            next_auto_vacuum: None,
             new_encoding: 1,
         })
     }
@@ -451,6 +454,12 @@ impl Pager {
 
     #[cold]
     fn load(&mut self, number: u32) -> Result<Page> {
+        if number == 1 && self.count == 0 {
+            // A file without content reads as a schema without rows.
+            let mut page: Page = std::iter::repeat_n(0, self.page_size).collect();
+            super::node::clear(&mut Arc::make_mut(&mut page)[..self.usable], 100, super::node::Kind::TableLeaf);
+            return Ok(page);
+        }
         let page = match self.old.remove(&number) {
             Some(page) => page,
             None => {

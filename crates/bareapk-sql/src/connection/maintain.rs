@@ -38,7 +38,14 @@ impl Connection {
             }
             Ast::Explain { statement, .. } => return self.explain(statement),
             other => {
-                self.begin_reading().inspect_err(|_| self.leave())?;
+                if self.auto_commit && !self.core.settings.query_only {
+                    // Another writer must not come between the look at the schema and its change.
+                    self.core.dbs[0].pager.begin_write()?;
+                }
+                if let Err(e) = self.begin_reading() {
+                    if self.auto_commit { self.rollback() } else { self.leave() }
+                    return Err(e);
+                }
                 self.writing(|c| c.core.define(other, sql))?;
             }
         }
@@ -147,7 +154,7 @@ impl Connection {
             let size = own.pager.new_page_size.filter(|_| !own.pager.is_wal()).unwrap_or(own.pager.page_size);
             new.set_empty_page_size(size);
             new.new_encoding = crate::store::u32_at(&head, crate::store::pager::header::ENCODING).max(1);
-            new.new_auto_vacuum = own.pager.new_auto_vacuum;
+            new.new_auto_vacuum = own.pager.next_auto_vacuum.unwrap_or(own.pager.auto_vacuum);
             new.sync = 0;
         }
         copy.core.functions.collations.clone_from(&self.core.functions.collations);

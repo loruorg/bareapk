@@ -151,7 +151,8 @@ impl Connection {
                     other => number(other).clamp(0, 2) as u8,
                 };
                 self.reading(|c| {
-                    c.core.dbs[db].pager.new_auto_vacuum = mode;
+                    let pager = &mut c.core.dbs[db].pager;
+                    (pager.new_auto_vacuum, pager.next_auto_vacuum) = (mode, Some(mode));
                     Ok(())
                 })?;
                 Vec::new()

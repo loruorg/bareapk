@@ -9,6 +9,7 @@ pub(crate) mod math;
 pub(crate) mod printf;
 pub(crate) mod scalar;
 pub(crate) mod text;
+pub(crate) mod unicode;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -166,6 +167,11 @@ impl Functions {
             gives_json: false,
             body: Body::Scalar(Arc::new(body)),
         });
+    }
+
+    /// Says that the patterns of a function are not in the order of any index.
+    pub(crate) fn without_index(&mut self, name: &str) {
+        self.mark(&[name], |f| f.pattern = None);
     }
 
     /// Marks functions whose results change without their arguments.

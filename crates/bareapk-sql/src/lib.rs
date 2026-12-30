@@ -22,5 +22,6 @@ mod write;
 pub use connection::{Column, Connection, Flags, Interrupt, Statement};
 pub use error::{Error, OnConflict, Result, code};
 pub use func::Aggregate;
+pub use number::short_text;
 pub use value::{Affinity, Collation, Str, Value};
 pub use vfs::{File, HostFiles, OpenMode, Vfs};

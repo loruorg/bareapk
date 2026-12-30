@@ -266,6 +266,8 @@ impl Compiler<'_> {
         offset: Option<Ex>,
     ) -> Result<Query> {
         let mut tables = Tables::default();
+        let is_ordered = |c: &ResultColumn| matches!(c, ResultColumn::Expr { expr, .. } if self.needs_order(expr));
+        self.scope()?.needs_order = core.columns.iter().any(is_ordered);
         self.from(&core.from, &mut tables)?;
         let outputs = self.allowing(Allow::Windows, |c| c.result_columns(&core.columns))?;
         if outputs.len() > MAX_COLUMNS {
