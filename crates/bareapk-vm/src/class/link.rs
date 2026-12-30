@@ -1,6 +1,6 @@
 //! Makes a class out of its definition: field places, the table of virtual methods and the lists for interfaces.
 
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, Ordering::*};
 
 use bareapk_dex::{ClassDef, MethodDef, access};
 
@@ -226,8 +226,8 @@ pub(crate) fn new_method(shorty: &'static [u8], access: u32, index: u32, hash: u
         code_off: 0,
         heat: AtomicU32::new(0),
         is_overridden: AtomicBool::new(false),
-        compiled: AtomicU64::new(0),
-        code: AtomicPtr::default(),
+        compiled: AtomicU32::new(0),
+        unit: AtomicU32::new(0),
     }
 }
 

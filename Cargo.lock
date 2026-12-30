@@ -287,6 +287,7 @@ dependencies = [
  "bareapk-control",
  "bareapk-framework",
  "bareapk-image",
+ "bareapk-mem",
  "base64 0.22.1",
  "clap",
  "directories",
@@ -427,8 +428,6 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-native",
- "libc",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -451,6 +450,14 @@ dependencies = [
  "rusty_vorbis",
  "vp8-decoder",
  "vp9dec",
+]
+
+[[package]]
+name = "bareapk-mem"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

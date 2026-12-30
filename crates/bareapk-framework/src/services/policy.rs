@@ -44,7 +44,9 @@ pub(super) fn permission_manager(env: &Env, context: &Context) -> Result<Ref, Th
         .method("getSplitPermissions", list)
         .method("getAllPermissionGroups", |_: &P, env: &Env| java::empty_slice(env))
         .method("queryPermissionsByGroup", |_: &P, env: &Env| java::empty_slice(env))
-        .method("shouldShowRequestPermissionRationale", |_: &P, _: &Env| false)
+        .method("shouldShowRequestPermissionRationale", |p: &P, _: &Env, _package: Ref, name: String| {
+            p.0.app.may_explain(&name)
+        })
         .method("isAutoRevokeExempted", |_: &P, _: &Env| true)
         .method("isRegisteredAttributionSource", |_: &P, _: &Env| true)
         .method("registerAttributionSource", |_: &P, _: &Env| {})

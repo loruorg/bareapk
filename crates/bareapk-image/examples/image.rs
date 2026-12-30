@@ -9,7 +9,7 @@ use bareapk_image::{Abi, Event, Options, PackageFile, add_abi, build};
 const USAGE: &str = "usage: image list
        image download PLATFORM ABI FOLDER [--accept-license]
        image build FOLDER PACKAGE.zip...
-       image add FOLDER PACKAGE.zip";
+       image add FOLDER ABI PACKAGE.zip";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -46,8 +46,8 @@ fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             let info = build(&packages, folder.as_ref(), &Options { replace: true }, &mut show)?;
             println!("Android {} (API {}), {:?}", info.release, info.api, info.abis);
         }
-        ["add", folder, package] => {
-            let info = add_abi(&PackageFile::local(package), folder.as_ref(), &mut show)?;
+        ["add", folder, abi, package] => {
+            let info = add_abi(&PackageFile::local(package), abi.parse()?, folder.as_ref(), &mut show)?;
             println!("Android {} (API {}), {:?}", info.release, info.api, info.abis);
         }
         _ => return Err(USAGE.into()),

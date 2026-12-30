@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use bareapk_vm::compiled::{Made, Source};
+use bareapk_vm::compiled::{CodeMemory, MachineCode, Source};
 use bareapk_vm::{Method, Vm};
 use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
@@ -12,7 +12,6 @@ use cranelift_codegen::{Context, ir::Function};
 use cranelift_frontend::FunctionBuilderContext;
 
 use crate::Refused;
-use crate::memory::CodeMemory;
 use crate::plan::Planner;
 use crate::shape::Shape;
 use crate::translate;
@@ -21,11 +20,11 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The ways between the two calling conventions, for one shape.
+/// The ways between the two calling conventions, for one shape, as offsets in the memory of the runtime.
 #[derive(Clone, Copy)]
 pub struct Stubs {
-    pub enter: usize,
-    pub leave: usize,
+    pub enter: u32,
+    pub leave: u32,
 }
 
 /// Words that machine code uses as its memory, one for each place that remembers something.
@@ -40,7 +39,7 @@ struct Cells {
 pub struct Shared {
     pub isa: OwnedTargetIsa,
     pub conv: CallConv,
-    memory: Mutex<CodeMemory>,
+    pub memory: Arc<CodeMemory>,
     stubs: Mutex<HashMap<Shape, Stubs>>,
     cells: Mutex<Cells>,
     /// The number of `java.lang.Object`.
@@ -56,7 +55,7 @@ fn failed(e: impl std::fmt::Display) -> Refused {
 }
 
 impl Shared {
-    pub fn new(object_class: u32, starts: usize) -> Result<Shared, Refused> {
+    pub fn new(memory: Arc<CodeMemory>, object_class: u32, starts: usize) -> Result<Shared, Refused> {
         let mut flags = settings::builder();
         for (name, value) in [
             ("opt_level", "speed"),
@@ -73,7 +72,7 @@ impl Shared {
         Ok(Shared {
             conv: CallConv::triple_default(isa.triple()),
             isa,
-            memory: Mutex::default(),
+            memory,
             stubs: Mutex::default(),
             cells: Mutex::default(),
             object_class,
@@ -95,13 +94,13 @@ impl Shared {
         cells.pieces.last().map_or(0, |p| std::ptr::from_ref(&p[n]) as usize)
     }
 
-    /// Lets Cranelift turn a function into machine code and puts that to its place.
-    fn finish(&self, context: &mut Context) -> Result<usize, Refused> {
+    /// Lets Cranelift turn a function into machine code.
+    fn finish<'c>(&self, context: &'c mut Context) -> Result<&'c [u8], Refused> {
         let made = context.compile(&*self.isa, &mut Default::default()).map_err(|e| failed(format!("{e:?}")))?;
         if !made.buffer.relocs().is_empty() {
             return Err(Refused::Failed("the code names something outside of it".into()));
         }
-        lock(&self.memory).add(made.code_buffer()).map_err(failed)
+        Ok(made.code_buffer())
     }
 
     pub fn stubs(&self, shape: &Shape) -> Result<Stubs, Refused> {
@@ -112,7 +111,7 @@ impl Shared {
         let make = |make: &mut dyn FnMut(&mut Function)| {
             let mut c = Context::new();
             make(&mut c.func);
-            self.finish(&mut c)
+            self.memory.add(self.finish(&mut c)?).map_err(failed)
         };
         let enter = make(&mut |f| translate::stub::enter(self, shape, f, &mut context))?;
         let leave = make(&mut |f| translate::stub::leave(self, shape, f, &mut context))?;
@@ -121,7 +120,7 @@ impl Shared {
     }
 
     /// The code that a call goes to if a method of this shape has no code of its own.
-    pub fn leave(&self, shape: &Shape) -> Result<usize, Refused> {
+    pub fn leave(&self, shape: &Shape) -> Result<u32, Refused> {
         self.stubs(shape).map(|s| s.leave)
     }
 
@@ -154,19 +153,19 @@ impl Shared {
         context: &mut Context,
     ) -> Result<usize, Refused> {
         let source = Source::new(method).ok_or(Refused::Damaged)?;
-        let code = vm.new_code(method);
+        let unit = vm.new_unit(method);
         let mut builder = FunctionBuilderContext::new();
         let body = Planner::new(vm).method(source, loop_at)?;
-        let inlined = translate::translate(self, body, loop_at, code, &mut context.func, &mut builder)?;
-        let entry = self.finish(context)?;
-        let size = context.compiled_code().map_or(0, |c| c.code_buffer().len());
+        let inlined = translate::translate(self, body, loop_at, unit.number(vm), &mut context.func, &mut builder)?;
+        let bytes = self.finish(context)?;
         match loop_at {
             None => {
                 let enter = self.stubs(&Shape::of(method))?.enter;
-                vm.install(code, Made { entry, enter, inlined });
+                vm.install(unit, &MachineCode { bytes, enter, inlined: &inlined })
             }
-            Some(pc) => vm.install_loop(pc, code, Made { entry, enter: 0, inlined }),
+            Some(pc) => vm.install_loop(pc, unit, &MachineCode { bytes, enter: 0, inlined: &inlined }),
         }
-        Ok(size)
+        .map_err(failed)?;
+        Ok(bytes.len())
     }
 }
