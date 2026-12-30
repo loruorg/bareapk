@@ -4,7 +4,7 @@ use naga::{Expression, MathFunction, Statement};
 
 use super::Lowered;
 use super::function::{H, Passing, Writer, passing};
-use super::memory::member_index;
+use super::memory::{Spot, member_index};
 use super::module::{has_numbers, opaque_count, scalar};
 use crate::glsl::tree::{Direction, Expr, ExprKind, FunctionId, Unary};
 use crate::glsl::types::{Scalar, Shape, Type};
