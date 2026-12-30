@@ -606,11 +606,9 @@ pub(super) fn gone(env: &Env, view: &View, crashed: bool) -> Result<(), Thrown> 
     Ok(())
 }
 
-/// `showFindDialog`: the bar of the platform for finding text.
-pub(super) fn find_dialog(view: &View, env: &Env, text: Option<String>) -> Result<bool, Thrown> {
-    let Some(object) = view.java(env) else { return Ok(false) };
-    let Some(text) = text.filter(|t| !t.is_empty()) else { return Ok(false) };
-    let _ = object;
+/// `showFindDialog`. It marks the words, but there is no bar to go from one to the next.
+pub(super) fn find_dialog(view: &View, text: Option<String>) -> bool {
+    let Some(text) = text.filter(|t| !t.is_empty()) else { return false };
     view.page().find(text);
-    Ok(true)
+    true
 }

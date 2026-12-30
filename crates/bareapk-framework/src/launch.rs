@@ -147,7 +147,9 @@ fn kernel(
         let uid = config.identity.uid;
         config.mounts.push(Mount::host("/storage/emulated/0/Computer", HostFolder::shared(folder, uid)));
     }
-    Os::new(config).map_err(|e| fail("the session", e))
+    let os = Os::new(config).map_err(|e| fail("the session", e))?;
+    os.use_null_streams().map_err(|e| fail("the standard streams", e))?;
+    Ok(os)
 }
 
 /// All native methods of a session.
