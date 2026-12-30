@@ -95,6 +95,17 @@ impl Listener {
 }
 
 impl Listener {
+    /// The same for a class whose method has a number, a rate and bytes.
+    pub fn tell_bytes(&self, what: i32, rate: i32, bytes: Vec<u8>) {
+        let Some(vm) = self.vm.upgrade() else { return };
+        let (class, object) = (self.class, self.object.clone());
+        post(&vm, move |env| {
+            let array = env.new_array_from::<i8>(bytemuck::cast_slice(&bytes))?;
+            let text = "(Ljava/lang/Object;II[B)V";
+            env.call_static(class, "postEventFromNative", text, (object.get(env), what, rate, array))
+        });
+    }
+
     /// The same for a class whose method has only the object.
     pub fn tell_plainly(&self) {
         let Some(vm) = self.vm.upgrade() else { return };

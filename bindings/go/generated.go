@@ -28,6 +28,8 @@ type StartOptions struct {
 	Proxy string `json:"proxy,omitempty"`
 	// Folder of this computer that the app sees as `/sdcard/Computer`.
 	SharedFolder string `json:"shared_folder,omitempty"`
+	// Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.
+	Sound *bool `json:"sound,omitempty"`
 	// Split APKs of the same app.
 	Splits []string `json:"splits,omitempty"`
 	// Show the bars of a phone: time and battery above, the buttons for back and home below.
