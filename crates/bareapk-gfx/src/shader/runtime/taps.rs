@@ -374,7 +374,8 @@ pub(super) fn find(code: &Code, bank: &[Lanes], point: [f32; 2], children: &[Chi
         }
         weights.push(w);
     }
-    (rows.shrink_to_fit(), weights.shrink_to_fit());
+    rows.shrink_to_fit();
+    weights.shrink_to_fit();
     Some(Taps { child: first.child, rows, weights, add, limits, range: trace.range })
 }
 
