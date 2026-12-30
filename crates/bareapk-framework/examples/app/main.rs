@@ -1,8 +1,9 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep]
-//! [--methods FILE.txt] app.apk`.
+//! [--methods FILE.txt] [--shared DIR] [--request JSON] app.apk`.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
+//! `--shared` is `/sdcard`. `--request` sends a request to the session after its start, and can be there several times.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
@@ -46,6 +47,7 @@ fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut methods) = (0, false, None);
+    let (mut shared, mut requests) = (None, Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -56,6 +58,8 @@ fn main() -> ExitCode {
             "--use" => steps = args.next().and_then(|v| v.parse().ok()).unwrap_or(steps),
             "--keep" => keep = true,
             "--methods" => methods = args.next(),
+            "--shared" => shared = args.next().map(std::path::PathBuf::from),
+            "--request" => requests.extend(args.next()),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -68,7 +72,8 @@ fn main() -> ExitCode {
     if !keep && profile.exists() {
         std::fs::remove_dir_all(&profile).expect("the profile of the last run can be removed");
     }
-    let options = SessionOptions { apks, ..SessionOptions::new(image, first, profile) };
+    let options =
+        SessionOptions { apks, shared_folder: shared, ..SessionOptions::new(image, first, profile) };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
     let compiler =
@@ -80,6 +85,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    for request in requests {
+        match serde_json::from_str::<Request>(&request).map(|r| engine.handle(r)) {
+            Ok(Ok((reply, _))) => println!("{reply:?}"),
+            Ok(Err(e)) => println!("the request failed: {e}"),
+            Err(e) => println!("{request} is no request: {e}"),
+        }
+    }
     let mut is_over = false;
     if steps > 0 {
         is_over = use_app(&engine, &ended, steps, picture.as_deref());

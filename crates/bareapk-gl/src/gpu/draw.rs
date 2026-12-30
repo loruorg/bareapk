@@ -5,17 +5,17 @@ use std::sync::atomic::Ordering;
 
 use super::bind::{BoundSlot, Sample, SlotKind};
 use super::program::{CardProgram, Color, DepthStencil, Key};
-use super::texture::{Aspect, CardTexture, Look, next_number, own};
+use super::texture::{self, Aspect, CardTexture, Look, next_number, own};
 use super::vertices::{Buffers, Order, Span, alone_topology};
 use super::work::{Place, Work};
 use super::{Gpu, SamplerKey, formats};
-use crate::context::get::MOST_POINT;
+use crate::device::driver::numbers;
 use crate::device::{
     BlendFactor, Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Resources, Target, Topology, Vertices,
 };
 use crate::glsl::Stage;
 use crate::glsl::lower::{
-    COUNTERS, Component, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, Options, driver,
+    COUNTERS, Component, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, Options,
 };
 use crate::glsl::types::{Dim, Sampler, Scalar};
 use crate::pixels::format::{Class, Format};
@@ -149,40 +149,6 @@ impl Gpu {
         (out, options)
     }
 
-    /// The numbers that shaders get from us.
-    fn driver_numbers(
-        &self,
-        r: &Resources<'_>,
-        target: Option<(&Target, crate::device::Rect, (f32, f32))>,
-    ) -> Vec<u8> {
-        let mut out = vec![0u8; driver::size(r.samplers.len())];
-        let mut put = |at: u32, words: &[u32]| {
-            for (i, w) in words.iter().enumerate() {
-                out[at as usize + 4 * i..][..4].copy_from_slice(&w.to_le_bytes());
-            }
-        };
-        if let Some((target, view, (near, far))) = target {
-            let samples = target.samples.max(1);
-            put(driver::DEPTH_RANGE, &[near.to_bits(), far.to_bits(), (far - near).to_bits(), samples]);
-            let two = |v: i32| (2.0 / v.max(1) as f32).to_bits();
-            put(driver::POINT, &[two(view.width), two(view.height), MOST_POINT.to_bits()]);
-        }
-        for (i, s) in r.samplers.iter().enumerate() {
-            let wrap = s.state.wrap.iter().enumerate().fold(0, |all, (n, w)| {
-                let v = match w {
-                    crate::device::Wrap::Repeat => 0,
-                    crate::device::Wrap::Mirror => 2,
-                    _ => 1,
-                };
-                all | v << (4 * n)
-            });
-            let levels = u32::from(s.state.levels.is_some()) << 12;
-            let at = driver::TEXTURES + driver::TEXTURE_SIZE * i as u32;
-            put(at, &[wrap | levels, s.state.lod[0], s.state.lod[1], s.texels]);
-        }
-        out
-    }
-
     /// Bytes of a block for shaders. A block without enough bytes gets zeros behind them.
     fn block(&self, work: &mut Work, range: &Range, size: u32) -> Option<Place> {
         if let Some(buffer) = &range.buffer
@@ -233,7 +199,7 @@ impl Gpu {
         let mut uniforms = r.uniforms.to_vec();
         uniforms.resize(uniforms.len().next_multiple_of(16).max(16), 0);
         let own = work.stream.put(self, &uniforms, 256);
-        let mut numbers = self.driver_numbers(r, target);
+        let mut numbers = numbers(r, target);
         numbers.resize(numbers.len().next_multiple_of(16), 0);
         let given = work.stream.put(self, &numbers, 256);
         let mut key = vec![0, own.number, uniforms.len() as u64, given.number, numbers.len() as u64];
@@ -372,9 +338,30 @@ impl Gpu {
         Ok(self.card.device.create_bind_group(&descriptor))
     }
 
+    /// Runs the vertex shader on the processor, because no card has a command to keep its outputs.
+    fn capture(self: &Arc<Self>, program: &CardProgram, d: &Draw<'_>) -> Result<(), String> {
+        let ranges = d.resources.blocks.iter().chain(d.resources.storage);
+        let mut buffers: Vec<_> = ranges.filter_map(|r| r.buffer.as_ref()).collect();
+        for a in d.attributes.iter().flatten() {
+            if let crate::device::Source::Buffer(buffer, _) = &a.source {
+                buffers.push(buffer);
+            }
+        }
+        for buffer in buffers {
+            if buffer.read().stale {
+                crate::device::Device::fetch(self, buffer);
+            }
+        }
+        program.captures()?.run(d);
+        Ok(())
+    }
+
     pub fn run_draw(self: &Arc<Self>, d: &Draw<'_>) -> Result<(), String> {
         let program =
             super::program::own(d.resources.program).ok_or("the program belongs to another device")?;
+        if d.capture.is_some() {
+            self.capture(program, d)?;
+        }
         let scissor = d.scissor;
         if d.raster.discard || scissor.is_empty() || d.viewport.is_empty() || d.vertices.count() == 0 {
             return Ok(());
@@ -530,8 +517,8 @@ impl Gpu {
         let colors = (0..last)
             .map(|i| {
                 let a = d.target.colors[i].as_ref()?;
+                let format = texture::own(&a.texture)?.texture.format();
                 let own = a.texture.description().format;
-                let format = formats::texture(own, features);
                 let written = linked.outputs.iter().find(|o| {
                     (o.location as usize..o.location as usize + o.ty.innermost().1 as usize).contains(&i)
                 });
@@ -644,7 +631,8 @@ impl Gpu {
         pipeline: &(u64, wgpu::RenderPipeline),
         side: usize,
     ) -> Result<(), String> {
-        let pass = work.pass(self, d.target, None).ok_or("the card cannot draw into this target")?;
+        let pass =
+            work.pass(self, d.target, None, d.counter).ok_or("the card cannot draw into this target")?;
         let set = &mut pass.set;
         let p = &mut pass.pass;
         if set.pipeline != pipeline.0 {

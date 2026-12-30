@@ -18,5 +18,7 @@ pub mod glsl;
 pub mod gpu;
 pub mod limits;
 mod pixels;
+pub mod show;
+pub mod soft;
 
 pub use pixels::format;

@@ -33,13 +33,16 @@ const MOST_ARGUMENTS: usize = 16;
 const SIGSEGV: i32 = 11;
 const YES: u64 = 1;
 
+/// The functions behind the names of a library, as far as somebody has called them.
+type Known = Box<[OnceLock<Option<&'static Function>>]>;
+
 /// The code behind all names of a library of OpenGL ES.
 pub(crate) fn gl_function(
     vm: &Arc<Vm>,
 ) -> impl Fn(&mut Thread, usize, &str) -> Result<bool, Exit> + Send + Sync + 'static {
     let runtime = Arc::downgrade(vm);
     // Exists from the first call on. Each name is looked up once.
-    let known: OnceLock<(Arc<Gl>, Box<[OnceLock<Option<&'static Function>>]>)> = OnceLock::new();
+    let known: OnceLock<(Arc<Gl>, Known)> = OnceLock::new();
     move |t, place, name| {
         let Some(vm) = runtime.upgrade() else { return Ok(false) };
         let (gl, functions) =
@@ -184,11 +187,8 @@ fn create_image(gl: &Gl, t: &mut Thread) -> Answer {
     if target != egl::NATIVE_BUFFER_ANDROID {
         return Ok(gl.egl.answer(gl.egl.create_image(display, context, target, buffer)));
     }
-    let pixels = gl.vm.upgrade().and_then(|vm| guest::of(&vm)?.buffer_pixels(buffer));
-    let made = match pixels {
-        Some((width, height, pixels)) => gl.egl.create_image_from_pixels(width, height, &pixels),
-        None => Err(egl::BAD_PARAMETER),
-    };
+    let picture = gl.vm.upgrade().and_then(|vm| guest::of(&vm)?.buffer_picture(buffer, &gl.egl));
+    let made = picture.map(|p| gl.egl.add_image(p)).ok_or(egl::BAD_PARAMETER);
     Ok(gl.egl.answer(made))
 }
 

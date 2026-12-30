@@ -108,6 +108,24 @@ impl CardTexture {
         }))
     }
 
+    /// The next picture of a window, which the system owns.
+    pub fn of_window(gpu: &Arc<Gpu>, texture: wgpu::Texture) -> Arc<Self> {
+        let description = Description {
+            kind: Kind::D2,
+            // The order of the colors in memory differs between systems, but no shader sees it.
+            format: Format::Rgba8,
+            width: texture.width(),
+            height: texture.height(),
+            depth: 1,
+            levels: 1,
+            samples: 1,
+            target: true,
+            storage: false,
+        };
+        let (views, used) = (Mutex::default(), AtomicU64::new(0));
+        Arc::new_cyclic(|me| Self { me: me.clone(), gpu: gpu.clone(), description, texture, views, used })
+    }
+
     /// The picture as the interface has it.
     pub fn shared(&self) -> Option<Arc<dyn Texture>> {
         self.me.upgrade().map(|t| t as Arc<dyn Texture>)
@@ -226,6 +244,12 @@ impl Texture for CardTexture {
     fn copy(&self, to: Region, from: &Arc<dyn Texture>, at: Region) {
         if let Some(from) = own(from) {
             self.gpu.copy_texture(self, to, from, at);
+        }
+    }
+
+    fn look(&self, opaque: bool, see: &mut dyn FnMut(&[u8], usize)) {
+        if let Some(own) = self.shared() {
+            self.gpu.look(&own, opaque, see);
         }
     }
 

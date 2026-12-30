@@ -38,11 +38,6 @@ impl Egl {
         Ok(self.add_image(picture))
     }
 
-    /// An image from the pixels of another part of the system, whose first row is the highest one.
-    pub fn create_image_from_pixels(&self, width: u32, height: u32, pixels: &[u8]) -> Done<u64> {
-        Ok(self.add_image(self.picture_from_pixels(width, height, pixels)?))
-    }
-
     /// A picture of the device with these pixels. The rows stay in their order.
     pub fn picture_from_pixels(&self, width: u32, height: u32, pixels: &[u8]) -> Done<Arc<dyn Texture>> {
         let description = Description {

@@ -31,7 +31,6 @@ enum State {
 
 #[derive(Default)]
 pub struct Counters {
-    running: Option<Arc<CardCounter>>,
     set: Option<wgpu::QuerySet>,
     /// Questions in this batch.
     used: u32,
@@ -39,18 +38,6 @@ pub struct Counters {
 }
 
 impl Counters {
-    pub fn is_running(&self) -> bool {
-        self.running.is_some()
-    }
-
-    pub fn start(&mut self, counter: Arc<CardCounter>) {
-        self.running = Some(counter);
-    }
-
-    pub fn stop(&mut self) {
-        self.running = None;
-    }
-
     pub fn set(&mut self, gpu: &Gpu) -> wgpu::QuerySet {
         let make = || {
             gpu.card.device.create_query_set(&wgpu::QuerySetDescriptor {
@@ -63,8 +50,9 @@ impl Counters {
     }
 
     /// A place for the next answer. None when the batch has too many.
-    pub fn next_question(&mut self) -> Option<u32> {
-        let counter = self.running.as_ref()?;
+    pub fn next_question(&mut self, counter: &Arc<dyn Counter>) -> Option<u32> {
+        let any: &dyn std::any::Any = counter.as_ref();
+        let counter: &CardCounter = any.downcast_ref()?;
         if self.used >= QUESTIONS {
             return None;
         }

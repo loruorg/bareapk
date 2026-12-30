@@ -6,8 +6,10 @@
 //! The first row of a picture is the lowest one, as OpenGL has it, in every back end.
 
 mod buffer;
+pub mod driver;
 mod state;
 pub mod tools;
+pub mod vertices;
 
 use std::any::Any;
 use std::sync::Arc;
@@ -77,6 +79,20 @@ pub trait Texture: Any + Send + Sync {
     fn read(&self, region: Region) -> Vec<u8>;
     /// Copies texels from a picture with the same format.
     fn copy(&self, to: Region, from: &Arc<dyn Texture>, at: Region);
+    /// Shows the pixels of the first level as red, green, blue and alpha, with the highest row first, and says how many bytes
+    /// lie between two rows. `opaque` makes alpha 255. This is only for pictures of windows.
+    fn look(&self, opaque: bool, see: &mut dyn FnMut(&[u8], usize)) {
+        let d = self.description();
+        let size = [d.width, d.height, 1];
+        let below = self.read(Region { level: 0, at: [0; 3], size });
+        let row = d.width as usize * 4;
+        let mut out = Vec::with_capacity(below.len());
+        below.chunks_exact(row.max(1)).rev().for_each(|r| out.extend(r));
+        if opaque {
+            out.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+        }
+        see(&out, row);
+    }
     /// Makes the levels after `first`, up to and with `last`, each from the one before.
     fn make_levels(&self, first: u32, last: u32);
 }
@@ -86,7 +102,7 @@ pub trait Program: Any + Send + Sync {
     fn linked(&self) -> &Arc<Linked>;
 }
 
-/// Counts the samples that pass, while it runs.
+/// Counts the samples that pass in some draws.
 pub trait Counter: Any + Send + Sync {
     /// None while the count is not known. `wait` waits for it.
     fn result(&self, wait: bool) -> Option<u64>;
@@ -354,6 +370,7 @@ impl Vertices<'_> {
 }
 
 /// Everything that shaders of a program read.
+#[derive(Clone)]
 pub struct Resources<'a> {
     pub program: &'a Arc<dyn Program>,
     /// The uniforms that are in no block. The number changes with them.
@@ -367,6 +384,7 @@ pub struct Resources<'a> {
 }
 
 /// Buffers that get the outputs of the vertices.
+#[derive(Clone)]
 pub struct Capture<'a> {
     pub buffers: &'a [Range],
     /// All outputs go to the first buffer, one vertex after the other.
@@ -375,6 +393,7 @@ pub struct Capture<'a> {
     pub written: u64,
 }
 
+#[derive(Clone)]
 pub struct Draw<'a> {
     pub target: &'a Target,
     pub resources: Resources<'a>,
@@ -394,6 +413,8 @@ pub struct Draw<'a> {
     pub stencil_reference: [u8; 2],
     pub line_width: f32,
     pub capture: Option<Capture<'a>>,
+    /// Counts the samples that pass.
+    pub counter: Option<&'a Arc<dyn Counter>>,
 }
 
 /// Runs a compute shader.
@@ -431,8 +452,8 @@ pub trait Device: Send + Sync {
     fn draw(&self, draw: &Draw<'_>) -> Result<(), String>;
     fn dispatch(&self, dispatch: &Dispatch<'_>) -> Result<(), String>;
     fn blit(&self, blit: &Blit<'_>);
-    fn start_counter(&self) -> Arc<dyn Counter>;
-    fn stop_counter(&self, counter: &Arc<dyn Counter>);
+    /// A counter that starts with 0. Draws name the one that counts them.
+    fn counter(&self) -> Arc<dyn Counter>;
     /// Brings what a shader has written into a buffer to the memory of the processor.
     fn fetch(&self, buffer: &Arc<Buffer>);
     fn fence(&self) -> Arc<dyn Fence>;

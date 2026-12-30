@@ -17,13 +17,15 @@ mod saved;
 mod show;
 mod view;
 
+use std::any::Any;
 use std::sync::{Arc, mpsc};
 
 use bareapk_control::{Engine, EngineHost, Event, Failure, FailureKind, FrameView, SessionOptions};
+use bareapk_gl::show::{Gpu, Scene};
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
 use orders::Orders;
-use show::Screen;
+use show::{Screen, Shown};
 
 /// Runs a session to its end. It calls the function that it gets when the engine works, and stops when that fails.
 pub type RunSession = Box<
@@ -43,6 +45,8 @@ enum Note {
     /// The window has its first picture.
     Shown,
     Icon(icon::Icon),
+    /// The app draws on this graphics card, which can put its pictures into the window.
+    Card(Arc<Gpu>),
     /// The session is over.
     Over(Result<(), Failure>),
 }
@@ -70,6 +74,23 @@ impl EngineHost for Host {
             let _ = self.window.send_event(Note::Shown);
         }
         self.next.present(frame);
+    }
+
+    fn present_scene(&self, scene: &(dyn Any + Send + Sync)) -> bool {
+        // A controller that also wants pictures wants their pixels.
+        let Some(scene) = scene.downcast_ref::<Scene>().filter(|_| !self.next.takes_pictures()) else {
+            return false;
+        };
+        match self.screen.show_scene(scene) {
+            Shown::First => _ = self.window.send_event(Note::Shown),
+            Shown::Again => {}
+            Shown::NeedsCard(gpu) => {
+                let _ = self.window.send_event(Note::Card(gpu));
+                return false;
+            }
+            Shown::No => return false,
+        }
+        true
     }
 }
 

@@ -44,6 +44,8 @@ pub struct Content {
     pub buffer: Option<BufferPart>,
     /// Changes when another picture stands behind the texture.
     pub revision: u64,
+    /// Shaders write into it without drawing, which some back ends must know when they make the picture.
+    pub stored: bool,
 }
 
 #[derive(Clone)]
@@ -98,6 +100,7 @@ impl Texture {
             crop: [0; 4],
             buffer: None,
             revision: 0,
+            stored: false,
         };
         Self { target: AtomicU32::new(target), content: Mutex::new(content) }
     }

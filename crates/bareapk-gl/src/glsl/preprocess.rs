@@ -7,7 +7,7 @@ use super::token::{self, Kind, Token};
 use super::{Failure, Stage};
 
 /// Extensions that a shader can ask for.
-pub const EXTENSIONS: [&str; 25] = [
+pub const EXTENSIONS: [&str; 22] = [
     "GL_OES_standard_derivatives",
     "GL_OES_EGL_image_external",
     "GL_OES_EGL_image_external_essl3",
@@ -30,9 +30,6 @@ pub const EXTENSIONS: [&str; 25] = [
     "GL_EXT_gpu_shader5",
     "GL_EXT_separate_shader_objects",
     "GL_EXT_shader_non_constant_global_initializers",
-    "GL_EXT_blend_func_extended",
-    "GL_EXT_YUV_target",
-    "GL_KHR_blend_equation_advanced",
 ];
 
 #[derive(Clone)]

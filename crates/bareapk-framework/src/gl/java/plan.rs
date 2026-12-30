@@ -104,17 +104,22 @@ impl Plan {
         let writes_text = result == STRING && function.result == 'v';
         let mut has_room = !writes_text;
         let mut java = parameters.into_iter().peekable();
+        // Arguments of the function that no argument of the method stands for.
+        let skip_two = |letters: &mut std::iter::Peekable<std::str::Bytes<'_>>| {
+            letters.next();
+            letters.next();
+        };
         while let Some(p) = java.next() {
             if !has_room && !matches!(p, "I" | "J") {
                 has_room = true;
                 steps.push(Step::Room);
-                (letters.next(), letters.next());
+                skip_two(&mut letters);
             }
             let step = match p {
                 "I" | "Z" | "B" | "S" | "F" => Step::Int,
                 "J" => Step::Long,
                 STRING if function.name == "glShaderSource" => {
-                    (letters.next(), letters.next());
+                    skip_two(&mut letters);
                     Step::OneText
                 }
                 STRING if letters.peek() == Some(&b'i') => {
@@ -153,7 +158,7 @@ impl Plan {
         if writes_text {
             if !has_room {
                 steps.push(Step::Room);
-                (letters.next(), letters.next());
+                skip_two(&mut letters);
             }
             steps.push(Step::TextOut);
             letters.next()?;

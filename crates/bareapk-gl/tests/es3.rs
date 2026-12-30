@@ -307,3 +307,73 @@ fn a_compute_shader_fills_a_buffer() {
         assert_eq!(words, wanted, "{}", app.name);
     });
 }
+
+#[test]
+fn outputs_of_vertices_go_to_a_buffer() {
+    const FEEDBACK: u32 = 0x8c8e;
+    const DISCARD: u32 = 0x8c89;
+    everywhere(30, |app| {
+        let program = gl!(app, glCreateProgram()) as u32;
+        let vertex = "#version 300 es\nin vec2 at; out vec3 twice; flat out int number; void main() {\n\
+            twice = vec3(at * 2.0, gl_VertexID); number = gl_VertexID * 10 + gl_InstanceID; gl_Position = vec4(at, 0, 1); }";
+        let fragment = format!("{HEAD}out vec4 color; void main() {{ color = vec4(1); }}");
+        for (kind, text) in [(VERTEX_SHADER, vertex), (FRAGMENT_SHADER, &fragment)] {
+            let shader = app.shader(kind, text);
+            gl!(app, glAttachShader(program, shader));
+        }
+        // All outputs in one buffer, one after the other.
+        let names = [c"number".as_ptr() as u64, c"twice".as_ptr() as u64];
+        gl!(app, glTransformFeedbackVaryings(program, 2, &names, 0x8c8c));
+        app.link(program);
+        let buffer = app.object("glGenBuffers");
+        gl!(app, glBindBufferBase(FEEDBACK, 0, buffer));
+        gl!(app, glBufferData(FEEDBACK, 128, 0, STATIC_DRAW));
+        let at = app.attribute(program, "at");
+        let places = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        app.floats(at, 2, &places);
+        let query = app.object("glGenQueries");
+        gl!(app, glEnable(DISCARD));
+        gl!(app, glBeginQuery(0x8c88, query));
+        gl!(app, glBeginTransformFeedback(POINTS));
+        gl!(app, glDrawArrays(POINTS, 1, 2));
+        gl!(app, glDrawArraysInstanced(POINTS, 0, 1, 2));
+        gl!(app, glEndTransformFeedback());
+        gl!(app, glEndQuery(0x8c88));
+        let mut written = [0u32];
+        gl!(app, glGetQueryObjectuiv(query, QUERY_RESULT, &mut written));
+        assert_eq!(written, [4]);
+        let at = gl!(app, glMapBufferRange(FEEDBACK, 0, 64, MAP_READ_BIT));
+        // SAFETY: the buffer has 128 bytes and stays mapped until the end of the test.
+        let words = unsafe { std::slice::from_raw_parts(at as usize as *const u32, 16) };
+        let one = |i: usize| (words[i * 4], [1, 2, 3].map(|c| f32::from_bits(words[i * 4 + c])));
+        assert_eq!((one(0), one(1)), ((10, [6.0, 8.0, 1.0]), (20, [10.0, 12.0, 2.0])), "{}", app.name);
+        assert_eq!((one(2), one(3)), ((0, [2.0, 4.0, 0.0]), (1, [2.0, 4.0, 0.0])), "{}", app.name);
+    });
+}
+
+#[test]
+fn a_compute_shader_writes_a_picture() {
+    everywhere(31, |app| {
+        let program = gl!(app, glCreateProgram()) as u32;
+        let text = "#version 310 es\nlayout(local_size_x = 4, local_size_y = 4) in;\n\
+            layout(rgba8, binding = 2) writeonly uniform highp image2D picture;\n\
+            void main() { ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n\
+            imageStore(picture, p, vec4(p.x < 4 ? 1.0 : 0.0, float(p.y) / 7.0, 0.0, 1.0)); }";
+        let shader = app.shader(COMPUTE_SHADER, text);
+        gl!(app, glAttachShader(program, shader));
+        app.link(program);
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        gl!(app, glTexStorage2D(TEXTURE_2D, 1, RGBA8, 8, 8));
+        gl!(app, glBindImageTexture(2, texture, 0, false, 0, 0x88b9, RGBA8));
+        gl!(app, glDispatchCompute(2, 2, 1));
+        gl!(app, glMemoryBarrier(u32::MAX));
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
+        app.expect(0, 0, R);
+        app.expect(3, 7, [255, 255, 0, 255]);
+        app.expect(4, 7, GREEN);
+        app.expect(7, 0, BLACK);
+    });
+}

@@ -4,10 +4,11 @@
 //! [`Stream`], because a direct write would reach the card before the whole batch.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::Gpu;
 use super::texture::next_number;
-use crate::device::{Rect, Target};
+use crate::device::{Counter, Rect, Target};
 
 /// Bytes of a buffer of the stream. Larger data gets one of its own.
 const CHUNK: usize = 1 << 20;
@@ -99,8 +100,8 @@ pub struct Pass {
     /// The target that it draws into.
     pub target: u64,
     pub set: Set,
-    /// A place for the answer of a question runs now.
-    counting: bool,
+    /// The address of the counter that counts now.
+    counting: Option<usize>,
     has_questions: bool,
 }
 
@@ -144,44 +145,40 @@ impl Work {
 
     pub fn end_pass(&mut self) {
         if let Some(mut pass) = self.pass.take()
-            && pass.counting
+            && pass.counting.is_some()
         {
             pass.pass.end_occlusion_query();
         }
     }
 
-    /// Opens a pass for a target, or goes on with the one that is open. `start` clears pictures first.
-    pub fn pass(&mut self, gpu: &Gpu, target: &Target, start: Option<&Start>) -> Option<&mut Pass> {
-        let asks = self.counters.is_running();
+    /// Opens a pass for a target, or goes on with the one that is open. `start` clears pictures first, and `counter` counts
+    /// what is drawn next.
+    pub fn pass(
+        &mut self,
+        gpu: &Gpu,
+        target: &Target,
+        start: Option<&Start>,
+        counter: Option<&Arc<dyn Counter>>,
+    ) -> Option<&mut Pass> {
+        let asks = counter.is_some();
         let same = start.is_none()
             && self.pass.as_ref().is_some_and(|p| p.target == target.number && (p.has_questions || !asks));
         if !same {
             self.end_pass();
             self.open(gpu, target, start.cloned().unwrap_or_default(), asks)?;
         }
-        let question = if asks && self.pass.as_ref().is_some_and(|p| !p.counting) {
-            self.counters.next_question()
-        } else {
-            None
-        };
         let pass = self.pass.as_mut()?;
-        if let Some(index) = question {
-            pass.pass.begin_occlusion_query(index);
-            pass.counting = true;
-        } else if !asks && pass.counting {
-            pass.pass.end_occlusion_query();
-            pass.counting = false;
+        let wanted = counter.map(|c| Arc::as_ptr(c).cast::<()>() as usize);
+        if pass.counting != wanted {
+            if pass.counting.take().is_some() {
+                pass.pass.end_occlusion_query();
+            }
+            if let Some(index) = counter.and_then(|c| self.counters.next_question(c)) {
+                pass.pass.begin_occlusion_query(index);
+                pass.counting = wanted;
+            }
         }
         Some(pass)
-    }
-
-    /// The question of now has its last sample.
-    pub fn stop_question(&mut self) {
-        if let Some(pass) = &mut self.pass
-            && std::mem::take(&mut pass.counting)
-        {
-            pass.pass.end_occlusion_query();
-        }
     }
 
     fn open(&mut self, gpu: &Gpu, target: &Target, start: Start, asks: bool) -> Option<()> {
@@ -239,7 +236,7 @@ impl Work {
             pass,
             target: target.number,
             set: Set::default(),
-            counting: false,
+            counting: None,
             has_questions: asks,
         });
         Some(())

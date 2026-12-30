@@ -1,0 +1,436 @@
+//! Draws: vertices, shapes, pixels.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::bind::{Bound, Locks};
+use super::pool::Pool;
+use super::raster::pixel::{Floats, Paint, Tests};
+use super::raster::{
+    Corner, Coverage, FOUR_SAMPLES, ONE_SAMPLE, Plane, Shape, clip, cover, is_empty, is_inside, is_outside,
+    line, point, triangle,
+};
+use super::sample::answer;
+use super::shader::code::{Lanes, TRUE, input, output};
+use super::shader::frame::Frame;
+use super::shader::{Machine, Shader};
+use super::vertex::{self, Capture, HEAD, Varying};
+use crate::device::driver::MOST_POINT;
+use crate::device::{Culled, Draw, Rect, Topology};
+use crate::pixels::format::Format;
+
+/// The shaders of a draw. Without the second one only the depth is drawn.
+pub struct Shaders<'a> {
+    pub vertex: &'a Shader,
+    pub fragment: Option<&'a Shader>,
+}
+
+/// More pixels than this are shared between threads.
+const LARGE: i64 = 1 << 13;
+/// Shapes that are collected before they are drawn.
+const BATCH: usize = 1 << 12;
+
+/// Draws, and says how many samples have passed.
+pub fn draw(pool: &Pool, d: &Draw<'_>, shaders: &Shaders<'_>, counts: bool) -> u64 {
+    let linked = d.resources.program.linked().clone();
+    let varyings = vertex::varyings(&linked);
+    let mut written = Vec::new();
+    let passed = AtomicU64::new(0);
+    {
+        let mut locks = Locks::default();
+        let mut paints: [Option<Paint>; 8] = Default::default();
+        let (mut depth, mut stencil) = (None, None);
+        if !d.raster.discard {
+            for (i, a) in d.target.colors.iter().enumerate().take(8) {
+                let mask = d.raster.color_mask[i];
+                let Some(a) = a.as_ref().filter(|_| mask != 0) else { continue };
+                paints[i] = locks.surface(a).map(|surface| Paint { surface, blend: d.raster.blend[i], mask });
+            }
+            depth = d.target.depth.as_ref().and_then(|a| locks.surface(a));
+            stencil = d.target.stencil.as_ref().and_then(|a| locks.surface(a));
+        }
+        let all: Vec<&Shader> = [Some(shaders.vertex), shaders.fragment].into_iter().flatten().collect();
+        let bound = Bound::new(&mut locks, &d.resources, &all, Some((d.target, d.viewport, d.depth_range)));
+        let fed = vertex::feed(&mut locks, d.attributes, shaders.vertex);
+        let listed = vertex::list(&d.vertices, d.restart);
+        let order = vertex::primitives(d.topology, &listed);
+        let flat: Vec<bool> = varyings.iter().map(|v| v.flat).collect();
+        let side = |i: usize| Tests {
+            depth: depth.zip(d.raster.depth),
+            depth_write: d.raster.depth_write,
+            stencil: stencil.zip(d.raster.stencil).map(|(s, sides)| (s, sides[i], d.stencil_reference[i])),
+        };
+        let mut scene = Scene {
+            pool,
+            d,
+            shader: shaders.fragment,
+            bound: &bound,
+            varyings: &varyings,
+            flat: &flat,
+            paints,
+            tests: [side(0), side(1)],
+            shapes: Vec::new(),
+            planes: Vec::new(),
+            counts,
+            passed: &passed,
+        };
+        for instance in 0..d.instances {
+            let shaded =
+                vertex::shade(pool, shaders.vertex, &bound, &fed, &varyings, &listed.numbers, instance);
+            if let Some(capture) = &d.capture {
+                let before = u64::from(instance) * order.len() as u64;
+                written.extend(vertex::captured(
+                    capture,
+                    &linked.captured,
+                    &varyings,
+                    &shaded,
+                    &order,
+                    before,
+                ));
+            }
+            if !d.raster.discard {
+                scene.shapes(&shaded, &order);
+            }
+        }
+        scene.paint();
+    }
+    // The buffers are free only now.
+    written.iter().for_each(Capture::store);
+    passed.into_inner()
+}
+
+/// Everything that threads share while they draw.
+struct Scene<'a> {
+    pool: &'a Pool,
+    d: &'a Draw<'a>,
+    shader: Option<&'a Shader>,
+    bound: &'a Bound<'a>,
+    varyings: &'a [Varying],
+    flat: &'a [bool],
+    paints: [Option<Paint>; 8],
+    /// For the front and the back.
+    tests: [Tests; 2],
+    shapes: Vec<Shape>,
+    planes: Vec<Plane>,
+    counts: bool,
+    passed: &'a AtomicU64,
+}
+
+impl Scene<'_> {
+    /// The place on the screen, the depth, and one divided by the distance.
+    fn on_screen(&self, p: &[f32; 4]) -> [f32; 4] {
+        let (v, (near, far)) = (self.d.viewport, self.d.depth_range);
+        let w = 1.0 / p[3];
+        let half = |c: f32, start: i32, size: i32| (c * w * 0.5 + 0.5) * size as f32 + start as f32;
+        [half(p[0], v.x, v.width), half(p[1], v.y, v.height), near + (p[2] * w * 0.5 + 0.5) * (far - near), w]
+    }
+
+    /// Makes shapes from the vertices of whole primitives.
+    fn shapes(&mut self, shaded: &[f32], order: &[u32]) {
+        let stride = HEAD + self.varyings.len();
+        let vertex = |i: u32| &shaded[i as usize * stride..][..stride];
+        let place = |v: &[f32]| [v[0], v[1], v[2], v[3]];
+        let view = self.d.viewport;
+        let guard = (16000.0 / view.width.max(view.height).max(1) as f32).max(1.0);
+        let corners = match self.d.topology {
+            Topology::Points => 1,
+            Topology::Lines | Topology::LineLoop | Topology::LineStrip => 2,
+            _ => 3,
+        };
+        for (number, one) in order.chunks_exact(corners).enumerate() {
+            if self.shapes.len() >= BATCH {
+                self.paint();
+            }
+            let places = [0, 1, 2].map(|i| place(vertex(one[i.min(corners - 1)])));
+            if is_outside(&places[..corners], if corners == 1 { 1.0 } else { guard }) {
+                continue;
+            }
+            let numbers = [0, 1, 2].map(|i| &vertex(one[i.min(corners - 1)])[HEAD..]);
+            let first = self.shapes.len();
+            if corners == 1 {
+                let size = vertex(one[0])[4].clamp(1.0, MOST_POINT);
+                let at = self.on_screen(&places[0]);
+                self.shapes.push(point(at, numbers[0], self.flat, size, &mut self.planes));
+            } else if places[..corners].iter().all(|p| is_inside(p, guard)) {
+                self.add(&places[..corners], &numbers[..corners]);
+            } else {
+                self.cut(&places[..corners], &numbers[..corners], guard);
+            }
+            self.shapes[first..].iter_mut().for_each(|s| s.primitive = number as u32);
+        }
+    }
+
+    fn cut(&mut self, places: &[[f32; 4]], numbers: &[&[f32]], guard: f32) {
+        let whole = places.iter().zip(numbers);
+        let whole = whole.map(|(p, n)| Corner { place: *p, numbers: n.to_vec() }).collect();
+        let mut cut = clip(whole, guard);
+        // Numbers that are not mixed come from the last corner, whatever was cut.
+        let last = numbers[numbers.len() - 1];
+        for c in &mut cut {
+            for (i, _) in self.flat.iter().enumerate().filter(|(_, f)| **f) {
+                c.numbers[i] = last[i];
+            }
+        }
+        if places.len() == 2 {
+            if let [a, b] = &cut[..] {
+                self.add(&[a.place, b.place], &[&a.numbers, &b.numbers]);
+            }
+            return;
+        }
+        for i in 1..cut.len().saturating_sub(1) {
+            let three = [&cut[0], &cut[i], &cut[i + 1]];
+            self.add(&three.map(|c| c.place), &three.map(|c| &c.numbers[..]));
+        }
+    }
+
+    /// Adds a line or a triangle that lies in front of the eye.
+    fn add(&mut self, places: &[[f32; 4]], numbers: &[&[f32]]) {
+        let raster = self.d.raster;
+        if let ([a, b], [na, nb]) = (places, numbers) {
+            let ends = [self.on_screen(a), self.on_screen(b)];
+            self.shapes.extend(line(ends, [na, nb], self.flat, self.d.line_width, &mut self.planes));
+            return;
+        }
+        let corners = [0, 1, 2].map(|i| self.on_screen(&places[i]));
+        let before = self.planes.len();
+        let made = triangle(corners, [0, 1, 2].map(|i| numbers[i]), self.flat, &mut self.planes);
+        let Some(mut shape) = made else { return };
+        shape.front ^= raster.clockwise;
+        let culled = match raster.cull {
+            None => false,
+            Some(Culled::Front) => shape.front,
+            Some(Culled::Back) => !shape.front,
+            Some(Culled::Both) => true,
+        };
+        if culled {
+            self.planes.truncate(before);
+            return;
+        }
+        if let Some([factor, units]) = raster.offset {
+            let is_short = self.tests[0].depth.is_some_and(|(s, _)| s.format == Format::Depth16);
+            let unit = if is_short { 1.0 / 65536.0 } else { 1.0 / 16_777_216.0 };
+            let slope = shape.z[1].abs().max(shape.z[2].abs());
+            shape.z[0] += slope * f32::from_bits(factor) + unit * f32::from_bits(units);
+        }
+        self.shapes.push(shape);
+    }
+
+    /// Draws the shapes that were collected.
+    fn paint(&mut self) {
+        let d = self.d;
+        let mut area = Rect::new(0, 0, d.target.width as i32, d.target.height as i32).intersect(&d.scissor);
+        if matches!(d.topology, Topology::Triangles | Topology::TriangleStrip | Topology::TriangleFan) {
+            area = area.intersect(&d.viewport);
+        }
+        if !area.is_empty() && !self.shapes.is_empty() {
+            let pixels = |s: &Shape| {
+                let r = s.bounds.intersect(&area);
+                i64::from(r.width) * i64::from(r.height)
+            };
+            let count: i64 = self.shapes.iter().map(pixels).sum();
+            let least = self.shapes.iter().map(|s| s.bounds.y).min().unwrap_or(0).max(area.y);
+            let most = self.shapes.iter().map(|s| s.bounds.y + s.bounds.height).max().unwrap_or(0);
+            let most = most.min(area.y + area.height);
+            let used = Rect::new(area.x, least, area.width, most - least);
+            if count < LARGE || self.pool.threads() == 1 {
+                self.band(&used);
+            } else {
+                // Each thread takes some rows. All of them see the shapes in their order.
+                const ROWS: i32 = 16;
+                let first = used.y.div_euclid(ROWS);
+                let bands = (used.y + used.height - 1).div_euclid(ROWS) - first + 1;
+                self.pool.run(bands.max(0) as usize, &|i| {
+                    let band = Rect::new(used.x, (first + i as i32) * ROWS, used.width, ROWS);
+                    self.band(&band.intersect(&used));
+                });
+            }
+        }
+        self.shapes.clear();
+        self.planes.clear();
+    }
+
+    fn band(&self, area: &Rect) {
+        let four = self.d.target.samples > 1;
+        let samples: &[(i64, i64)] = if four { &FOUR_SAMPLES } else { &ONE_SAMPLE };
+        let mut painter = Painter::new(self, samples);
+        for shape in &self.shapes {
+            if shape.bounds.intersect(area).is_empty() {
+                continue;
+            }
+            painter.start(shape);
+            cover(shape, area, samples, &mut |x, y, c| painter.pixels(shape, x, y, c));
+        }
+        if self.counts {
+            self.passed.fetch_add(painter.passed, Ordering::Relaxed);
+        }
+    }
+}
+
+/// What a thread needs to draw pixels.
+struct Painter<'a> {
+    scene: &'a Scene<'a>,
+    samples: &'a [(i64, i64)],
+    inputs: Box<[Lanes; input::COUNT]>,
+    outputs: Box<[Lanes; output::COUNT]>,
+    memory: Vec<Lanes>,
+    machine: Machine,
+    /// The numbers that the shader reads, with their place among the planes.
+    read: Vec<(usize, Varying)>,
+    /// The tests come before the shader.
+    early: bool,
+    passed: u64,
+}
+
+fn at(plane: &Plane, x: &Floats, y: &Floats) -> Floats {
+    std::array::from_fn(|i| plane[0] + plane[1] * x[i] + plane[2] * y[i])
+}
+
+impl<'a> Painter<'a> {
+    fn new(scene: &'a Scene<'a>, samples: &'a [(i64, i64)]) -> Self {
+        let (mut read, mut memory, mut early, mut machine) = (Vec::new(), 0, true, Machine::default());
+        if let Some(s) = scene.shader {
+            let c = &s.code;
+            read = scene.varyings.iter().copied().enumerate().filter(|(_, v)| c.inputs.has(v.at)).collect();
+            memory = s.memory();
+            let decides = c.discards
+                || c.outputs.has(output::DEPTH)
+                || c.outputs.has(output::COVERAGE)
+                || scene.d.raster.alpha_to_coverage
+                || s.acts;
+            early = c.early_tests || !decides;
+            s.prepare(&mut machine);
+        }
+        Self {
+            scene,
+            samples,
+            inputs: Box::new([[0; 4]; input::COUNT]),
+            outputs: Box::new([[0; 4]; output::COUNT]),
+            memory: vec![[0; 4]; memory],
+            machine,
+            read,
+            early,
+            passed: 0,
+        }
+    }
+
+    /// Sets the inputs that are the same for a whole shape.
+    fn start(&mut self, shape: &Shape) {
+        for (i, v) in self.read.iter().filter(|(_, v)| v.flat) {
+            self.inputs[v.at as usize] = [self.scene.planes[shape.planes + i][0].to_bits(); 4];
+        }
+        self.inputs[input::FRONT as usize] = [if shape.front { TRUE } else { 0 }; 4];
+        self.inputs[input::PRIMITIVE as usize] = [shape.primitive; 4];
+    }
+
+    fn pixels(&mut self, shape: &Shape, x: i32, y: i32, coverage: &Coverage) {
+        let scene = self.scene;
+        let mut coverage = *coverage;
+        let count = self.samples.len();
+        let (dx, dy) = ((x - shape.origin.0) as f32, (y - shape.origin.1) as f32);
+        let (px, py) = ([dx, dx + 1.0, dx, dx + 1.0], [dy, dy, dy + 1.0, dy + 1.0]);
+        let clamped = |z: Floats| z.map(|z| z.clamp(0.0, 1.0));
+        let mut z = [clamped(at(&shape.z, &px, &py)); 4];
+        if count > 1 {
+            for (z, (sx, sy)) in z.iter_mut().zip(self.samples) {
+                let (sx, sy) = ((*sx as f32 - 128.0) / 256.0, (*sy as f32 - 128.0) / 256.0);
+                *z = clamped(at(&shape.z, &px.map(|x| x + sx), &py.map(|y| y + sy)));
+            }
+        } else {
+            coverage[1..].fill([0; 4]);
+        }
+        for (s, cover) in coverage.iter_mut().enumerate().take(count) {
+            if scene.d.raster.sample_mask >> s & 1 == 0 {
+                *cover = [0; 4];
+            }
+        }
+        let tests = &scene.tests[usize::from(!shape.front)];
+        // Pixels that fail before the shader do not need it. Those that the shader decides about get the real test later.
+        tests.run(x, y, &mut coverage, &z, self.early);
+        if is_empty(&coverage) {
+            return;
+        }
+        let Some(shader) = scene.shader else {
+            self.count(&coverage);
+            return;
+        };
+        let live: Lanes = std::array::from_fn(|i| coverage.iter().fold(0, |all, c| all | c[i]));
+        let near = at(&shape.w, &px, &py);
+        let w = near.map(|v| 1.0 / v);
+        for (i, v) in self.read.iter().filter(|(_, v)| !v.flat) {
+            let n = at(&scene.planes[shape.planes + i], &px, &py);
+            self.inputs[v.at as usize] = std::array::from_fn(|i| (n[i] * w[i]).to_bits());
+        }
+        let place = input::POSITION as usize;
+        self.inputs[place] = [0, 1, 0, 1].map(|i| ((x + i) as f32 + 0.5).to_bits());
+        self.inputs[place + 1] = [0, 0, 1, 1].map(|i| ((y + i) as f32 + 0.5).to_bits());
+        self.inputs[place + 2] = z[0].map(f32::to_bits);
+        self.inputs[place + 3] = near.map(f32::to_bits);
+        if let Some([s, t]) = &shape.sprite {
+            self.inputs[input::POINT as usize] = at(s, &px, &py).map(f32::to_bits);
+            self.inputs[input::POINT as usize + 1] = at(t, &px, &py).map(f32::to_bits);
+        }
+        self.inputs[input::LIVE as usize] = live;
+        let mask = |i: usize| coverage.iter().enumerate().fold(0, |all, (s, c)| all | (c[i] & 1) << s);
+        self.inputs[input::COVERAGE as usize] = [0, 1, 2, 3].map(mask);
+        let mut frame = Frame::new(
+            self.inputs.as_ptr(),
+            self.outputs.as_mut_ptr(),
+            self.memory.as_mut_ptr(),
+            scene.bound.parts.as_ptr(),
+            shader.code.calls.as_ptr(),
+        );
+        (frame.pictures, frame.answer) = (std::ptr::from_ref(&scene.bound.pictures).cast(), answer);
+        // SAFETY: the frame has the sizes that the shader says, and the parts of uniforms were made long enough.
+        unsafe { shader.run(&mut self.machine, &frame, 0) };
+        self.finish(shader, tests, x, y, coverage, z);
+    }
+
+    /// Everything behind the shader.
+    fn finish(
+        &mut self,
+        shader: &Shader,
+        tests: &Tests,
+        x: i32,
+        y: i32,
+        mut coverage: Coverage,
+        mut z: [Floats; 4],
+    ) {
+        let (scene, out, code) = (self.scene, &self.outputs, &shader.code);
+        if code.discards {
+            let gone = out[output::GONE as usize];
+            coverage.iter_mut().for_each(|c| c.iter_mut().zip(gone).for_each(|(c, g)| *c &= !g));
+        }
+        if code.outputs.has(output::COVERAGE) {
+            let given = out[output::COVERAGE as usize];
+            for (s, c) in coverage.iter_mut().enumerate() {
+                c.iter_mut().zip(given).filter(|(_, g)| g >> s & 1 == 0).for_each(|(c, _)| *c = 0);
+            }
+        }
+        if scene.d.raster.alpha_to_coverage && self.samples.len() > 1 {
+            let alpha = out[3].map(|a| (f32::from_bits(a).clamp(0.0, 1.0) * 4.0).round() as usize);
+            for (s, c) in coverage.iter_mut().enumerate() {
+                c.iter_mut().zip(alpha).filter(|(_, a)| s >= *a).for_each(|(c, _)| *c = 0);
+            }
+        }
+        if !self.early {
+            if code.outputs.has(output::DEPTH) {
+                z = [out[output::DEPTH as usize].map(|v| f32::from_bits(v).clamp(0.0, 1.0)); 4];
+            }
+            tests.run(x, y, &mut coverage, &z, true);
+        }
+        if is_empty(&coverage) {
+            return;
+        }
+        self.count(&coverage);
+        for (i, paint) in scene.paints.iter().enumerate() {
+            let Some(paint) = paint.as_ref().filter(|_| code.outputs.has(i as u32 * 4)) else { continue };
+            let colors = [0, 1, 2, 3].map(|c| self.outputs[i * 4 + c]);
+            paint.store(x, y, &coverage[..self.samples.len()], &colors, &scene.d.blend_color);
+        }
+    }
+
+    fn count(&mut self, coverage: &Coverage) {
+        if self.scene.counts {
+            self.passed += coverage.iter().flatten().filter(|c| **c != 0).count() as u64;
+        }
+    }
+}

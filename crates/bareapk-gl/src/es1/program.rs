@@ -196,6 +196,7 @@ impl Context {
         };
         let mut raster = self.state.raster.clone();
         raster.cull = None;
+        let counter = self.running_counter();
         let s = &self.state;
         let draw = Draw {
             target: &target,
@@ -222,6 +223,7 @@ impl Context {
             stencil_reference: s.stencil_reference.map(|v| v as u8),
             line_width: 1.0,
             capture: None,
+            counter: counter.as_ref(),
         };
         if let Err(text) = self.device.draw(&draw) {
             self.tell(format!("a draw failed: {text}"));

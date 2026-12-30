@@ -6,6 +6,7 @@ use super::texture::TARGETS;
 use super::{Context, fail};
 use crate::api::{Gl, Stop};
 use crate::device::Culled;
+use crate::device::driver::MOST_POINT;
 use crate::gl;
 use crate::limits;
 use crate::pixels::format;
@@ -542,9 +543,6 @@ impl Context {
         }
     }
 }
-
-/// The largest size of a point.
-pub const MOST_POINT: f32 = 1024.0;
 
 fn binding_place(what: u32) -> Option<usize> {
     let names = [

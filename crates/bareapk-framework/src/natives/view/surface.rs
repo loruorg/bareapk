@@ -30,6 +30,17 @@ pub(crate) struct LayerState {
     pub alpha: f32,
     pub visible: bool,
     pub frames: u64,
+    /// How much larger the picture is on the screen, for surfaces with a size of their own.
+    pub scale: (f32, f32),
+}
+
+/// Where a layer is on the screen, and how it is seen there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Place {
+    pub x: f32,
+    pub y: f32,
+    pub scale: (f32, f32),
+    pub alpha: f32,
 }
 
 type Listener = Arc<dyn Fn() + Send + Sync>;
@@ -102,7 +113,8 @@ impl Layer {
 
     /// A layer that no screen knows.
     fn alone(id: i32, width: i32, height: i32) -> Self {
-        let state = LayerState { width, height, x: 0.0, y: 0.0, z: 0, alpha: 1.0, visible: true, frames: 0 };
+        let (x, y, z, alpha, scale) = (0.0, 0.0, 0, 1.0, (1.0, 1.0));
+        let state = LayerState { width, height, x, y, z, alpha, visible: true, frames: 0, scale };
         Self {
             id,
             state: Mutex::new(state),
@@ -138,16 +150,21 @@ impl Layer {
         }
     }
 
-    /// Place on the screen and alpha, or None when this layer or one that it belongs to is hidden.
-    pub fn place(&self) -> Option<(f32, f32, f32)> {
-        let LayerState { x, y, alpha, visible, .. } = *self.state.lock();
+    /// Place on the screen, or None when this layer or one that it belongs to is hidden.
+    pub fn place(&self) -> Option<Place> {
+        let LayerState { x, y, alpha, visible, scale, .. } = *self.state.lock();
         if !visible {
             return None;
         }
         let parent = self.parent.lock().clone();
         match parent {
-            Some(parent) => parent.place().map(|(px, py, by)| (px + x, py + y, by * alpha)),
-            None => Some((x, y, alpha)),
+            Some(parent) => parent.place().map(|p| Place {
+                x: p.x + x * p.scale.0,
+                y: p.y + y * p.scale.1,
+                scale: (p.scale.0 * scale.0, p.scale.1 * scale.1),
+                alpha: p.alpha * alpha,
+            }),
+            None => Some(Place { x, y, scale, alpha }),
         }
     }
 
@@ -405,6 +422,13 @@ fn register_control(reg: &mut Registry) {
         .method("nativeSetPosition", "(JJFF)V", |_: &Env, t: T, c: C, x: f32, y: f32| {
             t.change(&c, move |s| (s.x, s.y) = (x, y));
         })
+        .method("nativeSetScale", "(JJFF)V", |_: &Env, t: T, c: C, x: f32, y: f32| {
+            t.change(&c, move |s| s.scale = (x, y));
+        })
+        // The screen turns nothing, so only the numbers for the size count.
+        .method("nativeSetMatrix", "(JJFFFF)V", |_: &Env, t: T, c: C, x: f32, _: f32, _: f32, y: f32| {
+            t.change(&c, move |s| s.scale = (x, y));
+        })
         .method("nativeSetAlpha", "(JJF)V", |_: &Env, t: T, c: C, alpha: f32| {
             t.change(&c, move |s| s.alpha = alpha);
         })
@@ -435,8 +459,6 @@ fn register_control(reg: &mut Registry) {
         reg,
         CLASS,
         &[
-            ("nativeSetScale", "(JJFF)V"),
-            ("nativeSetMatrix", "(JJFFFF)V"),
             ("nativeSetGeometry", "(JJLandroid/graphics/Rect;Landroid/graphics/Rect;J)V"),
             ("nativeSetCornerRadius", "(JJF)V"),
             ("nativeSetBackgroundBlurRadius", "(JJI)V"),

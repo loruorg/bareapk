@@ -60,8 +60,7 @@ impl Context {
         if query.target != target {
             return fail(gl::INVALID_OPERATION);
         }
-        *query.state.lock() =
-            if kind == 0 { Answer::Counter(self.device.start_counter()) } else { Answer::Open };
+        *query.state.lock() = if kind == 0 { Answer::Counter(self.device.counter()) } else { Answer::Open };
         q.counts[kind] = 0;
         q.running[kind] = Some((name, query));
         Ok(())
@@ -75,9 +74,8 @@ impl Context {
         }
         let Some((_, query)) = self.queries.running[kind].take() else { return Ok(()) };
         let mut state = query.state.lock();
-        match &*state {
-            Answer::Counter(counter) => self.device.stop_counter(counter),
-            _ => *state = Answer::Known(self.queries.counts[kind]),
+        if !matches!(&*state, Answer::Counter(_)) {
+            *state = Answer::Known(self.queries.counts[kind]);
         }
         Ok(())
     }
@@ -86,14 +84,16 @@ impl Context {
         for name in names {
             self.queries.names.remove(*name);
             for running in &mut self.queries.running {
-                if running.as_ref().is_some_and(|(n, _)| n == name)
-                    && let Some((_, query)) = running.take()
-                    && let Answer::Counter(counter) = &*query.state.lock()
-                {
-                    self.device.stop_counter(counter);
-                }
+                running.take_if(|(n, _)| n == name);
             }
         }
+    }
+
+    /// What counts the samples of the next draw.
+    pub(crate) fn running_counter(&self) -> Option<Arc<dyn Counter>> {
+        let query = &self.queries.running[0].as_ref()?.1;
+        let state = query.state.lock();
+        if let Answer::Counter(counter) = &*state { Some(counter.clone()) } else { None }
     }
 
     pub(crate) fn query_parameter(&self, target: u32, what: u32) -> Gl<i32> {

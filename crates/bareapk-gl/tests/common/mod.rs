@@ -1,12 +1,14 @@
 //! A small app: it calls OpenGL by the names of the functions, as Java and machine code do.
 #![allow(dead_code)] // Each test uses a part of this file.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bareapk_gl::api::{self, Args, Memory};
 use bareapk_gl::context::{Context, DefaultFramebuffer, Shared};
 use bareapk_gl::device::{Attachment, Description, Device, Kind, Target, next_target_number};
 use bareapk_gl::format::{Base, Format};
+use bareapk_gl::gpu::Gpu;
+use bareapk_gl::soft::Settings;
 
 /// All memory of the test.
 struct Everything;
@@ -75,7 +77,7 @@ impl<T> Argument for &[T] {
 
 impl<T> Argument for &mut [T] {
     fn word(self) -> u64 {
-        self.as_ptr() as u64
+        self.as_mut_ptr() as u64
     }
 }
 
@@ -87,7 +89,7 @@ impl<T, const N: usize> Argument for &[T; N] {
 
 impl<T, const N: usize> Argument for &mut [T; N] {
     fn word(self) -> u64 {
-        self.as_ptr() as u64
+        self.as_mut_ptr() as u64
     }
 }
 
@@ -352,21 +354,36 @@ impl App {
     }
 }
 
+/// The graphics card. A program has one device for all of its contexts, also here.
+fn card() -> Option<&'static Arc<Gpu>> {
+    static CARD: OnceLock<Option<Arc<Gpu>>> = OnceLock::new();
+    CARD.get_or_init(|| bareapk_gl::gpu::open(std::env::var("BAREAPK_GL").ok().as_deref())).as_ref()
+}
+
 /// Runs a scene on every back end of this computer.
 pub fn everywhere(version: u32, scene: impl Fn(&mut App)) {
-    if std::env::var_os("BAREAPK_GL_SOFT_ONLY").is_none() {
-        let wish = std::env::var("BAREAPK_GL").ok();
-        match bareapk_gl::gpu::open(wish.as_deref()) {
-            Some(gpu) => {
-                let mut app = App::new(Arc::new(gpu.clone()), version, 64, 48);
-                eprintln!("on {}", app.name);
-                scene(&mut app);
-                app.check();
-                let errors = gpu.take_errors();
-                assert!(errors.is_empty(), "{}: {errors:#?}", app.name);
-            }
-            None => eprintln!("no graphics card, so the scene does not run on one"),
+    watch();
+    for (interpret, threads) in [(false, 4), (true, 1)] {
+        let soft = bareapk_gl::soft::open(Settings { threads: Some(threads), interpret });
+        let mut app = App::new(Arc::new(soft), version, 64, 48);
+        eprintln!("on {}, interpreted: {interpret}", app.name);
+        scene(&mut app);
+        app.check();
+    }
+    if std::env::var_os("BAREAPK_GL_SOFT_ONLY").is_some() {
+        return;
+    }
+    match card() {
+        Some(gpu) => {
+            let mut app = App::new(Arc::new(gpu.clone()), version, 64, 48);
+            eprintln!("on {}", app.name);
+            scene(&mut app);
+            app.check();
+            // The scenes share the card, so a wrong call of another one can show here.
+            let errors = gpu.take_errors();
+            assert!(errors.is_empty(), "{}: {errors:#?}", app.name);
         }
+        None => eprintln!("no graphics card, so the scene does not run on one"),
     }
 }
 

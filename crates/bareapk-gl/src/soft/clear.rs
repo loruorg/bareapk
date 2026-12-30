@@ -1,0 +1,114 @@
+//! Fills and copies rows of pixels without a shader.
+
+use super::bind::Locks;
+use super::raster::pixel::Surface;
+use super::texture::{from_light, own};
+use crate::device::{Blit, Clear, Rect, Region, Target};
+use crate::pixels::convert::{read_texel, write_texel};
+use crate::pixels::format::{Base, Class, Format};
+
+/// Calls a function with the bytes of each row of an area.
+fn rows(s: &Surface, area: &Rect, change: &mut dyn FnMut(&mut [u8])) {
+    for y in area.y..area.y + area.height {
+        let skip = s.row * y as usize + s.pixel * area.x as usize;
+        // SAFETY: the area lies in the picture, and the draw holds the lock on its memory.
+        let row = unsafe { std::slice::from_raw_parts_mut(s.at.add(skip), s.pixel * area.width as usize) };
+        change(row);
+    }
+}
+
+pub fn clear(target: &Target, c: &Clear) {
+    let area = c.area.intersect(&Rect::new(0, 0, target.width as i32, target.height as i32));
+    if area.is_empty() {
+        return;
+    }
+    let mut locks = Locks::default();
+    for (a, value) in target.colors.iter().zip(&c.colors) {
+        let (Some(a), Some((value, mask))) = (a, value) else { continue };
+        let Some(s) = locks.surface(a) else { continue };
+        let mut value = *value;
+        if s.format.class() == Class::Float {
+            if a.base == Base::Rgb {
+                value[3] = 1.0f32.to_bits();
+            }
+            value = from_light(s.format, value.map(f32::from_bits));
+        }
+        let size = s.format.bytes();
+        let mut texel = [0; 16];
+        write_texel(s.format, value, &mut texel[..size]);
+        rows(&s, &area, &mut |row| {
+            for t in row.chunks_exact_mut(size) {
+                if *mask == 15 {
+                    t.copy_from_slice(&texel[..size]);
+                    continue;
+                }
+                let old = read_texel(s.format, t);
+                let v = std::array::from_fn(|i| if mask >> i & 1 != 0 { value[i] } else { old[i] });
+                write_texel(s.format, v, t);
+            }
+        });
+    }
+    if let (Some(a), Some(value)) = (&target.depth, c.depth)
+        && let Some(s) = locks.surface(a)
+    {
+        let value = value.clamp(0.0, 1.0);
+        let size = s.format.bytes();
+        rows(&s, &area, &mut |row| {
+            for t in row.chunks_exact_mut(size) {
+                if s.format == Format::Depth16 {
+                    t.copy_from_slice(&((value * 65535.0).round() as u16).to_le_bytes());
+                } else {
+                    t[..4].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        });
+    }
+    if let (Some(a), Some((value, mask))) = (&target.stencil, c.stencil)
+        && let Some(s) = locks.surface(a)
+    {
+        let (size, skip) = (s.format.bytes(), if s.format == Format::Stencil8 { 0 } else { 4 });
+        rows(&s, &area, &mut |row| {
+            for t in row.chunks_exact_mut(size) {
+                t[skip] = t[skip] & !mask | value & mask;
+            }
+        });
+    }
+}
+
+/// Copies whole pixels when the picture is neither scaled nor changed. False when a shader has to do it.
+pub fn copy(b: &Blit<'_>) -> bool {
+    let [sx, sy, sx1, sy1] = b.source;
+    let [dx, dy, dx1, dy1] = b.place;
+    let (width, height) = (sx1 - sx, sy1 - sy);
+    if b.depth
+        || b.stencil
+        || b.colors != 1
+        || (dx1 - dx, dy1 - dy) != (width, height)
+        || width < 0
+        || height < 0
+    {
+        return false;
+    }
+    let (Some(Some(from)), Some(Some(to))) = (b.from.colors.get(b.color), b.to.colors.first()) else {
+        return false;
+    };
+    let (Some(source), Some(place)) = (own(&from.texture), own(&to.texture)) else { return false };
+    let same = |t: &super::SoftTexture| (t.texel(), crate::device::Texture::description(t).format);
+    let one = crate::device::Texture::description(source).samples <= 1;
+    if same(source) != same(place) || !one || (from.base != to.base) || std::ptr::eq(source, place) {
+        return false;
+    }
+    let whole = |t: &Target| Rect::new(0, 0, t.width as i32, t.height as i32);
+    let readable = whole(b.from);
+    let readable = Rect::new(readable.x - sx + dx, readable.y - sy + dy, readable.width, readable.height);
+    let area = Rect::new(dx, dy, width, height);
+    let area = area.intersect(&readable).intersect(&whole(b.to)).intersect(&b.scissor);
+    if area.is_empty() {
+        return true;
+    }
+    let size = [area.width as u32, area.height as u32, 1];
+    let at = [(area.x - dx + sx) as u32, (area.y - dy + sy) as u32, from.layer];
+    let data = from.texture.read(Region { level: from.level, at, size });
+    to.texture.write(Region { level: to.level, at: [area.x as u32, area.y as u32, to.layer], size }, &data);
+    true
+}

@@ -54,7 +54,7 @@ impl Context {
             gl::POINT_FADE_THRESHOLD_SIZE => float(&[f.point.fade]),
             gl::POINT_DISTANCE_ATTENUATION => float(&f.point.attenuation),
             gl::SMOOTH_LINE_WIDTH_RANGE => float(&[1.0, 1.0]),
-            gl::SMOOTH_POINT_SIZE_RANGE => float(&[1.0, crate::context::get::MOST_POINT]),
+            gl::SMOOTH_POINT_SIZE_RANGE => float(&[1.0, crate::device::driver::MOST_POINT]),
             gl::PERSPECTIVE_CORRECTION_HINT | gl::POINT_SMOOTH_HINT | gl::LINE_SMOOTH_HINT | gl::FOG_HINT => {
                 int(gl::DONT_CARE.into())
             }

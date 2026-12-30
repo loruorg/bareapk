@@ -24,15 +24,21 @@ pub struct Frame {
 impl Frame {
     /// The pixels as red, green, blue and alpha, with the highest row first.
     pub fn pixels(&self) -> Vec<u8> {
-        let size = [self.width, self.height, 1];
-        let below = self.picture.read(Region { level: 0, at: [0; 3], size });
         let row = self.width as usize * 4;
-        let mut out = Vec::with_capacity(below.len());
-        below.chunks_exact(row.max(1)).rev().for_each(|r| out.extend(r));
-        if self.opaque {
-            out.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
-        }
+        let mut out = Vec::with_capacity(row * self.height as usize);
+        self.look(&mut |bytes, stride| {
+            if stride == row {
+                out.extend(bytes);
+            } else {
+                bytes.chunks(stride.max(1)).for_each(|r| out.extend(&r[..row.min(r.len())]));
+            }
+        });
         out
+    }
+
+    /// Shows the same pixels where they are, with the bytes from one row to the next.
+    pub fn look(&self, see: &mut dyn FnMut(&[u8], usize)) {
+        self.picture.look(self.opaque, see);
     }
 }
 

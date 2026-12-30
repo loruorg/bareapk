@@ -1,6 +1,6 @@
 [package]
 name = "bareapk-gl"
-description = "EGL and OpenGL ES for Android apps in BareAPK, on top of wgpu."
+description = "EGL and OpenGL ES for Android apps in BareAPK, on graphics cards with wgpu or on the processor."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,17 @@ bytemuck.workspace = true
 naga.workspace = true
 parking_lot.workspace = true
 wgpu.workspace = true
+
+[target.'cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))'.dependencies]
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-native.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

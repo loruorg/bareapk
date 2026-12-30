@@ -61,7 +61,7 @@ impl Context {
             let Some(unit) = self.textures.images.get(*unit as usize) else {
                 return Stored { texture: None, level: 0, layer: None };
             };
-            let texture = unit.texture.object.as_ref().and_then(|t| self.prepare(t));
+            let texture = unit.texture.object.as_ref().and_then(|t| self.prepare_stored(t));
             Stored { texture, level: unit.level, layer: (!unit.layered).then_some(unit.layer) }
         };
         let samplers = e.linked.samplers.iter().zip(&values.units);
@@ -161,6 +161,7 @@ impl Context {
             together: executable.together,
             written,
         });
+        let counter = self.running_counter();
         let s = &self.state;
         let captures = capture.is_some();
         let draw = Draw {
@@ -188,6 +189,7 @@ impl Context {
             stencil_reference: s.stencil_reference.map(|v| v as u8),
             line_width: s.line_width,
             capture,
+            counter: counter.as_ref(),
         };
         let done = self.device.draw(&draw);
         if captures {

@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 
@@ -14,6 +14,7 @@ use crate::glsl::Stage;
 use crate::glsl::link::Linked;
 use crate::glsl::lower::{Options, lower};
 use crate::glsl::tree::Interpolation;
+use crate::soft::Captures;
 
 /// How one attribute lies in a buffer.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -80,6 +81,7 @@ pub struct CardProgram {
     layouts: Mutex<HashMap<Vec<SlotKind>, Arc<Layouts>>>,
     pipelines: Mutex<HashMap<Key, Made<wgpu::RenderPipeline>>>,
     compute: Mutex<HashMap<ComputeKey, Made<wgpu::ComputePipeline>>>,
+    captures: OnceLock<Result<Captures, String>>,
     /// Some numbers go to the fragment shader from one corner of a triangle, and it matters from which.
     pub has_flat: bool,
 }
@@ -106,6 +108,7 @@ impl CardProgram {
             layouts: Mutex::default(),
             pipelines: Mutex::default(),
             compute: Mutex::default(),
+            captures: OnceLock::new(),
             has_flat,
         };
         // Errors of the shaders belong to the link, not to the first draw.
@@ -117,6 +120,11 @@ impl CardProgram {
             own.module(shader.stage, &options)?;
         }
         Ok(own)
+    }
+
+    /// The vertex shader for the processor.
+    pub fn captures(&self) -> Result<&Captures, String> {
+        self.captures.get_or_init(|| Captures::new(&self.linked)).as_ref().map_err(String::clone)
     }
 
     fn module(&self, stage: Stage, options: &Options) -> Result<wgpu::ShaderModule, String> {
@@ -225,7 +233,7 @@ impl CardProgram {
         };
         let device = &self.gpu.card.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let made = one_at_a_time(|| device.create_render_pipeline(&descriptor));
+        let made = device.create_render_pipeline(&descriptor);
         match super::start::wait_for(scope.pop()) {
             Some(e) => Err(format!("the card refuses a pipeline: {e}")),
             None => Ok((next_number(), made)),
@@ -256,7 +264,7 @@ impl CardProgram {
             },
             cache: None,
         };
-        let made = one_at_a_time(|| device.create_compute_pipeline(&descriptor));
+        let made = device.create_compute_pipeline(&descriptor);
         let made = match super::start::wait_for(scope.pop()) {
             Some(e) => Err(format!("the card refuses a compute shader: {e}")),
             None => Ok((next_number(), made)),
@@ -264,14 +272,6 @@ impl CardProgram {
         self.compute.lock().insert(key, made.as_ref().ok().cloned());
         made
     }
-}
-
-/// Compiles without another thread that compiles. The compilers of some drivers never end when two devices of a process use
-/// them at the same moment.
-fn one_at_a_time<R>(compile: impl FnOnce() -> R) -> R {
-    static COMPILER: Mutex<()> = Mutex::new(());
-    let _guard = COMPILER.lock();
-    compile()
 }
 
 fn color_state(c: &Color) -> wgpu::ColorTargetState {

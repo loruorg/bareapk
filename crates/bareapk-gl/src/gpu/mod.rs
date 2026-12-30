@@ -2,14 +2,17 @@
 
 mod bind;
 mod buffers;
+mod compose;
 mod copy;
 mod counter;
 mod draw;
 mod formats;
+mod present;
 mod program;
 mod start;
 mod texture;
 mod vertices;
+mod view;
 mod work;
 
 use std::collections::HashMap;
@@ -18,6 +21,8 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
+pub use self::compose::Composer;
+pub use self::present::Presenter;
 use self::start::Card;
 use self::texture::{CardTexture, next_number};
 use self::work::{Start, Work};
@@ -46,6 +51,13 @@ pub struct Gpu {
     /// Black pictures for textures that are not complete.
     blacks: Mutex<HashMap<Sampler, Option<Arc<CardTexture>>>>,
     usages: Mutex<HashMap<wgpu::TextureFormat, wgpu::TextureUsages>>,
+    /// Memory for pictures on their way to the processor.
+    viewer: Mutex<Option<view::Viewer>>,
+}
+
+/// The graphics card that has a picture in its memory. None for a picture of another back end.
+pub fn card_of(texture: &Arc<dyn Texture>) -> Option<Arc<Gpu>> {
+    texture::own(texture).map(|t| t.gpu.clone())
 }
 
 /// Opens the graphics card. None when there is none. `wish` names a system: `vulkan`, `dx12` or `metal`.
@@ -59,6 +71,7 @@ pub fn open(wish: Option<&str>) -> Option<Arc<Gpu>> {
         samplers: Mutex::default(),
         blacks: Mutex::default(),
         usages: Mutex::default(),
+        viewer: Mutex::default(),
     }))
 }
 
@@ -236,7 +249,7 @@ impl Device for Arc<Gpu> {
             }
             start.colors[i] = Some(wgpu::Color { r: v[0], g: v[1], b: v[2], a: v[3] });
         }
-        self.work.lock().pass(self, target, Some(&start));
+        self.work.lock().pass(self, target, Some(&start), None);
     }
 
     fn draw(&self, draw: &Draw<'_>) -> Result<(), String> {
@@ -251,16 +264,8 @@ impl Device for Arc<Gpu> {
         self.tools.blit(self, blit);
     }
 
-    fn start_counter(&self) -> Arc<dyn Counter> {
-        let counter = Arc::new(counter::CardCounter::new(self.clone()));
-        self.work.lock().counters.start(counter.clone());
-        counter
-    }
-
-    fn stop_counter(&self, _: &Arc<dyn Counter>) {
-        let mut work = self.work.lock();
-        work.counters.stop();
-        work.stop_question();
+    fn counter(&self) -> Arc<dyn Counter> {
+        Arc::new(counter::CardCounter::new(self.clone()))
     }
 
     fn fetch(&self, buffer: &Arc<Buffer>) {

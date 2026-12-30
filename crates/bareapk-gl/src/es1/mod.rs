@@ -182,7 +182,7 @@ impl Default for Fixed {
             point: Point {
                 size: 1.0,
                 least: 0.0,
-                most: crate::context::get::MOST_POINT,
+                most: crate::device::driver::MOST_POINT,
                 fade: 1.0,
                 attenuation: [1.0, 0.0, 0.0],
                 sprite: false,

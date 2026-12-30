@@ -84,6 +84,12 @@ impl Content {
 }
 
 impl Context {
+    /// The picture of a texture for a shader that reads and writes its texels by their numbers.
+    pub(crate) fn prepare_stored(&self, texture: &Arc<Texture>) -> Option<Arc<dyn device::Texture>> {
+        texture.content.lock().stored = true;
+        self.prepare(texture)
+    }
+
     /// The picture of a texture with all its levels, made or changed when it is necessary. None when the texture has no
     /// level, or there is no memory.
     pub(crate) fn prepare(&self, texture: &Arc<Texture>) -> Option<Arc<dyn device::Texture>> {
@@ -119,7 +125,7 @@ impl Context {
             levels: first + 1,
             samples: level.samples,
             target: level.internal.renderable,
-            storage: false,
+            storage: own.stored,
         };
         let whole = wanted.clone();
         let belongs = |own: &Content, face: usize, i: u32| {
@@ -139,6 +145,7 @@ impl Context {
             (d.format, d.width, d.height, d.depth, d.samples)
                 == (format, wanted.width, wanted.height, wanted.depth, wanted.samples)
                 && d.levels >= count
+                && d.storage >= wanted.storage
         });
         let store = match old.clone().filter(|_| keeps) {
             Some(store) => store,

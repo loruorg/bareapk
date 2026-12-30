@@ -4,8 +4,9 @@
 use std::sync::{Arc, OnceLock};
 
 use super::{
-    Attachment, Attribute, Blit, Channel, Clear, Compare, Device, Draw, Filter, Kind, Program, Raster, Rect,
-    Resources, Sampled, SamplerState, StencilOp, StencilSide, Target, Texture, Topology, Vertices, Wrap,
+    Attachment, Attribute, Blend, BlendFactor, Blit, Channel, Clear, Compare, Device, Draw, Filter, Kind,
+    Program, Raster, Rect, Resources, Sampled, SamplerState, StencilOp, StencilSide, Target, Texture,
+    Topology, Vertices, Wrap,
 };
 use crate::glsl::link::{Wishes, link};
 use crate::glsl::{Stage, compile};
@@ -44,9 +45,11 @@ enum Kernel {
     /// The middle of the texels above.
     Halve,
     HalveDeep,
+    /// A picture with a transparency for all of it. The second number is 1 when the picture itself has none.
+    Show,
 }
 
-const COUNT: usize = 16;
+const COUNT: usize = 17;
 
 impl Kernel {
     fn text(self) -> String {
@@ -95,6 +98,10 @@ impl Kernel {
                 "if ((texelFetch(t, ivec2(vec2(textureSize(t)) * at), 0).r & bit) == 0u) discard;",
             ),
             Self::Halve => (format!("{array} out vec4 c;"), "c = textureLod(t, vec3(at, layer), 0.0);"),
+            Self::Show => (
+                format!("{array} uniform vec4 value; out vec4 c;"),
+                "vec4 p = textureLod(t, vec3(at, layer), 0.0); p.a = max(p.a, value.y); c = p * value.x;",
+            ),
             Self::HalveDeep => (
                 "layout(binding = 0) uniform highp sampler3D t; uniform float layer; out vec4 c;".into(),
                 "c = textureLod(t, vec3(at, layer), 0.0);",
@@ -248,6 +255,7 @@ impl Tools {
             stencil_reference: [reference; 2],
             line_width: 1.0,
             capture: None,
+            counter: None,
         };
         // A tool that fails leaves the pictures as they are. The device has noted why.
         let _ = device.draw(&draw);
@@ -373,6 +381,28 @@ impl Tools {
         }
     }
 
+    /// Puts a picture over what a target has. Its colors are multiplied by its transparency. `from` has two corners in the
+    /// picture from 0 to 1, and `place` two in the target from -1 to 1.
+    pub fn show(&self, device: &dyn Device, target: &Target, p: &Shown<'_>, place: [f32; 4], scissor: Rect) {
+        let filter = if p.smooth { Filter::Linear } else { Filter::Nearest };
+        let job = Job {
+            kernel: Kernel::Show,
+            source: Some((Source { texture: p.picture, level: 0, layer: 0 }, filter)),
+            place,
+            from: p.from,
+            value: [p.alpha, f32::from(u8::from(p.opaque)), 0.0, 0.0].map(f32::to_bits),
+            ..Job::default()
+        };
+        self.run(device, target, &over(), scissor, 0, &job);
+    }
+
+    /// Makes a part of a target darker. 1 is black.
+    pub fn darken(&self, device: &dyn Device, target: &Target, by: f32, scissor: Rect) {
+        let value = [0.0, 0.0, 0.0, by].map(f32::to_bits);
+        let job = Job { kernel: Kernel::FillFloat, value, ..Job::default() };
+        self.run(device, target, &over(), scissor, 0, &job);
+    }
+
     /// Draws depth from a picture with one number for each pixel.
     pub fn write_depth(
         &self,
@@ -432,6 +462,26 @@ impl Tools {
         let job = Job { kernel, source: Some((from, Filter::Linear)), layer, ..Job::default() };
         self.run(device, &target, &Raster::default(), whole(&target), 0, &job);
     }
+}
+
+/// A picture for [`Tools::show`].
+pub struct Shown<'a> {
+    pub picture: &'a Arc<dyn Texture>,
+    pub from: [f32; 4],
+    pub alpha: f32,
+    pub opaque: bool,
+    pub smooth: bool,
+}
+
+/// Settings for colors that are multiplied by their transparency.
+fn over() -> Raster {
+    let mut raster = Raster { depth_write: false, ..Raster::default() };
+    raster.blend[0] = Some(Blend {
+        source: [BlendFactor::One; 2],
+        target: [BlendFactor::OneMinusSrcAlpha; 2],
+        ..Blend::default()
+    });
+    raster
 }
 
 /// The pixels of the target whose source lies inside of the picture.

@@ -157,15 +157,22 @@ impl Gpu {
 
     /// Waits for a buffer and copies its bytes.
     pub fn read_mapped(&self, buffer: &wgpu::Buffer, size: u64) -> Option<Vec<u8>> {
+        let mut out = None;
+        self.with_mapped(buffer, size, &mut |bytes| out = Some(bytes.to_vec()));
+        out
+    }
+
+    /// Waits for a buffer and shows its bytes. The function is not called when the card has failed.
+    pub fn with_mapped(&self, buffer: &wgpu::Buffer, size: u64, see: &mut dyn FnMut(&[u8])) {
         let done = Arc::new(Mutex::new(false));
         let own = done.clone();
         buffer.map_async(wgpu::MapMode::Read, 0..size, move |r| *own.lock() = r.is_ok());
-        self.card.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        if !*done.lock() {
-            return None;
+        if self.card.device.poll(wgpu::PollType::wait_indefinitely()).is_err() || !*done.lock() {
+            return;
         }
-        let bytes = buffer.get_mapped_range(0..size).ok()?.to_vec();
+        if let Ok(bytes) = buffer.get_mapped_range(0..size) {
+            see(&bytes);
+        }
         buffer.unmap();
-        Some(bytes)
     }
 }

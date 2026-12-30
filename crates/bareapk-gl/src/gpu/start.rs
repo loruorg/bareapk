@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 
 /// The open graphics card, and what it can do.
 pub struct Card {
+    pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -80,7 +81,7 @@ fn open_with(backends: wgpu::Backends) -> Option<Card> {
     descriptor.flags = wgpu::InstanceFlags::empty();
     let instance = wgpu::Instance::new(descriptor);
     let options = wgpu::RequestAdapterOptions {
-        // One app needs little. The card that saves power is the right one on a laptop.
+        // Most apps that draw with OpenGL are games.
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     };
@@ -110,5 +111,5 @@ fn open_with(backends: wgpu::Backends) -> Option<Card> {
             own.push(e.to_string());
         }
     }));
-    Some(Card { adapter, device, queue, features, info, errors })
+    Some(Card { instance, adapter, device, queue, features, info, errors })
 }
