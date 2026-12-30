@@ -386,9 +386,9 @@ pub(crate) fn finish(env: &Env, mut draft: Draft, methods: Vec<Method>) -> Resul
     // SAFETY: nobody else has a reference to the new class, and this one ends before `publish`.
     let class = unsafe { at.as_mut() };
     for m in methods {
-        let entry = natives.into_iter().flatten().find(|e| e.is_for(m));
+        let entry = natives.into_iter().flatten().rev().find(|e| e.is_for(m));
         if let Some(e) = entry {
-            let Some(at) = vm.space().add_native(e.code) else {
+            let Some(at) = vm.space().add_native(e.code()) else {
                 return Err(env.throw("java/lang/OutOfMemoryError", "too many native methods"));
             };
             m.native.store(at, Relaxed);

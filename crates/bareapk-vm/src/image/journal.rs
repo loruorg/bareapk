@@ -69,7 +69,7 @@ impl Env {
         for call in calls {
             let m = call.method.get().ok_or("a call of the start image has no method")?;
             let entry = self.vm().registry().entry_of(m);
-            let code = entry.ok_or_else(|| format!("the start image needs {}", m.full_name()))?.code;
+            let code = entry.ok_or_else(|| format!("the start image needs {}", m.full_name()))?.code();
             // SAFETY: the maker has checked the types, and these are the arguments that it gave.
             let result = unsafe { code.call(self, m, call.args.get().as_ptr()) };
             if !self.exception.get().is_null() {
@@ -86,7 +86,7 @@ impl Env {
     pub(crate) fn call_registered(&self, m: &Method, args: &[u32]) -> u64 {
         let entry = self.vm().registry().entry_of(m).expect("only natives with a mark come here");
         // SAFETY: the types were checked before the first call, and the arguments are those of this call.
-        unsafe { entry.code.call(self, m, args.as_ptr()) }
+        unsafe { entry.code().call(self, m, args.as_ptr()) }
     }
 
     /// The same, and writes the call down for the image.

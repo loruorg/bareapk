@@ -115,9 +115,10 @@ impl Env {
             // The key of the image says that the natives are the same.
             return Err(self.throw("java/lang/InternalError", &format!("no code for {}", m.full_name())));
         };
-        self.vm().space().set_native(m.native.load(Relaxed), entry.code);
+        let code = entry.code();
+        self.vm().space().set_native(m.native.load(Relaxed), code);
         // SAFETY: the maker of the image has checked the types, and the arguments are those of this call.
-        Ok(unsafe { entry.code.call(self, m, args.as_ptr()) })
+        Ok(unsafe { code.call(self, m, args.as_ptr()) })
     }
 
     /// Gives a native method its code, as `RegisterNatives` does. It takes the place of earlier code.
