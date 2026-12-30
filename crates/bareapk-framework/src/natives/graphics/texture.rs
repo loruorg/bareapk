@@ -234,12 +234,13 @@ fn lock_canvas(env: &Env, target: Peer<Target>, canvas: Ref, dirty: Ref) -> Resu
     env.blocking(|| target.wait_for_buffer(env.vm().os().monotonic_nanos()));
     let (width, height) = target.size();
     let (width, height) = (width.max(0) as u32, height.max(0) as u32);
-    let bitmap = {
+    let (bitmap, is_new) = {
         let mut own = target.layer.by_hand.lock();
         let fits = own.take().filter(|b| (b.width(), b.height()) == (width, height));
+        let is_new = fits.is_none();
         let fits = fits.or_else(|| Bitmap::new(ImageInfo::rgba(width, height)));
         own.clone_from(&fits);
-        fits.ok_or_else(|| no_memory(env, width, height))?
+        (fits.ok_or_else(|| no_memory(env, width, height))?, is_new)
     };
     let raw = env.field::<i64>(canvas, "mNativeCanvasWrapper")?;
     let peer = Peer::<CanvasPeer>::from_raw(env, raw);
@@ -248,7 +249,8 @@ fn lock_canvas(env: &Env, target: Peer<Target>, canvas: Ref, dirty: Ref) -> Resu
     if let Some(dirty) = dirty.non_null() {
         let all = bitmap.info().bounds();
         let part = read_rect(env, dirty)?.intersect(&all);
-        let part = if part.is_empty() { all } else { part };
+        // Nothing can stay in a bitmap without a picture.
+        let part = if part.is_empty() || is_new { all } else { part };
         write_rect(env, dirty, part)?;
         peer.clip(&part.to_rect());
     } else {
@@ -256,8 +258,8 @@ fn lock_canvas(env: &Env, target: Peer<Target>, canvas: Ref, dirty: Ref) -> Resu
         bitmap.erase(Color::TRANSPARENT);
     }
     env.set_field(canvas, "mDensity", 0)?;
-    // The app releases what it gets here after it has drawn, and its own reference still holds.
-    target.keep();
+    // The caller releases what it gets here, and keeps the surface itself. It compares the two numbers.
+    target.hold();
     Ok(target.raw())
 }
 

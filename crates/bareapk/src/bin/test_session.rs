@@ -219,6 +219,8 @@ impl Engine for TestApp {
             }
             Request::Notifications => Reply::Notifications {
                 items: vec![NotificationInfo {
+                    actions: Vec::new(),
+                    ongoing: false,
                     id: 1,
                     tag: None,
                     channel: Some("test".into()),

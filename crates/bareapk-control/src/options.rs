@@ -76,6 +76,10 @@ pub struct SessionOptions {
     /// The screen.
     #[serde(default)]
     pub display: Display,
+    /// Show the bars of a phone: time and battery above, the buttons for back and home below. Without them the app has the
+    /// whole screen.
+    #[serde(default)]
+    pub system_bars: bool,
     /// How the device is held at the start.
     #[serde(default)]
     pub orientation: Orientation,
@@ -128,6 +132,7 @@ impl SessionOptions {
             apks: vec![apk.into()],
             profile: profile.into(),
             display: Display::default(),
+            system_bars: false,
             orientation: Orientation::default(),
             theme: Theme::default(),
             locale: None,

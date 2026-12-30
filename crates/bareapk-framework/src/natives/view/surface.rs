@@ -4,7 +4,7 @@
 //! one, and a transaction changes several at a time.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
 use bareapk_gfx::bitmap::Bitmap;
@@ -56,18 +56,8 @@ pub(crate) struct Target {
     pub layer: Arc<Layer>,
     session: Arc<Session>,
     screen: Arc<Screen>,
-    /// References of Java beside the first one.
-    extra: Extra,
-}
-
-#[derive(Default)]
-struct Extra(Mutex<u32>);
-
-impl Clone for Extra {
-    /// A copy is an object of its own, with no other references.
-    fn clone(&self) -> Self {
-        Self::default()
-    }
+    /// How often `nativeRelease` is called for it: once for its `Surface`, and once for each `lockCanvas`.
+    holders: Arc<AtomicU32>,
 }
 
 /// The Rust side of a `BLASTBufferQueue`.
@@ -124,11 +114,6 @@ impl Layer {
 }
 
 impl Target {
-    /// Adds a reference, for which [`release`] has to be called once more.
-    pub fn keep(&self) {
-        *self.extra.0.lock() += 1;
-    }
-
     /// Waits until a producer that draws by itself gets the next buffer. The screen takes one picture at each of its beats, and
     /// one more can wait in line. Without this a game that draws as fast as it can takes a whole core.
     pub fn wait_for_buffer(&self, now: i64) {
@@ -166,6 +151,11 @@ impl Target {
             Some(listener) => listener(),
             None => self.screen.show_part(&self.session, &picture, part),
         }
+    }
+
+    /// One more call of `nativeRelease` will come.
+    pub fn hold(&self) {
+        self.holders.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Shows a picture of any size on the whole surface.
@@ -228,21 +218,11 @@ pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> R
 }
 
 pub(crate) fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
-    let (session, screen) = (session(env), screen::of(env.vm()));
-    Peer::new(env, Target { layer: layer.clone(), session, screen, extra: Extra::default() })
-}
-
-/// Gives up one reference. The object goes away with the last one.
-fn release(_: &Env, target: Peer<Target>) {
-    let last = {
-        let mut extra = target.extra.0.lock();
-        let last = *extra == 0;
-        *extra = extra.saturating_sub(1);
-        last
-    };
-    if last {
-        target.free();
-    }
+    let holders = Arc::new(AtomicU32::new(1));
+    Peer::new(
+        env,
+        Target { layer: layer.clone(), session: session(env), screen: screen::of(env.vm()), holders },
+    )
 }
 
 fn create(env: &Env, words: &[u32]) -> u64 {
@@ -443,7 +423,11 @@ pub(super) fn register(reg: &mut Registry) {
             let same = Peer::<Target>::from_raw(env, old).is_some_and(|t| Arc::ptr_eq(&t.layer, &layer));
             if same { old } else { new_target(env, &layer).raw() }
         })
-        .method("nativeRelease", "(J)V", release)
+        .method("nativeRelease", "(J)V", |_: &Env, target: S| {
+            if target.holders.fetch_sub(1, Ordering::AcqRel) == 1 {
+                target.free();
+            }
+        })
         // The object lives until `nativeRelease`, which follows at once.
         .method("nativeDestroy", "(J)V", |_: &Env, _: S| {})
         .method("nativeIsValid", "(J)Z", |_: &Env, _: S| true)

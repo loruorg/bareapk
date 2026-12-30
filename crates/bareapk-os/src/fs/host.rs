@@ -512,6 +512,20 @@ impl FileSystem for HostFs {
         self.set_mode(path, mode, dir)
     }
 
+    fn attribute(&self, path: &str, name: &str) -> Result<Vec<u8>> {
+        self.meta.as_ref().and_then(|m| m.attribute(path, name)).ok_or(Errno::ENODATA)
+    }
+
+    fn attributes(&self, path: &str) -> Vec<String> {
+        self.meta.as_ref().map(|m| m.attributes(path)).unwrap_or_default()
+    }
+
+    fn set_attribute(&self, path: &str, name: &str, value: Option<&[u8]>) -> Result<()> {
+        self.write_check()?;
+        // The shared storage of a phone has none either.
+        self.meta.as_ref().ok_or(Errno::EOPNOTSUPP)?.set_attribute(path, name, value)
+    }
+
     fn utimens(&self, path: &str, atime: Option<Time>, mtime: Option<Time>) -> Result<()> {
         self.write_check()?;
         if self.special(path).is_some() {

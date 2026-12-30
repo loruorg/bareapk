@@ -227,6 +227,11 @@ impl InstalledApp {
         list.iter().find(|c| c.name == name)
     }
 
+    /// A class name of the manifest or of a request, which can begin with a dot for the package.
+    pub fn full_name(&self, name: &str) -> String {
+        if name.starts_with('.') { format!("{}{name}", self.package()) } else { name.to_owned() }
+    }
+
     /// The state that the app gave a component, or 0 for the one of the manifest.
     pub fn switch(&self, class: &str) -> i32 {
         self.switches.read().get(class).copied().unwrap_or(0)

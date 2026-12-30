@@ -156,27 +156,49 @@ fn xattr(value: Result<Vec<u8>>, at: u64, size: u64) -> Result<Answer> {
     Ok(v.len().into())
 }
 
+/// `setxattr`, `getxattr`, `listxattr` and `removexattr`. Each has a form for a path, one that follows no link at its end, and
+/// one for a descriptor.
+fn attributes(os: &Os, number: u32, a: Args) -> Result<Answer> {
+    let (what, form) = ((number - 5) / 3, (number - 5) % 3);
+    let file = if form == 2 {
+        let path = os.file(a[0] as i32)?.path().to_owned();
+        if !path.starts_with('/') {
+            return Err(if what == 1 { Errno::ENODATA } else { Errno::EOPNOTSUPP });
+        }
+        path.into_bytes()
+    } else {
+        user::text(a[0])?
+    };
+    let follow = form != 1;
+    let name = || user::text(a[1]).map(|n| String::from_utf8_lossy(&n).into_owned());
+    match what {
+        0 => {
+            // `XATTR_SIZE_MAX`.
+            if a[3] > 65536 {
+                return Err(Errno::E2BIG);
+            }
+            let value = if a[3] == 0 { Vec::new() } else { user::read_bytes(a[2], a[3] as usize)? };
+            ok(os.setxattr(file, &name()?, &value, a[4] as i32, follow))
+        }
+        1 => xattr(os.getxattr(file, &name()?, follow), a[2], a[3]),
+        2 => {
+            let names = os.listxattr(file, follow)?;
+            let all = names.iter().flat_map(|n| n.bytes().chain([0])).collect();
+            xattr(Ok(all), a[1], a[2])
+        }
+        _ => ok(os.removexattr(file, &name()?, follow)),
+    }
+}
+
 pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
     let abi = t.abi();
     let os = t.os().clone();
     let os = &*os;
     let (d0, i1, i2, i3, i4) = (a[0] as i32, a[1] as i32, a[2] as i32, a[3] as i32, a[4] as i32);
     let path = user::text;
-    let name = |at: u64| path(at).map(|n| String::from_utf8_lossy(&n).into_owned());
     let run = || -> Result<Answer> {
         match number {
-            8 | 9 => xattr(os.getxattr(path(a[0])?, &name(a[1])?), a[2], a[3]),
-            10 => {
-                let file = os.file(d0)?.path();
-                xattr(
-                    if file.starts_with('/') { os.getxattr(file, &name(a[1])?) } else { Err(Errno::ENODATA) },
-                    a[2],
-                    a[3],
-                )
-            }
-            5..=7 => Err(Errno::EOPNOTSUPP),
-            11..=13 => Ok(0u64.into()),
-            14..=16 => Err(Errno::ENODATA),
+            5..=16 => attributes(os, number, a),
             17 => {
                 let mut cwd = os.getcwd();
                 cwd.push(0);

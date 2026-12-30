@@ -3,6 +3,7 @@
 use bareapk_apk::res::{AssetManager, Config, Cookie, Selected, Value, kind};
 use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
+use std::sync::OnceLock;
 
 use super::apk_assets::Loaded;
 use super::{STYLE_LEN, java_cookie, store_value, style_words};
@@ -79,10 +80,44 @@ fn set_config(env: &Env, words: &[u32]) -> Result<(), Thrown> {
     Ok(())
 }
 
+/// Sizes of the bars of the system, by the names that apps use to leave room for them.
+const BAR_SIZES: [&str; 9] = [
+    "status_bar_height",
+    "status_bar_height_default",
+    "status_bar_height_landscape",
+    "status_bar_height_portrait",
+    "navigation_bar_frame_height",
+    "navigation_bar_height",
+    "navigation_bar_height_landscape",
+    "navigation_bar_height_portrait",
+    "navigation_bar_width",
+];
+
+/// The numbers of [`BAR_SIZES`] on a screen without bars, where these sizes are 0.
+#[derive(Default)]
+struct NoBars(OnceLock<Vec<u32>>);
+
+fn is_missing_bar(env: &Env, assets: &AssetManager, id: u32) -> bool {
+    // Only the platform has them.
+    if id >> 24 != 1 {
+        return false;
+    }
+    let find = || match crate::session::of(env.vm()) {
+        Some(session) if !session.options.system_bars => {
+            BAR_SIZES.iter().filter_map(|name| assets.find(name, "dimen", "android")).collect()
+        }
+        _ => Vec::new(),
+    };
+    env.vm().extension::<NoBars>().0.get_or_init(find).contains(&id)
+}
+
 fn value(env: &Env, assets: A, id: i32, density: i16, out: Ref, resolve: bool) -> Result<i32, Thrown> {
     let found = {
         let mut assets = assets.0.lock();
         assets.value(id as u32, false, density as u16).and_then(|mut value| {
+            if is_missing_bar(env, &assets, id as u32) {
+                value.value = Value { kind: kind::DIMENSION, data: 0 };
+            }
             let done = !resolve || assets.resolve(&mut value).is_some();
             done.then_some(value)
         })
