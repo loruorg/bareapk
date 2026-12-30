@@ -95,7 +95,12 @@ pub fn isa(quality: Quality) -> Result<OwnedTargetIsa, Refused> {
     ] {
         flags.set(name, value).map_err(failed)?;
     }
-    cranelift_native::builder().map_err(failed)?.finish(settings::Flags::new(flags)).map_err(failed)
+    let mut isa = cranelift_native::builder().map_err(failed)?;
+    if cfg!(target_arch = "aarch64") {
+        // The runtime reads return addresses from the stack, and it changes them after an exception.
+        isa.set("sign_return_address", "false").map_err(failed)?;
+    }
+    isa.finish(settings::Flags::new(flags)).map_err(failed)
 }
 
 /// The name of a call target for Cranelift.
