@@ -77,6 +77,11 @@ type Key = [u32; 8];
 
 /// Masks of the last shadows. Cards of a list all have the same one.
 static KNOWN: Mutex<Vec<(Key, Arc<Mask>)>> = Mutex::new(Vec::new());
+
+/// Forgets all shadows.
+pub fn clear_shadows() {
+    *KNOWN.lock().unwrap_or_else(PoisonError::into_inner) = Vec::new();
+}
 const MOST: usize = 96;
 
 /// The shadow of a rounded rectangle: a mask whose middle is repeated, and the pixels that it fills.

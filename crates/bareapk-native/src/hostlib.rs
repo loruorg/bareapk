@@ -4,12 +4,13 @@
 //! guest gets a small library in the place of each, which has every name of the original. A function either leads to the host,
 //! or is reported as missing when somebody calls it, and returns zero.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use bareapk_os::SockAddr;
-use bareapk_os::abi::{AF_UNIX, O_CLOEXEC, O_RDONLY, SOCK_CLOEXEC, SOCK_STREAM};
-use parking_lot::RwLock;
+use bareapk_os::abi::{AF_UNIX, SOCK_CLOEXEC, SOCK_STREAM};
+use parking_lot::{Mutex, RwLock};
 
 use crate::abi::{Abi, Reader};
 use crate::elf::Builder;
@@ -36,8 +37,10 @@ const HOSTED: [&str; 16] = [
     "libsync.so",
     "libvulkan.so",
 ];
-/// Libraries of the platform that can run as they are, if everything that they want is there.
-const KEPT: [&str; 5] = ["libicuuc.so", "libicui18n.so", "libicu.so", "libandroidicu.so", "liblog.so"];
+/// Libraries that the image does not have, with those that need them and can run as they are otherwise.
+const ABSENT: [(&str, &[&str]); 1] =
+    [("libbase.so", &["libicuuc.so", "libicui18n.so", "libicu.so", "libandroidicu.so", "liblog.so"])];
+const LIB64: &str = "/system/lib64";
 
 /// Code for all names of a library that have none of their own. It gets the place of the name among them, and the name.
 /// The result is false when it does not know the name either.
@@ -92,9 +95,27 @@ impl HostLibrary {
     }
 }
 
-/// Addresses of functions of the host by the name of their library.
+/// What is known about the libraries of the host.
 #[derive(Default)]
-pub(crate) struct Hosted(RwLock<HashMap<(String, String), u64>>);
+pub(crate) struct Hosted {
+    /// Addresses of functions by the name of their library.
+    functions: RwLock<HashMap<(String, String), u64>>,
+    originals: Mutex<HashMap<String, Original>>,
+}
+
+/// The files of a library in the image.
+#[derive(Clone)]
+struct Original {
+    own: Option<PathBuf>,
+    /// A newer one for another processor type.
+    newer: Option<PathBuf>,
+}
+
+impl Original {
+    fn is_there(&self) -> bool {
+        self.own.is_some() || self.newer.is_some()
+    }
+}
 
 /// The code of one function, which leads to a function of the host. That one finds the index with [`index`].
 fn stub(abi: Abi, index: u16, address: u64) -> Vec<u8> {
@@ -133,53 +154,49 @@ fn index(t: &Thread) -> usize {
 
 impl Process {
     /// Puts the libraries of the host into the file system of the guest. Everything that `given` lacks is reported when it is
-    /// called. This must happen before the guest loads one of them.
-    pub fn add_libraries(&self, given: Vec<HostLibrary>) -> Result<(), NativeError> {
+    /// called. This must happen before the guest loads one of them. Each library is made when the guest opens it.
+    pub fn add_libraries(self: &Arc<Process>, given: Vec<HostLibrary>) -> Result<(), NativeError> {
         let mut given: HashMap<String, HostLibrary> =
             given.into_iter().map(|l| (l.name.clone(), l)).collect();
-        // Names that a library which stays wants from one that does not exist here.
-        let mut orphans: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for name in KEPT {
-            let Some(e) = self.exports(name)? else { continue };
-            let mut wanted = e.wanted;
-            let mut absent = vec![];
-            for n in e.needed {
-                match self.exports(&n)? {
-                    Some(there) => {
-                        let known: HashSet<String> = there.functions.into_iter().collect();
-                        wanted
-                            .retain(|w| !known.contains(w) && !there.variables.iter().any(|v| v.name == *w));
-                    }
-                    None => absent.push(n),
-                }
-            }
-            for n in absent {
-                orphans.entry(n).or_default().extend(wanted.iter().cloned());
-            }
-        }
         for name in HOSTED {
             let library = given.remove(name).unwrap_or_else(|| HostLibrary::new(name));
-            let original = self.exports(name)?;
-            if original.is_none() && library.functions.is_empty() {
-                continue;
+            let original = self.original(name);
+            if original.is_there() || !library.functions.is_empty() {
+                self.add_library(library, move |p| p.names_of(&original))?;
             }
-            self.add_library(library, original.unwrap_or_default())?;
         }
         for library in given.into_values() {
-            self.add_library(library, Exports::default())?;
+            self.add_library(library, |_| Ok(Exports::default()))?;
         }
-        for (name, mut wanted) in orphans {
-            wanted.sort();
-            wanted.dedup();
-            let original = Exports { functions: wanted, ..Exports::default() };
-            self.add_library(HostLibrary::new(&name), original)?;
+        for (name, users) in ABSENT {
+            if !self.original(name).is_there() {
+                let users: Vec<Original> = users.iter().map(|user| self.original(user)).collect();
+                self.add_library(HostLibrary::new(name), move |p| p.wanted_by(&users))?;
+            }
         }
         Ok(())
     }
 
+    /// The names that libraries want from others, and that no library has which they need.
+    fn wanted_by(&self, users: &[Original]) -> Result<Exports, NativeError> {
+        let mut wanted = BTreeSet::new();
+        for user in users.iter().filter(|u| u.is_there()) {
+            let e = self.names_of(user)?;
+            let mut own: BTreeSet<String> = e.wanted.into_iter().collect();
+            for n in e.needed {
+                let there = self.names_of(&self.original(&n))?;
+                for name in there.functions.iter().chain(there.variables.iter().map(|v| &v.name)) {
+                    own.remove(name);
+                }
+            }
+            wanted.extend(own);
+        }
+        Ok(Exports { functions: wanted.into_iter().collect(), ..Exports::default() })
+    }
+
     /// The library through which the C library finds the service for name lookups. Without it, `getaddrinfo` would send its own
     /// questions to a name server.
-    pub(crate) fn add_name_service(&self) -> Result<(), NativeError> {
+    pub(crate) fn add_name_service(self: &Arc<Process>) -> Result<(), NativeError> {
         let open = self.add_function(Box::new(|t| {
             let os = t.os().clone();
             let opened = os.socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0).and_then(|fd| {
@@ -197,19 +214,32 @@ impl Process {
                 let _ = t.write_address(t.argument(0), open);
                 Ok(())
             });
-        self.add_library(library, Exports::default())
+        self.add_library(library, |_| Ok(Exports::default()))
     }
 
-    /// The names of a library in the image. The libraries for 32-bit Arm are old, so names that came later are taken from those
-    /// of the platform for another type.
-    fn exports(&self, name: &str) -> Result<Option<Exports>, NativeError> {
-        let folder = self.abi().library_folder();
-        let own = self.exports_in(folder, name)?;
-        if self.abi().is_wide() {
-            return Ok(own);
-        }
-        let Some(newer) = self.exports_in("/system/lib64", name)? else { return Ok(own) };
-        let mut all = own.unwrap_or_default();
+    /// Where a library is in the image, or where it was before one of the host took its place.
+    fn original(&self, name: &str) -> Original {
+        let mut known = self.hosted.originals.lock();
+        let find = |folder: &str| self.os().host_path(format!("{folder}/{name}")).filter(|p| p.is_file());
+        let original = known.entry(name.to_owned()).or_insert_with(|| {
+            let folder = self.abi().library_folder();
+            // The libraries for 32-bit Arm are old, so names that came later are taken from those of the platform for another
+            // type.
+            let newer = if self.abi().is_wide() { None } else { find(LIB64) };
+            Original { own: find(folder), newer }
+        });
+        original.clone()
+    }
+
+    /// The names of a library in the image. An absent one has none.
+    fn names_of(&self, original: &Original) -> Result<Exports, NativeError> {
+        let read = |path: &Option<PathBuf>| -> Result<Exports, NativeError> {
+            let Some(path) = path else { return Ok(Exports::default()) };
+            let bad = |reason: String| NativeError::Platform { path: path.display().to_string(), reason };
+            let bytes = std::fs::read(path).map_err(|e| bad(e.to_string()))?;
+            exports::read(&bytes).map_err(|e| bad(e.to_string()))
+        };
+        let (mut all, newer) = (read(&original.own)?, read(&original.newer)?);
         let known: HashSet<String> =
             all.functions.iter().chain(all.variables.iter().map(|v| &v.name)).cloned().collect();
         all.functions.extend(newer.functions.into_iter().filter(|f| !known.contains(f)));
@@ -220,22 +250,31 @@ impl Process {
             }
             all.variables.push(v);
         }
-        Ok(Some(all))
+        Ok(all)
     }
 
-    fn exports_in(&self, folder: &str, name: &str) -> Result<Option<Exports>, NativeError> {
-        let path = format!("{folder}/{name}");
-        let os = self.os();
-        let Ok(fd) = os.open(&path, O_RDONLY | O_CLOEXEC, 0) else { return Ok(None) };
-        let len = os.fstat(fd)?.size as usize;
-        let mut bytes = vec![0; len];
-        let n = os.pread(fd, &mut bytes, 0)?;
-        os.close(fd)?;
-        let bad = |e: crate::elf::BadElf| NativeError::Platform { path, reason: e.to_string() };
-        exports::read(&bytes[..n]).map(Some).map_err(bad)
+    /// Puts a library into the file system, which is made when the guest opens it. `names` finds those of the original.
+    fn add_library(
+        self: &Arc<Process>,
+        library: HostLibrary,
+        names: impl FnOnce(&Process) -> Result<Exports, NativeError> + Send + 'static,
+    ) -> Result<(), NativeError> {
+        let path = format!("{}/{}", self.abi().library_folder(), library.name);
+        let process = Arc::downgrade(self);
+        let name = library.name.clone();
+        let make = move || {
+            let Some(p) = process.upgrade() else { return Vec::new() };
+            let made = names(&p).and_then(|names| p.make_library(library, names));
+            made.unwrap_or_else(|e| {
+                // The linker says that the empty file is no library.
+                p.note_missing(format!("{name}: {e}"));
+                Vec::new()
+            })
+        };
+        Ok(self.os().add_late_file(&path, make, 0o644)?)
     }
 
-    fn add_library(&self, library: HostLibrary, original: Exports) -> Result<(), NativeError> {
+    fn make_library(&self, library: HostLibrary, original: Exports) -> Result<Vec<u8>, NativeError> {
         let HostLibrary { name, functions, pointers, rest } = library;
         let abi = self.abi();
         let mut b = Builder::new(abi.machine());
@@ -268,7 +307,7 @@ impl Process {
         }
         for (f, code) in functions {
             let address = self.add_function(code)?;
-            self.hosted.0.write().insert((name.clone(), f.clone()), address);
+            self.hosted.functions.write().insert((name.clone(), f.clone()), address);
             add(f, 0, address);
         }
         let others = original.variables.into_iter().filter(|v| !pointers.contains_key(&v.name));
@@ -291,13 +330,17 @@ impl Process {
             }
             b.data.resize(b.data.len().next_multiple_of(16), 0);
         }
-        self.os().add_file(&format!("{}/{name}", abi.library_folder()), b.build(), 0o644)?;
-        Ok(())
+        Ok(b.build())
     }
 
     /// The address of a function of the host in one of its libraries, for `eglGetProcAddress` and the like.
     pub fn host_function(&self, library: &str, name: &str) -> Option<u64> {
-        self.hosted.0.read().get(&(library.to_owned(), name.to_owned())).copied()
+        let find = || self.hosted.functions.read().get(&(library.to_owned(), name.to_owned())).copied();
+        find().or_else(|| {
+            // Nobody has opened the library yet. The question for its size makes it.
+            self.os().stat(format!("{}/{library}", self.abi().library_folder())).ok()?;
+            find()
+        })
     }
 }
 

@@ -14,8 +14,9 @@ pub const HEAP_START: u32 = 0x1000_0000;
 pub const HEAP_LIMIT: u32 = 0x3c00_0000;
 /// The tables of loaders and DEX files, which are different in each session.
 pub const SESSION_START: u32 = 0x3d00_0000;
-/// Machine code that was made ahead of time starts here.
+/// Machine code that was made ahead of time starts here: first that of the platform, then that of the app.
 pub const CODE_START: u32 = 0xe000_0000;
+pub const CODE_APP: u32 = 0xe200_0000;
 /// Machine code that this process makes starts here.
 pub const CODE_RUN: u32 = 0xe400_0000;
 /// All code lies within 128 MB, which is as far as a call of each processor reaches.
@@ -24,6 +25,7 @@ pub const CODE_END: u32 = 0xe800_0000;
 pub const LEAVE: u32 = CODE_RUN;
 /// Words that machine code writes: first those of code that was made ahead of time, then those of code of this process.
 pub const CELLS_START: u32 = 0xf000_0000;
+pub const CELLS_APP: u32 = 0xf040_0000;
 pub const CELLS_RUN: u32 = 0xf080_0000;
 pub const CELLS_END: u32 = 0xf100_0000;
 /// All of what 32 bits can name is reserved, so a damaged reference faults and never reaches other memory. The range starts
@@ -53,6 +55,12 @@ impl Space {
         if shared && let Err(e) = unsafe { bareapk_os::window::adopt(base.addr()) } {
             return Err(io::Error::other(format!("a second runtime for 32-bit code in one program: {e}")));
         }
+        let name = |start: u32, end: u32, name| {
+            bareapk_mem::name_range(base.wrapping_add(start as usize), (end - start) as usize, name);
+        };
+        name(META_START, HEAP_START, "data of classes");
+        name(HEAP_START, HEAP_LIMIT, "Java heap");
+        name(CODE_RUN, CODE_END, "machine code of Java methods");
         // References between structures in the range are offsets, and become pointers again from this address.
         base.expose_provenance();
         let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
@@ -157,6 +165,7 @@ impl Drop for Space {
         if self.shared {
             bareapk_os::window::leave(self.base.addr());
         }
+        bareapk_mem::forget_range(self.base, RESERVED);
         // SAFETY: the runtime that owns the space is gone, and with it all references.
         unsafe { sys::release(self.base, RESERVED + GUARD) }
     }

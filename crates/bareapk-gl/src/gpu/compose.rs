@@ -11,8 +11,9 @@ use crate::show::{Pixels, Place, Scene, Source};
 
 /// A copy of a picture on the card.
 struct Upload {
-    /// The picture belongs to somebody else, who may change it as soon as nobody else has it.
+    /// The picture belongs to somebody else.
     picture: Weak<dyn Pixels>,
+    version: u64,
     texture: Arc<dyn Texture>,
     /// The number of the scene that has shown it last.
     seen: u64,
@@ -37,13 +38,20 @@ impl Composer {
     }
 
     fn upload(&mut self, picture: &Arc<dyn Pixels>) -> Option<Arc<dyn Texture>> {
-        let scene = self.scenes;
+        let (scene, version) = (self.scenes, picture.version());
+        let (width, height) = picture.size();
+        let write = |to: &Arc<dyn Texture>| {
+            let region = Region { level: 0, at: [0; 3], size: [width, height, 1] };
+            picture.see(&mut |bytes| to.write(region, bytes));
+        };
         let same = |u: &&mut Upload| std::ptr::addr_eq(u.picture.as_ptr(), Arc::as_ptr(picture));
         if let Some(known) = self.uploads.iter_mut().find(same) {
             known.seen = scene;
+            if std::mem::replace(&mut known.version, version) != version {
+                write(&known.texture);
+            }
             return Some(known.texture.clone());
         }
-        let (width, height) = picture.size();
         // The memory of a picture that nobody shows any more.
         let is_free = |u: &Upload| {
             let d = u.texture.description();
@@ -59,8 +67,9 @@ impl Composer {
                 self.gpu.texture(d).ok()?
             }
         };
-        texture.write(Region { level: 0, at: [0; 3], size: [width, height, 1] }, picture.bytes());
-        self.uploads.push(Upload { picture: Arc::downgrade(picture), texture: texture.clone(), seen: scene });
+        write(&texture);
+        let picture = Arc::downgrade(picture);
+        self.uploads.push(Upload { picture, version, texture: texture.clone(), seen: scene });
         Some(texture)
     }
 

@@ -378,6 +378,7 @@ dependencies = [
  "bareapk-apk",
  "bareapk-control",
  "bareapk-framework",
+ "bareapk-gl",
  "bareapk-image",
  "bareapk-mem",
  "base64 0.22.1",
@@ -424,10 +425,10 @@ dependencies = [
 name = "bareapk-apk"
 version = "0.1.0"
 dependencies = [
+ "bareapk-mem",
  "base64 0.22.1",
  "bytes",
  "dsa",
- "memmap2",
  "miniz_oxide 0.9.1",
  "p256",
  "p384",
@@ -442,6 +443,7 @@ dependencies = [
 name = "bareapk-control"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "memmap2",
  "serde",
  "serde_json",
@@ -474,6 +476,7 @@ dependencies = [
  "bareapk-gl",
  "bareapk-jit",
  "bareapk-media",
+ "bareapk-mem",
  "bareapk-native",
  "bareapk-os",
  "bareapk-pdf",
@@ -497,6 +500,7 @@ dependencies = [
 name = "bareapk-gfx"
 version = "0.1.0"
 dependencies = [
+ "bareapk-mem",
  "bytemuck",
  "gamut-av1",
  "gif",
@@ -508,7 +512,6 @@ dependencies = [
  "jpeg-encoder",
  "kurbo",
  "linesweeper",
- "memmap2",
  "parking_lot",
  "png",
  "quick-xml 0.43.0",
@@ -523,9 +526,14 @@ name = "bareapk-gl"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-native",
+ "libc",
  "naga",
  "parking_lot",
  "wgpu",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -550,6 +558,7 @@ name = "bareapk-jit"
 version = "0.1.0"
 dependencies = [
  "bareapk-dex",
+ "bareapk-mem",
  "bareapk-vm",
  "bytemuck",
  "cranelift-codegen",
@@ -572,6 +581,7 @@ dependencies = [
  "rusty_flac",
  "rusty_h264-common",
  "rusty_h264-decoder",
+ "rusty_h264-encoder",
  "rusty_h265",
  "rusty_mp3",
  "rusty_vorbis",
@@ -584,6 +594,7 @@ name = "bareapk-mem"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "memmap2",
  "windows-sys 0.61.2",
 ]
 
@@ -592,6 +603,7 @@ name = "bareapk-native"
 version = "0.1.0"
 dependencies = [
  "bareapk-apk",
+ "bareapk-mem",
  "bareapk-os",
  "bareapk-vm",
  "libc",
@@ -654,6 +666,7 @@ dependencies = [
  "aes-gcm-siv",
  "bareapk-dex",
  "bareapk-jit",
+ "bareapk-mem",
  "bareapk-os",
  "bytemuck",
  "chacha20",
@@ -667,7 +680,6 @@ dependencies = [
  "libc",
  "libm",
  "md-5",
- "memmap2",
  "miniz_oxide 0.9.1",
  "num-bigint",
  "p224",
@@ -4271,6 +4283,16 @@ version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06cbe74e470565903843c02b80c414b659ce6cf2cf780a9f17989756d695684d"
 dependencies = [
+ "rusty_h264-common",
+]
+
+[[package]]
+name = "rusty_h264-encoder"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8624804c35dfd5e832a16fb68bde3794d2e21d92d22d4820f6d3d7c7daddb747"
+dependencies = [
+ "rusty_h264-accel",
  "rusty_h264-common",
 ]
 

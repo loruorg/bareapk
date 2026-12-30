@@ -1,7 +1,7 @@
 //! Files that exist only in memory: the root of the guest, its fixed links, and small files that we make.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::{Mutex, RwLock};
 
@@ -15,12 +15,30 @@ use crate::file::{DirEntry, FileObject, MapSource, Stat, StatFs, next_inode};
 enum Body {
     Dir(BTreeMap<String, Arc<Node>>),
     File(Arc<Vec<u8>>),
+    /// A file whose contents nobody has wanted yet.
+    Late(Arc<Late>),
     /// A file that was mapped for sharing, and its length. The host has the contents, so that mappings and calls see the same.
     /// Its file may be longer, because Windows does not shorten a file that is mapped.
     Hidden(Arc<std::fs::File>, u64),
     Link(String),
     /// A FIFO or a socket name; the value is the type in `st_mode`.
     Special(u32),
+}
+
+/// Makes the contents of a file, one time only.
+pub(crate) type Make = Box<dyn FnOnce() -> Vec<u8> + Send>;
+
+struct Late {
+    make: Mutex<Option<Make>>,
+    done: OnceLock<Arc<Vec<u8>>>,
+}
+
+impl Late {
+    fn get(&self) -> Arc<Vec<u8>> {
+        // Whoever comes while the contents are made waits for them.
+        let make = || Arc::new(self.make.lock().take().map(|make| make()).unwrap_or_default());
+        self.done.get_or_init(make).clone()
+    }
 }
 
 struct Info {
@@ -43,11 +61,36 @@ impl Node {
         Arc::new(Node { ino: next_inode(), info: RwLock::new(info) })
     }
 
+    /// Makes the contents of a late file. This happens without the lock, because it can use other files.
+    fn settle(&self) {
+        let late = match &self.info.read().body {
+            Body::Late(late) => late.clone(),
+            _ => return,
+        };
+        let contents = late.get();
+        let mut info = self.info.write();
+        if matches!(info.body, Body::Late(_)) {
+            info.body = Body::File(contents);
+        }
+    }
+
+    /// The type of the node as `st_mode` has it.
+    fn kind(&self) -> u32 {
+        match &self.info.read().body {
+            Body::Dir(_) => S_IFDIR,
+            Body::File(_) | Body::Late(_) | Body::Hidden(..) => S_IFREG,
+            Body::Link(_) => S_IFLNK,
+            Body::Special(kind) => *kind,
+        }
+    }
+
     fn stat(&self) -> Stat {
+        self.settle();
         let i = self.info.read();
         let (kind, size) = match &i.body {
             Body::Dir(_) => (S_IFDIR, 4096),
             Body::File(b) => (S_IFREG, b.len()),
+            Body::Late(_) => (S_IFREG, 0),
             Body::Hidden(_, len) => (S_IFREG, *len as usize),
             Body::Link(t) => (S_IFLNK, names::to_bytes(t).len()),
             Body::Special(kind) => (*kind, 0),
@@ -171,10 +214,22 @@ impl MemoryFs {
             Some(target) => Body::Link(target.to_owned()),
             None => Body::File(Arc::new(body.unwrap_or_default())),
         };
+        self.insert(dir, name, Node::new(body, mode, 0, 0))
+    }
+
+    fn insert(&self, dir: &str, name: &str, node: Arc<Node>) -> Result<()> {
         self.change_unchecked(&*self.node(dir)?, name, |names, name| {
-            names.insert(name.to_owned(), Node::new(body, mode, 0, 0));
+            names.insert(name.to_owned(), node);
             Ok(())
         })
+    }
+
+    /// Puts a file into the tree whose contents are made when somebody opens it or asks for its size.
+    pub fn put_late(&self, path: &str, make: Make, mode: u32) -> Result<()> {
+        let (dir, name) = names::split(path);
+        self.make_dirs(dir, 0o755, 0, 0)?;
+        let late = Late { make: Mutex::new(Some(make)), done: OnceLock::new() };
+        self.insert(dir, name, Node::new(Body::Late(Arc::new(late)), mode, 0, 0))
     }
 }
 
@@ -214,6 +269,7 @@ impl FileSystem for MemoryFs {
                 node
             }
         };
+        node.settle();
         let object = MemoryFile { node };
         if flags & O_TRUNC != 0 {
             object.set_len(0)?;
@@ -240,7 +296,7 @@ impl FileSystem for MemoryFs {
 
     fn unlink(&self, os: &Os, path: &str) -> Result<()> {
         let node = self.node(path)?;
-        if node.stat().is_dir() {
+        if node.kind() == S_IFDIR {
             return Err(Errno::EISDIR);
         }
         self.change(os, path, |names, name| names.remove(name).map(drop).ok_or(Errno::ENOENT))?;
@@ -426,11 +482,7 @@ impl FileObject for MemoryFile {
         match &self.node.info.read().body {
             Body::Dir(names) => Ok(names
                 .iter()
-                .map(|(name, n)| DirEntry {
-                    name: name.clone(),
-                    ino: n.ino,
-                    kind: ((n.stat().mode & S_IFMT) >> 12) as u8,
-                })
+                .map(|(name, n)| DirEntry { name: name.clone(), ino: n.ino, kind: (n.kind() >> 12) as u8 })
                 .collect()),
             _ => Err(Errno::ENOTDIR),
         }

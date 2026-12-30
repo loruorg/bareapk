@@ -57,7 +57,7 @@ impl Attached {
             None => return gl.egl.with_context(|c| c.bind_external(name)).is_some(),
             Some(Content::Card(card)) => gl.egl.upright(&card.frame),
             Some(Content::Memory(p)) => {
-                let made = gl.egl.renewed_picture(self.memory.take(), p.width, p.height, &p.pixels);
+                let made = gl.egl.renewed_picture(self.memory.take(), p.width, p.height, &p.look());
                 self.memory = made.clone().ok();
                 made
             }

@@ -77,8 +77,8 @@ impl AppPackage {
 
 /// Folders below `lib/`.
 fn abis(archive: &bareapk_apk::zip::Archive) -> Vec<String> {
-    let names = archive.entries().iter().filter_map(|entry| {
-        let name = archive.name(entry);
+    let names = archive.entries().filter_map(|entry| {
+        let name = archive.name(&entry);
         let (abi, library) = name.strip_prefix("lib/")?.split_once('/')?;
         library.ends_with(".so").then(|| abi.to_owned())
     });

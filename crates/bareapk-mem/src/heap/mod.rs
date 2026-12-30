@@ -392,6 +392,11 @@ pub struct HeapUse {
     pub free: usize,
 }
 
+/// The addresses of the heap with its records.
+pub(crate) fn range() -> (usize, usize) {
+    PAGES.range()
+}
+
 /// Counts the heap. All zero when the program has another allocator.
 pub fn heap_use() -> HeapUse {
     let (in_use, dirty, high) = PAGES.count();

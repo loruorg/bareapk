@@ -18,7 +18,7 @@ use props::Props;
 
 /// The opened ICU data of a runtime.
 pub(crate) struct Icu {
-    pub package: Package,
+    pub package: &'static Package,
     pub props: Props,
     pub aliases: Aliases,
 }
@@ -43,7 +43,8 @@ pub(crate) fn icu(env: &Env) -> Result<&'static Icu, Thrown> {
 fn open(env: &Env) -> Result<Icu, String> {
     let folder = env.vm().image().join("icu");
     let package = Package::open(&folder).map_err(|e| format!("cannot use the ICU data: {e}"))?;
-    let props = Props::load(&package).ok_or("the ICU data has no properties of characters")?;
-    let aliases = Aliases::load(&package).ok_or("the ICU data has no names of character sets")?;
+    let package = env.vm().keep(package);
+    let props = Props::load(package).ok_or("the ICU data has no properties of characters")?;
+    let aliases = Aliases::load(package).ok_or("the ICU data has no names of character sets")?;
     Ok(Icu { package, props, aliases })
 }

@@ -10,6 +10,7 @@ use bareapk_gfx::picture::{
 };
 use bareapk_gfx::raster::PixelFormat;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
+use bytes::Bytes;
 use parking_lot::Mutex;
 
 use super::bitmap::{self, BitmapPeer, Config, NewBitmap, color_space_object, new_object};
@@ -144,10 +145,24 @@ fn grown(size: u32, scale: f32) -> u32 {
     ((size as f32 * scale + 0.5) as u32).max(1)
 }
 
+/// Lets a decoded bitmap drop its pixels while nobody uses them, if its file takes much less memory.
+pub(super) fn keep_origin(
+    made: &Bitmap,
+    bytes: &[u8],
+    again: impl Fn() -> Option<Bitmap> + Send + Sync + 'static,
+) {
+    /// A smaller bitmap is not worth the time to decode it again.
+    const WORTH: usize = 128 << 10;
+    let pixels = made.byte_count();
+    if pixels >= WORTH && (bytes.len() * 4 <= pixels || bareapk_mem::is_in_file(bytes)) {
+        made.set_origin(again);
+    }
+}
+
 /// `BitmapFactory.decode*`. Null when the bytes are no picture.
 fn decode(
     env: &Env,
-    bytes: &[u8],
+    bytes: Bytes,
     padding: Ref,
     options: Ref,
     reuse: B,
@@ -157,14 +172,14 @@ fn decode(
     if o.mutable && o.config == Config::Hardware {
         return Err(env.throw_argument("Bitmaps with Config.HARDWARE are always immutable"));
     }
-    let file = match inspect(bytes) {
+    let file = match inspect(&bytes) {
         Ok(file) => file,
         Err(error) => {
             note(env, &error);
             return Ok(Ref::NULL);
         }
     };
-    let mut nine = NinePatchFile::read(bytes);
+    let mut nine = NinePatchFile::read(&bytes);
     let wanted = match o.config.format() {
         // Transparent parts of a nine-patch must stay so.
         PixelFormat::Rgb565 if nine.patch.is_some() => PixelFormat::Rgba8888,
@@ -194,13 +209,15 @@ fn decode(
     }
     let size = if o.scale == 1.0 { exact } else { (grown(exact.0, o.scale), grown(exact.1, o.scale)) };
     let factor = (size.0 as f32 / raw.0 as f32, size.1 as f32 / raw.1 as f32);
-    let made = env.blocking(|| {
-        let made = decode_with(bytes, &decode)?;
+    let source = bytes.clone();
+    let make = move || {
+        let made = decode_with(&source, &decode)?;
         if raw == size {
             return Ok(made);
         }
         resize(&made, size.0, size.1).ok_or(PictureError::TooLarge(size.0, size.1))
-    });
+    };
+    let made = env.blocking(&make);
     let made = match made {
         Ok(made) => made,
         Err(error) => {
@@ -226,6 +243,7 @@ fn decode(
         }
         return Ok(if refill(env, object, &peer, &made)? { object } else { Ref::NULL });
     }
+    keep_origin(&made, &bytes, move || make().ok());
     let nine_patch = nine.patch.map(|p| bytes_object(env, &p.to_memory())).transpose()?;
     let hardware = o.config == Config::Hardware;
     new_object(
@@ -253,21 +271,21 @@ fn register_factory(reg: &mut Registry) {
                 // Apps get what came before an exception, or null.
                 let mut bytes = Vec::new();
                 env.ignore(read_into(env, stream, storage, &mut bytes));
-                decode(env, &bytes, padding, options, reuse, space)
+                decode(env, bytes.into(), padding, options, reuse, space)
             },
         )
         .method(
             "nativeDecodeFileDescriptor",
             descriptor!("(Ljava/io/FileDescriptor;Landroid/graphics/Rect;"),
             |env: &Env, file: Ref, padding: Ref, options: Ref, reuse: B, space: Space| {
-                decode(env, &read_descriptor(env, file, None)?, padding, options, reuse, space)
+                decode(env, read_descriptor(env, file, None)?.into(), padding, options, reuse, space)
             },
         )
         .method(
             "nativeDecodeAsset",
             descriptor!("(JLandroid/graphics/Rect;"),
             |env: &Env, asset: i64, padding: Ref, options: Ref, reuse: B, space: Space| {
-                decode(env, &read_asset(env, asset)?, padding, options, reuse, space)
+                decode(env, read_asset(env, asset)?, padding, options, reuse, space)
             },
         )
         .method(
@@ -275,7 +293,14 @@ fn register_factory(reg: &mut Registry) {
             descriptor!("([BII"),
             |env: &Env, array: Ref, start: i32, count: i32, options: Ref, reuse: B, space: Space| {
                 let bytes = env.array_range::<i8>(array, start, count)?.to_vec();
-                decode(env, bytemuck::cast_slice(&bytes), Ref::NULL, options, reuse, space)
+                decode(
+                    env,
+                    bytemuck::allocation::cast_vec::<i8, u8>(bytes).into(),
+                    Ref::NULL,
+                    options,
+                    reuse,
+                    space,
+                )
             },
         )
         .method("nativeIsSeekable", "(Ljava/io/FileDescriptor;)Z", |env: &Env, file: Ref| {

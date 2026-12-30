@@ -13,10 +13,12 @@ mod java;
 mod launch;
 mod linker;
 mod natives;
+mod quiet;
 mod raw;
 mod screen;
 mod services;
 mod session;
+mod sheet;
 mod system;
 #[cfg(test)]
 mod tests;

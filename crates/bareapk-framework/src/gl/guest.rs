@@ -172,7 +172,7 @@ fn create_window(gl: &Gl, t: &mut Thread, wide: bool) -> Answer {
         return Ok(0);
     };
     let wishes = attributes(t, 3, wide);
-    let window = Arc::new(SurfaceWindow::new(window.target.clone(), Some(window), session));
+    let window = Arc::new(SurfaceWindow::new(window.target.clone(), Some(window), &session));
     let made = gl.egl.create_window_surface(t.argument(0), t.argument(1) as i32, window, &wishes);
     Ok(gl.egl.answer(made))
 }

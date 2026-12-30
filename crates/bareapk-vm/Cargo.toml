@@ -18,6 +18,7 @@ aes.workspace = true
 aes-gcm.workspace = true
 aes-gcm-siv.workspace = true
 bareapk-dex.workspace = true
+bareapk-mem.workspace = true
 bareapk-os.workspace = true
 bytemuck.workspace = true
 chacha20.workspace = true
@@ -30,7 +31,6 @@ ecdsa.workspace = true
 elliptic-curve.workspace = true
 libm.workspace = true
 md-5.workspace = true
-memmap2.workspace = true
 miniz_oxide.workspace = true
 num-bigint.workspace = true
 p224 = { workspace = true, features = ["ecdh"] }

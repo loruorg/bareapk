@@ -21,6 +21,8 @@
 
 pub mod ahead;
 mod bridge;
+pub(crate) mod evict;
+pub mod feedback;
 pub mod helper;
 pub mod layout;
 mod lookup;
@@ -31,11 +33,13 @@ mod walk;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
+use evict::Links;
+pub use feedback::{Probe, Seen};
 pub use lookup::{FieldPlace, Source, TypeFacts, facts, is_exact};
 pub use memory::CodeMemory;
 
 use crate::class::{Class, Kind, Method};
-use crate::mem::space::{CODE_RUN, CODE_START};
+use crate::mem::space::{CODE_RUN, CODE_START, LEAVE};
 use crate::{Env, Vm};
 
 /// Turns methods into machine code. Dropping it must end its threads, because the runtime goes away then.
@@ -50,6 +54,11 @@ pub trait Compiler: Send + Sync + 'static {
     /// Hears of each note of a method without code, and tells if the method is worth the work now. `heat` is how often it was
     /// noted.
     fn is_worth(&self, method: &Method, heat: u32) -> bool;
+
+    /// Makes better code for a method, and for the rest of it from the loop at `loop_at` on, out of what a unit has seen.
+    fn improve(&self, env: &Env, method: &'static Method, unit: &'static Unit, loop_at: Option<u32>) {
+        let _ = (env, method, unit, loop_at);
+    }
 
     /// Methods that wait for their code still run in the interpreter, so more threads may be useful.
     fn remind(&self) {}
@@ -113,7 +122,8 @@ impl Link {
         } else if cfg!(target_arch = "aarch64") {
             debug_assert!((-(1 << 27)..1 << 27).contains(&distance));
             let call = word(code, at);
-            code[at..at + 4].copy_from_slice(&(call | (distance >> 2) as u32 & 0x3ff_ffff).to_le_bytes());
+            code[at..at + 4]
+                .copy_from_slice(&(call & !0x3ff_ffff | (distance >> 2) as u32 & 0x3ff_ffff).to_le_bytes());
         } else {
             // `auipc` with the upper 20 bits, then `jalr` with the lower 12, which have a sign.
             let (high, low) = ((distance + 0x800) as u32 & 0xffff_f000, distance as u32 & 0xfff);
@@ -137,7 +147,7 @@ pub(crate) struct Site {
 pub struct Unit {
     /// [`Method::number`].
     method: u32,
-    /// Where the code starts. Zero until it is installed, like the next five.
+    /// Where the code starts. Zero until it is installed, like the next ones up to `counter`.
     entry: AtomicU32,
     size: AtomicU32,
     /// Tables of [`Inlined`] and of [`CallSite`], the second one sorted.
@@ -145,6 +155,13 @@ pub struct Unit {
     inlined_count: AtomicU32,
     calls: AtomicU32,
     calls_count: AtomicU32,
+    /// The table of [`Probe`]s.
+    probes: AtomicU32,
+    probes_count: AtomicU32,
+    /// The word in which the code counts, or zero. See [`feedback`].
+    counter: AtomicU32,
+    /// The unit of the platform's or the app's file that the method had before, or zero.
+    before: u32,
     /// How often the method had code before.
     version: u32,
     /// How often the code had to look for something that was not known when it was made.
@@ -158,6 +175,11 @@ pub struct MachineCode<'a> {
     /// Sorted by [`CallSite::back`].
     pub calls: &'a [CallSite],
     pub links: &'a [Link],
+    pub probes: &'a [Probe],
+    /// Where the code counts, or zero.
+    pub counter: u32,
+    /// [`Vm::code_epoch`] from before the direct calls were chosen.
+    pub epoch: u32,
 }
 
 /// A method and a position in it.
@@ -224,7 +246,10 @@ impl Vm {
 
     /// A description of code that will exist soon. The code itself has its number, see [`layout::FRAME_SITE`].
     pub fn new_unit(&self, method: &'static Method) -> &'static Unit {
-        let version = self.unit_at(method.unit.load(Acquire)).map_or(0, |u| u.version + 1);
+        let old = self.unit_at(method.unit.load(Acquire));
+        let version = old.map_or(0, |u| u.version + 1);
+        let is_from_file = |u: &&Unit| u.entry.load(Relaxed) < CODE_RUN;
+        let before = old.map_or(0, |u| if is_from_file(&u) { u.number(self) } else { u.before });
         let zero = || AtomicU32::new(0);
         let unit = Unit {
             method: method.id,
@@ -234,13 +259,17 @@ impl Vm {
             inlined_count: zero(),
             calls: zero(),
             calls_count: zero(),
+            probes: zero(),
+            probes_count: zero(),
+            counter: zero(),
+            before,
             version,
             misses: zero(),
         };
         &self.keep_all(vec![unit])[0]
     }
 
-    fn place_code(&self, unit: &Unit, code: &MachineCode) -> std::io::Result<u32> {
+    fn place_code(&self, unit: &Unit, code: &MachineCode, known: &mut Links) -> std::io::Result<()> {
         let mut bytes = code.bytes.to_vec();
         bytes.resize(bytes.len().next_multiple_of(align_of::<Inlined>()), 0);
         let inlined = bytes.len() as u32;
@@ -251,7 +280,12 @@ impl Vm {
         for c in code.calls {
             [c.back, c.site, c.landing].iter().for_each(|w| bytes.extend(w.to_ne_bytes()));
         }
-        let entry = self.code_memory.add_with(bytes.len(), |entry| {
+        let probes = bytes.len() as u32;
+        for p in code.probes {
+            [p.site, p.cells].iter().for_each(|w| bytes.extend(w.to_ne_bytes()));
+        }
+        let len = bytes.len();
+        let place = |entry: u32| {
             for link in code.links {
                 let target = match link.target {
                     LinkTarget::Own => entry,
@@ -259,32 +293,43 @@ impl Vm {
                     LinkTarget::Method(number) => self.method_at(number).compiled.load(Acquire),
                 };
                 link.apply(&mut bytes, entry, target);
+                if target > LEAVE && target != entry {
+                    known.entry(target).or_default().push(entry + link.at);
+                }
             }
             bytes
-        })?;
+        };
+        let entry = self.code_memory.add_with(len, place)?;
         for (field, value) in [
             (&unit.size, code.bytes.len() as u32),
             (&unit.inlined, entry + inlined),
             (&unit.inlined_count, code.inlined.len() as u32),
             (&unit.calls, entry + calls),
             (&unit.calls_count, code.calls.len() as u32),
+            (&unit.probes, entry + probes),
+            (&unit.probes_count, code.probes.len() as u32),
+            (&unit.counter, code.counter),
             (&unit.entry, entry),
         ] {
             field.store(value, Relaxed);
         }
         self.units.write().unwrap_or_else(|e| e.into_inner()).insert(entry, unit.number(self));
-        Ok(entry)
+        self.check_code_limit();
+        Ok(())
     }
 
     /// Lets all threads use the machine code of a method from their next call on.
     pub fn install(&self, unit: &'static Unit, code: &MachineCode) -> std::io::Result<()> {
-        let entry = self.place_code(unit, code)?;
-        debug_assert_eq!(entry, unit.entry.load(Relaxed));
-        self.enter(self.method_at(unit.method), unit);
+        let mut links = self.links_for(code)?;
+        self.place_code(unit, code, &mut links)?;
+        let method = self.method_at(unit.method);
+        let old = self.unit_at(method.unit.load(Acquire));
+        self.enter(method, unit);
+        old.into_iter().for_each(|u| self.pass_on(u));
         Ok(())
     }
 
-    fn enter(&self, method: &Method, unit: &Unit) {
+    pub(super) fn enter(&self, method: &Method, unit: &Unit) {
         method.unit.store(unit.number(self), Release);
         method.compiled.store(unit.entry.load(Relaxed), Release);
         method.kind.store(Kind::Compiled as u8, Release);
@@ -292,7 +337,8 @@ impl Vm {
 
     /// Lets activations that are in the loop at `pc` go on in machine code.
     pub fn install_loop(&self, pc: u32, unit: &'static Unit, code: &MachineCode) -> std::io::Result<()> {
-        self.place_code(unit, code)?;
+        let mut links = self.links_for(code)?;
+        self.place_code(unit, code, &mut links)?;
         self.loops.lock().unwrap_or_else(|e| e.into_inner()).insert((unit.method, pc), Some(unit));
         Ok(())
     }
@@ -305,6 +351,11 @@ impl Vm {
     /// The method of `StringFactory` that does the work of a constructor of `String`, if it can be called.
     pub fn string_factory(&self, init: &Method) -> Option<&'static Method> {
         self.known().string_factory.is_initialized().then(|| self.factory_of(init)).flatten()
+    }
+
+    /// Where a `java.lang.ref.Reference` has its object, in bytes from its start.
+    pub fn referent_offset(&self) -> u32 {
+        self.known().referent
     }
 
     /// The number of `java.lang.Object`.
@@ -345,6 +396,9 @@ impl Env {
     #[inline(never)]
     pub(crate) fn note_call(&self, m: &'static Method) {
         let Some(compiler) = self.compiler() else { return };
+        if self.vm().has_too_much_code() {
+            self.collect_garbage();
+        }
         let heat = m.heat.fetch_add(1, Relaxed);
         // Only one thread sees the number that starts the work.
         if heat < ASKED {

@@ -52,12 +52,16 @@ impl<W: Write + Send> EngineHost for ToController<W> {
     fn present(&self, frame: FrameView<'_>) {
         if let Some(frames) = &self.frames {
             // A picture that is larger than the file stays invisible to the controller. Screenshots still work.
-            let _ = frames.write(frame);
+            let _ = frames.show(frame);
         }
     }
 
-    fn takes_pictures(&self) -> bool {
-        self.frames.is_some()
+    fn pass(&self) -> bool {
+        self.frames.as_ref().is_none_or(FrameBuffer::pass)
+    }
+
+    fn rest(&self) -> bool {
+        self.frames.as_ref().is_none_or(FrameBuffer::rest)
     }
 }
 

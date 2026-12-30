@@ -77,8 +77,8 @@ impl EngineHost for Host {
     }
 
     fn present_scene(&self, scene: &(dyn Any + Send + Sync)) -> bool {
-        // A controller that also wants pictures wants their pixels.
-        let Some(scene) = scene.downcast_ref::<Scene>().filter(|_| !self.next.takes_pictures()) else {
+        // A controller that looks at the pictures wants their pixels.
+        let Some(scene) = scene.downcast_ref::<Scene>().filter(|_| self.next.pass()) else {
             return false;
         };
         match self.screen.show_scene(scene) {
@@ -91,6 +91,10 @@ impl EngineHost for Host {
             Shown::No => return false,
         }
         true
+    }
+
+    fn rest(&self) -> bool {
+        self.next.rest()
     }
 }
 

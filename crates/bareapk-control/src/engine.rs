@@ -16,15 +16,22 @@ pub trait EngineHost: Send + Sync {
     /// A new picture is ready. The view is valid only during the call.
     fn present(&self, frame: FrameView<'_>);
 
-    /// The same for a picture with parts that are on a graphics card. `scene` is a `Scene` of the crate that draws them. False
-    /// when the host cannot show it. Then the pixels go to [`present`](Self::present).
+    /// Shows a new picture with parts that are on a graphics card. `scene` is a `Scene` of the crate that draws them. False when
+    /// the host cannot show it. Then the pixels go to [`present`](Self::present).
     fn present_scene(&self, scene: &(dyn Any + Send + Sync)) -> bool {
         let _ = scene;
         false
     }
 
-    /// False when [`present`](Self::present) does nothing, so that no picture has to be put together for it.
-    fn takes_pictures(&self) -> bool {
+    /// Counts a new picture whose pixels nobody wants, so that the engine need not put them together. False when somebody
+    /// looks, and then the engine has to call [`present`](Self::present).
+    fn pass(&self) -> bool {
+        false
+    }
+
+    /// The screen stands still for some time, so memory for pictures can go. False when somebody still looks at the last
+    /// one, and then the engine calls again later.
+    fn rest(&self) -> bool {
         true
     }
 }

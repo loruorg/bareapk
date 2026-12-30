@@ -8,7 +8,7 @@ mod flow;
 mod fuse;
 mod lex;
 mod mesh;
-mod vm;
+pub(crate) mod vm;
 
 use std::fmt;
 use std::sync::Arc;

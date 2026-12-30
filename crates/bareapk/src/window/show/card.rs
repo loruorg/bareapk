@@ -21,8 +21,12 @@ impl Pixels for Copy {
         self.size
     }
 
-    fn bytes(&self) -> &[u8] {
-        &self.bytes
+    fn version(&self) -> u64 {
+        0
+    }
+
+    fn see(&self, f: &mut dyn FnMut(&[u8])) {
+        f(&self.bytes);
     }
 }
 

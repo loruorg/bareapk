@@ -8,8 +8,10 @@ pub use crate::gpu::{Composer, Gpu, Presenter};
 /// A picture in memory. Its colors are multiplied by their transparency, and its first row is the highest one.
 pub trait Pixels: Send + Sync {
     fn size(&self) -> (u32, u32);
-    /// Red, green, blue and alpha of each pixel, without gaps.
-    fn bytes(&self) -> &[u8];
+    /// Changes with the pixels.
+    fn version(&self) -> u64;
+    /// Shows red, green, blue and alpha of each pixel, without gaps.
+    fn see(&self, f: &mut dyn FnMut(&[u8]));
 }
 
 /// Where a picture is.
@@ -17,7 +19,6 @@ pub trait Pixels: Send + Sync {
 pub enum Source {
     /// Drawn by OpenGL.
     Card(Frame),
-    /// The same `Arc` always has the same pixels.
     Memory(Arc<dyn Pixels>),
 }
 

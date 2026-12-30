@@ -6,9 +6,12 @@ use std::time::Duration;
 
 use bareapk_os::Os;
 use bareapk_vm::{Env, Vm};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use super::window::Window;
+
+/// Without a job for this time, more will not come soon.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 /// Something to do for a window.
 enum Job {
@@ -38,7 +41,7 @@ pub(super) fn of(env: &Env) -> Arc<RenderThread> {
     let start = !std::mem::replace(&mut thread.queue.lock().started, true);
     if start {
         let (own, vm) = (thread.clone(), env.vm().clone());
-        let made = std::thread::Builder::new().name("RenderThread".into()).spawn(move || own.run(&vm));
+        let made = bareapk_mem::spawn("RenderThread", bareapk_mem::STACK, move || own.run(&vm));
         // Without the thread nothing is drawn. A host that has no thread left cannot run an app at all.
         made.expect("the host refuses a thread for drawing");
     }
@@ -66,9 +69,10 @@ impl RenderThread {
         self.queue.lock().timers.retain(|(_, w)| !w.ptr_eq(&own));
     }
 
-    /// Waits for the next job.
+    /// Waits for the next job. A thread that waits for long keeps nothing.
     fn next(&self, os: &Os) -> Job {
         let mut queue = self.queue.lock();
+        let mut is_tidy = false;
         loop {
             if let Some(window) = queue.frames.pop_front() {
                 return Job::Draw(window);
@@ -76,7 +80,12 @@ impl RenderThread {
             queue.timers.retain(|(_, w)| w.strong_count() > 0);
             let first = queue.timers.iter().enumerate().min_by_key(|(_, (time, _))| *time);
             let Some((index, (time, _))) = first.map(|(i, t)| (i, t.clone())) else {
-                self.wake.wait(&mut queue);
+                if is_tidy {
+                    self.wake.wait(&mut queue);
+                } else if self.wake.wait_for(&mut queue, PATIENCE).timed_out() {
+                    MutexGuard::unlocked(&mut queue, crate::quiet::tidy_thread);
+                    is_tidy = true;
+                }
                 continue;
             };
             let left = time - os.monotonic_nanos();

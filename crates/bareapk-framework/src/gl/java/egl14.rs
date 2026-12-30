@@ -112,12 +112,12 @@ pub(super) fn window_of(env: &Env, surface: Ref) -> Result<Arc<SurfaceWindow>, T
         );
     }
     let target = target_of(env, surface)?;
-    Ok(Arc::new(SurfaceWindow::new((*target).clone(), None, session(env))))
+    Ok(Arc::new(SurfaceWindow::new((*target).clone(), None, &session(env))))
 }
 
 pub(super) fn window_of_texture(env: &Env, texture: Ref) -> Result<Arc<SurfaceWindow>, Thrown> {
     let target = new_target(env, &texture_of(env, texture)?.layer);
-    let window = SurfaceWindow::new((*target).clone(), None, session(env));
+    let window = SurfaceWindow::new((*target).clone(), None, &session(env));
     target.free();
     Ok(Arc::new(window))
 }

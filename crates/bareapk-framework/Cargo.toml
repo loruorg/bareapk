@@ -19,6 +19,7 @@ bareapk-gfx.workspace = true
 bareapk-gl.workspace = true
 bareapk-jit.workspace = true
 bareapk-media.workspace = true
+bareapk-mem.workspace = true
 bareapk-native.workspace = true
 bareapk-os.workspace = true
 bareapk-pdf.workspace = true

@@ -7,13 +7,16 @@ use std::time::Instant;
 use bareapk_control::{Bounds, Event, FrameView};
 use bareapk_gfx::geom::IRect;
 use bareapk_gl::egl::Frame;
-use bareapk_gl::show::{self, Composer, Pixels, Scene};
+use bareapk_gl::show::{self, Composer, Scene};
 use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
 use crate::bars::{Bar, Bars};
-use crate::natives::view::surface::{self, Layer};
+use crate::natives::view::scale::scale as scale_picture;
+use crate::natives::view::surface::Layer;
+use crate::quiet::Quiet;
 use crate::session::Session;
+use crate::sheet::{self, Sheet};
 
 /// Premultiplied RGBA, rows from the top without gaps.
 pub(crate) struct Picture {
@@ -25,7 +28,7 @@ pub(crate) struct Picture {
 /// A picture where it was drawn.
 #[derive(Clone)]
 pub(crate) enum Content {
-    Memory(Arc<Picture>),
+    Memory(Arc<Sheet>),
     /// A picture that OpenGL has drawn.
     Card(Arc<CardPicture>),
 }
@@ -33,7 +36,7 @@ pub(crate) enum Content {
 /// A picture on the graphics card. It is copied to memory when somebody looks at its pixels, and only once.
 pub(crate) struct CardPicture {
     pub frame: Frame,
-    copy: OnceLock<Arc<Picture>>,
+    copy: OnceLock<Arc<Sheet>>,
 }
 
 impl Content {
@@ -41,21 +44,19 @@ impl Content {
         Self::Card(Arc::new(CardPicture { frame, copy: OnceLock::new() }))
     }
 
-    pub fn size(&self) -> (u32, u32) {
-        match self {
-            Self::Memory(picture) => (picture.width, picture.height),
-            Self::Card(card) => (card.frame.width, card.frame.height),
-        }
+    /// The picture, if it is not on the graphics card.
+    pub fn in_memory(self) -> Option<Arc<Sheet>> {
+        if let Self::Memory(picture) = self { Some(picture) } else { None }
     }
 
-    pub fn picture(&self) -> Arc<Picture> {
+    pub fn picture(&self) -> Arc<Sheet> {
         let card = match self {
             Self::Memory(picture) => return picture.clone(),
             Self::Card(card) => card,
         };
         let copy = || {
             let (width, height) = (card.frame.width, card.frame.height);
-            Arc::new(Picture { width, height, pixels: card.frame.pixels() })
+            sheet::finished(Picture { width, height, pixels: card.frame.pixels() })
         };
         card.copy.get_or_init(copy).clone()
     }
@@ -81,18 +82,10 @@ pub(crate) struct Screen {
     /// Does the same on the graphics card when a picture is there.
     composer: Mutex<Option<Composer>>,
     pub bars: Bars,
+    /// Gives memory back when nothing happens on the screen.
+    pub quiet: OnceLock<Quiet>,
     frames: AtomicU64,
     last_change: Mutex<Option<Instant>>,
-}
-
-impl Pixels for Picture {
-    fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-
-    fn bytes(&self) -> &[u8] {
-        &self.pixels
-    }
 }
 
 /// A picture and its place, before anybody has asked for its pixels.
@@ -107,20 +100,20 @@ struct Part {
 }
 
 impl Part {
-    fn is(&self, picture: &Arc<Picture>) -> bool {
+    fn is(&self, picture: &Arc<Sheet>) -> bool {
         matches!(&self.content, Content::Memory(own) if Arc::ptr_eq(own, picture))
     }
 
     fn piece(&self) -> Piece {
         let mut picture = self.content.picture();
         if (picture.width, picture.height) != self.size {
-            picture = Arc::new(surface::scale(&picture, self.size.0, self.size.1));
+            picture = sheet::finished(scale_picture(&picture.copy(), self.size.0, self.size.1));
         }
         Piece { picture, x: self.x, y: self.y, alpha: self.alpha, dim: self.dim }
     }
 }
 
-/// The parts for a host that has them put together by its graphics card. None when no part is there.
+/// The parts for a graphics card that puts them together. None when no part is on one.
 fn scene(parts: &[Part], (width, height): (u32, u32)) -> Option<Scene> {
     parts.iter().any(|p| matches!(p.content, Content::Card(_))).then_some(())?;
     let piece = |p: &Part| show::Piece {
@@ -139,7 +132,7 @@ fn scene(parts: &[Part], (width, height): (u32, u32)) -> Option<Scene> {
 
 /// One picture and its place.
 struct Piece {
-    picture: Arc<Picture>,
+    picture: Arc<Sheet>,
     x: i32,
     y: i32,
     alpha: f32,
@@ -184,16 +177,23 @@ impl Screen {
     }
 
     /// Gives the host the present picture after a part of one layer has changed.
-    pub fn show_part(&self, session: &Session, new: &Arc<Picture>, part: IRect) {
+    pub fn show_part(&self, session: &Session, new: &Arc<Sheet>, part: IRect) {
         self.give(session, Some((new, part)));
     }
 
     /// Gives the host the picture that it had already.
     pub fn repeat(&self, session: &Session) {
+        self.note_look();
         self.compose(session, None, |_| {});
     }
 
-    fn give(&self, session: &Session, change: Option<(&Arc<Picture>, IRect)>) {
+    fn note_look(&self) {
+        if let Some(quiet) = self.quiet.get() {
+            quiet.look();
+        }
+    }
+
+    fn give(&self, session: &Session, change: Option<(&Arc<Sheet>, IRect)>) {
         self.compose(session, change, |session| {
             let before = self.frames.fetch_add(1, Ordering::Relaxed);
             *self.last_change.lock() = Some(Instant::now());
@@ -205,19 +205,7 @@ impl Screen {
     }
 
     /// Puts the pictures together where they have changed, and presents the result.
-    fn compose(
-        &self,
-        session: &Session,
-        change: Option<(&Arc<Picture>, IRect)>,
-        count: impl FnOnce(&Session),
-    ) {
-        if !session.host.takes_pictures() {
-            // Nobody sees them, so none is put together. Those who wait for the app still learn that it has drawn.
-            if self.has_picture() {
-                count(session);
-            }
-            return;
-        }
+    fn compose(&self, session: &Session, change: Option<(&Arc<Sheet>, IRect)>, count: impl FnOnce(&Session)) {
         let (width, height) = size(session);
         let all = IRect::new(0, 0, width as i32, height as i32);
         let mut buffer = self.buffer.lock();
@@ -237,14 +225,21 @@ impl Screen {
             }
             None => all,
         };
+        if parts.is_empty() {
+            return;
+        }
         let scene = scene(&parts, (width, height));
         if let Some(scene) = &scene
             && session.host.present_scene(scene)
         {
             // The mixture of before is older than what the host shows now.
             *buffer = Vec::new();
-            count(session);
-            return;
+            return count(session);
+        }
+        if session.host.pass() {
+            // The mixture is old now.
+            *buffer = Vec::new();
+            return count(session);
         }
         if let Some(scene) = &scene
             && let Some(gpu) = scene.card()
@@ -263,30 +258,25 @@ impl Screen {
             return;
         }
         let pieces: Vec<_> = parts.iter().map(Part::piece).collect();
+        let look;
         let (pixels, part) = match &pieces[..] {
-            [] => return,
             [one] if one.covers(width, height) && one.alpha >= 1.0 => {
                 *buffer = Vec::new();
-                (&one.picture.pixels, part)
+                look = one.picture.look();
+                (&*look, part)
             }
             many => {
                 // The rest of an old mixture is right only when it has the same size.
                 let old = buffer.len() == width as usize * height as usize * 4;
                 let part = if old { part } else { all };
                 blend_all(&mut buffer, width, height, many, part);
-                (&*buffer, part)
+                (&buffer[..], part)
             }
         };
         count(session);
         let damage = Bounds { left: part.left, top: part.top, right: part.right, bottom: part.bottom };
         let stride = width as usize * 4;
         session.host.present(FrameView { damage, ..FrameView::new(width, height, stride, pixels) });
-    }
-
-    /// Whether a window has something to show.
-    fn has_picture(&self) -> bool {
-        let layers: Vec<_> = self.layers.lock().iter().filter_map(Weak::upgrade).collect();
-        self.windows.lock().iter().any(|w| shows(&layers, &w.layer))
     }
 
     /// The present picture, or None before the app has drawn.
@@ -296,10 +286,26 @@ impl Screen {
         if pieces.is_empty() {
             return None;
         }
+        self.note_look();
         let mut pixels = Vec::new();
         let all = IRect::new(0, 0, width as i32, height as i32);
         blend_all(&mut pixels, width, height, &pieces, all);
         Some(Picture { width, height, pixels })
+    }
+
+    /// Makes the pictures small until somebody draws again. False when somebody still looks, so another rest is due.
+    pub fn rest(&self, session: Option<&Session>) -> bool {
+        let alone = {
+            // The lock keeps new pictures away from the host meanwhile.
+            let mut buffer = self.buffer.lock();
+            // The next frame of several windows is put together from all of them.
+            *buffer = Vec::new();
+            session.is_none_or(|session| session.host.rest())
+        };
+        let layers: Vec<_> = self.layers.lock().iter().filter_map(Weak::upgrade).collect();
+        let pictures = layers.iter().filter_map(|l| l.content()?.in_memory());
+        pictures.for_each(|picture| picture.pack());
+        alone
     }
 
     fn parts(&self, session: &Session) -> Vec<Part> {
@@ -316,9 +322,14 @@ impl Screen {
         // Bars alone are no picture of the app.
         if !out.is_empty() {
             let bars = self.bars.pictures(session).into_iter();
-            let part =
-                |b: Bar| Part { content: Content::Memory(b.picture), x: b.x, y: b.y, alpha: 1.0, dim: 0.0 };
-            out.extend(bars.map(part));
+            out.extend(bars.map(|b: Bar| Part {
+                x: b.x,
+                y: b.y,
+                size: (b.picture.width, b.picture.height),
+                alpha: 1.0,
+                dim: 0.0,
+                content: Content::Memory(b.picture),
+            }));
         }
         out
     }
@@ -327,12 +338,6 @@ impl Screen {
 fn size(session: &Session) -> (u32, u32) {
     let (width, height) = session.device.state().size();
     (width.max(0) as u32, height.max(0) as u32)
-}
-
-/// Whether a layer, or one that belongs to it, has a picture that can be seen.
-fn shows(all: &[Arc<Layer>], layer: &Arc<Layer>) -> bool {
-    layer.place().is_some()
-        && (layer.content().is_some() || all.iter().any(|l| l.is_ordered_by(layer) && shows(all, l)))
 }
 
 /// A layer and those that belong to it, the lowest first.
@@ -345,7 +350,14 @@ fn collect(all: &[Arc<Layer>], layer: &Arc<Layer>, out: &mut Vec<Part>) {
         collect(all, other, out);
     }
     if let Some(content) = layer.content() {
-        let (width, height) = content.size();
+        let (width, height) = match &content {
+            Content::Memory(picture) => (picture.width, picture.height),
+            // A picture of OpenGL can have another size than its surface.
+            Content::Card(_) => {
+                let state = layer.state.lock();
+                (state.width.max(1) as u32, state.height.max(1) as u32)
+            }
+        };
         let scaled = |v: u32, by: f32| ((v as f32 * by).round() as u32).max(1);
         out.push(Part {
             x: place.x.round() as i32,
@@ -399,23 +411,46 @@ fn blend(to: &mut [u8], width: i32, piece: &Piece, part: IRect) {
     if right <= left || bottom <= top {
         return;
     }
+    let pixels = from.look();
+    let row = if piece.alpha >= 1.0 { blend_row } else { blend_pixels };
     let alpha = (piece.alpha.clamp(0.0, 1.0) * 256.0).round() as u32;
     let len = (right - left) as usize * 4;
     for y in top..bottom {
         let source = ((y - piece.y) as usize * from.width as usize + (left - piece.x) as usize) * 4;
         let target = (y as usize * width as usize + left as usize) * 4;
         let (Some(source), Some(target)) =
-            (from.pixels.get(source..source + len), to.get_mut(target..target + len))
+            (pixels.get(source..source + len), to.get_mut(target..target + len))
         else {
             return;
         };
-        for (s, t) in source.as_chunks::<4>().0.iter().zip(target.as_chunks_mut::<4>().0) {
-            // 255 stands for all of it, so it counts as 256.
-            let own = scale(s[3], alpha);
-            let rest = 256 - u32::from(own) - u32::from(own >> 7);
-            for (s, t) in s.iter().zip(t) {
-                *t = scale(*s, alpha).saturating_add(scale(*t, rest));
-            }
+        row(source, target, alpha);
+    }
+}
+
+/// [`blend_pixels`] with all of the alpha. Most groups of pixels are opaque or, in the hole of a `SurfaceView`, empty.
+fn blend_row(source: &[u8], target: &mut [u8], alpha: u32) {
+    const GROUP: usize = 64;
+    for (s, t) in source.chunks(GROUP).zip(target.chunks_mut(GROUP)) {
+        let (every, some) = s.as_chunks::<4>().0.iter().fold((u32::MAX, 0), |(every, some), pixel| {
+            let pixel = u32::from_le_bytes(*pixel);
+            (every & pixel, some | pixel)
+        });
+        if every >> 24 == 255 {
+            t.copy_from_slice(s);
+        } else if some != 0 {
+            blend_pixels(s, t, alpha);
+        }
+    }
+}
+
+/// Puts premultiplied pixels on top of others. `alpha` goes to 256.
+fn blend_pixels(source: &[u8], target: &mut [u8], alpha: u32) {
+    for (s, t) in source.as_chunks::<4>().0.iter().zip(target.as_chunks_mut::<4>().0) {
+        // 255 stands for all of it, so it counts as 256.
+        let own = scale(s[3], alpha);
+        let rest = 256 - u32::from(own) - u32::from(own >> 7);
+        for (s, t) in s.iter().zip(t) {
+            *t = scale(*s, alpha).saturating_add(scale(*t, rest));
         }
     }
 }
@@ -426,7 +461,7 @@ mod tests {
 
     fn piece(width: u32, color: [u8; 4], at: (i32, i32), alpha: f32, dim: f32) -> Piece {
         let pixels = color.repeat((width * width) as usize);
-        let picture = Arc::new(Picture { width, height: width, pixels });
+        let picture = crate::sheet::finished(Picture { width, height: width, pixels });
         Piece { picture, x: at.0, y: at.1, alpha, dim }
     }
 
@@ -454,6 +489,30 @@ mod tests {
     }
 
     #[test]
+    fn groups_of_pixels_are_blended_like_single_ones() {
+        // Runs of opaque, empty and mixed pixels, so all kinds of groups occur.
+        let mut state = 1u32;
+        let mut next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state >> 16
+        };
+        let mut source = Vec::new();
+        while source.len() < 40_000 {
+            let (kind, run) = (next() % 3, 1 + next() % 60);
+            for _ in 0..run {
+                let alpha = [0, 255, next() % 256][kind as usize];
+                let color = |value: u32| (value % 256 * alpha / 255) as u8;
+                source.extend([color(next()), color(next()), color(next()), alpha as u8]);
+            }
+        }
+        let below: Vec<u8> = source.iter().map(|_| next() as u8).collect();
+        let (mut groups, mut single) = (below.clone(), below);
+        blend_row(&source, &mut groups, 256);
+        blend_pixels(&source, &mut single, 256);
+        assert!(groups == single);
+    }
+
+    #[test]
     fn layers_have_their_order_and_their_place() {
         let window = Layer::sample(1, 0, None, None);
         let bounds = Layer::sample(2, 0, Some(&window), None);
@@ -466,7 +525,7 @@ mod tests {
         let pieces = |all: &[Arc<Layer>]| {
             let mut out = Vec::new();
             collect(all, &window, &mut out);
-            out.iter().map(|p| (p.content.picture().pixels[0], p.x)).collect::<Vec<_>>()
+            out.iter().map(|p| (p.content.picture().look()[0], p.x)).collect::<Vec<_>>()
         };
         assert_eq!(pieces(&all), [(3, 6), (5, 11), (1, 1), (4, 7)]);
         below.state.lock().visible = false;
