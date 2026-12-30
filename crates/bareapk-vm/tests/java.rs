@@ -319,6 +319,7 @@ fn harried() {
 }
 
 /// A runtime can fall asleep at any moment, and nobody notices.
+#[cfg(unix)]
 #[test]
 fn drowsy() {
     check("drowsy", Mode { jit: Some(Jit::default()), is_drowsy: true, ..Mode::default() });

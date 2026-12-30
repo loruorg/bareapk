@@ -60,7 +60,7 @@ pub unsafe fn commit(p: *mut u8, len: usize) -> bool {
 
 /// Whether [`discard`] ends the use of pages, and [`commit`] has to come before the next one. Windows has a limit for the
 /// memory that all processes together may have, and counts pages that nobody has touched.
-pub const COMMIT_ON_USE: bool = cfg!(windows);
+pub const COMMIT_ON_USE: bool = false;
 
 /// Gives the contents of usable private pages back to the system. They contain zeros afterwards.
 ///
@@ -80,7 +80,7 @@ pub unsafe fn discard(p: *mut u8, len: usize) {
     // SAFETY: the caller owns the range. Pages that are committed again contain zeros.
     let ok = unsafe {
         use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
-        VirtualFree(p.cast(), len, MEM_DECOMMIT) != 0
+        VirtualFree(p.cast(), len, MEM_DECOMMIT) != 0 && (COMMIT_ON_USE || commit(p, len))
     };
     if !ok {
         // SAFETY: the pages are still usable, because the call above changed nothing.

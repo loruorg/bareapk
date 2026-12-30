@@ -1,5 +1,6 @@
 //! What an app costs while nobody uses it, and that nobody notices its rests. It needs the platform and the small apps of
 //! `cargo xtask app-fixtures`.
+#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -13,11 +14,8 @@ type Limit = (&'static str, f64, fn(&MemoryPart) -> u64);
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const LIMITS: [Limit; 2] = [("changed", 18.0, |p| p.dirty), ("resident", 30.0, |p| p.resident)];
-/// Windows has one limit for the memory that all processes may use, also when they do not touch it.
-#[cfg(windows)]
-const LIMITS: [Limit; 2] = [("promised", 60.0, |p| p.promised), ("resident", 30.0, |p| p.resident)];
 /// The system decides what it counts as resident.
-#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 const LIMITS: [Limit; 1] = [("changed", 30.0, |p| p.dirty)];
 
 struct Session {

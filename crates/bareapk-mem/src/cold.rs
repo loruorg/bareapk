@@ -94,6 +94,10 @@ impl Place {
 impl Cold {
     /// `None` when the process has too many of them. Then a fault could not find the pages.
     pub fn new() -> Option<Cold> {
+        if cfg!(windows) {
+            // The system packs the pages that `release_pages` takes out of the working set.
+            return None;
+        }
         ALL.iter().find(|place| !place.is_taken.swap(true, AcqRel)).map(Cold)
     }
 
@@ -344,7 +348,7 @@ unsafe fn drop_pages(start: usize, len: usize) {
     let _ = (start, len);
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
