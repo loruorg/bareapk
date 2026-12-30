@@ -51,6 +51,11 @@ impl Session {
         })
     }
 
+    /// Writes an error of Rust code into the log of the app.
+    pub fn log_error(&self, tag: &str, text: &str) {
+        self.log.write(0, LogLevel::Error, tag.to_owned(), text.to_owned());
+    }
+
     pub fn attach(self: &Arc<Self>, vm: &Vm) {
         // A runtime has one session for its whole life, so a second call changes nothing.
         let _ = vm.extension::<Slot>().0.set(self.clone());

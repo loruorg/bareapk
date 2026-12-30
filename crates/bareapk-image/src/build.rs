@@ -9,7 +9,7 @@ use quick_xml::events::Event as Xml;
 
 use crate::fs::Kind;
 use crate::layout::{self, Copy};
-use crate::package::{OpenPackage, PackageFile};
+use crate::package::{Abi, OpenPackage, PackageFile};
 use crate::progress::report;
 use crate::resources::Resources;
 use crate::tree::{Found, Tree};
@@ -31,7 +31,7 @@ pub fn build(packages: &[PackageFile], target: &Path, options: &Options, progres
     let mut writer = Writer::new(target)?;
     let (mut info, api) = {
         let package = first.open()?;
-        let mut job = Job::new(&package, &mut writer, true)?;
+        let mut job = Job::new(&package, package.abi, &mut writer, true)?;
         job.run(progress)?;
         let (api, properties) = (job.api, job.properties);
         let property = |name: &str| properties.get(name).cloned().unwrap_or_default();
@@ -44,44 +44,55 @@ pub fn build(packages: &[PackageFile], target: &Path, options: &Options, progres
             release: property("ro.build.version.release"),
             security_patch: property("ro.build.version.security_patch"),
             abis: vec![package.abi],
-            packages: vec![source(&package, first)],
+            packages: vec![source(&package, package.abi, first)],
         };
         (info, api)
     };
     for file in others {
         let package = file.open()?;
-        add_libraries(&package, &mut writer, api, progress)?;
+        add_libraries(&package, package.abi, &mut writer, api, progress)?;
         info.abis.push(package.abi);
-        info.packages.push(source(&package, file));
+        info.packages.push(source(&package, package.abi, file));
     }
     let (files, bytes) = writer.finish(&info, options.replace)?;
     report(progress, Event::Finished { files, bytes })?;
     Ok(info)
 }
 
-/// Adds the native libraries of another processor type to a folder.
-pub fn add_abi(package: &PackageFile, folder: &Path, progress: Progress) -> Result<Info> {
+/// Adds the native libraries of another processor type to a folder. [`Abi::package_platform`] tells which
+/// package has them.
+pub fn add_abi(package: &PackageFile, abi: Abi, folder: &Path, progress: Progress) -> Result<Info> {
     let mut info = Info::read(folder)?;
     let open = package.open()?;
     let mut writer = Writer::new(folder)?;
-    add_libraries(&open, &mut writer, info.api, progress)?;
-    if !info.abis.contains(&open.abi) {
-        info.abis.push(open.abi);
+    add_libraries(&open, abi, &mut writer, info.api, progress)?;
+    if !info.abis.contains(&abi) {
+        info.abis.push(abi);
     }
-    info.packages.retain(|p| p.abi != open.abi);
-    info.packages.push(source(&open, package));
+    info.packages.retain(|p| p.abi != abi);
+    info.packages.push(source(&open, abi, package));
     let stamps = read_json(&folder.join("files.json"))?;
-    writer.merge(&format!("lib/{}", open.abi), &info, stamps)?;
+    writer.merge(&format!("lib/{abi}"), &info, stamps)?;
     Ok(info)
 }
 
-fn source(package: &OpenPackage, file: &PackageFile) -> Source {
-    Source { id: package.id(), revision: package.revision.clone(), abi: package.abi, sha1: file.sha1.clone() }
+fn source(package: &OpenPackage, abi: Abi, file: &PackageFile) -> Source {
+    Source { id: package.id(), revision: package.revision.clone(), abi, sha1: file.sha1.clone() }
 }
 
-fn add_libraries(package: &OpenPackage, writer: &mut Writer, api: u32, progress: Progress) -> Result<()> {
-    let mut job = Job::new(package, writer, false)?;
-    if job.api != api {
+fn add_libraries(
+    package: &OpenPackage,
+    abi: Abi,
+    writer: &mut Writer,
+    api: u32,
+    progress: Progress,
+) -> Result<()> {
+    if abi != package.abi {
+        return Err(Error::unsupported("package", format!("{} has no libraries for {abi}", package.id())));
+    }
+    let mut job = Job::new(package, abi, writer, false)?;
+    // The C library of an older platform works for older processor types, which newer platforms do not have.
+    if job.api != api && abi != Abi::ArmeabiV7a {
         return Err(Error::unsupported(
             "package",
             format!("{} has API level {}. The folder has {api}", package.id(), job.api),
@@ -91,7 +102,8 @@ fn add_libraries(package: &OpenPackage, writer: &mut Writer, api: u32, progress:
 }
 
 struct Job<'a> {
-    package: &'a OpenPackage,
+    /// Whose libraries are written.
+    abi: Abi,
     writer: &'a mut Writer,
     tree: Tree,
     api: u32,
@@ -109,7 +121,7 @@ struct Job<'a> {
 }
 
 impl<'a> Job<'a> {
-    fn new(package: &'a OpenPackage, writer: &'a mut Writer, all: bool) -> Result<Self> {
+    fn new(package: &OpenPackage, abi: Abi, writer: &'a mut Writer, all: bool) -> Result<Self> {
         let tree = package.tree()?;
         let text = tree.read("/system/build.prop")?;
         let properties: HashMap<String, String> = String::from_utf8_lossy(&text)
@@ -120,9 +132,9 @@ impl<'a> Job<'a> {
             .collect();
         let api = properties.get("ro.build.version.sdk").and_then(|v| v.parse().ok());
         let api = api.ok_or_else(|| Error::malformed("build.prop", "it has no ro.build.version.sdk"))?;
-        let libraries = layout::library_names(&tree)?;
+        let libraries = layout::library_names(&tree, abi)?;
         Ok(Self {
-            package,
+            abi,
             writer,
             tree,
             api,
@@ -137,14 +149,14 @@ impl<'a> Job<'a> {
     }
 
     fn lib_dir(&self) -> String {
-        format!("lib/{}", self.package.abi)
+        format!("lib/{}", self.abi)
     }
 
     fn run(&mut self, progress: Progress) -> Result<()> {
         let modules = self.modules()?;
         let total = modules.len() + 1;
         report(progress, Event::Read { name: "system", done: 0, total })?;
-        let mut copies = layout::system_libraries(&self.tree, &self.libraries, &self.lib_dir())?;
+        let mut copies = layout::system_libraries(&self.tree, &self.libraries, self.abi)?;
         if self.all {
             self.read_class_path()?;
             self.read_shared_libraries()?;
@@ -188,8 +200,7 @@ impl<'a> Job<'a> {
         let module = apex::open(self.tree.read_found(&found)?)?;
         let mount = format!("/apex/{}", module.name);
         self.tree.mount(&mount, module.files);
-        let mut copies =
-            layout::module_libraries(&self.tree, &module.name, &self.libraries, &self.lib_dir())?;
+        let mut copies = layout::module_libraries(&self.tree, &module.name, &self.libraries, self.abi)?;
         if self.all {
             copies.extend(layout::module(&self.tree, &module.name)?);
             let list = format!("{mount}/etc/classpaths/bootclasspath.pb");
@@ -327,8 +338,10 @@ impl<'a> Job<'a> {
     /// Stops when something is missing without which nothing runs.
     fn check(&self) -> Result<()> {
         let lib = self.lib_dir();
-        let mut needed: Vec<String> =
-            ["libc.so", "libm.so", "libdl.so", "linker64"].iter().map(|n| format!("{lib}/{n}")).collect();
+        let mut needed: Vec<String> = ["libc.so", "libm.so", "libdl.so", self.abi.places().1]
+            .iter()
+            .map(|n| format!("{lib}/{n}"))
+            .collect();
         if self.all {
             let files = ["framework-res.apk", "etc/fonts.xml", "tz/tz/tzdata"];
             needed.extend(files.iter().map(|n| (*n).to_owned()));

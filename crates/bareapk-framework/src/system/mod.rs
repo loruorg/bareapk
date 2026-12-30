@@ -142,6 +142,8 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     env.set_field(out, "theme", ui::style(env, screen.theme)?)?;
     env.set_field(out, "exported", true)?;
     env.set_field(out, "enabled", true)?;
+    // `ActivityInfo.FLAG_HARDWARE_ACCELERATED`.
+    env.set_field(out, "flags", 0x200)?;
     // The screens lay themselves out again and do not start again when the device is turned.
     env.set_field(out, "configChanges", -1)?;
     env.set_field(out, "screenOrientation", -1)?;

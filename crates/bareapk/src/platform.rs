@@ -56,10 +56,44 @@ impl Runtime {
         accept: &mut dyn FnMut(&License) -> bool,
         progress: Progress,
     ) -> Result<Platform> {
+        self.with_package(api, Abi::Arm64V8a, accept, progress, |file, progress| {
+            self.build(std::slice::from_ref(file), progress)
+        })
+    }
+
+    /// Adds the libraries for another processor type to the installed platform of an API level. Apps that have only `x86_64` or
+    /// `armeabi-v7a` code need them. The download has 300 to 700 MB, and the libraries take up to 16 MB.
+    pub fn install_abi(
+        &self,
+        api: u32,
+        abi: Abi,
+        accept: &mut dyn FnMut(&License) -> bool,
+        progress: Progress,
+    ) -> Result<Platform> {
+        let installed = self.platforms().into_iter().find(|p| p.info.api == api).ok_or_else(|| {
+            let text = format!("Android with API level {api} is not installed. Run `bareapk setup` first");
+            Failure::new(FailureKind::NotFound, text)
+        })?;
+        self.with_package(api, abi, accept, progress, |file, progress| {
+            let info = bareapk_image::add_abi(file, abi, &installed.folder, progress).map_err(failure)?;
+            Ok(Platform { folder: installed.folder.clone(), info })
+        })
+    }
+
+    /// Downloads a package, lets `use_it` work with it, and removes it.
+    fn with_package<T>(
+        &self,
+        api: u32,
+        abi: Abi,
+        accept: &mut dyn FnMut(&License) -> bool,
+        progress: Progress,
+        use_it: impl FnOnce(&PackageFile, Progress) -> Result<T>,
+    ) -> Result<T> {
         let http = Http::new().map_err(failure)?;
         let catalog = Catalog::fetch(&http).map_err(failure)?;
-        let package = catalog.find(&api.to_string(), Abi::Arm64V8a).ok_or_else(|| {
-            Failure::new(FailureKind::NotFound, format!("Google has no package for API level {api}"))
+        let package = catalog.find(abi.package_platform(&api.to_string()), abi).ok_or_else(|| {
+            let text = format!("Google has no package for API level {api} with {abi} code");
+            Failure::new(FailureKind::NotFound, text)
         })?;
         if !accept(package.license()) {
             return Err(Failure::new(FailureKind::Ended, "the licence was not accepted"));
@@ -67,11 +101,11 @@ impl Runtime {
         let folder = self.data_folder().join("downloads");
         let file = bareapk_image::download(&http, package, &package.license().accept(), &folder, progress)
             .map_err(failure)?;
-        let platform = self.build(std::slice::from_ref(&file), progress)?;
+        let result = use_it(&file, progress)?;
         // The package has done its work. A file that stays costs only disk space.
         let _ = std::fs::remove_file(&file.path);
         let _ = std::fs::remove_dir(&folder);
-        Ok(platform)
+        Ok(result)
     }
 
     /// Installs a platform from package files that the user has.

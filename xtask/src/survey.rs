@@ -59,11 +59,11 @@ fn survey(folder: &Path, jobs: usize, names: &[String]) -> Result<()> {
         std::fs::remove_dir_all(&profiles)?;
     }
     std::fs::create_dir_all(&profiles)?;
-    let build = ["build", "--release", "-p", "bareapk-framework", "--example", "app"];
+    let build = ["build", "--profile", "quick", "-p", "bareapk-framework", "--example", "app"];
     if !Command::new(env!("CARGO")).current_dir(root).args(build).status()?.success() {
         return Err("the runtime does not build".into());
     }
-    let program = target.join("release/examples").join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let program = target.join("quick/examples").join(format!("app{}", std::env::consts::EXE_SUFFIX));
     let mut apks: Vec<PathBuf> = std::fs::read_dir(folder)?
         .filter_map(|e| Some(e.ok()?.path()))
         .filter(|p| p.extension().is_some_and(|e| ["apk", "apks", "xapk", "apkm"].iter().any(|k| e == *k)))
