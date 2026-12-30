@@ -527,7 +527,7 @@ pub(super) fn fullscreen(env: &Env, view: &View, on: bool) -> Result<(), Thrown>
     }
     if !on {
         let was = view.get(env, Slot::Fullscreen)?;
-        view.set(env, Slot::Fullscreen, Ref::NULL)?;
+        super::screen::leave(env, view)?;
         return if was.is_null() { Ok(()) } else { env.call(client, "onHideCustomView", "()V", ()) };
     }
     Kind::ensure(env, FULLSCREEN, || {
@@ -541,9 +541,8 @@ pub(super) fn fullscreen(env: &Env, view: &View, on: bool) -> Result<(), Thrown>
             },
         )
     })?;
-    // The app gets a view of its own to put on the screen. The page draws itself into it.
     let context: Ref = env.call(object, "getContext", "()Landroid/content/Context;", ())?;
-    let frame = env.new_object("android/widget/FrameLayout", "(Landroid/content/Context;)V", (context,))?;
+    let frame = super::screen::create(env, view, context)?;
     view.set(env, Slot::Fullscreen, frame)?;
     let callback = env.new_of_kind(FULLSCREEN, "()V", (), view.weak())?;
     let descriptor = "(Landroid/view/View;Landroid/webkit/WebChromeClient$CustomViewCallback;)V";

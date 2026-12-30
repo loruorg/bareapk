@@ -145,7 +145,7 @@ impl View {
     /// The page. It is made when the app first does something with it.
     pub fn page(&self) -> &Arc<dyn Page> {
         self.page.get_or_init(|| {
-            let page = self.web.host.open(Arc::new(Ear::new(self)));
+            let page = self.web.engines.open(Arc::new(Ear::new(self)));
             page.set_settings(self.for_engine());
             page
         })

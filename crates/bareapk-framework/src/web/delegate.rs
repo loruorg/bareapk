@@ -123,14 +123,24 @@ fn drawing(view: &View, env: &Env) -> Result<Vec<Op>, Thrown> {
 }
 
 fn draw(view: &V, env: &Env, canvas: Ref) -> Result<(), Thrown> {
+    play(env, canvas, drawing(view, env)?)?;
+    follow_outer_scroll(view, env)
+}
+
+/// The page alone, from its corner, for a view that shows it on the whole screen.
+pub(super) fn draw_picture(view: &View, env: &Env, canvas: Ref) -> Result<(), Thrown> {
+    let Some(Picture::Pixels { bitmap, .. }) = view.open_page().map(|p| p.picture()) else { return Ok(()) };
+    let whole = Rect::new(0.0, 0.0, bitmap.width() as f32, bitmap.height() as f32);
+    play(env, canvas, vec![Op::Bitmap { bitmap, src: whole, dst: whole, paint: Arc::default() }])
+}
+
+fn play(env: &Env, canvas: Ref, calls: Vec<Op>) -> Result<(), Thrown> {
     let raw = env.field::<i64>(canvas, "mNativeCanvasWrapper")?;
     let Some(canvas) = Peer::<CanvasPeer>::from_raw(env, raw) else {
         return Err(env.throw_state("the canvas has no native object"));
     };
-    for op in drawing(view, env)? {
-        canvas.op(op);
-    }
-    follow_outer_scroll(view, env)
+    calls.into_iter().for_each(|op| canvas.op(op));
+    Ok(())
 }
 
 /// `capturePicture`: the page as an `android.graphics.Picture`.
@@ -168,6 +178,13 @@ mod action {
 }
 
 fn touched(view: &V, env: &Env, event: Ref) -> Result<bool, Thrown> {
+    // The page only has the part of a long view that is on the screen.
+    let top = visible_top(view, env)?.unwrap_or(0) as f32;
+    touch(view, env, event, top)
+}
+
+/// Gives a touch to the page. `top` is the part of the view above the page.
+pub(super) fn touch(view: &View, env: &Env, event: Ref, top: f32) -> Result<bool, Thrown> {
     if view.is_destroyed.load(Ordering::Relaxed) {
         return Ok(false);
     }
@@ -182,8 +199,6 @@ fn touched(view: &V, env: &Env, event: Ref) -> Result<bool, Thrown> {
         action::CANCEL => (TouchAction::Cancel, None),
         _ => return Ok(false),
     };
-    // The page only has the part of a long view that is on the screen.
-    let top = visible_top(view, env)?.unwrap_or(0) as f32;
     let mut fingers = Vec::new();
     for n in (0..count).filter(|n| Some(*n) != gone) {
         let axis = |name: &str| env.call::<f32>(event, name, "(I)F", (n,));
@@ -336,10 +351,13 @@ fn key(view: &V, env: &Env, event: Ref) -> Result<bool, Thrown> {
 
 /// Asks the platform to draw the view again.
 pub(super) fn redraw(view: &View, env: &Env) -> Result<(), Thrown> {
-    match view.java(env) {
-        Some(object) => env.call(object, "invalidate", "()V", ()),
-        None => Ok(()),
+    let shown = view.get(env, Slot::Fullscreen)?;
+    for object in [view.java(env).unwrap_or(Ref::NULL), shown] {
+        if !object.is_null() {
+            env.call::<()>(object, "invalidate", "()V", ())?;
+        }
     }
+    Ok(())
 }
 
 /// Moves the scroll position of the view to that of the page.

@@ -11,6 +11,7 @@ mod nodes;
 mod objects;
 mod questions;
 mod requests;
+mod screen;
 mod settings;
 mod stores;
 mod support;
@@ -23,6 +24,7 @@ use bareapk_control::Network;
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
+use bareapk_web::switch::Engines;
 
 use crate::session::Session;
 use worker::Worker;
@@ -36,6 +38,7 @@ const VERSION: &str = "113.0.5672.136";
 pub(crate) struct Web {
     vm: Weak<Vm>,
     pub host: Arc<Host>,
+    pub engines: Arc<Engines>,
     pub session: Arc<Session>,
     /// Answers requests of pages, one after the other as on a phone.
     pub requests: Worker,
@@ -76,9 +79,15 @@ impl Web {
             folder: folder.join("browser"),
         };
         let vm = env.vm();
+        let host = Host::new(options, Arc::new(Jar::open(Some(folder.join("cookies.json")))));
+        let (texts, platform) = (crate::natives::text::shared(env), OnceLock::new());
+        let engines = Engines::new(host.clone(), move || {
+            platform.get_or_init(|| texts.for_pages().map(Arc::new)).clone()
+        });
         Self {
             vm: Arc::downgrade(vm),
-            host: Host::new(options, Arc::new(Jar::open(Some(folder.join("cookies.json"))))),
+            host,
+            engines,
             session,
             requests: Worker::new(vm, "ThreadPoolForeg"),
             bridge: Worker::new(vm, "JavaBridge"),

@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 use crate::cookies::Jar;
 use crate::page::{Client, Page};
 use cdp::{Connection, Listener};
+pub(crate) use events::error_page;
 pub use find::{Program, find};
 use page::Core;
 pub(crate) use page::Opened;
