@@ -24,8 +24,8 @@ mod recording;
 mod region;
 mod renderer;
 mod shader;
-mod streams;
-mod texture;
+pub(crate) mod streams;
+pub(crate) mod texture;
 mod vector;
 
 use bareapk_vm::Registry;

@@ -2,9 +2,10 @@
 
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use parking_lot::{Mutex, RwLock, RwLockReadGuard};
+use bareapk_gl::show;
+use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::screen::Picture;
 
@@ -14,6 +15,8 @@ pub(crate) struct Sheet {
     pixels: RwLock<Pixels>,
     /// Draws the present picture on transparent pixels.
     again: Mutex<Option<Again>>,
+    /// Changes when somebody has drawn.
+    version: AtomicU64,
 }
 
 pub(crate) type Again = Box<dyn Fn(&mut [u8]) + Send>;
@@ -58,7 +61,8 @@ impl Deref for Look<'_> {
 impl From<Picture> for Sheet {
     fn from(picture: Picture) -> Self {
         let Picture { width, height, pixels } = picture;
-        Sheet { width, height, pixels: RwLock::new(Pixels::Plain(pixels)), again: Mutex::default() }
+        let pixels = RwLock::new(Pixels::Plain(pixels));
+        Sheet { width, height, pixels, again: Mutex::default(), version: AtomicU64::new(0) }
     }
 }
 
@@ -78,7 +82,7 @@ impl Sheet {
     /// Nobody can draw the picture again from now on.
     pub fn settle(&self) {
         if self.is_gone() {
-            self.draw(|_| {});
+            drop(self.open());
         }
         *self.again.lock() = None;
     }
@@ -112,15 +116,15 @@ impl Sheet {
             }
             Pixels::Packed(_) | Pixels::Gone => {
                 drop(guard);
-                self.draw(|_| {});
+                drop(self.open());
                 // It can be packed again meanwhile, and then this is the first look.
                 self.look()
             }
         }
     }
 
-    /// Lets `f` change the pixels. Nobody sees them before it is done.
-    pub fn draw(&self, f: impl FnOnce(&mut [u8])) {
+    /// Brings the pixels back. The picture stays the same.
+    fn open(&self) -> RwLockWriteGuard<'_, Pixels> {
         let mut guard = self.pixels.write();
         match &*guard {
             Pixels::Plain(_) => {}
@@ -133,8 +137,14 @@ impl Sheet {
                 *guard = Pixels::Plain(pixels);
             }
         }
-        if let Pixels::Plain(pixels) = &mut *guard {
+        guard
+    }
+
+    /// Lets `f` change the pixels. Nobody sees them before it is done.
+    pub fn draw(&self, f: impl FnOnce(&mut [u8])) {
+        if let Pixels::Plain(pixels) = &mut *self.open() {
             f(pixels);
+            self.version.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -146,6 +156,7 @@ impl Sheet {
         }
         if let Pixels::Plain(pixels) = &mut *guard {
             f(pixels);
+            self.version.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -163,6 +174,20 @@ impl Sheet {
                 *guard = Pixels::Gone;
             }
         }
+    }
+}
+
+impl show::Pixels for Sheet {
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    fn see(&self, f: &mut dyn FnMut(&[u8])) {
+        f(&self.look());
     }
 }
 

@@ -19,7 +19,7 @@ impl EngineHost for Silent {
 }
 
 /// A runtime with a session for the signed test package, without a running app. `None` when there is no image.
-fn runtime() -> Option<Attached> {
+pub(crate) fn runtime() -> Option<Attached> {
     let Ok(image) = std::env::var("BAREAPK_IMAGE") else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return None;
