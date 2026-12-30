@@ -6,6 +6,7 @@
 mod arithmetic;
 mod arm;
 pub mod expand;
+pub mod helpers;
 mod lanes;
 pub mod op;
 pub(crate) mod rare;
