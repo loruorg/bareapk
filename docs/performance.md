@@ -1,6 +1,6 @@
 ---
 title: Performance
-description: How fast BareAPK draws, and how to measure it on your computer.
+description: How fast BareAPK draws and runs machine code of apps, and how to measure it on your computer.
 order: 60
 ---
 
@@ -42,6 +42,26 @@ Each operation fills the whole 1080 x 2400 screen on the Ryzen 9 7900X. The numb
 | Layer with an alpha value | 2.24 | 0.42 |
 | 60 lines of text | 1.45 | 0.41 |
 
+## Machine code of apps
+
+The same C program, compiled for Android on arm64 and for the computer itself, on the Ryzen 9 7900X under Linux. The
+numbers are the best of 5 runs, in milliseconds.
+
+| Part | Native | Translated | Interpreted |
+|---|---|---|---|
+| Linked lists | 5.3 | 5.7 | 294.9 |
+| Matrix of integers | 2.8 | 9.2 | 618.3 |
+| State machine | 1.5 | 3.4 | 275.1 |
+| CRC-32, bit by bit | 2.5 | 1.4 | 59.2 |
+| Bodies in space, `double` | 1.5 | 1.8 | 126.4 |
+| Vectors, `float` | 0.4 | 0.6 | 83.4 |
+| Recursive calls | 1.2 | 3.3 | 111.2 |
+| `qsort` | 8.0 | 17.3 | 285.6 |
+| `malloc`, `strlen`, `snprintf` | 0.6 | 4.7 | 112.3 |
+
+A call from Java into a library of the app and back takes 75 ns, and so does a call from the library into Java. The C
+library and the linker of Android are ready after 11 ms.
+
 ## Measure it yourself
 
 The fonts come from a platform image, so make one first with `bareapk image`. Then run this in the repository:
@@ -52,3 +72,13 @@ BAREAPK_IMAGE=/path/to/image cargo run --release -p bareapk-gfx --example bench
 
 The program prints the time of a frame for several thread counts, then the time of the single operations. With the name of
 a PNG file as the first argument it also writes the last frame, so you can see what was measured.
+
+For machine code, build the test programs with the Android NDK, and run one with and without the interpreter:
+
+```bash
+ANDROID_HOME=/path/to/sdk JAVA_HOME=/path/to/jdk cargo xtask native-fixtures
+export BAREAPK_IMAGE=/path/to/image
+cargo run --release -p bareapk-native --example run -- target/fixtures/native/bench 20
+cargo run --release -p bareapk-native --example run -- --interpret target/fixtures/native/bench 20
+cargo test --release -p bareapk-native --test jni speed -- --ignored --nocapture
+```

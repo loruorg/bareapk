@@ -182,24 +182,28 @@ fn raise(thread: &mut Thread, info: Info, forced: bool) -> std::result::Result<(
         if !forced && ignored_by_default(signal) {
             return Ok(());
         }
-        let report = report(thread, &info);
-        thread.process().exit(128 + signal);
-        return Err(Exit::Signal { number: signal, report: report.into() });
+        return Err(end(thread, &info, signal));
     }
     if handler.flags & SA_RESETHAND != 0 {
         thread.process().signals.set(signal, Handler::default());
     }
     if push_frame(thread, &info, &handler).is_err() {
         // The stack is used up or was never there.
-        let report = report(thread, &info);
-        thread.process().exit(128 + SIGSEGV);
-        return Err(Exit::Signal { number: SIGSEGV, report: report.into() });
+        return Err(end(thread, &info, SIGSEGV));
     }
     thread.sigmask |= handler.mask & !UNBLOCKABLE;
     if handler.flags & SA_NODEFER == 0 {
         thread.sigmask |= bit(signal);
     }
     Ok(())
+}
+
+/// The signal ends the process. The report comes first, because the end of the session may end this program too.
+fn end(thread: &mut Thread, info: &Info, signal: i32) -> Exit {
+    let report = report(thread, info);
+    thread.os().log_crash(signal, &report);
+    thread.process().exit(128 + signal);
+    Exit::Signal { number: signal, report: report.into() }
 }
 
 /// Offsets in the frame: `siginfo`, then `ucontext` with the registers.

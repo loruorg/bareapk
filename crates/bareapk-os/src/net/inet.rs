@@ -691,12 +691,12 @@ impl FileObject for InetSocket {
         }
     }
 
-    fn ioctl(&self, _io: &Io<'_>, request: u32, _value: usize, data: &mut [u8]) -> Result<i32> {
+    fn ioctl(&self, io: &Io<'_>, request: u32, _value: usize, data: &mut [u8]) -> Result<i32> {
         let mut unread = self.end.unread();
         if let Some(h) = self.host() {
             let mut buf = vec![0; 65536];
             unread += h.receive(&mut buf, true).map_or(0, |(n, _)| n);
         }
-        super::socket_ioctl(unread, request, data)
+        super::socket_ioctl(io.os, unread, request, data)
     }
 }

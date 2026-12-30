@@ -72,16 +72,19 @@ fn translate(shared: &Shared, engine: &mut Engine, c: &mut Cpu) {
     }
 }
 
-/// Both lanes are a NaN: which one comes out of a fused operation with several is not fixed between the engines.
-fn same_nans(a: u128, b: u128, double: bool) -> bool {
+/// The results of a fused operation are the same, but for two cases. Which NaN comes out when several go in is not fixed
+/// between the engines. And with `flush`, a result that only rounding makes a normal number is zero on arm64, while x86-64
+/// keeps the smallest normal number.
+fn close(a: u128, b: u128, double: bool, flush: bool) -> bool {
     let (size, lanes) = if double { (64, 2) } else { (32, 4) };
     (0..lanes).all(|i| {
         let (x, y) = ((a >> (i * size)) as u64, (b >> (i * size)) as u64);
-        if double {
-            x == y || (f64::from_bits(x).is_nan() && f64::from_bits(y).is_nan())
-        } else {
-            x as u32 == y as u32 || (f32::from_bits(x as u32).is_nan() && f32::from_bits(y as u32).is_nan())
-        }
+        let (x, y) = if double { (x, y) } else { (x as u32 as u64, y as u32 as u64) };
+        let is_nan =
+            |v: u64| if double { f64::from_bits(v).is_nan() } else { f32::from_bits(v as u32).is_nan() };
+        let (sign, smallest) = if double { (1 << 63, 1 << 52) } else { (1 << 31, 1 << 23) };
+        let flushed = flush && x == y & sign && y & !sign == smallest;
+        x == y || flushed || (is_nan(x) && is_nan(y))
     })
 }
 
@@ -142,8 +145,9 @@ fn singles_with(group: Group, count: usize, no_registers: bool) {
             buffer.copy_from_slice(&content);
             translate(&shared, &mut engine, &mut b);
             if let Some(double) = is_fused(&inst) {
+                let flush = cfg!(target_arch = "x86_64") && before.fpcr >> 24 & 1 != 0;
                 for v in 0..32 {
-                    if same_nans(a.v[v], b.v[v], double) {
+                    if close(a.v[v], b.v[v], double, flush) {
                         b.v[v] = a.v[v];
                     }
                 }

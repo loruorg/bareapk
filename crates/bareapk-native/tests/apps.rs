@@ -25,7 +25,18 @@ impl NativeLinker for Linker {
         self.0.find(env, method).or_else(|| {
             let name = method.full_name();
             eprintln!("native method of the platform: {name}");
-            Some(NativeCode::raw(|_, _, _| Ok(0)))
+            let is_property =
+                name.starts_with("android.os.SystemProperties.native_get(Ljava/lang/String;Ljava");
+            Some(NativeCode::raw(move |env, _, args| {
+                if !is_property {
+                    return Ok(0);
+                }
+                let key = env.string(Ref::from_offset(args[0]))?;
+                match env.vm().os().property(&key) {
+                    Some(v) => env.new_string(&v).map(|r| r.offset().into()),
+                    None => Ok(args[1].into()),
+                }
+            }))
         })
     }
 
@@ -53,6 +64,14 @@ fn load(env: &Env, loader: Ref, name: &str) -> Result<(), Thrown> {
     env.call(runtime, "loadLibrary0", "(Ljava/lang/ClassLoader;Ljava/lang/String;)V", (loader, name))
 }
 
+/// True when a library that is missing in the APK is the reason. Then the library does not load on a phone either.
+fn needs_other_app(text: &str, all: &[String]) -> bool {
+    let missing =
+        text.split("library \"lib").nth(1).and_then(|t| t.split(".so\" not found: needed by").next());
+    missing
+        .is_some_and(|m| !text.contains("/system/lib64/") && !m.contains(' ') && !all.iter().any(|n| n == m))
+}
+
 /// Returns one line for each library that did not load.
 fn try_app(apk: &Path) -> Vec<String> {
     if native::libraries(&Archive::open(apk).unwrap(), ABI).is_empty() {
@@ -62,6 +81,14 @@ fn try_app(apk: &Path) -> Vec<String> {
     let Some(s) = session::start(vec![("base.apk".into(), apk.to_owned())], &Start::default()) else {
         return vec![];
     };
+    let device = [
+        ("ro.product.cpu.abilist", ABI),
+        ("ro.product.cpu.abilist64", ABI),
+        ("ro.build.version.all_codenames", "REL"),
+    ];
+    for (key, value) in device {
+        s.os.set_property(key, value).unwrap();
+    }
     let names = install(&s.os, apk);
     s.process.add_libraries(vec![]).unwrap();
     let mut registry = Registry::new();
@@ -85,7 +112,7 @@ fn try_app(apk: &Path) -> Vec<String> {
         )
     })();
     let loader = made.unwrap_or_else(|t| panic!("{app}: {}", env.describe(env.catch(t))));
-    let mut wrong = vec![];
+    let (mut wrong, all) = (vec![], names.clone());
     for name in names {
         let begin = Instant::now();
         let result = load(&env, loader, &name);
@@ -94,7 +121,16 @@ fn try_app(apk: &Path) -> Vec<String> {
             Ok(()) => eprintln!("{app}: lib{name}.so {time:.1?}"),
             Err(t) => {
                 let text = env.describe(env.catch(t));
-                let text = text.lines().take(6).collect::<Vec<_>>().join("\n    ");
+                if needs_other_app(&text, &all) {
+                    eprintln!("{app}: lib{name}.so needs a library that the app does not have");
+                    continue;
+                }
+                let text = text
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("at java.lang.Runtime"))
+                    .take(10)
+                    .collect::<Vec<_>>()
+                    .join("\n    ");
                 wrong.push(format!("{app}: lib{name}.so: {text}"));
             }
         }

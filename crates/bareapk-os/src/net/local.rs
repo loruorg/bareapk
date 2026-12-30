@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 use parking_lot::Mutex;
 
 use super::options::Options;
+use super::system::System;
 use super::{Incoming, Outgoing, SockAddr, Socket, UnixAddr, Wait};
 use crate::Os;
 use crate::abi::*;
@@ -64,6 +65,8 @@ struct State {
 pub(crate) struct Endpoint {
     pub flavor: Flavor,
     pub queue: Arc<WaitQueue>,
+    /// The system itself is on this end.
+    system: Option<System>,
     state: Mutex<State>,
 }
 
@@ -72,7 +75,16 @@ const MAX_DATAGRAM: usize = 65_507 + 28;
 
 impl Endpoint {
     pub fn new(flavor: Flavor) -> Arc<Endpoint> {
-        Arc::new(Endpoint {
+        Arc::new(Endpoint::make(flavor, None))
+    }
+
+    pub fn system(flavor: Flavor, system: System) -> Arc<Endpoint> {
+        Arc::new(Endpoint::make(flavor, Some(system)))
+    }
+
+    fn make(flavor: Flavor, system: Option<System>) -> Endpoint {
+        Endpoint {
+            system,
             flavor,
             queue: Arc::default(),
             state: Mutex::new(State {
@@ -89,7 +101,7 @@ impl Endpoint {
                 remote: None,
                 backlog: None,
             }),
-        })
+        }
     }
 
     /// Connects two ends that nobody else has seen yet.
@@ -207,6 +219,10 @@ impl Endpoint {
         from: Option<SockAddr>,
         wait: Wait,
     ) -> Result<usize> {
+        if self.system == Some(System::Log) {
+            os.net.system.log(m.bytes);
+            return Ok(m.bytes.len());
+        }
         let whole = self.flavor != Flavor::Stream;
         if whole && m.bytes.len() > MAX_DATAGRAM.max(LIMIT - 32) {
             return Err(Errno::EMSGSIZE);
@@ -498,6 +514,9 @@ impl UnixSocket {
             UnixAddr::Unnamed => return Err(Errno::EINVAL),
             UnixAddr::Abstract(_) => name.clone(),
             UnixAddr::Path(p) => {
+                if let Some(e) = os.net.system.find(p) {
+                    return if e.flavor == self.end.flavor { Ok(e) } else { Err(Errno::EPROTOTYPE) };
+                }
                 let place = os.walk_at(AT_FDCWD, &names::from_bytes(p), true)?;
                 let stat = place.fs.stat(os, &place.rel);
                 let known = UnixAddr::Path(names::to_bytes(&place.path).into_owned());
@@ -610,7 +629,11 @@ impl Socket for UnixSocket {
             Ok(true) => Attempt::Done(Ok(())),
             Ok(false) => Attempt::Again(None),
             Err(e) => Attempt::Done(Err(e)),
-        })
+        })?;
+        if server.system == Some(System::Names) {
+            os.serve_names(server.accept(os, Wait::No)?);
+        }
+        Ok(())
     }
 
     fn local_address(&self) -> Result<SockAddr> {
@@ -678,7 +701,7 @@ impl FileObject for UnixSocket {
         Some(&self.end.queue)
     }
 
-    fn ioctl(&self, _io: &Io<'_>, request: u32, _value: usize, data: &mut [u8]) -> Result<i32> {
-        super::socket_ioctl(self.end.unread(), request, data)
+    fn ioctl(&self, io: &Io<'_>, request: u32, _value: usize, data: &mut [u8]) -> Result<i32> {
+        super::socket_ioctl(io.os, self.end.unread(), request, data)
     }
 }

@@ -153,12 +153,14 @@ pub struct Start {
     pub needed: Vec<String>,
     /// Arguments of [`Process::execute`], without the name of the program.
     pub arguments: Vec<String>,
+    /// Never translates guest code. For comparisons, because it is slow.
+    pub interpret_only: bool,
 }
 
 impl Process {
     /// Starts the guest side. The calling thread becomes its main thread.
     pub fn start(os: Arc<Os>, start: &Start) -> Result<(Arc<Process>, Thread), NativeError> {
-        let process = Process::new(os)?;
+        let process = Process::new(os, start)?;
         let mut program = Builder::new(EM_AARCH64);
         program.interpreter = Some(LINKER.to_owned());
         program.needed = ["libc.so", "libdl.so", "libdl_android.so"].map(str::to_owned).to_vec();
@@ -179,14 +181,14 @@ impl Process {
 
     /// Runs a guest program from its start to its end, as `execve` does. `path` is a guest path.
     pub fn execute(os: Arc<Os>, path: &str, start: &Start) -> Result<(Arc<Process>, Exit), NativeError> {
-        let process = Process::new(os)?;
+        let process = Process::new(os, start)?;
         let cpu = process.load_program(path, start)?;
         let mut main = Thread::new(process.clone(), process.os.task(), cpu);
         let exit = main.run();
         Ok((process, exit))
     }
 
-    fn new(os: Arc<Os>) -> Result<Arc<Process>, NativeError> {
+    fn new(os: Arc<Os>, start: &Start) -> Result<Arc<Process>, NativeError> {
         fault::install();
         os.become_main_thread();
         let size = FUNCTIONS * 8;
@@ -213,10 +215,14 @@ impl Process {
             hosted: Default::default(),
             os,
         });
+        if start.interpret_only {
+            process.engine.interpret_only();
+        }
         for n in [gate::RETURN, gate::START, gate::PARK] {
             process.write_stub(n)?;
         }
         process.describe_processor()?;
+        process.add_name_service()?;
         process.os.add_file("/linkerconfig/ld.config.txt", LINKER_CONFIG.into(), 0o644)?;
         Ok(process)
     }
@@ -490,11 +496,6 @@ impl Process {
 
     pub(crate) fn tagging(&self) -> [u64; 2] {
         *self.tagging.read()
-    }
-
-    /// Runs all guest code in the interpreter from now on.
-    pub fn interpret_only(&self) {
-        self.engine.interpret_only();
     }
 
     /// Notes why the program is about to end itself. Only the first reason counts.

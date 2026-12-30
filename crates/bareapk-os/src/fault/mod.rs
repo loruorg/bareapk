@@ -12,12 +12,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::errno::{Errno, Result};
 
 #[cfg(all(
-    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    ),
     any(target_os = "linux", target_os = "android", target_os = "macos", windows)
 ))]
 mod jump;
 #[cfg(not(all(
-    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64"
+    ),
     any(target_os = "linux", target_os = "android", target_os = "macos", windows)
 )))]
 #[path = "none.rs"]
@@ -240,7 +250,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn bad_addresses_are_errors() {
         install();
         let mut b = [1u8; 16];
@@ -263,7 +272,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn guards_nest_and_every_thread_has_its_own() {
         install();
         std::thread::scope(|s| {
