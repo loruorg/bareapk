@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 
 use super::source::{Callback, Download, File, headers};
 use super::{picture_to_bitmap, screen};
+use crate::natives::view::scale::scaled;
 use crate::screen::Picture;
 
 const CLASS: &str = "android/media/MediaMetadataRetriever";
@@ -261,7 +262,7 @@ fn fit(picture: Picture, width: u32, height: u32) -> Picture {
         f64::min(f64::from(width) / f64::from(picture.width), f64::from(height) / f64::from(picture.height));
     let size = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
     let (w, h) = (size(picture.width), size(picture.height));
-    crate::natives::view::scale::scale(&picture, w, h)
+    scaled(&picture, w, h)
 }
 
 pub(super) fn register(reg: &mut Registry) {

@@ -36,5 +36,6 @@ Sound: recorded audio/mp4 time ok
 Sound: recorded audio/mp4 time ok
 Sound: recorded audio/aac-adts limit true ok
 Sound: recorded audio/ogg time ok
+Sound: film yes yes ok
 Sound: not prepared
 Sound: done

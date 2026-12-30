@@ -10,6 +10,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.ImageWriter;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -18,6 +19,7 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
+import android.media.MediaRecorder;
 import android.media.MediaPlayer;
 import android.media.UnsupportedSchemeException;
 import android.os.Bundle;
@@ -32,6 +34,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -65,7 +68,9 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
                 save();
                 read();
                 film();
+                written();
                 drawn();
+                recorded();
                 protection();
                 log("done");
             } catch (Throwable t) {
@@ -378,6 +383,100 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
         }
         i.close();
         pixels.close();
+        thread.quit();
+    }
+
+    private static ByteBuffer part(Image i, int n) {
+        return i.getPlanes()[n].getBuffer();
+    }
+
+    // A film of what the app draws, as a recorder of the screen makes it.
+    private void recorded() throws Exception {
+        File file = new File(getCacheDir(), "recorded.mp4");
+        MediaRecorder r = new MediaRecorder(this);
+        r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+        r.setVideoSize(80, 48);
+        r.setVideoFrameRate(20);
+        r.setVideoEncodingBitRate(300_000);
+        r.setOrientationHint(90);
+        r.setOutputFile(file.getPath());
+        try {
+            r.getSurface();
+        } catch (IllegalStateException e) {
+            log("no surface yet");
+        }
+        r.prepare();
+        Surface surface = r.getSurface();
+        r.start();
+        for (int n = 0; n < 5; n++) {
+            Canvas canvas = surface.lockCanvas(null);
+            canvas.drawColor(Color.rgb(200, 0, 0));
+            surface.unlockCanvasAndPost(canvas);
+            Thread.sleep(60);
+        }
+        r.stop();
+        r.release();
+        MediaExtractor e = new MediaExtractor();
+        e.setDataSource(file.getPath());
+        e.selectTrack(0);
+        int pictures = 0;
+        for (; e.getSampleTime() >= 0; e.advance()) pictures++;
+        MediaFormat f = e.getTrackFormat(0);
+        long millis = f.getLong(MediaFormat.KEY_DURATION) / 1000;
+        log("recorded " + e.getTrackCount() + " track " + f.getInteger(MediaFormat.KEY_WIDTH) + "x" + f.getInteger(MediaFormat.KEY_HEIGHT)
+                + " turned " + f.getInteger(MediaFormat.KEY_ROTATION) + " pictures " + pictures + " "
+                + (millis > 200 && millis < 3000 ? "ok" : millis));
+        e.release();
+    }
+
+    // Pictures that the app writes itself, and those of one surface that go on to the next.
+    private void written() throws Exception {
+        HandlerThread thread = new HandlerThread("writer");
+        thread.start();
+        ImageReader pixels = ImageReader.newInstance(20, 10, PixelFormat.RGBA_8888, 2);
+        ImageWriter w = ImageWriter.newInstance(pixels.getSurface(), 2);
+        CountDownLatch released = new CountDownLatch(1);
+        w.setOnImageReleasedListener(x -> released.countDown(), new Handler(thread.getLooper()));
+        Image i = w.dequeueInputImage();
+        part(i, 0).put(new byte[] {1, 2, 3, 4});
+        i.setTimestamp(123_456_789);
+        w.queueInputImage(i);
+        Image read = pixels.acquireNextImage();
+        byte[] four = new byte[4];
+        part(read, 0).get(four);
+        log("written " + w.getFormat() + " " + read.getWidth() + "x" + read.getHeight() + " " + Arrays.toString(four) + " "
+                + read.getTimestamp() + " " + released.await(5, TimeUnit.SECONDS));
+        w.dequeueInputImage();
+        w.dequeueInputImage().close();
+        w.dequeueInputImage();
+        try {
+            w.dequeueInputImage();
+        } catch (IllegalStateException e) {
+            log("two at a time");
+        }
+        w.close();
+        read.close();
+        pixels.close();
+
+        ImageReader first = ImageReader.newInstance(8, 4, ImageFormat.YUV_420_888, 1);
+        ImageReader last = ImageReader.newInstance(8, 4, ImageFormat.YUV_420_888, 1);
+        w = ImageWriter.newInstance(first.getSurface(), 1, ImageFormat.YUV_420_888);
+        ImageWriter next = ImageWriter.newInstance(last.getSurface(), 1);
+        for (int n = 1; n <= 2; n++) {
+            i = w.dequeueInputImage();
+            for (int p = 0; p < 3; p++) part(i, p).put(0, (byte) (10 * n + p));
+            i.setTimestamp(n * 1001);
+            w.queueInputImage(i);
+            read = first.acquireNextImage();
+            part(read, 1).put(0, (byte) 77);
+            next.queueInputImage(read);
+            read = last.acquireNextImage();
+            log("sent on " + part(read, 0).get(0) + " " + part(read, 1).get(0) + " " + part(read, 2).get(0) + " at " + read.getTimestamp());
+            read.close();
+        }
+        for (AutoCloseable c : new AutoCloseable[] {w, next, first, last}) c.close();
         thread.quit();
     }
 

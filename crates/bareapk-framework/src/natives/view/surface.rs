@@ -14,7 +14,7 @@ use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::super::os::parcel;
-use super::scale::scale;
+use super::scale::{Rows, scale};
 use crate::raw::{Words, nothing};
 use crate::screen::{self, Content, Picture, Screen};
 use crate::session::{self, Session, session};
@@ -64,13 +64,25 @@ pub(crate) struct Layer {
     pub listener: Mutex<Option<Listener>>,
     /// Gets all pictures in the place of the screen, for an `ImageReader`.
     pub taker: Mutex<Option<Taker>>,
+    /// The number of the format that the reader of the pictures wants. The screen takes `RGBA_8888`.
+    pub format: AtomicI32,
 }
 
-/// A picture on its way to a surface.
+/// A picture on its way to a surface, with the time that the app gave it in nanoseconds.
 pub(crate) enum Frame {
-    Pixels(Arc<Picture>),
+    Pixels(Arc<Picture>, Option<i64>),
     /// Just as a decoder has made it.
-    Decoded(bareapk_media::codec::Picture),
+    Decoded(bareapk_media::codec::Picture, Option<i64>),
+}
+
+impl Frame {
+    /// In nanoseconds. A picture that somebody has drawn has no time of its own.
+    pub fn time(&self) -> Option<i64> {
+        match self {
+            Frame::Pixels(_, time) => *time,
+            Frame::Decoded(p, time) => time.or(Some(p.time * 1000)),
+        }
+    }
 }
 
 pub(crate) type Taker = Arc<dyn Fn(Frame) + Send + Sync>;
@@ -130,6 +142,7 @@ impl Layer {
             on_screen: Mutex::default(),
             listener: Mutex::default(),
             taker: Mutex::default(),
+            format: AtomicI32::new(1),
         }
     }
 
@@ -228,7 +241,7 @@ impl Target {
         let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
         if let Some(taker) = self.taker() {
             self.count();
-            return taker(Frame::Pixels(Arc::new(picture)));
+            return taker(Frame::Pixels(Arc::new(picture), None));
         }
         self.present_part(sheet::finished(picture), all);
     }
@@ -256,7 +269,7 @@ impl Target {
         self.count();
         if let Some(taker) = self.taker() {
             // It can keep several pictures, and the next frame is drawn into the same sheet.
-            return taker(Frame::Pixels(Arc::new(picture.copy())));
+            return taker(Frame::Pixels(Arc::new(picture.copy()), None));
         }
         match self.keep(Content::Memory(picture.clone())) {
             Some(listener) => listener(),
@@ -269,7 +282,7 @@ impl Target {
         self.count();
         let content = Content::of_frame(frame);
         if let Some(taker) = self.taker() {
-            return taker(Frame::Pixels(Arc::new(content.picture().copy())));
+            return taker(Frame::Pixels(Arc::new(content.picture().copy()), None));
         }
         match self.keep(content) {
             Some(listener) => listener(),
@@ -289,13 +302,18 @@ impl Target {
 
     /// Shows a picture of any size on the whole surface.
     pub fn present_scaled(&self, picture: Picture) {
-        let (width, height) = self.size();
-        let picture = if (picture.width as i32, picture.height as i32) == (width, height) {
-            picture
+        if (picture.width as i32, picture.height as i32) == self.size() {
+            self.present(picture);
         } else {
-            scale(&picture, width.max(1) as u32, height.max(1) as u32)
-        };
-        self.present(picture);
+            self.present_rows(&picture);
+        }
+    }
+
+    /// The same for a picture that stays with its owner. It goes into the memory of the last one.
+    pub fn present_rows(&self, picture: &impl Rows) {
+        let (width, height) = self.size();
+        let (width, height) = (width.max(1) as u32, height.max(1) as u32);
+        self.present_filled(width, height, |to| scale(picture, width, height, to));
     }
 
     pub fn size(&self) -> (i32, i32) {

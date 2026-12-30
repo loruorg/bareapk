@@ -1,6 +1,8 @@
 package com.bareapk.sound;
 
 import android.app.Activity;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
@@ -139,11 +141,46 @@ public class Sound extends Activity {
                     + (millis > 200 && millis < 3000 ? "ok" : millis));
             m.release();
         }
+        film();
         try {
             new MediaRecorder(this).start();
         } catch (IllegalStateException e) {
             log("not prepared");
         }
+    }
+
+    /** Sound and pictures in one file, with a pause. */
+    private void film() throws Exception {
+        File f = new File(getCacheDir(), "film.mp4");
+        MediaRecorder r = new MediaRecorder(this);
+        r.setAudioSource(MediaRecorder.AudioSource.MIC);
+        r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+        r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+        r.setVideoSize(64, 48);
+        r.setOutputFile(f.getPath());
+        r.prepare();
+        r.start();
+        for (int n = 0; n < 6; n++) {
+            Canvas canvas = r.getSurface().lockCanvas(null);
+            canvas.drawColor(Color.BLUE);
+            r.getSurface().unlockCanvasAndPost(canvas);
+            Thread.sleep(60);
+            if (n == 2) {
+                r.pause();
+                Thread.sleep(400);
+                r.resume();
+            }
+        }
+        r.stop();
+        r.release();
+        MediaMetadataRetriever m = new MediaMetadataRetriever();
+        m.setDataSource(f.getPath());
+        long millis = Long.parseLong(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+        log("film " + m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) + " "
+                + m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) + " " + (millis > 200 && millis < 3000 ? "ok" : millis));
+        m.release();
     }
 
     private void devices() {
