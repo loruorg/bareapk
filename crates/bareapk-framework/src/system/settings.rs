@@ -7,7 +7,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::ui;
-use crate::app::is_dangerous;
+use crate::permission::is_dangerous;
 use crate::java;
 
 const PREFIX: &str = "android.settings.";

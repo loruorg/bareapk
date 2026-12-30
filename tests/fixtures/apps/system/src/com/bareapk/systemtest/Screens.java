@@ -46,6 +46,22 @@ public class Screens extends Activity {
         ActivityManager manager = getSystemService(ActivityManager.class);
         log("memory " + manager.getMemoryClass() + " " + manager.getLargeMemoryClass() + " "
                 + (Runtime.getRuntime().maxMemory() >> 20));
+        String[] name = {Settings.System.SCREEN_BRIGHTNESS};
+        try (Cursor rows = getContentResolver().query(Settings.System.CONTENT_URI, new String[] {"value"}, "name=?", name, null)) {
+            log("brightness " + (rows.moveToFirst() ? rows.getString(0) : "none") + ", secure "
+                    + written(() -> Settings.Secure.putInt(getContentResolver(), "own_value", 1)) + ", system "
+                    + written(() -> Settings.System.putInt(getContentResolver(), name[0], 9)));
+        }
+    }
+
+    // An app without the permission for settings may only read them.
+    private static String written(Runnable write) {
+        try {
+            write.run();
+            return "written";
+        } catch (SecurityException e) {
+            return "refused";
+        }
     }
 
     @Override

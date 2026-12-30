@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::ui::{self, Answer, Dialog};
-use crate::app::is_dangerous;
+use crate::permission::is_dangerous;
 use crate::java;
 
 const NAMES: &str = "android.content.pm.extra.REQUEST_PERMISSIONS_NAMES";
