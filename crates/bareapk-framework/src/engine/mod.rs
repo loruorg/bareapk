@@ -61,7 +61,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { compiler: bareapk_jit::Options::default(), start_image: true }
+        Settings { compiler: bareapk_jit::Options::default(), start_image: crate::USES_START_IMAGE }
     }
 }
 

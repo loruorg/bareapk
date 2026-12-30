@@ -90,6 +90,9 @@ fn make(platform: &Path, app: &Weak<bareapk_framework::App>) -> std::result::Res
 
 /// Makes the image after a platform was installed.
 pub fn after_setup(program: &Path, platform: &Path) -> Result<()> {
+    if !bareapk_framework::USES_START_IMAGE {
+        return Ok(());
+    }
     let failed = |why: String| {
         let text =
             format!("the platform is installed, but its start image was not made: {why}. Apps start slower");
