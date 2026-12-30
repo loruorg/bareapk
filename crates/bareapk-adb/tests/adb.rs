@@ -1,0 +1,237 @@
+//! Uses a device without an app through the `adb` program of the Android SDK.
+
+#[path = "../../bareapk-shell/tests/plain/mod.rs"]
+mod plain;
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bareapk_adb::{Keys, Server};
+use bareapk_os::abi::{AF_INET, SOCK_STREAM};
+use bareapk_shell::Device;
+use plain::Plain;
+
+const ANY: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
+/// The program of the SDK, when this computer has it.
+fn program() -> Option<PathBuf> {
+    let name = format!("platform-tools/adb{}", std::env::consts::EXE_SUFFIX);
+    let found = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|sdk| Path::new(&sdk).join(&name))
+        .find(|file| file.is_file());
+    if found.is_none() {
+        println!("skipped: ANDROID_HOME names no SDK with adb");
+    }
+    found
+}
+
+/// An `adb` server of its own, with its own key, so that the one of the user is left alone.
+struct Client {
+    program: PathBuf,
+    home: tempfile::TempDir,
+    port: u16,
+    serial: String,
+}
+
+impl Client {
+    fn new(program: PathBuf) -> Client {
+        let port = TcpListener::bind(ANY).unwrap().local_addr().unwrap().port();
+        let home = tempfile::tempdir().unwrap();
+        let client = Client { program, home, port, serial: String::new() };
+        std::fs::create_dir(client.home.path().join(".android")).unwrap();
+        let key = client.key();
+        assert!(client.command(&["keygen", key.to_str().unwrap()]).status().unwrap().success());
+        client
+    }
+
+    fn key(&self) -> PathBuf {
+        self.home.path().join(".android").join("adbkey")
+    }
+
+    fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(["-P", &self.port.to_string()])
+            .args(arguments)
+            .env("HOME", self.home.path())
+            .env("USERPROFILE", self.home.path())
+            .env("ANDROID_USER_HOME", self.home.path().join(".android"))
+            .env("ADB_VENDOR_KEYS", self.key())
+            .env("ADB_MDNS_AUTO_CONNECT", "0")
+            .env_remove("ANDROID_SERIAL");
+        command
+    }
+
+    fn run(&self, arguments: &[&str]) -> Output {
+        let all = [&["-s", &self.serial], arguments].concat();
+        self.command(&all).stdin(Stdio::null()).output().unwrap()
+    }
+
+    /// Output of a command that must end well.
+    fn text(&self, arguments: &[&str]) -> String {
+        let output = self.run(arguments);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace('\r', "");
+        assert!(output.status.success(), "{arguments:?}: {}{}", text(&output.stdout), text(&output.stderr));
+        text(&output.stdout)
+    }
+
+    fn connect(&mut self, server: &Server) -> String {
+        self.serial = server.address().to_string();
+        let output = self.command(&["connect", &self.serial]).stdin(Stdio::null()).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.command(&["kill-server"]).output();
+    }
+}
+
+fn start() -> Option<(Client, Server, Arc<Plain>)> {
+    let mut client = Client::new(program()?);
+    let device = Plain::new(None);
+    let keys = Keys::default().with_file(client.key().with_extension("pub"));
+    let server = Server::start(ANY, keys, device.clone()).unwrap();
+    let said = client.connect(&server);
+    assert!(said.starts_with("connected to"), "{said}");
+    Some((client, server, device))
+}
+
+#[test]
+fn a_shell_has_streams_and_exit_codes() {
+    let Some((client, _server, _)) = start() else { return };
+    assert_eq!(client.text(&["get-state"]), "device\n");
+    let output = client.run(&["shell", "echo out; echo err >&2; exit 7"]);
+    assert_eq!((output.stdout.as_slice(), output.stderr.as_slice()), (&b"out\n"[..], &b"err\n"[..]));
+    assert_eq!(output.status.code(), Some(7));
+    let mut cat = client.command(&["-s", &client.serial, "shell", "wc -c"]);
+    let mut cat = cat.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    cat.stdin.take().unwrap().write_all(&[b'x'; 300_000]).unwrap();
+    assert_eq!(String::from_utf8_lossy(&cat.wait_with_output().unwrap().stdout).trim(), "300000");
+    // More than one message, and more than the other side takes at once.
+    let bytes = client.run(&["exec-out", "head -c 5000000 /dev/zero"]).stdout;
+    assert!(bytes.len() == 5_000_000 && bytes.iter().all(|&byte| byte == 0), "{} bytes", bytes.len());
+    assert!(client.text(&["shell", "-t", "-t", "echo a"]).contains("a\n"));
+    assert_eq!(client.text(&["shell", "id -u"]), "2000\n");
+}
+
+#[test]
+fn files_go_both_ways() {
+    let Some((client, _server, device)) = start() else { return };
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+    let bytes: Vec<u8> = (0..3_000_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    std::fs::write(path("large ü"), &bytes).unwrap();
+    client.text(&["push", &path("large ü"), "/tmp/new/folder/large ü"]);
+    client.text(&["pull", "/tmp/new/folder/large ü", &path("back")]);
+    assert!(std::fs::read(path("back")).unwrap() == bytes);
+    std::fs::create_dir_all(path("tree/deep/empty")).unwrap();
+    for (name, text) in [("tree/a", "1"), ("tree/deep/b", "22"), ("tree/none", "")] {
+        std::fs::write(path(name), text).unwrap();
+    }
+    client.text(&["push", &path("tree"), "/tmp"]);
+    assert_eq!(
+        client.text(&["shell", "cd /tmp/tree; find . -type f | sort; cat deep/b"]),
+        "./a\n./deep/b\n./none\n22"
+    );
+    client.text(&["pull", "/tmp/tree", &path("copy")]);
+    assert_eq!(std::fs::read_to_string(path("copy/deep/b")).unwrap(), "22");
+    let list = client.text(&["ls", "/tmp/tree"]);
+    assert!(list.contains(" a\n") && list.contains(" deep\n"), "{list}");
+    assert!(!client.run(&["pull", "/tmp/missing", &path("x")]).status.success());
+    let refused = client.run(&["push", &path("back"), "/proc/version"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    // Tools of tests keep their programs here, where the app cannot write.
+    client.text(&["push", &path("back"), "/data/local/tmp/tool"]);
+    client.text(&["shell", "chmod 755 /data/local/tmp/tool; echo x > /data/local/tmp/note"]);
+    let stat = device.os().stat("/data/local/tmp/tool").unwrap();
+    assert_eq!((stat.uid, stat.mode & 0o777), (2000, 0o755));
+    // The connection still works after a failure.
+    assert_eq!(client.text(&["shell", "echo", "fine"]), "fine\n");
+    assert!(device.os().stat("/tmp/tree/a").unwrap().mtime.sec > 1_600_000_000);
+}
+
+#[test]
+fn ports_lead_in_and_out() {
+    let Some((client, _server, device)) = start() else { return };
+    let os = device.os().clone();
+    // A program on the device that sends back what comes.
+    let socket = os.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    os.bind(socket, &SocketAddr::from((Ipv4Addr::LOCALHOST, 7100)).into()).unwrap();
+    os.listen(socket, 4).unwrap();
+    let kernel = os.clone();
+    std::thread::spawn(move || {
+        let (peer, _) = kernel.accept(socket, 0).unwrap();
+        let mut block = [0; 4096];
+        while let Ok(count @ 1..) = kernel.read(peer, &mut block) {
+            kernel.write(peer, &block[..count]).unwrap();
+        }
+        kernel.close(peer).unwrap();
+    });
+    let port = client.text(&["forward", "tcp:0", "tcp:7100"]).trim().parse::<u16>().unwrap();
+    let mut out = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    out.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    out.write_all(b"round trip").unwrap();
+    let mut back = [0; 10];
+    out.read_exact(&mut back).unwrap();
+    assert_eq!(&back, b"round trip");
+    drop(out);
+
+    let host = TcpListener::bind(ANY).unwrap();
+    let to = format!("tcp:{}", host.local_addr().unwrap().port());
+    client.text(&["reverse", "tcp:8081", &to]);
+    assert!(client.text(&["reverse", "--list"]).contains(&format!("tcp:8081 {to}")));
+    std::thread::spawn(move || host.accept().unwrap().0.write_all(b"from the computer").unwrap());
+    let socket = os.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    os.connect(socket, &SocketAddr::from((Ipv4Addr::LOCALHOST, 8081)).into()).unwrap();
+    let mut all: Vec<u8> = Vec::new();
+    let mut block = [0; 64];
+    while let Ok(count @ 1..) = os.read(socket, &mut block) {
+        all.extend(&block[..count]);
+    }
+    assert_eq!(all, b"from the computer");
+    client.text(&["reverse", "--remove", "tcp:8081"]);
+    assert!(!client.run(&["reverse", "--remove", "tcp:8081"]).status.success());
+    // The port is free again.
+    client.text(&["reverse", "tcp:8081", &to]);
+}
+
+#[test]
+fn root_comes_and_goes() {
+    let Some((client, _server, _)) = start() else { return };
+    assert_eq!(client.text(&["root"]), "restarting adbd as root\n");
+    client.text(&["wait-for-device"]);
+    assert_eq!(client.text(&["shell", "id -u"]), "0\n");
+    assert_eq!(client.text(&["root"]), "adbd is already running as root\n");
+    client.text(&["unroot"]);
+    client.text(&["wait-for-device"]);
+    assert_eq!(client.text(&["shell", "id -u"]), "2000\n");
+}
+
+#[test]
+fn a_foreign_key_stays_outside() {
+    let Some(program) = program() else { return };
+    let (mut client, other) = (Client::new(program.clone()), Client::new(program));
+    let keys = Keys::default().with_file(other.key().with_extension("pub"));
+    let server = Server::start(ANY, keys, Plain::new(None)).unwrap();
+    client.connect(&server);
+    let list = client.command(&["devices"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&list.stdout).contains("unauthorized"), "{list:?}");
+    assert!(!client.run(&["shell", "id"]).status.success());
+}
+
+#[test]
+fn a_dropped_server_is_gone() {
+    let Some((client, server, _)) = start() else { return };
+    let address = server.address();
+    drop(server);
+    assert!(TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err());
+    assert!(!client.run(&["shell", "id"]).status.success());
+}

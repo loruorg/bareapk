@@ -118,6 +118,10 @@ pub struct SessionOptions {
     /// Host folder that the app sees as `/sdcard/Computer`.
     #[serde(default)]
     pub shared_folder: Option<PathBuf>,
+    /// Port on 127.0.0.1 where `adb` can connect to the device. 0 takes a free one, and [`SessionInfo`](crate::SessionInfo)
+    /// has the address. Only the `adb` keys of the current user may connect.
+    #[serde(default)]
+    pub adb_port: Option<u16>,
 }
 
 fn yes() -> bool {
@@ -145,6 +149,7 @@ impl SessionOptions {
             sound: None,
             grant_permissions: true,
             shared_folder: None,
+            adb_port: None,
         }
     }
 }
