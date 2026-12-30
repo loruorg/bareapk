@@ -25,6 +25,7 @@ const FILES: Duration = Duration::from_secs(3);
 /// A runtime that wakes up without a picture sleeps again after this time, and after four times as long each further time, up
 /// to a minute. To pack and unpack its memory takes about 50 ms.
 const NAP: Duration = Duration::from_secs(1);
+const LAST_NAP: u32 = 3;
 /// Less garbage than this is not worth a collection.
 const GARBAGE: usize = 1 << 20;
 
@@ -188,14 +189,19 @@ fn sleep(vm: &Arc<Vm>) {
         return;
     }
     let own = Arc::downgrade(vm);
-    vm.sleep(move || {
+    let again = move || {
         if let Some(vm) = own.upgrade()
             && let Some(quiet) = screen::of(&vm).quiet.get()
         {
             let naps = quiet.naps.fetch_add(1, Relaxed);
-            quiet.nap.used_a_little(NAP * (1 << (2 * naps.min(3))));
+            quiet.nap.used_a_little(NAP * (1 << (2 * naps.min(LAST_NAP))));
         }
-    });
+    };
+    let tries = screen.quiet.get().map_or(0, |quiet| quiet.naps.load(Relaxed));
+    // Without a sleep a thread was busy, or there is nothing to win. Some more tries tell.
+    if vm.sleep(again.clone()).is_none() && tries < LAST_NAP {
+        again();
+    }
 }
 
 #[cfg(test)]

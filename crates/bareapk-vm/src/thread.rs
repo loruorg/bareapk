@@ -198,6 +198,23 @@ impl Vm {
     /// Stops all other threads. `world` is the guard of [`Threads::world`].
     pub(crate) fn stop_world<'a>(&'a self, me: Option<&Env>, world: MutexGuard<'a, ()>) -> Stopped<'a> {
         self.wake();
+        let stopped = self.ask_all(me, world);
+        stopped.wait(None);
+        stopped
+    }
+
+    /// The same for work that can also be done later. None when a thread goes on for longer than the limit, as one with a low
+    /// priority does on a busy computer. The others wait for no longer than that.
+    pub(crate) fn stop_world_soon<'a>(
+        &'a self,
+        world: MutexGuard<'a, ()>,
+        limit: Duration,
+    ) -> Option<Stopped<'a>> {
+        let stopped = self.ask_all(None, world);
+        stopped.wait(Some(Instant::now() + limit)).then_some(stopped)
+    }
+
+    fn ask_all<'a>(&'a self, me: Option<&Env>, world: MutexGuard<'a, ()>) -> Stopped<'a> {
         let threads = &self.threads;
         let door = threads.door.lock().unwrap_or_else(|e| e.into_inner());
         let mut others = Vec::new();
@@ -210,20 +227,30 @@ impl Vm {
                 others.push(env);
             }
         }
-        for env in &others {
+        Stopped { threads, others, _door: door, _world: world }
+    }
+}
+
+impl Stopped<'_> {
+    /// Waits until all threads are outside of managed code. False when they are not at the end of the time.
+    fn wait(&self, end: Option<Instant>) -> bool {
+        for env in &self.others {
             let mut spins = 0;
             while env.state.load(SeqCst) == MANAGED {
                 spins += 1;
                 if spins < 200 {
                     std::hint::spin_loop();
-                } else {
-                    // The time limit covers a signal that came between the test and the wait.
-                    let guard = threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
-                    drop(threads.arrived.wait_timeout(guard, Duration::from_micros(200)));
+                    continue;
                 }
+                if end.is_some_and(|end| Instant::now() > end) {
+                    return false;
+                }
+                // The time limit covers a signal that came between the test and the wait.
+                let guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
+                drop(self.threads.arrived.wait_timeout(guard, Duration::from_micros(200)));
             }
         }
-        Stopped { threads, others, _door: door, _world: world }
+        true
     }
 }
 

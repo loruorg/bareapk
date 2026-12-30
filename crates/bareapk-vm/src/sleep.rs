@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use bareapk_mem::{Cold, Touch};
 use bareapk_os::fault::{self, Action, Context, Fault, Kind};
@@ -32,6 +33,8 @@ pub(crate) struct Lent {
     recent: [AtomicU64; 16],
 }
 
+/// The threads have this time to stop. A runtime that works does not sleep.
+const LIMIT: Duration = Duration::from_millis(5);
 /// With more arrays than this, those that are gone leave the list.
 const MANY: usize = 1024;
 
@@ -99,7 +102,7 @@ impl Vm {
             Cold::new()
         });
         let cold = cold.as_ref()?;
-        let stopped = self.stop_world(None, world);
+        let stopped = self.stop_world_soon(world, LIMIT)?;
         let parts = without(self.space().usable_parts(), &self.sleep.lent.pages(self));
         // SAFETY: all threads are outside of managed code, and stay there. Pages with bytes that the kernel can know are left
         // out. The handler above gets the faults of all others.
