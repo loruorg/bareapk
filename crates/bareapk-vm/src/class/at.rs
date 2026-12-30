@@ -1,0 +1,143 @@
+//! References between the structures in the memory range, kept as offsets. So a page of them means the same in each session,
+//! wherever the range lies.
+//!
+//! The range starts at a multiple of 4 GB. A reference that lies in it finds the start from its own address, and that is
+//! also the condition: [`At::get`] and [`Many::get`] are only for values that are in the range already. The linker writes
+//! a structure to its place in one step and reads it only there, and the types have no `Clone`, so a value does not get out
+//! again by accident.
+
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU32, Ordering::*};
+
+const RANGE: usize = 1 << 32;
+
+/// The address of an offset in the range that `inside` lies in.
+#[inline(always)]
+fn resolve<T, I>(inside: &I, offset: u32) -> *const T {
+    // The space has exposed its whole range, and `inside` lies in it.
+    std::ptr::with_exposed_provenance(std::ptr::from_ref(inside).addr() & !(RANGE - 1) | offset as usize)
+}
+
+/// The offset of something in the range.
+#[inline(always)]
+pub(crate) fn offset_of<T>(there: *const T) -> u32 {
+    there.addr() as u32
+}
+
+/// One reference, or none.
+#[repr(transparent)]
+pub(crate) struct At<T: 'static>(u32, PhantomData<&'static T>);
+
+impl<T> At<T> {
+    pub const NONE: At<T> = At(0, PhantomData);
+
+    pub fn of(there: Option<&'static T>) -> At<T> {
+        At(there.map_or(0, |t| offset_of(t)), PhantomData)
+    }
+
+    #[inline(always)]
+    pub fn get(&self) -> Option<&'static T> {
+        // SAFETY: only `of` makes other offsets than zero, from a reference into the same range that lives as long as it.
+        (self.0 != 0).then(|| unsafe { &*resolve::<T, _>(self, self.0) })
+    }
+}
+
+/// The same for a reference that is made later, once.
+#[repr(transparent)]
+pub(crate) struct Later<T: 'static>(AtomicU32, PhantomData<&'static T>);
+
+impl<T> Later<T> {
+    pub const NONE: Later<T> = Later(AtomicU32::new(0), PhantomData);
+
+    #[inline(always)]
+    pub fn get(&self) -> Option<&'static T> {
+        let offset = self.0.load(Acquire);
+        // SAFETY: as for `At`. The order makes the value complete for whoever sees its offset.
+        (offset != 0).then(|| unsafe { &*resolve::<T, _>(self, offset) })
+    }
+
+    /// Stores a reference if there is none yet, and gives the one that counts.
+    pub fn set(&self, there: &'static T) -> &'static T {
+        match self.0.compare_exchange(0, offset_of(there), AcqRel, Acquire) {
+            Ok(_) => there,
+            // SAFETY: another thread has stored it in this same way.
+            Err(other) => unsafe { &*resolve::<T, _>(self, other) },
+        }
+    }
+}
+
+/// A list in the range.
+#[repr(C)]
+pub(crate) struct Many<T: 'static> {
+    start: u32,
+    len: u32,
+    of: PhantomData<&'static [T]>,
+}
+
+impl<T> Many<T> {
+    pub const EMPTY: Many<T> = Many { start: 0, len: 0, of: PhantomData };
+
+    pub fn of(there: &'static [T]) -> Many<T> {
+        if there.is_empty() {
+            // An empty list can lie anywhere, also outside of the range.
+            return Many::EMPTY;
+        }
+        Many { start: offset_of(there.as_ptr()), len: there.len() as u32, of: PhantomData }
+    }
+
+    #[inline(always)]
+    pub fn get(&self) -> &'static [T] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: only `of` makes lists with a length, from a list in the same range that lives as long as it.
+        unsafe { std::slice::from_raw_parts(resolve::<T, _>(self, self.start), self.len as usize) }
+    }
+
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::space::Space;
+
+    #[repr(C)]
+    struct Node {
+        next: At<Node>,
+        made: Later<u64>,
+        names: Many<u8>,
+    }
+
+    /// Puts a value into the range. The test leaks the space, so it lives long enough.
+    fn put<T>(space: &'static Space, value: T) -> &'static T {
+        let p = space.alloc_meta(size_of::<T>()).cast::<T>();
+        // SAFETY: the memory is new, large enough and aligned to 8.
+        unsafe {
+            p.write(value);
+            &*p
+        }
+    }
+
+    #[test]
+    fn references_work_in_each_range() {
+        for _ in 0..2 {
+            let space: &'static Space = Box::leak(Box::new(Space::new().unwrap()));
+            let names: &'static [u8; 3] = put(space, *b"abc");
+            let last = put(space, Node { next: At::NONE, made: Later::NONE, names: Many::of(&names[..]) });
+            let first =
+                put(space, Node { next: At::of(Some(last)), made: Later::NONE, names: Many::of(&[]) });
+            assert!(std::ptr::eq(first.next.get().unwrap(), last));
+            assert!(last.next.get().is_none() && first.names.get().is_empty());
+            assert_eq!((last.names.get(), last.names.len()), (&b"abc"[..], 3));
+            assert!(last.made.get().is_none());
+            let (one, two) = (put(space, 1u64), put(space, 2u64));
+            assert_eq!((*last.made.set(one), *last.made.set(two)), (1, 1), "the first one stays");
+            assert_eq!(last.made.get(), Some(&1));
+        }
+        assert_eq!((size_of::<At<Node>>(), size_of::<Many<Node>>(), size_of::<Later<u64>>()), (4, 8, 4));
+    }
+}

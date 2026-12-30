@@ -31,6 +31,8 @@ unsafe impl Sync for Space {}
 impl Space {
     pub fn new() -> io::Result<Space> {
         let base = sys::reserve_aligned(RESERVED + GUARD, RESERVED)?;
+        // References between structures in the range are offsets, and become pointers again from this address.
+        base.expose_provenance();
         Ok(Space { base, meta_next: Mutex::new(META_START), meta_ready: Mutex::new(META_START) })
     }
 
