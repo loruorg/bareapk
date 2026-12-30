@@ -2,7 +2,7 @@
 
 use super::PreparedImage;
 use crate::bitmap::AlphaType;
-use crate::raster::blit::Px;
+use crate::raster::format::PixelFormat;
 use crate::raster::lanes::{Lanes, N, Quad};
 use crate::raster::simd::{kernels, to_int};
 use crate::shader::{Coords, Filter, TileMode};
@@ -31,45 +31,43 @@ struct Size {
 
 impl PreparedImage {
     /// Reads a block of pixels at any places. False when a place needs more than the border of the bitmap around it, or when
-    /// the bytes of the bitmap are not the colours of the shader.
+    /// the bytes of the bitmap are neither the colours of the shader nor their alpha.
     pub(super) fn eval_places(&self, p: &Coords, n: usize, out: &mut Quad) -> bool {
         /// Blocks with less are not worth the work for all of them.
         const FEWEST: usize = 8;
-        let premultiplied = matches!(self.alpha, AlphaType::Premultiplied | AlphaType::Opaque);
-        let (pixels, _) = self.pixels.bytes().as_chunks::<4>();
-        let count = self.stride / 4 * self.height as usize;
-        let fits = self.stride.is_multiple_of(4) && i32::try_from(count).is_ok();
-        if n < FEWEST || !self.plain || !premultiplied || !fits {
+        let is_mask = self.format == PixelFormat::Alpha8;
+        let has_colors = self.plain && matches!(self.alpha, AlphaType::Premultiplied | AlphaType::Opaque);
+        let pixel = self.format.bytes();
+        let stride = self.stride / pixel;
+        let fits = self.stride.is_multiple_of(pixel) && i32::try_from(stride * self.height as usize).is_ok();
+        if n < FEWEST || !(is_mask || has_colors) || !fits {
             return false;
         }
         let size = Size {
             last_column: self.width - 1,
             last_row: self.height - 1,
-            stride: (self.stride / 4) as i32,
+            stride: stride as i32,
             reach: i32::from(self.filter == Filter::Linear),
         };
         let zero = Lanes([0.0; N]);
-        let mut cells = Cells { left: [0; N], right: [0; N], top: [0; N], bottom: [0; N], x: zero, y: zero };
+        let mut cells =
+            Cells { left: [0; N], right: [0; N], top: [0; N], bottom: [0; N], x: zero, y: zero };
         let is_inside = find_cells(p, size, &mut cells);
         if !is_inside && self.tile != (TileMode::Clamp, TileMode::Clamp) {
             return false;
         }
-        let read = |row: &[i32; N], column: &[i32; N]| -> [u32; N] {
-            std::array::from_fn(|i| {
-                let pixel: Px = pixels.get((row[i] + column[i]) as usize).copied().unwrap_or_default();
-                u32::from_le_bytes(pixel)
-            })
-        };
-        let first = read(&cells.top, &cells.left);
+        let bytes = self.pixels.bytes();
+        if is_mask {
+            let four = cells.four(|at| bytes.get(at).map_or(0, |alpha| u32::from(*alpha)));
+            mix_mask(&four, &cells.x, &cells.y, &self.tint, out);
+            return true;
+        }
+        let (pixels, _) = bytes.as_chunks::<4>();
+        let read = |at: usize| u32::from_le_bytes(pixels.get(at).copied().unwrap_or_default());
         if size.reach == 0 {
-            unpack(&first, out);
+            unpack(&Cells::one(&cells.top, &cells.left, read), out);
         } else {
-            let others = [
-                read(&cells.top, &cells.right),
-                read(&cells.bottom, &cells.left),
-                read(&cells.bottom, &cells.right),
-            ];
-            mix(&first, &others, &cells.x, &cells.y, out);
+            mix(&cells.four(read), &cells.x, &cells.y, out);
         }
         if self.alpha == AlphaType::Opaque {
             out.a = Lanes([1.0; N]);
@@ -78,11 +76,39 @@ impl PreparedImage {
     }
 }
 
+impl Cells {
+    /// One neighbour of each place.
+    #[inline(always)]
+    fn one(row: &[i32; N], column: &[i32; N], read: impl Fn(usize) -> u32) -> [u32; N] {
+        std::array::from_fn(|i| read((row[i] + column[i]) as usize))
+    }
+
+    /// All neighbours: those above from left to right, and those below.
+    #[inline(always)]
+    fn four(&self, read: impl Fn(usize) -> u32) -> [[u32; N]; 4] {
+        [
+            Cells::one(&self.top, &self.left, &read),
+            Cells::one(&self.top, &self.right, &read),
+            Cells::one(&self.bottom, &self.left, &read),
+            Cells::one(&self.bottom, &self.right, &read),
+        ]
+    }
+}
+
 const ONE_BYTE: f32 = 1.0 / 255.0;
 
 #[inline(always)]
 fn channel(pixel: u32, shift: u32) -> f32 {
     (pixel >> shift & 255) as i32 as f32
+}
+
+/// One channel of a pixel between its four neighbours.
+#[inline(always)]
+fn between(four: &[[u32; N]; 4], i: usize, shift: u32, x: &Lanes, y: &Lanes) -> f32 {
+    let [a, b, c, d] = [0, 1, 2, 3].map(|k: usize| channel(four[k][i], shift));
+    let top = a + (b - a) * x.0[i];
+    let bottom = c + (d - c) * x.0[i];
+    (top + (bottom - top) * y.0[i]) * ONE_BYTE
 }
 
 kernels! {
@@ -115,16 +141,24 @@ kernels! {
         }
     }
 
-    /// Each pixel from its four neighbours. The others are the one to the right, the one below, and the one below that.
-    fn mix(first: &[u32; N], others: &[[u32; N]; 3], x: &Lanes, y: &Lanes, out: &mut Quad) {
-        let [right, below, last] = others;
+    /// Each pixel from its four neighbours.
+    fn mix(four: &[[u32; N]; 4], x: &Lanes, y: &Lanes, out: &mut Quad) {
         for (shift, to) in [(0, &mut out.r), (8, &mut out.g), (16, &mut out.b), (24, &mut out.a)] {
             for i in 0..N {
-                let (a, b) = (channel(first[i], shift), channel(right[i], shift));
-                let (c, d) = (channel(below[i], shift), channel(last[i], shift));
-                let top = a + (b - a) * x.0[i];
-                let bottom = c + (d - c) * x.0[i];
-                to.0[i] = (top + (bottom - top) * y.0[i]) * ONE_BYTE;
+                to.0[i] = between(four, i, shift, x, y);
+            }
+        }
+    }
+
+    /// The same for a bitmap that has only alpha, with the colour that it gets.
+    fn mix_mask(four: &[[u32; N]; 4], x: &Lanes, y: &Lanes, tint: &[f32; 4], out: &mut Quad) {
+        let mut alpha = Lanes([0.0; N]);
+        for i in 0..N {
+            alpha.0[i] = between(four, i, 0, x, y);
+        }
+        for (to, tint) in [&mut out.r, &mut out.g, &mut out.b, &mut out.a].into_iter().zip(tint) {
+            for i in 0..N {
+                to.0[i] = alpha.0[i] * tint;
             }
         }
     }
@@ -132,17 +166,31 @@ kernels! {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{image, ramp};
+    use super::super::tests::ramp;
     use super::*;
+    use crate::bitmap::{Bitmap, ImageInfo};
+    use crate::color::{Color, ColorSpace};
     use crate::geom::Matrix;
 
     #[test]
     fn places_are_like_single_pixels() {
-        let b = ramp();
+        let mask: Vec<u8> = (0..16).map(|i| i * 17).collect();
+        let mask = Bitmap::from_bytes(ImageInfo::rgba(4, 4).with_format(PixelFormat::Alpha8), &mask).unwrap();
+        for b in [ramp(), mask] {
+            // All places with a border that goes on, and those inside with the other two.
+            assert_eq!(compare(&b), 2 * 4 + 2 * 2);
+        }
+    }
+
+    /// Compares blocks with their single pixels. Gives the number of blocks that were read at once.
+    fn compare(b: &Bitmap) -> usize {
         let mut hits = 0;
         for tile in [TileMode::Clamp, TileMode::Repeat, TileMode::Decal] {
             for filter in [Filter::Nearest, Filter::Linear] {
-                let mut image = image(&b, Matrix::IDENTITY, tile, filter);
+                let (tile, tint) = ((tile, tile), Color::new(0.2, 1.0, 0.0, 0.7));
+                let to_image = Matrix::IDENTITY;
+                let image = PreparedImage::new(b, tile, filter, &to_image, &ColorSpace::SRGB, tint);
+                let mut image = image.unwrap();
                 image.read_anywhere();
                 // The last one stays inside, the first one does not, and one is no number at all.
                 for (from, step) in [(-3.3, 0.21), (900.0, -40.7), (f32::NAN, 0.0), (0.6, 0.04)] {
@@ -166,7 +214,6 @@ mod tests {
                 }
             }
         }
-        // All places with a border that goes on, and those inside with the other two.
-        assert_eq!(hits, 2 * 4 + 2 * 2);
+        hits
     }
 }

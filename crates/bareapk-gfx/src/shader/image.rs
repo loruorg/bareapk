@@ -553,7 +553,7 @@ mod tests {
         Bitmap::from_bytes(ImageInfo::rgba(4, 4), &bytes).unwrap()
     }
 
-    pub(super) fn image(b: &Bitmap, m: Matrix, tile: TileMode, filter: Filter) -> PreparedImage {
+    fn image(b: &Bitmap, m: Matrix, tile: TileMode, filter: Filter) -> PreparedImage {
         let inv = m.invert().unwrap();
         PreparedImage::new(b, (tile, tile), filter, &inv, &ColorSpace::SRGB, Color::BLACK).unwrap()
     }
