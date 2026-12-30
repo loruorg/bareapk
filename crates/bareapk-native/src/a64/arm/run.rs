@@ -40,6 +40,11 @@ pub struct Able {
 }
 
 impl Runtime {
+    /// Copied code needs nothing in front of it.
+    pub fn way_in(&self) -> u64 {
+        0
+    }
+
     /// The bytes belong to the address `base`.
     pub fn new(base: u64, _: Options) -> (Runtime, Vec<u8>) {
         // The way out lies far away in the program, so the code jumps to it through a step nearby.
@@ -122,7 +127,12 @@ pub fn write(to: *mut u8, code: &[u8]) {
     publish(to, code.len());
 }
 
-pub fn translate(region: &mut Region, base: u64, runtime: &Runtime) -> Translation {
+pub fn translate(
+    region: &mut Region,
+    base: u64,
+    runtime: &Runtime,
+    _library: Option<(u64, usize)>,
+) -> Translation {
     super::emit::translate(region, base, runtime.leave, runtime.able)
 }
 
@@ -143,7 +153,7 @@ pub fn disconnect(site: u64) {
     connect(site, site + 4);
 }
 
-pub fn enter(cpu: &mut Cpu, entry: u64) -> u32 {
+pub fn enter(cpu: &mut Cpu, entry: u64, _way_in: u64) -> u32 {
     // SAFETY: `entry` is the start of a block, and the state lives through the call. A fault ends in `recover`.
     let why = unsafe { enter_code(cpu, entry) };
     cpu.fpsr &= FPSR_MASK;

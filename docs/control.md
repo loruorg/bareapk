@@ -86,6 +86,7 @@ An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`,
 |---|---|
 | `invalid_request` | an argument has a wrong name or value |
 | `not_found` | there is no such app, action or file |
+| `missing_abi` | the app has machine code only for a processor type whose libraries are not installed. The field `abi` names it, and `bareapk setup --abi TYPE` gets them |
 | `timeout` | the view did not come, or the app did not become quiet |
 | `unsupported` | BareAPK cannot do this yet |
 | `ended` | the app has ended. The message has the stack trace of a crash |

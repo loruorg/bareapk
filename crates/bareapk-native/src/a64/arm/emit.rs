@@ -84,6 +84,7 @@ pub fn translate(region: &Region, base: u64, leave: u64, able: Able) -> Translat
         .collect();
     Translation {
         code: e.code.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        places: Default::default(),
         links: e.links,
         entries,
         recovery: Recovery { places: e.places },

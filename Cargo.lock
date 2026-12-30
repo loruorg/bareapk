@@ -549,6 +549,7 @@ dependencies = [
 name = "bareapk-media"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "amr-nb",
  "amr-wb",
  "av1oxide",
@@ -587,6 +588,7 @@ dependencies = [
  "bareapk-vm",
  "libc",
  "parking_lot",
+ "sha2",
  "windows-sys 0.61.2",
 ]
 
@@ -684,6 +686,8 @@ dependencies = [
  "html5ever",
  "libc",
  "parking_lot",
+ "rustls",
+ "rustls-rustcrypto",
  "serde",
  "serde_json",
  "sha2",

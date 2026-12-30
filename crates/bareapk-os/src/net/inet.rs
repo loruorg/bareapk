@@ -89,6 +89,14 @@ impl Ports {
     }
 }
 
+impl Os {
+    /// Whether a server of the session accepts connections on a port of `localhost`.
+    pub fn has_server(&self, port: u16) -> bool {
+        let addresses = [IpAddr::from(Ipv4Addr::LOCALHOST), Ipv6Addr::LOCALHOST.into()];
+        addresses.into_iter().any(|ip| self.net.ports.find(true, SocketAddr::new(ip, port)).is_some())
+    }
+}
+
 fn is_inside(ip: IpAddr) -> bool {
     ip.is_loopback() || ip.is_unspecified()
 }

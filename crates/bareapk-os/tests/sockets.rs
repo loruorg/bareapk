@@ -492,6 +492,9 @@ fn the_log_goes_to_the_host() {
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         to.lock().unwrap().push((l.buffer, l.tid, l.priority, text(l.tag), text(l.text)));
     }));
+    // Older libraries of the platform look for the socket before they connect.
+    s.access("/dev/socket/logdw", W_OK).unwrap();
+    assert_eq!(s.open("/dev/socket/logdw", O_WRONLY, 0), Err(Errno::ENXIO));
     let fd = s.socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0).unwrap();
     s.connect(fd, &SockAddr::Unix(UnixAddr::Path(b"/dev/socket/logdw".to_vec()))).unwrap();
     let message = [&[0, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 4][..], b"tag\0hello\0"].concat();

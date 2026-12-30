@@ -1,6 +1,7 @@
 //! `android.webkit`: the classes behind `WebView`. On a phone they come from a package of their own. Here they are made at
 //! run time, and the pages are those of `bareapk-web`.
 
+mod background;
 mod callbacks;
 mod delegate;
 mod editing;
@@ -9,9 +10,12 @@ mod history;
 mod messages;
 mod nodes;
 mod objects;
+mod ports;
+mod printing;
 mod questions;
 mod requests;
 mod screen;
+mod selecting;
 mod settings;
 mod stores;
 mod support;
@@ -27,6 +31,7 @@ use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
 use bareapk_web::switch::Engines;
 
+use crate::natives::os::looper;
 use crate::session::Session;
 use worker::Worker;
 
@@ -46,6 +51,7 @@ pub(crate) struct Web {
     /// Runs methods that scripts call.
     pub bridge: Worker,
     pub stores: stores::Stores,
+    ports: Arc<ports::Ports>,
 }
 
 #[derive(Default)]
@@ -58,7 +64,27 @@ pub(crate) fn web(env: &Env) -> Arc<Web> {
 /// Ends the browser of a session, if it has one.
 pub(crate) fn end(vm: &Vm) {
     if let Some(web) = vm.extension::<Slot>().0.get() {
+        web.ports.close();
         web.host.shut_down();
+    }
+}
+
+/// The proxy for pages, and whether they have no network at all.
+fn way_out(session: &Session, network: &Network) -> (Option<String>, bool) {
+    // Each request of a page is looked at, but workers in the background have their own way.
+    let is_offline = !session.app.has_permission("android.permission.INTERNET");
+    match network {
+        Network::Host => (None, is_offline),
+        Network::Off => (None, true),
+        Network::Proxy { url } => (Some(url.clone()), is_offline),
+    }
+}
+
+/// The network of the device has changed.
+pub(crate) fn network_changed(vm: &Vm, network: &Network) {
+    if let Some(web) = vm.extension::<Slot>().0.get() {
+        let (proxy, is_offline) = way_out(&web.session, network);
+        web.host.set_network(proxy, is_offline);
     }
 }
 
@@ -66,11 +92,7 @@ impl Web {
     fn new(env: &Env) -> Self {
         let session = crate::session::session(env);
         let folder = session.options.profile.join(FOLDER);
-        let (proxy, is_offline) = match &session.options.network {
-            Network::Host => (None, false),
-            Network::Off => (None, true),
-            Network::Proxy { url } => (Some(url.clone()), false),
-        };
+        let (proxy, is_offline) = way_out(&session, &session.options.network);
         let options = Options {
             density: session.device.state().display.density as f32 / 160.0,
             proxy,
@@ -82,6 +104,8 @@ impl Web {
         };
         let vm = env.vm();
         let host = Host::new(options, Arc::new(Jar::open(Some(folder.join("cookies.json")))));
+        let ports = ports::Ports::new(vm);
+        host.set_loopback(ports.clone());
         let (texts, platform) = (crate::natives::text::shared(env), OnceLock::new());
         let engines = Engines::new(host.clone(), move || {
             platform.get_or_init(|| texts.for_pages().map(Arc::new)).clone()
@@ -94,6 +118,7 @@ impl Web {
             requests: Worker::new(vm, "ThreadPoolForeg"),
             bridge: Worker::new(vm, "JavaBridge"),
             stores: stores::Stores::default(),
+            ports,
         }
     }
 
@@ -115,6 +140,13 @@ pub(crate) fn register(reg: &mut Registry) {
 fn uri(env: &Env, url: &str) -> Result<Ref, Thrown> {
     let text = env.new_string(url)?;
     env.call_static("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", (text,))
+}
+
+/// Runs work on the main thread, if the program still runs.
+fn on_main(vm: &Weak<Vm>, work: impl FnOnce(&Env) -> Result<(), Thrown> + Send + 'static) {
+    if let Some(main) = vm.upgrade().and_then(|vm| looper::main(&vm)) {
+        main.post(work);
+    }
 }
 
 /// Gives a value to a `ValueCallback`, which can be null.

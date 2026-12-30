@@ -6,6 +6,7 @@ use bareapk_vm::{Env, Global, Kind, Ref, This, Thrown};
 use bareapk_web::page::*;
 use parking_lot::Mutex;
 
+use super::on_main;
 use super::view::{Slot, View, origin_uri};
 use crate::java;
 
@@ -43,7 +44,9 @@ pub(super) fn ask(env: &Env, view: &View, question: Question) -> Result<(), Thro
             files(env, view, accept, is_multiple, is_folder, reply)
         }
         Question::Login { host, realm, is_first, reply } => login(env, view, &host, &realm, is_first, reply),
-        Question::Certificate { url, problem, reply } => certificate(env, view, &url, problem, reply),
+        Question::Certificate { url, problem, der, reply } => {
+            certificate(env, view, &url, problem, &der, reply)
+        }
         Question::Permission { origin, wants, reply } => permission(env, view, &origin, wants, reply),
         Question::Position { origin, reply } => position(env, view, &origin, reply),
         Question::Window { is_dialog, has_gesture, reply, .. } => {
@@ -263,6 +266,7 @@ fn certificate(
     view: &View,
     url: &str,
     problem: CertificateProblem,
+    der: &[u8],
     reply: Reply<bool>,
 ) -> Result<(), Thrown> {
     struct Handler {
@@ -302,16 +306,37 @@ fn certificate(
         CertificateProblem::Untrusted => 3,
         CertificateProblem::Invalid => 5,
     };
-    // The browser does not say what the certificate is.
-    let empty = env.new_string("")?;
-    let text = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
-    let certificate =
-        env.new_object("android/net/http/SslCertificate", text, (empty, empty, empty, empty))?;
+    let certificate = match der_certificate(env, der) {
+        Ok(certificate) => certificate,
+        Err(thrown) => {
+            // The engine did not say what the certificate is.
+            env.catch(thrown);
+            let empty = env.new_string("")?;
+            let text = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+            env.new_object("android/net/http/SslCertificate", text, (empty, empty, empty, empty))?
+        }
+    };
     let text = "(ILandroid/net/http/SslCertificate;Ljava/lang/String;)V";
     let error =
         env.new_object("android/net/http/SslError", text, (number, certificate, env.new_string(url)?))?;
     let descriptor = "(Landroid/webkit/WebView;Landroid/webkit/SslErrorHandler;Landroid/net/http/SslError;)V";
     env.call(client, "onReceivedSslError", descriptor, (object, handler, error))
+}
+
+fn der_certificate(env: &Env, der: &[u8]) -> Result<Ref, Thrown> {
+    let bytes: Vec<i8> = der.iter().map(|b| *b as i8).collect();
+    let stream = env.new_object("java/io/ByteArrayInputStream", "([B)V", (env.new_array_from(&bytes)?,))?;
+    let text = "(Ljava/lang/String;)Ljava/security/cert/CertificateFactory;";
+    let kind = env.new_string("X.509")?;
+    let factory: Ref =
+        env.call_static("java/security/cert/CertificateFactory", "getInstance", text, (kind,))?;
+    let text = "(Ljava/io/InputStream;)Ljava/security/cert/Certificate;";
+    let certificate: Ref = env.call(factory, "generateCertificate", text, (stream,))?;
+    env.new_object(
+        "android/net/http/SslCertificate",
+        "(Ljava/security/cert/X509Certificate;)V",
+        (certificate,),
+    )
 }
 
 const RESOURCES: [(Capability, &str); 4] = [
@@ -376,10 +401,16 @@ fn position(
         return Ok(());
     }
     let web = view.web.clone();
-    // The device has no position of its own, so a page that may ask gets none.
+    let vm = web.vm();
     let answer = move |is_allowed: bool| {
-        let _ = is_allowed;
-        reply(None);
+        if !is_allowed {
+            return reply(None);
+        }
+        on_main(&vm, move |env| {
+            // An app without the permission has no position to give away.
+            reply(env.ignore(last_position(env)).flatten());
+            Ok(())
+        });
     };
     let name = format!("{}/", origin.trim_end_matches('/'));
     if let Some(is_allowed) = web.stores.position_allowed(&name) {
@@ -409,6 +440,31 @@ fn position(
     let callback = env.new_of_kind(POSITION, "()V", (), Once::new(given))?;
     let descriptor = "(Ljava/lang/String;Landroid/webkit/GeolocationPermissions$Callback;)V";
     env.call(client, "onGeolocationPermissionsShowPrompt", descriptor, (env.new_string(&name)?, callback))
+}
+
+/// The last position of the device: latitude, longitude, accuracy.
+fn last_position(env: &Env) -> Result<Option<(f64, f64, f64)>, Thrown> {
+    let context: Ref = env.call_static(
+        "android/app/ActivityThread",
+        "currentApplication",
+        "()Landroid/app/Application;",
+        (),
+    )?;
+    let text = "(Ljava/lang/String;)Ljava/lang/Object;";
+    let manager: Ref = env.call(context, "getSystemService", text, (env.new_string("location")?,))?;
+    if manager.is_null() {
+        return Ok(None);
+    }
+    for provider in ["fused", "gps", "network"] {
+        let text = "(Ljava/lang/String;)Landroid/location/Location;";
+        let place: Ref = env.call(manager, "getLastKnownLocation", text, (env.new_string(provider)?,))?;
+        if !place.is_null() {
+            let near: f32 = env.call(place, "getAccuracy", "()F", ())?;
+            let degrees = |name: &str| env.call::<f64>(place, name, "()D", ());
+            return Ok(Some((degrees("getLatitude")?, degrees("getLongitude")?, near.into())));
+        }
+    }
+    Ok(None)
 }
 
 /// `onCreateWindow`: the app puts a view for the window into a message.

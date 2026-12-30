@@ -13,6 +13,7 @@ keywords = ["audio", "video", "decoder", "android", "media"]
 categories = ["multimedia"]
 
 [dependencies]
+aes.workspace = true
 amr-nb.workspace = true
 amr-wb.workspace = true
 av1oxide.workspace = true

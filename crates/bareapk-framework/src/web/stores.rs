@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_vm::{Env, Kind, Ref, This, Thrown};
 use parking_lot::Mutex;
 
 use super::{Web, boolean, give, web};
 
-type W = This<Arc<Web>>;
+pub(super) type W = This<Arc<Web>>;
 
 #[derive(Default)]
 pub(crate) struct Stores {
@@ -56,7 +56,11 @@ pub(super) fn login(env: &Env, web: &Web, host: &str, realm: &str) -> Result<Ref
 }
 
 /// The one object of a class for the whole process, made when it is first needed.
-fn single(env: &Env, name: &'static str, kind: impl FnOnce() -> Kind<Arc<Web>>) -> Result<Ref, Thrown> {
+pub(super) fn single(
+    env: &Env,
+    name: &'static str,
+    kind: impl FnOnce() -> Kind<Arc<Web>>,
+) -> Result<Ref, Thrown> {
     #[derive(Default)]
     struct Made(Mutex<HashMap<&'static str, Arc<bareapk_vm::Global>>>);
     let made = env.vm().extension::<Made>();
@@ -214,53 +218,18 @@ pub(super) fn positions(env: &Env) -> Result<Ref, Thrown> {
     })
 }
 
-/// Settings of service workers. The engine treats them as the pages that they belong to.
-#[derive(Default)]
-struct WorkerSettings {
-    cache: AtomicI32,
-    content: AtomicBool,
-    file: AtomicBool,
-    blocks: AtomicBool,
-}
-
-pub(super) fn service_workers(env: &Env) -> Result<Ref, Thrown> {
-    const CLASS: &str = "com/bareapk/web/ServiceWorkerController";
-    const SETTINGS: &str = "com/bareapk/web/ServiceWorkerWebSettings";
-    type S = This<Arc<WorkerSettings>>;
-    fn settings(env: &Env) -> Result<Ref, Thrown> {
-        let own = env.vm().extension_or(|| WorkerSettings {
-            content: AtomicBool::new(true),
-            file: AtomicBool::new(true),
-            ..WorkerSettings::default()
-        });
-        Kind::ensure(env, SETTINGS, || {
-            let get = |f: &AtomicBool| f.load(Ordering::Relaxed);
-            Kind::new(SETTINGS, "android/webkit/ServiceWorkerWebSettings", &[])
-                .method("setCacheMode", |s: &S, _: &Env, mode: i32| {
-                    s.cache.store(mode + 1, Ordering::Relaxed)
-                })
-                .method("getCacheMode", |s: &S, _: &Env| s.cache.load(Ordering::Relaxed) - 1)
-                .method("setAllowContentAccess", |s: &S, _: &Env, on: bool| {
-                    s.content.store(on, Ordering::Relaxed)
-                })
-                .method("getAllowContentAccess", move |s: &S, _: &Env| get(&s.content))
-                .method("setAllowFileAccess", |s: &S, _: &Env, on: bool| s.file.store(on, Ordering::Relaxed))
-                .method("getAllowFileAccess", move |s: &S, _: &Env| get(&s.file))
-                .method("setBlockNetworkLoads", |s: &S, _: &Env, on: bool| {
-                    s.blocks.store(on, Ordering::Relaxed)
-                })
-                .method("getBlockNetworkLoads", move |s: &S, _: &Env| get(&s.blocks))
-        })?;
-        env.new_of_kind(SETTINGS, "()V", (), own)
-    }
+/// `WebIconDatabase`, which has kept nothing since long ago.
+pub(super) fn icons(env: &Env) -> Result<Ref, Thrown> {
+    const CLASS: &str = "com/bareapk/web/IconDatabase";
     single(env, CLASS, || {
-        Kind::new(CLASS, "android/webkit/ServiceWorkerController", &[])
-            .method("getServiceWorkerWebSettings", |_: &W, env: &Env| settings(env))
-            .method("setServiceWorkerClient", |_: &W, env: &Env, client: Ref| {
-                if !client.is_null() {
-                    env.vm().note_missing("android.webkit.ServiceWorkerClient.shouldInterceptRequest");
-                }
-            })
+        Kind::new(CLASS, "android/webkit/WebIconDatabase", &[])
+            .method("open", |_: &W, _: &Env, _: Ref| {})
+            .method("close", |_: &W, _: &Env| {})
+            .method("removeAllIcons", |_: &W, _: &Env| {})
+            .method("requestIconForPageUrl", |_: &W, _: &Env, _: Ref, _: Ref| {})
+            .method("bulkRequestIconForPageUrl", |_: &W, _: &Env, _: Ref, _: Ref, _: Ref| {})
+            .method("retainIconForPageUrl", |_: &W, _: &Env, _: Ref| {})
+            .method("releaseIconForPageUrl", |_: &W, _: &Env, _: Ref| {})
     })
 }
 
@@ -269,6 +238,9 @@ pub(super) fn tracing(env: &Env) -> Result<Ref, Thrown> {
     single(env, CLASS, || {
         Kind::new(CLASS, "android/webkit/TracingController", &[])
             .method("isTracing", |_: &W, _: &Env| false)
+            .method("start", |_: &W, env: &Env, _: Ref| {
+                env.vm().note_missing("android.webkit.TracingController.start");
+            })
             .method("stop", |_: &W, _: &Env, _: Ref, _: Ref| false)
     })
 }

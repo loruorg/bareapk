@@ -8,16 +8,19 @@ use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use pulseaudio::protocol::{
-    ChannelMap, ChannelVolume, DEFAULT_SINK, PlaybackStreamParams, SampleFormat, SampleSpec,
+    ChannelMap, ChannelVolume, DEFAULT_SINK, DEFAULT_SOURCE, PlaybackStreamParams, RecordStreamParams,
+    SampleFormat, SampleSpec,
     stream::{BufferAttr, StreamFlags},
 };
-use pulseaudio::{AsPlaybackSource, Client, PlaybackStream};
+use pulseaudio::{AsPlaybackSource, Client, ClientError, PlaybackStream, RecordStream};
 
-use super::{Device, Fill, NoDevice};
+use super::{Device, Fill, Hear, NoDevice};
 use crate::mixer::Frame;
 
 /// Sound that waits at the server.
 const LATENCY_MS: u32 = 40;
+/// Parts in which the server sends a second of the microphone.
+const PARTS: u32 = 50;
 /// A server that does not answer is no server.
 const PATIENCE: Duration = Duration::from_secs(2);
 
@@ -29,6 +32,17 @@ struct Speaker {
 impl Device for Speaker {
     fn is_lost(&self) -> bool {
         // The server answers as long as the stream exists.
+        wait(self.stream.timing_info()).is_none_or(|r| r.is_err())
+    }
+}
+
+struct Microphone {
+    _client: Client,
+    stream: RecordStream,
+}
+
+impl Device for Microphone {
+    fn is_lost(&self) -> bool {
         wait(self.stream.timing_info()).is_none_or(|r| r.is_err())
     }
 }
@@ -54,8 +68,15 @@ fn wait<T>(future: impl Future<Output = T>) -> Option<T> {
     }
 }
 
+fn bad(e: ClientError) -> NoDevice {
+    NoDevice(e.to_string())
+}
+
+fn no_answer() -> NoDevice {
+    NoDevice("the sound server does not answer".into())
+}
+
 pub fn open(rate: u32, mut fill: Fill) -> Result<Box<dyn Device>, NoDevice> {
-    let bad = |e: pulseaudio::ClientError| NoDevice(e.to_string());
     let client = Client::from_env(c"BareAPK").map_err(bad)?;
     let frame = size_of::<Frame>() as u32;
     let params = PlaybackStreamParams {
@@ -77,6 +98,33 @@ pub fn open(rate: u32, mut fill: Fill) -> Result<Box<dyn Device>, NoDevice> {
         frames.len() * frame as usize
     };
     let made = wait(client.create_playback_stream(params, source.as_playback_source()));
-    let stream = made.ok_or_else(|| NoDevice("the sound server does not answer".into()))?.map_err(bad)?;
+    let stream = made.ok_or_else(no_answer)?.map_err(bad)?;
     Ok(Box::new(Speaker { _client: client, stream }))
+}
+
+pub fn listen(rate: u32, mut hear: Hear) -> Result<Box<dyn Device>, NoDevice> {
+    let client = Client::from_env(c"BareAPK").map_err(bad)?;
+    let frame = size_of::<Frame>() as u32;
+    let params = RecordStreamParams {
+        sample_spec: SampleSpec { format: SampleFormat::Float32Le, channels: 2, sample_rate: rate },
+        channel_map: ChannelMap::stereo(),
+        cvolume: Some(ChannelVolume::norm(2)),
+        source_name: Some(DEFAULT_SOURCE.to_owned()),
+        buffer_attr: BufferAttr { fragment_size: rate / PARTS * frame, ..BufferAttr::default() },
+        flags: StreamFlags { adjust_latency: true, ..StreamFlags::default() },
+        ..RecordStreamParams::default()
+    };
+    // The parts of the server can end in the middle of a frame.
+    let (mut rest, mut frames): (Vec<u8>, Vec<Frame>) = Default::default();
+    let sink = move |heard: &[u8]| {
+        rest.extend_from_slice(heard);
+        let (whole, _) = rest.as_chunks::<8>();
+        let sample = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        frames.clear();
+        frames.extend(whole.iter().map(|b| [sample(&b[..4]), sample(&b[4..])]));
+        hear(&frames);
+        rest.drain(..frames.len() * frame as usize);
+    };
+    let stream = wait(client.create_record_stream(params, sink)).ok_or_else(no_answer)?.map_err(bad)?;
+    Ok(Box::new(Microphone { _client: client, stream }))
 }

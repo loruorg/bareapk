@@ -5,6 +5,38 @@ use super::asm::*;
 use super::emit::Emit;
 
 impl Emit<'_> {
+    /// True for an operation on all lanes that is one instruction on the host. `from` has the registers of its operands.
+    pub(super) fn is_direct(&self, op: V3Fp, rd: u8, from: &[u8]) -> bool {
+        !self.runtime.options.default_nan
+            && match op {
+                V3Fp::Add | V3Fp::Sub | V3Fp::Mul | V3Fp::Div => true,
+                // The sum grows in its place.
+                V3Fp::Mla | V3Fp::Mls => matches!(self.vplace(rd), Rm::Reg(_)) && !from.contains(&rd),
+                _ => false,
+            }
+    }
+
+    /// Such an operation. A fault comes before the result is written.
+    pub(super) fn v3fp_direct(&mut self, op: V3Fp, double: bool, rd: u8, rn: u8, m: Rm) -> bool {
+        let n = self.vvalue(rn, 0);
+        let d = self.vtarget(rd, 0);
+        let code = match op {
+            V3Fp::Add => 0x58,
+            V3Fp::Sub => 0x5c,
+            V3Fp::Mul => 0x59,
+            V3Fp::Div => 0x5e,
+            V3Fp::Mla => 0xb8,
+            _ => 0xbc,
+        };
+        if matches!(op, V3Fp::Mla | V3Fp::Mls) {
+            self.a.vex(Pp::P66, 2, double, false, code, d, n, m, 0);
+        } else {
+            self.a.vfp(code, double, false, d, n, m);
+        }
+        self.vput(rd, d);
+        true
+    }
+
     /// Floating point on XMM0 and XMM1.
     pub(super) fn v3fp(&mut self, op: V3Fp, q: bool, scalar: bool, double: bool, rd: u8) -> bool {
         if !q && !scalar {
