@@ -1,0 +1,17 @@
+mixed 2aee33681edf3719
+sorted ba564828b2daa942 306013 4294411903
+[   42|42   |00042|+42|ff|FF|0xff|10|z|%]
+[       abc|ab        ||end]
+[-9223372036854775808|18446744073709551615|-56|4464|4|-1]
+[1.500000|1.23e+04|1e-05|1E+20|0x1p+0|    3.1416|2.2     |]
+[inf -inf 0.3 1000000000000000.000000]
+25 brown fox jumps  jumps 4
+THE QUICK BROWN FOX JUMPS 1 0
+<THE><QUICK><BROWN><FOX><JUMPS>
+memory 89e18b37c614344f
+-31 g 4000000000 9.9998886718268301e-321 inf
+2147483647 Math result not representable
+3 12 -34 words
+2023-11-14 22:13:20 Tue 318 1700000000
+5 5
+value none

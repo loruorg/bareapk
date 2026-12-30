@@ -1,0 +1,49 @@
+a32 constant: fe50767f0aa6d059
+a32 register: 3ecfc8b7e3d4d7e4
+a32 shifted: bcb2488142833070
+a32 product: 9d4208c680a06f3c
+a32 halves: 4c3584f9aa8f792f
+a32 saturated sum: 12abf000b4347ae7
+a32 clz: 0e04f1bb5f534382
+a32 movw: b8c3524e00f07353
+a32 parallel: 2c98a03374270b1e
+a32 pack: ec083f896e46aa83
+a32 select: 0620ed468318f0af
+a32 saturate: 367a984d30beabda
+a32 saturate two: b3ca411a6db23f4d
+a32 extend: 55217301b2943d94
+a32 reverse: f2fa4f996384dd15
+a32 dual: 7977185537a6c4cb
+a32 divide: 8cc3cc5471c35cb2
+a32 differences: b7ce45bfface382f
+a32 field: ed3fcb0fd26b1a4c
+a32 insert: 7f4395131638eb16
+a32 memory: ee1114c310060f6b
+a32 memory back: a81b83fed6c7f529
+a32 memory index: 68ae5bbe42bff957
+a32 memory extra: a861e74b3df05395
+a32 many: 42b141d729d9ff79
+t32 short: d5fb84d7d83d77ae
+t32 constant: c3876973ed456200
+t32 register: 8cef9436a41019d5
+t32 binary: 152cf120e693e958
+t32 operations: 15a9ee0954ee736f
+t32 multiply: 5e430b4d9d51bb54
+t32 long: 26948d14f476f9b0
+vfp single: c43370fc38e30a96
+vfp double: 3ca7176bd32f29a0
+vfp move: c8ff7c743e07772c
+vfp memory: 15ab0b1ea5cdbe99
+neon same: 03bd497bd4b740d2
+neon same float: 6f950b5779cd55b7
+neon shift: e892c32dc9d0b3cb
+neon constant: f351e40b1bf6376f
+neon long: 49ce0ad5798c2169
+neon lane: 36cbda5fcfe6ec7d
+neon misc: 45fbdb003337284f
+neon misc float: 14f58de6dbbd9fc2
+neon ext: 7bb5149ece03c39b
+neon table: 882481512a30ab69
+neon dup: 346a195a15d16625
+neon structures: b2cf01f313c95312
+neon one lane: 798d71a1b77c8d8b

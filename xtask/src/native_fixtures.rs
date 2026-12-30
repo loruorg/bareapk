@@ -107,7 +107,8 @@ fn run_kind(kind: &Kind, names: &[String]) -> Result<(), String> {
     let mut jobs = vec![];
     for source in &sources {
         let name = source.file_stem().and_then(|s| s.to_str()).ok_or("a file name is not text")?;
-        if (!names.is_empty() && !names.iter().any(|n| n == name)) || (!main && ARM64_ONLY.contains(&name)) {
+        let other = !main && ARM64_ONLY.contains(&name) || name == "arm32" && kind.abi != "armeabi-v7a";
+        if (!names.is_empty() && !names.iter().any(|n| n == name)) || other {
             continue;
         }
         let cxx = source.extension().is_some_and(|e| e == "cpp");
@@ -125,7 +126,11 @@ fn run_kind(kind: &Kind, names: &[String]) -> Result<(), String> {
             c.args(["-O2", "-g1", "-Wall"]).args(kind.options);
             if kind.abi == "armeabi-v7a" {
                 // Both instruction sets of 32-bit Arm. Apps have mostly the second one.
-                c.arg(if matches!(name, "basic" | "floats" | "bench") { "-marm" } else { "-mthumb" });
+                c.arg(if matches!(name, "basic" | "floats" | "bench" | "arm32") {
+                    "-marm"
+                } else {
+                    "-mthumb"
+                });
             }
             c.args(more).arg(source).arg("-o").arg(out.join(output));
             if !cxx {
