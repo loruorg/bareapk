@@ -13,6 +13,10 @@ keywords = ["android", "opengl", "gles", "egl", "wgpu"]
 categories = ["graphics", "rendering", "emulators"]
 
 [dependencies]
+bytemuck.workspace = true
+naga.workspace = true
+parking_lot.workspace = true
+wgpu.workspace = true
 
 [lints]
 workspace = true

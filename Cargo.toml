@@ -71,6 +71,7 @@ linesweeper = "0.5"
 md-5 = "0.11"
 memmap2 = "0.9.9"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
+naga = "31"
 num-bigint = "0.4.6"
 p224 = { version = "0.14.0-rc.15", default-features = false, features = ["ecdsa"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
@@ -99,6 +100,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "
 tokio-stream = "0.1"
 unicode-bidi = "0.3.18"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+wgpu = { version = "31", default-features = false, features = ["std", "metal", "dx12", "vulkan", "naga-ir"] }
 windows-sys = "0.61.2"
 x25519-dalek = { version = "3", default-features = false }
 zune-jpeg = "0.5.19"

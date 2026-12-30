@@ -1,0 +1,96 @@
+use std::sync::Arc;
+
+use super::{Linked, Place, Source, Wishes, link};
+use crate::glsl::{Stage, compile};
+
+fn program(vertex: &str, fragment: &str, wishes: &Wishes) -> Result<Linked, String> {
+    let one =
+        |text: &str, stage| Arc::new(compile(text, stage, 320).unwrap_or_else(|e| panic!("{e}\n{text}")));
+    link(vec![one(fragment, Stage::Fragment), one(vertex, Stage::Vertex)], wishes)
+}
+
+const HEAD: &str = "#version 300 es\nprecision highp float;\n";
+
+fn modern(vertex: &str, fragment: &str) -> Result<Linked, String> {
+    let fragment = format!("{HEAD}out vec4 color;\n{fragment}");
+    program(&format!("{HEAD}{vertex}"), &fragment, &Wishes::default())
+}
+
+#[test]
+fn uniforms_have_names_and_places() {
+    let linked = modern(
+        "struct L { vec3 at; float k[2]; sampler2D map; }; uniform L lights[2]; uniform mat4 m; uniform float unused;\n\
+         void main() { gl_Position = m * vec4(lights[1].at * lights[0].k[1] + texture(lights[0].map, vec2(0)).xyz, 1); }",
+        "uniform mat4 m; uniform sampler2D t; void main() { color = m[0] + texture(t, vec2(0)); }",
+    )
+    .unwrap();
+    let list: Vec<_> =
+        linked.uniforms.iter().map(|u| (&*u.name, u.count, u.offset, u.location.unwrap(), u.slot)).collect();
+    let wanted = [
+        ("lights[0].at", 1, 0, 0, 0),
+        ("lights[0].k[0]", 2, 16, 1, 0),
+        ("lights[0].map", 1, 48, 3, 0),
+        ("lights[1].at", 1, 48, 4, 1),
+        ("lights[1].k[0]", 2, 64, 5, 1),
+        ("lights[1].map", 1, 96, 7, 1),
+        ("m", 1, 96, 8, 2),
+        ("t", 1, 160, 9, 2),
+    ];
+    assert_eq!(list, wanted);
+    assert_eq!(linked.samplers.len(), 3);
+    let m = &linked.uniforms[6];
+    assert!(m.stages.has(Stage::Vertex) && m.stages.has(Stage::Fragment));
+    assert_eq!(linked.locations[2], Some((1, 1)));
+}
+
+#[test]
+fn blocks_are_shared_between_stages() {
+    let block = "layout(std140) uniform Camera { mat4 view; vec3 at; float k[2]; } camera;";
+    let linked = modern(
+        &format!("{block} void main() {{ gl_Position = camera.view[0]; }}"),
+        &format!("{block} void main() {{ color = camera.view[1]; }}"),
+    )
+    .unwrap();
+    assert_eq!((linked.blocks.len(), linked.blocks[0].size), (1, 112));
+    let names: Vec<_> = linked.uniforms.iter().map(|u| (&*u.name, u.offset, u.array_stride)).collect();
+    assert_eq!(names, [("Camera.view", 0, 0), ("Camera.at", 64, 0), ("Camera.k[0]", 80, 16)]);
+    let other = "layout(std140) uniform Camera { mat4 view; vec4 at; } camera;";
+    let refused = modern(
+        &format!("{block} void main() {{ gl_Position = camera.view[0]; }}"),
+        &format!("{other} void main() {{ color = camera.view[1]; }}"),
+    );
+    assert!(refused.unwrap_err().contains("Camera"));
+}
+
+#[test]
+fn varyings_fill_locations() {
+    let vertex = "out vec2 a; out vec2 b; out float c; out vec3 d; flat out int e; out vec4 unused; out mat2 f;\n\
+        void main() { a = b = vec2(1); c = 1.0; d = vec3(1); e = 1; gl_Position = vec4(1); }";
+    let fragment = "in vec2 a; in vec2 b; in float c; in vec3 d; flat in int e; in mat2 f;\n\
+        void main() { color = vec4(a, b) + vec4(d, c) + float(e) + f[0].x; }";
+    let linked = modern(vertex, fragment).unwrap();
+    let highest = linked.varyings.iter().map(|s| s.location).max();
+    assert_eq!(highest, Some(3), "{:?}", linked.varyings);
+    assert!(modern("void main() {}", "in vec4 v; void main() { color = v; }").is_err());
+    assert!(modern("out vec3 v; void main() {}", "in vec4 v; void main() { color = v; }").is_err());
+    assert!(modern("void main() {}", "in vec4 v; void main() { color = vec4(1); }").is_ok());
+}
+
+#[test]
+fn attributes_and_captures_are_found() {
+    let wishes = Wishes {
+        attributes: [("normal".to_owned(), 3)].into(),
+        captured: vec!["gl_Position".into(), "list[1]".into()],
+    };
+    let vertex = "attribute vec3 normal; attribute vec4 at; attribute mat4 m; varying vec2 list[2];\n\
+        void main() { list[0] = list[1] = normal.xy; gl_Position = m * at; }";
+    let linked = program(vertex, "void main() {}", &wishes).unwrap();
+    let mut places: Vec<_> = linked.attributes.iter().map(|a| (&*a.name, a.location.unwrap())).collect();
+    places.sort_unstable();
+    assert_eq!(places, [("at", 0), ("m", 4), ("normal", 3)]);
+    assert_eq!(linked.captured[0].source, Source::Position);
+    let Source::Slots(slots) = &linked.captured[1].source else { panic!("{:?}", linked.captured) };
+    assert_eq!((slots.len(), slots[0].component), (1, 2));
+    let list = linked.shaders[0].variables.iter().position(|v| &*v.name == "list").unwrap();
+    assert!(matches!(linked.place(Stage::Vertex, list as u32), Some(Place::Slots(s)) if s.len() == 2));
+}
