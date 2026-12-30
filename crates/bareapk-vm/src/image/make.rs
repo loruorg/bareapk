@@ -600,8 +600,10 @@ fn add_code(env: &Env, path: &Path, key: &Key, make: MakeCode<'_>) -> Result<Opt
 /// stay, because somebody can use two versions of the program in turns.
 pub(super) fn remove_old(folder: &Path, extension: &str) {
     const KEPT: usize = 3;
-    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
+    let files: Vec<_> =
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
     let mut images: Vec<_> = files
+        .iter()
         .filter(|p| p.extension().is_some_and(|e| e == extension))
         .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
         .collect();
@@ -613,11 +615,13 @@ pub(super) fn remove_old(folder: &Path, extension: &str) {
         if !file.as_ref().is_ok_and(|f| f.try_lock().is_ok()) {
             continue;
         }
-        // Windows keeps a file that a session has mapped. The next maker tries it again.
-        let _ = std::fs::remove_file(path);
-        for other in ["code", "plan", "classes.new"] {
-            let _ = std::fs::remove_file(path.with_extension(other));
-        }
+        let name = path.file_stem().unwrap_or_default().as_encoded_bytes();
+        let is_part = |p: &&std::path::PathBuf| {
+            p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(name)) && !name.is_empty()
+        };
+        // Its machine code and its plan go with it. Windows keeps a file that a session has mapped, and the next maker tries it
+        // again.
+        files.iter().filter(is_part).for_each(|p| _ = std::fs::remove_file(p));
     }
 }
 
