@@ -16,7 +16,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::documents::{STORAGE, create, mime_of, open_flags};
-use super::sql::{self, cursor, failed, text_value, values_of};
+use super::rows::{answer, cursor, failed, text_of, values_of};
 use super::{Provider, Query, Uri};
 use crate::files;
 use crate::session::Session;
@@ -105,13 +105,14 @@ impl Media {
             Ok(base)
         };
         // A damaged file loses only the numbers of the rows.
-        let base = open(&file.to_string_lossy()).or_else(|_| open(":memory:")).map_err(|e| failed(env, e))?;
+        let base =
+            open(&file.to_string_lossy()).or_else(|_| open(":memory:")).map_err(|e| failed(env, &e))?;
         Ok(Self { session: session.clone(), base: Mutex::new(base), compared: Mutex::default() })
     }
 
     fn sql(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Vec<Vec<Value>>, Thrown> {
         let result = self.base.lock().query(sql, values);
-        result.map_err(|e| failed(env, e))
+        result.map_err(|e| failed(env, &e))
     }
 
     /// Brings the rows in line with the files.
@@ -196,7 +197,7 @@ impl Media {
         let result = base.query(sql, &values);
         let id = base.last_insert_rowid();
         drop(base);
-        result.map_err(|e| failed(env, e))?;
+        result.map_err(|e| failed(env, &e))?;
         if kind == schema::AUDIO {
             self.number_names(env, id)?;
         }
@@ -310,7 +311,7 @@ impl Provider for Media {
         let (condition, values) = self.condition(table, id, query);
         let limit = uri.parameters.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok());
         let query = Query { limit: query.limit.or(limit), ..query.clone() };
-        sql::answer(env, &self.base, table, &condition, &values, &query)
+        answer(env, &self.base, table, &condition, &values, &query)
     }
 
     fn mime(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
@@ -334,10 +335,10 @@ impl Provider for Media {
         };
         let values = values_of(env, values)?;
         let owner = Some(self.session.app.package());
-        let path = match text_value(&values, "_data") {
+        let path = match text_of(&values, "_data") {
             Some(path) => path.replacen("/sdcard/", &format!("{STORAGE}/"), 1),
             None => {
-                let folder = text_value(&values, "relative_path");
+                let folder = text_of(&values, "relative_path");
                 let folder = folder.as_deref().unwrap_or(default_folder(table)).trim_matches('/').to_owned();
                 if folder.split('/').any(|p| p == "..") {
                     return Err(env.throw_argument(&format!("the path {folder} leaves the storage")));
@@ -348,10 +349,10 @@ impl Provider for Media {
                     // A folder that exists is fine, and the file cannot be made if there is another reason.
                     let _ = env.vm().os().mkdirat(AT_FDCWD, &full, 0o770);
                 }
-                let mime = text_value(&values, "mime_type").unwrap_or_default().into_owned();
+                let mime = text_of(&values, "mime_type").unwrap_or_default();
                 let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis());
-                let name = text_value(&values, "_display_name").or_else(|| text_value(&values, "title"));
-                create(env, &full, &mime, &name.map_or_else(|| now.to_string(), |n| n.into_owned()))?
+                let name = text_of(&values, "_display_name").or_else(|| text_of(&values, "title"));
+                create(env, &full, &mime, &name.unwrap_or_else(|| now.to_string()))?
             }
         };
         let Some(id) = self.row_for(env, &path, owner)? else { return Ok(Ref::NULL) };
@@ -369,10 +370,9 @@ impl Provider for Media {
         for row in &rows {
             let (id, path) = (row[0].to_int(), row[1].to_text().text().into_owned());
             let (folder, name) = path.rsplit_once('/').unwrap_or_default();
-            let folder = text_value(&values, "relative_path")
+            let folder = text_of(&values, "relative_path")
                 .map_or_else(|| folder.to_owned(), |f| format!("{STORAGE}/{}", f.trim_matches('/')));
-            let name =
-                text_value(&values, "_display_name").map_or_else(|| name.to_owned(), |n| n.into_owned());
+            let name = text_of(&values, "_display_name").unwrap_or_else(|| name.to_owned());
             let to = format!("{folder}/{}", name.replace('/', "_"));
             if to != path && !to.split('/').any(|p| p == "..") && env.vm().os().rename(&path, &to).is_ok() {
                 self.sql(env, "DELETE FROM files WHERE _data = ?", &[Value::from(to.as_str())])?;

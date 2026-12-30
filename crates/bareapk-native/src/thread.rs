@@ -123,6 +123,26 @@ impl Thread {
         self.process.os()
     }
 
+    /// Reads a row of `long`, the type with the size of an address in which the kernel has most of its values. Numbers of a
+    /// guest with 32 bits come with their sign.
+    pub(crate) fn longs<const N: usize>(&self, at: u64) -> bareapk_os::Result<[i64; N]> {
+        if self.abi().is_wide() {
+            return user::read(at);
+        }
+        Ok(user::read::<[i32; N]>(at)?.map(i64::from))
+    }
+
+    /// Writes a row of `long`. Of a number that is too large for the guest, only the lower half arrives, as from a kernel
+    /// with 32 bits.
+    pub(crate) fn put_longs<const N: usize>(&self, at: u64, v: [i64; N]) -> bareapk_os::Result<()> {
+        if self.abi().is_wide() { user::write(at, v) } else { user::write(at, v.map(|n| n as i32)) }
+    }
+
+    /// The place of a guest address in this program. Null stays null.
+    pub(crate) fn host(&self, at: u64) -> u64 {
+        if self.abi().is_wide() || at == 0 { at } else { user::host(at) }
+    }
+
     /// The state of the vector units of an x86 guest as `XSAVE` stores it. Changes count when the guest goes on.
     pub(crate) fn extended(&mut self) -> Option<&mut [u8]> {
         self.engine.extended(&self.cpu)
@@ -290,7 +310,7 @@ impl Thread {
             let at = self.clear_tid;
             self.clear_tid = 0;
             if user::write(at, 0u32).is_ok() {
-                let _ = self.os().futex_wake(at as usize, 1, u32::MAX);
+                let _ = self.os().futex_wake(self.host(at) as usize, 1, u32::MAX);
             }
         }
     }

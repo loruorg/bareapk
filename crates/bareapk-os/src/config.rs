@@ -210,6 +210,16 @@ impl OsConfig {
                 c.mounts.push(Mount::host(at, HostFolder::read_only(image.join(from))));
             }
         }
+        if folder == "lib" {
+            // As on a device with 64 bits, those libraries are there too. Nothing of them runs, but their names count.
+            let wide = ["arm64-v8a", "x86_64"].map(|abi| image.join("lib").join(abi));
+            if let Some(path) = wide.into_iter().find(|p| p.exists()) {
+                c.mounts.push(Mount::host("/system/lib64", HostFolder::read_only(path)));
+            }
+            // The C library for them is older, and looks for the time zones where they were before the modules.
+            c.mounts
+                .push(Mount::host("/system/usr/share/zoneinfo", HostFolder::read_only(image.join("tz/tz"))));
+        }
         let package = &layout.package;
         c.mounts.push(Mount::host(
             format!("/data/data/{package}"),

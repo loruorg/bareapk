@@ -13,7 +13,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::documents::{STORAGE, open_flags};
-use super::sql::{self, failed, text_value, values_of};
+use super::rows::{answer, failed, text_of, values_of};
 use super::{Provider, Query, Uri};
 use crate::java;
 use crate::session::Session;
@@ -93,7 +93,7 @@ fn number(uri: &Uri) -> Option<i64> {
 impl State {
     fn sql(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Vec<Vec<Value>>, Thrown> {
         let result = self.base.lock().query(sql, values);
-        result.map_err(|e| failed(env, e))
+        result.map_err(|e| failed(env, &e))
     }
 
     fn set(&self, env: &Env, id: i64, status: i64, done: i64) -> Result<(), Thrown> {
@@ -264,7 +264,8 @@ impl Downloads {
             Ok(base)
         };
         // A damaged file loses only the list.
-        let base = open(&file.to_string_lossy()).or_else(|_| open(":memory:")).map_err(|e| failed(env, e))?;
+        let base =
+            open(&file.to_string_lossy()).or_else(|_| open(":memory:")).map_err(|e| failed(env, &e))?;
         let state =
             Arc::new(State { session: session.clone(), base: Mutex::new(base), running: Mutex::default() });
         // Those that the end of the last session cut off begin again.
@@ -286,7 +287,7 @@ impl Downloads {
 impl Provider for Downloads {
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
         let (condition, values) = Self::condition(uri, query);
-        sql::answer(env, &self.0.base, "downloads", &condition, &values, query)
+        answer(env, &self.0.base, "downloads", &condition, &values, query)
     }
 
     fn mime(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
@@ -299,18 +300,16 @@ impl Provider for Downloads {
         let values = values_of(env, values)?;
         let known: Vec<&(String, Value)> =
             values.iter().filter(|(n, _)| WANTED.contains(&n.as_str())).collect();
-        let names: Vec<&str> = known.iter().map(|(n, _)| n.as_str()).collect();
+        let mut names: Vec<&str> = known.iter().map(|(n, _)| n.as_str()).collect();
+        names.extend(["status", "lastmod", "_data", "total_bytes"]);
         // A file that is there already comes with its status and place.
         let is_done = values.iter().any(|(n, v)| n == "status" && v.to_int() == SUCCESS);
         let status = if is_done { SUCCESS } else { PENDING };
-        let data = text_value(&values, "_data").map_or(Value::Null, |d| Value::from(&*d));
+        let data = text_of(&values, "_data").map_or(Value::Null, |d| Value::from(d.as_str()));
         let total =
             values.iter().find(|(n, _)| n == "total_bytes").map_or(Value::Int(-1), |(_, v)| v.clone());
-        let sql = format!(
-            "INSERT INTO rows ({}, status, lastmod, _data, total_bytes) VALUES ({}?, ?, ?, ?)",
-            names.join(", "),
-            "?, ".repeat(names.len())
-        );
+        let sql =
+            format!("INSERT INTO rows ({}) VALUES ({})", names.join(", "), vec!["?"; names.len()].join(", "));
         let mut all: Vec<Value> = known.iter().map(|(_, v)| v.clone()).collect();
         all.extend([Value::Int(status), Value::Int(now()), data, total]);
         let id = {
@@ -318,7 +317,7 @@ impl Provider for Downloads {
             let done = base.query(&sql, &all);
             let id = base.last_insert_rowid();
             drop(base);
-            done.map_err(|e| failed(env, e))?;
+            done.map_err(|e| failed(env, &e))?;
             id
         };
         for (_, value) in values.iter().filter(|(n, _)| n.starts_with("http_header_")) {

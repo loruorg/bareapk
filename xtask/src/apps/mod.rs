@@ -2,13 +2,14 @@
 //!
 //! The folder has the APKs that the scripts name. Logs and pictures go to `target/apps`.
 
+mod authority;
 mod driver;
+mod make;
 mod player;
 mod report;
 mod script;
 mod server;
 
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -18,11 +19,12 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use self::authority::Authority;
 use self::driver::Driver;
 use self::player::{Places, Player};
 use self::report::{Limits, Row, Use};
-use self::script::Script;
-use self::server::Server;
+use self::script::{Content, Script};
+use self::server::{HOST, Server};
 
 /// When the memory and the processor time of a still app are read, in milliseconds after its start.
 const REST_MS: u64 = 6000;
@@ -87,9 +89,9 @@ impl Options {
     }
 }
 
-/// Puts the address of the web server into a text of a script.
-fn fill(text: &str, server: SocketAddr) -> String {
-    text.replace("{server}", &format!("http://{server}")).replace("{host}", &server.to_string())
+/// Puts the address of the server for pages without one into a text of a script.
+fn fill(text: &str) -> String {
+    text.replace("{server}", &format!("http://{HOST}")).replace("{host}", HOST)
 }
 
 pub fn run(arguments: &[String]) -> Result<(), String> {
@@ -101,16 +103,28 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         Some(program) => std::path::absolute(program).map_err(|e| e.to_string())?,
         None => build(root, &target)?,
     };
+    if !program.is_file() {
+        return Err(format!("there is no program {}", program.display()));
+    }
     let out = target.join("apps");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let work = Work { options: &options, program: &program, out: &out };
-    let mut rows = in_parallel(options.jobs, &scripts, |(name, script)| work.app(name, script));
+    // Scripts with servers need it.
+    let authority = Authority::new()?;
+    let platform = out.join("platform");
+    if scripts.iter().any(|(_, s)| !s.pages.is_empty()) {
+        authority.platform(&options.image, &platform)?;
+    }
+    let work = Work { options: &options, program: &program, out: &out, authority, platform };
+    let mut rows = in_parallel(options.jobs, &scripts, |(name, script)| {
+        let row = work.app(name, script);
+        println!("{} {name}", if row.failure.is_some() { "FAILED" } else { "passed" });
+        row
+    });
     // Alone, so that the other apps do not make the first picture late.
-    for (row, (name, script)) in rows.iter_mut().zip(&scripts) {
-        if !options.only_scripts {
+    if !options.only_scripts {
+        for (row, (name, script)) in rows.iter_mut().zip(&scripts) {
             row.first_ms = work.first_picture(name, script);
         }
-        println!("{}", row.line(&options.limits));
     }
     let text = report::summary(&rows, &options.limits);
     std::fs::write(out.join("summary.txt"), &text).map_err(|e| format!("summary.txt: {e}"))?;
@@ -176,6 +190,9 @@ struct Work<'a> {
     options: &'a Options,
     program: &'a Path,
     out: &'a Path,
+    authority: Authority,
+    /// The platform folder for scripts with servers.
+    platform: PathBuf,
 }
 
 impl Work<'_> {
@@ -220,21 +237,32 @@ impl Work<'_> {
         let folder = self.folder(name, "script")?;
         let shared = folder.join("shared");
         std::fs::create_dir_all(&shared).map_err(|e| format!("{}: {e}", shared.display()))?;
-        let server = Server::start(script.pages.clone()).map_err(|e| format!("the web server: {e}"))?;
+        let mut pages = script.pages.clone();
+        pages.iter_mut().for_each(|page| page.content = fill(&page.content));
+        // Without servers a script gets no network at all, so it means the same on each computer.
+        let server = (!pages.is_empty()).then(|| Server::start(pages, &self.authority)).transpose()?;
         for file in &script.files {
             let path = shared.join(&file.name);
             let parent = path.parent().unwrap_or(&shared);
+            let content = match &file.content {
+                Content::Text(text) => fill(text).into_bytes(),
+                Content::Bytes(bytes) => bytes.clone(),
+            };
             std::fs::create_dir_all(parent)
-                .and_then(|()| std::fs::write(&path, fill(&file.content, server.address)))
+                .and_then(|()| std::fs::write(&path, content))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         let places =
             Places { apk: self.apk(script)?, shared, out: self.out.to_owned(), name: name.to_owned() };
-        let mut driver = Driver::start(self.program, &self.options.image, &folder)?;
-        let mut player = Player::new(&mut driver, &places, &server);
+        let image = if server.is_some() { &self.platform } else { &self.options.image };
+        let mut driver = Driver::start(self.program, image, &folder)?;
+        let mut player = Player::new(&mut driver, &places, server.as_ref());
         let result = player.play(script);
         // The app may have ended, and then there is nothing to see.
         let _ = player.picture(if result.is_ok() { "end" } else { "failed" });
+        let story = std::mem::take(&mut player.story);
+        std::fs::write(self.out.join(format!("{name}.steps.txt")), story)
+            .map_err(|e| format!("the steps: {e}"))?;
         let events = driver.events();
         std::fs::write(self.out.join(format!("{name}.log")), report::log(&events))
             .map_err(|e| format!("the log: {e}"))?;

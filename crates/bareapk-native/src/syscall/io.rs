@@ -14,39 +14,47 @@ use crate::thread::Thread;
 use crate::user;
 
 /// `struct iovec`: addresses and lengths.
-pub(super) fn vectors(at: u64, count: u64) -> Result<Vec<[u64; 2]>> {
+pub(super) fn vectors(t: &Thread, at: u64, count: u64) -> Result<Vec<[u64; 2]>> {
     if count > 1024 {
         return Err(Errno::EINVAL);
     }
-    (0..count).map(|i| user::read(at + 16 * i)).collect()
+    let word = t.abi().word();
+    let one = |i: u64| Ok([t.read_address(at + 2 * word * i)?, t.read_address(at + 2 * word * i + word)?]);
+    (0..count).map(one).collect()
 }
 
 fn read_vectors(
+    t: &Thread,
     at: u64,
     count: u64,
     f: impl FnOnce(&mut [IoSliceMut<'_>]) -> Result<usize>,
 ) -> Result<Answer> {
     let mut parts = vec![];
-    for [at, len] in vectors(at, count)? {
+    for [at, len] in vectors(t, at, count)? {
         parts.push(IoSliceMut::new(user::buffer(at, len)?));
     }
     ok(f(&mut parts))
 }
 
-fn write_vectors(at: u64, count: u64, f: impl FnOnce(&[IoSlice<'_>]) -> Result<usize>) -> Result<Answer> {
+fn write_vectors(
+    t: &Thread,
+    at: u64,
+    count: u64,
+    f: impl FnOnce(&[IoSlice<'_>]) -> Result<usize>,
+) -> Result<Answer> {
     let mut parts = vec![];
-    for [at, len] in vectors(at, count)? {
+    for [at, len] in vectors(t, at, count)? {
         parts.push(IoSlice::new(user::input(at, len)?));
     }
     ok(f(&parts))
 }
 
 /// A relative time from `struct timespec`. A null pointer is "for ever".
-pub(super) fn time_limit(at: u64) -> Result<Option<Duration>> {
+pub(super) fn time_limit(t: &Thread, at: u64) -> Result<Option<Duration>> {
     if at == 0 {
         return Ok(None);
     }
-    let [sec, nsec]: [i64; 2] = user::read(at)?;
+    let [sec, nsec]: [i64; 2] = t.longs(at)?;
     if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
         return Err(Errno::EINVAL);
     }
@@ -89,8 +97,8 @@ fn epoll_wait(t: &mut Thread, a: Args, timeout: Option<Duration>) -> Result<Answ
 
 /// `pselect6` over `poll`. The last argument leads to a mask and its size.
 fn pselect(t: &mut Thread, a: Args) -> Result<Answer> {
-    let mask = if a[5] == 0 { 0 } else { user::read::<u64>(a[5])? };
-    let limit = time_limit(a[4])?;
+    let mask = if a[5] == 0 { 0 } else { t.read_address(a[5])? };
+    let limit = time_limit(t, a[4])?;
     select(t, a, limit, mask)
 }
 
@@ -161,7 +169,14 @@ fn millis(v: i32) -> Option<Duration> {
 
 /// `struct flock`: type, whence, start, length.
 fn record_lock(os: &Os, fd: i32, command: i32, at: u64) -> Result<Answer> {
-    let b: [u8; 32] = user::read(at)?;
+    if let Some(kind) = lock(os, fd, command, &user::read(at)?)? {
+        user::write(at, kind)?;
+    }
+    Ok(0u64.into())
+}
+
+/// Returns the type to write back when the call asks for a lock that stands in the way.
+pub(super) fn lock(os: &Os, fd: i32, command: i32, b: &[u8; 32]) -> Result<Option<[u8; 2]>> {
     let kind = i16::from_le_bytes([b[0], b[1]]) as i32;
     let whence = i16::from_le_bytes([b[2], b[3]]) as i32;
     let word = |i: usize| i64::from_le_bytes(b[i..i + 8].try_into().unwrap_or([0; 8]));
@@ -176,10 +191,13 @@ fn record_lock(os: &Os, fd: i32, command: i32, at: u64) -> Result<Answer> {
         return Err(Errno::EINVAL);
     }
     match command {
-        F_OFD_SETLK | F_OFD_SETLKW => ok(os.ofd_lock(fd, kind, start, len, command == F_OFD_SETLKW)),
+        F_OFD_SETLK | F_OFD_SETLKW => {
+            os.ofd_lock(fd, kind, start, len, command == F_OFD_SETLKW)?;
+            Ok(None)
+        }
         // Locks of a process never stand in its own way, and there is no other process.
-        F_GETLK | F_OFD_GETLK => ok(user::write(at, (F_UNLCK as i16).to_le_bytes())),
-        _ => ok(os.file(fd).map(|_| ())),
+        F_GETLK | F_OFD_GETLK => Ok(Some((F_UNLCK as i16).to_le_bytes())),
+        _ => os.file(fd).map(|_| None),
     }
 }
 
@@ -196,6 +214,10 @@ fn ioctl(os: &Os, fd: i32, request: u32, arg: u64) -> Result<Answer> {
         ASHMEM_SET_SIZE | ASHMEM_SET_PROT_MASK => (0, false),
         _ => ((request >> 16 & 0x3fff) as usize, request >> 31 != 0),
     };
+    // `RNDGETENTCNT`: the bits of entropy that the kernel has. Old C libraries want to know before they use random numbers.
+    if request == 0x8004_5200 && matches!(&*os.file(fd)?.path(), "/dev/urandom" | "/dev/random") {
+        return ok(user::write(arg, 256i32));
+    }
     if matches!(request, 0x5450 | 0x5451) {
         // `FIONCLEX` and `FIOCLEX`.
         return ok(os.set_cloexec(fd, request == 0x5451));
@@ -231,7 +253,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 ok(os.epoll_ctl(fd, i1, i2, event))
             }
             22 => epoll_wait(t, a, millis(i3)),
-            441 => epoll_wait(t, a, time_limit(a[3])?),
+            441 => epoll_wait(t, a, time_limit(t, a[3])?),
             23 => ok(os.dup(fd)),
             24 => {
                 if fd == i1 || i2 & !O_CLOEXEC != 0 {
@@ -265,11 +287,11 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             62 => ok(os.lseek(fd, a[1] as i64, i2)),
             63 => ok(os.read(fd, user::buffer(a[1], a[2])?)),
             64 => ok(os.write(fd, user::input(a[1], a[2])?)),
-            65 => read_vectors(a[1], a[2], |v| os.readv(fd, v)),
-            66 => write_vectors(a[1], a[2], |v| os.writev(fd, v)),
+            65 => read_vectors(t, a[1], a[2], |v| os.readv(fd, v)),
+            66 => write_vectors(t, a[1], a[2], |v| os.writev(fd, v)),
             67 => ok(os.pread(fd, user::buffer(a[1], a[2])?, a[3] as i64)),
             68 => ok(os.pwrite(fd, user::input(a[1], a[2])?, a[3] as i64)),
-            69 | 286 if a[3] as i64 != -1 => read_vectors(a[1], a[2], |v| {
+            69 | 286 if a[3] as i64 != -1 => read_vectors(t, a[1], a[2], |v| {
                 let (mut at, mut sum) = (a[3] as i64, 0);
                 for part in v {
                     let n = os.pread(fd, part, at)?;
@@ -280,7 +302,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 }
                 Ok(sum)
             }),
-            70 | 287 if a[3] as i64 != -1 => write_vectors(a[1], a[2], |v| {
+            70 | 287 if a[3] as i64 != -1 => write_vectors(t, a[1], a[2], |v| {
                 let (mut at, mut sum) = (a[3] as i64, 0);
                 for part in v {
                     let n = os.pwrite(fd, part, at)?;
@@ -291,8 +313,8 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 }
                 Ok(sum)
             }),
-            286 => read_vectors(a[1], a[2], |v| os.readv(fd, v)),
-            287 => write_vectors(a[1], a[2], |v| os.writev(fd, v)),
+            286 => read_vectors(t, a[1], a[2], |v| os.readv(fd, v)),
+            287 => write_vectors(t, a[1], a[2], |v| os.writev(fd, v)),
             71 => {
                 if a[2] == 0 {
                     return ok(os.sendfile(fd, i1, None, a[3] as usize));
@@ -315,11 +337,11 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 Ok(n.into())
             }
             72 => pselect(t, a),
-            73 => poll(t, a, time_limit(a[2])?, a[3]),
+            73 => poll(t, a, time_limit(t, a[2])?, a[3]),
             x86_64::POLL => poll(t, a, millis(i2), 0),
             x86_64::SELECT => {
                 // Seconds and microseconds.
-                let limit = if a[4] == 0 { None } else { Some(user::read::<[i64; 2]>(a[4])?) };
+                let limit = if a[4] == 0 { None } else { Some(t.longs::<2>(a[4])?) };
                 if limit.is_some_and(|[s, us]| s < 0 || us < 0) {
                     return Err(Errno::EINVAL);
                 }
@@ -333,7 +355,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             85 => ok(os.timerfd_create(fd, i1)),
             86 => {
                 // Period, then the first end.
-                let v: [i64; 4] = user::read(a[2])?;
+                let v: [i64; 4] = t.longs(a[2])?;
                 let nanos = |s: i64, n: i64| {
                     if s < 0 || !(0..1_000_000_000).contains(&n) {
                         Err(Errno::EINVAL)
@@ -343,11 +365,11 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 };
                 let old = os.timerfd_settime(fd, i1, nanos(v[2], v[3])?, nanos(v[0], v[1])?)?;
                 if a[3] != 0 {
-                    user::write(a[3], timer_value(old))?;
+                    t.put_longs(a[3], timer_value(old))?;
                 }
                 Ok(0u64.into())
             }
-            87 => ok(user::write(a[1], timer_value(os.timerfd_gettime(fd)?))),
+            87 => ok(t.put_longs(a[1], timer_value(os.timerfd_gettime(fd)?))),
             // Advice about reading ahead.
             213 | 223 => ok(os.file(fd).map(|_| ())),
             279 => ok(os.memfd_create(&String::from_utf8_lossy(&user::text(a[0])?), i1)),

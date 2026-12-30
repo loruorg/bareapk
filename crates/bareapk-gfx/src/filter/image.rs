@@ -112,6 +112,9 @@ pub(crate) struct Context<'a> {
     pub pool: &'a Pool,
 }
 
+/// How far around its result a program can read its input. A phone gives it nothing outside of the result.
+const AROUND: i32 = 64;
+
 impl ImageFilter {
     /// The pixels that can be other than transparent when the input fills `src`. `None` when that has no limit.
     pub(crate) fn reach(&self, src: IRect, m: &Matrix) -> Option<IRect> {
@@ -157,10 +160,23 @@ impl ImageFilter {
             }
             ImageFilter::Color { input, .. } => of(input, wanted),
             ImageFilter::Bitmap { .. } | ImageFilter::Shader(_) => IRect::EMPTY,
-            // A program can read anywhere.
-            ImageFilter::Runtime { input, .. } => of(input, wanted.outset(1 << 20, 1 << 20)),
+            ImageFilter::Runtime { input, .. } => of(input, wanted.outset(AROUND, AROUND)),
             ImageFilter::Blend { dst, src, .. } => of(dst, wanted).union(&of(src, wanted)),
             ImageFilter::Chain { outer, inner } => inner.needs(outer.needs(wanted, m), m),
+        }
+    }
+
+    /// If a program takes part, which can move the content anywhere.
+    fn has_program(&self) -> bool {
+        let of = |f: &Option<Arc<ImageFilter>>| f.as_ref().is_some_and(|f| f.has_program());
+        match self {
+            ImageFilter::Runtime { .. } => true,
+            ImageFilter::Offset { input, .. }
+            | ImageFilter::Blur { input, .. }
+            | ImageFilter::Color { input, .. } => of(input),
+            ImageFilter::Bitmap { .. } | ImageFilter::Shader(_) => false,
+            ImageFilter::Blend { dst, src, .. } => of(dst) || of(src),
+            ImageFilter::Chain { outer, inner } => outer.has_program() || inner.has_program(),
         }
     }
 
@@ -221,7 +237,7 @@ impl ImageFilter {
                 paint(&[(&s.with_local(m), BlendMode::Src)], None, cx.wanted, &info, cx.pool)
             }
             ImageFilter::Runtime { effect, child, input: i } => {
-                let p = input(i, cx.wanted.outset(1 << 20, 1 << 20));
+                let p = input(i, cx.wanted.outset(AROUND, AROUND).union(&src.bounds()));
                 let content = match &p {
                     // The program works in its own space, so the picture gets there with the inverse.
                     Some(p) => p.shader(TileMode::Decal).with_local(&m.invert()?),
@@ -242,7 +258,11 @@ impl ImageFilter {
                 paint(&[(&shader(&d), BlendMode::Src), (&shader(&s), *mode)], None, bounds, &info, cx.pool)
             }
             ImageFilter::Chain { outer, inner } => {
-                let mid = inner.run(src, &Context { wanted: outer.needs(cx.wanted, m), ..*cx })?;
+                let mut wanted = outer.needs(cx.wanted, m);
+                if outer.has_program() {
+                    wanted = wanted.union(&src.bounds());
+                }
+                let mid = inner.run(src, &Context { wanted, ..*cx })?;
                 outer.run(&mid, cx)
             }
         }
@@ -414,5 +434,14 @@ mod tests {
         let f = ImageFilter::Runtime { effect, child: "content".into(), input: None };
         let p = run(&f, ALL);
         assert_eq!((at(&p, 5, 20).g, at(&p, 25, 20).a), (1.0, 0.0));
+        // Its input has no limit here.
+        let endless = |input| ImageFilter::Blur { sigma_x: 2.0, sigma_y: 2.0, edge: TileMode::Clamp, input };
+        let ImageFilter::Runtime { effect, child, .. } = f else { unreachable!() };
+        let program = |input| ImageFilter::Runtime { effect: effect.clone(), child: child.clone(), input };
+        let inside = program(Some(Arc::new(endless(None))));
+        let chain = ImageFilter::Chain { outer: Arc::new(program(None)), inner: Arc::new(endless(None)) };
+        for filter in [inside, chain] {
+            assert_eq!(run(&filter, ALL).bounds(), ALL);
+        }
     }
 }

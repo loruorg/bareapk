@@ -53,7 +53,7 @@ fn prctl(t: &mut Thread, a: Args) -> Result<Answer> {
             } else {
                 format!("[anon:{}]", String::from_utf8_lossy(&name))
             };
-            t.os().memory().set_name(a[2] as usize, a[3] as usize, &name);
+            t.os().memory().set_name(t.host(a[2]) as usize, a[3] as usize, &name);
             Ok(0u64.into())
         }
         PR_GET_DUMPABLE | PR_GET_NO_NEW_PRIVS => Ok(0u64.into()),
@@ -95,9 +95,14 @@ fn arch_prctl(t: &mut Thread, a: Args) -> Result<Answer> {
     }
 }
 
+/// A limit that a `long` of the guest can have. All bits set stand for "no limit".
+fn limit_for(t: &Thread, v: u64) -> i64 {
+    if t.abi().is_wide() { v as i64 } else { u32::try_from(v).map_or(-1, |v| v as i32 as i64) }
+}
+
 fn affinity(t: &Thread, a: Args) -> Result<Answer> {
     let cpus = t.os().cpu_count();
-    if a[1] < cpus.div_ceil(8) as u64 || a[1] % 8 != 0 {
+    if a[1] < cpus.div_ceil(8) as u64 || !a[1].is_multiple_of(t.abi().word()) {
         return Err(Errno::EINVAL);
     }
     let mut mask = [0u8; 128];
@@ -151,7 +156,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             123 => affinity(t, a),
             125 => Ok(if matches!(i(0), 1 | 2) { 99u64 } else { 0 }.into()),
             126 => Ok(if matches!(i(0), 1 | 2) { 1u64 } else { 0 }.into()),
-            127 => ok(user::write(a[1], [0i64, 4_000_000])),
+            127 => ok(t.put_longs(a[1], [0i64, 4_000_000])),
             140 => {
                 if i(0) != 0 {
                     return Ok(0u64.into());
@@ -204,11 +209,11 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             }
             163 => {
                 let (soft, hard) = os.getrlimit(i(0))?;
-                ok(user::write(a[1], [soft, hard]))
+                ok(t.put_longs(a[1], [soft, hard].map(|v| limit_for(t, v))))
             }
             164 => {
-                let [soft, hard]: [u64; 2] = user::read(a[1])?;
-                ok(os.setrlimit(i(0), soft, hard))
+                let [soft, hard] = t.longs::<2>(a[1])?;
+                ok(os.setrlimit(i(0), soft as u64, hard as u64))
             }
             261 => {
                 if !own(i(0)) {
@@ -226,7 +231,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 let mut v = [0i64; 18];
                 (v[0], v[1]) = (cpu / NANOS, cpu % NANOS / 1000);
                 v[4] = os.memory_use().peak as i64 / 1024;
-                ok(user::write(a[1], v))
+                ok(t.put_longs(a[1], v))
             }
             167 => prctl(t, a),
             x86_64::ARCH_PRCTL => arch_prctl(t, a),

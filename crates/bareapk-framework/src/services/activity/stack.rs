@@ -6,6 +6,7 @@
 mod changes;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 
 use bareapk_control::{Event, ExitReason};
@@ -105,6 +106,8 @@ pub(crate) struct Stack {
     controller: Mutex<Option<Arc<Global>>>,
     /// The end of the session: activities that have not stopped yet, and who waits for them.
     closing: Mutex<Option<(Vec<u64>, SyncSender<()>)>>,
+    /// Nobody sees the screen, so no activity is resumed.
+    unseen: AtomicBool,
 }
 
 /// Everything that a start needs beside the intent.
@@ -162,30 +165,12 @@ fn is_translucent(env: &Env, info: Ref) -> Result<bool, Thrown> {
 
 /// An intent as the bytes of a `Parcel`. One with open files or binders cannot leave its process and loses its extras.
 fn to_bytes(env: &Env, intent: Ref) -> Result<Vec<u8>, Thrown> {
-    let bytes = |intent: Ref| -> Result<Vec<u8>, Thrown> {
-        let parcel: Ref = env.call_static("android/os/Parcel", "obtain", "()Landroid/os/Parcel;", ())?;
-        env.call::<()>(intent, "writeToParcel", "(Landroid/os/Parcel;I)V", (parcel, 0))?;
-        let array: Ref = env.call(parcel, "marshall", "()[B", ())?;
-        env.call::<()>(parcel, "recycle", "()V", ())?;
-        Ok(env.read_array::<i8>(array)?.into_iter().map(|b| b as u8).collect())
-    };
-    bytes(intent).or_else(|thrown| {
+    java::to_parcel(env, intent).or_else(|thrown| {
         env.catch(thrown);
         let plain = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         env.set_field(plain, "mExtras", Ref::NULL)?;
-        bytes(plain)
+        java::to_parcel(env, plain)
     })
-}
-
-/// Reads an intent of [`to_bytes`].
-fn from_bytes(env: &Env, bytes: &[u8]) -> Result<Ref, Thrown> {
-    let parcel: Ref = env.call_static("android/os/Parcel", "obtain", "()Landroid/os/Parcel;", ())?;
-    let bytes: Vec<i8> = bytes.iter().map(|b| *b as i8).collect();
-    let array = env.new_array_from(&bytes)?;
-    env.call::<()>(parcel, "unmarshall", "([BII)V", (array, 0, bytes.len() as i32))?;
-    env.call::<()>(parcel, "setDataPosition", "(I)V", (0,))?;
-    let creator: Ref = env.static_field("android/content/Intent", "CREATOR")?;
-    env.call(creator, "createFromParcel", "(Landroid/os/Parcel;)Ljava/lang/Object;", (parcel,))
 }
 
 impl Stack {
@@ -204,6 +189,7 @@ impl Stack {
             thread: Mutex::default(),
             controller: Mutex::default(),
             closing: Mutex::default(),
+            unseen: AtomicBool::new(false),
         }
     }
 
@@ -426,6 +412,12 @@ impl Stack {
             }
             (top, resumed)
         };
+        if self.unseen.load(Ordering::Relaxed) && top.is_some() {
+            return match resumed {
+                Some((resumed, finishing)) => self.pause(env, resumed, finishing),
+                None => self.stop_all(env),
+            };
+        }
         match (top, resumed) {
             (Some((top, _)), Some((resumed, false))) if top == resumed => Ok(()),
             (_, Some((resumed, finishing))) => self.pause(env, resumed, finishing),
@@ -631,6 +623,24 @@ impl Stack {
         Ok(())
     }
 
+    /// Somebody sees the screen or nobody does, as when another app comes in front of this one.
+    pub fn set_seen(&self, env: &Env, seen: bool) -> Result<(), Thrown> {
+        if self.unseen.swap(!seen, Ordering::Relaxed) == seen { self.settle(env) } else { Ok(()) }
+    }
+
+    fn stop_all(&self, env: &Env) -> Result<(), Thrown> {
+        let paused: Vec<u64> = {
+            let mut records = self.records.lock();
+            let paused = records.list.iter_mut().filter(|r| r.state == State::Paused && !r.finishing);
+            paused.map(|r| (r.state = State::Stopped, r.id).1).collect()
+        };
+        for id in paused {
+            let item = Item::new(env, "StopActivityItem")?;
+            self.send(env, id, &[], Some(item.object))?;
+        }
+        Ok(())
+    }
+
     pub fn stopped(&self, env: &Env, token: Ref, saved: Ref) {
         let saved = saved.non_null().map(|s| env.global(s));
         if let Some(id) = self.find(env, token) {
@@ -786,7 +796,7 @@ impl Stack {
         use bareapk_apk::manifest::ComponentKind::Activity;
         let app = &self.session.app;
         if let Some(begin) = self.session.begin.lock().take() {
-            let intent = from_bytes(env, &begin.intent)?;
+            let intent = java::from_parcel(env, "android/content/Intent", &begin.intent)?;
             let class =
                 java::text_field(env, env.field(intent, "mComponent")?, "mClass")?.unwrap_or_default();
             if let Some(component) = app.component(Activity, &class) {

@@ -489,6 +489,7 @@ impl Socket for InetSocket {
                 }
                 Attempt::Done(Ok(sent))
             });
+            os.net.traffic.count_sent(sent);
             return if sent > 0 { Ok(sent) } else { result };
         }
         let to = match m.to {
@@ -516,7 +517,10 @@ impl Socket for InetSocket {
         let v6 = h.socket.local_addr().is_ok_and(|a| a.is_ipv6());
         let to = if v6 { shown(to, AF_INET6) } else { to };
         run(os, &self.end.queue, wait, || match h.socket.send_to(m.bytes, &to.into()) {
-            Ok(n) => Attempt::Done(Ok(n)),
+            Ok(n) => {
+                os.net.traffic.count_sent(n);
+                Attempt::Done(Ok(n))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 h.blocked(POLLOUT);
                 Attempt::Again(None)
@@ -554,7 +558,11 @@ impl Socket for InetSocket {
                 }
             }
             let Some(h) = host else { return Attempt::Again(None) };
-            match h.receive(buf, peek) {
+            let received = h.receive(buf, peek);
+            if let (Ok((n, _)), false) = (&received, peek) {
+                os.net.traffic.count_received(*n);
+            }
+            match received {
                 Ok((n, _)) if self.tcp => Attempt::Done(Ok(none(n))),
                 Ok((n, from)) => {
                     let from = from.map(|a| shown(plain(a), self.domain).into());

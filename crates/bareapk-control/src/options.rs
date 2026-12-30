@@ -101,6 +101,10 @@ pub struct SessionOptions {
     /// Show a window on the host. Without it the session is headless.
     #[serde(default)]
     pub window: bool,
+    /// Keep the size and density of the screen in a window, and scale its picture. Without it the screen gets the size and
+    /// density of the window, so that each pixel of the app is one of the host.
+    #[serde(default)]
+    pub fixed_screen: bool,
     /// Play the sound of the app on the host. When it is absent, a session with a window has sound and a headless one is
     /// silent.
     #[serde(default)]
@@ -133,6 +137,7 @@ impl SessionOptions {
             network: Network::default(),
             activity: None,
             window: false,
+            fixed_screen: false,
             sound: None,
             grant_permissions: true,
             shared_folder: None,

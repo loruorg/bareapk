@@ -1,0 +1,240 @@
+//! Tables of a database in the profile, as content providers show them.
+
+use std::path::Path;
+
+use bareapk_sql::{Connection, Value};
+use bareapk_vm::{Env, Ref, Thrown};
+use parking_lot::Mutex;
+
+use super::Query;
+use crate::java;
+
+/// `ContentValues` as names in small letters and values.
+pub(super) type Row = Vec<(String, Value)>;
+
+pub(super) fn failed(env: &Env, error: &bareapk_sql::Error) -> Thrown {
+    env.throw("java/lang/IllegalArgumentException", &format!("the provider refuses: {}", error.message))
+}
+
+pub(super) fn values_of(env: &Env, values: Ref) -> Result<Row, Thrown> {
+    let mut out = Vec::new();
+    if values.is_null() {
+        return Ok(out);
+    }
+    let keys: Ref = env.call(values, "keySet", "()Ljava/util/Set;", ())?;
+    let keys = env.new_object("java/util/ArrayList", "(Ljava/util/Collection;)V", (keys,))?;
+    java::for_each(env, keys, |key| {
+        let value: Ref = env.call(values, "get", "(Ljava/lang/String;)Ljava/lang/Object;", (key,))?;
+        let name = env.string(key)?.to_lowercase();
+        out.push((name, value_of(env, value)?));
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+fn value_of(env: &Env, object: Ref) -> Result<Value, Thrown> {
+    if object.is_null() {
+        return Ok(Value::Null);
+    }
+    Ok(match env.class_of(object).name().as_ref() {
+        "java.lang.Boolean" => Value::Int(env.call::<bool>(object, "booleanValue", "()Z", ())?.into()),
+        "java.lang.Byte" | "java.lang.Short" | "java.lang.Integer" | "java.lang.Long" => {
+            Value::Int(env.call(object, "longValue", "()J", ())?)
+        }
+        "java.lang.Float" | "java.lang.Double" => Value::Real(env.call(object, "doubleValue", "()D", ())?),
+        "byte[]" | "[B" => {
+            Value::Blob(env.read_array::<i8>(object)?.into_iter().map(|b| b as u8).collect::<Vec<_>>().into())
+        }
+        _ => Value::from(java::string(env, object)?.unwrap_or_default().as_str()),
+    })
+}
+
+/// The text of a value, or None for null and for values that are not there.
+pub(super) fn text_of(row: &[(String, Value)], name: &str) -> Option<String> {
+    let value = &row.iter().find(|(n, _)| n == name)?.1;
+    (!matches!(value, Value::Null)).then(|| value.to_text().text().into_owned())
+}
+
+pub(super) fn set(row: &mut Row, name: &str, value: Value) {
+    row.retain(|(n, _)| n != name);
+    row.push((name.to_owned(), value));
+}
+
+/// A cursor with the rows of a statement.
+pub(super) fn cursor(env: &Env, names: &[String], rows: Vec<Vec<Value>>) -> Result<Ref, Thrown> {
+    let array = env.new_string_array(names)?;
+    let types = "([Ljava/lang/String;I)V";
+    let cursor = env.new_object("android/database/MatrixCursor", types, (array, rows.len() as i32))?;
+    for row in rows {
+        let cells = java::array(env, "java/lang/Object", row, |value| match value {
+            Value::Null => Ok(Ref::NULL),
+            Value::Int(n) => env.call_static("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", (n,)),
+            Value::Real(n) => env.call_static("java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", (n,)),
+            Value::Blob(bytes) => env.new_array_from::<i8>(bytemuck::cast_slice(bytes.bytes())),
+            other => env.new_string(&other.to_text().text()),
+        })?;
+        env.call::<()>(cursor, "addRow", "([Ljava/lang/Object;)V", (cells,))?;
+    }
+    Ok(cursor)
+}
+
+/// The rows of a table or view as a `Cursor`. `condition` begins with ` WHERE`, and has that of the query.
+pub(super) fn answer(
+    env: &Env,
+    base: &Mutex<Connection>,
+    table: &str,
+    condition: &str,
+    values: &[Value],
+    query: &Query,
+) -> Result<Ref, Thrown> {
+    let columns = match &query.columns {
+        Some(columns) if !columns.is_empty() => columns.join(", "),
+        _ => "*".into(),
+    };
+    let mut sql = format!("SELECT {columns} FROM {table}{condition}");
+    if let Some(order) = query.order.as_deref().filter(|o| !o.trim().is_empty()) {
+        sql += &format!(" ORDER BY {order}");
+    }
+    if let Some(limit) = query.limit {
+        sql += &format!(" LIMIT {limit} OFFSET {}", query.offset.unwrap_or(0));
+    }
+    let result = {
+        let mut base = base.lock();
+        base.prepare(&sql).and_then(|mut statement| {
+            let rows = base.rows(&mut statement, values)?;
+            Ok((statement.columns().iter().map(|c| c.name.clone()).collect::<Vec<_>>(), rows))
+        })
+    };
+    let (names, rows) = result.map_err(|e| failed(env, &e))?;
+    cursor(env, &names, rows)
+}
+
+/// A condition of the provider itself, with its values.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Condition {
+    pub sql: String,
+    pub values: Vec<Value>,
+}
+
+impl Condition {
+    pub fn new(sql: impl Into<String>, values: Vec<Value>) -> Self {
+        Self { sql: sql.into(), values }
+    }
+
+    pub fn number(column: &str, value: i64) -> Self {
+        Self::new(format!("{column} = {value}"), Vec::new())
+    }
+
+    /// This condition and that of the caller, from `WHERE` on.
+    fn with(&self, query: &Query) -> (String, Vec<Value>) {
+        let own = if self.sql.is_empty() { "1" } else { &self.sql };
+        let theirs = query.selection.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("1");
+        // The condition of the caller comes last, because old apps close its bracket to add a `GROUP BY`.
+        let sql = format!(" WHERE ({own}) AND ({theirs})");
+        let given = query.arguments.iter().map(|a| Value::from(a.as_str()));
+        (sql, self.values.iter().cloned().chain(given).collect())
+    }
+}
+
+/// A name that can stand in a statement as it is.
+fn is_plain(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub(super) struct Store(Mutex<Connection>);
+
+impl Store {
+    pub fn open(env: &Env, file: &Path, tables: &str) -> Result<Self, Thrown> {
+        let mut base = Connection::open(&file.to_string_lossy()).map_err(|e| failed(env, &e))?;
+        base.execute(tables).map_err(|e| failed(env, &e))?;
+        Ok(Self(Mutex::new(base)))
+    }
+
+    pub fn sql(&self, env: &Env, sql: &str, values: &[Value]) -> Result<Vec<Vec<Value>>, Thrown> {
+        let result = self.0.lock().query(sql, values);
+        result.map_err(|e| failed(env, &e))
+    }
+
+    /// Answers a question to a table or view with a `Cursor`.
+    pub fn select(
+        &self,
+        env: &Env,
+        table: &str,
+        own: &Condition,
+        query: &Query,
+        order: &str,
+        limit: Option<i64>,
+    ) -> Result<Ref, Thrown> {
+        let (condition, values) = own.with(query);
+        let order = query.order.clone().filter(|o| !o.trim().is_empty()).unwrap_or_else(|| order.to_owned());
+        let query = Query { order: Some(order), limit: query.limit.or(limit), ..query.clone() };
+        answer(env, &self.0, table, &condition, &values, &query)
+    }
+
+    /// Adds a row and gives its number.
+    pub fn insert(&self, env: &Env, table: &str, row: &Row) -> Result<i64, Thrown> {
+        if let Some((name, _)) = row.iter().find(|(n, _)| !is_plain(n)) {
+            return Err(env.throw_argument(&format!("{name} is not the name of a column")));
+        }
+        let names: Vec<&str> = row.iter().map(|(n, _)| n.as_str()).collect();
+        let marks = vec!["?"; names.len()].join(", ");
+        let sql = if names.is_empty() {
+            format!("INSERT INTO {table} DEFAULT VALUES")
+        } else {
+            format!("INSERT INTO {table} ({}) VALUES ({marks})", names.join(", "))
+        };
+        let values: Vec<Value> = row.iter().map(|(_, v)| v.clone()).collect();
+        let mut base = self.0.lock();
+        let result = base.query(&sql, &values);
+        let id = base.last_insert_rowid();
+        drop(base);
+        result.map(|_| id).map_err(|e| failed(env, &e))
+    }
+
+    /// Changes a row with a number.
+    pub fn update(&self, env: &Env, table: &str, id: i64, row: &Row) -> Result<(), Thrown> {
+        if row.is_empty() {
+            return Ok(());
+        }
+        if let Some((name, _)) = row.iter().find(|(n, _)| !is_plain(n)) {
+            return Err(env.throw_argument(&format!("{name} is not the name of a column")));
+        }
+        let names: Vec<String> = row.iter().map(|(n, _)| format!("{n} = ?")).collect();
+        let values: Vec<Value> = row.iter().map(|(_, v)| v.clone()).collect();
+        self.sql(env, &format!("UPDATE {table} SET {} WHERE _id = {id}", names.join(", ")), &values).map(drop)
+    }
+
+    /// Numbers in a column of the rows that fit.
+    pub fn numbers(
+        &self,
+        env: &Env,
+        column: &str,
+        table: &str,
+        own: &Condition,
+        query: &Query,
+    ) -> Result<Vec<i64>, Thrown> {
+        let (condition, values) = own.with(query);
+        let rows = self.sql(env, &format!("SELECT DISTINCT {column} FROM {table}{condition}"), &values)?;
+        Ok(rows.iter().map(|r| r[0].to_int()).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joins_conditions() {
+        let query = Query {
+            selection: Some("a=?) GROUP BY (b".into()),
+            arguments: vec!["x".into()],
+            ..Query::default()
+        };
+        let own = Condition::new("c = ?", vec![Value::Int(3)]);
+        let (sql, values) = own.with(&query);
+        assert_eq!(sql, " WHERE (c = ?) AND (a=?) GROUP BY (b)");
+        assert_eq!(values, [Value::Int(3), Value::from("x")]);
+        assert_eq!(Condition::default().with(&Query::default()).0, " WHERE (1) AND (1)");
+        assert!(is_plain("data1") && !is_plain("a = 1; --") && !is_plain(""));
+    }
+}

@@ -12,7 +12,8 @@ use parking_lot::Mutex;
 use super::Runtime;
 use crate::java;
 use crate::services::activity::{self, services};
-use crate::services::provider::{Uri, settings};
+use crate::services::input_method;
+use crate::services::provider::{Uri, as_shell, settings};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -263,6 +264,19 @@ impl Device for Runtime {
         if let Some(settings) = settings::of(&self.vm) {
             settings.set(table, name, value);
         }
+        if (table, name) == ("secure", input_method::CHOSEN) {
+            // An app that has not started yet reads the setting later.
+            let _ = self.on_main(|env| input_method::keyboards(env).changed(env));
+        }
+    }
+
+    fn keyboards(&self) -> Vec<String> {
+        self.on_main(|env| Ok(input_method::keyboards(env).ids())).unwrap_or_default()
+    }
+
+    fn reset_keyboard(&self) {
+        // As above.
+        let _ = self.on_main(|env| input_method::keyboards(env).choose(env, None));
     }
 
     fn logs(&self, after: u64, wait: Duration) -> Vec<(u64, LogLine)> {
@@ -283,7 +297,7 @@ impl Device for Runtime {
     }
 
     fn content(&self, question: Content) -> Result<Vec<Row>, String> {
-        self.on_main(move |env| ask_provider(env, question)).map_err(|e| e.message)
+        self.on_main(move |env| as_shell(|| ask_provider(env, question))).map_err(|e| e.message)
     }
 
     fn clear_data(&self) -> Result<(), String> {

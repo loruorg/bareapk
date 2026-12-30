@@ -1,4 +1,8 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
+
+use crate::Bounds;
 
 /// Priority of a log line, with the letters of `logcat`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -97,12 +101,29 @@ pub enum Event {
         /// The address.
         url: String,
     },
+    /// The user dropped an app on the window, to open it.
+    OpenApp {
+        /// An APK, or an archive with split APKs.
+        path: PathBuf,
+    },
     /// The screen has another size now.
     Resized {
         /// Width in pixels.
         width: u32,
         /// Height in pixels.
         height: u32,
+    },
+    /// The app wrote to the clipboard. The text can be read with a request.
+    Clipboard,
+    /// The app wants the screen to stay on, or no longer.
+    KeepAwake {
+        /// Whether it wants that.
+        on: bool,
+    },
+    /// The view that has the focus takes text, or no longer.
+    Editor {
+        /// Where the text goes on the screen.
+        area: Option<Bounds>,
     },
     /// The app does not answer input.
     NotResponding {

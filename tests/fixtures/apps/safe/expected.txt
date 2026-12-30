@@ -1,0 +1,23 @@
+Safe: empty 0
+Safe: key AES null null
+Safe: gcm 12 20
+Safe: text Zoë
+Safe: other data AEADBadTagException
+Safe: own nonce InvalidAlgorithmParameterException
+Safe: other mode InvalidKeyException
+Safe: cbc 100016 true
+Safe: mac 32 true
+Safe: certificate CN=Fake 1
+Safe: SHA256withRSA 256 true
+Safe: SHA256withRSA/PSS 256 true
+Safe: SHA512 InvalidKeyException
+Safe: rsa Zoë
+Safe: curve true null
+Safe: info curve 256 1 [SHA-256] false
+Safe: agree true
+Safe: given true true
+Safe: friend true false
+Safe: strongbox StrongBoxUnavailableException
+Safe: lock InvalidAlgorithmParameterException
+Safe: all [agree, cbc, curve, friend, gcm, given, mac, rsa]
+Safe: deleted false null 7
