@@ -104,7 +104,12 @@ pub fn collect(
         Source::Values(at) => {
             let bytes = user::read_bytes(at, 8 * shorty.len()).map_err(|_| Bad::Memory(at))?;
             for (letter, b) in shorty.iter().zip(bytes.as_chunks::<8>().0) {
-                put(*letter, u64::from_le_bytes(*b), false)?;
+                let mut v = u64::from_le_bytes(*b);
+                // An address fills only half of its place when it has 32 bits.
+                if *letter == b'L' && !abi.is_wide() {
+                    v &= 0xffff_ffff;
+                }
+                put(*letter, v, false)?;
             }
             return Ok(());
         }

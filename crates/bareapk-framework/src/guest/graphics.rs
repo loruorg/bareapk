@@ -61,13 +61,14 @@ fn lock(g: &Guest, t: &mut Thread) -> Answer {
         Err(code) => return Ok(code),
     };
     // The Java object keeps the pixels while guest code uses them.
-    Ok(if user::write(t.argument(2), b.address() as u64).is_ok() { 0 } else { BAD_PARAMETER })
+    let written = g.lend_pixels(t, &b).and_then(|at| t.write_address(t.argument(2), at));
+    Ok(if written.is_ok() { 0 } else { BAD_PARAMETER })
 }
 
 fn unlock(g: &Guest, t: &mut Thread) -> Answer {
     Ok(match bitmap(g, t) {
         Ok(b) => {
-            b.notify_changed();
+            g.take_pixels(&b);
             0
         }
         Err(code) => code,

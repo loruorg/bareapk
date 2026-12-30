@@ -64,6 +64,16 @@ impl Abi {
         self != Abi::Arm32
     }
 
+    /// An address as guest code has it, from one of this program.
+    pub fn address(self, at: u64) -> u64 {
+        if self.is_wide() { at } else { at & 0xffff_ffff }
+    }
+
+    /// The bytes of a row of numbers that have the size of an address.
+    pub fn words(self, all: &[u64]) -> Vec<u8> {
+        all.iter().flat_map(|w| w.to_le_bytes().into_iter().take(self.word() as usize)).collect()
+    }
+
     /// Bytes of an address.
     pub fn word(self) -> u64 {
         if self.is_wide() { 8 } else { 4 }
@@ -195,6 +205,21 @@ impl Abi {
     }
 }
 
+/// An argument for a guest function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Argument {
+    /// An integer in the size of an address or less, or an address.
+    Word(u64),
+    /// An integer of 64 bits.
+    Long(u64),
+}
+
+impl From<u64> for Argument {
+    fn from(v: u64) -> Argument {
+        Argument::Word(v)
+    }
+}
+
 /// Puts arguments where a guest function looks for them.
 pub struct Writer<'a> {
     abi: Abi,
@@ -208,6 +233,13 @@ pub struct Writer<'a> {
 impl<'a> Writer<'a> {
     pub fn new(abi: Abi, cpu: &'a mut Cpu) -> Writer<'a> {
         Writer { abi, cpu, general: 0, vector: 0, stack: vec![] }
+    }
+
+    pub fn put(&mut self, v: Argument) {
+        match v {
+            Argument::Word(v) => self.integer(v),
+            Argument::Long(v) => self.long(v),
+        }
     }
 
     /// An integer of up to 32 bits, or an address.

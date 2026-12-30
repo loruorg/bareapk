@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use bareapk_native::{Thread, user};
+use bareapk_native::{Loan, Thread, user};
 use bareapk_vm::Peer;
 use parking_lot::Mutex;
 
@@ -16,6 +16,7 @@ const RGBA: i32 = 1;
 const RGBX: i32 = 2;
 const RGB_565: i32 = 4;
 const INVALID: u64 = -22i64 as u64;
+const NO_MEMORY: u64 = -12i64 as u64;
 
 pub(crate) struct Window {
     pub target: Target,
@@ -28,7 +29,7 @@ struct State {
     height: i32,
     format: i32,
     /// The pixels between `lock` and `unlockAndPost`. The next picture starts with the last one.
-    pixels: Vec<u8>,
+    pixels: Option<Loan>,
     locked: Option<(i32, i32)>,
     /// Size and format of the last picture.
     posted: Option<(i32, i32, i32)>,
@@ -61,7 +62,7 @@ fn pixel_size(format: i32) -> usize {
     if format == RGB_565 { 2 } else { 4 }
 }
 
-fn to_picture(pixels: &[u8], width: i32, height: i32, format: i32) -> Picture {
+fn to_picture(pixels: Vec<u8>, width: i32, height: i32, format: i32) -> Picture {
     let pixels = match format {
         RGB_565 => {
             let one = |b: &[u8; 2]| {
@@ -75,7 +76,7 @@ fn to_picture(pixels: &[u8], width: i32, height: i32, format: i32) -> Picture {
             pixels.as_chunks::<2>().0.iter().flat_map(one).collect()
         }
         RGBX => pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        _ => pixels.to_vec(),
+        _ => pixels,
     };
     Picture { width: width as u32, height: height as u32, pixels }
 }
@@ -89,8 +90,7 @@ impl Guest {
         if let Some(window) = all.get(&key).and_then(Weak::upgrade) {
             return window;
         }
-        let state =
-            State { width: 0, height: 0, format: RGBA, pixels: Vec::new(), locked: None, posted: None };
+        let state = State { width: 0, height: 0, format: RGBA, pixels: None, locked: None, posted: None };
         let window = Arc::new(Window { target: target.clone(), state: Mutex::new(state) });
         all.insert(key, Arc::downgrade(&window));
         window
@@ -149,11 +149,17 @@ fn lock(g: &Guest, t: &mut Thread) -> Answer {
         return Ok(INVALID);
     }
     let format = state.format;
-    state.pixels.resize(width as usize * height as usize * pixel_size(format), 0);
+    let size = width as usize * height as usize * pixel_size(format);
+    if state.pixels.as_ref().is_none_or(|p| p.size() != size) {
+        let mut pixels = state.pixels.take().and_then(|old| old.read().ok()).unwrap_or_default();
+        pixels.resize(size, 0);
+        state.pixels = t.lend(pixels).ok();
+    }
+    let Some(place) = state.pixels.as_ref().map(Loan::address) else { return Ok(NO_MEMORY) };
     // `ANativeWindow_Buffer`: width, height, stride in pixels, format, the address.
     let out = t.argument(1);
-    let written = user::write(out, [width, height, width, format])
-        .and_then(|()| user::write(out + 16, state.pixels.as_mut_ptr() as u64));
+    let written =
+        user::write(out, [width, height, width, format]).and_then(|()| t.write_address(out + 16, place));
     if written.is_err() {
         return Ok(INVALID);
     }
@@ -178,7 +184,8 @@ fn unlock(g: &Guest, t: &mut Thread) -> Answer {
         let mut state = window.state.lock();
         let Some((width, height)) = state.locked.take() else { return Ok(INVALID) };
         state.posted = Some((width, height, state.format));
-        to_picture(&state.pixels, width, height, state.format)
+        let pixels = state.pixels.as_ref().and_then(|p| p.read().ok()).unwrap_or_default();
+        to_picture(pixels, width, height, state.format)
     };
     window.target.queue_buffer(t.os().monotonic_nanos());
     window.present(picture);
@@ -218,7 +225,10 @@ mod tests {
     #[test]
     fn colors_of_two_bytes_become_four() {
         let white_red = [0xff, 0xff, 0x00, 0xf8];
-        assert_eq!(to_picture(&white_red, 2, 1, RGB_565).pixels, [255, 255, 255, 255, 255, 0, 0, 255]);
-        assert_eq!(to_picture(&[1, 2, 3, 0], 1, 1, RGBX).pixels, [1, 2, 3, 255]);
+        assert_eq!(
+            to_picture(white_red.to_vec(), 2, 1, RGB_565).pixels,
+            [255, 255, 255, 255, 255, 0, 0, 255]
+        );
+        assert_eq!(to_picture(vec![1, 2, 3, 0], 1, 1, RGBX).pixels, [1, 2, 3, 255]);
     }
 }

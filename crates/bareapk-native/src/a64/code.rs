@@ -3,7 +3,7 @@
 //! The parts that depend on the processor are in the module of the host, `x64` or `arm`.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -17,6 +17,9 @@ use super::cpu::Cpu;
 use super::region::Region;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use super::x64::run as host;
+use crate::abi::Abi;
+use crate::front;
+use crate::functions::Function;
 
 /// Size of one piece of code memory. Jumps inside of it reach every place.
 const ARENA: usize = 64 << 20;
@@ -37,11 +40,14 @@ pub mod reason {
 
 #[derive(Clone, Copy, Default)]
 pub struct Options {
+    pub guest: Abi,
     /// Leaves the registers of the guest in memory where the host allows both. That is slow, and tests every form of
     /// operand.
     pub no_registers: bool,
     /// Every NaN that comes out must be the default one, as FPCR says.
     pub default_nan: bool,
+    /// Translates for a processor without AVX. For tests.
+    pub is_old: bool,
 }
 
 /// One entry in the table of a thread.
@@ -97,6 +103,19 @@ struct Installed {
     range: Range<u64>,
     entries: Vec<(u64, u32)>,
     recovery: host::Recovery,
+    /// The guest has changed or removed its code.
+    is_old: bool,
+}
+
+const PAGE_BITS: u32 = 12;
+
+/// The pages with the code of a region, each once.
+fn pages_of(region: &Region) -> Vec<u64> {
+    let of = |b: &super::region::Block| b.bytes.start >> PAGE_BITS..=(b.bytes.end - 1) >> PAGE_BITS;
+    let mut all: Vec<u64> = region.blocks.iter().filter(|b| !b.bytes.is_empty()).flat_map(of).collect();
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 struct Arena {
@@ -110,6 +129,8 @@ struct State {
     arenas: Vec<Arena>,
     /// By the address of their code.
     regions: BTreeMap<u64, Installed>,
+    /// The same addresses by the pages with the code of the guest that the regions come from.
+    pages: Addresses<Vec<u64>>,
     /// Jumps that lead to a guest address, connected or not.
     links: Addresses<Vec<u64>>,
 }
@@ -145,6 +166,8 @@ pub struct Code {
     generation: AtomicU32,
     off: AtomicBool,
     options: Options,
+    /// Instructions whose access to memory has crossed a border that an access with an order must not cross.
+    loose: RwLock<HashSet<u64>>,
 }
 
 // SAFETY: the pointers lead to code memory that lives as long as the process. Writes happen under the lock.
@@ -198,7 +221,19 @@ impl Code {
             generation: AtomicU32::new(0),
             off: AtomicBool::new(!able),
             options,
+            loose: RwLock::default(),
         }
+    }
+
+    /// True when an instruction was given to [`loosen`](Self::loosen).
+    pub fn is_loose(&self, pc: u64) -> bool {
+        self.loose.read().contains(&pc)
+    }
+
+    /// Translates the access of an instruction without an order from now on, with barriers in its place.
+    pub fn loosen(&self, pc: u64) {
+        self.loose.write().insert(pc);
+        self.invalidate(pc..pc + 1);
     }
 
     pub fn is_on(&self) -> bool {
@@ -228,8 +263,24 @@ impl Code {
     }
 
     /// Translates the code at `pc`. `None` when the system gives no memory for code.
-    pub fn translate(&self, pc: u64, tagging: [u64; 2], runnable: impl Fn(u64) -> bool) -> Option<u64> {
-        let mut region = Box::new(Region::build(pc, tagging, runnable));
+    pub fn translate(
+        &self,
+        pc: u64,
+        tagging: [u64; 2],
+        function: Option<Function>,
+        runnable: impl Fn(u64) -> bool,
+    ) -> Option<u64> {
+        let loose = |at: u64| self.loose.read().contains(&at);
+        let base = bareapk_os::window::base();
+        let mut region = Box::new(match (function, self.options.guest) {
+            (Some(f), Abi::Arm32) => {
+                front::region::of_function::<crate::a32::op::Line>(pc, base, Abi::Arm32, f)
+            }
+            (Some(f), abi) => front::region::of_function::<crate::x86::decode::Inst>(pc, 0, abi, f),
+            (None, Abi::Arm64) => Region::build(pc, tagging, runnable),
+            (None, Abi::Arm32) => front::region::build::<crate::a32::op::Line>(pc, base, runnable, &loose),
+            (None, Abi::X86_64) => front::region::build::<crate::x86::decode::Inst>(pc, 0, runnable, &loose),
+        });
         if region.code.is_empty() {
             return None;
         }
@@ -266,26 +317,50 @@ impl Code {
             }
         }
         let entry = entries.get(&pc).copied();
-        state.regions.insert(start, Installed { region, range, entries: t.entries, recovery: t.recovery });
+        region.shrink();
+        for page in pages_of(&region) {
+            state.pages.entry(page).or_default().push(start);
+        }
+        state.regions.insert(
+            start,
+            Installed { region, range, entries: t.entries, recovery: t.recovery, is_old: false },
+        );
         entry
     }
 
     /// The guest code in a range is no longer what it was. True when there was a translation of it.
     pub fn invalidate(&self, range: Range<u64>) -> bool {
         let mut state = self.state.lock();
-        let hit = |i: &Installed| i.region.blocks.iter().any(|b| b.pc < range.end && range.start < b.end());
-        let gone: Vec<u64> = state.regions.iter().filter(|(_, i)| hit(i)).map(|(k, _)| *k).collect();
+        let hit = |i: &Installed| {
+            !i.is_old
+                && i.region.blocks.iter().any(|b| b.bytes.start < range.end && range.start < b.bytes.end)
+        };
+        let pages = range.start >> PAGE_BITS..=range.end.saturating_sub(1) >> PAGE_BITS;
+        let candidates: Vec<u64> = if pages.end() - pages.start() < state.pages.len() as u64 {
+            pages.filter_map(|p| state.pages.get(&p)).flatten().copied().collect()
+        } else {
+            let all = state.pages.iter().filter(|(p, _)| pages.contains(p));
+            all.flat_map(|(_, starts)| starts).copied().collect()
+        };
+        let mut gone: Vec<u64> =
+            candidates.into_iter().filter(|start| state.regions.get(start).is_some_and(hit)).collect();
+        // A region can lie in more than one page.
+        gone.sort_unstable();
+        gone.dedup();
         if gone.is_empty() {
             return false;
         }
+        let mut old = vec![];
         let mut entries = self.entries.write();
         for start in gone {
-            // Its code stays where it is, because a thread may still run it. No way leads into it any more.
-            let Some(i) = state.regions.get(&start) else { continue };
-            let (own, all) = (i.range.clone(), i.entries.clone());
-            for sites in state.links.values_mut() {
-                sites.retain(|s| !own.contains(s));
+            // Its code stays where it is, because a thread may still run it, or come back to it from a call. No other way leads
+            // into it any more. Its own jumps still change with their targets, so that such a thread finds the new code.
+            let Some(i) = state.regions.get_mut(&start) else { continue };
+            i.is_old = true;
+            for page in pages_of(&i.region) {
+                old.push((page, start));
             }
+            let all = i.entries.clone();
             for (pc, at) in all {
                 if entries.get(&pc) == Some(&(start + at as u64)) {
                     entries.remove(&pc);
@@ -293,6 +368,11 @@ impl Code {
                         host::disconnect(*site);
                     }
                 }
+            }
+        }
+        for (page, start) in old {
+            if let Some(starts) = state.pages.get_mut(&page) {
+                starts.retain(|s| *s != start);
             }
         }
         self.generation.fetch_add(1, Ordering::AcqRel);

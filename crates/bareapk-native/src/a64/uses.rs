@@ -11,6 +11,8 @@ pub struct Uses {
     pub v_writes: u32,
     pub reads_flags: bool,
     pub writes_flags: bool,
+    /// It can stop in the middle, and then somebody tests a condition again.
+    pub needs_flags: bool,
 }
 
 /// A register where 31 means zero.
@@ -262,6 +264,13 @@ impl Uses {
             | Inst::Clrex
             | Inst::Barrier(_)
             | Inst::Undefined => {}
+            Inst::Cfinv => (u.reads_flags, u.writes_flags) = (true, true),
+            // It can do everything.
+            Inst::Rare(_) => {
+                (u.reads, u.writes) = (u32::MAX, u32::MAX);
+                (u.v_reads, u.v_writes) = (u32::MAX, u32::MAX);
+                (u.reads_flags, u.writes_flags) = (true, true);
+            }
         }
         if keeps_old(i) {
             u.v_reads |= u.v_writes;
