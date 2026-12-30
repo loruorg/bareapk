@@ -273,6 +273,15 @@ impl RuntimeEffect {
         Ok(())
     }
 
+    /// The shaders among the children, also those of other programs.
+    pub(crate) fn shaders(&self) -> Box<dyn Iterator<Item = &Shader> + '_> {
+        Box::new(self.children.iter().flatten().flat_map(|c| match c {
+            Child::Shader(s) => Box::new(std::iter::once(s)) as Box<dyn Iterator<Item = &Shader>>,
+            Child::Runtime(e) => e.shaders(),
+            Child::ColorFilter(_) | Child::Blend(_) => Box::new(std::iter::empty()),
+        }))
+    }
+
     /// See [`Shader::detached`].
     pub(crate) fn detached(&self, target: &crate::bitmap::Bitmap) -> Option<RuntimeEffect> {
         let mut changed = false;

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
+use super::difference::{self, Versions};
 use super::op::{DisplayList, Op};
 use super::stretch::Stretch;
 use super::{Blender, LayerPaint, Painter, dark};
@@ -233,6 +234,8 @@ struct State {
     list_changed: bool,
     shown: Properties,
     list: Option<Arc<DisplayList>>,
+    /// What the calls of the list with pictures looked like when a frame drew them first.
+    versions: Versions,
     /// The picture of a node that is a layer.
     picture: Option<Picture>,
     animators: Vec<Arc<NodeAnimator>>,
@@ -389,8 +392,8 @@ impl Node {
         let changed = take && s.changed;
         let had_list = s.list.is_some();
         let mut dirty = Rect::EMPTY;
-        // The content has changed, so that a picture of it is out of date.
-        let mut redraw = false;
+        // The list of before, and where it could paint.
+        let mut replaced = None;
         let around = |p: &Properties, list: bool| {
             if !list && p.stretch == Stretch::default() {
                 Rect::EMPTY
@@ -422,13 +425,12 @@ impl Node {
         if take && s.list_changed {
             s.list_changed = false;
             let old = around(&s.shown, had_list);
+            replaced = Some((s.list.take(), std::mem::take(&mut s.versions), old));
             s.list = s.staged_list.clone();
             if let Some(list) = s.list.as_deref().filter(|_| dark) {
                 let look = dark::look_of(list, s.staged.background);
                 s.list = Some(Arc::new(dark::recolor(list, look)));
             }
-            dirty = dirty.union(&old).union(&around(&s.shown, s.list.is_some()));
-            redraw = true;
         }
         let (list, shown, observed) = (s.list.clone(), s.shown.clone(), s.observed);
         drop(s);
@@ -446,25 +448,45 @@ impl Node {
                     pop(path);
                 }
             }
-            if list.live {
-                for op in &list.ops {
-                    if let Op::Live(l) = op {
-                        if l.advance(nanos, take) {
-                            dirty = around(&shown, true);
-                            redraw = true;
-                        }
-                        out.animates |= l.is_running();
+        }
+        // The part of the own content that looks different.
+        let mut content = Rect::EMPTY;
+        if let Some(list) = list.as_ref().filter(|l| l.live) {
+            for op in &list.ops {
+                if let Op::Live(l) = op {
+                    if l.advance(nanos, take) && replaced.is_none() {
+                        content = around(&shown, true);
                     }
+                    out.animates |= l.is_running();
                 }
             }
         }
+        if let Some((old, versions, area)) = replaced {
+            let now = list.as_deref().map(difference::versions).unwrap_or_default();
+            let part = match (&old, &list) {
+                (Some(old), Some(new)) if !receives => {
+                    let clip = if shown.clip_to_bounds { shown.bounds() } else { HUGE };
+                    difference::difference((old, &versions), (new, &now), clip)
+                }
+                _ => None,
+            };
+            content = part.unwrap_or_else(|| {
+                let all = area.union(&around(&shown, list.is_some()));
+                // Without a list there is no shadow either.
+                dirty = dirty.union(&all);
+                all
+            });
+            self.state.lock().versions = now;
+        } else if !content.is_empty() {
+            self.state.lock().versions = list.as_deref().map(difference::versions).unwrap_or_default();
+        }
         let frame = path.last_mut().expect("pushed above");
-        let inner = frame.dirty;
-        if redraw || !inner.is_empty() {
-            let whole = if redraw { shown.bounds() } else { inner };
-            if let Some(p) = &mut self.state.lock().picture {
-                p.dirty = p.dirty.union(&whole);
-            }
+        let inner = frame.dirty.union(&content);
+        frame.dirty = inner;
+        if !inner.is_empty()
+            && let Some(p) = &mut self.state.lock().picture
+        {
+            p.dirty = p.dirty.union(&inner.intersect(&shown.bounds()));
         }
         // Effects spread a change over the whole node.
         if shown.needs_picture() && (shown.effect.is_some() || shown.stretch.is_active()) && !inner.is_empty()

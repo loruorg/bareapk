@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use parking_lot::Mutex;
 
 use crate::bitmap::{Bitmap, ImageInfo};
-use crate::canvas::{Live, Op, Paint, Painter, Surface};
+use crate::canvas::{Live, Op, Paint, Painter, Surface, same_color_filter};
 use crate::color::{Color, ColorFilter};
 use crate::geom::{Matrix, Rect};
 
@@ -153,8 +153,15 @@ impl Vector {
         let bounds = Rect::new(0.0, 0.0, bounds.width(), bounds.height());
         self.stage(|look| (look.size, look.bounds) = (size, bounds));
         let mut s = self.state.lock();
-        s.staged_filter = filter;
-        s.changed = true;
+        let same_filter = match (&s.staged_filter, &filter) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || same_color_filter(a, b),
+            _ => false,
+        };
+        if !same_filter {
+            s.staged_filter = filter;
+            s.changed = true;
+        }
         Some(size.0 * size.1)
     }
 
@@ -274,6 +281,11 @@ impl Live for VectorDraw {
 
     fn still(&self) -> Option<Op> {
         self.vector.staged_op()
+    }
+
+    fn shown(&self) -> Option<(usize, u64)> {
+        let version = self.vector.versions.shown.load(Ordering::Relaxed);
+        Some((Arc::as_ptr(&self.vector) as usize, version))
     }
 }
 

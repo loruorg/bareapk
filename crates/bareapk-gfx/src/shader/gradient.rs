@@ -31,7 +31,7 @@ pub enum GradientKind {
 }
 
 /// Colours along a line, a radius or an angle.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
     kind: GradientKind,
     colors: Vec<Color>,
