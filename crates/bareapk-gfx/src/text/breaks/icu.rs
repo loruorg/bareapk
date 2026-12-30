@@ -2,12 +2,13 @@
 
 use crate::text::font::FontSource;
 
-/// A package such as `icudt72l.dat`.
+/// A package such as `icudt72l.dat`. Its list of files is sorted and stays in the file.
 #[derive(Clone, Debug)]
 pub struct IcuData {
     source: FontSource,
-    /// Name without the name of the package, and where the content is.
-    files: std::sync::Arc<Vec<(Box<str>, usize, usize)>>,
+    /// Where the list starts, and how many files it has.
+    list: usize,
+    count: usize,
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
@@ -27,32 +28,40 @@ impl IcuData {
     /// `None` when the bytes are no package for little endian computers.
     pub fn new(source: FontSource) -> Option<IcuData> {
         let b = source.bytes();
-        let base = header(b, 0)?;
-        let count = u32_at(b, base)? as usize;
-        if count > b.len() / 8 {
-            return None;
-        }
-        let mut files = Vec::with_capacity(count);
-        for i in 0..count {
-            let name = base + u32_at(b, base + 4 + i * 8)? as usize;
-            let at = base + u32_at(b, base + 8 + i * 8)? as usize;
-            let next = u32_at(b, base + 16 + i * 8).filter(|_| i + 1 < count);
-            let end = next.map_or(b.len(), |n| base + n as usize);
-            let len = b.get(name..)?.iter().position(|c| *c == 0)?;
-            let name = std::str::from_utf8(&b[name..name + len]).ok()?;
-            let name = name.split_once('/').map_or(name, |n| n.1);
-            files.push((name.into(), at, end));
-        }
-        Some(IcuData { source, files: files.into() })
+        let list = header(b, 0)?;
+        let count = u32_at(b, list)? as usize;
+        // The last entry is there, and with it all others.
+        (count <= b.len() / 8 && b.len() >= list + 4 + count * 8).then_some(())?;
+        Some(IcuData { source, list, count })
+    }
+
+    /// The name of a file without the name of the package, and where its header starts.
+    fn entry(&self, i: usize) -> Option<(&[u8], usize)> {
+        let b = self.source.bytes();
+        let row = self.list + 4 + i * 8;
+        let name = b.get(self.list + u32_at(b, row)? as usize..)?;
+        let name = &name[..name.iter().position(|c| *c == 0)?];
+        let short = name.iter().position(|c| *c == b'/').map_or(name, |at| &name[at + 1..]);
+        Some((short, self.list + u32_at(b, row + 4)? as usize))
     }
 
     /// The content of a file without its header.
     pub fn file(&self, name: &str) -> Option<&[u8]> {
-        // The table is sorted.
-        let i = self.files.binary_search_by(|f| (*f.0).cmp(name)).ok()?;
-        let (_, at, end) = &self.files[i];
-        let b = self.source.bytes();
-        b.get(at + header(b, *at)?..*end)
+        let (mut low, mut high) = (0, self.count);
+        while low < high {
+            let middle = usize::midpoint(low, high);
+            let (found, at) = self.entry(middle)?;
+            match found.cmp(name.as_bytes()) {
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+                std::cmp::Ordering::Equal => {
+                    let b = self.source.bytes();
+                    let next = if middle + 1 < self.count { self.entry(middle + 1)?.1 } else { b.len() };
+                    return b.get(at + header(b, at)?..next);
+                }
+            }
+        }
+        None
     }
 
     /// The text at a path of keys in a resource file, for example `brkitr/ja.res`, `boundaries`, `line`.

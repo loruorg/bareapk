@@ -18,8 +18,8 @@ use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use bareapk_control::{
-    Engine, EngineHost, ExitReason, Failure, FailureKind, Payload, Reply, Request, SessionInfo,
-    SessionOptions, Stats,
+    Engine, EngineHost, ExitReason, Failure, FailureKind, MemoryPart, MemoryReport, MemorySite, Payload,
+    Reply, Request, SessionInfo, SessionOptions, Stats,
 };
 use bareapk_shell::{Shell, User};
 use bareapk_vm::{Env, Frozen, Thrown, Vm};
@@ -210,6 +210,25 @@ impl Runtime {
     }
 }
 
+/// What the memory of this process is used for.
+fn memory() -> MemoryReport {
+    let heap = bareapk_mem::heap_use();
+    let part = |p: bareapk_mem::Part| MemoryPart {
+        name: p.name,
+        size: p.size,
+        resident: p.resident,
+        dirty: p.dirty,
+    };
+    let site = |s: bareapk_mem::Site| MemorySite { functions: s.functions, bytes: s.bytes, samples: s.notes };
+    MemoryReport {
+        parts: bareapk_mem::parts().into_iter().map(part).collect(),
+        heap_objects: heap.objects as u64,
+        heap_gaps: heap.gaps as u64,
+        heap_free: heap.free as u64,
+        sites: bareapk_mem::sites().into_iter().map(site).collect(),
+    }
+}
+
 impl Engine for Runtime {
     fn handle(&self, request: Request) -> Result<(Reply, Payload), Failure> {
         if self.session.has_ended() {
@@ -233,6 +252,7 @@ impl Engine for Runtime {
         let reply = match request {
             Request::Info => Reply::Info(self.info()),
             Request::Stats => Reply::Stats(self.stats()),
+            Request::Memory => Reply::Memory(memory()),
             Request::Logs { level, limit } => {
                 Reply::Logs { lines: self.session.log.last(level, limit as usize) }
             }

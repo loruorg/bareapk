@@ -4,15 +4,18 @@
 //! to do. They have the priority of the others: a thread that the system rarely runs can hold a lock of the memory, and then
 //! the app waits for it.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use bareapk_vm::compiled::Compiler;
+use bareapk_vm::compiled::ahead::Part;
+use bareapk_vm::compiled::{Compiler, Unit};
 use bareapk_vm::{Env, Method, Vm};
 
+use crate::ahead::{Made, make_with};
 use crate::compile::{Cells, Shared, lock};
 use crate::{Options, Refused, Report};
 
@@ -34,10 +37,21 @@ impl Options {
     }
 }
 
-pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
-    let shared = Shared::new(Cells::Run(vm.code_memory().clone()), vm.object_class())?;
-    let jit = Jit { work: Arc::new(Work { shared, options, state: Mutex::default(), changed: Condvar::new(), notes: AtomicU32::new(0) }) };
-    if vm.set_compiler(jit) { Ok(()) } else { Err(Refused::Failed("the runtime has a compiler already".into())) }
+pub fn install(vm: &Arc<Vm>, options: Options) -> Result<Keeper, Refused> {
+    let shared = Shared::new(vm, Cells::Run(vm.code_memory().clone()), options.rounds)?;
+    let work = Arc::new(Work {
+        shared,
+        options,
+        state: Mutex::default(),
+        changed: Condvar::new(),
+        notes: AtomicU32::new(0),
+        made: Mutex::default(),
+    });
+    if vm.set_compiler(Jit { work: work.clone() }) {
+        Ok(Keeper { work })
+    } else {
+        Err(Refused::Failed("the runtime has a compiler already".into()))
+    }
 }
 
 /// A method or loop that waits for a thread.
@@ -69,6 +83,8 @@ struct Work {
     changed: Condvar,
     /// How often the interpreter has noted a method.
     notes: AtomicU32,
+    /// The methods that got code, by their numbers.
+    made: Mutex<BTreeMap<u32, &'static Method>>,
 }
 
 struct Jit {
@@ -111,6 +127,9 @@ impl Work {
         let work = || self.shared.compile(vm, method, loop_at, self.options.explain);
         let (result, text) = std::panic::catch_unwind(AssertUnwindSafe(work))
             .unwrap_or_else(|_| (Err(Refused::Failed("the compiler panicked".into())), String::new()));
+        if result.is_ok() {
+            lock(&self.made).insert(method.number(), method);
+        }
         if let Some(report) = &self.options.report {
             report(Report { method: method.full_name(), loop_at, result, time: start.elapsed(), text });
         }
@@ -131,8 +150,7 @@ impl Work {
         }
         let work = self.clone();
         state.threads += 1;
-        let thread = std::thread::Builder::new().name("compiler".into()).stack_size(STACK);
-        if thread.spawn(move || work.run()).is_err() {
+        if bareapk_mem::spawn("compiler", STACK, move || work.run()).is_err() {
             state.threads -= 1;
         }
         // Without a thread, the interpreter runs all code.
@@ -157,6 +175,16 @@ impl Compiler for Jit {
             // An error means that the thread has ended. Then the interpreter goes on.
             let _ = env.blocking(|| receiver.recv());
         }
+    }
+
+    fn improve(&self, env: &Env, method: &'static Method, unit: &'static Unit, loop_at: Option<u32>) {
+        if self.work.options.threads == 0 {
+            return;
+        }
+        self.work.shared.learn(env.vm(), method, unit);
+        // The activation that counted needs its loop first.
+        loop_at.into_iter().for_each(|pc| self.request(env, method, Some(pc)));
+        self.request(env, method, None);
     }
 
     fn remind(&self) {
@@ -187,5 +215,38 @@ impl Drop for Jit {
         while state.threads > 0 {
             state = self.work.changed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
+    }
+}
+
+/// Keeps what the compiler of a runtime has made, for the next start of the same app.
+pub struct Keeper {
+    work: Arc<Work>,
+}
+
+impl Keeper {
+    /// True if the session has compiled so much that is not in the file of the app that a new file pays.
+    pub fn has_news(&self, vm: &Vm) -> bool {
+        /// One of this many methods is new.
+        const PART: usize = 20;
+        let known: HashSet<u32> = vm.methods_ahead(Part::App).iter().map(|m| m.number()).collect();
+        let new = lock(&self.work.made).keys().filter(|m| !known.contains(m)).count();
+        new > known.len() / PART
+    }
+
+    /// Writes a file for [`Part::App`] with the code of all methods that the app has compiled now or before. `key` is what
+    /// the code depends on: the app, the start images of the platform and of the app, and [`target`](crate::ahead::target).
+    /// It takes about as long as the compiler has worked in all sessions so far, so it is work for an idle moment.
+    pub fn save(&self, env: &Env, path: &Path, key: &[u8; 32]) -> Result<Made, Refused> {
+        /// The user can do something else meanwhile.
+        const THREADS: usize = 1;
+        let vm = env.vm();
+        let mut methods = lock(&self.work.made).clone();
+        methods.extend(vm.methods_ahead(Part::App).into_iter().map(|m| (m.number(), m)));
+        let methods: Vec<_> = methods.into_values().collect();
+        let mut seen = self.work.shared.all_seen();
+        for (method, calls) in vm.seen_ahead(Part::App) {
+            seen.entry(method).or_insert_with(|| Arc::new(calls.into_iter().collect()));
+        }
+        make_with(env, Part::App, &methods, seen, THREADS, path, key)
     }
 }

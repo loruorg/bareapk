@@ -311,6 +311,11 @@ thread_local! {
     static ROW: std::cell::RefCell<Vec<Px>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Frees the buffer of the calling thread.
+pub(crate) fn forget_buffers() {
+    ROW.take();
+}
+
 kernels! {
     /// Mixes two rows with one weight of eight bits.
     fn mix_rows(out: &mut [Px], a: &[Px], b: &[Px], k: u16) {

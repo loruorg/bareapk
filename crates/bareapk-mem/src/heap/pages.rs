@@ -2,7 +2,6 @@
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
-use std::time::Instant;
 
 use super::PAGE;
 use super::lock::{Guard, Lock};
@@ -15,10 +14,8 @@ const LEAST_PAGES: usize = (256 << 20) / PAGE;
 const ALIGN: usize = 1 << 16;
 /// Pages become usable in steps, because each step is a system call.
 const STEP: usize = (4 << 20) / PAGE;
-/// Free pages that the heap keeps without a look at the clock.
-const KEEP: usize = (1 << 20) / PAGE;
-/// Free pages go back to the system when they were free for one to two of these.
-const PERIOD_MS: u128 = 100;
+/// More free pages than this go back to the system after a short time.
+const KEEP: usize = (256 << 10) / PAGE;
 
 pub const FREE: u8 = 0;
 /// The first page of a slab.
@@ -58,8 +55,6 @@ struct State {
     in_use: usize,
     /// The start of the bitmaps.
     maps: *mut u64,
-    /// When the pages in the map `Old` were noted.
-    noted: Option<Instant>,
 }
 
 /// The bitmaps, one bit for each page.
@@ -68,8 +63,6 @@ enum Map {
     Used,
     /// The page can have contents.
     Dirty,
-    /// The page was dirty and free at the last look.
-    Old,
 }
 
 pub struct Pages {
@@ -154,16 +147,8 @@ impl State {
 
 impl Pages {
     pub const fn new() -> Pages {
-        let state = State {
-            limit: 0,
-            ready: 0,
-            high: 0,
-            low: 0,
-            dirty: 0,
-            in_use: 0,
-            maps: std::ptr::null_mut(),
-            noted: None,
-        };
+        let state =
+            State { limit: 0, ready: 0, high: 0, low: 0, dirty: 0, in_use: 0, maps: std::ptr::null_mut() };
         Pages {
             lock: Lock::new(),
             state: UnsafeCell::new(state),
@@ -198,7 +183,7 @@ impl Pages {
     fn start(&self, s: &mut State) -> bool {
         let mut limit = MOST_PAGES;
         while limit >= LEAST_PAGES {
-            let maps = (3 * limit.div_ceil(64) * 8).next_multiple_of(ALIGN);
+            let maps = (2 * limit.div_ceil(64) * 8).next_multiple_of(ALIGN);
             let records = (limit * size_of::<Page>()).next_multiple_of(ALIGN);
             let len = maps + records + limit * PAGE + ALIGN;
             if let Some(p) = pages::reserve(len) {
@@ -289,39 +274,26 @@ impl Pages {
         let guard = self.lock.lock();
         let s = self.state(&guard);
         s.set(Map::Used, at, count, false);
-        s.set(Map::Old, at, count, false);
         s.low = s.low.min(at);
         s.dirty += count;
         s.in_use -= count;
         if s.dirty > KEEP {
-            self.look(s);
+            crate::rest::trim_soon();
         }
     }
 
-    /// Gives back what was free at the last look, if that was long enough ago.
-    fn look(&self, s: &mut State) {
-        let now = Instant::now();
-        if s.noted.is_some_and(|t| now.duration_since(t).as_millis() < PERIOD_MS) {
+    /// Gives the contents of all free pages back to the system.
+    pub fn trim(&self) {
+        let guard = self.lock.lock();
+        let s = self.state(&guard);
+        if s.dirty == 0 {
             return;
         }
-        if s.noted.is_some() {
-            self.discard(s, Map::Old);
-        }
-        for i in 0..s.high.div_ceil(64) {
-            let free = s.get(Map::Dirty, i) & !s.get(Map::Used, i);
-            // SAFETY: as in `State::get`.
-            unsafe { *s.word(Map::Old, i) = free };
-        }
-        s.noted = Some(now);
-    }
-
-    /// Gives the contents of the free pages in a map back to the system.
-    fn discard(&self, s: &mut State, map: Map) {
         let unit = (pages::page_size() / PAGE).max(1);
         let mut at = 0;
         while at < s.high {
-            at = s.find(map, true, at, s.high);
-            let mut end = s.find(map, false, at, s.high);
+            at = s.find(Map::Dirty, true, at, s.high);
+            let mut end = s.find(Map::Dirty, false, at, s.high);
             let used = s.find(Map::Used, true, at, end);
             if used == at {
                 at = s.find(Map::Used, false, at, s.high);
@@ -339,14 +311,11 @@ impl Pages {
         }
     }
 
-    /// Gives the contents of all free pages back to the system.
-    pub fn trim(&self) {
+    /// All addresses that the heap has reserved.
+    pub fn range(&self) -> (usize, usize) {
         let guard = self.lock.lock();
         let s = self.state(&guard);
-        if s.dirty > 0 {
-            self.discard(s, Map::Dirty);
-        }
-        s.noted = None;
+        (s.maps as usize, self.address(s.limit) as usize)
     }
 
     /// Pages in use, free pages with contents, and the number of the first page that was never used.

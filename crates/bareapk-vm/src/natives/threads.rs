@@ -121,7 +121,10 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
         drop(handle);
         env.run_thread();
     };
-    let started = std::thread::Builder::new().name(host_name).stack_size(size).spawn(start);
+    let started = std::thread::Builder::new()
+        .name(host_name)
+        .stack_size(size)
+        .spawn(|| bareapk_mem::with_named_stack(start));
     if let Err(e) = started {
         vm.threads.remove(id);
         env.store_at(thread, known.thread_peer, 0i64, SeqCst);
