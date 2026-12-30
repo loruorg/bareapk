@@ -202,7 +202,7 @@ impl Target {
     pub fn present(&self, picture: Picture) {
         let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
         if let Some(taker) = self.taker() {
-            self.count(all, (picture.width, picture.height));
+            self.count();
             return taker(Frame::Pixels(Arc::new(picture)));
         }
         self.present_part(sheet::finished(picture), all);
@@ -218,16 +218,16 @@ impl Target {
         self.present_part(sheet, IRect::new(0, 0, width as i32, height as i32));
     }
 
-    fn count(&self, part: IRect, size: (u32, u32)) {
+    fn count(&self) {
         self.layer.state.lock().frames += 1;
         if let Some(quiet) = self.screen.quiet.get() {
-            quiet.frame(part, size);
+            quiet.frame();
         }
     }
 
     /// Shows a picture that differs from the one before only in one part.
     pub fn present_part(&self, picture: Arc<Sheet>, part: IRect) {
-        self.count(part, (picture.width, picture.height));
+        self.count();
         if let Some(taker) = self.taker() {
             // It can keep several pictures, and the next frame is drawn into the same sheet.
             return taker(Frame::Pixels(Arc::new(picture.copy())));

@@ -8,7 +8,7 @@ use bareapk_os::{Errno, Os, Task};
 use parking_lot::Mutex;
 
 use crate::a64::interp::memory::MISALIGNED_ATOMIC;
-use crate::abi::{Abi, Writer};
+use crate::abi::{Abi, Argument, Writer};
 use crate::cpu::{Cpu, Stop};
 use crate::elf::Symbol;
 use crate::engine::Engine;
@@ -102,7 +102,7 @@ impl Thread {
         process.threads.lock().insert(link.task.tid(), link.clone());
         Thread {
             cpu,
-            engine: Engine::new(process.abi()),
+            engine: Engine::new(&process.engine),
             process,
             link,
             sigmask: 0,
@@ -145,11 +145,16 @@ impl Thread {
 
     /// The state of the vector units of an x86 guest as `XSAVE` stores it. Changes count when the guest goes on.
     pub(crate) fn extended(&mut self) -> Option<&mut [u8]> {
-        self.engine.extended(&self.cpu)
+        if self.abi() == Abi::X86_64 { Some(self.engine.extended(&self.cpu)) } else { None }
     }
 
     pub fn abi(&self) -> Abi {
         self.process.abi()
+    }
+
+    /// The address of the instruction that comes next. The program counter of 32-bit Arm has more than that.
+    pub(crate) fn code_address(&self) -> u64 {
+        self.abi().address(self.cpu.pc)
     }
 
     pub fn tid(&self) -> i32 {
@@ -165,6 +170,9 @@ impl Thread {
             }
             if let Err(e) = signal::deliver(self) {
                 return e;
+            }
+            if self.process.engine.takes_search() {
+                self.find_functions();
             }
             let process = &*self.process;
             let runnable = |pc: u64| process.os().memory().any(pc as usize, 1, PROT_EXEC);
@@ -207,6 +215,11 @@ impl Thread {
                         return e;
                     }
                 }
+                Stop::Arithmetic => {
+                    if let Err(e) = signal::arithmetic(self) {
+                        return e;
+                    }
+                }
                 Stop::Undefined => {
                     if let Err(e) = signal::illegal(self) {
                         return e;
@@ -217,9 +230,9 @@ impl Thread {
     }
 
     /// Calls a guest function with integer arguments, and returns its result. Everything else in the registers is as before
-    /// when it comes back. Arguments of 64 bits need [`call_with`](Self::call_with) when the guest has 32.
-    pub fn call(&mut self, function: u64, arguments: &[u64]) -> Result<u64, Exit> {
-        self.call_with(function, |w| arguments.iter().for_each(|a| w.integer(*a))).map(|cpu| cpu.x[0])
+    /// when it comes back.
+    pub fn call<A: Copy + Into<Argument>>(&mut self, function: u64, arguments: &[A]) -> Result<u64, Exit> {
+        self.call_with(function, |w| arguments.iter().for_each(|a| w.put((*a).into()))).map(|cpu| cpu.x[0])
     }
 
     /// Calls a guest function whose arguments `setup` gives. Returns the registers at the return of the function.
@@ -274,6 +287,16 @@ impl Thread {
         };
         self.process.remember_symbol(library, name, address);
         Ok(address)
+    }
+
+    /// Looks for the functions of the C library that the host runs itself. Those that this library lacks stay as they are.
+    fn find_functions(&mut self) {
+        for (name, f) in crate::functions::NAMES {
+            if let Ok(at) = self.system_symbol("libc.so", name) {
+                let at = if self.abi().is_wide() { at } else { at as u32 as u64 };
+                self.process.engine.host(at, f);
+            }
+        }
     }
 
     /// Lets the C library make a thread whose registers and stack a thread of the host then uses.

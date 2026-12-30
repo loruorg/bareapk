@@ -41,6 +41,11 @@ const FUNCTIONS: usize = 1 << 16;
 const MAIN_STACK: usize = 8 << 20;
 const STACK_GUARD: usize = 1 << 20;
 
+/// Functions of the linker that the host calls.
+const HIDDEN: &[&str] = &["dlopen", "dlsym", "dlerror", "android_update_LD_LIBRARY_PATH"];
+/// The place in the first program where the linker puts their addresses.
+const IMPORTS: &str = "host_imports";
+
 /// Search paths of the linker. A phone makes this file when it starts, from the modules that it has. Here all libraries of the
 /// platform are in one namespace, and those of the app get their own when they are loaded.
 const LINKER_CONFIG: &str = "\
@@ -171,6 +176,8 @@ pub struct Process {
     /// Why the program ends itself, for the crash report.
     abort_message: Mutex<Option<String>>,
     pub(crate) hosted: crate::hostlib::Hosted,
+    /// Memory that the host lends to a guest with 32 bits.
+    pub(crate) pool: crate::loan::Pool,
     /// Set when the process works for a runtime.
     pub(crate) jni: OnceLock<Arc<crate::jni::Runtime>>,
 }
@@ -205,6 +212,8 @@ pub struct Start {
     pub arguments: Vec<String>,
     /// Never translates guest code. For comparisons, because it is slow.
     pub interpret_only: bool,
+    /// Translates all guest code before it runs for the first time. For tests, because it is slow too.
+    pub translate_all: bool,
 }
 
 impl Process {
@@ -220,6 +229,12 @@ impl Process {
         program.needed = libraries.filter(there).map(str::to_owned).collect();
         program.needed.extend(start.needed.iter().cloned());
         program.code = process.jump_code(process.gate_address(gate::START));
+        // Before Android 8, these functions are in the linker and in no file, so only the linker can tell where.
+        let hidden = if there(&"libdl_android.so") { &[][..] } else { HIDDEN };
+        let word = abi.word();
+        program.imports = hidden.iter().zip(0..).map(|(n, i)| ((*n).to_owned(), word * i)).collect();
+        program.data = vec![0; hidden.len() * word as usize];
+        program.objects = vec![(IMPORTS.to_owned(), 0, program.data.len() as u64)];
         process.os.add_file(abi.program(), program.build(), 0o755)?;
         let cpu = process.load_program(abi.program(), start)?;
         // A thread that has made the session and then left has taken the main task with it.
@@ -228,6 +243,12 @@ impl Process {
         match main.run() {
             Exit::Gate(gate::START) => {}
             other => return Err(NativeError::Ended(other)),
+        }
+        let name = abi.program().rsplit('/').next().unwrap_or_default();
+        if let Some(Symbol::At(at)) = process.library(name).and_then(|l| l.symbol(IMPORTS)) {
+            for (name, i) in hidden.iter().zip(0..) {
+                process.remember_symbol("libdl.so", name, main.read_address(at + word * i)?);
+            }
         }
         let maker = main.make_thread(process.os.new_thread("maker"))?;
         *process.maker.lock() = Some(maker);
@@ -260,7 +281,7 @@ impl Process {
         let process = Arc::new(Process {
             signals: Signals::default(),
             abi,
-            engine: Shared::new(abi, stubs..stubs + size as u64),
+            engine: Shared::new(abi, stubs..stubs + size as u64, start),
             tagging: RwLock::default(),
             functions: Functions::default(),
             next_function: AtomicU16::new(gate::FIRST),
@@ -278,12 +299,16 @@ impl Process {
             system_calls: AtomicU64::new(0),
             abort_message: Mutex::new(None),
             hosted: Default::default(),
+            pool: Default::default(),
             jni: OnceLock::new(),
             os,
         });
         process.engine.prepare(&process.os);
         if start.interpret_only {
             process.engine.interpret_only();
+        }
+        if start.translate_all {
+            process.engine.translate_all();
         }
         for n in [gate::RETURN, gate::START, gate::PARK] {
             process.write_stub(n)?;
@@ -647,8 +672,11 @@ impl Process {
     /// Notes where the code of the C library is.
     pub(crate) fn loaded(&self, path: &str, at: u64, len: u64) {
         let platform = path.starts_with("/system/") || path.starts_with("/apex/");
-        let tags = cfg!(target_arch = "x86_64") && self.abi == Abi::Arm64;
-        if tags && platform && path.ends_with("/libc.so") {
+        if !platform || !path.ends_with("/libc.so") {
+            return;
+        }
+        self.engine.watch_library(at..at + len);
+        if cfg!(target_arch = "x86_64") && self.abi == Abi::Arm64 {
             *self.tagging.write() = [at, at + len];
         }
     }

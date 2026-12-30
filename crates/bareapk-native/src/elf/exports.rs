@@ -157,9 +157,12 @@ pub fn read(bytes: &[u8]) -> Result<Exports, BadElf> {
 
     let needed = needed.iter().filter_map(|n| f.text(strings + n)).collect();
     let mut out = Exports { needed, ..Exports::default() };
-    // The table of symbols ends where that of the texts begins, as all linkers write it.
+    // The old hash table has the number of symbols. Without it, the table of symbols ends where that of the texts begins, as
+    // all linkers write it.
     let size = class.symbol() as u64;
-    let count = strings.saturating_sub(symbols) / size;
+    let told =
+        get(4).and_then(|at| f.at(at + 4, 4)).and_then(|b| Some(u32::from_le_bytes(b.try_into().ok()?)));
+    let count = told.map_or(strings.saturating_sub(symbols) / size, u64::from);
     for i in 1..count {
         let Some(entry) = f.at(symbols + size * i, size).and_then(|e| Entry::parse(class, e)) else { break };
         let Entry { name: name_at, value, size, info, section } = entry;

@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use bareapk_native::{Objects, Thread, user};
+use bareapk_native::{Objects, Thread};
 use bareapk_os::abi::{EFD_CLOEXEC, EFD_NONBLOCK};
 use bareapk_os::{Fd, Os};
 use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
@@ -39,7 +39,7 @@ pub(super) enum Event {
     Motion(Motion),
 }
 
-/// The Rust side of an `InputQueue`. Its number is the `AInputQueue *`.
+/// The Rust side of an `InputQueue`.
 pub(crate) struct InputQueue {
     os: Arc<Os>,
     /// The thread of the Java object, and a weak reference to it.
@@ -111,8 +111,8 @@ impl InputQueue {
     }
 }
 
-fn queue(g: &Guest, name: u64) -> Option<Arc<InputQueue>> {
-    Some(Peer::<Arc<InputQueue>>::from_raw_in(&*g.vm()?, name as i64)?.clone())
+fn queue(g: &Guest, t: &Thread, name: u64) -> Option<Arc<InputQueue>> {
+    Some(Peer::<Arc<InputQueue>>::from_raw_in(&*g.vm()?, g.number_of(t, name))?.clone())
 }
 
 fn key_of(env: &Env, event: Ref) -> Result<Key, Thrown> {
@@ -164,7 +164,7 @@ pub(crate) fn register_natives(reg: &mut Registry) {
 }
 
 fn attach(g: &Guest, t: &mut Thread) -> Answer {
-    let (Some(queue), Some(looper)) = (queue(g, t.argument(0)), g.loopers.get(t.argument(1))) else {
+    let (Some(queue), Some(looper)) = (queue(g, t, t.argument(0)), g.loopers.get(t.argument(1))) else {
         return Ok(0);
     };
     let (function, data) = (t.argument(3), t.argument(4));
@@ -178,7 +178,7 @@ fn attach(g: &Guest, t: &mut Thread) -> Answer {
 }
 
 fn detach(g: &Guest, t: &mut Thread) -> Answer {
-    let Some(queue) = queue(g, t.argument(0)) else { return Ok(0) };
+    let Some(queue) = queue(g, t, t.argument(0)) else { return Ok(0) };
     // The call does not name the looper. A descriptor is only in one.
     let looper = g.vm().and_then(|vm: Arc<Vm>| Looper::of_this_thread(&vm));
     if let Some(looper) = looper {
@@ -188,20 +188,20 @@ fn detach(g: &Guest, t: &mut Thread) -> Answer {
 }
 
 fn get_event(g: &Guest, t: &mut Thread) -> Answer {
-    let Some((number, event)) = queue(g, t.argument(0)).and_then(|q| q.take()) else { return Ok(FAILED) };
+    let Some((number, event)) = queue(g, t, t.argument(0)).and_then(|q| q.take()) else { return Ok(FAILED) };
     let name = g.input.events.lend(event);
     g.input.numbers.lock().push((name, number));
-    Ok(if user::write(t.argument(1), name).is_ok() { 0 } else { FAILED })
+    Ok(if t.write_address(t.argument(1), name).is_ok() { 0 } else { FAILED })
 }
 
-fn finish(g: &Guest, queue_name: u64, name: u64, handled: bool) {
+fn finish(g: &Guest, t: &Thread, queue_name: u64, name: u64, handled: bool) {
     let number = {
         let mut numbers = g.input.numbers.lock();
         let at = numbers.iter().position(|(n, _)| *n == name);
         at.map(|at| numbers.swap_remove(at).1)
     };
     g.input.events.release(name);
-    if let (Some(number), Some(queue)) = (number, queue(g, queue_name)) {
+    if let (Some(number), Some(queue)) = (number, queue(g, t, queue_name)) {
         queue.finish(number, handled);
     }
 }
@@ -215,7 +215,7 @@ fn before_input_method(g: &Guest, t: &mut Thread) -> Answer {
         .is_some_and(|e| matches!(&*e, Event::Key(k) if k.flags & BEFORE_INPUT_METHOD != 0));
     if early {
         // The input method gets it now, and then it comes a second time.
-        finish(g, queue, name, false);
+        finish(g, t, queue, name, false);
     }
     Ok(early as u64)
 }
@@ -342,12 +342,12 @@ pub(super) fn register(library: Library) -> Library {
         ("AInputQueue_attachLooper", attach),
         ("AInputQueue_detachLooper", detach),
         ("AInputQueue_hasEvents", |g, t| {
-            Ok(queue(g, t.argument(0)).map_or(FAILED, |q| !q.waiting.lock().is_empty() as u64))
+            Ok(queue(g, t, t.argument(0)).map_or(FAILED, |q| !q.waiting.lock().is_empty() as u64))
         }),
         ("AInputQueue_getEvent", get_event),
         ("AInputQueue_preDispatchEvent", before_input_method),
         ("AInputQueue_finishEvent", |g, t| {
-            finish(g, t.argument(0), t.argument(1), t.argument(2) as i32 != 0);
+            finish(g, t, t.argument(0), t.argument(1), t.argument(2) as i32 != 0);
             Ok(0)
         }),
         ("AInputQueue_fromJava", |g, t| {
@@ -356,7 +356,7 @@ pub(super) fn register(library: Library) -> Library {
                 let object = java.object(handle).unwrap_or_default();
                 java.env.field::<i64>(object, "mPtr")
             });
-            Ok(raw.unwrap_or(0) as u64)
+            Ok(g.name_of(t.abi().is_wide(), raw.unwrap_or(0)))
         }),
         ("AInputEvent_getType", |g, t| {
             Ok(match g.input.events.get(t.argument(0)).as_deref() {

@@ -39,7 +39,7 @@ fn allocate(g: &Guest, t: &mut Thread) -> Answer {
     let made = hardware_buffer::create(width, height, format, layers.max(1), usage as i64);
     let Some(buffer) = made else { return Ok(NO_MEMORY) };
     let name = g.buffers.lend(Arc::new(Buffer(buffer)));
-    Ok(if user::write(t.argument(1), name).is_ok() { 0 } else { INVALID })
+    Ok(if t.write_address(t.argument(1), name).is_ok() { 0 } else { INVALID })
 }
 
 fn supported(_: &Guest, t: &mut Thread) -> Answer {
@@ -54,25 +54,32 @@ fn describe(g: &Guest, t: &mut Thread) -> Answer {
     Ok(0)
 }
 
+/// Lends the pixels to the guest, and says how large a pixel and a row are if it asks.
+fn lock_pixels(g: &Guest, t: &Thread, with_info: bool) -> Option<()> {
+    let mut from = t.arguments();
+    let b = g.buffers.get(from.integer().ok()?)?;
+    let (_usage, _fence, _part) = (from.long().ok()?, from.integer().ok()?, from.integer().ok()?);
+    let at = from.integer().ok()?;
+    if with_info {
+        let pixel = b.0.bitmap.info().format.bytes() as i32;
+        user::write(from.integer().ok()?, pixel).ok()?;
+        user::write(from.integer().ok()?, pixel * b.0.stride() as i32).ok()?;
+    }
+    t.write_address(at, g.lend_pixels(t, &b.0.bitmap).ok()?).ok()
+}
+
 fn lock(g: &Guest, t: &mut Thread) -> Answer {
     // The fence and the rectangle change nothing: the memory is always ready.
-    let Some(b) = g.buffers.get(t.argument(0)) else { return Ok(INVALID) };
-    let written = user::write(t.argument(4), b.0.bitmap.address() as u64);
-    Ok(if written.is_ok() { 0 } else { INVALID })
+    Ok(if lock_pixels(g, t, false).is_some() { 0 } else { INVALID })
 }
 
 fn lock_with_info(g: &Guest, t: &mut Thread) -> Answer {
-    let Some(b) = g.buffers.get(t.argument(0)) else { return Ok(INVALID) };
-    let pixel = b.0.bitmap.info().format.bytes() as i32;
-    let written = user::write(t.argument(4), b.0.bitmap.address() as u64)
-        .and_then(|()| user::write(t.argument(5), pixel))
-        .and_then(|()| user::write(t.argument(6), pixel * b.0.stride() as i32));
-    Ok(if written.is_ok() { 0 } else { INVALID })
+    Ok(if lock_pixels(g, t, true).is_some() { 0 } else { INVALID })
 }
 
 fn unlock(g: &Guest, t: &mut Thread) -> Answer {
     let Some(b) = g.buffers.get(t.argument(0)) else { return Ok(INVALID) };
-    b.0.bitmap.notify_changed();
+    g.take_pixels(&b.0.bitmap);
     if t.argument(1) != 0 {
         // No fence.
         let _ = user::write(t.argument(1), -1i32);

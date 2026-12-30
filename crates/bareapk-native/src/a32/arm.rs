@@ -58,7 +58,7 @@ const fn mode(raw: u32) -> Mode {
 /// The instruction at `pc`.
 pub fn decode(raw: u32, pc: u32) -> Line {
     let cond = (raw >> 28) as u8;
-    let line = |cond: u8, op: Op| Line { pc, len: 4, cond, op };
+    let line = |cond: u8, op: Op| Line { pc, len: 4, cond, then: (0, 0), op };
     if cond == 15 {
         return line(14, always(raw, pc));
     }
