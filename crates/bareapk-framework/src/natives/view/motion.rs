@@ -58,6 +58,8 @@ const NAMES: [&str; 29] = [
 ];
 
 const ACTION_MASK: i32 = 0xff;
+const MOVE: i32 = 2;
+const HOVER_MOVE: i32 = 7;
 /// `AMOTION_EVENT_ACTION_*` that a touch has.
 const TOUCH_ACTIONS: [i32; 7] = [0, 1, 2, 3, 4, 5, 6];
 const SOURCE_CLASS_POINTER: i32 = 0x2;
@@ -196,6 +198,18 @@ impl Motion {
             axis::ORIENTATION => turn(m, coords.get(axis::ORIENTATION)),
             other => coords.get(other),
         })
+    }
+
+    /// Whether the event only says where pointers are now, so that a later one can be added to it.
+    pub fn can_wait(&self) -> bool {
+        self.source & SOURCE_CLASS_POINTER != 0 && matches!(self.action, MOVE | HOVER_MOVE)
+    }
+
+    /// Whether the samples of a newer event can be added to this one.
+    pub fn goes_on_with(&self, new: &Self) -> bool {
+        let kind =
+            |m: &Self| (m.action, m.source, m.device, m.display, m.flags, m.meta, m.buttons, m.down_time);
+        kind(self) == kind(new) && self.pointers == new.pointers && self.transform == new.transform
     }
 
     fn is_touch(&self) -> bool {

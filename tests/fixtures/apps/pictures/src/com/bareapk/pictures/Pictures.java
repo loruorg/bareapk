@@ -25,9 +25,11 @@ import android.graphics.RuntimeShader;
 import android.graphics.pdf.PdfDocument;
 import android.graphics.pdf.PdfRenderer;
 import android.hardware.HardwareBuffer;
+import android.graphics.SurfaceTexture;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
+import android.view.Surface;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -232,6 +234,22 @@ public class Pictures extends Activity {
                 + region.contains(7, 7) + region.contains(2, 2) + " " + Math.round(point[0]) + "," + Math.round(point[1]);
     }
 
+    private static String surface() {
+        SurfaceTexture texture = new SurfaceTexture(false);
+        texture.setDefaultBufferSize(6, 4);
+        Surface surface = new Surface(texture);
+        String sizes = "";
+        for (int i = 0; i < 3; i++) {
+            Canvas canvas = surface.lockCanvas(null);
+            canvas.drawColor(Color.RED);
+            sizes += canvas.getWidth() + "x" + canvas.getHeight() + " ";
+            surface.unlockCanvasAndPost(canvas);
+        }
+        boolean before = surface.isValid();
+        surface.release();
+        return sizes + before + " " + surface.isValid();
+    }
+
     private String paper() throws Exception {
         File file = new File(getCacheDir(), "paper.pdf");
         PdfDocument document = new PdfDocument();
@@ -267,5 +285,6 @@ public class Pictures extends Activity {
         check("mesh", Pictures::mesh);
         check("geometry", Pictures::geometry);
         check("paper", this::paper);
+        check("surface", Pictures::surface);
     }
 }

@@ -13,6 +13,8 @@ use std::{
 
 use memmap2::MmapMut;
 
+use crate::Bounds;
+
 const MAGIC: u32 = u32::from_le_bytes(*b"BAF1");
 const HEADER: usize = 64;
 const PIXEL: usize = 4;
@@ -36,6 +38,24 @@ pub struct FrameView<'a> {
     pub stride: usize,
     /// The pixels.
     pub pixels: &'a [u8],
+    /// The part that differs from the picture before. The rest can be taken from there when the size is the same.
+    pub damage: Bounds,
+}
+
+impl<'a> FrameView<'a> {
+    /// A picture that is new everywhere.
+    pub fn new(width: u32, height: u32, stride: usize, pixels: &'a [u8]) -> Self {
+        let damage = Bounds { left: 0, top: 0, right: width as i32, bottom: height as i32 };
+        Self { width, height, stride, pixels, damage }
+    }
+
+    /// Whether the pixels have the size that the other fields say.
+    pub fn is_complete(&self) -> bool {
+        let row = self.width as usize * PIXEL;
+        let rows = self.height as usize;
+        let last = rows.checked_sub(1).and_then(|above| self.stride.checked_mul(above)?.checked_add(row));
+        row > 0 && self.stride >= row && last.is_some_and(|bytes| self.pixels.len() >= bytes)
+    }
 }
 
 /// A picture of the screen: RGBA, rows without gaps.
@@ -118,7 +138,7 @@ impl FrameBuffer {
         if row == 0 || height == 0 || row * height > self.capacity {
             return bad("the picture does not fit into the frame file");
         }
-        if frame.stride < row || frame.pixels.len() < frame.stride * (height - 1) + row {
+        if !frame.is_complete() {
             return bad("the picture has fewer bytes than its size says");
         }
         let next = self.long(AT_COUNTER).load(Ordering::Relaxed) + 1;
@@ -186,7 +206,7 @@ mod tests {
         assert_eq!(reader.read(), None);
         for (number, (width, height)) in [(8, 4), (4, 8), (2, 2)].into_iter().enumerate() {
             let pixels = solid(width, height, number as u8 + 1);
-            let view = FrameView { width, height, stride: width as usize * PIXEL, pixels: &pixels };
+            let view = FrameView::new(width, height, width as usize * PIXEL, &pixels);
             writer.write(view).unwrap();
             let frame = reader.read().unwrap();
             assert_eq!((frame.width, frame.height, frame.sequence), (width, height, number as u64 + 1));
@@ -199,7 +219,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let buffer = FrameBuffer::create(&folder.path().join("frames"), 1, 2).unwrap();
         let pixels = [1, 2, 3, 4, 0, 0, 5, 6, 7, 8];
-        buffer.write(FrameView { width: 1, height: 2, stride: 6, pixels: &pixels }).unwrap();
+        buffer.write(FrameView::new(1, 2, 6, &pixels)).unwrap();
         assert_eq!(buffer.read().unwrap().pixels, [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
@@ -209,8 +229,8 @@ mod tests {
         let path = folder.path().join("frames");
         let buffer = FrameBuffer::create(&path, 2, 2).unwrap();
         let large = solid(3, 3, 1);
-        assert!(buffer.write(FrameView { width: 3, height: 3, stride: 12, pixels: &large }).is_err());
-        assert!(buffer.write(FrameView { width: 2, height: 2, stride: 8, pixels: &large[..12] }).is_err());
+        assert!(buffer.write(FrameView::new(3, 3, 12, &large)).is_err());
+        assert!(buffer.write(FrameView::new(2, 2, 8, &large[..12])).is_err());
         assert!(FrameBuffer::create(&path, 0, 2).is_err());
         std::fs::write(folder.path().join("other"), [0; 100]).unwrap();
         assert!(FrameBuffer::open(&folder.path().join("other")).is_err());
@@ -225,7 +245,7 @@ mod tests {
             scope.spawn(|| {
                 for value in 1..=2000u32 {
                     let pixels = solid(64, 64, value as u8);
-                    writer.write(FrameView { width: 64, height: 64, stride: 256, pixels: &pixels }).unwrap();
+                    writer.write(FrameView::new(64, 64, 256, &pixels)).unwrap();
                 }
             });
             let reader = FrameBuffer::open(&path).unwrap();

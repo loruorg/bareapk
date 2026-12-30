@@ -43,6 +43,8 @@ pub(crate) struct State {
     pub app_locales: String,
     pub battery_percent: u8,
     pub charging: bool,
+    /// The system shows its bars. In a window of the host they would only be empty.
+    pub bars: bool,
     /// Counts changes, for `Configuration.seq`.
     pub sequence: i32,
 }
@@ -114,11 +116,11 @@ impl State {
     }
 
     pub fn status_bar(&self) -> i32 {
-        self.pixels(STATUS_BAR)
+        if self.bars { self.pixels(STATUS_BAR) } else { 0 }
     }
 
     pub fn navigation_bar(&self) -> i32 {
-        self.pixels(NAVIGATION_BAR)
+        if self.bars { self.pixels(NAVIGATION_BAR) } else { 0 }
     }
 
     fn dp(&self, pixels: i32) -> i32 {
@@ -204,6 +206,7 @@ impl Device {
             app_locales: String::new(),
             battery_percent: 100,
             charging: true,
+            bars: !options.window,
             sequence: 1,
         };
         Self { state: RwLock::new(state), api }
@@ -310,6 +313,7 @@ mod tests {
             app_locales: String::new(),
             battery_percent: 100,
             charging: true,
+            bars: true,
             sequence: 1,
         }
     }

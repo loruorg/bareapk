@@ -255,8 +255,9 @@ fn lock_canvas(env: &Env, target: Peer<Target>, canvas: Ref, dirty: Ref) -> Resu
         bitmap.erase(Color::TRANSPARENT);
     }
     env.set_field(canvas, "mDensity", 0)?;
-    // The caller releases what it gets here, and keeps the surface itself.
-    Ok(new_target(env, &target.layer).raw())
+    // The app releases what it gets here after it has drawn, and its own reference still holds.
+    target.keep();
+    Ok(target.raw())
 }
 
 /// Shows what the app has drawn.
