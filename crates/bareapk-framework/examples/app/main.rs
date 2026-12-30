@@ -1,8 +1,9 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
 //! [--methods FILE.txt] [--timing] [--samples] [--wakes TIME]
-//! [--shared DIR] [--software] [--profile DIR] [--request JSON] app.apk`.
+//! [--shared DIR] [--software] [--profile DIR] [--request JSON] [--network] app.apk`.
 //!
+//! The app has no network without `--network`, so that repeated runs do not trouble the servers of others.
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
 //! `--timing` prints the parts of the start after SECONDS and ends. `--samples` prints which Java code ran in it.
@@ -22,7 +23,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bareapk_control::{
-    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Reply, Request, SessionOptions,
+    Engine, EngineHost, Event, ExitReason, FrameView, Network, Orientation, Reply, Request, SessionOptions,
 };
 use bareapk_framework::App;
 
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut timing, mut samples, mut wakes) = (false, false, None);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
+    let mut network = Network::Off;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -73,6 +75,7 @@ fn main() -> ExitCode {
             "--shared" => shared = args.next().map(std::path::PathBuf::from),
             "--request" => requests.extend(args.next()),
             "--software" => software = true,
+            "--network" => network = Network::Host,
             "--profile" => folder = args.next().map(std::path::PathBuf::from),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
@@ -93,6 +96,7 @@ fn main() -> ExitCode {
         asked_at,
         shared_folder: shared,
         software_graphics: software,
+        network,
         ..SessionOptions::new(image, first, profile)
     };
     let (tell, ended) = channel();
