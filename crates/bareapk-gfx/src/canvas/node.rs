@@ -278,6 +278,7 @@ struct State {
     extent: Extent,
     /// The same with all properties and the shadow, in the space of the parent.
     outer: Rect,
+    projected: Projected,
     /// The picture of a node that is a layer.
     picture: Option<Picture>,
     animators: Vec<Arc<NodeAnimator>>,
@@ -287,6 +288,15 @@ struct State {
     stops: bool,
     /// Frames say where the node is.
     observed: bool,
+}
+
+/// What a node had to do with nodes that are drawn on the background of another one, in the last frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Projected {
+    /// Some are drawn on this node, also outside of their own parents.
+    shows: bool,
+    /// Some below this node are drawn on one above it.
+    leaves: bool,
 }
 
 /// How a frame goes through the nodes.
@@ -454,6 +464,7 @@ impl Node {
         }
         let (list, shown, observed) = (s.list.clone(), s.shown.clone(), s.observed);
         let (mut nodes, old_extent, old_outer) = (std::mem::take(&mut s.nodes), s.extent, s.outer);
+        let old_projected = s.projected;
         drop(s);
         let receives = list.as_ref().is_some_and(|l| l.receiver().is_some());
         path.push(Frame { node: Some(receives), matrix: shown.matrix(), dirty: Rect::EMPTY });
@@ -462,6 +473,7 @@ impl Node {
             out.places.push((self.clone(), m.map_rect(&shown.bounds())));
         }
         let mut is_new = moves || replaced.is_some();
+        let mut projected = Projected::default();
         nodes.resize(list.as_ref().map_or(0, |l| l.nodes.len()), Rect::EMPTY);
         if let Some(list) = &list {
             for ((index, m), place) in list.nodes.iter().zip(&mut nodes) {
@@ -469,12 +481,16 @@ impl Node {
                     path.push(Frame { node: None, matrix: *m, dirty: Rect::EMPTY });
                     child.sync_in(turn, path, out);
                     pop(path);
-                    let now = child.state.lock().outer;
-                    is_new |= now != *place;
-                    *place = now;
+                    let child = child.state.lock();
+                    is_new |= child.outer != *place;
+                    *place = child.outer;
+                    // Nobody is drawn on the own parent, so a child that is projected itself goes on to one above.
+                    projected.leaves |= child.shown.project_backwards || child.projected.leaves && !receives;
+                    projected.shows |= child.projected.leaves && receives;
                 }
             }
         }
+        is_new |= projected != old_projected;
         let mut lives = false;
         if let Some(list) = list.as_ref().filter(|l| l.live) {
             for op in &list.ops {
@@ -485,11 +501,13 @@ impl Node {
             }
         }
         out.touched |= moves || replaced.is_some() || lives;
+        // Then the nodes that are projected from here come, go or move, too.
+        let has_other = projected.leaves != old_projected.leaves
+            || (projected.leaves || old_projected.leaves) && (moves || replaced.is_some());
         let clip = if shown.clip_to_bounds { shown.bounds() } else { HUGE };
         let extent = match &list {
             None => Extent::default(),
-            // Nodes that are projected on it paint outside of their parents.
-            Some(_) if receives => Extent { all: clip, live: clip, spreads: false },
+            Some(_) if projected.shows => Extent { all: clip, live: clip, spreads: false },
             Some(list) if is_new || lives => difference::extent(list, &nodes, clip),
             Some(_) => old_extent,
         };
@@ -499,7 +517,7 @@ impl Node {
         if let Some((old, old_versions, old_nodes)) = replaced {
             let now = list.as_deref().map(difference::versions).unwrap_or_default();
             let part = match (&old, &list) {
-                (Some(old), Some(new)) if !receives => {
+                (Some(old), Some(new)) if !projected.shows => {
                     let old = Drawn { list: old, versions: &old_versions, nodes: &old_nodes };
                     difference::difference(old, Drawn { list: new, versions: &now, nodes: &nodes }, clip)
                 }
@@ -512,8 +530,11 @@ impl Node {
             versions = list.as_deref().map(difference::versions);
         }
         let outer = if list.is_some() { shown.outer(&extent.all) } else { Rect::EMPTY };
+        if has_other {
+            damage_receiver(path);
+        }
         let frame = path.last_mut().expect("pushed above");
-        if extent.spreads && !frame.dirty.is_empty() {
+        if projected != old_projected || extent.spreads && !frame.dirty.is_empty() {
             content = content.union(&old_extent.all).union(&extent.all);
         }
         frame.dirty = frame.dirty.union(&content);
@@ -522,7 +543,7 @@ impl Node {
             if let Some(p) = s.picture.as_mut().filter(|_| !frame.dirty.is_empty()) {
                 p.damage(&frame.dirty.intersect(&shown.bounds()));
             }
-            (s.nodes, s.extent, s.outer) = (nodes, extent, outer);
+            (s.nodes, s.extent, s.outer, s.projected) = (nodes, extent, outer, projected);
             if let Some(versions) = versions {
                 s.versions = versions;
             }
@@ -736,6 +757,14 @@ fn pop(path: &mut Vec<Frame>) {
     let f = path.pop().expect("there are two");
     let to = path.last_mut().expect("there is one");
     to.dirty = to.dirty.union(&map(&f.matrix, &f.dirty));
+}
+
+/// Damages all of the nearest receiver above the last node.
+fn damage_receiver(path: &mut [Frame]) {
+    let mut above = path.iter_mut().rev().filter(|f| f.node.is_some()).skip(1);
+    if let Some(receiver) = above.find(|f| f.node == Some(true)) {
+        receiver.dirty = HUGE;
+    }
 }
 
 /// Damage of a projected node shows on the nearest receiver above its parent.
