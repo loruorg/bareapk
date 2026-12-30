@@ -15,6 +15,8 @@ pub(crate) const ENTRY: u32 = 1;
 pub(crate) const CALLED: u32 = 2;
 /// Machine code made the record of a native method. `pc` has the site, and `tables` the frame pointer of the machine code.
 pub(crate) const MACHINE: u32 = 4;
+/// A step of the debugger wants to know when the activation ends.
+pub(crate) const WATCHED: u32 = 8;
 /// What a record has in place of a method if a bridge from machine code made it. Such a record has only the first three
 /// fields, and `pc` is the frame pointer of the bridge.
 pub(crate) const COMPILED: usize = 1;
@@ -70,7 +72,17 @@ impl Frame {
     /// The position of the instruction in the code, in units.
     pub fn pc_offset(&self) -> u32 {
         let (pc, start) = (self.pc.get(), self.method().insns());
-        if pc.is_null() || start.is_null() { 0 } else { ((pc as usize - start as usize) / 2) as u32 }
+        if pc.is_null() || start.is_null() {
+            return 0;
+        }
+        // SAFETY: the number of units lies in front of them, in DEX files and in copies of a debugger.
+        let units = unsafe { start.cast::<u32>().sub(1).read_unaligned() } as usize;
+        let distance = (pc as usize).wrapping_sub(start as usize) / 2;
+        if distance < units {
+            return distance as u32;
+        }
+        // The activation is older than the copy, and in the DEX file.
+        self.method().code().map_or(0, |c| ((pc as usize).wrapping_sub(c.insns.as_ptr() as usize) / 2) as u32)
     }
 
     #[inline(always)]

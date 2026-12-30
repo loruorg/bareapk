@@ -1,5 +1,6 @@
 //! The device behind the shell: what its commands ask is answered by the session.
 
+use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -282,6 +283,14 @@ impl Device for Runtime {
 
     fn log(&self, level: LogLevel, tag: &str, text: &str) {
         self.session.log.write(self.vm.os().getpid() as u32, level, tag.to_owned(), text.to_owned());
+    }
+
+    fn processes_with_java(&self) -> Vec<i32> {
+        vec![self.vm.os().getpid()]
+    }
+
+    fn debug(&self, _: i32, from: Box<dyn Read + Send>, to: Box<dyn Write + Send>) -> io::Result<()> {
+        self.vm.serve_debugger(from, to)
     }
 
     fn clear_logs(&self) {

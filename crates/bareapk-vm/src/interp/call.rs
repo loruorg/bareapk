@@ -232,6 +232,10 @@ impl Env {
         if m.kind() == Kind::Bytecode as u8 && self.uses_fuel() {
             self.note_call(m);
         }
+        if self.poll.load(Relaxed) & POLL_DEBUG != 0 {
+            // Native code calls Java code in a thread that the debugger holds.
+            self.stop_in_code();
+        }
         if m.kind() == Kind::Compiled as u8 {
             debug_assert_eq!(args.len(), usize::from(m.ins), "{m:?}");
             return self.checked(self.run_compiled(m, args.as_ptr()));

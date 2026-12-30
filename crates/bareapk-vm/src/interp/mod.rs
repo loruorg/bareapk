@@ -16,10 +16,11 @@ use crate::class::at::Later;
 use crate::class::dexfile::Tables;
 use crate::class::resolve::Call;
 use crate::class::{Class, Kind, Method, VTABLE, flag};
+use crate::debug::BREAK;
 use crate::mem::sys;
 use crate::object::{ARRAY_LENGTH, Ref};
 pub(crate) use frame::run;
-use frame::{CALLED, ENTRY, Frame, HEADER};
+use frame::{CALLED, ENTRY, Frame, HEADER, WATCHED};
 use switch::{compare, packed_switch, sparse_switch};
 use unwind::unwind;
 
@@ -33,6 +34,8 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
     let (mut tables, mut pc): (*const Tables, *const u16) = unsafe { ((*frame).tables, (*frame).pc.get()) };
     // The result of the last call, or the exception that a handler gets.
     let mut ret: u64 = 0;
+    // The first unit of the instruction that runs.
+    let mut inst: u16;
 
     // SAFETY: this holds for the whole loop. `Code::check` has made sure that `pc` stays on instructions of the method, that all
     // register operands are in the frame, and that all indexes are in their tables. References come from the heap, whose
@@ -75,6 +78,7 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                         macro_rules! next {
                             ($n:expr) => {{
                                 pc = pc.add($n);
+                                inst = *pc;
                                 continue;
                             }};
                         }
@@ -101,7 +105,8 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 if offset <= 0 {
                                     if env.poll.load(Relaxed) != 0 {
                                         save!();
-                                        env.stop_here();
+                                        env.stop_in_code();
+                                        pc = (*frame).pc.get();
                                         sys::clear_dead_stack();
                                     }
                                     if env.uses_fuel() {
@@ -116,6 +121,7 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     }
                                 }
                                 pc = pc.offset(offset);
+                                inst = *pc;
                                 continue;
                             }};
                         }
@@ -123,15 +129,23 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                             ($v:expr) => {{
                                 ret = $v;
                                 let f = &*frame;
-                                let is_entry = f.flags.get() & ENTRY != 0;
+                                let special = f.flags.get() & (ENTRY | WATCHED);
                                 env.pop(frame);
-                                if is_entry {
-                                    return ret;
+                                if special != 0 {
+                                    if special & WATCHED != 0 {
+                                        env.held.set(ret);
+                                        env.step_out(f.prev);
+                                        env.held.set(0);
+                                    }
+                                    if special & ENTRY != 0 {
+                                        return ret;
+                                    }
                                 }
                                 frame = f.prev;
                                 regs = Frame::regs(frame);
                                 tables = (*frame).tables;
                                 pc = (*frame).pc.get().add(3);
+                                inst = *pc;
                                 continue;
                             }};
                         }
@@ -364,8 +378,8 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                             }};
                         }
 
+                        inst = *pc;
                         loop {
-                            let inst = *pc;
                             match inst as u8 {
                                 0x00 => next!(1),
                                 0x01 | 0x07 => {
@@ -836,6 +850,11 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     set!(inst >> 8, may!(env.dynamic(regs)) as u32);
                                     next!(2)
                                 }
+                                BREAK => {
+                                    save!();
+                                    inst = env.at_break();
+                                    continue;
+                                }
                                 0x3e..=0x43 | 0x73 | 0x79 | 0x7a | 0xe3..=0xf9 => {
                                     throw!(env.throw("java/lang/VerifyError", "unknown instruction"))
                                 }
@@ -909,7 +928,6 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                 unwind!()
             }
             let args = new_regs.add(count - ins);
-            let inst = *pc;
             let is_range = inst as u8 >= 0x74;
             let given = if is_range { inst >> 8 } else { inst >> 12 };
             if usize::from(given) != ins {
@@ -966,11 +984,12 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                 }
                 if env.poll.load(Relaxed) != 0 {
                     env.held.set(ret);
-                    env.stop_here();
+                    env.stop_in_code();
                     sys::clear_dead_stack();
                     env.held.set(0);
                 }
-                pc = pc.add(3);
+                // A debugger can have moved the code meanwhile.
+                pc = (*frame).pc.get().add(3);
                 continue 'resume;
             }
             // Old contents of the stack would keep dead objects alive.
@@ -981,7 +1000,10 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
             regs = new_regs;
             pc = target.insns();
             tables = env.at(target.tables.load(Relaxed)).cast();
-            env.safepoint();
+            if env.poll.load(Relaxed) != 0 {
+                env.stop_in_code();
+                pc = (*frame).pc.get();
+            }
         }
     }
 }

@@ -16,6 +16,10 @@ pub(crate) const NATIVE: u32 = 1;
 pub(crate) const POLL_STOP: u32 = 1;
 /// A collection is over, and the dead part of the stack can have old references.
 pub(crate) const POLL_CLEAR: u32 = 2;
+/// The code of a method has moved, and the thread can be in the old one.
+pub(crate) const POLL_MOVED: u32 = 4;
+/// The debugger holds the thread.
+pub(crate) const POLL_DEBUG: u32 = 8;
 
 /// What `Thread.getState` tells while a thread is blocked.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,6 +50,7 @@ pub(crate) struct Shared {
     pub activity: AtomicU8,
     pub name: Mutex<String>,
     pub daemon: AtomicBool,
+    pub held: crate::debug::Held,
 }
 
 /// Why a wait ended.
@@ -143,6 +148,7 @@ impl Threads {
             activity: AtomicU8::new(Activity::Running as u8),
             name: Mutex::new(name.to_string()),
             daemon: AtomicBool::new(daemon),
+            held: crate::debug::Held::default(),
         });
         if index == slots.len() {
             slots.push(None);
@@ -472,6 +478,7 @@ impl Vm {
         CURRENT.with_borrow_mut(|all| all.push((self.id, env)));
         let guard = Attached(env);
         guard.enter_managed();
+        guard.begin_held();
         Ok(guard)
     }
 

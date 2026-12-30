@@ -195,9 +195,9 @@ impl Vm {
 
 fn vm_debug(reg: &mut Registry) {
     let mut c = reg.class("dalvik/system/VMDebug");
-    c.method("isDebuggerConnected", "()Z", |_: &Env| false)
-        .method("isDebuggingEnabled", "()Z", |_: &Env| false)
-        .method("lastDebuggerActivity", "()J", |_: &Env| -1i64)
+    c.method("isDebuggerConnected", "()Z", |env: &Env| env.vm().has_debugger())
+        .method("isDebuggingEnabled", "()Z", |_: &Env| true)
+        .method("lastDebuggerActivity", "()J", |env: &Env| env.vm().debugger_rests())
         .method("getLoadedClassCount", "()I", |env: &Env| env.vm().classes().len() as i32)
         .method("getVmFeatureList", "()[Ljava/lang/String;", |env: &Env| env.new_string_array::<&str>(&[]))
         .method("getMethodTracingMode", "()I", |_: &Env| 0)

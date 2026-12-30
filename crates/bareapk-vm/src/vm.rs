@@ -19,6 +19,7 @@ use crate::compiled::ahead::{Ahead, Digest32, Part};
 use crate::compiled::evict::Evictions;
 use crate::compiled::kept::Kept;
 use crate::compiled::{CodeMemory, Compiler, Unit};
+use crate::debug::Debug;
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
 use crate::image::app::AppImage;
@@ -260,6 +261,7 @@ pub struct Vm {
     pub(crate) code_memory: Arc<CodeMemory>,
     pub(crate) evictions: Evictions,
     pub(crate) kept: Kept,
+    pub(crate) debug: Debug,
     /// The units of code of this process by the start of their code.
     pub(crate) units: RwLock<BTreeMap<u32, u32>>,
     /// Mapped files with code, by [`Part`](crate::compiled::ahead::Part).
@@ -391,6 +393,7 @@ impl Vm {
             code_memory: Arc::new(CodeMemory::new(space.clone()).map_err(StartError::Memory)?),
             evictions: Evictions::default(),
             kept: Kept::default(),
+            debug: Debug::default(),
             units: RwLock::default(),
             ahead: Default::default(),
             ahead_misses: Mutex::default(),
@@ -706,6 +709,9 @@ impl Vm {
 
     /// Ends the process as `System.exit` does.
     pub fn exit(&self, code: i32) {
+        if let Some(env) = self.current() {
+            self.tell_debugger_of_end(env);
+        }
         match self.exit.get() {
             Some(f) => f(code),
             None => std::process::exit(code),

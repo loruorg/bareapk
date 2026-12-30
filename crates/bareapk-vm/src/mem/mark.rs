@@ -290,7 +290,8 @@ impl<'a> Marker<'a> {
         let is_native = method.insns().is_null();
         let count = if is_native { method.ins.into() } else { method.registers.load(Relaxed) };
         let called = called || f.flags.get() & CALLED != 0;
-        let live = (!is_native).then(|| self.vm.live_registers(method, f.pc_offset(), called));
+        let live = (!is_native && !self.vm.debug.is_on())
+            .then(|| self.vm.live_registers(method, f.pc_offset(), called));
         let regs = Frame::regs(std::ptr::from_ref(f).cast_mut());
         for i in 0..usize::from(count) {
             if live.as_ref().is_none_or(|l| l.has(i)) {

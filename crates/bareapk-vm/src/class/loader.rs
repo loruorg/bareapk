@@ -221,6 +221,9 @@ impl Env {
         }
         loader.busy.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
         loader.done.notify_all();
+        if let Ok(class) = result {
+            self.note_class_ready(class);
+        }
         result
     }
 

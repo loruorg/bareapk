@@ -1,6 +1,6 @@
 //! From an exception to the code that handles it.
 
-use super::frame::{ENTRY, Frame};
+use super::frame::{ENTRY, Frame, WATCHED};
 use crate::Env;
 use crate::class::{Class, Method};
 use crate::object::Ref;
@@ -12,17 +12,23 @@ use crate::object::Ref;
 pub(crate) fn unwind(env: &Env, mut frame: *mut Frame) -> Option<(*mut Frame, *const u16, Ref)> {
     let exception = env.exception();
     let class = env.class_of_static(exception);
+    env.note_exception(exception);
     loop {
         // SAFETY: `frame` is the youngest activation of this thread.
         let f = unsafe { &*frame };
         let (method, pc) = (f.method(), f.pc_offset());
         if let Some((_, at)) = handler(env, method, pc, class, exception) {
             env.exception.set(Ref::NULL);
+            env.forget_exception();
             let pc = method.insns().wrapping_add(at as usize);
             return Some((frame, pc, exception));
         }
-        let (prev, last) = (f.prev, f.flags.get() & ENTRY != 0);
+        let (prev, flags) = (f.prev, f.flags.get());
+        let last = flags & ENTRY != 0;
         env.pop(frame);
+        if flags & WATCHED != 0 {
+            env.step_out(prev);
+        }
         if last {
             return None;
         }
@@ -55,4 +61,14 @@ pub(crate) fn handler(
         }
     }
     None
+}
+
+/// The address of the handler for exceptions of a class, as far as the names of the classes tell it. It runs no code.
+pub(crate) fn handler_without_code(method: &'static Method, pc: u32, class: &'static Class) -> Option<u32> {
+    let dex = method.class_static().dex()?;
+    let is_named =
+        |wanted: &[u8]| std::iter::successors(Some(class), |c| c.parent()).any(|c| c.desc() == wanted);
+    let mut all = method.code()?.catches_at(pc).ok()??;
+    let fits = |ty| dex.type_name(ty).is_ok_and(|name| is_named(name.as_bytes()));
+    all.find_map(|c| c.ok().filter(|c| c.ty.is_none_or(fits))).map(|c| c.address)
 }
