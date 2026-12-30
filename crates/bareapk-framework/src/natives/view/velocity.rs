@@ -212,8 +212,8 @@ mod tests {
         assert!((push(&steady) + 3000.0).abs() < 1e-6);
         assert!((push(&steady[..2]) + 3000.0).abs() < 1e-6);
         assert_eq!(push(&steady[..1]), 0.0);
-        // The last step counts most, but the speed does not jump to it.
+        // 1000 at first, then a push of 3000: the work is 500,000 and 6,000,000.
         let faster = push(&[(-0.02, 0.0), (-0.01, 10.0), (0.0, 30.0)]);
-        assert!(faster > 1000.0 && faster < 3000.0, "{faster}");
+        assert!((faster - 13_000_000f64.sqrt()).abs() < 1e-6, "{faster}");
     }
 }
