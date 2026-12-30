@@ -32,6 +32,7 @@ Sound: virtualizer true 800
 Sound: hall 5 0 Auxiliary
 Sound: room 2000 -300 Insert
 Sound: no such band
+Sound: dynamics 2 4.5 -3.0 2 true true
 Sound: recorded audio/mp4 time ok
 Sound: recorded audio/mp4 time ok
 Sound: recorded audio/aac-adts limit true ok

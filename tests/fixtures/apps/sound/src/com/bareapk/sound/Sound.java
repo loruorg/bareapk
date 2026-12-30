@@ -17,6 +17,7 @@ import android.media.PlaybackParams;
 import android.media.VolumeShaper;
 import android.media.audiofx.BassBoost;
 import android.media.audiofx.EnvironmentalReverb;
+import android.media.audiofx.DynamicsProcessing;
 import android.media.audiofx.Equalizer;
 import android.media.audiofx.LoudnessEnhancer;
 import android.media.audiofx.PresetReverb;
@@ -101,6 +102,15 @@ public class Sound extends Activity {
         } catch (IllegalArgumentException x) {
             log("no such band");
         }
+        DynamicsProcessing.Config.Builder c = new DynamicsProcessing.Config.Builder(
+                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, true, 2, true, 2, false, 0, true);
+        DynamicsProcessing d = new DynamicsProcessing(0, player.getAudioSessionId(), c.build());
+        d.setPreEqBandAllChannelsTo(1, new DynamicsProcessing.EqBand(true, 20000, 4.5f));
+        d.setInputGainbyChannel(1, -3);
+        d.setEnabled(true);
+        log("dynamics " + d.getChannelCount() + " " + d.getPreEqBandByChannelIndex(0, 1).getGain() + " " + d.getInputGainByChannelIndex(1)
+                + " " + d.getMbcByChannelIndex(0).getBandCount() + " " + d.getLimiterByChannelIndex(1).isInUse() + " " + d.getEnabled());
+        d.release();
         e.release();
         l.release();
         b.release();

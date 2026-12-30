@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use super::RATE;
+use super::dynamics::{Dynamics, Side};
 use super::resample::Frame;
 use super::room::{Echoes, Room};
 
@@ -38,6 +39,8 @@ pub struct Settings {
 #[derive(Default)]
 pub struct Effects {
     settings: Mutex<Settings>,
+    /// What happens to parts of the spectrum on both sides.
+    dynamics: Mutex<Option<[Side; 2]>>,
     version: AtomicU64,
     /// How many want to see the sound.
     watchers: AtomicU32,
@@ -61,6 +64,17 @@ impl Effects {
     pub fn set(&self, settings: Settings) {
         *self.settings.lock() = settings;
         self.version.fetch_add(1, Ordering::Release);
+    }
+
+    /// Changes parts of the spectrum too, which makes the sound late by some milliseconds.
+    pub fn set_dynamics(&self, sides: Option<[Side; 2]>) {
+        // Sides that change nothing need no work.
+        let sides = sides.filter(|sides| sides.iter().any(|s| *s != Side::default()));
+        let mut now = self.dynamics.lock();
+        if *now != sides {
+            *now = sides;
+            self.version.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// Starts to keep the last sound for one more who watches it, or ends that.
@@ -146,6 +160,7 @@ impl Filter {
 pub(super) struct Chain {
     version: Option<u64>,
     filters: Vec<Filter>,
+    dynamics: Option<Box<Dynamics>>,
     gain: f32,
     wide: f32,
     /// The low tones of the difference between the sides.
@@ -160,9 +175,16 @@ impl Chain {
         if self.version != Some(version) {
             self.version = Some(version);
             self.build(&effects.settings.lock());
+            let sides = effects.dynamics.lock();
+            if self.dynamics.as_ref().map(|d| d.settings()) != sides.as_ref() {
+                self.dynamics = sides.as_ref().map(|s| Box::new(Dynamics::new(s)));
+            }
         }
         for f in &mut self.filters {
             frames.iter_mut().for_each(|frame| f.run(frame));
+        }
+        if let Some(dynamics) = &mut self.dynamics {
+            dynamics.run(frames);
         }
         if self.wide > 0.0 {
             let part = std::f32::consts::TAU * MIDDLE / RATE as f32;
@@ -243,6 +265,21 @@ mod tests {
         s.bands[2] = -15.0;
         assert!((gain(s, 910.0) + 15.0).abs() < 0.3);
         assert_eq!(gain(Settings::default(), 910.0), 0.0);
+    }
+
+    #[test]
+    fn the_spectrum_is_changed_until_the_end() {
+        let effects = Effects::default();
+        let quiet = Side { gain: -20.0, ..Side::default() };
+        effects.set_dynamics(Some([quiet, Side::default()]));
+        let mut chain = Chain::default();
+        let mut frames = [[0.5; 2]; 2048];
+        chain.run(&effects, &mut frames);
+        assert!((frames[2047][0] - 0.05).abs() < 1e-3 && (frames[2047][1] - 0.5).abs() < 1e-3);
+        effects.set_dynamics(Some(Default::default()));
+        frames.fill([0.5; 2]);
+        chain.run(&effects, &mut frames);
+        assert!(chain.dynamics.is_none() && frames == [[0.5; 2]; 2048]);
     }
 
     #[test]

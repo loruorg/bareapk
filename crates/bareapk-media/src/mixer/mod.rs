@@ -1,6 +1,7 @@
 //! Plays many sounds at once. The loudspeaker of the computer takes the sum. Without one the time runs on in the same way, so
 //! that an app cannot tell the difference.
 
+mod dynamics;
 mod effects;
 mod resample;
 mod room;
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
+pub use dynamics::{Band, Press, Side, Slope};
 pub use effects::{BANDS, Effects, Settings};
 pub use resample::{Frame, Resampler};
 pub use room::Room;

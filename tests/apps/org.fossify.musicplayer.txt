@@ -1,0 +1,37 @@
+# Plays the songs of the library: lists, the player, its notification.
+apk org.fossify.musicplayer_19.apk
+sha256 bdc2adc4e75399838eebda71b53906902ab7db2df8674d9f8700bb85b17c7b92
+song music/one.flac 440 9000 First song / The Tester / Tones
+song music/two.flac 330 9000 Second song / The Tester / Tones
+
+> start
+# What the files say about themselves.
+> wait_for id=artist_title & text=The Tester
+> find id=artist_albums_tracks
+< 1 Album, 2 Tracks
+> find id=album_title
+< Tones
+> tap text=Tracks
+> find id=track_info
+< The Tester • Tones
+> find id=track_duration
+< "text":"00:09"
+> picture songs
+
+> tap id=track_title & text=First song
+> wait_for id=activity_track_title & text=First song
+> wait_for id=activity_track_progress_current & text=00:02
+> rate {"ms":2000}
+> picture player
+> notifications
+< "title":"First song"
+< "Pause"
+> tap id=activity_track_play_pause
+> notifications
+< "Play"
+> tap id=activity_track_next
+> wait_for id=activity_track_title & text=Second song
+> tap id=activity_track_play_pause
+> wait_for id=activity_track_progress_current & text=00:03
+> press_key back
+> wait_for text=Tracks
