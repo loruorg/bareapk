@@ -185,12 +185,13 @@ impl Core {
                 place.ask("Input.dispatchKeyEvent", params, move |_| {
                     let Some(me) = me.upgrade() else { return };
                     let weak = me.me.clone();
+                    // The next key waits for this answer, which is only about the last one.
                     me.ask_agent("bareapk.usesKey()".into(), move |is_used| {
                         let Some(me) = weak.upgrade().filter(|me| !me.is_closed()) else { return };
                         // Without an answer the page is gone, perhaps because of the key.
                         me.client.event(Event::KeyDone { id, is_used: is_used.as_bool().unwrap_or(true) });
+                        me.done(number);
                     });
-                    me.done(number);
                 });
             }
             Order::Agent(script) => self.ask_agent(script, move |_| {

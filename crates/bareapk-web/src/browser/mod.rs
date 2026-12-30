@@ -16,6 +16,7 @@ mod loopback;
 mod origins;
 mod page;
 mod pipe;
+mod preferences;
 mod proxy;
 mod requests;
 mod service;
@@ -403,6 +404,8 @@ impl Host {
         }
         std::fs::create_dir_all(&options.folder)
             .map_err(|e| format!("cannot make the folder {}: {e}", options.folder.display()))?;
+        preferences::prepare(&options.folder)
+            .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
         let mut command = std::process::Command::new(&program.path);
         let relay = self.loopback.lock().as_ref().and_then(|way| way.relay());
         command.args(arguments(&options, relay)).arg(format!("--user-data-dir={}", options.folder.display()));
