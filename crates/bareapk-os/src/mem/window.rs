@@ -78,11 +78,12 @@ pub fn contains(at: usize) -> bool {
     b != 0 && at as u64 >> 32 == b >> 32
 }
 
-/// True if all of a range lies in the part for guests.
+/// True if all of a range lies in the part for guests, or in the pages that the kernel of a guest has.
 pub(super) fn is_for_guests(at: usize, end: usize) -> bool {
-    let part = START.load(Ordering::Relaxed)..=LAST;
-    let inside = |at: usize| part.contains(&at.wrapping_sub(base() as usize));
-    contains(at) && at <= end && inside(at) && inside(end)
+    let base = base() as usize;
+    let (from, to) = (at.wrapping_sub(base), end.wrapping_sub(base));
+    let lies_in = |first: usize, last: usize| first <= from && from <= to && to <= last;
+    base != 0 && (lies_in(START.load(Ordering::Relaxed), LAST) || lies_in(KERNEL, SIZE))
 }
 
 /// Finds a free part for guests, as high as possible, and notes it as used. `len` and `page` are multiples of a page.
