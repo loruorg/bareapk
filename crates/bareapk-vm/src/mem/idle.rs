@@ -96,6 +96,13 @@ impl Vm {
             }
         }
         self.heap().settle();
+        self.trim_heap();
+    }
+
+    /// Gives pages back to the system that no object uses. The calling thread is outside of managed code.
+    pub fn trim_heap(&self) {
+        // A collection forgets which lines are free and finds it out again, so none runs meanwhile.
+        let _world = self.threads.world.lock().unwrap_or_else(|e| e.into_inner());
         self.heap().trim();
     }
 }

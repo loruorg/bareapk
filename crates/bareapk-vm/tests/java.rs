@@ -128,10 +128,10 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     }
 }
 
-/// Collects garbage all the time until it is dropped.
+/// Collects garbage and gives free pages back all the time until it is dropped.
 struct Harrier {
     is_done: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 impl Harrier {
@@ -139,22 +139,25 @@ impl Harrier {
         const CODE: usize = 1 << 20;
         vm.limit_code(CODE);
         let is_done = Arc::new(AtomicBool::new(false));
-        let (vm, done) = (vm.clone(), is_done.clone());
-        let work = move || {
-            let env = vm.attach("harrier", true).unwrap();
-            while !done.load(Relaxed) {
-                env.blocking(|| std::thread::sleep(Duration::from_millis(3)));
-                env.collect_garbage();
-            }
+        let again = |work: Box<dyn Fn(&Arc<Vm>) + Send>| {
+            let (vm, done) = (vm.clone(), is_done.clone());
+            std::thread::spawn(move || {
+                while !done.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(3));
+                    work(&vm);
+                }
+            })
         };
-        Harrier { is_done, thread: Some(std::thread::spawn(work)) }
+        let collect = |vm: &Arc<Vm>| vm.attach("harrier", true).unwrap().collect_garbage();
+        let threads = vec![again(Box::new(collect)), again(Box::new(|vm| vm.trim_heap()))];
+        Harrier { is_done, threads }
     }
 }
 
 impl Drop for Harrier {
     fn drop(&mut self) {
         self.is_done.store(true, Relaxed);
-        self.thread.take().into_iter().for_each(|t| t.join().unwrap());
+        self.threads.drain(..).for_each(|t| t.join().unwrap());
     }
 }
 

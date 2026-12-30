@@ -702,7 +702,8 @@ impl Heap {
         }
     }
 
-    /// Gives pages back to the system that no object uses: those of empty blocks, and whole pages between objects.
+    /// Gives pages back to the system that no object uses: those of empty blocks, and whole pages between objects. No
+    /// collection runs meanwhile.
     pub fn trim(&self) {
         let mut b = self.lock();
         let b = &mut *b;
