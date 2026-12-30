@@ -22,6 +22,11 @@ pub(super) const TABLE: &[Entry] = &[
     plain("appwidget", "com/android/internal/appwidget/IAppWidgetService"),
     made("audio", "android/media/IAudioService", super::audio::make),
     plain("auth", "android/hardware/biometrics/IAuthService"),
+    made(
+        "android.system.keystore2.IKeystoreService/default",
+        "android/system/keystore2/IKeystoreService",
+        super::keystore::make,
+    ),
     made("autofill", "android/view/autofill/IAutoFillManager", super::assist::autofill),
     plain("backup", "android/app/backup/IBackupManager"),
     made("batteryproperties", "android/os/IBatteryPropertiesRegistrar", super::power::battery),

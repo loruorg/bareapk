@@ -12,6 +12,7 @@ mod content;
 pub(crate) mod display;
 mod input;
 mod jobs;
+mod keystore;
 mod names;
 mod network;
 pub(crate) mod notification;
