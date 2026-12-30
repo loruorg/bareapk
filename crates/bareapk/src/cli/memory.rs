@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, process::ExitCode, time::Duration};
 
-use bareapk::{Event, MemoryReport, Result, Runtime};
+use bareapk::{Event, MemoryReport, Network, Result, Runtime};
 use clap::Args;
 
 #[derive(Args)]
@@ -24,6 +24,9 @@ pub struct Arguments {
     /// Draw OpenGL on the processor, without the graphics card.
     #[arg(long)]
     software_graphics: bool,
+    /// Give the app no network.
+    #[arg(long)]
+    offline: bool,
     /// Lines of each list.
     #[arg(long, default_value_t = 40)]
     lines: usize,
@@ -42,6 +45,7 @@ pub fn run(runtime: &Runtime, arguments: Arguments) -> Result<ExitCode> {
         .screen(width, height, arguments.density)
         .trace_memory(arguments.code)
         .software_graphics(arguments.software_graphics)
+        .network(if arguments.offline { Network::Off } else { Network::Host })
         .start()?;
     let events = app.events();
     loop {
