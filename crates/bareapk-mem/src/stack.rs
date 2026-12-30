@@ -37,6 +37,26 @@ pub fn stack_bounds() -> (usize, usize) {
     }
 }
 
+/// Gives the part of the stack that this thread does not use now back to the system. The start of an app needs much more of it
+/// than the time after that.
+pub fn trim_stack() {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        /// Functions that this one calls, signal handlers, and the zone below the stack pointer that code may use.
+        const ROOM: usize = 32 << 10;
+        let marker = std::hint::black_box(0u8);
+        let here = std::ptr::from_ref(&marker) as usize;
+        let page = crate::pages::page_size();
+        let (low, high) = stack_bounds();
+        let end = here.saturating_sub(ROOM) / page * page;
+        let start = low.next_multiple_of(page);
+        if low < here && here < high && start < end {
+            // SAFETY: the range is a part of the stack of this thread, below everything that is in use. New calls get zeros.
+            unsafe { libc::madvise(start as *mut _, end - start, libc::MADV_DONTNEED) };
+        }
+    }
+}
+
 /// Takes the name of a stack away when the thread ends.
 struct Named(usize, usize);
 
@@ -61,4 +81,31 @@ pub fn spawn<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> io::Result<JoinHandle<T>> {
     Builder::new().name(name.to_owned()).stack_size(stack).spawn(move || with_named_stack(f))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[inline(never)]
+    fn deep(level: usize) -> usize {
+        let room = std::hint::black_box([level as u8; 4096]);
+        if level == 0 { 0 } else { deep(level - 1) + usize::from(room[level % 4096] == level as u8) }
+    }
+
+    #[test]
+    fn an_old_stack_is_given_back() {
+        let work = || {
+            let own = || crate::parts().iter().find(|p| p.name == "stacks of threads").map_or(0, |p| p.dirty);
+            assert_eq!(deep(200), 200);
+            let before = own();
+            trim_stack();
+            let after = own();
+            if cfg!(target_os = "linux") {
+                assert!(before > 800 << 10 && after + (600 << 10) < before, "{before} {after}");
+            }
+            assert_eq!(deep(200), 200);
+        };
+        spawn("deep", STACK, work).unwrap().join().unwrap();
+    }
 }

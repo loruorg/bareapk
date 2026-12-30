@@ -58,6 +58,7 @@ fn collect(vm: &Weak<Vm>) {
         main.post(|env| {
             env.collect_garbage();
             env.vm().trim_heap();
+            bareapk_mem::trim_stack();
             Ok(())
         });
     }

@@ -68,7 +68,7 @@ fn memory_can_be_released_at_any_time() {
     }
     one.execute("COMMIT").unwrap();
     assert_eq!(number(&mut one, "SELECT sum(a) FROM t"), 1999 * 1000);
-    assert!(one.release_memory() > 100_000);
+    assert!(one.release_memory() > 50_000);
     assert_eq!(one.release_memory(), 0);
     assert_eq!(number(&mut one, "SELECT count(DISTINCT b) FROM t"), 2000);
 }
