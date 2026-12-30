@@ -8,7 +8,7 @@ use crate::bitmap::{AlphaType, Bitmap, ImageInfo};
 use crate::canvas::{Paint, Surface};
 use crate::color::Color;
 use crate::geom::{IRect, Matrix};
-use crate::raster::BlendMode;
+use crate::raster::{BlendMode, PixelFormat};
 
 /// How large a picture becomes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +110,35 @@ pub fn decode_to(bytes: &[u8], target: &Target, options: &DecodeOptions) -> Resu
     Ok(picture)
 }
 
+/// As [`decode_to`], but the work is done when somebody needs the pixels. Nobody hears of a flaw then, so this is for files that
+/// are known to be good. None for a picture that is not wanted as it is in its file.
+pub fn decode_later(
+    bytes: impl AsRef<[u8]> + Send + Sync + 'static,
+    info: &PictureInfo,
+    target: &Target,
+    options: &DecodeOptions,
+) -> Option<Bitmap> {
+    let wanted = options.format.unwrap_or(PixelFormat::Rgba8888);
+    let format = if options.exact { wanted } else { info.output_format(wanted) };
+    let is_whole = target.crop.is_none() && (target.width, target.height) == (info.width, info.height);
+    if info.format != FileFormat::Png
+        || format != PixelFormat::Rgba8888
+        || !is_whole
+        || !Orientation::read(bytes.as_ref()).is_upright()
+    {
+        return None;
+    }
+    let alpha = match (info.has_alpha, options.unpremultiplied) {
+        (false, _) => AlphaType::Opaque,
+        (true, true) => AlphaType::Unpremultiplied,
+        (true, false) => AlphaType::Premultiplied,
+    };
+    let (width, height) = (info.width, info.height);
+    let made = ImageInfo { width, height, format, alpha, space: options.space.unwrap_or(info.space) };
+    let (target, options) = (*target, options.clone());
+    Bitmap::later(made, move || Some(decode_to(bytes.as_ref(), &target, &options).ok()?.bitmap))
+}
+
 /// As [`decode_to`], but with a known orientation and without the gain map.
 pub(super) fn decode_turned(
     bytes: &[u8],
@@ -175,6 +204,29 @@ mod tests {
         assert_eq!(row, [0xffff_0000, 0xffff_0000, 0xff00_00ff, 0xff00_00ff]);
         let crop = Some(IRect::new(30, 0, 65, 2));
         assert!(decode_to(&png, &Target { width: 64, height: 32, crop }, &options).is_err());
+    }
+
+    #[test]
+    fn later_is_the_same() {
+        let clear = Bitmap::new(ImageInfo::rgba(5, 3)).unwrap();
+        clear.erase(Color::new(0.0, 1.0, 0.0, 0.5));
+        let mut half = Vec::new();
+        assert!(encode(&clear, EncodeFormat::Png, &mut half));
+        for (png, unpremultiplied) in [(file(EncodeFormat::Png), false), (half.clone(), false), (half, true)] {
+            let info = inspect(&png).unwrap();
+            let target = Target { width: info.width, height: info.height, crop: None };
+            let options = DecodeOptions { unpremultiplied, ..DecodeOptions::default() };
+            let now = decode_to(&png, &target, &options).unwrap().bitmap;
+            let later = decode_later(png.clone(), &info, &target, &options).unwrap();
+            assert_eq!(later.info(), now.info());
+            assert_eq!(later.read().bytes(), now.read().bytes());
+            let larger = Target { width: info.width * 2, ..target };
+            assert!(decode_later(png, &info, &larger, &options).is_none());
+        }
+        let jpeg = file(EncodeFormat::Jpeg(90));
+        let target = Target { width: 64, height: 32, crop: None };
+        let options = DecodeOptions::default();
+        assert!(decode_later(jpeg.clone(), &inspect(&jpeg).unwrap(), &target, &options).is_none());
     }
 
     #[test]
