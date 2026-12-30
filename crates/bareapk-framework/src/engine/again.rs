@@ -288,6 +288,9 @@ impl Relay {
 
     /// What follows the end of a process. Gives false if it is the end of the session.
     fn go_on(&self, own: &Runtime, reason: &ExitReason) -> bool {
+        if self.keeper.upgrade().is_some_and(|keeper| keeper.is_starting()) {
+            return true;
+        }
         // Tests that end their process say so to the one who started them. The app itself starts again.
         if own.session.tests.is_some() && !matches!(reason, ExitReason::Stopped) {
             return own.session.restart().is_ok();
