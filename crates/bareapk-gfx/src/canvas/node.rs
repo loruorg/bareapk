@@ -9,11 +9,14 @@ use super::op::{DisplayList, Op};
 use super::stretch::Stretch;
 use super::{Blender, LayerPaint, Painter, dark};
 use crate::animation::{Endings, NodeAnimator};
-use crate::bitmap::{Bitmap, ImageInfo};
 use crate::color::{Color, ColorFilter};
 use crate::filter::{ImageFilter, Light};
 use crate::geom::{Camera, IRect, Matrix, RRect, Rect};
 use crate::path::{Path, PathOp};
+
+mod picture;
+use picture::Picture;
+pub(crate) use picture::forget_results;
 
 /// The shape that casts a shadow and that can cut the content.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -245,13 +248,6 @@ struct State {
     stops: bool,
     /// Frames say where the node is.
     observed: bool,
-}
-
-#[derive(Debug)]
-struct Picture {
-    bitmap: Bitmap,
-    /// The part that is out of date, in the space of the node.
-    dirty: Rect,
 }
 
 /// How a frame goes through the nodes.
@@ -486,7 +482,7 @@ impl Node {
         if !inner.is_empty()
             && let Some(p) = &mut self.state.lock().picture
         {
-            p.dirty = p.dirty.union(&inner.intersect(&shown.bounds()));
+            p.damage(&inner.intersect(&shown.bounds()));
         }
         // Effects spread a change over the whole node.
         if shown.needs_picture() && (shown.effect.is_some() || shown.stretch.is_active()) && !inner.is_empty()
@@ -585,108 +581,6 @@ impl Node {
             return;
         }
         draw_list(c, list, p.outline.path().as_deref());
-    }
-
-    /// Draws the node as a picture that is kept while the content stays the same.
-    fn draw_picture(&self, c: &mut Painter, p: &Properties, list: &Arc<DisplayList>) {
-        let (w, h) = (p.width().max(0) as u32, p.height().max(0) as u32);
-        if w == 0 || h == 0 {
-            return;
-        }
-        let paint =
-            LayerPaint { alpha: p.alpha * p.layer_paint.alpha, image_filter: None, ..p.layer_paint.clone() };
-        let bitmap = self.picture(c, w, h, list, p.outline.path().as_deref());
-        let Some(bitmap) = bitmap else {
-            // Too large for a picture.
-            c.save_layer(Some(&p.bounds()), &paint);
-            draw_list(c, list, p.outline.path().as_deref());
-            c.restore();
-            return;
-        };
-        let mut drawn = super::Paint {
-            anti_alias: !c.matrix().rect_stays_rect(),
-            color: Color::BLACK.with_alpha(paint.alpha),
-            blender: paint.blender.clone(),
-            color_filter: paint.color_filter.clone(),
-            ..super::Paint::default()
-        };
-        let bounds = p.bounds();
-        if let Some(e) = &p.effect {
-            let wanted = c.local_clip().round_out();
-            let [dx, dy] = [2, 5].map(|i| c.matrix().0[i]);
-            if c.matrix().is_translate() && dx.fract() == 0.0 && dy.fract() == 0.0 && !p.stretch.is_active() {
-                if let Some((shader, changed)) = c.filtered_shader(&bitmap, e, wanted) {
-                    drawn.shader = Some(Arc::new(shader));
-                    c.draw_rect(&changed.to_rect(), &drawn);
-                }
-                return;
-            }
-            if let Some(placed) = c.filtered(&bitmap, e, wanted) {
-                let r = placed.bounds().to_rect();
-                if p.stretch.is_active() {
-                    drawn.shader = p
-                        .stretch
-                        .shader(
-                            bounds.width(),
-                            bounds.height(),
-                            placed.shader(crate::shader::TileMode::Decal),
-                        )
-                        .map(Arc::new);
-                    c.draw_rect(&r, &drawn);
-                } else {
-                    c.draw_bitmap(&placed.bitmap, r.left, r.top, &drawn);
-                }
-            }
-            return;
-        }
-        if p.stretch.is_active() {
-            let content = crate::shader::Shader::Image {
-                bitmap,
-                tile: (crate::shader::TileMode::Clamp, crate::shader::TileMode::Clamp),
-                filter: crate::shader::Filter::Linear,
-                local: Matrix::IDENTITY,
-            };
-            drawn.shader = p.stretch.shader(bounds.width(), bounds.height(), content).map(Arc::new);
-            c.draw_rect(&bounds, &drawn);
-            return;
-        }
-        c.draw_bitmap(&bitmap, 0.0, 0.0, &drawn);
-    }
-
-    fn picture(
-        &self,
-        c: &Painter,
-        w: u32,
-        h: u32,
-        list: &Arc<DisplayList>,
-        outline: Option<&Path>,
-    ) -> Option<Bitmap> {
-        const MOST: u32 = 8192;
-        if w > MOST || h > MOST {
-            return None;
-        }
-        let info = ImageInfo { width: w, height: h, ..c.layer_info() };
-        let mut s = self.state.lock();
-        let all = info.bounds().to_rect();
-        let mut p = match s.picture.take().filter(|p| *p.bitmap.info() == info) {
-            Some(p) => p,
-            None => Picture { bitmap: Bitmap::new(info)?, dirty: all },
-        };
-        // Drawing the content locks other nodes and also this one, when it is a projection receiver.
-        drop(s);
-        let part = p.dirty.intersect(&all).round_out().intersect(&info.bounds());
-        if !part.is_empty() {
-            let mut inner = Painter::new(&info, part);
-            inner.light = c.light;
-            inner.draw_color(Color::TRANSPARENT, crate::raster::BlendMode::Src);
-            draw_list(&mut inner, list, outline);
-            inner.draw_on(&p.bitmap, part);
-        }
-        p.dirty = Rect::EMPTY;
-        let bitmap = p.bitmap.clone();
-        s = self.state.lock();
-        s.picture = Some(p);
-        Some(bitmap)
     }
 
     /// The shadow of the node. The matrix is that of the place in the parent.

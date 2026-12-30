@@ -19,6 +19,7 @@ mod text;
 
 pub(crate) use difference::same_color_filter;
 pub use nine::NinePatch;
+pub(crate) use node::forget_results;
 pub use node::{Changes, LayerType, Node, Outline, Properties};
 pub use op::{DisplayList, Grid, Live, Op, Recorder};
 pub use paint::{Blender, Paint, ShadowLayer, Style};

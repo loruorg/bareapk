@@ -176,6 +176,33 @@ fn effects_see_the_whole_node() {
 }
 
 #[test]
+fn an_effect_looks_the_same_in_each_frame() {
+    let content = |c: Color| {
+        let mut rec = Recorder::new(50, 50);
+        rec.push(Op::Rect(Rect::new(10.0, 10.0, 30.0, 30.0), fill(c)));
+        Some(rec.finish())
+    };
+    let tree = |c: Color| {
+        let blurred = node([10, 10, 60, 60], |_| {});
+        blurred.set_list(content(c));
+        let edge = TileMode::Decal;
+        let blur = ImageFilter::Blur { sigma_x: 4.0, sigma_y: 4.0, edge, input: None };
+        blurred.update(|p| p.effect = Some(Arc::new(blur)));
+        let root = node([0, 0, 100, 100], |rec| rec.push(Op::Node(blurred.clone())));
+        (root, blurred)
+    };
+    let pixels = |root: &Arc<Node>| frame(root).0.read().bytes().to_vec();
+    let (root, blurred) = tree(RED);
+    let first = pixels(&root);
+    assert!((1..4).all(|_| pixels(&root) == first));
+    crate::clear_caches();
+    assert!((1..4).all(|_| pixels(&root) == first));
+    blurred.set_list(content(BLUE));
+    let blue = pixels(&tree(BLUE).0);
+    assert!(first != blue && (1..4).all(|_| pixels(&root) == blue));
+}
+
+#[test]
 fn projected_nodes_lie_on_the_receiver() {
     let ripple = node([-20, -20, 30, 30], |rec| {
         rec.push(Op::Circle(pt(25.0, 25.0), 25.0, fill(BLUE)));
