@@ -1,0 +1,281 @@
+//! `logcat` and `log`.
+
+use std::time::Duration;
+
+use bareapk_control::{LogLevel, LogLine};
+
+use crate::io::Done;
+use crate::options::Options;
+use crate::run::Env;
+
+/// The letters of the levels in their order.
+const LETTERS: &str = "VDIWEF";
+
+fn level(letter: char) -> Option<usize> {
+    if letter == '*' { Some(0) } else { "VDIWEFS".find(letter.to_ascii_uppercase()) }
+}
+
+fn level_of(line: &LogLine) -> usize {
+    LETTERS.find(line.level.letter()).unwrap_or(0)
+}
+
+/// `Tag:I` and `*:S`: the lowest level for each tag.
+struct Filter {
+    tags: Vec<(String, usize)>,
+    others: usize,
+}
+
+impl Filter {
+    fn read(words: &[String]) -> Option<Filter> {
+        let mut out = Filter { tags: Vec::new(), others: 0 };
+        for word in words.iter().flat_map(|w| w.split_whitespace()) {
+            let (tag, lowest) = match word.rsplit_once(':') {
+                Some((tag, lowest)) => (tag, level(lowest.chars().next().unwrap_or('V'))?),
+                None => (word, 0),
+            };
+            if tag == "*" { out.others = lowest } else { out.tags.push((tag.to_owned(), lowest)) }
+        }
+        Some(out)
+    }
+
+    fn fits(&self, line: &LogLine) -> bool {
+        let known = self.tags.iter().rev().find(|(tag, _)| *tag == line.tag);
+        level_of(line) >= known.map_or(self.others, |(_, lowest)| *lowest)
+    }
+}
+
+/// How a line is written.
+struct Style {
+    format: String,
+    year: bool,
+    epoch: bool,
+    utc: bool,
+    pid: i32,
+    uid: Option<u32>,
+}
+
+impl Style {
+    fn write(&self, env: &Env, line: &LogLine) -> String {
+        let (sec, ms) = ((line.time_ms / 1000) as i64, line.time_ms % 1000);
+        let time = if self.epoch {
+            format!("{sec:>10}.{ms:03}")
+        } else {
+            let date = if self.utc {
+                crate::time::Date::new(sec, 0, "UTC")
+            } else {
+                crate::time::local(env.os(), None, sec)
+            };
+            date.format(if self.year { "%Y-%m-%d %H:%M:%S" } else { "%m-%d %H:%M:%S" }) + &format!(".{ms:03}")
+        };
+        let (letter, tag, pid, tid) = (line.level.letter(), &line.tag, self.pid, line.thread);
+        let uid = self.uid.map(|u| format!("{u:>5} ")).unwrap_or_default();
+        let head = match self.format.as_str() {
+            "brief" => format!("{letter}/{tag:<8}({pid:>5}): "),
+            "tag" => format!("{letter}/{tag:<8}: "),
+            "process" => format!("{letter}({pid:>5}) "),
+            "thread" => format!("{letter}({pid:>5}:{tid:>5}) "),
+            "raw" => String::new(),
+            "time" => format!("{time} {letter}/{tag:<8}({pid:>5}): "),
+            "long" => {
+                return format!("[ {time} {uid}{pid:>5}:{tid:>5} {letter}/{tag:<8} ]\n{}\n\n", line.message);
+            }
+            _ => format!("{time} {uid}{pid:>5} {tid:>5} {letter} {tag:<8}: "),
+        };
+        // Each line of a message has the head.
+        let message = line.message.strip_suffix('\n').unwrap_or(&line.message);
+        message.split('\n').map(|part| format!("{head}{part}\n")).collect()
+    }
+}
+
+pub(super) fn logcat(env: &mut Env, arguments: &[String]) -> Done {
+    let long = [
+        ("format", 'v'),
+        ("buffer", 'b'),
+        ("clear", 'c'),
+        ("pid", 'P'),
+        ("regex", 'e'),
+        ("max-count", 'm'),
+        ("print", 'k'),
+        ("uid", 'U'),
+        ("last", 'L'),
+        ("dividers", 'D'),
+    ];
+    let options = Options::read(env, "logcat", arguments, "v:b:cdt:T:gG:e:m:s:P:U:f:r:n:SLDBpkw", &long)?;
+    if options.has('c') {
+        env.device.clear_logs();
+        return Ok(0);
+    }
+    if options.has('g') {
+        let text = "ring buffer is 256 KiB (256 KiB consumed), max entry is 5120 B, max payload is 4068 B";
+        env.print(["main", "system", "crash"].map(|name| format!("{name}: {text}\n")).concat())?;
+        return Ok(0);
+    }
+    if options.has('G') || options.has('p') || options.has('S') {
+        return Ok(0);
+    }
+    // The app writes only to the main buffer, and its crashes to `crash`.
+    let buffers: Vec<&str> = options.values('b').flat_map(|b| b.split(',')).collect();
+    let has = |name: &str| {
+        buffers.is_empty()
+            || buffers.contains(&name)
+            || buffers.contains(&"all")
+            || buffers.contains(&"default")
+    };
+    let only_crashes = !has("main") && !has("system") && has("crash");
+    if !only_crashes && !has("main") && !has("system") {
+        return Ok(0);
+    }
+    let words: Vec<String> =
+        options.values('s').map(str::to_owned).chain(options.rest.iter().cloned()).collect();
+    let words = if words.is_empty() { env.get("ANDROID_LOG_TAGS").into_iter().collect() } else { words };
+    let Some(mut filter) = Filter::read(&words) else {
+        return env.fail(1, format!("logcat: Invalid filter expression '{}'", words.join(" ")));
+    };
+    if options.has('s') && !words.iter().any(|w| w.starts_with("*:")) {
+        filter.others = LETTERS.len();
+    }
+    let pattern = match options.value('e').map(|e| crate::commands::regular::extended(e, false)).transpose() {
+        Ok(pattern) => pattern,
+        Err(error) => return env.fail(1, format!("logcat: {error}")),
+    };
+    let mut style = Style {
+        format: "threadtime".into(),
+        year: false,
+        epoch: false,
+        utc: false,
+        pid: env.os().getpid(),
+        uid: None,
+    };
+    for format in options.values('v').flat_map(|v| v.split(',')) {
+        match format {
+            "year" => style.year = true,
+            "epoch" => style.epoch = true,
+            "UTC" => style.utc = true,
+            "uid" => style.uid = Some(env.device.app().uid),
+            "color" | "descriptive" | "usec" | "nsec" | "printable" | "monotonic" | "zone" => {}
+            "brief" | "tag" | "process" | "thread" | "raw" | "time" | "threadtime" | "long" => {
+                style.format = format.to_owned();
+            }
+            _ => return env.fail(1, format!("logcat: Invalid parameter \"{format}\" to -v")),
+        }
+    }
+    if options.value('P').is_some_and(|pid| pid != style.pid.to_string()) && options.has('d') {
+        return Ok(0);
+    }
+    let foreign = options.value('P').is_some_and(|pid| pid != style.pid.to_string());
+    let output = match options.value('f') {
+        Some(file) => match env.create(file, true) {
+            Ok(output) => output,
+            Err(e) => {
+                return env.fail(1, format!("logcat: couldn't open output file {file}: {}", e.message()));
+            }
+        },
+        None => env.io.output.clone(),
+    };
+    let since = options.value('t').or(options.value('T'));
+    let last = since.and_then(|s| s.parse::<usize>().ok());
+    let start = since.filter(|_| last.is_none()).and_then(|s| read_time(env, s));
+    if since.is_some() && last.is_none() && start.is_none() {
+        return env.fail(1, format!("logcat: -t \"{}\" not in time format", since.unwrap_or_default()));
+    }
+    let fits = |line: &LogLine| {
+        !foreign
+            && filter.fits(line)
+            && (!only_crashes || line.tag == "AndroidRuntime" || line.level == LogLevel::Fatal)
+            && start.is_none_or(|start| line.time_ms >= start)
+            && pattern.as_ref().is_none_or(|p| p.is_match(line.message.as_bytes()))
+    };
+    let mut left = options.number(env, "logcat", 'm', i64::MAX)?;
+    let ends = options.has('d') || options.has('t') || options.has('L');
+    let mut seen = 0;
+    let mut known: Vec<(u64, LogLine)> = env.device.logs(0, Duration::ZERO);
+    if let Some((number, _)) = known.last() {
+        seen = *number;
+    }
+    known.retain(|(_, line)| fits(line));
+    if let Some(last) = last {
+        known.drain(..known.len().saturating_sub(last));
+    }
+    if style.format != "raw" && !foreign {
+        output.write(b"--------- beginning of main\n")?;
+    }
+    loop {
+        for (_, line) in &known {
+            if left <= 0 {
+                return Ok(0);
+            }
+            output.write(style.write(env, line).as_bytes())?;
+            left -= 1;
+        }
+        if ends || left <= 0 {
+            return Ok(0);
+        }
+        env.check()?;
+        known = env.device.logs(seen, Duration::from_millis(200));
+        if let Some((number, _)) = known.last() {
+            seen = *number;
+        }
+        known.retain(|(_, line)| fits(line));
+    }
+}
+
+/// `01-31 12:00:00.000`, `2024-01-31 12:00:00.000` or seconds since 1970, in milliseconds.
+fn read_time(env: &Env, text: &str) -> Option<u64> {
+    let ms = text
+        .rsplit_once('.')
+        .and_then(|(_, ms)| format!("{ms:0<3}").get(..3)?.parse::<u64>().ok())
+        .unwrap_or(0);
+    let whole = text.split('.').next()?;
+    if let Ok(seconds) = whole.parse::<u64>() {
+        return Some(seconds * 1000 + ms);
+    }
+    let now = crate::commands::now(env).sec;
+    let today = crate::time::local(env.os(), None, now);
+    let date = whole.split(' ').next()?;
+    let whole =
+        if date.matches('-').count() == 1 { format!("{}-{whole}", today.year) } else { whole.to_owned() };
+    crate::time::parse(&whole, today.offset).and_then(|s| u64::try_from(s).ok()).map(|s| s * 1000 + ms)
+}
+
+/// `log -p W -t tag text` writes to the log.
+pub(super) fn log(env: &mut Env, arguments: &[String]) -> Done {
+    let options = Options::read_first(env, "log", arguments, "b:p:t:")?;
+    let letter = options.value('p').and_then(|p| p.chars().next()).unwrap_or('I').to_ascii_uppercase();
+    let level = match letter {
+        'V' => LogLevel::Verbose,
+        'D' => LogLevel::Debug,
+        'I' => LogLevel::Info,
+        'W' => LogLevel::Warn,
+        'E' => LogLevel::Error,
+        'F' => LogLevel::Fatal,
+        _ => return env.fail(1, format!("log: bad -p '{letter}'")),
+    };
+    let text = if options.rest.is_empty() {
+        String::from_utf8_lossy(&env.io.input.all().unwrap_or_default()).trim_end().to_owned()
+    } else {
+        options.rest.join(" ")
+    };
+    env.device.log(level, options.value('t').unwrap_or("shell"), &text);
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_by_tag_and_level() {
+        let line = |tag: &str, level| LogLine {
+            time_ms: 0,
+            level,
+            tag: tag.into(),
+            message: String::new(),
+            thread: 1,
+        };
+        let filter = Filter::read(&["App:I".into(), "*:S".into()]).unwrap();
+        assert!(filter.fits(&line("App", LogLevel::Info)) && !filter.fits(&line("App", LogLevel::Debug)));
+        assert!(!filter.fits(&line("Other", LogLevel::Fatal)));
+        assert!(Filter::read(&[]).unwrap().fits(&line("a", LogLevel::Verbose)));
+        assert!(Filter::read(&["a:Q".into()]).is_none());
+    }
+}

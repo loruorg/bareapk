@@ -1,0 +1,404 @@
+//! `dumpsys`: the state of services as text, in the form that tools look for.
+
+use bareapk_control::{NotificationInfo, Reply, Request, SessionInfo, Stats};
+
+use super::ask;
+use super::screen::info;
+use crate::io::{Done, Stop};
+use crate::run::Env;
+
+const NAMES: [&str; 14] = [
+    "activity",
+    "alarm",
+    "battery",
+    "cpuinfo",
+    "deviceidle",
+    "display",
+    "gfxinfo",
+    "input",
+    "input_method",
+    "meminfo",
+    "notification",
+    "package",
+    "power",
+    "window",
+];
+
+pub(super) fn dumpsys(env: &mut Env, arguments: &[String]) -> Done {
+    let mut arguments = arguments;
+    while let Some(first) = arguments.first().filter(|a| a.starts_with('-')) {
+        match first.as_str() {
+            "-l" => {
+                env.print(format!("Currently running services:\n  {}\n", NAMES.join("\n  ")))?;
+                return Ok(0);
+            }
+            "-t" | "-T" | "--priority" => arguments = arguments.get(2..).unwrap_or_default(),
+            _ => arguments = &arguments[1..],
+        }
+    }
+    let Some((name, rest)) = arguments.split_first() else {
+        for name in NAMES {
+            env.print(format!("{}\nDUMP OF SERVICE {name}:\n", "-".repeat(79)))?;
+            dump(env, name, &[])?;
+        }
+        return Ok(0);
+    };
+    if !NAMES.contains(&name.as_str())
+        && ![
+            "wifi",
+            "connectivity",
+            "dropbox",
+            "netstats",
+            "location",
+            "audio",
+            "media_session",
+            "telephony.registry",
+            "SurfaceFlinger",
+            "batterystats",
+        ]
+        .contains(&name.as_str())
+    {
+        return env.fail(0, format!("Can't find service: {name}"));
+    }
+    dump(env, name, rest)
+}
+
+/// `package/.Name` of a class.
+fn short(package: &str, class: &str) -> String {
+    format!("{package}/{}", class.strip_prefix(package).filter(|c| c.starts_with('.')).unwrap_or(class))
+}
+
+fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
+    let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let text = match name {
+        "activity" => match words[..] {
+            ["services" | "service", ..] => services(env),
+            ["processes" | "p" | "oom", ..] => {
+                let app = env.device.app();
+                format!(
+                    "ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity processes)\n  *APP* UID {} ProcessRecord{{1 {}:{}/u0a100}}\n",
+                    app.uid,
+                    env.os().getpid(),
+                    app.package
+                )
+            }
+            _ => activities(env) + &services(env),
+        },
+        "battery" if !words.is_empty() => return super::settings::battery(env, rest),
+        "battery" => {
+            let (percent, charging) = battery_state(env);
+            // `BATTERY_STATUS_CHARGING`, `FULL` and `DISCHARGING`.
+            let status = match (charging, percent) {
+                (true, 100..) => 5,
+                (true, _) => 2,
+                _ => 3,
+            };
+            format!(
+                "Current Battery Service state:\n  AC powered: {charging}\n  USB powered: false\n  Wireless powered: false\n  \
+                 Dock powered: false\n  Max charging current: 0\n  Max charging voltage: 0\n  Charge counter: 10000\n  \
+                 status: {status}\n  health: 2\n  present: true\n  level: {percent}\n  scale: 100\n  voltage: 5000\n  \
+                 temperature: 250\n  technology: Li-ion\n"
+            )
+        }
+        "window" => window(env, &words),
+        "display" => display(env),
+        "input" => input(env),
+        "input_method" => {
+            "Current Input Method Manager state:\n  mInputShown=false\n  mCurMethodId=null\n".to_owned()
+        }
+        "power" => {
+            let awake = !super::settings::is_paused(env);
+            format!(
+                "POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness={}\n  mIsPowered=true\n  mStayOn=false\n\
+                 Display Power: state={}\n",
+                if awake { "Awake" } else { "Asleep" },
+                if awake { "ON" } else { "OFF" }
+            )
+        }
+        "package" => match words.iter().find(|w| !w.starts_with('-')) {
+            Some(name) => package(env, name),
+            None => package(env, &env.device.app().package),
+        },
+        "meminfo" => memory(env, &words),
+        "gfxinfo" => graphics(env),
+        "cpuinfo" => {
+            let stats = stats(env);
+            let share = stats.cpu_ms as f64 * 100.0 / stats.uptime_ms.max(1) as f64;
+            let app = env.device.app();
+            format!(
+                "Load: {}\nCPU usage from {}ms to 0ms ago:\n  {share:.1}% {}/{}: {share:.1}% user + 0% kernel\n{share:.1}% TOTAL\n",
+                env.os().sysinfo().loads.map(|l| format!("{l:.2}")).join(" / "),
+                stats.uptime_ms,
+                env.os().getpid(),
+                app.package
+            )
+        }
+        "notification" => notifications(env),
+        "deviceidle" => "  mState=ACTIVE\n  mLightState=ACTIVE\n".to_owned(),
+        _ => String::new(),
+    };
+    env.print(text)?;
+    Ok(0)
+}
+
+pub(super) fn activities(env: &Env) -> String {
+    let app = env.device.app();
+    let all = env.device.activities();
+    let mut out = String::from(
+        "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\nDisplay #0 (activities from top to bottom):\n",
+    );
+    out += &format!("  * Task{{1 #1 type=standard A={}:{}}}\n", app.uid, app.package);
+    let record =
+        |i: usize, class: &str| format!("ActivityRecord{{{:x} u0 {} t1}}", i + 1, short(&app.package, class));
+    for (i, a) in all.iter().enumerate() {
+        out += &format!(
+            "    * Hist  #{}: {}\n      packageName={} processName={}\n      Intent {{ {} }}\n      state={} \n",
+            all.len() - 1 - i,
+            record(i, &a.class),
+            app.package,
+            app.package,
+            a.intent,
+            a.state
+        );
+    }
+    let resumed = all.iter().position(|a| a.state == "RESUMED");
+    let shown = resumed.map_or_else(|| "null".to_owned(), |i| record(i, &all[i].class));
+    out + &format!("\n  topResumedActivity={shown}\n  ResumedActivity: {shown}\n  mFocusedApp={shown}\n\n")
+}
+
+fn services(env: &Env) -> String {
+    let app = env.device.app();
+    let all = env.device.services();
+    let mut out = String::from("ACTIVITY MANAGER SERVICES (dumpsys activity services)\n");
+    if all.is_empty() {
+        return out + "  (nothing)\n";
+    }
+    for (i, class) in all.iter().enumerate() {
+        out += &format!(
+            "  * ServiceRecord{{{:x} u0 {}}}\n    packageName={}\n    app=ProcessRecord{{1 {}:{}/u0a100}}\n",
+            i + 1,
+            short(&app.package, class),
+            app.package,
+            env.os().getpid(),
+            app.package
+        );
+    }
+    out
+}
+
+pub(super) fn battery_state(env: &Env) -> (u8, bool) {
+    env.device.battery()
+}
+
+fn window(env: &Env, words: &[&str]) -> String {
+    let app = env.device.app();
+    let resumed = env.device.activities().into_iter().find(|a| a.state == "RESUMED");
+    let name = resumed.map(|a| format!("{}/{}", app.package, a.class));
+    let shown = name.map_or_else(|| "null".to_owned(), |n| format!("Window{{1 u0 {n}}}"));
+    let size = info(env).map_or((0, 0), |i| (i.width, i.height));
+    let mut out = String::new();
+    if words.first().is_none_or(|w| ["displays", "d", "all", "a"].contains(w)) {
+        let (w, h) = size;
+        let density = info(env).map_or(0, |i| i.density);
+        out += &format!(
+            "WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\n  Display: mDisplayId=0\n    init={w}x{h} {density}dpi \
+             cur={w}x{h} app={w}x{h} rng={}x{}-{}x{}\n",
+            w.min(h),
+            w.min(h),
+            w.max(h),
+            w.max(h)
+        );
+    }
+    out + &format!(
+        "WINDOW MANAGER WINDOWS (dumpsys window windows)\n  mCurrentFocus={shown}\n  mFocusedApp=ActivityRecord{}\n  \
+         mTopFullscreenOpaqueWindowState={shown}\n  mDreamingLockscreen=false mShowingLockscreen=false isStatusBarKeyguard=false\n",
+        shown.trim_start_matches("Window")
+    )
+}
+
+fn display(env: &Env) -> String {
+    let Some(i) = info(env) else { return String::new() };
+    let turn = turn(&i);
+    format!(
+        "DISPLAY MANAGER (dumpsys display)\n  mStableDisplaySize=Point({w}, {h})\n  mViewports=[DisplayViewport{{type=INTERNAL, \
+         valid=true, displayId=0, uniqueId='local:0', physicalPort=0, orientation={turn}, logicalFrame=Rect(0, 0 - {w}, {h}), \
+         physicalFrame=Rect(0, 0 - {w}, {h}), deviceWidth={w}, deviceHeight={h}}}]\n  mOverrideDisplayInfo=DisplayInfo{{\"Built-in \
+         Screen\", displayId 0, real {w} x {h}, largest app {l} x {l}, smallest app {s} x {s}, 60.0 fps, rotation {turn}, density {d} \
+         ({d}.0 x {d}.0) dpi}}\n",
+        w = i.width,
+        h = i.height,
+        l = i.width.max(i.height),
+        s = i.width.min(i.height),
+        d = i.density
+    )
+}
+
+fn turn(info: &SessionInfo) -> u32 {
+    use bareapk_control::Orientation::*;
+    match info.orientation {
+        Portrait => 0,
+        Landscape => 1,
+        ReversePortrait => 2,
+        ReverseLandscape => 3,
+    }
+}
+
+fn input(env: &Env) -> String {
+    let Some(i) = info(env) else { return String::new() };
+    format!(
+        "INPUT MANAGER (dumpsys input)\n\nInput Manager State:\n  Interactive: true\nInput Reader State:\n  Device 1: Touch screen\n    \
+         Viewport INTERNAL: displayId=0, orientation={}, logicalFrame=[0, 0, {w}, {h}], physicalFrame=[0, 0, {w}, {h}], \
+         deviceSize=[{w}, {h}]\n      SurfaceOrientation: {}\n",
+        turn(&i),
+        turn(&i),
+        w = i.width,
+        h = i.height
+    )
+}
+
+/// The configuration as `am get-config` prints it.
+pub(super) fn configuration(env: &Env) -> Result<(), Stop> {
+    let Some(i) = info(env) else { return Ok(()) };
+    let dp = |n: u32| n * 160 / i.density.max(1);
+    let locale = env.os().property("persist.sys.locale").unwrap_or_else(|| "en-US".into());
+    let (w, h) = (dp(i.width), dp(i.height));
+    env.print(format!(
+        "config: {}-ldltr-sw{}dp-w{w}dp-h{h}dp-normal-long-notround-nowidecg-lowdr-{}-notnight-{}dpi-finger-keyshidden-nokeys-navhidden-nonav-v{}\nabi: {}\n",
+        locale.replacen('-', "-r", 1),
+        w.min(h),
+        if i.width > i.height { "land" } else { "port" },
+        i.density,
+        i.api_level,
+        i.abi.as_deref().unwrap_or("arm64-v8a")
+    ))
+}
+
+pub(super) fn package(env: &Env, name: &str) -> String {
+    let app = env.device.app();
+    if name != app.package {
+        return format!("Unable to find package: {name}\n");
+    }
+    let zone = |ms: i64| crate::time::local(env.os(), None, ms / 1000).format("%Y-%m-%d %H:%M:%S");
+    let folder = app.apks.first().and_then(|p| p.rsplit_once('/')).map_or("", |(f, _)| f);
+    let mut out = String::from("Activity Resolver Table:\n  Non-Data Actions:\n");
+    if let Some(main) = &app.main_activity {
+        out += &format!(
+            "      android.intent.action.MAIN:\n        1 {} filter 1\n          Action: \"android.intent.action.MAIN\"\n          \
+             Category: \"android.intent.category.LAUNCHER\"\n",
+            short(&app.package, main)
+        );
+    }
+    let flags = if app.debuggable {
+        "DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA"
+    } else {
+        "HAS_CODE ALLOW_CLEAR_USER_DATA"
+    };
+    out += &format!(
+        "\nPackages:\n  Package [{0}] (1):\n    userId={1}\n    pkg=Package{{1 {0}}}\n    codePath={folder}\n    resourcePath={folder}\n    \
+         primaryCpuAbi={2}\n    secondaryCpuAbi=null\n    versionCode={3} minSdk={4} targetSdk={5}\n    versionName={6}\n    \
+         flags=[ {flags} ]\n    dataDir={7}\n    timeStamp={8}\n    firstInstallTime={8}\n    lastUpdateTime={8}\n    \
+         installerPackageName=null\n",
+        app.package,
+        app.uid,
+        app.abi.as_deref().unwrap_or("null"),
+        app.version_code,
+        app.min_sdk,
+        app.target_sdk,
+        app.version_name,
+        app.data,
+        zone(app.installed_at)
+    );
+    if !app.permissions.is_empty() {
+        out += "    requested permissions:\n";
+        out += &app.permissions.iter().map(|(n, _)| format!("      {n}\n")).collect::<String>();
+        out += "    install permissions:\n    User 0: ceDataInode=1 installed=true hidden=false suspended=false stopped=false \
+                notLaunched=false enabled=0 instant=false virtual=false\n      runtime permissions:\n";
+        for (name, granted) in &app.permissions {
+            out += &format!("        {name}: granted={granted}\n");
+        }
+    }
+    out
+}
+
+fn stats(env: &Env) -> Stats {
+    match ask(env, Request::Stats) {
+        Ok((Reply::Stats(stats), _)) => stats,
+        _ => Stats::default(),
+    }
+}
+
+fn memory(env: &Env, words: &[&str]) -> String {
+    let app = env.device.app();
+    let named = words.iter().find(|w| !w.starts_with('-'));
+    if named.is_some_and(|n| *n != app.package && *n != env.os().getpid().to_string()) {
+        return format!("No process found for: {}\n", named.unwrap_or(&""));
+    }
+    let (stats, all) = (stats(env), env.os().memory_use());
+    let (heap, total) = (stats.java_heap_bytes >> 10, all.resident >> 10);
+    let own = stats.memory_bytes >> 10;
+    let views = match ask(env, Request::ViewTree) {
+        Ok((Reply::ViewTree { windows }, _)) => {
+            (windows.iter().map(|w| w.iter().count()).sum(), windows.len())
+        }
+        _ => (0, 0),
+    };
+    let rest = own.saturating_sub(heap);
+    format!(
+        "Applications Memory Usage (in Kilobytes):\nUptime: {} Realtime: {}\n\n** MEMINFO in pid {} [{}] **\n                   Pss  \
+         Private  Private  SwapPss      Rss     Heap     Heap     Heap\n                 Total    Dirty    Clean    Dirty    Total     \
+         Size    Alloc     Free\n                ------   ------   ------   ------   ------   ------   ------   ------\n  Native Heap \
+         {rest:>8} {rest:>8}        0        0 {rest:>8} {rest:>8} {rest:>8}        0\n  Dalvik Heap {heap:>8} {heap:>8}        0        \
+         0 {heap:>8} {heap:>8} {heap:>8}        0\n        TOTAL {own:>8} {own:>8}        0        0 {total:>8} {own:>8} {own:>8}        \
+         0\n\n App Summary\n                       Pss(KB)                        Rss(KB)\n                        ------                         \
+         ------\n           Java Heap: {heap:>8}                       {heap:>8}\n         Native Heap: {rest:>8}                       \
+         {rest:>8}\n               TOTAL PSS: {own:>8}            TOTAL RSS: {total:>8}      TOTAL SWAP PSS:        0\n\n Objects\n               \
+         Views: {:>8}         ViewRootImpl: {:>8}\n         AppContexts: {:>8}           Activities: {:>8}\n",
+        stats.uptime_ms,
+        stats.uptime_ms,
+        env.os().getpid(),
+        app.package,
+        views.0,
+        views.1,
+        env.device.activities().len() + 1,
+        env.device.activities().len()
+    )
+}
+
+fn graphics(env: &Env) -> String {
+    let (stats, app) = (stats(env), env.device.app());
+    let share = stats.janky_frames as f64 * 100.0 / stats.frames.max(1) as f64;
+    format!(
+        "Applications Graphics Acceleration Info:\nUptime: {} Realtime: {}\n\n** Graphics info for pid {} [{}] **\n\nStats since: 0ns\nTotal \
+         frames rendered: {}\nJanky frames: {} ({share:.2}%)\nNumber Missed Vsync: {}\n\n",
+        stats.uptime_ms,
+        stats.uptime_ms,
+        env.os().getpid(),
+        app.package,
+        stats.frames,
+        stats.janky_frames,
+        stats.janky_frames
+    )
+}
+
+fn notifications(env: &Env) -> String {
+    let app = env.device.app();
+    let items: Vec<NotificationInfo> = match ask(env, Request::Notifications) {
+        Ok((Reply::Notifications { items }, _)) => items,
+        _ => Vec::new(),
+    };
+    let mut out = String::from("Current Notification Manager state:\n  Notification List:\n");
+    for n in items {
+        out += &format!(
+            "    NotificationRecord(0x1: pkg={0} user=UserHandle{{0}} id={1} tag={2} importance=3 key=0|{0}|{1}|{2}|{3}: \
+             Notification(channel={4}))\n      extras={{\n          android.title=String ({5})\n          android.text=String ({6})\n      }}\n",
+            app.package,
+            n.id,
+            n.tag.as_deref().unwrap_or("null"),
+            app.uid,
+            n.channel.as_deref().unwrap_or("null"),
+            n.title,
+            n.text
+        );
+    }
+    out
+}
