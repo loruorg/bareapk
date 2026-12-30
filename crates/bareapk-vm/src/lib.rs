@@ -44,7 +44,7 @@ pub use mem::collect::GcStats;
 pub use mem::handles::{Global, Weak};
 pub use object::{JavaType, Ref, Value};
 pub use peers::Peer;
-pub use registry::{Arg, ClassNatives, IntoNative, NativeCode, Registry, Ret};
+pub use registry::{Arg, ClassNatives, IntoNative, NativeCode, Needs, Registry, Ret};
 pub use service::{Service, ServiceFn};
 pub use strings::Text;
 pub use thread::Attached;

@@ -50,8 +50,6 @@ const SOME: &[(&str, &[&str])] = &[
             "arraycopyFloatUnchecked",
             "arraycopyDoubleUnchecked",
             "mapLibraryName",
-            // Each session runs this initializer again, because it has other properties.
-            "specialProperties",
             "setIn0",
             "setOut0",
             "setErr0",
@@ -64,9 +62,6 @@ const SOME: &[(&str, &[&str])] = &[
         "dalvik/system/VMRuntime",
         &[
             "bootClassPath",
-            // Only `System` asks for these two.
-            "classPath",
-            "properties",
             "getCurrentInstructionSet",
             "is64Bit",
             "newNonMovableArray",
@@ -135,6 +130,13 @@ pub(super) fn register(reg: &mut Registry) {
         .ahead_if(&["access", "lstat", "open", "readlink", "realpath", "stat"], |env, args| {
             of_session(env, args, 1)
         });
+    // `System` reads these for its properties.
+    let user = ["environ", "getenv", "geteuid", "getgid", "getpid", "getpwuid", "getuid", "uname"];
+    reg.class("libcore/io/Linux").ahead_if(&user, |env, _| env.needs_other_start("the user or the process"));
+    reg.class("java/lang/System")
+        .ahead_if(&["specialProperties"], |env, _| env.needs_other_start("the properties"));
+    reg.class("dalvik/system/VMRuntime")
+        .ahead_if(&["classPath", "properties"], |env, _| env.needs_other_start("the properties"));
     // An image cannot keep a mapping, and the maker makes sure that none stays.
     reg.class("sun/nio/ch/FileChannelImpl").ahead(&["initIDs", "map0", "position0", "unmap0"]);
     reg.class("sun/nio/ch/FileDispatcherImpl").ahead(&["close0", "pread0", "read0", "size0"]);

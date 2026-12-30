@@ -14,7 +14,7 @@ use super::format::{self, Key, Kind, Refused};
 use super::journal::{Journal, is_direct_buffer};
 use super::key;
 use super::roots::Roots;
-use super::table;
+use super::{AGAIN, table};
 use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
 use crate::class::{Class, Method, dotted, mutf8_str};
@@ -55,6 +55,12 @@ impl Maker {
         Ok(())
     }
 
+    /// True while a class starts that starts again in each session. Whatever it sees now is not for long.
+    fn starts_again(&self) -> bool {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.iter().any(|c| AGAIN.iter().any(|name| descriptor_of(name) == c.desc()))
+    }
+
     /// Notes that the youngest static initializer has ended. `failed` has its exception.
     pub fn leave(&self, failed: Option<String>) {
         if let Some(why) = failed {
@@ -65,6 +71,13 @@ impl Maker {
 }
 
 impl Env {
+    /// For [`Needs`](crate::Needs) of natives whose answers differ between sessions: None while a class starts that
+    /// starts again in each session.
+    pub(crate) fn needs_other_start(&self, what: &str) -> Option<String> {
+        let again = self.vm().maker.as_ref().is_some_and(Maker::starts_again);
+        (!again).then(|| what.to_owned())
+    }
+
     /// While a start image is made, this stops the static initializers that run now, because one asks for something that
     /// differs between sessions. In a session it does nothing.
     pub(crate) fn needs_session(&self, what: &str) -> Result<(), Thrown> {
@@ -158,9 +171,15 @@ pub fn make(
         let memory = Memory::new(options)?;
         let tables = memory.tables;
         let env = Vm::begin(options.clone(), Arc::new(natives()), memory, Some(maker))?;
-        run(&env, list).map_err(|t| MakeError::Native(env.describe(env.catch(t))))?;
+        let result = run(&env, list);
         let refused = &env.vm().maker.as_ref().expect("it was given above").refused;
         let refused = refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Err(thrown) = result {
+            // Without these classes there is no image.
+            let text = env.describe(env.catch(thrown));
+            let why: Vec<String> = refused.iter().map(|(c, why)| format!("{}: {why}", dotted(c))).collect();
+            return Err(MakeError::Native(format!("{text}\n{}", why.join("\n"))));
+        }
         if refused.len() == before {
             let made = write(&env, tables, folder, &key, code, &refused)?;
             remove_old(folder);
@@ -194,7 +213,7 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
     env.store_at(thread, CLASS_WORD, known.thread.id as i32, Relaxed);
     env.peer.set(thread);
     let guarded = guard_properties(env)?;
-    for line in list.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let (name, start) = line.strip_prefix('-').map_or((line, true), |name| (name, false));
         // A platform can lack classes that another one has.
         let class = match env.load(vm.boot_loader(), &descriptor_of(name)) {

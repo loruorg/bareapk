@@ -31,9 +31,13 @@ impl Env {
             return Ok(());
         }
         maker.enter(class).map_err(|why| self.throw("java/lang/InternalError", &why))?;
-        let result = self.initialize_now(class);
-        maker.leave(result.is_err().then(|| self.describe_pending()));
-        result
+        let Err(thrown) = self.initialize_now(class) else {
+            maker.leave(None);
+            return Ok(());
+        };
+        let exception = self.catch(thrown);
+        maker.leave(Some(self.describe(exception).lines().next().unwrap_or_default().to_owned()));
+        Err(self.throw_object(exception))
     }
 
     fn initialize_now(&self, class: &'static Class) -> Result<(), Thrown> {
