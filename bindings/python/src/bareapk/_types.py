@@ -72,6 +72,8 @@ class Info(_Record):
     api_level: int
     activity: Optional[str] = None
     abi: Optional[str] = None
+    adb: Optional[str] = None
+    """Address for ``adb connect``, if the app was started with ``adb_port``."""
 
 
 @dataclass(frozen=True)

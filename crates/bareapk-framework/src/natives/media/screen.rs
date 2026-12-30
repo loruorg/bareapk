@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bareapk_media::codec::Picture as Decoded;
 use bareapk_media::player::Show;
 
-use crate::natives::view::surface::Target;
+use crate::natives::view::surface::{Frame, Target};
 use crate::screen::Picture;
 
 /// Turns a picture to the right by quarters.
@@ -29,7 +29,7 @@ fn turn(from: Picture, degrees: u32) -> Picture {
     Picture { width: width as u32, height: height as u32, pixels: out }
 }
 
-pub(super) fn to_picture(p: &Decoded, degrees: u32) -> Picture {
+pub(crate) fn to_picture(p: &Decoded, degrees: u32) -> Picture {
     let mut pixels = vec![0; p.width * p.height * 4];
     p.to_rgba(&mut pixels, p.width * 4);
     let picture = Picture { width: p.width as u32, height: p.height as u32, pixels };
@@ -37,8 +37,11 @@ pub(super) fn to_picture(p: &Decoded, degrees: u32) -> Picture {
 }
 
 /// A function that shows pictures on a surface, over its whole size.
-pub(super) fn show_on(target: Target, degrees: u32) -> Show {
-    Arc::new(move |p| target.present_scaled(&Arc::new(to_picture(&p, degrees))))
+pub(crate) fn show_on(target: Target, degrees: u32) -> Show {
+    Arc::new(move |p| match target.taker() {
+        Some(taker) => taker(Frame::Decoded(p)),
+        None => target.present_scaled(to_picture(&p, degrees)),
+    })
 }
 
 #[cfg(test)]

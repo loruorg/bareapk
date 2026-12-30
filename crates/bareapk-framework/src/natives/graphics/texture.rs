@@ -40,7 +40,7 @@ pub(crate) fn texture_of(env: &Env, object: Ref) -> Result<Peer<TexturePeer>, Th
 }
 
 fn init(env: &Env, this: Ref, detached: bool, name: i32, _single: bool, weak: Ref) -> Result<(), Thrown> {
-    let layer = Layer::new(env, 1, 1);
+    let layer = Layer::new(env.vm(), 1, 1);
     let tell = callback(env, weak, |env, weak| {
         env.call_static(TEXTURE, "postEventFromNative", "(Ljava/lang/ref/WeakReference;)V", (weak,))
     });

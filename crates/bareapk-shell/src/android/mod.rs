@@ -11,6 +11,7 @@ mod screen;
 mod settings;
 
 use bareapk_control::{Failure, Payload, Reply, Request};
+use bareapk_os::act_as;
 
 use crate::builtins::Command;
 use crate::io::Done;
@@ -140,5 +141,7 @@ fn run_as(env: &mut Env, arguments: &[String]) -> Done {
     inner.user = crate::User::app(app.uid);
     inner.folder.clone_from(&app.data);
     inner.export("HOME", &app.data);
-    if rest.is_empty() { inner.run_words(&["sh".to_owned()]) } else { inner.run_words(rest) }
+    act_as(inner.user.actor(), || {
+        if rest.is_empty() { inner.run_words(&["sh".to_owned()]) } else { inner.run_words(rest) }
+    })
 }

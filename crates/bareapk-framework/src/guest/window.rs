@@ -52,7 +52,7 @@ impl Window {
 
     /// Shows a picture of any size on the whole surface.
     pub fn present(&self, picture: Picture) {
-        self.target.present_scaled(&Arc::new(picture));
+        self.target.present_scaled(picture);
     }
 }
 

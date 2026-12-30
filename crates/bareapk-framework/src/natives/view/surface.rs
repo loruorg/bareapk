@@ -8,14 +8,14 @@ use std::sync::{Arc, Weak};
 
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_gfx::geom::IRect;
-use bareapk_gl::egl::Frame;
-use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown};
+use bareapk_gl::egl::Frame as Drawn;
+use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::super::os::parcel;
 use crate::raw::{Words, nothing};
 use crate::screen::{self, Content, Picture, Screen};
-use crate::session::{Session, session};
+use crate::session::{self, Session, session};
 
 const FLAG_HIDDEN: i32 = 1;
 const NO_WINDOW: &str = "the surface was released";
@@ -46,7 +46,18 @@ pub(crate) struct Layer {
     pub by_hand: Mutex<Option<Bitmap>>,
     /// Runs after each new picture, for a `SurfaceTexture`.
     pub listener: Mutex<Option<Listener>>,
+    /// Gets all pictures in the place of the screen, for an `ImageReader`.
+    pub taker: Mutex<Option<Taker>>,
 }
+
+/// A picture on its way to a surface.
+pub(crate) enum Frame {
+    Pixels(Arc<Picture>),
+    /// Just as a decoder has made it.
+    Decoded(bareapk_media::codec::Picture),
+}
+
+pub(crate) type Taker = Arc<dyn Fn(Frame) + Send + Sync>;
 
 /// The Rust side of a `SurfaceControl`.
 pub(crate) struct Control(pub Arc<Layer>);
@@ -81,11 +92,11 @@ struct Transaction {
 struct Numbers(AtomicI32);
 
 impl Layer {
-    pub fn new(env: &Env, width: i32, height: i32) -> Arc<Self> {
-        let numbers = env.vm().extension::<Numbers>();
+    pub fn new(vm: &Vm, width: i32, height: i32) -> Arc<Self> {
+        let numbers = vm.extension::<Numbers>();
         let id = numbers.0.fetch_add(1, Ordering::Relaxed) + 1;
         let layer = Arc::new(Self::alone(id, width, height));
-        screen::of(env.vm()).add_layer(&layer);
+        screen::of(vm).add_layer(&layer);
         layer
     }
 
@@ -100,6 +111,7 @@ impl Layer {
             content: Mutex::default(),
             by_hand: Mutex::default(),
             listener: Mutex::default(),
+            taker: Mutex::default(),
         }
     }
 
@@ -156,6 +168,17 @@ impl Layer {
 }
 
 impl Target {
+    /// A way to draw into a layer. `None` when the session has ended.
+    pub fn new(vm: &Vm, layer: &Arc<Layer>) -> Option<Target> {
+        let holders = Arc::new(AtomicUsize::new(1));
+        Some(Target { layer: layer.clone(), session: session::of(vm)?, screen: screen::of(vm), holders })
+    }
+
+    /// Whoever takes the pictures of this surface in the place of the screen.
+    pub fn taker(&self) -> Option<Taker> {
+        self.layer.taker.lock().clone()
+    }
+
     /// Shows a finished picture. The screen keeps it until the next one comes.
     pub fn present(&self, picture: Arc<Picture>) {
         let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
@@ -164,6 +187,10 @@ impl Target {
 
     /// Shows a picture that differs from the one before only in one part.
     pub fn present_part(&self, picture: Arc<Picture>, part: IRect) {
+        self.layer.state.lock().frames += 1;
+        if let Some(taker) = self.taker() {
+            return taker(Frame::Pixels(picture));
+        }
         match self.keep(Content::Memory(picture.clone())) {
             Some(listener) => listener(),
             None => self.screen.show_part(&self.session, &picture, part),
@@ -171,8 +198,13 @@ impl Target {
     }
 
     /// Shows a picture that OpenGL has drawn. It has the size of the surface.
-    pub fn present_frame(&self, frame: Frame) {
-        match self.keep(Content::of_frame(frame)) {
+    pub fn present_drawn(&self, frame: Drawn) {
+        self.layer.state.lock().frames += 1;
+        let content = Content::of_frame(frame);
+        if let Some(taker) = self.taker() {
+            return taker(Frame::Pixels(content.picture()));
+        }
+        match self.keep(content) {
             Some(listener) => listener(),
             None => self.screen.show(&self.session),
         }
@@ -180,7 +212,6 @@ impl Target {
 
     /// Gives the layer a new picture. When somebody listens, the picture is not on the screen by itself.
     fn keep(&self, content: Content) -> Option<Listener> {
-        self.layer.state.lock().frames += 1;
         *self.layer.content.lock() = Some(content);
         self.layer.listener.lock().clone()
     }
@@ -190,12 +221,13 @@ impl Target {
     }
 
     /// Shows a picture of any size on the whole surface.
-    pub fn present_scaled(&self, picture: &Arc<Picture>) {
+    pub fn present_scaled(&self, picture: impl Into<Arc<Picture>>) {
+        let picture = picture.into();
         let (width, height) = self.size();
         let picture = if (picture.width as i32, picture.height as i32) == (width, height) {
-            picture.clone()
+            picture
         } else {
-            Arc::new(scale(picture, width.max(1) as u32, height.max(1) as u32))
+            Arc::new(scale(&picture, width.max(1) as u32, height.max(1) as u32))
         };
         self.present(picture);
     }
@@ -267,7 +299,7 @@ fn create(env: &Env, words: &[u32]) -> u64 {
     let _name = words.object();
     let (width, height, _format, flags) = (words.int(), words.int(), words.int(), words.int());
     let parent = words.long();
-    let layer = Layer::new(env, width, height);
+    let layer = Layer::new(env.vm(), width, height);
     layer.state.lock().visible = flags & FLAG_HIDDEN == 0;
     *layer.parent.lock() = Peer::<Control>::from_raw(env, parent).map(|p| p.0.clone());
     Peer::new(env, Control(layer)).raw() as u64
