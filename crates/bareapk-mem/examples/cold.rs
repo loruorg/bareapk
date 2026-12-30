@@ -54,6 +54,7 @@ fn main() {
     println!("changed {changed} KB in {} pages, all pages used in {seconds} s: {used} KB", pages.len());
     for unit in [1usize, 4, 16] {
         let (mut before, mut after, mut zero, start) = (0usize, 0usize, 0usize, Instant::now());
+        let mut unpacking = std::time::Duration::ZERO;
         let mut at = 0;
         while at < pages.len() {
             // Pages next to each other are packed together.
@@ -66,17 +67,21 @@ fn main() {
                 zero += if bytes.iter().all(|b| *b == 0) { bytes.len() } else { 0 };
                 before += bytes.len();
                 after += if small { out.len() } else { bytes.len() };
+                let back = Instant::now();
+                assert!(!small || bareapk_mem::unpack(&out, &mut bytes), "packed bytes come back");
+                unpacking += back.elapsed();
             }
             at += run;
         }
-        let time = start.elapsed().as_secs_f64();
+        let time = (start.elapsed() - unpacking).as_secs_f64();
         println!(
-            "units of {:2} KB: {} KB become {} KB, {} KB are zeros, {:.0} MB/s",
+            "units of {:2} KB: {} KB become {} KB, {} KB are zeros, {:.0} MB/s, back {:.0} MB/s",
             unit * 4,
             before / 1024,
             after / 1024,
             zero / 1024,
-            before as f64 / 1e6 / time
+            before as f64 / 1e6 / time,
+            before as f64 / 1e6 / unpacking.as_secs_f64()
         );
     }
 }
