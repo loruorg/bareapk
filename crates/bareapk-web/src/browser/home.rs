@@ -12,7 +12,8 @@ pub(super) fn prepare(command: &mut Command, folder: &Path) -> std::io::Result<(
     command.env("BREAKPAD_DUMP_LOCATION", reports);
     if cfg!(target_os = "linux") {
         let home = folder.join("home");
-        for (name, part) in [("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data")]
+        for (name, part) in
+            [("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data")]
         {
             let place = home.join(part);
             std::fs::create_dir_all(&place)?;

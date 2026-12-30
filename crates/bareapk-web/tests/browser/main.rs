@@ -218,7 +218,10 @@ fn the_browser_starts_no_other_program() {
         ));
         s.tap(400.0, 300.0);
         let line = s.wait("asks ");
-        assert!(line.starts_with("asks own://a") || line.starts_with("asks mailto:a@own.test"), "{way}: {line}");
+        assert!(
+            line.starts_with("asks own://a") || line.starts_with("asks mailto:a@own.test"),
+            "{way}: {line}"
+        );
         s.tap(400.0, 900.0);
         s.until("n", "1");
         std::thread::sleep(Duration::from_millis(400));

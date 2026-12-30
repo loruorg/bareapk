@@ -589,7 +589,8 @@ fn quiet_programs(folder: &Path) -> std::io::Result<std::ffi::OsString> {
         }
     }
     let old = std::env::var_os("PATH").unwrap_or_default();
-    std::env::join_paths(std::iter::once(own).chain(std::env::split_paths(&old))).map_err(std::io::Error::other)
+    std::env::join_paths(std::iter::once(own).chain(std::env::split_paths(&old)))
+        .map_err(std::io::Error::other)
 }
 
 /// A list for the font library of Linux that names the fonts of the platform first and those of the computer after them.

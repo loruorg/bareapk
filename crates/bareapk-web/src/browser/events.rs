@@ -522,7 +522,13 @@ impl Core {
     }
 
     /// Asks the embedder about an address that is not for the browser. Some of them are told by the browser and by the page.
-    pub(super) fn wants_to_leave(&self, url: String, has_gesture: bool, is_main_frame: bool, is_stopped: bool) {
+    pub(super) fn wants_to_leave(
+        &self,
+        url: String,
+        has_gesture: bool,
+        is_main_frame: bool,
+        is_stopped: bool,
+    ) {
         let now = Instant::now();
         {
             let left = &mut self.state.lock().left;
