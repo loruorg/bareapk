@@ -149,7 +149,9 @@ pub(super) fn register(reg: &mut Registry) {
         .method(
             "getMatchedGroupIndexImpl",
             "(JLjava/lang/String;)I",
-            |_: &Env, p: Peer<Arc<Pattern>>, name: String| p.program().names.get(&name).map_or(-1, |i| *i as i32),
+            |_: &Env, p: Peer<Arc<Pattern>>, name: String| {
+                p.program().names.get(&name).map_or(-1, |i| *i as i32)
+            },
         )
         .method("openMatcherImpl", "(J)J", |env: &Env, pattern: Peer<Arc<Pattern>>| {
             Peer::new(env, Matcher { pattern: Arc::clone(&pattern), state: Mutex::default() })

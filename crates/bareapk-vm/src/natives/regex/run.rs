@@ -58,12 +58,7 @@ fn is_line_end(u: u16, unix: bool) -> bool {
 }
 
 impl<'a> Machine<'a> {
-    pub fn new(
-        program: &'a Program,
-        shared: &'a Shared,
-        text: &'a [u16],
-        bounds: Bounds,
-    ) -> Self {
+    pub fn new(program: &'a Program, shared: &'a Shared, text: &'a [u16], bounds: Bounds) -> Self {
         Machine {
             program,
             props: &shared.icu.props,

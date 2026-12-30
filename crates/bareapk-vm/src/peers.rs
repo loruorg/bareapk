@@ -86,7 +86,11 @@ impl Default for Peers {
         // SAFETY: zeros are null pointers.
         let chunks = unsafe { Box::new_zeroed_slice(CHUNKS).assume_init() };
         let half = |next| Half { again: Vec::new(), next };
-        Peers { chunks, free: Mutex::new(Free { halves: [half(0), half(UPPER)], wanted: None }), apart: AtomicBool::new(false) }
+        Peers {
+            chunks,
+            free: Mutex::new(Free { halves: [half(0), half(UPPER)], wanted: None }),
+            apart: AtomicBool::new(false),
+        }
     }
 }
 
@@ -137,7 +141,8 @@ impl Peers {
         let i = half.next;
         assert!(i < UPPER * (upper as u32 + 1), "more than a million native objects are alive");
         if (i as usize).is_multiple_of(CHUNK) {
-            let new = || Entry { state: AtomicU64::new(1 << 32 | DEAD | EMPTY), value: UnsafeCell::new(None) };
+            let new =
+                || Entry { state: AtomicU64::new(1 << 32 | DEAD | EMPTY), value: UnsafeCell::new(None) };
             let chunk: Box<Chunk> = Box::new(std::array::from_fn(|_| new()));
             self.chunks[i as usize / CHUNK].store(Box::into_raw(chunk), Release);
         }
