@@ -34,12 +34,17 @@ fn expected(abi: Abi, name: &str) -> &'static str {
         };
     }
     match (name, abi) {
+        // The sizes of some types.
+        ("basic", Abi::Arm32) => text!("basic.armeabi-v7a"),
+        ("arm32", _) => text!("arm32"),
         ("basic", _) => text!("basic"),
         ("bench", _) => text!("bench"),
         ("crypto", _) => text!("crypto"),
+        ("cxx", Abi::Arm32) => text!("cxx.armeabi-v7a"),
         ("cxx", _) => text!("cxx"),
         // The sign of a NaN that a calculation makes is not the same on all processors.
         ("floats", Abi::X86_64) => text!("floats.x86_64"),
+        ("floats", Abi::Arm32) => text!("floats.armeabi-v7a"),
         ("floats", _) => text!("floats"),
         ("linux", _) => text!("linux"),
         ("loader", _) => text!("loader"),
@@ -105,6 +110,11 @@ fn run(abi: Abi, name: &str, arguments: &[&str]) -> Option<Run> {
     os.close(1).unwrap();
     os.close(2).unwrap();
     let output = String::from_utf8_lossy(&reader.join().unwrap()).into_owned();
+    // The linker of Android 7 warns about a flag that is younger than it, and goes on.
+    let output = output
+        .lines()
+        .filter(|l| !l.starts_with("WARNING: linker: "))
+        .fold(String::new(), |all, l| all + l + "\n");
     let _ = std::fs::remove_dir_all(dir);
     Some(Run { output, exit, missing: process.missing() })
 }
@@ -234,6 +244,13 @@ macro_rules! programs {
 }
 
 programs!(x86_64, Abi::X86_64);
+programs!(arm32, Abi::Arm32);
+
+/// Random instructions of both instruction sets of 32-bit Arm.
+#[test]
+fn arm32_instructions() {
+    compare_as(Abi::Arm32, "arm32", Exit::Process(0));
+}
 
 /// Prints the times of the parts, for `docs/performance.md`: `cargo test --release -- --ignored speed --nocapture`.
 #[test]
