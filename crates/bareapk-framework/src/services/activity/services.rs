@@ -13,6 +13,8 @@ use crate::services::package::info;
 /// `Context.BIND_AUTO_CREATE`.
 const BIND_AUTO_CREATE: i64 = 1;
 const STATE_TOP: i32 = 2;
+/// `Service.STOP_FOREGROUND_REMOVE`.
+const STOP_FOREGROUND_REMOVE: i32 = 1;
 
 struct Connection {
     /// `IServiceConnection`.
@@ -40,9 +42,8 @@ struct Running {
     name: Arc<Global>,
     started: bool,
     last_start: i32,
-    foreground: bool,
-    /// The number of the notification that lives as long as the service.
-    notification: Option<i32>,
+    /// ID of its notification.
+    foreground: Option<i32>,
     bindings: Vec<Binding>,
 }
 
@@ -105,8 +106,7 @@ impl Services {
             name: Arc::new(env.global(name)),
             started: false,
             last_start: 0,
-            foreground: false,
-            notification: None,
+            foreground: None,
             bindings: Vec::new(),
         });
         let compat = "android/content/res/CompatibilityInfo";
@@ -174,8 +174,8 @@ impl Services {
             at.map(|at| list.remove(at))
         };
         let Some(gone) = gone else { return Ok(()) };
-        if let Some(id) = gone.notification {
-            notification::leave_service(env, id, false)?;
+        if let Some(id) = gone.foreground {
+            notification::let_go(env, id, true)?;
         }
         let thread = self.stack.thread(env);
         for binding in gone.bindings.iter().filter(|b| b.bound) {
@@ -361,10 +361,10 @@ impl Services {
 
     /// If a started service runs that shows a notification, or with `all` any started one.
     pub fn any_goes_on(&self, all: bool) -> bool {
-        self.list.lock().iter().any(|s| s.started && (all || s.foreground))
+        self.list.lock().iter().any(|s| s.started && (all || s.foreground.is_some()))
     }
 
-    /// `startForeground` with its notification, or `stopForeground` without one.
+    /// `startForeground`, or `stopForeground` without an ID.
     pub fn set_foreground(
         &self,
         env: &Env,
@@ -373,25 +373,19 @@ impl Services {
         object: Ref,
         flags: i32,
     ) -> Result<(), Thrown> {
-        /// `Service.STOP_FOREGROUND_*`.
-        const REMOVE: i32 = 1;
-        const DETACH: i32 = 2;
         let Some(class) = self.class_of_token(env, token) else { return Ok(()) };
-        if id != 0 && !object.is_null() {
-            let before = self.with(&class, |s| {
-                s.foreground = true;
-                s.notification.replace(id)
-            });
-            if let Some(before) = before.flatten().filter(|before| *before != id) {
-                notification::leave_service(env, before, false)?;
-            }
-            return notification::show_for_service(env, id, object);
+        if id != 0 && object.is_null() {
+            return Err(env.throw("java/lang/IllegalArgumentException", "null notification"));
         }
-        let own = self.with(&class, |s| {
-            s.foreground = false;
-            if flags & (REMOVE | DETACH) != 0 { s.notification.take() } else { s.notification }
-        });
-        own.flatten().map_or(Ok(()), |id| notification::leave_service(env, id, flags & REMOVE == 0))
+        let new = (id != 0).then_some(id);
+        let old = self.with(&class, |s| std::mem::replace(&mut s.foreground, new)).flatten();
+        if new.is_some() {
+            notification::hold(env, id, object)?;
+        }
+        match old {
+            Some(old) => notification::let_go(env, old, new.is_some() || flags & STOP_FOREGROUND_REMOVE != 0),
+            None => Ok(()),
+        }
     }
 
     /// `ActivityManager.RunningServiceInfo` for each service.
@@ -405,7 +399,7 @@ impl Services {
             env.set_field(out, "uid", env.vm().os().getuid() as i32)?;
             java::set_text(env, out, "process", Some(process))?;
             env.set_field(out, "started", started)?;
-            env.set_field(out, "foreground", foreground)?;
+            env.set_field(out, "foreground", foreground.is_some())?;
             Ok(out)
         })
     }

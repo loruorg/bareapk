@@ -403,6 +403,21 @@ pub struct SessionInfo {
     /// The session began with the start image of the platform, which makes its start faster.
     #[serde(default)]
     pub start_image: bool,
+    /// The app got its classes from the image that an earlier session of it left.
+    #[serde(default)]
+    pub app_image: bool,
+    /// The servers of the app that others reach now.
+    #[serde(default)]
+    pub open_ports: Vec<OpenPort>,
+}
+
+/// A server of the app and its port on the computer. That is another one than in the app when a program has it already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenPort {
+    /// Port in the app.
+    pub app: u16,
+    /// Port on the computer.
+    pub computer: u16,
 }
 
 /// What a session uses.

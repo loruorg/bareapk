@@ -58,8 +58,12 @@ pub(crate) struct Peers {
     apart: AtomicBool,
 }
 
-/// Where new values go, for each half of the numbers.
-struct Free([Half; 2]);
+/// Where new values go.
+struct Free {
+    halves: [Half; 2],
+    /// The number that the next value has to get.
+    wanted: Option<i64>,
+}
 
 struct Half {
     /// Places that were used before.
@@ -82,8 +86,19 @@ impl Default for Peers {
         // SAFETY: zeros are null pointers.
         let chunks = unsafe { Box::new_zeroed_slice(CHUNKS).assume_init() };
         let half = |next| Half { again: Vec::new(), next };
-        Peers { chunks, free: Mutex::new(Free([half(0), half(UPPER)])), apart: AtomicBool::new(false) }
+        Peers {
+            chunks,
+            free: Mutex::new(Free { halves: [half(0), half(UPPER)], wanted: None }),
+            apart: AtomicBool::new(false),
+        }
     }
+}
+
+/// The place and the generation in a number. None for zero.
+fn place(raw: i64) -> Option<(u32, u64)> {
+    let raw = raw as u64;
+    let index = ((raw & 0xffff_ffff) >> 4).checked_sub(1)? as u32;
+    Some((index, raw >> 32))
 }
 
 impl Peers {
@@ -97,19 +112,21 @@ impl Peers {
         let stored = Stored { kind: Of::<T>::KIND, data: Box::into_raw(Box::new(value)).cast() };
         let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
         let upper = usize::from(self.apart.load(Relaxed));
-        let half = &mut free.0[upper];
-        let index = half.again.pop().unwrap_or_else(|| {
-            let i = half.next;
-            assert!(i < UPPER * (upper as u32 + 1), "more than a million native objects are alive");
-            if (i as usize).is_multiple_of(CHUNK) {
-                let new =
-                    || Entry { state: AtomicU64::new(1 << 32 | DEAD | EMPTY), value: UnsafeCell::new(None) };
-                let chunk: Box<Chunk> = Box::new(std::array::from_fn(|_| new()));
-                self.chunks[i as usize / CHUNK].store(Box::into_raw(chunk), Release);
+        let wanted = free.wanted.take().and_then(place);
+        let half = &mut free.halves[upper];
+        let index = match wanted {
+            Some((index, generation)) => {
+                while half.next <= index {
+                    let skipped = self.add(half, upper);
+                    half.again.push(skipped);
+                }
+                half.again.retain(|i| *i != index);
+                let e = self.entry(index).expect("the chunk was made above");
+                e.state.store(generation << 32 | DEAD | EMPTY, Release);
+                index
             }
-            half.next += 1;
-            i
-        });
+            None => half.again.pop().unwrap_or_else(|| self.add(half, upper)),
+        };
         drop(free);
         let e = self.entry(index).expect("the chunk was made above");
         // SAFETY: the entry is empty and not in the free list, so only this thread uses its value.
@@ -119,12 +136,30 @@ impl Peers {
         (generation << 32 | u64::from(index + 1) << 4) as i64
     }
 
+    /// Makes a place that was never used.
+    fn add(&self, half: &mut Half, upper: usize) -> u32 {
+        let i = half.next;
+        assert!(i < UPPER * (upper as u32 + 1), "more than a million native objects are alive");
+        if (i as usize).is_multiple_of(CHUNK) {
+            let new =
+                || Entry { state: AtomicU64::new(1 << 32 | DEAD | EMPTY), value: UnsafeCell::new(None) };
+            let chunk: Box<Chunk> = Box::new(std::array::from_fn(|_| new()));
+            self.chunks[i as usize / CHUNK].store(Box::into_raw(chunk), Release);
+        }
+        half.next += 1;
+        i
+    }
+
+    /// The next value gets this number, which no value has. None ends the wish.
+    pub fn want(&self, raw: Option<i64>) {
+        self.free.lock().unwrap_or_else(|e| e.into_inner()).wanted = raw;
+    }
+
     fn pin(&self, raw: i64) -> Option<(&Entry, &Stored)> {
-        let raw = raw as u64;
-        let index = ((raw & 0xffff_ffff) >> 4).checked_sub(1)? as u32;
+        let (index, generation) = place(raw)?;
         let e = self.entry(index)?;
         let state = e.state.fetch_add(1, Acquire);
-        if state >> 32 != raw >> 32 || state & DEAD != 0 {
+        if state >> 32 != generation || state & DEAD != 0 {
             self.unpin(e, index);
             return None;
         }
@@ -155,7 +190,7 @@ impl Peers {
             // SAFETY: the value is dropped once, with the function for its type.
             unsafe { (s.kind.drop)(s.data) };
             let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
-            free.0[usize::from(index >= UPPER)].again.push(index);
+            free.halves[usize::from(index >= UPPER)].again.push(index);
         }
     }
 
@@ -164,9 +199,20 @@ impl Peers {
         self.apart.swap(apart, Relaxed)
     }
 
+    /// True for the number of a value, also if that is gone.
+    pub fn has_given(&self, raw: i64) -> bool {
+        let known = place(raw).filter(|_| raw & 15 == 0).and_then(|(i, g)| Some((self.entry(i)?, g)));
+        known.is_some_and(|(e, generation)| {
+            let state = e.state.load(Acquire);
+            // An empty place has the generation of its next value.
+            let last = if state & EMPTY != 0 { (state >> 32) - 1 } else { state >> 32 };
+            (1..=last).contains(&generation)
+        })
+    }
+
     /// The numbers of all values that are alive.
     pub fn alive(&self) -> Vec<i64> {
-        let ends = self.free.lock().unwrap_or_else(|e| e.into_inner()).0.each_ref().map(|h| h.next);
+        let ends = self.free.lock().unwrap_or_else(|e| e.into_inner()).halves.each_ref().map(|h| h.next);
         let raw = |index: u32| {
             let state = self.entry(index)?.state.load(Acquire);
             (state & DEAD == 0).then(|| (state >> 32 << 32 | u64::from(index + 1) << 4) as i64)
@@ -383,5 +429,25 @@ mod tests {
         assert!(peers.free(other));
         peers.set_apart(true);
         assert_eq!(peers.insert(value) as u32, other as u32);
+    }
+
+    #[test]
+    fn a_value_gets_the_number_that_somebody_wants() {
+        let peers = Peers::default();
+        let wanted = 3 << 32 | 200 << 4;
+        peers.want(Some(wanted));
+        assert!(!peers.has_given(wanted));
+        assert_eq!(peers.insert("wanted"), wanted);
+        assert!(peers.has_given(wanted) && !peers.has_given(wanted + 16) && !peers.has_given(5));
+        // The wish is for one value, and the places in front of it are free.
+        let others: Vec<i64> = (0..200).map(|_| peers.insert("other")).collect();
+        assert!(!others.contains(&wanted) && others.contains(&(1 << 32 | 1 << 4)));
+        assert_eq!(peers.alive().len(), 201);
+        assert!(peers.free(wanted) && peers.has_given(wanted));
+        peers.want(Some(wanted + (1 << 32)));
+        assert_eq!(peers.insert("again"), wanted + (1 << 32));
+        peers.want(Some(wanted));
+        peers.want(None);
+        assert_ne!(peers.insert("last"), wanted);
     }
 }

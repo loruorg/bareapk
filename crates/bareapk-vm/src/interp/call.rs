@@ -10,6 +10,7 @@ use crate::class::at;
 use crate::class::{Class, Kind, Method, dotted, flag, mflag, mutf8_str, source_name};
 use crate::object::Ref;
 use crate::registry::{Ahead, NativeCode};
+use crate::thread::POLL_DEBUG;
 use crate::{Env, Thrown};
 
 /// Finds the code of native methods that no crate has registered, for example in the libraries of an app.
@@ -57,6 +58,7 @@ impl Env {
                         Ok(env.call_registered(m, args))
                     });
                 }
+                Ahead::No if self.vm().registry().entry_of(m).is_some() && maker.allows(m) => {}
                 Ahead::No => return Err(self.refuse(maker, &format!("calls {}", m.full_name()))),
                 Ahead::Runs => {}
                 Ahead::RunsAgain => m.set_code_ahead(self.vm(), |env, m, args| env.call_noted(m, args)),
@@ -228,14 +230,24 @@ impl Env {
             let text = format!("{} needs StringFactory", pretty(m));
             return Err(self.throw("java/lang/InternalError", &text));
         }
+        if m.kind() == Kind::Slow as u8 {
+            self.prepare(m)?;
+        }
         if m.kind() == Kind::Bytecode as u8 && self.uses_fuel() {
             self.note_call(m);
+        }
+        if self.poll.load(Relaxed) & POLL_DEBUG != 0 {
+            // Native code calls Java code in a thread that the debugger holds.
+            self.stop_in_code();
         }
         if m.kind() == Kind::Compiled as u8 {
             debug_assert_eq!(args.len(), usize::from(m.ins), "{m:?}");
             return self.checked(self.run_compiled(m, args.as_ptr()));
         }
         let frame = self.push(m, args, ENTRY)?;
+        if self.vm().debug.is_on() {
+            self.watch_call();
+        }
         let out = match m.kind() {
             k if k == Kind::Native as u8 => self.run_native(frame),
             _ => super::run(self, frame),

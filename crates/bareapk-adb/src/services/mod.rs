@@ -9,6 +9,7 @@ mod sync;
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use crate::link::Link;
 use crate::stream::{Reader, Stream, Writer};
@@ -27,8 +28,13 @@ pub(crate) fn run(link: &Arc<Link>, service: &str, ids: (u32, u32), stream: &Arc
         "framebuffer" => accept() && frame::run(link, stream),
         "reverse" => accept() && reverse::run(link, rest, stream),
         "root" | "unroot" => accept() && change_user(link, base == "root", stream),
-        // No process of this device can be debugged yet, and the list stays open.
-        "jdwp" | "track-jdwp" => accept() && wait_for_end(base, stream),
+        "jdwp" if !rest.is_empty() => match rest.parse() {
+            Ok(pid) if link.shared.device.processes_with_java().contains(&pid) => {
+                accept() && debug(link, pid, stream)
+            }
+            _ => false,
+        },
+        "jdwp" | "track-jdwp" => accept() && list_processes(link, base, stream),
         _ => match pump::connect(&os, service) {
             Ok(socket) => accept() && pump::run(&os, socket, stream),
             Err(_) => false,
@@ -56,19 +62,41 @@ fn change_user(link: &Link, to_root: bool, stream: &Arc<Stream>) -> bool {
         // The client waits until the device goes away and comes back.
         stream.close();
         if sent.is_ok() {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(100));
         }
         link.hang_up();
     }
     true
 }
 
-fn wait_for_end(name: &str, stream: &Arc<Stream>) -> bool {
-    if name == "track-jdwp" && stream.send(b"0000").is_err() {
-        return true;
-    }
-    let _ = std::io::copy(&mut Reader(stream.clone()), &mut std::io::sink());
+fn debug(link: &Link, pid: i32, stream: &Arc<Stream>) -> bool {
+    let (from, to) = (Box::new(Reader(stream.clone())), Box::new(Writer(stream.clone())));
+    // The client sees the end of the stream, and has no place for a reason.
+    let _ = link.shared.device.debug(pid, from, to);
     true
+}
+
+/// Sends the numbers of the processes that a debugger can ask. An app that starts again has another number, and a client that
+/// wants to know that gets the new list until it goes.
+fn list_processes(link: &Link, name: &str, stream: &Arc<Stream>) -> bool {
+    const LOOK: Duration = Duration::from_secs(2);
+    let is_tracked = name == "track-jdwp";
+    let mut last = None;
+    loop {
+        let list: String =
+            link.shared.device.processes_with_java().iter().map(|pid| format!("{pid}\n")).collect();
+        if last.as_ref() != Some(&list) {
+            // With a length in front, the list can come again.
+            let text = if is_tracked { format!("{:04x}{list}", list.len()) } else { list.clone() };
+            if stream.send(text.as_bytes()).is_err() || !is_tracked {
+                return true;
+            }
+            last = Some(list);
+        }
+        if stream.ends_within(LOOK) {
+            return true;
+        }
+    }
 }
 
 /// Fills the buffer, or says that the stream ended.

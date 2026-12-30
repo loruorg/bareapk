@@ -1,7 +1,7 @@
 //! `android.os.Binder` and the way to the service manager.
 //!
-//! All services live in the process of the app, so each binder is a plain object and a call is a method call. There is
-//! never a `BinderProxy`.
+//! All services live in the process of the app, so each binder is a plain object and a call is a method call. Only the tokens
+//! of activities are a `BinderProxy`, because the app must see that they belong to the system.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,6 +20,11 @@ struct Identity {
     policies: Mutex<HashMap<i32, i32>>,
     /// Threads that run a method of the app for the system. On all others the caller is the app itself.
     systems: Mutex<HashSet<i32>>,
+}
+
+/// A binder of another process that does nothing. It is good for tokens.
+pub(crate) fn proxy(env: &Env) -> Result<Ref, Thrown> {
+    env.new_object("android/os/BinderProxy", "(J)V", (0i64,))
 }
 
 /// Number of the user of the system, and a process that is not that of the app.
@@ -137,6 +142,27 @@ pub(super) fn register(reg: &mut Registry) {
         .method("forceDowngradeToSystemStability", "()V", |_: &Env, _: Ref| {})
         .method("getExtension", "()Landroid/os/IBinder;", extension)
         .method("setExtension", "(Landroid/os/IBinder;)V", set_extension);
+    reg.class("android/os/BinderProxy")
+        .method("getNativeFinalizer", "()J", finalizer)
+        .method("getExtension", "()Landroid/os/IBinder;", |_: &Env, _this: Ref| Ref::NULL)
+        .method("getInterfaceDescriptor", "()Ljava/lang/String;", |env: &Env, _this: Ref| env.new_string(""))
+        .method("isBinderAlive", "()Z", |_: &Env, _this: Ref| true)
+        .method("pingBinder", "()Z", |_: &Env, _this: Ref| true)
+        .method(
+            "linkToDeath",
+            "(Landroid/os/IBinder$DeathRecipient;I)V",
+            |_: &Env, _this: Ref, _: Ref, _: i32| {},
+        )
+        .method(
+            "unlinkToDeath",
+            "(Landroid/os/IBinder$DeathRecipient;I)Z",
+            |_: &Env, _this: Ref, _: Ref, _: i32| true,
+        )
+        .method(
+            "transactNative",
+            "(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z",
+            |_: &Env, _this: Ref, _code: i32, _data: Ref, _reply: Ref, _flags: i32| false,
+        );
     reg.class("com/android/internal/os/BinderInternal")
         .method("getContextObject", "()Landroid/os/IBinder;", context_object)
         .method("joinThreadPool", "()V", nothing)

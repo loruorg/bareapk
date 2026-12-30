@@ -10,16 +10,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::{Arc, Mutex};
 
+use super::aside::{Aside, forget_starts};
 use super::format::{self, Key, Kind, Refused};
 use super::journal::{Journal, is_direct_buffer};
 use super::key;
 use super::roots::Roots;
+use super::steps::Step;
 use super::{AGAIN, STARTED_FOR_OTHERS, table};
 use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
-use crate::class::{Class, Method, Status, dotted, flag, mutf8_str};
+use crate::class::{Class, Method, dotted, flag, mutf8_str};
 use crate::compiled::ahead::{Digest32, Part};
-use crate::mem::space::{HEAP_LIMIT, HEAP_START, META_START, STARTS_START};
+use crate::mem::collect::Extent;
+use crate::mem::mark::object_size;
+use crate::mem::space::{APP_OBJECTS, HEAP_START, META_START, STARTS_START};
 use crate::mem::sys;
 use crate::natives::proxy::Proxy;
 use crate::object::{ARRAY_LENGTH, CLASS_WORD, LOCK_WORD, Ref, array_data};
@@ -30,11 +34,15 @@ use crate::{Env, Thrown, Vm};
 /// The state of a runtime that makes a start image.
 #[derive(Default)]
 pub(crate) struct Maker {
-    /// Classes that stay without their first values, by descriptor, and why.
+    /// Classes that stay without their first values, by descriptor, and steps that sessions do, by name. The text says why.
     refused: Mutex<BTreeMap<Vec<u8>, String>>,
     /// The classes whose static initializers run now, the oldest first.
     running: Mutex<Vec<&'static Class>>,
+    /// The step that runs now, and those that are done.
+    step: Mutex<Option<&'static str>>,
+    steps_done: Mutex<Vec<&'static str>>,
     pub journal: Journal,
+    pub(super) aside: Aside,
     /// Nothing on the stack of the maker counts, because it names all objects that it still needs.
     pub ignores_stack: AtomicBool,
     proxies: Mutex<Vec<Proxy>>,
@@ -48,14 +56,38 @@ impl Maker {
         for class in self.running.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             refused.entry(class.desc().to_vec()).or_insert_with(|| why.to_owned());
         }
+        if let Some(step) = *self.step.lock().unwrap_or_else(|e| e.into_inner()) {
+            refused.entry(step.into()).or_insert_with(|| why.to_owned());
+        }
+    }
+
+    /// Notes that a step starts. False if it did not work in an earlier round.
+    pub(super) fn begin_step(&self, step: &Step) -> bool {
+        let refused = self.refused.lock().unwrap_or_else(|e| e.into_inner());
+        let may_run = !refused.contains_key(step.name.as_bytes());
+        *self.step.lock().unwrap_or_else(|e| e.into_inner()) = may_run.then_some(step.name);
+        may_run
+    }
+
+    /// Notes that it has ended. `failed` has its exception.
+    pub(super) fn end_step(&self, failed: Option<&str>) {
+        if let Some(why) = failed {
+            self.refuse_running(why);
+        }
+        let done = self.step.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.steps_done.lock().unwrap_or_else(|e| e.into_inner()).extend(done.filter(|_| failed.is_none()));
     }
 
     /// Notes that a static initializer starts. The error says why it must not.
-    pub fn enter(&self, class: &'static Class) -> Result<(), String> {
-        if self.refused.lock().unwrap_or_else(|e| e.into_inner()).contains_key(class.desc()) {
+    pub fn enter(&self, class: &'static Class, is_aside: bool) -> Result<(), String> {
+        let on_the_way = self.aside.note_start(class);
+        if !on_the_way && self.refused.lock().unwrap_or_else(|e| e.into_inner()).contains_key(class.desc()) {
             let why = format!("needs {}", class.name());
             self.refuse_running(&why);
             return Err(why);
+        }
+        if is_aside {
+            self.aside.begin(class);
         }
         self.running.lock().unwrap_or_else(|e| e.into_inner()).push(class);
         Ok(())
@@ -103,11 +135,16 @@ impl Maker {
     }
 
     /// Notes that the youngest static initializer has ended. `failed` has its exception.
-    pub fn leave(&self, failed: Option<String>) {
-        if let Some(why) = failed {
+    pub fn leave(&self, class: &'static Class, failed: Option<String>) {
+        if let Some(why) = failed.filter(|_| !self.aside.is_on_the_way(class)) {
             self.refuse_running(&why);
         }
         self.running.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    }
+
+    /// Notes a native without a mark that code calls now. False if nobody may call it.
+    pub fn allows(&self, native: &'static Method) -> bool {
+        self.aside.note_native(native)
     }
 }
 
@@ -123,8 +160,8 @@ impl Env {
     /// differs between sessions. In a session it does nothing.
     pub(crate) fn needs_session(&self, what: &str) -> Result<(), Thrown> {
         match &self.vm().maker {
-            Some(maker) => Err(self.refuse(maker, &format!("needs {what}"))),
-            None => Ok(()),
+            Some(maker) if !maker.aside.is_on() => Err(self.refuse(maker, &format!("needs {what}"))),
+            _ => Ok(()),
         }
     }
 
@@ -147,6 +184,8 @@ pub struct Made {
     pub class_bytes: usize,
     pub table_bytes: usize,
     pub heap_bytes: usize,
+    /// Calls of natives that each session does again.
+    pub calls: usize,
     pub file: PathBuf,
 }
 
@@ -157,6 +196,8 @@ pub enum MakeError {
     Write(Refused),
     /// A native method with the mark for start images does something that an image cannot have.
     Native(String),
+    /// The classes of an app cannot be linked ahead of time.
+    App(String),
 }
 
 impl std::fmt::Display for MakeError {
@@ -165,6 +206,7 @@ impl std::fmt::Display for MakeError {
             MakeError::Start(e) => write!(f, "{e}"),
             MakeError::Write(e) => write!(f, "cannot write the start image: {e}"),
             MakeError::Native(text) => write!(f, "cannot make the start image: {text}"),
+            MakeError::App(text) => write!(f, "cannot link the classes of the app ahead of time: {text}"),
         }
     }
 }
@@ -185,11 +227,14 @@ pub type MakeCode<'a> = &'a dyn Fn(&Env, &Path, &Key) -> Result<Option<Digest32>
 /// [`start_images`](Options::start_images) of the options leads. `list` has the classes in the order in which a session needs them, one on
 /// each line with slashes: `java/lang/String`. A line that begins with `-` names a class that is only linked.
 ///
+/// `steps` run after them.
+///
 /// None if the image is there already, or if another process makes it now.
 pub fn make(
     options: &Options,
     natives: impl Fn() -> Registry,
     list: &str,
+    steps: &[Step],
     code: Option<MakeCode<'_>>,
 ) -> Result<Option<Made>, MakeError> {
     let Some(StartImages { folder, target }) = &options.start_images else { return Ok(None) };
@@ -208,26 +253,38 @@ pub fn make(
     }
     let mut maker = Maker::default();
     loop {
+        let first = maker.aside.first.clone();
         let before = maker.refused.get_mut().unwrap_or_else(|e| e.into_inner()).len();
         let memory = Memory::new(options)?;
         let tables = memory.tables;
         let env = Vm::begin(options.clone(), Arc::new(natives()), memory, Some(maker))?;
-        let result = run(&env, list);
-        let refused = &env.vm().maker.as_ref().expect("it was given above").refused;
-        let refused = refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let result = run(&env, list, steps);
+        let this = env.vm().maker.as_ref().expect("it was given above");
+        let mut refused = this.refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Err(thrown) = result {
             // Without these classes there is no image.
             let text = env.describe(env.catch(thrown));
-            let why: Vec<String> = refused.iter().map(|(c, why)| format!("{}: {why}", dotted(c))).collect();
+            let why: Vec<String> = refused.iter().map(|(c, why)| format!("{}: {why}", shown(c))).collect();
             return Err(MakeError::Native(format!("{text}\n{}", why.join("\n"))));
         }
-        if refused.len() == before {
+        let next = this.aside.first_of_next();
+        if refused.len() == before && next == first {
+            let left = this.aside.leftovers(&env).into_iter();
+            refused.extend(left.map(|(class, why)| (class.desc().to_vec(), why)));
+        }
+        if refused.len() == before && next == first {
             let made = write(&env, tables, folder, &key, code, &refused)?;
-            remove_old(folder);
+            remove_old(folder, "image");
             return Ok(Some(made));
         }
-        maker = Maker { refused: Mutex::new(refused), ..Maker::default() };
+        let aside = Aside::with_first(next);
+        maker = Maker { refused: Mutex::new(refused), aside, ..Maker::default() };
     }
+}
+
+/// What a refused thing is for people: a class by its descriptor, or a step by its name.
+fn shown(name: &[u8]) -> String {
+    if name.ends_with(b";") { dotted(name) } else { format!("the step `{}`", mutf8_str(name)) }
 }
 
 /// Runs the static initializers of a list without an image, and gives the natives without a mark that they call, with the
@@ -238,17 +295,18 @@ pub fn survey(
     options: &Options,
     natives: Registry,
     list: &str,
+    steps: &[Step],
 ) -> Result<(BTreeMap<String, BTreeSet<String>>, Vec<(String, String)>), MakeError> {
     let maker = Maker { survey: Some(Mutex::default()), ..Maker::default() };
     let env = Vm::begin(options.clone(), Arc::new(natives), Memory::new(options)?, Some(maker))?;
-    let result = run(&env, list);
+    let result = run(&env, list, steps);
     if let Err(thrown) = result {
         return Err(MakeError::Native(env.describe(env.catch(thrown))));
     }
     let maker = env.vm().maker.as_ref().expect("it was given above");
     let calls = maker.survey.iter().map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone());
     let refused = maker.refused.lock().unwrap_or_else(|e| e.into_inner());
-    Ok((calls.flatten().collect(), refused.iter().map(|(name, why)| (dotted(name), why.clone())).collect()))
+    Ok((calls.flatten().collect(), refused.iter().map(|(name, why)| (shown(name), why.clone())).collect()))
 }
 
 impl Vm {
@@ -266,7 +324,7 @@ impl Vm {
     }
 }
 
-fn run(env: &Env, list: &str) -> Result<(), Thrown> {
+fn run(env: &Env, list: &str, steps: &[Step]) -> Result<(), Thrown> {
     let vm = env.vm();
     vm.peers.set_apart(true);
     // Code that asks for the current thread gets one that has no name, no group and no place in the image.
@@ -276,6 +334,14 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
     env.store_at(thread, CLASS_WORD, known.thread.id as i32, Relaxed);
     env.peer.set(thread);
     let guarded = guard_properties(env)?;
+    for name in vm.maker.iter().flat_map(|m| &m.aside.first) {
+        // Most of them need a session. The maker notes why.
+        if let Some(class) = env.load(vm.boot_loader(), name)?
+            && let Err(t) = env.initialize(class)
+        {
+            env.catch(t);
+        }
+    }
     for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let (name, start) = line.strip_prefix('-').map_or((line, true), |name| (name, false));
         // A platform can lack classes that another one has.
@@ -292,9 +358,10 @@ fn run(env: &Env, list: &str) -> Result<(), Thrown> {
             env.catch(t);
         }
     }
-    for name in STARTED_FOR_OTHERS {
-        forget_start(env, env.find_class_static(name)?);
-    }
+    vm.maker.iter().for_each(|maker| env.run_steps_ahead(maker, steps));
+    let others: Result<Vec<_>, _> =
+        STARTED_FOR_OTHERS.iter().map(|name| env.find_class_static(name)).collect();
+    forget_starts(vm, &others?);
     for m in guarded {
         m.native.store(0, Relaxed);
         m.kind.store(crate::class::Kind::Slow as u8, Release);
@@ -310,6 +377,7 @@ fn let_go(env: &Env) -> Result<(), MakeError> {
     vm.dynamic.lock().unwrap_or_else(|e| e.into_inner()).clear();
     run_finalizers(env).map_err(failed)?;
     env.peer.set(Ref::NULL);
+    vm.maker.iter().for_each(|maker| maker.journal.forget_dead(&vm.peers));
     // References that this clears wait in the image for the thread of a session.
     collect_exactly(env);
     Ok(())
@@ -335,11 +403,11 @@ fn run_finalizers(env: &Env) -> Result<(), Thrown> {
 }
 
 /// Collects garbage without a look at the stack. An old place there could keep an object, and each maker has others.
-fn collect_exactly(env: &Env) {
+pub(super) fn collect_exactly(env: &Env) {
     let vm = env.vm();
     let ignores = |on| vm.maker.iter().for_each(|m| m.ignores_stack.store(on, Relaxed));
     ignores(true);
-    vm.collect(env, true, None);
+    vm.collect(env, Extent::WithSoft, None);
     ignores(false);
 }
 
@@ -362,30 +430,13 @@ fn finalize_next(env: &Env) -> Result<bool, Thrown> {
     Ok(true)
 }
 
-/// Lets a class be as if it had never started.
-fn forget_start(env: &Env, class: &'static Class) {
-    let (vm, object) = (env.vm(), class.object().offset());
-    for at in (vm.static_base()..class.mirror_size).step_by(4) {
-        vm.set_word(object + at, 0);
-    }
-    class.quick_size.store(0, Relaxed);
-    class.status.store(Status::Linked as u8, Release);
-    let files = (1..).map_while(|n| vm.dex_file(n));
-    files.for_each(|f| f.tables().forget_statics(class));
-}
-
 /// True for a system property that differs between sessions.
+///
+/// Those for the language are not among them. Each session starts with the same ones, and an app gets the language of the
+/// user with its configuration, as on a phone whose language changes. A session that sets such a property has no image.
 pub(crate) fn is_of_session(property: &str) -> bool {
     const NAMES: &[&str] = &["java.io.tmpdir", "java.class.path", "os.arch"];
-    const STARTS: &[&str] = &[
-        "user.language",
-        "user.locale",
-        "user.region",
-        "user.script",
-        "user.timezone",
-        "user.variant",
-        "http",
-    ];
+    const STARTS: &[&str] = &["user.timezone", "http"];
     NAMES.contains(&property) || STARTS.iter().any(|start| property.starts_with(start))
 }
 
@@ -456,10 +507,12 @@ fn write(
     let maker = vm.maker.as_ref().expect("this runtime makes an image");
     let (journal, proxies) = (&maker.journal, maker.proxies());
     let_go(env)?;
-    vm.heap().clear_free(|o| crate::mem::collect::object_size(vm, o));
+    vm.heap().clear_free(|o| object_size(vm, o));
     check(env)?;
 
     let names_start = space.files_end();
+    let steps = maker.steps_done.lock().unwrap_or_else(|e| e.into_inner());
+    let steps = space.keep_all(steps.iter().map(|name| hash_of(name.as_bytes())).collect());
     let boot = vm.boot_loader().path.get().expect("the boot loader has its files since the start");
     boot.build_index(space).map_err(memory)?;
     let index = boot.index.get().copied().unwrap_or(&[]);
@@ -471,7 +524,7 @@ fn write(
     let (heap_end, large) = vm.heap().parts();
     let page = sys::PAGE as u32;
     let starts = ((heap_end - HEAP_START) / 64).next_multiple_of(page);
-    let large_start = large.first().map_or(HEAP_LIMIT, |l| l[0] & !(page - 1));
+    let large_start = large.first().map_or(APP_OBJECTS, |l| l[0] & !(page - 1));
 
     let place = space.add_zeros(size_of::<Roots>()).map_err(memory)?.cast::<Roots>();
     let roots = Roots {
@@ -489,6 +542,7 @@ fn write(
         files_end: space.files_end(),
         calls: Many::of(journal.keep(vm)),
         proxies: Many::of(space.keep_all(proxies)),
+        steps: Many::of(steps),
         natives: space.natives(),
     };
     // SAFETY: the memory is new, large enough and aligned to a page.
@@ -500,7 +554,7 @@ fn write(
         (Kind::Classes, META_START, space.meta_end()),
         (Kind::Resolved, tables.0, tables.1),
         (Kind::Heap, HEAP_START, heap_end),
-        (Kind::Large, large_start, HEAP_LIMIT),
+        (Kind::Large, large_start, APP_OBJECTS),
         (Kind::Starts, STARTS_START, STARTS_START + starts),
         (Kind::Names, names_start, names_end),
     ];
@@ -512,10 +566,11 @@ fn write(
     Ok(Made {
         classes: classes.len(),
         started: classes.iter().filter(|c| c.is_initialized()).count(),
-        refused: refused.iter().map(|(name, why)| (dotted(name), why.clone())).collect(),
+        refused: refused.iter().map(|(name, why)| (shown(name), why.clone())).collect(),
         class_bytes: (space.meta_end() - META_START) as usize,
         table_bytes: (tables.1 - tables.0 + names_end - names_start) as usize,
-        heap_bytes: (heap_end - HEAP_START + HEAP_LIMIT - large_start) as usize,
+        heap_bytes: (heap_end - HEAP_START + APP_OBJECTS - large_start) as usize,
+        calls: journal.count(),
         file,
     })
 }
@@ -533,11 +588,11 @@ fn add_code(env: &Env, path: &Path, key: &Key, make: MakeCode<'_>) -> Result<Opt
 
 /// Removes images of programs and platforms that are no longer in use. Which ones that are nobody knows, so the newest
 /// stay.
-fn remove_old(folder: &Path) {
+pub(super) fn remove_old(folder: &Path, extension: &str) {
     const KEPT: usize = 8;
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
     let mut images: Vec<_> = files
-        .filter(|p| p.extension().is_some_and(|e| e == "image"))
+        .filter(|p| p.extension().is_some_and(|e| e == extension))
         .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
         .collect();
     images.sort();
@@ -545,7 +600,9 @@ fn remove_old(folder: &Path) {
     for (_, path) in &images[..old] {
         // Windows keeps a file that a session has mapped. The next maker tries it again.
         let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(path.with_extension("code"));
+        for other in ["code", "plan", "classes.new"] {
+            let _ = std::fs::remove_file(path.with_extension(other));
+        }
     }
 }
 

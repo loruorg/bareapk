@@ -6,6 +6,7 @@ Each script uses one app from [F-Droid](https://f-droid.org) as a person would. 
 export BAREAPK_IMAGE=/path/to/image
 cargo xtask apps /path/to/apks                    # all scripts
 cargo xtask apps /path/to/apks vault --only-scripts   # apps with this in their name, nothing measured
+cargo xtask apps /path/to/apks --start '{"software_graphics":true}'   # OpenGL without the graphics card
 cargo xtask apps /path/to/apks vault --only-scripts --go-on   # all lines that fail, for the author of a script
 ```
 
@@ -66,7 +67,7 @@ Words that only the scripts have:
 | `pixel 540 1130 #00ff00` | waits until the pixel at this place has about this color |
 | `rate {"ms":2000,"least":50}` | counts the pictures of 2 seconds. The answer has pictures and processor time for one second, and the memory |
 | `read_file NAME` | content of a file in the shared folder |
-| `fetch SELECTOR` | loads the `http` address that a view shows, as another computer does. `path` is added to it |
+| `fetch SELECTOR` | loads the `http` address of the app's server that a view shows. `path` is added to it |
 | `requests` | what the web server was asked: first line and body of each request |
 | `wait {"ms":500}` | only for apps that show something for a fixed time |
 

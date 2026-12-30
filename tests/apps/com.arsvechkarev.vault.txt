@@ -1,0 +1,92 @@
+# Passwords and notes in an encrypted file that only its owner can open.
+apk com.arsvechkarev.vault_5.apk
+sha256 4b4e35ad1b3140bda5acac912c62254c320c4222dc2e020be7a7eca3041a2e5b
+
+> start
+> tap text=Create new passwords file
+> type_text {"selector":"class=EditText","text":"Correct-Horse-7-Battery"}
+> tap text=Continue
+> type_text {"selector":"class=EditText","text":"Correct-Horse-7-Battery"}
+> tap text=Continue
+> wait_for {"selector":"text=Nothing yet","timeout_ms":15000}
+# The round button and the menu behind it have no text for a selector.
+> tap_at {"x":966,"y":2286}
+> wait {"ms":500}
+> tap_at {"x":966,"y":2103}
+> wait_for text=Choose entry type
+> tap text=Password
+> type_text {"selector":"text=Enter title","text":"Garden"}
+> type_text {"selector":"text=Enter username","text":"anna"}
+> type_text {"selector":"text=Enter url","text":"garden.example.org"}
+> tap text=Generate password
+> wait_for text=Special symbols
+> tap text=Save
+> wait_for text~=•••
+> tap_at {"x":966,"y":2286}
+> gone text=New password
+> press_key back
+> wait_for text=Garden
+> tap_at {"x":966,"y":2286}
+> wait {"ms":500}
+> tap_at {"x":966,"y":2103}
+> tap text=Note
+> wait_for text=New note
+> type_text {"selector":"text=Enter title","text":"Shed"}
+> type_text {"selector":"text=Enter text","text":"The key is under the pot"}
+> tap_at {"x":966,"y":2286}
+> gone text=New note
+> press_key back
+> wait_for text=Shed
+> tap text=Garden
+> wait_for text=garden.example.org
+> picture entry
+> press_key back
+
+# A setting, and a copy of the file.
+> tap_at {"x":966,"y":2286}
+> wait {"ms":500}
+> tap_at {"x":697,"y":2103}
+> wait_for text=Change master password
+> tap checked=false
+> press_key back
+> wait_for text=anna
+> picture list
+> tap_at {"x":966,"y":2286}
+> wait {"ms":500}
+> tap_at {"x":966,"y":1777}
+> wait_for text=passwords.kdbx
+> tap text=Download/
+> tap text=OK
+> wait_for text=Exported passwords successfully!
+> picture exported
+> shell ls /sdcard/Download
+< passwords.kdbx
+
+# It opens with its password only.
+> stop
+> start
+> type_text {"selector":"text=Enter password","text":"wrong"}
+> tap text=Continue
+> wait_for text=Password is incorrect
+> clear class=EditText
+> type_text {"selector":"class=EditText","text":"Correct-Horse-7-Battery"}
+> tap text=Continue
+> wait_for {"selector":"text=anna","timeout_ms":15000}
+> tap text=Shed
+> wait_for text=The key is under the pot
+> press_key back
+
+# After a change of the screen it asks for the password again.
+> rotate landscape
+> wait_for text=Vault
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Vault
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Vault
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Vault
+> picture large

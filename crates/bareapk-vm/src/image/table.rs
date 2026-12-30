@@ -12,19 +12,35 @@ pub(crate) fn make(
     space: &Space,
     rows: impl ExactSizeIterator<Item = (u32, u32)>,
 ) -> io::Result<&'static [Row]> {
-    let len = (rows.len() * 3 / 2 + 1).next_power_of_two();
+    let len = length_for(rows.len());
     let memory = space.add_zeros(len * size_of::<Row>())?;
     // SAFETY: the memory is new, large enough and aligned to a page, and zeros are free rows.
     let table: &'static mut [Row] = unsafe { std::slice::from_raw_parts_mut(memory.cast(), len) };
+    fill(table, rows);
+    Ok(table)
+}
+
+/// The same outside of the range.
+pub(crate) fn rows(rows: impl ExactSizeIterator<Item = (u32, u32)>) -> Vec<Row> {
+    let mut table = vec![[0, 0]; length_for(rows.len())];
+    fill(&mut table, rows);
+    table
+}
+
+fn length_for(rows: usize) -> usize {
+    (rows * 3 / 2 + 1).next_power_of_two()
+}
+
+fn fill(table: &mut [Row], rows: impl Iterator<Item = (u32, u32)>) {
+    let mask = table.len() - 1;
     for (hash, value) in rows {
         debug_assert!(value != 0);
-        let mut at = hash as usize & (len - 1);
+        let mut at = hash as usize & mask;
         while table[at][1] != 0 {
-            at = (at + 1) & (len - 1);
+            at = (at + 1) & mask;
         }
         table[at] = [hash, value];
     }
-    Ok(table)
 }
 
 /// The value of the first row with this hash for which `same` is true.

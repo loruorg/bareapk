@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use bareapk_jit::ahead::Made;
 use bareapk_jit::{Options as Jit, Refused, Report};
 use bareapk_vm::compiled::ahead::Part;
+use bareapk_vm::image::steps::Step;
 use bareapk_vm::{Env, Options, Ref, StartImages, Thrown, Vm};
 
 mod common;
@@ -29,6 +30,10 @@ struct Mode {
     used: Option<Mutex<Vec<String>>>,
     /// The folder with the start image that each session must use.
     start_images: Option<StartImages>,
+    /// The folder with the image of the programs. Each session must use it.
+    app_images: Option<PathBuf>,
+    /// Gets what a maker needs to make it.
+    plans: Option<Mutex<Vec<(String, PathBuf)>>>,
     /// A thread collects garbage all the time, and the process keeps little code.
     is_harried: bool,
     /// The runtime falls asleep all the time.
@@ -86,15 +91,20 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     options.class_path = "/data/app/test/programs.dex".into();
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
     options.start_images = mode.start_images.clone();
+    options.app_images = mode.app_images.clone();
     let env = Vm::start(options, registry()).map_err(|e| e.to_string())?;
     if mode.start_images.is_some() != env.vm().has_start_image() {
         return Err("\nmissing: the start image".into());
+    }
+    if mode.start_images.is_some() {
+        assert_eq!(["charset", "random"].map(|step| env.vm().is_done_ahead(step)), [true, false]);
     }
     if let Some(seed) = mode.ahead {
         make_ahead(&env, seed).map_err(|e| e.to_string())?;
     }
     // A method that the compiler cannot do stays with the interpreter, so the output alone does not show a mistake.
     let broken: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut keeper = None;
     if let Some(jit) = &mode.jit {
         let list = broken.clone();
         let report = move |r: Report| {
@@ -105,7 +115,7 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
             }
         };
         let jit = Jit { report: Some(Arc::new(report)), ..jit.clone() };
-        bareapk_jit::install(env.vm(), jit).map_err(|e| e.to_string())?;
+        keeper = Some(bareapk_jit::install(env.vm(), jit).map_err(|e| e.to_string())?);
     }
     let harrier = mode.is_harried.then(|| Harrier::start(env.vm()));
     let lullaby = mode.is_drowsy.then(|| Lullaby::start(env.vm()));
@@ -118,6 +128,16 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     env.blocking(|| drop((harrier, lullaby)));
     if let Some(used) = &mode.used {
         used.lock().unwrap().push(env.vm().used_classes());
+    }
+    match &mode.plans {
+        Some(plans) => {
+            let methods = || keeper.map(|k| k.notes_of_start(env.vm())).unwrap_or_default();
+            plans.lock().unwrap().extend(env.vm().plan_app_image(1, false, methods));
+        }
+        None if mode.app_images.is_some() && env.vm().app_classes_used() == 0 => {
+            return Err("\nmissing: the image of the app".into());
+        }
+        None => {}
     }
     let broken = std::mem::take(&mut *broken.lock().unwrap());
     if !broken.is_empty() {
@@ -144,6 +164,7 @@ impl Harrier {
     fn start(vm: &Arc<Vm>) -> Harrier {
         const CODE: usize = 1 << 20;
         vm.limit_code(CODE);
+        vm.check_collections();
         let is_done = Arc::new(AtomicBool::new(false));
         let again = |mut work: Again| {
             let (vm, done) = (vm.clone(), is_done.clone());
@@ -154,7 +175,16 @@ impl Harrier {
                 }
             })
         };
-        let collect = |vm: &Arc<Vm>| vm.attach("harrier", true).unwrap().collect_garbage();
+        let mut round = 0;
+        let collect = move |vm: &Arc<Vm>| {
+            let env = vm.attach("harrier", true).unwrap();
+            if round % 4 == 0 {
+                env.collect_garbage()
+            } else {
+                env.collect_new_garbage()
+            }
+            round += 1;
+        };
         let threads = vec![again(Box::new(collect)), again(Box::new(|vm| vm.trim_heap()))];
         Harrier { is_done, threads }
     }
@@ -268,7 +298,26 @@ struct Outcome {
     problem: Option<String>,
 }
 
+/// Lets a program that ends with an access violation say where. Unix systems leave a file for a debugger, Windows nothing.
+#[cfg(windows)]
+fn report_faults() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
+    unsafe extern "system" fn report(info: *const EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: the system passes a record that lives as long as this call.
+        let record = unsafe { &*(*info).ExceptionRecord };
+        let place = record.ExceptionInformation[1];
+        eprintln!("fault {:#x} at {:?} for {place:#x}", record.ExceptionCode, record.ExceptionAddress);
+        eprintln!("{}", std::backtrace::Backtrace::force_capture());
+        // The program ends as it would without this function.
+        0
+    }
+    // SAFETY: the function stays as long as the program.
+    unsafe { SetUnhandledExceptionFilter(Some(report)) };
+}
+
 fn run_all(image: &Path, folder: &Path, names: &[String], mode: &Mode) -> Vec<Outcome> {
+    #[cfg(windows)]
+    report_faults();
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Outcome>> = Mutex::default();
     let work = || {
@@ -328,6 +377,53 @@ fn made_ahead() {
     );
 }
 
+/// Makes one image with what any of the programs has used.
+fn make_app_image(options: &Options, plans: Vec<(String, PathBuf)>, folder: &Path) {
+    let to = plans[0].1.clone();
+    assert!(plans.iter().all(|p| p.1 == to), "all programs are in one file");
+    // The lines come in groups: where the files are, classes and strings, and then methods below their classes.
+    let split = |plan: &str| {
+        let (facts, methods) = plan.split_once("\nmethods\n").unwrap();
+        (facts.to_owned(), methods.to_owned())
+    };
+    let (facts, methods): (Vec<_>, Vec<_>) = plans.iter().map(|p| split(&p.0)).unzip();
+    let mut seen = std::collections::HashSet::new();
+    let facts: Vec<&str> = facts.iter().flat_map(|f| f.lines()).filter(|l| seen.insert(*l)).collect();
+    let plan = format!("{}\nmethods\n{}", facts.join("\n"), methods.concat());
+    std::fs::create_dir_all(folder).unwrap();
+    let code = |env: &Env, loader: Ref, list: &str, path: &Path, key: &[u8; 32]| {
+        let find = |name: &str| env.link_class(loader, name);
+        let made = bareapk_jit::ahead::make_kept(env, &find, list, path, key);
+        made.map(|made| Some(made.name)).map_err(|e| e.to_string())
+    };
+    let start = Instant::now();
+    let made =
+        bareapk_vm::image::app_make::make_app_image(options, registry(), &plan, &to, Some(&code)).unwrap();
+    eprintln!("{} classes, {} strings of the programs in {:?}", made.classes, made.strings, start.elapsed());
+    assert!(made.classes > 100 && made.strings > 100, "{made:?}");
+}
+
+/// The first one is the same in each session, and the other one needs random numbers.
+const STEPS: &[Step] = &[
+    Step {
+        name: "charset",
+        run: |env| {
+            let name = env.new_string("UTF-16BE")?;
+            env.call_static::<Ref>(
+                "java/nio/charset/Charset",
+                "forName",
+                "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+                (name,),
+            )
+            .map(drop)
+        },
+    },
+    Step {
+        name: "random",
+        run: |env| env.call_static::<Ref>("java/util/UUID", "randomUUID", "()Ljava/util/UUID;", ()).map(drop),
+    },
+];
+
 /// The image has all classes of the platform that the programs use, started as far as that is possible ahead of time.
 #[test]
 fn start_image() {
@@ -338,13 +434,18 @@ fn start_image() {
     let images = StartImages { folder: folder.clone(), target: String::new() };
     let mut options = Options::new(&image, bareapk_vm::plain_os(&image, Vec::new()).unwrap());
     options.start_images = Some(images.clone());
-    let made = bareapk_vm::image::make::make(&options, registry, &list, None).unwrap().unwrap();
+    let made = bareapk_vm::image::make::make(&options, registry, &list, STEPS, None).unwrap().unwrap();
     eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
     mode.start_images = Some(images);
+    let classes = folder.join("app");
+    // Nothing is compiled, but the plans have the methods that ran often.
+    let jit = Some(Jit::count());
+    mode = Mode { app_images: Some(classes.clone()), plans: Some(Mutex::default()), jit, ..mode };
     check("start image", &mode);
-    // Pages that the session has not changed stay those of the file while it sleeps.
+    make_app_image(&options, mode.plans.take().unwrap().into_inner().unwrap(), &classes);
+    // Pages that the session has not changed stay those of the files while it sleeps.
     mode = Mode { jit: Some(Jit::default()), is_drowsy: true, ..mode };
-    check("start image, compiler and short sleeps", &mode);
+    check("start image, image of the programs, compiler and short sleeps", &mode);
     mode = Mode { jit: Some(Jit::random(std::process::id())), is_drowsy: false, is_harried: true, ..mode };
     check("start image and collections all the time", &mode);
     std::fs::remove_dir_all(&folder).unwrap();

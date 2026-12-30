@@ -34,7 +34,7 @@ use crate::natives::os::looper;
 use crate::services::activity::{self, broadcasts};
 use crate::services::{clipboard, location, notification, traffic};
 use crate::session::Session;
-use crate::{guest, screen};
+use crate::{Addresses, guest, screen};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -48,6 +48,8 @@ const PAUSED: &str = "the app is paused. Send `resume` first";
 pub struct Runtime {
     session: Arc<Session>,
     vm: Arc<Vm>,
+    /// None on processors that the compiler does not know, and in copies that only run commands.
+    keeper: Option<bareapk_jit::Keeper>,
     fingers: Arc<input::Fingers>,
     /// Holds the threads of the app while it is paused.
     frozen: Arc<Mutex<Option<Frozen>>>,
@@ -82,8 +84,8 @@ impl Runtime {
         settings: Settings,
         begin: Option<launch::Begin>,
     ) -> Result<Self, Failure> {
-        let Started { session, vm } = launch::start(options, host, settings, begin)?;
-        Ok(Self { session, vm, fingers: Default::default(), frozen: Arc::default() })
+        let Started { session, vm, keeper } = launch::start(options, host, settings, begin)?;
+        Ok(Self { session, vm, keeper, fingers: Default::default(), frozen: Arc::default() })
     }
 
     /// The methods that ran often: those of the platform, then those of the app, see [`bareapk_jit::profile`].
@@ -190,6 +192,11 @@ impl Runtime {
         self.vm.has_start_image()
     }
 
+    /// What the images for this session are made for.
+    pub fn addresses(&self) -> Addresses {
+        if self.vm.os().is_small() { Addresses::Bits32 } else { Addresses::Bits64 }
+    }
+
     /// Waits until the app has drawn. False if it has not when the time is over.
     pub fn wait_for_picture(&self, limit: Duration) -> bool {
         screen::of(&self.vm).wait_for_first(limit)
@@ -198,6 +205,29 @@ impl Runtime {
     /// The classes of the platform that the session has used so far, for [`make_start_image`](crate::make_start_image).
     pub fn used_classes(&self) -> String {
         self.vm.used_classes()
+    }
+
+    /// What [`make_app_image`](crate::make_app_image) needs to prepare the next sessions of this app, and the file for its
+    /// result. None if they would not start faster.
+    pub fn plan_app_image(&self) -> Option<(String, std::path::PathBuf)> {
+        /// To link fewer classes takes less than the maker needs to start.
+        const LEAST: usize = 40;
+        // The runtime can sleep, and its classes with it.
+        let _awake = self.vm.attach("prepare", true).ok()?;
+        let has_news = self.keeper.as_ref().is_some_and(|k| k.has_news(&self.vm));
+        self.vm.plan_app_image(LEAST, has_news, || {
+            self.keeper.as_ref().map(|k| k.notes_of_start(&self.vm)).unwrap_or_default()
+        })
+    }
+
+    /// All threads of the app with what they do and where, for whoever looks for slow or stuck code.
+    pub fn threads(&self) -> String {
+        self.vm.describe_threads()
+    }
+
+    /// How many classes of the session came from the image of the app.
+    pub fn app_classes_used(&self) -> usize {
+        self.vm.app_classes_used()
     }
 
     fn tap_notification(&self, id: i32, tag: Option<String>, action: Option<String>) -> Result<(), Failure> {
@@ -240,7 +270,9 @@ impl Runtime {
             abi: app.abi.clone(),
             api_level: self.session.device.api,
             adb: None,
+            open_ports: crate::services::network::shown_ports(self.vm.os().open_ports()),
             start_image: self.vm.has_start_image(),
+            app_image: self.vm.has_app_image(),
         }
     }
 

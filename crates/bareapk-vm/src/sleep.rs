@@ -107,6 +107,8 @@ impl Vm {
 
     /// Packs the changed pages while the world stands still. [`unpack`](Self::unpack) comes before it goes on.
     pub(crate) fn pack(&self, _: &Stopped<'_>) -> Option<(usize, usize)> {
+        // A collection marks objects while the threads of the app stand still for somebody else.
+        let _turn = self.gc_turn.try_lock().ok()?;
         // Only threads that stand still now could give it new work.
         if self.compiler.get().is_some_and(|compiler| compiler.is_at_work()) {
             return None;

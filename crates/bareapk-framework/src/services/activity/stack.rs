@@ -17,7 +17,7 @@ use parking_lot::Mutex;
 use super::sleep;
 use crate::java;
 use crate::launch::Waiting;
-use crate::natives::os::looper;
+use crate::natives::os::{binder, looper};
 use crate::services::alarm;
 use crate::services::package::info;
 use crate::services::window;
@@ -371,7 +371,7 @@ impl Stack {
         result_to: Option<ResultTo>,
     ) -> Result<(), Thrown> {
         let process = java::text_field(env, info, "processName")?.unwrap_or_default();
-        let token = env.new_object("android/os/Binder", "()V", ())?;
+        let token = binder::proxy(env)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         // Who answers the intent is decided here, and the app must not decide again.
         let types = "(Landroid/content/ComponentName;)Landroid/content/Intent;";
@@ -563,7 +563,7 @@ impl Stack {
     }
 
     fn resume(&self, env: &Env, id: u64) -> Result<(), Thrown> {
-        let mut items = self.missed_changes(env, id)?;
+        let mut items = self.missed_changes(env, id)?.items;
         let has_missed = !items.is_empty();
         if let Some(results) = self.results(env, id)? {
             items.push(Item::new(env, "ActivityResultItem")?.set("mResultInfoList", results).object);
@@ -805,11 +805,11 @@ impl Stack {
         left.into_iter().try_for_each(|id| self.destroy(env, id))
     }
 
-    /// An activity ends itself.
+    /// An activity ends itself. The answer is yes too when it ends already: it must not go on as if it were shown.
     pub fn finish(&self, env: &Env, token: Ref, code: i32, data: Ref) -> Result<bool, Thrown> {
-        let Some(id) = self.find(env, token) else { return Ok(false) };
+        let Some(id) = self.find(env, token) else { return Ok(true) };
         if self.with(id, |r| r.finishing) != Some(false) {
-            return Ok(false);
+            return Ok(true);
         }
         self.finish_id(env, id, code, data.non_null(), true)?;
         Ok(true)

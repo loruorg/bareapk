@@ -9,6 +9,7 @@
 
 pub mod builtin;
 mod constant;
+mod kept;
 pub mod layout;
 pub mod link;
 pub mod lower;
@@ -18,6 +19,7 @@ mod token;
 pub mod tree;
 pub mod types;
 
+pub use kept::{Code, Kept};
 pub use preprocess::EXTENSIONS;
 pub use tree::Shader;
 
@@ -77,5 +79,7 @@ pub fn compile(text: &str, stage: Stage, newest: u32) -> Result<Shader, Failure>
     if processed.version < since {
         return Err(Failure::new(1, format!("a shader of this kind needs #version {since} es or higher")));
     }
-    parse::parse(processed, stage)
+    let mut shader = parse::parse(processed, stage)?;
+    shader.code.set_text(text);
+    Ok(shader)
 }

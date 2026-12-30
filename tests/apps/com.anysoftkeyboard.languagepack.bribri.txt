@@ -1,8 +1,7 @@
-# TODO-APPSA
+# The Bribri keys for a keyboard app. Alone it has one page, with a link and a button that opens the store.
 apk com.anysoftkeyboard.languagepack.bribri_6158.apk
 sha256 904936c0e0dbc1a4d7fdc54abd0d1bf7a2aa4b8ac8cd4a3bfc877102dcfd1665
 
-# A pack for a keyboard app. Alone it has one page, with a link and a button that opens the store.
 > start
 > wait_for text=Bribri for AnySoftKeyboard
 > wait_for text~=Thank you for installing Bribri

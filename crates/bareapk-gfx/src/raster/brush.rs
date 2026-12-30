@@ -150,10 +150,9 @@ impl Brush {
     /// `over` tells that nothing of the target shows through where it is covered.
     fn paint_row(&self, dst: &mut [Px], x: i32, y: i32, cov: Cov<'_>, over: bool, scratch: &mut Scratch) {
         let n = dst.len();
-        if let Prepared::Image(i) = &self.source
-            && self.filter.is_none()
-        {
+        if self.filter.is_none() && self.source.has_bytes() {
             if self.alpha >= 1.0
+                && let Prepared::Image(i) = &self.source
                 && let Some(src) = i.direct(x, y, n)
             {
                 return mix_row(dst, src, over, cov);
@@ -162,7 +161,7 @@ impl Brush {
                 scratch.row.resize(n, [0; 4]);
             }
             let src = &mut scratch.row[..n];
-            if i.bytes(x, y, src) {
+            if self.source.bytes(x, y, src) {
                 if self.alpha < 1.0 {
                     blit::scale_row(src, (self.alpha.max(0.0) * 255.0 + 0.5) as u8);
                 }

@@ -377,3 +377,22 @@ fn a_compute_shader_writes_a_picture() {
         app.expect(7, 0, BLACK);
     });
 }
+
+#[test]
+fn points_know_their_numbers() {
+    everywhere(30, |app| {
+        let vertex = "in vec2 at; flat out int number; void main() { number = gl_VertexID; gl_PointSize = 8.0;\n\
+            gl_Position = vec4(at.x + float(gl_InstanceID), at.y, 0, 1); }";
+        let fragment = "flat in int number; out vec4 color; void main() { color = vec4(0, number == 1, number == 0, 1); }";
+        let p = app.program(&format!("{HEAD}{vertex}"), &format!("{HEAD}{fragment}"));
+        let at = app.attribute(p, "at");
+        app.floats(at, 2, &[0.0, 0.9, -0.5, 0.0]);
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        gl!(app, glDrawArraysInstanced(POINTS, 1, 1, 2));
+        app.check();
+        app.expect(16, 24, GREEN);
+        app.expect(48, 24, GREEN);
+        app.expect(32, 24, BLACK);
+        app.expect(32, 45, BLACK);
+    });
+}

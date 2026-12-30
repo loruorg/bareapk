@@ -42,12 +42,15 @@ struct Options {
     strict: bool,
     /// Run the scripts and measure nothing.
     only_scripts: bool,
+    /// Options for each start of an app.
+    start: Value,
     /// Go on after a line that failed.
     go_on: bool,
 }
 
 const USAGE: &str =
     "usage: cargo xtask apps FOLDER [NAME...] [--program FILE] [--jobs N] [--strict] [--only-scripts] [--go-on]
+         [--start JSON]
          [--first-ms N] [--private-mb N] [--resident-mb N] [--cpu-ms N]
 A name is a part of a package name. BAREAPK_IMAGE names the platform folder.
 Without --program, the program is built with the profile `quick`.";
@@ -65,6 +68,7 @@ impl Options {
             limits: Limits::default(),
             strict: false,
             only_scripts: false,
+            start: Value::Null,
             go_on: false,
         };
         let mut plain = Vec::new();
@@ -81,6 +85,10 @@ impl Options {
                 "--cpu-ms" => out.limits.cpu_ms = number(value()?)?,
                 "--strict" => out.strict = true,
                 "--only-scripts" => out.only_scripts = true,
+                "--start" => {
+                    let text = value()?;
+                    out.start = serde_json::from_str(text).map_err(|e| format!("{argument} {text}: {e}"))?;
+                }
                 "--go-on" => out.go_on = true,
                 other if other.starts_with('-') => return Err(format!("no option `{other}`\n{USAGE}")),
                 _ => plain.push(argument.clone()),
@@ -255,8 +263,13 @@ impl Work<'_> {
                 .and_then(|()| std::fs::write(&path, content))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
-        let places =
-            Places { apk: self.apk(script)?, shared, out: self.out.to_owned(), name: name.to_owned() };
+        let places = Places {
+            apk: self.apk(script)?,
+            shared,
+            out: self.out.to_owned(),
+            name: name.to_owned(),
+            start: self.options.start.clone(),
+        };
         let image = if server.is_some() { &self.platform } else { &self.options.image };
         let mut driver = Driver::start(self.program, image, &folder)?;
         let mut player = Player::new(&mut driver, &places, server.as_ref());

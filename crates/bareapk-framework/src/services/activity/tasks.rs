@@ -266,6 +266,12 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
                 c.stack.stopped(env, token, saved)
             })
             .method("activityDestroyed", |c: &C, env: &Env, token: Ref| c.stack.destroyed(env, token))
+            // The app makes one of its activities again by itself.
+            .method("activityLocalRelaunch", |_: &C, env: &Env, token: Ref| {
+                if let Some(windows) = window::windows_of(env.vm()) {
+                    windows.hold(env, token);
+                }
+            })
             .method("activityRelaunched", |_: &C, env: &Env, token: Ref| match window::windows_of(env.vm()) {
                 Some(windows) => windows.release(env, token),
                 None => Ok(()),

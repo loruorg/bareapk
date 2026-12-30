@@ -16,6 +16,8 @@ use super::script::{Page, Scheme};
 
 /// A name that the pages without one have. No real server can have it.
 pub const HOST: &str = "server.test";
+/// An answer takes as long as one of a near server. Some apps fail when it comes before their first frame.
+const LATENCY: Duration = Duration::from_millis(40);
 
 /// It lives until the runner ends.
 pub struct Server {
@@ -149,6 +151,7 @@ impl World {
                 return talk(stream, &key, &String::from_utf8_lossy(&page.content.filled(str::to_owned)));
             }
             let answer = self.answer(host, method, path);
+            std::thread::sleep(LATENCY);
             stream.get_mut().write_all(&answer)?;
             stream.get_mut().flush()?;
         }

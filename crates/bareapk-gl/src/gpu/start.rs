@@ -80,6 +80,7 @@ fn open_with(backends: wgpu::Backends) -> Option<Card> {
     descriptor.backends = backends;
     descriptor.flags = wgpu::InstanceFlags::empty();
     let instance = wgpu::Instance::new(descriptor);
+    super::exit::watch();
     let options = wgpu::RequestAdapterOptions {
         // Most apps that draw with OpenGL are games.
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -103,6 +104,8 @@ fn open_with(backends: wgpu::Backends) -> Option<Card> {
         default_queue: wgpu::QueueDescriptor::default(),
     };
     let (device, queue) = wait_for(adapter.request_device(&descriptor)).ok()?;
+    // The driver has loaded more libraries for the device, and they end first.
+    super::exit::watch();
     let errors: Arc<Mutex<Vec<String>>> = Arc::default();
     let own = errors.clone();
     device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {

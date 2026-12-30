@@ -1,0 +1,56 @@
+# Erases the phone from afar. Its server gives a number, and later the order to erase.
+apk com.destructo.botox_44.apk
+sha256 02da947adef36216af8cedbb5be699ec5ae91cd44b90459e94ced6c97df3f8ff
+
+serve POST https://cleanslate.devshield.tech/api/register application/json
+| {"userId":"4711"}
+serve wss://cleanslate.devshield.tech/ws
+| {"reset":"Correct-Horse-7","userId":"4711","after":25}
+serve POST https://cleanslate.devshield.tech/api/wipe application/json
+| {}
+
+> start
+> wait_for text=Reset your phone anytime you want
+> rotate landscape
+> wait_for text=Next
+> picture landscape
+> rotate portrait
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Next
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Next
+> picture large
+> resize {"width":1080,"height":2400,"density":420}
+> tap text=Next
+> wait_for text=Subscribe Easily, Use Seamlessly!
+> tap text=Next
+> wait_for text=Start Using Now!
+> tap text=Start
+> wait_for text=Subscription
+> type_text {"selector":"hint=Subscription Code","text":"CODE-1"}
+> type_text {"selector":"hint=Password","text":"Correct-Horse-7"}
+> type_text {"selector":"hint=Confirm Password","text":"Correct-Horse-7"}
+> set_theme dark
+> wait_for text=CODE-1
+> picture dark
+> set_theme light
+> tap text=SUBMIT
+> requests
+< "subscription\":\"CODE-1\"
+> wait_for {"selector":"text~=an administrator?","timeout_ms":20000}
+> picture ask
+> tap text=ACTIVATE
+> tap text=OK
+> wait_for text~=4711
+> picture registered
+> tap text=How to Use?
+> wait_for text=COPY LINK
+> tap text=COPY LINK
+> get_clipboard
+< devshield
+
+# The order to erase comes after 25 seconds. Then the data is gone, and so is the app.
+> ended
+> start
+> wait_for text=Reset your phone anytime you want

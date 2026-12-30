@@ -6,6 +6,7 @@ pub(crate) mod keys;
 pub(crate) mod motion;
 pub(crate) mod scale;
 pub(crate) mod surface;
+pub(crate) mod transaction;
 mod velocity;
 
 use bareapk_vm::Registry;
@@ -16,5 +17,6 @@ pub(super) fn register(reg: &mut Registry) {
     keys::register(reg);
     motion::register(reg);
     surface::register(reg);
+    transaction::register(reg);
     velocity::register(reg);
 }

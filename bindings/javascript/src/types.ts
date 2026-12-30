@@ -45,6 +45,16 @@ export interface Info {
   adb: string | null;
   /** The app began with the start image of the platform, which makes its start faster. */
   startImage: boolean;
+  /** The app got its classes from the image that an earlier start of it left. */
+  appImage: boolean;
+  /** The servers of the app that others reach now. */
+  openPorts: OpenPort[];
+}
+
+/** A server of an app. It has another port on the computer when a program had that of the app already. */
+export interface OpenPort {
+  app: number;
+  computer: number;
 }
 
 /** What an app uses. */
@@ -98,6 +108,7 @@ export type AppEvent =
   | { event: "toast"; text: string }
   | { event: "notifications"; count: number }
   | { event: "open_url"; url: string }
+  | { event: "open_ports"; ports: OpenPort[] }
   | { event: "resized"; width: number; height: number }
   | { event: "not_responding"; trace: string }
   | { event: "ended"; reason: "stopped" }
