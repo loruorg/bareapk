@@ -564,6 +564,11 @@ impl Vm {
         self.extension_or(T::default)
     }
 
+    /// Gives the empty parts of the Java heap back to the system.
+    pub fn trim_heap(&self) {
+        self.heap().trim();
+    }
+
     /// Like [`extension`](Self::extension), for state that needs arguments.
     pub fn extension_or<T: Send + Sync + 'static>(&self, make: impl FnOnce() -> T) -> Arc<T> {
         let key = TypeId::of::<T>();

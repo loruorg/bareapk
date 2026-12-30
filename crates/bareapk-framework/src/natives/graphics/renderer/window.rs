@@ -210,6 +210,7 @@ impl Window {
         work.times.drawing(env);
         let drawn = env.blocking(|| self.draw(work.damage));
         work.times.drawn(env);
+        self.note(env, work.damage);
         self.release();
         if work.animates {
             self.animate_later(env);
@@ -247,6 +248,7 @@ impl Window {
         };
         let (changes, damage) = changes;
         env.blocking(|| self.draw(damage));
+        self.note(env, damage);
         self.release();
         if changes.animates {
             self.animate_later(env);
@@ -262,6 +264,13 @@ impl Window {
         let interval = (SECOND / f64::from(rate.clamp(1.0, 1000.0))) as i64;
         let next = (env.vm().os().monotonic_nanos() / interval + 1) * interval;
         thread::of(env).draw_at(self, next);
+    }
+
+    /// Tells that the session has drawn something, so that it does not rest.
+    fn note(&self, env: &Env, damage: IRect) {
+        let pixels = |width: i32, height: i32| i64::from(width.max(0)) * i64::from(height.max(0));
+        let all = self.buffers.lock().size().map_or(1, |(w, h)| pixels(w as i32, h as i32));
+        crate::quiet::frame(env.vm(), pixels(damage.width(), damage.height()), all);
     }
 
     /// False when nothing had to be drawn.

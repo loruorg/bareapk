@@ -75,6 +75,17 @@ impl Rest {
     /// Notes a use. It is cheap enough for each frame.
     pub fn used(&self) {
         self.0.used.store(now(), SeqCst);
+        self.announce();
+    }
+
+    /// Asks for the work, but does not put it off when it was asked for before. For small uses that never end.
+    pub fn used_a_little(&self) {
+        if !self.0.waits.load(SeqCst) {
+            self.used();
+        }
+    }
+
+    fn announce(&self) {
         if !self.0.waits.swap(true, SeqCst) {
             WAITING.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&self.0));
             start();
@@ -127,6 +138,19 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
+
+    #[test]
+    fn small_uses_do_not_put_it_off() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let seen = runs.clone();
+        let rest = Rest::after(Duration::from_millis(50), move || _ = seen.fetch_add(1, SeqCst));
+        let start = Instant::now();
+        while runs.load(SeqCst) < 3 {
+            assert!(start.elapsed() < Duration::from_secs(20), "{} runs", runs.load(SeqCst));
+            rest.used_a_little();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 
     #[test]
     fn work_waits_for_the_last_use() {
