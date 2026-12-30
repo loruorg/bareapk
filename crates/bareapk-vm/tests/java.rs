@@ -128,6 +128,9 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     }
 }
 
+/// What a [`Harrier`] does again and again.
+type Again = Box<dyn FnMut(&Arc<Vm>) + Send>;
+
 /// Collects garbage and gives free pages back all the time until it is dropped.
 struct Harrier {
     is_done: Arc<AtomicBool>,
@@ -139,7 +142,7 @@ impl Harrier {
         const CODE: usize = 1 << 20;
         vm.limit_code(CODE);
         let is_done = Arc::new(AtomicBool::new(false));
-        let again = |work: Box<dyn Fn(&Arc<Vm>) + Send>| {
+        let again = |mut work: Again| {
             let (vm, done) = (vm.clone(), is_done.clone());
             std::thread::spawn(move || {
                 while !done.load(Relaxed) {
