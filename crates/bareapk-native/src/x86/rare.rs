@@ -6,6 +6,7 @@ use super::decode::{Inst, Map, Prefix, Rm};
 use super::expand::{RAX, RBX, RCX, RDX, RSP};
 use super::flags::{ALL, C, O, P, S, Z, distance, is_even};
 use super::memory::{Place, address, change, load, mask, operand, read, register, store, vector, write};
+use super::older;
 use super::state::{self, flags, set_flags};
 use super::texts;
 use crate::a64::interp::crypto::substitute;
@@ -190,7 +191,7 @@ fn one_byte(c: &mut Cpu, i: &Inst) -> Option<Stop> {
             let v = change(c, rm, size, i.lock, |v| shift(op, size, v, n, old).0);
             set_flags(c, shift(op, size, v, n, old).1);
         }
-        0xd8..=0xdf => return older_unit(c, i),
+        0xd8..=0xdf => return older::run(c, i),
         0xf6 | 0xf7 => return group_three(c, i, size),
         0xfe | 0xff => {
             let op = if i.group() == 0 { 0 } else { 5 };
@@ -262,49 +263,6 @@ fn group_three(c: &mut Cpu, i: &Inst, size: u8) -> Option<Stop> {
             } else {
                 write(c, Place::Reg(RAX), size, quotient);
                 write(c, Place::Reg(RDX), size, rest);
-            }
-        }
-        _ => return Some(Stop::Undefined),
-    }
-    None
-}
-
-/// What the functions for the state of floating point numbers use of the older unit. Its numbers with 80 bits are missing:
-/// on Android, no type of C has them.
-fn older_unit(c: &mut Cpu, i: &Inst) -> Option<Stop> {
-    // The control word, the status and a mark for eight empty registers, each in a word of 32 bits, then four zeros.
-    const ENVIRONMENT: u64 = 28;
-    let memory = |c: &Cpu| match i.rm {
-        Rm::Mem(m) => Some(address(c, i, m)),
-        Rm::Reg(_) => None,
-    };
-    match (i.code, i.group(), memory(c)) {
-        // SAFETY: a fault is one of the guest, and whoever runs guest code guards against it.
-        (0xd9, 5, Some(at)) => state::set_old_control(c, unsafe { load(at, 1) } as u16),
-        // SAFETY: as above.
-        (0xd9, 7, Some(at)) => unsafe { store(at, 1, state::old_control(c) as u64) },
-        // SAFETY: as above.
-        (0xdd, 7, Some(at)) => unsafe { store(at, 1, 0) },
-        (0xd9, 6, Some(at)) => {
-            for k in (0..ENVIRONMENT).step_by(4) {
-                let v = match k {
-                    0 => 0xffff_0000 | state::old_control(c) as u64,
-                    4 => 0xffff_0000,
-                    8 => 0xffff_ffff,
-                    _ => 0,
-                };
-                // SAFETY: as above.
-                unsafe { store(at + k, 2, v) };
-            }
-        }
-        // SAFETY: as above.
-        (0xd9, 4, Some(at)) => state::set_old_control(c, unsafe { load(at, 1) } as u16),
-        // `fnstsw ax`: no error.
-        (0xdf, 4, None) => write(c, Place::Reg(RAX), 1, 0),
-        // `fnclex` and `fninit`.
-        (0xdb, 4, None) => {
-            if i.rm == Rm::Reg(3) {
-                state::set_old_control(c, state::OLD_CONTROL);
             }
         }
         _ => return Some(Stop::Undefined),

@@ -195,10 +195,11 @@ touches and keys.
 
 ## Screens of the system
 
-What belongs to the system of a phone and not to an app is an activity of the package `android` in `system/`: the file picker, the
-list of apps for an intent, permissions, settings, and the home screen. The home screen is the host for widgets
-(`services/widgets.rs`) and tiles (`services/tiles.rs`), and it switches accessibility services on
-(`services/accessibility.rs`). `services/bound.rs` holds services of the app that the system itself binds.
+What belongs to the system of a phone and not to an app is an activity of the package `android` in `system/`: the file
+picker, the list of apps for an intent, permissions, settings, printing to a PDF file, updates that the app brings
+itself, and the home screen. The home screen is the host for widgets (`services/widgets.rs`) and tiles
+(`services/tiles.rs`), and it switches accessibility services on (`services/accessibility.rs`). `services/bound.rs`
+holds services of the app that the system itself binds.
 
 The bars of a phone are off by default, and then their insets and sizes are 0. The option `system_bars` draws them over the
 windows (`bars.rs`). Their buttons send the keys for back and home.
@@ -307,6 +308,11 @@ while somebody looks.
 `bareapk-framework` implements the trait `Engine`: it answers requests and calls an `EngineHost` with events and frames.
 The session process connects that to a window, to the control channel, or to both. The Rust API, the C ABI, the language
 bindings, the HTTP API, the MCP server and the adb server all send the same requests.
+
+All parts of an app run in one process of the host, also those with their own `android:process`. When an app ends its
+process while an activity of another one waits, and when `pm install` or the app itself brings a new version,
+`engine/again.rs` stops the threads of the old runtime and starts a new one in the same session. The controller, the
+shell and `adb` stay connected. The memory of the old runtime is free only at the end of the session.
 
 A person and a program can do the same things to an app: touch, type, read the view tree, take pictures. Nothing is
 limited to debuggable apps.

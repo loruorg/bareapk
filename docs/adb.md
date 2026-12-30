@@ -35,8 +35,12 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 | `adb push`, `pull`, `sync` | shared files are in `/sdcard`, files of the app in `/data/data/<package>` after `adb root` |
 | `adb forward` | to TCP ports and Unix sockets of the app |
 | `adb reverse` | a port of the app leads to your computer, for example to a development server |
+| `adb install`, `install-multiple` | another version of the running app |
 | `adb root`, `adb unroot` | |
 
 The shell has `am`, `pm`, `input`, `settings`, `dumpsys`, `screencap`, `uiautomator`, `wm`, `monkey`, `content` and the usual
-file and text commands. `adb install` does not work: a device has one app, the one that you started. Debuggers cannot attach to
-Java code yet.
+file and text commands. Debuggers cannot attach to Java code yet.
+
+`adb install` ends the app and starts the new version with the same data. The new version needs the same package name and
+signature as the app that you started. An older version needs `-d`, unless the app is debuggable. The new version runs until the
+session ends. The next `bareapk run` starts the file that you name.
