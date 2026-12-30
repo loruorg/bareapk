@@ -143,6 +143,41 @@ fn android_commands_reach_the_session() {
 }
 
 #[test]
+fn updates_come_in_all_forms() {
+    let device = Plain::new(None);
+    let run = |command: &str, input: &str| {
+        let (code, output, error) = run_on(device.clone(), command, input);
+        (code, output + &error)
+    };
+    let done = (0, "Success\n".to_owned());
+    // As `adb install` does it, with something after the file.
+    assert_eq!(run("cmd package 'install' '-r' '-S' '4'", "filerest"), done);
+    assert_eq!(run("echo -n one >/data/local/tmp/a.apk; pm install -d -t /data/local/tmp/a.apk", ""), done);
+    // As `adb install-multiple` does it.
+    let created = "Success: created install session [1]\n";
+    assert_eq!(run("cmd package install-create -r -S 7", ""), (0, created.into()));
+    let streamed = |n: usize| (0, format!("Success: streamed {n} bytes\n"));
+    assert_eq!(run("cmd package install-write -S 4 1 base.apk -", "base"), streamed(4));
+    assert_eq!(run("cmd package install-write -S 3 1 split_x.apk -", "x86"), streamed(3));
+    assert_eq!(run("cmd package install-commit 1", ""), done);
+    let file = |name: &str, text: &str| (name.to_owned(), text.to_owned());
+    let wanted = vec![
+        (vec![file("base.apk", "file")], false),
+        (vec![file("base.apk", "one")], true),
+        (vec![file("base.apk", "base"), file("split_x.apk", "x86")], false),
+    ];
+    assert_eq!(*device.installed.lock(), wanted);
+
+    let failure = |text: &str| (1, format!("Failure [{text}]\n"));
+    assert_eq!(run("pm install -S 3", "bad"), failure("INSTALL_PARSE_FAILED_NOT_APK: bad"));
+    assert_eq!(run("pm install -S 9", "bad"), failure("INSTALL_FAILED_INVALID_APK: only 3 of 9 bytes came"));
+    let missing = "INSTALL_FAILED_INVALID_URI: /none.apk: No such file or directory";
+    assert_eq!(run("pm install /none.apk", ""), failure(missing));
+    assert_eq!(run("pm install-commit 5", ""), failure("INSTALL_FAILED_INVALID_APK: session 5 has no files"));
+    assert_eq!(run("ls -A /data/local/tmp/.install", ""), (0, String::new()));
+}
+
+#[test]
 fn a_person_can_edit_a_line() {
     let output = Kept::default();
     // `ehco`, two steps left, delete, forward, and the letter again. Then the line before, by the arrow up.

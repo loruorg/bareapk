@@ -184,10 +184,13 @@ pub(super) fn run(env: &mut Env, command: &str, arguments: &[String]) -> Done {
                 return env.fail(1, "Error: must either specify a package size or an APK file");
             }
             let added = match create(env, wish.downgrade) {
-                Ok(number) => add(env, number, "base", from, wish.size)?.map(|_| number).map_err(|e| {
-                    remove(env, &format!("{FOLDER}/{number}"));
-                    e
-                }),
+                Ok(number) => {
+                    let size = add(env, number, "base", from, wish.size)?;
+                    if size.is_err() {
+                        remove(env, &format!("{FOLDER}/{number}"));
+                    }
+                    size.map(|_| number)
+                }
                 Err(reason) => Err(reason),
             };
             match added {
