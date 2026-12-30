@@ -10,6 +10,7 @@ mod certificate;
 mod events;
 mod find;
 mod frames;
+mod home;
 mod input;
 mod loopback;
 mod origins;
@@ -389,6 +390,8 @@ impl Host {
         let mut command = std::process::Command::new(&program.path);
         let relay = self.loopback.lock().as_ref().and_then(|way| way.relay());
         command.args(arguments(&options, relay)).arg(format!("--user-data-dir={}", options.folder.display()));
+        home::prepare(&mut command, &options.folder)
+            .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
         command.stdin(std::process::Stdio::null());
         command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         if let Some(list) = options
@@ -547,10 +550,15 @@ fn font_list(fonts: &std::path::Path, folder: &std::path::Path) -> Option<PathBu
                  <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>{family}</string></edit></match>"
         )
     };
+    // It takes a while to read all fonts for the first time, so every profile uses the same list.
+    let cache = fonts.with_file_name("fontconfig");
+    let cache = std::fs::create_dir_all(&cache).map(|()| format!("<cachedir>{}</cachedir>", cache.display()));
     let text = format!(
-        "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"fonts.dtd\"><fontconfig><dir>{}</dir>\
+        "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"fonts.dtd\"><fontconfig><dir>{}</dir>{}\
          <include ignore_missing=\"yes\">/etc/fonts/fonts.conf</include>{}{}{}{}{}</fontconfig>",
         fonts.display(),
+        // Without a place for it, each profile makes its own.
+        cache.unwrap_or_default(),
         alias("sans-serif", "Roboto"),
         alias("serif", "Noto Serif"),
         alias("monospace", "Droid Sans Mono"),

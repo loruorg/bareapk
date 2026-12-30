@@ -1,5 +1,6 @@
 //! One codec of an app, for `MediaCodec` in Java code and `AMediaCodec` in machine code.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -14,8 +15,8 @@ use parking_lot::Mutex;
 
 use super::codec_list::Entry;
 use super::format::{Format, Value};
-use super::images::to_yuv;
-use crate::natives::view::surface::{Frame, Layer, Target};
+use super::images::{PRIVATE, to_planar};
+use crate::natives::view::surface::{Layer, Target};
 
 /// `COLOR_FormatYUV420SemiPlanar` and `Planar`.
 const MIXED: i32 = 21;
@@ -331,14 +332,16 @@ impl Machine {
             return Err(Trouble::State);
         }
         let size = |name: &str| s.format.get_int(name).unwrap_or(0);
-        let layer = Layer::new(vm, size("width"), size("height"));
+        let (width, height) = (size("width"), size("height"));
+        let layer = Layer::new(vm, width, height);
+        layer.format.store(PRIVATE, Ordering::Relaxed);
         let target = Target::new(vm, &layer).ok_or(Trouble::State)?;
         let (own, clock) = (Arc::downgrade(self), vm.os().clone());
         *layer.taker.lock() = Some(Arc::new(move |frame| {
             // What comes before the start or after the end is for nobody.
             let Some(coder) = own.upgrade().and_then(|m| m.coder().ok()) else { return };
-            let (picture, time) = to_input(frame);
-            coder.draw(picture, time.unwrap_or(clock.monotonic_nanos() / 1000));
+            let time = frame.time().unwrap_or_else(|| clock.monotonic_nanos());
+            coder.draw(to_planar(&frame, width.max(0) as usize, height.max(0) as usize), time / 1000);
         }));
         s.surface = Some(target.clone());
         Ok(target)
@@ -439,14 +442,6 @@ fn fill(s: &mut State, coder: &Coder, n: usize) -> bool {
     // The app may write there at the same time. The memory is long enough.
     let _ = user::write_bytes(s.outputs[n].place().0, &bytes);
     true
-}
-
-/// A picture from a surface as an encoder wants it, and its time if it has one.
-fn to_input(frame: Frame) -> (Vec<u8>, Option<i64>) {
-    match frame {
-        Frame::Pixels(p) => (to_yuv(&p), None),
-        Frame::Decoded(p) => (p.to_planar(), Some(p.time)),
-    }
 }
 
 /// Prepares the memory for each event before the app hears of it.

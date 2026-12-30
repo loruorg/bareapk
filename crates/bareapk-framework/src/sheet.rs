@@ -39,6 +39,8 @@ pub(crate) enum Pixels {
     Packed(Packed),
     /// Whoever needs them draws them again.
     Gone,
+    /// The same with the memory of an older picture, which the new one covers.
+    Old(Vec<u8>),
 }
 
 pub(crate) struct Packed {
@@ -62,7 +64,7 @@ impl Deref for Look<'_> {
             Look::Shared(guard) => match &**guard {
                 Pixels::Plain(pixels) => pixels,
                 // `Sheet::look` makes a copy in this case, or draws them.
-                Pixels::Packed(_) | Pixels::Gone => &[],
+                Pixels::Packed(_) | Pixels::Gone | Pixels::Old(_) => &[],
             },
         }
     }
@@ -70,14 +72,17 @@ impl Deref for Look<'_> {
 
 impl From<Picture> for Sheet {
     fn from(picture: Picture) -> Self {
-        let Picture { width, height, pixels } = picture;
-        let covers = Mutex::new(Covers { rows: Arc::default(), stale: 0..height as usize });
-        let pixels = RwLock::new(Pixels::Plain(pixels));
-        Sheet { width, height, pixels, again: Mutex::default(), version: AtomicU64::new(0), covers }
+        Sheet::of(picture.width, picture.height, Pixels::Plain(picture.pixels))
     }
 }
 
 impl Sheet {
+    fn of(width: u32, height: u32, pixels: Pixels) -> Self {
+        let covers = Mutex::new(Covers { rows: Arc::default(), stale: 0..height as usize });
+        let pixels = RwLock::new(pixels);
+        Sheet { width, height, pixels, again: Mutex::default(), version: AtomicU64::new(0), covers }
+    }
+
     /// Transparent pixels.
     pub fn new(width: u32, height: u32) -> Self {
         Picture { width, height, pixels: vec![0; Self::bytes(width, height)] }.into()
@@ -90,6 +95,28 @@ impl Sheet {
         sheet
     }
 
+    /// A sheet without memory, for a picture that comes with [`later`](Self::later).
+    pub fn without_memory(width: u32, height: u32) -> Self {
+        Self::of(width, height, Pixels::Gone)
+    }
+
+    /// Gives the sheet a new picture. `again` writes all of its pixels, and does it only when somebody looks.
+    pub fn later(&self, again: Again) {
+        let mut guard = self.pixels.write();
+        *self.again.lock() = Some(again);
+        *guard = match std::mem::replace(&mut *guard, Pixels::Gone) {
+            Pixels::Plain(pixels) | Pixels::Old(pixels) => Pixels::Old(pixels),
+            Pixels::Packed(_) | Pixels::Gone => Pixels::Gone,
+        };
+        self.version.fetch_add(1, Ordering::Release);
+        self.note_drawn(0..self.height as usize);
+    }
+
+    /// The next picture comes with [`fill`](Self::fill), and nobody can draw it again.
+    pub fn forget(&self) {
+        *self.again.lock() = None;
+    }
+
     /// Nobody can draw the picture again from now on.
     pub fn settle(&self) {
         if self.is_gone() {
@@ -99,7 +126,7 @@ impl Sheet {
     }
 
     pub fn is_gone(&self) -> bool {
-        matches!(&*self.pixels.read(), Pixels::Gone)
+        matches!(&*self.pixels.read(), Pixels::Gone | Pixels::Old(_))
     }
 
     fn bytes(width: u32, height: u32) -> usize {
@@ -126,7 +153,7 @@ impl Sheet {
             Pixels::Packed(packed) if !packed.looked.swap(true, Ordering::Relaxed) => {
                 Look::Copy(self.unpacked(&packed.bytes))
             }
-            Pixels::Packed(_) | Pixels::Gone => {
+            Pixels::Packed(_) | Pixels::Gone | Pixels::Old(_) => {
                 drop(guard);
                 drop(self.open());
                 // It can be packed again meanwhile, and then this is the first look.
@@ -138,11 +165,14 @@ impl Sheet {
     /// Brings the pixels back. The picture stays the same.
     fn open(&self) -> RwLockWriteGuard<'_, Pixels> {
         let mut guard = self.pixels.write();
-        match &*guard {
+        match &mut *guard {
             Pixels::Plain(_) => {}
             Pixels::Packed(packed) => *guard = Pixels::Plain(self.unpacked(&packed.bytes)),
-            Pixels::Gone => {
-                let mut pixels = vec![0; Self::bytes(self.width, self.height)];
+            gone => {
+                let mut pixels = match std::mem::replace(gone, Pixels::Gone) {
+                    Pixels::Old(pixels) => pixels,
+                    _ => vec![0; Self::bytes(self.width, self.height)],
+                };
                 if let Some(again) = &*self.again.lock() {
                     again(&mut pixels);
                 }
@@ -193,9 +223,10 @@ impl Sheet {
     /// Lets `f` write all of the pixels anew.
     pub fn fill(&self, f: impl FnOnce(&mut [u8])) {
         let mut guard = self.pixels.write();
-        if !matches!(&*guard, Pixels::Plain(_)) {
-            *guard = Pixels::Plain(vec![0; Self::bytes(self.width, self.height)]);
-        }
+        *guard = match std::mem::replace(&mut *guard, Pixels::Gone) {
+            Pixels::Plain(pixels) | Pixels::Old(pixels) => Pixels::Plain(pixels),
+            Pixels::Packed(_) | Pixels::Gone => Pixels::Plain(vec![0; Self::bytes(self.width, self.height)]),
+        };
         if let Pixels::Plain(pixels) = &mut *guard {
             f(pixels);
             self.version.fetch_add(1, Ordering::Release);
@@ -208,6 +239,9 @@ impl Sheet {
     pub fn pack(&self) {
         // Somebody who has the lock uses the picture.
         let Some(mut guard) = self.pixels.try_write() else { return };
+        if let Pixels::Old(_) = &*guard {
+            *guard = Pixels::Gone;
+        }
         if let Pixels::Plain(pixels) = &*guard {
             let mut out = Vec::new();
             let can_go = self.again.lock().is_some();
@@ -262,6 +296,35 @@ mod tests {
     }
 
     #[test]
+    fn a_later_picture_waits_for_somebody_who_looks() {
+        let count = Arc::new(AtomicU64::new(0));
+        let picture = |color: u8| -> Again {
+            let count = count.clone();
+            Box::new(move |pixels| {
+                count.fetch_add(1, Ordering::Relaxed);
+                pixels.fill(color);
+            })
+        };
+        let sheet = Sheet::without_memory(4, 4);
+        (1..=9).for_each(|color| sheet.later(picture(color)));
+        assert_eq!((count.load(Ordering::Relaxed), sheet.version.load(Ordering::Relaxed)), (0, 9));
+        assert_eq!((&*sheet.look(), &*sheet.look()), (&[9; 64][..], &[9; 64][..]));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        // The next one takes the memory of this one, and a rest gives it back.
+        let place = sheet.look().as_ptr();
+        sheet.later(picture(10));
+        assert_eq!((sheet.look()[63], sheet.look().as_ptr()), (10, place));
+        sheet.later(picture(11));
+        sheet.pack();
+        assert!(matches!(&*sheet.pixels.read(), Pixels::Gone) && sheet.look()[0] == 11);
+        sheet.later(picture(12));
+        sheet.forget();
+        sheet.fill(|pixels| pixels.fill(13));
+        assert!(sheet.again.lock().is_none());
+        assert_eq!(sheet.look()[..], [13; 64]);
+    }
+
+    #[test]
     fn rows_are_looked_at_again_after_drawing() {
         let sheet = Sheet::new(10, 4);
         let covers = |sheet: &Sheet| {
@@ -276,6 +339,8 @@ mod tests {
         assert_eq!(covers(&sheet), [empty, (3, 5, true), empty, empty]);
         sheet.fill(|p| p.fill(255));
         assert_eq!(covers(&sheet), [(0, 10, true); 4]);
+        sheet.later(Box::new(|p| p.fill(0)));
+        assert_eq!(covers(&sheet), [empty; 4]);
     }
 
     #[test]

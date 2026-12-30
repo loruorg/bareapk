@@ -32,6 +32,10 @@ rules and numbers, but no code:
   of the NDK answer.
 - crates/bareapk-framework/src/natives/media/effect.rs: the bands and the presets of the equalizer, and the presets
   of the reverb, from media/libeffects/lvm.
+- crates/bareapk-media/src/mixer/dynamics.rs: the stages of the effect for dynamics and how a compressor follows its
+  level, from media/libeffects/dynamicsproc.
+- crates/bareapk-framework/src/services/provider/media: which columns the scanner of the media provider fills, and which
+  picture a sound or a film gets.
 
 From frameworks/minikin, android-14.0.0_r1 (Copyright 2013-2023 The Android Open Source Project):
 
