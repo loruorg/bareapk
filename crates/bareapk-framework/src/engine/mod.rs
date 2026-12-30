@@ -33,7 +33,7 @@ use crate::natives::os::looper;
 use crate::services::activity::{self, broadcasts};
 use crate::services::{clipboard, location, notification, traffic};
 use crate::session::Session;
-use crate::{guest, screen};
+use crate::{Addresses, guest, screen};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -175,6 +175,11 @@ impl Runtime {
     /// True if the session started from a start image, see [`make_start_image`](crate::make_start_image).
     pub fn has_start_image(&self) -> bool {
         self.vm.has_start_image()
+    }
+
+    /// What the images for this session are made for.
+    pub fn addresses(&self) -> Addresses {
+        if self.vm.os().is_small() { Addresses::Bits32 } else { Addresses::Bits64 }
     }
 
     /// Waits until the app has drawn. False if it has not when the time is over.

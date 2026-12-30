@@ -6,6 +6,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+pub use bareapk_framework::Addresses;
+
 use crate::{Failure, FailureKind, Result};
 
 /// The work takes a processor for some seconds. An app that has no picture yet needs it more, but some never have one.
@@ -15,8 +17,8 @@ const SETTLED: Duration = Duration::from_secs(1);
 
 /// What the `prepare` command does. The image belongs to this program, so another one does not find it. The result says what
 /// was made, and it is None if there was nothing to do.
-pub fn run(platform: &Path) -> Result<Option<String>> {
-    let made = bareapk_framework::make_start_image(platform, None)?;
+pub fn run(platform: &Path, addresses: Addresses) -> Result<Option<String>> {
+    let made = bareapk_framework::make_start_image(platform, None, addresses)?;
     Ok(made.map(|made| {
         let size = made.class_bytes + made.table_bytes + made.heap_bytes;
         format!("Prepared {} classes, {} MB", made.classes, size >> 20)
@@ -25,10 +27,11 @@ pub fn run(platform: &Path) -> Result<Option<String>> {
 
 /// Makes the image of an app for its next sessions. `plan` is the file that [`make_after_start`] writes, and the result gets its
 /// place next to it.
-pub fn run_for_app(platform: &Path, plan: &Path) -> Result<String> {
+pub fn run_for_app(platform: &Path, plan: &Path, addresses: Addresses) -> Result<String> {
     let text = std::fs::read_to_string(plan)
         .map_err(|e| Failure::new(FailureKind::NotFound, format!("cannot read {}: {e}", plan.display())))?;
-    let made = bareapk_framework::make_app_image(platform, &text, &plan.with_extension("classes"))?;
+    let to = plan.with_extension("classes");
+    let made = bareapk_framework::make_app_image(platform, &text, &to, addresses)?;
     Ok(format!("Prepared {} classes, {} KB", made.classes, made.bytes >> 10))
 }
 
@@ -61,13 +64,13 @@ pub(crate) fn make_after_start(platform: PathBuf, app: &Arc<bareapk_framework::A
     let app = Arc::downgrade(app);
     let work = move || {
         runtime.wait_for_picture(AT_MOST);
-        let has_start_image = runtime.has_start_image();
+        let (has_start_image, addresses) = (runtime.has_start_image(), runtime.addresses());
         drop(runtime);
         let made = if has_start_image {
             std::thread::sleep(SETTLED);
-            make_for_app(&platform, &app)
+            make_for_app(&platform, &app, addresses)
         } else {
-            make(&platform, None)
+            make(&platform, None, addresses)
         };
         // Apps work without it, so this is only a note in the log of the program.
         if let Err(why) = made {
@@ -80,7 +83,11 @@ pub(crate) fn make_after_start(platform: PathBuf, app: &Arc<bareapk_framework::A
 }
 
 /// Makes the image of an app that still runs.
-fn make_for_app(platform: &Path, app: &Weak<bareapk_framework::App>) -> std::result::Result<(), String> {
+fn make_for_app(
+    platform: &Path,
+    app: &Weak<bareapk_framework::App>,
+    addresses: Addresses,
+) -> std::result::Result<(), String> {
     let Some(app) = app.upgrade() else { return Ok(()) };
     let Some((plan, to)) = app.runtime().plan_app_image() else { return Ok(()) };
     drop(app);
@@ -90,16 +97,20 @@ fn make_for_app(platform: &Path, app: &Weak<bareapk_framework::App>) -> std::res
         std::fs::write(&file, plan)
     };
     write().map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-    make(platform, Some(&file))
+    make(platform, Some(&file), addresses)
 }
 
-fn make(platform: &Path, plan: Option<&Path>) -> std::result::Result<(), String> {
+fn make(platform: &Path, plan: Option<&Path>, addresses: Addresses) -> std::result::Result<(), String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut command = command(&program, platform);
     let mut by_hand = format!("bareapk prepare {}", platform.display());
     if let Some(plan) = plan {
         command.arg("--app").arg(plan);
         by_hand += &format!(" --app {}", plan.display());
+    }
+    if addresses == Addresses::Bits32 {
+        command.arg("--small");
+        by_hand += " --small";
     }
     let status = apart(&mut command).map_err(|e| e.to_string())?;
     if status.success() { Ok(()) } else { Err(format!("{status}. `{by_hand}` tells more")) }

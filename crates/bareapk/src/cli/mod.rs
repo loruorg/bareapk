@@ -8,7 +8,7 @@ use std::{
 
 use bareapk::{
     AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Result,
-    Runtime, Theme, actions, platform, server,
+    Runtime, Theme, actions, platform, prepare, server,
 };
 use clap::{Args, Parser, Subcommand};
 
@@ -87,6 +87,9 @@ enum Command {
         /// Make the image of an app instead, from the plan that a session has written.
         #[arg(long, value_name = "PLAN")]
         app: Option<PathBuf>,
+        /// For apps with 32-bit machine code.
+        #[arg(long)]
+        small: bool,
     },
     /// The process of one app. Programs start it, not people.
     #[command(hide = true)]
@@ -222,14 +225,13 @@ pub fn run() -> Result<ExitCode> {
             println!("{}", server::token(runtime.data_folder())?);
             Ok(ExitCode::SUCCESS)
         }
-        Command::Prepare { platform, app: Some(plan) } => {
-            println!("{}", bareapk::prepare::run_for_app(&platform, &plan)?);
-            Ok(ExitCode::SUCCESS)
-        }
-        Command::Prepare { platform, app: None } => {
-            if let Some(made) = bareapk::prepare::run(&platform)? {
-                println!("{made}");
-            }
+        Command::Prepare { platform, app, small } => {
+            let addresses = if small { prepare::Addresses::Bits32 } else { prepare::Addresses::Bits64 };
+            let made = match app {
+                Some(plan) => Some(prepare::run_for_app(&platform, &plan, addresses)?),
+                None => prepare::run(&platform, addresses)?,
+            };
+            made.iter().for_each(|made| println!("{made}"));
             Ok(ExitCode::SUCCESS)
         }
         Command::Session => {

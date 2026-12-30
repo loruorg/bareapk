@@ -225,6 +225,7 @@ natives with their marks. The file with machine code has the same name. `bareapk
 Without one an app starts slower and works the same. After its first picture a process with low priority makes the image, also
 if the app ends meanwhile. The maker writes under another name, reads the file again and renames it. The eight newest
 images stay. The log and `info` of a session say if it has the image.
+Apps with 32-bit code have an image of their own, which the first of them makes.
 
 An app gets an image too, in its profile (`image/app.rs`). One second after its first picture a session writes a plan: where
 its DEX files lie in the memory range, and which classes, strings and methods it has used. A process with low priority links
