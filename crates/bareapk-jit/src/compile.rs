@@ -276,11 +276,12 @@ impl Shared {
         context: &mut Context,
     ) -> Result<Translated, Refused> {
         let source = Source::new(method).ok_or(Refused::Damaged)?;
-        let feedback = lock(&self.feedback).get(&method.number()).cloned();
-        let mut planner = Planner::new(vm, self.is_hot(), feedback.as_deref());
+        let seen = |method: u32| lock(&self.feedback).get(&method).cloned();
+        let is_second = seen(method.number()).is_some();
+        let mut planner = Planner::new(vm, self.is_hot(), is_second, &seen);
         let body = planner.method(source, loop_at)?;
         // Code that knows what there is to see does not look again.
-        let looks = feedback.is_none() && planner.open_calls > 0;
+        let looks = !is_second && planner.open_calls > 0;
         let mut builder = FunctionBuilderContext::new();
         let mut sites = planner.sites;
         if looks {

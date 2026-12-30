@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bareapk_dex::Insn;
 use bareapk_vm::compiled::helper::call;
@@ -76,6 +77,9 @@ const LARGEST: usize = 12_000;
 /// Instructions in a method that is inlined at most, and in all of them together.
 const SMALL: usize = 32;
 const TOGETHER: usize = 600;
+/// The same for code that is made out of what earlier code has seen. Such code runs all the time.
+const SMALL_IF_HOT: usize = 100;
+const TOGETHER_IF_HOT: usize = 1500;
 /// Units of code that a method can have to be inlined.
 pub const SMALL_UNITS: usize = SMALL * 3;
 /// Methods inside of each other.
@@ -88,13 +92,14 @@ pub type Feedback = HashMap<Path, Vec<&'static Class>>;
 
 pub struct Planner<'a> {
     pub vm: &'a Vm,
-    /// What earlier code has seen, if there was some.
-    feedback: Option<&'a Feedback>,
-    /// Calls whose target depends on the object.
+    /// What earlier code of a method has seen, by the number of the method.
+    seen: &'a dyn Fn(u32) -> Option<Arc<Feedback>>,
+    /// Calls that better code can do without: their target depends on the object, or the method is a little too large.
     pub open_calls: usize,
     /// The code runs all the time, so it may be larger if that makes it faster.
     is_hot: bool,
-    /// Instructions that may still be inlined.
+    /// Instructions that may still be inlined, in one method and in all.
+    small: usize,
     left: usize,
     /// The instructions that make objects, in this method and in all that are a part of it.
     pub sites: Vec<Site>,
@@ -120,8 +125,15 @@ fn only_classes(all: &[Option<Known>]) -> Vec<Option<Known>> {
 }
 
 impl<'a> Planner<'a> {
-    pub fn new(vm: &'a Vm, is_hot: bool, feedback: Option<&'a Feedback>) -> Planner<'a> {
-        Planner { vm, feedback, open_calls: 0, is_hot, left: TOGETHER, sites: Vec::new(), chain: Vec::new() }
+    /// `is_second` is for a method that had code before and runs all the time.
+    pub fn new(
+        vm: &'a Vm,
+        is_hot: bool,
+        is_second: bool,
+        seen: &'a dyn Fn(u32) -> Option<Arc<Feedback>>,
+    ) -> Planner<'a> {
+        let (small, left) = if is_second { (SMALL_IF_HOT, TOGETHER_IF_HOT) } else { (SMALL, TOGETHER) };
+        Planner { vm, seen, open_calls: 0, is_hot, small, left, sites: Vec::new(), chain: Vec::new() }
     }
 
     /// Plans a method, or the rest of it from a loop on.
@@ -355,8 +367,11 @@ impl<'a> Planner<'a> {
             return Ok((plain, None));
         }
         let Some(source) = Source::new(method) else { return Ok((plain, None)) };
-        let limit = SMALL.min(self.left);
-        if source.code().is_none_or(|c| c.insns.len() > SMALL_UNITS.min(limit * 3)) {
+        // An instruction has three units on average, at most.
+        let units = source.code().map_or(usize::MAX, |c| c.insns.len());
+        let limit = self.small.min(self.left);
+        if units > limit * 3 {
+            self.open_calls += usize::from(units <= SMALL_IF_HOT * 3);
             return Ok((plain, None));
         }
         // Next to the code there can be a call, and that needs objects in memory.
@@ -380,7 +395,8 @@ impl<'a> Planner<'a> {
                 Ok((Target::Inline { method, exact, body: Rc::new(body) }, result))
             }
             // Too large to be a part, or damaged. A call shows what is wrong with it.
-            Err(_) => {
+            Err(e) => {
+                self.open_calls += usize::from(matches!(e, Refused::Large));
                 self.chain.truncate(depth);
                 self.left = before;
                 Ok((plain, None))
@@ -396,7 +412,12 @@ impl<'a> Planner<'a> {
     ) -> Result<Option<Target>, Refused> {
         /// More tests cost more than the calls that they save.
         const FEW: usize = 2;
-        let Some(classes) = self.feedback.and_then(|f| f.get(&self.chain)) else { return Ok(None) };
+        // The code of this method knows best. If it had a call here, the code of the method that it called knows more.
+        let known = (0..self.chain.len()).find_map(|from| {
+            let chain = &self.chain[from..];
+            (self.seen)(chain[0].0)?.get(chain).cloned()
+        });
+        let Some(classes) = known else { return Ok(None) };
         if classes.is_empty() || classes.len() > FEW {
             return Ok(None);
         }
