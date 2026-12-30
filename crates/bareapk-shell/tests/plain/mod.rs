@@ -85,6 +85,8 @@ impl Device for Plain {
                 abi: Some("arm64-v8a".into()),
                 api_level: 34,
                 adb: None,
+                start_image: false,
+                app_image: false,
             }),
             Request::Screenshot { .. } => {
                 return Ok((Reply::Screenshot { width: 2, height: 1 }, vec![9; 8]));

@@ -27,7 +27,7 @@ pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<d
     let (port, platform) = (options.adb_port, options.image.clone());
     let app = Arc::new(bareapk_framework::App::start(options, host)?);
     if bareapk_framework::USES_START_IMAGE {
-        crate::prepare::make_later(platform, &app);
+        crate::prepare::make_after_start(platform, &app);
     }
     let Some(port) = port else { return Ok(app) };
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));

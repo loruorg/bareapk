@@ -222,11 +222,12 @@ through the page cache.
 The files are in the folder `start` of the platform, one for each version of a program. The name comes from a digest of all
 that the contents depend on: the platform's list of files, the program, the processor, the user, the environment, and the
 natives with their marks. The file with machine code has the same name. `bareapk setup` makes the image.
-Without one an app starts slower and works the same, and a process with low priority makes it eight seconds later. The maker
-writes under another name, reads the file again and renames it. The eight newest images stay.
+Without one an app starts slower and works the same. After its first picture a process with low priority makes the image, also
+if the app ends meanwhile. The maker writes under another name, reads the file again and renames it. The eight newest
+images stay. The log and `info` of a session say if it has the image.
 
-An app gets an image too, in its profile (`image/app.rs`). Eight seconds after the start a session writes a plan: where its
-DEX files lie in the memory range, and which classes, strings and methods it has used. A process with low priority links
+An app gets an image too, in its profile (`image/app.rs`). One second after its first picture a session writes a plan: where
+its DEX files lie in the memory range, and which classes, strings and methods it has used. A process with low priority links
 these classes in a runtime with the start image, makes machine code for the methods, and writes the image. All its parts have
 fixed places, also the `Class` objects and the strings, so the code can name them. The methods and what their code has seen
 come from the compiler's notes of the session (`Keeper::notes_of_start`).

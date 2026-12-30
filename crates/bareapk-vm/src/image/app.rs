@@ -237,6 +237,11 @@ impl Vm {
         is_whole.then_some(roots)
     }
 
+    /// True if the app got its classes from its image.
+    pub fn has_app_image(&self) -> bool {
+        self.app_image.get().is_some_and(|app| app.state.lock().unwrap_or_else(|e| e.into_inner()).is_used)
+    }
+
     /// How many classes of the app came from its image.
     pub fn app_classes_used(&self) -> usize {
         self.classes().iter().rev().filter(|c| c.id >= FILES_START).count()
@@ -245,7 +250,7 @@ impl Vm {
     /// What [`make_app_image`](super::app_make::make_app_image) needs for the classes that this session has used, and the
     /// file for its result. `methods` names the methods that are worth machine code, in the form of the compiler, and
     /// `has_code` tells if many of them have none in the image. None if nothing is to do: without a start image, when the
-    /// session has used fewer than `least` classes, or when the image has nearly all.
+    /// session has used fewer than `least` classes, or when the image has nearly all. The calling thread is attached.
     pub fn plan_app_image(
         &self,
         least: usize,
