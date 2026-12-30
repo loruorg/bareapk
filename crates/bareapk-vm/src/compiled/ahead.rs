@@ -350,7 +350,7 @@ impl Vm {
         self.list_ahead(part);
         if part == Part::App {
             let there: std::collections::HashSet<u32> = self.classes().iter().map(|c| c.id).collect();
-            return self.wait_for_classes(units, |id| there.contains(&id));
+            return self.wait_for_classes(units.iter(), |id| there.contains(&id));
         }
         for unit in units {
             let method = self.method_at(unit.method);
@@ -361,6 +361,12 @@ impl Vm {
         }
     }
 
+    /// Lets the methods of the start image use the code of the image of an app. Those of the app do so already.
+    pub(crate) fn enter_app_image(&self) {
+        let end = self.space().image_end();
+        self.wait_for_classes(self.units_ahead(Part::App).iter().filter(|u| u.method < end), |_| true);
+    }
+
     pub(super) fn units_ahead(&self, part: Part) -> &'static [Unit] {
         self.ahead[part as usize].get().map_or(&[], |a| a.units)
     }
@@ -369,8 +375,11 @@ impl Vm {
 impl Vm {
     /// The methods with code in a mapped file.
     pub fn methods_ahead(&self, part: Part) -> Vec<&'static Method> {
-        let units = self.ahead[part as usize].get().map_or(&[][..], |a| a.units);
-        units.iter().filter(|u| u.size.load(Relaxed) != 0).map(|u| self.method_at(u.method)).collect()
+        self.units_ahead(part)
+            .iter()
+            .filter(|u| u.size.load(Relaxed) != 0)
+            .map(|u| self.method_at(u.method))
+            .collect()
     }
 
     /// What the code of a mapped file builds on, by the numbers of the methods.

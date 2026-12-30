@@ -1,5 +1,6 @@
 //! A device without an app process, for tests of the shell.
 
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -86,6 +87,7 @@ impl Device for Plain {
                 api_level: 34,
                 adb: None,
                 start_image: false,
+                app_image: false,
             }),
             Request::Screenshot { .. } => {
                 return Ok((Reply::Screenshot { width: 2, height: 1 }, vec![9; 8]));
@@ -128,6 +130,20 @@ impl Device for Plain {
     fn activities(&self) -> Vec<ActivityState> {
         let intent = "act=android.intent.action.MAIN".into();
         vec![ActivityState { class: "com.example.Main".into(), state: "RESUMED", intent }]
+    }
+
+    fn processes_with_java(&self) -> Vec<i32> {
+        vec![4321]
+    }
+
+    /// Sends everything back.
+    fn debug(
+        &self,
+        _: i32,
+        mut from: Box<dyn Read + Send>,
+        mut to: Box<dyn Write + Send>,
+    ) -> std::io::Result<()> {
+        std::io::copy(&mut from, &mut to).map(drop)
     }
 
     fn services(&self) -> Vec<String> {

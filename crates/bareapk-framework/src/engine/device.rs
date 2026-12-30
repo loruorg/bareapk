@@ -1,5 +1,6 @@
 //! The device behind the shell while its app can be replaced: every question goes to the process that runs now.
 
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -160,6 +161,14 @@ impl Device for App {
 
     fn log(&self, level: LogLevel, tag: &str, text: &str) {
         self.runtime().log(level, tag, text);
+    }
+
+    fn processes_with_java(&self) -> Vec<i32> {
+        self.runtime().processes_with_java()
+    }
+
+    fn debug(&self, pid: i32, from: Box<dyn Read + Send>, to: Box<dyn Write + Send>) -> io::Result<()> {
+        self.runtime().debug(pid, from, to)
     }
 
     fn clear_logs(&self) {

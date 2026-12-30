@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, LogLevel, SessionOptions};
+use bareapk_jit::Keeper;
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
 use bareapk_vm::{Env, Options, Registry, Thrown, Value, Vm};
 
@@ -19,7 +20,9 @@ use crate::session::{Log, Session};
 pub(crate) const COMPUTER: &str = "/storage/emulated/0/Computer";
 /// As the main thread of a device, with room for deep views.
 const MAIN_STACK: usize = 64 << 20;
-const HEAP: usize = 512 << 20;
+/// The Java heap of an app that asks for a large one, and that of all others, as on a phone with 8 GB.
+const LARGE_HEAP: usize = 512 << 20;
+const HEAP: usize = 256 << 20;
 
 fn internal(error: impl std::fmt::Display) -> Failure {
     Failure::new(FailureKind::Internal, error.to_string())
@@ -85,7 +88,7 @@ pub(crate) fn properties(options: &SessionOptions, image: &Image, device: &Devic
         ("persist.sys.timezone", &zone),
         ("persist.sys.dalvik.vm.lib.2", "libart.so"),
         ("dalvik.vm.heapsize", "512m"),
-        ("dalvik.vm.heapgrowthlimit", "512m"),
+        ("dalvik.vm.heapgrowthlimit", "256m"),
     ];
     for (name, value) in own {
         out.retain(|(k, _)| k != name);
@@ -164,6 +167,8 @@ pub(crate) fn registry() -> Registry {
 pub(crate) struct Started {
     pub session: Arc<Session>,
     pub vm: Arc<Vm>,
+    /// None on processors that the compiler does not know.
+    pub keeper: Option<Keeper>,
 }
 
 /// The start of a process other than the first one.
@@ -216,21 +221,26 @@ pub(crate) fn start(
     let own = session.clone();
     bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(&own, os, settings, &tell))
         .map_err(|e| internal(format!("no main thread: {e}")))?;
-    let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
-    Ok(Started { session, vm })
+    let (vm, keeper) = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
+    Ok(Started { session, vm, keeper })
 }
+
+/// A runtime that can run code now, with its compiler.
+type Ready = (Arc<Vm>, Option<Keeper>);
 
 fn main_thread(
     session: &Arc<Session>,
     os: Arc<Os>,
     settings: Settings,
-    tell: &SyncSender<Result<Arc<Vm>, Failure>>,
+    tell: &SyncSender<Result<Ready, Failure>>,
 ) {
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(session.options.image.clone(), os);
-    options.heap_max = HEAP;
+    options.heap_max = LARGE_HEAP;
+    options.heap_growth = HEAP;
     options.unpacked_dex = Some(session.options.profile.join("app").join("dex"));
+    options.app_images = Some(session.options.profile.join("app").join("image"));
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&session.options.image));
     let env = match Vm::start(options, registry()) {
@@ -241,16 +251,16 @@ fn main_thread(
             return;
         }
     };
-    if let Err(error) = bareapk_jit::install(env.vm(), settings.compiler) {
-        // The interpreter runs everything on processors that the compiler does not know.
-        eprintln!("no compiler for Java code: {error}");
-    }
+    // The interpreter runs everything on processors that the compiler does not know.
+    let keeper = bareapk_jit::install(env.vm(), settings.compiler)
+        .inspect_err(|error| eprintln!("no compiler for Java code: {error}"))
+        .ok();
     let with = if env.vm().has_start_image() { "with the start image" } else { "without a start image" };
     session.log.write(0, LogLevel::Info, "BareAPK".into(), format!("The session begins {with}"));
     session.attach(env.vm());
     crate::linker::connect(env.vm(), session);
     crate::quiet::watch(env.vm());
-    let _ = tell.send(Ok(env.vm().clone()));
+    let _ = tell.send(Ok((env.vm().clone(), keeper)));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));
     session.host.event(Event::Started { package: session.app.package().to_owned() });
@@ -266,8 +276,7 @@ fn main_thread(
 
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
-    // The first one gives the class library the platform's table of file types.
-    env.call_static::<()>("com/android/internal/os/RuntimeInit", "preForkInit", "()V", ())?;
+    env.run_steps(crate::start::STEPS)?;
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
@@ -279,7 +288,6 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     })?;
     let descriptor = "(Ljava/util/function/Supplier;)V";
     env.call_static::<()>("libcore/content/type/MimeMap", "setDefaultSupplier", descriptor, (types,))?;
-    env.call_static::<()>("android/security/keystore2/AndroidKeyStoreProvider", "install", "()V", ())?;
     if let Some(window) = session.host.window() {
         session.device.change(|state| {
             (state.display.width, state.display.height) = (window.width.max(1), window.height.max(1));

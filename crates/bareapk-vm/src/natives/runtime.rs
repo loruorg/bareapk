@@ -2,12 +2,13 @@
 
 use std::sync::atomic::Ordering::*;
 
-use bareapk_os::Os;
+use bareapk_os::{Os, abi::CLOCK_THREAD_CPUTIME_ID};
 
 use crate::class::dexfile::DexFile;
 use crate::class::loader::descriptor_of;
 use crate::class::unpacked;
 use crate::class::{Class, dotted};
+use crate::mem::collect::Extent;
 use crate::object::{Ref, array_data, shift_of};
 use crate::{Env, Registry, Thrown, Vm};
 
@@ -61,15 +62,13 @@ fn boot_jars(vm: &Vm) -> Vec<String> {
 fn vm_runtime(reg: &mut Registry) {
     let nothing = |_: &Env, _: Ref| ();
     let mut c = reg.class("dalvik/system/VMRuntime");
-    for name in [
-        "clampGrowthLimit",
-        "clearGrowthLimit",
-        "notifyStartupCompleted",
-        "preloadDexCaches",
-        "startHeapTaskProcessor",
-    ] {
+    for name in ["clampGrowthLimit", "notifyStartupCompleted", "preloadDexCaches", "startHeapTaskProcessor"] {
         c.method(name, "()V", nothing);
     }
+    // The app asks for a large heap.
+    c.method("clearGrowthLimit", "()V", |env: &Env, _: Ref| {
+        env.vm().heap().set_max(env.vm().options.heap_max)
+    });
     c.method("addressOf", "(Ljava/lang/Object;)J", |env: &Env, _: Ref, array: Ref| {
         if array.is_null() || !env.class_of(array).is_array() {
             return Err(env.throw_argument("not an array"));
@@ -146,7 +145,7 @@ fn new_array(env: &Env, _: Ref, class: Ref, len: i32) -> Result<Ref, Thrown> {
 impl Env {
     pub(crate) fn collect_if_due(&self) {
         if self.vm().heap().wants_collection() {
-            self.vm().collect(self, false, Some(self.vm().gc_count()));
+            self.vm().collect(self, Extent::Young, Some(self.vm().gc_count()));
         }
     }
 
@@ -196,12 +195,12 @@ impl Vm {
 
 fn vm_debug(reg: &mut Registry) {
     let mut c = reg.class("dalvik/system/VMDebug");
-    c.method("isDebuggerConnected", "()Z", |_: &Env| false)
-        .method("isDebuggingEnabled", "()Z", |_: &Env| false)
-        .method("lastDebuggerActivity", "()J", |_: &Env| -1i64)
+    c.method("isDebuggerConnected", "()Z", |env: &Env| env.vm().has_debugger())
+        .method("isDebuggingEnabled", "()Z", |_: &Env| true)
+        .method("lastDebuggerActivity", "()J", |env: &Env| env.vm().debugger_rests())
         .method("getLoadedClassCount", "()I", |env: &Env| env.vm().classes().len() as i32)
         .method("getVmFeatureList", "()[Ljava/lang/String;", |env: &Env| env.new_string_array::<&str>(&[]))
-        .method("getMethodTracingMode", "()I", |_: &Env| 0)
+        .method("getMethodTracingMode", "()I", |env: &Env| env.trace_mode())
         .method("allowHiddenApiReflectionFrom", "(Ljava/lang/Class;)V", |_: &Env, _: Ref| ())
         .method(
             "countInstancesOfClass",
@@ -222,21 +221,18 @@ fn vm_debug(reg: &mut Registry) {
         .method("getRuntimeStatsInternal", "()[Ljava/lang/String;", |env: &Env| {
             env.new_string_array(&runtime_stats(env))
         })
-        .method("threadCpuTimeNanos", "()J", |_: &Env| -1i64)
+        .method("threadCpuTimeNanos", "()J", |env: &Env| {
+            env.vm().os().clock_gettime(CLOCK_THREAD_CPUTIME_ID).unwrap_or(-1)
+        })
         .method("dumpHprofData", "(Ljava/lang/String;I)V", dump_heap);
+    super::traces::register(reg);
 }
 
 /// `fd` counts if it is not negative, and the file belongs to the caller then.
 fn dump_heap(env: &Env, path: String, fd: i32) -> Result<(), Thrown> {
-    use bareapk_os::abi::{O_CLOEXEC, O_CREAT, O_TRUNC, O_WRONLY};
     let os = env.vm().os().clone();
     let failed = |text: String| env.throw_io(&format!("{path}: {text}"));
-    let own = if fd < 0 {
-        let flags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC;
-        Some(os.open(&path, flags, 0o644).map_err(|e| failed(e.message().to_string()))?)
-    } else {
-        None
-    };
+    let own = if fd < 0 { Some(super::traces::create(env, &path)?) } else { None };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let to = crate::hprof::ToDescriptor { os: &os, fd: own.unwrap_or(fd) };
     let done = env.dump_heap(now.as_millis() as u64, std::io::BufWriter::with_capacity(1 << 20, to));
@@ -348,15 +344,14 @@ fn dex_files(reg: &mut Registry) {
 }
 
 /// Makes the `long[]` that stands for opened files. The first number belongs to compiled code, which is never there.
-fn cookie(env: &Env, files: Vec<DexFile>) -> Result<Ref, Thrown> {
-    let mut numbers = vec![0i64];
-    for f in files {
-        let Some(file) = env.vm().add_dex_file(f) else {
-            return Err(env.throw("java/lang/OutOfMemoryError", "too many DEX files"));
-        };
-        numbers.push(file.number().into());
-    }
+fn cookie(env: &Env, files: &[&'static DexFile]) -> Result<Ref, Thrown> {
+    let numbers: Vec<i64> = [0].into_iter().chain(files.iter().map(|f| f.number().into())).collect();
     env.new_array_from(&numbers)
+}
+
+fn add_files(env: &Env, files: Vec<DexFile>) -> Result<Vec<&'static DexFile>, Thrown> {
+    let added: Option<Vec<_>> = files.into_iter().map(|f| env.vm().add_dex_file(f)).collect();
+    added.ok_or_else(|| env.throw("java/lang/OutOfMemoryError", "too many DEX files"))
 }
 
 /// Bytes that no file of the host has as they are.
@@ -367,12 +362,20 @@ fn copy_to_range(env: &Env, bytes: &[u8]) -> std::io::Result<&'static [u8]> {
     })
 }
 
+/// The file of the host with a DEX file, and where it starts there.
+type Source = (std::path::PathBuf, u64);
+/// A DEX file in the range, with its source if it is a part of a file.
+type Placed = (&'static [u8], Option<Source>);
+
 fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
     let vm = env.vm();
-    let open = || -> Result<Vec<DexFile>, String> {
+    // Only the archive of an installed app cannot change while the profile exists.
+    let is_app = path.starts_with("/data/app/");
+    let open = || -> Result<Vec<(DexFile, Option<Source>)>, String> {
         // Files of the host are mapped, and only the parts that are used become memory. Others exist only inside of the
         // session.
-        let host = vm.os().host_path(path).and_then(|p| std::fs::File::open(p).ok());
+        let on_host = vm.os().host_path(path);
+        let host = on_host.as_ref().and_then(|p| std::fs::File::open(p).ok());
         let mapped = match &host {
             // SAFETY: installed apps and files of the image do not change while they are open.
             Some(f) => Some(unsafe { memmap2::Mmap::map(f) }.map_err(|e| e.to_string())?),
@@ -384,17 +387,24 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
         };
         let all: &[u8] = mapped.as_deref().unwrap_or(&read);
         // A part of the file at its place in the range.
-        let place = |part: &[u8]| {
+        let place = |part: &[u8]| -> std::io::Result<Placed> {
             let offset = part.as_ptr().addr() - all.as_ptr().addr();
             // The format wants multiples of four, which an archive does not promise.
-            match host.as_ref().filter(|_| offset.is_multiple_of(4)) {
-                Some(f) => vm.space().add_file(f, offset as u64, part.len()),
-                None => copy_to_range(env, part),
+            match on_host.as_ref().zip(host.as_ref()).filter(|_| offset.is_multiple_of(4)) {
+                Some((p, f)) => {
+                    let data = vm.space().add_file(f, offset as u64, part.len())?;
+                    Ok((data, Some((p.clone(), offset as u64))))
+                }
+                None => Ok((copy_to_range(env, part)?, None)),
             }
         };
+        let parse = |(data, source): Placed, location: &str| {
+            let files = DexFile::open(vm.space(), data, location).map_err(|e| e.to_string())?;
+            let source = source.filter(|_| files.len() == 1);
+            Ok::<_, String>(files.into_iter().map(move |f| (f, source.clone())))
+        };
         if all.starts_with(b"dex\n") {
-            return DexFile::open(vm.space(), place(all).map_err(|e| e.to_string())?, path)
-                .map_err(|e| e.to_string());
+            return Ok(parse(place(all).map_err(|e| e.to_string())?, path)?.collect());
         }
         let zip = super::zip::Directory::read(all).map_err(|e| e.to_string())?;
         let mut files = Vec::new();
@@ -408,26 +418,34 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
                 let size = usize::try_from(entry.size).map_err(|e| e.to_string())?;
                 let fill =
                     |to: &mut [u8]| entry.unpack(all, to).map_err(|e| std::io::Error::other(e.to_string()));
-                // Only the archive of an installed app cannot change while the profile exists.
-                let folder = vm.options.unpacked_dex.as_ref().filter(|_| path.starts_with("/data/app/"));
+                let folder = vm.options.unpacked_dex.as_ref().filter(|_| is_app);
                 let kept = folder.zip(host.as_ref()).map(|(folder, archive)| {
                     let checksum = entry.crc;
                     let name = unpacked::Name { archive, entry: &name, checksum, size: entry.size };
-                    unpacked::open(folder, &name, fill).and_then(|f| vm.space().add_file(&f, 0, size))
+                    let (file, path) = unpacked::open(folder, &name, fill)?;
+                    Ok::<Placed, std::io::Error>((vm.space().add_file(&file, 0, size)?, Some((path, 0))))
                 });
                 match kept {
                     Some(Ok(data)) => data,
                     // A full disk is no reason not to start.
-                    _ => vm.space().add_bytes(size, fill).map_err(|e| e.to_string())?,
+                    _ => (vm.space().add_bytes(size, fill).map_err(|e| e.to_string())?, None),
                 }
             };
             let location = if i == 1 { path.to_string() } else { format!("{path}!{name}") };
-            files.extend(DexFile::open(vm.space(), data, &location).map_err(|e| e.to_string())?);
+            files.extend(parse(data, &location)?);
         }
         if files.is_empty() { Err("Entry not found".into()) } else { Ok(files) }
     };
     match open() {
-        Ok(files) => cookie(env, files),
+        Ok(files) => {
+            let (files, sources): (Vec<_>, Vec<_>) = files.into_iter().unzip();
+            let files = add_files(env, files)?;
+            let sources: Option<Vec<Source>> = sources.into_iter().collect();
+            if let Some(sources) = sources.filter(|_| is_app) {
+                vm.open_app_image(&files, &sources);
+            }
+            cookie(env, &files)
+        }
         Err(e) => {
             let text = format!("Failed to open dex files from {path} because: {e}");
             Err(env.throw_io(&text))
@@ -470,5 +488,5 @@ fn open_memory(
             .map_err(|e| env.throw_io(&format!("Failed to open dex files from memory because: {e}")))?;
         files.extend(made);
     }
-    cookie(env, files)
+    cookie(env, &add_files(env, files)?)
 }

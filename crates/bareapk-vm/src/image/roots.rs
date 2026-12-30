@@ -35,6 +35,8 @@ pub(crate) struct Roots {
     /// Calls that each session does again, because they make objects of the host.
     pub calls: Many<Call>,
     pub proxies: Many<Proxy>,
+    /// Hashes of the names of the steps that are done, see [`steps`](super::steps).
+    pub steps: Many<u32>,
     /// How many words lead to native code. Methods of the image name them.
     pub natives: u32,
 }

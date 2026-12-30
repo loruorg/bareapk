@@ -76,6 +76,8 @@ struct Place {
     letter: u8,
     /// The bytes are in the order that this processor does not have.
     swapped: bool,
+    /// The object with the variable. Null for memory outside of the heap.
+    object: Ref,
 }
 
 /// A number of some size, changed in one step. Numbers are plain bits here.
@@ -249,6 +251,9 @@ impl Env {
                 _ => access::<u64>(&place, mode, rest),
             }
         };
+        if place.letter == b'L' && mode != Mode::Get {
+            self.note_refs(place.object);
+        }
         let result = match mode {
             Mode::Set => self.vm().primitive(b'V'),
             Mode::CompareSet => self.vm().primitive(b'Z'),
@@ -270,7 +275,10 @@ impl Env {
         let index = given.get(1).copied().unwrap_or(0) as i32;
         let letter = letter(var);
         let null = || self.throw_null("the object of a VarHandle is null");
-        let at = |address: *mut u8| Place { address, letter, swapped: false };
+        let at = |object: Ref, offset: u32| {
+            let address = self.at(object.offset() + offset);
+            Place { address, letter, swapped: false, object }
+        };
         match class.desc() {
             b"Ljava/lang/invoke/FieldVarHandle;" | b"Ljava/lang/invoke/StaticFieldVarHandle;" => {
                 let raw: i64 = self.field(handle, "artField")?;
@@ -281,7 +289,7 @@ impl Env {
                 } else {
                     object.non_null().ok_or_else(null)?
                 };
-                Ok(at(self.at(holder.offset() + f.offset)))
+                Ok(at(holder, f.offset))
             }
             b"Ljava/lang/invoke/ArrayElementVarHandle;" => {
                 let array = object.non_null().ok_or_else(null)?;
@@ -291,7 +299,7 @@ impl Env {
                     return Err(self.throw("java/lang/ArrayIndexOutOfBoundsException", &text));
                 }
                 let shift = shift_of(letter);
-                Ok(at(self.at(array.offset() + array_data(shift) + ((index as u32) << shift))))
+                Ok(at(array, array_data(shift) + ((index as u32) << shift)))
             }
             b"Ljava/lang/invoke/ByteArrayViewVarHandle;" | b"Ljava/lang/invoke/ByteBufferViewVarHandle;" => {
                 let object = object.non_null().ok_or_else(null)?;
@@ -320,7 +328,8 @@ impl Env {
                 if !is_plain && !(address as usize).is_multiple_of(size as usize) {
                     return Err(self.throw_state(&format!("Misaligned access at index: {index}")));
                 }
-                Ok(Place { address, letter, swapped: !self.field::<bool>(handle, "nativeByteOrder")? })
+                let swapped = !self.field::<bool>(handle, "nativeByteOrder")?;
+                Ok(Place { address, letter, swapped, object })
             }
             _ => {
                 Err(self.throw("java/lang/InternalError", &format!("a VarHandle of class {}", class.name())))

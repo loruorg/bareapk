@@ -232,24 +232,47 @@ impl Drop for Jit {
 }
 
 /// Keeps what the compiler of a runtime has made, for the next start of the same app.
+#[derive(Clone)]
 pub struct Keeper {
     work: Arc<Work>,
 }
 
 impl Keeper {
-    /// True if the session has compiled so much that is not in the file of the app that a new file pays.
+    /// True if so many methods that are worth code are not in the file of the app that a new file pays.
     pub fn has_news(&self, vm: &Vm) -> bool {
+        /// Fewer methods cost less than a maker needs to start.
+        const LEAST: usize = 20;
         /// One of this many methods is new.
         const PART: usize = 20;
         let known: HashSet<u32> = vm.methods_ahead(Part::App).iter().map(|m| m.number()).collect();
-        let new = lock(&self.work.made).keys().filter(|m| !known.contains(m)).count();
-        new > known.len() / PART
+        let all = self.worth_code(vm);
+        let new = all.iter().filter(|(number, m)| !known.contains(number) && vm.can_have_code_ahead(m)).count();
+        new > LEAST.max(known.len() / PART)
     }
 
     /// The methods that the compiler has worked for in this session and in those before it, with all that their code has seen,
     /// for [`make_kept`](crate::ahead::make_kept).
     pub fn notes(&self, vm: &Vm) -> String {
+        self.write_notes(vm, lock(&self.work.made).clone())
+    }
+
+    /// The same with the methods that the interpreter has noted several times. Most code of the start of an app ends before the
+    /// compiler would pay, but costs nothing when a file has it.
+    pub fn notes_of_start(&self, vm: &Vm) -> String {
+        self.write_notes(vm, self.worth_code(vm))
+    }
+
+    /// The methods that have code from this session, and those that the interpreter has noted several times.
+    fn worth_code(&self, vm: &Vm) -> BTreeMap<u32, &'static Method> {
+        /// The interpreter notes a method about each 3 us, so this one has run for some microseconds.
+        const TIMES: u32 = 3;
         let mut methods = lock(&self.work.made).clone();
+        let noted = vm.noted_methods().into_iter().filter(|(_, count)| *count >= TIMES);
+        methods.extend(noted.map(|(m, _)| (m.number(), m)));
+        methods
+    }
+
+    fn write_notes(&self, vm: &Vm, mut methods: BTreeMap<u32, &'static Method>) -> String {
         methods.extend(vm.methods_ahead(Part::App).into_iter().map(|m| (m.number(), m)));
         let mut seen = self.work.shared.all_seen();
         for (method, calls) in vm.seen_ahead(Part::App) {
