@@ -60,5 +60,11 @@ pub fn prepare_process() {
     unsafe {
         let _ = libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
     }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: the call changes a setting of the C library, and nobody uses its memory yet.
+    unsafe {
+        // Otherwise it reserves 64 MB for each thread, for a few bytes. Here only the libraries of the system use it.
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+    }
     rest::start();
 }

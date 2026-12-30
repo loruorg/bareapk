@@ -362,6 +362,12 @@ impl Registry {
         ClassNatives { entries: self.classes.entry(crate::class::loader::descriptor_of(name)).or_default() }
     }
 
+    /// Gives up the room for more natives.
+    pub(crate) fn finish(mut self) -> Registry {
+        self.classes.values_mut().for_each(Vec::shrink_to_fit);
+        self
+    }
+
     pub(crate) fn find(&self, descriptor: &[u8]) -> Option<&[Entry]> {
         self.classes.get(descriptor).map(Vec::as_slice)
     }

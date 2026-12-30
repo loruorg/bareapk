@@ -228,7 +228,9 @@ impl Heap {
             marks: Bits::new(&space, MARKS_START, 0)?,
             space,
             ahead_end,
-            lines: (0..count * LINES / 64).map(|_| AtomicU64::new(0)).collect(),
+            // Pages of the system have zeros without a write, so only the used part of the table exists.
+            // SAFETY: zeros are a valid number.
+            lines: unsafe { Box::new_zeroed_slice(count * LINES / 64).assume_init() },
             states: (0..count).map(|i| AtomicU8::new(state(i) as u8)).collect(),
             blocks: Mutex::new(Blocks {
                 clean: Vec::new(),

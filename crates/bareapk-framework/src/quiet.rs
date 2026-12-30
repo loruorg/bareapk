@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bareapk_mem::Rest;
 use bareapk_vm::Vm;
@@ -22,10 +22,13 @@ const DAEMONS: Duration = Duration::from_millis(300);
 /// An app that never stops gives the pages of files back after this time. Those that it needs come back at once, and what
 /// only the start has read stays away. The times after that are four times as long, up to twice.
 const FILES: Duration = Duration::from_secs(3);
-/// A runtime that wakes up without a picture sleeps again after this time, and after four times as long each further time, up
-/// to a minute. To pack and unpack its memory takes about 50 ms.
-const NAP: Duration = Duration::from_secs(1);
-const LAST_NAP: u32 = 3;
+/// The first sleep comes this long after the rest.
+const FIRST_NAP: Duration = Duration::from_secs(1);
+/// A runtime that wakes up sleeps again after this time, and after four times as long each further time, up to a minute.
+const NAP: Duration = Duration::from_millis(250);
+const LAST_NAP: u32 = 4;
+/// To pack and unpack the memory takes about 50 ms. A sleep of this length is worth it.
+const LONG_NAP: Duration = Duration::from_secs(5);
 
 pub(crate) struct Quiet {
     frames: Frames,
@@ -33,12 +36,26 @@ pub(crate) struct Quiet {
     check: Rest,
     rest: Rest,
     files: Rest,
-    /// The runtime sleeps again. It counts how often that was since the app has worked.
+    /// The runtime sleeps again.
     nap: Rest,
-    naps: AtomicU32,
+    naps: Naps,
     /// How often the session has rested, and how often it only gave pages of files back.
     pub rests: AtomicU32,
     pub releases: AtomicU32,
+}
+
+/// How often the runtime has slept in vain since the app has worked.
+#[derive(Default)]
+struct Naps(AtomicU32);
+
+impl Naps {
+    /// The time until the next sleep, after one of this length.
+    fn next(&self, slept: Duration) -> Duration {
+        if slept >= LONG_NAP {
+            self.0.store(0, Relaxed);
+        }
+        NAP * (1 << (2 * self.0.fetch_add(1, Relaxed).min(LAST_NAP)))
+    }
 }
 
 /// Tells an app that works from one that shows a picture now and then.
@@ -97,7 +114,7 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
         rest: Rest::after(DAEMONS, run(give_up)),
         files: Rest::after(FILES, run(release_files)),
         nap: Rest::after(NAP, run(sleep)),
-        naps: AtomicU32::new(0),
+        naps: Naps::default(),
         rests: AtomicU32::new(0),
         releases: AtomicU32::new(0),
     };
@@ -128,14 +145,16 @@ fn check(vm: &Arc<Vm>) {
     let screen = screen::of(vm);
     let Some(quiet) = screen.quiet.get() else { return };
     if !quiet.frames.check() {
-        quiet.naps.store(0, Relaxed);
+        quiet.naps.0.store(0, Relaxed);
         quiet.check.used_a_little(DELAY);
         return;
     }
     if media::is_playing(vm) {
         quiet.check.used_a_little(quiet.frames.delay());
-    } else if let Some(main) = looper::main(vm) {
-        // The heap looks after its garbage alone.
+    } else if let Some(main) = looper::main(vm)
+        && main.asleep_since().is_none_or(|start| start.elapsed() < looper::LONG)
+    {
+        // It never waits for long, so it has to be asked. The heap looks after its garbage alone.
         main.post(|_| {
             tidy_thread();
             Ok(())
@@ -144,7 +163,8 @@ fn check(vm: &Arc<Vm>) {
     quiet.rest.used();
 }
 
-/// Gives up what the calling thread keeps for itself. No other thread can do that.
+/// Gives up what the calling thread keeps for itself. No other thread can do that. Threads with a queue of messages do it when
+/// they wait for long.
 pub(crate) fn tidy_thread() {
     bareapk_gfx::forget_thread_buffers();
     bareapk_mem::empty_thread_cache();
@@ -176,27 +196,27 @@ fn give_up(vm: &Arc<Vm>) {
     vm.release_image();
     if let Some(quiet) = screen.quiet.get() {
         // The daemons of Java have work after a collection. They would wake the runtime at once.
-        quiet.nap.used();
+        quiet.nap.used_a_little(FIRST_NAP);
     }
 }
 
 /// Lets the runtime sleep. A thread that wakes it often does nothing that somebody sees, and then it sleeps again.
 fn sleep(vm: &Arc<Vm>) {
     let screen = screen::of(vm);
-    // With new pictures there comes another rest.
-    if screen.quiet.get().is_none_or(|quiet| quiet.frames.count.load(Relaxed) > 0) {
+    let Some(quiet) = screen.quiet.get() else { return };
+    // An app that works gets another rest.
+    if quiet.frames.count.load(Relaxed) > FEW {
         return;
     }
-    let own = Arc::downgrade(vm);
+    let (own, start) = (Arc::downgrade(vm), Instant::now());
     let again = move || {
         if let Some(vm) = own.upgrade()
             && let Some(quiet) = screen::of(&vm).quiet.get()
         {
-            let naps = quiet.naps.fetch_add(1, Relaxed);
-            quiet.nap.used_a_little(NAP * (1 << (2 * naps.min(LAST_NAP))));
+            quiet.nap.used_a_little(quiet.naps.next(start.elapsed()));
         }
     };
-    let tries = screen.quiet.get().map_or(0, |quiet| quiet.naps.load(Relaxed));
+    let tries = quiet.naps.0.load(Relaxed);
     // Without a sleep a thread was busy, or there is nothing to win. Some more tries tell.
     if vm.sleep(again.clone()).is_none() && tries < LAST_NAP {
         again();
@@ -206,6 +226,16 @@ fn sleep(vm: &Arc<Vm>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleep_in_vain_gets_rare() {
+        let naps = Naps::default();
+        let short = Duration::from_millis(300);
+        for quarters in [1, 4, 16, 64, 256, 256] {
+            assert_eq!(naps.next(short), NAP * quarters);
+        }
+        assert_eq!([naps.next(LONG_NAP), naps.next(short)], [NAP, NAP * 4]);
+    }
 
     #[test]
     fn a_cursor_is_no_work() {

@@ -292,7 +292,7 @@ impl Drop for Vm {
 impl Vm {
     /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
-        let registry = Arc::new(registry);
+        let registry = Arc::new(registry.finish());
         let ahead = match load::open(&options, &registry) {
             Ok(Some(memory)) => Vm::begin(options.clone(), registry.clone(), memory, None).map(Some),
             Ok(None) => Ok(None),

@@ -51,7 +51,15 @@ pub(crate) struct Shared {
     pub activity: AtomicU8,
     pub name: Mutex<String>,
     pub daemon: AtomicBool,
+    /// It only watches the others. When its time is over while the runtime sleeps, it waits until another thread goes on.
+    is_watcher: bool,
 }
+
+/// The thread of Java that ends an app whose finalizer takes too long. While all threads sleep, none does.
+const WATCHER: &str = "FinalizerWatchdogDaemon";
+
+/// A thread that waits for longer than this gives up what it keeps for itself.
+const LONG: Duration = Duration::from_secs(1);
 
 /// Why a wait ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,6 +81,7 @@ impl Shared {
         interruptible: bool,
     ) -> Woken {
         let mut gate = self.lock();
+        let mut is_trimmed = false;
         loop {
             if done(&mut gate) || self.over.load(SeqCst) {
                 return Woken::Notified;
@@ -80,16 +89,22 @@ impl Shared {
             if interruptible && self.interrupted.load(SeqCst) {
                 return Woken::Interrupted;
             }
-            gate = match until {
-                None => self.wake.wait(gate).unwrap_or_else(|e| e.into_inner()),
-                Some(t) => {
-                    let left = t.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return Woken::TimedOut;
-                    }
-                    self.wake.wait_timeout(gate, left).unwrap_or_else(|e| e.into_inner()).0
-                }
+            let left = until.map(|t| t.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return Woken::TimedOut;
+            }
+            let limit = if is_trimmed { left } else { Some(left.map_or(LONG, |left| left.min(LONG))) };
+            let Some(limit) = limit else {
+                gate = self.wake.wait(gate).unwrap_or_else(|e| e.into_inner());
+                continue;
             };
+            let (again, end) = self.wake.wait_timeout(gate, limit).unwrap_or_else(|e| e.into_inner());
+            gate = again;
+            if end.timed_out() && !is_trimmed {
+                bareapk_mem::empty_thread_cache();
+                bareapk_mem::trim_stack();
+                is_trimmed = true;
+            }
         }
     }
 
@@ -158,6 +173,7 @@ impl Threads {
             activity: AtomicU8::new(Activity::Running as u8),
             name: Mutex::new(name.to_string()),
             daemon: AtomicBool::new(daemon),
+            is_watcher: daemon && name == WATCHER,
         });
         if index == slots.len() {
             slots.push(None);
@@ -521,7 +537,7 @@ impl Env {
             threads.arrived.notify_all();
             let mut guard = threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
             while self.poll.load(SeqCst) & POLL_STOP != 0 {
-                if self.vm().sleep.is_asleep() {
+                if self.vm().sleep.is_asleep() && !self.shared.is_watcher {
                     drop(guard);
                     self.vm().wake();
                     guard = threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
