@@ -5,13 +5,26 @@ use bareapk_vm::{Env, Ref, Thrown};
 use crate::java;
 use crate::natives::os::looper;
 
-/// What an exception says to a person.
+/// What an exception says to a person. The log gets all of it.
 pub(super) fn reason(env: &Env, thrown: Thrown) -> String {
     let error = env.catch(thrown);
-    let message = env.call::<Ref>(error, "getLocalizedMessage", "()Ljava/lang/String;", ());
-    let message = env.ignore(message.and_then(|m| java::string(env, m))).flatten();
-    let name = || env.ignore(java::string(env, error)).flatten().unwrap_or_default();
-    message.filter(|m| !m.is_empty()).unwrap_or_else(name)
+    let text = (|| {
+        let types = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I";
+        let words = (env.new_string("Files")?, env.new_string("a screen of the system has failed")?);
+        env.call_static::<i32>("android/util/Log", "w", types, (words.0, words.1, error))?;
+        let mut first = error;
+        // A cycle of causes is possible.
+        for _ in 0..8 {
+            match env.call::<Ref>(first, "getCause", "()Ljava/lang/Throwable;", ())? {
+                Ref::NULL => break,
+                cause => first = cause,
+            }
+        }
+        let message = java::string(env, env.call(first, "getLocalizedMessage", "()Ljava/lang/String;", ())?)?;
+        let name = java::string(env, first)?;
+        Ok(message.filter(|m| !m.is_empty()).or(name).unwrap_or_default())
+    })();
+    env.ignore(text).unwrap_or_default()
 }
 
 /// Runs `work` beside the main thread, and `then` on the main thread with its result or the reason of its failure.

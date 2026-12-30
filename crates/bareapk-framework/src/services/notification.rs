@@ -27,6 +27,8 @@ struct Posted {
     /// `Notification`.
     object: Arc<Global>,
     time: i64,
+    /// The flags that the app gave it. A service in the foreground adds more.
+    own_flags: i32,
 }
 
 impl Posted {
@@ -60,6 +62,29 @@ struct Slot(OnceLock<Arc<Notifications>>);
 /// The notifications, if the app has used any.
 pub(crate) fn of(vm: &Vm) -> Option<Arc<Notifications>> {
     vm.extension::<Slot>().0.get().cloned()
+}
+
+/// Shows the notification of a service in the foreground. A person cannot dismiss it.
+pub(crate) fn show_for_service(env: &Env, id: i32, object: Ref) -> Result<(), Thrown> {
+    let all = env.vm().extension::<Slot>().0.get_or_init(Arc::default).clone();
+    all.post(env, &crate::session::session(env), None, id, object, FOREGROUND_SERVICE | ONGOING | NO_CLEAR)
+}
+
+/// A service has left the foreground. Its notification goes away, or it stays as one of the app.
+pub(crate) fn leave_service(env: &Env, id: i32, stays: bool) -> Result<(), Thrown> {
+    let Some(all) = of(env.vm()) else { return Ok(()) };
+    let is_it = |p: &Posted| p.id == id && p.tag.is_none();
+    let session = crate::session::session(env);
+    if !stays {
+        all.cancel(env, &session, is_it);
+        return Ok(());
+    }
+    let posted = all.posted.lock().iter().find(|p| is_it(p)).cloned();
+    if let Some(posted) = posted {
+        env.set_field(posted.object.get(env), "flags", posted.own_flags & !FOREGROUND_SERVICE)?;
+        all.changed(env, &session);
+    }
+    Ok(())
 }
 
 /// Hears of each change of the list.
@@ -98,6 +123,7 @@ fn tell_watcher(env: &Env) {
 const ONGOING: i32 = 0x2;
 const AUTO_CANCEL: i32 = 0x10;
 const NO_CLEAR: i32 = 0x20;
+const FOREGROUND_SERVICE: i32 = 0x40;
 
 /// The label of a button of a notification.
 fn action_label(env: &Env, action: Ref) -> Result<String, Thrown> {
@@ -205,14 +231,17 @@ impl Notifications {
         tag: Option<String>,
         id: i32,
         object: Ref,
+        more_flags: i32,
     ) -> Result<(), Thrown> {
         if !is_allowed(session) {
             return Ok(());
         }
         let object: Ref = env.call(object, "clone", "()Landroid/app/Notification;", ())?;
+        let own_flags: i32 = env.field(object, "flags")?;
+        env.set_field(object, "flags", own_flags | more_flags)?;
         let time =
             env.vm().os().clock_gettime(bareapk_os::abi::CLOCK_REALTIME).unwrap_or_default() / 1_000_000;
-        let new = Posted { id, tag, object: Arc::new(env.global(object)), time };
+        let new = Posted { id, tag, object: Arc::new(env.global(object)), time, own_flags };
         let shown = new.for_status_bar(env, session)?;
         {
             let mut posted = self.posted.lock();
@@ -348,7 +377,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method(
             "enqueueNotificationWithTag",
             |m: &M, env: &Env, _: Ref, _: Ref, tag: Option<String>, id: i32, object: Ref| {
-                m.all.post(env, &m.session, tag, id, object)
+                m.all.post(env, &m.session, tag, id, object, 0)
             },
         )
         .method(
