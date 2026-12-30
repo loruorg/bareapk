@@ -106,6 +106,8 @@ fn maker_options(session: &SessionOptions, addresses: Addresses) -> Result<Optio
     let device = Device::new(session, image.api);
     let mut config =
         OsConfig { properties: launch::properties(session, &image, &device), ..OsConfig::default() };
+    // A class that starts aside can ask for them. It gets what a phone without a user has, not what this maker has.
+    config.properties.retain(|(name, _)| !natives::OF_SESSION.contains(&name.as_str()));
     if addresses == Addresses::Bits32 {
         config.uname.machine = "armv8l".into();
     }
