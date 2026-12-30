@@ -60,7 +60,7 @@ fn on_fault(_: &mut Context<'_>, fault: &Fault) -> Action {
 
 /// Has to come before the first use of a table from [`bareapk_mem::commit_late`].
 pub(crate) fn watch_faults() {
-    fault::add_handler(on_fault);
+    fault::set_first_handler(on_fault);
 }
 
 impl Sleep {

@@ -73,7 +73,7 @@ struct Piece {
     pages: u16,
     /// Pages of which the difference to the file is packed.
     differences: u16,
-    /// It has pages of a file. Such a piece comes back before anybody uses it.
+    /// It has pages of a file, changed or not. Such a piece comes back before anybody uses it.
     is_mapped: bool,
     is_closed: bool,
     bytes: Box<[u8]>,
@@ -334,11 +334,12 @@ impl Inner {
         for own in &own {
             let (start, len) = ranges[own.range];
             match packer.pack(own, &mut rooms) {
-                Some(Packed { pages, differences, is_mapped, bytes }) => {
+                Some(Packed { pages, differences, bytes }) => {
                     before += own.pages.count_ones() as usize * page;
                     after += bytes.len();
                     if pages != 0 {
                         let (from, to) = (own.base.max(start), (own.base + PIECE).min(start + len));
+                        let is_mapped = contents.mapped.iter().any(|mapped| mapped.has_some_of(from, to));
                         let (start, len) = (from, to - from);
                         new.push(Piece { start, len, pages, differences, is_mapped, is_closed: true, bytes });
                     }
@@ -349,7 +350,8 @@ impl Inner {
                 }
             }
         }
-        if before < after + if self.pieces.is_empty() { WORTH } else { WORTH_MORE } {
+        let worth = if self.pieces.is_empty() { WORTH } else { WORTH_MORE };
+        if before < after + worth {
             give_up();
             return None;
         }
@@ -432,7 +434,6 @@ struct Packer<'a> {
 struct Packed {
     pages: u16,
     differences: u16,
-    is_mapped: bool,
     bytes: Box<[u8]>,
 }
 
@@ -440,7 +441,7 @@ impl Packer<'_> {
     /// Packs the pages of a piece, which can only be read now. None if they do not get smaller.
     fn pack(&mut self, own: &Own, rooms: &mut Rooms) -> Option<Packed> {
         let page = page_size();
-        let (mut pages, mut differences, mut is_mapped, mut used) = (0u16, 0u16, false, 0);
+        let (mut pages, mut differences, mut used) = (0u16, 0u16, 0);
         for i in bits(own.pages) {
             let at = own.base + i * page;
             let to = &mut rooms.pages[used..used + page];
@@ -449,7 +450,6 @@ impl Packer<'_> {
             self.dead.clear(at, to);
             let place = self.mapped.iter().find_map(|mapped| Some((mapped, mapped.place(at)?)));
             if let Some((mapped, offset)) = place {
-                is_mapped = true;
                 if mapped.read(offset, &mut self.before) {
                     change_by(&mut self.before, to);
                     if is_small_change(&self.before) {
@@ -465,11 +465,11 @@ impl Packer<'_> {
             used += page;
         }
         if used == 0 {
-            return Some(Packed { pages, differences, is_mapped, bytes: Box::default() });
+            return Some(Packed { pages, differences, bytes: Box::default() });
         }
         let mut bytes = Vec::with_capacity(used);
         words::pack(&rooms.pages[..used], &mut bytes, used / 8 * 7, &mut rooms.words)
-            .then(|| Packed { pages, differences, is_mapped, bytes: bytes.as_slice().into() })
+            .then(|| Packed { pages, differences, bytes: bytes.as_slice().into() })
     }
 }
 
@@ -490,6 +490,10 @@ impl Dead<'_> {
 }
 
 impl Mapped {
+    fn has_some_of(&self, start: usize, end: usize) -> bool {
+        self.parts.iter().any(|(at, len, _)| *at < end && start < (at + len).next_multiple_of(page_size()))
+    }
+
     /// The place of a page in the file.
     fn place(&self, page: usize) -> Option<u64> {
         let (at, _, offset) = self.parts.iter().find(|(at, len, _)| (*at..at + len).contains(&page))?;
