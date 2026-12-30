@@ -11,11 +11,11 @@ use crate::glsl::tree::Expr;
 use crate::glsl::types::{Dim, Sampler, Scalar, Type};
 
 /// The parts of the coordinates of a call.
-struct Place {
-    coordinate: H,
-    layer: Option<H>,
+pub(super) struct Place {
+    pub coordinate: H,
+    pub layer: Option<H>,
     /// The depth to compare with.
-    compare: Option<H>,
+    pub compare: Option<H>,
 }
 
 const FLOAT4: Type = Type::vector(Scalar::Float, 4);
@@ -64,24 +64,29 @@ impl Writer<'_, '_> {
         if call.op == TextureOp::Gather {
             return self.gather(image, sampler, slot, s, call, &place, args, values);
         }
-        if s.scalar != Scalar::Float {
-            let texel = self.whole_texel(image, slot, s, call, &place, values)?;
-            return Ok(self.finish_texel(texel, slot));
+        let named_level = matches!(call.op, TextureOp::Lod | TextureOp::Grad);
+        let gpu = self.m.options.gpu;
+        // The side of a cube continues on the next one, so a cube has no border.
+        let by_hand = s.dim != Dim::Cube
+            && (self.m.options.by_hand >> slot & 1 != 0 || (gpu && s.shadow && named_level));
+        if by_hand || s.scalar != Scalar::Float {
+            let texel = self.sample_by_hand(image, slot, s, call, &place, values)?;
+            return Ok(if s.shadow { texel } else { self.finish_texel(texel, slot) });
         }
         let depth = self.m.is_depth(slot);
         let fragment = self.m.shader.stage == Stage::Fragment;
         let level = match call.op {
-            TextureOp::Lod if s.shadow => SampleLevel::Zero,
+            TextureOp::Lod if s.shadow && gpu => SampleLevel::Zero,
             TextureOp::Lod => {
                 let level = at(call.lod).ok_or("a level is missing")?;
-                if depth {
+                if depth && gpu {
                     let near = self.math(M::Round, &[level]);
                     SampleLevel::Exact(self.convert(near, naga::Scalar::I32))
                 } else {
                     SampleLevel::Exact(level)
                 }
             }
-            TextureOp::Grad if !s.shadow => {
+            TextureOp::Grad if !(s.shadow && gpu) => {
                 let x = at(call.grad).ok_or("a difference is missing")?;
                 let y = at(call.grad.map(|g| g + 1)).ok_or("a difference is missing")?;
                 SampleLevel::Gradient { x, y }
@@ -183,15 +188,18 @@ impl Writer<'_, '_> {
         self.push(Expression::Compose { ty, components })
     }
 
-    fn driver_texture(&mut self, slot: u32) -> Lowered<H> {
+    /// What the back end says about a texture, and the bits of the color of its border.
+    pub(super) fn driver_texture(&mut self, slot: u32) -> Lowered<(H, H)> {
         let ty = Type::vector(Scalar::Uint, 4);
         let offset = driver::TEXTURES + driver::TEXTURE_SIZE * slot;
-        self.load_spot(&Spot::Memory(Memory::driver(offset, ty.clone())), &ty)
+        let mut load =
+            |offset| self.load_spot(&Spot::Memory(Memory::driver(offset, ty.clone())), &ty);
+        Ok((load(offset)?, load(offset + 16)?))
     }
 
     fn texture_size(&mut self, image: H, slot: u32, s: Sampler, level: Option<H>) -> Lowered<H> {
         if s.dim == Dim::Buffer {
-            let info = self.driver_texture(slot)?;
+            let (info, _) = self.driver_texture(slot)?;
             let count = self.push(Expression::AccessIndex { base: info, index: 3 });
             return Ok(self.convert(count, naga::Scalar::I32));
         }
@@ -270,6 +278,9 @@ impl Writer<'_, '_> {
                 _ => return Ok(self.constant(&FLOAT4, &[0; 4])),
             }
         }
+        if self.m.options.by_hand >> slot & 1 != 0 && s.dim != Dim::Cube {
+            return self.gather_by_hand(image, slot, s, call, place, values, taken as u32);
+        }
         let (mut coordinate, mut layer) = (place.coordinate, place.layer);
         if s.dim == Dim::Cube && s.scalar != Scalar::Float {
             let (at, face) = self.cube_face(coordinate);
@@ -337,7 +348,7 @@ impl Writer<'_, '_> {
     }
 
     /// The place on a side of a cube, from 0 to 1, and the number of the side.
-    fn cube_face(&mut self, direction: H) -> (H, H) {
+    pub(super) fn cube_face(&mut self, direction: H) -> (H, H) {
         let part = |w: &mut Self, i| w.push(Expression::AccessIndex { base: direction, index: i });
         let (x, y, z) = (part(self, 0), part(self, 1), part(self, 2));
         let absolute = self.math(M::Abs, &[direction]);
@@ -376,143 +387,10 @@ impl Writer<'_, '_> {
         (self.binary(Op::Add, at, half), face)
     }
 
-    fn cube_layer(&mut self, face: H, layer: Option<H>) -> H {
+    pub(super) fn cube_layer(&mut self, face: H, layer: Option<H>) -> H {
         let Some(layer) = layer else { return face };
         let six = self.int(6);
         let first = self.binary(Op::Multiply, layer, six);
         self.binary(Op::Add, first, face)
-    }
-
-    /// The nearest texel of a texture with whole numbers, which the systems below do not sample.
-    fn whole_texel(
-        &mut self,
-        image: H,
-        slot: u32,
-        s: Sampler,
-        call: TextureCall,
-        place: &Place,
-        values: &[Option<H>],
-    ) -> Lowered<H> {
-        let (mut coordinate, mut layer, mut n) = (place.coordinate, place.layer, s.dimensions());
-        if s.dim == Dim::Cube {
-            let (at, face) = self.cube_face(coordinate);
-            (coordinate, layer, n) = (at, Some(self.cube_layer(face, layer)), 2);
-        }
-        let info = self.driver_texture(slot)?;
-        let zero = self.int(0);
-        let size_of = |w: &mut Self, level: H| {
-            let size =
-                w.push(Expression::ImageQuery { image, query: ImageQuery::Size { level: Some(level) } });
-            w.convert(size, naga::Scalar::I32)
-        };
-        let at = |i: Option<u8>| i.and_then(|i| values[i as usize]);
-        let largest = size_of(self, zero);
-        let differences = match call.op {
-            TextureOp::Grad if s.dim != Dim::Cube => at(call.grad).zip(at(call.grad.map(|g| g + 1))),
-            TextureOp::Lod => None,
-            _ if self.m.shader.stage == Stage::Fragment => {
-                let d = |w: &mut Self, axis| {
-                    let ctrl = naga::DerivativeControl::None;
-                    w.push(Expression::Derivative { axis, ctrl, expr: coordinate })
-                };
-                Some((d(self, naga::DerivativeAxis::X), d(self, naga::DerivativeAxis::Y)))
-            }
-            _ => None,
-        };
-        let mut lod = match (at(call.lod), differences) {
-            (Some(lod), _) => lod,
-            (None, Some((x, y))) => {
-                let size = self.convert(largest, naga::Scalar::F32);
-                let square = |w: &mut Self, d| {
-                    let d = w.binary(Op::Multiply, d, size);
-                    w.math(M::Dot, &[d, d])
-                };
-                let (x, y) = (square(self, x), square(self, y));
-                let largest = self.math(M::Max, &[x, y]);
-                let log = self.math(M::Log2, &[largest]);
-                let half = self.float(0.5);
-                self.binary(Op::Multiply, log, half)
-            }
-            (None, None) => self.float(0.0),
-        };
-        if let Some(bias) = at(call.bias) {
-            lod = self.binary(Op::Add, lod, bias);
-        }
-        let modes = self.push(Expression::AccessIndex { base: info, index: 0 });
-        let float_type = self.m.ty(&Type::FLOAT);
-        let limit = |w: &mut Self, i| {
-            let bits = w.push(Expression::AccessIndex { base: info, index: i });
-            w.push(Expression::Bitcast { expr: bits, ty: float_type })
-        };
-        let (lowest, highest) = (limit(self, 1), limit(self, 2));
-        let lod = self.math(M::Clamp, &[lod, lowest, highest]);
-        let half = self.float(0.5);
-        let lod = self.binary(Op::Add, lod, half);
-        let lod = self.math(M::Floor, &[lod]);
-        let level = self.convert(lod, naga::Scalar::I32);
-        let levels = self.push(Expression::ImageQuery { image, query: ImageQuery::NumLevels });
-        let levels = self.convert(levels, naga::Scalar::I32);
-        let one = self.int(1);
-        let last = self.binary(Op::Subtract, levels, one);
-        let level = self.math(M::Clamp, &[level, zero, last]);
-        let twelve = self.uint(12);
-        let smaller = self.binary(Op::ShiftRight, modes, twelve);
-        let none = self.uint(0);
-        let smaller = self.binary(Op::NotEqual, smaller, none);
-        let level = self.push(Expression::Select { condition: smaller, accept: level, reject: zero });
-        let size = size_of(self, level);
-        let size_float = self.convert(size, naga::Scalar::F32);
-        let texel = self.binary(Op::Multiply, coordinate, size_float);
-        let texel = self.math(M::Floor, &[texel]);
-        let mut texel = self.convert(texel, naga::Scalar::I32);
-        if let Some(offset) = at(call.offset) {
-            texel = self.binary(Op::Add, texel, offset);
-        }
-        let mut parts = Vec::new();
-        for i in 0..u32::from(n) {
-            let value = self.push(Expression::AccessIndex { base: texel, index: i });
-            let count = self.push(Expression::AccessIndex { base: size, index: i });
-            let shift = self.uint(4 * i);
-            let mode = self.binary(Op::ShiftRight, modes, shift);
-            let mask = self.uint(3);
-            let mode = self.binary(Op::And, mode, mask);
-            parts.push(self.wrap(value, count, mode));
-        }
-        let ty = self.m.ty(&Type::vector(Scalar::Int, n));
-        let coordinate = self.push(Expression::Compose { ty, components: parts });
-        if let Some(value) = layer {
-            let layers = self.push(Expression::ImageQuery { image, query: ImageQuery::NumLayers });
-            let layers = self.convert(layers, naga::Scalar::I32);
-            let last = self.binary(Op::Subtract, layers, one);
-            layer = Some(self.math(M::Min, &[value, last]));
-        }
-        let (sample, level) = (None, Some(level));
-        Ok(self.push(Expression::ImageLoad { image, coordinate, array_index: layer, sample, level }))
-    }
-
-    /// Brings the number of a texel into the texture: 0 repeats, 1 stays at the edge, 2 goes back and forth.
-    fn wrap(&mut self, value: H, count: H, mode: H) -> H {
-        let positive_rest = |w: &mut Self, value: H, count: H| {
-            let rest = w.binary(Op::Modulo, value, count);
-            let rest = w.binary(Op::Add, rest, count);
-            w.binary(Op::Modulo, rest, count)
-        };
-        let (zero, one, two) = (self.int(0), self.int(1), self.int(2));
-        let repeated = positive_rest(self, value, count);
-        let last = self.binary(Op::Subtract, count, one);
-        let at_edge = self.math(M::Clamp, &[value, zero, last]);
-        let double = self.binary(Op::Multiply, count, two);
-        let there = positive_rest(self, value, double);
-        let back = self.binary(Op::Subtract, double, there);
-        let back = self.binary(Op::Subtract, back, one);
-        let mirrored = self.math(M::Min, &[there, back]);
-        let is = |w: &mut Self, v: u32| {
-            let v = w.uint(v);
-            w.binary(Op::Equal, mode, v)
-        };
-        let condition = is(self, 1);
-        let rest = self.push(Expression::Select { condition, accept: at_edge, reject: mirrored });
-        let condition = is(self, 0);
-        self.push(Expression::Select { condition, accept: repeated, reject: rest })
     }
 }

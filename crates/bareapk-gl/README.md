@@ -24,8 +24,7 @@ What does not work yet:
 
 - `glCopyImageSubData` between a compressed and a plain format.
 - Images whose format differs from that of their texture (`glBindImageTexture` with another format of the same size).
-- Colors of a border other than black, white and nothing, on the card. The processor has all of them.
-- `textureLod` and `textureGrad` with a level above 0 on textures that compare depth.
+- `textureGrad` with a level above 0 on a cube that compares depth, on the card.
 - Arrays of textures with several samples (`sampler2DMSArray`), on the card.
 - A framebuffer whose pictures have different sizes.
 - `eglPresentationTimeANDROID` has no effect. Pictures are shown as soon as they are done.

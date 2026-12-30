@@ -370,3 +370,64 @@ fn arrays_get_their_sizes_from_their_values() {
         app.expect(20, 20, [255, 0, 255, 255]);
     });
 }
+
+#[test]
+fn a_texture_has_a_border() {
+    const CLAMP_TO_BORDER: u32 = 0x812d;
+    const TEXTURE_BORDER_COLOR: u32 = 0x1004;
+    const COMPARE_MODE: u32 = 0x884c;
+    const COMPARE_FUNC: u32 = 0x884d;
+    const COMPARE_REF_TO_TEXTURE: u32 = 0x884e;
+    const DEPTH_COMPONENT32F: u32 = 0x8cac;
+    everywhere(32, |app| {
+        let vertex = "in vec2 at; out vec2 uv; void main() { uv = at * 1.5 + 0.5; gl_Position = vec4(at, 0, 1); }";
+        let fragment = "in vec2 uv; out vec4 result; uniform sampler2D map; void main() { result = texture(map, uv); }";
+        let p = program(app, &[(VERTEX_SHADER, vertex), (FRAGMENT_SHADER, fragment)]);
+        let at = app.attribute(p, "at");
+        app.floats(at, 2, &[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
+        // The picture has the third of the window in the middle. Its two texels are red and blue.
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        let texels = [common::RED, common::BLUE].concat();
+        gl!(app, glTexImage2D(TEXTURE_2D, 0, RGBA, 2, 1, 0, RGBA, UNSIGNED_BYTE, &texels[..]));
+        for way in [TEXTURE_WRAP_S, TEXTURE_WRAP_T] {
+            gl!(app, glTexParameteri(TEXTURE_2D, way, CLAMP_TO_BORDER));
+        }
+        gl!(app, glTexParameterfv(TEXTURE_2D, TEXTURE_BORDER_COLOR, &[0.0f32, 0.4, 0.2, 1.0]));
+        let green = [0, 102, 51, 255];
+        for (filter, middle, edge) in
+            [(NEAREST, [255, 0, 0, 255], common::RED), (LINEAR, [255, 0, 0, 255], [128, 51, 26, 255])]
+        {
+            gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, filter));
+            gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, filter));
+            app.clear([0.0, 0.0, 0.0, 1.0]);
+            gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+            app.check();
+            app.expect(5, 24, green);
+            app.expect(60, 24, green);
+            app.expect(32, 3, green);
+            // The middle of the red texel, and its left edge.
+            let (own, left) = (app.pixel(26, 24), app.pixel(21, 24));
+            let near = |a: [u8; 4], b: [u8; 4], most: u8| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= most);
+            assert!(near(own, middle, 12), "{}: {own:?}", app.name);
+            assert!(near(left, edge, 24), "{}: {left:?}", app.name);
+        }
+        // A shadow with a level: the second level has another depth than the first one.
+        let shadow = "in vec2 uv; out vec4 result; uniform highp sampler2DShadow map;\n\
+            void main() { result = vec4(textureLod(map, vec3(0.5, 0.5, 0.5), 0.0), textureLod(map, vec3(0.5, 0.5, 0.5), 1.0), 0, 1); }";
+        program(app, &[(VERTEX_SHADER, vertex), (FRAGMENT_SHADER, shadow)]);
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        gl!(app, glTexStorage2D(TEXTURE_2D, 2, DEPTH_COMPONENT32F, 2, 2));
+        gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 0, 0, 2, 2, DEPTH_COMPONENT, FLOAT, &[0.25f32; 4]));
+        gl!(app, glTexSubImage2D(TEXTURE_2D, 1, 0, 0, 1, 1, DEPTH_COMPONENT, FLOAT, &[0.75f32]));
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST_MIPMAP_NEAREST));
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST));
+        gl!(app, glTexParameteri(TEXTURE_2D, COMPARE_MODE, COMPARE_REF_TO_TEXTURE));
+        gl!(app, glTexParameteri(TEXTURE_2D, COMPARE_FUNC, LESS));
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+        app.check();
+        app.expect(20, 20, GREEN);
+    });
+}
