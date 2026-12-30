@@ -1,6 +1,6 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
-//! [--methods FILE.txt] [--timing] [--samples] [--wakes TIME]
+//! [--methods FILE.txt] [--timing] [--hot] [--samples FILE] [--wakes TIME]
 //! [--shared DIR] [--software] [--profile DIR] [--request JSON] [--network] app.apk`.
 //!
 //! `--classes FILE` writes the names of the platform's classes that the app used. `--make-image` makes the start image of the
@@ -15,7 +15,7 @@
 //! The app has no network without `--network`, so that repeated runs do not trouble the servers of others.
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
-//! `--timing` prints the parts of the start after SECONDS and ends. `--samples` prints which Java code ran in it.
+//! `--timing` prints the parts of the start after SECONDS and ends. `--hot` prints which Java code ran in it.
 //! `--wakes TIME` counts after SECONDS how often each thread wakes up in TIME seconds, on Linux.
 //! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card. `--request` sends a request to
 //! the session after its start, and can be there several times.
@@ -65,7 +65,7 @@ fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
-    let (mut timing, mut samples, mut wakes) = (false, false, None);
+    let (mut timing, mut hot, mut wakes) = (false, false, None);
     let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
     let (mut link, mut samples, mut lists_code, mut jit_log) = (false, None, false, false);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
@@ -82,7 +82,7 @@ fn main() -> ExitCode {
             "--shell" => commands.extend(args.next()),
             "--methods" => methods = args.next(),
             "--timing" => timing = true,
-            "--samples" => samples = true,
+            "--hot" => hot = true,
             "--wakes" => wakes = args.next().and_then(|v| v.parse().ok()),
             "--classes" => classes = args.next(),
             "--make-image" => make = true,
@@ -159,7 +159,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if samples {
+    if hot {
         match engine.runtime().sample_start(Duration::from_micros(500), Duration::from_secs(20)) {
             Ok(stacks) => {
                 println!("services: {}", engine.runtime().services_made().join(" "));
