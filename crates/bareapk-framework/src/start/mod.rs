@@ -38,10 +38,30 @@ pub fn make_start_image(platform: &Path, classes: Option<&str>) -> Result<Option
     make_in(&usual, classes.unwrap_or(CLASSES), images(platform))
 }
 
+/// Lines about the natives without a mark that static initializers call, for whoever changes the lists of this module.
+pub fn survey_start_image(platform: &Path, classes: Option<&str>) -> Result<Vec<String>, Failure> {
+    let failed = |e: String| Failure::new(FailureKind::Internal, e);
+    let options = maker_options(&SessionOptions::new(platform, "", ""))?;
+    let survey = make::survey(&options, launch::registry(), classes.unwrap_or(CLASSES));
+    let (calls, refused) = survey.map_err(|e| failed(e.to_string()))?;
+    let calls = calls.into_iter().map(|(native, classes)| {
+        let classes: Vec<String> = classes.into_iter().collect();
+        format!("{native} by {}", classes.join(", "))
+    });
+    Ok(calls.chain(refused.into_iter().map(|(class, why)| format!("{class}: {why}"))).collect())
+}
+
 /// The options say what the device is like while the image is made. Nothing of that may be in the image: what asks for it
 /// waits for a session.
 fn make_in(session: &SessionOptions, classes: &str, images: StartImages) -> Result<Option<Made>, Failure> {
-    let failed = |e: String| Failure::new(FailureKind::Internal, e);
+    let mut options = maker_options(session)?;
+    options.start_images = Some(images);
+    let failed = |e: make::MakeError| Failure::new(FailureKind::Internal, e.to_string());
+    make::make(&options, launch::registry, classes, Some(&code::make)).map_err(failed)
+}
+
+/// A device without an app.
+fn maker_options(session: &SessionOptions) -> Result<Options, Failure> {
     let image = Image::open(&session.image)?;
     let device = Device::new(session, image.api);
     let mut config =
@@ -57,10 +77,9 @@ fn make_in(session: &SessionOptions, classes: &str, images: StartImages) -> Resu
     ] {
         config.mounts.push(Mount::host(at, HostFolder::read_only(image.path(from))));
     }
+    let failed = |text: String| Failure::new(FailureKind::Internal, text);
     let os = Os::new(config).map_err(|e| failed(format!("cannot prepare the files: {}", e.message())))?;
-    let mut options = Options::new(&session.image, os);
-    options.start_images = Some(images);
-    make::make(&options, launch::registry, classes, Some(&code::make)).map_err(|e| failed(e.to_string()))
+    Ok(Options::new(&session.image, os))
 }
 
 #[cfg(test)]

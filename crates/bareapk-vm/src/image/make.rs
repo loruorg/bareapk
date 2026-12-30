@@ -5,7 +5,7 @@
 //! nothing of it may stay. So the work starts again without that class and without all that needed it, until a round has no
 //! such call.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::*;
 use std::sync::{Arc, Mutex};
@@ -34,6 +34,8 @@ pub(crate) struct Maker {
     /// The classes whose static initializers run now, the oldest first.
     running: Mutex<Vec<&'static Class>>,
     pub journal: Journal,
+    /// Natives without a mark with the classes that call them, if this only looks for such calls.
+    survey: Option<Mutex<BTreeMap<String, BTreeSet<String>>>>,
 }
 
 impl Maker {
@@ -53,6 +55,20 @@ impl Maker {
         }
         self.running.lock().unwrap_or_else(|e| e.into_inner()).push(class);
         Ok(())
+    }
+
+    /// True if natives without a mark run too, and [`note_call`](Self::note_call) wants to know them.
+    pub fn surveys(&self) -> bool {
+        self.survey.is_some()
+    }
+
+    pub fn note_call(&self, native: &Method) {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let class = running.last().map_or("no initializer".into(), |c| c.name());
+        if let Some(survey) = &self.survey {
+            let mut survey = survey.lock().unwrap_or_else(|e| e.into_inner());
+            survey.entry(native.full_name()).or_default().insert(class);
+        }
     }
 
     /// True while a class starts that starts again in each session. Whatever it sees now is not for long.
@@ -187,6 +203,27 @@ pub fn make(
         }
         maker = Maker { refused: Mutex::new(refused), ..Maker::default() };
     }
+}
+
+/// Runs the static initializers of a list without an image, and gives the natives without a mark that they call, with the
+/// classes that do so. It shows what to mark, or to leave, for another platform or another list. The second part has the
+/// classes that did not start, and why.
+#[allow(clippy::type_complexity)]
+pub fn survey(
+    options: &Options,
+    natives: Registry,
+    list: &str,
+) -> Result<(BTreeMap<String, BTreeSet<String>>, Vec<(String, String)>), MakeError> {
+    let maker = Maker { survey: Some(Mutex::default()), ..Maker::default() };
+    let env = Vm::begin(options.clone(), Arc::new(natives), Memory::new(options)?, Some(maker))?;
+    let result = run(&env, list);
+    if let Err(thrown) = result {
+        return Err(MakeError::Native(env.describe(env.catch(thrown))));
+    }
+    let maker = env.vm().maker.as_ref().expect("it was given above");
+    let calls = maker.survey.iter().map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let refused = maker.refused.lock().unwrap_or_else(|e| e.into_inner());
+    Ok((calls.flatten().collect(), refused.iter().map(|(name, why)| (dotted(name), why.clone())).collect()))
 }
 
 impl Vm {

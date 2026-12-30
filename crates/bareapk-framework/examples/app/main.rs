@@ -3,7 +3,8 @@
 //! [--methods FILE.txt] app.apk`.
 //!
 //! `--classes FILE` writes the names of the platform's classes that the app used. `--make-image` makes the start image of the
-//! platform folder, from the built-in list or from the list in the file that follows.
+//! platform folder, from the built-in list or from the list in the file that follows. `--survey` lists the natives that keep
+//! classes of such a list out of the image.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
@@ -49,7 +50,7 @@ fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut methods) = (0, false, None);
-    let (mut classes, mut make) = (None, false);
+    let (mut classes, mut make, mut survey) = (None, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -62,8 +63,17 @@ fn main() -> ExitCode {
             "--methods" => methods = args.next(),
             "--classes" => classes = args.next(),
             "--make-image" => make = true,
+            "--survey" => survey = true,
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
+    }
+    if survey {
+        let list = apks.first().map(|file| std::fs::read_to_string(file).expect("the list can be read"));
+        match bareapk_framework::survey_start_image(image.as_ref(), list.as_deref()) {
+            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+            Err(error) => eprintln!("error: {error}"),
+        }
+        return ExitCode::SUCCESS;
     }
     if make {
         return make_image(image.as_ref(), apks.first().map(|p| p.as_path()));

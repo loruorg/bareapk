@@ -50,6 +50,12 @@ impl Env {
             && (m.is_native() || m.native().is_some())
         {
             match self.vm().registry().entry_of(m).map_or(Ahead::No, |e| e.ahead) {
+                Ahead::No if maker.surveys() && self.vm().registry().entry_of(m).is_some() => {
+                    m.set_code_ahead(self.vm(), |env, m, args| {
+                        env.vm().maker.iter().for_each(|maker| maker.note_call(m));
+                        Ok(env.call_registered(m, args))
+                    });
+                }
                 Ahead::No => return Err(self.refuse(maker, &format!("calls {}", m.full_name()))),
                 Ahead::Runs => {}
                 Ahead::RunsAgain => m.set_code_ahead(self.vm(), |env, m, args| env.call_noted(m, args)),
