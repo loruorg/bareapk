@@ -44,7 +44,7 @@ fn generate(
         codes.push(NativeCode::raw(move |env, me, args| call(env, me, origin, object.get(env), i, args)));
     }
     let class = synth::finish(env, class, members, codes, 1, Vec::new())?;
-    if let Some(a) = class.attached.get() {
+    if let Some(a) = class.attached() {
         let _ = a.throws.set(env.global(throws));
     }
     Ok(loader.note(class).object())
@@ -121,7 +121,7 @@ fn undeclared(env: &Env, me: &Method, index: usize, thrown: Thrown) -> Thrown {
         return env.throw_object(e);
     }
     let declared = || -> Result<bool, Thrown> {
-        let Some(all) = me.class().attached.get().and_then(|a| a.throws.get()) else { return Ok(false) };
+        let Some(all) = me.class().attached().and_then(|a| a.throws.get()) else { return Ok(false) };
         let list = env.elements::<Ref>(all.get(env))?.get(index);
         if list.is_null() {
             return Ok(false);

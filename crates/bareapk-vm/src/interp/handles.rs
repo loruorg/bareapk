@@ -84,7 +84,7 @@ impl Env {
 
     /// The types of a prototype in code of `from`.
     pub(super) fn shape_of_proto(&self, from: &'static Class, index: u32) -> Result<Shape, Thrown> {
-        let file = from.dex.expect("bytecode comes from a DEX file");
+        let file = from.file().expect("bytecode comes from a DEX file");
         let bad = |e: bareapk_dex::Error| self.throw("java/lang/VerifyError", &e.to_string());
         let proto = file.dex.proto(index).map_err(bad)?;
         let params = proto.params.iter().map(|t| self.resolve_type(from, t)).collect::<Result<_, _>>()?;
@@ -356,12 +356,12 @@ impl Env {
     }
 
     pub(super) fn resolve_method_type(&self, from: &'static Class, index: u32) -> Result<Ref, Thrown> {
-        let file = from.dex.expect("bytecode comes from a DEX file");
+        let file = from.file().expect("bytecode comes from a DEX file");
         self.constant(file, 0, index, || self.method_type(&self.shape_of_proto(from, index)?))
     }
 
     pub(super) fn resolve_method_handle(&self, from: &'static Class, index: u32) -> Result<Ref, Thrown> {
-        let file = from.dex.expect("bytecode comes from a DEX file");
+        let file = from.file().expect("bytecode comes from a DEX file");
         self.constant(file, 1, index, || self.make_method_handle(from, file, index))
     }
 
@@ -439,7 +439,7 @@ impl Env {
 
     /// `invoke-custom`: a bootstrap method makes the call site once, and its target runs each time.
     pub(super) fn invoke_custom(&self, from: &'static Class, site: u32, args: &[u32]) -> Result<u64, Thrown> {
-        let file = from.dex.expect("bytecode comes from a DEX file");
+        let file = from.file().expect("bytecode comes from a DEX file");
         let bad = |e: bareapk_dex::Error| self.throw("java/lang/ClassFormatError", &e.to_string());
         let values: Vec<DexValue<'static>> =
             file.dex.call_site(site).map_err(bad)?.iter().collect::<Result<_, _>>().map_err(bad)?;

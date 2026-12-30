@@ -83,13 +83,13 @@ pub(super) fn register(reg: &mut Registry) {
         "hasStaticInitializer",
         "(Ljava/lang/Class;Z)Z",
         |env: &Env, c: Ref, inherited: bool| {
-            let own = |c: &Class| c.methods.iter().any(|m| m.name_bytes() == b"<clinit>");
+            let own = |c: &Class| c.methods().iter().any(|m| m.name_bytes() == b"<clinit>");
             let mut up = Some(env.class_static(c));
             while let Some(c) = up {
                 if own(c) || !inherited {
                     return own(c);
                 }
-                up = c.superclass;
+                up = c.parent();
             }
             false
         },
@@ -232,13 +232,13 @@ pub(super) fn arraycopy(
     if checked {
         for i in 0..count {
             let v: Ref = env.load_at(from, array_data(2) + (start + i) as u32 * 4, Relaxed);
-            let element = b.component.expect("an array has a type of elements");
+            let element = b.element().expect("an array has a type of elements");
             if !v.is_null() && !env.class_of_static(v).is_subclass_of(element) {
                 let text = format!(
                     "source[{}] of type {} cannot be stored in destination array of type {}",
                     start + i,
                     env.class_of(v).name(),
-                    crate::class::source_name(b.descriptor)
+                    crate::class::source_name(b.desc())
                 );
                 return Err(env.throw("java/lang/ArrayStoreException", &text));
             }
@@ -269,9 +269,27 @@ fn log_i18n(env: &Env, level: i32, text: Option<String>, error: Ref) {
     log(env, letter.into(), text, error);
 }
 
+/// The last line of the log, and how often it came again since then.
+#[derive(Default)]
+struct LastLine(std::sync::Mutex<(String, u64)>);
+
+/// Equal lines after each other become one with their number, as the log of a phone has them. Some code of the platform writes
+/// the same line for each character of a text.
 fn log(env: &Env, level: u16, text: Option<String>, error: Ref) {
     let level = char::from_u32(level.into()).unwrap_or('?');
-    eprintln!("{level} System: {}", text.unwrap_or_default());
+    let line = format!("{level} System: {}", text.unwrap_or_default());
+    let last = env.vm().extension::<LastLine>();
+    let mut last = last.0.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 == line && error.is_null() {
+        last.1 += 1;
+        return;
+    }
+    if last.1 > 0 {
+        eprintln!("{level} System: the last line came {} more times", last.1);
+    }
+    eprintln!("{line}");
+    *last = (line, 0);
+    drop(last);
     if !error.is_null() {
         eprintln!("{}", env.describe(error));
     }

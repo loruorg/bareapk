@@ -319,8 +319,13 @@ fn dex_files(reg: &mut Registry) {
 
 /// Makes the `long[]` that stands for opened files. The first number belongs to compiled code, which is never there.
 fn cookie(env: &Env, files: Vec<DexFile>) -> Result<Ref, Thrown> {
-    let numbers: Vec<i64> =
-        std::iter::once(0).chain(files.into_iter().map(|f| env.vm().add_dex_file(f))).collect();
+    let mut numbers = vec![0i64];
+    for f in files {
+        let Some(file) = env.vm().add_dex_file(f) else {
+            return Err(env.throw("java/lang/OutOfMemoryError", "too many DEX files"));
+        };
+        numbers.push(file.number().into());
+    }
     env.new_array_from(&numbers)
 }
 

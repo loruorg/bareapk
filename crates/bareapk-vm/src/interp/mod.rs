@@ -676,7 +676,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     let v = r!(inst >> 8);
                                     if v != 0 {
                                         let array = r!(u!(1) & 0xff);
-                                        let of = env.class_of_static(Ref::from_offset(array)).component;
+                                        let of = env.class_of_static(Ref::from_offset(array)).element();
                                         let is = env.class_of_static(Ref::from_offset(v));
                                         if !of.is_some_and(|c| c.id == is.id || is.is_subclass_of(c)) {
                                             throw!(env.throw_store(v, array));
