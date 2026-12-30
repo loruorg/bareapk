@@ -24,6 +24,11 @@ impl Host {
         self.page
     }
 
+    /// Where a shared mapping can begin: at multiples of this.
+    pub fn view_unit(&self) -> usize {
+        self.page_size()
+    }
+
     /// Guest and host have the same bits for read, write and execute.
     fn bits(&self, prot: i32) -> i32 {
         if self.native_code || prot & PROT_EXEC == 0 { prot } else { prot & !PROT_EXEC | PROT_READ }
@@ -273,7 +278,7 @@ pub unsafe fn close(at: usize, len: usize) {
 }
 
 /// Reserves `size` bytes at a multiple of `size`, with `guard` closed bytes on both sides.
-pub fn reserve(size: usize, guard: usize) -> Result<usize> {
+pub fn reserve(size: usize, guard: usize, _views: std::ops::Range<usize>) -> Result<usize> {
     let all = 2 * size + 2 * guard;
     let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
     // SAFETY: a new mapping without permissions changes nothing that exists.

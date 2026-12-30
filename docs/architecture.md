@@ -211,8 +211,9 @@ through the page cache.
 The files are in the folder `start` of the platform, one for each version of a program. The name comes from a digest of all
 that the contents depend on: the platform's list of files, the program, the processor, the user, the environment, and the
 natives with their marks. The file with machine code has the same name. `bareapk setup` makes the image.
-Without one an app starts slower and works the same, and a process with low priority makes it eight seconds later. The maker writes
-under another name, reads the file again and renames it. The eight newest images stay.
+Without one an app starts slower and works the same. After its first picture a process with low priority makes the image, also
+if the app ends meanwhile. The maker writes under another name, reads the file again and renames it. The eight newest
+images stay. The log and `info` of a session say if it has the image.
 
 ## Natives
 
