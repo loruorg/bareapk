@@ -36,6 +36,7 @@ aead = "0.6"
 aes = "0.9"
 aes-gcm = "0.11"
 aes-gcm-siv = "0.12"
+arboard = { version = "3.7", default-features = false }
 amr-nb = "0.2.5"
 amr-wb = "0.4.4"
 av1oxide = { version = "0.6.2", default-features = false, features = ["std"] }
@@ -79,6 +80,13 @@ md-5 = "0.11"
 memmap2 = "0.9.9"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
 num-bigint = "0.4.6"
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+objc2-core-graphics = { version = "0.3.2", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false }
+objc2-io-surface = { version = "0.3.2", default-features = false }
+objc2-quartz-core = { version = "0.3.2", default-features = false }
 p224 = { version = "0.14.0-rc.15", default-features = false, features = ["ecdsa"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
@@ -109,6 +117,7 @@ serde_json = "1"
 sha1 = { version = "0.11", features = ["oid"] }
 sha2 = { version = "0.11.3", features = ["oid"] }
 socket2 = { version = "0.6", features = ["all"] }
+softbuffer = { version = "0.4.8", default-features = false }
 spki = "0.8"
 taffy = { version = "0.17", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 tempfile = "3"
@@ -119,6 +128,7 @@ tokio-stream = "0.1"
 unicode-bidi = "0.3.18"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 windows-sys = "0.61.2"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 x25519-dalek = { version = "3", default-features = false }
 zune-jpeg = "0.5.19"
 

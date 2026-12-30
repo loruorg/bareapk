@@ -1,2 +1,4 @@
+# Tests compare texts, so each system gets the same line ends.
+* text=auto eol=lf
 # Each lane adds dependencies here. Both sides of a merge stay.
 /Cargo.toml merge=union
