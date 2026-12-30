@@ -174,7 +174,7 @@ impl Space {
             fixed: OnceLock::new(),
             shared,
             mapped: Mutex::default(),
-            images: Mutex::new(image.and_then(|i| mapped(base, i)).into_iter().collect()),
+            images: Mutex::new(image.map(|i| mapped(base, i)).into_iter().collect()),
             changes: AtomicU32::new(1),
             usable: Mutex::default(),
         };
@@ -238,7 +238,7 @@ impl Space {
         for s in &image.head.sections {
             self.range.map_file(s.place as usize, &image.file, s.offset, s.length as usize, Access::Copy)?;
         }
-        self.images().extend(mapped(self.base, image));
+        self.images().push(mapped(self.base, image));
         self.note_change();
         Ok(())
     }
@@ -553,11 +553,11 @@ impl Drop for Space {
     }
 }
 
-/// Where the sections of an image are. None if the system has no more descriptors, which costs only memory.
-fn mapped(base: *mut u8, image: &ImageFile) -> Option<Mapped> {
+/// Where the sections of an image are.
+fn mapped(base: *mut u8, image: &ImageFile) -> Mapped {
     let part = |s: &Section| (base as usize + s.place as usize, s.length as usize, s.offset);
     let parts = image.head.sections.iter().filter(|s| s.length > 0).map(part).collect();
-    Some(Mapped { file: image.file.try_clone().ok()?, parts })
+    Mapped { file: image.file.try_clone().ok(), parts }
 }
 
 /// Opens a part of the range for memory, but not the place for the objects of an app. A file can go there later.
