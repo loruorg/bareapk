@@ -237,7 +237,7 @@ impl Vm {
     /// Starts a runtime. The calling thread becomes its main thread as long as the returned guard lives.
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
         let files = open_boot_files(&options.image)?;
-        let space = Arc::new(Space::new().map_err(StartError::Memory)?);
+        let space = Arc::new(Space::new(options.os.is_small()).map_err(StartError::Memory)?);
         space.tables().set_space(&space);
         let heap = Heap::new(space.clone(), options.heap_max).map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());

@@ -98,13 +98,13 @@ fn statfs_bytes(s: &StatFs) -> [u8; 120] {
 }
 
 /// The two times of `utimensat`. A null pointer means "now" for both.
-fn two_times(at: u64) -> Result<(Option<Time>, Option<Time>)> {
+fn two_times(t: &Thread, at: u64) -> Result<(Option<Time>, Option<Time>)> {
     const NOW: i64 = 0x3fff_ffff;
     const OMIT: i64 = 0x3fff_fffe;
     if at == 0 {
         return Ok((Some(Time::now()), Some(Time::now())));
     }
-    let v: [i64; 4] = user::read(at)?;
+    let v: [i64; 4] = t.longs(at)?;
     let one = |sec: i64, nsec: i64| match nsec {
         NOW => Ok(Some(Time::now())),
         OMIT => Ok(None),
@@ -221,7 +221,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             82 => ok(os.fsync(d0, false)),
             83 | 84 => ok(os.fsync(d0, true)),
             88 => {
-                let (at, mt) = two_times(a[2])?;
+                let (at, mt) = two_times(t, a[2])?;
                 if a[1] == 0 {
                     ok(os.futimens(d0, at, mt))
                 } else {
