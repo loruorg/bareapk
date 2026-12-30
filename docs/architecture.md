@@ -117,6 +117,18 @@ session collects garbage, empties its caches, packs its pictures and takes the p
 again after 2, 4, 8 and at last every 32 seconds. While the app plays sound there is no collection, because apps forget to keep
 their players. An app that never stops takes the pages of files out of its memory every 3 seconds.
 
+At the end of a rest the runtime sleeps (`Vm::sleep`). All threads stand still outside of managed code, as for a collection.
+Then the changed pages of class data and of the Java heap are packed, and the parts are closed (`bareapk_mem::Cold`). The world
+stays stopped, so the first thread that wants to run managed code brings all pages back before it goes on. This takes 3 ms for
+10 MB. Two rules make it safe:
+
+- Code in `Env::blocking` does not use memory of the runtime. If it does, the fault brings the pages back, and the test
+  `drowsy` fails.
+- The system can write to a buffer at any time without a fault. So whoever gives the address of an array away calls
+  `Env::lend`, and the pages of such arrays stay as they are.
+
+Windows has no such sleep. It packs pages by itself after a session has given them back.
+
 A window that rests has no pixels when they do not pack well. Its display list draws them again (`Sheet`).
 
 `bareapk memory APP.apk --code` prints what the memory of an app is used for.
