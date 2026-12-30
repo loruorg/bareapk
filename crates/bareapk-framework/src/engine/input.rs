@@ -98,6 +98,10 @@ fn motion(
         ..Motion::default()
     };
     (out.transform[2], out.transform[5]) = (-to.left as f32, -to.top as f32);
+    // A group of views gives events of a mouse to the child at this place.
+    if let (MOUSE, [pointer, ..]) = (source, fingers) {
+        out.cursor = (pointer.x, pointer.y);
+    }
     out
 }
 
