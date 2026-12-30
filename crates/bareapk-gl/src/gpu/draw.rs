@@ -11,9 +11,11 @@ use super::work::{Place, Work};
 use super::{Gpu, SamplerKey, formats};
 use crate::device::driver::numbers;
 use crate::device::{
-    Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Target, Topology, Vertices,
+    Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Sampled, Target, Topology,
+    Vertices,
 };
 use crate::glsl::Stage;
+use crate::glsl::link::{SamplerSlot, Stages};
 use crate::glsl::lower::{
     COUNTERS, Component, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, Options, PASSED_PLACE,
     driver, has_middle, passed,
@@ -370,6 +372,20 @@ impl Gpu {
         }
     }
 
+    /// Textures for the shaders that run on the processor, with the texels of the card. The other slots stay as they are.
+    fn fetch_textures(d: &Draw<'_>, seen: impl Fn(Stages) -> bool) -> Vec<Sampled> {
+        let slots = &d.resources.program.linked().samplers;
+        let bring = |(slot, given): (&SamplerSlot, &Sampled)| {
+            let mut out = given.clone();
+            if let Some(texture) = given.texture.as_ref().filter(|t| seen(slot.stages) && own(t).is_some()) {
+                // One without memory is black, as a texture that is not complete.
+                out.texture = crate::soft::copy_of(&**texture, given.first_level, given.named_levels).ok();
+            }
+            out
+        };
+        slots.iter().zip(d.resources.samplers).map(bring).collect()
+    }
+
     /// Draws triangles that the processor has made.
     fn draw_passed(
         self: &Arc<Self>,
@@ -409,7 +425,9 @@ impl Gpu {
         if d.capture.is_some() {
             // No card has a command to keep the outputs of vertices, so the processor makes them.
             self.fetch_sources(d);
-            program.captures()?.run(d)?;
+            let samplers = Self::fetch_textures(d, |s| s != Stages::of(Stage::Fragment));
+            let resources = Resources { samplers: &samplers, ..d.resources.clone() };
+            program.captures()?.run(&Draw { resources, ..d.clone() })?;
         }
         let scissor = d.scissor;
         if d.raster.discard || scissor.is_empty() || d.viewport.is_empty() || d.vertices.count() == 0 {
@@ -429,7 +447,9 @@ impl Gpu {
         let made = if staged || (d.topology.corners() == 2 && width > 1.0) {
             self.fetch_sources(d);
             // A run for the buffers of the app has counted the primitives already.
-            let counted = Draw { made: d.made.filter(|_| d.capture.is_none()), ..d.clone() };
+            let samplers = Self::fetch_textures(d, |s| s != Stages::of(Stage::Fragment));
+            let resources = Resources { samplers: &samplers, ..d.resources.clone() };
+            let counted = Draw { made: d.made.filter(|_| d.capture.is_none()), resources, ..d.clone() };
             let made = program.captures()?.pass(&counted, width, depth_range(d.depth_range).2)?;
             if made.are_shapes && d.raster.cull == Some(Culled::Both) {
                 return Ok(());

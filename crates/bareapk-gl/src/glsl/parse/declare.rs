@@ -14,7 +14,7 @@ use crate::glsl::types::{Member, Precision, Scalar, Struct, Type};
 use crate::limits;
 
 /// An array with more elements is an error of the shader, or an attack.
-const LARGEST_ARRAY: u32 = 1 << 16;
+const LARGEST_ARRAY: u32 = 1 << 20;
 const LARGEST_TYPE: usize = 1 << 20;
 
 impl Parser {
@@ -314,6 +314,9 @@ impl Parser {
         };
         self.expect(";")?;
         let storage = q.storage.unwrap_or(Storage::Uniform);
+        if q.layout.packing == Packing::Std430 && storage != Storage::Buffer {
+            return self.fail("only a storage buffer can be std430");
+        }
         let again = self
             .variables
             .iter()
@@ -338,6 +341,11 @@ impl Parser {
             }
         }
         let ty = self.sized_input(ty, storage, q.layout.patch);
+        if io {
+            self.check_corners(&ty, storage, q.layout.patch)?;
+        } else if matches!(&ty, Type::Array(of, _) if of.is_array()) {
+            return self.fail("an array of blocks has one size only");
+        }
         let id = self.add_variable(instance.clone(), ty.clone(), storage, q.layout);
         self.variables[id as usize].block = Some(name);
         if !instance.is_empty() {
@@ -558,6 +566,24 @@ impl Parser {
         Ok(())
     }
 
+    /// Between some stages, each variable has one value for each corner of a primitive.
+    fn check_corners(&self, ty: &Type, storage: Storage, patch: bool) -> Parsed<()> {
+        let corners = match (self.stage, storage) {
+            _ if patch => return Ok(()),
+            (Stage::Geometry, Storage::In) => self.geometry.input.map(|p| p.corners()),
+            (Stage::TessControl | Stage::TessEvaluation, Storage::In) => Some(limits::PATCH_VERTICES as u32),
+            (Stage::TessControl, Storage::Out) => self.tessellation.vertices,
+            _ => return Ok(()),
+        };
+        match (ty, corners) {
+            (Type::Array(_, Some(own)), Some(corners)) if *own != corners => {
+                self.fail(format!("an array with one value for each corner has {corners} elements here"))
+            }
+            (Type::Array(..), _) => Ok(()),
+            _ => self.fail("this variable needs one value for each corner, so it must be an array"),
+        }
+    }
+
     fn check_interface(&self, ty: &Type, storage: Storage, layout: &Layout) -> Parsed<()> {
         if storage == Storage::In && self.stage == Stage::Compute {
             return self.fail("a compute shader has no inputs of its own");
@@ -567,6 +593,7 @@ impl Parser {
         if has(&is(Scalar::Bool)) {
             return self.fail("inputs and outputs cannot be bool");
         }
+        self.check_corners(ty, storage, layout.patch)?;
         let whole = has(&is(Scalar::Int)) || has(&is(Scalar::Uint));
         let (inner, _) = ty.innermost();
         let is_matrix = inner.shape().is_some_and(|s| s.is_matrix());
@@ -593,7 +620,7 @@ impl Parser {
             }
             return Ok(());
         }
-        if self.version < 310
+        if (self.version < 310 || layout.patch)
             && let Type::Struct(s) = inner
             && (ty.is_array() || s.members.iter().any(|m| m.ty.is_array() || matches!(m.ty, Type::Struct(_))))
         {

@@ -124,8 +124,7 @@ pub const FUNCTIONS: &[Function] = &[
         if a.u(0) != gl::SAMPLE_POSITION {
             return Err(gl::INVALID_ENUM.into());
         }
-        const PLACES: [[f32; 2]; 4] = [[0.375, 0.125], [0.875, 0.375], [0.125, 0.625], [0.625, 0.875]];
-        let place = PLACES.get(a.u(1) as usize).ok_or(Stop::Error(gl::INVALID_VALUE))?;
+        let place = crate::limits::SAMPLE_PLACES.get(a.u(1) as usize).ok_or(Stop::Error(gl::INVALID_VALUE))?;
         a.put(2, place)?;
         Ok(0)
     }),

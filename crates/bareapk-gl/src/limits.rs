@@ -34,6 +34,8 @@ pub const COMPUTE_GROUP_SIZE: [usize; 3] = [128, 128, 64];
 pub const COMPUTE_INVOCATIONS: usize = 128;
 pub const COMPUTE_SHARED_BYTES: usize = 16384;
 pub const SAMPLES: usize = 4;
+/// Where the samples lie in a pixel, as on every card.
+pub const SAMPLE_PLACES: [[f32; 2]; SAMPLES] = [[0.375, 0.125], [0.875, 0.375], [0.125, 0.625], [0.625, 0.875]];
 pub const PATCH_VERTICES: usize = 32;
 pub const TESS_LEVEL: usize = 64;
 pub const GEOMETRY_VERTICES: usize = 256;

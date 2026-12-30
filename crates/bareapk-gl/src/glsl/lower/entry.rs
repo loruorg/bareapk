@@ -271,7 +271,9 @@ impl Writer<'_, '_> {
             }
             Known::HelperInvocation => return Ok(self.constant(&Type::BOOL, &[0])),
             Known::SamplePosition => {
-                return Ok(self.constant(&Type::vector(Scalar::Float, 2), &[0.5f32.to_bits(); 2]));
+                let index = self.builtin_argument(BuiltIn::SampleIndex, one(Scalar::Uint));
+                let index = self.convert(index, naga::Scalar::I32);
+                return self.place_of_sample(index);
             }
             Known::Layer => {
                 let number = Memory::driver(driver::LAYER, Type::INT);

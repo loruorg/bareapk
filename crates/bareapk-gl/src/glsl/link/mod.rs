@@ -55,6 +55,10 @@ pub struct ImageSlot {
 pub struct Stages(pub u8);
 
 impl Stages {
+    pub fn of(stage: Stage) -> Self {
+        Self(1 << stage as u8)
+    }
+
     pub fn add(&mut self, stage: Stage) {
         self.0 |= 1 << stage as u8;
     }

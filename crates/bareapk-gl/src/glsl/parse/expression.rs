@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::{Parsed, Parser, Symbol};
+use crate::glsl::Stage;
 use crate::glsl::builtin::{self, Function as Builtin, TextureOp};
 use crate::glsl::constant;
 use crate::glsl::token::Kind;
@@ -84,6 +85,22 @@ impl Parser {
         })
     }
 
+    /// Every run of a control shader writes its own corner only.
+    fn check_corner(&self, of: &Expr, index: &Expr) -> Parsed<()> {
+        use builtin::Variable as Known;
+        let ExprKind::Variable(id) = of.kind else { return Ok(()) };
+        let v = &self.variables[id as usize];
+        let whole = matches!(v.known, Some(Known::TessLevelOuter | Known::TessLevelInner | Known::BoundingBox));
+        if self.stage != Stage::TessControl || v.storage != Storage::Out || v.layout.patch || whole {
+            return Ok(());
+        }
+        let known = |id: u32| self.variables[id as usize].known;
+        if matches!(index.kind, ExprKind::Variable(id) if known(id) == Some(Known::InvocationId)) {
+            return Ok(());
+        }
+        self.fail(format!("a control shader writes '{}' at gl_InvocationID only", v.name))
+    }
+
     /// Checks that an expression names a place that can be written.
     pub(super) fn check_target(&self, e: &Expr) -> Parsed<()> {
         let part = match &e.kind {
@@ -111,7 +128,11 @@ impl Parser {
                 }
                 a
             }
-            ExprKind::Index(a, _) | ExprKind::Member(a, _) => a,
+            ExprKind::Index(a, index) => {
+                self.check_corner(a, index)?;
+                a
+            }
+            ExprKind::Member(a, _) => a,
             _ => return self.fail("the left side is a value that cannot be changed"),
         };
         self.check_target(part)
@@ -261,7 +282,8 @@ impl Parser {
                 && matches!(of.kind, ExprKind::Variable(_))
         });
         let color = of.ty.is_array()
-            && root.is_some_and(|v| v.storage == Storage::Out && self.stage == crate::glsl::Stage::Fragment)
+            && root.is_some_and(|v| v.storage == Storage::Out && v.known != Some(builtin::Variable::SampleMask))
+            && self.stage == Stage::Fragment
             && self.version >= 300;
         if color || ((opaque || block) && !dynamic) {
             return self.fail("this array needs a constant index");
@@ -513,7 +535,14 @@ impl Parser {
 
     fn construct(&mut self, ty: Type, mut args: Vec<Expr>) -> Parsed<Expr> {
         let ty = match ty {
-            Type::Array(of, None) if !of.is_unsized() => Type::Array(of, Some(args.len() as u32)),
+            // The values say the sizes that the text leaves out.
+            Type::Array(of, count) if count.is_none() || of.is_unsized() => {
+                let of = match args.first() {
+                    Some(first) if of.is_unsized() => Arc::new(of.with_sizes_of(&first.ty)),
+                    _ => of,
+                };
+                Type::Array(of, count.or(Some(args.len() as u32)))
+            }
             ty => ty,
         };
         if args.is_empty() {

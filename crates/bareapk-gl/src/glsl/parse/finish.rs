@@ -45,6 +45,9 @@ impl Parser {
                     .fail("a geometry shader needs layouts for its input, its output and max_vertices");
             }
         }
+        if self.stage == Stage::TessControl && self.tessellation.vertices.is_none() {
+            return self.fail("a control shader needs a layout with the number of vertices");
+        }
         self.mark_counted();
         // Each program keeps them as long as it lives.
         self.variables.shrink_to_fit();

@@ -216,6 +216,16 @@ impl Type {
         matches!(self, Self::Array(..))
     }
 
+    /// Fills the sizes that an array of arrays lacks from another type.
+    pub fn with_sizes_of(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Array(of, count), Self::Array(own, given)) => {
+                Self::Array(Arc::new(of.with_sizes_of(own)), count.or(*given))
+            }
+            _ => self.clone(),
+        }
+    }
+
     pub fn is_unsized(&self) -> bool {
         self.contains(&|t| matches!(t, Self::Array(_, None)))
     }

@@ -329,3 +329,44 @@ fn images_count() {
         }
     });
 }
+
+#[test]
+fn a_geometry_shader_reads_a_texture() {
+    everywhere(32, |app| {
+        let vertex = "void main() { gl_Position = vec4(0, 0, 0, 1); }";
+        let geometry = "layout(points) in; layout(triangle_strip, max_vertices = 3) out; flat out vec4 seen;\n\
+            uniform sampler2D map;\n\
+            void main() { for (int c = 0; c < 3; c++) { seen = textureLod(map, vec2(0.75, 0.25), 1.0);\n\
+              gl_Position = vec4(vec2(c & 1, c >> 1) * 4.0 - 1.0, 0, 1); EmitVertex(); } }";
+        let fragment = "flat in vec4 seen; out vec4 result; void main() { result = seen; }";
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        gl!(app, glTexStorage2D(TEXTURE_2D, 3, RGBA8, 4, 4));
+        let level = [common::RED, common::BLUE, common::WHITE, common::WHITE].concat();
+        gl!(app, glTexSubImage2D(TEXTURE_2D, 1, 0, 0, 2, 2, RGBA, UNSIGNED_BYTE, &level[..]));
+        program(app, &[(VERTEX_SHADER, vertex), (GEOMETRY_SHADER, geometry), (FRAGMENT_SHADER, fragment)]);
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        gl!(app, glDrawArrays(POINTS, 0, 1));
+        app.check();
+        app.expect(20, 20, common::BLUE);
+    });
+}
+
+#[test]
+fn arrays_get_their_sizes_from_their_values() {
+    everywhere(32, |app| {
+        let vertex = "in vec2 at; void main() { gl_Position = vec4(at, 0, 1); }";
+        let fragment = "out vec4 result; uniform float one;\n\
+            void main() { float[2][3] a; a = float[][](float[](0.0, one, 0.0), float[](0.0, 0.0, one));\n\
+              float b[][3] = float[][3](float[3](one, one, one));\n\
+              result = vec4(a[0][1], b[0][2] - a[1][2], float(b.length()), 1); }";
+        let p = program(app, &[(VERTEX_SHADER, vertex), (FRAGMENT_SHADER, fragment)]);
+        let (at, one) = (app.attribute(p, "at"), app.uniform(p, "one"));
+        gl!(app, glUniform1f(one, 1.0f32));
+        app.floats(at, 2, &[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+        app.check();
+        app.expect(20, 20, [255, 0, 255, 255]);
+    });
+}

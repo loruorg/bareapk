@@ -76,24 +76,54 @@ impl Writer<'_, '_> {
                 Ok(None)
             }
             // The value at the middle of the pixel stands for those beside it.
-            Function::InterpolateAtCentroid | Function::InterpolateAtSample => self.value(&args[0]).map(Some),
+            Function::InterpolateAtCentroid => self.value(&args[0]).map(Some),
             Function::InterpolateAtOffset => {
-                let mut value = self.value(&args[0])?;
+                let value = self.value(&args[0])?;
                 let offset = self.value(&args[1])?;
-                let rows = args[0].shape().map_or(1, |s| s.rows);
-                let start = value;
-                for (i, axis) in [naga::DerivativeAxis::X, naga::DerivativeAxis::Y].into_iter().enumerate() {
-                    let ctrl = naga::DerivativeControl::None;
-                    let slope = self.push(Expression::Derivative { axis, ctrl, expr: start });
-                    let by = self.push(Expression::AccessIndex { base: offset, index: i as u32 });
-                    let by = self.splat(by, rows);
-                    let part = self.binary(Op::Multiply, slope, by);
-                    value = self.binary(Op::Add, value, part);
-                }
-                Ok(Some(value))
+                Ok(Some(self.beside(value, offset, args[0].shape().map_or(1, |s| s.rows))))
+            }
+            Function::InterpolateAtSample => {
+                let value = self.value(&args[0])?;
+                let sample = self.value(&args[1])?;
+                let place = self.place_of_sample(sample)?;
+                let middle = self.constant(&Type::vector(Scalar::Float, 2), &[0.5f32.to_bits(); 2]);
+                let offset = self.binary(Op::Subtract, place, middle);
+                Ok(Some(self.beside(value, offset, args[0].shape().map_or(1, |s| s.rows))))
             }
             _ => Err(format!("the function {f:?} is not written")),
         }
+    }
+
+    /// An input at another place of the pixel, from the way in which it changes there.
+    fn beside(&mut self, start: H, offset: H, rows: u8) -> H {
+        let mut value = start;
+        for (i, axis) in [naga::DerivativeAxis::X, naga::DerivativeAxis::Y].into_iter().enumerate() {
+            let ctrl = naga::DerivativeControl::None;
+            let slope = self.push(Expression::Derivative { axis, ctrl, expr: start });
+            let by = self.push(Expression::AccessIndex { base: offset, index: i as u32 });
+            let by = self.splat(by, rows);
+            let part = self.binary(Op::Multiply, slope, by);
+            value = self.binary(Op::Add, value, part);
+        }
+        value
+    }
+
+    /// Where a sample lies in its pixel, from 0 to 1. A pixel with one sample has it in the middle.
+    pub fn place_of_sample(&mut self, sample: H) -> Lowered<H> {
+        let pair = Type::vector(Scalar::Float, 2);
+        let count = Memory::driver(driver::DEPTH_RANGE + 12, Type::INT);
+        let count = self.load_spot(&Spot::Memory(count), &Type::INT)?;
+        let one = self.int(1);
+        let mut place = self.constant(&pair, &[0.5f32.to_bits(); 2]);
+        for (i, at) in crate::limits::SAMPLE_PLACES.iter().enumerate() {
+            let own = self.constant(&pair, &at.map(f32::to_bits));
+            let number = self.int(i as i32);
+            let is_own = self.binary(Op::Equal, sample, number);
+            let several = self.binary(Op::Greater, count, one);
+            let condition = self.binary(Op::LogicalAnd, is_own, several);
+            place = self.push(Expression::Select { condition, accept: own, reject: place });
+        }
+        Ok(place)
     }
 
     fn image(&mut self, f: Function, args: &[Expr], result: &Type) -> Lowered<Option<H>> {
