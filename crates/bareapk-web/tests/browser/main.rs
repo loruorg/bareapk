@@ -229,6 +229,28 @@ fn the_browser_starts_no_other_program() {
     }
 }
 
+/// Many pages forbid styles from others, and found words are coloured there too.
+#[test]
+fn found_words_have_a_colour() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<meta http-equiv=Content-Security-Policy content=\"style-src 'none'\"><p>needle<p>needle");
+    s.page.find("needle".into());
+    s.wait("found 0 2");
+    let end = Instant::now() + PATIENCE;
+    loop {
+        if let Picture::Pixels { bitmap, .. } = s.page.picture() {
+            let has = |wanted: u32| {
+                (0..200).any(|y| (0..200).any(|x| bitmap.pixel(x, y).is_some_and(|c| c.to_argb() == wanted)))
+            };
+            if has(0xffff_ff00) && has(0xffff_9632) {
+                break;
+            }
+        }
+        assert!(Instant::now() < end, "no found word has its colour");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 /// The embedder is asked about links, and never about what it has ordered itself.
 #[test]
 fn orders_are_no_questions() {

@@ -482,17 +482,17 @@
 
   let found = [];
   let current = 0;
+  let findSheet = null;
   const paint = () => {
     if (!globalThis.Highlight) return;
     CSS.highlights.set("bareapk-found", new Highlight(...found));
     CSS.highlights.set("bareapk-current", new Highlight(...found.slice(current, current + 1)));
-    if (!document.getElementById("bareapk-find")) {
-      const sheet = document.createElement("style");
-      sheet.id = "bareapk-find";
-      sheet.textContent = "::highlight(bareapk-found){background:#ff0;color:#000}" +
-        "::highlight(bareapk-current){background:#ff9632;color:#000}";
-      document.documentElement.append(sheet);
-    }
+    if (findSheet) return;
+    // The rules of many pages forbid new `<style>` elements, but not this.
+    findSheet = new CSSStyleSheet();
+    findSheet.replaceSync("::highlight(bareapk-found){background-color:#ff0;color:#000}"
+      + "::highlight(bareapk-current){background-color:#ff9632;color:#000}");
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, findSheet];
   };
   const showCurrent = () => {
     paint();
@@ -646,7 +646,8 @@
     clearFind: () => {
       found = [];
       if (globalThis.Highlight) CSS.highlights.clear();
-      document.getElementById("bareapk-find")?.remove();
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== findSheet);
+      findSheet = null;
     },
     isTouchFree: () => !isTaken,
     selectAt: (x, y) => {
