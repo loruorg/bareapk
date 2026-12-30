@@ -11,6 +11,7 @@ use crate::glsl::tree::{
     VariableId,
 };
 use crate::glsl::types::{Member, Precision, Scalar, Struct, Type};
+use crate::limits;
 
 /// An array with more elements is an error of the shader, or an attack.
 const LARGEST_ARRAY: u32 = 1 << 16;

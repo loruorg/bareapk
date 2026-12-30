@@ -84,7 +84,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::glsl::types::{Member, Scalar};
+    use crate::glsl::types::{Member, Precision, Scalar};
 
     #[test]
     fn members_lie_where_the_standard_says() {

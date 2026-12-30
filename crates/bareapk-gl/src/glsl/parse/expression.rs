@@ -460,7 +460,7 @@ impl Parser {
         Ok(self.make(ExprKind::Builtin(found.function, args), found.result))
     }
 
-    fn check_builtin(&self, f: Builtin, args: &[Expr]) -> Parsed<()> {
+    fn check_builtin(&mut self, f: Builtin, args: &[Expr]) -> Parsed<()> {
         match f {
             Builtin::Texture(call) => {
                 if let Some(i) = call.offset {
