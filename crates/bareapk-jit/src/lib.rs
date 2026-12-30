@@ -1,1 +1,102 @@
 //! Compiler from Android DEX bytecode to machine code, based on Cranelift.
+//!
+//! The interpreter of `bareapk-vm` defines what is correct. It notes methods and loops that run often, and [`install`]
+//! makes threads that compile them while the interpreter goes on:
+//!
+//! 1. `flow` splits the code of a method into blocks, from its start or from the head of a loop on.
+//! 2. `facts` finds out which kind of value the readers of each register want, and which references cannot be null.
+//! 3. `translate` makes Cranelift's instructions. What the runtime does not know yet, such as a field that no code has
+//!    used so far, becomes a call of the runtime. There are no assumptions that can turn out wrong later, so machine code
+//!    never has to give an activation back to the interpreter.
+//! 4. The code goes to `memory`, and the runtime sends the next calls there. An activation that is in a loop enters the
+//!    code of the loop when it comes to its head.
+
+/// The parts for processors that Cranelift knows.
+macro_rules! parts {
+    ($($name:ident)*) => { $(
+        #[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
+        mod $name;
+    )* };
+}
+parts! { compile facts flow memory operands queue shape translate }
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bareapk_vm::Vm;
+
+/// Why a method stays with the interpreter.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Refused {
+    /// The code breaks a rule of the format that the interpreter can live with.
+    Damaged,
+    /// It would take too long.
+    Large,
+    /// Cranelift or the system refused. The text has the reason.
+    Failed(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Damaged => f.write_str("the code breaks a rule of the format"),
+            Refused::Large => f.write_str("the method is too large"),
+            Refused::Failed(text) => f.write_str(text),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// What happened to one method or loop.
+pub struct Report {
+    /// The method with its class and types.
+    pub method: String,
+    /// The head of the loop, if this is about a loop.
+    pub loop_at: Option<u32>,
+    /// Bytes of machine code.
+    pub result: Result<usize, Refused>,
+    pub time: Duration,
+    /// Cranelift's instructions and the machine code, if [`Options::explain`] is set.
+    pub text: String,
+}
+
+#[derive(Clone)]
+pub struct Options {
+    /// Threads that compile.
+    pub threads: usize,
+    /// The interpreter looks at what runs after this many calls and rounds of loops.
+    pub period: i32,
+    /// A method that was seen this often is compiled.
+    pub threshold: u32,
+    /// The thread that asks for code waits for it. For tests, because it makes programs do the same in each run.
+    pub wait: bool,
+    /// Gets a report after each compilation.
+    pub report: Option<Arc<dyn Fn(Report) + Send + Sync>>,
+    pub explain: bool,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options { threads: 1, period: 251, threshold: 6, wait: false, report: None, explain: false }
+    }
+}
+
+impl Options {
+    /// Compiles every method before its first call and every loop at its first round, so all code runs as machine code.
+    pub fn eager() -> Options {
+        Options { period: 1, threshold: 1, wait: true, ..Options::default() }
+    }
+}
+
+/// Gives a runtime a compiler. On a processor that Cranelift does not know, the result is an error, and the interpreter
+/// goes on to run all code.
+pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64"))]
+    return queue::install(vm, options);
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
+    {
+        let _ = (vm, options);
+        Err(Refused::Failed("Cranelift makes no code for this processor".into()))
+    }
+}

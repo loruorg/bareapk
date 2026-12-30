@@ -54,6 +54,10 @@ impl Bits {
         Ok(Bits(p.cast(), len))
     }
 
+    pub fn address(&self) -> usize {
+        self.0 as usize
+    }
+
     #[inline(always)]
     pub fn word(&self, offset: u32) -> &AtomicU64 {
         let i = ((offset - HEAP_START) >> 9) as usize;

@@ -5,7 +5,7 @@ use crate::code::Code;
 use crate::error::{Error, Result};
 use crate::mutf8::{self, DexStr};
 use crate::reader::Reader;
-use crate::value::EncodedArray;
+use crate::value::{EncodedArray, Value};
 
 /// The index that stands for "none".
 pub const NO_INDEX: u32 = u32::MAX;
@@ -369,6 +369,15 @@ impl<'a> Dex<'a> {
     pub fn call_site(&self, index: u32) -> Result<EncodedArray<'a>> {
         let off = self.entry(self.call_sites, index, 4, "call site")?.u32()?;
         EncodedArray::read(self.data, off)
+    }
+
+    /// The prototype of the calls at a call site.
+    pub fn call_site_proto(&self, index: u32) -> Result<u32> {
+        match self.call_site(index)?.iter().nth(2) {
+            Some(Ok(Value::MethodType(proto))) => Ok(proto),
+            Some(Err(e)) => Err(e),
+            _ => Err(Error::Invalid { what: "call site without a type", offset: index as usize }),
+        }
     }
 
     pub fn method_handle(&self, index: u32) -> Result<MethodHandleItem> {

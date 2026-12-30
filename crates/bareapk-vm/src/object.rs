@@ -166,7 +166,7 @@ const fn u64_i64(v: u64) -> i64 {
 }
 
 /// The size of an element of an array as a power of two, for the letter of its type.
-pub(crate) fn shift_of(letter: u8) -> u32 {
+pub const fn shift_of(letter: u8) -> u32 {
     match letter {
         b'Z' | b'B' => 0,
         b'C' | b'S' => 1,

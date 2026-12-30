@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering::*;
 
 use bareapk_dex::access;
 
-use super::frame::{ENTRY, Frame, LOCKED};
+use super::frame::{ENTRY, Frame};
 use crate::class::{Class, Kind, Method, dotted, flag, mflag, mutf8_str, source_name};
 use crate::object::Ref;
 use crate::registry::NativeCode;
@@ -63,8 +63,8 @@ impl Env {
         m.registers.store(code.registers, Relaxed);
         m.insns.store(code.insns.as_ptr().cast_mut(), Relaxed);
         m.tables.store(std::ptr::from_ref(file.tables()).cast_mut(), Relaxed);
-        let locked = m.access & (access::SYNCHRONIZED | access::DECLARED_SYNCHRONIZED) != 0;
-        m.kind.store(if locked { Kind::Locked } else { Kind::Bytecode } as u8, Release);
+        // The code of a synchronized method enters and leaves the monitor by its own instructions.
+        m.kind.store(Kind::Bytecode as u8, Release);
         Ok(())
     }
 
@@ -140,14 +140,13 @@ impl Env {
         self.throw("java/lang/StackOverflowError", "stack size exceeded")
     }
 
-    /// Enters the monitor of a synchronized method whose activation is the youngest.
-    pub(crate) fn lock_frame(&self, frame: *mut Frame, this: u32) {
+    /// Enters the monitor of a synchronized native method whose activation is the youngest.
+    fn lock_frame(&self, frame: *mut Frame, this: u32) {
         // SAFETY: `frame` is an activation of this thread.
         let f = unsafe { &*frame };
         let object = if f.method().is_static() { f.class().object() } else { Ref::from_offset(this) };
         self.monitor_enter(object);
         f.lock.set(object);
-        f.flags.set(f.flags.get() | LOCKED);
     }
 
     /// Runs the code of a native method whose activation is the youngest, and ends the activation.
@@ -179,15 +178,14 @@ impl Env {
             let text = format!("{} needs StringFactory", pretty(m));
             return Err(self.throw("java/lang/InternalError", &text));
         }
+        if m.kind() == Kind::Compiled as u8 {
+            debug_assert_eq!(args.len(), usize::from(m.ins), "{m:?}");
+            return self.checked(self.run_compiled(m, args.as_ptr()));
+        }
         let frame = self.push(m, args, ENTRY)?;
         let out = match m.kind() {
             k if k == Kind::Native as u8 => self.run_native(frame),
-            k => {
-                if k == Kind::Locked as u8 {
-                    self.lock_frame(frame, args.first().copied().unwrap_or(0));
-                }
-                super::run(self, frame)
-            }
+            _ => super::run(self, frame),
         };
         self.checked(out)
     }

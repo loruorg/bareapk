@@ -10,7 +10,7 @@ use super::sys;
 use bareapk_dex::Live;
 
 use crate::class::{Class, Method, flag};
-use crate::interp::frame::{ENTRY, Frame};
+use crate::interp::frame::{CALLED, ENTRY, Frame};
 use crate::object::{ARRAY_LENGTH, Ref, STRING_COUNT, STRING_DATA, array_data, shift_of};
 use crate::{Env, Vm};
 
@@ -184,10 +184,14 @@ impl<'a> Marker<'a> {
     /// tells that the activation waits for the method that it called.
     fn scan_frame(&mut self, f: &Frame, called: bool) {
         self.mark_if_object(f.lock.get().offset());
+        if f.compiled().is_some() {
+            // Its values are on the host's stack, which is searched as a whole.
+            return;
+        }
         let method = f.method();
         let is_native = method.insns.load(Relaxed).is_null();
         let count = if is_native { method.ins.into() } else { method.registers.load(Relaxed) };
-        let live = (!is_native).then(|| self.vm.live_registers(method, f.pc_offset(), called));
+        let live = (!is_native).then(|| self.vm.live_registers(method, f.place().1, called));
         let regs = Frame::regs(std::ptr::from_ref(f).cast_mut());
         for i in 0..usize::from(count) {
             if live.as_ref().is_none_or(|l| l.has(i)) {
@@ -206,10 +210,10 @@ impl<'a> Marker<'a> {
         let mut called = false;
         // SAFETY: the thread is stopped, so its activations do not change.
         while let Some(f) = unsafe { frame.as_ref() } {
-            self.scan_frame(f, called);
+            self.scan_frame(f, called || f.flags.get() & CALLED != 0);
             // Host code between two activations can still need the arguments of the call, for example while it starts a
             // class. Without any, the younger one has its own copies.
-            called = f.flags.get() & ENTRY == 0;
+            called = f.flags.get() & ENTRY == 0 && f.compiled().is_none();
             frame = f.prev;
         }
         self.mark_if_object(env.held.get() as u32);

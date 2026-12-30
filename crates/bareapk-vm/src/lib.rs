@@ -10,6 +10,7 @@ compile_error!("the runtime reserves 4 GB of addresses and needs a 64-bit proces
 mod api;
 mod array;
 mod class;
+pub mod compiled;
 mod env;
 mod exception;
 mod hash;
