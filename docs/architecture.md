@@ -368,5 +368,14 @@ process while an activity of another one waits, and when `pm install` or the app
 shell and `adb` stay connected. `Vm::end_threads` ends the old runtime: every wait returns, and an exception that no handler
 gets takes each thread out of its methods. With the last thread the memory of the old runtime is free.
 
+`adb install` can put other packages beside the app (`beside.rs`). They have folders of their own in the profile and share the
+process and the user of the app. `activity/loading.rs` makes the `Application` of such a package before its first part runs.
+`am instrument` starts the process again for the tests of a package (`instrument.rs`). The package that the tests are for is then the
+first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
+sends events and takes pictures.
+
+`timeline.rs` measures each part of a start, in every session. `bareapk run --timing` prints the parts. `steps.rs` has what a phone
+does in its zygote, and what a start image can bring along.
+
 A person and a program can do the same things to an app: touch, type, read the view tree, take pictures. Nothing is
 limited to debuggable apps.
