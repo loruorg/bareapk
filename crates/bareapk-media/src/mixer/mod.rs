@@ -3,6 +3,7 @@
 
 mod effects;
 mod resample;
+mod room;
 mod shape;
 mod stretch;
 mod track;
@@ -16,6 +17,7 @@ use parking_lot::{Condvar, Mutex};
 
 pub use effects::{BANDS, Effects, Settings};
 pub use resample::{Frame, Resampler};
+pub use room::Room;
 pub use shape::{Between, Curve, Shaper};
 use track::Output;
 #[cfg(test)]

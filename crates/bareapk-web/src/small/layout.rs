@@ -53,6 +53,8 @@ pub struct Layout<'a> {
     /// Sizes of the pictures, in pixels of the page.
     pub pictures: &'a [(f32, f32)],
     pub window: (f32, f32),
+    /// The page is an old one, for which some rules are different.
+    pub is_quirky: bool,
     /// Boxes that scroll by themselves and have more in them than they show.
     pub overflows: bool,
     /// The borders of the cell that is laid out now, when it shares them with others.
@@ -81,7 +83,26 @@ impl Layout<'_> {
         let b = &self.boxes[root];
         let (top, bottom) = (b.margin[0], b.margin[2]);
         self.boxes[root].y = top;
-        top + self.boxes[root].height + bottom
+        let height = top + self.boxes[root].height + bottom;
+        if self.is_quirky {
+            self.fill_window(root, self.window.1 - height);
+        }
+        height
+    }
+
+    /// The first two boxes of an old page are as high as the window at least. That is no content, so it does not count.
+    fn fill_window(&mut self, root: BoxId, room: f32) {
+        let body = match &self.boxes[root].content {
+            Content::Blocks(children) => children.first().copied(),
+            _ => None,
+        };
+        for id in std::iter::once(root).chain(body) {
+            let b = &mut self.boxes[id];
+            if b.style.own.height != Length::Auto {
+                return;
+            }
+            b.height += room.max(0.0);
+        }
     }
 
     /// Reads margins, borders and padding. Percentages count from the width of the room, also for the sides above and below.
@@ -410,7 +431,7 @@ impl Layout<'_> {
             // Boxes with a width in percent know it only now.
             p.set_atoms(&self.atoms());
         }
-        let height = p.arrange(self.fonts, style, width, &self.atoms());
+        let height = p.arrange(self.fonts, style, width, self.is_quirky, &self.atoms());
         for line in &p.lines {
             for piece in &line.pieces {
                 let run = &p.runs[piece.run];
@@ -609,7 +630,7 @@ impl Layout<'_> {
         let Content::Field(field) = &mut self.boxes[id].content else { return 0.0 };
         let mut p = std::mem::take(&mut field.paragraph);
         p.measure(self.fonts, &style, &|_| Atom::default());
-        let height = p.arrange(self.fonts, &style, width, &|_| Atom::default());
+        let height = p.arrange(self.fonts, &style, width, false, &|_| Atom::default());
         if let Content::Field(field) = &mut self.boxes[id].content {
             field.paragraph = p;
         }

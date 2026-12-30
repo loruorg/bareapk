@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bareapk_native::{Thread, user};
+use bareapk_native::{Loan, Reader, Thread, user};
 use parking_lot::Mutex;
 
 use super::{Answer, Guest, INVALID_OBJECT, Library, OK, text};
@@ -13,7 +13,7 @@ use crate::natives::media::format::{Format, Value};
 struct State {
     format: Format,
     /// Texts and bytes that the app has asked for. It gets their addresses, which hold until it changes the format.
-    lent: HashMap<String, Box<[u8]>>,
+    lent: HashMap<String, Loan>,
 }
 
 #[derive(Default)]
@@ -54,14 +54,23 @@ fn set(g: &Guest, t: &Thread, value: Option<Value>) -> Answer {
     Ok(0)
 }
 
+/// The number in the third argument.
+fn third(t: &Thread, read: fn(&mut Reader) -> Result<u64, u64>) -> Option<u64> {
+    let mut all = t.arguments();
+    let _names = (all.integer().ok()?, all.integer().ok()?);
+    read(&mut all).ok()
+}
+
 /// Keeps bytes for the app and returns their address.
-fn lend(state: &mut State, name: &str, bytes: Vec<u8>) -> u64 {
+fn lend(state: &mut State, t: &Thread, name: &str, bytes: Vec<u8>) -> u64 {
     // The old bytes stay when they are the same, because the app may still use their address.
-    let kept = state.lent.entry(name.to_owned()).or_default();
-    if **kept != *bytes || kept.is_empty() {
-        *kept = bytes.into();
+    if let Some(kept) = state.lent.get(name).filter(|l| l.read().is_ok_and(|old| old == bytes)) {
+        return kept.address();
     }
-    kept.as_ptr() as u64
+    let Ok(made) = t.lend(bytes) else { return 0 };
+    let at = made.address();
+    state.lent.insert(name.to_owned(), made);
+    at
 }
 
 fn get_text(g: &Guest, t: &mut Thread) -> Answer {
@@ -69,7 +78,7 @@ fn get_text(g: &Guest, t: &mut Thread) -> Answer {
     let mut state = f.0.lock();
     let Some(Value::Text(v)) = state.format.get(&name) else { return Ok(0) };
     let bytes = [v.as_bytes(), &[0]].concat();
-    let at = lend(&mut state, &name, bytes);
+    let at = lend(&mut state, t, &name, bytes);
     Ok(t.write_address(t.argument(2), at).is_ok().into())
 }
 
@@ -78,7 +87,7 @@ fn get_bytes(g: &Guest, t: &mut Thread) -> Answer {
     let mut state = f.0.lock();
     let Some(Value::Bytes(v)) = state.format.get(&name) else { return Ok(0) };
     let (bytes, size) = (v.clone(), v.len() as u64);
-    let at = lend(&mut state, &name, bytes);
+    let at = lend(&mut state, t, &name, bytes);
     let given = t.write_address(t.argument(2), at).and_then(|()| t.write_address(t.argument(3), size));
     Ok(given.is_ok().into())
 }
@@ -94,7 +103,7 @@ fn describe(g: &Guest, t: &mut Thread) -> Answer {
     let mut state = f.0.lock();
     let bytes = [state.format.to_string().as_bytes(), &[0]].concat();
     // No name of a value is empty.
-    Ok(lend(&mut state, "", bytes))
+    Ok(lend(&mut state, t, "", bytes))
 }
 
 fn copy(g: &Guest, t: &mut Thread) -> Answer {
@@ -138,10 +147,14 @@ pub(super) fn register(library: Library) -> Library {
         ("AMediaFormat_getBuffer", get_bytes),
         ("AMediaFormat_getRect", get_sides),
         ("AMediaFormat_setInt32", |g, t| set(g, t, Some(Value::Int(t.argument(2) as i32)))),
-        ("AMediaFormat_setInt64", |g, t| set(g, t, Some(Value::Long(t.argument(2) as i64)))),
+        ("AMediaFormat_setInt64", |g, t| set(g, t, third(t, Reader::long).map(|v| Value::Long(v as i64)))),
         ("AMediaFormat_setSize", |g, t| set(g, t, Some(Value::Long(t.argument(2) as i64)))),
-        ("AMediaFormat_setFloat", |g, t| set(g, t, Some(Value::Float(t.float_argument(0))))),
-        ("AMediaFormat_setDouble", |g, t| set(g, t, Some(Value::Double(t.double_argument(0))))),
+        ("AMediaFormat_setFloat", |g, t| {
+            set(g, t, third(t, Reader::float).map(|v| Value::Float(f32::from_bits(v as u32))))
+        }),
+        ("AMediaFormat_setDouble", |g, t| {
+            set(g, t, third(t, Reader::double).map(|v| Value::Double(f64::from_bits(v))))
+        }),
         ("AMediaFormat_setString", |g, t| set(g, t, text(t.argument(2)).map(Value::Text))),
         ("AMediaFormat_setBuffer", |g, t| {
             set(g, t, user::read_bytes(t.argument(2), t.argument(3) as usize).ok().map(Value::Bytes))

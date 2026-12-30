@@ -1,9 +1,10 @@
-//! `android.media.audiofx.AudioEffect`: the equalizer, the bass boost and the loudness enhancer. The mixer does the work.
+//! `android.media.audiofx.AudioEffect`: the equalizer, the bass boost, the loudness enhancer, the virtualizer and the reverbs.
+//! The mixer does the work.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use bareapk_media::mixer::{BANDS, Effects, Settings};
+use bareapk_media::mixer::{BANDS, Effects, Room, Settings};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -57,15 +58,71 @@ mod equalizer {
     pub const ALL: i32 = 9;
 }
 
+/// Numbers of the parameters of a `Virtualizer`.
+mod virtualizer {
+    pub const HAS_STRENGTH: i32 = 0;
+    pub const STRENGTH: i32 = 1;
+    pub const FORCED: i32 = 3;
+    pub const MODE: i32 = 4;
+}
+
+/// The parameters of an `EnvironmentalReverb`, by their numbers: the smallest and the largest value, and the bytes of one.
+/// Levels are hundredths of a decibel, times are milliseconds, and the others thousandths.
+const PLACES: [(i32, i32, usize); 10] = [
+    (-9000, 0, 2),
+    (-9000, 0, 2),
+    (100, 20_000, 4),
+    (100, 2000, 2),
+    (-9000, 1000, 2),
+    (0, 300, 4),
+    (-9000, 2000, 2),
+    (0, 100, 4),
+    (0, 1000, 2),
+    (0, 1000, 2),
+];
+/// Its number for all parameters at once.
+const ALL_PLACES: i32 = 10;
+
+/// The rooms of a `PresetReverb`, in the parameters of the other one. The first one has no echoes.
+const ROOMS: [[i32; 10]; 7] = [
+    [-9000, 0, 1000, 500, -9000, 0, -9000, 0, 1000, 1000],
+    [-400, -600, 1100, 830, -400, 5, 500, 10, 1000, 1000],
+    [-400, -600, 1300, 830, -1000, 20, -200, 20, 1000, 1000],
+    [-400, -600, 1500, 830, -1600, 5, -1000, 40, 1000, 1000],
+    [-400, -600, 1800, 700, -1300, 15, -800, 30, 1000, 1000],
+    [-400, -600, 1800, 700, -2000, 30, -1400, 60, 1000, 1000],
+    [-400, -200, 1300, 900, 0, 2, 0, 10, 1000, 750],
+];
+
+/// What the mixer makes of the parameters. `None` when nobody would hear it.
+fn room(p: &[i32; 10]) -> Option<Room> {
+    let level = |v: i32| 10f32.powf(v as f32 / 2000.0);
+    let part = |v: i32| v as f32 / 1000.0;
+    let room = Room {
+        time: part(p[2]),
+        // High tones that enter with less are gone earlier.
+        high: part(p[3]) * level(p[1] / 2),
+        near: level(p[0] + p[4]),
+        near_after: part(p[5]),
+        far: level(p[0] + p[6]),
+        far_after: part(p[7]),
+        size: part(p[9]),
+    };
+    (room.near > 1e-4 || room.far > 1e-4).then_some(room)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Equalizer { levels: [i16; 5], preset: i16 },
     Bass { strength: i16 },
     Loudness { gain: i32 },
+    Virtualizer { strength: i16 },
+    Preset { room: i16 },
+    Environment { places: [i32; 10] },
 }
 
 /// The type, a number for this program's effect, and the name.
-const KINDS: [(&str, &str, &str, Kind); 3] = [
+const KINDS: [(&str, &str, &str, Kind); 6] = [
     (
         "0bed4300-ddd6-11db-8f34-0002a5d5c51b",
         "5b2f6c1e-7f0b-4a0e-9d53-1c6f0b8a4e01",
@@ -84,12 +141,46 @@ const KINDS: [(&str, &str, &str, Kind); 3] = [
         "Loudness Enhancer",
         Kind::Loudness { gain: 0 },
     ),
+    (
+        "37cc2c00-dddd-11db-8577-0002a5d5c51b",
+        "5b2f6c1e-7f0b-4a0e-9d53-1c6f0b8a4e04",
+        "Virtualizer",
+        Kind::Virtualizer { strength: 0 },
+    ),
+    (
+        "47382d60-ddd8-11db-bf3a-0002a5d5c51b",
+        "5b2f6c1e-7f0b-4a0e-9d53-1c6f0b8a4e05",
+        "Preset Reverb",
+        Kind::Preset { room: 0 },
+    ),
+    (
+        "c2e5d5f0-94bd-4763-9cac-4e234d06839e",
+        "5b2f6c1e-7f0b-4a0e-9d53-1c6f0b8a4e06",
+        "Environmental Reverb",
+        Kind::Environment { places: ROOMS[0] },
+    ),
 ];
+
+struct Part {
+    kind: Kind,
+    enabled: bool,
+    /// A reverb without a session has this for the tracks that send it a part of their sound.
+    own: Option<Arc<Effects>>,
+}
 
 /// All effects of an audio session.
 struct Rack {
     effects: Arc<Effects>,
-    parts: Mutex<HashMap<i32, (Kind, bool)>>,
+    parts: Mutex<HashMap<i32, Part>>,
+}
+
+/// Effects that tracks can send a part of their sound to, by their numbers.
+#[derive(Default)]
+struct Sends(Mutex<HashMap<i32, Weak<Effects>>>);
+
+/// The effect with a number, for a track that sends a part of its sound there.
+pub(super) fn send(vm: &Vm, number: i32) -> Option<Arc<Effects>> {
+    vm.extension::<Sends>().0.lock().get(&number)?.upgrade()
 }
 
 #[derive(Default)]
@@ -117,7 +208,12 @@ impl Rack {
     /// Tells the mixer what all effects do together.
     fn mix(&self) {
         let mut all = Settings::default();
-        for (kind, enabled) in self.parts.lock().values() {
+        for Part { kind, enabled, own } in self.parts.lock().values() {
+            if let Some(own) = own {
+                let room = kind.room().filter(|_| *enabled);
+                own.set(Settings { room, only_echoes: true, ..Settings::default() });
+                continue;
+            }
             match kind {
                 _ if !enabled => (),
                 Kind::Equalizer { levels, .. } => {
@@ -125,6 +221,8 @@ impl Rack {
                 }
                 Kind::Bass { strength } => all.bass += f32::from(*strength) / 1000.0 * MOST_BASS,
                 Kind::Loudness { gain } => all.gain += *gain as f32 / 100.0,
+                Kind::Virtualizer { strength } => all.wide = f32::from(*strength) / 1000.0,
+                Kind::Preset { .. } | Kind::Environment { .. } => all.room = kind.room().or(all.room),
             }
         }
         self.effects.set(all);
@@ -153,6 +251,19 @@ fn band(number: Option<&i32>) -> Option<usize> {
 }
 
 impl Kind {
+    fn is_reverb(&self) -> bool {
+        matches!(self, Kind::Preset { .. } | Kind::Environment { .. })
+    }
+
+    /// The room of a reverb.
+    fn room(&self) -> Option<Room> {
+        match self {
+            Kind::Preset { room: n } => ROOMS.get(usize::try_from(*n).ok()?).and_then(room),
+            Kind::Environment { places } => room(places),
+            _ => None,
+        }
+    }
+
     /// The value of a parameter. `None` when there is no such one.
     fn get(&self, name: &[i32]) -> Option<Vec<u8>> {
         let (first, rest) = name.split_first()?;
@@ -189,6 +300,27 @@ impl Kind {
                 0 => ints(&[*gain]),
                 _ => return None,
             },
+            Kind::Virtualizer { strength } => match *first {
+                virtualizer::HAS_STRENGTH => ints(&[1]),
+                virtualizer::STRENGTH => shorts(&[*strength]),
+                // It imitates no loudspeakers around the listener.
+                virtualizer::MODE => ints(&[0]),
+                _ => return None,
+            },
+            Kind::Preset { room } => match *first {
+                0 => shorts(&[*room]),
+                _ => return None,
+            },
+            Kind::Environment { places } => {
+                let value = |(v, place): (&i32, &(i32, i32, usize))| v.to_ne_bytes()[..place.2].to_vec();
+                match *first {
+                    ALL_PLACES => places.iter().zip(&PLACES).flat_map(value).collect(),
+                    n => {
+                        let n = usize::try_from(n).ok().filter(|n| *n < PLACES.len())?;
+                        value((&places[n], &PLACES[n]))
+                    }
+                }
+            }
         })
     }
 
@@ -230,6 +362,41 @@ impl Kind {
                 *gain = whole.unwrap_or_default().max(0);
                 true
             }
+            (Kind::Virtualizer { strength }, Some(&virtualizer::STRENGTH), [new, ..])
+                if (0..=1000).contains(new) =>
+            {
+                *strength = *new;
+                true
+            }
+            // Zero lets the effect choose the device, and others cannot be forced.
+            (Kind::Virtualizer { .. }, Some(&virtualizer::FORCED), _) => whole == Some(0),
+            (Kind::Preset { room }, Some(0), [new, ..]) if (0..ROOMS.len() as i16).contains(new) => {
+                *room = *new;
+                true
+            }
+            (Kind::Environment { places }, Some(&n), _) => {
+                let wanted = match usize::try_from(n) {
+                    Ok(10) => 0..PLACES.len(),
+                    Ok(n) if n < PLACES.len() => n..n + 1,
+                    _ => return false,
+                };
+                let (mut new, mut rest) = (*places, value);
+                for n in wanted {
+                    let (least, most, size) = PLACES[n];
+                    let Some((bytes, more)) = rest.split_at_checked(size) else { return false };
+                    rest = more;
+                    new[n] = match *bytes {
+                        [a, b] => i16::from_ne_bytes([a, b]).into(),
+                        [a, b, c, d] => i32::from_ne_bytes([a, b, c, d]),
+                        _ => return false,
+                    };
+                    if !(least..=most).contains(&new[n]) {
+                        return false;
+                    }
+                }
+                *places = new;
+                true
+            }
             _ => false,
         }
     }
@@ -240,9 +407,9 @@ fn effect(env: &Env, this: Ref) -> Result<Peer<Effect>, Thrown> {
     Peer::from_raw(env, raw).ok_or_else(|| env.throw_state("the AudioEffect was released"))
 }
 
-fn descriptor(env: &Env, n: usize) -> Result<Ref, Thrown> {
+fn descriptor(env: &Env, n: usize, is_send: bool) -> Result<Ref, Thrown> {
     let (kind, own, name, _) = KINDS[n];
-    let texts = [kind, own, "Insert", name, "BareAPK"];
+    let texts = [kind, own, if is_send { "Auxiliary" } else { "Insert" }, name, "BareAPK"];
     let object = env.new_object("android/media/audiofx/AudioEffect$Descriptor", "()V", ())?;
     for (field, text) in ["type", "uuid"].iter().zip(texts) {
         let id = env.call_static::<Ref>(
@@ -280,16 +447,26 @@ fn set_up(
         env.vm().note_missing(&format!("the audio effect {kind}"));
         return Ok(BAD_VALUE);
     };
+    // Without a session, a reverb is for the tracks that ask for it. The other effects change all sound then.
+    let is_send = session == 0 && KINDS[n].3.is_reverb();
     let number = new_number(env.vm());
     if !ids.is_null() {
         env.elements::<i32>(ids)?.set(0, number);
     }
     if !descriptors.is_null() {
-        env.elements::<Ref>(descriptors)?.set(0, descriptor(env, n)?);
+        env.elements::<Ref>(descriptors)?.set(0, descriptor(env, n, is_send)?);
     }
     if !probe {
         let rack = Rack::of(env.vm(), session);
-        rack.parts.lock().insert(number, (KINDS[n].3, false));
+        let own = is_send.then(Arc::<Effects>::default);
+        if let Some(own) = &own {
+            let sends = env.vm().extension::<Sends>();
+            let mut all = sends.0.lock();
+            all.retain(|_, e| e.strong_count() > 0);
+            all.insert(number, Arc::downgrade(own));
+        }
+        rack.parts.lock().insert(number, Part { kind: KINDS[n].3, enabled: false, own });
+        rack.mix();
         env.set_field(this, EFFECT, Peer::new(env, Effect { rack, number }).raw())?;
     }
     Ok(SUCCESS)
@@ -323,14 +500,14 @@ fn set(env: &Env, this: Ref, size: i32, key: Ref, count: i32, value: Ref) -> Res
     let value: Vec<i8> = env.read_array(value)?;
     let value = &value[..value.len().min(count.max(0) as usize)];
     let done =
-        e.rack.parts.lock().get_mut(&e.number).is_some_and(|p| p.0.set(&key, bytemuck::cast_slice(value)));
+        e.rack.parts.lock().get_mut(&e.number).is_some_and(|p| p.kind.set(&key, bytemuck::cast_slice(value)));
     e.rack.mix();
     Ok(if done { SUCCESS } else { BAD_VALUE })
 }
 
 fn get(env: &Env, this: Ref, size: i32, key: Ref, count: i32, value: Ref) -> Result<i32, Thrown> {
     let (e, key) = (effect(env, this)?, name(env, size, key)?);
-    let found = e.rack.parts.lock().get(&e.number).and_then(|p| p.0.get(&key));
+    let found = e.rack.parts.lock().get(&e.number).and_then(|p| p.kind.get(&key));
     let Some(found) = found.filter(|_| !value.is_null()) else { return Ok(BAD_VALUE) };
     let out = env.elements::<i8>(value)?;
     let count = found.len().min(count.max(0) as usize).min(out.len());
@@ -351,14 +528,14 @@ pub(super) fn register(reg: &mut Registry) {
         .method("native_setEnabled", "(Z)I", |env: &Env, this: Ref, on: bool| {
             let e = effect(env, this)?;
             if let Some(part) = e.rack.parts.lock().get_mut(&e.number) {
-                part.1 = on;
+                part.enabled = on;
             }
             e.rack.mix();
             Ok::<_, Thrown>(SUCCESS)
         })
         .method("native_getEnabled", "()Z", |env: &Env, this: Ref| {
             let e = effect(env, this)?;
-            Ok::<_, Thrown>(e.rack.parts.lock().get(&e.number).is_some_and(|p| p.1))
+            Ok::<_, Thrown>(e.rack.parts.lock().get(&e.number).is_some_and(|p| p.enabled))
         })
         // Apps cannot take an effect away from each other here.
         .method("native_hasControl", "()Z", |_: &Env, _: Ref| true)
@@ -370,8 +547,8 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("native_query_effects", "()[Ljava/lang/Object;", |env: &Env| {
             let refs = env.ref_vec();
-            for n in 0..KINDS.len() {
-                refs.push(descriptor(env, n)?);
+            for (n, kind) in KINDS.iter().enumerate() {
+                refs.push(descriptor(env, n, kind.3.is_reverb())?);
             }
             refs.to_array(env.find_class("android/media/audiofx/AudioEffect$Descriptor")?)
         })
@@ -413,5 +590,32 @@ mod tests {
         let mut loud = KINDS[2].3;
         assert!(loud.set(&[0], &ints(&[500])) && !loud.set(&[0], &[1]));
         assert_eq!(loud.get(&[0]), Some(ints(&[500])));
+        let mut wide = KINDS[3].3;
+        assert!(wide.set(&[virtualizer::STRENGTH], &shorts(&[700])));
+        assert!(
+            wide.set(&[virtualizer::FORCED], &ints(&[0])) && !wide.set(&[virtualizer::FORCED], &ints(&[2]))
+        );
+        assert_eq!(wide.get(&[2, 3, 2]), None);
+    }
+
+    #[test]
+    fn a_reverb_has_a_room() {
+        let mut preset = KINDS[4].3;
+        assert_eq!(preset.room(), None);
+        assert!(preset.set(&[0], &shorts(&[5])) && !preset.set(&[0], &shorts(&[7])));
+        assert!(preset.room().is_some_and(|r| r.time == 1.8 && r.near < r.far));
+        let mut own = KINDS[5].3;
+        assert_eq!(own.room(), None);
+        assert_eq!(own.get(&[ALL_PLACES]).map(|b| b.len()), Some(26));
+        let large =
+            own.set(&[2], &ints(&[5000])) && own.set(&[0], &shorts(&[-100])) && own.set(&[6], &shorts(&[0]));
+        assert!(
+            large && !own.set(&[2], &ints(&[50])) && !own.set(&[2], &[1]) && !own.set(&[11], &ints(&[0]))
+        );
+        assert_eq!((own.get(&[2]), own.get(&[0])), (Some(ints(&[5000])), Some(shorts(&[-100]))));
+        let all = own.get(&[ALL_PLACES]).unwrap();
+        let mut other = KINDS[5].3;
+        assert!(other.set(&[ALL_PLACES], &all));
+        assert_eq!(other, own);
     }
 }

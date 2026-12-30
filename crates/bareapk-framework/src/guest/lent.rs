@@ -16,10 +16,47 @@ pub(super) struct Numbers(Mutex<Vec<i64>>);
 #[derive(Default)]
 pub(super) struct Pixels(Mutex<HashMap<usize, (Loan, usize)>>);
 
+/// Texts that never change, for functions that return one.
+#[derive(Default)]
+pub(super) struct Texts(Mutex<HashMap<&'static str, Loan>>);
+
 /// Names look like addresses.
 const STEP: u64 = 16;
 
+/// The argument `i`, which has 64 bits. Those before it are smaller.
+pub(super) fn long(t: &Thread, i: usize) -> u64 {
+    let mut all = t.arguments();
+    for _ in 0..i {
+        let _ = all.integer();
+    }
+    all.long().unwrap_or(0)
+}
+
+/// Addresses in memory, one behind the other.
+pub(super) fn addresses<const N: usize>(t: &Thread, at: u64) -> bareapk_os::Result<[u64; N]> {
+    let mut all = [0; N];
+    for (i, to) in (0..).zip(&mut all) {
+        *to = t.read_address(at + i * t.abi().word())?;
+    }
+    Ok(all)
+}
+
+/// The result of a function of the app that is a signed number in the size of an address.
+pub(super) fn signed(t: &Thread, v: u64) -> i64 {
+    if t.abi().is_wide() { v as i64 } else { v as i32 as i64 }
+}
+
 impl Guest {
+    /// The address of a text that stays.
+    pub(super) fn constant(&self, t: &Thread, text: &'static str) -> u64 {
+        let mut all = self.texts.0.lock();
+        if let Some(known) = all.get(text) {
+            return known.address();
+        }
+        let Ok(made) = t.process().lend_text(text) else { return 0 };
+        all.entry(text).or_insert(made).address()
+    }
+
     /// The name of an object of Java code. It is the number itself when the guest has room for it.
     pub(super) fn name_of(&self, is_wide: bool, number: i64) -> u64 {
         if is_wide || number == 0 {

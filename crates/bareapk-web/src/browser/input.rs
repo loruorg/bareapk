@@ -3,9 +3,19 @@
 use serde_json::json;
 
 use super::page::{Core, Place};
-use crate::page::{Finger, Input, Key, TouchAction};
+use crate::page::{Event, Finger, Input, Key, TouchAction};
 
 impl Core {
+    /// Sends something that a person has done. What the browser refuses is lost for the page, so the log names it.
+    fn give(&self, place: &Place, method: &'static str, params: serde_json::Value) {
+        let me = self.me.clone();
+        place.ask(method, params, move |outcome| {
+            if let (Err(why), Some(me)) = (outcome, me.upgrade().filter(|me| !me.is_closed())) {
+                me.client.event(Event::Note(format!("the browser refuses {method}: {why}")));
+            }
+        });
+    }
+
     pub(super) fn send_input(&self, place: &Place, input: Input) {
         let density = self.state.lock().size.density.max(0.1);
         let css = |pixels: f32| pixels / density;
@@ -25,10 +35,11 @@ impl Core {
                     TouchAction::Cancel => "touchCancel",
                 };
                 let points = if action == TouchAction::Cancel { Vec::new() } else { points };
-                place.send("Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points }));
+                self.give(place, "Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points }));
             }
             Input::Wheel { x, y, dx, dy } => {
-                place.send(
+                self.give(
+                    place,
                     "Input.dispatchMouseEvent",
                     json!({ "type": "mouseWheel", "x": css(x), "y": css(y), "deltaX": css(dx), "deltaY": css(dy) }),
                 );
@@ -38,7 +49,7 @@ impl Core {
                 place.send("Input.dispatchMouseEvent", params);
             }
             Input::Key(key) => send_key(place, &key),
-            Input::Text(text) => place.send("Input.insertText", json!({ "text": text })),
+            Input::Text(text) => self.give(place, "Input.insertText", json!({ "text": text })),
             Input::Compose { text, cursor } => {
                 let params = json!({ "text": text, "selectionStart": cursor, "selectionEnd": cursor });
                 place.send("Input.imeSetComposition", params);

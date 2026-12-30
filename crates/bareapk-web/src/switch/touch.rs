@@ -10,6 +10,9 @@ use crate::url;
 /// Pixels that a finger may move before it is no tap.
 const SLOP: f32 = 8.0;
 
+/// How long a finger rests until it means more than a tap.
+const LONG: Duration = Duration::from_millis(500);
+
 impl Switch {
     pub(super) fn place_of(&self, name: &str) -> Option<f32> {
         let mut state = self.state.lock();
@@ -86,7 +89,8 @@ impl Switch {
                     let speed = speed_of(&touch.track);
                     return self.fling(-speed, density);
                 }
-                if let Some((x, y)) = touch.start {
+                let is_short = touch.track.first().is_some_and(|(start, _)| start.elapsed() < LONG);
+                if let Some((x, y)) = touch.start.filter(|_| is_short) {
                     self.run(move |me| me.tap(x, y));
                 }
             }

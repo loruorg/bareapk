@@ -117,6 +117,25 @@ impl Texts {
     }
 }
 
+impl Values {
+    /// Sizes of letters stay between these, whatever an app wants.
+    pub fn limit(&mut self) {
+        let sizes = [
+            &mut self.least_font,
+            &mut self.least_logical_font,
+            &mut self.font_size,
+            &mut self.fixed_font_size,
+        ];
+        sizes.into_iter().for_each(|size| *size = (*size).clamp(1, 72));
+    }
+
+    pub fn is_forced_dark(&self) -> bool {
+        /// `WebSettings.FORCE_DARK_ON`.
+        const ON: i32 = 2;
+        self.force_dark == ON
+    }
+}
+
 pub(super) fn first(env: &Env, web: &Web) -> Result<Values, Thrown> {
     Ok(Values::first(web.session.app.manifest.target_sdk, factory::user_agent(env, web)?))
 }

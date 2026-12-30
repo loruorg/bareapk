@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 
 use super::events::Listener;
 use super::{
-    BAD_VALUE, ERROR, INVALID_OPERATION, OUTPUT_LATENCY_MS, SUCCESS, WOULD_BLOCK, mixer, new_number,
+    BAD_VALUE, ERROR, INVALID_OPERATION, OUTPUT_LATENCY_MS, SUCCESS, WOULD_BLOCK, effect, mixer, new_number,
     places_of, sample_of, stream_of, system,
 };
 use crate::raw::{Words, nothing};
@@ -379,15 +379,18 @@ pub(super) fn register(reg: &mut Registry) {
         .method("native_getPortId", "()I", |env: &Env, this: Ref| {
             env.field::<i64>(this, TRACK).map(|t| t as i32)
         })
-        // No effects of another process take the sound.
-        .method(
-            "native_attachAuxEffect",
-            "(I)I",
-            |_: &Env, _: Ref, id: i32| {
-                if id == 0 { SUCCESS } else { INVALID_OPERATION }
-            },
-        )
-        .method("native_setAuxEffectSendLevel", "(F)I", |_: &Env, _: Ref, _: f32| SUCCESS)
+        .method("native_attachAuxEffect", "(I)I", |env: &Env, this: Ref, id: i32| {
+            let to = effect::send(env.vm(), id);
+            if id != 0 && to.is_none() {
+                return Ok(BAD_VALUE);
+            }
+            player(env, this)?.track.set_send(to);
+            Ok::<_, Thrown>(SUCCESS)
+        })
+        .method("native_setAuxEffectSendLevel", "(F)I", |env: &Env, this: Ref, level: f32| {
+            player(env, this)?.track.set_send_level(level);
+            Ok::<_, Thrown>(SUCCESS)
+        })
         // The device has no decoder of its own for compressed sound, and nobody describes pictures here.
         .method("native_get_flags", "()I", |_: &Env, _: Ref| 0)
         .method("native_setPresentation", "(II)I", |_: &Env, _: Ref, _: i32, _: i32| INVALID_OPERATION)

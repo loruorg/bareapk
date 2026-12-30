@@ -1,12 +1,7 @@
 //! Writes MP4 files: first the packets as they come, and the list of them at the end.
 
-use super::{BadMedia, Result, Track};
+use super::{BadMedia, Output, Result, Sink, Tail, Track};
 use crate::codec::{Codec, start_codes};
-
-/// Where a file goes.
-pub trait Sink: Send {
-    fn write_at(&mut self, at: u64, data: &[u8]) -> std::io::Result<()>;
-}
 
 struct Sample {
     at: u64,
@@ -21,16 +16,14 @@ struct Stream {
     samples: Vec<Sample>,
 }
 
-/// A file that is being written.
+/// A film or a recording.
 pub struct Mp4<S: Sink> {
-    sink: S,
+    tail: Tail<S>,
     streams: Vec<Stream>,
-    at: u64,
     /// Start of the box with the packets.
     start: u64,
-    /// Degrees by which the pictures must be turned to the right.
-    pub rotation: u32,
-    pub location: Option<(f32, f32)>,
+    rotation: u32,
+    location: Option<(f32, f32)>,
 }
 
 /// Steps of time in a second, for streams with pictures and for the file.
@@ -62,87 +55,22 @@ fn matrix(rotation: u32) -> [u32; 9] {
     [a, b, 0, c, d, 0, 0, 0, 0x4000_0000]
 }
 
-fn bad(e: std::io::Error) -> BadMedia {
-    BadMedia(format!("the file cannot be written: {e}"))
-}
-
 impl<S: Sink> Mp4<S> {
     pub fn new(sink: S) -> Result<Mp4<S>> {
-        let mut file = Mp4 { sink, streams: Vec::new(), at: 0, start: 0, rotation: 0, location: None };
+        let tail = Tail { sink, at: 0 };
+        let mut file = Mp4 { tail, streams: Vec::new(), start: 0, rotation: 0, location: None };
         let head = one(b"ftyp", b"mp42\0\0\0\0isommp42");
-        file.put(&head)?;
-        file.start = file.at;
+        file.tail.put(&head)?;
+        file.start = file.tail.at;
         // The length has 64 bits, and is known at the end.
-        file.put(&[&[0, 0, 0, 1][..], b"mdat", &[0; 8]].concat())?;
+        file.tail.put(&[&[0, 0, 0, 1][..], b"mdat", &[0; 8]].concat())?;
         Ok(file)
     }
 
-    fn put(&mut self, data: &[u8]) -> Result<()> {
-        self.sink.write_at(self.at, data).map_err(bad)?;
-        self.at += data.len() as u64;
-        Ok(())
-    }
-
-    /// Adds a stream and returns its number.
-    pub fn add(&mut self, track: Track) -> Result<usize> {
-        let known = [
-            Codec::Aac,
-            Codec::Opus,
-            Codec::AmrNb,
-            Codec::AmrWb,
-            Codec::H264,
-            Codec::H265,
-            Codec::Vp9,
-            Codec::Av1,
-        ];
-        if !track.codec.is_some_and(|c| known.contains(&c)) {
-            return Err(BadMedia(format!("an MP4 file cannot have {}", track.mime)));
-        }
-        self.streams.push(Stream { track, samples: Vec::new() });
-        Ok(self.streams.len() - 1)
-    }
-
-    /// Bytes that were written until now.
-    pub fn size(&self) -> u64 {
-        self.at
-    }
-
-    /// Changes what a decoder must see first, which some encoders tell late.
-    pub fn set_config(&mut self, n: usize, config: Vec<Vec<u8>>) {
-        if let Some(s) = self.streams.get_mut(n) {
-            s.track.config = config;
-        }
-    }
-
-    /// Writes a packet of a stream. `time` is in microseconds.
-    pub fn write(&mut self, n: usize, data: &[u8], time: i64, key: bool) -> Result<()> {
-        let codec =
-            self.streams.get(n).ok_or_else(|| BadMedia(format!("there is no stream {n}")))?.track.codec;
-        let units;
-        let data = if matches!(codec, Some(Codec::H264 | Codec::H265)) {
-            // The file has lengths in front of the units, and the headers in another place.
-            let is_header = |u: &[u8]| match codec {
-                Some(Codec::H264) => matches!(u[0] & 31, 7 | 8),
-                _ => matches!(u[0] >> 1 & 63, 32..=34),
-            };
-            units = start_codes(data)
-                .filter(|u| !is_header(u))
-                .flat_map(|u| [&(u.len() as u32).to_be_bytes()[..], u].concat())
-                .collect::<Vec<u8>>();
-            &units[..]
-        } else {
-            data
-        };
-        let at = self.at;
-        self.put(data)?;
-        self.streams[n].samples.push(Sample { at, size: data.len() as u32, time, key });
-        Ok(())
-    }
-
     /// Writes the list, and closes the file.
-    pub fn finish(mut self) -> Result<S> {
-        let size = self.at - self.start;
-        self.sink.write_at(self.start + 8, &size.to_be_bytes()).map_err(bad)?;
+    fn end(mut self) -> Result<S> {
+        let size = self.tail.at - self.start;
+        self.tail.change(self.start + 8, &size.to_be_bytes())?;
         let begin = self.streams.iter().filter_map(|s| s.samples.first()).map(|s| s.time).min().unwrap_or(0);
         let mut longest = 0;
         let mut tracks = Vec::new();
@@ -162,8 +90,8 @@ impl<S: Sink> Mp4<S> {
             moov.extend(one(b"udta", &one(b"\xa9xyz", &body)));
         }
         let moov = one(b"moov", &moov);
-        self.put(&moov)?;
-        Ok(self.sink)
+        self.tail.put(&moov)?;
+        Ok(self.tail.sink)
     }
 
     /// The box of a stream, and its length in milliseconds.
@@ -249,6 +177,72 @@ impl<S: Sink> Mp4<S> {
         }
         out.extend(mdia);
         Ok((one(b"trak", &out), length + gap))
+    }
+}
+
+impl<S: Sink> Output for Mp4<S> {
+    fn add(&mut self, track: Track) -> Result<usize> {
+        let known = [
+            Codec::Aac,
+            Codec::Opus,
+            Codec::AmrNb,
+            Codec::AmrWb,
+            Codec::H264,
+            Codec::H265,
+            Codec::Vp9,
+            Codec::Av1,
+        ];
+        if !track.codec.is_some_and(|c| known.contains(&c)) {
+            return Err(BadMedia(format!("an MP4 file cannot have {}", track.mime)));
+        }
+        self.streams.push(Stream { track, samples: Vec::new() });
+        Ok(self.streams.len() - 1)
+    }
+
+    fn set_config(&mut self, n: usize, config: Vec<Vec<u8>>) {
+        if let Some(s) = self.streams.get_mut(n) {
+            s.track.config = config;
+        }
+    }
+
+    fn write(&mut self, n: usize, data: &[u8], time: i64, key: bool) -> Result<()> {
+        let codec =
+            self.streams.get(n).ok_or_else(|| BadMedia(format!("there is no stream {n}")))?.track.codec;
+        let units;
+        let data = if matches!(codec, Some(Codec::H264 | Codec::H265)) {
+            // The file has lengths in front of the units, and the headers in another place.
+            let is_header = |u: &[u8]| match codec {
+                Some(Codec::H264) => matches!(u[0] & 31, 7 | 8),
+                _ => matches!(u[0] >> 1 & 63, 32..=34),
+            };
+            units = start_codes(data)
+                .filter(|u| !is_header(u))
+                .flat_map(|u| [&(u.len() as u32).to_be_bytes()[..], u].concat())
+                .collect::<Vec<u8>>();
+            &units[..]
+        } else {
+            data
+        };
+        let at = self.tail.at;
+        self.tail.put(data)?;
+        self.streams[n].samples.push(Sample { at, size: data.len() as u32, time, key });
+        Ok(())
+    }
+
+    fn size(&self) -> u64 {
+        self.tail.at
+    }
+
+    fn set_rotation(&mut self, degrees: u32) {
+        self.rotation = degrees;
+    }
+
+    fn set_location(&mut self, north: f32, east: f32) {
+        self.location = Some((north, east));
+    }
+
+    fn finish(self: Box<Self>) -> Result<()> {
+        self.end().map(|_| ())
     }
 }
 
@@ -364,19 +358,8 @@ fn entry(t: &Track) -> Result<Vec<u8>> {
 mod tests {
     use std::sync::Arc;
 
-    use super::super::{Pictures, Sound, open};
+    use super::super::super::{Pictures, Sound, open};
     use super::*;
-
-    impl Sink for Vec<u8> {
-        fn write_at(&mut self, at: u64, data: &[u8]) -> std::io::Result<()> {
-            let end = at as usize + data.len();
-            if self.len() < end {
-                self.resize(end, 0);
-            }
-            self[at as usize..end].copy_from_slice(data);
-            Ok(())
-        }
-    }
 
     #[test]
     fn files_can_be_read_again() {
@@ -406,7 +389,7 @@ mod tests {
         for n in 0..5 {
             w.write(1, &[n; 7], 1_100_000 + i64::from(n) * 23_220, true).unwrap();
         }
-        let mut c = open(Arc::new(w.finish().unwrap())).unwrap();
+        let mut c = open(Arc::new(w.end().unwrap())).unwrap();
         let t = c.tracks().to_vec();
         assert_eq!((t[0].codec, t[1].codec), (Some(Codec::H264), Some(Codec::Aac)));
         let p = t[0].picture.unwrap();

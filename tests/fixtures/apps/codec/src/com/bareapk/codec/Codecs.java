@@ -24,6 +24,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 
@@ -64,6 +65,7 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
                 save();
                 read();
                 film();
+                drawn();
                 protection();
                 log("done");
             } catch (Throwable t) {
@@ -377,6 +379,63 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
         i.close();
         pixels.close();
         thread.quit();
+    }
+
+    // Encodes what is drawn on the surface of the encoder: three green pictures.
+    private void drawn() throws Exception {
+        File file = new File(getCacheDir(), "drawn.mp4");
+        MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 80, 48);
+        f.setInteger(MediaFormat.KEY_BIT_RATE, 300_000);
+        f.setInteger(MediaFormat.KEY_FRAME_RATE, 20);
+        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        MediaCodec c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+        c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        Surface surface = c.createInputSurface();
+        c.start();
+        MediaMuxer muxer = new MediaMuxer(file.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        int track = -1, packets = 0;
+        long last = -1;
+        boolean rising = true;
+        for (int n = 0; n < 4; n++) {
+            if (n < 3) {
+                Canvas canvas = surface.lockHardwareCanvas();
+                canvas.drawColor(Color.rgb(0, 200, 0));
+                surface.unlockCanvasAndPost(canvas);
+                Thread.sleep(30);
+            } else {
+                c.signalEndOfInputStream();
+            }
+            while (true) {
+                int o = c.dequeueOutputBuffer(info, n < 3 ? 100 : 5_000_000);
+                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    track = muxer.addTrack(c.getOutputFormat());
+                    muxer.start();
+                    continue;
+                }
+                if (o < 0) break;
+                if (info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    muxer.writeSampleData(track, c.getOutputBuffer(o), info);
+                    packets++;
+                    rising &= info.presentationTimeUs > last;
+                    last = info.presentationTimeUs;
+                }
+                c.releaseOutputBuffer(o, false);
+                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+            }
+        }
+        c.release();
+        surface.release();
+        muxer.stop();
+        muxer.release();
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        r.setDataSource(file.getPath());
+        Bitmap b = r.getFrameAtTime(0);
+        int color = b.getPixel(40, 24);
+        log("drawn " + packets + " packets " + rising + " " + b.getWidth() + "x" + b.getHeight() + " green "
+                + (Color.red(color) < 12 && Math.abs(Color.green(color) - 200) < 12 && Color.blue(color) < 12));
+        r.release();
     }
 
     private void protection() {
