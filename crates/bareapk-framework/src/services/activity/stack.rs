@@ -12,7 +12,9 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use crate::java;
+use crate::natives::os::looper;
 use crate::services::package::info;
+use crate::services::window;
 use crate::session::Session;
 
 const PROCESS_STATE_TOP: i32 = 2;
@@ -557,6 +559,18 @@ impl Stack {
 
     /// Nothing is left to show. The last activities go away, and then the session ends.
     fn end(&self, env: &Env) -> Result<(), Thrown> {
+        window::windows(env).leave();
+        // The windows hear first that they have lost the focus.
+        match looper::main(env.vm()) {
+            Some(main) => {
+                main.post(|env| super::stack(env).destroy_all(env));
+                Ok(())
+            }
+            None => self.destroy_all(env),
+        }
+    }
+
+    fn destroy_all(&self, env: &Env) -> Result<(), Thrown> {
         let left: Vec<u64> = {
             let records = self.records.lock();
             records.list.iter().filter(|r| r.state != State::Destroying).map(|r| r.id).collect()

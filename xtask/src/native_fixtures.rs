@@ -30,6 +30,24 @@ fn compiler() -> Result<PathBuf, String> {
     Ok(host.join("bin"))
 }
 
+/// Makes the library of an app from all files of a folder, with the glue code for `NativeActivity` that the NDK has.
+pub fn app_library(folder: &Path, library: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let bin = compiler()?;
+    let ndk = bin.ancestors().nth(5).ok_or("the NDK has another form")?;
+    let glue = ndk.join("sources/android/native_app_glue");
+    let mut clang = Command::new(bin.join("aarch64-linux-android29-clang"));
+    clang
+        .args(["-O2", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-shared", "-fPIC", "-I"])
+        .arg(&glue);
+    clang.args(["-Wl,-z,max-page-size=16384", "-u", "ANativeActivity_onCreate"]);
+    clang.arg("-o").arg(library).arg(glue.join("android_native_app_glue.c"));
+    for entry in std::fs::read_dir(folder)? {
+        clang.arg(entry?.path());
+    }
+    execute(clang.args(["-landroid", "-llog"]))?;
+    Ok(())
+}
+
 pub fn run(names: &[String]) -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("xtask has no parent folder")?;
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);

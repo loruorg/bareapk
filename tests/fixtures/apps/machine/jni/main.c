@@ -1,0 +1,162 @@
+// An app without Java code, on `NativeActivity` and the glue code of the NDK.
+
+#include <android/asset_manager.h>
+#include <android/choreographer.h>
+#include <android/configuration.h>
+#include <android/log.h>
+#include <android_native_app_glue.h>
+#include <pthread.h>
+#include <string.h>
+#include <unistd.h>
+
+#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "Machine", __VA_ARGS__)
+
+static const char* const COMMANDS[] = {"input", "window", "window gone", "window resized", "window redraw", "content rect",
+    "focus", "focus lost", "configuration", "low memory", "start", "resume", "save state", "pause", "stop", "destroy"};
+
+static void fill(ANativeWindow_Buffer* b, ARect r, uint32_t color) {
+    uint32_t* line = (uint32_t*)b->bits + (size_t)r.top * b->stride;
+    for (int y = r.top; y < r.bottom; y++, line += b->stride) {
+        for (int x = r.left; x < r.right; x++) line[x] = color;
+    }
+}
+
+static void draw(ANativeWindow* window) {
+    ANativeWindow_Buffer b;
+    ANativeWindow_setBuffersGeometry(window, 0, 0, WINDOW_FORMAT_RGBA_8888);
+    if (ANativeWindow_lock(window, &b, NULL) != 0) {
+        LOG("no buffer");
+        return;
+    }
+    LOG("buffer %dx%d format %d wide %d", b.width, b.height, b.format, b.stride >= b.width);
+    ARect all = {0, 0, b.width, b.height};
+    fill(&b, all, 0xff2040c0);
+    ANativeWindow_unlockAndPost(window);
+    // The part outside of the changed rectangle comes from the picture before.
+    ARect part = {100, 100, 200, 200};
+    ANativeWindow_lock(window, &b, &part);
+    uint32_t* bits = b.bits;
+    LOG("before %08x at %d,%d", bits[50 * b.stride + 50], part.left, part.top);
+    fill(&b, part, 0xff00ff00);
+    ANativeWindow_unlockAndPost(window);
+}
+
+static void on_command(struct android_app* app, int32_t command) {
+    LOG("%s", COMMANDS[command]);
+    if (command == APP_CMD_INIT_WINDOW) {
+        LOG("window %dx%d", ANativeWindow_getWidth(app->window), ANativeWindow_getHeight(app->window));
+        draw(app->window);
+    } else if (command == APP_CMD_CONFIG_CHANGED) {
+        LOG("now %d wide", AConfiguration_getScreenWidthDp(app->config));
+    }
+}
+
+static int32_t on_input(struct android_app* app, AInputEvent* event) {
+    (void)app;
+    if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY) {
+        int code = AKeyEvent_getKeyCode(event);
+        LOG("key %d %s", code, AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_DOWN ? "down" : "up");
+        return code != AKEYCODE_BACK;
+    }
+    LOG("touch %d of %zu at %.0f,%.0f finger %d source %x", AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK,
+        AMotionEvent_getPointerCount(event), AMotionEvent_getX(event, 0), AMotionEvent_getY(event, 0),
+        AMotionEvent_getPointerId(event, 0), AInputEvent_getSource(event));
+    return 1;
+}
+
+static void read_assets(AAssetManager* assets) {
+    AAssetDir* dir = AAssetManager_openDir(assets, "words");
+    for (const char* name; (name = AAssetDir_getNextFileName(dir)) != NULL;) {
+        char path[64] = "words/", text[64] = "";
+        strlcat(path, name, sizeof path);
+        AAsset* a = AAssetManager_open(assets, path, AASSET_MODE_STREAMING);
+        int n = AAsset_read(a, text, 3);
+        AAsset_seek(a, 1, SEEK_SET);
+        const char* all = AAsset_getBuffer(a);
+        LOG("asset %s: %ld bytes, %d read '%s', starts with %c", name, (long)AAsset_getLength(a), n, text, all[0]);
+        AAsset_close(a);
+    }
+    AAssetDir_close(dir);
+    LOG("no asset %p", AAssetManager_open(assets, "nothing", AASSET_MODE_BUFFER));
+}
+
+static void describe(AConfiguration* c) {
+    char language[3] = "", country[3] = "";
+    AConfiguration_getLanguage(c, language);
+    AConfiguration_getCountry(c, country);
+    LOG("%s-%s density %d api %d %s", language, country, AConfiguration_getDensity(c), AConfiguration_getSdkVersion(c),
+        AConfiguration_getOrientation(c) == ACONFIGURATION_ORIENTATION_PORT ? "portrait" : "landscape");
+}
+
+static int on_pipe(int fd, int events, void* data) {
+    char c = 0;
+    read(fd, &c, 1);
+    LOG("pipe %c events %d %s", c, events, (const char*)data);
+    close(fd);
+    return 0;
+}
+
+// A thread with a looper of its own, which nobody else uses.
+static void wait_for_pipes(void) {
+    ALooper* looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+    LOG("empty poll %d", ALooper_pollOnce(0, NULL, NULL, NULL));
+    int ends[2], other[2], fd = 0, events = 0;
+    void* data = NULL;
+    pipe(ends);
+    pipe(other);
+    ALooper_addFd(looper, ends[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_pipe, "data");
+    write(ends[1], "x", 1);
+    LOG("poll %d", ALooper_pollOnce(1000, NULL, NULL, NULL));
+    ALooper_addFd(looper, other[0], 7, ALOOPER_EVENT_INPUT, NULL, "more");
+    write(other[1], "y", 1);
+    int ident = ALooper_pollOnce(1000, &fd, &events, &data);
+    LOG("poll %d same %d events %d %s", ident, fd == other[0], events, (const char*)data);
+    LOG("removed %d %d", ALooper_removeFd(looper, other[0]), ALooper_removeFd(looper, other[0]));
+    ALooper_wake(looper);
+    LOG("woken poll %d", ALooper_pollOnce(1000, NULL, NULL, NULL));
+    close(ends[1]);
+    close(other[0]);
+    close(other[1]);
+}
+
+static void* ask_java(void* argument) {
+    ANativeActivity* activity = argument;
+    JNIEnv* env;
+    (*activity->vm)->AttachCurrentThread(activity->vm, &env, NULL);
+    jclass class = (*env)->GetObjectClass(env, activity->clazz);
+    jmethodID get = (*env)->GetMethodID(env, class, "getPackageName", "()Ljava/lang/String;");
+    jstring name = (*env)->CallObjectMethod(env, activity->clazz, get);
+    const char* text = (*env)->GetStringUTFChars(env, name, NULL);
+    LOG("package %s", text);
+    (*env)->ReleaseStringUTFChars(env, name, text);
+    (*activity->vm)->DetachCurrentThread(activity->vm);
+    wait_for_pipes();
+    return NULL;
+}
+
+static void on_frame(int64_t time, void* data) {
+    int* frames = data;
+    LOG("frame %d %d", ++*frames, time > 0);
+}
+
+void android_main(struct android_app* app) {
+    app->onAppCmd = on_command;
+    app->onInputEvent = on_input;
+    describe(app->config);
+    read_assets(app->activity->assetManager);
+    LOG("files %s", strrchr(app->activity->internalDataPath, '/') + 1);
+    pthread_t thread;
+    pthread_create(&thread, NULL, ask_java, app->activity);
+    pthread_join(thread, NULL);
+    int frames = 0;
+    AChoreographer_postFrameCallback64(AChoreographer_getInstance(), on_frame, &frames);
+    // The commands of the main thread stay in their pipe until here.
+    ALooper_removeFd(app->looper, app->msgread);
+    while (frames == 0) ALooper_pollOnce(-1, NULL, NULL, NULL);
+    ALooper_addFd(app->looper, app->msgread, LOOPER_ID_MAIN, ALOOPER_EVENT_INPUT, NULL, &app->cmdPollSource);
+    while (!app->destroyRequested) {
+        struct android_poll_source* source = NULL;
+        if (ALooper_pollOnce(-1, NULL, NULL, (void**)&source) >= 0 && source != NULL) source->process(app, source);
+    }
+    LOG("end");
+}

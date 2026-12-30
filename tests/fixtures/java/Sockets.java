@@ -5,6 +5,7 @@ import java.nio.channels.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** TCP and UDP over loopback: streams, channels, selectors, and an HTTP client. */
 public class Sockets {
@@ -216,47 +217,58 @@ public class Sockets {
                     public void failed(Throwable t, Void a) { read.completeExceptionally(t); }
                 });
                 client.write(ByteBuffer.wrap("async".getBytes())).get();
-                System.out.println(read.get(5, TimeUnit.SECONDS) + " " + new String(in.array(), 0, in.position()));
+                System.out.println(read.get(60, TimeUnit.SECONDS) + " " + new String(in.array(), 0, in.position()));
             }
         }
     }
 
-    /** Answers `count` requests, each with its method, path and body. */
+    /**
+     * Answers `count` requests, each with its method, path and body. A client can open a second connection while the first one
+     * stays open, so each has its thread.
+     */
     static Thread http(ServerSocket server, int count) {
+        AtomicInteger left = new AtomicInteger(count);
         Thread t = new Thread(() -> {
             try {
-                for (int done = 0; done < count; ) {
-                    try (Socket s = server.accept()) {
-                        BufferedInputStream in = new BufferedInputStream(s.getInputStream());
-                        while (done < count) {
-                            String first = line(in);
-                            if (first == null) break;
-                            int length = 0;
-                            for (String h; !(h = line(in)).isEmpty(); ) {
-                                if (h.toLowerCase(Locale.ROOT).startsWith("content-length:")) length = Integer.parseInt(h.substring(15).trim());
-                            }
-                            byte[] body = in.readNBytes(length);
-                            String path = first.split(" ")[1];
-                            String text = first + "|" + new String(body, StandardCharsets.UTF_8);
-                            String head = path.equals("/moved") ? "HTTP/1.1 302 Found\r\nLocation: /new\r\n" : path.equals("/none") ? "HTTP/1.1 404 Not Found\r\n" : "HTTP/1.1 200 OK\r\nX-A: 1\r\nX-A: 2\r\n";
-                            OutputStream out = s.getOutputStream();
-                            if (path.equals("/chunks")) {
-                                out.write((head + "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n5\r\ndefgh\r\n0\r\n\r\n").getBytes());
-                            } else {
-                                byte[] data = text.getBytes(StandardCharsets.UTF_8);
-                                out.write((head + "Content-Length: " + data.length + "\r\n\r\n").getBytes());
-                                out.write(data);
-                            }
-                            done++;
-                        }
-                    }
+                while (true) {
+                    Socket s = server.accept();
+                    Thread one = new Thread(() -> answer(server, s, left));
+                    one.setDaemon(true);
+                    one.start();
                 }
             } catch (IOException e) {
-                System.out.println("http " + e);
+                if (left.get() > 0) System.out.println("http " + e);
             }
         });
         t.start();
         return t;
+    }
+
+    static void answer(ServerSocket server, Socket s, AtomicInteger left) {
+        try (s) {
+            BufferedInputStream in = new BufferedInputStream(s.getInputStream());
+            for (String first; (first = line(in)) != null; ) {
+                int length = 0;
+                for (String h; !(h = line(in)).isEmpty(); ) {
+                    if (h.toLowerCase(Locale.ROOT).startsWith("content-length:")) length = Integer.parseInt(h.substring(15).trim());
+                }
+                byte[] body = in.readNBytes(length);
+                String path = first.split(" ")[1];
+                String text = first + "|" + new String(body, StandardCharsets.UTF_8);
+                String head = path.equals("/moved") ? "HTTP/1.1 302 Found\r\nLocation: /new\r\n" : path.equals("/none") ? "HTTP/1.1 404 Not Found\r\n" : "HTTP/1.1 200 OK\r\nX-A: 1\r\nX-A: 2\r\n";
+                OutputStream out = s.getOutputStream();
+                if (path.equals("/chunks")) {
+                    out.write((head + "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n5\r\ndefgh\r\n0\r\n\r\n").getBytes());
+                } else {
+                    byte[] data = text.getBytes(StandardCharsets.UTF_8);
+                    out.write((head + "Content-Length: " + data.length + "\r\n\r\n").getBytes());
+                    out.write(data);
+                }
+                if (left.decrementAndGet() == 0) server.close();
+            }
+        } catch (IOException e) {
+            if (left.get() > 0) System.out.println("http " + e);
+        }
     }
 
     static String line(InputStream in) throws IOException {

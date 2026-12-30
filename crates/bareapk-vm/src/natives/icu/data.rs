@@ -9,6 +9,11 @@ pub(crate) struct Data<'a>(pub &'a [u8]);
 
 impl<'a> Data<'a> {
     #[inline]
+    pub fn u8(&self, i: usize) -> u8 {
+        self.0.get(i).copied().unwrap_or(0)
+    }
+
+    #[inline]
     pub fn u16(&self, i: usize) -> u16 {
         self.0.get(i..i + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
     }
