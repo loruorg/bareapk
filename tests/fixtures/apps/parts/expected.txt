@@ -34,6 +34,7 @@ Parts: clip copied true
 Parts: preferences 2 ü<&>
 Parts: file true
 Parts: permission false
+Parts: getSerial: The user 10100 does not meet the requirements to access device identifiers.
 Parts: shared /storage/emulated/0/Android/data/com.bareapk.parts/files/notes true mounted
 Parts: volume 15 of 15
 Parts: changed content://com.bareapk.parts/list/5
@@ -42,6 +43,9 @@ Parts: focus of first 1
 Parts: channel Other news 2 1
 Parts: notifications 2 true
 Parts: notifications tag
+Parts: in front 7 true
+Parts: in front 1
+Parts: in front no more
 Parts: scheduled 1 1
 Parts: job 4 hello
 Parts: jobs left 0

@@ -58,7 +58,7 @@ fn of_reveal(env: &Env, x: i32, y: i32, from: f32, to: f32) -> A {
 }
 
 /// Makes a function that calls Java code with an object. A thread that the runtime does not know belongs to it meanwhile.
-pub(super) fn callback(
+pub(crate) fn callback(
     env: &Env,
     object: Ref,
     call: impl Fn(&Env, Ref) -> Result<(), Thrown> + Send + Sync + 'static,

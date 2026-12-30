@@ -77,8 +77,24 @@ and the buttons for back and home below.
 
 ## Events
 
-An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `open_url`, `resized`,
-`not_responding` and `ended`. The last one says why: `stopped`, `finished` with an exit code, or `crashed` with a stack trace.
+An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `open_url`, `open_ports`,
+`resized`, `not_responding` and `ended`. The last one says why: `stopped`, `finished` with an exit code, or `crashed` with a stack
+trace.
+
+## Servers of an app
+
+When an app runs a server for its network, programs on this computer reach it on 127.0.0.1. Start the app with `open_ports` (in
+the program `--open-ports`) to change that:
+
+| Value | Who reaches the server |
+|---|---|
+| `off` | only the app itself |
+| `computer` | programs on this computer. This is the default |
+| `network` | all computers in your network, as on a phone. Windows and macOS can ask you to allow it |
+
+The server gets the port that the app asked for. If another program or another app has it, the server gets a free one. The
+event `open_ports` and the field `open_ports` in the answer of `info` have the pairs:
+`[{"app": 8080, "computer": 53124}]`.
 
 ## Errors
 

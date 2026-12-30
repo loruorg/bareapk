@@ -17,6 +17,8 @@ use bareapk_os::{EpollEvent, Errno, Fd, Os};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
+use crate::quiet;
+
 /// Events as `MessageQueue.OnFileDescriptorEventListener` and `ALooper` have them.
 const INPUT: i32 = 1;
 const OUTPUT: i32 = 2;
@@ -27,6 +29,9 @@ const POLL_IN: u32 = 0x1;
 const POLL_OUT: u32 = 0x4;
 const POLL_ERR: u32 = 0x8;
 const POLL_HUP: u32 = 0x10;
+
+/// A thread that waits for longer than this gives up what it keeps for itself.
+pub(crate) const LONG: Duration = Duration::from_secs(1);
 
 type Post = Box<dyn FnOnce(&Env) -> Result<(), Thrown> + Send>;
 
@@ -78,8 +83,8 @@ pub(crate) struct Looper {
     /// Set when the wake descriptor has a value, so that many wakes cost one write.
     awake: AtomicBool,
     polling: AtomicBool,
-    /// When the thread began to wait, or None while it runs.
-    asleep: Mutex<Option<Instant>>,
+    /// When the thread began to wait and when it will go on by itself, or None while it runs.
+    asleep: Mutex<Option<(Instant, Option<Instant>)>>,
     watched: Mutex<HashMap<Fd, Watch>>,
     posts: Mutex<VecDeque<Work>>,
     /// Descriptors without a function that were ready together with others. Polls of guest code return them one by one.
@@ -144,9 +149,11 @@ impl Looper {
         vm.extension::<Loopers>().threads.lock().get(&id).and_then(Weak::upgrade)
     }
 
-    /// Since when the thread waits for work, or None while it works.
+    /// Since when the thread waits for work. None while it works, and while it has work that the host has not let it begin.
     pub fn asleep_since(&self) -> Option<Instant> {
-        *self.asleep.lock()
+        let (since, until) = (*self.asleep.lock())?;
+        let is_due = self.awake.load(Ordering::SeqCst) || until.is_some_and(|until| until <= Instant::now());
+        (!is_due).then_some(since)
     }
 
     pub fn wake(&self) {
@@ -221,9 +228,20 @@ impl Looper {
         let timeout = if self.posts.lock().is_empty() { timeout } else { Some(Duration::ZERO) };
         let mut events = [EpollEvent::default(); 16];
         self.polling.store(true, Ordering::Relaxed);
-        *self.asleep.lock() = Some(Instant::now());
+        let now = Instant::now();
+        *self.asleep.lock() = Some((now, timeout.and_then(|t| now.checked_add(t))));
         // An interruption is like a wake: the caller looks at its messages and comes back.
-        let count = blocking(&mut || self.os.epoll_wait(self.epoll, &mut events, timeout).unwrap_or(0));
+        let count = blocking(&mut || {
+            let first = timeout.map_or(LONG, |timeout| timeout.min(LONG));
+            match self.os.epoll_wait(self.epoll, &mut events, Some(first)) {
+                Ok(0) if timeout != Some(first) => {
+                    quiet::tidy_thread();
+                    let rest = timeout.map(|timeout| timeout - first);
+                    self.os.epoll_wait(self.epoll, &mut events, rest).unwrap_or(0)
+                }
+                count => count.unwrap_or(0),
+            }
+        });
         *self.asleep.lock() = None;
         self.polling.store(false, Ordering::Relaxed);
         let mut found = Found { ready: Vec::new(), woken: false };

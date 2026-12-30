@@ -116,8 +116,8 @@ fn compose(env: &Env, local: M, dst: S, src: S, mode: i32) -> S {
 }
 
 fn builder(env: &Env, text: String) -> Result<Peer<Builder>, Thrown> {
-    let program = Program::compile(&text, Kind::Shader).map_err(|e| env.throw_argument(&e.to_string()))?;
-    Ok(Peer::new(env, Mutex::new(RuntimeEffect::new(Arc::new(program)))))
+    let program = Program::shared(&text, Kind::Shader).map_err(|e| env.throw_argument(&e.to_string()))?;
+    Ok(Peer::new(env, Mutex::new(RuntimeEffect::new(program))))
 }
 
 /// Sets a uniform if its kind fits, and says otherwise which method the app should use. `own` is the kind that the program

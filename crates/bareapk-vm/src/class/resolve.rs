@@ -2,14 +2,14 @@
 
 use std::sync::atomic::Ordering::*;
 
-use bareapk_dex::access;
+use bareapk_dex::{FieldId, Insn, MethodId, access};
 
 use super::at::Later;
 use super::dexfile::{DexFile, FieldEntry};
 use super::{Class, Field, Method, dotted, mflag};
 use crate::hash;
 use crate::object::Ref;
-use crate::{Env, Thrown};
+use crate::{Env, Thrown, Vm};
 
 /// How code calls a method.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -19,6 +19,20 @@ pub(crate) enum Call {
     Direct,
     Static,
     Interface,
+}
+
+impl Call {
+    /// True if this kind of call can reach the method.
+    fn fits(self, method: &Method) -> bool {
+        match self {
+            Call::Static => method.is_static(),
+            Call::Direct | Call::Virtual | Call::Super => !method.is_static(),
+            Call::Interface => {
+                !method.is_static()
+                    && (method.class().is_interface() || method.class().superclass().is_none())
+            }
+        }
+    }
 }
 
 impl Env {
@@ -85,15 +99,7 @@ impl Env {
         let class = self.resolve_type(from, id.class)?;
         let name = file.dex.string(id.name).map_err(bad)?;
         let ty = file.dex.type_name(id.ty).map_err(bad)?;
-        let same = |f: &Field| {
-            if let Some(d) = f.class().file()
-                && std::ptr::eq(d, file)
-            {
-                return d.dex.field(f.index).is_ok_and(|x| x.name == id.name && x.ty == id.ty);
-            }
-            f.descriptor() == ty.as_bytes() && *f.name() == *name.to_str()
-        };
-        let Some(field) = class.find_field_by(&same) else {
+        let Some(field) = find_field(file, &id, class) else {
             let text = format!(
                 "No field {name} of type {ty} in class {} or its superclasses (declaration of '{}' appears in {})",
                 dotted_slashes(class),
@@ -161,17 +167,7 @@ impl Env {
             Some(m) => m,
             None => self.lookup_method(from, file, index, call)?,
         };
-        let fits = match call {
-            Call::Static => method.is_static(),
-            Call::Direct => !method.is_static(),
-            Call::Virtual => !method.is_static(),
-            Call::Super => !method.is_static(),
-            Call::Interface => {
-                !method.is_static()
-                    && (method.class().is_interface() || method.class().superclass().is_none())
-            }
-        };
-        if !fits {
+        if !call.fits(method) {
             let is = match () {
                 () if method.is_static() => "static",
                 () if method.class().is_interface() => "interface",
@@ -202,26 +198,9 @@ impl Env {
     ) -> Result<&'static Method, Thrown> {
         let bad = |e: bareapk_dex::Error| self.throw("java/lang/VerifyError", &e.to_string());
         let id = file.dex.method(index).map_err(bad)?;
-        let mut class = self.resolve_type(from, id.class)?;
+        let class = self.vm().owner_of_methods(self.resolve_type(from, id.class)?);
         let name = file.dex.string(id.name).map_err(bad)?;
-        let hash = hash::method(name.as_bytes(), proto_hash(file, id.proto));
-        if class.is_array() || class.is_primitive() {
-            class = self.vm().known().object;
-        }
-        let same = |m: &Method| {
-            if let Some(d) = m.class().file()
-                && std::ptr::eq(d, file)
-            {
-                return d.dex.method(m.index).is_ok_and(|x| x.name == id.name && x.proto == id.proto);
-            }
-            m.name_bytes() == name.as_bytes()
-                && file.dex.proto_name(id.proto).is_ok_and(|p| p == m.descriptor())
-        };
-        let mut found = class.find_like(hash, same);
-        if found.is_none() && class.is_interface() {
-            found = self.vm().known().object.find_like(hash, same).filter(|m| m.access & access::PUBLIC != 0);
-        }
-        let Some(method) = found else {
+        let Some(method) = self.vm().find_method(file, &id, class) else {
             let kind = format!("{call:?}").to_lowercase();
             let text = format!(
                 "No {kind} method {name}{} in class {} or its super classes (declaration of '{}' appears in {})",
@@ -232,8 +211,7 @@ impl Env {
             );
             return Err(self.throw("java/lang/NoSuchMethodError", &text));
         };
-        let array_clone = method.class().superclass().is_none() && name == "clone";
-        if !array_clone && !from.may_use(method.class(), method.access) {
+        if !may_call(from, method) {
             let text = format!("Method '{}' is inaccessible to class '{}'", method.full_name(), from.name());
             return Err(self.throw("java/lang/IllegalAccessError", &text));
         }
@@ -259,6 +237,110 @@ impl Env {
             None => Err(self.throw("java/lang/NoSuchMethodError", &method.full_name())),
         }
     }
+}
+
+/// The same for code that has not run yet. Nothing here loads a class, runs Java code or throws. What needs one of these stays
+/// without an answer.
+impl Vm {
+    /// Finds what the code of a method names, as far as its class loader knows the classes already. Machine code is often made
+    /// before all of a method has run, and for an index without an answer it asks the runtime each time.
+    pub fn look_ahead(&self, method: &'static Method) {
+        let (Some(code), from) = (method.code(), method.class_static()) else { return };
+        let mut pc = 0;
+        while let Ok(i) = Insn::decode(code.insns, pc) {
+            pc += i.units();
+            // Without an answer the runtime looks when the code gets there.
+            let _ = match i.code {
+                0x1c | 0x1f | 0x20 | 0x22..=0x25 => self.linked_type(from, i.index).map(|_| ()),
+                0x52..=0x6d => self.link_field(from, i.index),
+                0x6e | 0x74 => self.link_method(from, i.index, Call::Virtual),
+                0x6f | 0x75 => self.link_method(from, i.index, Call::Super),
+                0x70 | 0x76 => self.link_method(from, i.index, Call::Direct),
+                0x71 | 0x77 => self.link_method(from, i.index, Call::Static),
+                0x72 | 0x78 => self.link_method(from, i.index, Call::Interface),
+                _ => None,
+            };
+        }
+    }
+
+    fn linked_type(&self, from: &'static Class, index: u32) -> Option<&'static Class> {
+        let file = from.file()?;
+        if let Some(c) = file.known_type(index) {
+            return Some(c);
+        }
+        let class = match file.dex.type_name(index).ok()?.as_bytes() {
+            [letter] => self.primitive(*letter)?,
+            name => from.loader().known(name)?,
+        };
+        let element = innermost(class);
+        let is_open = element.is_primitive() || from.may_touch(element);
+        is_open.then(|| file.tables().ty(index).map(|slot| slot.set(class)))?
+    }
+
+    fn link_field(&self, from: &'static Class, index: u32) -> Option<()> {
+        let file = from.file()?;
+        let entry = file.tables().field(index).filter(|e| e.field().is_none())?;
+        let id = file.dex.field(index).ok()?;
+        let field = find_field(file, &id, self.linked_type(from, id.class)?)?;
+        from.may_use(field.class(), field.access_flags()).then(|| entry.set_field(field))
+    }
+
+    fn link_method(&self, from: &'static Class, index: u32, call: Call) -> Option<()> {
+        let file = from.file()?;
+        let slot = file.tables().method(index).filter(|s| s.get().is_none())?;
+        let id = file.dex.method(index).ok()?;
+        let class = self.owner_of_methods(self.linked_type(from, id.class)?);
+        let method = self.find_method(file, &id, class)?;
+        (call.fits(method) && may_call(from, method)).then(|| _ = slot.set(method))
+    }
+
+    /// Arrays have the methods of `Object`.
+    fn owner_of_methods(&self, class: &'static Class) -> &'static Class {
+        if class.is_array() || class.is_primitive() { self.known().object } else { class }
+    }
+
+    /// The method of a class, or of those above it, that an entry of a file names.
+    fn find_method(
+        &self,
+        file: &'static DexFile,
+        id: &MethodId,
+        class: &'static Class,
+    ) -> Option<&'static Method> {
+        let name = file.dex.string(id.name).ok()?;
+        let hash = hash::method(name.as_bytes(), proto_hash(file, id.proto));
+        let same = |m: &Method| {
+            if let Some(d) = m.class().file()
+                && std::ptr::eq(d, file)
+            {
+                return d.dex.method(m.index).is_ok_and(|x| x.name == id.name && x.proto == id.proto);
+            }
+            m.name_bytes() == name.as_bytes()
+                && file.dex.proto_name(id.proto).is_ok_and(|p| p == m.descriptor())
+        };
+        let of_object = || {
+            let found = self.known().object.find_like(hash, same);
+            found.filter(|m| class.is_interface() && m.access & access::PUBLIC != 0)
+        };
+        class.find_like(hash, same).or_else(of_object)
+    }
+}
+
+fn find_field(file: &'static DexFile, id: &FieldId, class: &'static Class) -> Option<&'static Field> {
+    let (name, ty) = (file.dex.string(id.name).ok()?, file.dex.type_name(id.ty).ok()?);
+    class.find_field_by(&|f| {
+        if let Some(d) = f.class().file()
+            && std::ptr::eq(d, file)
+        {
+            return d.dex.field(f.index).is_ok_and(|x| x.name == id.name && x.ty == id.ty);
+        }
+        f.descriptor() == ty.as_bytes() && *f.name() == *name.to_str()
+    })
+}
+
+/// The rules of access, with the exception that everybody can copy an array.
+fn may_call(from: &Class, method: &Method) -> bool {
+    let copies_array = method.class().superclass().is_none() && method.name() == "clone";
+    copies_array || from.may_use(method.class(), method.access)
 }
 
 pub(crate) fn innermost(mut class: &'static Class) -> &'static Class {

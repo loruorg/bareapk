@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use bareapk_gfx::text::{BreakRules, HostFonts, LocaleList, SystemFonts, Typeface};
-use bareapk_vm::{Env, Ref, Registry, Text, Thrown};
+use bareapk_vm::{Env, Ref, Registry, Text, Thrown, Vm};
 use parking_lot::{Mutex, RwLock};
 
 pub(crate) use breaks::MeasuredPeer;
@@ -47,6 +47,13 @@ pub(crate) fn shared(env: &Env) -> Arc<Shared> {
         host: OnceLock::new(),
         locales: Mutex::default(),
     })
+}
+
+/// Drops what the next text reads again.
+pub(crate) fn release_memory(vm: &Vm) {
+    if let Some(rules) = vm.known_extension::<Shared>().as_ref().and_then(|shared| shared.rules.get()) {
+        rules.release_memory();
+    }
 }
 
 impl Shared {

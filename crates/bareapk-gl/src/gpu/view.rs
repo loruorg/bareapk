@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::Gpu;
+use super::exit::Held;
 use super::texture::{ROW, own};
 use crate::device::tools::Shown;
 use crate::device::{
@@ -14,7 +15,7 @@ use crate::pixels::format::{Base, Format};
 pub struct Viewer {
     size: (u32, u32),
     turned: Arc<dyn Texture>,
-    buffer: wgpu::Buffer,
+    buffer: Held<wgpu::Buffer>,
 }
 
 impl Viewer {
@@ -29,7 +30,7 @@ impl Viewer {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Some(Self { size: (width, height), turned: gpu.texture(d).ok()?, buffer })
+        Some(Self { size: (width, height), turned: gpu.texture(d).ok()?, buffer: Held::new(buffer) })
     }
 
     pub fn size(&self) -> (u32, u32) {

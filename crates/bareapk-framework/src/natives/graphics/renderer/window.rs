@@ -16,6 +16,7 @@ use super::metrics::{Observer, Times};
 use super::thread;
 use crate::natives::view::clock;
 use crate::natives::view::surface::Target;
+use crate::natives::view::transaction::apply_waiting;
 use crate::sheet::Again;
 
 /// Bits of `HardwareRenderer.SyncAndDrawResult`.
@@ -48,7 +49,6 @@ pub(super) struct State {
     pub front: Vec<Arc<Node>>,
     pub calls: Calls,
     pub observers: Vec<Arc<Observer>>,
-    frame: i64,
     /// A frame that waits for the thread or is being drawn.
     work: Option<Work>,
     drawing: bool,
@@ -85,7 +85,6 @@ impl Window {
             front: Vec::new(),
             calls: Calls::default(),
             observers: Vec::new(),
-            frame: 0,
             work: None,
             drawing: false,
         };
@@ -173,16 +172,17 @@ impl Window {
         let thread = thread::of(env);
         let result = {
             let mut state = self.state.lock();
-            if state.stopped {
-                return STOPPED;
-            }
             // This frame moves animations on, too.
             thread.forget_timer(self);
             let mut changes = self.sync(&mut state, nanos, true);
-            let result = if state.target.is_some() { 0 } else { LOST_SURFACE | DROPPED };
-            state.frame += 1;
+            let result = match (&state.target, state.stopped) {
+                (None, _) => LOST_SURFACE | DROPPED,
+                // Nothing is drawn, but the callbacks of the frame come: a window that opens waits for them.
+                (_, true) => STOPPED | DROPPED,
+                _ => 0,
+            };
             state.work = Some(Work {
-                damage: self.damage(&mut state, &changes),
+                damage: if state.stopped { state.skip() } else { self.damage(&mut state, &changes) },
                 endings: std::mem::take(&mut changes.endings),
                 animates: changes.animates,
                 places: changes,
@@ -208,14 +208,15 @@ impl Window {
 
     /// The part of the drawing thread for a frame that the main thread has prepared.
     pub fn finish_frame(self: &Arc<Self>, env: &Env) -> Result<(), Thrown> {
-        let (work, frame) = {
+        let (work, target) = {
             let mut state = self.state.lock();
-            (state.work.take(), state.frame)
+            (state.work.take(), state.target.clone())
         };
         let Some(mut work) = work else { return Ok(()) };
+        let number = target.as_ref().map_or(0, |t| t.next_number());
         let asked = work.calls.draw.take().map(|call| {
             let descriptor = "(IJ)Landroid/graphics/HardwareRenderer$FrameCommitCallback;";
-            env.call::<Ref>(call.get(env), "onFrameDraw", descriptor, (work.result, frame))
+            env.call::<Ref>(call.get(env), "onFrameDraw", descriptor, (work.result, number as i64))
         });
         // A frame is drawn even when a callback has thrown.
         match asked {
@@ -223,18 +224,21 @@ impl Window {
             Some(Err(thrown)) => _ = env.catch(thrown),
             None => {}
         }
-        let shown = self.shown.lock().update(env, &work.places, frame);
+        let shown = self.shown.lock().update(env, &work.places, number);
         env.ignore(shown);
         work.times.drawing(env);
         let drawn = env.blocking(|| self.draw(work.damage));
         work.times.drawn(env);
+        if let Some(target) = target.filter(|_| !drawn) {
+            // The picture does not come, so nothing can wait for it.
+            apply_waiting(env, &target.layer, number);
+        }
         self.release();
         if work.animates {
             self.animate_later(env);
         }
-        let observers = self.state.lock().observers.clone();
-        for observer in observers {
-            observer.tell(env, &work.times)?;
+        if drawn {
+            self.tell_observers(env, &work.times)?;
         }
         // A frame without a change is complete at once. With `false` the window would look for a buffer that comes later.
         let complete = drawn || work.result == 0;
@@ -255,24 +259,34 @@ impl Window {
 
     /// Draws a frame of animations that the app does not need for.
     pub fn animate(self: &Arc<Self>, env: &Env, nanos: i64) -> Result<(), Thrown> {
-        let changes = {
+        let (damage, changes, number) = {
             let mut state = self.state.lock();
             if state.stopped || state.drawing || state.target.is_none() {
                 return Ok(());
             }
             state.drawing = true;
             let changes = self.sync(&mut state, nanos, false);
-            let damage = self.damage(&mut state, &changes);
-            (changes, damage)
+            let number = state.target.as_ref().map_or(0, |t| t.next_number());
+            (self.damage(&mut state, &changes), changes, number)
         };
-        let (changes, damage) = changes;
-        env.blocking(|| self.draw(damage));
+        let shown = self.shown.lock().update(env, &changes, number);
+        env.ignore(shown);
+        let mut times = Times::of_animation(env, nanos);
+        times.drawing(env);
+        let drawn = env.blocking(|| self.draw(damage));
+        times.drawn(env);
         self.release();
         if changes.animates {
             self.animate_later(env);
         }
         changes.endings.0.iter().for_each(|ended| ended());
-        Ok(())
+        if drawn { self.tell_observers(env, &times) } else { Ok(()) }
+    }
+
+    /// Only a frame with a new picture has times.
+    fn tell_observers(&self, env: &Env, times: &Times) -> Result<(), Thrown> {
+        let observers = self.state.lock().observers.clone();
+        observers.iter().try_for_each(|observer| observer.tell(env, times))
     }
 
     /// Asks for a frame at the next beat of the screen.
@@ -308,6 +322,12 @@ impl Window {
 }
 
 impl State {
+    /// Draws nothing now, and everything the next time.
+    fn skip(&mut self) -> IRect {
+        self.force = true;
+        IRect::EMPTY
+    }
+
     fn scene(&self, root: &Arc<Node>) -> Scene {
         Scene { nodes: self.nodes(root), light: self.light, opaque: self.opaque }
     }

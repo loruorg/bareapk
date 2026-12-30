@@ -478,3 +478,23 @@ fn extended_attributes() {
     put(&s, &moved, "b");
     assert_eq!(s.getxattr(&moved, "user.a", true), Err(Errno::ENODATA));
 }
+
+#[test]
+fn threads_make_one_file_at_once() {
+    let s = session();
+    for round in 0..200 {
+        let path = format!("{APP}/one-{round}.json");
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    let fd = s.open(&path, O_CREAT | O_TRUNC | O_WRONLY, 0o600).unwrap();
+                    s.write(fd, b"{}").unwrap();
+                    s.close(fd).unwrap();
+                });
+            }
+        });
+        assert_eq!(s.stat(&path).unwrap().size, 2);
+    }
+}

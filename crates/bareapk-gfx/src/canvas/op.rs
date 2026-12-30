@@ -31,6 +31,12 @@ pub trait Live: Send + Sync {
         None
     }
 
+    /// The number of the thing that is drawn, and one that is higher after each change of its look. None when it can always look
+    /// different.
+    fn shown(&self) -> Option<(usize, u64)> {
+        None
+    }
+
     /// A call that shows what it looks like now, for a `Picture`. None when it cannot be in one.
     fn still(&self) -> Option<Op> {
         None

@@ -39,7 +39,7 @@ pub(super) const TABLE: &[Entry] = &[
     plain("content_capture", "android/view/contentcapture/IContentCaptureManager"),
     plain("country_detector", "android/location/ICountryDetector"),
     made("credential", "android/credentials/ICredentialManager", super::assist::credentials),
-    plain("device_identifiers", "android/os/IDeviceIdentifiersPolicyService"),
+    made("device_identifiers", "android/os/IDeviceIdentifiersPolicyService", super::policy::identifiers),
     made("device_policy", "android/app/admin/IDevicePolicyManager", super::admin::make),
     plain("device_state", "android/hardware/devicestate/IDeviceStateManager"),
     plain("deviceidle", "android/os/IDeviceIdleController"),
