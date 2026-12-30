@@ -16,6 +16,9 @@ const ALIGN: usize = 1 << 16;
 const STEP: usize = (4 << 20) / PAGE;
 /// More free pages than this go back to the system after a short time.
 const KEEP: usize = (256 << 10) / PAGE;
+/// Small runs of new pages get their memory together with the free pages behind them, up to this many. While an app starts,
+/// the heap needs all of them a moment later.
+const TOGETHER: usize = (64 << 10) / PAGE;
 
 pub const FREE: u8 = 0;
 /// The first page of a slab.
@@ -253,7 +256,25 @@ impl Pages {
         self.mark_used(s, at, count);
         let dirty = s.set(Map::Dirty, at, count, true);
         s.dirty -= dirty;
+        if dirty == 0 && count < TOGETHER {
+            self.populate(s, at, count);
+        }
         Some((at, dirty == 0))
+    }
+
+    /// Takes the memory of a new run and of the new pages behind it with one call.
+    fn populate(&self, s: &mut State, at: usize, count: usize) {
+        let from = at + count;
+        // Only pages that are ready, because more of them take a call of their own.
+        let end = (at + TOGETHER).min(s.ready);
+        let end = s.find(Map::Used, true, from, end.max(from));
+        let end = s.find(Map::Dirty, true, from, end);
+        if pages::populate(self.address(at) as usize, (end - at) * PAGE) && end > from {
+            // They are free and cost memory now, so a trim has to find them.
+            s.set(Map::Dirty, from, end - from, true);
+            s.dirty += end - from;
+            s.high = s.high.max(end);
+        }
     }
 
     fn mark_used(&self, s: &mut State, at: usize, count: usize) {

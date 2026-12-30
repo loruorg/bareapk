@@ -1,27 +1,28 @@
-//! `android.media.MediaRecorder`: writes what the microphone hears into a file. There is no camera, so no pictures.
+//! `android.media.MediaRecorder`: writes what the microphone hears and what the app draws into a file. There is no camera.
 
-use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
-use std::time::Duration;
 
-use bareapk_media::codec::encode::{Coded, SoundEncoder, sound_encoder};
+use bareapk_media::codec::encode::sound_encoder;
+use bareapk_media::codec::film::{self, PictureEncoder};
 use bareapk_media::codec::{BadMedia, Codec};
 use bareapk_media::container::aac::RATES;
 use bareapk_media::container::write::{Mp4, Ogg, Output, Sink, Web};
-use bareapk_media::container::{Sound, Track};
+use bareapk_media::container::{Pictures, Sound, Track};
 use bareapk_media::mixer::Format;
 use bareapk_media::pcm::{Sample, places_for};
 use bareapk_os::Fd;
-use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
-use parking_lot::{Condvar, Mutex};
+use bareapk_vm::{Env, Peer, Ref, Registry, Thrown, Vm};
+use parking_lot::Mutex;
 
 use super::events::Listener;
 use super::microphone::{self, Microphone};
 use super::muxer::File;
+use super::recording::{Door, Film, Out, Phase, Shared, Voice, Work};
 use super::system;
+use crate::natives::view::surface::new_target;
 use crate::raw::nothing;
 
 const CLASS: &str = "android/media/MediaRecorder";
@@ -45,15 +46,36 @@ const ENCODER_AAC: i32 = 3;
 const ENCODER_OPUS: i32 = 7;
 /// The rates that Opus has.
 const OPUS_RATES: [u32; 5] = [8000, 12_000, 16_000, 24_000, 48_000];
-/// Events: news about the recording, with the reason why it has ended.
-const INFO: i32 = 2;
-const TOO_LONG: i32 = 800;
-const TOO_LARGE: i32 = 801;
+/// `MediaRecorder.VideoSource.SURFACE`.
+const SURFACE: i32 = 2;
+/// `MediaRecorder.VideoEncoder`.
+const VIDEO_DEFAULT: i32 = 0;
+const VIDEO_H264: i32 = 2;
+
+/// What the pictures are to be like, with what the platform takes when the app says nothing.
+struct Wanted {
+    has_encoder: bool,
+    width: i32,
+    height: i32,
+    /// Pictures in a second.
+    rate: i32,
+    bits: u32,
+    /// Degrees to the right.
+    turn: u32,
+}
+
+impl Default for Wanted {
+    fn default() -> Self {
+        Wanted { has_encoder: false, width: 176, height: 144, rate: 30, bits: 192_000, turn: 0 }
+    }
+}
 
 /// What the app has asked for.
 #[derive(Default)]
 struct Wishes {
     source: bool,
+    /// Pictures from a surface.
+    film: Option<Wanted>,
     format: Option<i32>,
     encoder: Option<i32>,
     rate: u32,
@@ -69,26 +91,11 @@ struct Wishes {
     private: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Phase {
-    Running,
-    Paused,
-    /// The recording has ended by itself, or because of the app.
-    Over,
-}
-
-struct Shared {
-    phase: Mutex<Phase>,
-    changed: Condvar,
-    microphone: Microphone,
-    /// The loudest sample since the app asked for it, from 0 to 32767.
-    loudest: AtomicI32,
-    listener: Listener,
-}
-
 struct State {
     wishes: Wishes,
     work: Option<Work>,
+    /// The way for the pictures of the app, from `prepare` to the end.
+    door: Option<Arc<Door>>,
     shared: Option<Arc<Shared>>,
     thread: Option<JoinHandle<bool>>,
 }
@@ -101,9 +108,9 @@ struct Recorder {
 impl State {
     /// Tells the thread to end the file.
     fn end(&mut self) {
+        self.door = None;
         if let Some(shared) = self.shared.take() {
-            *shared.phase.lock() = Phase::Over;
-            shared.changed.notify_all();
+            shared.end();
         }
     }
 }
@@ -112,116 +119,6 @@ impl Drop for Recorder {
     /// A runtime can end while the app records. The microphone must not stay on.
     fn drop(&mut self) {
         self.state.get_mut().end();
-    }
-}
-
-/// The file that gets the packets.
-enum Out {
-    Packed(Box<dyn Output>),
-    /// Packets without a container, with the place of the next one.
-    Plain(File, u64, Option<usize>),
-}
-
-/// Everything that the thread needs.
-struct Work {
-    encoder: Box<dyn SoundEncoder>,
-    out: Out,
-    rate: u32,
-    channels: usize,
-    longest: u64,
-    largest: u64,
-}
-
-impl Out {
-    fn write(&mut self, data: &[u8], time: i64) -> Result<u64, BadMedia> {
-        match self {
-            Out::Packed(file) => {
-                file.write(0, data, time, true)?;
-                Ok(file.size())
-            }
-            Out::Plain(file, at, adts) => {
-                let head = adts.map(|code| adts_head(code, data.len()));
-                let packet = [head.as_ref().map_or(&[][..], |h| h), data].concat();
-                file.write_at(*at, &packet).map_err(|e| BadMedia(e.to_string()))?;
-                *at += packet.len() as u64;
-                Ok(*at)
-            }
-        }
-    }
-
-    fn finish(self) -> bool {
-        match self {
-            Out::Packed(file) => file.finish().is_ok(),
-            Out::Plain(_, at, _) => at > 0,
-        }
-    }
-}
-
-/// The seven bytes before a packet of AAC. `code` has the number of the rate and of the channels.
-fn adts_head(code: usize, size: usize) -> [u8; 7] {
-    let (rate, channels, all) = (code >> 4, code & 15, size + 7);
-    let last = 0x1fu8;
-    [
-        0xff,
-        0xf1,
-        (1 << 6 | rate << 2 | channels >> 2) as u8,
-        ((channels & 3) << 6 | all >> 11) as u8,
-        (all >> 3) as u8,
-        ((all & 7) << 5) as u8 | last,
-        0xfc,
-    ]
-}
-
-impl Work {
-    /// Records until the app ends it or a limit is reached. True when there is a file.
-    fn run(mut self, shared: &Shared) -> bool {
-        let (mut packets, mut frames, mut heard) = (VecDeque::new(), 0u64, 0u64);
-        let end = loop {
-            {
-                let mut phase = shared.phase.lock();
-                while *phase == Phase::Paused {
-                    shared.changed.wait(&mut phase);
-                }
-                if *phase != Phase::Running {
-                    break None;
-                }
-            }
-            let bytes = shared.microphone.read(1024, Some(Duration::from_millis(50)), |_| ());
-            let sound: Vec<f32> = bytemuck::pod_collect_to_vec(&bytes);
-            let peak = sound.iter().fold(0.0f32, |a, v| a.max(v.abs()));
-            shared.loudest.fetch_max((peak * 32768.0).min(32767.0) as i32, Ordering::Relaxed);
-            heard += (sound.len() / self.channels) as u64;
-            if self.encoder.encode(&sound, &mut packets).is_err() {
-                break None;
-            }
-            match self.put(&mut packets, &mut frames) {
-                Some(size) if self.largest > 0 && size >= self.largest => break Some(TOO_LARGE),
-                None => break None,
-                Some(_) => (),
-            }
-            if self.longest > 0 && heard * 1000 / u64::from(self.rate) >= self.longest {
-                break Some(TOO_LONG);
-            }
-        };
-        shared.microphone.stop();
-        let rest = self.encoder.finish(&mut packets).is_ok() && self.put(&mut packets, &mut frames).is_some();
-        let done = rest && frames > 0 && self.out.finish();
-        if let Some(reason) = end {
-            *shared.phase.lock() = Phase::Over;
-            shared.listener.tell(INFO, reason, 0);
-        }
-        done
-    }
-
-    /// Writes packets, and returns the size of the file.
-    fn put(&mut self, packets: &mut VecDeque<Coded>, frames: &mut u64) -> Option<u64> {
-        let mut size = 0;
-        while let Some(p) = packets.pop_front() {
-            let time = (*frames * 1_000_000 / u64::from(self.rate)) as i64;
-            size = self.out.write(&p.data, time).ok()?;
-            *frames += p.frames as u64;
-        }
-        Some(size)
     }
 }
 
@@ -245,7 +142,7 @@ fn wish(env: &Env, this: Ref, f: impl FnOnce(&Env, &mut Wishes) -> Result<(), Th
 }
 
 fn set_format(env: &Env, w: &mut Wishes, format: i32) -> Result<(), Thrown> {
-    if !w.source || w.format.is_some() {
+    if (!w.source && w.film.is_none()) || w.format.is_some() {
         return Err(wrong_state(env));
     }
     use output::*;
@@ -275,6 +172,38 @@ fn set_encoder(env: &Env, w: &mut Wishes, encoder: i32) -> Result<(), Thrown> {
     Ok(())
 }
 
+fn set_film_source(env: &Env, w: &mut Wishes, source: i32) -> Result<(), Thrown> {
+    if w.film.is_some() || w.format.is_some() {
+        return Err(wrong_state(env));
+    }
+    if source != SURFACE {
+        env.vm().note_missing("a camera for MediaRecorder");
+        return Err(env.throw(RUNTIME, "setVideoSource failed."));
+    }
+    w.film = Some(Wanted::default());
+    Ok(())
+}
+
+/// Changes what the pictures are to be like, after the kind of the file.
+fn want(env: &Env, this: Ref, f: impl FnOnce(&Env, &mut Wanted) -> Result<(), Thrown>) -> Result<(), Thrown> {
+    wish(env, this, |env, w| {
+        let film = w.film.as_mut().filter(|_| w.format.is_some()).ok_or_else(|| wrong_state(env))?;
+        f(env, film)
+    })
+}
+
+fn set_film_encoder(env: &Env, film: &mut Wanted, encoder: i32) -> Result<(), Thrown> {
+    if film.has_encoder {
+        return Err(wrong_state(env));
+    }
+    if !matches!(encoder, VIDEO_DEFAULT | VIDEO_H264) {
+        env.vm().note_missing(&format!("the picture encoder {encoder} of MediaRecorder"));
+        return Err(env.throw(RUNTIME, "setVideoEncoder failed."));
+    }
+    film.has_encoder = true;
+    Ok(())
+}
+
 /// A wish as text, `name=value`.
 fn set_parameter(env: &Env, w: &mut Wishes, text: &str) -> Result<(), Thrown> {
     let (name, value) = text.split_once('=').unwrap_or((text, ""));
@@ -284,6 +213,10 @@ fn set_parameter(env: &Env, w: &mut Wishes, text: &str) -> Result<(), Thrown> {
         "audio-param-sampling-rate" => w.rate = number,
         "audio-param-number-of-channels" => w.channels = number,
         "audio-param-encoding-bitrate" => w.bits = number,
+        "video-param-encoding-bitrate" => w.film.iter_mut().for_each(|f| f.bits = number),
+        "video-param-rotation-angle-degrees" => w.film.iter_mut().for_each(|f| f.turn = number % 360),
+        // The encoder has one profile, and takes the lowest level that is enough.
+        "video-param-encoder-profile" | "video-param-encoder-level" => (),
         "param-geotag-latitude" => (w.place.0, w.has_place) = (place, true),
         "param-geotag-longitude" => (w.place.1, w.has_place) = (place, true),
         "log-session-id" => (),
@@ -309,9 +242,8 @@ fn set_file(env: &Env, this: Ref, descriptor: Ref) -> Result<(), Thrown> {
     })
 }
 
-/// Makes the encoder and starts the file.
-fn build(w: &mut Wishes) -> Result<Work, BadMedia> {
-    let format = w.format.unwrap_or(output::DEFAULT);
+/// An encoder for the sound with its rate, its channels and the bits in a second.
+fn voice(w: &Wishes) -> Result<(Codec, Voice, u32), BadMedia> {
     // The rates that the platform takes when the app says nothing.
     let (codec, rate) = match w.encoder {
         Some(ENCODER_AAC) => (Codec::Aac, nearest(&RATES, w.rate, 8000)),
@@ -320,18 +252,39 @@ fn build(w: &mut Wishes) -> Result<Work, BadMedia> {
     };
     let channels = if codec == Codec::AmrNb { 1 } else { w.channels.clamp(1, 2) as usize };
     let bits = if w.bits == 0 { 12_200 } else { w.bits };
-    let encoder = sound_encoder(codec, rate, channels, bits)?;
+    // The pictures are the first stream.
+    let track = usize::from(w.film.is_some());
+    Ok((codec, Voice::new(sound_encoder(codec, rate, channels, bits)?, track, rate, channels), bits))
+}
+
+/// An encoder for pictures, and the surface that they come from.
+fn film(vm: &Vm, w: &Wanted) -> Result<Film, BadMedia> {
+    let (width, height) = (w.width.max(0) as usize, w.height.max(0) as usize);
+    let film = film::Film { width, height, bits: w.bits, rate: w.rate as f32, key_every: 1.0 };
+    let encoder = PictureEncoder::new(Codec::H264, film)?;
+    let door = Door::new(vm, width, height).ok_or_else(|| BadMedia("the session has ended".into()))?;
+    Ok(Film::new(encoder, 0, door))
+}
+
+/// Makes the encoders and starts the file.
+fn build(vm: &Vm, w: &mut Wishes) -> Result<Work, BadMedia> {
+    let format = w.format.unwrap_or(output::DEFAULT);
+    if w.film.is_some() && matches!(format, output::AMR | output::ADTS | output::WEB | output::OGG) {
+        return Err(BadMedia(format!("a file of the kind {format} cannot have pictures with H.264")));
+    }
+    let film = w.film.as_ref().map(|f| film(vm, f)).transpose()?;
+    let voice = if w.source { Some(voice(w)?) } else { None };
     let file = w.file.take().ok_or_else(|| BadMedia("no file was chosen".into()))?;
     let bad = |e: io::Error| BadMedia(e.to_string());
-    let out = match format {
-        output::AMR => {
+    let out = match (format, &voice) {
+        (output::AMR, _) => {
             const HEAD: &[u8] = b"#!AMR\n";
             let mut file = file;
             file.write_at(0, HEAD).map_err(bad)?;
             Out::Plain(file, HEAD.len() as u64, None)
         }
-        output::ADTS => {
-            let code = RATES.iter().position(|r| *r == rate).unwrap_or(4) << 4 | channels;
+        (output::ADTS, Some((_, v, _))) => {
+            let code = RATES.iter().position(|r| *r == v.rate).unwrap_or(4) << 4 | v.channels;
             Out::Plain(file, 0, Some(code))
         }
         _ => {
@@ -343,18 +296,33 @@ fn build(w: &mut Wishes) -> Result<Work, BadMedia> {
             if w.has_place {
                 file.set_location(w.place.0, w.place.1);
             }
-            file.add(Track {
-                codec: Some(codec),
-                mime: codec.mime().to_owned(),
-                config: encoder.config(),
-                sound: Some(Sound { rate, channels, ..Sound::default() }),
-                bit_rate: Some(bits),
-                ..Track::default()
-            })?;
+            if let (Some(film), Some(wanted)) = (&film, &w.film) {
+                file.set_rotation(wanted.turn);
+                let &film::Film { width, height, rate, .. } = film.encoder.film();
+                file.add(Track {
+                    codec: Some(Codec::H264),
+                    mime: Codec::H264.mime().to_owned(),
+                    config: film.encoder.config(),
+                    picture: Some(Pictures { width, height, rate: Some(rate), ..Pictures::default() }),
+                    bit_rate: Some(wanted.bits),
+                    ..Track::default()
+                })?;
+            }
+            if let Some((codec, v, bits)) = &voice {
+                file.add(Track {
+                    codec: Some(*codec),
+                    mime: codec.mime().to_owned(),
+                    config: v.encoder.config(),
+                    sound: Some(Sound { rate: v.rate, channels: v.channels, ..Sound::default() }),
+                    bit_rate: Some(*bits),
+                    ..Track::default()
+                })?;
+            }
             Out::Packed(file)
         }
     };
-    Ok(Work { encoder, out, rate, channels, longest: w.longest, largest: w.largest })
+    let voice = voice.map(|(_, voice, _)| voice);
+    Ok(Work { voice, film, out, longest: w.longest, largest: w.largest })
 }
 
 /// The next rate that an encoder has. 0 takes the usual one.
@@ -366,14 +334,19 @@ fn nearest(rates: &[u32], rate: u32, usual: u32) -> u32 {
 fn prepare(env: &Env, this: Ref) -> Result<(), Thrown> {
     let r = recorder(env, this)?;
     let mut s = r.state.lock();
-    if s.wishes.encoder.is_none() || s.work.is_some() || s.shared.is_some() {
+    let w = &s.wishes;
+    let is_ready = (w.source || w.film.is_some())
+        && (!w.source || w.encoder.is_some())
+        && w.film.as_ref().is_none_or(|f| f.has_encoder);
+    if !is_ready || s.work.is_some() || s.shared.is_some() {
         return Err(wrong_state(env));
     }
-    let work = env.blocking(|| build(&mut s.wishes));
-    s.work = Some(work.map_err(|e| {
+    let work = env.blocking(|| build(env.vm(), &mut s.wishes)).map_err(|e| {
         crate::session::session(env).log_error("MediaRecorder", &e.to_string());
         env.throw("java/io/IOException", "prepare failed.")
-    })?);
+    })?;
+    s.door = work.film.as_ref().map(|f| f.door.clone());
+    s.work = Some(work);
     Ok(())
 }
 
@@ -381,16 +354,14 @@ fn start(env: &Env, this: Ref) -> Result<(), Thrown> {
     let r = recorder(env, this)?;
     let mut s = r.state.lock();
     let work = s.work.take().ok_or_else(|| wrong_state(env))?;
-    let format = Format { rate: work.rate, places: places_for(work.channels), sample: Sample::F32 };
-    let microphone = Microphone::new(env.vm(), format, work.rate as usize);
-    let shared = Arc::new(Shared {
-        phase: Mutex::new(Phase::Running),
-        changed: Condvar::new(),
-        microphone: microphone.ok_or_else(|| env.throw(RUNTIME, "start failed."))?,
-        loudest: AtomicI32::new(0),
-        listener: Listener::new(env, CLASS, r.weak.get(env)),
-    });
-    shared.microphone.start();
+    let listen = |v: &Voice| {
+        let format = Format { rate: v.rate, places: places_for(v.channels), sample: Sample::F32 };
+        Microphone::new(env.vm(), format, v.rate as usize).ok_or_else(|| env.throw(RUNTIME, "start failed."))
+    };
+    let microphone = work.voice.as_ref().map(listen).transpose()?;
+    let listener = Listener::new(env, CLASS, r.weak.get(env));
+    let now = env.vm().os().monotonic_nanos();
+    let shared = Arc::new(Shared::new(microphone, s.door.clone(), listener, now));
     s.shared = Some(shared.clone());
     let thread = std::thread::Builder::new().name("recorder".into()).spawn(move || work.run(&shared));
     s.thread = Some(thread.map_err(|_| env.throw(RUNTIME, "start failed."))?);
@@ -419,21 +390,16 @@ fn stop(env: &Env, this: Ref) -> Result<(), Thrown> {
 fn turn(env: &Env, this: Ref, to: Phase) -> Result<(), Thrown> {
     let r = recorder(env, this)?;
     let s = r.state.lock();
-    let shared = s.shared.as_ref().ok_or_else(|| wrong_state(env))?;
-    let mut phase = shared.phase.lock();
-    if *phase == Phase::Over {
-        return Err(wrong_state(env));
-    }
-    if *phase != to {
-        *phase = to;
-        if to == Phase::Running {
-            shared.microphone.start();
-        } else {
-            shared.microphone.stop();
-        }
-        shared.changed.notify_all();
-    }
-    Ok(())
+    let now = env.vm().os().monotonic_nanos();
+    let goes_on = s.shared.as_ref().is_some_and(|shared| shared.turn(to, now));
+    if goes_on { Ok(()) } else { Err(wrong_state(env)) }
+}
+
+/// Where the app draws, from `prepare` to `stop`.
+fn surface(env: &Env, this: Ref) -> Result<Ref, Thrown> {
+    let r = recorder(env, this)?;
+    let door = r.state.lock().door.clone().ok_or_else(|| wrong_state(env))?;
+    env.new_object("android/view/Surface", "(J)V", (new_target(env, &door.target.layer).raw(),))
 }
 
 fn release(env: &Env, this: Ref) -> Result<(), Thrown> {
@@ -446,18 +412,14 @@ fn release(env: &Env, this: Ref) -> Result<(), Thrown> {
     Ok(())
 }
 
-fn no_pictures(env: &Env) -> Thrown {
-    env.vm().note_missing("pictures for MediaRecorder");
-    env.throw(RUNTIME, "setVideoSource failed.")
-}
-
 pub(super) fn register(reg: &mut Registry) {
     reg.class(CLASS)
         .method(
             "native_setup",
             "(Ljava/lang/Object;Ljava/lang/String;Landroid/os/Parcel;)V",
             |env: &Env, this: Ref, weak: Ref, _: Ref, _: Ref| {
-                let state = State { wishes: Wishes::default(), work: None, shared: None, thread: None };
+                let state =
+                    State { wishes: Wishes::default(), work: None, door: None, shared: None, thread: None };
                 let recorder = Recorder { state: Mutex::new(state), weak: env.global(weak) };
                 env.set_field(this, CONTEXT, Peer::new(env, recorder).raw())
             },
@@ -522,8 +484,25 @@ pub(super) fn register(reg: &mut Registry) {
             let s = r.state.lock();
             Ok::<_, Thrown>(s.shared.as_ref().map_or(0, |s| s.loudest.swap(0, Ordering::Relaxed)))
         })
-        .method("setVideoSource", "(I)V", |env: &Env, _: Ref, _: i32| Err::<(), _>(no_pictures(env)))
-        .method("setVideoEncoder", "(I)V", |env: &Env, _: Ref, _: i32| Err::<(), _>(no_pictures(env)))
+        .method("setVideoSource", "(I)V", |env: &Env, this: Ref, source: i32| {
+            wish(env, this, |env, w| set_film_source(env, w, source))
+        })
+        .method("setVideoEncoder", "(I)V", |env: &Env, this: Ref, encoder: i32| {
+            want(env, this, |env, film| set_film_encoder(env, film, encoder))
+        })
+        .method("setVideoSize", "(II)V", |env: &Env, this: Ref, width: i32, height: i32| {
+            want(env, this, |_, film| {
+                (film.width, film.height) = (width, height);
+                Ok(())
+            })
+        })
+        .method("setVideoFrameRate", "(I)V", |env: &Env, this: Ref, rate: i32| {
+            want(env, this, |env, film| {
+                film.rate = rate;
+                if rate > 0 { Ok(()) } else { Err(env.throw(RUNTIME, "setVideoFrameRate failed.")) }
+            })
+        })
+        .method("getSurface", "()Landroid/view/Surface;", surface)
         .method("native_getRoutedDeviceId", "()I", |_: &Env, _: Ref| system::MICROPHONE)
         .method("native_setInputDevice", "(I)Z", |_: &Env, _: Ref, id: i32| {
             id == 0 || id == system::MICROPHONE
@@ -545,10 +524,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_head_has_the_size_of_its_packet() {
-        // 44100 Hz has the number 4.
-        let head = adts_head(4 << 4 | 2, 1000);
-        assert_eq!(head, [0xff, 0xf1, 0x50, 0x80, 125, 0xff, 0xfc]);
+    fn a_rate_becomes_one_that_the_encoder_has() {
         let aac = |rate| nearest(&RATES, rate, 8000);
         assert_eq!((aac(0), aac(43_000), aac(1)), (8000, 44_100, 7350));
     }

@@ -17,7 +17,7 @@ pub(crate) const SPEAKER: i32 = 2;
 pub(crate) const MICROPHONE: i32 = 3;
 
 /// `AudioSystem.DEVICE_OUT_SPEAKER` and `DEVICE_IN_BUILTIN_MIC`.
-const OUT_SPEAKER: i32 = 0x2;
+pub(crate) const OUT_SPEAKER: i32 = 0x2;
 const IN_MICROPHONE: i32 = 0x8000_0004u32 as i32;
 
 const CLASS: &str = "android/media/AudioSystem";

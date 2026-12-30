@@ -168,6 +168,11 @@ impl<'a> Container<'a> {
         out
     }
 
+    /// The item with the EXIF data.
+    pub fn exif(&self) -> Option<Vec<u8>> {
+        self.data(self.kinds.iter().find(|k| &k.1 == b"Exif")?.0)
+    }
+
     /// The bytes of an item, collected from all of its places.
     pub fn data(&self, item: u32) -> Option<Vec<u8>> {
         let iloc = find(self.meta, b"iloc")?;

@@ -42,8 +42,8 @@ pub fn stack_bounds() -> (usize, usize) {
 pub fn trim_stack() {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        /// Functions that this one calls, signal handlers, and the zone below the stack pointer that code may use.
-        const ROOM: usize = 32 << 10;
+        /// The call below, and the zone under the stack pointer that code may use. A signal that comes later gets new pages.
+        const ROOM: usize = 4 << 10;
         let marker = std::hint::black_box(0u8);
         let here = std::ptr::from_ref(&marker) as usize;
         let page = crate::pages::page_size();
