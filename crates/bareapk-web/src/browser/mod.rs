@@ -22,10 +22,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use parking_lot::{Condvar, Mutex};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::cookies::Jar;
 use crate::page::{Client, Page};
@@ -52,6 +55,8 @@ pub struct Options {
     pub is_offline: bool,
     /// Folder with fonts, for systems where a program can choose its own.
     pub fonts: Option<PathBuf>,
+    /// Public keys, as `SubjectPublicKeyInfo`, of authorities that the pages trust beside those of the browser.
+    pub authorities: Vec<Vec<u8>>,
     /// A browser in place of the one that is found.
     pub program: Option<PathBuf>,
 }
@@ -380,6 +385,11 @@ fn arguments(options: &Options) -> Vec<String> {
     } else if let Some(proxy) = &options.proxy {
         out.push(format!("--proxy-server={proxy}"));
         out.push("--proxy-bypass-list=<-loopback>".into());
+    }
+    if !options.authorities.is_empty() {
+        let hashes = options.authorities.iter().map(|key| BASE64_STANDARD.encode(Sha256::digest(key)));
+        let hashes: Vec<String> = hashes.collect();
+        out.push(format!("--ignore-certificate-errors-spki-list={}", hashes.join(",")));
     }
     // The sandbox of the browser needs rights that a container or a process of the administrator does not have.
     #[cfg(target_os = "linux")]

@@ -6,7 +6,6 @@ use bareapk_vm::{Env, Global, Kind, Ref, This, Thrown};
 use bareapk_web::page::*;
 use parking_lot::Mutex;
 
-use super::trust;
 use super::view::{Slot, View, origin_uri};
 use crate::java;
 
@@ -44,9 +43,7 @@ pub(super) fn ask(env: &Env, view: &View, question: Question) -> Result<(), Thro
             files(env, view, accept, is_multiple, is_folder, reply)
         }
         Question::Login { host, realm, is_first, reply } => login(env, view, &host, &realm, is_first, reply),
-        Question::Certificate { url, problem, chain, reply } => {
-            certificate(env, view, &url, problem, &chain, reply)
-        }
+        Question::Certificate { url, problem, reply } => certificate(env, view, &url, problem, reply),
         Question::Permission { origin, wants, reply } => permission(env, view, &origin, wants, reply),
         Question::Position { origin, reply } => position(env, view, &origin, reply),
         Question::Window { is_dialog, has_gesture, reply, .. } => {
@@ -266,7 +263,6 @@ fn certificate(
     view: &View,
     url: &str,
     problem: CertificateProblem,
-    chain: &[Vec<u8>],
     reply: Reply<bool>,
 ) -> Result<(), Thrown> {
     struct Handler {
@@ -276,9 +272,7 @@ fn certificate(
     }
     type H = This<Handler>;
     let key = format!("{} {problem:?}", bareapk_web::url::origin(url));
-    // The browser knows only its own list of authorities.
-    let is_known = problem == CertificateProblem::Untrusted && trust::is_trusted(env, url, chain);
-    if is_known || view.web.stores.trusts(&key) {
+    if view.web.stores.trusts(&key) {
         reply(true);
         return Ok(());
     }
@@ -308,16 +302,11 @@ fn certificate(
         CertificateProblem::Untrusted => 3,
         CertificateProblem::Invalid => 5,
     };
-    let certificate = match trust::certificate(env, chain) {
-        Ok(certificate) => certificate,
-        Err(thrown) => {
-            // The engine did not say what the certificate is.
-            env.catch(thrown);
-            let empty = env.new_string("")?;
-            let text = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
-            env.new_object("android/net/http/SslCertificate", text, (empty, empty, empty, empty))?
-        }
-    };
+    // The browser does not say what the certificate is.
+    let empty = env.new_string("")?;
+    let text = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+    let certificate =
+        env.new_object("android/net/http/SslCertificate", text, (empty, empty, empty, empty))?;
     let text = "(ILandroid/net/http/SslCertificate;Ljava/lang/String;)V";
     let error =
         env.new_object("android/net/http/SslError", text, (number, certificate, env.new_string(url)?))?;

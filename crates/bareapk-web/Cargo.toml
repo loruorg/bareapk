@@ -19,6 +19,7 @@ html5ever.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
 taffy.workspace = true
 
 [target.'cfg(unix)'.dependencies]

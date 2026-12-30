@@ -214,8 +214,8 @@ pub enum Question {
     Files { accept: Vec<String>, is_multiple: bool, is_folder: bool, reply: Reply<Option<Vec<PathBuf>>> },
     /// Name and password for a server.
     Login { host: String, realm: String, is_first: bool, reply: Reply<Option<(String, String)>> },
-    /// A certificate that cannot be trusted, with those that the server sent after it. True goes on.
-    Certificate { url: String, problem: CertificateProblem, chain: Vec<Vec<u8>>, reply: Reply<bool> },
+    /// A certificate that cannot be trusted. True goes on.
+    Certificate { url: String, problem: CertificateProblem, reply: Reply<bool> },
     /// Things that a page may only do when somebody allows it. The answer has those that are allowed.
     Permission { origin: String, wants: Vec<Capability>, reply: Reply<Vec<Capability>> },
     /// The position of the device: latitude, longitude, accuracy in metres. None refuses.

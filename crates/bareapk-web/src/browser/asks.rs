@@ -99,18 +99,12 @@ impl Core {
             "ERR_CERT_AUTHORITY_INVALID" => CertificateProblem::Untrusted,
             _ => CertificateProblem::Invalid,
         };
-        let client = self.client.clone();
-        let next = place.clone();
-        let origin = crate::url::origin(&url);
-        place.ask("Network.getCertificate", json!({ "origin": origin }), move |outcome| {
-            let sent = outcome.ok().and_then(|o| o["tableNames"].as_array().cloned()).unwrap_or_default();
-            let chain = sent.iter().filter_map(|c| BASE64_STANDARD.decode(c.as_str()?).ok()).collect();
-            let reply = Box::new(move |goes_on: bool| {
-                let action = if goes_on { "continue" } else { "cancel" };
-                next.send("Security.handleCertificateError", json!({ "eventId": id, "action": action }));
-            });
-            client.ask(Question::Certificate { url, problem, chain, reply });
+        // The browser gives nobody the certificate before the page is there: `Network.getCertificate` has no answer until then.
+        let reply = Box::new(move |goes_on: bool| {
+            let action = if goes_on { "continue" } else { "cancel" };
+            place.send("Security.handleCertificateError", json!({ "eventId": id, "action": action }));
         });
+        self.client.ask(Question::Certificate { url, problem, reply });
     }
 
     pub(super) fn told(&self, params: &RawValue) {
