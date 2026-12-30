@@ -270,7 +270,7 @@ impl Host {
         if !start.is_multiple_of(UNIT) || offset >= size {
             return Err(Errno::ENOMEM);
         }
-        // Pages behind the end of the file cannot be mapped.
+        // Pages behind the end of the file cannot be mapped. The system rounds the length of a view up to its place.
         let bytes = ((len + slack) as u64).min(size - from) as usize;
         let whole = bytes.next_multiple_of(GUEST_PAGE);
         cut_place(start, whole)?;
@@ -289,7 +289,7 @@ impl Host {
             } else {
                 let (me, place) = (GetCurrentProcess(), start as *const _);
                 let how = MEM_REPLACE_PLACEHOLDER;
-                let v = MapViewOfFile3(section, me, place, from, whole, how, access, null_mut(), 0);
+                let v = MapViewOfFile3(section, me, place, from, bytes, how, access, null_mut(), 0);
                 CloseHandle(section);
                 v.Value
             }
@@ -414,7 +414,13 @@ impl Host {
 
     pub fn unmap(&mut self, table: &Table, at: usize, len: usize) -> Result<()> {
         for (from, to, kind) in self.parts(at, len) {
-            let Some(kind) = kind else { continue };
+            let Some(kind) = kind else {
+                // Pages behind the end of a file have no view, and are free now as well.
+                if is_for_views(from) {
+                    window::give(from, to - from);
+                }
+                continue;
+            };
             if window::contains(from) && !is_for_views(from) {
                 // SAFETY: the guest gave this range back. The window stays reserved.
                 unsafe { VirtualFree(from as *mut _, to - from, MEM_DECOMMIT) };
