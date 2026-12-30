@@ -91,6 +91,7 @@ pub(super) fn app_ops(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("finishOperation", |_: &(), _: &Env| {})
         .method("finishProxyOperation", |_: &(), _: &Env| {})
         .method("shouldCollectNotes", |_: &(), _: &Env| false)
+        .method("extractAsyncOps", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ()))
         // Nothing changes these while the app runs.
         .method("startWatchingMode", |_: &(), _: &Env| {})
         .method("startWatchingModeWithFlags", |_: &(), _: &Env| {})

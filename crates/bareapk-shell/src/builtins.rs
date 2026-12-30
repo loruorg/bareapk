@@ -504,8 +504,15 @@ fn sh(env: &mut Env, arguments: &[String]) -> Done {
         return env.program(&name, rest.get(1..).unwrap_or_default(), &format!("{prefix}{text}"));
     }
     let Some((file, rest)) = rest.split_first() else {
-        let text = env.io.input.all().unwrap_or_default();
-        return env.program("sh", &[], &format!("{prefix}{}", String::from_utf8_lossy(&text)));
+        let mut inner = env.clone();
+        inner.arguments.clear();
+        if !prefix.is_empty() {
+            inner.run_text(&prefix)?;
+        }
+        return match inner.follow_input() {
+            Err(Stop::Closed) => Err(Stop::Closed),
+            done => Ok(crate::code(done)),
+        };
     };
     match env.open(file).map(|input| input.all()) {
         Ok(Ok(text)) => env.program(file, rest, &format!("{prefix}{}", String::from_utf8_lossy(&text))),

@@ -50,7 +50,7 @@ fn value_of(env: &Env, object: Ref) -> Result<Value, Thrown> {
 }
 
 /// The text of a value, or None for null and for values that are not there.
-pub(super) fn text_of(row: &Row, name: &str) -> Option<String> {
+pub(super) fn text_of(row: &[(String, Value)], name: &str) -> Option<String> {
     let value = &row.iter().find(|(n, _)| n == name)?.1;
     (!matches!(value, Value::Null)).then(|| value.to_text().text().into_owned())
 }
@@ -76,6 +76,37 @@ pub(super) fn cursor(env: &Env, names: &[String], rows: Vec<Vec<Value>>) -> Resu
         env.call::<()>(cursor, "addRow", "([Ljava/lang/Object;)V", (cells,))?;
     }
     Ok(cursor)
+}
+
+/// The rows of a table or view as a `Cursor`. `condition` begins with ` WHERE`, and has that of the query.
+pub(super) fn answer(
+    env: &Env,
+    base: &Mutex<Connection>,
+    table: &str,
+    condition: &str,
+    values: &[Value],
+    query: &Query,
+) -> Result<Ref, Thrown> {
+    let columns = match &query.columns {
+        Some(columns) if !columns.is_empty() => columns.join(", "),
+        _ => "*".into(),
+    };
+    let mut sql = format!("SELECT {columns} FROM {table}{condition}");
+    if let Some(order) = query.order.as_deref().filter(|o| !o.trim().is_empty()) {
+        sql += &format!(" ORDER BY {order}");
+    }
+    if let Some(limit) = query.limit {
+        sql += &format!(" LIMIT {limit} OFFSET {}", query.offset.unwrap_or(0));
+    }
+    let result = {
+        let mut base = base.lock();
+        base.prepare(&sql).and_then(|mut statement| {
+            let rows = base.rows(&mut statement, values)?;
+            Ok((statement.columns().iter().map(|c| c.name.clone()).collect::<Vec<_>>(), rows))
+        })
+    };
+    let (names, rows) = result.map_err(|e| failed(env, &e))?;
+    cursor(env, &names, rows)
 }
 
 /// A condition of the provider itself, with its values.
@@ -134,28 +165,10 @@ impl Store {
         order: &str,
         limit: Option<i64>,
     ) -> Result<Ref, Thrown> {
-        let columns = match &query.columns {
-            Some(columns) if !columns.is_empty() => columns.join(", "),
-            _ => "*".into(),
-        };
         let (condition, values) = own.with(query);
-        let mut sql = format!("SELECT {columns} FROM {table}{condition}");
-        let order = query.order.as_deref().filter(|o| !o.trim().is_empty()).unwrap_or(order);
-        if !order.is_empty() {
-            sql += &format!(" ORDER BY {order}");
-        }
-        if let Some(limit) = query.limit.or(limit) {
-            sql += &format!(" LIMIT {limit} OFFSET {}", query.offset.unwrap_or(0));
-        }
-        let result = {
-            let mut base = self.0.lock();
-            base.prepare(&sql).and_then(|mut statement| {
-                let rows = base.rows(&mut statement, &values)?;
-                Ok((statement.columns().iter().map(|c| c.name.clone()).collect::<Vec<_>>(), rows))
-            })
-        };
-        let (names, rows) = result.map_err(|e| failed(env, &e))?;
-        cursor(env, &names, rows)
+        let order = query.order.clone().filter(|o| !o.trim().is_empty()).unwrap_or_else(|| order.to_owned());
+        let query = Query { order: Some(order), limit: query.limit.or(limit), ..query.clone() };
+        answer(env, &self.0, table, &condition, &values, &query)
     }
 
     /// Adds a row and gives its number.

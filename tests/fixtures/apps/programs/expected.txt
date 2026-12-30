@@ -27,3 +27,16 @@ Programs: intent X 7 b c
 < package=\"com.bareapk.programs\"
 > {"request": "shell", "command": "run-as com.bareapk.programs cat files/out.txt"}
 < "code":0,"output":"1\n2\n3\n"
+> {"request": "pause"}
+< done
+> {"request": "info"}
+< "paused":true
+> {"request": "shell", "command": "input keyevent 4; id -un"}
+< the app is paused. Send `resume` first\nshell\n
+> {"request": "resume"}
+< done
+> {"request": "shell", "command": "input text x; echo $?"}
+< "output":"0\n"
+> {"request": "stop"}
+Programs: onStop finishing false
+Programs: saved
