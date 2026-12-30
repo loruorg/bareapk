@@ -16,6 +16,7 @@ use super::metrics::{Observer, Times};
 use super::thread;
 use crate::natives::view::surface::Target;
 use crate::session::session;
+use crate::sheet::Again;
 
 /// Bits of `HardwareRenderer.SyncAndDrawResult`.
 const LOST_SURFACE: i32 = 1 << 1;
@@ -116,7 +117,17 @@ impl Window {
             s.target = None;
             s.force = true;
         });
-        self.buffers.lock().clear();
+        self.forget_picture();
+    }
+
+    /// The window can change from now on without a new picture on the screen.
+    fn forget_picture(&self) {
+        // The lock is free while the picture is drawn, because that needs the state.
+        let picture = self.buffers.lock().take();
+        // Nobody shows it any more when this is the only holder.
+        if let Some(picture) = picture.filter(|p| Arc::strong_count(p) > 1) {
+            picture.settle();
+        }
     }
 
     pub fn set_target(&self, env: &Env, target: Option<Arc<Target>>) {
@@ -125,7 +136,7 @@ impl Window {
             s.target = target;
             s.force = true;
         });
-        self.buffers.lock().clear();
+        self.forget_picture();
     }
 
     /// Takes over the changes of all nodes, or only goes on with animations.
@@ -267,23 +278,37 @@ impl Window {
     }
 
     /// False when nothing had to be drawn.
-    fn draw(&self, damage: IRect) -> bool {
+    fn draw(self: &Arc<Self>, damage: IRect) -> bool {
         let (target, scene) = {
             let state = self.state.lock();
             let Some(target) = state.target.clone() else { return false };
-            (target, Scene { nodes: state.nodes(&self.root), light: state.light, opaque: state.opaque })
+            (target, state.scene(&self.root))
         };
         let (width, height) = target.size();
         if damage.is_empty() || width <= 0 || height <= 0 {
             return false;
         }
-        let picture = self.buffers.lock().draw(&scene, (width as u32, height as u32), damage);
+        let size = (width as u32, height as u32);
+        let again = || {
+            let own = Arc::downgrade(self);
+            let draw = move |pixels: &mut [u8]| {
+                let Some(window) = own.upgrade() else { return };
+                let scene = window.state.lock().scene(&window.root);
+                scene.draw(pixels, size, IRect::new(0, 0, width, height));
+            };
+            Box::new(draw) as Again
+        };
+        let picture = self.buffers.lock().draw(&scene, size, damage, again);
         target.present_part(picture, damage);
         true
     }
 }
 
 impl State {
+    fn scene(&self, root: &Arc<Node>) -> Scene {
+        Scene { nodes: self.nodes(root), light: self.light, opaque: self.opaque }
+    }
+
     fn nodes(&self, root: &Arc<Node>) -> Vec<Arc<Node>> {
         self.behind.iter().chain([root]).chain(&self.front).cloned().collect()
     }

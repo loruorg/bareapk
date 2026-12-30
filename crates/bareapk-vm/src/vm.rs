@@ -168,6 +168,8 @@ pub struct Vm {
     pub(crate) compiler: OnceLock<Box<dyn Compiler>>,
     /// Machine code of loops by method and position. None means that it is not there yet.
     pub(crate) loops: Mutex<Map<(u32, u32), Option<&'static Unit>>>,
+    /// In front of the heap, because its end brings the pages of the heap back.
+    pub(crate) sleep: crate::sleep::Sleep,
     pub(crate) id: u64,
     pub(crate) globals: Arc<HandleTable>,
     pub(crate) weaks: Arc<HandleTable>,
@@ -261,6 +263,7 @@ impl Vm {
             interned: Interned::default(),
             peers: Arc::default(),
             gc_stats: Mutex::default(),
+            sleep: Default::default(),
             gc_workers: cores.div_ceil(2).min(4),
             live: Mutex::default(),
             pending: AtomicU32::new(0),
