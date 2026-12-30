@@ -575,7 +575,8 @@ impl Vm {
 
     /// Counts a call of something that nobody has written.
     pub fn note_missing(&self, name: &str) {
-        *self.missing.lock().unwrap_or_else(|e| e.into_inner()).entry(name.to_string()).or_default() += 1;
+        let mut missing = self.missing.lock().unwrap_or_else(|e| e.into_inner());
+        self.os().count_missing(&mut missing, name.to_owned());
     }
 
     /// What was called but is not written yet, with the number of calls.
