@@ -1,0 +1,29 @@
+Programs: out one two code 0
+Programs: out b c err err code 3
+Programs: both FILES|err
+Programs: piped HELLO|THERE code 0
+Programs: waits false alive true
+Programs: killed 137
+Programs: su: Cannot run program "su": error=2, No such file or directory
+Programs: file 6
+Programs: sdk 34
+Programs: event 256 a
+Programs: event 8 a
+Programs: event 512 a
+Programs: network online true
+> {"request": "set_network", "network": {"mode": "off"}}
+Programs: network lost false
+> {"request": "shell", "command": "svc wifi enable; echo $?"}
+< "code":0,"output":"0\n"
+Programs: network online true
+> {"request": "shell", "command": "id -u; pm list packages -3; dumpsys activity activities | grep -c Resumed"}
+< "code":0,"output":"2000\npackage:com.bareapk.programs\n2\n"
+> {"request": "shell", "command": "settings put system a 'b c'; am start -n com.bareapk.programs/.Programs -a X --ei n 7 -f 0x20000000"}
+< Starting: Intent { act=X flg=0x20000000 cmp=com.bareapk.programs/.Programs (has extras) }
+Programs: intent X 7 b c
+> {"request": "shell", "command": "logcat -d -s Programs -v raw | tail -1"}
+< "output":"intent X 7 b c\n"
+> {"request": "shell", "command": "uiautomator dump /sdcard/w.xml; grep -o 'package=\"[a-z.]*\"' /sdcard/w.xml | head -1"}
+< package=\"com.bareapk.programs\"
+> {"request": "shell", "command": "run-as com.bareapk.programs cat files/out.txt"}
+< "code":0,"output":"1\n2\n3\n"

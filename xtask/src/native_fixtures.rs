@@ -1,8 +1,9 @@
-//! Guest programs in C and C++, built with the NDK for arm64.
+//! Guest programs in C and C++, built with the NDK for each processor type of guests.
 //!
 //! Each file `tests/fixtures/native/name.c` or `name.cpp` becomes a program, and `plugin.cpp` a library. The result goes to
-//! `target/fixtures/native`. `name-static` is the same program without a dynamic linker, for `qemu-aarch64`. What that prints
-//! is in `name.expected` beside the source.
+//! `target/fixtures/native`, and for the other types to `native-x86_64` and `native-armeabi-v7a` beside it. `name-static` is
+//! the same program without a dynamic linker, for `qemu-aarch64`, `qemu-arm` or a computer with this processor. What that
+//! prints is in `name.expected` beside the source, or in `name.<type>.expected` where the types differ.
 //!
 //! `tests/fixtures/jni` has a Java program with its library. `target/fixtures/jni` gets both.
 
@@ -48,10 +49,52 @@ pub fn app_library(folder: &Path, library: &Path) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// A processor type: its name on Android, the first part of the names of the compilers, the folder in the NDK with its
+/// libraries, and options.
+struct Kind {
+    abi: &'static str,
+    compiler: &'static str,
+    folder: &'static str,
+    options: &'static [&'static str],
+}
+
+const KINDS: [Kind; 3] = [
+    Kind {
+        abi: "arm64-v8a",
+        compiler: "aarch64-linux-android",
+        folder: "aarch64-linux-android",
+        options: &["-march=armv8.2-a+crypto+crc+dotprod", "-moutline-atomics"],
+    },
+    Kind {
+        abi: "x86_64",
+        compiler: "x86_64-linux-android",
+        folder: "x86_64-linux-android",
+        options: &["-maes"],
+    },
+    Kind {
+        abi: "armeabi-v7a",
+        compiler: "armv7a-linux-androideabi",
+        folder: "arm-linux-androideabi",
+        options: &["-mfpu=neon-vfpv4"],
+    },
+];
+
+/// Programs with instructions that only arm64 has.
+const ARM64_ONLY: [&str; 2] = ["neon", "crypto"];
+
 pub fn run(names: &[String]) -> Result<(), String> {
+    for kind in &KINDS {
+        run_kind(kind, names)?;
+    }
+    Ok(())
+}
+
+fn run_kind(kind: &Kind, names: &[String]) -> Result<(), String> {
+    let main = kind.abi == "arm64-v8a";
+    let suffix = if main { String::new() } else { format!("-{}", kind.abi) };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("xtask has no parent folder")?;
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
-    let out = target.join("fixtures/native");
+    let out = target.join(format!("fixtures/native{suffix}"));
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let bin = compiler()?;
     let folder = root.join("tests/fixtures/native");
@@ -64,16 +107,26 @@ pub fn run(names: &[String]) -> Result<(), String> {
     let mut jobs = vec![];
     for source in &sources {
         let name = source.file_stem().and_then(|s| s.to_str()).ok_or("a file name is not text")?;
-        if !names.is_empty() && !names.iter().any(|n| n == name) {
+        if (!names.is_empty() && !names.iter().any(|n| n == name)) || (!main && ARM64_ONLY.contains(&name)) {
             continue;
         }
         let cxx = source.extension().is_some_and(|e| e == "cpp");
         let compile = |output: &str, more: &[&str]| {
             // From API 29 on the linker knows thread-local storage, before that the compiler imitates it. Both must work.
             let modern = more.contains(&"-static") || matches!(name, "threads" | "loader" | "plugin");
-            let (level, language) = (if modern { 34 } else { 28 }, if cxx { "++" } else { "" });
-            let mut c = Command::new(bin.join(format!("aarch64-linux-android{level}-clang{language}")));
-            c.args(["-O2", "-g1", "-Wall", "-march=armv8.2-a+crypto+crc+dotprod", "-moutline-atomics"]);
+            // The C library of 32-bit Arm is that of Android 7.
+            let level = match kind.abi {
+                "armeabi-v7a" if !more.contains(&"-static") => 24,
+                _ if modern => 34,
+                _ => 28,
+            };
+            let language = if cxx { "++" } else { "" };
+            let mut c = Command::new(bin.join(format!("{}{level}-clang{language}", kind.compiler)));
+            c.args(["-O2", "-g1", "-Wall"]).args(kind.options);
+            if kind.abi == "armeabi-v7a" {
+                // Both instruction sets of 32-bit Arm. Apps have mostly the second one.
+                c.arg(if matches!(name, "basic" | "floats" | "bench") { "-marm" } else { "-mthumb" });
+            }
             c.args(more).arg(source).arg("-o").arg(out.join(output));
             if !cxx {
                 c.arg("-lm");
@@ -94,7 +147,7 @@ pub fn run(names: &[String]) -> Result<(), String> {
         jobs.push(compile(&format!("{name}-static"), &["-static"]));
     }
     // The shared C++ library of the NDK, for the programs that load others.
-    let shared = bin.with_file_name("sysroot").join("usr/lib/aarch64-linux-android/libc++_shared.so");
+    let shared = bin.with_file_name("sysroot").join("usr/lib").join(kind.folder).join("libc++_shared.so");
     std::fs::copy(&shared, out.join("libc++_shared.so")).map_err(|e| format!("{}: {e}", shared.display()))?;
     let children: Vec<_> = jobs.iter_mut().map(|c| (format!("{c:?}"), c.output())).collect();
     for (text, result) in children {
@@ -105,18 +158,25 @@ pub fn run(names: &[String]) -> Result<(), String> {
     }
     println!("{} files in {}", jobs.len(), out.display());
     if names.is_empty() || names.iter().any(|n| n == "jni") {
-        build_jni(root, &target.join("fixtures/jni"), &bin).map_err(|e| e.to_string())?;
+        let out = target.join(format!("fixtures/jni{suffix}"));
+        build_jni(kind, root, &out, &bin).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 /// The library of `Jni.java` for the guest, and its classes. `Jni.expected` is what the JVM of a computer prints with the same
 /// library: `java -Djava.library.path=... Jni`.
-fn build_jni(root: &Path, out: &Path, bin: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn build_jni(
+    kind: &Kind,
+    root: &Path,
+    out: &Path,
+    bin: &Path,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let folder = root.join("tests/fixtures/jni");
     let classes = out.join("classes");
     std::fs::create_dir_all(&classes)?;
-    let mut clang = Command::new(bin.join("aarch64-linux-android28-clang"));
+    let level = if kind.abi == "armeabi-v7a" { 24 } else { 28 };
+    let mut clang = Command::new(bin.join(format!("{}{level}-clang", kind.compiler)));
     clang.args(["-O2", "-g1", "-Wall", "-Wextra", "-shared", "-fPIC", "-Wl,-soname,libjnifixture.so", "-o"]);
     execute(clang.arg(out.join("libjnifixture.so")).arg(folder.join("jni.c")))?;
     let tools = Tools::find()?;

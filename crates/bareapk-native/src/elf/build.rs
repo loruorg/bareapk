@@ -148,8 +148,8 @@ impl Builder {
         out.extend_from_slice(&strings);
         out.resize(rela_at, 0);
         for (at, to) in &self.pointers {
-            // `R_AARCH64_RELATIVE`: the start of the library plus the last number.
-            for n in [data_at as u64 + at, 0x403, data_at as u64 + to] {
+            // The start of the library plus the last number.
+            for n in [data_at as u64 + at, super::relative(self.machine), data_at as u64 + to] {
                 out.extend(n.to_le_bytes());
             }
         }

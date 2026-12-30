@@ -12,6 +12,17 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#if defined(__aarch64__)
+#define ILLEGAL ".inst 0x00000000"
+#define BREAK "brk #0xf000"
+#elif defined(__x86_64__)
+#define ILLEGAL "ud2"
+#define BREAK "int3"
+#else
+#define ILLEGAL ".inst.n 0xde00"
+#define BREAK ".inst.n 0xde01"
+#endif
+
 static sigjmp_buf back;
 static volatile sig_atomic_t seen, on_other_stack;
 static char other_stack[65536];
@@ -30,16 +41,32 @@ static void jump(int s, siginfo_t *info, void *c) {
 static void repair(int s, siginfo_t *info, void *context) {
     (void)info;
     ucontext_t *c = context;
+#if defined(__aarch64__)
     c->uc_mcontext.regs[0] = 4711;
     c->uc_mcontext.pc += 4;
+#elif defined(__x86_64__)
+    c->uc_mcontext.gregs[REG_RAX] = 4711;
+    c->uc_mcontext.gregs[REG_RIP] += 3;
+#else
+    c->uc_mcontext.arm_r0 = 4711;
+    c->uc_mcontext.arm_pc += 4;
+#endif
     seen = s;
 }
 
 static void note(int s) { seen = seen * 100 + s; }
 
 __attribute__((noinline)) static long read_bad(long *p) {
+#if defined(__aarch64__)
     register long r asm("x0") = (long)p;
     asm volatile("ldr x0, [x0]" : "+r"(r));
+#elif defined(__x86_64__)
+    register long r asm("rax") = (long)p;
+    asm volatile("mov (%%rax), %%rax" : "+r"(r));
+#else
+    register long r asm("r0") = (long)p;
+    asm volatile("ldr.w r0, [r0]" : "+r"(r));
+#endif
     return r;
 }
 
@@ -83,9 +110,9 @@ int main(void) {
     char *page = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (!sigsetjmp(back, 1)) page[5] = 1;
     printf("write %d %d\n", (int)seen, (int)((char *)fault_address - page));
-    if (!sigsetjmp(back, 1)) asm volatile(".inst 0x00000000");
+    if (!sigsetjmp(back, 1)) asm volatile(ILLEGAL);
     printf("illegal %d\n", (int)seen);
-    if (!sigsetjmp(back, 1)) __builtin_debugtrap();
+    if (!sigsetjmp(back, 1)) asm volatile(BREAK);
     printf("trap %d\n", (int)seen);
     if (!sigsetjmp(back, 1)) printf("%d", deep(0));
     printf("overflow %d other stack %d\n", (int)seen, (int)on_other_stack);

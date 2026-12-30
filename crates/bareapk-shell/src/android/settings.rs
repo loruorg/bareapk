@@ -1,0 +1,192 @@
+//! `settings`, `svc` and the parts of `cmd` that change the device.
+
+use bareapk_control::{Network, Reply, Request, Theme};
+
+use super::{ask, order};
+use crate::io::Done;
+use crate::run::Env;
+
+const TABLES: [&str; 3] = ["system", "secure", "global"];
+
+pub(super) fn settings(env: &mut Env, arguments: &[String]) -> Done {
+    let mut words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    if let Some(at) = words.iter().position(|w| *w == "--user") {
+        words.drain(at..(at + 2).min(words.len()));
+    }
+    let table = words.get(1).copied().unwrap_or_default();
+    if words.len() > 1 && !TABLES.contains(&table) {
+        return env.fail(255, format!("Invalid namespace '{table}'"));
+    }
+    let value = |env: &Env, name: &str| {
+        env.device.settings(table).into_iter().find(|(n, _)| n == name).map(|(_, v)| v)
+    };
+    match words[..] {
+        ["get", _, name] => {
+            env.print(value(env, name).unwrap_or_else(|| "null".into()) + "\n")?;
+            Ok(0)
+        }
+        ["put", _, name, new, ..] => {
+            env.device.set_setting(table, name, Some(new));
+            Ok(0)
+        }
+        ["delete", _, name] => {
+            let count = i32::from(value(env, name).is_some());
+            env.device.set_setting(table, name, None);
+            env.print(format!("Deleted {count} rows\n"))?;
+            Ok(0)
+        }
+        ["reset", ..] => Ok(0),
+        ["list", _] => {
+            let mut all = env.device.settings(table);
+            all.sort();
+            env.print(all.into_iter().map(|(n, v)| format!("{n}={v}\n")).collect::<String>())?;
+            Ok(0)
+        }
+        _ => env.fail(255, "usage: settings get|put|delete|list system|secure|global [NAME] [VALUE]"),
+    }
+}
+
+/// Flags of the platform. Nobody has set one.
+pub(super) fn device_config(env: &mut Env, arguments: &[String]) -> Done {
+    if arguments.first().is_some_and(|a| a == "get") {
+        env.print("null\n")?;
+    }
+    Ok(0)
+}
+
+pub(super) fn ui_mode(env: &mut Env, arguments: &[String]) -> Done {
+    let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match words[..] {
+        ["night", mode @ ("yes" | "no" | "auto")] => {
+            let theme = if mode == "yes" { Theme::Dark } else { Theme::Light };
+            if order(env, "uimode", Request::SetTheme { theme })? != 0 {
+                return Ok(1);
+            }
+            env.device.set_setting("secure", "ui_night_mode", Some(if mode == "yes" { "2" } else { "1" }));
+            env.print(format!("Night mode: {mode}\n"))?;
+            Ok(0)
+        }
+        ["night"] => {
+            let mode =
+                env.device.settings("secure").into_iter().find(|(n, _)| n == "ui_night_mode").map(|(_, v)| v);
+            env.print(format!("Night mode: {}\n", if mode.as_deref() == Some("2") { "yes" } else { "no" }))?;
+            Ok(0)
+        }
+        _ => env.fail(255, "usage: cmd uimode night [yes|no|auto]"),
+    }
+}
+
+/// `cmd battery set level 50`, `set ac 1`, `unplug`, `reset`. The same words follow `dumpsys battery`.
+pub(super) fn battery(env: &mut Env, arguments: &[String]) -> Done {
+    let (percent, charging) = super::dumpsys::battery_state(env);
+    let words: Vec<&str> = arguments.iter().map(String::as_str).filter(|a| *a != "-f").collect();
+    let (percent, charging) = match words[..] {
+        ["set", "level", value] => match value.parse() {
+            Ok(value) => (value, charging),
+            Err(_) => return env.fail(255, format!("Bad value: {value}")),
+        },
+        ["set", "status", value] => (percent, value == "2" || value == "5"),
+        ["set", "ac" | "usb" | "wireless" | "dock", value] => (percent, value != "0"),
+        ["set", ..] => return Ok(0),
+        ["unplug"] => (percent, false),
+        ["reset"] => (100, true),
+        ["get", "level"] => return env.print(format!("{percent}\n")).map(|()| 0),
+        _ => return env.fail(255, "usage: cmd battery set level|ac|usb|status VALUE, unplug, reset"),
+    };
+    order(env, "battery", Request::SetBattery { percent, charging })
+}
+
+pub(super) fn locale(env: &mut Env, arguments: &[String]) -> Done {
+    let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match words[..] {
+        ["set-device-locale", tag, ..] => order(env, "locale", Request::SetLocale { locale: tag.to_owned() }),
+        _ => env.fail(255, "usage: cmd locale set-device-locale TAG"),
+    }
+}
+
+/// `cmd connectivity airplane-mode enable` and `cmd wifi set-wifi-enabled disabled`.
+pub(super) fn network(env: &mut Env, arguments: &[String]) -> Done {
+    let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let is_online = match words[..] {
+        ["airplane-mode", "enable"] | ["set-wifi-enabled", "disabled"] => false,
+        ["airplane-mode", "disable"] | ["set-wifi-enabled", "enabled"] => true,
+        ["airplane-mode"] => {
+            let on = env.device.settings("global").contains(&("airplane_mode_on".into(), "1".into()));
+            env.print(if on { "enabled\n" } else { "disabled\n" })?;
+            return Ok(0);
+        }
+        ["status"] => return env.print("Wifi is enabled\n").map(|()| 0),
+        _ => return Ok(0),
+    };
+    if words[0] == "airplane-mode" {
+        env.device.set_setting("global", "airplane_mode_on", Some(if is_online { "0" } else { "1" }));
+    }
+    order(
+        env,
+        words[0],
+        Request::SetNetwork { network: if is_online { Network::Host } else { Network::Off } },
+    )
+}
+
+pub(super) fn svc(env: &mut Env, arguments: &[String]) -> Done {
+    let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match words[..] {
+        ["wifi" | "data", state @ ("enable" | "disable")] => {
+            let network = if state == "enable" { Network::Host } else { Network::Off };
+            order(env, "svc", Request::SetNetwork { network })
+        }
+        ["power", "stayon", ..] | ["usb" | "nfc" | "bluetooth", ..] => Ok(0),
+        ["power", "shutdown" | "reboot", ..] => order(env, "svc", Request::Stop),
+        _ => env.fail(1, "Available commands:\n    wifi, data, power, usb, nfc, bluetooth"),
+    }
+}
+
+/// `cmd location set-location 48.1 11.5`, `providers set-test-provider-location gps --location 48.1,11.5`.
+pub(super) fn location(env: &mut Env, arguments: &[String]) -> Done {
+    if arguments.first().is_some_and(|a| a == "is-location-enabled") {
+        env.print("true\n")?;
+        return Ok(0);
+    }
+    let pair = arguments.iter().find_map(|a| a.split_once(','));
+    let mut numbers = arguments.iter().filter_map(|a| a.parse::<f64>().ok());
+    let place = match pair {
+        Some((a, b)) => a.parse().ok().zip(b.parse().ok()),
+        None => numbers.next().zip(numbers.next()),
+    };
+    match place {
+        Some((latitude, longitude)) => {
+            let accuracy = arguments
+                .iter()
+                .position(|a| a == "--accuracy")
+                .and_then(|i| arguments.get(i + 1)?.parse().ok());
+            let request = Request::SetLocation {
+                latitude,
+                longitude,
+                altitude: 0.0,
+                accuracy: accuracy.unwrap_or(10.0),
+            };
+            order(env, "location", request)
+        }
+        // Test providers are there already.
+        None => Ok(0),
+    }
+}
+
+/// The keyboard of the host is the only input method.
+pub(super) fn ime(env: &mut Env, arguments: &[String]) -> Done {
+    if arguments.first().is_some_and(|a| a == "list") {
+        let id = env.device.settings("secure").into_iter().find(|(n, _)| n == "default_input_method");
+        let id = id.map(|(_, v)| v).unwrap_or_default();
+        env.print(if arguments.iter().any(|a| a == "-s") {
+            format!("{id}\n")
+        } else {
+            format!("mId={id}\n")
+        })?;
+    }
+    Ok(0)
+}
+
+/// If the session has stopped drawing.
+pub(super) fn is_paused(env: &Env) -> bool {
+    matches!(ask(env, Request::Info), Ok((Reply::Info(info), _)) if info.paused)
+}

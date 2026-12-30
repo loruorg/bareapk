@@ -21,6 +21,7 @@ bareapk-media.workspace = true
 bareapk-native.workspace = true
 bareapk-os.workspace = true
 bareapk-pdf.workspace = true
+bareapk-shell.workspace = true
 bareapk-sql.workspace = true
 bareapk-vm.workspace = true
 bytemuck.workspace = true

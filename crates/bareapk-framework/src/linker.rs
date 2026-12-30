@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use bareapk_control::{ExitReason, LogLevel};
-use bareapk_native::{Jni, Setup};
+use bareapk_native::{Abi, Jni, Setup, Start};
 use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Vm};
 
 use crate::session::{Session, log_level};
@@ -46,7 +46,8 @@ pub(crate) fn connect(vm: &Arc<Vm>, session: &Arc<Session>) {
     }));
     let runtime = Arc::downgrade(vm);
     let libraries = move || runtime.upgrade().map(|vm| crate::guest::libraries(&vm)).unwrap_or_default();
-    let setup = Setup { libraries: Box::new(libraries), ..Setup::default() };
+    let abi = session.app.abi.as_deref().and_then(Abi::from_name).unwrap_or_default();
+    let setup = Setup { start: Start { abi, ..Start::default() }, libraries: Box::new(libraries) };
     let jni = Arc::new(Jni::new(vm, setup));
     session.set_jni(jni.clone());
     vm.set_native_linker(Linker::new(jni));

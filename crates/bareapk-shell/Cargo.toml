@@ -1,0 +1,29 @@
+[package]
+name = "bareapk-shell"
+description = "The shell of a BareAPK device: sh, file and text commands, and Android's am, pm, input, dumpsys, logcat and others."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["android", "shell", "adb"]
+categories = ["emulators", "command-line-utilities"]
+
+[dependencies]
+bareapk-control.workspace = true
+bareapk-os.workspace = true
+base64.workspace = true
+md-5.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
