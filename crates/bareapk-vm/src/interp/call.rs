@@ -230,7 +230,8 @@ impl Env {
             let text = format!("{} needs StringFactory", pretty(m));
             return Err(self.throw("java/lang/InternalError", &text));
         }
-        if m.kind() == Kind::Bytecode as u8 && self.uses_fuel() {
+        // A method that runs for the first time has no kind yet.
+        if m.kind() != Kind::Native as u8 && m.kind() != Kind::Compiled as u8 && self.uses_fuel() {
             self.note_call(m);
         }
         if self.poll.load(Relaxed) & POLL_DEBUG != 0 {
