@@ -1,14 +1,41 @@
 //! Runs the `main` method of a class: `run --image DIR [--heap MB] [-Dkey=value] app.dex[:more.dex] Main [arguments]`.
 //!
+//! `--jit off` leaves all code to the interpreter, and `--jit all` compiles every method before its first call. `--jit-log`
+//! prints what was compiled, and `--explain TEXT` also the machine code of methods whose name has the text.
+//!
 //! With `--unwritten` it names the native methods that nobody has written in the DEX files of the image that follow:
 //! `run --image DIR --unwritten core-oj core-libart`.
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use bareapk_os::{HostFolder, Mount};
 use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
 
-const USAGE: &str = "usage: run --image DIR [--heap MB] [--missing] [--watch SECONDS] [-Dkey=value] app.dex[:more.dex] Main [arguments]";
+const USAGE: &str = "usage: run --image DIR [--heap MB] [--jit off|on|all] [--jit-log] [--explain TEXT] [--missing] [--watch SECONDS] [-Dkey=value] app.dex[:more.dex] Main [arguments]";
+
+/// The compiler for `--jit`, or None for `off`.
+fn compiler(mode: &str, log: bool, explain: Option<String>) -> Option<bareapk_jit::Options> {
+    let mut options = match mode {
+        "off" => return None,
+        "all" => bareapk_jit::Options::eager(),
+        _ => bareapk_jit::Options::default(),
+    };
+    options.explain = explain.is_some();
+    if log || explain.is_some() {
+        options.report = Some(Arc::new(move |r| {
+            let at = r.loop_at.map_or(String::new(), |pc| format!(" loop at {pc}"));
+            let result = r.result.map_or_else(|e| e.to_string(), |size| format!("{size} bytes"));
+            if log {
+                eprintln!("compiled {}{at}: {result} in {:?}", r.method, r.time);
+            }
+            if explain.as_ref().is_some_and(|e| r.method.contains(e)) {
+                eprintln!("{}{at}\n{}", r.method, r.text);
+            }
+        }));
+    }
+    Some(options)
+}
 
 fn natives() -> Registry {
     let mut registry = Registry::new();
@@ -59,11 +86,15 @@ fn main() -> ExitCode {
     let (mut heap, mut missing, mut check, mut stats, mut unwritten, mut properties) =
         (512, false, false, false, false, Vec::new());
     let mut watch: Option<u64> = None;
+    let (mut jit, mut jit_log, mut explain) = ("on".to_string(), false, None);
     let mut args = std::env::args().skip(1).peekable();
     while let Some(a) = args.next_if(|a| a.starts_with('-')) {
         match a.as_str() {
             "--image" => image = args.next(),
             "--heap" => heap = args.next().and_then(|v| v.parse().ok()).unwrap_or(heap),
+            "--jit" => jit = args.next().unwrap_or_default(),
+            "--jit-log" => jit_log = true,
+            "--explain" => explain = args.next(),
             "--missing" => missing = true,
             "--check" => check = true,
             "--stats" => stats = true,
@@ -115,6 +146,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(options) = compiler(&jit, jit_log, explain)
+        && let Err(e) = bareapk_jit::install(env.vm(), options)
+    {
+        eprintln!("warning: no compiler: {e}");
+    }
     if stats {
         eprintln!("started in {:?}", start.elapsed());
     }

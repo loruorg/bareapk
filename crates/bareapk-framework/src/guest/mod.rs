@@ -1,0 +1,147 @@
+//! Libraries of the platform that the machine code of apps links with, over the same parts as the Java side.
+//!
+//! Guest code names objects such as a looper or a window with an address. Those are keys of tables here, so a wrong one is
+//! no danger: the function does nothing, or gives the answer for an error.
+
+mod activity;
+mod assets;
+mod buffer;
+mod configuration;
+mod graphics;
+mod input;
+mod looper;
+mod misc;
+mod window;
+
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, Weak};
+
+use bareapk_native::{Exit, HostLibrary, Objects, Thread, user};
+use bareapk_vm::{Env, Registry, Vm};
+use parking_lot::Mutex;
+
+/// The place of the tables in the extensions of a runtime.
+#[derive(Default)]
+struct Slot(OnceLock<Arc<Guest>>);
+
+/// The tables of a runtime, once a library of the app was loaded.
+pub(crate) fn of(vm: &Vm) -> Option<Arc<Guest>> {
+    vm.extension::<Slot>().0.get().cloned()
+}
+
+/// Natives of platform classes that only exist for guest code.
+pub(crate) fn register(reg: &mut Registry) {
+    activity::register_natives(reg);
+    input::register_natives(reg);
+}
+
+/// Everything that guest code has names for.
+pub(crate) struct Guest {
+    me: Weak<Guest>,
+    vm: Weak<Vm>,
+    assets: Objects<assets::Open>,
+    folders: Objects<assets::Folder>,
+    configurations: Objects<configuration::Configuration>,
+    loopers: Objects<crate::natives::os::looper::Looper>,
+    windows: Objects<window::Window>,
+    surfaces: window::Windows,
+    buffers: Objects<buffer::Buffer>,
+    input: input::Tables,
+    /// By the address of what the app knows.
+    activities: Mutex<HashMap<u64, Arc<activity::Activity>>>,
+}
+
+/// The result of a function: what it returns, or the end of the thread.
+type Answer = Result<u64, Exit>;
+type Function = fn(&Guest, &mut Thread) -> Answer;
+type FloatFunction = fn(&Guest, &mut Thread) -> f32;
+
+/// Puts functions into a library.
+struct Library {
+    library: HostLibrary,
+    guest: Arc<Guest>,
+}
+
+impl Library {
+    fn functions(mut self, all: &[(&str, Function)]) -> Self {
+        for (name, f) in all {
+            let (guest, f) = (self.guest.clone(), *f);
+            self.library = self.library.function(name, move |t| {
+                let result = f(&guest, t)?;
+                t.give(result);
+                Ok(())
+            });
+        }
+        self
+    }
+
+    /// Functions that return a `float`.
+    fn floats(mut self, all: &[(&str, FloatFunction)]) -> Self {
+        for (name, f) in all {
+            let (guest, f) = (self.guest.clone(), *f);
+            self.library = self.library.function(name, move |t| {
+                let result = f(&guest, t);
+                t.give_float(result);
+                Ok(())
+            });
+        }
+        self
+    }
+}
+
+pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
+    let guest = Arc::new_cyclic(|me| Guest {
+        me: me.clone(),
+        vm: Arc::downgrade(vm),
+        assets: Objects::default(),
+        folders: Objects::default(),
+        configurations: Objects::default(),
+        loopers: Objects::default(),
+        windows: Objects::default(),
+        surfaces: window::Windows::default(),
+        buffers: Objects::default(),
+        input: input::Tables::default(),
+        activities: Mutex::default(),
+    });
+    let _ = vm.extension::<Slot>().0.set(guest.clone());
+    let library = |name: &str| Library { library: HostLibrary::new(name), guest: guest.clone() };
+    let android = library("libandroid.so");
+    let android = activity::register(android);
+    let android = assets::register(android);
+    let android = buffer::register(android);
+    let android = configuration::register(android);
+    let android = input::register(android);
+    let android = looper::register(android);
+    let android = misc::register(android);
+    let android = window::register(android);
+    let native_window = buffer::register(window::register(library("libnativewindow.so")));
+    let graphics = graphics::register(library("libjnigraphics.so"));
+    vec![android.library, native_window.library, graphics.library]
+}
+
+/// `-1` as C code has it.
+const FAILED: u64 = -1i64 as u64;
+
+fn text(at: u64) -> Option<String> {
+    Some(String::from_utf8_lossy(&user::text(at).ok()?).into_owned())
+}
+
+impl Guest {
+    fn vm(&self) -> Option<Arc<Vm>> {
+        self.vm.upgrade()
+    }
+
+    /// Works with the Java side on an attached thread. `None` on another thread, or when a method throws.
+    fn java<R>(
+        &self,
+        t: &mut Thread,
+        f: impl FnOnce(bareapk_native::Java<'_>) -> Result<R, bareapk_vm::Thrown>,
+    ) -> Option<R> {
+        t.java(|java| f(java).map_err(|thrown| drop_exception(java.env, thrown)).ok())?
+    }
+}
+
+/// Functions of the NDK do not throw. They report an error by their result.
+fn drop_exception(env: &Env, thrown: bareapk_vm::Thrown) {
+    env.catch(thrown);
+}

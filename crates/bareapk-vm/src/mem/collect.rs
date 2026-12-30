@@ -10,7 +10,7 @@ use super::sys;
 use bareapk_dex::Live;
 
 use crate::class::{Class, Method, flag};
-use crate::interp::frame::{ENTRY, Frame};
+use crate::interp::frame::{CALLED, ENTRY, Frame};
 use crate::object::{ARRAY_LENGTH, Ref, STRING_COUNT, STRING_DATA, array_data, shift_of};
 use crate::{Env, Vm};
 
@@ -183,11 +183,16 @@ impl<'a> Marker<'a> {
     /// Marks what the registers of an activation refer to. Registers that no code reads any more do not count. `called`
     /// tells that the activation waits for the method that it called.
     fn scan_frame(&mut self, f: &Frame, called: bool) {
+        if f.compiled().is_some() {
+            // Its values are on the host's stack, which is searched as a whole.
+            return;
+        }
         self.mark_if_object(f.lock.get().offset());
         let method = f.method();
         let is_native = method.insns.load(Relaxed).is_null();
         let count = if is_native { method.ins.into() } else { method.registers.load(Relaxed) };
-        let live = (!is_native).then(|| self.vm.live_registers(method, f.pc_offset(), called));
+        let called = called || f.flags.get() & CALLED != 0;
+        let live = (!is_native).then(|| self.vm.live_registers(method, f.place().1, called));
         let regs = Frame::regs(std::ptr::from_ref(f).cast_mut());
         for i in 0..usize::from(count) {
             if live.as_ref().is_none_or(|l| l.has(i)) {
@@ -209,7 +214,7 @@ impl<'a> Marker<'a> {
             self.scan_frame(f, called);
             // Host code between two activations can still need the arguments of the call, for example while it starts a
             // class. Without any, the younger one has its own copies.
-            called = f.flags.get() & ENTRY == 0;
+            called = f.compiled().is_none() && f.flags.get() & ENTRY == 0;
             frame = f.prev;
         }
         self.mark_if_object(env.held.get() as u32);

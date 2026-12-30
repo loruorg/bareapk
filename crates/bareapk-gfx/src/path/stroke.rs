@@ -2,7 +2,7 @@
 
 use std::f32::consts::PI;
 
-use super::flatten::{self, Polyline};
+use super::flatten;
 use super::{Path, Segment};
 use crate::geom::{Point, pt};
 
@@ -65,17 +65,38 @@ impl Stroke {
         // The angle at which the chord of the outer side leaves the arc by the tolerance.
         let step = 2.0 * (1.0 - (tolerance / half).min(1.0)).acos();
         let pen = Pen { stroke: self, half, step: step.clamp(0.02, PI / 4.0) };
-        for line in contours(path, tolerance, pen.step) {
-            pen.contour(&line, &mut out);
+        for line in &contours(path, tolerance, pen.step) {
+            pen.contour(line, &mut out);
         }
         out
     }
 }
 
+/// One contour of a path as points.
+#[derive(Clone, Debug, Default)]
+struct Line {
+    points: Vec<Point>,
+    closed: bool,
+    /// Points inside of a curve have no join.
+    smooth: Vec<bool>,
+    /// The direction of the path before and after each point, where a curve ends. Its last line has another one.
+    ways: Vec<[Option<Point>; 2]>,
+    /// More than a start.
+    drawn: bool,
+}
+
+/// The directions at the start and the end of a curve.
+fn ways(points: &[Point]) -> [Option<Point>; 2] {
+    let (first, last) = (points[0], points[points.len() - 1]);
+    let start = points.iter().map(|p| *p - first).find(|d| *d != Point::ZERO);
+    let end = points.iter().rev().map(|p| last - *p).find(|d| *d != Point::ZERO);
+    [start, end]
+}
+
 /// Like [`Path::polylines`], with more points where the direction changes fast, because the outer side of a
 /// wide stroke is longer than the path.
-fn contours(path: &Path, tolerance: f32, step: f32) -> Vec<(Polyline, bool)> {
-    let mut out: Vec<(Polyline, bool)> = Vec::new();
+fn contours(path: &Path, tolerance: f32, step: f32) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
     let turn = |a: Point, b: Point| a.cross(b).atan2(a.dot(b)).abs();
     for s in path.segments() {
         let finer = |parts: usize, turns: f32| {
@@ -83,43 +104,54 @@ fn contours(path: &Path, tolerance: f32, step: f32) -> Vec<(Polyline, bool)> {
             let k = parts as f32 / wanted;
             if k >= 1.0 { tolerance } else { tolerance * k * k * 0.99 }
         };
-        let tolerance = match s {
+        let (tolerance, [start, end]) = match s {
             Segment::Move(p) => {
-                let line = Polyline { points: vec![p], closed: false, smooth: vec![false] };
-                out.push((line, false));
+                let (points, smooth, ways) = (vec![p], vec![false], vec![[None; 2]]);
+                out.push(Line { points, smooth, ways, ..Line::default() });
                 continue;
             }
             Segment::Close(_, start) => {
-                let Some((line, drawn)) = out.last_mut() else { continue };
+                let Some(line) = out.last_mut() else { continue };
                 line.closed = true;
-                *drawn = true;
+                line.drawn = true;
                 if line.points.len() > 1 && line.points.last() == Some(&start) {
                     line.points.pop();
                     line.smooth.pop();
+                    if let Some([before, _]) = line.ways.pop() {
+                        line.ways[0][0] = before;
+                    }
                 }
                 continue;
             }
-            Segment::Line(..) => tolerance,
+            Segment::Line(..) => (tolerance, [None; 2]),
             Segment::Quad(a, b, c) => {
-                finer(flatten::quad_parts(a, b, c, tolerance), 1.5 * turn(b - a, c - b))
+                let n = flatten::quad_parts(a, b, c, tolerance);
+                (finer(n, 1.5 * turn(b - a, c - b)), ways(&[a, b, c]))
             }
             Segment::Conic(a, b, c, w) => {
-                finer(flatten::conic_parts(a, b, c, w, tolerance), 1.2 * turn(b - a, c - b))
+                let n = flatten::conic_parts(a, b, c, w, tolerance);
+                (finer(n, 1.2 * turn(b - a, c - b)), ways(&[a, b, c]))
             }
             Segment::Cubic(a, b, c, d) => {
                 let n = flatten::cubic_parts(a, b, c, d, tolerance);
-                finer(n, 1.5 * (turn(b - a, c - b) + turn(c - b, d - c)))
+                (finer(n, 1.5 * (turn(b - a, c - b) + turn(c - b, d - c))), ways(&[a, b, c, d]))
             }
         };
-        let Some((line, drawn)) = out.last_mut() else { continue };
-        *drawn = true;
+        let Some(line) = out.last_mut() else { continue };
+        line.drawn = true;
+        let from = line.points.len();
         flatten::segment(&s, tolerance, |p| {
             if line.points.last() != Some(&p) {
                 line.points.push(p);
                 line.smooth.push(true);
+                line.ways.push([None; 2]);
             }
         });
         *line.smooth.last_mut().expect("not empty") = false;
+        if line.points.len() > from {
+            line.ways[from - 1][1] = start;
+            line.ways.last_mut().expect("not empty")[0] = end;
+        }
     }
     out
 }
@@ -131,27 +163,29 @@ struct Pen<'a> {
 }
 
 impl Pen<'_> {
-    fn contour(&self, (line, drawn): &(Polyline, bool), out: &mut Path) {
+    fn contour(&self, line: &Line, out: &mut Path) {
         let p = &line.points;
         if p.len() < 2 {
-            if *drawn {
+            if line.drawn {
                 self.dot(p[0], out);
             }
             return;
         }
         let n = p.len();
+        let normal = |d: Point| d.normalized().map_or(Point::ZERO, Point::turned) * self.half;
         let edges = if line.closed { n } else { n - 1 };
-        let normals: Vec<Point> = (0..edges)
-            .map(|i| {
-                let d = p[(i + 1) % n] - p[i];
-                d.normalized().map_or(Point::ZERO, Point::turned) * self.half
-            })
-            .collect();
+        let edges: Vec<Point> = (0..edges).map(|i| normal(p[(i + 1) % n] - p[i])).collect();
+        // The normals on both sides of a point.
+        let around = |i: usize| {
+            let [before, after] = line.ways[i];
+            let edge = |i: usize| edges.get(i).copied().unwrap_or_default();
+            (before.map_or_else(|| edge((i + n - 1) % n), normal), after.map_or_else(|| edge(i), normal))
+        };
         if line.closed {
             for side in [1.0f32, -1.0] {
                 let mut ring = Vec::with_capacity(n * 2);
                 for i in 0..n {
-                    let (a, b) = (normals[(i + n - 1) % n], normals[i]);
+                    let (a, b) = around(i);
                     self.corner(p[i], a * side, b * side, line.smooth[i], side, &mut ring);
                 }
                 if side < 0.0 {
@@ -161,18 +195,21 @@ impl Pen<'_> {
             }
             return;
         }
+        let (first, last) = (around(0).1, around(n - 1).0);
         let mut ring = Vec::with_capacity(n * 2 + 16);
-        ring.push(p[0] + normals[0]);
+        ring.push(p[0] + first);
         for i in 1..n - 1 {
-            self.corner(p[i], normals[i - 1], normals[i], line.smooth[i], 1.0, &mut ring);
+            let (a, b) = around(i);
+            self.corner(p[i], a, b, line.smooth[i], 1.0, &mut ring);
         }
-        self.cap(p[n - 1], normals[n - 2], &mut ring);
+        self.cap(p[n - 1], last, &mut ring);
         let mut back = Vec::with_capacity(n);
         for i in 1..n - 1 {
-            self.corner(p[i], -normals[i - 1], -normals[i], line.smooth[i], -1.0, &mut back);
+            let (a, b) = around(i);
+            self.corner(p[i], -a, -b, line.smooth[i], -1.0, &mut back);
         }
         ring.extend(back.into_iter().rev());
-        self.cap(p[0], -normals[0], &mut ring);
+        self.cap(p[0], -first, &mut ring);
         polygon(&ring, out);
     }
 
@@ -304,6 +341,22 @@ mod tests {
         assert!(tip(&o));
         let o = Stroke { width: 4.0, join: Join::Miter, miter: 1.0, cap: Cap::Butt }.outline(&p, 9.0);
         assert!(!tip(&o));
+    }
+
+    #[test]
+    fn a_join_of_curves_follows_their_ends() {
+        // Two curves that meet in a narrow angle. The tip lies where straight lines along their ends would have it.
+        let (a, b) = (pt(-4.0, -20.0), pt(4.0, -20.0));
+        let mut curves = Path::new();
+        curves.move_to(pt(-30.0, -30.0)).quad_to(a, Point::ZERO).quad_to(b, pt(30.0, -30.0));
+        let mut lines = Path::new();
+        lines.move_to(a).line_to(Point::ZERO).line_to(b);
+        let s = Stroke { width: 4.0, miter: 9.0, ..Stroke::default() };
+        for scale in [0.1, 1.0, 10.0] {
+            let (tip, wanted) =
+                (s.outline(&curves, scale).bounds().bottom, s.outline(&lines, 1.0).bounds().bottom);
+            assert!((tip - wanted).abs() < 1e-3, "{tip} and not {wanted}");
+        }
     }
 
     #[test]

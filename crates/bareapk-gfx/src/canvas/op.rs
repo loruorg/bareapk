@@ -10,6 +10,7 @@ use crate::color::Color;
 use crate::geom::{Matrix, Point, RRect, Rect, pt};
 use crate::path::Path;
 use crate::raster::BlendMode;
+use crate::shader::runtime::ProgramMesh;
 
 /// Something that decides at the time of drawing what it draws, for example an animated picture.
 pub trait Live: Send + Sync {
@@ -63,6 +64,7 @@ pub enum Op {
     Path(Arc<Path>, Arc<Paint>),
     Points(PointMode, Arc<[Point]>, Arc<Paint>),
     Vertices(Arc<Vertices>, BlendMode, Arc<Paint>),
+    Mesh(Arc<ProgramMesh>, BlendMode, Arc<Paint>),
     Bitmap {
         bitmap: Bitmap,
         src: Rect,
@@ -137,6 +139,7 @@ impl Op {
             Op::Path(..) => "drawPath",
             Op::Points(..) => "drawPoints",
             Op::Vertices(..) => "drawVertices",
+            Op::Mesh(..) => "drawMesh",
             Op::Bitmap { .. } | Op::BitmapMatrix(..) => "drawBitmap",
             Op::BitmapMesh { .. } => "drawBitmapMesh",
             Op::BitmapGrid { .. } => "drawNinePatch",
@@ -214,6 +217,7 @@ impl Op {
             Op::Path(path, p) => c.draw_path(path, p),
             Op::Points(mode, points, p) => c.draw_points(*mode, points, p),
             Op::Vertices(v, mode, p) => c.draw_vertices(v, *mode, p),
+            Op::Mesh(mesh, mode, p) => c.draw_program_mesh(mesh, *mode, p),
             Op::Bitmap { bitmap, src, dst, paint } => c.draw_bitmap_rect(bitmap, src, dst, paint),
             Op::BitmapMatrix(b, m, p) => c.draw_bitmap_matrix(b, m, p),
             Op::BitmapMesh { bitmap, columns, rows, mesh, paint } => {
@@ -242,6 +246,13 @@ pub struct DisplayList {
     pub(crate) nodes: Vec<(usize, Matrix)>,
     /// Something in the list animates by itself.
     pub(crate) live: bool,
+}
+
+/// Without nodes, which only a recorder can place.
+impl FromIterator<Op> for DisplayList {
+    fn from_iter<I: IntoIterator<Item = Op>>(ops: I) -> DisplayList {
+        DisplayList { ops: ops.into_iter().collect(), ..DisplayList::default() }
+    }
 }
 
 impl DisplayList {

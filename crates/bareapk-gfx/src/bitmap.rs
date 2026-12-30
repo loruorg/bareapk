@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use parking_lot::{ArcRwLockReadGuard, ArcRwLockWriteGuard, Mutex, RawRwLock, RwLock};
 
 use crate::color::{Color, ColorSpace, Xform};
+use crate::gain::GainMap;
 use crate::geom::IRect;
 use crate::raster::format::{self, PixelFormat};
 use crate::raster::lanes::{N, Quad};
@@ -93,6 +94,8 @@ pub struct Bitmap {
     shared: Arc<Shared>,
     /// `Bitmap.setHasMipMap`.
     pub mipmaps: bool,
+    /// How much brighter its parts become on a target with room above white.
+    pub gain: Option<Arc<GainMap>>,
 }
 
 #[derive(Debug, Default)]
@@ -118,6 +121,7 @@ impl Bitmap {
             pixels: Arc::new(RwLock::new(pixels)),
             shared: Arc::default(),
             mipmaps: false,
+            gain: None,
         })
     }
 
@@ -211,9 +215,18 @@ impl Bitmap {
         self.notify_changed();
     }
 
+    pub fn with_gain(self, gain: Option<Arc<GainMap>>) -> Bitmap {
+        Bitmap { gain, ..self }
+    }
+
     /// Fills everything with one colour, given in sRGB.
     pub fn erase(&self, color: Color) {
-        let c = Xform::new(&ColorSpace::SRGB, &self.info.space).color(color);
+        self.erase_in(color, &ColorSpace::SRGB);
+    }
+
+    /// Fills everything with one colour of a space.
+    pub fn erase_in(&self, color: Color, space: &ColorSpace) {
+        let c = Xform::new(space, &self.info.space).color(color);
         let c = match self.info.alpha {
             AlphaType::Unpremultiplied => [c.r, c.g, c.b, c.a],
             AlphaType::Premultiplied => c.premultiplied(),
@@ -245,7 +258,7 @@ impl Bitmap {
         })
     }
 
-    /// Copies all pixels into another format, alpha type and colour space.
+    /// Copies all pixels, but not the gain map, into another format, alpha type and colour space.
     pub fn converted(&self, to: ImageInfo) -> Option<Bitmap> {
         let to = ImageInfo { width: self.info.width, height: self.info.height, ..to };
         let out = Bitmap::new(to)?;

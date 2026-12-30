@@ -5,10 +5,12 @@ mod bmp;
 mod encode;
 mod extras;
 mod formats;
+mod gain;
 mod icc;
 mod ico;
 mod isobmff;
 mod moving;
+mod pair;
 mod sample;
 mod target;
 mod yuv;
@@ -25,7 +27,8 @@ pub use encode::{EncodeFormat, encode};
 pub use extras::{Insets, NinePatchFile, Orientation};
 pub use isobmff::{StillDecoder, set_still_decoder};
 pub use moving::{After, Look, Moving, Shape};
-pub use target::{Target, decode_to, redraw};
+pub use pair::YuvPair;
+pub use target::{Target, cut, decode_to, needs_scaling, redraw, resize};
 pub use yuv::{YuvLayout, encode_yuv};
 
 /// The kind of a picture file.
@@ -90,6 +93,8 @@ impl FileFormat {
 pub enum PictureError {
     /// No known kind of file.
     UnknownFormat,
+    /// The file ends before there is anything to show.
+    Incomplete(FileFormat),
     /// The file is broken, with what the decoder said.
     Broken(FileFormat, String),
     /// The kind of file is known, but this part of it is not supported.
@@ -104,6 +109,7 @@ impl fmt::Display for PictureError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PictureError::UnknownFormat => f.write_str("the file is no picture of a known kind"),
+            PictureError::Incomplete(k) => write!(f, "the {} file ends too early", k.mime()),
             PictureError::Broken(k, e) => write!(f, "the {} file is broken: {e}", k.mime()),
             PictureError::Unsupported(k, what) => write!(f, "{} with {what} is not supported", k.mime()),
             PictureError::TooLarge(w, h) => write!(f, "no memory for {w} x {h} pixels"),
@@ -140,10 +146,28 @@ pub struct DecodeOptions {
     pub region: Option<IRect>,
     /// `inPreferredConfig`
     pub format: Option<PixelFormat>,
+    /// The format is an order: deep colours lose their depth for it.
+    pub exact: bool,
     /// `inPreferredColorSpace`
     pub space: Option<ColorSpace>,
     /// `inPremultiplied` set to false.
     pub unpremultiplied: bool,
+}
+
+/// What is wrong with a file that has a picture all the same. The pixels that are not in it stay empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flaw {
+    /// It ends too early.
+    Incomplete,
+    /// Its bytes make no sense from some place on.
+    Malformed,
+}
+
+/// A decoded picture.
+#[derive(Clone, Debug)]
+pub struct Picture {
+    pub bitmap: Bitmap,
+    pub flaw: Option<Flaw>,
 }
 
 /// Pixels as the decoders give them: red, green, blue and alpha, not premultiplied.
@@ -153,6 +177,7 @@ pub(crate) struct Raw {
     pub pixels: Pixels,
     pub has_alpha: bool,
     pub space: ColorSpace,
+    pub flaw: Option<Flaw>,
 }
 
 pub(crate) enum Pixels {
@@ -194,11 +219,26 @@ pub fn decode(bytes: &[u8]) -> Option<Bitmap> {
     decode_with(bytes, &DecodeOptions::default()).ok()
 }
 
-/// Decodes the first picture of a file.
+/// Decodes the first picture of a file. A file with a flaw gives what is there.
 pub fn decode_with(bytes: &[u8], options: &DecodeOptions) -> Result<Bitmap, PictureError> {
+    decode_partly(bytes, options).map(|p| p.bitmap)
+}
+
+/// Decodes the first picture of a file, and says whether it is whole.
+pub fn decode_partly(bytes: &[u8], options: &DecodeOptions) -> Result<Picture, PictureError> {
     let info = inspect(bytes)?;
-    let raw = decode_raw(bytes, &info)?;
-    finish(raw, &info, options)
+    let mut picture = decode_alone(bytes, &info, options)?;
+    if info.format == FileFormat::Jpeg {
+        picture.bitmap.gain = gain::decode(bytes, (info.width, info.height), options);
+    }
+    Ok(picture)
+}
+
+/// Decodes a picture without its gain map.
+fn decode_alone(bytes: &[u8], info: &PictureInfo, options: &DecodeOptions) -> Result<Picture, PictureError> {
+    let raw = decode_raw(bytes, info)?;
+    let flaw = raw.flaw;
+    Ok(Picture { bitmap: finish(raw, info, options)?, flaw })
 }
 
 impl PictureInfo {
@@ -236,7 +276,8 @@ fn decode_raw(bytes: &[u8], info: &PictureInfo) -> Result<Raw, PictureError> {
 pub(crate) fn finish(raw: Raw, info: &PictureInfo, o: &DecodeOptions) -> Result<Bitmap, PictureError> {
     let deep = matches!(raw.pixels, Pixels::Words(_));
     let raw = sample::apply(raw, o.region, o.sample.max(1), info.format == FileFormat::Jpeg)?;
-    let format = info.output_format(o.format.unwrap_or(PixelFormat::Rgba8888));
+    let wanted = o.format.unwrap_or(PixelFormat::Rgba8888);
+    let format = if o.exact { wanted } else { info.output_format(wanted) };
     if format == PixelFormat::Alpha8 {
         return shades(&raw).ok_or(PictureError::TooLarge(raw.width, raw.height));
     }

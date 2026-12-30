@@ -1,5 +1,6 @@
 //! Font files and what they say about letters at a size.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -8,6 +9,7 @@ use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathSink};
 use read_fonts::model::{Blob, Font as Model};
 use read_fonts::types::{GlyphId, Tag};
 
+use super::chars::CharMaps;
 use crate::geom::{Rect, pt};
 use crate::path::Path;
 
@@ -47,6 +49,11 @@ impl FontSource {
 
     pub fn bytes(&self) -> &[u8] {
         (*self.bytes).as_ref()
+    }
+
+    /// The same bytes for somebody who keeps them.
+    pub fn shared(&self) -> Arc<dyn AsRef<[u8]> + Send + Sync> {
+        self.bytes.clone()
     }
 }
 
@@ -118,6 +125,7 @@ pub struct Face {
     whole_sizes: bool,
     metrics: Metrics,
     color: ColorKind,
+    maps: CharMaps,
 }
 
 impl std::fmt::Debug for Face {
@@ -163,6 +171,7 @@ impl Face {
             whole_sizes,
             metrics,
             color,
+            maps: CharMaps::check(&font),
         }))
     }
 
@@ -226,18 +235,24 @@ impl Face {
         self.model.charmap().map_unicode(c).map_or(0, |g| g.to_u32())
     }
 
+    /// A character for each glyph that has one of its own.
+    pub fn characters(&self) -> HashMap<u32, char> {
+        let font = read_fonts::FontRef::from_index(self.source.bytes(), self.index);
+        font.map(|f| super::chars::characters(&f)).unwrap_or_default()
+    }
+
     pub fn has_char(&self, c: u32) -> bool {
-        self.glyph(c) != 0
+        self.maps.letters && self.glyph(c) != 0
     }
 
     /// True when the font has a form of its own for a character with a variation selector.
     pub fn has_variant(&self, c: u32, selector: u32) -> bool {
-        self.model.charmap().map_unicode_variant(c, selector).is_some()
+        self.maps.variants && self.model.charmap().map_unicode_variant(c, selector).is_some()
     }
 
     /// True when the font knows variation selectors at all.
     pub fn has_variants(&self) -> bool {
-        self.model.charmap().has_unicode_variants()
+        self.maps.variants && self.model.charmap().has_unicode_variants()
     }
 
     /// The advance in units of the font.

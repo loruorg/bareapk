@@ -7,11 +7,10 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bareapk_os::Os;
-use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown};
+use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
-use crate::natives::os::looper::{self, Looper};
-use crate::session::session;
+use crate::natives::os::looper::{self, GuestCall, Looper};
 
 const SECOND: f64 = 1e9;
 const PRIMARY_DISPLAY: i64 = 0;
@@ -41,8 +40,13 @@ struct Clock {
 #[derive(Default)]
 struct Waiting {
     receivers: Vec<Weak<Receiver>>,
+    /// Functions of guest code, each for the first tick after a time.
+    calls: Vec<(i64, Arc<Looper>, MakeCall)>,
     ended: bool,
 }
+
+/// Makes the call from the time of the tick, the time between two of them, and the number of the frame.
+type MakeCall = Box<dyn FnOnce(i64, i64, i32) -> GuestCall + Send>;
 
 struct Shared(Arc<Clock>);
 
@@ -74,7 +78,7 @@ impl Clock {
         loop {
             {
                 let mut waiting = self.waiting.lock();
-                while waiting.receivers.is_empty() && !waiting.ended {
+                while waiting.receivers.is_empty() && waiting.calls.is_empty() && !waiting.ended {
                     self.asked.wait(&mut waiting);
                 }
                 if waiting.ended {
@@ -86,7 +90,14 @@ impl Clock {
             let tick = (now / interval + 1) * interval;
             std::thread::sleep(Duration::from_nanos((tick - now) as u64));
             frame += 1;
-            let due = std::mem::take(&mut self.waiting.lock().receivers);
+            let (due, calls) = {
+                let mut waiting = self.waiting.lock();
+                let calls: Vec<_> = waiting.calls.extract_if(.., |(after, ..)| *after <= tick).collect();
+                (std::mem::take(&mut waiting.receivers), calls)
+            };
+            for (_, looper, make) in calls {
+                looper.post_call(make(tick, interval, frame));
+            }
             for receiver in due.iter().filter_map(Weak::upgrade) {
                 let looper = receiver.looper.clone();
                 looper.post(move |env| receiver.tick(env, tick, interval, frame));
@@ -126,10 +137,23 @@ fn fill(env: &Env, data: Ref, time: i64, interval: i64, frame: i32) -> Result<()
     Ok(())
 }
 
-fn clock(env: &Env) -> Arc<Clock> {
-    let rate = || session(env).device.state().display.refresh_rate;
-    let os = env.vm().os().clone();
-    env.vm().extension_or(|| Shared(Clock::start(os, rate()))).0.clone()
+fn clock(vm: &Vm) -> Arc<Clock> {
+    let rate = || crate::session::of(vm).map_or(60.0, |s| s.device.state().display.refresh_rate);
+    let os = vm.os().clone();
+    vm.extension_or(|| Shared(Clock::start(os, rate()))).0.clone()
+}
+
+/// Runs a function of guest code on the thread of a looper at the next tick, or at the first one after a delay.
+pub(crate) fn call_at_frame(
+    vm: &Vm,
+    delay_ms: u64,
+    looper: Arc<Looper>,
+    make: impl FnOnce(i64, i64, i32) -> GuestCall + Send + 'static,
+) {
+    let clock = clock(vm);
+    let after = clock.os.monotonic_nanos() + delay_ms.min(1 << 32) as i64 * 1_000_000;
+    clock.waiting.lock().calls.push((after, looper, Box::new(make)));
+    clock.asked.notify_all();
 }
 
 fn init(
@@ -146,7 +170,7 @@ fn init(
         receiver: env.global(receiver),
         data: env.global(data),
         waiting: AtomicBool::new(false),
-        clock: clock(env),
+        clock: clock(env.vm()),
     });
     Ok(Peer::new(env, Handle(receiver)))
 }

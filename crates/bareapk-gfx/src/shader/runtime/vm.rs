@@ -121,7 +121,7 @@ pub struct Code {
     pub counters: usize,
     /// First register of the arguments of `main`.
     pub input: Slot,
-    pub output: [Slot; 4],
+    pub output: Vec<Slot>,
 }
 
 thread_local! {
@@ -141,7 +141,7 @@ pub fn run(
     bank: &[Lanes],
     n: usize,
     input: &[&Lanes],
-    out: &mut Quad,
+    out: &mut [&mut Lanes],
     child: &mut RunChild<'_>,
 ) {
     let mut regs = FILES.with_borrow_mut(Vec::pop).unwrap_or_default();
@@ -206,10 +206,9 @@ pub fn run(
             }
         }
     }
-    out.r = *read(&regs, bank, code.output[0]);
-    out.g = *read(&regs, bank, code.output[1]);
-    out.b = *read(&regs, bank, code.output[2]);
-    out.a = *read(&regs, bank, code.output[3]);
+    for (to, from) in out.iter_mut().zip(&code.output) {
+        **to = *read(&regs, bank, *from);
+    }
     FILES.with_borrow_mut(|f| f.push(regs));
 }
 

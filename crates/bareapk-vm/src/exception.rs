@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::class::{Class, Method, mflag};
-use crate::env::{NotSend, STACK_RESERVE};
+use crate::env::NotSend;
 use crate::interp::frame::Frame;
 use crate::object::{JavaType, Ref, Value};
 use crate::{Env, Thrown as Error};
@@ -74,13 +74,11 @@ impl Env {
     }
 
     fn make_exception(&self, class: &str, message: &str) -> Result<Ref, Error> {
-        // The reserve of the stack is for this.
-        let limit = self.limit.get();
-        let is_deep = (limit as usize).saturating_sub(self.top.get() as usize) < STACK_RESERVE;
-        if is_deep {
-            self.limit.set(limit.wrapping_byte_add(STACK_RESERVE / 2));
-        }
-        let made = (|| {
+        // The reserves of the stacks are for this.
+        let Some(_reserve) = self.use_reserve() else {
+            return self.bare_exception(class, message);
+        };
+        (|| {
             if message.is_empty() {
                 return self.new_object(class, "()V", ());
             }
@@ -102,11 +100,22 @@ impl Env {
             let e = self.new_object_of(class, "()V", ())?;
             self.set_field(e, "detailMessage", text)?;
             Ok(e)
-        })();
-        if is_deep {
-            self.limit.set(limit);
-        }
-        made
+        })()
+    }
+
+    /// An exception without a call of its constructor, for the time when even the reserve of the stack is used up.
+    fn bare_exception(&self, class: &str, message: &str) -> Result<Ref, Error> {
+        let e = self.alloc_object(self.find_class_static(class)?)?;
+        self.set_field(e, "detailMessage", self.new_string(message)?)?;
+        self.set_field(e, "cause", e)?;
+        self.set_field(
+            e,
+            "stackTrace",
+            self.static_field::<Ref>("libcore/util/EmptyArray", "STACK_TRACE_ELEMENT")?,
+        )?;
+        let trace = self.capture(self.frames())?;
+        self.set_field(e, "backtrace", trace)?;
+        Ok(e)
     }
 
     /// Throws `NullPointerException`.
@@ -190,11 +199,20 @@ impl Env {
     /// The methods that are active on this thread, the youngest first, with positions in their code.
     pub(crate) fn frames(&self) -> impl Iterator<Item = (&'static Method, u32)> + '_ {
         let mut frame = self.frame.get();
+        let mut inlined = None;
         std::iter::from_fn(move || {
             // SAFETY: the frames of this thread are valid until their methods return.
             let f: &Frame = unsafe { frame.as_ref()? };
-            frame = f.prev;
-            Some((f.method(), f.pc_offset()))
+            let Some((code, site)) = f.compiled() else {
+                frame = f.prev;
+                return Some(f.place());
+            };
+            let (place, caller) = code.place(inlined.unwrap_or(site));
+            inlined = caller;
+            if caller.is_none() {
+                frame = f.prev;
+            }
+            Some(place)
         })
     }
 

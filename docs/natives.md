@@ -119,6 +119,9 @@ are `unsafe`, because other threads can write to an array at any time.
 `env.text(s)` gives the units of a string without a copy, 8-bit or 16-bit ones. `String` as an argument is a copy that
 replaces lone surrogates.
 
+`env.inet_address(object)` reads a `java.net.InetAddress` as an `IpAddr` and a scope, and `env.new_inet_address(ip, scope)`
+makes one.
+
 ## Native objects: `Peer`
 
 Many platform classes keep the address of a C++ object in a `long`. Here it is the name of a Rust value:
@@ -201,6 +204,17 @@ A native method that nobody has written throws `UnsatisfiedLinkError` with its f
 service methods without a function, with the number of calls. `vm.note_missing(name)` adds something of your own. Never
 return made-up success without it.
 
+## Tools for finding problems
+
+`cargo run -p bareapk-vm --example run -- --image DIR app.dex Main` runs a program without an app around it. More options:
+
+- `--missing` prints what was called and is not written.
+- `--unwritten core-oj core-libart` prints all native methods of these DEX files that have no function, called or not.
+- `--jit off` leaves all code to the interpreter, and `--jit all` compiles each method before its first call. When a
+  program behaves differently in one of them, the fault is in the compiler.
+- `--jit-log` prints what was compiled, and `--explain Main.work` prints the machine code of matching methods.
+- `--watch 10` prints where all threads are after 10 seconds. A program gets the same text from `vm.describe_threads()`.
+
 ## Guest libraries and JNI
 
 `vm.set_native_linker` takes a `NativeLinker`. It gets `System.loadLibrary`, and each native method that the registry does
@@ -211,18 +225,19 @@ convert references.
 `bareapk-native` has the linker for the libraries of apps:
 
 ```rust
-let (process, main) = Process::start(os.clone(), &Start::default())?;   // on the main thread of the session
-process.add_libraries(vec![
-    HostLibrary::new("libEGL.so").function("eglGetDisplay", |t| {
-        let native = t.argument(0);
-        t.give(display_for(native));
-        Ok(())
-    }),
-])?;
-vm.set_native_linker(Jni::new(&vm, process, main)?);
+let egl = HostLibrary::new("libEGL.so").function("eglGetDisplay", |t| {
+    let native = t.argument(0);
+    t.give(display_for(native));
+    Ok(())
+});
+let jni = Arc::new(Jni::new(&vm, Setup { libraries: vec![egl], ..Setup::default() }));
+vm.set_native_linker(jni.clone());
 ```
 
-- `add_libraries` puts a library of the host in the place of `libandroid.so`, `libEGL.so`, `libGLESv2.so` and the others
+The guest process starts with the first library of the app. Until then `jni.process()` is `None`, and an app without
+machine code pays nothing.
+
+- A library of the host takes the place of `libandroid.so`, `libEGL.so`, `libGLESv2.so` and the others
   that apps may link with. Each has all names of the file in the image. A function that nobody has given returns zero, and
   `process.missing()` lists it with the number of calls.
 - A function takes integers and addresses with `argument(i)`, and floating point numbers with `float_argument(i)` and

@@ -47,6 +47,8 @@ const OP_REPLACE: i32 = 5;
 
 const ANTI_ALIAS: i32 = 0x1;
 const FILTER_BITMAP: i32 = 0x2;
+const UNDERLINE: i32 = 0x8;
+const STRIKE_THRU: i32 = 0x10;
 
 impl CanvasPeer {
     pub fn on_bitmap(bitmap: &Bitmap) -> Self {
@@ -128,13 +130,18 @@ impl CanvasPeer {
         }
     }
 
-    /// A paint as this canvas uses it.
-    fn paint(&self, mut paint: Paint) -> Paint {
-        if let Some((clear, set)) = self.0.lock().flags {
-            let has = |own: bool, bit: i32| (own && clear & bit == 0) || set & bit != 0;
-            paint.anti_alias = has(paint.anti_alias, ANTI_ALIAS);
-            paint.filter_bitmap = has(paint.filter_bitmap, FILTER_BITMAP);
+    /// A flag of a paint as this canvas uses it.
+    fn flag(&self, own: bool, bit: i32) -> bool {
+        match self.0.lock().flags {
+            Some((clear, set)) => (own && clear & bit == 0) || set & bit != 0,
+            None => own,
         }
+    }
+
+    /// A paint as this canvas uses it.
+    pub fn paint(&self, mut paint: Paint) -> Paint {
+        paint.anti_alias = self.flag(paint.anti_alias, ANTI_ALIAS);
+        paint.filter_bitmap = self.flag(paint.filter_bitmap, FILTER_BITMAP);
         paint
     }
 

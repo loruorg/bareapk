@@ -6,18 +6,18 @@ use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::canvas::{Op, Recorder};
 use bareapk_gfx::geom::IRect;
 use bareapk_gfx::picture::{
-    After, DecodeOptions, Moving, NinePatchFile, Orientation, PictureInfo, Shape, Target, decode_to, inspect,
-    sampled_size,
+    After, DecodeOptions, Flaw, Moving, NinePatchFile, Orientation, PictureError, PictureInfo, Shape, Target,
+    decode_to, inspect, needs_scaling, sampled_size,
 };
 use bareapk_gfx::raster::PixelFormat;
-use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
+use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown};
 
-use super::animator::callback;
 use super::bitmap::{NewBitmap, color_space_object, new_object};
 use super::canvas::CanvasPeer;
 use super::decode::{bytes_object, insets_object, note};
 use super::peers::{ColorFilterPeer, SpacePeer, read_rect, write_rect};
-use super::streams::{read_all, read_asset, read_descriptor};
+use super::streams::{read_all, read_asset, read_buffer, read_descriptor, read_into};
+use crate::natives::os::looper::Looper;
 
 /// The Rust side of an `ImageDecoder`.
 struct Decoder {
@@ -25,6 +25,8 @@ struct Decoder {
     file: PictureInfo,
     turn: Orientation,
     nine: NinePatchFile,
+    /// The exception that ended the stream before its end.
+    failure: Option<Global>,
 }
 
 type D = Peer<Decoder>;
@@ -32,10 +34,13 @@ type Space = Option<Peer<SpacePeer>>;
 const CLASS: &str = "android/graphics/ImageDecoder";
 
 /// Numbers of `ImageDecoder.DecodeException`.
+const FAILED: i32 = 1;
+const INCOMPLETE: i32 = 2;
 const MALFORMED: i32 = 3;
 
 /// Numbers of `ImageDecoder.Allocator`.
 const DEFAULT: i32 = 0;
+const SHARED: i32 = 2;
 const HARDWARE: i32 = 3;
 
 /// Numbers of `PixelFormat`.
@@ -43,13 +48,13 @@ const UNKNOWN: i32 = 0;
 const TRANSLUCENT: i32 = -3;
 const OPAQUE: i32 = -1;
 
-fn malformed(env: &Env, text: &str, source: Ref) -> Thrown {
+fn no_picture(env: &Env, error: i32, text: &str, cause: Ref, source: Ref) -> Thrown {
     const EXCEPTION: &str = "android/graphics/ImageDecoder$DecodeException";
     let made = env.new_string(text).and_then(|text| {
         env.new_object(
             EXCEPTION,
             "(ILjava/lang/String;Ljava/lang/Throwable;Landroid/graphics/ImageDecoder$Source;)V",
-            (MALFORMED, text, Ref::NULL, source),
+            (error, text, cause, source),
         )
     });
     match made {
@@ -66,13 +71,25 @@ impl Decoder {
 }
 
 fn create(env: &Env, bytes: Vec<u8>, source: Ref) -> Result<Ref, Thrown> {
-    let file = inspect(&bytes).map_err(|error| {
-        note(env, &error);
-        malformed(env, &format!("Failed to create image decoder with message '{error}'"), source)
-    })?;
+    create_from(env, bytes, None, source)
+}
+
+fn create_from(env: &Env, bytes: Vec<u8>, failure: Option<Global>, source: Ref) -> Result<Ref, Thrown> {
+    let file = match (inspect(&bytes), &failure) {
+        (Ok(file), None) => file,
+        // The frames of an animation are counted at once, so all of them must be there.
+        (Ok(file), Some(_)) if !file.animated => file,
+        (_, Some(failure)) => return Err(no_picture(env, FAILED, "", failure.get(env), source)),
+        (Err(error), None) => {
+            note(env, &error);
+            let text = format!("Failed to create image decoder with message '{error}'");
+            let number = if matches!(error, PictureError::Incomplete(_)) { INCOMPLETE } else { MALFORMED };
+            return Err(no_picture(env, number, &text, Ref::NULL, source));
+        }
+    };
     let (turn, nine) = (Orientation::read(&bytes), NinePatchFile::read(&bytes));
     let (animated, is_nine) = (file.animated, nine.patch.is_some());
-    let decoder = Decoder { bytes: bytes.into(), turn, nine, file };
+    let decoder = Decoder { bytes: bytes.into(), turn, nine, file, failure };
     let (width, height) = decoder.upright((decoder.file.width, decoder.file.height));
     let peer = Peer::new(env, decoder);
     env.new_object(CLASS, "(JIIZZ)V", (peer.raw(), width as i32, height as i32, animated, is_nine))
@@ -131,18 +148,34 @@ fn decode(
         return Err(env.throw_state("Invalid crop rect!"));
     }
     let format = choose(&d, processed, allocator, mutable, small, mask, wide);
+    if unpremultiplied && d.file.has_alpha {
+        let (width, height) = d.upright((width as u32, height as u32));
+        if needs_scaling(&d.file, width, height) {
+            return Err(env.throw_state("Cannot scale unpremultiplied pixels!"));
+        }
+    }
     let options = DecodeOptions {
         format: Some(format),
+        exact: true,
         space: space.map(|s| s.0),
         unpremultiplied,
         ..DecodeOptions::default()
     };
     let target = Target { width: width as u32, height: height as u32, crop };
     let made = env.blocking(|| decode_to(&d.bytes, &target, &options));
-    let mut bitmap = made.map_err(|error| {
+    let picture = made.map_err(|error| {
         note(env, &error);
         env.throw_io(&format!("getPixels failed with error {error}"))
     })?;
+    if let Some(flaw) = picture.flaw {
+        let (error, cause) = match (&d.failure, flaw) {
+            (Some(failure), _) => (FAILED, failure.get(env)),
+            (None, Flaw::Incomplete) => (INCOMPLETE, Ref::NULL),
+            (None, Flaw::Malformed) => (MALFORMED, Ref::NULL),
+        };
+        env.call::<()>(object, "onPartialImage", "(ILjava/lang/Throwable;)V", (error, cause))?;
+    }
+    let mut bitmap = picture.bitmap;
     let (mut nine_patch, mut insets) = (None, None);
     if processed {
         match post_process(env, object, CanvasPeer::on_bitmap(&bitmap))? {
@@ -157,7 +190,9 @@ fn decode(
     }
     let hardware =
         !mutable && matches!(allocator, DEFAULT | HARDWARE) && bitmap.info().format != PixelFormat::Alpha8;
-    new_object(env, bitmap, NewBitmap { mutable, hardware, nine_patch, insets, ..NewBitmap::default() })
+    let shared = !mutable && allocator == SHARED;
+    let how = NewBitmap { mutable, hardware, shared, nine_patch, insets, ..NewBitmap::default() };
+    new_object(env, bitmap, how)
 }
 
 fn color_space(env: &Env, d: D) -> Result<Ref, Thrown> {
@@ -180,8 +215,7 @@ fn register_decoder(reg: &mut Registry) {
             "nCreate",
             descriptor!("(Ljava/nio/ByteBuffer;II"),
             |env: &Env, buffer: Ref, start: i32, end: i32, _animated: bool, source: Ref| {
-                let bytes = super::streams::BufferPart::between(env, buffer, start, end)?.to_vec();
-                create(env, bytes, source)
+                create(env, read_buffer(env, buffer, start, end)?, source)
             },
         )
         .method(
@@ -196,8 +230,10 @@ fn register_decoder(reg: &mut Registry) {
             "nCreate",
             descriptor!("(Ljava/io/InputStream;[B"),
             |env: &Env, stream: Ref, storage: Ref, _animated: bool, source: Ref| {
-                let bytes = read_all(env, stream, storage)?;
-                create(env, bytes, source)
+                let mut bytes = Vec::new();
+                let read = read_into(env, stream, storage, &mut bytes);
+                let failure = read.err().map(|thrown| env.global(env.catch(thrown)));
+                create_from(env, bytes, failure, source)
             },
         )
         .method(
@@ -275,14 +311,25 @@ fn draw_moving(env: &Env, a: A, canvas: Peer<CanvasPeer>) -> i64 {
     }
 }
 
-fn set_end_listener(env: &Env, a: A, listener: Ref) {
-    let listener = listener.non_null().map(|weak| {
-        callback(env, weak, |env, weak| {
+/// The listener runs on the thread that sets it, whichever thread draws the last frame.
+fn set_end_listener(env: &Env, a: A, listener: Ref) -> Result<(), Thrown> {
+    let Some(weak) = listener.non_null() else {
+        a.0.set_listener(None);
+        return Ok(());
+    };
+    let looper = Looper::of_this_thread(env.vm()).ok_or_else(|| {
+        env.throw_state("Must set AnimatedImageDrawable's AnimationCallback on a thread with a looper!")
+    })?;
+    let weak = Arc::new(env.global(weak));
+    a.0.set_listener(Some(Arc::new(move || {
+        let weak = weak.clone();
+        looper.post(move |env| {
             const DRAWABLE: &str = "android/graphics/drawable/AnimatedImageDrawable";
-            env.call_static(DRAWABLE, "callOnAnimationEnd", "(Ljava/lang/ref/WeakReference;)V", (weak,))
-        })
-    });
-    a.0.set_listener(listener);
+            let descriptor = "(Ljava/lang/ref/WeakReference;)V";
+            env.call_static(DRAWABLE, "callOnAnimationEnd", descriptor, (weak.get(env),))
+        });
+    })));
+    Ok(())
 }
 
 fn register_moving(reg: &mut Registry) {
@@ -314,11 +361,36 @@ fn register_moving(reg: &mut Registry) {
         .method("nNativeByteSize", "(J)J", |_: &Env, a: A| a.0.size() as i64);
 }
 
-/// `Movie`: all frames of a GIF file, by their time.
-struct Film(Vec<(i32, Bitmap)>, parking_lot::Mutex<usize>);
+/// `Movie`: all frames of a GIF file with the times when they end.
+struct Film {
+    frames: Vec<(i32, Bitmap)>,
+    now: parking_lot::Mutex<Now>,
+}
 
-/// How long a file without times runs.
-const DEFAULT_LENGTH: i32 = 1000;
+/// What a movie shows.
+#[derive(Default)]
+struct Now {
+    time: Option<u32>,
+    frame: usize,
+    drawn: Option<usize>,
+}
+
+impl Film {
+    fn duration(&self) -> i32 {
+        self.frames.last().map_or(0, |f| f.0)
+    }
+
+    /// True when another frame must be drawn.
+    fn set_time(&self, ms: i32) -> bool {
+        let time = (ms as u32).min(self.duration() as u32);
+        let mut now = self.now.lock();
+        if now.time.replace(time) == Some(time) {
+            return false;
+        }
+        now.frame = self.frames.partition_point(|f| (f.0 as u32) < time).min(self.frames.len() - 1);
+        now.drawn != Some(now.frame)
+    }
+}
 
 fn new_film(env: &Env, bytes: &[u8]) -> Result<Ref, Thrown> {
     let frames = env.blocking(|| {
@@ -332,7 +404,7 @@ fn new_film(env: &Env, bytes: &[u8]) -> Result<Ref, Thrown> {
         (!frames.is_empty()).then_some(frames)
     });
     let Some(frames) = frames else { return Ok(Ref::NULL) };
-    let peer = Peer::new(env, Film(frames, parking_lot::Mutex::default()));
+    let peer = Peer::new(env, Film { frames, now: parking_lot::Mutex::default() });
     env.new_object("android/graphics/Movie", "(J)V", (peer.raw(),))
 }
 
@@ -365,25 +437,23 @@ fn register_films(reg: &mut Registry) {
             },
         )
         .method("nativeDestructor", "(J)V", |env: &Env, raw: i64| _ = env.free_peer(raw))
-        .method("width", "()I", |env: &Env, this: Ref| film(env, this).map(|f| f.0[0].1.width() as i32))
-        .method("height", "()I", |env: &Env, this: Ref| film(env, this).map(|f| f.0[0].1.height() as i32))
-        .method("isOpaque", "()Z", |env: &Env, this: Ref| {
-            film(env, this).map(|f| f.0[0].1.info().alpha == AlphaType::Opaque)
+        .method("width", "()I", |env: &Env, this: Ref| film(env, this).map(|f| f.frames[0].1.width() as i32))
+        .method("height", "()I", |env: &Env, this: Ref| {
+            film(env, this).map(|f| f.frames[0].1.height() as i32)
         })
-        .method("duration", "()I", |env: &Env, this: Ref| {
-            film(env, this).map(|f| f.0.last().map(|l| l.0).filter(|d| *d > 0).unwrap_or(DEFAULT_LENGTH))
-        })
-        .method("setTime", "(I)Z", |env: &Env, this: Ref, ms: i32| {
-            let film = film(env, this)?;
-            let next = film.0.partition_point(|f| f.0 <= ms).min(film.0.len() - 1);
-            Ok::<bool, Thrown>(std::mem::replace(&mut *film.1.lock(), next) != next)
-        })
+        .method("isOpaque", "()Z", |_: &Env, _: Ref| false)
+        .method("duration", "()I", |env: &Env, this: Ref| film(env, this).map(|f| f.duration()))
+        .method("setTime", "(I)Z", |env: &Env, this: Ref, ms: i32| film(env, this).map(|f| f.set_time(ms)))
         .method(
             "nDraw",
             "(JFFJ)V",
             |env: &Env, this: Ref, canvas: Peer<CanvasPeer>, x: f32, y: f32, p: super::paint::PaintRef| {
                 let film = film(env, this)?;
-                let bitmap = film.0[*film.1.lock()].1.clone();
+                let bitmap = {
+                    let mut now = film.now.lock();
+                    now.drawn = Some(now.frame);
+                    film.frames[now.frame].1.clone()
+                };
                 canvas.draw_picture(bitmap, x, y, p);
                 Ok::<(), Thrown>(())
             },

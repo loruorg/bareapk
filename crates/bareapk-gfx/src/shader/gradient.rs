@@ -42,6 +42,27 @@ pub struct Gradient {
 }
 
 impl Gradient {
+    pub fn kind(&self) -> &GradientKind {
+        &self.kind
+    }
+
+    pub fn colors(&self) -> &[Color] {
+        &self.colors
+    }
+
+    /// Where each colour is, from 0 to 1.
+    pub fn stops(&self) -> &[f32] {
+        &self.stops
+    }
+
+    pub fn space(&self) -> &ColorSpace {
+        &self.space
+    }
+
+    pub fn tile(&self) -> TileMode {
+        self.tile
+    }
+
     /// `positions` may be empty, then the colours are spread evenly. `None` without colours or when the counts
     /// differ.
     pub fn new(
@@ -91,8 +112,8 @@ impl Gradient {
             .colors
             .iter()
             .map(|c| {
-                let c = xform.color(*c);
-                [c.r, c.g, c.b, c.a]
+                // Android mixes premultiplied colours, so a transparent one adds no tint.
+                xform.color(*c).premultiplied()
             })
             .collect();
         const NEARLY: f32 = 1.0 / (1 << 15) as f32;
@@ -150,7 +171,6 @@ impl Gradient {
             first: colors[0],
             last: colors[colors.len() - 1],
             tile: self.tile,
-            opaque: self.colors.iter().all(|c| c.is_opaque()),
             hard_ends: n > 2 && (self.stops[0] == self.stops[1] || self.stops[n - 2] == self.stops[n - 1]),
         })
     }
@@ -179,7 +199,6 @@ impl Gradient {
             first: color,
             last: color,
             tile: TileMode::Clamp,
-            opaque: color[3] >= 1.0,
             hard_ends: false,
         })
     }
@@ -209,7 +228,6 @@ pub(crate) struct PreparedGradient {
     first: [f32; 4],
     last: [f32; 4],
     tile: TileMode,
-    opaque: bool,
     /// Two colours lie at the same place at one of the ends.
     hard_ends: bool,
 }
@@ -259,9 +277,6 @@ impl PreparedGradient {
         if self.tile == TileMode::Clamp && self.hard_ends {
             // Exactly at the ends a hard stop shows the outer colour.
             ends(&raw, &self.first, &self.last, out);
-        }
-        if !self.opaque {
-            out.premultiply(n);
         }
         if holes {
             for i in 0..n {

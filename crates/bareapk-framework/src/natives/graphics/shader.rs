@@ -120,15 +120,16 @@ fn builder(env: &Env, text: String) -> Result<Peer<Builder>, Thrown> {
     Ok(Peer::new(env, Mutex::new(RuntimeEffect::new(Arc::new(program)))))
 }
 
-/// Sets a uniform, or throws what the platform throws.
-pub(super) fn set_uniform(
+/// Sets a uniform if its kind fits, and says otherwise which method the app should use. `own` is the kind that the program
+/// declares.
+pub(super) fn check_uniform(
     env: &Env,
-    effect: &mut RuntimeEffect,
+    own: Option<UniformKind>,
     name: &str,
     kind: UniformKind,
     values: &[f32],
+    set: impl FnOnce() -> Result<(), SetError>,
 ) -> Result<(), Thrown> {
-    let own = effect.program().uniform(name).map(|u| u.kind);
     let text = match (own, kind) {
         (None, _) => format!("unable to find uniform named {name}"),
         (Some(UniformKind::Float | UniformKind::Int), UniformKind::Color) => {
@@ -143,7 +144,7 @@ pub(super) fn set_uniform(
         (Some(UniformKind::Float | UniformKind::Color), UniformKind::Int) => {
             format!("attempting to set a non-int uniform using the setIntUniform APIs: {name}")
         }
-        _ => match effect.set(name, kind, values) {
+        _ => match set() {
             Ok(()) => return Ok(()),
             Err(SetError::WrongCount { wanted }) => format!(
                 "mismatch in byte size for uniform [expected: {} actual: {}]",
@@ -154,6 +155,18 @@ pub(super) fn set_uniform(
         },
     };
     Err(env.throw_argument(&text))
+}
+
+/// Sets a uniform, or throws what the platform throws.
+pub(super) fn set_uniform(
+    env: &Env,
+    effect: &mut RuntimeEffect,
+    name: &str,
+    kind: UniformKind,
+    values: &[f32],
+) -> Result<(), Thrown> {
+    let own = effect.program().uniform(name).map(|u| u.kind);
+    check_uniform(env, own, name, kind, values, || effect.set(name, kind, values))
 }
 
 fn count_of(count: i32) -> usize {

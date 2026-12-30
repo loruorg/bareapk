@@ -150,7 +150,8 @@ fn register_curves(reg: &mut Registry) {
 struct Keys {
     /// How many values one key time has.
     width: usize,
-    times: Vec<i32>,
+    /// Milliseconds. The platform reads times as numbers without a sign.
+    times: Vec<u32>,
     values: Vec<f32>,
     /// Four numbers for the curve after each key.
     blends: Vec<[f32; 4]>,
@@ -176,20 +177,20 @@ impl Keys {
         }
     }
 
-    /// The time inside of one run.
-    fn wrap(&self, time: i32, first: i32, last: i32) -> i32 {
-        let length = (last - first).max(1);
-        let runs = (time - first) as f32 / length as f32;
-        if self.repeats == 1.0 || time < first {
-            return time;
+    /// The time inside of one run, and whether all runs are over.
+    fn wrap(&self, time: u32, first: u32, last: u32) -> (u32, bool) {
+        let length = last.wrapping_sub(first).max(1);
+        let inside = time.wrapping_sub(first);
+        let end = (self.repeats * length as f32).floor() as u32;
+        if inside >= end {
+            let part = self.repeats.fract();
+            let whole = part == 0.0 && self.repeats > 0.0;
+            let inside = if whole { length } else { (part * length as f32).floor() as u32 };
+            return (first.wrapping_add(inside), true);
         }
-        if runs >= self.repeats {
-            let back = self.mirror && self.repeats as i32 % 2 == 0;
-            return if back { first - 1 } else { last + 1 };
-        }
-        let part = runs.fract();
-        let part = if self.mirror && runs as i32 % 2 == 1 { 1.0 - part } else { part };
-        first + (part * length as f32) as i32
+        let inside = inside % (length << u32::from(self.mirror));
+        let inside = if inside > length { (length << 1) - inside } else { inside };
+        (first.wrapping_add(inside), false)
     }
 
     fn at(&self, time: i32) -> (i32, Vec<f32>) {
@@ -197,40 +198,58 @@ impl Keys {
             return (NORMAL, vec![0.0; self.width]);
         };
         let row = |i: usize| self.values[i * self.width..][..self.width].to_vec();
-        let time = self.wrap(time, *first, *last);
-        if time < *first {
-            return (BEFORE, row(0));
-        }
-        if time > *last {
-            return (AFTER, row(self.times.len() - 1));
+        let mut result = NORMAL;
+        let mut time = time as u32;
+        if self.repeats != 1.0 {
+            let over;
+            (time, over) = self.wrap(time, *first, *last);
+            result = if over { AFTER } else { NORMAL };
         }
         let after = self.times.partition_point(|t| *t < time);
-        if self.times[after] == time || after == 0 {
-            return (NORMAL, row(after));
+        if after == self.times.len() {
+            return (AFTER, row(after - 1));
+        }
+        if self.times[after] == time {
+            return (result, row(after));
+        }
+        if after == 0 {
+            return (BEFORE, row(0));
         }
         let (from, to) = (self.times[after - 1], self.times[after]);
         let part = blend((time - from) as f32 / (to - from) as f32, self.blends[after - 1]);
         let mixed = row(after - 1).iter().zip(row(after)).map(|(a, b)| a + (b - a) * part).collect();
-        (NORMAL, mixed)
+        (result, mixed)
     }
 }
 
-/// The height of a curve with two control points at a place along it.
+/// The height of a curve with two control points at a place along it, in the whole numbers that the platform uses.
 fn blend(x: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
-    let bezier = |a: f32, b: f32, t: f32| {
-        let u = 1.0 - t;
-        3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
-    };
-    let (mut low, mut high) = (0.0f32, 1.0f32);
-    for _ in 0..24 {
-        let middle = (low + high) / 2.0;
-        if bezier(x1.clamp(0.0, 1.0), x2.clamp(0.0, 1.0), middle) < x {
-            low = middle;
+    const ONE: i32 = 1 << 14;
+    let whole = |v: f32| {
+        if v <= 0.0 {
+            0
+        } else if v >= 1.0 {
+            ONE
         } else {
-            high = middle;
+            (v * 65536.0) as i32 >> 2
         }
+    };
+    let mul = |a: i32, b: i32| (a * b + ONE / 2) >> 14;
+    let curve = |p: i32, q: i32| {
+        let (a, b, c) = (3 * p, 3 * (q - 2 * p), 3 * (p - q) + ONE);
+        move |t: i32| mul(mul(mul(c, t) + b, t) + a, t)
+    };
+    let x = whole(x);
+    if x == 0 || x == ONE {
+        return x as f32 / ONE as f32;
     }
-    bezier(y1, y2, low)
+    let along = curve(whole(x1), whole(x2));
+    let (mut t, mut step) = (ONE / 2, ONE / 2);
+    for _ in 0..13 {
+        step >>= 1;
+        t += if x < along(t) { -step } else { step };
+    }
+    curve(whole(y1), whole(y2))(t) as f32 / ONE as f32
 }
 
 fn set_key(
@@ -253,7 +272,7 @@ fn set_key(
     if index >= keys.times.len() {
         return Err(env.throw("java/lang/IndexOutOfBoundsException", "no such key time"));
     }
-    keys.times[index] = time;
+    keys.times[index] = time as u32;
     keys.blends[index] = curve;
     keys.values[index * width..][..width].copy_from_slice(&values);
     Ok(())
@@ -330,9 +349,12 @@ mod tests {
         assert_eq!(keys.at(50), (BEFORE, vec![0.0]));
         assert_eq!(keys.at(300), (AFTER, vec![10.0]));
         let (result, middle) = keys.at(150);
-        assert!(result == NORMAL && (middle[0] - 5.0).abs() < 1e-3, "{middle:?}");
+        assert!(result == NORMAL && (middle[0] - 5.0).abs() < 2e-3, "{middle:?}");
         (keys.repeats, keys.mirror) = (2.0, true);
         assert!((keys.at(225).1[0] - 7.5).abs() < 0.01);
-        assert_eq!(keys.at(301), (BEFORE, vec![0.0]));
+        // Two runs with a mirror end where they began, but the platform stays at the last value.
+        assert_eq!(keys.at(301), (AFTER, vec![10.0]));
+        (keys.repeats, keys.mirror) = (1.0, false);
+        assert_eq!(keys.at(-5), (AFTER, vec![10.0]));
     }
 }

@@ -4,6 +4,7 @@ pub mod a64;
 pub mod elf;
 mod hostlib;
 mod jni;
+mod objects;
 mod process;
 mod signal;
 mod syscall;
@@ -11,6 +12,7 @@ mod thread;
 pub mod user;
 
 pub use hostlib::HostLibrary;
-pub use jni::Jni;
+pub use jni::{Java, Jni, Setup};
+pub use objects::Objects;
 pub use process::{HostFunction, NativeError, Process, Start, gate};
 pub use thread::{Exit, Thread};

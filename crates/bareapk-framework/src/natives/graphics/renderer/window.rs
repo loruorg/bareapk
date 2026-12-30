@@ -20,7 +20,7 @@ use crate::session::session;
 /// Bits of `HardwareRenderer.SyncAndDrawResult`.
 const LOST_SURFACE: i32 = 1 << 1;
 const STOPPED: i32 = 1 << 2;
-const DROPPED: i32 = 1 << 3;
+pub(super) const DROPPED: i32 = 1 << 3;
 
 pub(super) struct Window {
     root: Arc<Node>,

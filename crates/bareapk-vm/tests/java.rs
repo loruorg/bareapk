@@ -1,4 +1,5 @@
-//! Runs the programs of `tests/fixtures/java` and compares what they print with the JVM.
+//! Runs the programs of `tests/fixtures/java` and compares what they print with the JVM: by the interpreter alone, with the
+//! compiler as in normal use, and with all methods compiled before their first call.
 //!
 //! `cargo xtask java-fixtures` makes the files. `BAREAPK_IMAGE` names the platform image, and `BAREAPK_PROGRAMS=Name,Other`
 //! picks programs.
@@ -9,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bareapk_jit::Options as Jit;
 use bareapk_os::{HostFolder, Mount, Os, OsConfig};
 use bareapk_vm::{Env, Options, Ref, Registry, Thrown, Vm};
 
@@ -52,7 +54,7 @@ fn session(image: &Path, programs: &Path, out: &Printed) -> Result<Arc<Os>, bare
 }
 
 /// Runs one program in a runtime of its own. Several run in this process at the same time.
-fn run(image: &Path, programs: &Path, name: &str) -> Result<String, String> {
+fn run(image: &Path, programs: &Path, name: &str, jit: Option<&Jit>) -> Result<String, String> {
     let out = Printed::default();
     let os = session(image, programs, &out).map_err(|e| e.message().to_string())?;
     let mut registry = Registry::new();
@@ -67,10 +69,16 @@ fn run(image: &Path, programs: &Path, name: &str) -> Result<String, String> {
         |_: &Env, _: Ref, _: i32, _: i32| {},
     );
     let mut options = Options::new(image, os);
-    options.heap_max = 256 << 20;
+    // Machine code can keep a dead object until its method ends. With all methods compiled, that is also true for a `main`
+    // that has just used up all memory.
+    let is_eager = jit.is_some_and(|j| j.wait);
+    options.heap_max = if is_eager { 768 << 20 } else { 256 << 20 };
     options.class_path = "/data/app/test/programs.dex".into();
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
     let env = Vm::start(options, registry).map_err(|e| e.to_string())?;
+    if let Some(jit) = jit {
+        bareapk_jit::install(env.vm(), jit.clone()).map_err(|e| e.to_string())?;
+    }
     if let Err(t) = call_main(&env, name) {
         let e = env.catch(t);
         return Err(format!("{}\nuncaught {}", out.text(), env.describe(e)));
@@ -144,14 +152,14 @@ struct Outcome {
     problem: Option<String>,
 }
 
-fn run_all(image: &Path, folder: &Path, names: &[String]) -> Vec<Outcome> {
+fn run_all(image: &Path, folder: &Path, names: &[String], jit: Option<&Jit>) -> Vec<Outcome> {
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Outcome>> = Mutex::default();
     let work = || {
         while let Some(name) = names.get(next.fetch_add(1, Relaxed)) {
             let want = std::fs::read_to_string(folder.join(format!("{name}.expected"))).unwrap();
             let start = Instant::now();
-            let problem = match run(image, folder, name) {
+            let problem = match run(image, folder, name, jit) {
                 Ok(got) if got == want => None,
                 Ok(got) => Some(difference(&want, &got)),
                 Err(text) => Some(shorten(&text)),
@@ -171,8 +179,26 @@ fn run_all(image: &Path, folder: &Path, names: &[String]) -> Vec<Outcome> {
     results
 }
 
+/// The tests use all processors, so one waits for the other.
+static ONE: Mutex<()> = Mutex::new(());
+
 #[test]
-fn programs_print_what_the_jvm_prints() {
+fn interpreter() {
+    check("interpreter", None);
+}
+
+#[test]
+fn compiler() {
+    check("compiler", Some(Jit::default()));
+}
+
+#[test]
+fn everything_compiled() {
+    check("everything compiled", Some(Jit::eager()));
+}
+
+fn check(mode: &str, jit: Option<Jit>) {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return;
@@ -192,7 +218,7 @@ fn programs_print_what_the_jvm_prints() {
         .filter(|n| wanted.is_empty() || wanted.split(',').any(|w| w == n))
         .collect();
     names.sort();
-    let mut results = run_all(&image, &folder, &names);
+    let mut results = run_all(&image, &folder, &names, jit.as_ref());
     let failed: Vec<String> =
         results.iter().filter(|r| r.problem.is_some()).map(|r| r.name.clone()).collect();
     for r in &results {
@@ -203,6 +229,6 @@ fn programs_print_what_the_jvm_prints() {
     results.sort_by_key(|r| std::cmp::Reverse(r.time));
     let slow: Vec<String> =
         results.iter().take(5).map(|r| format!("{} {:.1} s", r.name, r.time.as_secs_f32())).collect();
-    eprintln!("{} programs, {} failed. Slowest: {}", results.len(), failed.len(), slow.join(", "));
+    eprintln!("{mode}: {} programs, {} failed. Slowest: {}", results.len(), failed.len(), slow.join(", "));
     assert!(failed.is_empty(), "failed: {failed:?}");
 }

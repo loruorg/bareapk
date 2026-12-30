@@ -13,6 +13,7 @@ use crate::class::dexfile::{Bytes, DexFile};
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
 use crate::class::{Class, mirror};
+use crate::compiled::{CompiledCode, Compiler};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
 use crate::interp::call::NativeLinker;
@@ -160,6 +161,10 @@ impl Tasks {
 struct Keep(Mutex<Vec<Box<dyn Any + Send + Sync>>>);
 
 pub struct Vm {
+    /// The first field, so that its threads end before anything else goes away.
+    pub(crate) compiler: OnceLock<Box<dyn Compiler>>,
+    /// Machine code of loops by method and position. None means that it is not there yet.
+    pub(crate) loops: Mutex<Map<(u32, u32), Option<&'static CompiledCode>>>,
     pub(crate) id: u64,
     pub(crate) globals: Arc<HandleTable>,
     pub(crate) weaks: Arc<HandleTable>,
@@ -232,6 +237,8 @@ impl Vm {
         let heap = Heap::new(space.clone(), options.heap_max).map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let vm = Arc::new(Vm {
+            compiler: OnceLock::new(),
+            loops: Mutex::default(),
             id: NEXT_ID.fetch_add(1, Relaxed),
             globals: Arc::default(),
             weaks: Arc::default(),

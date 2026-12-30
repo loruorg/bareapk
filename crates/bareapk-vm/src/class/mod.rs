@@ -11,10 +11,11 @@ pub(crate) mod synth;
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
 
 use bareapk_dex::{ClassDef, Dex, access, mutf8};
 
+use crate::compiled::CompiledCode;
 use crate::object::Ref;
 use crate::registry::NativeCode;
 use dexfile::DexFile;
@@ -54,7 +55,7 @@ pub(crate) mod flag {
 }
 
 /// Number of superclasses that each class names itself, so most subclass checks are one comparison.
-pub(crate) const DISPLAY: usize = 8;
+pub const DISPLAY: usize = 8;
 
 /// One interface that a class implements, with the methods of the class for each method of the interface.
 #[repr(C)]
@@ -146,9 +147,9 @@ pub(crate) enum Kind {
     Slow = 0,
     Bytecode = 1,
     Native = 2,
-    /// Bytecode of a synchronized method.
-    Locked = 3,
-    Abstract = 4,
+    Abstract = 3,
+    /// Bytecode that has machine code.
+    Compiled = 4,
 }
 
 /// Facts about a method that access flags do not have. They share the word with the access flags.
@@ -187,8 +188,12 @@ pub struct Method {
     pub(crate) hash: u32,
     pub(crate) code_off: u32,
     pub(crate) heat: AtomicU32,
-    /// For the compiler: the entry of machine code.
+    /// A subclass has another method in its place.
+    pub(crate) is_overridden: AtomicBool,
+    /// The address of the machine code for calls from machine code, or zero.
     pub(crate) compiled: AtomicU64,
+    /// Set before the kind says that there is machine code.
+    pub(crate) code: AtomicPtr<CompiledCode>,
 }
 
 // SAFETY: fields that change are atomic. The code pointer leads to memory that never changes.

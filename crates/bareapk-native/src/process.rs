@@ -123,7 +123,7 @@ pub struct Process {
     pub(crate) engine: Shared,
     /// The code of the C library, whose allocator tags addresses. Start and end.
     tagging: RwLock<[u64; 2]>,
-    functions: Box<[OnceLock<HostFunction>]>,
+    functions: Functions,
     next_function: AtomicU16,
     /// Start of the stubs, one of 8 bytes for each number of `HLT`.
     stubs: u64,
@@ -131,6 +131,8 @@ pub struct Process {
     pub(crate) threads: Mutex<HashMap<i32, Arc<ThreadLink>>>,
     /// A guest thread that only makes others. Whoever needs one borrows it.
     maker: Mutex<Option<Thread>>,
+    /// The context of the main thread, until that thread asks for it.
+    main: Mutex<Option<Thread>>,
     symbols: RwLock<HashMap<String, u64>>,
     libraries: Mutex<HashMap<String, Arc<Loaded>>>,
     exit: OnceLock<i32>,
@@ -142,6 +144,25 @@ pub struct Process {
     /// Why the program ends itself, for the crash report.
     abort_message: Mutex<Option<String>>,
     pub(crate) hosted: crate::hostlib::Hosted,
+    /// Set when the process works for a runtime.
+    pub(crate) jni: OnceLock<Arc<crate::jni::Runtime>>,
+}
+
+/// Functions of the host by their number. Few of the numbers are in use, so they have memory in parts.
+#[derive(Default)]
+struct Functions([OnceLock<Box<[OnceLock<HostFunction>; PART]>>; FUNCTIONS / PART]);
+
+const PART: usize = 2048;
+
+impl Functions {
+    fn set(&self, n: u16, f: HostFunction) {
+        let part = self.0[n as usize / PART].get_or_init(|| Box::new([const { OnceLock::new() }; PART]));
+        let _ = part[n as usize % PART].set(f);
+    }
+
+    fn get(&self, n: u16) -> Option<&HostFunction> {
+        self.0[n as usize / PART].get()?[n as usize % PART].get()
+    }
 }
 
 /// The parts of the session that the guest program starts with.
@@ -158,8 +179,8 @@ pub struct Start {
 }
 
 impl Process {
-    /// Starts the guest side. The calling thread becomes its main thread.
-    pub fn start(os: Arc<Os>, start: &Start) -> Result<(Arc<Process>, Thread), NativeError> {
+    /// Starts the guest side, on any thread. The main thread of the session gets the main context from [`attach`](Self::attach).
+    pub fn start(os: Arc<Os>, start: &Start) -> Result<Arc<Process>, NativeError> {
         let process = Process::new(os, start)?;
         let mut program = Builder::new(EM_AARCH64);
         program.interpreter = Some(LINKER.to_owned());
@@ -168,7 +189,8 @@ impl Process {
         program.code = [hlt(gate::START), RET].concat();
         process.os.add_file(PROGRAM, program.build(), 0o755)?;
         let cpu = process.load_program(PROGRAM, start)?;
-        let task = process.os.task();
+        // A thread that has made the session and then left has taken the main task with it.
+        let task = process.os.thread(process.os.getpid()).unwrap_or_else(|| process.os.new_thread("main"));
         let mut main = Thread::new(process.clone(), task, cpu);
         match main.run() {
             Exit::Gate(gate::START) => {}
@@ -176,11 +198,14 @@ impl Process {
         }
         let maker = main.make_thread(process.os.new_thread("maker"))?;
         *process.maker.lock() = Some(maker);
-        Ok((process, main))
+        *process.main.lock() = Some(main);
+        Ok(process)
     }
 
-    /// Runs a guest program from its start to its end, as `execve` does. `path` is a guest path.
+    /// Runs a guest program from its start to its end, as `execve` does, with the calling thread as its main thread. `path` is a
+    /// guest path.
     pub fn execute(os: Arc<Os>, path: &str, start: &Start) -> Result<(Arc<Process>, Exit), NativeError> {
+        os.become_main_thread();
         let process = Process::new(os, start)?;
         let cpu = process.load_program(path, start)?;
         let mut main = Thread::new(process.clone(), process.os.task(), cpu);
@@ -190,7 +215,6 @@ impl Process {
 
     fn new(os: Arc<Os>, start: &Start) -> Result<Arc<Process>, NativeError> {
         fault::install();
-        os.become_main_thread();
         let size = FUNCTIONS * 8;
         // SAFETY: a new mapping, which lives as long as the session.
         let stubs =
@@ -200,11 +224,12 @@ impl Process {
             signals: Signals::default(),
             engine: Shared::with_gates(stubs..stubs + size as u64),
             tagging: RwLock::default(),
-            functions: (0..FUNCTIONS).map(|_| OnceLock::new()).collect(),
+            functions: Functions::default(),
             next_function: AtomicU16::new(gate::FIRST),
             stubs,
             threads: Mutex::default(),
             maker: Mutex::new(None),
+            main: Mutex::new(None),
             symbols: RwLock::default(),
             libraries: Mutex::default(),
             exit: OnceLock::new(),
@@ -213,6 +238,7 @@ impl Process {
             system_calls: AtomicU64::new(0),
             abort_message: Mutex::new(None),
             hosted: Default::default(),
+            jni: OnceLock::new(),
             os,
         });
         if start.interpret_only {
@@ -394,18 +420,23 @@ impl Process {
             self.next_function.store(u16::MAX, Ordering::Relaxed);
             return Err(Errno::ENOSPC);
         }
-        let _ = self.functions[n as usize].set(f);
+        self.functions.set(n, f);
         self.write_stub(n)?;
         Ok(self.gate_address(n))
     }
 
     pub(crate) fn function(&self, n: u16) -> Option<&HostFunction> {
-        self.functions[n as usize].get()
+        self.functions.get(n)
     }
 
     /// Makes a guest context for the calling thread of the host, so that it can call guest functions.
     pub fn attach(self: &Arc<Process>) -> Result<Thread, NativeError> {
         let task = self.os.task();
+        if task.tid() == self.os.getpid()
+            && let Some(main) = self.main.lock().take()
+        {
+            return Ok(main);
+        }
         let mut maker = self.maker.lock();
         let maker = maker.as_mut().ok_or(NativeError::Os(Errno::ESRCH))?;
         maker.make_thread(task)

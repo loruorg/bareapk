@@ -1,0 +1,186 @@
+//! What the indexes in the code of a method stand for, as far as the runtime knows it already. Nothing here runs Java code.
+
+use std::sync::atomic::Ordering::*;
+
+use bareapk_dex::{Code, Dex, access};
+
+use super::helper::call;
+use crate::class::dexfile::DexFile;
+use crate::class::{Class, Kind, Method, flag, mflag};
+
+/// A method with bytecode.
+#[derive(Clone, Copy)]
+pub struct Source {
+    pub method: &'static Method,
+    file: &'static DexFile,
+}
+
+/// Where a field is, and how code gets to it.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldPlace {
+    /// Bytes from the start of the object. For a static field, from the start of the memory of the runtime.
+    pub offset: u32,
+    pub letter: u8,
+    pub volatile: bool,
+    /// The class of a static field, if its static initializer may still have to run.
+    pub start: Option<u32>,
+}
+
+/// Facts about a class.
+#[derive(Clone, Copy, Debug)]
+pub struct TypeFacts {
+    pub id: u32,
+    /// The `Class` object.
+    pub object: u32,
+    pub ready: bool,
+    /// Bytes of an object, if `new` needs nothing but memory. Else zero.
+    pub quick_size: u32,
+    /// The number of superclasses, if one look at [`CLASS_SUPERS`](super::layout::CLASS_SUPERS) tells if a class is a
+    /// subclass.
+    pub depth: Option<u32>,
+    /// The type of the elements of an array, or `L`.
+    pub letter: u8,
+    pub is_array: bool,
+    pub is_primitive: bool,
+}
+
+pub fn facts(class: &Class) -> TypeFacts {
+    let special = class.flags & (flag::ARRAY | flag::PRIMITIVE) != 0 || class.is_interface();
+    TypeFacts {
+        id: class.id,
+        object: class.object().offset(),
+        ready: class.is_initialized(),
+        quick_size: class.quick_size.load(Acquire),
+        depth: Some(class.depth).filter(|d| !special && (*d as usize) < super::layout::DISPLAY),
+        letter: class.letter,
+        is_array: class.is_array(),
+        is_primitive: class.is_primitive(),
+    }
+}
+
+/// True if a call of the method always reaches this one, because no class can have another one in its place.
+pub fn is_exact(method: &Method) -> bool {
+    let class = method.class_static();
+    !method.is_virtual()
+        || method.vindex.load(Relaxed) == u32::MAX
+        || !method.is_of_interface() && (method.access | class.access) & access::FINAL != 0
+}
+
+impl Source {
+    /// None if the method has no bytecode that the runtime has checked.
+    pub fn new(method: &'static Method) -> Option<Source> {
+        let has_code = [Kind::Bytecode, Kind::Compiled].iter().any(|k| *k as u8 == method.kind());
+        Some(Source { method, file: method.class_static().dex.filter(|_| has_code)? })
+    }
+
+    pub fn code(&self) -> Option<Code<'static>> {
+        self.method.code()
+    }
+
+    pub fn dex(&self) -> &'static Dex<'static> {
+        &self.file.dex
+    }
+
+    /// The number of argument words, the object included.
+    pub fn words(&self) -> u16 {
+        self.method.ins.into()
+    }
+
+    /// The class of an index, if code has used it.
+    pub fn class(&self, index: u32) -> Option<&'static Class> {
+        self.file.known_type(index)
+    }
+
+    /// The string of an index. It stays at its place.
+    pub fn string(&self, index: u32) -> Option<u32> {
+        Some(self.file.string_slot(index)?.load(Acquire)).filter(|s| *s != 0)
+    }
+
+    /// The method of an index, if it fits the kind of the call.
+    pub fn target(&self, index: u32, how: u32) -> Option<&'static Method> {
+        let slot = self.file.tables().methods.get(index as usize)?;
+        // SAFETY: only methods of the runtime are stored, and they live as long as it.
+        let m: &'static Method = unsafe { slot.load(Acquire).as_ref()? };
+        if m.is_static() != (how == call::STATIC) {
+            return None;
+        }
+        match how {
+            call::SUPER => self.super_target(m),
+            call::INTERFACE => (m.class().is_interface() || m.class().superclass.is_none()).then_some(m),
+            _ => Some(m),
+        }
+    }
+
+    fn super_target(&self, m: &'static Method) -> Option<&'static Method> {
+        if !m.is_virtual() || m.class().is_interface() && m.access & mflag::COPIED == 0 {
+            return Some(m);
+        }
+        let slot = m.vindex.load(Relaxed);
+        Some(self.method.class_static().superclass.filter(|s| slot < s.vtable_len)?.vtable_method(slot))
+    }
+
+    /// The field of an index, if plain code may access it in this way.
+    pub fn field(&self, index: u32, is_static: bool, write: bool) -> Option<FieldPlace> {
+        let slot = self.file.tables().fields.get(index as usize)?;
+        // SAFETY: only fields of the runtime are stored, and they live as long as it.
+        let f = unsafe { slot.load(Acquire).as_ref()? };
+        // Writing a final field of another class throws.
+        let foreign = f.access & access::FINAL != 0 && !std::ptr::eq(f.class(), self.method.class());
+        if f.is_static() != is_static || write && foreign {
+            return None;
+        }
+        let class = f.class();
+        Some(FieldPlace {
+            offset: f.offset + if is_static { class.object().offset() } else { 0 },
+            letter: f.letter,
+            volatile: f.is_volatile(),
+            start: (is_static && !class.is_initialized()).then_some(class.id),
+        })
+    }
+}
+
+impl Class {
+    /// True for classes of the platform, whose methods do what their documentation says.
+    pub fn is_from_platform(&self) -> bool {
+        self.loader.is_boot()
+    }
+}
+
+impl Method {
+    /// The slot in the tables of classes, for a method that is not [exact](is_exact).
+    pub fn slot(&self) -> u32 {
+        self.vindex.load(Relaxed)
+    }
+
+    /// True if objects have the method in a list for the interface, and not in the table of their class. A class has copies
+    /// of the default methods that it inherits, and those are in its table.
+    pub fn is_of_interface(&self) -> bool {
+        self.class_static().is_interface() && self.access & mflag::COPIED == 0
+    }
+
+    /// True if no class that exists has another method in its place. That can change at any time.
+    pub fn is_only(&self) -> bool {
+        !self.is_overridden.load(Relaxed)
+    }
+
+    /// How often the interpreter has noted the method. It goes on while the method waits for the compiler.
+    pub fn heat(&self) -> u32 {
+        self.heat.load(Relaxed)
+    }
+
+    /// The number of the method, which is its offset in the memory of the runtime.
+    pub fn number(&self) -> u32 {
+        self.id
+    }
+
+    /// True if machine code can call the function of the native method on its own.
+    pub fn is_plain_native(&self) -> bool {
+        self.kind() == Kind::Native as u8 && self.access & access::SYNCHRONIZED == 0
+    }
+
+    /// The class whose static initializer must run before a call.
+    pub fn needs_start(&self) -> Option<u32> {
+        let class = self.class_static();
+        (self.is_static() && !class.is_initialized()).then_some(class.id)
+    }
+}

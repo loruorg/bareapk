@@ -2,19 +2,21 @@
 
 mod buffers;
 mod metrics;
+mod offscreen;
 mod thread;
 mod window;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
-use bareapk_gfx::canvas::{Node, Painter, Renderer, Surface};
+use bareapk_gfx::canvas::Surface;
 use bareapk_gfx::geom::{IRect, Rect};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 
 use self::metrics::{Observer, Times};
 use self::window::Window;
-use super::bitmap::{BitmapPeer, NewBitmap, new_object, no_memory};
+use super::bitmap::BitmapPeer;
 use super::node::NodePeer;
 use super::texture::{self, LayerPeer};
 use super::vector::VectorAnimatorPeer;
@@ -25,6 +27,13 @@ use crate::raw::nothing;
 struct WindowPeer(Arc<Window>);
 /// The Rust side of a `HardwareRendererObserver`.
 struct ObserverPeer(Arc<Observer>);
+
+/// What holds for all windows of an app.
+#[derive(Default)]
+struct Settings {
+    /// `HardwareRenderer.setDrawingEnabled` was called with false.
+    paused: AtomicBool,
+}
 
 type W = Peer<WindowPeer>;
 type N = Peer<NodePeer>;
@@ -37,6 +46,9 @@ fn draw_frame(env: &Env, w: W, info: Ref, count: i32) -> Result<i32, Thrown> {
     let numbers = env.array_range::<i64>(info, 0, count)?.to_vec();
     let nanos = numbers.get(VSYNC).copied().filter(|n| *n > 0);
     let nanos = nanos.unwrap_or_else(|| env.vm().os().monotonic_nanos());
+    if env.vm().extension::<Settings>().paused.load(Ordering::Relaxed) {
+        return Ok(window::DROPPED);
+    }
     Ok(w.0.frame(env, nanos, Times::new(env, &numbers)))
 }
 
@@ -64,31 +76,6 @@ fn remove_node(_: &Env, w: W, n: N) {
         s.behind.retain(|own| !Arc::ptr_eq(own, &n.node));
         s.force = true;
     });
-}
-
-/// Draws a node that belongs to no window.
-fn picture_of(env: &Env, node: &Arc<Node>, width: u32, height: u32) -> Result<Bitmap, Thrown> {
-    let nanos = env.vm().os().monotonic_nanos();
-    let made = env.blocking(|| {
-        let bitmap = Bitmap::new(ImageInfo::rgba(width, height))?;
-        node.sync(nanos);
-        let all = bitmap.info().bounds();
-        let mut painter = Painter::new(bitmap.info(), all);
-        (painter.light.ambient_alpha, painter.light.spot_alpha) = (0.0, 0.0);
-        node.draw(&mut painter);
-        let stride = bitmap.stride();
-        Renderer::default().draw(&painter, bitmap.write().bytes_mut(), stride, &[all]);
-        Some(bitmap)
-    });
-    made.ok_or_else(|| no_memory(env, width, height))
-}
-
-fn hardware_bitmap(env: &Env, n: N, width: i32, height: i32) -> Result<Ref, Thrown> {
-    if width <= 0 || height <= 0 {
-        return Ok(Ref::NULL);
-    }
-    let bitmap = picture_of(env, &n.node, width as u32, height as u32)?;
-    new_object(env, bitmap, NewBitmap { hardware: true, ..NewBitmap::default() })
 }
 
 /// Results of `PixelCopy`.
@@ -187,10 +174,15 @@ fn register_window(reg: &mut Registry) {
             },
         )
         .method("nLoadSystemProperties", "(J)Z", |_: &Env, _: W| false)
-        .method("nIsDrawingEnabled", "()Z", |_: &Env| true)
+        .method("nIsDrawingEnabled", "()Z", |env: &Env| {
+            !env.vm().extension::<Settings>().paused.load(Ordering::Relaxed)
+        })
+        .method("nSetDrawingEnabled", "(Z)V", |env: &Env, on: bool| {
+            env.vm().extension::<Settings>().paused.store(!on, Ordering::Relaxed);
+        })
         .method("isWebViewOverlaysEnabled", "()Z", |_: &Env| false)
         .method("nGetRenderThreadTid", "(J)I", |env: &Env, _: W| env.vm().os().gettid())
-        .method("nCreateHardwareBitmap", "(JII)Landroid/graphics/Bitmap;", hardware_bitmap)
+        .method("nCreateHardwareBitmap", "(JII)Landroid/graphics/Bitmap;", offscreen::hardware_bitmap)
         .method(
             "nCopySurfaceInto",
             "(Landroid/view/Surface;IIIILandroid/graphics/HardwareRenderer$CopyRequest;)V",
@@ -262,6 +254,7 @@ pub(super) fn register(reg: &mut Registry) {
     register_window(reg);
     register_calls(reg);
     register_layers(reg);
+    offscreen::register(reg);
     // Hints for a graphics card, tools for developers, and settings of a screen with more colors than this one has.
     nothing(
         reg,
@@ -281,7 +274,6 @@ pub(super) fn register(reg: &mut Registry) {
             ("nSetIsolatedProcess", "(Z)V"),
             ("nSetContextPriority", "(I)V"),
             ("nSetDisplayDensityDpi", "(I)V"),
-            ("nSetDrawingEnabled", "(Z)V"),
             ("nSetRtAnimationsEnabled", "(Z)V"),
             ("nSetProcessStatsBuffer", "(I)V"),
             ("nRotateProcessStatsBuffer", "()V"),

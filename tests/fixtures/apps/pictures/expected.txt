@@ -1,0 +1,9 @@
+Pictures: shapes ff102030 ff102030 0 0 80ff0000 0
+Pictures: states RGB_565 4x3 1.0 false
+Pictures: parts 16 image/png ffff0000 error 2 thrown 2
+Pictures: gain 8 ALPHA_8 4.0
+Pictures: node 0 0 ff0000ff ff0000ff 0
+Pictures: programs ff00ff00 ff0000ff
+Pictures: mesh 0 ff00ff00 ff00ff00 0 unable to find uniform named nothing
+Pictures: geometry 60.0 10.0,5.0 [5.0,5.0][10.0,10.0] falsetrue 5,10
+Pictures: paper 2 100x50 0 ff0000ff 0

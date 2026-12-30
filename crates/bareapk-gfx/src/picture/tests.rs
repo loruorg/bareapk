@@ -296,7 +296,31 @@ fn an_animation_runs_and_ends() {
     assert!(at(1000) && !at(1050) && color() == 0xffff_0000);
     assert!(at(1100) && color() == 0xff00_00ff);
     assert!(!at(1250) && at(1300) && color() == 0xffff_0000);
-    assert!(at(1400) && m.is_running());
-    assert!(!at(1600) && !m.is_running());
+    assert!(at(1400) && !m.is_running());
+    assert!(!at(1600));
     assert_eq!((ended.load(std::sync::atomic::Ordering::Relaxed), color()), (1, 0xff00_00ff));
+}
+
+#[test]
+fn an_overlay_is_drawn_on_each_frame() {
+    use crate::canvas::{Live, Op, Paint, Recorder, Surface};
+    use crate::geom::Rect;
+    let mut gif = Vec::new();
+    {
+        let mut e = gif::Encoder::new(&mut gif, 4, 4, &[255, 0, 0]).unwrap();
+        let frame = gif::Frame { width: 4, height: 4, buffer: vec![0; 16].into(), ..gif::Frame::default() };
+        e.write_frame(&frame).unwrap();
+    }
+    let mut r = Recorder::new(4, 4);
+    r.push(Op::Rect(Rect::new(1.0, 1.0, 3.0, 3.0), Arc::new(Paint::fill(crate::color::Color::WHITE))));
+    let shape = Shape { overlay: Some(Arc::new(r.finish())), ..Shape::default() };
+    let m = Moving::new(&gif, shape).unwrap();
+    m.look(|l| l.bounds = Rect::new(0.0, 0.0, 8.0, 8.0));
+    let b = Bitmap::new(ImageInfo::rgba(8, 8)).unwrap();
+    Surface::new(&b).draw(|c| m.draw(c));
+    let at = |x, y| b.pixel(x, y).unwrap().to_argb();
+    assert_eq!(
+        [at(1, 1), at(2, 2), at(5, 5), at(6, 6)],
+        [0xffff_0000, 0xffff_ffff, 0xffff_ffff, 0xffff_0000]
+    );
 }

@@ -10,9 +10,10 @@ fn fixed(b: &[u8], at: usize) -> Option<f32> {
     Some(u32_at(b, at)? as i32 as f32 / 65536.0)
 }
 
-/// Reads an ICC profile. `None` when it does not describe a simple RGB space.
+/// Reads an ICC profile. `None` when it does not describe a simple space.
 pub(super) fn parse(b: &[u8]) -> Option<ColorSpace> {
-    if b.get(16..20)? != b"RGB " || b.get(36..40)? != b"acsp" {
+    let gray = b.get(16..20)? == b"GRAY";
+    if !gray && b.get(16..20)? != b"RGB " || b.get(36..40)? != b"acsp" {
         return None;
     }
     let count = u32_at(b, 128)?.min(256) as usize;
@@ -25,6 +26,12 @@ pub(super) fn parse(b: &[u8]) -> Option<ColorSpace> {
         let t = tag(name)?;
         Some([fixed(t, 8)?, fixed(t, 12)?, fixed(t, 16)?])
     };
+    if gray {
+        // Each channel is a part of the white point, so equal channels are gray.
+        let (x, y, z) = (fixed(b, 68)?, fixed(b, 72)?, fixed(b, 76)?);
+        let transfer = curve(tag(b"kTRC")?)?;
+        return Some(ColorSpace { transfer, to_xyz: [x, 0.0, 0.0, 0.0, y, 0.0, 0.0, 0.0, z] }.settled());
+    }
     let (r, g, bl) = (xyz(b"rXYZ")?, xyz(b"gXYZ")?, xyz(b"bXYZ")?);
     let transfer = curve(tag(b"rTRC")?)?;
     let to_xyz = [r[0], g[0], bl[0], r[1], g[1], bl[1], r[2], g[2], bl[2]];
@@ -35,7 +42,7 @@ pub(super) fn parse(b: &[u8]) -> Option<ColorSpace> {
             return Some(known);
         }
     }
-    Some(space)
+    Some(space.settled())
 }
 
 fn curve(t: &[u8]) -> Option<Transfer> {

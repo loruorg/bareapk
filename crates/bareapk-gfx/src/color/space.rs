@@ -19,7 +19,7 @@ impl Transfer {
     pub const LINEAR: Transfer = Transfer { g: 1.0, a: 1.0, b: 0.0, c: 0.0, d: 0.0, e: 0.0, f: 0.0 };
     pub const SRGB: Transfer =
         Transfer { g: 2.4, a: 1.0 / 1.055, b: 0.055 / 1.055, c: 1.0 / 12.92, d: 0.04045, e: 0.0, f: 0.0 };
-    /// Marks of `android.graphics.ColorSpace` for curves without the seven parameters.
+    /// Marks of `android.graphics.ColorSpace` for curves whose other numbers have another meaning.
     const PQ: f32 = -2.0;
     const HLG: f32 = -3.0;
 
@@ -27,8 +27,30 @@ impl Transfer {
         Transfer { g, a: 1.0, b: 0.0, c: 0.0, d: 0.0, e: 0.0, f: 0.0 }
     }
 
-    pub const PQ_CURVE: Transfer = Transfer::gamma(Transfer::PQ);
-    pub const HLG_CURVE: Transfer = Transfer::gamma(Transfer::HLG);
+    /// SMPTE ST 2084, scaled so that 203 cd/m2 is one.
+    pub const PQ_CURVE: Transfer = Transfer {
+        g: Transfer::PQ,
+        a: -1.555_223,
+        b: 1.860_454,
+        c: 32.0 / 2523.0,
+        d: 2413.0 / 128.0,
+        e: -2392.0 / 128.0,
+        f: 8192.0 / 1305.0,
+    };
+    /// Hybrid log-gamma, scaled so that the encoded value 0.75 is one.
+    pub const HLG_CURVE: Transfer = Transfer {
+        g: Transfer::HLG,
+        a: 2.0,
+        b: 2.0,
+        c: 1.0 / 0.178_832_77,
+        d: 0.284_668_92,
+        e: 0.559_910_7,
+        f: -0.685_490_16,
+    };
+
+    fn numbers(&self) -> [f32; 7] {
+        [self.g, self.a, self.b, self.c, self.d, self.e, self.f]
+    }
 
     fn is_linear(&self) -> bool {
         self.g == 1.0 && self.a == 1.0 && self.b == 0.0 && self.e == 0.0 && self.d <= 0.0
@@ -38,17 +60,15 @@ impl Transfer {
     pub fn to_linear(&self, x: f32) -> f32 {
         let s = x.abs();
         let y = if self.g == Transfer::PQ {
-            // SMPTE ST 2084, scaled so that 203 cd/m2 is one.
-            let p = s.powf(1.0 / 78.84375);
-            let v = ((p - 0.8359375).max(0.0) / (18.851_563 - 18.6875 * p)).powf(1.0 / 0.159_301_76);
-            v * (10000.0 / 203.0)
+            let p = s.powf(self.c);
+            ((self.a + self.b * p).max(0.0) / (self.d + self.e * p)).powf(self.f)
         } else if self.g == Transfer::HLG {
-            let v = if s <= 0.5 {
-                s * s / 3.0
+            let v = if s * self.a <= 1.0 {
+                (s * self.a).powf(self.b)
             } else {
-                (((s - 0.559_910_7) / 0.178_832_77).exp() + 0.284_668_92) / 12.0
+                ((s - self.e) * self.c).exp() + self.d
             };
-            v * (1000.0 / 203.0)
+            v * (self.f + 1.0)
         } else if s >= self.d {
             (self.a * s + self.b).max(0.0).powf(self.g) + self.e
         } else {
@@ -61,15 +81,11 @@ impl Transfer {
     pub fn from_linear(&self, y: f32) -> f32 {
         let s = y.abs();
         let x = if self.g == Transfer::PQ {
-            let p = (s * (203.0 / 10000.0)).powf(0.159_301_76);
-            ((0.8359375 + 18.851_563 * p) / (1.0 + 18.6875 * p)).powf(78.84375)
+            let p = s.powf(1.0 / self.f);
+            ((p * self.d - self.a).max(0.0) / (self.b - p * self.e)).powf(1.0 / self.c)
         } else if self.g == Transfer::HLG {
-            let v = s * (203.0 / 1000.0);
-            if v <= 1.0 / 12.0 {
-                (3.0 * v).sqrt()
-            } else {
-                0.178_832_77 * (12.0 * v - 0.284_668_92).ln() + 0.559_910_7
-            }
+            let v = s / (self.f + 1.0);
+            if v <= 1.0 { v.powf(1.0 / self.b) / self.a } else { (v - self.d).ln() / self.c + self.e }
         } else if s >= self.c * self.d + self.f {
             ((s - self.e).max(0.0).powf(1.0 / self.g) - self.b) / self.a
         } else {
@@ -168,12 +184,36 @@ impl ColorSpace {
         *self == ColorSpace::SRGB || self.nearly(&ColorSpace::SRGB)
     }
 
+    /// How many times brighter than white the brightest light of the space is.
+    pub(crate) fn headroom(&self) -> f32 {
+        /// Light of white in cd/m2.
+        const WHITE: f32 = 203.0;
+        if self.transfer.g == Transfer::PQ {
+            10_000.0 / WHITE
+        } else if self.transfer.g == Transfer::HLG {
+            1000.0 / WHITE
+        } else {
+            1.0
+        }
+    }
+
     /// Equal but for rounding in the tables of the platform.
     pub fn nearly(&self, o: &ColorSpace) -> bool {
-        let t = |x: &Transfer| [x.g, x.a, x.b, x.c, x.d, x.e, x.f];
         let near = |a: f32, b: f32| (a - b).abs() < 0.002;
-        t(&self.transfer).iter().zip(t(&o.transfer)).all(|(a, b)| near(*a, b))
+        self.transfer.numbers().iter().zip(o.transfer.numbers()).all(|(a, b)| near(*a, b))
             && self.to_xyz.iter().zip(o.to_xyz).all(|(a, b)| near(*a, b))
+    }
+
+    /// The exact numbers of sRGB, linear sRGB and their curves for a space that has them nearly. Tables of the
+    /// platform and profiles in files are rounded, and tests for equality must not see that.
+    pub fn settled(self) -> ColorSpace {
+        let near = |a: [f32; 7], b: [f32; 7]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.001);
+        let known = [Transfer::SRGB, Transfer::gamma(2.2), Transfer::LINEAR];
+        let numbers = self.transfer.numbers();
+        let transfer = known.into_iter().find(|k| near(numbers, k.numbers())).unwrap_or(self.transfer);
+        let srgb = self.to_xyz.iter().zip(ColorSpace::SRGB.to_xyz).all(|(a, b)| (a - b).abs() < 0.01);
+        let to_xyz = if srgb { ColorSpace::SRGB.to_xyz } else { self.to_xyz };
+        ColorSpace { transfer, to_xyz }
     }
 
     /// The same primaries with linear light.
@@ -321,5 +361,13 @@ mod tests {
         assert!((c.r - 1.093).abs() < 0.005 && (c.g + 0.227).abs() < 0.005, "{c:?}");
         let w = x.color(Color::WHITE);
         assert!((w.r - 1.0).abs() < 0.002 && (w.b - 1.0).abs() < 0.002);
+    }
+
+    #[test]
+    fn white_in_curves_for_bright_screens() {
+        assert!((Transfer::HLG_CURVE.to_linear(0.75) - 1.0).abs() < 1e-4);
+        let white = Transfer::PQ_CURVE.from_linear(1.0);
+        assert!((white - 0.58).abs() < 2e-3, "{white}");
+        assert!((Transfer::PQ_CURVE.to_linear(1.0) - 10000.0 / 203.0).abs() < 0.1);
     }
 }

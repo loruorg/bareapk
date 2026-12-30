@@ -1,10 +1,11 @@
-use std::{path::PathBuf, process::ExitCode, sync::Arc};
+mod setup;
+
+use std::{path::PathBuf, process::ExitCode};
 
 use bareapk::{
-    Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Result, Runtime, SessionOptions,
-    Theme, actions, server,
+    AppPackage, Event, ExitReason, Failure, FailureKind, LogLevel, Network, Orientation, Result, Runtime,
+    Theme, actions, platform, server,
 };
-use bareapk_control::{Engine, EngineHost};
 use clap::{Args, Parser, Subcommand};
 
 /// Runs Android apps on this computer without an emulator.
@@ -31,6 +32,27 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Get the Android platform files from Google. Apps need them. Once is enough.
+    Setup {
+        /// Android API level.
+        #[arg(long, default_value_t = platform::DEFAULT_API)]
+        api: u32,
+        /// Use a package that you downloaded yourself.
+        #[arg(long, value_name = "ZIP")]
+        package: Vec<PathBuf>,
+        /// Say that you have read Google's licence and accept it.
+        #[arg(long)]
+        accept_license: bool,
+    },
+    /// Show what an APK is, without starting it.
+    Info {
+        /// An APK and its splits, or an archive with split APKs.
+        #[arg(required = true)]
+        apk: Vec<PathBuf>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Open an app in a window.
     Run(Box<Run>),
     /// Start the HTTP API and the MCP server on this computer.
@@ -134,6 +156,10 @@ pub fn run() -> Result<ExitCode> {
         runtime = runtime.with_program(program);
     }
     match cli.command {
+        Command::Setup { api, package, accept_license } => {
+            setup::run(&runtime, api, &package, accept_license)
+        }
+        Command::Info { apk, json } => info(&apk, json),
         Command::Run(run) => open(&runtime, *run),
         Command::Serve { port } => serve(runtime, port),
         Command::Mcp => {
@@ -156,14 +182,27 @@ pub fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Session => {
-            bareapk::session::serve(std::io::stdin(), std::io::stdout(), engine)?;
+            bareapk::session::serve(std::io::stdin(), std::io::stdout(), bareapk_framework::start)?;
             Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-fn engine(_options: SessionOptions, _host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>> {
-    Err(Failure::new(FailureKind::Unsupported, "this build has no runtime"))
+fn info(files: &[PathBuf], json: bool) -> Result<ExitCode> {
+    let app = AppPackage::read(files)?;
+    if json {
+        println!("{:#}", serde_json::json!(app));
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("{} {}", app.label, app.version_name);
+    println!("Package      {} ({})", app.package, app.version_code);
+    println!("Android API  {} or newer, made for {}", app.min_sdk, app.target_sdk);
+    println!("Processors   {}", if app.abis.is_empty() { "all".to_owned() } else { app.abis.join(", ") });
+    println!("Activity     {}", app.main_activity.as_deref().unwrap_or("none"));
+    for permission in &app.permissions {
+        println!("Permission   {permission}");
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {

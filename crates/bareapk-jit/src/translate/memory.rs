@@ -1,0 +1,508 @@
+//! Objects, arrays, fields, types and monitors.
+
+use bareapk_dex::Insn;
+use bareapk_vm::compiled::{FieldPlace, facts, helper, layout};
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value, types::*};
+
+use super::{Translator, region};
+use crate::Refused;
+use crate::operands::Bank;
+
+impl Translator<'_> {
+    /// The address of an offset in the memory of the runtime.
+    pub(super) fn heap(&mut self, offset: Value) -> Value {
+        let wide = self.b.ins().uextend(I64, offset);
+        self.b.ins().iadd(self.base, wide)
+    }
+
+    /// The number of the class of an object that is not null.
+    pub(super) fn class_word(&mut self, object: Value) -> Value {
+        let at = self.heap(object);
+        let fixed = self.fixed();
+        self.b.ins().load(I32, fixed, at, layout::CLASS_WORD as i32)
+    }
+
+    pub(super) fn access(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
+        match i.code {
+            0x1a | 0x1b => {
+                let v = match self.scope.body.source.string(i.index) {
+                    Some(known) => self.int(known),
+                    None => self.by_index(n, helper::STRING, i.index)?,
+                };
+                self.set(n, Bank::Int, v);
+            }
+            0x1c => {
+                let v = match self.scope.body.source.class(i.index) {
+                    Some(c) => self.int(facts(c).object),
+                    None => self.by_index(n, helper::CLASS, i.index)?,
+                };
+                self.set(n, Bank::Int, v);
+            }
+            0x1d | 0x1e => {
+                let object = self.get(i.a, Bank::Int);
+                self.call_checked(n, if i.code == 0x1d { helper::ENTER } else { helper::EXIT }, &[object]);
+            }
+            0x1f => self.check_cast(n, i)?,
+            0x20 => self.instance_of(n, i)?,
+            0x21 => {
+                let array = self.get(i.b, Bank::Int);
+                if !self.scope.body.facts.not_null[n] {
+                    self.guard(array, |t| t.throw(n, helper::NULL_LENGTH, &[]));
+                }
+                let v = self.length(array);
+                self.set(n, Bank::Int, v);
+            }
+            0x22 => self.new_object(n, i)?,
+            0x23 => self.new_array(n, i)?,
+            0x24 | 0x25 => {
+                let name = self.scope.body.source.dex().type_name(i.index).map_err(|_| Refused::Damaged)?.as_bytes();
+                let letter = name.get(1).copied().unwrap_or(b'I');
+                let values: Vec<_> = i.args().map(|r| (self.get(r, Bank::of(letter)), letter)).collect();
+                let words = self.words(&values);
+                let (index, count) = (self.int(i.index), self.int(values.len() as u32));
+                let v = self.call_checked(n, helper::FILLED_ARRAY, &[index, words, count]);
+                self.scope.result = v.map(|v| (v, b'L'));
+            }
+            0x26 => {
+                let array = self.get(i.a, Bank::Int);
+                self.call_checked(n, helper::FILL_ARRAY, &[array]);
+            }
+            0x27 => {
+                let object = self.get(i.a, Bank::Int);
+                self.throw(n, helper::THROW, &[object]);
+            }
+            0x44..=0x4a => self.read_element(n, i),
+            0x4b..=0x51 => self.write_element(n, i),
+            0x52..=0x58 => self.read_field(n, i)?,
+            0x59..=0x5f => self.write_field(n, i),
+            0x60..=0x66 => self.read_static(n, i)?,
+            _ => self.write_static(n, i),
+        }
+        Ok(())
+    }
+
+    fn by_index(&mut self, n: usize, h: helper::Helper, index: u32) -> Result<Value, Refused> {
+        let index = self.int(index);
+        self.call_checked(n, h, &[index]).ok_or(Refused::Damaged)
+    }
+
+    // --- Elements ---
+
+    fn length(&mut self, array: Value) -> Value {
+        let at = self.heap(array);
+        let fixed = self.fixed();
+        self.b.ins().load(I32, fixed, at, layout::ARRAY_LENGTH as i32)
+    }
+
+    /// Checks an access to an element, and gives its address without the offset of the first one.
+    fn element(&mut self, n: usize, i: &Insn, shift: u32, write: bool) -> Value {
+        let (array, index) = (self.get(i.b, Bank::Int), self.get(i.c, Bank::Int));
+        let bad = self.b.create_block();
+        self.b.set_cold_block(bad);
+        if !self.scope.body.facts.not_null[n] {
+            let next = self.b.create_block();
+            self.b.ins().brif(array, next, &[], bad, &[]);
+            self.b.switch_to_block(next);
+            self.b.seal_block(next);
+        }
+        let length = self.length(array);
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, index, length);
+        let next = self.b.create_block();
+        self.b.ins().brif(inside, next, &[], bad, &[]);
+        self.b.switch_to_block(bad);
+        self.b.seal_block(bad);
+        let how = self.int(write.into());
+        self.throw(n, helper::ELEMENT, &[array, index, how]);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        let start = self.heap(array);
+        let index = self.b.ins().uextend(I64, index);
+        let distance = self.b.ins().ishl_imm_s(index, i64::from(shift));
+        self.b.ins().iadd(start, distance)
+    }
+
+    fn read_element(&mut self, n: usize, i: &Insn) {
+        let letter = b"IJLZBCS"[usize::from(i.code - 0x44)];
+        let shift = layout::shift_of(letter);
+        let at = self.element(n, i, shift, false);
+        let flags = self.flags(region::ELEMENTS + shift);
+        self.load_to(n, letter, flags, at, layout::array_data(shift) as i32);
+    }
+
+    /// Loads a value for the result of instruction `n`. Its type only tells the size, so the readers choose the kind.
+    fn load_to(&mut self, n: usize, letter: u8, flags: MemFlagsData, at: Value, offset: i32) {
+        let wanted = self.scope.body.facts.wanted[n];
+        let ins = self.b.ins();
+        let (bank, v) = match letter {
+            b'Z' | b'B' => (Bank::Int, ins.sload8(I32, flags, at, offset)),
+            b'C' => (Bank::Int, ins.uload16(I32, flags, at, offset)),
+            b'S' => (Bank::Int, ins.sload16(I32, flags, at, offset)),
+            b'J' | b'D' if wanted & Bank::Long.bit() == 0 => (Bank::Double, ins.load(F64, flags, at, offset)),
+            b'J' | b'D' => (Bank::Long, ins.load(I64, flags, at, offset)),
+            _ if wanted & Bank::Int.bit() == 0 => (Bank::Float, ins.load(F32, flags, at, offset)),
+            _ => (Bank::Int, ins.load(I32, flags, at, offset)),
+        };
+        self.set(n, bank, v);
+    }
+
+    fn write_element(&mut self, n: usize, i: &Insn) {
+        let letter = b"IJLZBCS"[usize::from(i.code - 0x4b)];
+        let bank = if letter == b'L' { Bank::Int } else { self.scope.body.facts.stored[n] };
+        let shift = layout::shift_of(letter);
+        let at = self.element(n, i, shift, true);
+        let value = self.get(i.a, bank);
+        if letter == b'L' {
+            self.check_element(n, i, value);
+        }
+        let flags = self.flags(region::ELEMENTS + shift);
+        self.store(letter, flags, value, at, layout::array_data(shift) as i32);
+    }
+
+    /// Throws if the reference cannot be an element of the array.
+    fn check_element(&mut self, n: usize, i: &Insn, value: Value) {
+        let array = self.get(i.b, Bank::Int);
+        let (look, ask, next) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.ins().brif(value, look, &[], next, &[]);
+        self.b.switch_to_block(look);
+        self.b.seal_block(look);
+        let class = self.class_word(array);
+        let class = self.heap(class);
+        let fixed = self.fixed();
+        let of = self.b.ins().load(I64, fixed, class, layout::CLASS_COMPONENT);
+        // The first word of a class is its own number.
+        let of = self.b.ins().load(I32, fixed, of, 0);
+        let is = self.class_word(value);
+        let same = self.b.ins().icmp(IntCC::Equal, of, is);
+        let any = self.b.ins().icmp_imm_s(IntCC::Equal, of, i64::from(self.shared.object_class));
+        let fits = self.b.ins().bor(same, any);
+        self.b.ins().brif(fits, next, &[], ask, &[]);
+        self.b.switch_to_block(ask);
+        self.b.seal_block(ask);
+        self.call_checked(n, helper::CHECK_ELEMENT, &[value, array]);
+        self.b.ins().jump(next, &[]);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+    }
+
+    fn store(&mut self, letter: u8, flags: MemFlagsData, value: Value, at: Value, offset: i32) {
+        match letter {
+            b'Z' | b'B' => self.b.ins().istore8(flags, value, at, offset),
+            b'C' | b'S' => self.b.ins().istore16(flags, value, at, offset),
+            // Who finds the reference must see the object behind it complete. Some processors reorder stores.
+            b'L' if self.shared.weak_stores => {
+                let at = self.b.ins().iadd_imm_s(at, i64::from(offset));
+                self.b.ins().atomic_store(flags, value, at)
+            }
+            _ => self.b.ins().store(flags, value, at, offset),
+        };
+    }
+
+    // --- Fields ---
+
+    /// The address of an object that has a field, after the check for null.
+    fn object_with(&mut self, n: usize, i: &Insn, throw: impl FnOnce(&mut Self)) -> Value {
+        let object = self.get(i.b, Bank::Int);
+        if !self.scope.body.facts.not_null[n] {
+            self.guard(object, throw);
+        }
+        self.heap(object)
+    }
+
+    fn read_field(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
+        let index = self.int(i.index);
+        let Some(field) = self.scope.body.source.field(i.index, false, false) else {
+            let object = self.get(i.b, Bank::Int);
+            let raw = self.call_checked(n, helper::GET_FIELD, &[index, object]).ok_or(Refused::Damaged)?;
+            self.set_raw(n, i, raw);
+            return Ok(());
+        };
+        let at = self.object_with(n, i, |t| {
+            let null = t.int(0);
+            t.throw(n, helper::GET_FIELD, &[index, null]);
+        });
+        let flags = self.flags(region::FIELD + field.offset);
+        self.read(n, field, flags, at);
+        Ok(())
+    }
+
+    fn write_field(&mut self, n: usize, i: &Insn) {
+        let index = self.int(i.index);
+        let Some(field) = self.scope.body.source.field(i.index, false, true) else {
+            let object = self.get(i.b, Bank::Int);
+            let raw = self.raw_operand(i);
+            self.call_checked(n, helper::PUT_FIELD, &[index, object, raw]);
+            return;
+        };
+        let at = self.object_with(n, i, |t| {
+            let (null, zero) = (t.int(0), t.constant(0));
+            t.throw(n, helper::PUT_FIELD, &[index, null, zero]);
+        });
+        let flags = self.flags(region::FIELD + field.offset);
+        self.write(i, field, flags, at);
+    }
+
+    fn read_static(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
+        let Some(field) = self.scope.body.source.field(i.index, true, false) else {
+            let index = self.int(i.index);
+            let raw = self.call_checked(n, helper::GET_STATIC, &[index]).ok_or(Refused::Damaged)?;
+            self.set_raw(n, i, raw);
+            return Ok(());
+        };
+        if let Some(class) = field.start {
+            self.start_class(n, class);
+        }
+        let flags = self.flags(region::STATIC + field.offset);
+        self.read(n, field, flags, self.base);
+        Ok(())
+    }
+
+    fn write_static(&mut self, n: usize, i: &Insn) {
+        let Some(field) = self.scope.body.source.field(i.index, true, true) else {
+            let index = self.int(i.index);
+            let raw = self.raw_operand(i);
+            self.call_checked(n, helper::PUT_STATIC, &[index, raw]);
+            return;
+        };
+        if let Some(class) = field.start {
+            self.start_class(n, class);
+        }
+        let flags = self.flags(region::STATIC + field.offset);
+        self.write(i, field, flags, self.base);
+    }
+
+    fn read(&mut self, n: usize, field: FieldPlace, flags: MemFlagsData, at: Value) {
+        let offset = field.offset as i32;
+        if !field.volatile {
+            return self.load_to(n, field.letter, flags, at, offset);
+        }
+        let at = self.b.ins().iadd_imm_s(at, i64::from(offset));
+        let ty = match field.letter {
+            b'Z' | b'B' => I8,
+            b'C' | b'S' => I16,
+            b'J' | b'D' => I64,
+            _ => I32,
+        };
+        let v = self.b.ins().atomic_load(ty, flags, at);
+        let (bank, v) = match field.letter {
+            b'J' | b'D' => (Bank::Long, v),
+            b'Z' | b'B' | b'S' => (Bank::Int, self.b.ins().sextend(I32, v)),
+            b'C' => (Bank::Int, self.b.ins().uextend(I32, v)),
+            _ => (Bank::Int, v),
+        };
+        self.set(n, bank, v);
+    }
+
+    fn write(&mut self, i: &Insn, field: FieldPlace, flags: MemFlagsData, at: Value) {
+        let bank = Bank::of(field.letter);
+        let value = self.get(i.a, bank);
+        let offset = field.offset as i32;
+        if !field.volatile {
+            return self.store(field.letter, flags, value, at, offset);
+        }
+        let value = match field.letter {
+            b'Z' | b'B' => self.b.ins().ireduce(I8, value),
+            b'C' | b'S' => self.b.ins().ireduce(I16, value),
+            b'F' | b'D' => self.convert(value, bank.other()),
+            _ => value,
+        };
+        let at = self.b.ins().iadd_imm_s(at, i64::from(offset));
+        self.b.ins().atomic_store(flags, value, at);
+    }
+
+    /// The kind of the value of a field access whose field the runtime has not looked up.
+    fn field_bank(&self, i: &Insn) -> Bank {
+        let dex = self.scope.body.source.dex();
+        let name = dex.field(i.index).and_then(|f| dex.type_name(f.ty));
+        name.map_or(Bank::Int, |n| Bank::of(n.as_bytes().first().copied().unwrap_or(b'L')))
+    }
+
+    fn set_raw(&mut self, n: usize, i: &Insn, raw: Value) {
+        let bank = self.field_bank(i);
+        let value = self.value_from(raw, bank);
+        self.set(n, bank, value);
+    }
+
+    fn raw_operand(&mut self, i: &Insn) -> Value {
+        let bank = self.field_bank(i);
+        let value = self.get(i.a, bank);
+        self.raw_from(value, bank)
+    }
+
+    // --- Types ---
+
+    /// 1 if a class, by its number, is `class` or one of its subclasses. None if a look at one word does not tell.
+    fn is_below(&mut self, word: Value, class: &bareapk_vm::compiled::TypeFacts) -> Option<Value> {
+        let depth = class.depth?;
+        let at = self.heap(word);
+        let fixed = self.fixed();
+        let above = self.b.ins().load(I32, fixed, at, layout::CLASS_SUPERS + depth as i32 * 4);
+        Some(self.b.ins().icmp_imm_s(IntCC::Equal, above, i64::from(class.id)))
+    }
+
+    fn check_cast(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
+        let object = self.get(i.a, Bank::Int);
+        let class = self.scope.body.source.class(i.index).map(facts);
+        if class.is_some_and(|c| c.depth == Some(0)) {
+            // Everything is an `Object`.
+            return Ok(());
+        }
+        let (look, next) = (self.b.create_block(), self.b.create_block());
+        self.b.ins().brif(object, look, &[], next, &[]);
+        self.b.switch_to_block(look);
+        self.b.seal_block(look);
+        let word = self.class_word(object);
+        let index = self.int(i.index);
+        match class.and_then(|c| self.is_below(word, &c)) {
+            Some(fits) => self.guard(fits, |t| t.throw(n, helper::CHECK_CAST, &[index, object])),
+            None => {
+                // The last class that passed is in a cell.
+                let cell = self.constant(self.shared.new_cells(1) as i64);
+                let flags = MemFlagsData::trusted().with_volatile(true);
+                let known = self.b.ins().load(I32, flags, cell, 0);
+                let differs = self.b.ins().icmp(IntCC::NotEqual, known, word);
+                self.sometimes(differs, |t| {
+                    if let Some(passed) = t.call_checked(n, helper::CHECK_CAST, &[index, object]) {
+                        t.b.ins().store(flags, passed, cell, 0);
+                    }
+                });
+            }
+        }
+        self.b.ins().jump(next, &[]);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        Ok(())
+    }
+
+    fn instance_of(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
+        let object = self.get(i.b, Bank::Int);
+        let index = self.int(i.index);
+        let Some(class) = self.scope.body.source.class(i.index).map(facts) else {
+            let v = self.call_checked(n, helper::INSTANCE_OF, &[index, object]).ok_or(Refused::Damaged)?;
+            self.set(n, Bank::Int, v);
+            return Ok(());
+        };
+        let (look, next) = (self.b.create_block(), self.b.create_block());
+        let result = self.b.append_block_param(next, I32);
+        let no = self.int(0);
+        self.b.ins().brif(object, look, &[], next, &[no.into()]);
+        self.b.switch_to_block(look);
+        self.b.seal_block(look);
+        let word = self.class_word(object);
+        let v = match self.is_below(word, &class) {
+            Some(is) => self.b.ins().uextend(I32, is),
+            None => self.call_checked(n, helper::INSTANCE_OF, &[index, object]).ok_or(Refused::Damaged)?,
+        };
+        self.b.ins().jump(next, &[v.into()]);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        self.set(n, Bank::Int, result);
+        Ok(())
+    }
+
+    // --- New objects ---
+
+    /// Takes `size` bytes from the free memory of the thread, or lets `slow` make the object. `fits` tells that the size
+    /// is one that the free memory can have.
+    fn allocate(
+        &mut self,
+        size: Value,
+        class: u32,
+        fits: Option<Value>,
+        slow: impl FnOnce(&mut Self) -> Option<Value>,
+    ) -> Value {
+        let env = self.flags(region::ENV);
+        let (quick, cold, next) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(cold);
+        let made = self.b.append_block_param(next, I32);
+        let at = self.b.ins().load(I32, env, self.env, layout::ENV_FREE);
+        let end = self.b.ins().load(I32, env, self.env, layout::ENV_FREE_END);
+        let left = self.b.ins().isub(end, at);
+        let mut room = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, size, left);
+        if let Some(fits) = fits {
+            room = self.b.ins().band(room, fits);
+        }
+        self.b.ins().brif(room, quick, &[], cold, &[]);
+        self.b.switch_to_block(quick);
+        self.b.seal_block(quick);
+        let behind = self.b.ins().iadd(at, size);
+        self.b.ins().store(env, behind, self.env, layout::ENV_FREE);
+        // A bit for the start of the object. No other thread changes this word, because the memory around is ours.
+        let unit = self.b.ins().iadd_imm_s(at, -i64::from(layout::HEAP_START));
+        let word = self.b.ins().ushr_imm_s(unit, 9);
+        let word = self.b.ins().uextend(I64, word);
+        let word = self.b.ins().ishl_imm_s(word, 3);
+        let bits = self.constant(self.shared.starts as i64);
+        let word = self.b.ins().iadd(bits, word);
+        let one = self.constant(1);
+        let number = self.b.ins().ushr_imm_s(at, 3);
+        let bit = self.b.ins().ishl(one, number);
+        let flags = self.flags(region::HEAP_BITS);
+        let old = self.b.ins().load(I64, flags, word, 0);
+        let new = self.b.ins().bor(old, bit);
+        self.b.ins().store(flags, new, word, 0);
+        let object = self.heap(at);
+        let id = self.int(class);
+        let fixed = self.flags(region::FIXED);
+        self.b.ins().store(fixed, id, object, layout::CLASS_WORD as i32);
+        self.b.ins().jump(next, &[at.into()]);
+        self.b.switch_to_block(cold);
+        self.b.seal_block(cold);
+        let other = slow(self).unwrap_or(at);
+        self.b.ins().jump(next, &[other.into()]);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        made
+    }
+
+    fn new_object(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
+        let class = self.scope.body.source.class(i.index).map(facts);
+        let v = match class {
+            Some(c) if c.quick_size != 0 => {
+                let size = self.int(c.quick_size);
+                self.allocate(size, c.id, None, |t| {
+                    let id = t.int(c.id);
+                    t.call_checked(n, helper::NEW_OBJECT, &[id])
+                })
+            }
+            Some(c) if c.ready => {
+                let id = self.int(c.id);
+                self.call_checked(n, helper::NEW_OBJECT, &[id]).ok_or(Refused::Damaged)?
+            }
+            _ => self.by_index(n, helper::NEW, i.index)?,
+        };
+        self.set(n, Bank::Int, v);
+        Ok(())
+    }
+
+    fn new_array(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
+        /// Arrays that can lie in the free memory of a thread have fewer elements.
+        const SMALL: i64 = 1000;
+        let length = self.get(i.b, Bank::Int);
+        let class = self.scope.body.source.class(i.index).map(facts).filter(|c| c.is_array);
+        let v = match class {
+            None => {
+                let index = self.int(i.index);
+                self.call_checked(n, helper::NEW_ARRAY_OF, &[index, length]).ok_or(Refused::Damaged)?
+            }
+            Some(c) => {
+                let shift = layout::shift_of(c.letter);
+                let small = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, length, SMALL);
+                let bytes = self.b.ins().ishl_imm_s(length, i64::from(shift));
+                let padded = self.b.ins().iadd_imm_s(bytes, i64::from(layout::array_data(shift)) + 7);
+                let size = self.b.ins().band_imm_s(padded, !7);
+                let made = self.allocate(size, c.id, Some(small), |t| {
+                    let id = t.int(c.id);
+                    t.call_checked(n, helper::NEW_ARRAY, &[id, length])
+                });
+                let at = self.heap(made);
+                let fixed = self.flags(region::FIXED);
+                // The slow way has written it already.
+                self.b.ins().store(fixed, length, at, layout::ARRAY_LENGTH as i32);
+                made
+            }
+        };
+        self.set(n, Bank::Int, v);
+        Ok(())
+    }
+}

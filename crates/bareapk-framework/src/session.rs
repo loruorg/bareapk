@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, SessionOptions};
+use bareapk_native::Jni;
 use bareapk_vm::{Env, Vm};
 use parking_lot::Mutex;
 
@@ -19,6 +20,7 @@ pub(crate) struct Session {
     pub log: Log,
     pub start: Instant,
     ended: OnceLock<ExitReason>,
+    jni: OnceLock<Arc<Jni>>,
 }
 
 /// The place of the session in the extensions of its runtime.
@@ -33,12 +35,35 @@ impl Session {
         device: Device,
     ) -> Arc<Self> {
         let log = Log { host: host.clone(), lines: Mutex::default() };
-        Arc::new(Self { options, host, app, device, log, start: Instant::now(), ended: OnceLock::new() })
+        Arc::new(Self {
+            options,
+            host,
+            app,
+            device,
+            log,
+            start: Instant::now(),
+            ended: OnceLock::new(),
+            jni: OnceLock::new(),
+        })
     }
 
     pub fn attach(self: &Arc<Self>, vm: &Vm) {
         // A runtime has one session for its whole life, so a second call changes nothing.
         let _ = vm.extension::<Slot>().0.set(self.clone());
+    }
+
+    pub fn set_jni(&self, jni: Arc<Jni>) {
+        // The runtime of a session has one linker for its whole life.
+        let _ = self.jni.set(jni);
+    }
+
+    pub fn jni(&self) -> Option<Arc<Jni>> {
+        self.jni.get().cloned()
+    }
+
+    /// What the machine code of the app wanted and nobody has written, with the number of calls.
+    pub fn missing_native(&self) -> Vec<(String, u64)> {
+        self.jni.get().and_then(|j| j.process()).map(|p| p.missing()).unwrap_or_default()
     }
 
     /// Tells the host that the session is over. Only the first reason counts.
@@ -58,7 +83,23 @@ impl Session {
 /// # Panics
 /// In a runtime that was started without [`start`](crate::start), which only tests of single natives do.
 pub(crate) fn session(env: &Env) -> Arc<Session> {
-    env.vm().extension::<Slot>().0.get().expect("this runtime has no session").clone()
+    of(env.vm()).expect("this runtime has no session")
+}
+
+pub(crate) fn of(vm: &Vm) -> Option<Arc<Session>> {
+    vm.extension::<Slot>().0.get().cloned()
+}
+
+/// The level of a priority as Android counts them.
+pub(crate) fn log_level(priority: i32) -> LogLevel {
+    match priority {
+        ..=2 => LogLevel::Verbose,
+        3 => LogLevel::Debug,
+        4 => LogLevel::Info,
+        5 => LogLevel::Warn,
+        6 => LogLevel::Error,
+        7.. => LogLevel::Fatal,
+    }
 }
 
 /// The last lines of the log. Each new one also goes to the host.
