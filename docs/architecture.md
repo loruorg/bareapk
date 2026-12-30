@@ -161,15 +161,22 @@ volatile ones), because Java programs race.
    the interpreter. Where Cranelift has no backend, the interpreter stays.
 3. A method that was compiled gets its next calls as machine code. An activation that is in a loop goes on in machine code
    from the head of the loop. Nothing goes back from machine code to the interpreter, because compiled code only assumes
-   what stays true. Guesses, such as the method that a call reaches, have a test and a slow way. A method can be compiled
-   twice: the first code notes the classes of the objects at calls whose target depends on them, and when it is hot, the
-   second code has the likely targets as parts of it. Calls that still reach the first code go on in the second.
+   what stays true. Guesses, such as the method that a call reaches, have a test and a slow way. A method that runs for
+   long is compiled twice. The first code is made with little work. It counts, and it notes the classes of the objects at
+   calls whose target depends on them. The second code has the likely targets as parts of it. How long the first code runs
+   before depends on its size, because larger code takes the compiler longer. So the code of a start is compiled once.
+   Calls that still reach the first code go on in the second.
 4. The machine code of a process has a limit. Above it, the next collection of garbage frees all code in which no thread
    stands, and what is still hot is compiled again.
 5. An object that the code makes and that never leaves it gets no memory: its fields are variables. A small loop has three
-   copies: the first round, a main part without the checks that the first round has answered, and the original.
-6. Code of the platform can be made ahead of time, into a file that all sessions map and none of them writes to. It belongs
-   to one computer: its key has the processor, the program and the platform.
+   copies: the first round, a main part without the checks that the first round has answered, and the original. The main part
+   does two rounds at once.
+6. Code of the platform is made ahead of time, into a file that all sessions map and none of them writes to. It belongs to
+   one computer: its key has the processor, the program and the platform. `crates/bareapk-jit/src/platform.txt` lists the
+   methods, and `cargo xtask profile` makes this list from the runs of many apps. The image of an app has such a file too,
+   with the methods that its last sessions ran.
+7. Before a method is compiled, the compiler looks up what its code names, as far as the class loader knows the classes
+   already. Nothing is loaded for that. What stays unknown is looked up when the code gets there.
 
 Machine code has no addresses. Classes, methods, strings and code have fixed offsets in the memory range of the runtime, and
 functions of the runtime come from a table. So code made ahead of time and code made at run time are the same.
@@ -314,6 +321,13 @@ that the image has libraries for.
 tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. A window
 has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tiles end one second after the last frame.
 
+- An app often records a whole view again for one new number. A frame compares both recordings (`gfx/src/canvas/difference.rs`)
+  and draws only the places of the calls that differ.
+- The screen (`framework/src/screen.rs`) gives the host the picture of a window directly when it hides all others. Otherwise
+  `mix.rs` knows for each row what is opaque or empty, copies or leaves out these parts, and mixes the rest.
+- A `SurfaceControl.Transaction` that belongs to a frame waits for the picture with its number, as in `BLASTBufferQueue`. The
+  screen shows both together, so the hole of a `SurfaceView` moves with its surface.
+
 OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 
 - One front end keeps the whole state, checks every call, and turns GLSL ES into modules of `naga`. It calls a back end
@@ -343,14 +357,16 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.
 - `eglSwapBuffers` waits like every producer (`Target::wait_for_buffer`): one picture is on the screen and one is in line.
 
-A program in AGSL (`gfx/src/shader/runtime`) has four ways to run. Tests compare each one with the interpreter.
+A program in AGSL (`gfx/src/shader/runtime`) has five ways to run. Tests compare each one with the interpreter.
 
 - The interpreter works on 64 pixels at a time and can run every program on every processor.
 - After 4096 blocks of pixels a thread makes machine code with Cranelift for the steps between jumps, loops and children. The
   interpreter still goes from part to part. x86-64 and 64-bit Arm have this.
 - A program that only adds up samples of one picture, as blurs of apps do, is traced once with its uniforms. The result is a
   list of distances and weights, and a loop over rows of the picture does the rest. Pixels near a border have lists of their
-  own. The lists stay until the uniforms change or the session rests.
+  own, and so has each row when a mask changes the blur from row to row. The lists stay until the uniforms change or the
+  session rests.
+- A program that only moves or scales a picture is drawn as that picture.
 - The last program of an image filter gives its colours directly to the frame. A program that reads its input only at its own
   pixel gets it without a picture between them.
 
