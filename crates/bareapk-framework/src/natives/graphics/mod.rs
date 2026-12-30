@@ -15,6 +15,7 @@ mod nine_patch;
 mod node;
 mod paint;
 mod path;
+mod pdf;
 pub(crate) mod peers;
 mod picture;
 mod pixels;
@@ -45,6 +46,7 @@ pub(super) fn register(reg: &mut Registry) {
     node::register(reg);
     paint::register(reg);
     path::register(reg);
+    pdf::register(reg);
     picture::register(reg);
     recording::register(reg);
     region::register(reg);

@@ -41,13 +41,14 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-apk` | ZIP, binary XML, `resources.arsc`, manifest, signatures, split archives | |
 | `bareapk-image` | downloads a platform package from Google and makes an image: GPT, super, sparse, ext4, EROFS, APEX | `apk` (ZIP) |
 | `bareapk-gfx` | 2D drawing, paths, text (fonts, shaping, bidi, line breaks), picture files, display lists | |
+| `bareapk-pdf` | writes display lists as PDF files, draws PDF pages | `gfx` |
 | `bareapk-media` | audio and video containers, decoders, mixing | |
 | `bareapk-os` | the Linux that guests see: descriptors, path mapping, files, pipes, sockets, epoll, shared memory, clocks, `/proc` | |
 | `bareapk-vm` | object model, heap, class linker, interpreter, threads, `java.*` natives | `dex`, `os` |
 | `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
 | `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm`, `os` |
 | `bareapk-gl` | EGL and OpenGL ES for guests | `gfx` |
-| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `os`, `native`, `apk`, `gfx`, `gl`, `media` |
+| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `media` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
 
@@ -91,7 +92,8 @@ The folder appears under its name only when it is complete. `image.json` has `ve
 - Roots on machine stacks are found conservatively: each stopped thread stores its registers and gives its stack bounds,
   and a bitmap of object starts tells whether a word is an object. So Rust natives keep a `Ref` in a local variable
   without a guard, and compiled code needs no stack maps. A `Ref` that is stored outside the stack and outside the heap
-  needs a `Global` or `Weak` handle.
+  needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
+  object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
 - The heap range starts at an offset that small integers, colours and resource IDs do not hit.
 
 ## Threads
@@ -108,12 +110,19 @@ volatile ones), because Java programs race.
 1. The interpreter runs every method. It is portable Rust, it decodes DEX in place, and it is the definition of correct.
 2. Hot methods and loops are compiled by Cranelift on background threads. Compiled code never gives another result than
    the interpreter. Where Cranelift has no backend, the interpreter stays.
+3. A method that was compiled gets its next calls as machine code. An activation that is in a loop goes on in machine code
+   from the head of the loop. Nothing goes back from machine code to the interpreter, because compiled code only assumes
+   what stays true. Guesses, such as the method that a call reaches, have a test and a slow way.
 
 Each DEX file has flat tables from its string, type, field and method indexes to resolved entries. They are anonymous
 memory, so pages that nobody uses cost nothing.
 
 Every activation of a method links a small frame record (method, DEX position), also in compiled code. Stack traces,
-exception handlers and class-loader lookups use it.
+exception handlers and class-loader lookups use it. When a method became a part of its caller, one record stands for both,
+and a table of the compiled code tells which methods a position belongs to.
+
+`bareapk_vm::compiled` has all that a compiler may know about the runtime: offsets, functions for rare cases, and what the
+indexes in DEX code stand for.
 
 ## Natives
 

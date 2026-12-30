@@ -237,6 +237,28 @@ fn is_post_script(env: &Env, data: Ref, index: i32) -> Result<i32, Thrown> {
     Ok(i32::from(has(b"CFF ") || has(b"CFF2")))
 }
 
+/// `SystemFonts.getAvailableFonts`: the numbers of all fonts of the platform.
+fn available(env: &Env) -> Result<Ref, Thrown> {
+    let shared = shared(env);
+    let families = env.blocking(|| shared.all_fonts().map(|f| f.families()).unwrap_or_default());
+    let mut numbers = Vec::new();
+    for family in families {
+        let locales = (!family.locales().tags().is_empty()).then(|| family.locales().clone());
+        for entry in family.fonts() {
+            let Some((path, index, axes)) = entry.place() else { continue };
+            let font = Font {
+                entry: entry.clone(),
+                locales: locales.clone(),
+                path: Some(shared.device_path(&path.to_string_lossy())),
+                index,
+                axes: axes.to_vec(),
+            };
+            numbers.push(Peer::new(env, FontPeer(Arc::new(font))).raw());
+        }
+    }
+    env.new_array_from(&numbers)
+}
+
 pub(super) fn register(reg: &mut Registry) {
     type F = Peer<FontPeer>;
     type M = Peer<FamilyPeer>;
@@ -250,6 +272,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nClone", "(JJIZI)J", change);
     reg.class("android/graphics/fonts/Font")
         .method("nGetReleaseNativeFont", "()J", |env: &Env| F::finalizer(env))
+        .method("nGetAvailableFontSet", "()[J", available)
         // Families keep the font itself, so a second number for it needs nothing more.
         .method("nGetMinikinFontPtr", "(J)J", |_: &Env, f: F| Arc::as_ptr(&f.0.entry) as i64)
         .method("nCloneFont", "(J)J", |env: &Env, f: F| Peer::new(env, FontPeer(f.0.clone())))

@@ -55,8 +55,12 @@ impl Shared {
         if let Some(set) = self.default.read().clone() {
             return Some(set);
         }
-        let open = || SystemFonts::open(&self.image, Some(self.host_fonts())).ok();
-        self.system.get_or_init(|| Some(Arc::new(open()?.default_typeface().clone()))).clone()
+        self.system.get_or_init(|| Some(Arc::new(self.all_fonts()?.default_typeface().clone()))).clone()
+    }
+
+    /// The fonts that the platform lists. Reads the list again each time.
+    fn all_fonts(&self) -> Option<SystemFonts> {
+        SystemFonts::open(&self.image, Some(self.host_fonts())).ok()
     }
 
     fn rules(&self) -> &BreakRules {

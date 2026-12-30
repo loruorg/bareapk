@@ -17,6 +17,7 @@ bareapk-dex = { path = "crates/bareapk-dex", version = "0.1.0" }
 bareapk-apk = { path = "crates/bareapk-apk", version = "0.1.0" }
 bareapk-image = { path = "crates/bareapk-image", version = "0.1.0" }
 bareapk-gfx = { path = "crates/bareapk-gfx", version = "0.1.0" }
+bareapk-pdf = { path = "crates/bareapk-pdf", version = "0.1.0" }
 bareapk-media = { path = "crates/bareapk-media", version = "0.1.0" }
 bareapk-os = { path = "crates/bareapk-os", version = "0.1.0" }
 bareapk-vm = { path = "crates/bareapk-vm", version = "0.1.0" }
@@ -52,19 +53,21 @@ elliptic-curve = "0.14"
 getrandom = "0.4"
 gif = "0.14"
 harfrust = "0.16"
+hayro-interpret = "0.10"
 icu_locale = "2.2"
 icu_normalizer = "2.2"
 icu_properties = "2.4"
 image-webp = "0.2.5"
 jpeg-encoder = "0.7"
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
 kurbo = "0.13"
 libc = "0.2.180"
 libm = "0.2.15"
 linesweeper = "0.5"
 md-5 = "0.11"
 memmap2 = "0.9.9"
-num-bigint = "0.4.6"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
+num-bigint = "0.4.6"
 p224 = { version = "0.14.0-rc.15", default-features = false, features = ["ecdsa"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }

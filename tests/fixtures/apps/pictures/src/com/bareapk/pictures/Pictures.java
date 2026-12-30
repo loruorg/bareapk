@@ -17,14 +17,20 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
 import android.graphics.Picture;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Region;
 import android.graphics.RenderNode;
 import android.graphics.RuntimeShader;
+import android.graphics.pdf.PdfDocument;
+import android.graphics.pdf.PdfRenderer;
 import android.hardware.HardwareBuffer;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
@@ -226,6 +232,29 @@ public class Pictures extends Activity {
                 + region.contains(7, 7) + region.contains(2, 2) + " " + Math.round(point[0]) + "," + Math.round(point[1]);
     }
 
+    private String paper() throws Exception {
+        File file = new File(getCacheDir(), "paper.pdf");
+        PdfDocument document = new PdfDocument();
+        for (int i = 1; i <= 2; i++) {
+            PdfDocument.Page page = document.startPage(
+                    new PdfDocument.PageInfo.Builder(100, 50, i).setContentRect(new Rect(10, 10, 90, 40)).create());
+            page.getCanvas().drawColor(i == 1 ? Color.RED : Color.BLUE);
+            document.finishPage(page);
+        }
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            document.writeTo(out);
+        }
+        document.close();
+        try (PdfRenderer renderer =
+                        new PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY));
+                PdfRenderer.Page page = renderer.openPage(1)) {
+            Bitmap bitmap = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888);
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+            return renderer.getPageCount() + " " + page.getWidth() + "x" + page.getHeight() + " "
+                    + at(bitmap, 10, 50, 100, 50, 190, 50);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -237,5 +266,6 @@ public class Pictures extends Activity {
         check("programs", Pictures::programs);
         check("mesh", Pictures::mesh);
         check("geometry", Pictures::geometry);
+        check("paper", this::paper);
     }
 }

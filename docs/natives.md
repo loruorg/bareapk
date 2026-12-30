@@ -119,6 +119,9 @@ are `unsafe`, because other threads can write to an array at any time.
 `env.text(s)` gives the units of a string without a copy, 8-bit or 16-bit ones. `String` as an argument is a copy that
 replaces lone surrogates.
 
+`env.inet_address(object)` reads a `java.net.InetAddress` as an `IpAddr` and a scope, and `env.new_inet_address(ip, scope)`
+makes one.
+
 ## Native objects: `Peer`
 
 Many platform classes keep the address of a C++ object in a `long`. Here it is the name of a Rust value:
@@ -200,6 +203,17 @@ let object = Service::new("bareapk/Clipboard", "android/os/Binder", &["android/c
 A native method that nobody has written throws `UnsatisfiedLinkError` with its full name. `vm.missing()` lists these and the
 service methods without a function, with the number of calls. `vm.note_missing(name)` adds something of your own. Never
 return made-up success without it.
+
+## Tools for finding problems
+
+`cargo run -p bareapk-vm --example run -- --image DIR app.dex Main` runs a program without an app around it. More options:
+
+- `--missing` prints what was called and is not written.
+- `--unwritten core-oj core-libart` prints all native methods of these DEX files that have no function, called or not.
+- `--jit off` leaves all code to the interpreter, and `--jit all` compiles each method before its first call. When a
+  program behaves differently in one of them, the fault is in the compiler.
+- `--jit-log` prints what was compiled, and `--explain Main.work` prints the machine code of matching methods.
+- `--watch 10` prints where all threads are after 10 seconds. A program gets the same text from `vm.describe_threads()`.
 
 ## Guest libraries and JNI
 

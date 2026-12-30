@@ -69,7 +69,10 @@ fn run(image: &Path, programs: &Path, name: &str, jit: Option<&Jit>) -> Result<S
         |_: &Env, _: Ref, _: i32, _: i32| {},
     );
     let mut options = Options::new(image, os);
-    options.heap_max = 256 << 20;
+    // Machine code can keep a dead object until its method ends. With all methods compiled, that is also true for a `main`
+    // that has just used up all memory.
+    let is_eager = jit.is_some_and(|j| j.wait);
+    options.heap_max = if is_eager { 768 << 20 } else { 256 << 20 };
     options.class_path = "/data/app/test/programs.dex".into();
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
     let env = Vm::start(options, registry).map_err(|e| e.to_string())?;

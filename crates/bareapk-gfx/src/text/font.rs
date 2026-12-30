@@ -1,5 +1,6 @@
 //! Font files and what they say about letters at a size.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -48,6 +49,11 @@ impl FontSource {
 
     pub fn bytes(&self) -> &[u8] {
         (*self.bytes).as_ref()
+    }
+
+    /// The same bytes for somebody who keeps them.
+    pub fn shared(&self) -> Arc<dyn AsRef<[u8]> + Send + Sync> {
+        self.bytes.clone()
     }
 }
 
@@ -227,6 +233,12 @@ impl Face {
     /// The glyph for a character. Zero stands for a character that the font does not have.
     pub fn glyph(&self, c: u32) -> u32 {
         self.model.charmap().map_unicode(c).map_or(0, |g| g.to_u32())
+    }
+
+    /// A character for each glyph that has one of its own.
+    pub fn characters(&self) -> HashMap<u32, char> {
+        let font = read_fonts::FontRef::from_index(self.source.bytes(), self.index);
+        font.map(|f| super::chars::characters(&f)).unwrap_or_default()
     }
 
     pub fn has_char(&self, c: u32) -> bool {
