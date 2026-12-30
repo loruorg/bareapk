@@ -2,6 +2,7 @@
 
 mod bind;
 mod clear;
+mod clock;
 mod compute;
 mod draw;
 mod flat;
@@ -18,7 +19,7 @@ mod vertex;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 
@@ -50,7 +51,7 @@ pub struct Soft {
     tools: Tools,
     compile: Compile,
     pictures: Mutex<Pictures>,
-    /// Nanoseconds that callers have spent here.
+    /// Nanoseconds that the threads of callers have worked here.
     spent: AtomicU64,
 }
 
@@ -72,12 +73,12 @@ impl Pictures {
     }
 }
 
-/// Counts the time until it goes.
-struct Clock<'a>(&'a AtomicU64, Instant);
+/// Counts the work of its thread until it goes.
+struct Clock<'a>(&'a AtomicU64, Duration);
 
 impl Drop for Clock<'_> {
     fn drop(&mut self) {
-        self.0.fetch_add(self.1.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        self.0.fetch_add((clock::own() - self.1).as_nanos() as u64, Ordering::Relaxed);
     }
 }
 
@@ -103,7 +104,7 @@ pub fn open(settings: Settings) -> Soft {
 
 impl Soft {
     fn clock(&self) -> Clock<'_> {
-        Clock(&self.spent, Instant::now())
+        Clock(&self.spent, clock::own())
     }
 
     /// The time of all processors that drawing has needed until now.
@@ -303,7 +304,7 @@ impl Device for Soft {
     }
 
     fn blit(&self, blit: &Blit<'_>) {
-        let start = Instant::now();
+        let start = clock::own();
         if clear::copy(blit) {
             drop(Clock(&self.spent, start));
         } else {

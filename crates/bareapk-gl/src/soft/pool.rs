@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
+
+use super::clock;
 
 /// The work of one call: a function for the number of each part.
 #[derive(Clone, Copy)]
@@ -145,9 +147,9 @@ impl Shared {
                 }
             };
             seen = work.number;
-            let start = Instant::now();
+            let start = clock::own();
             self.parts(&work);
-            spent.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            spent.fetch_add((clock::own() - start).as_nanos() as u64, Ordering::Relaxed);
             let mut state = self.state.lock();
             state.busy -= 1;
             if state.busy == 0 {
