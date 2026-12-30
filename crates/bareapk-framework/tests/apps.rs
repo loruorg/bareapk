@@ -154,8 +154,8 @@ fn run_all(start_image: bool) {
             }
             let apk = target.join("fixtures/apps").join(format!("{name}.apk"));
             assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
-            // The image is for sessions with arm64 code.
-            let run = run(&image, &apk, &expected, start_image && kind.is_empty());
+            // The image is for sessions with 64-bit code.
+            let run = run(&image, &apk, &expected, start_image && *kind != "armeabi-v7a");
             if run.lines == expected {
                 continue;
             }

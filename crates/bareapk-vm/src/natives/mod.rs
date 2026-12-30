@@ -19,7 +19,7 @@ mod process;
 pub(crate) mod proxy;
 pub(crate) mod reflect;
 mod regex;
-mod runtime;
+pub(crate) mod runtime;
 pub(crate) mod start;
 mod strict;
 mod string;

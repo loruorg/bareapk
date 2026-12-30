@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::format::Key;
 use crate::class::{Class, Field, Method};
+use crate::natives::runtime::is_wide;
 use crate::registry::Registry;
 use crate::vm::Options;
 
@@ -45,7 +46,8 @@ pub(crate) fn of(options: &Options, registry: &Registry, target: &str) -> std::i
         add(&number.to_le_bytes());
     }
     add(&os.getcwd());
-    add(os.uname().machine.as_bytes());
+    // Sessions with arm64 and x86-64 code share an image. Natives that name the type have no mark.
+    add(if is_wide(os) { b"64" } else { b"32" });
     for (name, value) in os.environment() {
         add(name.as_bytes());
         add(value.as_bytes());

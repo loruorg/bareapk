@@ -2,6 +2,8 @@
 
 use std::sync::atomic::Ordering::*;
 
+use bareapk_os::Os;
+
 use crate::class::dexfile::DexFile;
 use crate::class::loader::descriptor_of;
 use crate::class::unpacked;
@@ -81,7 +83,7 @@ fn vm_runtime(reg: &mut Registry) {
     .method("getFinalizerTimeoutMs", "()J", |_: &Env, _: Ref| 10_000i64)
     .method("getTargetHeapUtilization", "()F", |_: &Env, _: Ref| 0.75f32)
     .method("nativeSetTargetHeapUtilization", "(F)V", |_: &Env, _: Ref, _: f32| ())
-    .method("is64Bit", "()Z", |env: &Env, _: Ref| env.vm().instruction_set() != "arm")
+    .method("is64Bit", "()Z", |env: &Env, _: Ref| is_wide(env.vm().os()))
     .method("isCheckJniEnabled", "()Z", |_: &Env, _: Ref| false)
     .method("isJavaDebuggable", "()Z", |_: &Env, _: Ref| false)
     .method("isNativeDebuggable", "()Z", |_: &Env, _: Ref| false)
@@ -157,6 +159,11 @@ impl Env {
         }
         Ok(())
     }
+}
+
+/// True for a session with 64-bit code of the app.
+pub(crate) fn is_wide(os: &Os) -> bool {
+    os.uname().machine != "armv8l"
 }
 
 impl Vm {
