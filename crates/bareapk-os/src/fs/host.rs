@@ -261,13 +261,9 @@ impl HostFs {
     fn check_parent(&self, os: &Os, path: &str) -> Result<()> {
         self.write_check()?;
         let (parent, _) = names::split(path);
-        if let Some(e) = self.entry(parent)
-            && os.identity.uid != 0
-            && e.mode & 0o300 != 0o300
-        {
-            return Err(Errno::EACCES);
-        }
-        Ok(())
+        let mode = self.entry(parent).map_or(self.folder.dir_mode, |e| e.mode);
+        let folder = Stat { mode, uid: self.folder.uid, gid: self.folder.gid, ..Stat::default() };
+        if os.caller().may(&folder, W_OK | X_OK) { Ok(()) } else { Err(Errno::EACCES) }
     }
 
     fn set_mode(&self, path: &str, mode: u32, dir: bool) -> Result<()> {
