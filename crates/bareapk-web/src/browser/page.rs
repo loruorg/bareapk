@@ -102,6 +102,8 @@ pub(super) struct State {
     pub url: String,
     pub is_error: bool,
     pub is_loading: bool,
+    /// The browser has begun with what the embedder wants to see.
+    pub has_begun: bool,
     pub was_visible: bool,
     pub requests: HashMap<String, Request>,
     /// Contexts of `agent.js` and of the page in the main frame.
@@ -439,7 +441,7 @@ impl Core {
         {
             let mut state = self.state.lock();
             state.own = Some(own);
-            state.is_loading = true;
+            (state.is_loading, state.has_begun) = (true, false);
         }
         self.emit(Event::Progress(10));
         match place.call("Page.navigate", json!({ "url": url, "transitionType": "typed" })) {

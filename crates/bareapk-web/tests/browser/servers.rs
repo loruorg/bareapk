@@ -132,7 +132,7 @@ fn forms_redirects_and_downloads() {
     s.wait("title own");
     s.page.load(Load::Url { url: url("/away"), headers: Vec::new() });
     s.wait(&format!("asks {} redirect=true taken=false", url("/form")));
-    s.wait("title GET ");
+    s.wait("title GET");
     s.page.load(Load::Url { url: url("/app"), headers: Vec::new() });
     s.wait("asks myapp://code?x=1 redirect=true taken=true");
     s.page.load(Load::Url { url: url("/file"), headers: Vec::new() });
@@ -155,4 +155,22 @@ fn the_embedder_decides_about_certificates() {
     s.page.load(Load::Url { url: url.clone(), headers: Vec::new() });
     s.wait("certificate");
     s.wait("title safe");
+}
+
+#[test]
+fn each_page_ends_once() {
+    let Some(mut s) = open_with_network() else { return };
+    let port =
+        serve(|line, _, _| http("200 OK", "Content-Type: text/html\r\n", &format!("<title>{line}</title>")));
+    let url = |n: usize| format!("http://127.0.0.1:{port}/{n}");
+    s.page.load(Load::Url { url: url(0), headers: Vec::new() });
+    for n in 1..12 {
+        s.wait(&format!("finished {}", url(n - 1)));
+        // An app does this in the method that hears of the end.
+        s.page.load(Load::Url { url: url(n), headers: Vec::new() });
+    }
+    s.wait(&format!("finished {}", url(11)));
+    let lines = s.book.lines.lock().unwrap();
+    let ends: Vec<&String> = lines.iter().filter(|l| l.starts_with("finished")).collect();
+    assert_eq!(ends.len(), 12, "{ends:#?}");
 }

@@ -278,6 +278,7 @@ impl Source {
             boxes: &mut boxes,
             pictures: &sizes,
             window,
+            is_quirky: self.document.is_quirky,
             overflows: false,
             border_of_cell: None,
         };

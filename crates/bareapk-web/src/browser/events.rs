@@ -1,6 +1,8 @@
 //! A page in the browser: what the browser reports. Everything here runs on the thread that reads, so nothing waits.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -12,6 +14,11 @@ use super::page::{Core, Own, Place, can_navigate};
 use super::requests::error_of;
 use crate::page::*;
 use crate::url::scheme;
+
+/// The longest time for the browser to change from one document to the next, on a computer with much other work.
+const SWAP: Duration = Duration::from_secs(10);
+/// How long to wait before the next question in that time.
+const PAUSE: Duration = Duration::from_millis(4);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,17 +96,24 @@ impl Core {
             let mut state = self.state.lock();
             state.held.get_or_insert_with(VecDeque::new).extend(then);
         }
-        self.ask_history(place, 20);
+        self.ask_history(place, Instant::now() + SWAP);
     }
 
-    fn ask_history(&self, place: &Place, tries: u32) {
+    fn ask_history(&self, place: &Place, end: Instant) {
         let (me, next) = (self.me.clone(), place.clone());
         place.ask("Page.getNavigationHistory", json!({}), move |outcome| {
             let Some(me) = me.upgrade() else { return };
             match outcome {
                 Ok(history) => me.take_history(&history),
                 // The browser changes from the old document to the new one at this moment.
-                Err(_) if tries > 0 && !me.is_closed() => return me.ask_history(&next, tries - 1),
+                Err(_) if Instant::now() < end && !me.is_closed() => {
+                    let page = Arc::downgrade(&me);
+                    return me.host.later.run_at(Instant::now() + PAUSE, move || {
+                        if let Some(page) = page.upgrade() {
+                            page.ask_history(&next, end);
+                        }
+                    });
+                }
                 Err(text) => me.client.event(Event::Note(format!("the browser has no history: {text}"))),
             }
             // New events can come while the old ones are told, and they have to wait too.
@@ -252,9 +266,15 @@ impl Core {
                 }
             }
             "Page.loadEventFired" => self.finished(&place),
+            "Page.frameStartedLoading" if is_main => self.state.lock().has_begun = true,
             "Page.frameStoppedLoading" if is_main => {
-                // A load that was stopped or that had no document ends without the event above.
-                if self.state.lock().is_loading {
+                // A load that was stopped or that had no document ends without the event above. The end of the document
+                // before can come after the embedder wanted the next one, and says nothing about it.
+                let is_own = {
+                    let state = self.state.lock();
+                    state.is_loading && state.has_begun
+                };
+                if is_own {
                     self.finished(&place);
                 }
             }
