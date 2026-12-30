@@ -90,8 +90,12 @@ pub fn missing(events: &[Value]) -> Vec<String> {
 pub fn exception(events: &[Value], allowed: &[String]) -> Option<String> {
     let lines = events.iter().filter(|e| e["event"] == "log");
     let mut texts = lines.filter_map(|e| Some((e["tag"].as_str()?, e["message"].as_str()?)));
+    // The platform waits in vain for the first drawing of a window.
+    let hangs =
+        |tag: &str, message: &str| tag == "SurfaceSyncGroup" && message.starts_with("Failed to receive");
     let found = texts.find(|(tag, message)| {
-        message.contains("\n\tat ") && !allowed.iter().any(|a| message.contains(a) || tag.contains(a))
+        let is_fault = message.contains("\n\tat ") || hangs(tag, message);
+        is_fault && !allowed.iter().any(|a| message.contains(a) || tag.contains(a))
     });
     found.map(|(tag, message)| format!("the log has an exception: {tag}: {message}"))
 }
@@ -146,6 +150,8 @@ mod tests {
         assert_eq!(missing(&events), ["a.B.c()V"]);
         assert!(exception(&events, &[]).unwrap().contains("App: java.io.IOException"));
         assert_eq!(exception(&events, &["java.io.IOException: no".into()]), None);
+        let hangs = line("SurfaceSyncGroup", "Failed to receive transaction ready in 1000ms. Marking");
+        assert!(exception(&[hangs], &[]).is_some());
         assert!(log(&events).ends_with("warn  App: java.io.IOException: no\n\tat a.b\n"));
     }
 

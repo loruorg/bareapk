@@ -1,5 +1,6 @@
 //! TCP and UDP. An address of the session itself is reached inside of it, everything else through the host.
 
+use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Weak};
@@ -44,11 +45,18 @@ impl Bound {
 }
 
 /// The ports of the session.
-#[derive(Default)]
 pub(crate) struct Ports {
     tcp: Mutex<Vec<Bound>>,
     udp: Mutex<Vec<Bound>>,
     next: AtomicU16,
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        // Sessions begin at different places, because their servers share the ports of one computer.
+        let next = AtomicU16::new(RandomState::new().hash_one(0) as u16);
+        Self { tcp: Mutex::default(), udp: Mutex::default(), next }
+    }
 }
 
 impl Ports {

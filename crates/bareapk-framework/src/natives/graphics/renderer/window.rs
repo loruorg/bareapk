@@ -155,16 +155,18 @@ impl Window {
         let thread = thread::of(env);
         let result = {
             let mut state = self.state.lock();
-            if state.stopped {
-                return STOPPED;
-            }
             // This frame moves animations on, too.
             thread.forget_timer(self);
             let mut changes = self.sync(&mut state, nanos, true);
-            let result = if state.target.is_some() { 0 } else { LOST_SURFACE | DROPPED };
+            let result = match (&state.target, state.stopped) {
+                (None, _) => LOST_SURFACE | DROPPED,
+                // Nothing is drawn, but the callbacks of the frame come: a window that opens waits for them.
+                (_, true) => STOPPED | DROPPED,
+                _ => 0,
+            };
             state.frame += 1;
             state.work = Some(Work {
-                damage: self.damage(&mut state, &changes),
+                damage: if state.stopped { state.skip() } else { self.damage(&mut state, &changes) },
                 endings: std::mem::take(&mut changes.endings),
                 animates: changes.animates,
                 places: changes,
@@ -282,6 +284,12 @@ impl Window {
 }
 
 impl State {
+    /// Draws nothing now, and everything the next time.
+    fn skip(&mut self) -> IRect {
+        self.force = true;
+        IRect::EMPTY
+    }
+
     fn nodes(&self, root: &Arc<Node>) -> Vec<Arc<Node>> {
         self.behind.iter().chain([root]).chain(&self.front).cloned().collect()
     }

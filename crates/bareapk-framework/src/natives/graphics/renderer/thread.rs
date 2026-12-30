@@ -27,6 +27,8 @@ struct Queue {
     frames: VecDeque<Arc<Window>>,
     /// Windows that want a frame at a time in nanoseconds.
     timers: Vec<(i64, Weak<Window>)>,
+    /// The thread draws a frame now.
+    draws: bool,
 }
 
 /// The thread of a runtime. It starts with the first frame.
@@ -64,6 +66,12 @@ impl RenderThread {
         self.wake.notify_all();
     }
 
+    /// If a frame is on its way or will come by itself.
+    pub fn is_busy(&self) -> bool {
+        let queue = self.queue.lock();
+        queue.draws || !queue.frames.is_empty() || queue.timers.iter().any(|(_, w)| w.strong_count() > 0)
+    }
+
     pub fn forget_timer(&self, window: &Arc<Window>) {
         let own = Arc::downgrade(window);
         self.queue.lock().timers.retain(|(_, w)| !w.ptr_eq(&own));
@@ -75,6 +83,7 @@ impl RenderThread {
         let mut is_tidy = false;
         loop {
             if let Some(window) = queue.frames.pop_front() {
+                queue.draws = true;
                 return Job::Draw(window);
             }
             queue.timers.retain(|(_, w)| w.strong_count() > 0);
@@ -94,6 +103,7 @@ impl RenderThread {
                 continue;
             }
             if let Some(window) = queue.timers.swap_remove(index).1.upgrade() {
+                queue.draws = true;
                 return Job::Animate(window, time);
             }
         }
@@ -110,6 +120,7 @@ impl RenderThread {
             };
             // Callbacks of the app can throw. The next frame does not depend on them.
             env.ignore(done);
+            self.queue.lock().draws = false;
         }
     }
 }

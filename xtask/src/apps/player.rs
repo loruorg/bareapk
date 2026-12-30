@@ -210,7 +210,7 @@ impl<'a> Player<'a> {
 
     /// Waits until the app rests. Some apps never do, and then a tap goes to a moving view as it does for a person.
     fn settle(&mut self) {
-        let _ = self.act("wait_for_idle", &json!({ "quiet_ms": 80, "timeout_ms": 1500 }));
+        let _ = self.act("wait_for_idle", &json!({ "quiet_ms": 80, "timeout_ms": 2500 }));
     }
 
     fn act(&mut self, action: &str, arguments: &Value) -> Result<Value, Refused> {
