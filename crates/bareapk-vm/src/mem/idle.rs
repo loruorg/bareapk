@@ -76,9 +76,19 @@ impl Vm {
         }
     }
 
+    /// Says when garbage has to wait: no collection starts at rest while `f` is true. Only the first one counts.
+    pub fn keep_garbage_while(&self, f: impl Fn() -> bool + Send + Sync + 'static) {
+        let _ = self.wait_with_garbage.set(Box::new(f));
+    }
+
     /// Collects garbage if there can be much of it, and gives free pages back to the system. For a moment in which the app
     /// has nothing to do.
     pub fn tidy_heap(self: &Arc<Self>) {
+        if self.wait_with_garbage.get().is_some_and(|f| f()) {
+            // The next look comes after the same time.
+            self.heap().activity.note();
+            return;
+        }
         if self.heap().since() >= LITTLE {
             match self.attach("heap", true) {
                 Ok(env) => self.collect(&env, false, None),

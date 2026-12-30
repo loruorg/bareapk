@@ -1,15 +1,17 @@
 //! Properties of characters from `uprops.icu`, `ucase.icu` and `ubidi.icu`.
 
-use super::data::{Data, Package, Trie};
+use std::borrow::Cow;
+
+use super::data::{Package, Trie};
 
 pub(crate) struct Props {
     main: Trie,
     more: Trie,
-    vectors: Vec<u32>,
+    vectors: Cow<'static, [u32]>,
     columns: usize,
-    pub(crate) script_extensions: Vec<u16>,
+    pub(crate) script_extensions: Cow<'static, [u16]>,
     case: Trie,
-    exceptions: Vec<u16>,
+    exceptions: Cow<'static, [u16]>,
     bidi: Trie,
     pub version: [u8; 4],
 }
@@ -58,20 +60,18 @@ const NO_SIMPLE_FOLD: u16 = 0x200;
 const NEGATIVE_DELTA: u16 = 0x400;
 
 impl Props {
-    pub fn load(p: &Package) -> Option<Props> {
+    pub fn load(p: &'static Package) -> Option<Props> {
         let item = p.item("uprops.icu")?;
         let d = item.body;
         let index = |i: usize| d.u32(i * 4) as usize;
         let main = Trie::read(d.from(64))?;
         let more = Trie::read(d.from(index(3) * 4))?;
-        let vectors = (index(4)..index(6)).map(|i| d.u32(i * 4)).collect();
-        let script_extensions = (index(6) * 2..index(7) * 2).map(|i| d.u16(i * 2)).collect();
+        let vectors = d.longs(index(4) * 4, index(6).saturating_sub(index(4)));
+        let script_extensions = d.words(index(6) * 4, index(7).saturating_sub(index(6)) * 2);
         let c = p.item("ucase.icu")?.body;
         let trie_size = c.u32(8) as usize;
         let after = 64 + trie_size;
-        let words =
-            |d: Data<'_>, at: usize, n: usize| (0..n).map(|i| d.u16(at + i * 2)).collect::<Vec<u16>>();
-        let exceptions = words(c, after, c.u32(12) as usize);
+        let exceptions = c.words(after, c.u32(12) as usize);
         Some(Props {
             main,
             more,

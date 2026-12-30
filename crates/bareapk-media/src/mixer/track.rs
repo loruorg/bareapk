@@ -586,6 +586,9 @@ impl Track {
             }
             if let Some(effects) = to.effects {
                 s.chain.get_or_insert_default().run(&effects, &mut block[..made]);
+                if effects.is_watched() {
+                    effects.show(&block[..made], s.volume, now);
+                }
             }
             if to.heard {
                 let want = [s.volume[0] * level, s.volume[1] * level];

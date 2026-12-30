@@ -129,6 +129,11 @@ thread_local! {
     static FILES: RefCell<Vec<Vec<Lanes>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Frees the register files of the calling thread.
+pub(crate) fn forget_buffers() {
+    FILES.take();
+}
+
 /// Runs the child with a number: its arguments, the count of pixels, and where the colours go.
 pub type RunChild<'a> = dyn FnMut(usize, &[Lanes], usize, &mut Quad) + 'a;
 

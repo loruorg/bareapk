@@ -392,7 +392,7 @@ fn dex_files(jar: &Bytes) -> Result<Vec<Bytes>> {
     loop {
         let number = if out.is_empty() { String::new() } else { (out.len() + 1).to_string() };
         match zip.find(&format!("classes{number}.dex")) {
-            Some(entry) => out.push(zip.read_checked(entry)?),
+            Some(entry) => out.push(zip.read_checked(&entry)?),
             None => return Ok(out),
         }
     }

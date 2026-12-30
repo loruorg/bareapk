@@ -157,11 +157,15 @@ pub(crate) fn start(
     host: Arc<dyn EngineHost>,
     settings: Settings,
 ) -> Result<Started, Failure> {
+    if options.trace_memory {
+        bareapk_mem::trace_allocations();
+    }
     if options.apks.is_empty() {
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
     }
     std::fs::create_dir_all(&options.profile)
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
+    bareapk_mem::keep_unpacked_files_in(options.profile.join("app").join("unpacked"));
     let image = Image::open(&options.image)?;
     let device = Device::new(&options, image.api);
     let app_locales =
@@ -177,9 +181,7 @@ pub(crate) fn start(
 
     let (tell, told) = sync_channel(1);
     let own = session.clone();
-    let thread = std::thread::Builder::new().name("main".into()).stack_size(MAIN_STACK);
-    thread
-        .spawn(move || main_thread(&own, os, settings, &tell))
+    bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(&own, os, settings, &tell))
         .map_err(|e| internal(format!("no main thread: {e}")))?;
     let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
     Ok(Started { session, vm })
@@ -211,6 +213,7 @@ fn main_thread(
     }
     session.attach(env.vm());
     crate::linker::connect(env.vm(), session);
+    crate::quiet::watch(env.vm());
     let _ = tell.send(Ok(env.vm().clone()));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));

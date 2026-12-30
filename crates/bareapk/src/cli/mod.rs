@@ -1,3 +1,4 @@
+mod memory;
 mod setup;
 
 use std::{
@@ -61,6 +62,8 @@ enum Command {
     },
     /// Open an app in a window.
     Run(Box<Run>),
+    /// Open an app without a window and show what its memory is used for.
+    Memory(memory::Arguments),
     /// Start the HTTP API and the MCP server on this computer.
     Serve {
         /// Port on 127.0.0.1.
@@ -125,9 +128,15 @@ struct Run {
     /// Activity to open in place of the main one.
     #[arg(long)]
     activity: Option<String>,
-    /// Show no window.
+    /// Show no window. The app is then silent.
     #[arg(long)]
     headless: bool,
+    /// Play the sound of an app without a window.
+    #[arg(long, conflicts_with = "mute")]
+    sound: bool,
+    /// Play no sound.
+    #[arg(long)]
+    mute: bool,
     /// Folder of this computer that the app sees as /sdcard/Computer.
     #[arg(long, value_name = "FOLDER")]
     share: Option<PathBuf>,
@@ -177,6 +186,7 @@ pub fn run() -> Result<ExitCode> {
         }
         Command::Info { apk, json } => info(&apk, json),
         Command::Run(run) => open(&runtime, *run),
+        Command::Memory(arguments) => memory::run(&runtime, arguments),
         Command::Serve { port } => serve(runtime, port),
         Command::Mcp => {
             let failed = |error| Failure::new(FailureKind::Internal, format!("the client is gone: {error}"));
@@ -204,7 +214,6 @@ pub fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Session => {
-            bareapk_mem::prepare_process();
             bareapk::session::serve(std::io::stdin(), std::io::stdout(), bareapk::engine::start)?;
             Ok(ExitCode::SUCCESS)
         }
@@ -256,6 +265,9 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     }
     if let Some(activity) = run.activity {
         app = app.activity(activity);
+    }
+    if run.sound || run.mute {
+        app = app.sound(run.sound);
     }
     if let Some(folder) = run.share {
         app = app.shared_folder(folder);

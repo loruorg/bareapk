@@ -239,7 +239,8 @@ machine code pays nothing.
 
 - A library of the host takes the place of `libandroid.so`, `libEGL.so`, `libGLESv2.so` and the others
   that apps may link with. Each has all names of the file in the image. A function that nobody has given returns zero, and
-  `process.missing()` lists it with the number of calls.
+  `process.missing()` lists it with the number of calls. A library is made when the guest opens it, so many functions cost
+  nothing in an app that does not link with them.
 - A function takes integers and addresses with `argument(i)`, and floating point numbers with `float_argument(i)` and
   `double_argument(i)`. Each kind has its own count. The results go to `give` and `give_float`.
 - A guest address is an address of the host. `user::read`, `user::write` and `user::buffer` return an error when the address

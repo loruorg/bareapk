@@ -67,6 +67,8 @@ pub struct Space {
     natives: Mutex<Grown>,
     /// Guest code with addresses of 32 bits lives in the range too.
     shared: bool,
+    /// Mapped files that nobody writes to: start and length.
+    mapped: Mutex<Vec<(usize, usize)>>,
 }
 
 /// A part of the range that becomes usable step by step.
@@ -121,6 +123,14 @@ impl Space {
         if shared && let Err(e) = unsafe { bareapk_os::window::adopt(base.addr(), GUESTS_START as usize) } {
             return Err(io::Error::other(format!("a second runtime for 32-bit code in one program: {e}")));
         }
+        let name = |start: u32, end: u32, name| {
+            bareapk_mem::name_range(base.wrapping_add(start as usize), (end - start) as usize, name);
+        };
+        name(META_START, HEAP_START, "data of classes");
+        name(HEAP_START, HEAP_LIMIT, "Java heap");
+        name(SESSION_START, FILES_START, "tables of the runtime");
+        name(FILES_START, rest as u32, "tables of DEX files");
+        name(CODE_RUN, CODE_END, "machine code of Java methods");
         // References between structures in the range are offsets, and become pointers again from this address.
         base.expose_provenance();
         let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
@@ -133,6 +143,7 @@ impl Space {
             meta: Grown::at(META_START),
             natives: Grown::at(NATIVES_START),
             shared,
+            mapped: Mutex::default(),
         };
         if let Some(classes) = image.and_then(|i| i.head.section(Kind::Classes)) {
             space.continue_meta(classes.place + classes.length)?;
@@ -250,6 +261,10 @@ impl Space {
         let skip = (offset % sys::PAGE as u64) as usize;
         let place = self.file_place(skip + len)?;
         self.range.map_file(place as usize, file, offset - skip as u64, skip + len, Access::Read)?;
+        let start = self.at(place).cast_const();
+        // Their pages can leave the session while it rests.
+        bareapk_mem::note_file_pages(start, skip + len);
+        self.mapped.lock().unwrap_or_else(|e| e.into_inner()).push((start.addr(), skip + len));
         // SAFETY: the mapping has this many bytes behind its start, and stays as long as the runtime.
         Ok(unsafe { std::slice::from_raw_parts(self.at(place).add(skip), len) })
     }
@@ -362,6 +377,10 @@ impl Drop for Space {
         if self.shared {
             bareapk_os::window::leave(self.base.addr());
         }
+        for (start, len) in self.mapped.get_mut().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            bareapk_mem::forget_file_pages(start as *const u8, len);
+        }
+        bareapk_mem::forget_range(self.base, RESERVED);
     }
 }
 

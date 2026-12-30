@@ -33,18 +33,10 @@ impl FontSource {
     }
 
     /// Maps a file into memory, so that only the parts that are used are read.
-    #[cfg(not(target_family = "wasm"))]
     pub fn open(path: &std::path::Path) -> std::io::Result<FontSource> {
-        let file = std::fs::File::open(path)?;
-        // SAFETY: fonts are files of the platform image or of an app, which nobody changes while they are in use.
-        let map = unsafe { memmap2::Mmap::map(&file)? };
-        Ok(FontSource { bytes: Arc::new(map), path: Some(path.to_string_lossy().into()) })
-    }
-
-    #[cfg(target_family = "wasm")]
-    pub fn open(path: &std::path::Path) -> std::io::Result<FontSource> {
-        let bytes = std::fs::read(path)?;
-        Ok(FontSource { bytes: Arc::new(bytes), path: Some(path.to_string_lossy().into()) })
+        // Fonts are files of the platform image or of an app, which nobody changes while they are in use.
+        let file = bareapk_mem::MappedFile::open(path)?;
+        Ok(FontSource { bytes: Arc::new(file), path: Some(path.to_string_lossy().into()) })
     }
 
     pub fn bytes(&self) -> &[u8] {

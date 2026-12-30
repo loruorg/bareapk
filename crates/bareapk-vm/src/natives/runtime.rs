@@ -391,7 +391,8 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
         let mut files = Vec::new();
         for i in 1.. {
             let name = if i == 1 { "classes.dex".to_string() } else { format!("classes{i}.dex") };
-            let Some(entry) = zip.find(name.as_bytes()) else { break };
+            let found = zip.find(all, name.as_bytes()).and_then(|n| zip.entry(all, n));
+            let Some(entry) = found else { break };
             let data = if entry.method == 0 {
                 place(entry.stored(all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?
             } else {

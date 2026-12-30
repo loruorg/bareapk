@@ -5,6 +5,7 @@
 
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_gfx::geom::IRect;
@@ -12,9 +13,11 @@ use bareapk_vm::{Env, Global, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::super::os::parcel;
+use super::scale::scale;
 use crate::raw::{Words, nothing};
 use crate::screen::{self, Picture, Screen};
 use crate::session::{self, Session, session};
+use crate::sheet::{self, Sheet};
 
 const FLAG_HIDDEN: i32 = 1;
 const NO_WINDOW: &str = "the surface was released";
@@ -38,9 +41,11 @@ pub(crate) struct Layer {
     parent: Mutex<Option<Arc<Layer>>>,
     /// The layer that `z` counts from, when that is not the parent.
     beside: Mutex<Option<Weak<Layer>>>,
-    picture: Mutex<Option<Arc<Picture>>>,
+    picture: Mutex<Option<Arc<Sheet>>>,
     /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
     pub by_hand: Mutex<Option<Bitmap>>,
+    /// When the last picture is on the screen, in nanoseconds of the monotonic clock.
+    on_screen: Mutex<i64>,
     /// Runs after each new picture, for a `SurfaceTexture`.
     pub listener: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Gets all pictures in the place of the screen, for an `ImageReader`.
@@ -107,6 +112,7 @@ impl Layer {
             beside: Mutex::default(),
             picture: Mutex::default(),
             by_hand: Mutex::default(),
+            on_screen: Mutex::default(),
             listener: Mutex::default(),
             taker: Mutex::default(),
         }
@@ -122,7 +128,8 @@ impl Layer {
         }
         *layer.parent.lock() = parent.cloned();
         *layer.beside.lock() = beside.map(Arc::downgrade);
-        *layer.picture.lock() = Some(Arc::new(Picture { width: 1, height: 1, pixels: vec![id as u8; 4] }));
+        *layer.picture.lock() =
+            Some(sheet::finished(Picture { width: 1, height: 1, pixels: vec![id as u8; 4] }));
         Arc::new(layer)
     }
 
@@ -148,7 +155,7 @@ impl Layer {
     }
 
     /// The last picture that was drawn into the layer.
-    pub fn picture(&self) -> Option<Arc<Picture>> {
+    pub fn picture(&self) -> Option<Arc<Sheet>> {
         self.picture.lock().clone()
     }
 
@@ -159,6 +166,27 @@ impl Layer {
 }
 
 impl Target {
+    /// Waits until a producer that draws by itself gets the next buffer. The screen takes one picture at each of its beats, and
+    /// one more can wait in line. Without this a game that draws as fast as it can takes a whole core.
+    pub fn wait_for_buffer(&self, now: i64) {
+        let ahead = *self.layer.on_screen.lock() - now - self.interval();
+        if ahead > 0 {
+            std::thread::sleep(Duration::from_nanos(ahead as u64));
+        }
+    }
+
+    /// Notes that a producer has drawn a picture, which comes on the screen after those before it.
+    pub fn queue_buffer(&self, now: i64) {
+        let mut on_screen = self.layer.on_screen.lock();
+        *on_screen = now.max(*on_screen + self.interval());
+    }
+
+    /// Nanoseconds between two beats of the screen.
+    fn interval(&self) -> i64 {
+        const SECOND: f64 = 1e9;
+        (SECOND / f64::from(self.session.device.state().display.refresh_rate.clamp(1.0, 1000.0))) as i64
+    }
+
     /// A way to draw into a layer. `None` when the session has ended.
     pub fn new(vm: &Vm, layer: &Arc<Layer>) -> Option<Target> {
         let holders = Arc::new(AtomicUsize::new(1));
@@ -171,16 +199,38 @@ impl Target {
     }
 
     /// Shows a finished picture. The screen keeps it until the next one comes.
-    pub fn present(&self, picture: Arc<Picture>) {
+    pub fn present(&self, picture: Picture) {
         let all = IRect::new(0, 0, picture.width as i32, picture.height as i32);
-        self.present_part(picture, all);
+        if let Some(taker) = self.taker() {
+            self.count(all, (picture.width, picture.height));
+            return taker(Frame::Pixels(Arc::new(picture)));
+        }
+        self.present_part(sheet::finished(picture), all);
+    }
+
+    /// Shows a picture that `fill` writes, in the memory of the last one where that is possible.
+    pub fn present_filled(&self, width: u32, height: u32, fill: impl FnOnce(&mut [u8])) {
+        let last = self.layer.picture().filter(|p| (p.width, p.height) == (width, height));
+        // The layer has one of the two. A renderer that keeps its sheet draws only changes into it.
+        let own = last.filter(|p| Arc::strong_count(p) <= 2);
+        let sheet = own.unwrap_or_else(|| Arc::new(Sheet::new(width, height)));
+        sheet.fill(fill);
+        self.present_part(sheet, IRect::new(0, 0, width as i32, height as i32));
+    }
+
+    fn count(&self, part: IRect, size: (u32, u32)) {
+        self.layer.state.lock().frames += 1;
+        if let Some(quiet) = self.screen.quiet.get() {
+            quiet.frame(part, size);
+        }
     }
 
     /// Shows a picture that differs from the one before only in one part.
-    pub fn present_part(&self, picture: Arc<Picture>, part: IRect) {
-        self.layer.state.lock().frames += 1;
+    pub fn present_part(&self, picture: Arc<Sheet>, part: IRect) {
+        self.count(part, (picture.width, picture.height));
         if let Some(taker) = self.taker() {
-            return taker(Frame::Pixels(picture));
+            // It can keep several pictures, and the next frame is drawn into the same sheet.
+            return taker(Frame::Pixels(Arc::new(picture.copy())));
         }
         *self.layer.picture.lock() = Some(picture.clone());
         let listener = self.layer.listener.lock().clone();
@@ -203,42 +253,13 @@ impl Target {
         } else {
             scale(&picture, width.max(1) as u32, height.max(1) as u32)
         };
-        self.present(Arc::new(picture));
+        self.present(picture);
     }
 
     pub fn size(&self) -> (i32, i32) {
         let state = self.layer.state.lock();
         (state.width, state.height)
     }
-}
-
-/// Mixes the four nearest pixels.
-pub(crate) fn scale(from: &Picture, width: u32, height: u32) -> Picture {
-    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-    // Positions with 16 bits behind the point, from the middle of each pixel.
-    let places = |to: u32, from: u32| -> Vec<(usize, usize, u32)> {
-        let step = (u64::from(from) << 16) / u64::from(to);
-        let place = |i: u32| {
-            let at = (u64::from(i) * step + step / 2).saturating_sub(1 << 15);
-            let first = (at >> 16) as u32;
-            (first as usize, (first + 1).min(from - 1) as usize, (at >> 8 & 0xff) as u32)
-        };
-        (0..to).map(place).collect()
-    };
-    let (columns, stride) = (places(width, from.width), from.width as usize * 4);
-    for (top, bottom, down) in places(height, from.height) {
-        let (top, bottom) =
-            (&from.pixels[top * stride..][..stride], &from.pixels[bottom * stride..][..stride]);
-        for &(left, right, along) in &columns {
-            for c in 0..4 {
-                let mix = |row: &[u8]| {
-                    u32::from(row[left * 4 + c]) * (256 - along) + u32::from(row[right * 4 + c]) * along
-                };
-                pixels.push(((mix(top) * (256 - down) + mix(bottom) * down) >> 16) as u8);
-            }
-        }
-    }
-    Picture { width, height, pixels }
 }
 
 /// The target behind a `Surface` object.
@@ -560,19 +581,4 @@ fn register_queue(reg: &mut Registry) {
             ),
         ],
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pictures_are_scaled() {
-        let from = Picture { width: 2, height: 1, pixels: vec![0, 0, 0, 255, 200, 100, 40, 255] };
-        let to = scale(&from, 4, 2);
-        assert_eq!((to.width, to.height, to.pixels.len()), (4, 2, 32));
-        let at = |i: usize| <[u8; 4]>::try_from(&to.pixels[i * 4..][..4]).unwrap();
-        assert_eq!((at(0), at(3), at(4)), ([0, 0, 0, 255], [200, 100, 40, 255], at(0)));
-        assert!(at(1)[0] > 30 && at(1)[0] < at(2)[0] && at(2)[0] < 170, "{:?} {:?}", at(1), at(2));
-    }
 }

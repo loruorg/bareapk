@@ -47,7 +47,7 @@ macro_rules! sound {
     };
 }
 
-pub(super) const ALL: [Entry; 18] = [
+pub(super) const ALL: [Entry; 19] = [
     Entry {
         name: "c2.android.aac.decoder",
         alias: "OMX.google.aac.decoder",
@@ -200,6 +200,15 @@ pub(super) const ALL: [Entry; 18] = [
         encoder: true,
         profiles: &[],
         details: sound!("8000,12000,16000,24000,48000", "2", "6000-510000"),
+    },
+    Entry {
+        name: "c2.android.avc.encoder",
+        alias: "OMX.google.h264.encoder",
+        codec: Codec::H264,
+        encoder: true,
+        // The constrained form of the baseline profile, up to level 5.1.
+        profiles: &[(0x10000, 0x8000), (1, 0x8000)],
+        details: video!("4096x2304", "1-983040"),
     },
 ];
 
