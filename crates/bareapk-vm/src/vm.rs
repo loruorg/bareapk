@@ -13,7 +13,7 @@ use crate::class::dexfile::{Bytes, DexFile};
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
 use crate::class::{Class, mirror};
-use crate::compiled::{CompiledCode, Compiler};
+use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
 use crate::interp::call::NativeLinker;
@@ -164,7 +164,7 @@ pub struct Vm {
     /// The first field, so that its threads end before anything else goes away.
     pub(crate) compiler: OnceLock<Box<dyn Compiler>>,
     /// Machine code of loops by method and position. None means that it is not there yet.
-    pub(crate) loops: Mutex<Map<(u32, u32), Option<&'static CompiledCode>>>,
+    pub(crate) loops: Mutex<Map<(u32, u32), Option<&'static Unit>>>,
     pub(crate) id: u64,
     pub(crate) globals: Arc<HandleTable>,
     pub(crate) weaks: Arc<HandleTable>,
@@ -213,6 +213,7 @@ pub struct Vm {
     /// The order matters: natives and files go after the heap that names them.
     heap: Heap,
     keep: Keep,
+    pub(crate) code_memory: Arc<CodeMemory>,
     registry: Registry,
     space: Arc<Space>,
 }
@@ -279,6 +280,7 @@ impl Vm {
             early_error: Mutex::default(),
             heap,
             keep: Keep::default(),
+            code_memory: Arc::new(CodeMemory::new(space.clone())),
             registry,
             space,
         });
