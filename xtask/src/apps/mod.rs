@@ -41,10 +41,12 @@ struct Options {
     strict: bool,
     /// Run the scripts and measure nothing.
     only_scripts: bool,
+    /// Go on after a line that failed.
+    go_on: bool,
 }
 
 const USAGE: &str =
-    "usage: cargo xtask apps FOLDER [NAME...] [--program FILE] [--jobs N] [--strict] [--only-scripts]
+    "usage: cargo xtask apps FOLDER [NAME...] [--program FILE] [--jobs N] [--strict] [--only-scripts] [--go-on]
          [--first-ms N] [--private-mb N] [--resident-mb N] [--cpu-ms N]
 A name is a part of a package name. BAREAPK_IMAGE names the platform folder.
 Without --program, the program is built with the profile `quick`.";
@@ -62,6 +64,7 @@ impl Options {
             limits: Limits::default(),
             strict: false,
             only_scripts: false,
+            go_on: false,
         };
         let mut plain = Vec::new();
         let mut all = arguments.iter();
@@ -77,6 +80,7 @@ impl Options {
                 "--cpu-ms" => out.limits.cpu_ms = number(value()?)?,
                 "--strict" => out.strict = true,
                 "--only-scripts" => out.only_scripts = true,
+                "--go-on" => out.go_on = true,
                 other if other.starts_with('-') => return Err(format!("no option `{other}`\n{USAGE}")),
                 _ => plain.push(argument.clone()),
             }
@@ -258,7 +262,7 @@ impl Work<'_> {
         let image = if server.is_some() { &self.platform } else { &self.options.image };
         let mut driver = Driver::start(self.program, image, &folder)?;
         let mut player = Player::new(&mut driver, &places, server.as_ref());
-        let result = player.play(script);
+        let result = player.play(script, self.options.go_on);
         // The app may have ended, and then there is nothing to see.
         let _ = player.picture(if result.is_ok() { "end" } else { "failed" });
         let story = std::mem::take(&mut player.story);
