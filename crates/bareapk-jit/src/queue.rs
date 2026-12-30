@@ -38,7 +38,7 @@ impl Options {
 }
 
 pub fn install(vm: &Arc<Vm>, options: Options) -> Result<Keeper, Refused> {
-    let shared = Shared::new(vm, Cells::Run(vm.code_memory().clone()), options.rounds)?;
+    let shared = Shared::new(vm, Cells::Run(vm.code_memory().clone()), options.rounds, true)?;
     let work = Arc::new(Work {
         shared,
         options,

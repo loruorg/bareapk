@@ -471,9 +471,12 @@ impl Translator<'_> {
         let cell = self.heap(cell);
         let flags = MemFlagsData::trusted().with_volatile(true);
         let old = self.b.ins().load(I32, flags, cell, 0);
-        let new = self.b.ins().iadd_imm_s(old, 1);
+        /// A call takes longer than a round of a loop.
+        const CALL: i64 = 8;
+        let new = self.b.ins().iadd_imm_s(old, if at_loop.is_some() { 1 } else { CALL });
         self.b.ins().store(flags, new, cell, 0);
-        let is_full = self.b.ins().icmp_imm_s(IntCC::Equal, new, i64::from(self.shared.rounds));
+        let is_full =
+            self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, new, i64::from(self.shared.rounds));
         self.sometimes(is_full, |t| {
             // Only an activation of its own can go on elsewhere, and not a part of another one.
             let at_loop = at_loop.filter(|_| t.scope.caller.is_none());

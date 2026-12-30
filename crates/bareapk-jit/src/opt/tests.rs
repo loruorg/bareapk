@@ -30,7 +30,7 @@ fn optimized(make: impl FnOnce(&mut FunctionBuilder, [Value; 3])) -> impl Fn(Opc
     let params = [0, 1, 2].map(|i| b.block_params(entry)[i]);
     make(&mut b, params);
     b.seal_all_blocks();
-    let isa = crate::compile::isa().unwrap();
+    let isa = crate::compile::isa(crate::compile::Quality::Best).unwrap();
     b.finalize(isa.frontend_config());
     let mut context = cranelift_codegen::Context::for_function(f);
     context.compute_cfg();

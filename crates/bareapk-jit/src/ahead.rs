@@ -11,14 +11,11 @@ use bareapk_vm::{Class, Env, Method, Ref, Vm};
 use cranelift_codegen::Context;
 
 use crate::Refused;
-use crate::compile::{Cells, Shared, Translated, lock};
+use crate::compile::{Cells, Quality, Shared, Translated, lock};
 use crate::profile::{self, Feedback};
 
 /// Cranelift walks through large methods by recursion.
 const STACK: usize = 16 << 20;
-/// Calls and rounds of loops until code of the platform asks for better code in a session. All sessions run the same hot
-/// methods, and better code for one of them takes about as long to make as so many calls.
-const ROUNDS: u32 = 50_000;
 
 /// What was made.
 #[derive(Debug)]
@@ -35,7 +32,7 @@ pub struct Made {
 
 /// What code depends on besides the runtime and the platform: the processor and the settings of the compiler.
 pub fn target() -> Result<String, Refused> {
-    let isa = crate::compile::isa()?;
+    let isa = crate::compile::isa(Quality::Best)?;
     let flags = isa.isa_flags().into_iter().map(|f| f.to_string());
     Ok(format!("{} {} {}", isa.triple(), isa.flags(), flags.collect::<Vec<_>>().join(" ")))
 }
@@ -88,8 +85,7 @@ fn make_with(
     let start = Instant::now();
     let failed = |e: &dyn std::fmt::Display| Refused::Failed(e.to_string());
     let cells = Cells::Ahead(part, AtomicU32::new(0), methods.iter().map(|m| m.number()).collect());
-    let rounds = if part == Part::Platform { ROUNDS } else { crate::Options::default().rounds };
-    let shared = Shared::new(env.vm(), cells, rounds)?.with_seen(seen);
+    let shared = Shared::new(env.vm(), cells, crate::Options::default().rounds, false)?.with_seen(seen);
     let seen = shared.all_seen();
     // In an order that is the same in each run.
     let noted = |m: &Method| {
