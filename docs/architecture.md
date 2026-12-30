@@ -291,6 +291,17 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.
 - `eglSwapBuffers` waits like every producer (`Target::wait_for_buffer`): one picture is on the screen and one is in line.
 
+A program in AGSL (`gfx/src/shader/runtime`) has four ways to run. Tests compare each one with the interpreter.
+
+- The interpreter works on 64 pixels at a time and can run every program on every processor.
+- After 4096 blocks of pixels a thread makes machine code with Cranelift for the steps between jumps, loops and children. The
+  interpreter still goes from part to part. x86-64 and 64-bit Arm have this.
+- A program that only adds up samples of one picture, as blurs of apps do, is traced once with its uniforms. The result is a
+  list of distances and weights, and a loop over rows of the picture does the rest. Pixels near a border have lists of their
+  own. The lists stay until the uniforms change or the session rests.
+- The last program of an image filter gives its colours directly to the frame. A program that reads its input only at its own
+  pixel gets it without a picture between them.
+
 ## Web pages
 
 `android.webkit` has its classes at run time (`framework/src/web`), and its pages come from `bareapk-web`. That crate knows
@@ -404,6 +415,22 @@ address without a copy.
   the libraries of the app are found through `LD_LIBRARY_PATH`.
 - One process can have one session with a Java runtime and a 32-bit guest at a time.
 
+## Window
+
+`crates/bareapk/src/window` shows a session in a window of the host. The main thread of the process belongs to the window,
+because macOS wants it so, and the app runs on other threads. The two sides never wait for each other:
+
+- Input becomes requests of `bareapk-control` in a queue (`orders.rs`), which a thread of its own gives to the engine. New
+  values replace old ones that still wait.
+- The thread that has drawn a picture also puts it into the window (`show`), with the part that has changed. macOS shows a
+  piece of memory that both sides share. Windows and X11 get rows of pixels, and Wayland a shared buffer.
+- After 2 s without a new picture the window gives up the memory that only makes the next picture faster.
+
+The screen of the app has the size of the window in pixels of the host, and the density that belongs to the scale of the
+host. `EngineHost::beat` tells the frame clock of the app when the screen of the host shows its next picture.
+
+`bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
+
 ## Sessions and control
 
 `bareapk` as a library starts each session as a child process (`bareapk session`). A crash in guest machine code ends one
@@ -420,7 +447,8 @@ bindings, the HTTP API, the MCP server and the adb server all send the same requ
 All parts of an app run in one process of the host, also those with their own `android:process`. When an app ends its
 process while an activity of another one waits, and when `pm install` or the app itself brings a new version,
 `engine/again.rs` stops the threads of the old runtime and starts a new one in the same session. The controller, the
-shell and `adb` stay connected. The memory of the old runtime is free only at the end of the session.
+shell and `adb` stay connected. `Vm::end_threads` ends the old runtime: every wait returns, and an exception that no handler
+gets takes each thread out of its methods. With the last thread the memory of the old runtime is free.
 
 A person and a program can do the same things to an app: touch, type, read the view tree, take pictures. Nothing is
 limited to debuggable apps.

@@ -229,6 +229,7 @@ fn main_thread(
     let mut options = Options::new(session.options.image.clone(), os);
     options.heap_max = HEAP;
     options.unpacked_dex = Some(session.options.profile.join("app").join("dex"));
+    options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&session.options.image));
     let env = match Vm::start(options, registry()) {
         Ok(env) => env,
@@ -254,6 +255,8 @@ fn main_thread(
     let reason = match run(&env, session) {
         // The main looper never ends by itself.
         Ok(()) => ExitReason::Finished { code: 0 },
+        // Another process has taken the place of this one, or nobody has the app any more.
+        Err(_) if env.vm().is_over() => return,
         Err(thrown) => ExitReason::Crashed { trace: env.describe(env.catch(thrown)) },
     };
     session.end(reason);
@@ -275,6 +278,12 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     let descriptor = "(Ljava/util/function/Supplier;)V";
     env.call_static::<()>("libcore/content/type/MimeMap", "setDefaultSupplier", descriptor, (types,))?;
     env.call_static::<()>("android/security/keystore2/AndroidKeyStoreProvider", "install", "()V", ())?;
+    if let Some(window) = session.host.window() {
+        session.device.change(|state| {
+            (state.display.width, state.display.height) = (window.width.max(1), window.height.max(1));
+            state.display.density = window.density.max(1);
+        });
+    }
     let arguments = env.new_string_array::<&str>(&[])?;
     env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))
 }

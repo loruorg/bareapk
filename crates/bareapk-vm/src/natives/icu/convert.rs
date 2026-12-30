@@ -322,6 +322,15 @@ impl Kind {
         })
     }
 
+    /// True if each ASCII byte is its character, whatever was there before.
+    pub fn keeps_ascii(&self) -> bool {
+        match self {
+            Kind::Utf8 => true,
+            Kind::Direct(max) => *max >= 0x7f,
+            _ => false,
+        }
+    }
+
     /// Decodes the start of `b`, which is not empty.
     pub fn decode(&self, b: &[u8], state: &mut State) -> Step {
         match self {

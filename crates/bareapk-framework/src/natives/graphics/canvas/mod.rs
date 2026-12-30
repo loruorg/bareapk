@@ -59,6 +59,11 @@ impl CanvasPeer {
         Self(Mutex::new(Board { kind: Kind::Recording(Recorder::new(width, height)), flags: None }))
     }
 
+    /// The canvas of a `Picture`.
+    pub fn for_picture(width: i32, height: i32) -> Self {
+        Self(Mutex::new(Board { kind: Kind::Recording(Recorder::for_picture(width, height)), flags: None }))
+    }
+
     /// Forgets everything, for another node.
     pub fn restart(&self, width: i32, height: i32) {
         *self.0.lock() = Self::recording(width, height).0.into_inner();

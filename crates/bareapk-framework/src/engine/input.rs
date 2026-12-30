@@ -20,6 +20,9 @@ use crate::services::window::{self, Touched};
 /// `InputDevice.SOURCE_TOUCHSCREEN` and `SOURCE_MOUSE`.
 const TOUCH: i32 = 0x1002;
 const MOUSE: i32 = 0x2002;
+/// The wheel belongs to a device that is used with touches. An event of a mouse alone ends the touch mode, and then some view
+/// that nobody has chosen gets the focus.
+const WHEEL_SOURCE: i32 = TOUCH | MOUSE;
 /// `MotionEvent.ACTION_*`.
 const DOWN: i32 = 0;
 const UP: i32 = 1;
@@ -99,6 +102,10 @@ fn motion(
         ..Motion::default()
     };
     (out.transform[2], out.transform[5]) = (-to.left as f32, -to.top as f32);
+    // A group of views gives events of a mouse to the child at this place.
+    if let (MOUSE, [pointer, ..]) = (source & MOUSE, fingers) {
+        out.cursor = (pointer.x, pointer.y);
+    }
     out
 }
 
@@ -220,7 +227,7 @@ impl Runtime {
         if let (Some(window), _) = windows.touched(at.0, at.1) {
             let now = self.now();
             let place = Finger { id: 0, x: at.0, y: at.1, pressure: 0.0 };
-            let mut event = motion(&window, SCROLL, MOUSE, (now, now), &[place], WHEEL);
+            let mut event = motion(&window, SCROLL, WHEEL_SOURCE, (now, now), &[place], WHEEL);
             let coords = &mut event.samples[0].coords[0];
             coords.set(axis::HSCROLL, steps.0);
             coords.set(axis::VSCROLL, steps.1);

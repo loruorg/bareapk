@@ -2,8 +2,9 @@
 //!
 //! The first code of a method counts its calls and the rounds of its loops, if it has calls whose target depends on the
 //! object. Each such call notes the classes of its objects. When the count is full for the first time, the notes are thrown
-//! away, because a program does other things while it starts. When it is full again, the compiler makes better code out of
-//! the notes. An activation that is in a loop then goes on in that code.
+//! away, because a program does other things while it starts. When it is full again, the compiler decides if the method has
+//! run long enough to be worth more work. If so, it makes better code out of the notes, and an activation that is in a loop
+//! goes on in that code. Else the count starts again.
 
 use std::sync::atomic::{AtomicU64, Ordering::*};
 
@@ -32,13 +33,11 @@ pub type Path = Vec<(u32, u32)>;
 /// A call, and the classes of its objects.
 pub type Seen = (Path, Vec<&'static Class>);
 
-/// The high half of the word with the count.
+/// The high half of the word with the count: how often it was full, until the compiler has the notes.
 mod phase {
     /// The first count. Its notes do not matter.
     pub const START: u64 = 0;
-    pub const NOTING: u64 = 1;
-    /// The compiler has the notes.
-    pub const DONE: u64 = 2;
+    pub const DONE: u64 = 1 << 20;
 }
 
 /// The sign of the word: the method has other code, and calls that still come here go on there.
@@ -137,12 +136,13 @@ impl Env {
         let count = vm.cell(unit.counter.load(Relaxed));
         let passed_on = count.load(Relaxed) & PASSED_ON;
         let phase = (count.load(Relaxed) & !PASSED_ON) >> 32;
+        let Some(compiler) = vm.compiler.get() else { return 0 };
+        let is_enough = phase != phase::START && compiler.is_enough(unit, phase as u32);
+        let next = if is_enough { phase::DONE } else { (phase + 1).min(phase::DONE) };
         // Several threads can come here at once. One of them goes on.
-        let next = (phase + 1).min(phase::DONE);
         if (count.swap(next << 32 | passed_on, Relaxed) & !PASSED_ON) >> 32 != phase {
             return 0;
         }
-        let Some(compiler) = vm.compiler.get() else { return 0 };
         let method = vm.method_at(unit.method);
         let at = Some(loop_at).filter(|at| *at != u32::MAX);
         match phase {
@@ -150,8 +150,7 @@ impl Env {
                 let cells = vm.probes(unit).iter().flat_map(|p| (0..SEEN).map(move |n| p.cells + n * 8));
                 cells.for_each(|c| vm.cell(c).store(0, Relaxed));
             }
-            phase::NOTING => compiler.improve(self, method, unit, at),
-            _ => {
+            phase::DONE => {
                 let loops = vm.loops.lock().unwrap_or_else(|e| e.into_inner());
                 let better = at.and_then(|at| loops.get(&(method.id, at)).copied().flatten());
                 // Code that counts itself is not better.
@@ -159,6 +158,8 @@ impl Env {
                     return self.at(better.entry.load(Relaxed)) as u64;
                 }
             }
+            _ if is_enough => compiler.improve(self, method, unit, at),
+            _ => {}
         }
         0
     }

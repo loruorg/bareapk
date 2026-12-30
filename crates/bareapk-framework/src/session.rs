@@ -48,6 +48,8 @@ pub(crate) struct Session {
     pub os: Arc<Os>,
     pub log: Arc<Log>,
     pub start: Instant,
+    /// What must stop with the session.
+    helpers: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
     jni: OnceLock<Arc<Jni>>,
@@ -88,6 +90,7 @@ impl Session {
             os,
             log,
             start: Instant::now(),
+            helpers: Mutex::default(),
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
             jni: OnceLock::new(),
@@ -122,7 +125,21 @@ impl Session {
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
         if self.ended.set(reason.clone()).is_ok() {
+            for stop in std::mem::take(&mut *self.helpers.lock()) {
+                stop();
+            }
             self.host.event(Event::Ended(reason));
+        }
+    }
+
+    /// Runs `stop` when the session ends, for threads and connections of the computer that would go on without it.
+    pub fn at_end(&self, stop: impl FnOnce() + Send + 'static) {
+        self.helpers.lock().push(Box::new(stop));
+        if self.has_ended() {
+            // It ended a moment ago and does not look again.
+            for stop in std::mem::take(&mut *self.helpers.lock()) {
+                stop();
+            }
         }
     }
 

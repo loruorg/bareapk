@@ -8,6 +8,7 @@ use crate::color::Color;
 use crate::filter::ImageFilter;
 use crate::geom::{IRect, Matrix, Rect, pt};
 use crate::path::Path;
+use crate::raster::BlendMode;
 use crate::shader::TileMode;
 
 const RED: Color = Color::new(1.0, 0.0, 0.0, 1.0);
@@ -45,6 +46,22 @@ fn at(b: &Bitmap, x: u32, y: u32) -> u32 {
 }
 
 #[test]
+fn without_overlaps_each_call_gets_the_alpha() {
+    let child = node([0, 0, 50, 50], |rec| {
+        rec.push(Op::Color(RED, BlendMode::SrcOver));
+        rec.push(Op::Color(BLUE, BlendMode::SrcOver));
+    });
+    let root = node([0, 0, 100, 100], |rec| rec.push(Op::Node(child.clone())));
+    for (overlapping, expected) in [(false, 0xff80_40bf_u32), (true, 0xff80_80ff)] {
+        child.update(|p| (p.alpha, p.overlapping) = (0.5, overlapping));
+        let (b, _) = frame(&root);
+        let got = at(&b, 20, 20);
+        let near = got.to_be_bytes().iter().zip(expected.to_be_bytes()).all(|(a, b)| a.abs_diff(b) <= 1);
+        assert!(near, "{overlapping}: {got:x} {expected:x}");
+    }
+}
+
+#[test]
 fn properties_place_and_cut_the_content() {
     let child = block([10, 20, 40, 60], RED);
     let root = node([0, 0, 100, 100], |rec| {
@@ -60,7 +77,7 @@ fn properties_place_and_cut_the_content() {
     assert!(root.sync(0).damage.is_empty());
     child.update(|p| {
         p.translation[0] = 10.0;
-        p.alpha = 0.5;
+        (p.alpha, p.overlapping) = (0.5, true);
     });
     let (b, damage) = frame(&root);
     assert_eq!(damage, IRect::new(15, 20, 55, 60));
@@ -286,4 +303,28 @@ fn animators_run_without_the_app() {
     Surface::new(&b).draw(|c| root.draw(c));
     assert_eq!((at(&b, 55, 45), at(&b, 45, 45), at(&b, 55, 5)), (0xffff0000, 0, 0));
     assert!(root.sync(1200 * MS).damage.is_empty());
+}
+
+#[test]
+fn a_dark_theme_changes_light_content() {
+    // A white background below a black sign, as two views of a list.
+    let behind = block([0, 0, 100, 100], Color::WHITE);
+    let sign = block([10, 10, 80, 80], Color::BLACK);
+    let root = node([0, 0, 100, 100], |rec| {
+        rec.push(Op::Node(behind.clone()));
+        rec.push(Op::Node(sign.clone()));
+    });
+    let look = |changes: Changes| {
+        let b = Bitmap::new(ImageInfo::rgba(100, 100)).unwrap();
+        Surface::new(&b).draw(|c| root.draw(c));
+        (at(&b, 5, 5), at(&b, 40, 40), changes.damage.is_empty())
+    };
+    assert_eq!(look(root.sync_dark(0)), (0xff1b1b1b, 0xffffffff, false));
+    assert_eq!(look(root.sync_dark(0)), (0xff1b1b1b, 0xffffffff, true));
+    // A view can refuse. It has to give its content again, as views do it.
+    sign.update(|p| p.may_get_dark = false);
+    let mut rec = Recorder::new(70, 70);
+    rec.push(Op::Rect(Rect::new(0.0, 0.0, 70.0, 70.0), fill(Color::BLACK)));
+    sign.set_list(Some(rec.finish()));
+    assert_eq!(look(root.sync_dark(0)), (0xff1b1b1b, 0xff000000, false));
 }

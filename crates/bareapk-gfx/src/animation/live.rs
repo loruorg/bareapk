@@ -120,6 +120,12 @@ impl Live for LiveDraw {
         false
     }
 
+    fn recolored(&self, change: &dyn Fn(Color) -> Color) -> Option<Arc<dyn Live>> {
+        let LiveShape::Ripple(values, color, effect) = &self.shape else { return None };
+        let shape = LiveShape::Ripple(values.clone(), change(*color), effect.clone());
+        Some(Arc::new(LiveDraw::new(shape, self.paint.clone())))
+    }
+
     fn bounds(&self) -> Rect {
         let v: Vec<f32> = self.values().iter().map(|v| v.get()).collect();
         let edge = self.paint.get().stroke.width;

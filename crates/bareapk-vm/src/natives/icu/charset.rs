@@ -149,6 +149,9 @@ fn places(env: &Env, data: Ref) -> Result<(usize, usize), Thrown> {
     Ok((d.get(0) as usize, d.get(1) as usize))
 }
 
+/// Characters that go from one array to the other at once.
+const PIECE: usize = 64;
+
 fn decode(
     env: &Env,
     c: Peer<Converter>,
@@ -166,7 +169,8 @@ fn decode(
     let inner = &mut *guard;
     let kept = inner.decode.bytes.len();
     let mut bytes = std::mem::take(&mut inner.decode.bytes);
-    bytes.extend(input.iter().map(|b| b as u8));
+    bytes.resize(kept + input.len(), 0);
+    input.read(0, bytemuck::cast_slice_mut(&mut bytes[kept..]));
     let (mut at, mut out, mut wrong) = (0, 0, 0);
     let mut code = 0;
     let waiting = std::mem::take(&mut inner.decode.units);
@@ -184,7 +188,23 @@ fn decode(
         inner.decode.units = waiting[room..].to_vec();
         code = NO_ROOM;
     }
+    let is_plain = c.kind.keeps_ascii();
     while code == 0 && at < bytes.len() {
+        if is_plain {
+            // Most text is ASCII, and goes in one step up to the next other character.
+            let run = &bytes[at..bytes.len().min(at + output.len() - out)];
+            let run = &run[..run.iter().position(|b| !b.is_ascii()).unwrap_or(run.len())];
+            for piece in run.chunks(PIECE) {
+                let mut units = [0; PIECE];
+                units.iter_mut().zip(piece).for_each(|(u, b)| *u = u16::from(*b));
+                output.write(out, &units[..piece.len()]);
+                out += piece.len();
+            }
+            at += run.len();
+            if at == bytes.len() {
+                break;
+            }
+        }
         let before = inner.decode.clone();
         let step = c.kind.decode(&bytes[at..], &mut inner.decode);
         let (units, used): (&[u16], u8) = match &step {
@@ -254,10 +274,26 @@ fn encode(
     let inner = &mut *guard;
     let kept = usize::from(inner.encode.high.is_some());
     let mut units: Vec<u16> = inner.encode.high.take().into_iter().collect();
-    units.extend(input.iter());
+    units.resize(kept + input.len(), 0);
+    input.read(0, &mut units[kept..]);
     let (mut at, mut out, mut wrong, mut code) = (0, 0, 0, 0);
     let mut made = Vec::new();
+    let is_plain = c.kind.keeps_ascii();
     while at < units.len() {
+        if is_plain {
+            let run = &units[at..units.len().min(at + output.len() - out)];
+            let run = &run[..run.iter().position(|u| *u >= 0x80).unwrap_or(run.len())];
+            for piece in run.chunks(PIECE) {
+                let mut bytes = [0; PIECE];
+                bytes.iter_mut().zip(piece).for_each(|(b, u)| *b = *u as i8);
+                output.write(out, &bytes[..piece.len()]);
+                out += piece.len();
+            }
+            at += run.len();
+            if at == units.len() {
+                break;
+            }
+        }
         let unit = units[at];
         let (step, used) = match unit {
             0xd800..0xdc00 => match units.get(at + 1) {
