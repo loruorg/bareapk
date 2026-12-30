@@ -3,7 +3,8 @@
 use wgpu::TextureFormat as T;
 
 use crate::device::{
-    Blend, BlendEquation, BlendFactor, Channel, Compare, Element, Filter, Kind, Number, StencilOp, Topology, Wrap,
+    Blend, BlendEquation, BlendFactor, Channel, Compare, Element, Filter, Kind, Number, StencilOp, Topology,
+    Wrap,
 };
 use crate::pixels::format::{Compressed, Format as F};
 

@@ -363,7 +363,8 @@ impl Tools {
         if b.depth
             && let Some(source) = &b.from.depth
         {
-            let of = Source { texture: &source.texture, level: source.level, layer: source.layer, opaque: false };
+            let of =
+                Source { texture: &source.texture, level: source.level, layer: source.layer, opaque: false };
             let kernel = if samples { Kernel::CopyDepthSamples } else { Kernel::CopyDepth };
             let raster = Raster { depth: Some(Compare::Always), depth_write: true, ..nothing.clone() };
             let source = Some((of, Filter::Nearest));
@@ -376,7 +377,8 @@ impl Tools {
             // No shader can write the stencil, so each bit is a draw that leaves out some pixels.
             let clear = Clear { stencil: Some((0, 255)), area: scissor, ..Clear::default() };
             self.clear(device, &bare, &clear);
-            let of = Source { texture: &source.texture, level: source.level, layer: source.layer, opaque: false };
+            let of =
+                Source { texture: &source.texture, level: source.level, layer: source.layer, opaque: false };
             let kernel = if samples { Kernel::CopyStencilSamples } else { Kernel::CopyStencil };
             for bit in 0..8 {
                 let side =

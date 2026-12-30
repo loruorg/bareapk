@@ -406,7 +406,10 @@ fn a_part_of_a_depth_can_be_written() {
         gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST));
         let near = [0u16; 64];
         let far = [0xffffu16; 8];
-        gl!(app, glTexImage2D(TEXTURE_2D, 0, DEPTH_COMPONENT16, 8, 8, 0, DEPTH_COMPONENT, UNSIGNED_SHORT, &near));
+        gl!(
+            app,
+            glTexImage2D(TEXTURE_2D, 0, DEPTH_COMPONENT16, 8, 8, 0, DEPTH_COMPONENT, UNSIGNED_SHORT, &near)
+        );
         gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 4, 2, 2, 4, DEPTH_COMPONENT, UNSIGNED_SHORT, &far));
         whole(app, "uniform highp sampler2D map; void main() { color = vec4(texture(map, uv).r, 1, 0, 1); }");
         draw(app);

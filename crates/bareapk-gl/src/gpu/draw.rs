@@ -11,8 +11,7 @@ use super::work::{Place, Work};
 use super::{Gpu, SamplerKey, formats};
 use crate::device::driver::numbers;
 use crate::device::{
-    Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Target, Topology,
-    Vertices,
+    Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Target, Topology, Vertices,
 };
 use crate::glsl::Stage;
 use crate::glsl::lower::{
@@ -604,7 +603,8 @@ impl Gpu {
                 let mixes = own.is_filterable()
                     || (own.class() == Class::Float && features.contains(wgpu::Features::FLOAT32_BLENDABLE));
                 let mut blend = d.raster.blend[i].filter(|_| mixes && fits);
-                if let Some((other, _)) = blend.as_ref().filter(|_| formats::has_limit(own)).and_then(formats::one_constant)
+                if let Some((other, _)) =
+                    blend.as_ref().filter(|_| formats::has_limit(own)).and_then(formats::one_constant)
                 {
                     (blend, tinted) = (Some(other), tinted | 1 << i);
                 }
@@ -649,8 +649,12 @@ impl Gpu {
                 ..self.stage_options(&bound.options, linked, Stage::Vertex)
             }
         };
-        let fragment =
-            Options { points, dropped, tinted, ..self.stage_options(&bound.options, linked, Stage::Fragment) };
+        let fragment = Options {
+            points,
+            dropped,
+            tinted,
+            ..self.stage_options(&bound.options, linked, Stage::Fragment)
+        };
         let topology = if points {
             wgpu::PrimitiveTopology::TriangleList
         } else if apart {
