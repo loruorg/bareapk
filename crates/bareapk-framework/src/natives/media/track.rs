@@ -181,12 +181,7 @@ fn set_speed(env: &Env, this: Ref, params: Ref) -> Result<(), Thrown> {
 
 fn speed(env: &Env, this: Ref) -> Result<Ref, Thrown> {
     let (speed, pitch) = player(env, this)?.track.speed();
-    let params = env.new_object("android/media/PlaybackParams", "()V", ())?;
-    let same = "Landroid/media/PlaybackParams;";
-    env.call::<Ref>(params, "setSpeed", &format!("(F){same}"), (speed,))?;
-    env.call::<Ref>(params, "setPitch", &format!("(F){same}"), (pitch,))?;
-    env.call::<Ref>(params, "allowDefaults", &format!("(){same}"), ())?;
-    Ok(params)
+    super::playback_params(env, speed, pitch)
 }
 
 /// Starts, changes or ends a curve for the volume. Returns its number.

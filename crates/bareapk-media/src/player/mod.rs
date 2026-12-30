@@ -48,6 +48,8 @@ struct State {
     target: (i64, Seek),
     /// Threads that have not done the last jump yet.
     jumping: usize,
+    /// The owner waits for the end of the jump.
+    asked: bool,
     /// Threads that have nothing more to play.
     done: usize,
     /// Threads that play a stream.
@@ -114,6 +116,7 @@ impl Player {
             jump: 0,
             target: (0, Seek::Before),
             jumping: 0,
+            asked: false,
             done: 0,
             threads: 0,
             clock: Clock::default(),
@@ -232,7 +235,7 @@ impl Player {
         let mut s = self.shared.state.lock();
         self.shared.jump(&mut s, self.duration.map_or(time, |d| time.min(d)).max(0), how);
         self.run(&mut s);
-        s.wants_picture = true;
+        (s.wants_picture, s.asked) = (true, true);
         drop(s);
         self.shared.changed.notify_all();
     }
@@ -333,8 +336,7 @@ impl Shared {
             s.clock.set(t);
         }
         s.jumping -= 1;
-        // The first jump is the way to the start, which nobody has asked for.
-        let asked = known > 1 && s.jumping == 0;
+        let asked = s.jumping == 0 && std::mem::take(&mut s.asked);
         if s.jumping == 0 && s.playing {
             s.clock.start();
             self.with_track(Track::start);
@@ -346,7 +348,7 @@ impl Shared {
         }
     }
 
-    /// A thread has nothing more to play. The last one ends the file, or begins it again. Returns false when it ends.
+    /// A thread has nothing more to play. The last one ends the file, or begins it again.
     fn finished(&self, known: u64) {
         let mut s = self.state.lock();
         if s.jump != known || s.ended {

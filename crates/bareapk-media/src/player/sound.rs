@@ -83,6 +83,15 @@ pub fn run(shared: &Shared) -> Result<()> {
         if left.is_empty() {
             let packet = shared.file.lock().read(*n)?;
             let Some(packet) = packet else {
+                let again = shared.pictures.is_none() && shared.state.lock().looping && frames > 0;
+                if again {
+                    // The start follows without a gap.
+                    shared.file.lock().seek(*n, 0, Seek::Before)?;
+                    decoder.reset();
+                    skip = delay as usize;
+                    shared.state.lock().clock.mark(frames, 0);
+                    continue;
+                }
                 end(shared, known, frames);
                 // Another jump begins it again.
                 let s = shared.wait(shared.state.lock(), known, |_| false);
