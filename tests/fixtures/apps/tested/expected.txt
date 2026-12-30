@@ -10,10 +10,12 @@ Tested: opened with null
 Tests: argument small
 Tests: com.bareapk.tests tests com.bareapk.tested
 Tests: resources Tests of the app
+Tests: library /system/framework/android.test.base.jar
 Tested: opened with tests
 Tested: pressed
 Tests: button Pressed
 Tests: field abc
+Tests: touch mode false then true
 Tests: root of com.bareapk.tested
 Tests: node android.widget.Button android:id/button1 true
 Tested: pressed

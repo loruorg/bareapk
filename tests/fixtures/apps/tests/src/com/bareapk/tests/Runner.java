@@ -12,6 +12,8 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
+import java.io.IOException;
+import java.util.zip.ZipFile;
 
 /** Tests in the process of the app: they open its activity, touch it and write into it. */
 public class Runner extends Instrumentation {
@@ -30,6 +32,13 @@ public class Runner extends Instrumentation {
         Log.i("Tests", "argument " + arguments.getString("size"));
         Log.i("Tests", getContext().getPackageName() + " tests " + getTargetContext().getPackageName());
         Log.i("Tests", "resources " + getContext().getString(R.string.app_name));
+        for (String file : getTargetContext().getApplicationInfo().sharedLibraryFiles) {
+            try (ZipFile library = new ZipFile(file)) {
+                Log.i("Tests", "library " + library.getName());
+            } catch (IOException e) {
+                Log.e("Tests", file, e);
+            }
+        }
         Intent intent = getTargetContext().getPackageManager()
                 .getLaunchIntentForPackage(getTargetContext().getPackageName());
         Activity activity = startActivitySync(intent.putExtra("by", "tests"));
@@ -45,6 +54,11 @@ public class Runner extends Instrumentation {
         sendStringSync("abc");
         waitForIdleSync();
         Log.i("Tests", "field " + text(field));
+        // Keys end the touch mode, and only then a list has a selection.
+        boolean afterKeys = field.isInTouchMode();
+        setInTouchMode(true);
+        waitForIdleSync();
+        Log.i("Tests", "touch mode " + afterKeys + " then " + field.isInTouchMode());
 
         UiAutomation automation = getUiAutomation();
         AccessibilityNodeInfo root = automation.getRootInActiveWindow();
