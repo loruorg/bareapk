@@ -59,11 +59,17 @@ pub struct Settings {
     pub compiler: bareapk_jit::Options,
     /// Use the start image of the platform if there is one.
     pub start_image: bool,
+    /// Write the names of Java methods with machine code to `/tmp/perf-PID.map`, where the profiler of Linux looks for them.
+    pub lists_code: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { compiler: bareapk_jit::Options::default(), start_image: crate::USES_START_IMAGE }
+        Settings {
+            compiler: bareapk_jit::Options::default(),
+            start_image: crate::USES_START_IMAGE,
+            lists_code: false,
+        }
     }
 }
 

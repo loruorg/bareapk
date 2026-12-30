@@ -26,6 +26,7 @@ pub mod feedback;
 pub mod helper;
 pub(crate) mod kept;
 pub mod layout;
+pub(crate) mod listing;
 mod lookup;
 mod memory;
 mod signature;
@@ -345,6 +346,7 @@ impl Vm {
     pub fn install(&self, unit: &'static Unit, code: &MachineCode) -> std::io::Result<()> {
         let mut links = self.links_for(code)?;
         self.place_code(unit, code, &mut links)?;
+        self.list_code(unit, "");
         let method = self.method_at(unit.method);
         let old = self.unit_at(method.unit.load(Acquire));
         self.enter(method, unit);
@@ -362,6 +364,7 @@ impl Vm {
     pub fn install_loop(&self, pc: u32, unit: &'static Unit, code: &MachineCode) -> std::io::Result<()> {
         let mut links = self.links_for(code)?;
         self.place_code(unit, code, &mut links)?;
+        self.list_code(unit, " (loop)");
         self.loops.lock().unwrap_or_else(|e| e.into_inner()).insert((unit.method, pc), Some(unit));
         Ok(())
     }
