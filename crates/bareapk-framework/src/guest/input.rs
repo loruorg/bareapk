@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use bareapk_native::{Objects, Thread, user};
+use bareapk_native::{Objects, Thread};
 use bareapk_os::abi::{EFD_CLOEXEC, EFD_NONBLOCK};
 use bareapk_os::{Fd, Os};
 use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
