@@ -153,6 +153,23 @@ impl BufferPart {
     }
 }
 
+/// The bytes of a `ByteBuffer` from one index up to another one, also when Java does not give its array.
+pub(super) fn read_buffer(env: &Env, buffer: Ref, start: i32, end: i32) -> Result<Vec<u8>, Thrown> {
+    let hidden =
+        env.field::<i64>(buffer, "address")? == 0 && !env.call::<bool>(buffer, "hasArray", "()Z", ())?;
+    if !hidden {
+        return Ok(BufferPart::between(env, buffer, start, end)?.to_vec());
+    }
+    let own: Ref = env.call(buffer, "duplicate", "()Ljava/nio/ByteBuffer;", ())?;
+    let _: Ref = env.call(own, "limit", "(I)Ljava/nio/Buffer;", (end,))?;
+    let _: Ref = env.call(own, "position", "(I)Ljava/nio/Buffer;", (start,))?;
+    let count = end.saturating_sub(start).max(0);
+    let array = env.new_array_from(&vec![0i8; count as usize])?;
+    let _: Ref = env.call(own, "get", "([B)Ljava/nio/ByteBuffer;", (array,))?;
+    let bytes = env.array_range::<i8>(array, 0, count)?.to_vec();
+    Ok(bytes.into_iter().map(|b| b as u8).collect())
+}
+
 /// The first byte and the number of bytes of an array.
 fn part<T: bareapk_vm::JavaType>(env: &Env, array: Ref) -> Result<(*mut u8, usize), Thrown> {
     let elements = env.elements::<T>(array)?;

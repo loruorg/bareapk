@@ -93,6 +93,12 @@ impl Looper {
         Ok(looper)
     }
 
+    /// The looper of the calling thread, if it has one.
+    pub fn of_this_thread(env: &Env) -> Option<Arc<Self>> {
+        let id = std::thread::current().id();
+        env.vm().extension::<Loopers>().threads.lock().get(&id).and_then(Weak::upgrade)
+    }
+
     /// Since when the thread waits for work, or None while it works.
     pub fn asleep_since(&self) -> Option<Instant> {
         *self.asleep.lock()
