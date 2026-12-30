@@ -224,6 +224,22 @@ impl DexFile {
         Ok(DexFile::with(Tables::new(space, &dex).map_err(no_memory)?, dex, location))
     }
 
+    /// A file whose tables have a certain place, for the maker of app classes.
+    pub(crate) fn placed(space: &Space, data: &'static [u8], tables: u32) -> Result<DexFile, Error> {
+        let dex = Dex::parse(data)?;
+        let (head, before, len) = Tables::plan(&dex);
+        let no_place = |_| Error::Invalid { what: "no place for the tables of a file", offset: 0 };
+        let start = tables.checked_sub(before as u32).ok_or(Error::Invalid { what: "the place", offset: 0 })?;
+        space.place_zeros(start, before + len).map_err(no_place)?;
+        let p = space.at(tables).cast::<Tables>();
+        // SAFETY: the memory is new, has the length for the tables, and the place is one that `new` has chosen once.
+        let there: &'static Tables = unsafe {
+            p.write(head);
+            &*p
+        };
+        Ok(DexFile::with(there, dex, "an app"))
+    }
+
     /// The boot files with the tables that a start image has between `next` and `end`. None if it is not for these files.
     pub(crate) fn ahead(
         space: &Space,

@@ -157,7 +157,7 @@ fn place(env: &Env, draft: Draft, methods: &'static [Method], slots: usize) -> N
         depth,
         status: AtomicU8::new(if draft.initialized { Status::Initialized } else { Status::Linked } as u8),
         letter: draft.letter,
-        loader: draft.loader.id as u16,
+        loader: AtomicU16::new(draft.loader.id as u16),
         display,
         superclass: At::of(draft.superclass),
         component: At::of(draft.component),

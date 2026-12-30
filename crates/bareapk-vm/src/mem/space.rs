@@ -9,7 +9,7 @@ use super::range::{Access, Range};
 use super::sys;
 use crate::class::METHOD_SIZE;
 use crate::class::at::Tables;
-use crate::image::format::{ALIGN, ImageFile, Kind};
+use crate::image::format::{self, ALIGN, ImageFile, Kind};
 use crate::registry::NativeCode;
 
 /// Class data starts here. Lower offsets are never mapped, so a null reference that slips through faults.
@@ -67,6 +67,8 @@ pub struct Space {
     natives: Mutex<Grown>,
     /// Guest code with addresses of 32 bits lives in the range too.
     shared: bool,
+    /// Class data of the start image ends here.
+    image_end: u32,
     /// Mapped files that nobody writes to: start and length.
     mapped: Mutex<Vec<(usize, usize)>>,
 }
@@ -75,11 +77,13 @@ pub struct Space {
 struct Grown {
     next: u32,
     ready: u32,
+    /// It never goes past this place.
+    limit: u32,
 }
 
 impl Grown {
-    fn at(start: u32) -> Mutex<Grown> {
-        Mutex::new(Grown { next: start, ready: start })
+    fn between(start: u32, limit: u32) -> Grown {
+        Grown { next: start, ready: start, limit }
     }
 }
 
@@ -140,8 +144,9 @@ impl Space {
             base,
             range,
             files_next: Mutex::new(FILES_START),
-            meta: Grown::at(META_START),
-            natives: Grown::at(NATIVES_START),
+            meta: Mutex::new(Grown::between(META_START, HEAP_START)),
+            natives: Mutex::new(Grown::between(NATIVES_START, NATIVES_END)),
+            image_end: image.and_then(|i| i.head.section(Kind::Classes)).map_or(META_START, |c| c.place + c.length),
             shared,
             mapped: Mutex::default(),
         };
@@ -161,8 +166,62 @@ impl Space {
             self.commit(start, ready - start)?;
         }
         self.commit(HEAT_START, (ready - META_START) / METHOD_SIZE * 4)?;
-        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = Grown { next: start, ready };
+        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = Grown { next: start, ready, limit: HEAP_START };
         Ok(())
+    }
+
+    pub fn image_end(&self) -> u32 {
+        self.image_end
+    }
+
+    /// Lets class data go to a part between the files from now on.
+    pub fn put_classes_at(&self, start: u32, len: u32) -> io::Result<()> {
+        if self.files_end() > start || !self.skip_files_to(start + len) {
+            return Err(io::Error::other("the place for class data is not free"));
+        }
+        self.range.open(start as usize, len as usize)?;
+        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = Grown::between(start, start + len);
+        Ok(())
+    }
+
+    /// Maps the sections of a file behind everything that the session has so far. Writes to them stay in this process.
+    pub fn add_sections(&self, image: &ImageFile) -> io::Result<()> {
+        let (free, limit) = (self.files_end(), self.files_limit());
+        let fits = |s: &&format::Section| s.place >= free && s.place + s.length <= limit;
+        if !image.head.sections.iter().all(|s| fits(&s)) {
+            return Err(io::Error::other("the place of a section is not free"));
+        }
+        for s in &image.head.sections {
+            self.range.map_file(s.place as usize, &image.file, s.offset, s.length as usize, Access::Copy)?;
+        }
+        Ok(())
+    }
+
+    /// Makes room for the counters of methods in class data between the files.
+    pub fn add_counters(&self, start: u32, len: u32) -> io::Result<()> {
+        let counters = self.add_zeros((len / METHOD_SIZE * 4 + 4) as usize)?;
+        self.tables().set_counters(start, self.offset_of(counters));
+        Ok(())
+    }
+
+    /// Maps a part of a file so that its bytes start at a certain place, as [`add_file`](Self::add_file) did it in another
+    /// session.
+    pub fn place_file(&self, place: u32, file: &File, offset: u64, len: usize) -> io::Result<&'static [u8]> {
+        let skip = (offset % sys::PAGE as u64) as u32;
+        if place % sys::PAGE as u32 != skip || !self.skip_files_to(place - skip) {
+            return Err(io::Error::other("the place of a file is not free"));
+        }
+        let bytes = self.add_file(file, offset, len)?;
+        debug_assert_eq!(self.offset_of(bytes.as_ptr()), place);
+        Ok(bytes)
+    }
+
+    /// New memory at a certain place, as [`add_zeros`](Self::add_zeros) gave it in another session.
+    pub fn place_zeros(&self, place: u32, len: usize) -> io::Result<()> {
+        if !self.skip_files_to(place) {
+            return Err(io::Error::other("the place of the tables is not free"));
+        }
+        self.add_zeros(len).map(|_| ())
     }
 
     /// How far class data goes.
@@ -302,7 +361,7 @@ impl Space {
         let at = part.next;
         if at == part.ready {
             let more = sys::PAGE as u32;
-            if at + more > NATIVES_END {
+            if at + more > part.limit {
                 return None;
             }
             // SAFETY: the pages lie in the part for these words, and nobody uses them yet.
@@ -350,7 +409,7 @@ impl Space {
         let size = (size.next_multiple_of(8)) as u32;
         let mut part = self.meta.lock().unwrap_or_else(|e| e.into_inner());
         let start = part.next;
-        let end = start.checked_add(size).filter(|e| *e <= HEAP_START);
+        let end = start.checked_add(size).filter(|e| *e <= part.limit);
         let Some(end) = end else { panic!("the class data of this app needs more than 255 MB") };
         if end > part.ready {
             let to = end.next_multiple_of(META_STEP);
@@ -359,6 +418,10 @@ impl Space {
             // counters for them.
             let done = unsafe {
                 sys::commit(self.at(part.ready), (to - part.ready) as usize).and_then(|()| {
+                    if part.ready >= HEAP_START {
+                        // Methods of the maker of app classes never run.
+                        return Ok(());
+                    }
                     sys::commit(self.at(heat(part.ready)), (heat(to) - heat(part.ready)) as usize)
                 })
             };

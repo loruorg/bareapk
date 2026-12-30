@@ -140,13 +140,18 @@ impl Env {
                 Ok(Some(loader.note(self.array_of(component)?)))
             }
             [b'L', .., b';'] => {
-                if loader.is_boot() {
-                    match loader.path.get().and_then(|p| p.find(descriptor)) {
-                        Some((file, def)) => self.define(loader, file, def).map(Some),
-                        None => Ok(None),
+                if !loader.is_boot() {
+                    if loader.path.get().is_none() {
+                        return self.load_with_java(loader, descriptor);
                     }
-                } else {
-                    self.load_with_java(loader, descriptor)
+                    // The maker of app classes has no Java code for its loader. The platform comes first, as in a session.
+                    if let Some(class) = self.load(self.vm().boot_loader(), descriptor)? {
+                        return Ok(Some(loader.note(class)));
+                    }
+                }
+                match loader.path.get().and_then(|p| p.find(descriptor)) {
+                    Some((file, def)) => self.define(loader, file, def).map(Some),
+                    None => Ok(None),
                 }
             }
             _ => Ok(None),
@@ -189,7 +194,9 @@ impl Env {
                 }
             }
         }
-        let result = link::define(self, loader, file, def);
+        let result = self
+            .connect_app_class(loader, file, def)
+            .unwrap_or_else(|| link::define(self, loader, file, def));
         if let Ok(c) = result {
             loader.note(c);
         }

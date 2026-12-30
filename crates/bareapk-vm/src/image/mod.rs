@@ -13,6 +13,8 @@ pub(crate) const AGAIN: &[&str] = &["java/lang/System"];
 /// files open.
 const STARTED_FOR_OTHERS: &[&str] = &["java/lang/VMClassLoader"];
 
+pub(crate) mod app;
+pub mod app_make;
 pub mod format;
 pub(crate) mod journal;
 mod key;
