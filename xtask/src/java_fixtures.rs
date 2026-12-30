@@ -107,7 +107,8 @@ pub(crate) fn class_files(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::R
     Ok(())
 }
 
-fn make_dex(tools: &Tools, classes: &Path, out: &Path) -> Result<()> {
+/// Makes `programs.dex` in `out` from the classes of a folder.
+pub(crate) fn make_dex(tools: &Tools, classes: &Path, out: &Path) -> Result<()> {
     let mut files = Vec::new();
     class_files(classes, &mut files)?;
     let made = out.join("dex");

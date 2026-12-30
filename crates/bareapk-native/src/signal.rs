@@ -353,6 +353,9 @@ pub fn report(thread: &Thread, info: &Info) -> String {
         info.code,
         info.address
     );
+    if let Some(text) = thread.process().abort_message() {
+        s += &format!("Abort message: '{text}'\n");
+    }
     for row in 0..8 {
         let mut line = String::from("   ");
         for (i, x) in c.x[..31].iter().enumerate().skip(row * 4).take(4) {

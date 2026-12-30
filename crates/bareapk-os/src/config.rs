@@ -266,9 +266,20 @@ impl Os {
         if self.mounts.remove(at.trim_end_matches('/')) { Ok(()) } else { Err(crate::Errno::EINVAL) }
     }
 
-    /// Puts a small file with fixed contents into the memory part of the file tree, owned by root.
+    /// Puts a file with fixed contents into the file tree, owned by root. It lies in memory, and takes the place of a file that
+    /// a mount has at this path.
     pub fn add_file(&self, path: &str, contents: Vec<u8>, mode: u32) -> Result<()> {
-        self.root_fs.put(path.trim_start_matches('/'), Some(contents), None, mode)
+        let rel = path.trim_start_matches('/');
+        self.root_fs.put(rel, Some(contents), None, mode)?;
+        let covered = |m: &MountPoint| !m.at.is_empty() && path.starts_with(&format!("{}/", m.at));
+        if self.mounts.list().iter().any(|m| covered(m) || m.at == path) {
+            self.mounts.add(MountPoint {
+                at: path.to_owned(),
+                fs: self.root_fs.clone(),
+                root: rel.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// The host file behind a guest path, for programs of the host that need one. `None` for files without one.

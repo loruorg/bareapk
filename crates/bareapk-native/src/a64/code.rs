@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -110,13 +111,36 @@ struct State {
     /// By the address of their code.
     regions: BTreeMap<u64, Installed>,
     /// Jumps that lead to a guest address, connected or not.
-    links: HashMap<u64, Vec<u64>>,
+    links: Addresses<Vec<u64>>,
 }
+
+/// Addresses need no protection against bad choices, only a good spread.
+#[derive(Default)]
+struct AddressHasher(u64);
+
+impl Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(*b as u64);
+        }
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        let x = (self.0 ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = x ^ x >> 32;
+    }
+}
+
+type Addresses<T> = HashMap<u64, T, BuildHasherDefault<AddressHasher>>;
 
 /// The translations of a process. All threads share them.
 pub struct Code {
     state: Mutex<State>,
-    entries: RwLock<HashMap<u64, u64>>,
+    entries: RwLock<Addresses<u64>>,
     /// Changes when translations have become invalid.
     generation: AtomicU32,
     off: AtomicBool,

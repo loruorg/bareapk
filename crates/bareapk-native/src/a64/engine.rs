@@ -16,6 +16,8 @@ use super::interp::{Flow, step};
 pub struct Shared {
     /// Counts changes of code that was there before.
     changes: AtomicU32,
+    /// Addresses of functions of the host, one for each 8 bytes. Nobody needs to look at the code there.
+    gates: Range<u64>,
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     code: [Code; host::KINDS],
 }
@@ -32,9 +34,15 @@ impl Shared {
         let _ = no_registers;
         Shared {
             changes: AtomicU32::new(0),
+            gates: 0..0,
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             code: std::array::from_fn(|kind| Code::new(Options { no_registers, default_nan: kind != 0 })),
         }
+    }
+
+    /// Calls of addresses in this range stop with [`Stop::Host`]. The program goes on behind the call.
+    pub fn with_gates(gates: Range<u64>) -> Shared {
+        Shared { gates, ..Shared::default() }
     }
 
     /// Guest code in a range has changed or is gone.
@@ -146,6 +154,11 @@ impl Engine {
             if attention.load(Ordering::Relaxed) != 0 {
                 attention.store(0, Ordering::Relaxed);
                 return Ok(Stop::Attention);
+            }
+            if shared.gates.contains(&cpu.pc) {
+                let number = (cpu.pc - shared.gates.start) / 8;
+                cpu.pc = cpu.x[30];
+                return Ok(Stop::Host(number as u16));
             }
             let kind = host::kind(cpu);
             let code = &shared.code[kind];
