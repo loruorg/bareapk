@@ -187,6 +187,7 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::Stop => {
+                crate::web::end(&self.vm);
                 self.session.end(ExitReason::Stopped);
                 Reply::Done
             }

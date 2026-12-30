@@ -1,6 +1,6 @@
 //! Whole files and folders of the guest.
 
-use bareapk_os::abi::{O_CLOEXEC, O_DIRECTORY};
+use bareapk_os::abi::{O_CLOEXEC, O_CREAT, O_DIRECTORY, O_TRUNC, O_WRONLY};
 use bareapk_os::{Os, Result};
 use bytes::Bytes;
 
@@ -23,6 +23,23 @@ pub(crate) fn read(os: &Os, path: &str) -> Result<Vec<u8>> {
     done?;
     out.truncate(len);
     Ok(out)
+}
+
+/// Writes a whole file by its guest path.
+pub(crate) fn write(os: &Os, path: &str, contents: &[u8]) -> Result<()> {
+    let fd = os.open(path, O_CLOEXEC | O_CREAT | O_TRUNC | O_WRONLY, 0o600)?;
+    let mut rest = contents;
+    let done = loop {
+        if rest.is_empty() {
+            break Ok(());
+        }
+        match os.write(fd, rest) {
+            Ok(count) => rest = &rest[count..],
+            Err(error) => break Err(error),
+        }
+    };
+    os.close(fd)?;
+    done
 }
 
 /// The contents of a file, without a copy where the host has it as a file.

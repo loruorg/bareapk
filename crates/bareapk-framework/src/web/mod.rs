@@ -1,0 +1,119 @@
+//! `android.webkit`: the classes behind `WebView`. On a phone they come from a package of their own. Here they are made at
+//! run time, and the pages are those of `bareapk-web`.
+
+mod callbacks;
+mod delegate;
+mod editing;
+mod factory;
+mod history;
+mod messages;
+mod nodes;
+mod objects;
+mod questions;
+mod requests;
+mod settings;
+mod stores;
+mod support;
+mod view;
+mod worker;
+
+use std::sync::{Arc, OnceLock, Weak};
+
+use bareapk_control::Network;
+use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
+use bareapk_web::browser::{Host, Options};
+use bareapk_web::cookies::Jar;
+
+use crate::session::Session;
+use worker::Worker;
+
+/// Folder in the profile for everything that pages store.
+const FOLDER: &str = "web";
+/// The version that a page sees when no browser tells its own.
+const VERSION: &str = "113.0.5672.136";
+
+/// What all web views of a session share.
+pub(crate) struct Web {
+    vm: Weak<Vm>,
+    pub host: Arc<Host>,
+    pub session: Arc<Session>,
+    /// Answers requests of pages, one after the other as on a phone.
+    pub requests: Worker,
+    /// Runs methods that scripts call.
+    pub bridge: Worker,
+    pub stores: stores::Stores,
+}
+
+#[derive(Default)]
+struct Slot(OnceLock<Arc<Web>>);
+
+pub(crate) fn web(env: &Env) -> Arc<Web> {
+    env.vm().extension::<Slot>().0.get_or_init(|| Arc::new(Web::new(env))).clone()
+}
+
+/// Ends the browser of a session, if it has one.
+pub(crate) fn end(vm: &Vm) {
+    if let Some(web) = vm.extension::<Slot>().0.get() {
+        web.host.shut_down();
+    }
+}
+
+impl Web {
+    fn new(env: &Env) -> Self {
+        let session = crate::session::session(env);
+        let folder = session.options.profile.join(FOLDER);
+        let (proxy, is_offline) = match &session.options.network {
+            Network::Host => (None, false),
+            Network::Off => (None, true),
+            Network::Proxy { url } => (Some(url.clone()), false),
+        };
+        let options = Options {
+            density: session.device.state().display.density as f32 / 160.0,
+            proxy,
+            is_offline,
+            fonts: Some(session.options.image.join("fonts")),
+            program: None,
+            folder: folder.join("browser"),
+        };
+        let vm = env.vm();
+        Self {
+            vm: Arc::downgrade(vm),
+            host: Host::new(options, Arc::new(Jar::open(Some(folder.join("cookies.json"))))),
+            session,
+            requests: Worker::new(vm, "ThreadPoolForeg"),
+            bridge: Worker::new(vm, "JavaBridge"),
+            stores: stores::Stores::default(),
+        }
+    }
+
+    pub fn vm(&self) -> Weak<Vm> {
+        self.vm.clone()
+    }
+
+    /// The version of the engine, as the package of a phone would have it.
+    pub fn version(&self) -> String {
+        self.host.program().and_then(|p| p.version.clone()).unwrap_or_else(|| VERSION.into())
+    }
+}
+
+pub(crate) fn register(reg: &mut Registry) {
+    factory::register(reg);
+}
+
+/// `android.net.Uri` of an address.
+fn uri(env: &Env, url: &str) -> Result<Ref, Thrown> {
+    let text = env.new_string(url)?;
+    env.call_static("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", (text,))
+}
+
+/// Gives a value to a `ValueCallback`, which can be null.
+fn give(env: &Env, callback: Ref, value: Ref) -> Result<(), Thrown> {
+    if callback.is_null() {
+        return Ok(());
+    }
+    env.call(callback, "onReceiveValue", "(Ljava/lang/Object;)V", (value,))
+}
+
+fn boolean(env: &Env, value: bool) -> Result<Ref, Thrown> {
+    env.call_static("java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", (value,))
+}

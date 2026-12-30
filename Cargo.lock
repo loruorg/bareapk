@@ -330,6 +330,7 @@ dependencies = [
  "bareapk-pdf",
  "bareapk-sql",
  "bareapk-vm",
+ "bareapk-web",
  "bytemuck",
  "bytes",
  "icu_collator",

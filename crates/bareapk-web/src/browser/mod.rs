@@ -65,7 +65,7 @@ pub struct Host {
     link: Mutex<Option<Arc<Link>>>,
     cookies: Arc<Jar>,
     /// The next browser starts without the files that pages have stored.
-    pub(crate) forgets: AtomicBool,
+    forgets: AtomicBool,
     me: Weak<Host>,
 }
 
@@ -132,14 +132,54 @@ impl Host {
         }
     }
 
+    /// Adds a cookie for an address, also in a running browser. False if a browser would refuse it.
+    pub fn set_cookie(&self, url: &str, header: &str) -> bool {
+        self.read_cookies();
+        let is_set = self.cookies.set(url, header);
+        if is_set {
+            self.write_cookies();
+        }
+        is_set
+    }
+
+    /// Removes all cookies, or those that end with the session. True if there were some.
+    pub fn clear_cookies(&self, only_of_session: bool) -> bool {
+        self.read_cookies();
+        let had = self.cookies.clear(only_of_session);
+        self.write_cookies();
+        // A profile that cannot be written loses this at the end.
+        let _ = self.cookies.save();
+        had
+    }
+
     /// Writes the cookies of the jar into a running browser, after a change.
-    pub fn write_cookies(&self) {
+    fn write_cookies(&self) {
         let Some(link) = self.link() else { return };
         // The answers do not matter, but the order does.
         let _ = link.connection.call(None, "Storage.clearCookies", json!({}));
         for cookie in self.cookies.for_browser() {
             let _ = link.connection.call(None, "Storage.setCookies", json!({ "cookies": [cookie] }));
         }
+    }
+
+    /// Forgets what pages have stored, except cookies: those of one origin, or all.
+    pub fn clear_storage(&self, origin: Option<&str>) {
+        const KINDS: &str = "cache_storage,file_systems,indexeddb,local_storage,service_workers,websql";
+        match self.link() {
+            Some(link) => {
+                let origin = origin.map_or("*", |o| o.trim_end_matches('/'));
+                let params = json!({ "origin": origin, "storageTypes": KINDS });
+                link.connection.send(None, "Storage.clearDataForOrigin", params, None::<fn(cdp::Outcome)>);
+            }
+            // The next browser starts without it. It cannot tell the origins apart before that.
+            None if origin.is_none() => self.forgets.store(true, Ordering::Release),
+            None => {}
+        }
+    }
+
+    /// Ends the browser at once and keeps the cookies.
+    pub fn shut_down(&self) {
+        self.stop();
     }
 
     /// Changes how the next browser starts. One that runs goes on as it is.
@@ -197,7 +237,7 @@ impl Host {
     }
 
     /// Ends the browser. Its cookies stay in the jar.
-    pub(crate) fn stop(&self) {
+    fn stop(&self) {
         let Some(link) = self.link.lock().take() else { return };
         if !link.has_ended.load(Ordering::Acquire) {
             self.save_cookies(&link);
