@@ -234,9 +234,10 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                         // Stores a reference. Whoever reads it must see the object behind it complete: its class, its zeros, and
                         // what the constructor wrote to final fields. So everything before goes first.
                         macro_rules! publish {
-                            ($p:expr, $v:expr) => {
-                                AtomicU32::from_ptr($p.cast()).store($v, Release)
-                            };
+                            ($p:expr, $v:expr, $object:expr) => {{
+                                AtomicU32::from_ptr($p.cast()).store($v, Release);
+                                env.note_refs(Ref::from_offset($object));
+                            }};
                         }
                         macro_rules! aput {
                             ($inst:ident, $t:ty, $shift:expr) => {{
@@ -674,16 +675,15 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                 }
                                 0x4d => {
                                     let p = element!(2, 12, true);
-                                    let v = r!(inst >> 8);
+                                    let (v, array) = (r!(inst >> 8), r!(u!(1) & 0xff));
                                     if v != 0 {
-                                        let array = r!(u!(1) & 0xff);
                                         let of = env.class_of_static(Ref::from_offset(array)).element();
                                         let is = env.class_of_static(Ref::from_offset(v));
                                         if !of.is_some_and(|c| c.id == is.id || is.is_subclass_of(c)) {
                                             throw!(env.throw_store(v, array));
                                         }
                                     }
-                                    publish!(p, v);
+                                    publish!(p, v, array);
                                     next!(2)
                                 }
                                 0x4e | 0x4f => aput!(inst, u8, 0),
@@ -709,7 +709,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     let v = r!(inst >> 8 & 0xf);
                                     let at = (*tables).field_unchecked(u!(1).into()).instance();
                                     if at != 0 && object != 0 {
-                                        publish!(heap!(object, at), v);
+                                        publish!(heap!(object, at), v, object);
                                     } else {
                                         may!(env.put_field(u!(1).into(), object, v.into()));
                                     }
@@ -747,7 +747,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     let v = r!(inst >> 8);
                                     let at = (*tables).field_unchecked(u!(1).into()).fixed();
                                     if at != 0 {
-                                        publish!(base.add(at as usize), v);
+                                        publish!(base.add(at as usize), v, at);
                                     } else {
                                         may!(env.put_static(u!(1).into(), v.into()));
                                     }

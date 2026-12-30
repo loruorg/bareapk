@@ -18,6 +18,11 @@ pub const META_START: u32 = 0x0010_0000;
 pub const HEAP_START: u32 = 0x1000_0000;
 /// The heap cannot grow past this offset.
 pub const HEAP_LIMIT: u32 = 0x3c00_0000;
+/// The [cards](super::cards): a byte for each part of the range with this many bytes as a power of two, from its start to the
+/// end of the heap.
+pub const CARDS_START: u32 = HEAP_LIMIT;
+pub const CARD_SHIFT: u32 = 9;
+const _: () = assert!(CARDS_START + (HEAP_LIMIT >> CARD_SHIFT) <= SESSION_START);
 /// The tables of loaders and DEX files, which are different in each session.
 pub const SESSION_START: u32 = 0x3d00_0000;
 /// Words with the addresses of native code, which methods name by their offset.

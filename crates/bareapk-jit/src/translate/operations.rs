@@ -98,7 +98,7 @@ impl Translator<'_> {
         let at = self.b.ins().iadd(start, args[2]);
         // The place can be any field or element, so nobody may keep or move this access.
         let flags = MemFlagsData::trusted().with_volatile(true);
-        Some(match op {
+        let made = match op {
             Op::Read(_) => Some(self.b.ins().load(ty, flags, at, 0)),
             Op::ReadVolatile(_) => Some(self.b.ins().atomic_load(ty, flags, at)),
             Op::WriteVolatile(_) => {
@@ -112,7 +112,14 @@ impl Translator<'_> {
             }
             Op::GetAndAdd(_) => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Add, at, args[3])),
             _ => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Xchg, at, args[3])),
-        })
+        };
+        // Without an object the note is for the place zero, which nobody asks for.
+        match op {
+            Op::WriteVolatile(b'L') | Op::GetAndSet(b'L') => self.note_refs(args[3], args[1]),
+            Op::CompareAndSet(b'L') => self.note_refs(args[4], args[1]),
+            _ => {}
+        }
+        Some(made)
     }
 
     /// One character of a string, which has 8 or 16 bits for each.

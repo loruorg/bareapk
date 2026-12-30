@@ -6,6 +6,7 @@ use crate::class::dexfile::DexFile;
 use crate::class::loader::descriptor_of;
 use crate::class::unpacked;
 use crate::class::{Class, dotted};
+use crate::mem::collect::Extent;
 use crate::object::{Ref, array_data, shift_of};
 use crate::{Env, Registry, Thrown, Vm};
 
@@ -142,7 +143,7 @@ fn new_array(env: &Env, _: Ref, class: Ref, len: i32) -> Result<Ref, Thrown> {
 impl Env {
     pub(crate) fn collect_if_due(&self) {
         if self.vm().heap().wants_collection() {
-            self.vm().collect(self, false, Some(self.vm().gc_count()));
+            self.vm().collect(self, Extent::Young, Some(self.vm().gc_count()));
         }
     }
 

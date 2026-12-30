@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
+use super::collect::Extent;
 use crate::Vm;
 
 /// The app has stopped working when it took no new part of the heap for this long.
@@ -91,7 +92,7 @@ impl Vm {
         }
         if self.heap().since() >= LITTLE {
             match self.attach("heap", true) {
-                Ok(env) => self.collect(&env, false, None),
+                Ok(env) => self.collect(&env, Extent::Full, None),
                 Err(e) => eprintln!("no memory for a collection: {e}"),
             }
         }

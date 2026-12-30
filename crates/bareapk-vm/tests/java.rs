@@ -135,13 +135,17 @@ impl Harrier {
     fn start(vm: &Arc<Vm>) -> Harrier {
         const CODE: usize = 1 << 20;
         vm.limit_code(CODE);
+        vm.check_collections();
         let is_done = Arc::new(AtomicBool::new(false));
         let (vm, done) = (vm.clone(), is_done.clone());
         let work = move || {
             let env = vm.attach("harrier", true).unwrap();
-            while !done.load(Relaxed) {
+            for round in 0.. {
+                if done.load(Relaxed) {
+                    break;
+                }
                 env.blocking(|| std::thread::sleep(Duration::from_millis(3)));
-                env.collect_garbage();
+                if round % 4 == 0 { env.collect_garbage() } else { env.collect_new_garbage() }
             }
         };
         Harrier { is_done, thread: Some(std::thread::spawn(work)) }

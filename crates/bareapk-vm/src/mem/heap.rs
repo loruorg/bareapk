@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use super::cards::Cards;
 use super::idle::Activity;
 use super::space::{BITS_LEN, HEAP_LIMIT, HEAP_START, MARKS_START, STARTS_START, Space};
 use super::sys;
@@ -31,10 +32,12 @@ pub enum BlockState {
     Free,
     /// Has free lines.
     Holes,
-    /// No free lines, or a thread allocates in it.
+    /// A thread allocates in it, or has done so since the last collection.
     Used,
     /// Objects that live as long as the runtime.
     Immortal,
+    /// No free lines, and nothing new.
+    Full,
 }
 
 /// One bit for each 8 bytes of the heap.
@@ -50,6 +53,11 @@ impl Bits {
     fn new(space: &Space, place: u32, ready: u32) -> std::io::Result<Bits> {
         space.commit(place + ready, BITS_LEN - ready)?;
         Ok(Bits(space.at(place).cast()))
+    }
+
+    /// A table in other memory, which has [`BITS_LEN`] bytes.
+    pub(super) fn at(table: *mut u64) -> Bits {
+        Bits(table.cast())
     }
 
     pub fn address(&self) -> usize {
@@ -186,8 +194,10 @@ pub struct Heap {
     pub space: Arc<Space>,
     /// Which offsets are the start of an object.
     pub starts: Bits,
-    /// Which objects the collector has reached. Only set during a collection.
+    /// Which objects the last collection has reached. Such an object is old, and the others are new.
     pub marks: Bits,
+    /// Which objects got a reference since then.
+    pub(crate) cards: Cards,
     /// The start image has all small objects in front of this place. It is the start of the heap if there is no image.
     pub(crate) ahead_end: u32,
     lines: Box<[AtomicU64]>,
@@ -201,6 +211,8 @@ pub struct Heap {
     native: AtomicUsize,
     /// Bytes that were alive after the last collection.
     live: AtomicUsize,
+    /// The same for the last one that looked at all objects.
+    full_live: AtomicUsize,
     trigger: AtomicUsize,
     /// The least new memory that leads to a collection. See [`Heap::adapt`].
     step: AtomicUsize,
@@ -226,6 +238,7 @@ impl Heap {
         let heap = Heap {
             starts: Bits::new(&space, STARTS_START, ahead.starts)?,
             marks: Bits::new(&space, MARKS_START, 0)?,
+            cards: Cards::new(&space)?,
             space,
             ahead_end,
             lines: (0..count * LINES / 64).map(|_| AtomicU64::new(0)).collect(),
@@ -247,6 +260,7 @@ impl Heap {
             step: AtomicUsize::new(START_STEP),
             activity: Arc::default(),
             live: AtomicUsize::new(0),
+            full_live: AtomicUsize::new(0),
             trigger: AtomicUsize::new(START_STEP),
         };
         ahead.large.iter().for_each(|l| heap.starts.set_alone(l[0]));
@@ -298,6 +312,7 @@ impl Heap {
             3 => BlockState::Holes,
             4 => BlockState::Used,
             5 => BlockState::Immortal,
+            6 => BlockState::Full,
             _ => BlockState::None,
         }
     }
@@ -588,44 +603,66 @@ impl Heap {
         }
     }
 
-    /// Prepares the line marks. Nobody allocates until [`sweep`](Self::sweep) is done.
-    pub fn begin_marking(&self) {
-        let low = self.lock().low;
-        // Lines of the image are never free, so nobody asks for them.
-        let first = Self::index(self.ahead_end) * LINES / 64;
-        for w in &self.lines[first..Self::index(low) * LINES / 64] {
-            w.store(0, Relaxed);
-        }
+    /// The parts of the range that can have objects: small ones, and large ones.
+    pub(crate) fn used_parts(&self) -> [(u32, u32); 2] {
+        let b = self.lock();
+        [(HEAP_START, b.low), (b.high, self.limit)]
     }
 
-    /// Frees each object without a mark. The callers have given up their [`Bump`]s before.
-    pub fn sweep(&self) -> usize {
+    /// Makes all objects new, for a collection that looks at all of them. Nobody allocates until [`sweep`](Self::sweep) is
+    /// done.
+    pub fn forget_marks(&self) {
+        let b = self.lock();
+        // Lines and objects of the image are never free, so nobody asks for them.
+        let first = Self::index(self.ahead_end) * LINES / 64;
+        for w in &self.lines[first..Self::index(b.low) * LINES / 64] {
+            w.store(0, Relaxed);
+        }
+        for start in (self.ahead_end..b.low).step_by(512) {
+            let word = self.marks.word(start);
+            // Pages of the table that are all zero stay as they are.
+            if word.load(Relaxed) != 0 {
+                word.store(0, Relaxed);
+            }
+        }
+        b.large.objects.keys().for_each(|at| self.marks.clear(*at));
+        b.ahead_large.iter().for_each(|l| self.marks.clear(l[0]));
+        drop(b);
+        self.used_parts().into_iter().for_each(|(from, to)| self.cards.clear(from, to));
+    }
+
+    /// True if a collection that looks at all objects can free much of what the ones since the last such one have kept.
+    pub(crate) fn wants_full(&self) -> bool {
+        const LEAST: usize = 4 << 20;
+        let (live, before) = (self.live.load(Relaxed), self.full_live.load(Relaxed));
+        live > before + before / 2 + LEAST || self.used() + self.step.load(Relaxed) > self.max
+    }
+
+    /// Frees each object without a mark. The callers have given up their [`Bump`]s before. `full` tells that old objects can
+    /// be among them.
+    pub fn sweep(&self, full: bool) -> usize {
         let mut b = self.lock();
         let b = &mut *b;
         b.holes.clear();
         b.free.clear();
         let mut live = 0;
         for block in (self.ahead_end..b.low).step_by(BLOCK as usize) {
-            match self.state(block) {
-                BlockState::Clean | BlockState::None => continue,
-                BlockState::Immortal => {
-                    self.clear_marks(block);
-                    continue;
-                }
-                _ => {}
+            let before = self.state(block);
+            if matches!(before, BlockState::Clean | BlockState::None | BlockState::Immortal) {
+                continue;
             }
             let used: u32 = self.lines_of(block).iter().map(|w| w.load(Relaxed).count_ones()).sum();
-            for start in (block..block + BLOCK).step_by(512) {
-                let mark = self.marks.word(start);
-                self.starts.word(start).store(mark.load(Relaxed), Relaxed);
-                mark.store(0, Relaxed);
+            if full || before == BlockState::Used {
+                for start in (block..block + BLOCK).step_by(512) {
+                    self.starts.word(start).store(self.marks.word(start).load(Relaxed), Relaxed);
+                }
             }
             live += (used * LINE) as usize;
             let state = match used as usize {
                 0 => BlockState::Free,
                 // Blocks with few free lines cost more to look through than they give.
                 n if n <= LINES - LINES / 8 => BlockState::Holes,
-                _ => BlockState::Used,
+                _ => BlockState::Full,
             };
             match state {
                 BlockState::Free => b.free.push(block),
@@ -651,12 +688,11 @@ impl Heap {
             }
             b.large.give(at, len);
         }
-        for (at, len) in &b.large.objects {
-            self.marks.clear(*at);
-            live += *len as usize;
-        }
-        b.ahead_large.iter().for_each(|l| self.marks.clear(l[0]));
+        live += b.large.objects.values().map(|len| *len as usize).sum::<usize>();
         self.live.store(live, Relaxed);
+        if full {
+            self.full_live.store(live, Relaxed);
+        }
         self.since.store(0, Relaxed);
         self.native.store(0, Relaxed);
         self.set_trigger(live);
@@ -664,8 +700,10 @@ impl Heap {
     }
 
     fn set_trigger(&self, live: usize) {
+        /// A collection looks at each block once, and this many bytes of them take little of its time.
+        const PART: usize = 32;
         let room = self.max.saturating_sub(live);
-        let wanted = (live * 3 / 4).clamp(self.step.load(Relaxed), 128 << 20);
+        let wanted = self.step.load(Relaxed).max(live / PART);
         self.trigger.store(wanted.min(room.max(1 << 20)), Relaxed);
     }
 
@@ -690,16 +728,6 @@ impl Heap {
     pub fn settle(&self) {
         self.step.store(LEAST_STEP, Relaxed);
         self.set_trigger(self.live.load(Relaxed));
-    }
-
-    fn clear_marks(&self, block: u32) {
-        for start in (block..block + BLOCK).step_by(512) {
-            let word = self.marks.word(start);
-            // Pages of the table that are all zero stay as they are.
-            if word.load(Relaxed) != 0 {
-                word.store(0, Relaxed);
-            }
-        }
     }
 
     /// Gives pages back to the system that no object uses: those of empty blocks, and whole pages between objects.
@@ -786,14 +814,20 @@ mod tests {
         let used = heap.used();
         assert!((4000 * 1024..6000 * 1024).contains(&used), "{used}");
         bump.reset();
-        heap.begin_marking();
+        heap.forget_marks();
         let kept: Vec<_> = all.iter().step_by(96).copied().collect();
         for (at, _) in &kept {
             heap.marks.set(*at);
             heap.mark_lines(*at, 1024);
         }
-        let live = heap.sweep();
+        let live = heap.sweep(true);
         assert_eq!(live, kept.len() * 1024);
+        // Without new marks, a collection of new objects frees what came since then and nothing else.
+        for _ in 0..1000 {
+            heap.alloc(&bump, 1024, true).unwrap();
+        }
+        bump.reset();
+        assert_eq!(heap.sweep(false), live);
         heap.trim();
         for (at, value) in &kept {
             // SAFETY: the object is alive.

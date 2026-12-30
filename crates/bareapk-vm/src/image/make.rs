@@ -19,6 +19,8 @@ use crate::class::at::{At, Many};
 use crate::class::loader::{descriptor_of, hash_of};
 use crate::class::{Class, Method, Status, dotted, flag, mutf8_str};
 use crate::compiled::ahead::{Digest32, Part};
+use crate::mem::collect::Extent;
+use crate::mem::mark::object_size;
 use crate::mem::space::{HEAP_LIMIT, HEAP_START, META_START, STARTS_START};
 use crate::mem::sys;
 use crate::natives::proxy::Proxy;
@@ -307,7 +309,7 @@ fn run_finalizers(env: &Env) -> Result<(), Thrown> {
     let finalizer = "java/lang/ref/FinalizerReference";
     for _ in 0..ROUNDS {
         sys::clear_dead_stack();
-        vm.collect(env, true, None);
+        vm.collect(env, Extent::WithSoft, None);
         let pending = Ref::from_offset(vm.pending.swap(0, Relaxed));
         if pending.is_null() {
             return Ok(());
@@ -432,8 +434,8 @@ fn write(
     journal.objects(vm).into_iter().for_each(|o| named.push(Ref::from_offset(o)));
     // The thread of the maker must not stay because an old place on the stack still names it.
     sys::clear_dead_stack();
-    vm.collect(env, true, None);
-    vm.heap().clear_free(|o| crate::mem::collect::object_size(vm, o));
+    vm.collect(env, Extent::WithSoft, None);
+    vm.heap().clear_free(|o| object_size(vm, o));
     check(env)?;
 
     let names_start = space.files_end();

@@ -214,6 +214,10 @@ pub struct Vm {
     classes: RwLock<Vec<&'static Class>>,
     /// How many of them the start image has.
     pub(crate) ahead_classes: AtomicUsize,
+    /// How many of them were there at the last collection.
+    pub(crate) old_classes: AtomicUsize,
+    /// See [`Vm::check_collections`].
+    pub(crate) checks_collections: AtomicBool,
     /// How many the table of the session has.
     loaders: Mutex<usize>,
     boot: OnceLock<&'static Loader>,
@@ -334,6 +338,8 @@ impl Vm {
             init_gate: (Mutex::new(()), Condvar::new()),
             classes: RwLock::default(),
             ahead_classes: AtomicUsize::new(0),
+            old_classes: AtomicUsize::new(0),
+            checks_collections: AtomicBool::new(false),
             loaders: Mutex::default(),
             boot: OnceLock::new(),
             class_class: OnceLock::new(),

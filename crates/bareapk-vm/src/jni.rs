@@ -176,7 +176,8 @@ impl Env {
             b'C' => self.store_at(place, f.offset, u16::from_raw(raw), order),
             b'S' => self.store_at(place, f.offset, i16::from_raw(raw), order),
             b'J' | b'D' => self.store_at(place, f.offset, raw as i64, order),
-            _ => self.store_at(place, f.offset, raw as i32, order),
+            b'I' | b'F' => self.store_at(place, f.offset, raw as i32, order),
+            _ => self.store_at(place, f.offset, Ref::from_raw(raw), order),
         }
     }
 

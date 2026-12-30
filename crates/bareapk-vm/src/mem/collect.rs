@@ -1,24 +1,40 @@
 //! The garbage collector: stops the world, marks what can be reached on several cores, and sweeps lines.
+//!
+//! Marks stay until the next full collection. So an object with a mark is old, and a young collection follows only what is
+//! new: it starts at the stacks, the handles and the old objects that got a reference since the last collection. Most new
+//! objects die soon, so this gives most of the memory back in a small part of the time.
 
-use std::sync::atomic::{AtomicUsize, Ordering::*};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::Ordering::*;
 use std::time::Instant;
 
-use super::changed::changed;
-use super::heap::{BlockState, Heap};
-use super::space::{CODE_END, CODE_RUN, HEAP_LIMIT, HEAP_START};
+use super::heap::{Bits, BlockState};
+use super::mark::Marker;
+use super::space::BITS_LEN;
 use super::sys;
 use bareapk_dex::Live;
 
 use crate::class::{Class, Method, flag};
-use crate::interp::frame::{CALLED, ENTRY, Frame};
-use crate::object::{ARRAY_LENGTH, Ref, STRING_COUNT, STRING_DATA, array_data, shift_of};
+use crate::object::Ref;
 use crate::{Env, Vm};
+
+/// How much a collection looks at.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Extent {
+    /// Only what is new since the last one.
+    Young,
+    /// All objects.
+    Full,
+    /// All objects, and those that only a `SoftReference` keeps go too.
+    WithSoft,
+}
 
 /// Facts about the collections of a runtime.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GcStats {
     pub count: u64,
+    /// Those that looked at all objects.
+    pub full: u64,
     /// Sum of all pauses.
     pub paused_us: u64,
     pub longest_us: u64,
@@ -28,308 +44,9 @@ pub struct GcStats {
     pub(crate) last: Option<Instant>,
 }
 
-const CHUNK: usize = 512;
-
-/// Work that threads of the collector hand to each other.
-struct Pool {
-    chunks: Mutex<Vec<Vec<u32>>>,
-    idle: AtomicUsize,
-    workers: usize,
-}
-
-struct Marker<'a> {
-    vm: &'a Vm,
-    heap: &'a Heap,
-    stack: Vec<u32>,
-    /// `Reference` objects whose referent was not marked when they were seen.
-    found: Vec<u32>,
-    /// Offsets of machine code on the stacks, if code is to be freed.
-    code: Option<Vec<u32>>,
-    clear_soft: bool,
-    /// Small objects of the start image lie in front of this place. They live as long as the runtime.
-    first: u32,
-}
-
-/// Size of an object in bytes, a multiple of 8.
-pub(crate) fn object_size(vm: &Vm, o: u32) -> u32 {
-    let class = vm.class_at(o);
-    if class.flags & (flag::ARRAY | flag::STRING | flag::CLASS) == 0 {
-        return class.object_size;
-    }
-    let bytes = if class.flags & flag::ARRAY != 0 {
-        let shift = shift_of(class.letter);
-        array_data(shift) + (vm.word(o + ARRAY_LENGTH) << shift)
-    } else if class.flags & flag::STRING != 0 {
-        let count = vm.word(o + STRING_COUNT);
-        STRING_DATA + ((count >> 1) << (count & 1))
-    } else {
-        vm.class_of_mirror(o).mirror_size
-    };
-    bytes.next_multiple_of(8)
-}
-
-impl<'a> Marker<'a> {
-    fn new(vm: &'a Vm, clear_soft: bool) -> Self {
-        let heap = vm.heap();
-        let first = heap.ahead_end;
-        Marker { vm, heap, stack: Vec::new(), found: Vec::new(), code: None, clear_soft, first }
-    }
-
-    #[inline(always)]
-    fn mark(&mut self, o: u32) {
-        // Null is in front of all objects.
-        if o >= self.first && self.heap.marks.set(o) {
-            self.stack.push(o);
-        }
-    }
-
-    /// True for an object that nobody has reached so far.
-    fn is_dead(&self, o: u32) -> bool {
-        o >= self.first && !self.heap.marks.get(o)
-    }
-
-    /// Marks what objects of the start image refer to. On a page that this process has not written to, those are other
-    /// objects of the image.
-    fn scan_image(&mut self) {
-        let heap = self.heap;
-        for large in heap.ahead_large() {
-            self.mark(large[0]);
-        }
-        let len = (self.first - HEAP_START) as usize;
-        let whole = || std::iter::once(0..len).collect();
-        let parts = changed(heap.space.at(HEAP_START), len).unwrap_or_else(whole);
-        for part in parts {
-            let (from, to) = (HEAP_START + part.start as u32, HEAP_START + part.end as u32);
-            heap.each_object_between(from, to, |o| self.scan(o));
-        }
-    }
-
-    fn mark_range(&mut self, start: u32, count: u32) {
-        for i in 0..count {
-            self.mark(self.vm.word(start + i * 4));
-        }
-    }
-
-    /// Marks what an object refers to.
-    fn scan(&mut self, o: u32) {
-        let class = self.vm.class_at(o);
-        if o >= self.first && !self.heap.is_large(o) {
-            self.heap.mark_lines(o, object_size(self.vm, o));
-        }
-        if class.flags & (flag::ARRAY | flag::STRING) != 0 {
-            if class.flags & flag::ARRAY != 0 && class.letter == b'L' {
-                self.mark_range(o + array_data(2), self.vm.word(o + ARRAY_LENGTH));
-            }
-            return;
-        }
-        let kind = class.flags & flag::REFERENCE;
-        if kind != 0 {
-            let at = self.vm.known().referent;
-            let referent = self.vm.word(o + at);
-            for (start, count) in class.ref_fields() {
-                for i in 0..*count {
-                    if start + i * 4 != at {
-                        self.mark(self.vm.word(o + start + i * 4));
-                    }
-                }
-            }
-            if self.is_dead(referent) {
-                if kind == flag::SOFT && !self.clear_soft { self.mark(referent) } else { self.found.push(o) }
-            }
-            return;
-        }
-        for (start, count) in class.ref_fields() {
-            self.mark_range(o + start, *count);
-        }
-        if class.flags & flag::CLASS != 0 {
-            let (start, count) = self.vm.class_of_mirror(o).static_refs;
-            self.mark_range(o + start, count);
-        }
-    }
-
-    fn drain(&mut self) {
-        while let Some(o) = self.stack.pop() {
-            self.scan(o);
-        }
-    }
-
-    /// Marks with several threads until none has work left.
-    fn drain_shared(&mut self, pool: &Pool) {
-        loop {
-            while let Some(o) = self.stack.pop() {
-                self.scan(o);
-                if self.stack.len() > CHUNK * 2 && pool.idle.load(Relaxed) > 0 {
-                    let part = self.stack.drain(..CHUNK).collect();
-                    pool.chunks.lock().unwrap_or_else(|e| e.into_inner()).push(part);
-                }
-            }
-            pool.idle.fetch_add(1, SeqCst);
-            loop {
-                if let Some(part) = pool.chunks.lock().unwrap_or_else(|e| e.into_inner()).pop() {
-                    pool.idle.fetch_sub(1, SeqCst);
-                    self.stack = part;
-                    break;
-                }
-                // A thread that still works can hand out chunks, so only the last one may stop the others.
-                if pool.idle.load(SeqCst) == pool.workers {
-                    return;
-                }
-                std::thread::yield_now();
-            }
-        }
-    }
-
-    fn drain_parallel(&mut self, workers: usize) {
-        if workers < 2 {
-            return self.drain();
-        }
-        let parts = self.stack.chunks(CHUNK).map(<[u32]>::to_vec).collect();
-        self.stack.clear();
-        let pool = Pool { chunks: Mutex::new(parts), idle: AtomicUsize::new(0), workers };
-        let (vm, clear_soft) = (self.vm, self.clear_soft);
-        std::thread::scope(|s| {
-            let helpers: Vec<_> = (1..workers)
-                .map(|_| {
-                    s.spawn(|| {
-                        let mut m = Marker::new(vm, clear_soft);
-                        m.drain_shared(&pool);
-                        m.found
-                    })
-                })
-                .collect();
-            self.drain_shared(&pool);
-            for h in helpers {
-                // A panic in a helper means damaged memory, and going on would hide it.
-                self.found.extend(h.join().expect("a thread of the collector failed"));
-            }
-        });
-    }
-
-    fn mark_if_object(&mut self, word: u32) {
-        if self.heap.is_object(word) {
-            self.mark(word);
-        }
-    }
-
-    /// Marks what the registers of an activation refer to. Registers that no code reads any more do not count. `called`
-    /// tells that the activation waits for the method that it called.
-    fn scan_frame(&mut self, f: &Frame, called: bool) {
-        if f.is_anchor() {
-            // Its values are on the host's stack, which is searched as a whole.
-            return;
-        }
-        self.mark_if_object(f.lock.get().offset());
-        let method = f.method();
-        let is_native = method.insns().is_null();
-        let count = if is_native { method.ins.into() } else { method.registers.load(Relaxed) };
-        let called = called || f.flags.get() & CALLED != 0;
-        let live = (!is_native).then(|| self.vm.live_registers(method, f.pc_offset(), called));
-        let regs = Frame::regs(std::ptr::from_ref(f).cast_mut());
-        for i in 0..usize::from(count) {
-            if live.as_ref().is_none_or(|l| l.has(i)) {
-                // SAFETY: the registers follow the frame.
-                self.mark_if_object(unsafe { regs.add(i).read_volatile() });
-            }
-        }
-    }
-
-    /// Looks for references on the stacks of a stopped thread.
-    fn scan_thread(&mut self, env: &Env) {
-        self.mark(env.exception.get().offset());
-        self.mark(env.peer.get().offset());
-        env.each_rooted(|r| self.mark(r.offset()));
-        let mut frame = env.frame.get();
-        let mut called = false;
-        // SAFETY: the thread is stopped, so its activations do not change.
-        while let Some(f) = unsafe { frame.as_ref() } {
-            self.scan_frame(f, called);
-            // Host code between two activations can still need the arguments of the call, for example while it starts a
-            // class. Without any, the younger one has its own copies.
-            called = !f.is_anchor() && f.flags.get() & ENTRY == 0;
-            frame = f.prev;
-        }
-        self.mark_if_object(env.held.get() as u32);
-        let base = self.vm.space().base() as usize;
-        for p in env.native_stack_used().into_iter().flat_map(|(low, high)| (low..high).step_by(8)) {
-            // SAFETY: as above, for the stack of the host.
-            let word = unsafe { (p as *const u64).read_volatile() };
-            for half in [word as u32, (word >> 32) as u32] {
-                if (HEAP_START..HEAP_LIMIT).contains(&half)
-                    && let Some(o) = self.heap.find_object(half)
-                {
-                    self.mark(o);
-                }
-            }
-            // The compiler can keep an address in place of a reference.
-            let inside = (word as usize).wrapping_sub(base);
-            if let Some(code) = &mut self.code
-                && (CODE_RUN as usize..CODE_END as usize).contains(&inside)
-            {
-                code.push(inside as u32);
-            }
-            if (HEAP_START as usize..HEAP_LIMIT as usize).contains(&inside)
-                && let Some(o) = self.heap.find_object(inside as u32)
-            {
-                self.mark(o);
-            }
-        }
-    }
-
-    /// Clears references of the wanted kinds whose object is dead, and puts them on the list for their queues.
-    fn clear_dead(&mut self, kinds: &[u32]) {
-        let known = self.vm.known();
-        let mut found = std::mem::take(&mut self.found);
-        found.retain(|r| {
-            if !kinds.contains(&(self.vm.class_at(*r).flags & flag::REFERENCE)) {
-                return true;
-            }
-            let referent = self.vm.word(*r + known.referent);
-            if self.is_dead(referent) {
-                self.vm.set_word(*r + known.referent, 0);
-                self.enqueue(*r);
-            }
-            false
-        });
-        self.found.append(&mut found);
-    }
-
-    /// Objects with a finalizer live on until it has run.
-    fn keep_finalizable(&mut self) {
-        let known = self.vm.known();
-        for r in std::mem::take(&mut self.found) {
-            let referent = self.vm.word(r + known.referent);
-            let is_finalizer = self.vm.class_at(r).flags & flag::REFERENCE == flag::FINALIZER;
-            if is_finalizer && self.is_dead(referent) {
-                self.vm.set_word(r + known.zombie, referent);
-                self.vm.set_word(r + known.referent, 0);
-                self.enqueue(r);
-                self.mark(referent);
-            } else if !is_finalizer {
-                self.found.push(r);
-            }
-        }
-    }
-
-    /// Adds a reference to the ring that `ReferenceQueue.add` takes.
-    fn enqueue(&self, r: u32) {
-        let next = self.vm.known().pending_next;
-        if self.vm.word(r + next) != 0 {
-            return;
-        }
-        let head = self.vm.pending.load(Relaxed);
-        if head == 0 {
-            self.vm.set_word(r + next, r);
-            self.vm.pending.store(r, Relaxed);
-        } else {
-            self.vm.set_word(r + next, self.vm.word(head + next));
-            self.vm.set_word(head + next, r);
-        }
-    }
-}
-
 impl Vm {
     /// The registers that are read after the instruction at `pc`, remembered for the next collection.
-    fn live_registers(&self, method: &'static Method, pc: u32, called: bool) -> Arc<Live> {
+    pub(super) fn live_registers(&self, method: &'static Method, pc: u32, called: bool) -> Arc<Live> {
         let mut known = self.live.lock().unwrap_or_else(|e| e.into_inner());
         known
             .entry((method.id, pc, called))
@@ -343,23 +60,25 @@ impl Vm {
 
     /// Collects garbage. `seen` is the number of collections that the caller knows of: if there was another one in the
     /// meantime, nothing happens.
-    pub(crate) fn collect(&self, env: &Env, clear_soft: bool, seen: Option<u64>) {
+    pub(crate) fn collect(&self, env: &Env, extent: Extent, seen: Option<u64>) {
         let world = env.blocking(|| self.threads.world.lock().unwrap_or_else(|e| e.into_inner()));
         if seen.is_some_and(|s| s != self.gc_count()) {
             return;
         }
+        let extent = if self.heap().wants_full() { extent.max(Extent::Full) } else { extent };
         let start = Instant::now();
         let mut live = 0;
         let stopped = self.stop_world(Some(env), world);
         sys::with_registers(&mut |sp| {
             env.set_saved_sp(sp);
-            live = self.collect_stopped(env, &stopped.others, clear_soft);
+            live = self.collect_stopped(env, &stopped.others, extent);
         });
         drop(stopped);
         env.ask(crate::thread::POLL_CLEAR);
         let us = start.elapsed().as_micros() as u64;
         let mut stats = self.gc_stats.lock().unwrap_or_else(|e| e.into_inner());
         self.heap().adapt(start.elapsed(), start.duration_since(stats.last.unwrap_or(self.started)));
+        stats.full += u64::from(extent != Extent::Young);
         stats.last = Some(start);
         stats.count += 1;
         stats.paused_us += us;
@@ -372,16 +91,12 @@ impl Vm {
         }
     }
 
-    fn collect_stopped(&self, env: &Env, others: &[&Env], clear_soft: bool) -> usize {
-        let heap = self.heap();
-        heap.begin_marking();
-        let mut m = Marker::new(self, clear_soft);
-        m.code = self.frees_code().then(Vec::new);
-        // The classes of the image come first in the list, and their objects are in the image.
-        for class in &self.classes()[self.ahead_classes.load(Relaxed)..] {
+    /// Marks what is alive without the help of an object of the heap. The classes of the image come first in the list, and
+    /// their objects are in the image.
+    fn mark_roots(&self, m: &mut Marker<'_>, first_class: usize, env: &Env, others: &[&Env]) {
+        for class in &self.classes()[first_class..] {
             m.mark(class.object().offset());
         }
-        m.scan_image();
         self.globals.update(|r| {
             m.mark(r.offset());
             r
@@ -389,6 +104,23 @@ impl Vm {
         m.mark(self.pending.load(Relaxed));
         m.scan_thread(env);
         others.iter().for_each(|t| m.scan_thread(t));
+    }
+
+    fn collect_stopped(&self, env: &Env, others: &[&Env], extent: Extent) -> usize {
+        let heap = self.heap();
+        let mut m = Marker::new(self, extent == Extent::WithSoft);
+        m.code = self.frees_code().then(Vec::new);
+        let ahead = self.ahead_classes.load(Relaxed);
+        let first_class = if extent == Extent::Young {
+            m.scan_noted();
+            self.old_classes.load(Relaxed).max(ahead)
+        } else {
+            heap.forget_marks();
+            m.scan_image();
+            ahead
+        };
+        self.mark_roots(&mut m, first_class, env, others);
+        self.old_classes.store(self.classes().len(), Relaxed);
         if let Some(seen) = m.code.take() {
             self.free_code(&seen);
         }
@@ -400,13 +132,39 @@ impl Vm {
         m.drain_parallel(workers);
         m.clear_dead(&[flag::SOFT, flag::WEAK, flag::PHANTOM, flag::FINALIZER]);
         m.drain();
+        if self.checks_collections.load(Relaxed) {
+            self.check_marks(env, others);
+        }
         let alive = |r: Ref| heap.marks.get(r.offset()) || heap.state(r.offset()) == BlockState::Immortal;
         self.weaks.update(|r| if alive(r) { r } else { Ref::NULL });
         self.interned.sweep(alive);
         self.monitors.sweep(alive, |r| env.lock_word(r));
         env.bump.reset();
         others.iter().for_each(|t| t.bump.reset());
-        heap.sweep()
+        heap.sweep(extent != Extent::Young)
+    }
+
+    /// For tests: looks at all objects after each collection, and panics if one that code can reach has no mark.
+    pub fn check_collections(&self) {
+        self.checks_collections.store(true, Relaxed);
+    }
+
+    fn check_marks(&self, env: &Env, others: &[&Env]) {
+        // Pages that nobody touches cost nothing.
+        let mut table = vec![0u64; BITS_LEN as usize / 8];
+        let marks = Bits::at(table.as_mut_ptr());
+        let mut m = Marker::for_check(self, &marks);
+        m.scan_image();
+        self.mark_roots(&mut m, self.ahead_classes.load(Relaxed), env, others);
+        m.drain();
+        self.heap().each_object(|o| {
+            let is_marked = self.heap().marks.get(o) || self.heap().state(o) == BlockState::Immortal;
+            assert!(
+                is_marked || !marks.get(o),
+                "a collection has lost a {} at {o:#x}",
+                self.class_at(o).name()
+            );
+        });
     }
 
     pub(crate) fn gc_count(&self) -> u64 {

@@ -3,7 +3,7 @@
 use bareapk_dex::Insn;
 use bareapk_vm::compiled::{FieldPlace, facts, helper, layout};
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value, types::*};
+use cranelift_codegen::ir::{InstBuilder, InstructionData, MemFlagsData, Opcode, Value, ValueDef, types::*};
 
 use super::{Translator, region};
 use crate::Refused;
@@ -161,6 +161,40 @@ impl Translator<'_> {
         }
         let flags = self.flags(region::ELEMENTS + shift);
         self.store(letter, flags, value, at, layout::array_data(shift) as i32);
+        if letter == b'L' {
+            let array = self.get(i.b, Bank::Int);
+            self.note_refs(value, array);
+        }
+    }
+
+    /// Notes for the collector that an object got a reference, after the store.
+    pub(super) fn note_refs(&mut self, value: Value, object: Value) {
+        if self.is_null(value) {
+            return;
+        }
+        let card = self.b.ins().ushr_imm_s(object, i64::from(layout::CARD_SHIFT));
+        let card = self.b.ins().uextend(I64, card);
+        let card = self.b.ins().iadd(self.base, card);
+        self.set_card(card, layout::CARDS_START);
+    }
+
+    fn set_card(&mut self, at: Value, offset: u32) {
+        let flags = self.flags(region::CARDS);
+        if self.shared.weak_stores {
+            // Who sees the note must see the reference.
+            let at = self.b.ins().iadd_imm_s(at, i64::from(offset));
+            let one = self.b.ins().iconst(I8, 1);
+            self.b.ins().atomic_store(flags, one, at);
+        } else {
+            let one = self.int(1);
+            self.b.ins().istore8(flags, one, at, offset as i32);
+        }
+    }
+
+    fn is_null(&self, value: Value) -> bool {
+        let f = &self.b.func.dfg;
+        let ValueDef::Result(i, _) = f.value_def(f.resolve_aliases(value)) else { return false };
+        matches!(f.insts[i], InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } if imm.bits() == 0)
     }
 
     /// Throws if the reference cannot be an element of the array.
@@ -244,7 +278,11 @@ impl Translator<'_> {
             t.throw(n, helper::PUT_FIELD, &[index, null, zero]);
         });
         let flags = self.flags(region::FIELD + field.offset);
-        self.write(i, field, flags, at);
+        let value = self.write(i, field, flags, at);
+        if field.letter == b'L' {
+            let object = self.get(i.b, Bank::Int);
+            self.note_refs(value, object);
+        }
     }
 
     fn read_static(&mut self, n: usize, i: &Insn) -> Result<(), Refused> {
@@ -273,7 +311,10 @@ impl Translator<'_> {
             self.start_class(n, class);
         }
         let flags = self.flags(region::STATIC + field.offset);
-        self.write(i, field, flags, self.base);
+        let value = self.write(i, field, flags, self.base);
+        if field.letter == b'L' && !self.is_null(value) {
+            self.set_card(self.base, layout::CARDS_START + (field.offset >> layout::CARD_SHIFT));
+        }
     }
 
     fn read(&mut self, n: usize, field: FieldPlace, flags: MemFlagsData, at: Value) {
@@ -298,21 +339,24 @@ impl Translator<'_> {
         self.set(n, bank, v);
     }
 
-    fn write(&mut self, i: &Insn, field: FieldPlace, flags: MemFlagsData, at: Value) {
+    /// Gives the value that was stored.
+    fn write(&mut self, i: &Insn, field: FieldPlace, flags: MemFlagsData, at: Value) -> Value {
         let bank = Bank::of(field.letter);
         let value = self.get(i.a, bank);
         let offset = field.offset as i32;
         if !field.volatile {
-            return self.store(field.letter, flags, value, at, offset);
+            self.store(field.letter, flags, value, at, offset);
+            return value;
         }
-        let value = match field.letter {
+        let bits = match field.letter {
             b'Z' | b'B' => self.b.ins().ireduce(I8, value),
             b'C' | b'S' => self.b.ins().ireduce(I16, value),
             b'F' | b'D' => self.convert(value, bank.other()),
             _ => value,
         };
         let at = self.b.ins().iadd_imm_s(at, i64::from(offset));
-        self.b.ins().atomic_store(flags, value, at);
+        self.b.ins().atomic_store(flags, bits, at);
+        value
     }
 
     /// The kind of the value of a field access whose field the runtime has not looked up.
