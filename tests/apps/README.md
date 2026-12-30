@@ -34,7 +34,7 @@ allow java.net.UnknownHostException
 
 `tone` makes a sound with a frequency and a length in milliseconds, `image` a picture with a width and a height. A page can have them too, with `|~ tone 440 2000` or `|~ image 640 480` as its content. `|= iVBORw0K` adds bytes in Base64.
 
-The runner plays the servers of a script, also those with `https`. `serve ftp://files.example/docs/a.txt` is a file of a server that the app can also change. The app reaches nothing else. A page without a host belongs to `{server}`. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
+The runner plays the servers of a script, also those with `https`. `serve ftp://files.example/docs/a.txt` is a file of a server that the app can also change. The app reaches nothing else. A page without a host belongs to `{server}`. `serve /list?id=7` is only for requests with this part in their question. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
 
 The steps:
 

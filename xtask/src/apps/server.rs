@@ -29,6 +29,17 @@ struct World {
     requests: Mutex<Vec<String>>,
 }
 
+/// How many parts of a question such as `/list?id=7&all=1` the path of a page has. None if the path is another one, or if the
+/// page wants a part that is not there.
+fn parts_named(page: &str, asked: &str) -> Option<usize> {
+    let split = |text: &str| -> (String, Vec<String>) {
+        let (path, question) = text.split_once('?').unwrap_or((text, ""));
+        (path.to_owned(), question.split('&').filter(|p| !p.is_empty()).map(str::to_owned).collect())
+    };
+    let ((path, wanted), (asked_path, given)) = (split(page), split(asked));
+    (path == asked_path && wanted.iter().all(|part| given.contains(part))).then_some(wanted.len())
+}
+
 impl Server {
     pub fn start(pages: Vec<Page>, authority: &Authority) -> Result<Self, String> {
         let mut secure = HashMap::new();
@@ -150,9 +161,9 @@ impl World {
         // `HEAD` asks for the page that `GET` would give.
         let wanted = if method == "HEAD" { "GET" } else { method };
         let own = || self.pages.iter().filter(|p| p.host == host && p.method == wanted);
-        // A page with a question mark in its path wants exactly this question.
-        let plain = path.split('?').next().unwrap_or_default();
-        let page = own().find(|p| p.path == path).or_else(|| own().find(|p| p.path == plain));
+        // The page that names the most parts of the question is the one for it.
+        let page = own().filter_map(|page| Some((parts_named(&page.path, path)?, page)));
+        let page = page.max_by_key(|(count, _)| *count).map(|(_, page)| page);
         let Some(page) = page else {
             return b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec();
         };
