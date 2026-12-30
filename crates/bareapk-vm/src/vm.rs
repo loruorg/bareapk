@@ -20,6 +20,7 @@ use crate::compiled::evict::Evictions;
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
+use crate::image::app::AppClasses;
 use crate::image::format::Key;
 use crate::image::load;
 use crate::image::make::Maker;
@@ -54,6 +55,9 @@ pub struct Options {
     pub start_images: Option<StartImages>,
     /// A folder for DEX files that the app has in compressed form. Without it each start unpacks them into memory.
     pub unpacked_dex: Option<PathBuf>,
+    /// A folder for the classes of the app as an earlier session has linked them, see [`Vm::plan_app_classes`]. It has an effect
+    /// only with a start image.
+    pub app_classes: Option<PathBuf>,
     /// The Linux that the code sees.
     pub os: Arc<Os>,
 }
@@ -105,6 +109,7 @@ impl Options {
             class_path: ".".into(),
             start_images: None,
             unpacked_dex: None,
+            app_classes: None,
             os,
         }
     }
@@ -255,7 +260,9 @@ pub struct Vm {
     registry: Arc<Registry>,
     /// Only while a start image is made.
     pub(crate) maker: Option<Maker>,
-    has_image: bool,
+    /// The key of the start image, if there is one.
+    start_image: Option<Key>,
+    pub(crate) app_classes: OnceLock<AppClasses>,
     space: Arc<Space>,
 }
 
@@ -305,7 +312,7 @@ impl Vm {
         memory: Memory,
         maker: Option<Maker>,
     ) -> Result<Attached, StartError> {
-        let Memory { space, files, roots, code, .. } = memory;
+        let Memory { space, files, roots, key, code, .. } = memory;
         let ahead = roots.map_or(HeapImage::default(), |r| r.heap());
         let heap = Heap::new(space.clone(), options.heap_max, ahead).map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -362,7 +369,8 @@ impl Vm {
             ahead_misses: Mutex::default(),
             registry,
             maker,
-            has_image: roots.is_some(),
+            start_image: key,
+            app_classes: OnceLock::new(),
             space,
         });
         let env = vm.attach("main", false).map_err(StartError::Memory)?;
@@ -388,7 +396,11 @@ impl Vm {
 
     /// True if this runtime uses a start image.
     pub fn has_start_image(&self) -> bool {
-        self.has_image
+        self.start_image.is_some()
+    }
+
+    pub(crate) fn start_image_key(&self) -> Option<&Key> {
+        self.start_image.as_ref()
     }
 
     fn start_error(&self, env: &Env) -> StartError {
@@ -626,6 +638,12 @@ impl Vm {
         Some(file)
     }
 
+    /// Leaves out numbers of DEX files, so that the next one gets this number or a higher one.
+    pub(crate) fn skip_dex_files_to(&self, number: u32) {
+        let mut count = self.dex_files.lock().unwrap_or_else(|e| e.into_inner());
+        *count = (*count).max(number as usize - 1);
+    }
+
     /// The file of a number that Java code has.
     pub(crate) fn dex_file(&self, number: i64) -> Option<&'static DexFile> {
         self.space.tables().file(u32::try_from(number).ok()?)
@@ -767,6 +785,8 @@ pub(crate) struct Memory {
     /// The part with the tables of the files.
     pub tables: (u32, u32),
     pub roots: Option<&'static Roots>,
+    /// The key of the image.
+    pub key: Option<Key>,
     /// The file with machine code that belongs to the image.
     pub code: Option<CodeFile>,
 }
@@ -790,7 +810,7 @@ impl Memory {
             files.push(made.map_err(|e| StartError::Damaged { path: image.into(), reason: e.to_string() })?);
         }
         let tables = (start, space.files_end());
-        Ok(Memory { space, files, tables, roots: None, code: None })
+        Ok(Memory { space, files, tables, roots: None, key: None, code: None })
     }
 }
 

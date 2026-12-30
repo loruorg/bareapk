@@ -148,7 +148,9 @@ impl Space {
             files_next: Mutex::new(FILES_START),
             meta: Mutex::new(Grown::between(META_START, HEAP_START)),
             natives: Mutex::new(Grown::between(NATIVES_START, NATIVES_END)),
-            image_end: image.and_then(|i| i.head.section(Kind::Classes)).map_or(META_START, |c| c.place + c.length),
+            image_end: image
+                .and_then(|i| i.head.section(Kind::Classes))
+                .map_or(META_START, |c| c.place + c.length),
             shared,
             mapped: Mutex::default(),
         };
@@ -168,7 +170,8 @@ impl Space {
             self.commit(start, ready - start)?;
         }
         self.commit(HEAT_START, (ready - META_START) / METHOD_SIZE * 4)?;
-        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = Grown { next: start, ready, limit: HEAP_START };
+        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) =
+            Grown { next: start, ready, limit: HEAP_START };
         Ok(())
     }
 

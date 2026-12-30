@@ -229,7 +229,8 @@ impl DexFile {
         let dex = Dex::parse(data)?;
         let (head, before, len) = Tables::plan(&dex);
         let no_place = |_| Error::Invalid { what: "no place for the tables of a file", offset: 0 };
-        let start = tables.checked_sub(before as u32).ok_or(Error::Invalid { what: "the place", offset: 0 })?;
+        let start =
+            tables.checked_sub(before as u32).ok_or(Error::Invalid { what: "the place", offset: 0 })?;
         space.place_zeros(start, before + len).map_err(no_place)?;
         let p = space.at(tables).cast::<Tables>();
         // SAFETY: the memory is new, has the length for the tables, and the place is one that `new` has chosen once.

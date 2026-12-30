@@ -29,6 +29,10 @@ struct Mode {
     used: Option<Mutex<Vec<String>>>,
     /// The folder with the start image that each session must use.
     start_images: Option<StartImages>,
+    /// The folder with the linked classes of the programs. Each session must use some.
+    app_classes: Option<PathBuf>,
+    /// Gets what a maker needs to link the classes of the programs.
+    plans: Option<Mutex<Vec<(String, PathBuf)>>>,
     /// A thread collects garbage all the time, and the process keeps little code.
     is_harried: bool,
 }
@@ -84,6 +88,7 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     options.class_path = "/data/app/test/programs.dex".into();
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
     options.start_images = mode.start_images.clone();
+    options.app_classes = mode.app_classes.clone();
     let env = Vm::start(options, registry()).map_err(|e| e.to_string())?;
     if mode.start_images.is_some() != env.vm().has_start_image() {
         return Err("\nmissing: the start image".into());
@@ -104,6 +109,13 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     env.blocking(|| drop(harrier));
     if let Some(used) = &mode.used {
         used.lock().unwrap().push(env.vm().used_classes());
+    }
+    match &mode.plans {
+        Some(plans) => plans.lock().unwrap().extend(env.vm().plan_app_classes(1)),
+        None if mode.app_classes.is_some() && env.vm().app_classes_used() == 0 => {
+            return Err("\nmissing: the classes of the app".into());
+        }
+        None => {}
     }
     let missing: Vec<String> = env.vm().missing().into_iter().map(|(n, _)| n).collect();
     if missing.is_empty() {
@@ -263,6 +275,21 @@ fn made_ahead() {
     );
 }
 
+/// Links the classes that any of the programs has used.
+fn link_programs(options: &Options, plans: Vec<(String, PathBuf)>, folder: &Path) {
+    let to = plans[0].1.clone();
+    assert!(plans.iter().all(|p| p.1 == to), "all programs are in one file");
+    // The plans differ only in the lines for classes.
+    let mut seen = std::collections::HashSet::new();
+    let lines = plans.iter().flat_map(|p| p.0.lines()).filter(|l| seen.insert(*l));
+    let plan: String = lines.map(|l| format!("{l}\n")).collect();
+    std::fs::create_dir_all(folder).unwrap();
+    let start = Instant::now();
+    let count = bareapk_vm::image::app_make::make_app_classes(options, registry(), &plan, &to).unwrap();
+    eprintln!("{count} classes of the programs linked in {:?}", start.elapsed());
+    assert!(count > 100);
+}
+
 /// The image has all classes of the platform that the programs use, started as far as that is possible ahead of time.
 #[test]
 fn start_image() {
@@ -276,7 +303,11 @@ fn start_image() {
     let made = bareapk_vm::image::make::make(&options, registry, &list, None).unwrap().unwrap();
     eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
     mode.start_images = Some(images);
+    let classes = folder.join("app");
+    mode = Mode { app_classes: Some(classes.clone()), plans: Some(Mutex::default()), ..mode };
     check("start image", &mode);
+    link_programs(&options, mode.plans.take().unwrap().into_inner().unwrap(), &classes);
+    check("start image and linked classes", &mode);
     mode.jit = Some(Jit::default());
     check("start image and compiler", &mode);
     mode = Mode { jit: Some(Jit::random(std::process::id())), is_harried: true, ..mode };

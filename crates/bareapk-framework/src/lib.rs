@@ -31,7 +31,7 @@ use bareapk_control::{Engine, EngineHost, Failure, SessionOptions};
 use bareapk_vm::Registry;
 
 pub use engine::{Runtime, Settings};
-pub use start::{make_start_image, survey_start_image};
+pub use start::{make_app_classes, make_start_image, survey_start_image};
 
 /// Adds the natives of the framework to a runtime that has not started yet.
 pub fn register(reg: &mut Registry) {

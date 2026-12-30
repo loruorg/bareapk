@@ -168,6 +168,10 @@ pub(crate) struct Draft {
     pub attached: Option<synth::Attached>,
 }
 
+/// In place of the number of a loader in a class that no loader has claimed.
+const NO_LOADER: u16 = u16::MAX;
+const _: () = assert!(at::MOST <= NO_LOADER as usize);
+
 /// Offset of the table of virtual methods, which follows the structure.
 pub(crate) const VTABLE: usize = size_of::<Class>().next_multiple_of(8);
 
@@ -375,7 +379,9 @@ impl Class {
 
     #[inline(always)]
     pub(crate) fn loader(&self) -> &'static Loader {
-        at::tables(self).loader(self.loader.load(Relaxed)).expect("the loader of a class is in the table of the session")
+        at::tables(self)
+            .loader(self.loader.load(Relaxed))
+            .expect("the loader of a class is in the table of the session")
     }
 
     /// The DEX file that the class comes from. Arrays, primitive types and classes made at run time have none.
@@ -389,14 +395,20 @@ impl Class {
         self.file
     }
 
-    /// Takes a class that was linked ahead of time for a loader. False if another loader has it.
+    /// Takes a class from the file with the classes of an app for a loader. False if another loader has it.
     pub(crate) fn claim(&self, loader: &Loader) -> bool {
-        let is_free = self.mirror.load(Acquire) == 0
-            && self.init_thread.compare_exchange(0, u32::MAX, AcqRel, Relaxed).is_ok();
-        if is_free {
-            self.loader.store(loader.id as u16, Relaxed);
-        }
-        is_free
+        self.loader.compare_exchange(NO_LOADER, loader.id as u16, AcqRel, Relaxed).is_ok()
+    }
+
+    /// Forgets everything that belongs to this process, so that a session can claim the class. Only for the maker of the
+    /// file, when no code uses the class any more.
+    pub(crate) fn disconnect(&self) {
+        self.mirror.store(0, Relaxed);
+        self.status.store(Status::Linked as u8, Relaxed);
+        self.quick_size.store(0, Relaxed);
+        self.init_thread.store(0, Relaxed);
+        self.array.clear();
+        self.loader.store(NO_LOADER, Relaxed);
     }
 
     /// The row in the class table of the DEX file.

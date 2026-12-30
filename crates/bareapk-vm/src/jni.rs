@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::class::{Class, Field, Method, flag};
-use crate::mem::space::{HEAP_START, META_START};
+use crate::mem::space::{CODE_START, FILES_START, HEAP_START, META_START};
 use crate::object::{JavaType, Ref};
 use crate::thread::NATIVE;
 use crate::{Env, Text, Thrown};
@@ -272,7 +272,10 @@ impl Env {
     /// The offset of an address in the data of the runtime, where classes and their members are.
     fn data_at(&self, address: u64) -> Option<u32> {
         let offset = u32::try_from(address.checked_sub(self.base as u64)?).ok()?;
-        (offset.is_multiple_of(8) && (META_START..HEAP_START).contains(&offset)).then_some(offset)
+        // The classes of an app can lie between its files.
+        let is_data =
+            (META_START..HEAP_START).contains(&offset) || (FILES_START..CODE_START).contains(&offset);
+        (offset.is_multiple_of(8) && is_data).then_some(offset)
     }
 
     /// The class behind a `java.lang.Class`, or None for another object.

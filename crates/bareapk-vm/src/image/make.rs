@@ -147,6 +147,8 @@ pub enum MakeError {
     Write(Refused),
     /// A native method with the mark for start images does something that an image cannot have.
     Native(String),
+    /// The classes of an app cannot be linked ahead of time.
+    App(String),
 }
 
 impl std::fmt::Display for MakeError {
@@ -155,6 +157,7 @@ impl std::fmt::Display for MakeError {
             MakeError::Start(e) => write!(f, "{e}"),
             MakeError::Write(e) => write!(f, "cannot write the start image: {e}"),
             MakeError::Native(text) => write!(f, "cannot make the start image: {text}"),
+            MakeError::App(text) => write!(f, "cannot link the classes of the app ahead of time: {text}"),
         }
     }
 }
@@ -213,7 +216,7 @@ pub fn make(
         }
         if refused.len() == before {
             let made = write(&env, tables, folder, &key, code, &refused)?;
-            remove_old(folder);
+            remove_old(folder, "image");
             return Ok(Some(made));
         }
         maker = Maker { refused: Mutex::new(refused), ..Maker::default() };
@@ -506,11 +509,11 @@ fn add_code(env: &Env, path: &Path, key: &Key, make: MakeCode<'_>) -> Result<Opt
 
 /// Removes images of programs and platforms that are no longer in use. Which ones that are nobody knows, so the newest
 /// stay.
-fn remove_old(folder: &Path) {
+pub(super) fn remove_old(folder: &Path, extension: &str) {
     const KEPT: usize = 8;
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
     let mut images: Vec<_> = files
-        .filter(|p| p.extension().is_some_and(|e| e == "image"))
+        .filter(|p| p.extension().is_some_and(|e| e == extension))
         .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
         .collect();
     images.sort();
@@ -518,7 +521,9 @@ fn remove_old(folder: &Path) {
     for (_, path) in &images[..old] {
         // Windows keeps a file that a session has mapped. The next maker tries it again.
         let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(path.with_extension("code"));
+        for other in ["code", "plan", "classes.new"] {
+            let _ = std::fs::remove_file(path.with_extension(other));
+        }
     }
 }
 

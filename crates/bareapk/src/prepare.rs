@@ -1,7 +1,9 @@
-//! Makes the start image of a platform, which lets apps start faster and share memory.
+//! Makes the start image of a platform, which lets apps start faster and share memory, and links the classes of an app for its
+//! next start.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::{Failure, FailureKind, Result};
@@ -17,6 +19,15 @@ pub fn run(platform: &Path) -> Result<Option<String>> {
         let size = made.class_bytes + made.table_bytes + made.heap_bytes;
         format!("Prepared {} classes, {} MB", made.classes, size >> 20)
     }))
+}
+
+/// Links the classes that a session of an app has used, for its next sessions. `plan` is the file that
+/// [`app_classes_later`] writes, and the result gets its place next to it.
+pub fn run_for_app(platform: &Path, plan: &Path) -> Result<String> {
+    let text = std::fs::read_to_string(plan)
+        .map_err(|e| Failure::new(FailureKind::NotFound, format!("cannot read {}: {e}", plan.display())))?;
+    let count = bareapk_framework::make_app_classes(platform, &text, &plan.with_extension("classes"))?;
+    Ok(format!("Linked {count} classes"))
 }
 
 /// The same in a process of the program that runs the sessions.
@@ -41,21 +52,40 @@ fn command(program: &Path, platform: &Path) -> Command {
     command
 }
 
-/// Lets another process make the image a little later, for an app that has started without one. The next app uses it.
-pub(crate) fn make_later(platform: PathBuf) {
+/// Lets another process make what the app has started without, a little later: the start image for the next app, or the linked
+/// classes for the next start of this one.
+pub(crate) fn make_later(platform: PathBuf, app: &Arc<bareapk_framework::Runtime>) {
+    // The app can end before.
+    let app = Arc::downgrade(app);
     let work = move || {
         std::thread::sleep(LATER);
-        let made = std::env::current_exe().and_then(|program| command(&program, &platform).status());
-        match made {
-            Ok(status) if status.success() => {}
-            // Apps work without it, so this is only a note in the log of the program.
-            Ok(status) => eprintln!("the start image was not made: {status}"),
-            Err(error) => eprintln!("the start image was not made: {error}"),
+        // Apps work without it, so this is only a note in the log of the program.
+        if let Err(why) = make(&platform, &app) {
+            eprintln!("the next start will not be faster: {why}");
         }
     };
-    if let Err(error) = std::thread::Builder::new().name("start image".into()).spawn(work) {
-        eprintln!("the start image was not made: {error}");
+    if let Err(error) = std::thread::Builder::new().name("prepare".into()).spawn(work) {
+        eprintln!("the next start will not be faster: {error}");
     }
+}
+
+fn make(platform: &Path, app: &Weak<bareapk_framework::Runtime>) -> std::result::Result<(), String> {
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = command(&program, platform);
+    let Some(app) = app.upgrade() else { return Ok(()) };
+    if app.has_start_image() {
+        let Some((plan, to)) = app.plan_app_classes() else { return Ok(()) };
+        let file = to.with_extension("plan");
+        let write = || {
+            std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
+            std::fs::write(&file, plan)
+        };
+        write().map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        command.arg("--classes").arg(file);
+    }
+    drop(app);
+    let status = command.status().map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err(status.to_string()) }
 }
 
 /// Makes the image after a platform was installed.

@@ -3,11 +3,10 @@
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::*;
 
-use super::app::{AppRoots, Plan, file_in, key_of, row_of};
+use super::app::{AppRoots, Plan, file_in, key_of, newer, row_of};
 use super::format::{self, Kind};
-use super::make::MakeError;
+use super::make::{MakeError, remove_old};
 use super::table;
 use crate::class::at::Many;
 use crate::class::dexfile::DexFile;
@@ -28,19 +27,24 @@ pub fn make_app_classes(
     plan: &str,
     to: &Path,
 ) -> Result<usize, MakeError> {
-    let wrong = |text: &str| MakeError::Native(text.to_owned());
+    let wrong = |text: &str| MakeError::App(text.to_owned());
     let failed = |e: std::io::Error| MakeError::Start(StartError::Memory(e));
     let plan = Plan::read(plan).ok_or_else(|| wrong("this is no plan"))?;
     let env = Vm::start(options.clone(), natives)?;
     let vm: &Arc<Vm> = env.vm();
     let start_image = *vm.start_image_key().ok_or_else(|| wrong("there is no start image"))?;
     let space = vm.space();
-    let first = plan.files.first().map_or(0, |f| f.number);
+    let first = plan.files.first().map_or(1, |f| f.number);
+    vm.skip_dex_files_to(first);
     let mut files = Vec::new();
     for f in &plan.files {
         let host = File::open(&f.path).map_err(failed)?;
         let bytes = space.place_file(f.place, &host, f.offset, f.length as usize).map_err(failed)?;
+        // The session that made the plan can have unpacked the file, and a computer can stop before all of it is on the disk.
         let made = DexFile::placed(space, bytes, f.tables).map_err(|e| wrong(&e.to_string()))?;
+        if made.dex.compute_checksum() != made.dex.checksum() {
+            return Err(wrong("a DEX file is damaged"));
+        }
         let file = vm.add_dex_file(made).filter(|made| made.number() == f.number);
         files.push(file.ok_or_else(|| wrong("the session had other files before"))?);
     }
@@ -81,7 +85,8 @@ pub fn make_app_classes(
     // SAFETY: the memory was made for this value.
     unsafe { roots.write(AppRoots { classes: Many::of(rows), end }) };
     let bytes = space.bytes(plan.start, space.meta_end());
-    format::write(to, &key, None, &[(Kind::Classes, plan.start, bytes)]).map_err(MakeError::Write)?;
+    format::write(&newer(to), &key, None, &[(Kind::Classes, plan.start, bytes)]).map_err(MakeError::Write)?;
+    to.parent().into_iter().for_each(|folder| remove_old(folder, "classes"));
     Ok(whole.len())
 }
 
@@ -101,16 +106,5 @@ impl Env {
         for slot in 0..class.vtable_len {
             self.settle_method(class.vtable_method(slot));
         }
-    }
-}
-
-impl Class {
-    /// Forgets everything that belongs to this process, so that a session can connect the class.
-    fn disconnect(&self) {
-        self.mirror.store(0, Relaxed);
-        self.status.store(crate::class::Status::Linked as u8, Relaxed);
-        self.quick_size.store(0, Relaxed);
-        self.init_thread.store(0, Relaxed);
-        self.array.clear();
     }
 }

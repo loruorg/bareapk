@@ -14,11 +14,11 @@ use sha2::{Digest, Sha256};
 
 use super::format::{self, Key, Kind};
 use super::table::{self, Row};
-use crate::class::at::Many;
+use crate::class::at::{Many, near, offset_of};
 use crate::class::dexfile::DexFile;
 use crate::class::loader::Loader;
 use crate::class::{Class, mirror};
-use crate::mem::space::Space;
+use crate::mem::space::{FILES_START, Space};
 use crate::{Env, Thrown, Vm};
 
 /// What the only section of the file starts with.
@@ -109,8 +109,8 @@ pub(super) fn key_of<'a>(start_image: &Key, files: impl Iterator<Item = &'a DexF
     hash.update(start_image);
     hash.update(start.to_le_bytes());
     for f in files {
-        let place = crate::class::at::offset_of(f.dex.data().as_ptr());
-        let tables = crate::class::at::offset_of(f.tables());
+        let place = offset_of(f.dex.data().as_ptr());
+        let tables = offset_of(f.tables());
         for number in [f.number(), place, tables, f.dex.data().len() as u32] {
             hash.update(number.to_le_bytes());
         }
@@ -123,6 +123,11 @@ pub(super) fn key_of<'a>(start_image: &Key, files: impl Iterator<Item = &'a DexF
 pub(super) fn file_in(folder: &Path, key: &Key) -> PathBuf {
     let name: String = key[..12].iter().map(|b| format!("{b:02x}")).collect();
     folder.join(name).with_extension("classes")
+}
+
+/// The name under which a maker leaves a file. The next session that starts gives it the name of the old one.
+pub(super) fn newer(file: &Path) -> PathBuf {
+    file.with_extension("classes.new")
 }
 
 /// The classes of the app that a session has linked ahead of time.
@@ -139,7 +144,9 @@ impl Vm {
     /// Looks for a file with the classes of DEX files that an app has just opened. Only the first files count, because they
     /// are those of the app itself. `sources` tells where they lie on the host.
     pub(crate) fn open_app_classes(&self, files: &[&'static DexFile], sources: &[(PathBuf, u64)]) {
-        let (Some(folder), Some(start_image)) = (&self.options.app_classes, self.start_image_key()) else { return };
+        let (Some(folder), Some(start_image)) = (&self.options.app_classes, self.start_image_key()) else {
+            return;
+        };
         if files.is_empty() || files.len() != sources.len() || self.app_classes.get().is_some() {
             return;
         }
@@ -148,28 +155,37 @@ impl Vm {
         let key = key_of(start_image, files.iter().copied(), start);
         let planned = |(f, (path, offset)): (&&'static DexFile, &(PathBuf, u64))| PlannedFile {
             number: f.number(),
-            place: crate::class::at::offset_of(f.dex.data().as_ptr()),
-            tables: crate::class::at::offset_of(f.tables()),
+            place: offset_of(f.dex.data().as_ptr()),
+            tables: offset_of(f.tables()),
             path: path.clone(),
             offset: *offset,
             length: f.dex.data().len() as u32,
         };
         let planned = files.iter().zip(sources).map(planned).collect();
-        let rows = map(space, &file_in(folder, &key), &key, start);
+        let file = file_in(folder, &key);
+        // Fails when there is no newer one, or when another session has the old one and the system keeps it then.
+        let _ = std::fs::rename(newer(&file), &file);
+        let rows = map(space, &file, &key, start);
         let _ = self.app_classes.set(AppClasses { rows, files: planned, start, key });
     }
 
     /// The place of a class that the file has.
     fn app_class(&self, file: u32, def: u32) -> Option<&'static Class> {
         let rows = self.app_classes.get()?.rows?;
-        let class = |id| crate::class::at::near::<Class>(rows, id);
+        let class = |id| near::<Class>(rows, id);
         let same = |id| class(id).def_index == def && class(id).file_number() == file;
         table::find(rows, row_of(file, def), same).map(class)
     }
 
-    /// What a maker needs for the classes that this session has used, and the file for its result. None if nothing is to do:
-    /// without a start image, or when the file has nearly all of them.
-    pub fn plan_app_classes(&self) -> Option<(String, PathBuf)> {
+    /// How many classes of the session an earlier one has linked.
+    pub fn app_classes_used(&self) -> usize {
+        self.classes().iter().rev().filter(|c| c.id >= FILES_START).count()
+    }
+
+    /// What [`make_app_classes`](super::app_make::make_app_classes) needs for the classes that this session has used, and the
+    /// file for its result. None if nothing is to do: without a start image, when fewer than `least` classes are new, or when
+    /// the file has nearly all of them.
+    pub fn plan_app_classes(&self, least: usize) -> Option<(String, PathBuf)> {
         let (app, folder) = (self.app_classes.get()?, self.options.app_classes.as_ref()?);
         let first = app.files.first()?.number;
         let last = first + app.files.len() as u32;
@@ -180,13 +196,13 @@ impl Vm {
         let is_new = |c: &&'static Class| self.app_class(c.file_number(), c.def_index).is_none();
         let used: Vec<&'static Class> = own.iter().filter(of_app).copied().collect();
         let new = used.iter().filter(|c| is_new(c)).count();
-        if new < 40 || new * 10 < used.len() {
+        if new < least.max(1) || new * 10 < used.len() {
             return None;
         }
         let mut classes: Vec<(u32, u32)> = used.iter().map(|c| (c.file_number(), c.def_index)).collect();
         // Classes of the present file may be used again another time.
         let there = app.rows.unwrap_or_default().iter().filter(|r| r[1] != 0);
-        let there = there.map(|r| crate::class::at::near::<Class>(app.rows.unwrap_or_default(), r[1]));
+        let there = there.map(|r| near::<Class>(app.rows.unwrap_or_default(), r[1]));
         let known: std::collections::HashSet<(u32, u32)> = classes.iter().copied().collect();
         classes.extend(there.map(|c| (c.file_number(), c.def_index)).filter(|c| !known.contains(c)));
         let plan = Plan { files: app.files.clone(), start: app.start, classes };

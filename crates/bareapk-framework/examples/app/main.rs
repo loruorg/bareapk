@@ -6,6 +6,8 @@
 //! platform folder, from the built-in list or from the list in the file that follows. `--survey` lists the natives that keep
 //! classes of such a list out of the image, and `--no-image` starts without it.
 //!
+//! `--link` links the classes that the app has used for the next run with `--keep`.
+//!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
@@ -51,6 +53,7 @@ fn main() -> ExitCode {
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut methods) = (0, false, None);
     let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
+    let mut link = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -64,6 +67,7 @@ fn main() -> ExitCode {
             "--classes" => classes = args.next(),
             "--make-image" => make = true,
             "--survey" => survey = true,
+            "--link" => link = true,
             "--no-image" => use_image = false,
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
@@ -88,7 +92,7 @@ fn main() -> ExitCode {
     if !keep && profile.exists() {
         std::fs::remove_dir_all(&profile).expect("the profile of the last run can be removed");
     }
-    let options = SessionOptions { apks, ..SessionOptions::new(image, first, profile) };
+    let options = SessionOptions { apks, ..SessionOptions::new(&image, first, profile) };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
     // The image has methods that are compiled, and classes that this app does not use.
@@ -128,6 +132,14 @@ fn main() -> ExitCode {
     if let Some(file) = methods {
         let [platform, _] = engine.noted_methods();
         println!("methods {file}: {:?}", std::fs::write(&file, platform));
+    }
+    println!("classes of an earlier session: {}", engine.app_classes_used());
+    if link {
+        let start = Instant::now();
+        let made = engine
+            .plan_app_classes()
+            .map(|(plan, to)| bareapk_framework::make_app_classes(image.as_ref(), &plan, &to));
+        println!("classes for the next session: {made:?} in {:?}", start.elapsed());
     }
     // Threads of the app end with the process.
     std::process::exit(0)

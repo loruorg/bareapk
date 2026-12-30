@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bareapk_dex::Dex;
 
-use super::format::{self, ImageFile, Kind, Refused};
+use super::format::{self, ImageFile, Key, Kind, Refused};
 use super::key;
 use super::make::is_of_session;
 use super::roots::Roots;
@@ -36,11 +36,11 @@ pub(crate) fn open(options: &Options, registry: &Registry) -> Option<Memory> {
         key,
         name: Digest32 { digest: c.digest, length: c.length },
     });
-    take(&image, options, code).ok()
+    take(&image, key, options, code).ok()
 }
 
 /// Maps the image and the boot files at the places that they had for the maker.
-fn take(image: &ImageFile, options: &Options, code: Option<CodeFile>) -> Result<Memory, Refused> {
+fn take(image: &ImageFile, key: Key, options: &Options, code: Option<CodeFile>) -> Result<Memory, Refused> {
     let place = |kind, what| image.head.section(kind).ok_or(Refused::Damaged(what));
     let (roots, tables) = (place(Kind::Roots, "the roots")?, place(Kind::Resolved, "the tables")?);
     if (roots.length as usize) < size_of::<Roots>() {
@@ -65,6 +65,7 @@ fn take(image: &ImageFile, options: &Options, code: Option<CodeFile>) -> Result<
         files,
         tables: (tables.place, tables.place + tables.length),
         roots: Some(roots),
+        key: Some(key),
         code,
     })
 }

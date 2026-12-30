@@ -8,6 +8,7 @@ use std::path::Path;
 
 use bareapk_control::{Failure, FailureKind, SessionOptions};
 use bareapk_os::{HostFolder, Mount, Os, OsConfig};
+use bareapk_vm::image::app_make::make_app_classes as vm_make_app_classes;
 use bareapk_vm::image::make::{self, Made};
 use bareapk_vm::{Options, Registry, StartImages};
 
@@ -36,6 +37,15 @@ pub(crate) fn register(reg: &mut Registry) {
 pub fn make_start_image(platform: &Path, classes: Option<&str>) -> Result<Option<Made>, Failure> {
     let usual = SessionOptions::new(platform, "", "");
     make_in(&usual, classes.unwrap_or(CLASSES), images(platform))
+}
+
+/// Links the classes of an app ahead of time for its next sessions and writes them to a file. `plan` and `to` are what
+/// [`Runtime::plan_app_classes`](crate::Runtime::plan_app_classes) gave. The result is the number of classes.
+pub fn make_app_classes(platform: &Path, plan: &str, to: &Path) -> Result<usize, Failure> {
+    let mut options = maker_options(&SessionOptions::new(platform, "", ""))?;
+    options.start_images = Some(images(platform));
+    vm_make_app_classes(&options, launch::registry(), plan, to)
+        .map_err(|e| Failure::new(FailureKind::Internal, e.to_string()))
 }
 
 /// Lines about the natives without a mark that static initializers call, for whoever changes the lists of this module.

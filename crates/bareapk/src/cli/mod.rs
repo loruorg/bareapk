@@ -82,7 +82,12 @@ enum Command {
     Token,
     /// Make the start image of a platform folder. `setup` and the first app do it.
     #[command(hide = true)]
-    Prepare { platform: PathBuf },
+    Prepare {
+        platform: PathBuf,
+        /// Link the classes of an app instead, from the plan that a session has written.
+        #[arg(long, value_name = "PLAN")]
+        classes: Option<PathBuf>,
+    },
     /// The process of one app. Programs start it, not people.
     #[command(hide = true)]
     Session,
@@ -207,7 +212,11 @@ pub fn run() -> Result<ExitCode> {
             println!("{}", server::token(runtime.data_folder())?);
             Ok(ExitCode::SUCCESS)
         }
-        Command::Prepare { platform } => {
+        Command::Prepare { platform, classes: Some(plan) } => {
+            println!("{}", bareapk::prepare::run_for_app(&platform, &plan)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Prepare { platform, classes: None } => {
             if let Some(made) = bareapk::prepare::run(&platform)? {
                 println!("{made}");
             }

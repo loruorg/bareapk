@@ -26,9 +26,7 @@ impl Engine for WithAdb {
 pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>, Failure> {
     let (port, platform) = (options.adb_port, options.image.clone());
     let app = Arc::new(bareapk_framework::Runtime::start(options, host)?);
-    if !app.has_start_image() {
-        crate::prepare::make_later(platform);
-    }
+    crate::prepare::make_later(platform, &app);
     let Some(port) = port else { return Ok(app) };
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let server = Server::start(address, Keys::of_user(), app.clone()).map_err(|error| {

@@ -119,6 +119,19 @@ impl Runtime {
         self.vm.used_classes()
     }
 
+    /// What [`make_app_classes`](crate::make_app_classes) needs to link the classes that the app has used so far, and the file
+    /// for its result. None if the next session would not start faster.
+    pub fn plan_app_classes(&self) -> Option<(String, std::path::PathBuf)> {
+        /// To link fewer classes takes less than the maker needs to start.
+        const LEAST: usize = 40;
+        self.vm.plan_app_classes(LEAST)
+    }
+
+    /// How many classes of the session were linked in an earlier one.
+    pub fn app_classes_used(&self) -> usize {
+        self.vm.app_classes_used()
+    }
+
     fn tap_notification(&self, id: i32, tag: Option<String>, action: Option<String>) -> Result<(), Failure> {
         let found = self.on_main(move |env| {
             let tag = tag.as_deref();
