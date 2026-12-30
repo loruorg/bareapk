@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bareapk_dex::access;
 
-use super::{Class, Field, Method, link, mutf8_str};
+use super::{Class, Draft, Field, Implements, Method, link, mutf8_str};
 use crate::hash;
 use crate::object::{Ref, Value};
 use crate::registry::{Arg, NativeCode};
@@ -32,7 +32,7 @@ pub(crate) struct Attached {
 }
 
 fn attached(class: &Class) -> &Attached {
-    class.attached.get().expect("a class without a DEX file was made at run time")
+    class.attached().expect("a class without a DEX file was made at run time")
 }
 
 fn member(m: &Method) -> &Member {
@@ -158,7 +158,7 @@ fn shorty_of(params: &[&'static [u8]], ret: &[u8]) -> Vec<u8> {
 /// Finishes a class whose members are `members` with the code in `codes`. The first `direct` ones are constructors.
 pub(crate) fn finish(
     env: &Env,
-    mut class: Class,
+    mut class: Draft,
     members: Vec<Member>,
     codes: Vec<NativeCode>,
     direct: u32,
@@ -185,7 +185,7 @@ pub(crate) fn finish(
         methods.push(method);
     }
     class.direct_count = direct;
-    let _ = class.attached.set(Attached { members, fields, throws: std::sync::OnceLock::new() });
+    class.attached = Some(Attached { members, fields, throws: std::sync::OnceLock::new() });
     link::finish(env, class, methods)
 }
 
@@ -241,8 +241,8 @@ impl Env {
 fn abstract_methods(superclass: &'static Class, interfaces: &[&'static Class]) -> Vec<&'static Method> {
     let mut found: Vec<&'static Method> = Vec::new();
     let all =
-        interfaces.iter().flat_map(|i| i.implements.iter().map(|x| x.interface).chain(std::iter::once(*i)));
-    for m in all.flat_map(|i| &i.methods[i.direct_count as usize..]) {
+        interfaces.iter().flat_map(|i| i.rows().iter().map(Implements::interface).chain(std::iter::once(*i)));
+    for m in all.flat_map(Class::virtual_methods) {
         let inherited = superclass
             .slots_with(m.hash)
             .map(|s| superclass.vtable_method(s))

@@ -13,7 +13,7 @@ use crate::object::{ARRAY_LENGTH, JavaType, Ref, array_data, shift_of};
 use crate::{Env, Thrown};
 
 pub(super) fn file_of(class: &'static Class) -> &'static DexFile {
-    class.dex.expect("bytecode comes from a DEX file")
+    class.file().expect("bytecode comes from a DEX file")
 }
 
 fn field_text(f: &Field) -> String {

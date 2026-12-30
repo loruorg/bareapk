@@ -70,7 +70,7 @@ impl Source {
     /// None if the method has no bytecode that the runtime has checked.
     pub fn new(method: &'static Method) -> Option<Source> {
         let has_code = [Kind::Bytecode, Kind::Compiled].iter().any(|k| *k as u8 == method.kind());
-        Some(Source { method, file: method.class_static().dex.filter(|_| has_code)? })
+        Some(Source { method, file: method.class_static().file().filter(|_| has_code)? })
     }
 
     pub fn code(&self) -> Option<Code<'static>> {
@@ -106,7 +106,7 @@ impl Source {
         }
         match how {
             call::SUPER => self.super_target(m),
-            call::INTERFACE => (m.class().is_interface() || m.class().superclass.is_none()).then_some(m),
+            call::INTERFACE => (m.class().is_interface() || m.class().parent().is_none()).then_some(m),
             _ => Some(m),
         }
     }
@@ -116,7 +116,7 @@ impl Source {
             return Some(m);
         }
         let slot = m.vindex.load(Relaxed);
-        Some(self.method.class_static().superclass.filter(|s| slot < s.vtable_len)?.vtable_method(slot))
+        Some(self.method.class_static().parent().filter(|s| slot < s.vtable_len)?.vtable_method(slot))
     }
 
     /// The field of an index, if plain code may access it in this way.
@@ -142,7 +142,7 @@ impl Source {
 impl Class {
     /// True for classes of the platform, whose methods do what their documentation says.
     pub fn is_from_platform(&self) -> bool {
-        self.loader.is_boot()
+        self.loader().is_boot()
     }
 }
 

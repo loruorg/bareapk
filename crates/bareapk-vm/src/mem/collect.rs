@@ -95,7 +95,7 @@ impl<'a> Marker<'a> {
         if kind != 0 {
             let at = self.vm.known().referent;
             let referent = self.vm.word(o + at);
-            for (start, count) in class.ref_fields {
+            for (start, count) in class.ref_fields() {
                 for i in 0..*count {
                     if start + i * 4 != at {
                         self.mark(self.vm.word(o + start + i * 4));
@@ -107,7 +107,7 @@ impl<'a> Marker<'a> {
             }
             return;
         }
-        for (start, count) in class.ref_fields {
+        for (start, count) in class.ref_fields() {
             self.mark_range(o + start, *count);
         }
         if class.flags & flag::CLASS != 0 {

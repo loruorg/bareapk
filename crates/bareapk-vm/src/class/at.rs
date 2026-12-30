@@ -7,7 +7,11 @@
 //! again by accident.
 
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicU32, Ordering::*};
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
+
+use super::dexfile::DexFile;
+use super::loader::Loader;
+use crate::mem::space::{SESSION_START, Space};
 
 const RANGE: usize = 1 << 32;
 
@@ -16,6 +20,60 @@ const RANGE: usize = 1 << 32;
 fn resolve<T, I>(inside: &I, offset: u32) -> *const T {
     // The space has exposed its whole range, and `inside` lies in it.
     std::ptr::with_exposed_provenance(std::ptr::from_ref(inside).addr() & !(RANGE - 1) | offset as usize)
+}
+
+/// What classes name by number, because it is different in each session.
+#[repr(C)]
+pub(crate) struct Tables {
+    space: AtomicPtr<Space>,
+    loaders: [AtomicPtr<Loader>; MOST],
+    files: [AtomicPtr<DexFile>; MOST],
+}
+
+/// Loaders and DEX files of a session at most.
+pub(crate) const MOST: usize = 1 << 15;
+
+impl Tables {
+    /// The range itself, for structures that make something later.
+    pub fn space(&self) -> &'static Space {
+        // SAFETY: the runtime stores its space before it makes the first class, and drops it after everything else.
+        unsafe { &*self.space.load(Acquire) }
+    }
+
+    pub fn set_space(&self, space: &Space) {
+        self.space.store(std::ptr::from_ref(space).cast_mut(), Release);
+    }
+
+    #[inline(always)]
+    pub fn loader(&self, number: u16) -> Option<&'static Loader> {
+        // SAFETY: only loaders that live as long as the runtime are stored.
+        unsafe { self.loaders.get(usize::from(number))?.load(Acquire).as_ref() }
+    }
+
+    /// The file of a number. Zero is none.
+    #[inline(always)]
+    pub fn file(&self, number: u32) -> Option<&'static DexFile> {
+        // SAFETY: as for loaders.
+        unsafe { self.files.get(number as usize)?.load(Acquire).as_ref() }
+    }
+
+    /// False if the number is too high.
+    pub fn set_loader(&self, number: usize, loader: &'static Loader) -> bool {
+        let slot = self.loaders.get(number);
+        slot.inspect(|s| s.store(std::ptr::from_ref(loader).cast_mut(), Release)).is_some()
+    }
+
+    pub fn set_file(&self, number: usize, file: &'static DexFile) -> bool {
+        let slot = self.files.get(number);
+        slot.inspect(|s| s.store(std::ptr::from_ref(file).cast_mut(), Release)).is_some()
+    }
+}
+
+/// The tables of the session whose range `inside` lies in.
+#[inline(always)]
+pub(crate) fn tables<I>(inside: &I) -> &'static Tables {
+    // SAFETY: the space makes this part usable before anything else is in it, and zeros are empty tables.
+    unsafe { &*resolve::<Tables, _>(inside, SESSION_START) }
 }
 
 /// The offset of something in the range.
@@ -29,8 +87,6 @@ pub(crate) fn offset_of<T>(there: *const T) -> u32 {
 pub(crate) struct At<T: 'static>(u32, PhantomData<&'static T>);
 
 impl<T> At<T> {
-    pub const NONE: At<T> = At(0, PhantomData);
-
     pub fn of(there: Option<&'static T>) -> At<T> {
         At(there.map_or(0, |t| offset_of(t)), PhantomData)
     }
@@ -93,17 +149,11 @@ impl<T> Many<T> {
         // SAFETY: only `of` makes lists with a length, from a list in the same range that lives as long as it.
         unsafe { std::slice::from_raw_parts(resolve::<T, _>(self, self.start), self.len as usize) }
     }
-
-    #[inline(always)]
-    pub fn len(&self) -> usize {
-        self.len as usize
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mem::space::Space;
 
     #[repr(C)]
     struct Node {
@@ -127,12 +177,13 @@ mod tests {
         for _ in 0..2 {
             let space: &'static Space = Box::leak(Box::new(Space::new().unwrap()));
             let names: &'static [u8; 3] = put(space, *b"abc");
-            let last = put(space, Node { next: At::NONE, made: Later::NONE, names: Many::of(&names[..]) });
+            let last =
+                put(space, Node { next: At::of(None), made: Later::NONE, names: Many::of(&names[..]) });
             let first =
                 put(space, Node { next: At::of(Some(last)), made: Later::NONE, names: Many::of(&[]) });
             assert!(std::ptr::eq(first.next.get().unwrap(), last));
             assert!(last.next.get().is_none() && first.names.get().is_empty());
-            assert_eq!((last.names.get(), last.names.len()), (&b"abc"[..], 3));
+            assert_eq!(last.names.get(), b"abc");
             assert!(last.made.get().is_none());
             let (one, two) = (put(space, 1u64), put(space, 2u64));
             assert_eq!((*last.made.set(one), *last.made.set(two)), (1, 1), "the first one stays");

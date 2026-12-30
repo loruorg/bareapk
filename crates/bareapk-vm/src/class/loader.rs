@@ -72,7 +72,7 @@ impl Loader {
     /// Notes the answer for a name. The first answer stays.
     pub(crate) fn note(&self, class: &'static Class) -> &'static Class {
         let mut classes = self.classes.write().unwrap_or_else(|e| e.into_inner());
-        classes.entry(class.descriptor).or_insert(class)
+        classes.entry(class.desc()).or_insert(class)
     }
 
     pub(crate) fn object(&self, env: &Env) -> Ref {
@@ -171,17 +171,15 @@ impl Env {
 
     /// The array type with this type of elements.
     pub(crate) fn array_of(&self, component: &'static Class) -> Result<&'static Class, Thrown> {
-        // SAFETY: only classes of the runtime are stored, and they live as long as it.
-        if let Some(c) = unsafe { component.array.load(std::sync::atomic::Ordering::Acquire).as_ref() } {
+        if let Some(c) = component.array.get() {
             return Ok(c);
         }
-        let descriptor = [b"[", component.descriptor].concat();
-        if let Some(c) = component.loader.known(&descriptor) {
+        let descriptor = [b"[", component.desc()].concat();
+        if let Some(c) = component.loader().known(&descriptor) {
             return Ok(c);
         }
-        let class = component.loader.note(link::array(self, component, &descriptor)?);
-        component.array.store(std::ptr::from_ref(class).cast_mut(), std::sync::atomic::Ordering::Release);
-        Ok(class)
+        let class = component.loader().note(link::array(self, component, &descriptor)?);
+        Ok(component.array.set(class))
     }
 
     fn load_with_java(
@@ -210,7 +208,7 @@ impl Env {
             return Ok(None);
         }
         let class = self.class_static(class);
-        if class.descriptor != descriptor {
+        if class.desc() != descriptor {
             let text = format!("loader returned {} for {}", class.name(), super::dotted(descriptor));
             return Err(self.throw("java/lang/NoClassDefFoundError", &text));
         }

@@ -127,7 +127,7 @@ helpers! {
     ELEMENT = |env, array: u32, index: u32, write: u32| -> () { let _ = env.throw_element(array, index, write != 0); }
     /// Throws if a value cannot be an element of an array. Both are not null.
     CHECK_ELEMENT = |env, value: u32, array: u32| -> () {
-        let of = env.class_of_static(Ref::from_offset(array)).component;
+        let of = env.class_of_static(Ref::from_offset(array)).element();
         if !of.is_some_and(|c| env.class_of_static(Ref::from_offset(value)).is_subclass_of(c)) {
             let _ = env.throw_store(value, array);
         }
@@ -192,7 +192,7 @@ helpers! {
     /// The string of an index.
     STRING = |env, index: u32| -> u32 {
         env.note_miss();
-        let file = env.current_class().dex.expect("machine code comes from a DEX file");
+        let file = env.current_class().file().expect("machine code comes from a DEX file");
         done(env.resolve_string(file, index)).offset()
     }
     /// The `Class` object for the type of an index.

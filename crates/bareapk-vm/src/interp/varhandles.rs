@@ -263,7 +263,7 @@ impl Env {
         let letter = letter(var);
         let null = || self.throw_null("the object of a VarHandle is null");
         let at = |address: *mut u8| Place { address, letter, swapped: false };
-        match class.descriptor {
+        match class.desc() {
             b"Ljava/lang/invoke/FieldVarHandle;" | b"Ljava/lang/invoke/StaticFieldVarHandle;" => {
                 let raw: i64 = self.field(handle, "artField")?;
                 // SAFETY: the platform fills this from `Field.getArtField`, which gives the address of a field.
