@@ -324,7 +324,7 @@ pub(crate) fn map(
     name: Option<Digest32>,
     is_listed: bool,
 ) -> Result<Ahead, Refused> {
-    let mut file = File::open(path)?;
+    let mut file = sys::open_code(path)?;
     let mut bytes = [0; HEAD];
     file.read_exact(&mut bytes)?;
     let head = Head::read(part, &bytes)?;
@@ -337,8 +337,7 @@ pub(crate) fn map(
     let to = space.at(part.code().start);
     let cells = (head.cells as usize * 8).next_multiple_of(sys::PAGE);
     let signature = head.name.length as usize - head.contents;
-    // SAFETY: this part of the range is for this file, and the caller says that it is free.
-    if unsafe { sys::map_code(to, head.contents, &file, signature, is_listed)? } {
+    if space.map_code(part.code().start, &file, head.contents, signature, is_listed)? {
         space.note_mapped(to, head.contents);
     }
     space.note_area(part.code().start, head.contents as u32, part.source());
