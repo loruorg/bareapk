@@ -6,3 +6,4 @@ Pictures: node 0 0 ff0000ff ff0000ff 0
 Pictures: programs ff00ff00 ff0000ff
 Pictures: mesh 0 ff00ff00 ff00ff00 0 unable to find uniform named nothing
 Pictures: geometry 60.0 10.0,5.0 [5.0,5.0][10.0,10.0] falsetrue 5,10
+Pictures: paper 2 100x50 0 ff0000ff 0

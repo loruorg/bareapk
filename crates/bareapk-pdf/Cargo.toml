@@ -1,0 +1,21 @@
+[package]
+name = "bareapk-pdf"
+description = "Writes drawing calls of Android canvases as PDF files, and draws PDF pages into bitmaps, in pure Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["pdf", "canvas", "android", "rasterizer", "graphics"]
+categories = ["graphics", "rendering"]
+
+[dependencies]
+bareapk-gfx.workspace = true
+hayro-interpret.workspace = true
+krilla.workspace = true
+
+[lints]
+workspace = true

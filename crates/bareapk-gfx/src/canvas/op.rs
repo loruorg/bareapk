@@ -248,6 +248,13 @@ pub struct DisplayList {
     pub(crate) live: bool,
 }
 
+/// Without nodes, which only a recorder can place.
+impl FromIterator<Op> for DisplayList {
+    fn from_iter<I: IntoIterator<Item = Op>>(ops: I) -> DisplayList {
+        DisplayList { ops: ops.into_iter().collect(), ..DisplayList::default() }
+    }
+}
+
 impl DisplayList {
     pub fn ops(&self) -> &[Op] {
         &self.ops
