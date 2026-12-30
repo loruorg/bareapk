@@ -103,7 +103,7 @@ pub(super) fn app_ops(env: &Env, context: &Context) -> Result<Ref, Thrown> {
 }
 
 pub(super) fn platform_compat(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let off: HashSet<i64> = super::activity::disabled_changes(context.session).into_iter().collect();
+    let off: HashSet<i64> = context.session.disabled_changes().iter().copied().collect();
     let is_on = |off: &HashSet<i64>, _: &Env, change: i64| !off.contains(&change);
     context
         .service(off)

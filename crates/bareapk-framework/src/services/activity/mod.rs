@@ -25,7 +25,7 @@ use pending::{Wanted, senders};
 use services::services;
 use stack::Stack;
 
-pub(crate) use compat::disabled as disabled_changes;
+pub(crate) use compat::read_disabled;
 
 /// `ActivityThread.H.BIND_APPLICATION`.
 const BIND_APPLICATION: i32 = 110;
@@ -93,8 +93,8 @@ impl ActivityManager {
         let compat = "android/content/res/CompatibilityInfo";
         env.set_field(data, "compatInfo", env.static_field::<Ref>(compat, "DEFAULT_COMPATIBILITY_INFO")?)?;
         java::set_text(env, data, "buildSerial", Some("unknown"))?;
-        let changes = compat::disabled(&self.session);
-        env.set_field(data, "disabledCompatChanges", env.new_array_from(&changes)?)?;
+        let changes = env.new_array_from(self.session.disabled_changes())?;
+        env.set_field(data, "disabledCompatChanges", changes)?;
         let os = env.vm().os();
         let millis = |clock| os.clock_gettime(clock).unwrap_or_default() / 1_000_000;
         // Names that some versions of the platform do not have.

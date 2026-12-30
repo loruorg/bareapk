@@ -74,6 +74,9 @@ pub(crate) struct Session {
     pub os: Arc<Os>,
     pub log: Arc<Log>,
     pub timeline: Arc<Timeline>,
+    disabled_changes: OnceLock<Vec<i64>>,
+    /// What must stop with the session.
+    helpers: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
     jni: OnceLock<Arc<Jni>>,
@@ -131,6 +134,8 @@ impl Session {
             os,
             log,
             timeline,
+            disabled_changes: OnceLock::new(),
+            helpers: Mutex::default(),
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
             jni: OnceLock::new(),
@@ -163,6 +168,11 @@ impl Session {
     /// The package that this process started with: that of the app, or the one that the tests are for.
     pub fn first_package(&self) -> Arc<InstalledApp> {
         self.tests.as_ref().and_then(|t| self.package(&t.target)).unwrap_or_else(|| self.app.clone())
+    }
+
+    /// Changes of the platform that are off for the app. The first call reads them from files.
+    pub fn disabled_changes(&self) -> &[i64] {
+        self.disabled_changes.get_or_init(|| crate::services::activity::read_disabled(self))
     }
 
     /// If the parts of a process run here. Packages beside the app have no process of their own, and neither has the system.
@@ -201,7 +211,21 @@ impl Session {
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
         if self.ended.set(reason.clone()).is_ok() {
+            for stop in std::mem::take(&mut *self.helpers.lock()) {
+                stop();
+            }
             self.host.event(Event::Ended(reason));
+        }
+    }
+
+    /// Runs `stop` when the session ends, for threads and connections of the computer that would go on without it.
+    pub fn at_end(&self, stop: impl FnOnce() + Send + 'static) {
+        self.helpers.lock().push(Box::new(stop));
+        if self.has_ended() {
+            // It ended a moment ago and does not look again.
+            for stop in std::mem::take(&mut *self.helpers.lock()) {
+                stop();
+            }
         }
     }
 

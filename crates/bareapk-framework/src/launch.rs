@@ -237,6 +237,8 @@ pub(crate) fn start(
     }
     // A runtime that could not start has ended its thread, and says why below.
     let _ = give.send(session.clone());
+    // This thread has time until the runtime is ready.
+    session.disabled_changes();
     let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
     Ok(Started { session, vm })
 }
