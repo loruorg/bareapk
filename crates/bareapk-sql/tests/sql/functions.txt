@@ -1,0 +1,138 @@
+window row_number
+CREATE TABLE a(x,y); INSERT INTO a VALUES(1,2),(1,3),(3,4),(3,9); SELECT x,y,row_number() OVER (PARTITION BY x ORDER BY y DESC) FROM a ORDER BY x,y;
+----
+1|2|2
+1|3|1
+3|4|2
+3|9|1
+====
+json scalar
+SELECT json('{"a": [1,2]}'),json_extract('{"a":[1,2,{"b":3}]}','$.a[2].b'),'{"a":5}'->'a','{"a":"t"}'->>'$.a',json_array(1,'x',null),json_object('k',json('[1]')),json_type('[1]','$[0]'),json_valid('{x'),json_array_length('[1,2]');
+----
+{"a":[1,2]}|3|5|t|[1,"x",null]|{"k":[1]}|integer|0|2
+====
+json edit
+SELECT json_set('{"a":1}','$.b',2),json_insert('{"a":1}','$.a',2),json_replace('{"a":1}','$.a',2),json_remove('{"a":1,"b":2}','$.a'),json_patch('{"a":1}','{"a":null,"c":3}'),json_quote('x');
+----
+{"a":1,"b":2}|{"a":1}|{"a":2}|{"b":2}|{"c":3}|"x"
+====
+json each
+SELECT key,value,type,fullkey FROM json_each('{"a":1,"b":[2]}'); SELECT count(*) FROM json_tree('{"a":1,"b":[2]}');
+----
+a|1|integer|$.a
+b|[2]|array|$.b
+4
+====
+json group
+CREATE TABLE t(a,b); INSERT INTO t VALUES('x',1),('y',2); SELECT json_group_array(b),json_group_object(a,b) FROM t;
+----
+[1,2]|{"x":1,"y":2}
+====
+like glob
+SELECT 'ABC' LIKE 'a%','abc' LIKE '_b_','a%c' LIKE 'a\%c' ESCAPE '\','abc' GLOB 'a*','abc' GLOB '[a-c]b?','Ä' LIKE 'ä';
+----
+1|1|1|1|1|0
+====
+scalar functions
+SELECT abs(-5),coalesce(NULL,3),hex('ab'),ifnull(NULL,1),instr('hello','l'),length('ä'),lower('AB'),ltrim('  a'),max(1,5,3),nullif(1,1),printf('%05d %.2f %s %x %q',5,1.239,'s',255,'it''s'),quote('a''b'),replace('aaa','a','b'),round(2.567,1),rtrim('a  '),substr('hello',2,3),substr('hello',-3),trim('xax','x'),typeof(1.0),unicode('a'),upper('ab'),zeroblob(2)=x'0000',char(65,66),sign(-3),iif(1,2,3),concat('a',1,NULL),concat_ws('-',1,2),octet_length('ä'),unhex('4142');
+----
+5|3|6162|1|3|1|ab|a|5||00005 1.24 s ff it''s|'a''b'|bbb|2.6|a|ell|llo|a|real|97|AB|1|AB|-1|2|a1|1-2|2|AB
+====
+numbers
+SELECT 1e100,0.1+0.2,1/3.0,9223372036854775807+1,5/2,5%3,-5/2,1<<62,~5,5&3|8,1e15,123456789012345678,1.0,100000000000000000000,'5'+'6abc',-0.0;
+----
+1.0e+100|0.3|0.333333333333333|9.22337203685478e+18|2|2|-2|4611686018427387904|-6|9|1.0e+15|123456789012345678|1.0|1.0e+20|11|0.0
+====
+like glob
+SELECT 'abc' LIKE 'A%','abc' GLOB 'A*','a%c' LIKE 'a\%c' ESCAPE '\','abc' LIKE 'a\%c' ESCAPE '\','ä' LIKE 'Ä','a' LIKE NULL,1 LIKE 1,'a' NOT LIKE 'b'; PRAGMA case_sensitive_like=1; SELECT 'abc' LIKE 'A%';
+----
+1|0|1|0|0||1|1
+0
+====
+numbers
+SELECT 1/2,1.0/2,-7/2,-7%3,7%-3,1/0,1.5%0,5.5%2,1<<62,1<<64,-1>>70,~5,1e308*10,-1e308*10,9223372036854775807+1,-9223372036854775808,0x10,1_000,3|4,6&3,'5'+'6x','abc'+1,1||2,-'5',+'5',NOT 5,NOT 0;
+----
+0|0.5|-3|-1|1|||1.0|4611686018427387904|0|-1|-6|Inf|-Inf|9.22337203685478e+18|-9223372036854775808|16|1000|7|2|11|1|12|-5|5|0|1
+====
+real text
+SELECT 0.1,1e20,1e15,123456789012345678,1.0,100000.0,1e-5,0.1+0.2,1.0/3,2.5e-300,123456789.123456789,1e16,99999999999999.9,3.0e10;
+----
+0.1|1.0e+20|1.0e+15|123456789012345678|1.0|100000.0|1.0e-05|0.3|0.333333333333333|2.5e-300|123456789.123457|1.0e+16|99999999999999.9|30000000000.0
+====
+casts
+SELECT CAST('12abc' AS INTEGER),CAST('1.9' AS INTEGER),CAST(1.9 AS INT),CAST('1e3' AS NUMERIC),CAST('x' AS REAL),CAST(5 AS TEXT)||'',typeof(CAST(5 AS BLOB)),CAST(x'41' AS TEXT),CAST(NULL AS INT),CAST('9999999999999999999' AS INT),CAST(1e30 AS INT),typeof(CAST('1.0' AS NUMERIC)),typeof(CAST(1.0 AS NUMERIC));
+----
+12|1|1|1000|0.0|5|blob|A||9223372036854775807|9223372036854775807|integer|real
+====
+functions number
+SELECT round(2.5),round(-2.5),round(1.2345,2),round(1.005,2),round(5),round(NULL),max(1,2,'a'),min(1,NULL),min('b','a'),sign(-3),sign(0.0),sign('x'),max(3,2.0),typeof(max(3,3.0)),zeroblob(2) IS x'0000',likely(5),unhex('4142'),unhex('4'),unhex('41 42',' '),concat(1,NULL,'a'),concat_ws('-',1,NULL,2),octet_length('ä');
+----
+3.0|-3.0|1.23|1.0|5.0||a||a|-1|0||3|integer|1|5|AB||AB|1a|1-2|2
+====
+printf
+SELECT printf('%d %5d|%-5d|%05d|%+d|% d',1,2,3,4,5,6),printf('%s|%5s|%-5s|%.2s','a','b','c','def'),printf('%.2f|%8.3f|%e|%g|%G',1.005,3.14159,12345.678,0.00001234,1e20),printf('%x %X %o %#x',255,255,8,255),printf('%q %Q %w','it''s','it''s','a"b'),printf('%c%c','ab','ä'),printf('%%'),printf('%,d',1234567),printf('%s',NULL),printf('%d','12abc'),printf('%.0f',0.5),printf('%.0f',1.5),printf('%.3g',1234.5),printf('%10.4f|',2.0),printf('%!.15g',0.1),printf('%.20f',0.1),printf('%i',9999999999);
+----
+1     2|3    |00004|+5| 6|a|    b|c    |de|1.00|   3.142|1.234568e+04|1.234e-05|1E+20|ff FF 10 0xff|it''s 'it''s' a""b|aä|%|1,234,567||12|1|2|1.23e+03|    2.0000||0.1|0.10000000000000000000|9999999999
+====
+printf 2
+SELECT printf('%5%'),printf('%z','a'),printf('%-10s|','ä'),printf('%*d',6,42),printf('%.*f',2,3.14159),printf('%s'),printf('%d'),printf('abc'),printf('%#.3g',1.0),printf('%.10g',1.0/3),printf('%f',1e15),printf('%.15f',1.0/3),printf('%g',100000),printf('%g',1000000),printf('%e',0.0),printf('%#e',1.0),printf('%.0e',15.0),printf('%05.1f',-2.345),printf('%+.1e',12345.0);
+----
+    %|a|ä        ||    42|3.14||0|abc|1.00|0.3333333333|1000000000000000.000000|0.333333333333333|100000|1e+06|0.000000e+00|1.000000e+00|2e+01|-02.3|+1.2e+04
+====
+dates 2
+SELECT date('2024-13-01'),date('2024-02-30'),datetime('2024-01-01','+1.5 days'),datetime('2024-01-01','+1.5 months'),date('0000-01-01'),date('9999-12-31','+1 day'),strftime('%u %U %V %G %g %I %p %P %l %k %e %R %T %F','2021-01-03 13:05:09'),datetime('2024-01-01','+01:30'),datetime('2024-01-01','-00:00:30'),date('2024-05-05','start of year'),datetime('2024-05-05 05:05:05','start of day'),datetime('now')>'2020',strftime('%J','2024-01-01'),strftime('%q','now'),date('12:00'),datetime(0,'unixepoch'),datetime(-1,'unixepoch'),datetime(1e12,'unixepoch'),datetime(2460000,'julianday'),datetime(2460000,'auto'),datetime(1700000000,'auto');
+----
+|2024-03-01|2024-01-02 12:00:00|2024-02-16 00:00:00|0000-01-01||7 01 53 2020 20 01 PM pm  1 13  3 13:05 13:05:09 2021-01-03|2024-01-01 01:30:00|2023-12-31 23:59:30|2024-01-01|2024-05-05 00:00:00|1|2460310.5||2000-01-01|1970-01-01 00:00:00|1969-12-31 23:59:59||2023-02-24 12:00:00|2023-02-24 12:00:00|2023-11-14 22:13:20
+====
+json 1
+SELECT json(' {"a" : [1, 2.50, "x\u00e4"], "b":null} '),json_array(1,'a',NULL,2.5,json('[1]')),json_object('a',1,'b',json('{"c":2}')),json_extract('{"a":[1,{"b":"c"}]}','$.a[1].b'),json_extract('{"a":[1,2]}','$.a'),json_extract('{"a":1}','$.b'),json_extract('{"a":1,"b":2}','$.a','$.b'),'{"a":"x"}'->'a','{"a":"x"}'->>'a','[1,2,3]'->1,'[1,2,3]'->>-1,'{"a":{"b":1}}'->'$.a';
+----
+{"a":[1,2.50,"x\u00e4"],"b":null}|[1,"a",null,2.5,[1]]|{"a":1,"b":{"c":2}}|c|[1,2]||[1,2]|"x"|x|2|3|{"b":1}
+====
+json 2
+SELECT json_set('{"a":1}','$.b',2,'$.a',9),json_insert('{"a":1}','$.a',2,'$.c',3),json_replace('{"a":1}','$.a',2,'$.c',3),json_remove('{"a":1,"b":[1,2,3]}','$.a','$.b[1]'),json_patch('{"a":1,"b":{"c":2}}','{"a":null,"b":{"d":3}}'),json_type('{"a":[1]}','$.a'),json_type('1.5'),json_type('null'),json_valid('{"a":}'),json_valid('[1]'),json_array_length('[1,2,3]'),json_array_length('{"a":[1]}','$.a'),json_quote('a"b'),json_quote(1.5),json_set('[1,2]','$[#]',3),json_set('{}','$.a.b',1);
+----
+{"a":9,"b":2}|{"a":1,"c":3}|{"a":2}|{"b":[1,3]}|{"b":{"c":2,"d":3}}|array|real|null|0|1|3|1|"a\"b"|1.5|[1,2,3]|{"a":{"b":1}}
+====
+json 3
+SELECT key,value,type,atom,id,parent,fullkey,path FROM json_each('{"a":1,"b":[1,2],"c":{"d":null}}'); SELECT key,value,type,atom,parent IS NULL,fullkey,path FROM json_tree('{"a":1,"b":[1,{"x":true}],"c d":"e"}'); SELECT value FROM json_each('[10,20,30]') WHERE key>0; SELECT key,value FROM json_each('{"a":[5,6]}','$.a');
+----
+a|1|integer|1|2||$.a|$
+b|[1,2]|array||4||$.b|$
+c|{"d":null}|object||8||$.c|$
+|{"a":1,"b":[1,{"x":true}],"c d":"e"}|object||1|$|$
+a|1|integer|1|0|$.a|$
+b|[1,{"x":true}]|array||0|$.b|$
+0|1|integer|1|0|$.b[0]|$.b
+1|{"x":true}|object||0|$.b[1]|$.b
+x|1|true|1|0|$.b[1].x|$.b[1]
+c d|e|text|e|0|$."c d"|$
+20
+30
+0|5
+1|6
+====
+json 4
+CREATE TABLE t(id INTEGER PRIMARY KEY, j); INSERT INTO t(j) VALUES('[1,2]'),('[3]'),('[]'); SELECT t.id,e.value FROM t,json_each(t.j) e; SELECT id FROM t WHERE EXISTS(SELECT 1 FROM json_each(j) WHERE value=3); SELECT json_group_array(id),json_group_object(id,j),json_group_array(json(j)) FROM t; SELECT json_group_array(json_object('id',id)) FROM t;
+----
+1|1
+1|2
+2|3
+2
+[1,2,3]|{"1":"[1,2]","2":"[3]","3":"[]"}|[[1,2],[3],[]]
+[{"id":1},{"id":2},{"id":3}]
+====
+json 5
+SELECT json('{a:1,''b'':+2,c:.5,d:0x10,}'),json('[1,2,]'),json('"a\nb"'),json('Infinity'),'{"a":"\u0041\n"}'->>'a',json_extract('"abc"','$'),json_extract('{"a.b":1}','$."a.b"'),json_error_position('[1,x]'),json_extract('[1,[2,3]]','$[1][0]'),json_extract('{"a":true,"b":false}','$.a'),typeof(json_extract('{"a":1.0}','$.a'));
+----
+{"a":1,"b":2,"c":0.5,"d":16}|[1,2]|"a\nb"|9e999|A
+|abc|1|4|2|1|real
+====
+sudoku like
+WITH RECURSIVE xaxis(x) AS (VALUES(-2.0) UNION ALL SELECT x+0.5 FROM xaxis WHERE x<1.2), yaxis(y) AS (VALUES(-1.0) UNION ALL SELECT y+0.5 FROM yaxis WHERE y<1.0), m(iter,cx,cy,x,y) AS (SELECT 0,x,y,0.0,0.0 FROM xaxis,yaxis UNION ALL SELECT iter+1,cx,cy,x*x-y*y+cx,2.0*x*y+cy FROM m WHERE (x*x+y*y)<4.0 AND iter<28), m2(iter,cx,cy) AS (SELECT max(iter),cx,cy FROM m GROUP BY cx,cy), a(t) AS (SELECT group_concat(substr(' .+*#',1+min(iter/7,4),1),'') FROM m2 GROUP BY cy) SELECT group_concat(rtrim(t),x'0a') FROM a;
+----
+    #
+   ##
+ ####
+   ##
+    #

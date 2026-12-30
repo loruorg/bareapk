@@ -1,0 +1,228 @@
+fts4
+CREATE VIRTUAL TABLE f USING fts4(a,b); INSERT INTO f VALUES('hello world','x'),('other','y'); SELECT rowid,a FROM f WHERE f MATCH 'hel*';
+----
+1|hello world
+====
+fts4 snippet
+CREATE VIRTUAL TABLE f USING fts4(a,b,tokenize=porter); INSERT INTO f(docid,a,b) VALUES(7,'running dogs','x'); SELECT docid,snippet(f),offsets(f),hex(matchinfo(f)) FROM f WHERE f MATCH 'run';
+----
+7|<b>running</b> dogs|0 0 0 7|0100000002000000010000000100000001000000000000000000000000000000
+====
+fts4 content
+CREATE TABLE c(id INTEGER PRIMARY KEY,a); INSERT INTO c VALUES(1,'apple pie'); CREATE VIRTUAL TABLE f USING fts4(content="c",a); INSERT INTO f(f) VALUES('rebuild'); SELECT docid FROM f WHERE a MATCH 'pie';
+----
+1
+====
+fts3
+CREATE VIRTUAL TABLE f USING fts3(a); INSERT INTO f VALUES('one two three'); SELECT a FROM f WHERE f MATCH '"two three"'; SELECT a FROM f WHERE f MATCH 'one NEAR three';
+----
+one two three
+one two three
+====
+fts basic
+CREATE VIRTUAL TABLE t USING fts4(title, body); INSERT INTO t VALUES('Hello World','the quick brown fox'),('Second','a quick test of the hello'),('Third','nothing here'); SELECT rowid,* FROM t WHERE t MATCH 'quick'; SELECT docid FROM t WHERE t MATCH 'hello'; SELECT docid FROM t WHERE title MATCH 'hello'; SELECT docid FROM t WHERE t MATCH 'title:hello OR nothing'; SELECT docid FROM t WHERE t MATCH '"quick brown"'; SELECT docid FROM t WHERE t MATCH 'qui*'; SELECT docid FROM t WHERE t MATCH 'quick hello'; SELECT count(*) FROM t; SELECT name,sql FROM sqlite_master;
+----
+1|Hello World|the quick brown fox
+2|Second|a quick test of the hello
+1
+2
+1
+1
+3
+1
+1
+2
+1
+2
+3
+t|CREATE VIRTUAL TABLE t USING fts4(title, body)
+t_content|CREATE TABLE 't_content'(docid INTEGER PRIMARY KEY, 'c0title', 'c1body')
+t_segments|CREATE TABLE 't_segments'(blockid INTEGER PRIMARY KEY, block BLOB)
+t_segdir|CREATE TABLE 't_segdir'(level INTEGER,idx INTEGER,start_block INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY KEY(level, idx))
+sqlite_autoindex_t_segdir_1|
+t_docsize|CREATE TABLE 't_docsize'(docid INTEGER PRIMARY KEY, size BLOB)
+t_stat|CREATE TABLE 't_stat'(id INTEGER PRIMARY KEY, value BLOB)
+====
+fts funcs
+CREATE VIRTUAL TABLE t USING fts4(a, b); INSERT INTO t VALUES('one two three four five six seven eight nine ten','alpha two beta'),('two two','x'); SELECT snippet(t),offsets(t),hex(matchinfo(t)) FROM t WHERE t MATCH 'two'; SELECT snippet(t,'[',']','...',0,3) FROM t WHERE t MATCH 'five'; SELECT snippet(t,'[',']','...',-1,4) FROM t WHERE t MATCH '"six seven"'; SELECT hex(matchinfo(t,'pcnalsxyb')) FROM t WHERE t MATCH 'two OR alpha';
+----
+one <b>two</b> three four five six seven eight nine ten|0 0 4 3 1 0 6 3|0100000002000000010000000300000002000000010000000100000001000000
+<b>two</b> <b>two</b>|0 0 0 3 0 0 4 3|0100000002000000020000000300000002000000000000000100000001000000
+...four [five] six...
+...five [six] [seven] eight...
+02000000020000000200000006000000020000000A000000030000000100000001000000010000000300000002000000010000000100000001000000000000000000000000000000010000000100000001000000010000000100000000000000010000000300000002000000
+020000000200000002000000060000000200000002000000010000000100000000000000020000000300000002000000000000000100000001000000000000000000000000000000000000000100000001000000020000000000000000000000000000000100000000000000
+====
+fts long snippet
+CREATE VIRTUAL TABLE t USING fts4(a); INSERT INTO t VALUES('SQLite is a C-language library that implements a small, fast, self-contained, high-reliability, full-featured, SQL database engine. SQLite is the most used database engine in the world. SQLite is built into all mobile phones and most computers and comes bundled inside countless other applications that people use every day.'); SELECT snippet(t) FROM t WHERE t MATCH 'mobile engine'; SELECT snippet(t,'<','>','~',0,-5) FROM t WHERE t MATCH 'library day'; SELECT snippet(t,'<','>','~',0,10) FROM t WHERE t MATCH 'world'; SELECT snippet(t,'<','>','~') FROM t WHERE t MATCH 'sqlite'; SELECT snippet(t,'<','>','~',0,64) FROM t WHERE t MATCH 'c language'; SELECT offsets(t) FROM t WHERE t MATCH '"database engine" sqlite';
+----
+<b>...</b>most used database <b>engine</b> in the world. SQLite is built into all <b>mobile</b> phones and<b>...</b>
+~C-language <library> that implements~that people use every <day>.
+~used database engine in the <world>. SQLite is built into~
+~database engine. <SQLite> is the most used database engine in the world. <SQLite> is built~
+SQLite is a <C>-<language> library that implements a small, fast, self-contained, high-reliability, full-featured, SQL database engine. SQLite is the most used database engine in the world. SQLite is built into all mobile phones and most computers and comes bundled inside countless other applications that people use every day.
+0 2 0 6 0 0 115 8 0 1 124 6 0 2 132 6 0 0 156 8 0 1 165 6 0 2 186 6
+====
+fts update
+CREATE VIRTUAL TABLE t USING fts4(a); INSERT INTO t VALUES('red'),('green'),('blue red'); UPDATE t SET a='yellow' WHERE rowid=1; DELETE FROM t WHERE docid=2; SELECT docid,a FROM t WHERE t MATCH 'red'; SELECT docid FROM t WHERE t MATCH 'yellow'; SELECT docid FROM t WHERE t MATCH 'green'; INSERT INTO t(docid,a) VALUES(10,'red ten'); SELECT docid FROM t WHERE t MATCH 'red'; INSERT INTO t(t) VALUES('optimize'); SELECT docid FROM t WHERE t MATCH 'red'; INSERT INTO t(t) VALUES('rebuild'); SELECT docid FROM t WHERE t MATCH 'red'; INSERT INTO t(t) VALUES('integrity-check'); SELECT level,idx,start_block,end_block,hex(root) FROM t_segdir; SELECT docid,hex(size) FROM t_docsize; SELECT id,hex(value) FROM t_stat; INSERT INTO t(docid,a) VALUES(10,'x');
+----
+3|blue red
+1
+3
+10
+3
+10
+3
+10
+0|0|0|0 43|0004626C756503030200000372656406030300070200000374656E030A0300000679656C6C6F7703010200
+1|01
+3|02
+10|02
+0|030515
+ERROR constraint failed
+====
+fts rowid ops
+CREATE VIRTUAL TABLE t USING fts4(a); INSERT INTO t(rowid,a) VALUES(5,'x y'); INSERT INTO t(a) VALUES('y z'); SELECT rowid,docid,a FROM t; SELECT a FROM t WHERE rowid=6; SELECT a FROM t WHERE docid=5; SELECT a FROM t WHERE rowid IN (5,6) ORDER BY rowid DESC; REPLACE INTO t(docid,a) VALUES(5,'new'); SELECT * FROM t WHERE t MATCH 'new'; SELECT last_insert_rowid(); SELECT docid FROM t WHERE t MATCH 'y' AND docid>5; SELECT docid FROM t WHERE t MATCH 'y' ORDER BY docid DESC;
+----
+5|5|x y
+6|6|y z
+y z
+x y
+y z
+x y
+new
+5
+6
+6
+====
+fts tokenizers
+CREATE VIRTUAL TABLE p USING fts4(a, tokenize=porter); INSERT INTO p VALUES('Running flies happily through nationalization'); SELECT docid FROM p WHERE p MATCH 'run'; SELECT docid FROM p WHERE p MATCH 'national'; CREATE VIRTUAL TABLE u USING fts4(a, tokenize=unicode61); INSERT INTO u VALUES('Crème Brûlée ÄÖÜ straße'); SELECT docid FROM u WHERE u MATCH 'creme aou'; SELECT docid FROM u WHERE u MATCH 'STRASSE'; CREATE VIRTUAL TABLE v USING fts4(a, tokenize=unicode61 "remove_diacritics=0" "tokenchars=-_"); INSERT INTO v VALUES('foo-bar Crème'); SELECT docid FROM v WHERE v MATCH 'foo'; SELECT docid FROM v WHERE v MATCH 'crème'; CREATE VIRTUAL TABLE s USING fts3(a, tokenize simple); INSERT INTO s VALUES('ÄB äb x-y'); SELECT offsets(s) FROM s WHERE s MATCH 'x y';
+----
+1
+1
+1
+1
+0 0 8 1 0 1 10 1
+====
+fts near
+CREATE VIRTUAL TABLE t USING fts4(a); INSERT INTO t VALUES('a b c d e f g h i j k l m n'); SELECT docid FROM t WHERE t MATCH 'a NEAR c'; SELECT docid FROM t WHERE t MATCH 'a NEAR/2 d'; SELECT docid FROM t WHERE t MATCH 'a NEAR/1 d'; SELECT offsets(t) FROM t WHERE t MATCH 'c NEAR/3 a NEAR/2 b'; SELECT docid FROM t WHERE t MATCH 'a NEAR n'; SELECT docid FROM t WHERE t MATCH '"b c" NEAR/2 "e f"';
+----
+1
+1
+0 1 0 1 0 2 2 1 0 0 4 1
+1
+====
+fts prefix index
+CREATE VIRTUAL TABLE t USING fts4(a, prefix="1,3"); INSERT INTO t VALUES('apple apply banana'),('apricot'),('band'); SELECT docid FROM t WHERE t MATCH 'app*'; SELECT docid FROM t WHERE t MATCH 'a*'; SELECT docid,offsets(t) FROM t WHERE t MATCH 'ap*'; SELECT docid FROM t WHERE t MATCH 'ban*'; SELECT level,idx,hex(root) FROM t_segdir ORDER BY 1,2;
+----
+1
+1
+2
+1|0 0 0 5 0 0 6 5
+2|0 0 0 7
+1
+3
+0|0|00056170706C65030102000401790301030002057269636F7403020200000662616E616E610301040003016403030200
+1024|0|000161070102030001020000016206010400020200
+2048|0|0003617070040102030002017203020200000362616E06010400020200
+====
+fts external content
+CREATE TABLE d(id INTEGER PRIMARY KEY,t,b); CREATE VIRTUAL TABLE f USING fts4(content="d",t,b); INSERT INTO d VALUES(1,'one','first text'),(2,'two','second text'); INSERT INTO f(docid,t,b) SELECT id,t,b FROM d; SELECT * FROM f WHERE f MATCH 'second'; CREATE TRIGGER d_bu BEFORE UPDATE ON d BEGIN DELETE FROM f WHERE docid=old.rowid; END; CREATE TRIGGER d_au AFTER UPDATE ON d BEGIN INSERT INTO f(docid,t,b) VALUES(new.rowid,new.t,new.b); END; UPDATE d SET b='changed text' WHERE id=2; SELECT docid FROM f WHERE f MATCH 'changed'; SELECT docid FROM f WHERE f MATCH 'second'; SELECT docid FROM f WHERE f MATCH 'text'; INSERT INTO f(f) VALUES('rebuild'); SELECT docid,snippet(f) FROM f WHERE f MATCH 'text'; SELECT name FROM sqlite_master;
+----
+two|second text
+2
+1
+2
+1|first <b>text</b>
+2|changed <b>text</b>
+d
+f
+f_segments
+f_segdir
+sqlite_autoindex_f_segdir_1
+f_docsize
+f_stat
+d_bu
+d_au
+====
+fts notindexed langid
+CREATE VIRTUAL TABLE f USING fts4(a,b,notindexed=b,languageid="lid"); INSERT INTO f(a,b,lid) VALUES('x','y',0),('x','y',1); SELECT docid FROM f WHERE f MATCH 'y'; SELECT docid FROM f WHERE f MATCH 'x'; SELECT docid FROM f WHERE f MATCH 'x' AND lid=1; SELECT *,lid FROM f;
+----
+1
+2
+x|y|0
+x|y|1
+====
+fts order desc
+CREATE VIRTUAL TABLE f USING fts4(a,order=desc); INSERT INTO f VALUES('x'),('x y'),('y x'); SELECT docid FROM f WHERE f MATCH 'x'; SELECT docid FROM f; SELECT hex(root) FROM f_segdir;
+----
+3
+2
+1
+3
+2
+1
+0001780903030001020001020000017906030200010300
+====
+fts drop rename
+CREATE VIRTUAL TABLE f USING fts4(a); INSERT INTO f VALUES('x'); ALTER TABLE f RENAME TO g; SELECT * FROM g WHERE g MATCH 'x'; SELECT name FROM sqlite_master ORDER BY 1; DROP TABLE g; SELECT count(*) FROM sqlite_master;
+----
+x
+g
+g_content
+g_docsize
+g_segdir
+g_segments
+g_stat
+sqlite_autoindex_g_segdir_1
+0
+====
+fts misuse
+CREATE VIRTUAL TABLE f USING fts4(a); SELECT * FROM f WHERE f MATCH 'x' OR a='y';
+----
+
+====
+fts malformed
+CREATE VIRTUAL TABLE f USING fts4(a); INSERT INTO f VALUES('x'); SELECT * FROM f WHERE f MATCH '"abc';
+----
+ERROR malformed MATCH expression: ["abc]
+====
+fts malformed or
+CREATE VIRTUAL TABLE f USING fts4(a); INSERT INTO f VALUES('x'); SELECT * FROM f WHERE f MATCH 'x OR';
+----
+ERROR malformed MATCH expression: [x OR]
+====
+fts join
+CREATE VIRTUAL TABLE f USING fts4(a); CREATE TABLE m(id INTEGER PRIMARY KEY,n); INSERT INTO f VALUES('x one'),('x two'),('z'); INSERT INTO m VALUES(1,'A'),(2,'B'),(3,'C'); SELECT m.n,snippet(f) FROM f JOIN m ON m.id=f.docid WHERE f MATCH 'x' ORDER BY m.n DESC; SELECT n FROM m WHERE id IN (SELECT docid FROM f WHERE f MATCH 'x'); SELECT m.n FROM m,f WHERE f.rowid=m.id AND f MATCH m.n;
+----
+B|<b>x</b> two
+A|<b>x</b> one
+A
+B
+====
+fts transaction
+CREATE VIRTUAL TABLE f USING fts4(a); BEGIN; INSERT INTO f VALUES('x'); SELECT count(*) FROM f WHERE f MATCH 'x'; ROLLBACK; SELECT count(*) FROM f WHERE f MATCH 'x'; BEGIN; INSERT INTO f VALUES('y'); SAVEPOINT s; INSERT INTO f VALUES('y y'); ROLLBACK TO s; COMMIT; SELECT docid FROM f WHERE f MATCH 'y'; SELECT count(*) FROM f_segdir;
+----
+1
+0
+1
+1
+====
+fts empty match
+CREATE VIRTUAL TABLE f USING fts4(a); INSERT INTO f VALUES('x'); SELECT count(*) FROM f WHERE f MATCH ''; SELECT count(*) FROM f WHERE f MATCH NULL; SELECT snippet(f) FROM f;
+----
+0
+0
+====
+fts many
+CREATE VIRTUAL TABLE f USING fts4(a,b); WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<3000) INSERT INTO f SELECT 'word'||(n%97)||' common number'||n,'x'||(n%5)||' '||n FROM c; SELECT count(*) FROM f WHERE f MATCH 'common'; SELECT count(*) FROM f WHERE f MATCH 'word5'; SELECT docid FROM f WHERE f MATCH 'number2999'; SELECT count(*) FROM f WHERE f MATCH 'number29*'; SELECT count(*) FROM f WHERE f MATCH 'b:x1 word3'; SELECT level,idx,start_block>0,leaves_end_block-start_block,length(root) FROM f_segdir; DELETE FROM f WHERE docid%2=0; SELECT count(*) FROM f WHERE f MATCH 'common'; INSERT INTO f(f) VALUES('optimize'); SELECT count(*) FROM f WHERE f MATCH 'common'; SELECT count(*) FROM f_segdir; INSERT INTO f(f) VALUES('integrity-check');
+----
+3000
+31
+2999
+111
+6
+0|0|1|22|105
+1500
+1500
+1
