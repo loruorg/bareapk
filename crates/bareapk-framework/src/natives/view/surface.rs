@@ -266,8 +266,7 @@ impl Target {
 
     /// Shows a picture that OpenGL has drawn. The screen scales it when it has another size than the surface.
     pub fn present_drawn(&self, frame: Drawn) {
-        let size = (frame.width, frame.height);
-        self.count(IRect::new(0, 0, size.0 as i32, size.1 as i32), size);
+        self.count();
         let content = Content::of_frame(frame);
         if let Some(taker) = self.taker() {
             return taker(Frame::Pixels(Arc::new(content.picture().copy())));
