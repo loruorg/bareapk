@@ -321,6 +321,8 @@ pub struct SessionInfo {
 pub struct Stats {
     /// Memory of the process that only it uses, in bytes.
     pub memory_bytes: u64,
+    /// All memory of the process, with the parts of files that other processes also use, in bytes.
+    pub resident_bytes: u64,
     /// Java heap in use, in bytes.
     pub java_heap_bytes: u64,
     /// Processor time since the start, in milliseconds.

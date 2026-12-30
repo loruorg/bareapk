@@ -46,6 +46,10 @@ public sealed record StartOptions
     [JsonPropertyName("proxy")]
     public string? Proxy { get; init; }
 
+    /// <summary>Folder of this computer that the app sees as `/sdcard/Computer`.</summary>
+    [JsonPropertyName("shared_folder")]
+    public string? SharedFolder { get; init; }
+
     /// <summary>Split APKs of the same app.</summary>
     [JsonPropertyName("splits")]
     public IReadOnlyList<string>? Splits { get; init; }

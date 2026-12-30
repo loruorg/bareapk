@@ -79,6 +79,7 @@ class Stats(_Record):
     """What an app uses."""
 
     memory_bytes: int
+    resident_bytes: int
     java_heap_bytes: int
     cpu_ms: int
     uptime_ms: int

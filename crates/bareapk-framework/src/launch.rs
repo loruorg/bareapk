@@ -145,10 +145,15 @@ pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Resul
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
     let image = Image::open(&options.image)?;
     let device = Device::new(&options, image.api);
+    let app_locales =
+        std::fs::read_to_string(crate::services::locale::file(&options.profile)).unwrap_or_default();
+    device.change(|state| state.app_locales = app_locales);
     let config = device.state().config(image.api);
     let app =
         InstalledApp::install(&options.apks, &options.profile, &image, &config, options.grant_permissions)?;
+    let network = crate::services::network::policy(&options.network)?;
     let os = kernel(&options, &image, &app, &device)?;
+    os.set_network_policy(network);
     let session = Session::new(options, host, app, device);
 
     let (tell, told) = sync_channel(1);

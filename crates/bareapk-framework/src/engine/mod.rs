@@ -97,7 +97,8 @@ impl Runtime {
         let os = self.vm.os();
         let nanos = |clock| os.clock_gettime(clock).unwrap_or_default();
         Stats {
-            memory_bytes: os.memory_use().resident,
+            memory_bytes: os.private_memory(),
+            resident_bytes: os.memory_use().resident,
             java_heap_bytes: self.vm.gc_stats().live as u64,
             cpu_ms: nanos(bareapk_os::abi::CLOCK_PROCESS_CPUTIME_ID) as u64 / 1_000_000,
             uptime_ms: os.monotonic_nanos() as u64 / 1_000_000,
@@ -189,6 +190,11 @@ impl Engine for Runtime {
             }
             Request::SetTheme { theme } => self.change_device(move |state| state.theme = theme)?,
             Request::SetLocale { locale } => self.change_device(move |state| state.locale = locale)?,
+            Request::SetNetwork { network } => {
+                let policy = crate::services::network::policy(&network)?;
+                self.on_main(move |env| crate::services::network::change(env, policy))?;
+                Reply::Done
+            }
             Request::Notifications => Reply::Notifications {
                 items: match notification::of(&self.vm) {
                     Some(all) => self.on_main(move |env| all.infos(env))?,
