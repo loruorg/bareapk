@@ -9,17 +9,18 @@ pub mod fp;
 mod integer;
 pub(crate) mod memory;
 pub(crate) mod ops;
+pub(crate) mod rows;
 pub mod soft;
 mod vector;
 mod vector_fp;
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::cpu::{C, Cpu, FPCR_MASK, FPSR_MASK, N, Stop, V};
 use super::decode::decode_at;
 use super::inst::*;
 use ops::{Builder, End, Row};
+use rows::Rows;
 
 /// What comes after an instruction.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -205,33 +206,10 @@ pub fn step(cpu: &mut Cpu) -> Flow {
 /// Decoded code of one thread. A row ends at a jump without a condition and at the border of a page.
 #[derive(Default)]
 pub struct Interpreter {
-    rows: HashMap<u64, Box<Row>, Hash>,
-    /// Rows by the low bits of their address.
-    recent: Vec<(u64, *const Row)>,
+    rows: Rows,
     generation: u32,
 }
 
-type Hash = std::hash::BuildHasherDefault<AddressHasher>;
-
-/// Addresses are spread well enough by one multiplication.
-#[derive(Default)]
-pub struct AddressHasher(u64);
-
-impl std::hash::Hasher for AddressHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u64(b as u64);
-        }
-    }
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0 ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
-    }
-}
-
-const RECENT: usize = 4096;
 const LONGEST: usize = 128;
 
 fn decode_row(pc: u64, tagging: [u64; 2]) -> Row {
@@ -260,20 +238,12 @@ impl Interpreter {
                 return Stop::Attention;
             }
             let now = code_changes.load(Ordering::Acquire);
-            if now != self.generation || self.recent.is_empty() {
+            if now != self.generation {
                 self.generation = now;
-                self.recent.clear();
-                self.recent.resize(RECENT, (u64::MAX, std::ptr::null()));
                 self.rows.clear();
             }
             let pc = cpu.pc;
-            let slot = (pc >> 2) as usize % RECENT;
-            if self.recent[slot].0 != pc {
-                let row = self.rows.entry(pc).or_insert_with(|| Box::new(decode_row(pc, cpu.tagging)));
-                self.recent[slot] = (pc, &**row);
-            }
-            // SAFETY: rows live in boxes that only `clear` above frees, and that empties `recent` too.
-            let row = unsafe { &*self.recent[slot].1 };
+            let row = self.rows.at(pc, || decode_row(pc, cpu.tagging));
             if row.run(cpu) == End::Stop {
                 return cpu.stopped;
             }

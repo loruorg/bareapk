@@ -277,8 +277,12 @@ same result, and tests compare them with single instructions and random programs
 
 - A block runs in the interpreter first. After 20 runs it is translated together with the blocks that it jumps to. All
   threads share the translations.
-- The translator needs an x86-64 processor with AVX2, BMI2, FMA and F16C, which are those from 2013 on. On older ones, and
-  in the emulation of x86-64 on Macs with Apple processors, the interpreter does the work.
+- The translator works on every x86-64 processor with SSE4.2, and uses shorter forms on those with AVX2, BMI2, FMA and F16C.
+  In the emulation of x86-64 on Macs with Apple processors, the interpreter does the work.
+- On x86-64 hosts, the translations of the libraries of the platform and of the app stay in `app/code` of the profile. The
+  next start of the app takes them from there. A file belongs to one build of BareAPK, one kind of processor and one
+  library, by its size, its time and samples of its contents. What another start has translated is added. A file that is
+  damaged, or belongs to something else, counts as missing. Code that the app has made itself is not kept.
 - arm64 hosts run copies of guest code. Only the instructions that cannot run in the host process are changed: system
   calls, addresses relative to the program counter, and uses of the thread register, `x18` and the stack pointer. The
   memory of the guest stays as the app has it.

@@ -132,16 +132,23 @@ impl InstalledApp {
             AbiChoice::Any => None,
             AbiChoice::Use(abi) => Some(abi),
             AbiChoice::Nothing(has) => {
-                let mut text = format!(
+                let text = format!(
                     "it has machine code for {}, and this device runs {}",
                     has.join(", "),
                     abis.join(", ")
                 );
                 let has_code = |abi: &Abi| has.iter().any(|name| Abi::from_name(name) == Some(*abi));
-                if let Some(abi) = bareapk_native::engine::offered().into_iter().find(has_code) {
-                    text += &format!(". Add the libraries for it with `bareapk setup --abi {}`", abi.name());
-                }
-                return Err(refused(text));
+                let missing = bareapk_native::engine::offered().into_iter().find(has_code);
+                return Err(match missing.map(Abi::name) {
+                    Some(abi) => Failure::missing_abi(
+                        abi,
+                        format!(
+                            "{}. Add the libraries for it with `bareapk setup --abi {abi}`",
+                            refused(text)
+                        ),
+                    ),
+                    None => refused(text),
+                });
             }
         };
         let mut assets = AssetManager::new();
