@@ -323,6 +323,10 @@ impl Emit<'_> {
                 self.index = i;
                 self.one(i + 1 == b.first + b.len);
             }
+            // The last instruction of a block stores the flags for code elsewhere, and this one has none.
+            if b.len == 0 && region.flags_in[k] && !self.memory_flags && self.flags_go_to_memory() {
+                self.save_flags();
+            }
             self.pass_flags();
             if let Some(i) = (b.first..b.first + b.len).next_back() {
                 let u = &region.uses[i];

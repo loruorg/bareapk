@@ -1,13 +1,14 @@
 //! Makes the start image of a platform, which lets apps start faster and share memory.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::{Failure, FailureKind, Result};
 
-/// The work takes a processor for some seconds. An app that has just started needs it more.
-const LATER: Duration = Duration::from_secs(8);
+/// The work takes a processor for some seconds. An app that has no picture yet needs it more, but some never have one.
+const AT_MOST: Duration = Duration::from_secs(8);
 
 /// What the `prepare` command does. The image belongs to this program, so another one does not find it. The result says what
 /// was made, and it is None if there was nothing to do.
@@ -41,21 +42,53 @@ fn command(program: &Path, platform: &Path) -> Command {
     command
 }
 
-/// Lets another process make the image a little later, for an app that has started without one. The next app uses it.
-pub(crate) fn make_later(platform: PathBuf) {
+/// Lets another process make the image for an app that started without one, after its first picture. That process goes on when
+/// the app ends, so also a short run leaves an image for the next one.
+pub(crate) fn make_after_start(platform: PathBuf, app: Arc<bareapk_framework::App>) {
     let work = move || {
-        std::thread::sleep(LATER);
-        let made = std::env::current_exe().and_then(|program| command(&program, &platform).status());
-        match made {
-            Ok(status) if status.success() => {}
-            // Apps work without it, so this is only a note in the log of the program.
-            Ok(status) => eprintln!("the start image was not made: {status}"),
-            Err(error) => eprintln!("the start image was not made: {error}"),
-        }
+        app.runtime().wait_for_picture(AT_MOST);
+        drop(app);
+        let made = std::env::current_exe().and_then(|program| apart(&mut command(&program, &platform)));
+        let why = match made {
+            Ok(status) if status.success() => return,
+            Ok(status) => status.to_string(),
+            Err(error) => error.to_string(),
+        };
+        // Apps work without it, so this is only a note in the log of the program.
+        let platform = platform.display();
+        eprintln!("the start image was not made: {why}. `bareapk prepare {platform}` tells more");
     };
     if let Err(error) = std::thread::Builder::new().name("start image".into()).spawn(work) {
         eprintln!("the start image was not made: {error}");
     }
+}
+
+/// Runs a program that does not end with this one. It gets no stream of this program, because whoever reads one waits for the
+/// end of all that have it.
+fn apart(command: &mut Command) -> std::io::Result<ExitStatus> {
+    command.stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(windows)]
+    keep_streams()?;
+    command.status()
+}
+
+/// A new process on Windows gets each handle that can be inherited, and those of the standard streams can.
+#[cfg(windows)]
+fn keep_streams() -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+    let (input, output, errors) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+    for handle in [input.as_raw_handle(), output.as_raw_handle(), errors.as_raw_handle()] {
+        // SAFETY: the streams stay open. A program without one of them has no handle here.
+        if !handle.is_null() && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// Makes the image after a platform was installed.
