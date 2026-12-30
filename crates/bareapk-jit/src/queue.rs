@@ -179,6 +179,10 @@ impl Compiler for Jit {
         }
     }
 
+    fn is_enough(&self, unit: &Unit, times: u32) -> bool {
+        times > unit.size() / self.work.options.bytes
+    }
+
     fn improve(&self, env: &Env, method: &'static Method, unit: &'static Unit, loop_at: Option<u32>) {
         if self.work.options.threads == 0 {
             return;

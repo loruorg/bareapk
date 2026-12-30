@@ -239,6 +239,7 @@ fn main_thread(
     options.heap_growth = HEAP;
     options.unpacked_dex = Some(session.options.profile.join("app").join("dex"));
     options.app_images = Some(session.options.profile.join("app").join("image"));
+    options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&session.options.image));
     let env = match Vm::start(options, registry()) {
         Ok(env) => env,
@@ -264,6 +265,8 @@ fn main_thread(
     let reason = match run(&env, session) {
         // The main looper never ends by itself.
         Ok(()) => ExitReason::Finished { code: 0 },
+        // Another process has taken the place of this one, or nobody has the app any more.
+        Err(_) if env.vm().is_over() => return,
         Err(thrown) => ExitReason::Crashed { trace: env.describe(env.catch(thrown)) },
     };
     session.end(reason);

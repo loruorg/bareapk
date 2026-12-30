@@ -87,6 +87,9 @@ pub struct Options {
     /// Rounds of loops in machine code, and calls of it eight times, until the compiler looks at what the code has seen. After
     /// the same number again it makes better code.
     pub rounds: u32,
+    /// Large methods take the compiler longer. For each so many bytes of the first code, that code runs for the same number of
+    /// rounds once more.
+    pub bytes: u32,
     /// Not zero: about half of the methods, chosen by this number, stay with the interpreter. For tests.
     pub seed: u32,
     /// The thread that asks for code waits for it. For tests, because it makes programs do the same in each run.
@@ -109,8 +112,10 @@ impl Default for Options {
             per_unit: 1.0,
             young: 1 << 16,
             patience: 10.0,
-            // Code runs for about a millisecond until better code follows, and that takes two or three to make.
+            // That takes about 0.3 ms. The compiler takes about 0.5 us for a byte of better code, and it saves a third of the
+            // time. A method that has run for longer is likely to go on, and one that only the start needs has its end.
             rounds: 100_000,
+            bytes: 256,
             seed: 0,
             wait: false,
             report: None,
@@ -128,6 +133,7 @@ impl Options {
             per_unit: 0.0,
             patience: 1.0,
             rounds: 10,
+            bytes: u32::MAX,
             wait: true,
             ..Options::default()
         }

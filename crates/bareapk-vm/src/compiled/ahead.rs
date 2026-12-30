@@ -326,7 +326,8 @@ impl Vm {
             let cells = (head.cells as usize * 8).next_multiple_of(sys::PAGE);
             // SAFETY: this part of the range is for this file and its cells, and nobody uses it before `ahead` is set.
             let work = || unsafe {
-                sys::map_code(to, head.contents, &file, head.name.length as usize - head.contents)?;
+                let signature = head.name.length as usize - head.contents;
+                sys::map_code(to, head.contents, &file, signature, self.listing.is_some())?;
                 if cells > 0 { sys::commit(self.space().at(part.cells().start), cells) } else { Ok(()) }
             };
             if let Err(e) = work() {
@@ -346,6 +347,7 @@ impl Vm {
     /// an app takes the place of the platform's, and waits for the [classes that it names](super::kept).
     pub fn enter_ahead(&self, part: Part) {
         let units = self.units_ahead(part);
+        self.list_ahead(part);
         if part == Part::App {
             let there: std::collections::HashSet<u32> = self.classes().iter().map(|c| c.id).collect();
             return self.wait_for_classes(units.iter(), |id| there.contains(&id));
@@ -365,7 +367,7 @@ impl Vm {
         self.wait_for_classes(self.units_ahead(Part::App).iter().filter(|u| u.method < end), |_| true);
     }
 
-    fn units_ahead(&self, part: Part) -> &'static [Unit] {
+    pub(super) fn units_ahead(&self, part: Part) -> &'static [Unit] {
         self.ahead[part as usize].get().map_or(&[], |a| a.units)
     }
 }

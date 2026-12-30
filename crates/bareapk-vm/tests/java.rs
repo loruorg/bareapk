@@ -480,7 +480,9 @@ fn kept() {
     let mut options = Options::new(&image, session(&image, &folder, &out).unwrap());
     options.class_path = "/data/app/test/programs.dex".into();
     let env = Vm::start(options, registry()).unwrap();
-    let keeper = bareapk_jit::install(env.vm(), Jit { wait: true, young: 0, ..Jit::default() }).unwrap();
+    let keeper =
+        bareapk_jit::install(env.vm(), Jit { wait: true, young: 0, bytes: u32::MAX, ..Jit::default() })
+            .unwrap();
     let want = std::fs::read_to_string(folder.join(format!("{NAME}.expected"))).unwrap();
     let loader = env.global(loader(&env).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t)))));
     let run = || {
