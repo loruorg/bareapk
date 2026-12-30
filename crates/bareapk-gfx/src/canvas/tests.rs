@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::bitmap::{Bitmap, ImageInfo};
-use crate::color::Color;
+use crate::color::{Color, ColorSpace, Xform};
 use crate::filter::{ImageFilter, Light};
 use crate::geom::{IRect, Matrix, RRect, Rect, pt};
 use crate::path::{Direction, Path, Stroke};
@@ -289,4 +289,14 @@ fn the_matrix_of_a_pair_of_shaders_works_first() {
     let b = draw(6, 6, |c| c.draw_paint(&Paint::with_shader(pair)));
     let green = |x, y| argb(&b, x, y) == 0xff00_ff00;
     assert!(green(0, 0) && green(1, 1) && !green(2, 1) && !green(1, 2));
+}
+
+#[test]
+fn colours_beyond_the_target_are_cut_before_they_mix() {
+    let p3 = |r, g, b| Xform::new(&ColorSpace::DISPLAY_P3, &ColorSpace::SRGB).color(Color::new(r, g, b, 1.0));
+    let b = draw(1, 1, |c| {
+        c.draw_color(p3(0.0, 1.0, 0.0), BlendMode::SrcOver);
+        c.draw_color(p3(1.0, 0.0, 0.0), BlendMode::Plus);
+    });
+    assert_eq!(argb(&b, 0, 0), 0xffff_ff00);
 }

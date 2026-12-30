@@ -206,7 +206,13 @@ impl Brush {
         let mut d = Quad::default();
         format::load(row.format, row.bytes, n, &mut d);
         match &self.mix {
-            Mix::Mode(m) => blend(*m, q, &d, n),
+            Mix::Mode(m) => {
+                if row.format != PixelFormat::RgbaF16 {
+                    // A target that has no brighter colours does not mix with them either.
+                    q.clamp01(n);
+                }
+                blend(*m, q, &d, n);
+            }
             Mix::Program(p) => p.blend(q, &d, n),
         }
         match cov {
