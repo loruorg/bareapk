@@ -40,7 +40,7 @@ sha256 c4943fd8ab803d90f5a34a0665769cae70ca2695e87a34cc6ef7974813c28c75
 
 > tap desc=Open settings
 > tap text=Dark
-> wait_for_idle {"quiet_ms":500}
+> wait_for_idle {"quiet_ms":200,"timeout_ms":20000}
 > find class=View & checked=true
 > tap text=Custom
 > clear class=EditText
