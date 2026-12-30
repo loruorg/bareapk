@@ -86,9 +86,8 @@ impl CanvasPeer {
         self.op(Op::Text(run, pt(x, y), paint.clone()));
         if under {
             let own = metrics.filter(|m| m.underline_thickness > 0.0);
-            let (top, height) = own.map_or((UNDER.0 * size, UNDER.1 * size), |m| {
-                (m.underline_position, m.underline_thickness)
-            });
+            let (top, height) = own
+                .map_or((UNDER.0 * size, UNDER.1 * size), |m| (m.underline_position, m.underline_thickness));
             self.op(Op::Rect(line(top, height), paint.clone()));
         }
         if through {

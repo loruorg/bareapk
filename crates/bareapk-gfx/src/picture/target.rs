@@ -51,7 +51,11 @@ pub fn redraw(b: &Bitmap, m: &Matrix, width: u32, height: u32) -> Option<Bitmap>
     let out = Bitmap::new(flat(ImageInfo { width, height, ..own }))?;
     let paint = Paint { filter_bitmap: true, anti_alias: false, ..Paint::fill(Color::BLACK) };
     Surface::new(&out).draw(|p| p.draw_bitmap_matrix(&from, m, &paint.with_blend(BlendMode::Src)));
-    if own.alpha == AlphaType::Unpremultiplied { out.converted(ImageInfo { width, height, ..own }) } else { Some(out) }
+    if own.alpha == AlphaType::Unpremultiplied {
+        out.converted(ImageInfo { width, height, ..own })
+    } else {
+        Some(out)
+    }
 }
 
 /// Decodes a picture, turns it upright, scales it and cuts it. The sample size of the options has no effect.

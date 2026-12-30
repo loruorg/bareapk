@@ -41,8 +41,7 @@ pub(super) fn read_all(env: &Env, stream: Ref, storage: Ref) -> Result<Vec<u8>, 
     let elements = env.elements::<i8>(storage)?;
     let mut out: Vec<u8> = Vec::new();
     loop {
-        let count: i32 =
-            env.call(stream, "read", "([BII)I", (storage, 0, elements.len() as i32))?;
+        let count: i32 = env.call(stream, "read", "([BII)I", (storage, 0, elements.len() as i32))?;
         let Ok(count) = usize::try_from(count) else { return Ok(out) };
         let count = count.min(elements.len());
         let start = out.len();
@@ -73,8 +72,7 @@ impl BufferPart {
         if array.is_null() {
             return Err(env.throw_argument("the buffer has no memory that can be reached"));
         }
-        let offset: i32 =
-            env.call_static(ACCESS, "getBaseArrayOffset", "(Ljava/nio/Buffer;)I", (buffer,))?;
+        let offset: i32 = env.call_static(ACCESS, "getBaseArrayOffset", "(Ljava/nio/Buffer;)I", (buffer,))?;
         let (start, size) = match env.class_of(array).name().as_ref() {
             "[S" => part::<i16>(env, array)?,
             "[C" => part::<u16>(env, array)?,

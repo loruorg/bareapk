@@ -7,6 +7,7 @@ use parking_lot::Mutex;
 use super::op::{DisplayList, Op};
 use super::stretch::Stretch;
 use super::{Blender, LayerPaint, Painter};
+use crate::animation::{Endings, NodeAnimator};
 use crate::bitmap::{Bitmap, ImageInfo};
 use crate::color::{Color, ColorFilter};
 use crate::filter::{ImageFilter, Light};
@@ -227,6 +228,13 @@ struct State {
     list: Option<Arc<DisplayList>>,
     /// The picture of a node that is a layer.
     picture: Option<Picture>,
+    animators: Vec<Arc<NodeAnimator>>,
+    /// Those that the next frame takes over.
+    new_animators: Vec<Arc<NodeAnimator>>,
+    /// The next frame ends all animators.
+    stops: bool,
+    /// Frames say where the node is.
+    observed: bool,
 }
 
 #[derive(Debug)]
@@ -264,11 +272,55 @@ impl Node {
         f(&mut s.staged)
     }
 
+    /// Changes what the app reads, but not what frames show. Animators do this with the values that they lead to.
+    pub(crate) fn stage(&self, f: impl FnOnce(&mut Properties)) {
+        f(&mut self.state.lock().staged);
+    }
+
+    /// Lets an animator change the node from the next frame on.
+    pub fn add_animator(&self, a: Arc<NodeAnimator>) {
+        let mut s = self.state.lock();
+        if s.animators.iter().chain(&s.new_animators).any(|b| Arc::ptr_eq(&a, b)) {
+            return;
+        }
+        // Values that no frame has shown yet are the start.
+        let staged = s.changed.then(|| s.staged.clone());
+        s.new_animators.push(a.clone());
+        drop(s);
+        a.attach(staged.as_ref());
+        if a.is_started() {
+            a.reach_goal(self);
+        }
+    }
+
+    /// Ends animators that no frame has taken over yet.
+    pub fn end_new_animators(&self) -> Endings {
+        let all = std::mem::take(&mut self.state.lock().new_animators);
+        let mut out = Endings::default();
+        all.iter().for_each(|a| a.stop(&mut out));
+        out
+    }
+
+    /// Ends all animators with the next frame.
+    pub fn stop_animators(&self) {
+        self.state.lock().stops = true;
+    }
+
+    /// Whether [`Changes::places`] has the node.
+    pub fn observe(&self, on: bool) {
+        self.state.lock().observed = on;
+    }
+
     /// Replaces the content. `None` removes it.
     pub fn set_list(&self, list: Option<DisplayList>) {
         let mut s = self.state.lock();
         s.staged_list = list.map(Arc::new);
         s.list_changed = true;
+    }
+
+    /// The bytes of the content.
+    pub fn size(&self) -> usize {
+        self.state.lock().staged_list.as_ref().map_or(0, |l| l.size())
     }
 
     pub fn has_list(&self) -> bool {
@@ -278,16 +330,35 @@ impl Node {
     /// Takes over what the app changed and finds out what has to be drawn again. This is the only moment when the
     /// app must not change nodes. `nanos` is the time of the frame.
     pub fn sync(self: &Arc<Node>, nanos: i64) -> Changes {
+        self.sync_from_root(nanos, true)
+    }
+
+    /// Moves animations on without the changes of the app, which can go on with its own work.
+    pub fn sync_animations(self: &Arc<Node>, nanos: i64) -> Changes {
+        self.sync_from_root(nanos, false)
+    }
+
+    fn sync_from_root(self: &Arc<Node>, nanos: i64, take: bool) -> Changes {
         let mut out = Changes::default();
         let mut path = vec![Frame { node: None, matrix: Matrix::IDENTITY, dirty: Rect::EMPTY }];
-        self.sync_in(nanos, &mut path, &mut out);
+        self.sync_in((nanos, take), &mut path, &mut out);
         out.damage = path[0].dirty;
         out
     }
 
-    fn sync_in(self: &Arc<Node>, nanos: i64, path: &mut Vec<Frame>, out: &mut Changes) {
+    /// `take` is true when the frame takes over what the app has changed.
+    fn sync_in(self: &Arc<Node>, (nanos, take): (i64, bool), path: &mut Vec<Frame>, out: &mut Changes) {
+        const MILLI: i64 = 1_000_000;
         out.nodes += 1;
         let mut s = self.state.lock();
+        if take {
+            let new = std::mem::take(&mut s.new_animators);
+            s.animators.extend(new);
+            if std::mem::take(&mut s.stops) {
+                std::mem::take(&mut s.animators).iter().for_each(|a| a.stop(&mut out.endings));
+            }
+        }
+        let changed = take && s.changed;
         let had_list = s.list.is_some();
         let mut dirty = Rect::EMPTY;
         // The content has changed, so that a picture of it is out of date.
@@ -301,8 +372,7 @@ impl Node {
                 HUGE
             }
         };
-        if s.changed {
-            s.changed = false;
+        if changed || !s.animators.is_empty() {
             // Where it was and where it will be.
             let old = around(&s.shown, had_list);
             if !old.is_empty() && s.shown.is_visible() {
@@ -310,32 +380,44 @@ impl Node {
                 let p = path.last_mut().expect("the root frame stays");
                 p.dirty = p.dirty.union(&shadowed(&s.shown, &old, &m));
             }
-            s.shown = s.staged.clone();
+            let State { shown, staged, animators, .. } = &mut *s;
+            if changed {
+                shown.clone_from(staged);
+            }
+            animators.retain(|a| !a.frame(shown, nanos / MILLI, take, &mut out.endings));
+            out.animates |= animators.iter().any(|a| a.is_started());
+            if changed {
+                s.changed = false;
+            }
             dirty = around(&s.shown, had_list || s.staged_list.is_some());
         }
-        if s.list_changed {
+        if take && s.list_changed {
             s.list_changed = false;
             let old = around(&s.shown, had_list);
             s.list = s.staged_list.clone();
             dirty = dirty.union(&old).union(&around(&s.shown, s.list.is_some()));
             redraw = true;
         }
-        let (list, shown) = (s.list.clone(), s.shown.clone());
+        let (list, shown, observed) = (s.list.clone(), s.shown.clone(), s.observed);
         drop(s);
         let receives = list.as_ref().is_some_and(|l| l.receiver().is_some());
         path.push(Frame { node: Some(receives), matrix: shown.matrix(), dirty: Rect::EMPTY });
+        if observed {
+            let m = path.iter().fold(Matrix::IDENTITY, |m, f| m.concat(&f.matrix));
+            out.places.push((self.clone(), m.map_rect(&shown.bounds())));
+        }
         if let Some(list) = &list {
             for (index, m) in &list.nodes {
                 if let Op::Node(child) = &list.ops[*index] {
                     path.push(Frame { node: None, matrix: *m, dirty: Rect::EMPTY });
-                    child.sync_in(nanos, path, out);
+                    child.sync_in((nanos, take), path, out);
                     pop(path);
                 }
             }
             if list.live {
                 for op in &list.ops {
                     if let Op::Live(l) = op {
-                        if l.advance(nanos) {
+                        if l.advance(nanos, take) {
                             dirty = around(&shown, true);
                             redraw = true;
                         }
@@ -594,12 +676,16 @@ impl Node {
 }
 
 /// What a frame has to do.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Changes {
     /// In the space of the parent of the root. Empty when nothing changed.
     pub damage: Rect,
     /// Something wants another frame soon.
     pub animates: bool,
+    /// Animations that are over. Call them after the frame.
+    pub endings: Endings,
+    /// Where the observed nodes are, in the space of the root.
+    pub places: Vec<(Arc<Node>, Rect)>,
     pub nodes: usize,
 }
 

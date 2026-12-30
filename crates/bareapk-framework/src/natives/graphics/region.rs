@@ -127,16 +127,12 @@ fn register_iterator(reg: &mut Registry) {
             Peer::new(env, Rects(Mutex::new(rects)))
         })
         .method("nativeDestructor", "(J)V", |_: &Env, rects: Peer<Rects>| rects.free())
-        .method(
-            "nativeNext",
-            "(JLandroid/graphics/Rect;)Z",
-            |env: &Env, rects: Peer<Rects>, to: Ref| {
-                let next = rects.0.lock().pop();
-                let Some(next) = next else { return Ok(false) };
-                write_rect(env, to, next)?;
-                Ok::<bool, Thrown>(true)
-            },
-        );
+        .method("nativeNext", "(JLandroid/graphics/Rect;)Z", |env: &Env, rects: Peer<Rects>, to: Ref| {
+            let next = rects.0.lock().pop();
+            let Some(next) = next else { return Ok(false) };
+            write_rect(env, to, next)?;
+            Ok::<bool, Thrown>(true)
+        });
 }
 
 pub(super) fn register(reg: &mut Registry) {
@@ -180,7 +176,9 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("quickReject", "(Landroid/graphics/Region;)Z", |env: &Env, this: Ref, other: Ref| {
             let (own, other) = (region(env, this)?, region(env, other)?);
-            Ok::<bool, Thrown>(own.is_empty() || other.is_empty() || !own.bounds().intersects(&other.bounds()))
+            Ok::<bool, Thrown>(
+                own.is_empty() || other.is_empty() || !own.bounds().intersects(&other.bounds()),
+            )
         })
         .method(
             "translate",

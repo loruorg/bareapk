@@ -19,6 +19,11 @@ struct Stream {
 
 type A = Peer<Assets>;
 
+/// All bytes of an open asset, wherever its reader is now.
+pub(crate) fn bytes_of(env: &Env, stream: i64) -> Option<Bytes> {
+    Peer::<Stream>::from_raw(env, stream).map(|s| s.data.clone())
+}
+
 /// Finds a file. `java_cookie` 0 searches all APKs.
 fn find(
     env: &Env,

@@ -86,7 +86,8 @@ fn emboss(
     let mut to_light = [0.0; 3];
     env.array_range::<f32>(direction, 0, 3)?.read(0, &mut to_light);
     let made = MaskFilter::emboss(to_light, ambient, specular, radius);
-    made.map(|f| mask_filter(env, f)).ok_or_else(|| env.throw_argument("the light has no direction or radius"))
+    made.map(|f| mask_filter(env, f))
+        .ok_or_else(|| env.throw_argument("the light has no direction or radius"))
 }
 
 fn table(env: &Env, from: Ref) -> Result<Peer<MaskFilterPeer>, Thrown> {
@@ -139,9 +140,11 @@ fn register_path_effects(reg: &mut Registry) {
             Ok::<E, Thrown>(path_effect(env, PathEffect::dash(&intervals, phase)))
         },
     );
-    reg.class("android/graphics/CornerPathEffect").method("nativeCreate", "(F)J", |env: &Env, radius: f32| {
-        path_effect(env, (radius > 0.0).then_some(PathEffect::Corner { radius }))
-    });
+    reg.class("android/graphics/CornerPathEffect").method(
+        "nativeCreate",
+        "(F)J",
+        |env: &Env, radius: f32| path_effect(env, (radius > 0.0).then_some(PathEffect::Corner { radius })),
+    );
     reg.class("android/graphics/DiscretePathEffect").method(
         "nativeCreate",
         "(FF)J",
@@ -171,9 +174,8 @@ fn register_path_effects(reg: &mut Registry) {
             two_effects(env, outer, inner, |outer, inner| PathEffect::Compose { outer, inner })
         },
     );
-    reg.class("android/graphics/SumPathEffect").method("nativeCreate", "(JJ)J", |env: &Env, a: E, b: E| {
-        two_effects(env, a, b, PathEffect::Sum)
-    });
+    reg.class("android/graphics/SumPathEffect")
+        .method("nativeCreate", "(JJ)J", |env: &Env, a: E, b: E| two_effects(env, a, b, PathEffect::Sum));
 }
 
 fn effect(env: &Env, filter: ImageFilter) -> Peer<EffectPeer> {
@@ -267,7 +269,9 @@ pub(super) fn register(reg: &mut Registry) {
     register_mask_filters(reg);
     register_path_effects(reg);
     register_render_effects(reg);
-    reg.class("android/graphics/ColorSpace$Rgb")
-        .method("nativeCreate", "(FFFFFFF[F)J", color_space)
-        .method("nativeGetNativeFinalizer", "()J", |env: &Env| Peer::<SpacePeer>::finalizer(env));
+    reg.class("android/graphics/ColorSpace$Rgb").method("nativeCreate", "(FFFFFFF[F)J", color_space).method(
+        "nativeGetNativeFinalizer",
+        "()J",
+        |env: &Env| Peer::<SpacePeer>::finalizer(env),
+    );
 }

@@ -102,12 +102,8 @@ impl BitmapPeer {
 /// Makes the Java object for a bitmap.
 pub(crate) fn new_object(env: &Env, bitmap: Bitmap, how: NewBitmap) -> Result<Ref, Thrown> {
     let info = *bitmap.info();
-    let state = State {
-        bitmap: Some(bitmap),
-        immutable: !how.mutable,
-        hardware: how.hardware,
-        gainmap: how.gainmap,
-    };
+    let state =
+        State { bitmap: Some(bitmap), immutable: !how.mutable, hardware: how.hardware, gainmap: how.gainmap };
     let peer = Peer::new(env, BitmapPeer(Mutex::new(state)));
     let premultiplied = info.alpha != AlphaType::Unpremultiplied;
     env.new_object(
@@ -191,12 +187,7 @@ fn copy(env: &Env, from: Peer<BitmapPeer>, config: i32, mutable: bool) -> Result
     new_object(
         env,
         made,
-        NewBitmap {
-            mutable: mutable && !hardware,
-            hardware,
-            gainmap: state.gainmap,
-            ..NewBitmap::default()
-        },
+        NewBitmap { mutable: mutable && !hardware, hardware, gainmap: state.gainmap, ..NewBitmap::default() },
     )
 }
 

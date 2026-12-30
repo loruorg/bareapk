@@ -11,6 +11,7 @@
 // Loops over several arrays with one index are what the compiler turns into vector code.
 #![allow(clippy::needless_range_loop)]
 
+pub mod animation;
 pub mod bitmap;
 pub mod canvas;
 pub mod color;
@@ -21,3 +22,4 @@ pub mod picture;
 pub mod raster;
 pub mod shader;
 pub mod text;
+pub mod vector;

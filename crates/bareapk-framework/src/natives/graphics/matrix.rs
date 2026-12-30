@@ -113,7 +113,9 @@ fn register_matrix(reg: &mut Registry) {
             m.set(matrix(a).unwrap_or_default().concat(&matrix(b).unwrap_or_default()));
         })
         .method("nPreConcat", "(JJ)V", |_: &Env, m: M, o: Option<M>| pre(&m, matrix(o).unwrap_or_default()))
-        .method("nPostConcat", "(JJ)V", |_: &Env, m: M, o: Option<M>| post(&m, matrix(o).unwrap_or_default()));
+        .method("nPostConcat", "(JJ)V", |_: &Env, m: M, o: Option<M>| {
+            post(&m, matrix(o).unwrap_or_default())
+        });
 }
 
 fn pre(m: &MatrixPeer, other: Matrix) {

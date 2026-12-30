@@ -138,20 +138,12 @@ fn register_verbs(reg: &mut Registry) {
         .method("nRConicTo", "(JFFFFF)V", |_: &Env, p: P, a: f32, b: f32, x: f32, y: f32, weight: f32| {
             p.change(|p| _ = p.r_conic_to(pt(a, b), pt(x, y), weight));
         })
-        .method(
-            "nCubicTo",
-            "(JFFFFFF)V",
-            |_: &Env, p: P, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32| {
-                p.change(|p| _ = p.cubic_to(pt(a, b), pt(c, d), pt(x, y)));
-            },
-        )
-        .method(
-            "nRCubicTo",
-            "(JFFFFFF)V",
-            |_: &Env, p: P, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32| {
-                p.change(|p| _ = p.r_cubic_to(pt(a, b), pt(c, d), pt(x, y)));
-            },
-        )
+        .method("nCubicTo", "(JFFFFFF)V", |_: &Env, p: P, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32| {
+            p.change(|p| _ = p.cubic_to(pt(a, b), pt(c, d), pt(x, y)));
+        })
+        .method("nRCubicTo", "(JFFFFFF)V", |_: &Env, p: P, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32| {
+            p.change(|p| _ = p.r_cubic_to(pt(a, b), pt(c, d), pt(x, y)));
+        })
         .method("nClose", "(J)V", |_: &Env, p: P| p.change(|p| _ = p.close()));
 }
 
