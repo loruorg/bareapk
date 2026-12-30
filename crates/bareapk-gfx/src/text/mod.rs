@@ -13,7 +13,7 @@ mod layout;
 mod lines;
 mod locale;
 mod measured;
-mod shape;
+pub(crate) mod shape;
 mod system;
 mod unicode;
 

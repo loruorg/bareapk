@@ -138,6 +138,11 @@ impl Connection {
         Ok(Connection { core, auto_commit: true, savepoints: Vec::new() })
     }
 
+    /// Drops the pages that are only in memory to save reading. Gives their bytes. Statements that run are not disturbed.
+    pub fn release_memory(&mut self) -> usize {
+        self.core.dbs.iter_mut().map(|db| db.pager.release_memory()).sum()
+    }
+
     /// Whether each statement is a transaction of its own.
     pub fn is_auto_commit(&self) -> bool {
         self.auto_commit

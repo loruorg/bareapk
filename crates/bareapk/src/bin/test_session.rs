@@ -192,6 +192,10 @@ impl Engine for TestApp {
             | Request::Rotate { .. }
             | Request::SetTheme { .. }
             | Request::Stop => Reply::Done,
+            Request::Redraw => {
+                self.draw();
+                Reply::Done
+            }
             Request::Screenshot { raw } => {
                 let (width, height, pixels) = self.picture();
                 return Ok((

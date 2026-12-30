@@ -123,6 +123,11 @@ thread_local! {
     static BUFFER: RefCell<Buffer> = RefCell::new(Buffer::new());
 }
 
+/// Frees the buffer of the calling thread.
+pub(crate) fn forget_buffers() {
+    BUFFER.replace(Buffer::new());
+}
+
 /// Lays out one word. `text` is the word with its surroundings and `start..end` the word in it.
 pub fn shape(
     text: &[u16],

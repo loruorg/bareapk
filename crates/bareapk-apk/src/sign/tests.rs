@@ -47,7 +47,7 @@ fn signers_and_older_keys() {
 fn a_changed_file_is_refused() {
     for name in ["v1-rsa", "v2-ec384", "v3-ec521", "v3-verity", "v31-rotated"] {
         let good = open(name);
-        let at = good.content_at(good.find("dir/b.bin").unwrap()).unwrap() as usize;
+        let at = good.content_at(&good.find("dir/b.bin").unwrap()).unwrap() as usize;
         let mut data = good.data().to_vec();
         data[at + 7] ^= 1;
         let changed = Archive::new(data.into()).unwrap();

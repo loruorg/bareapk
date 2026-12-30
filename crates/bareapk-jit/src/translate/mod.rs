@@ -6,13 +6,16 @@
 mod basic;
 mod calls;
 mod memory;
+mod objects;
 mod operations;
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use bareapk_vm::compiled::helper::{self, Helper};
-use bareapk_vm::compiled::{INLINED, Inlined, LinkTarget, layout};
+use bareapk_vm::compiled::feedback::HANDED_OVER;
+use bareapk_vm::Vm;
+use bareapk_vm::compiled::{INLINED, Inlined, LinkTarget, Probe, layout};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
     AliasRegionData, Block, BlockArg, BlockCall, ExceptionTableData, ExceptionTableItem, ExtFuncData, ExternalName, Function, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature, SourceLoc,
@@ -20,7 +23,10 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
+use crate::flow::Kind;
+use crate::objects::Site;
 use crate::operands::Bank;
+use crate::opt::proof;
 use crate::plan::Body;
 use crate::shape::{Shape, helper_signature, loop_signature};
 use crate::Refused;
@@ -28,13 +34,15 @@ use crate::compile::{CONV, Shared, name_of};
 
 /// Parts of memory that no two accesses of different parts share, so that the compiler can keep values from one part while
 /// another one changes.
-mod region {
+pub mod region {
     pub const ENV: u32 = 1;
     pub const WORDS: u32 = 3;
     /// Classes, methods, and the words of objects that never change.
     pub const FIXED: u32 = 4;
     pub const HEAP_BITS: u32 = 5;
     pub const NATIVE: u32 = 6;
+    /// The lengths of arrays, which never change.
+    pub const LENGTH: u32 = 7;
     /// Plus the size of the elements as a power of two.
     pub const ELEMENTS: u32 = 8;
     /// Plus the offset in the object.
@@ -66,6 +74,17 @@ enum Returns {
     To(Block),
 }
 
+/// What the first round of a loop tells about its main part.
+#[derive(Default)]
+struct Counting {
+    /// The counter in the first round.
+    start: Option<Value>,
+    /// Numbers near the counter, each with the length or limit that it was compared with.
+    compared: Vec<(Value, Value)>,
+    /// The main part runs below this.
+    limit: Option<Variable>,
+}
+
 /// One method in the machine code.
 struct Scope {
     body: Rc<Body>,
@@ -85,11 +104,13 @@ struct Scope {
     caught: Variable,
     result: Option<(Value, u8)>,
     compared: Option<(u16, Compared)>,
+    counting: Vec<Counting>,
 }
 
 pub struct Translator<'a> {
     b: FunctionBuilder<'a>,
     shared: &'a Shared,
+    vm: &'a Vm,
     /// The number of the unit.
     unit: u32,
     env: Value,
@@ -105,20 +126,40 @@ pub struct Translator<'a> {
     native_frame: Option<StackSlot>,
     signatures: HashMap<Signature, SigRef>,
     inlined: Vec<Inlined>,
+    /// Calls that note the classes of their objects.
+    probes: Vec<Probe>,
+    /// The instructions that make objects.
+    sites: Vec<Site>,
+    /// The fields of objects without memory, by the site and the offset.
+    fields: HashMap<(usize, u32), Variable>,
+    /// Where the code counts, if it notes anything.
+    counter: Option<u32>,
     scope: Scope,
+}
+
+/// What belongs to the code besides its instructions.
+pub struct Tables {
+    pub inlined: Vec<Inlined>,
+    pub probes: Vec<Probe>,
+    pub counter: u32,
 }
 
 pub fn translate(
     shared: &Shared,
+    vm: &Vm,
     body: Body,
+    sites: Vec<Site>,
     loop_at: Option<u32>,
     unit: u32,
+    looks: bool,
     f: &mut Function,
     context: &mut FunctionBuilderContext,
-) -> Result<Vec<Inlined>, Refused> {
+) -> Result<Tables, Refused> {
     let shape = Shape::of(body.source.method);
     let method = body.source.method.number();
     f.signature = if loop_at.is_some() { loop_signature(CONV) } else { shape.signature(CONV) };
+    // Cranelift keeps distances from the first position, and one distance stands for no position.
+    f.params.ensure_base_srcloc(SourceLoc::new(0));
     let mut b = FunctionBuilder::new(f, context);
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
@@ -131,6 +172,7 @@ pub fn translate(
     let mut t = Translator {
         b,
         shared,
+        vm,
         unit,
         env: params[0],
         base: params[0],
@@ -141,21 +183,25 @@ pub fn translate(
         native_frame: None,
         signatures: HashMap::new(),
         inlined: Vec::new(),
+        probes: Vec::new(),
+        sites,
+        fields: HashMap::new(),
+        counter: if looks { Some(shared.new_cells(1)?) } else { None },
         scope,
     };
     let fixed = t.fixed();
     t.base = t.b.ins().load(I64, fixed, params[0], layout::ENV_BASE);
     match loop_at {
-        None => t.start_method(&params[2..]),
+        None => t.start_method(&shape, &params),
         Some(_) => t.start_loop(params[1]),
     }
-    let first = t.scope.blocks[0];
+    let first = t.scope.blocks[t.scope.body.flow.entry];
     t.b.ins().jump(first, &[]);
     t.translate_scope()?;
     t.finish_exit();
     let config = shared.isa.frontend_config();
     t.b.finalize(config);
-    Ok(t.inlined)
+    Ok(Tables { inlined: t.inlined, probes: t.probes, counter: t.counter.unwrap_or(0) })
 }
 
 impl Scope {
@@ -163,6 +209,7 @@ impl Scope {
         Scope {
             blocks: body.flow.blocks.iter().map(|_| b.create_block()).collect(),
             is_cold: false,
+            counting: body.counted.iter().map(|_| Counting::default()).collect(),
             body,
             returns,
             outer,
@@ -201,7 +248,8 @@ impl Translator<'_> {
 
     // --- Start and end ---
 
-    fn start_method(&mut self, values: &[Value]) {
+    fn start_method(&mut self, shape: &Shape, params: &[Value]) {
+        self.pass_on(shape, params);
         // A method that calls nothing needs little of the stack.
         if !self.scope.body.is_quiet {
             // Other threads set the guard to stop this one.
@@ -220,7 +268,8 @@ impl Translator<'_> {
             self.b.switch_to_block(next);
             self.b.seal_block(next);
         }
-        self.start_registers(values);
+        self.count(None);
+        self.start_registers(&params[2..]);
     }
 
     /// Gives the registers of the current method what they have at its start.
@@ -414,6 +463,81 @@ impl Translator<'_> {
         });
     }
 
+    /// Counts a call or a round of a loop, whose position and head are given. When the count is full, the runtime looks at what
+    /// the code has seen, and can have better code for the rest of the activation.
+    fn count(&mut self, at_loop: Option<(u32, usize)>) {
+        let Some(counter) = self.counter else { return };
+        let cell = self.int(counter);
+        let cell = self.heap(cell);
+        let flags = MemFlagsData::trusted().with_volatile(true);
+        let old = self.b.ins().load(I32, flags, cell, 0);
+        let new = self.b.ins().iadd_imm_s(old, 1);
+        self.b.ins().store(flags, new, cell, 0);
+        let is_full = self.b.ins().icmp_imm_s(IntCC::Equal, new, i64::from(self.shared.rounds));
+        self.sometimes(is_full, |t| {
+            // Only an activation of its own can go on elsewhere, and not a part of another one.
+            let at_loop = at_loop.filter(|_| t.scope.caller.is_none());
+            t.at_site(at_loop.map_or(0, |(pc, _)| pc));
+            let at = t.int(at_loop.map_or(u32::MAX, |(pc, _)| pc));
+            let better = t.call_helper(helper::COUNTED, &[at]);
+            let live = at_loop.and_then(|(_, block)| t.scope.body.facts.at_loops.get(&block).cloned());
+            if let (Some(better), Some(live)) = (better, live) {
+                t.sometimes(better, |t| t.hand_over(better, &live));
+            }
+        });
+    }
+
+    /// Code that counts can have a successor. Calls that still come here go on there.
+    fn pass_on(&mut self, shape: &Shape, params: &[Value]) {
+        let Some(counter) = self.counter else { return };
+        let cell = self.int(counter);
+        let cell = self.heap(cell);
+        let flags = MemFlagsData::trusted().with_volatile(true);
+        let word = self.b.ins().load(I64, flags, cell, 0);
+        let passed_on = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, word, 0);
+        self.sometimes(passed_on, |t| {
+            let entry = t.b.ins().load(I32, flags, params[1], layout::METHOD_ENTRY);
+            let entry = t.heap(entry);
+            let signature = t.signature(shape.signature(CONV));
+            t.b.set_srcloc(SourceLoc::new(HANDED_OVER));
+            let value = t.call_out(Callee::Address(entry), signature, params, t.exit);
+            t.finish_here(value);
+        });
+    }
+
+    /// Returns from the middle of the code. The caller goes on with a block that nobody reaches.
+    fn finish_here(&mut self, value: Option<Value>) {
+        self.b.ins().return_(value.as_slice());
+        let rest = self.b.create_block();
+        self.b.switch_to_block(rest);
+        self.b.seal_block(rest);
+    }
+
+    /// Finishes the activation in other code, which takes the registers from memory.
+    fn hand_over(&mut self, code: Value, live: &[(u16, Bank)]) {
+        let count = u32::from(self.scope.body.registers).max(2);
+        let data = StackSlotData::new(StackSlotKind::ExplicitSlot, count * 4, 3);
+        let slot = self.b.create_sized_stack_slot(data);
+        let flags = self.flags(region::WORDS).with_aligned(false);
+        let registers = self.b.ins().stack_addr(I64, slot, 0);
+        for (register, bank) in live {
+            let v = self.get(*register, *bank);
+            self.b.ins().store(flags, v, registers, i32::from(*register) * 4);
+        }
+        let signature = self.signature(loop_signature(CONV));
+        self.b.set_srcloc(SourceLoc::new(HANDED_OVER));
+        let landing = self.exit;
+        let raw = self.call_out(Callee::Address(code), signature, &[self.env, registers], landing);
+        let raw = raw.expect("the code of a loop has a result");
+        let value = if self.is_loop {
+            Some(raw)
+        } else {
+            let letter = self.scope.body.source.method.shorty()[0];
+            (letter != b'V').then(|| self.value_from(raw, Bank::of(letter)))
+        };
+        self.finish_here(value);
+    }
+
     /// Where an exception of instruction `n` goes.
     fn landing(&mut self, n: usize) -> Block {
         let step = &self.scope.body.flow.insns[n];
@@ -569,9 +693,10 @@ impl Translator<'_> {
         let mut handler = vec![false; count];
         self.scope.body.flow.catches.iter().flatten().for_each(|h| handler[*h] = true);
         let mut sealed = vec![false; count];
-        if open[0] == 0 && !handler[0] {
-            self.b.seal_block(self.scope.blocks[0]);
-            sealed[0] = true;
+        let entry = self.scope.body.flow.entry;
+        if open[entry] == 0 && !handler[entry] {
+            self.b.seal_block(self.scope.blocks[entry]);
+            sealed[entry] = true;
         }
         for block in self.scope.body.flow.order() {
             self.b.switch_to_block(self.scope.blocks[block]);
@@ -582,17 +707,29 @@ impl Translator<'_> {
                 self.b.set_cold_block(self.scope.blocks[block]);
             }
             let range = self.scope.body.flow.blocks[block].insns.clone();
+            if let Some(n) = self.scope.body.counted.iter().position(|c| c.head == block) {
+                let start = self.get(self.scope.body.counted[n].counter, Bank::Int);
+                self.scope.counting[n].start = Some(start);
+            }
             if self.scope.body.flow.blocks[block].is_loop {
-                self.poll(self.scope.body.flow.insns[range.start].pc);
+                let pc = self.scope.body.flow.insns[range.start].pc;
+                self.poll(pc);
+                self.count(Some((pc, block)));
             }
-            let end = range.end - 1;
-            for n in range {
-                self.instruction(n, block)?;
-            }
-            let last = &self.scope.body.flow.insns[end].insn;
-            if !last.ends_block() && !matches!(last.code, 0x2b | 0x2c | 0x32..=0x3d) {
-                let to = self.scope.body.flow.blocks[block].next[0];
-                self.b.ins().jump(self.scope.blocks[to], &[]);
+            match self.scope.body.flow.blocks[block].kind {
+                Kind::Code => {
+                    let end = range.end - 1;
+                    for n in range {
+                        self.instruction(n, block)?;
+                    }
+                    let last = &self.scope.body.flow.insns[end].insn;
+                    if !last.ends_block() && !matches!(last.code, 0x2b | 0x2c | 0x32..=0x3d) {
+                        let to = self.scope.body.flow.blocks[block].next[0];
+                        self.b.ins().jump(self.scope.blocks[to], &[]);
+                    }
+                }
+                Kind::Limit(number) => self.limit(number, block),
+                Kind::Guard(number) => self.guard_loop(number, block),
             }
             for to in self.scope.body.flow.blocks[block].next.clone() {
                 open[to] -= 1;
@@ -607,6 +744,57 @@ impl Translator<'_> {
             self.b.seal_block(*block);
         }
         Ok(())
+    }
+
+    /// Notes that the first round of a loop has compared a number with a length or a limit.
+    fn note_comparison(&mut self, n: usize, number: Value, limit: Value) {
+        let body = &self.scope.body;
+        for (c, counting) in body.counted.iter().zip(&mut self.scope.counting) {
+            if c.uses.contains(&n) {
+                counting.compared.push((number, limit));
+            }
+        }
+    }
+
+    /// Finds the number below which no comparison of the main part can fail.
+    fn limit(&mut self, number: usize, block: usize) {
+        let counting = std::mem::take(&mut self.scope.counting[number].compared);
+        let start = self.scope.counting[number].start;
+        let mut limit: Option<Value> = None;
+        for (n, end) in counting {
+            // Numbers at a fixed distance from the counter have the same limit, moved by that.
+            let distance = if Some(n) == start {
+                Some(0)
+            } else {
+                proof::sum_with_constant(self.b.func, n).filter(|(base, _)| Some(*base) == start).map(|(_, c)| c)
+            };
+            let Some(distance) = distance.filter(|d| d.abs() < 1 << 16) else { continue };
+            let end = if distance == 0 { end } else { self.b.ins().iadd_imm_s(end, -distance) };
+            limit = Some(match limit {
+                None => end,
+                Some(other) => {
+                    let less = self.b.ins().icmp(IntCC::SignedLessThan, other, end);
+                    self.b.ins().select(less, other, end)
+                }
+            });
+        }
+        // Without any, the original loop does all rounds.
+        let limit = limit.unwrap_or_else(|| self.b.ins().iconst(I32, i64::from(i32::MIN)));
+        let variable = self.b.declare_var(I32);
+        self.b.def_var(variable, limit);
+        self.scope.counting[number].limit = Some(variable);
+        let to = self.scope.body.flow.blocks[block].next[0];
+        self.b.ins().jump(self.scope.blocks[to], &[]);
+    }
+
+    fn guard_loop(&mut self, number: usize, block: usize) {
+        let counter = self.get(self.scope.body.counted[number].counter, Bank::Int);
+        let limit = self.scope.counting[number].limit;
+        let limit = limit.map(|v| self.b.use_var(v)).expect("the block with the limit comes first");
+        let below = self.b.ins().icmp(IntCC::SignedLessThan, counter, limit);
+        let next = &self.scope.body.flow.blocks[block].next;
+        let (main, rest) = (self.scope.blocks[next[0]], self.scope.blocks[next[1]]);
+        self.b.ins().brif(below, main, &[], rest, &[]);
     }
 
     fn instruction(&mut self, n: usize, block: usize) -> Result<(), Refused> {

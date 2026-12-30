@@ -13,6 +13,7 @@ keywords = ["graphics", "rasterizer", "text", "canvas", "android"]
 categories = ["graphics", "rendering"]
 
 [dependencies]
+bareapk-mem.workspace = true
 bytemuck.workspace = true
 gamut-av1.workspace = true
 gif.workspace = true
@@ -31,9 +32,6 @@ read-fonts.workspace = true
 rust_h265.workspace = true
 unicode-bidi.workspace = true
 zune-jpeg.workspace = true
-
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-memmap2.workspace = true
 
 [lints]
 workspace = true

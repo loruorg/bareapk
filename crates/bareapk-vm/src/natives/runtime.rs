@@ -1,5 +1,6 @@
 //! `dalvik.system`: facts about the runtime, and DEX files that apps open.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering::*;
 
 use crate::class::dexfile::{Bytes, DexFile};
@@ -329,24 +330,44 @@ fn cookie(env: &Env, files: Vec<DexFile>) -> Result<Ref, Thrown> {
     env.new_array_from(&numbers)
 }
 
+/// The bytes of a file. One of the host is mapped, because an APK can have hundreds of megabytes.
+fn map_file(env: &Env, path: &str) -> Option<Arc<bareapk_mem::MappedFile>> {
+    let mapped = env.vm().os().host_path(path).and_then(|p| bareapk_mem::MappedFile::open(p).ok());
+    mapped.map(Arc::new)
+}
+
+/// An entry of an archive: in place when it is stored, else from the store for unpacked files.
+fn code_of(
+    file: &Arc<bareapk_mem::MappedFile>,
+    name: &str,
+    entry: &super::zip::Entry<'_>,
+) -> Result<Bytes, super::zip::ZipError> {
+    let stored = entry.stored(file)?;
+    let start = stored.as_ptr() as usize - file.as_ptr() as usize;
+    if entry.method == 0 && start.is_multiple_of(4) {
+        return Ok(Bytes::Part(file.clone(), start..start + stored.len()));
+    }
+    let unpack = || entry.contents(file).map(std::borrow::Cow::into_owned);
+    let unpacked = bareapk_mem::unpacked(name, entry.crc, entry.size as usize, unpack)?;
+    // Memory of the allocator starts at a multiple of 8 when it has this size, but only a copy promises it.
+    Ok(match unpacked {
+        bareapk_mem::Unpacked::Memory(bytes) => Bytes::copy(&bytes),
+        file => Bytes::Unpacked(file),
+    })
+}
+
 fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
     let open = || -> Result<Vec<DexFile>, String> {
-        let bytes = Bytes::copy(
-            &env.blocking(|| super::posix::read_file(env.vm().os(), path)).map_err(|e| e.message())?,
-        );
-        if bytes.get().starts_with(b"dex\n") {
-            return DexFile::open(bytes, path).map_err(|e| e.to_string());
+        let Some(file) = map_file(env, path) else {
+            // It is not on the host, such as a file in memory, or it cannot be opened, and then reading tells why.
+            let bytes = env.blocking(|| super::posix::read_file(env.vm().os(), path));
+            return open_bytes(&bytes.map_err(|e| e.message())?, path);
+        };
+        if file.starts_with(b"dex\n") {
+            let len = file.len();
+            return DexFile::open(Bytes::Part(file, 0..len), path).map_err(|e| e.to_string());
         }
-        let zip = super::zip::Directory::read(bytes.get()).map_err(|e| e.to_string())?;
-        let mut files = Vec::new();
-        for i in 1.. {
-            let name = if i == 1 { "classes.dex".to_string() } else { format!("classes{i}.dex") };
-            let Some(entry) = zip.find(name.as_bytes()) else { break };
-            let data = entry.read(bytes.get()).map_err(|e| e.to_string())?;
-            let location = if i == 1 { path.to_string() } else { format!("{path}!{name}") };
-            files.extend(DexFile::open(Bytes::copy(&data), &location).map_err(|e| e.to_string())?);
-        }
-        if files.is_empty() { Err("Entry not found".into()) } else { Ok(files) }
+        open_archive(&file, path, |name, entry| code_of(&file, name, entry))
     };
     match open() {
         Ok(files) => cookie(env, files),
@@ -355,6 +376,32 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
             Err(env.throw_io(&text))
         }
     }
+}
+
+fn open_bytes(bytes: &[u8], path: &str) -> Result<Vec<DexFile>, String> {
+    if bytes.starts_with(b"dex\n") {
+        return DexFile::open(Bytes::copy(bytes), path).map_err(|e| e.to_string());
+    }
+    open_archive(bytes, path, |_, entry| entry.contents(bytes).map(|data| Bytes::copy(&data)))
+}
+
+/// Opens each DEX file of an APK. `read` gives the bytes of an entry.
+fn open_archive(
+    archive: &[u8],
+    path: &str,
+    read: impl Fn(&str, &super::zip::Entry<'_>) -> Result<Bytes, super::zip::ZipError>,
+) -> Result<Vec<DexFile>, String> {
+    let zip = super::zip::Directory::read(archive).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for i in 1.. {
+        let name = if i == 1 { "classes.dex".to_string() } else { format!("classes{i}.dex") };
+        let found = zip.find(archive, name.as_bytes()).and_then(|n| zip.entry(archive, n));
+        let Some(entry) = found else { break };
+        let data = read(&name, &entry).map_err(|e| e.to_string())?;
+        let location = if i == 1 { path.to_string() } else { format!("{path}!{name}") };
+        files.extend(DexFile::open(data, &location).map_err(|e| e.to_string())?);
+    }
+    if files.is_empty() { Err("Entry not found".into()) } else { Ok(files) }
 }
 
 fn open_memory(

@@ -162,7 +162,7 @@ impl Bundle {
             self.parts.push(Part::new(archive, name)?);
             return Ok(());
         }
-        let names: Vec<String> = archive.entries().iter().map(|e| archive.name(e).into_owned()).collect();
+        let names: Vec<String> = archive.entries().map(|e| archive.name(&e).into_owned()).collect();
         let apks: Vec<&String> = names.iter().filter(|n| n.to_ascii_lowercase().ends_with(".apk")).collect();
         if apks.is_empty() {
             return Err(Error::unsupported(WHAT, format!("{name} has neither {MANIFEST} nor APK files")));

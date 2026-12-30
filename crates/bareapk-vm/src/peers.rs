@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use crate::registry::{Arg, Ret};
 use crate::{Env, Thrown};
 
-const CHUNK: usize = 512;
-const CHUNKS: usize = 4096;
+const CHUNK: usize = 128;
+const CHUNKS: usize = 16384;
 /// The state of an entry: the generation in the upper half, a bit for "freed", a bit for "has no value", and the number
 /// of users.
 const DEAD: u64 = 1 << 31;
@@ -25,10 +25,26 @@ struct Entry {
 }
 
 struct Stored {
-    ty: TypeId,
-    name: &'static str,
+    kind: &'static Kind,
     data: *mut (),
+}
+
+/// What all values of one type have in common.
+struct Kind {
+    ty: TypeId,
+    name: fn() -> &'static str,
     drop: unsafe fn(*mut ()),
+}
+
+struct Of<T>(PhantomData<T>);
+
+impl<T: Send + Sync + 'static> Of<T> {
+    const KIND: &'static Kind = &Kind { ty: TypeId::of::<T>(), name: type_name::<T>, drop: Self::drop_box };
+
+    unsafe fn drop_box(p: *mut ()) {
+        // SAFETY: `p` came from `Box::into_raw` with this type.
+        drop(unsafe { Box::from_raw(p.cast::<T>()) });
+    }
 }
 
 type Chunk = [Entry; CHUNK];
@@ -46,7 +62,10 @@ unsafe impl Sync for Peers {}
 
 impl Default for Peers {
     fn default() -> Self {
-        Peers { chunks: (0..CHUNKS).map(|_| AtomicPtr::default()).collect(), free: Mutex::default() }
+        // Memory from the system has zeros without a write, so only the used part of the table exists.
+        // SAFETY: zeros are null pointers.
+        let chunks = unsafe { Box::new_zeroed_slice(CHUNKS).assume_init() };
+        Peers { chunks, free: Mutex::default() }
     }
 }
 
@@ -58,12 +77,7 @@ impl Peers {
     }
 
     fn insert<T: Send + Sync + 'static>(&self, value: T) -> i64 {
-        unsafe fn drop_box<T>(p: *mut ()) {
-            // SAFETY: `p` came from `Box::into_raw` with this type.
-            drop(unsafe { Box::from_raw(p.cast::<T>()) });
-        }
-        let data = Box::into_raw(Box::new(value)).cast();
-        let stored = Stored { ty: TypeId::of::<T>(), name: type_name::<T>(), data, drop: drop_box::<T> };
+        let stored = Stored { kind: Of::<T>::KIND, data: Box::into_raw(Box::new(value)).cast() };
         let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
         let index = free.0.pop().unwrap_or_else(|| {
             let i = free.1;
@@ -120,7 +134,7 @@ impl Peers {
         let old = unsafe { (*e.value.get()).take() };
         if let Some(s) = old {
             // SAFETY: the value is dropped once, with the function for its type.
-            unsafe { (s.drop)(s.data) };
+            unsafe { (s.kind.drop)(s.data) };
             self.free.lock().unwrap_or_else(|e| e.into_inner()).0.push(index);
         }
     }
@@ -143,7 +157,7 @@ impl Drop for Peers {
                 for mut e in *chunk {
                     if let Some(s) = e.value.get_mut().take() {
                         // SAFETY: as in `finish`.
-                        unsafe { (s.drop)(s.data) };
+                        unsafe { (s.kind.drop)(s.data) };
                     }
                 }
             }
@@ -192,7 +206,7 @@ impl<T: Send + Sync + 'static> Peer<T> {
     fn pin(peers: Arc<Peers>, raw: i64) -> Option<Peer<T>> {
         let value = {
             let (entry, stored) = peers.pin(raw)?;
-            if stored.ty != TypeId::of::<T>() {
+            if stored.kind.ty != TypeId::of::<T>() {
                 peers.unpin(entry, ((raw as u64 & 0xffff_ffff) >> 4) as u32 - 1);
                 return None;
             }
@@ -270,7 +284,7 @@ impl<T: Send + Sync + 'static> Arg for Peer<T> {
         }
         Peer::from_raw(env, raw as i64).ok_or_else(|| {
             let is = env.vm().peers.pin(raw as i64).map(|(e, s)| {
-                let name = s.name;
+                let name = (s.kind.name)();
                 env.vm().peers.unpin(e, ((raw & 0xffff_ffff) >> 4) as u32 - 1);
                 name
             });

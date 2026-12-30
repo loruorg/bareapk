@@ -13,6 +13,7 @@ keywords = ["android", "jni", "arm64", "translator", "elf"]
 categories = ["emulators", "virtualization"]
 
 [dependencies]
+bareapk-mem.workspace = true
 bareapk-os.workspace = true
 bareapk-vm.workspace = true
 parking_lot.workspace = true

@@ -201,3 +201,49 @@ unsafe fn run_with<const N: usize>(
     // The exception stays pending, and machine code looks there.
     env.invoke_raw(method, &words[..count]).unwrap_or(0)
 }
+
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))]
+mod tests {
+    use super::*;
+
+    machine_fn! {
+        /// More integers than any processor passes in registers, and all registers for floating point numbers.
+        #[allow(clippy::too_many_arguments)]
+        fn mix(
+            env: usize, method: usize, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64,
+            h: f64, i: f64, j: f64, k: f64, l: f64, m: f64, n: f64, o: f64,
+        ) -> f64 {
+            assert_eq!((env, method), (0x1234, 0x5678));
+            assert_eq!([a, b, c, d, e, f, g], [10, 11, 12, 13, 14, 15, u64::MAX]);
+            assert_eq!([h, i, j, k, l, m, n, o], [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, -7.5]);
+            -0.125
+        }
+    }
+
+    #[test]
+    fn arguments_reach_machine_code() {
+        let mut registers = Registers { integers: [0; INTEGERS], floats: [0; FLOATS] };
+        let (mut stack, mut places) = ([0; 8], Places::default());
+        let integers = [10, 11, 12, 13, 14, 15, u64::MAX].map(|v| (b'J', v));
+        let floats = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, -7.5].map(|v: f64| (b'D', v.to_bits()));
+        for (letter, value) in integers.into_iter().chain(floats) {
+            match places.next(letter) {
+                Place::Integer(n) => registers.integers[n] = value,
+                Place::Float(n) => registers.floats[n] = value,
+                Place::Stack(n) => stack[n] = value,
+            }
+        }
+        assert_eq!(places.stack, 7 - INTEGERS);
+        // SAFETY: the bridge only passes the first two on, so numbers can stand for them. The others fit the function.
+        let raw = unsafe {
+            let enter = std::mem::transmute::<*const (), Enter>(enter as *const ());
+            enter(0x1234, 0x5678, &registers, stack.as_ptr(), places.stack, mix as *const u8)
+        };
+        assert_eq!(raw.float, -0.125);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    type Enter = extern "sysv64" fn(usize, usize, &Registers, *const u64, usize, *const u8) -> Raw;
+    #[cfg(not(target_arch = "x86_64"))]
+    type Enter = extern "C" fn(usize, usize, &Registers, *const u64, usize, *const u8) -> Raw;
+}

@@ -1,8 +1,8 @@
 //! A DEX file that classes are loaded from, with tables for what its indexes stand for.
 
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
+use std::sync::{Arc, OnceLock};
 
 use bareapk_dex::Dex;
 
@@ -30,16 +30,18 @@ pub(crate) struct Tables {
 
 /// Bytes that nobody changes as long as the runtime lives.
 pub enum Bytes {
-    Mapped(memmap2::Mmap),
+    Mapped(bareapk_mem::MappedFile),
+    /// A part of a mapped file that starts at a multiple of 4.
+    Part(Arc<bareapk_mem::MappedFile>, std::ops::Range<usize>),
+    Unpacked(bareapk_mem::Unpacked),
     /// Words, so the start is aligned.
     Owned(Vec<u32>, usize),
 }
 
 impl Bytes {
     pub fn map(path: &Path) -> std::io::Result<Bytes> {
-        let file = std::fs::File::open(path)?;
-        // SAFETY: files of the image and of installed apps do not change while they are open.
-        Ok(Bytes::Mapped(unsafe { memmap2::Mmap::map(&file)? }))
+        // Files of the image and of installed apps do not change while they are open.
+        bareapk_mem::MappedFile::open(path).map(Bytes::Mapped)
     }
 
     pub fn copy(bytes: &[u8]) -> Bytes {
@@ -51,6 +53,8 @@ impl Bytes {
     pub fn get(&self) -> &[u8] {
         match self {
             Bytes::Mapped(m) => m,
+            Bytes::Part(m, range) => &m[range.clone()],
+            Bytes::Unpacked(b) => b.as_ref(),
             Bytes::Owned(w, len) => &bytemuck::cast_slice(w)[..*len],
         }
     }
@@ -90,6 +94,7 @@ impl DexFile {
             let tables = sys::reserve(size).map_err(no_memory)?;
             // SAFETY: the range was reserved in the line above. Zeros are valid for each table.
             unsafe { sys::commit(tables, size).map_err(no_memory)? };
+            bareapk_mem::name_range(tables, size, "tables of DEX files");
             let (tables, strings) = (tables.cast::<Tables>(), zeros(dex.string_count() as usize));
             // SAFETY: the tables were made above. The boxed strings stay where they are when the box moves.
             unsafe { &*tables }.strings.store(strings.as_ptr().cast_mut(), Relaxed);

@@ -180,7 +180,13 @@ impl Process {
     }
 
     pub fn frame(&self) -> Option<Frame> {
-        self.frames.as_ref()?.read()
+        let frames = self.frames.as_ref()?;
+        if !frames.look() {
+            // The session has written no pictures while nobody looked. Without an answer it is gone, and the file has the
+            // last picture that somebody saw.
+            let _ = self.request(Request::Redraw);
+        }
+        frames.read()
     }
 
     pub fn frame_sequence(&self) -> u64 {

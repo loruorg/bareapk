@@ -216,6 +216,13 @@ impl AppBuilder {
         self
     }
 
+    /// Notes which code asks for memory, so that [`App::memory`] can name it. The app gets slower.
+    #[must_use]
+    pub fn trace_memory(mut self, trace: bool) -> Self {
+        self.options.trace_memory = trace;
+        self
+    }
+
     /// Lets `adb` connect to the device on this port of 127.0.0.1. 0 takes a free one, and [`App::info`] has the address.
     /// Only the `adb` keys of the current user may connect.
     #[must_use]
