@@ -139,6 +139,7 @@ windows-sys = "0.61.2"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 x11rb = "0.13.2"
 x25519-dalek = { version = "3", default-features = false }
+zlib-rs = { version = "0.6.10", default-features = false, features = ["std", "rust-allocator"] }
 zune-jpeg = "0.5.19"
 
 [workspace.lints.rust]
