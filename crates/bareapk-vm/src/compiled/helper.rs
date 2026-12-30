@@ -290,6 +290,9 @@ helpers! {
         done(env.current_insn().and_then(|i| env.dynamic_of(&i, words_at(words, i.arg_count.into()))))
     }
 
+    /// Notes in a cell where the variable of a `VarHandle` is, for the next calls at the current site. Does not throw.
+    LEARN_VARIABLE = |env, handle: u32, cell: u32| -> () { env.learn_variable(Ref::from_offset(handle), cell) }
+
     /// `a % b`. Does not throw.
     REMAINDER_F = |_env, a: f32, b: f32| -> f32 { a % b }
     REMAINDER_D = |_env, a: f64, b: f64| -> f64 { a % b }

@@ -90,29 +90,34 @@ impl Translator<'_> {
         else {
             return None;
         };
-        let ty = if letter == b'J' { I64 } else { I32 };
         // Without an object the offset is an address.
         let object = self.heap(args[1]);
         let zero = self.constant(0);
         let start = self.b.ins().select(args[1], object, zero);
         let at = self.b.ins().iadd(start, args[2]);
+        Some(self.atomic(op, letter, at, &args[3..]))
+    }
+
+    /// Reads or changes a variable in one step.
+    pub(super) fn atomic(&mut self, op: Op, letter: u8, at: Value, values: &[Value]) -> Option<Value> {
+        let ty = if letter == b'J' { I64 } else { I32 };
         // The place can be any field or element, so nobody may keep or move this access.
         let flags = MemFlagsData::trusted().with_volatile(true);
-        Some(match op {
+        match op {
             Op::Read(_) => Some(self.b.ins().load(ty, flags, at, 0)),
             Op::ReadVolatile(_) => Some(self.b.ins().atomic_load(ty, flags, at)),
             Op::WriteVolatile(_) => {
-                self.b.ins().atomic_store(flags, args[3], at);
+                self.b.ins().atomic_store(flags, values[0], at);
                 None
             }
             Op::CompareAndSet(_) => {
-                let old = self.b.ins().atomic_cas(flags, at, args[3], args[4]);
-                let is = self.b.ins().icmp(IntCC::Equal, old, args[3]);
+                let old = self.b.ins().atomic_cas(flags, at, values[0], values[1]);
+                let is = self.b.ins().icmp(IntCC::Equal, old, values[0]);
                 Some(self.b.ins().uextend(I32, is))
             }
-            Op::GetAndAdd(_) => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Add, at, args[3])),
-            _ => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Xchg, at, args[3])),
-        })
+            Op::GetAndAdd(_) => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Add, at, values[0])),
+            _ => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Xchg, at, values[0])),
+        }
     }
 
     /// One character of a string, which has 8 or 16 bits for each.

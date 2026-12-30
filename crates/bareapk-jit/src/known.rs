@@ -63,6 +63,23 @@ fn of_unsafe(name: &str) -> Option<Op> {
 }
 
 impl Op {
+    /// The operation for a method of `VarHandle`, by the letter of the type of its values, and how many values it takes. Each
+    /// one has the strongest order, which all of them allow.
+    pub fn of_variable(name: &str, letter: u8) -> Option<(Op, usize)> {
+        if !matches!(letter, b'I' | b'J' | b'L') {
+            return None;
+        }
+        Some(match name {
+            "get" | "getVolatile" | "getAcquire" | "getOpaque" => (Op::ReadVolatile(letter), 0),
+            "set" | "setVolatile" | "setRelease" | "setOpaque" => (Op::WriteVolatile(letter), 1),
+            "getAndSet" | "getAndSetAcquire" | "getAndSetRelease" => (Op::GetAndSet(letter), 1),
+            "getAndAdd" | "getAndAddAcquire" | "getAndAddRelease" if letter != b'L' => (Op::GetAndAdd(letter), 1),
+            "compareAndSet" => (Op::CompareAndSet(letter), 2),
+            name if name.starts_with("weakCompareAndSet") => (Op::CompareAndSet(letter), 2),
+            _ => return None,
+        })
+    }
+
     /// The operation for a method of the core library that does exactly the same.
     pub fn of(method: &Method) -> Option<Op> {
         let class = method.class();

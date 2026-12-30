@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
 
 use super::handles::{Shape, letter};
 use crate::class::Class;
+use crate::class::resolve::Call;
 use crate::object::{ARRAY_LENGTH, Ref, array_data, shift_of};
 use crate::{Env, Thrown};
 
@@ -21,6 +22,17 @@ enum Mode {
     Or,
     And,
     Xor,
+}
+
+impl Mode {
+    /// How many values a call has behind the coordinates.
+    fn values(self) -> usize {
+        match self {
+            Mode::Get => 0,
+            Mode::CompareSet | Mode::CompareExchange => 2,
+            _ => 1,
+        }
+    }
 }
 
 /// The names of `VarHandle.AccessMode` in their order, which is that of the bits in `accessModesBitMask`.
@@ -210,11 +222,7 @@ impl Env {
                 coordinates.push(self.class_static(c));
             }
         }
-        let count = match mode {
-            Mode::Get => 0,
-            Mode::CompareSet | Mode::CompareExchange => 2,
-            _ => 1,
-        };
+        let count = mode.values();
         if values.len() != coordinates.len() + count {
             let text = format!("{} arguments for VarHandle.{name}", coordinates.len() + count);
             return Err(self.throw_wrong_type(&text, &values.len().to_string()));
@@ -318,6 +326,62 @@ impl Env {
                 Err(self.throw("java/lang/InternalError", &format!("a VarHandle of class {}", class.name())))
             }
         }
+    }
+}
+
+impl Env {
+    /// Where machine code finds the variable of a handle on its own, for the call at the current place: from the start of the
+    /// object, or for a static field from the start of the memory. None if the handle is for something else than a field, or
+    /// if the call has other types than the handle, so that values would need a change.
+    fn quick_variable(&self, handle: Ref) -> Option<u32> {
+        let (insn, from) = (self.current_insn().ok()?, self.current_class());
+        let method = self.resolve_method(from, insn.index, Call::Virtual).ok()?;
+        let index = MODES.iter().position(|m| m.0 == method.name())?;
+        let mask: i32 = self.field(handle, "accessModesBitMask").ok()?;
+        let is_field = matches!(
+            self.class_of_static(handle).desc(),
+            b"Ljava/lang/invoke/FieldVarHandle;" | b"Ljava/lang/invoke/StaticFieldVarHandle;"
+        );
+        if method.class() != self.vm().known().var_handle || !is_field || mask >> index & 1 == 0 {
+            return None;
+        }
+        let field = self.field_of_number(self.field(handle, "artField").ok()?);
+        let var = self.class_static(self.field(handle, "varType").ok()?);
+        let mode = MODES[index].1;
+        let mut params = Vec::with_capacity(3);
+        if !field.is_static() {
+            params.push(self.class_static(self.field(handle, "coordinateType0").ok()?));
+        }
+        params.extend(std::iter::repeat_n(var, mode.values()));
+        let result = match mode {
+            Mode::Set => self.vm().primitive(b'V')?,
+            Mode::CompareSet => self.vm().primitive(b'Z')?,
+            _ => var,
+        };
+        if self.shape_of_proto(from, insn.proto).ok()? != (Shape { params, result }) {
+            return None;
+        }
+        if !field.is_static() {
+            return Some(field.offset);
+        }
+        // Before the class has started, the slow way starts it.
+        field.class().is_initialized().then(|| field.class().object().offset() + field.offset)
+    }
+
+    /// Writes into a cell of machine code where the variable of a handle is, for the next calls at the current place: the
+    /// handle in the low half, the place in the high half. If there is no quick way, the cell gets the number of no object.
+    pub(crate) fn learn_variable(&self, handle: Ref, cell: u32) {
+        const HOPELESS: u64 = 1;
+        let place = if handle.is_null() { None } else { self.quick_variable(handle) };
+        // The slow way throws what there is to throw.
+        self.exception.set(Ref::NULL);
+        let word = place.map_or(HOPELESS, |place| {
+            // Another handle at the same place in the heap would be taken for this one.
+            std::mem::forget(self.global(handle));
+            u64::from(place) << 32 | u64::from(handle.offset())
+        });
+        // SAFETY: machine code passes a cell of its own, and all access to it is atomic.
+        unsafe { AtomicU64::from_ptr(self.at(cell).cast()) }.store(word, Release);
     }
 }
 
