@@ -8,6 +8,7 @@ use std::process::ExitCode;
 static ALLOCATOR: bareapk_mem::Allocator = bareapk_mem::Allocator;
 
 fn main() -> ExitCode {
+    bareapk_mem::prepare_process();
     match cli::run() {
         Ok(code) => code,
         Err(failure) => {

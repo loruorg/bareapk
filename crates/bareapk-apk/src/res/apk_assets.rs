@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::SystemTime;
 
 use bytes::Bytes;
 
@@ -12,9 +13,25 @@ use crate::{Error, Result};
 
 const TABLE: &str = "resources.arsc";
 
+/// An APK and its table.
+#[derive(Debug)]
+struct Opened {
+    archive: Archive,
+    table: Arc<Table>,
+}
+
+/// A file as it was when it was opened.
+#[derive(Debug, PartialEq)]
+struct Stamp {
+    file: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    usage: Usage,
+}
+
 #[derive(Debug)]
 enum Files {
-    Archive(Archive),
+    Archive(Arc<Opened>),
     Folder(PathBuf),
     None,
 }
@@ -25,7 +42,7 @@ pub struct ApkAssets {
     files: Files,
     /// The path that the app sees.
     path: Option<String>,
-    pub(crate) table: Table,
+    pub(crate) table: Arc<Table>,
     usage: Usage,
 }
 
@@ -43,15 +60,55 @@ pub enum AssetKind {
     Folder,
 }
 
+fn read_table(table: Option<Bytes>, usage: Usage) -> Result<Table> {
+    match table {
+        Some(data) if data.is_empty() => Err(Error::malformed("resource table", "it is empty")),
+        Some(data) => Table::new(&data, usage),
+        None => Ok(Table::default()),
+    }
+}
+
+impl Opened {
+    fn new(archive: Archive, usage: Usage) -> Result<Self> {
+        let table = archive.find(TABLE).map(|entry| archive.map(&entry)).transpose()?;
+        Ok(Self { table: Arc::new(read_table(table, usage)?), archive })
+    }
+}
+
 impl ApkAssets {
     pub fn from_archive(archive: Archive, path: Option<String>, usage: Usage) -> Result<Self> {
-        let table = archive.find(TABLE).map(|entry| archive.read(entry)).transpose()?;
-        Self::new(Files::Archive(archive), path, table, usage)
+        Ok(Self::of(Arc::new(Opened::new(archive, usage)?), path, usage))
     }
 
-    /// Opens an APK on the host. `path` is what the app sees.
+    /// Opens an APK on the host. `path` is what the app sees. All that are open at the same time share the table, because a
+    /// process opens the resources of the platform several times.
     pub fn open(file: impl AsRef<Path>, path: Option<String>, usage: Usage) -> Result<Self> {
-        Self::from_archive(Archive::open(file)?, path, usage)
+        static OPEN: Mutex<Vec<(Stamp, Weak<Opened>)>> = Mutex::new(Vec::new());
+        let file = file.as_ref();
+        let facts = std::fs::metadata(file).ok();
+        let stamp = Stamp {
+            file: file.to_owned(),
+            len: facts.as_ref().map_or(0, std::fs::Metadata::len),
+            modified: facts.and_then(|f| f.modified().ok()),
+            usage,
+        };
+        let find = |open: &Vec<(Stamp, Weak<Opened>)>| {
+            open.iter().find(|(of, _)| *of == stamp).and_then(|(_, opened)| opened.upgrade())
+        };
+        if let Some(known) = find(&OPEN.lock().unwrap_or_else(PoisonError::into_inner)) {
+            return Ok(Self::of(known, path, usage));
+        }
+        // The lock is free meanwhile. When two threads open a file at the same time, there are two tables for once.
+        let opened = Arc::new(Opened::new(Archive::open(file)?, usage)?);
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        open.retain(|(_, opened)| opened.strong_count() > 0);
+        open.push((stamp, Arc::downgrade(&opened)));
+        Ok(Self::of(opened, path, usage))
+    }
+
+    fn of(opened: Arc<Opened>, path: Option<String>, usage: Usage) -> Self {
+        let table = opened.table.clone();
+        Self { files: Files::Archive(opened), path, table, usage }
     }
 
     /// Uses a folder of the host as if it were an APK.
@@ -67,16 +124,11 @@ impl ApkAssets {
     }
 
     pub fn empty(usage: Usage) -> Self {
-        Self { files: Files::None, path: None, table: Table::default(), usage }
+        Self { files: Files::None, path: None, table: Arc::default(), usage }
     }
 
     fn new(files: Files, path: Option<String>, table: Option<Bytes>, usage: Usage) -> Result<Self> {
-        let table = match table {
-            Some(data) if data.is_empty() => return Err(Error::malformed("resource table", "it is empty")),
-            Some(data) => Table::new(&data, usage)?,
-            None => Table::default(),
-        };
-        Ok(Self { files, path, table, usage })
+        Ok(Self { files, path, table: Arc::new(read_table(table, usage)?), usage })
     }
 
     pub fn path(&self) -> Option<&str> {
@@ -93,7 +145,7 @@ impl ApkAssets {
 
     pub fn archive(&self) -> Option<&Archive> {
         match &self.files {
-            Files::Archive(archive) => Some(archive),
+            Files::Archive(opened) => Some(&opened.archive),
             _ => None,
         }
     }
@@ -101,9 +153,10 @@ impl ApkAssets {
     /// Opens a file by its full name, such as `assets/a.txt` or `res/layout/main.xml`.
     pub fn open_file(&self, name: &str) -> Result<Asset> {
         match &self.files {
-            Files::Archive(archive) => {
+            Files::Archive(opened) => {
+                let archive = &opened.archive;
                 let entry = archive.find(name).ok_or_else(|| Error::not_found("asset", name))?;
-                Ok(Asset { data: archive.read(entry)?, mapped_at: stored_at(archive, entry)? })
+                Ok(Asset { data: archive.read(&entry)?, mapped_at: stored_at(archive, &entry)? })
             }
             Files::Folder(folder) => {
                 let safe = name.split('/').all(|p| !matches!(p, "" | "." | "..") && !p.contains(['\\', ':']));
@@ -122,10 +175,11 @@ impl ApkAssets {
         let folder = folder.trim_end_matches('/');
         let mut out = BTreeMap::new();
         match &self.files {
-            Files::Archive(archive) => {
+            Files::Archive(opened) => {
+                let archive = &opened.archive;
                 let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
                 for entry in archive.entries() {
-                    let Some(rest) = archive.name_bytes(entry).strip_prefix(prefix.as_bytes()) else {
+                    let Some(rest) = archive.name_bytes(&entry).strip_prefix(prefix.as_bytes()) else {
                         continue;
                     };
                     let name = rest.split(|b| *b == b'/').next().unwrap_or_default();

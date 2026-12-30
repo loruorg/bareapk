@@ -53,6 +53,12 @@ impl Space {
         if shared && let Err(e) = unsafe { bareapk_os::window::adopt(base.addr()) } {
             return Err(io::Error::other(format!("a second runtime for 32-bit code in one program: {e}")));
         }
+        let name = |start: u32, end: u32, name| {
+            bareapk_mem::name_range(base.wrapping_add(start as usize), (end - start) as usize, name);
+        };
+        name(META_START, HEAP_START, "data of classes");
+        name(HEAP_START, HEAP_LIMIT, "Java heap");
+        name(CODE_RUN, CODE_END, "machine code of Java methods");
         // References between structures in the range are offsets, and become pointers again from this address.
         base.expose_provenance();
         let tables = size_of::<Tables>().next_multiple_of(sys::PAGE);
@@ -157,6 +163,7 @@ impl Drop for Space {
         if self.shared {
             bareapk_os::window::leave(self.base.addr());
         }
+        bareapk_mem::forget_range(self.base, RESERVED);
         // SAFETY: the runtime that owns the space is gone, and with it all references.
         unsafe { sys::release(self.base, RESERVED + GUARD) }
     }
