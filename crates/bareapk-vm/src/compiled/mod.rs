@@ -38,8 +38,12 @@ pub trait Compiler: Send + Sync + 'static {
     /// After this many calls and rounds of loops on a thread, the method that runs is noted.
     fn period(&self) -> i32;
 
-    /// A method that was noted this often is worth the work.
-    fn threshold(&self) -> u32;
+    /// Hears of each note of a method without code, and tells if the method is worth the work now. `heat` is how often it was
+    /// noted.
+    fn is_worth(&self, method: &Method, heat: u32) -> bool;
+
+    /// Methods that wait for their code still run in the interpreter, so more threads may be useful.
+    fn remind(&self) {}
 }
 
 /// A number of a site with this bit is an index into [`MachineCode::inlined`]. Without it, the number is the position in the
@@ -95,6 +99,9 @@ const MANY_VERSIONS: u32 = 4;
 
 /// `heat` of a method that has been asked for. Counting goes on from here, so the compiler can tell what is urgent.
 const ASKED: u32 = 1 << 30;
+
+/// After this many more notes of a method that waits, the compiler hears of it again.
+const REMIND: u32 = 64;
 
 type Enter = extern "C" fn(&Env, &Method, *const u32, usize) -> u64;
 type EnterLoop = extern "C" fn(&Env, *mut crate::interp::frame::Frame) -> u64;
@@ -245,9 +252,13 @@ impl Env {
         let Some(compiler) = self.compiler() else { return };
         let heat = m.heat.fetch_add(1, Relaxed);
         // Only one thread sees the number that starts the work.
-        if heat + 1 == compiler.threshold() {
-            m.heat.fetch_add(ASKED, Relaxed);
-            compiler.request(self, m, None);
+        if heat < ASKED {
+            // Threads can count at the same time, so only one of them sees the mark that it sets itself.
+            if compiler.is_worth(m, heat + 1) && m.heat.fetch_or(ASKED, Relaxed) < ASKED {
+                compiler.request(self, m, None);
+            }
+        } else if heat.is_multiple_of(REMIND) {
+            compiler.remind();
         }
     }
 

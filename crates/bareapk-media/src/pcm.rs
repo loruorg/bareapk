@@ -1,7 +1,7 @@
 //! Uncompressed sound: the formats of samples, and how channels become two.
 
 /// How one sample is stored, in the byte order of the computer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sample {
     U8,
     I16,

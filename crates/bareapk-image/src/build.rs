@@ -200,8 +200,7 @@ impl<'a> Job<'a> {
         let module = apex::open(self.tree.read_found(&found)?)?;
         let mount = format!("/apex/{}", module.name);
         self.tree.mount(&mount, module.files);
-        let mut copies =
-            layout::module_libraries(&self.tree, &module.name, &self.libraries, self.abi)?;
+        let mut copies = layout::module_libraries(&self.tree, &module.name, &self.libraries, self.abi)?;
         if self.all {
             copies.extend(layout::module(&self.tree, &module.name)?);
             let list = format!("{mount}/etc/classpaths/bootclasspath.pb");
@@ -339,8 +338,10 @@ impl<'a> Job<'a> {
     /// Stops when something is missing without which nothing runs.
     fn check(&self) -> Result<()> {
         let lib = self.lib_dir();
-        let mut needed: Vec<String> =
-            ["libc.so", "libm.so", "libdl.so", self.abi.places().1].iter().map(|n| format!("{lib}/{n}")).collect();
+        let mut needed: Vec<String> = ["libc.so", "libm.so", "libdl.so", self.abi.places().1]
+            .iter()
+            .map(|n| format!("{lib}/{n}"))
+            .collect();
         if self.all {
             let files = ["framework-res.apk", "etc/fonts.xml", "tz/tz/tzdata"];
             needed.extend(files.iter().map(|n| (*n).to_owned()));
