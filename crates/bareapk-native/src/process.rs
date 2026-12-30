@@ -133,6 +133,8 @@ pub struct Process {
     maker: Mutex<Option<Thread>>,
     /// The context of the main thread, until that thread asks for it.
     main: Mutex<Option<Thread>>,
+    /// Start and end of the linker of the platform.
+    linker: OnceLock<[u64; 2]>,
     symbols: RwLock<HashMap<String, u64>>,
     libraries: Mutex<HashMap<String, Arc<Loaded>>>,
     exit: OnceLock<i32>,
@@ -230,6 +232,7 @@ impl Process {
             threads: Mutex::default(),
             maker: Mutex::new(None),
             main: Mutex::new(None),
+            linker: OnceLock::new(),
             symbols: RwLock::default(),
             libraries: Mutex::default(),
             exit: OnceLock::new(),
@@ -334,6 +337,8 @@ impl Process {
         let (linker, entry) = match interpreter {
             Some(i) => {
                 let (linker, h, _) = self.map(&i)?;
+                let (from, to) = h.span().unwrap_or_default();
+                let _ = self.linker.set([linker, linker + to - from]);
                 (linker, linker + h.entry)
             }
             None => (0, base - h.span().map_or(0, |s| s.0) + h.entry),
@@ -515,6 +520,10 @@ impl Process {
         if had_code {
             self.engine.invalidate(at..at.saturating_add(len));
         }
+    }
+
+    pub(crate) fn is_in_linker(&self, at: u64) -> bool {
+        self.linker.get().is_some_and(|[from, to]| (*from..*to).contains(&at))
     }
 
     /// Notes where the code of the C library is.

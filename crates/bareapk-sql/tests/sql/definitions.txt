@@ -1,0 +1,346 @@
+journal delete
+PRAGMA journal_mode=DELETE; CREATE TABLE t(a); INSERT INTO t VALUES(1); SELECT * FROM t; PRAGMA journal_mode;
+----
+delete
+1
+delete
+====
+journal truncate
+PRAGMA journal_mode=TRUNCATE;
+----
+truncate
+====
+journal persist memory off
+PRAGMA journal_mode=PERSIST; PRAGMA journal_mode=MEMORY; PRAGMA journal_mode=OFF;
+----
+persist
+memory
+off
+====
+wal
+PRAGMA journal_mode=WAL; CREATE TABLE t(a); INSERT INTO t VALUES(1); SELECT * FROM t;
+----
+wal
+1
+====
+view
+CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2); CREATE VIEW v(x) AS SELECT a+b FROM t; SELECT * FROM v; SELECT v.x FROM v JOIN t ON v.x=t.a+t.b; DROP VIEW v;
+----
+3
+3
+====
+partial index
+CREATE TABLE t(a,b); CREATE INDEX i ON t(a) WHERE b>1; INSERT INTO t VALUES(1,1),(2,2); SELECT a FROM t WHERE b>1 AND a=2; CREATE UNIQUE INDEX u ON t(b) WHERE a<5; SELECT sql FROM sqlite_master WHERE type='index' ORDER BY name;
+----
+2
+CREATE INDEX i ON t(a) WHERE b>1
+CREATE UNIQUE INDEX u ON t(b) WHERE a<5
+====
+expression index
+CREATE TABLE t(a TEXT); CREATE INDEX i ON t(lower(a) DESC, length(a)); INSERT INTO t VALUES('AB'),('cd'); SELECT a FROM t WHERE lower(a)='ab';
+----
+AB
+====
+without rowid
+CREATE TABLE t(a,b,c,PRIMARY KEY(b,a)) WITHOUT ROWID; INSERT INTO t VALUES(2,1,'x'),(1,1,'y'); SELECT * FROM t; UPDATE t SET a=0 WHERE c='x'; SELECT * FROM t; CREATE INDEX i ON t(c); SELECT a FROM t WHERE c='y'; INSERT INTO t VALUES(0,1,'z') ON CONFLICT DO UPDATE SET c='w'; SELECT * FROM t;
+----
+1|1|y
+2|1|x
+0|1|x
+1|1|y
+1
+0|1|w
+1|1|y
+====
+strict
+CREATE TABLE t(a INTEGER, b TEXT, c ANY) STRICT; INSERT INTO t VALUES('5',6,x'01'); SELECT typeof(a),typeof(b),typeof(c) FROM t; INSERT INTO t VALUES('x',1,1);
+----
+integer|text|blob
+ERROR cannot store TEXT value in INTEGER column t.a
+====
+generated
+CREATE TABLE t(a,b GENERATED ALWAYS AS (a*2) STORED, c AS (b+1) VIRTUAL); INSERT INTO t(a) VALUES(4); SELECT * FROM t; CREATE INDEX i ON t(c); SELECT a FROM t WHERE c=9; PRAGMA table_xinfo(t);
+----
+4|8|9
+4
+0|a||0||0|0
+1|b||0||0|3
+2|c||0||0|2
+====
+autoincrement
+CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT,a); INSERT INTO t(a) VALUES(1); INSERT INTO t VALUES(50,1); DELETE FROM t; INSERT INTO t(a) VALUES(2); SELECT * FROM t; SELECT * FROM sqlite_sequence;
+----
+51|2
+t|51
+====
+alter table
+CREATE TABLE t(a,b); CREATE INDEX i ON t(b); INSERT INTO t VALUES(1,2); ALTER TABLE t ADD COLUMN c DEFAULT 7; ALTER TABLE t RENAME COLUMN b TO bb; ALTER TABLE t RENAME TO u; SELECT *,bb FROM u; ALTER TABLE u DROP COLUMN a; SELECT * FROM u; SELECT sql FROM sqlite_master;
+----
+1|2|7|2
+2|7
+CREATE TABLE "u"(bb, c DEFAULT 7)
+CREATE INDEX i ON "u"(bb)
+====
+vacuum analyze reindex
+CREATE TABLE t(a); CREATE INDEX i ON t(a); INSERT INTO t VALUES(1),(2); ANALYZE; SELECT * FROM sqlite_stat1; REINDEX; VACUUM; SELECT count(*) FROM t; PRAGMA integrity_check;
+----
+t|i|2 1
+2
+ok
+====
+pragmas
+CREATE TABLE t(a INTEGER PRIMARY KEY,b TEXT NOT NULL DEFAULT 'x',UNIQUE(b)); PRAGMA table_info(t); PRAGMA index_list(t); PRAGMA index_info(sqlite_autoindex_t_1); PRAGMA index_xinfo(sqlite_autoindex_t_1); PRAGMA user_version=5; PRAGMA user_version; PRAGMA application_id; PRAGMA encoding; PRAGMA page_size; PRAGMA page_count; PRAGMA freelist_count; PRAGMA cache_size; PRAGMA locking_mode; PRAGMA schema_version;
+----
+0|a|INTEGER|0||1
+1|b|TEXT|1|'x'|0
+0|sqlite_autoindex_t_1|1|u|0
+0|1|b
+0|1|b|0|BINARY|1
+1|-1||0|BINARY|0
+5
+0
+UTF-8
+4096
+3
+0
+-2000
+normal
+1
+====
+pragma functions
+CREATE TABLE t(a,b); SELECT name FROM pragma_table_info('t'); SELECT count(*)>10 FROM pragma_function_list; SELECT count(*)>10 FROM pragma_pragma_list; PRAGMA quick_check; PRAGMA table_list(t);
+----
+a
+b
+1
+1
+ok
+main|t|table|2|0|0
+====
+collate
+CREATE TABLE t(a TEXT COLLATE NOCASE); INSERT INTO t VALUES('b'),('A'),('a '); SELECT a FROM t ORDER BY a; SELECT count(*) FROM t WHERE a='B'; SELECT 'a'='A' COLLATE NOCASE,'a'='a  ' COLLATE RTRIM; CREATE INDEX i ON t(a COLLATE BINARY); SELECT max(a) FROM t;
+----
+A
+a 
+b
+1
+1|1
+b
+====
+index hints
+CREATE TABLE t(a,b); CREATE INDEX i ON t(a); INSERT INTO t VALUES(1,2); SELECT * FROM t INDEXED BY i WHERE a=1; SELECT * FROM t NOT INDEXED WHERE a=1;
+----
+1|2
+1|2
+====
+create as select
+CREATE TABLE a(x INT,y TEXT); INSERT INTO a VALUES(1,'b'); CREATE TABLE c AS SELECT x,y||'!' AS z FROM a; SELECT * FROM c; SELECT sql FROM sqlite_master WHERE name='c';
+----
+1|b!
+CREATE TABLE c(x INT,z)
+====
+auto vacuum
+PRAGMA auto_vacuum=FULL; CREATE TABLE t(a); INSERT INTO t VALUES(zeroblob(50000)); DELETE FROM t; PRAGMA page_count; PRAGMA auto_vacuum; PRAGMA integrity_check;
+----
+3
+1
+ok
+====
+strict
+CREATE TABLE t(a INT,b TEXT,c REAL,d BLOB,e ANY) STRICT; INSERT INTO t VALUES('1',2,3,x'00','4'); SELECT typeof(a),typeof(b),typeof(c),typeof(d),typeof(e) FROM t; INSERT INTO t(a) VALUES('x');
+----
+integer|text|real|blob|text
+ERROR cannot store TEXT value in INT column t.a
+====
+generated
+CREATE TABLE t(a,b AS (a*2) VIRTUAL,c AS (b+1) STORED,d TEXT AS (a||'x')); INSERT INTO t(a) VALUES(5),(6); SELECT * FROM t; UPDATE t SET a=7 WHERE b=10; SELECT c,d FROM t; CREATE INDEX i ON t(b); SELECT a FROM t WHERE b=14; PRAGMA table_info(t); PRAGMA table_xinfo(t); INSERT INTO t(b) VALUES(1);
+----
+5|10|11|5x
+6|12|13|6x
+15|7x
+13|6x
+7
+0|a||0||0
+0|a||0||0|0
+1|b||0||0|2
+2|c||0||0|3
+3|d|TEXT|0||0|2
+ERROR cannot INSERT into generated column "b"
+====
+without rowid
+CREATE TABLE t(a TEXT,b INT,c,PRIMARY KEY(b,a)) WITHOUT ROWID; INSERT INTO t VALUES('x',2,'p'),('y',1,'q'),('a',2,'r'); SELECT * FROM t; CREATE INDEX i ON t(c); SELECT a FROM t WHERE c='q'; UPDATE t SET c='zz' WHERE a='x'; DELETE FROM t WHERE b=1; SELECT * FROM t ORDER BY c; INSERT INTO t VALUES('x',2,1);
+----
+y|1|q
+a|2|r
+x|2|p
+y
+a|2|r
+x|2|zz
+ERROR UNIQUE constraint failed: t.b, t.a
+====
+autoincrement
+CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT,b); INSERT INTO t(b) VALUES(1),(2); DELETE FROM t; INSERT INTO t(b) VALUES(3); SELECT * FROM t; SELECT * FROM sqlite_sequence; INSERT INTO t VALUES(100,1); INSERT INTO t(b) VALUES(4); SELECT max(a) FROM t; SELECT name,sql FROM sqlite_master;
+----
+3|3
+t|3
+101
+t|CREATE TABLE t(a INTEGER PRIMARY KEY AUTOINCREMENT,b)
+sqlite_sequence|CREATE TABLE sqlite_sequence(name,seq)
+====
+rowid alias
+CREATE TABLE t(a INTEGER PRIMARY KEY,b); INSERT INTO t(b) VALUES('x'); INSERT INTO t(rowid,b) VALUES(7,'y'); INSERT INTO t(b) VALUES('z'); SELECT rowid,oid,_rowid_,a,b FROM t; UPDATE t SET rowid=20 WHERE a=7; SELECT a FROM t; SELECT last_insert_rowid();
+----
+1|1|1|1|x
+7|7|7|7|y
+8|8|8|8|z
+1
+8
+20
+8
+====
+alter add
+CREATE TABLE t(a); INSERT INTO t VALUES(1); ALTER TABLE t ADD COLUMN b DEFAULT 5; ALTER TABLE t ADD c TEXT NOT NULL DEFAULT 'x'; INSERT INTO t(a) VALUES(2); SELECT * FROM t; SELECT sql FROM sqlite_master; ALTER TABLE t ADD d NOT NULL;
+----
+1|5|x
+2|5|x
+CREATE TABLE t(a, b DEFAULT 5, c TEXT NOT NULL DEFAULT 'x')
+ERROR Cannot add a NOT NULL column with default value NULL
+====
+alter add constraint
+CREATE TABLE t(a INT, b INT, UNIQUE(a), CHECK(b>0)); ALTER TABLE t ADD COLUMN c REAL DEFAULT 1.5; SELECT sql FROM sqlite_master WHERE name='t'; ALTER TABLE t ADD COLUMN d UNIQUE;
+----
+CREATE TABLE t(a INT, b INT, c REAL DEFAULT 1.5, UNIQUE(a), CHECK(b>0))
+ERROR Cannot add a UNIQUE column
+====
+alter rename table
+CREATE TABLE t(a PRIMARY KEY); CREATE INDEX i ON t(a); CREATE VIEW v AS SELECT t.a FROM t; CREATE TABLE c(x REFERENCES t(a)); CREATE TRIGGER r AFTER INSERT ON t BEGIN DELETE FROM t WHERE a=new.a; END; ALTER TABLE t RENAME TO "new t"; SELECT type,name,tbl_name,sql FROM sqlite_master;
+----
+table|new t|new t|CREATE TABLE "new t"(a PRIMARY KEY)
+index|sqlite_autoindex_new t_1|new t|
+index|i|new t|CREATE INDEX i ON "new t"(a)
+view|v|v|CREATE VIEW v AS SELECT t.a FROM t
+table|c|c|CREATE TABLE c(x REFERENCES t(a))
+trigger|r|new t|CREATE TRIGGER r AFTER INSERT ON "new t" BEGIN DELETE FROM t WHERE a=new.a; END
+====
+alter rename column
+CREATE TABLE t(a,b,CHECK(a>0)); CREATE INDEX i ON t(a,b) WHERE a>1; CREATE VIEW v AS SELECT a,t.a+1 AS q FROM t WHERE a>0; CREATE TRIGGER r AFTER UPDATE OF a ON t WHEN new.a>1 BEGIN UPDATE t SET a=old.a; END; ALTER TABLE t RENAME a TO zz; SELECT sql FROM sqlite_master; INSERT INTO t VALUES(3,4); SELECT * FROM v;
+----
+CREATE TABLE t(zz,b,CHECK(zz>0))
+CREATE INDEX i ON t(zz,b) WHERE zz>1
+CREATE VIEW v AS SELECT zz,t.zz+1 AS q FROM t WHERE zz>0
+CREATE TRIGGER r AFTER UPDATE OF zz ON t WHEN new.zz>1 BEGIN UPDATE t SET zz=old.zz; END
+3|4
+====
+alter drop column
+CREATE TABLE t(a,b INT DEFAULT 3,c); INSERT INTO t VALUES(1,2,3),(4,5,6); ALTER TABLE t DROP COLUMN b; SELECT * FROM t; SELECT sql FROM sqlite_master; ALTER TABLE t DROP COLUMN c; SELECT sql FROM sqlite_master; ALTER TABLE t DROP COLUMN a;
+----
+1|3
+4|6
+CREATE TABLE t(a,c)
+CREATE TABLE t(a)
+ERROR cannot drop column "a": no other columns exist
+====
+create as
+CREATE TABLE a(x INT,y TEXT,z); INSERT INTO a VALUES(1,'b',2.5); CREATE TABLE b AS SELECT x,y,z,x+1,y AS yy,count(*) n FROM a; SELECT sql FROM sqlite_master WHERE name='b'; SELECT * FROM b; CREATE TABLE c AS SELECT x AS a_long_column_name, y AS another_long_name, z AS third_name_here FROM a; SELECT sql FROM sqlite_master WHERE name='c';
+----
+CREATE TABLE b(
+  x INT,
+  y TEXT,
+  z,
+  "x+1",
+  yy TEXT,
+  n
+)
+1|b|2.5|2|b|1
+CREATE TABLE c(
+  a_long_column_name INT,
+  another_long_name TEXT,
+  third_name_here
+)
+====
+partial index
+CREATE TABLE t(a,b); CREATE UNIQUE INDEX i ON t(a) WHERE b=1; INSERT INTO t VALUES(1,0),(1,0),(1,1); SELECT count(*) FROM t WHERE a=1 AND b=1; INSERT INTO t VALUES(1,1);
+----
+1
+ERROR UNIQUE constraint failed: t.a
+====
+expression index
+CREATE TABLE t(a); CREATE UNIQUE INDEX i ON t(lower(a)); INSERT INTO t VALUES('A'),('b'); SELECT a FROM t WHERE lower(a)='a'; INSERT INTO t VALUES('B');
+----
+A
+ERROR UNIQUE constraint failed: index 'i'
+====
+collate
+CREATE TABLE t(a COLLATE NOCASE,b); INSERT INTO t VALUES('a',1),('B',2),('A',3),('b ',4); SELECT a FROM t ORDER BY a,b; SELECT count(*) FROM t WHERE a='A'; SELECT count(DISTINCT a) FROM t; SELECT a,count(*) FROM t GROUP BY a; SELECT a='B' COLLATE BINARY FROM t; SELECT 'a ' = 'a' COLLATE RTRIM; SELECT max(a),min(a) FROM t;
+----
+a
+A
+B
+b 
+2
+3
+a|2
+B|1
+b |1
+0
+1
+0
+0
+1
+b |a
+====
+rename legacy off
+PRAGMA legacy_alter_table=0; CREATE TABLE t(a PRIMARY KEY, CHECK(t.a>0)); CREATE INDEX i ON t(a) WHERE t.a>0; CREATE VIEW v AS SELECT t.a, x.a AS q FROM t, t AS x WHERE t.a IN (SELECT a FROM t); CREATE TABLE c(x REFERENCES t(a), FOREIGN KEY(x) REFERENCES "t"); CREATE TRIGGER r AFTER INSERT ON t BEGIN DELETE FROM t WHERE a=new.a; INSERT INTO c SELECT a FROM t; END; ALTER TABLE t RENAME TO n; SELECT type,name,tbl_name,sql FROM sqlite_master;
+----
+table|n|n|CREATE TABLE "n"(a PRIMARY KEY, CHECK("n".a>0))
+index|sqlite_autoindex_n_1|n|
+index|i|n|CREATE INDEX i ON "n"(a) WHERE "n".a>0
+view|v|v|CREATE VIEW v AS SELECT "n".a, x.a AS q FROM "n", "n" AS x WHERE "n".a IN (SELECT a FROM "n")
+table|c|c|CREATE TABLE c(x REFERENCES "n"(a), FOREIGN KEY(x) REFERENCES "n")
+trigger|r|n|CREATE TRIGGER r AFTER INSERT ON "n" BEGIN DELETE FROM "n" WHERE a=new.a; INSERT INTO c SELECT a FROM "n"; END
+====
+pragmas 1
+CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT NOT NULL DEFAULT 'x', c REAL DEFAULT (1+2), d UNIQUE, "e f" VARCHAR(20) COLLATE NOCASE); CREATE INDEX i ON t(b DESC, lower(c)); PRAGMA table_info(t); PRAGMA index_list(t); PRAGMA index_info(i); PRAGMA index_xinfo(i); PRAGMA user_version; PRAGMA user_version=5; PRAGMA user_version; PRAGMA foreign_keys; PRAGMA encoding; PRAGMA page_size; PRAGMA journal_mode; PRAGMA application_id; PRAGMA schema_version; PRAGMA freelist_count; PRAGMA nix; PRAGMA table_info(nix); PRAGMA integrity_check; PRAGMA quick_check;
+----
+0|a|INTEGER|0||1
+1|b|TEXT|1|'x'|0
+2|c|REAL|0|1+2|0
+3|d||0||0
+4|e f|VARCHAR(20)|0||0
+0|i|0|c|0
+1|sqlite_autoindex_t_1|1|u|0
+0|1|b
+1|-2|
+0|1|b|1|BINARY|1
+1|-2||0|BINARY|1
+2|-1||0|BINARY|0
+0
+5
+0
+UTF-8
+4096
+delete
+0
+2
+0
+ok
+ok
+====
+pragma functions
+CREATE TABLE t(a,b); CREATE TABLE u(c); SELECT m.name,p.name FROM sqlite_master m, pragma_table_info(m.name) p ORDER BY 1,2; SELECT name FROM pragma_table_info('t') WHERE cid=1;
+----
+t|a
+t|b
+u|c
+b
+====
+master
+CREATE TABLE t(a); CREATE INDEX i ON t(a); SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY name; SELECT count(*) FROM sqlite_schema; CREATE TEMP TABLE x(y); SELECT name FROM sqlite_temp_master; SELECT * FROM temp.x; CREATE TEMP TABLE t(q); INSERT INTO t VALUES(5); SELECT * FROM t; SELECT * FROM main.t; DROP TABLE t; SELECT count(*) FROM t; DELETE FROM sqlite_master;
+----
+index|i|t|CREATE INDEX i ON t(a)
+table|t|t|CREATE TABLE t(a)
+2
+x
+5
+0
+ERROR table sqlite_master may not be modified

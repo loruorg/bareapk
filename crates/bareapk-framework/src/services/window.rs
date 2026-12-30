@@ -1,6 +1,7 @@
 //! `IWindowManager` and `IWindowSession`: the windows of the app, their places and their focus.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::Mutex;
@@ -76,6 +77,8 @@ pub(crate) struct Windows {
     list: Mutex<Vec<Window>>,
     /// Tokens of activities that are being made again. Their windows hear of changes of the device after that.
     held: Mutex<Vec<Arc<Global>>>,
+    /// Nothing of the app is in front any more.
+    left: AtomicBool,
 }
 
 pub(crate) fn windows(env: &Env) -> Arc<Windows> {
@@ -85,6 +88,7 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
             session: crate::session::session(env),
             list: Mutex::default(),
             held: Mutex::default(),
+            left: AtomicBool::new(false),
         })
     };
     slot.0.get_or_init(make).clone()
@@ -233,7 +237,7 @@ impl Windows {
             Some((env.field(params, "flags")?, env.field(params, "dimAmount")?))
         };
         let visible = visibility == VISIBLE;
-        let (layer, first, types) = self.with(env, window, |w| {
+        let (layer, first, types, params) = self.with(env, window, |w| {
             (w.flags, w.dim) = look.unwrap_or((w.flags, w.dim));
             if !params.is_null() {
                 w.params = Arc::new(env.global(params));
@@ -241,7 +245,8 @@ impl Windows {
             w.visible = visible;
             let first = visible && !w.has_surface;
             w.has_surface = visible;
-            (w.layer.clone(), first, w.requested_types)
+            // Without parameters, those from before still hold.
+            (w.layer.clone(), first, w.requested_types, w.params.clone())
         })?;
         let state = self.session.device.state();
         fill_insets(env, &state, types, insets)?;
@@ -251,12 +256,11 @@ impl Windows {
             env.call::<()>(config, "setConfiguration", text, (current, current))?;
         }
         let mut result = 0;
-        if !params.is_null() {
-            let frame = compute_frames(env, &state, params, insets, (width, height), types, frames)?;
-            self.with(env, window, |w| w.frame = frame)?;
-            if place(env, &layer, frame, params)? {
-                result |= SURFACE_CHANGED;
-            }
+        let params = params.get(env);
+        let frame = compute_frames(env, &state, params, insets, (width, height), types, frames)?;
+        self.with(env, window, |w| w.frame = frame)?;
+        if place(env, &layer, frame, params)? {
+            result |= SURFACE_CHANGED;
         }
         if visible {
             if first {
@@ -386,10 +390,17 @@ impl Windows {
         screen::of(env.vm()).set_windows(&self.session, shown);
     }
 
+    /// The user leaves the app, so the focus goes to something else on the screen.
+    pub fn leave(&self) {
+        self.left.store(true, Ordering::Relaxed);
+        self.update_focus();
+    }
+
     /// The highest visible window that wants keys has the focus.
     fn update_focus(&self) {
         let mut list = self.list.lock();
-        let wants = |w: &Window| w.visible && w.flags & FLAG_NOT_FOCUSABLE == 0;
+        let left = self.left.load(Ordering::Relaxed);
+        let wants = |w: &Window| !left && w.visible && w.flags & FLAG_NOT_FOCUSABLE == 0;
         let top = list.iter().rposition(wants);
         for (n, window) in list.iter_mut().enumerate() {
             let focused = Some(n) == top;

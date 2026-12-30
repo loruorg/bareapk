@@ -1,0 +1,21 @@
+[package]
+name = "bareapk-sql"
+description = "A SQL database that reads and writes SQLite 3 files, in pure Rust without unsafe code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["sqlite", "sql", "database", "embedded", "fts"]
+categories = ["database-implementations", "database"]
+
+[dependencies]
+icu_normalizer.workspace = true
+icu_properties.workspace = true
+parking_lot.workspace = true
+
+[lints]
+workspace = true
