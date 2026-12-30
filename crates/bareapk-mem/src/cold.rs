@@ -77,7 +77,7 @@ struct Piece {
     end: usize,
 }
 
-/// Pages of a process, and which of them were written since the last watch began.
+/// Pages of one piece that only this process has, and which of them were written since the last watch began.
 struct Own {
     start: usize,
     pages: u16,
