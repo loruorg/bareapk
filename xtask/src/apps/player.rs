@@ -20,6 +20,9 @@ const PAUSE: Duration = Duration::from_millis(50);
 const MOST_ANSWER: usize = 4000;
 /// Swipes until a list must have ended.
 const MOST_SWIPES: usize = 40;
+/// Milliseconds of a swipe.
+const FAST: u64 = 200;
+const SLOW: u64 = 900;
 
 /// Folders of one run.
 pub struct Places {
@@ -121,6 +124,10 @@ impl<'a> Player<'a> {
                     break;
                 }
                 self.story += &format!("    FAILED: {why}\n");
+                // The next step starts an app again that has ended.
+                if why.ends_with("(not_found)") {
+                    self.app = None;
+                }
             }
             if self.explores && matches!(step.what, What::Do { .. }) {
                 self.tell_views();
@@ -251,7 +258,7 @@ impl<'a> Player<'a> {
             "scroll_to" => self.scroll_to(arguments),
             "swipe_left" | "swipe_right" | "swipe_up" | "swipe_down" => {
                 let node = self.do_action("wait_for", arguments)?;
-                self.swipe(&node, name.trim_start_matches("swipe_"))
+                self.swipe(&node, name.trim_start_matches("swipe_"), FAST)
             }
             _ => self.do_action(name, arguments),
         }
@@ -365,7 +372,7 @@ impl<'a> Player<'a> {
         Ok(Value::Null)
     }
 
-    fn swipe(&mut self, node: &Value, direction: &str) -> Outcome {
+    fn swipe(&mut self, node: &Value, direction: &str, millis: u64) -> Outcome {
         let [left, top, right, bottom] = bounds(node);
         let (x, y) = ((left + right) / 2.0, (top + bottom) / 2.0);
         let (near, far) = (0.2, 0.8);
@@ -377,12 +384,13 @@ impl<'a> Player<'a> {
             "up" => ([x, down(far)], [x, down(near)]),
             _ => ([x, down(near)], [x, down(far)]),
         };
-        self.do_action("swipe", &json!({ "from": from, "to": to, "duration_ms": 200 }))
+        self.do_action("swipe", &json!({ "from": from, "to": to, "duration_ms": millis }))
     }
 
     /// Scrolls the largest list to its end, then to its start, until the view is there.
     fn scroll_to(&mut self, arguments: &Value) -> Outcome {
-        for direction in ["up", "down"] {
+        // A fast swipe can go past the view, a slow one cannot.
+        for (direction, millis) in [("up", FAST), ("down", FAST), ("up", SLOW), ("down", SLOW)] {
             let mut before = Value::Null;
             for _ in 0..MOST_SWIPES {
                 let found = self.do_action("find", arguments)?;
@@ -394,7 +402,7 @@ impl<'a> Player<'a> {
                     break;
                 }
                 let list = scrollable(&windows).ok_or("it is not there, and nothing scrolls")?;
-                self.swipe(&list, direction)?;
+                self.swipe(&list, direction, millis)?;
                 self.settle();
                 before = windows;
             }

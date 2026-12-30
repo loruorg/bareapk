@@ -846,6 +846,19 @@ impl Stack {
         Ok(())
     }
 
+    /// Shows the activities of the app again when the home screen of the system is over them.
+    pub fn leave_home(&self, env: &Env) -> Result<(), Thrown> {
+        let home = {
+            let records = self.records.lock();
+            let mut open = records.list.iter().rev().filter(|r| !r.finishing);
+            let top = open.next().filter(|r| r.class == crate::system::HOME).map(|r| r.id);
+            top.filter(|_| open.next().is_some())
+        };
+        let Some(home) = home else { return Ok(()) };
+        self.finish_id(env, home, RESULT_CANCELED, None, false)?;
+        self.settle(env)
+    }
+
     /// Opens the first activity of the session.
     pub fn open_main(&self, env: &Env) -> Result<(), Thrown> {
         use bareapk_apk::manifest::ComponentKind::Activity;

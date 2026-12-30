@@ -1,7 +1,7 @@
 //! The file picker: opens, makes and chooses files and folders of the shared storage and of the places that the app offers.
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
@@ -120,6 +120,23 @@ fn first_address(env: &Env, intent: Ref) -> Result<Option<Uri>, Thrown> {
     let extra = ui::object_extra(env, intent, "android.provider.extra.INITIAL_URI")?;
     let given = if extra.is_null() { env.field(intent, "mData")? } else { extra };
     Ok(java::string(env, given)?.map(|text| Uri::parse(&text)))
+}
+
+/// The pickers that are open. Their views hold them.
+#[derive(Default)]
+struct Pickers(Mutex<Vec<Weak<State>>>);
+
+/// The back key goes to the folder before this one. Gives false when there is none.
+pub(super) fn back(env: &Env, activity: Ref) -> Result<bool, Thrown> {
+    let own = {
+        let pickers = env.vm().extension::<Pickers>();
+        let mut pickers = pickers.0.lock();
+        pickers.retain(|picker| picker.strong_count() > 0);
+        pickers.iter().filter_map(Weak::upgrade).find(|state| state.screen.get(env) == activity)
+    };
+    let Some(own) = own.filter(|state| state.way.lock().len() > 1) else { return Ok(false) };
+    own.way.lock().pop();
+    own.show(env).map(|()| true)
 }
 
 struct State {
@@ -386,6 +403,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
         lines: Mutex::default(),
         turn: AtomicU32::new(0),
     });
+    env.vm().extension::<Pickers>().0.lock().push(Arc::downgrade(&state));
     let content = ui::column(env, activity)?;
     state.add_button(env, content)?;
     let own = state.clone();

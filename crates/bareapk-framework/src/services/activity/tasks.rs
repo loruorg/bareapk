@@ -89,6 +89,19 @@ impl Tasks {
         Ok(out)
     }
 
+    /// `ActivityManager.moveTaskToFront`. The app has one task.
+    fn to_front(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        _package: Option<String>,
+        _task: i32,
+        _flags: i32,
+        _options: Ref,
+    ) -> Result<(), Thrown> {
+        stack(env).leave_home(env)
+    }
+
     fn no_tasks(&self, env: &Env) -> Result<Ref, Thrown> {
         env.new_object("java/util/ArrayList", "()V", ())
     }
@@ -165,6 +178,7 @@ pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getDeviceConfigurationInfo", Tasks::device_info)
         .method("getLockTaskModeState", |_: &Tasks, _: &Env| 0)
         .method("isInLockTaskMode", |_: &Tasks, _: &Env| false)
+        .method("moveTaskToFront", Tasks::to_front)
         .method("getTasks", Tasks::no_tasks)
         .method("getAppTasks", Tasks::no_tasks)
         .build(env)

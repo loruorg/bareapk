@@ -38,6 +38,8 @@ struct Screen {
     open: Open,
     /// What it does when it comes to the front, when it leaves it, and with the result of another activity.
     more: Option<More>,
+    /// What the back key does. Without it, or when it gives false, the key closes the screen.
+    back: Option<fn(&Env, Ref) -> Result<bool, Thrown>>,
 }
 
 struct More {
@@ -59,6 +61,7 @@ static SCREENS: [Screen; 11] = [
         icon: Some("ic_menu_archive"),
         open: files::open,
         more: None,
+        back: Some(files::back),
     },
     Screen {
         class: "com/bareapk/system/Share",
@@ -67,6 +70,7 @@ static SCREENS: [Screen; 11] = [
         icon: None,
         open: share::open,
         more: None,
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Settings",
@@ -75,6 +79,7 @@ static SCREENS: [Screen; 11] = [
         icon: Some("ic_menu_preferences"),
         open: settings::open,
         more: None,
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Permissions",
@@ -83,6 +88,7 @@ static SCREENS: [Screen; 11] = [
         icon: None,
         open: permissions::open,
         more: None,
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Home",
@@ -91,6 +97,7 @@ static SCREENS: [Screen; 11] = [
         icon: None,
         open: home::open,
         more: Some(More { resume: home::resume, pause: home::pause, result: home::result }),
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Print",
@@ -99,6 +106,7 @@ static SCREENS: [Screen; 11] = [
         icon: None,
         open: print::open,
         more: Some(More { resume: print::resume, pause: print::pause, result: print::result }),
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Keys",
@@ -107,6 +115,7 @@ static SCREENS: [Screen; 11] = [
         icon: None,
         open: keys::open,
         more: None,
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Install",
@@ -115,6 +124,7 @@ static SCREENS: [Screen; 11] = [
         icon: None,
         open: install::open,
         more: None,
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Vpn",
@@ -123,6 +133,7 @@ static SCREENS: [Screen; 11] = [
         icon: None,
         open: vpn::open,
         more: None,
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Contacts",
@@ -131,6 +142,7 @@ static SCREENS: [Screen; 11] = [
         icon: Some("ic_menu_allfriends"),
         open: contacts::open,
         more: None,
+        back: None,
     },
     Screen {
         class: "com/bareapk/system/Calendar",
@@ -139,6 +151,7 @@ static SCREENS: [Screen; 11] = [
         icon: Some("ic_menu_my_calendar"),
         open: calendar::open,
         more: None,
+        back: None,
     },
 ];
 
@@ -197,6 +210,17 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
     Some(&SCREENS[at])
 }
 
+/// If an intent asks for the home screen, and the app is none itself.
+fn is_for_home(env: &Env, intent: Ref) -> Result<bool, Thrown> {
+    const CATEGORY: &str = "android.intent.category.HOME";
+    let has_own = |app: &crate::app::InstalledApp| {
+        app.manifest.activities.iter().any(|a| a.filters.iter().any(|f| f.has_category(CATEGORY)))
+    };
+    let asks: bool =
+        env.call(intent, "hasCategory", "(Ljava/lang/String;)Z", (env.new_string(CATEGORY)?,))?;
+    Ok(asks && !has_own(&crate::session::session(env).app))
+}
+
 /// `ActivityInfo` of the screen that answers an intent, or None if there is none.
 pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
     let component: Ref = env.field(intent, "mComponent")?;
@@ -227,6 +251,9 @@ pub(crate) fn resolve(env: &Env, intent: Ref) -> Result<Option<Ref>, Thrown> {
             let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
             if package.as_deref() == Some(files::OF_PHONES) && action == "android.intent.action.MAIN" {
                 return info(env, &SCREENS[0]).map(Some);
+            }
+            if action == "android.intent.action.MAIN" && is_for_home(env, intent)? {
+                return home(env).map(Some);
             }
             let mut subjects = [mime.as_deref(), address.as_deref()].into_iter().flatten();
             let about = subjects.find_map(|about| screen_about(&action, about));
@@ -328,6 +355,12 @@ fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
         let spec = ClassSpec { name: screen.class, superclass: "android/app/Activity", interfaces: &[] };
         let run = move |env: &Env, call: &Invocation<'_>| {
             let (own, name) = (call.this(), call.method().name());
+            if &*name == "onBackPressed"
+                && let Some(back) = screen.back
+                && back(env, own)?
+            {
+                return Ok(Value::Void);
+            }
             match (&*name, &screen.more) {
                 ("onPause", Some(more)) => (more.pause)(env, own)?,
                 ("onActivityResult", Some(more)) => {
@@ -354,8 +387,9 @@ fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
             ("onPause", "()V"),
             ("onActivityResult", "(IILandroid/content/Intent;)V"),
         ];
-        let used = if screen.more.is_some() { &all[..] } else { &all[..1] };
-        let made = env.make_subclass(&spec, used, Arc::new(run));
+        let mut used = if screen.more.is_some() { all.to_vec() } else { all[..1].to_vec() };
+        used.extend(screen.back.map(|_| ("onBackPressed", "()V")));
+        let made = env.make_subclass(&spec, &used, Arc::new(run));
         if let Err(thrown) = made.map(|_| ()) {
             // Another thread was faster if the class is there now.
             env.catch(thrown);
