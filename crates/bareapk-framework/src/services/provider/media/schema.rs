@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS files (
 CREATE INDEX IF NOT EXISTS files_type ON files(media_type);
 CREATE TABLE IF NOT EXISTS thumbnails (_id INTEGER PRIMARY KEY, _data TEXT, image_id INTEGER, video_id INTEGER, kind INTEGER,
     width INTEGER, height INTEGER);
+CREATE TABLE IF NOT EXISTS album_art (album_id INTEGER PRIMARY KEY, _data TEXT);
 CREATE TABLE IF NOT EXISTS lists (_id INTEGER PRIMARY KEY, name TEXT, _data TEXT, date_added INTEGER, date_modified INTEGER,
     audio_id INTEGER, playlist_id INTEGER, genre_id INTEGER, play_order INTEGER);
 CREATE VIEW IF NOT EXISTS images AS SELECT * FROM files WHERE media_type = 1;

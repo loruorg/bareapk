@@ -75,13 +75,15 @@ fn target(uri: &Uri) -> Option<(&'static str, Option<i64>)> {
         ["video", "media", id] => ("video", Some(number(id)?)),
         ["audio", "media"] => ("audio", None),
         ["audio", "media", id] => ("audio", Some(number(id)?)),
-        ["audio", "albums" | "albumart"] => ("albums", None),
-        ["audio", "albums" | "albumart", id] => ("albums", Some(number(id)?)),
+        ["audio", "albums"] => ("albums", None),
+        ["audio", "albums", id] => ("albums", Some(number(id)?)),
+        ["audio", "albumart"] => ("album_art", None),
         ["audio", "artists"] => ("artists", None),
         ["audio", "artists", id] => ("artists", Some(number(id)?)),
         ["audio", "genres"] => ("genres", None),
         ["audio", "genres", id] => ("genres", Some(number(id)?)),
         // Rows that belong to another one, see `owner_of`.
+        ["audio", "albumart", id] => number(id).map(|_| ("album_art", None))?,
         ["audio", "media", id, "genres"] => number(id).map(|_| ("genres", None))?,
         ["audio", "genres", id, "members"] => number(id).map(|_| ("audio", None))?,
         ["audio", "artists", id, "albums"] => number(id).map(|_| ("albums", None))?,
@@ -99,6 +101,7 @@ fn owner_of(uri: &Uri) -> Option<String> {
     let parts = uri.parts();
     let number = |text: &str| text.parse::<i64>().ok();
     Some(match parts.get(1..)? {
+        ["audio", "albumart", id] => format!("album_id = {}", number(id)?),
         ["audio", "genres", id, "members"] => format!("genre_id = {}", number(id)?),
         ["audio", "media", id, "genres"] => {
             format!("_id = (SELECT genre_id FROM files WHERE files._id = {})", number(id)?)
@@ -302,7 +305,7 @@ impl Media {
             // A phone has its own sounds there. This one has none.
             out += " AND 0";
         }
-        if !["albums", "artists", "genres", "lists", "thumbnails"].contains(&table) {
+        if !["album_art", "albums", "artists", "genres", "lists", "thumbnails"].contains(&table) {
             // It stands in front, because old apps close the bracket of the selection to add a `GROUP BY`.
             out = out.replacen(" WHERE (", &format!(" WHERE {} AND (", self.visible()), 1);
         }
@@ -407,6 +410,9 @@ impl Provider for Media {
     }
 
     fn mime(&self, env: &Env, uri: &Uri) -> Result<Option<String>, Thrown> {
+        if uri.path.iter().any(|part| part == "albumart") {
+            return Ok(Some("image/jpeg".into()));
+        }
         let Some((table, id)) = target(uri) else { return Ok(None) };
         let Some(id) = id else {
             let kind = match table {
@@ -417,9 +423,6 @@ impl Provider for Media {
             };
             return Ok(Some(format!("vnd.android.cursor.dir/{kind}")));
         };
-        if uri.path.iter().any(|part| part == "albumart") {
-            return Ok(Some("image/jpeg".into()));
-        }
         let rows = self.sql(env, "SELECT mime_type FROM files WHERE _id = ?", &[Value::Int(id)])?;
         Ok(rows.first().map(|r| r[0].to_text().text().into_owned()))
     }
@@ -574,7 +577,7 @@ mod tests {
         assert_eq!(of("content://media/external/images/media"), Some(("images", None)));
         assert_eq!(of("content://media/external_primary/audio/media/12"), Some(("audio", Some(12))));
         assert_eq!(of("content://media/external/file/x"), None);
-        assert_eq!(of("content://media/external/audio/albumart/3"), Some(("albums", Some(3))));
+        assert_eq!(of("content://media/external/audio/albumart/3"), Some(("album_art", None)));
         assert_eq!(of("content://media"), None);
         assert_eq!(of("content://media/external/audio/genres/7/members"), Some(("audio", None)));
         let owner = |text: &str| owner_of(&Uri::parse(text));

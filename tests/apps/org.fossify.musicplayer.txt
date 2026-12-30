@@ -32,8 +32,8 @@ song music/two.flac 330 9000 Second song / The Tester / Tones
 > notifications
 < "Play"
 > tap id=activity_track_next
+# The next song plays also when this one was paused.
 > wait_for id=activity_track_title & text=Second song
-> tap id=activity_track_play_pause
 > wait_for id=activity_track_progress_current & text=00:03
 > press_key back
 > wait_for text=Tracks
