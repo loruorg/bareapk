@@ -469,7 +469,7 @@ fn add_code(env: &Env, path: &Path, key: &Key, make: MakeCode<'_>) -> Result<Opt
 /// Removes images of programs and platforms that are no longer in use. Which ones that are nobody knows, so the newest
 /// stay.
 fn remove_old(folder: &Path) {
-    const KEPT: usize = 4;
+    const KEPT: usize = 8;
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
     let mut images: Vec<_> = files
         .filter(|p| p.extension().is_some_and(|e| e == "image"))

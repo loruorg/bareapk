@@ -174,11 +174,16 @@ through the page cache.
   repeats them first, so the numbers in Java fields are right.
 - Objects of the image are never freed. The collector follows their references as those of all others.
 - `java.lang.System` runs its initializer again in each session, because it has the properties and the standard streams.
+- A few classes start only for others while the image is made, for example `VMClassLoader`, which opens files. In the image
+  they have not started.
+- The maker looks for numbers of host objects, open files, threads and locks among all objects, and makes no image if it
+  finds one that a session could not have. A test makes two images with different settings and compares their bytes.
 
-The files are in the folder `start` of the platform, one for each version of a program. The name comes from a digest of the
-platform's list of files, the program, the processor and the natives with their marks. `bareapk setup` makes the image.
+The files are in the folder `start` of the platform, one for each version of a program. The name comes from a digest of all
+that the contents depend on: the platform's list of files, the program, the processor, the user, the environment, and the
+natives with their marks. The file with machine code has the same name. `bareapk setup` makes the image.
 Without one an app starts slower and works the same, and a process with low priority makes it eight seconds later. The maker writes
-under another name, reads the file again and renames it. The four newest files stay.
+under another name, reads the file again and renames it. The eight newest images stay.
 
 ## Natives
 

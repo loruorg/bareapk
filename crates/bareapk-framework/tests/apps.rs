@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{Engine, EngineHost, Event, FrameView, SessionOptions};
-use bareapk_framework::Runtime;
+use bareapk_framework::{Runtime, Settings};
 
 /// Far more than an app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -35,7 +35,7 @@ struct Run {
 }
 
 /// Runs an app until it ends, or until it has logged all that is expected and one line more.
-fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
+fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
     let tags: BTreeSet<&str> = expected.iter().filter_map(|l| Some(l.split_once(": ")?.0)).collect();
     let name = apk.file_stem().unwrap().to_string_lossy().into_owned();
     let profile = std::env::temp_dir().join(format!("bareapk-test-app-{name}-{}", std::process::id()));
@@ -46,7 +46,9 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
         ..SessionOptions::new(image, apk, &profile)
     };
     let (tell, told) = channel();
-    let engine = Runtime::start(options, Arc::new(Listener(Mutex::new(tell)))).unwrap();
+    let settings = Settings { start_image, ..Settings::default() };
+    let engine = Runtime::with_settings(options, Arc::new(Listener(Mutex::new(tell))), settings).unwrap();
+    assert_eq!(engine.has_start_image(), start_image, "the image of this program is in the platform folder");
     let mut out = Run { lines: Vec::new(), end: "it still ran".into() };
     let start = Instant::now();
     let mut reply = String::new();
@@ -100,12 +102,28 @@ fn run(image: &Path, apk: &Path, expected: &[&str]) -> Run {
     out
 }
 
+/// One test after the other, because some apps can only run once in a process.
+static ONE: Mutex<()> = Mutex::new(());
+
 #[test]
 fn apps_log_what_a_phone_logs() {
+    run_all(false);
+}
+
+#[test]
+fn apps_log_the_same_with_the_start_image() {
+    run_all(true);
+}
+
+fn run_all(start_image: bool) {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return;
     };
+    if start_image {
+        bareapk_framework::make_start_image(&image, None).unwrap();
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
     // One app in place of all, while somebody works on it.
@@ -121,7 +139,7 @@ fn apps_log_what_a_phone_logs() {
         let apk = target.join("fixtures/apps").join(format!("{name}.apk"));
         assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
         let expected: Vec<&str> = expected.lines().collect();
-        let run = run(&image, &apk, &expected);
+        let run = run(&image, &apk, &expected, start_image);
         if run.lines != expected {
             let at = expected.iter().zip(&run.lines).take_while(|(a, b)| *a == *b).count();
             eprintln!("{name}: line {} differs", at + 1);
