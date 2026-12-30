@@ -60,11 +60,12 @@ objc2-app-kit = { workspace = true, features = ["std", "NSApplication", "NSImage
 objc2-core-foundation = { workspace = true, features = ["std", "objc2", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
 objc2-foundation = { workspace = true, features = ["std", "NSData"] }
 objc2-core-graphics = { workspace = true, features = ["std", "objc2", "CGColor", "CGColorSpace"] }
+objc2-core-video = { workspace = true, features = ["std", "CVBase", "CVDisplayLink", "CVReturn"] }
 objc2-io-surface = { workspace = true, features = ["std", "bitflags", "libc", "objc2", "objc2-core-foundation", "IOSurfaceRef", "IOSurfaceTypes"] }
 objc2-quartz-core = { workspace = true, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "CALayer", "CATransaction"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Power", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Performance", "Win32_System_Power", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
 bytemuck.workspace = true

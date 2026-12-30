@@ -22,6 +22,7 @@ use winit::{
 use super::{
     Host, Note, Opened, RunSession, Shared,
     awake::Awake,
+    beat::Beats,
     clipboard::Clipboard,
     drops, icon,
     keys::{self, Modifiers, Shortcut},
@@ -104,7 +105,11 @@ impl App {
             controller,
             session: Some(session),
             proxy,
-            shared: Shared { screen: Arc::new(Screen::new(view)), orders: Arc::new(Orders::default()) },
+            shared: Shared {
+                screen: Arc::new(Screen::new(view)),
+                beats: Arc::new(Beats::new()),
+                orders: Arc::new(Orders::default()),
+            },
             thread: None,
             opened: None,
             window: None,
@@ -155,6 +160,7 @@ impl App {
         let host = Host {
             next: Arc::clone(&self.controller),
             screen: Arc::clone(&self.shared.screen),
+            beats: Arc::clone(&self.shared.beats),
             window: self.proxy.clone(),
         };
         let (note, proxy) = (self.proxy.clone(), self.proxy.clone());
@@ -635,6 +641,7 @@ impl ApplicationHandler<Note> for App {
             self.rest = changes.then(|| now + REST);
             if !changes {
                 self.shared.screen.rest();
+                self.shared.beats.rest();
             }
         }
         if due(self.end_pinch) {

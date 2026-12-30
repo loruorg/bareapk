@@ -6,6 +6,7 @@
 
 mod app;
 mod awake;
+mod beat;
 mod clipboard;
 mod drops;
 mod icon;
@@ -20,9 +21,10 @@ mod view;
 
 use std::sync::{Arc, mpsc};
 
-use bareapk_control::{Engine, EngineHost, Event, Failure, FailureKind, FrameView, SessionOptions};
+use bareapk_control::{Beat, Engine, EngineHost, Event, Failure, FailureKind, FrameView, SessionOptions};
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
+use beat::Beats;
 use orders::Orders;
 use show::{Screen, Step};
 
@@ -53,6 +55,7 @@ struct Host {
     /// The controller, which hears of everything too.
     next: Arc<dyn EngineHost>,
     screen: Arc<Screen>,
+    beats: Arc<Beats>,
     window: EventLoopProxy<Note>,
 }
 
@@ -71,6 +74,10 @@ impl EngineHost for Host {
             let _ = self.window.send_event(Note::Shown(step));
         }
         self.next.present(frame);
+    }
+
+    fn beat(&self) -> Option<Beat> {
+        self.beats.next()
     }
 }
 
@@ -93,6 +100,7 @@ pub fn run(
 /// The parts that an engine and its window share from the start.
 struct Shared {
     screen: Arc<Screen>,
+    beats: Arc<Beats>,
     orders: Arc<Orders>,
 }
 

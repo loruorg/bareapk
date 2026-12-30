@@ -14,8 +14,8 @@ use super::super::places::Shown;
 use super::buffers::{Buffers, Scene};
 use super::metrics::{Observer, Times};
 use super::thread;
+use crate::natives::view::clock;
 use crate::natives::view::surface::Target;
-use crate::session::session;
 
 /// Bits of `HardwareRenderer.SyncAndDrawResult`.
 const LOST_SURFACE: i32 = 1 << 1;
@@ -257,11 +257,7 @@ impl Window {
 
     /// Asks for a frame at the next beat of the screen.
     fn animate_later(self: &Arc<Self>, env: &Env) {
-        const SECOND: f64 = 1e9;
-        let rate = session(env).device.state().display.refresh_rate;
-        let interval = (SECOND / f64::from(rate.clamp(1.0, 1000.0))) as i64;
-        let next = (env.vm().os().monotonic_nanos() / interval + 1) * interval;
-        thread::of(env).draw_at(self, next);
+        thread::of(env).draw_at(self, clock::next_tick(env.vm()));
     }
 
     /// False when nothing had to be drawn.
