@@ -198,6 +198,9 @@ through the page cache.
 - `java.lang.System` runs its initializer again in each session, because it has the properties and the standard streams.
 - A few classes start only for others while the image is made, for example `VMClassLoader`, which opens files. In the image
   they have not started.
+- Steps (`image/steps.rs`) follow after the initializers: calls that each session makes before the main method of its app,
+  such as those of the first process of a phone. They obey the same rules. A session does the steps that its image does not
+  have.
 - The maker looks for numbers of host objects, open files, threads and locks among all objects, and makes no image if it
   finds one that a session could not have. A test makes two images with different settings and compares their bytes.
 
@@ -210,7 +213,8 @@ writes under another name, reads the file again and renames it. The eight newest
 An app gets an image too, in its profile (`image/app.rs`). Eight seconds after the start a session writes a plan: where its
 DEX files lie in the memory range, and which classes, strings and methods it has used. A process with low priority links
 these classes in a runtime with the start image, makes machine code for the methods, and writes the image. All its parts have
-fixed places, also the `Class` objects and the strings, so the code can name them.
+fixed places, also the `Class` objects and the strings, so the code can name them. The methods and what their code has seen
+come from the compiler's notes of the session (`Keeper::notes_of_start`).
 
 The next session with the same files at the same places maps it. When the class loader of the app defines its first class, the
 session looks if that loader finds the same classes as the maker: first in the platform, then in the files of the app. Then it
