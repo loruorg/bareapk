@@ -102,7 +102,6 @@ const SOME: &[(&str, &[&str])] = &[
         "dalvik/system/VMRuntime",
         &[
             "bootClassPath",
-            "getCurrentInstructionSet",
             "getNotifyNativeInterval",
             "getSdkVersionNative",
             "is64Bit",
@@ -110,7 +109,6 @@ const SOME: &[(&str, &[&str])] = &[
             "newUnpaddedArray",
             // Memory of the host that dies with an object counts from the start of a session.
             "registerNativeAllocation",
-            "vmInstructionSet",
             "vmLibrary",
             "vmVersion",
         ],

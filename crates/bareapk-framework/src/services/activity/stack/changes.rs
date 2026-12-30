@@ -45,8 +45,13 @@ impl Stack {
             let items = self.missed_changes(env, id)?;
             if !items.is_empty() {
                 let resumed = self.with(id, |r| r.state) == Some(State::Resumed);
-                let state = if resumed { Some(self.resume_item(env)?) } else { None };
-                self.send(env, id, &items, state)?;
+                let state = if resumed {
+                    self.resume_item(env)?
+                } else {
+                    // It is seen below another one, and stays so.
+                    Item::new(env, "PauseActivityItem")?.set("mDontReport", true).object
+                };
+                self.send(env, id, &items, Some(state))?;
             }
         }
         if let Some(windows) = window::windows_of(env.vm()) {
@@ -55,6 +60,24 @@ impl Stack {
         let now = device.state().size();
         if now != size {
             self.session.host.event(Event::Resized { width: now.0 as u32, height: now.1 as u32 });
+        }
+        Ok(())
+    }
+
+    /// Starts the stopped activities again that can be seen through those above them.
+    pub(super) fn uncover(&self, env: &Env) -> Result<(), Thrown> {
+        let seen: Vec<u64> = {
+            let mut records = self.records.lock();
+            let alive = records.list.iter_mut().rev().filter(|r| !r.finishing);
+            let mut covered = false;
+            let seen = alive.take_while(|r| !std::mem::replace(&mut covered, !r.translucent));
+            let stopped = seen.filter(|r| r.state == State::Stopped);
+            stopped.map(|r| (r.state = State::Paused, r.id).1).collect()
+        };
+        for id in seen {
+            let items = self.missed_changes(env, id)?;
+            let start = Item::new(env, "StartActivityItem")?;
+            self.send(env, id, &items, Some(start.object))?;
         }
         Ok(())
     }

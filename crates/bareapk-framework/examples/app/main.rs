@@ -7,7 +7,7 @@
 //! classes of such a list out of the image, and `--no-image` starts without it.
 //!
 //! `--samples FILE` writes the stacks of all threads again and again in the first half of a second.
-//! `--link` links the classes that the app has used for the next run with `--keep`.
+//! `--link` makes the image of the app for the next run with `--keep`.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
@@ -149,14 +149,14 @@ fn main() -> ExitCode {
         let [platform, _] = engine.runtime().noted_methods();
         println!("methods {file}: {:?}", std::fs::write(&file, platform));
     }
-    println!("classes of an earlier session: {}", engine.runtime().app_classes_used());
+    println!("classes of the image of the app: {}", engine.runtime().app_classes_used());
     if link {
         let start = Instant::now();
         let made = engine
             .runtime()
-            .plan_app_classes()
-            .map(|(plan, to)| bareapk_framework::make_app_classes(image.as_ref(), &plan, &to));
-        println!("classes for the next session: {made:?} in {:?}", start.elapsed());
+            .plan_app_image()
+            .map(|(plan, to)| bareapk_framework::make_app_image(image.as_ref(), &plan, &to));
+        println!("image for the next session: {made:?} in {:?}", start.elapsed());
     }
     // Threads of the app end with the process.
     std::process::exit(0)

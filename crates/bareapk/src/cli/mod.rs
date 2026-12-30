@@ -84,9 +84,9 @@ enum Command {
     #[command(hide = true)]
     Prepare {
         platform: PathBuf,
-        /// Link the classes of an app instead, from the plan that a session has written.
+        /// Make the image of an app instead, from the plan that a session has written.
         #[arg(long, value_name = "PLAN")]
-        classes: Option<PathBuf>,
+        app: Option<PathBuf>,
     },
     /// The process of one app. Programs start it, not people.
     #[command(hide = true)]
@@ -219,11 +219,11 @@ pub fn run() -> Result<ExitCode> {
             println!("{}", server::token(runtime.data_folder())?);
             Ok(ExitCode::SUCCESS)
         }
-        Command::Prepare { platform, classes: Some(plan) } => {
+        Command::Prepare { platform, app: Some(plan) } => {
             println!("{}", bareapk::prepare::run_for_app(&platform, &plan)?);
             Ok(ExitCode::SUCCESS)
         }
-        Command::Prepare { platform, classes: None } => {
+        Command::Prepare { platform, app: None } => {
             if let Some(made) = bareapk::prepare::run(&platform)? {
                 println!("{made}");
             }

@@ -207,12 +207,20 @@ natives with their marks. The file with machine code has the same name. `bareapk
 Without one an app starts slower and works the same, and a process with low priority makes it eight seconds later. The maker
 writes under another name, reads the file again and renames it. The eight newest images stay.
 
-The classes of an app get a file too, in its profile (`image/app.rs`). Eight seconds after the start a session writes down
-where its DEX files lie in the memory range, and which classes it has used. A process with low priority links these classes
-in a runtime with the start image and writes their data to the file. The next session with the same files at the same places
-maps it. A class of the file has no loader and no `Class` object until the app asks for it. Then the session checks that its
-superclass and interfaces are the ones that it was linked with, and connects it. If they are others, it links the class as
-usual. The file has nothing that code of the app has done.
+An app gets an image too, in its profile (`image/app.rs`). Eight seconds after the start a session writes a plan: where its
+DEX files lie in the memory range, and which classes, strings and methods it has used. A process with low priority links
+these classes in a runtime with the start image, makes machine code for the methods, and writes the image. All its parts have
+fixed places, also the `Class` objects and the strings, so the code can name them.
+
+The next session with the same files at the same places maps it. When the class loader of the app defines its first class, the
+session looks if that loader finds the same classes as the maker: first in the platform, then in the files of the app. Then it
+gets all classes at once. Else it links them one by one, as without an image.
+
+- No class of the image has started, so nothing in it depends on what code of the app has done.
+- A class that needs something without a fixed place stays out, for example one below a platform class that the start image
+  does not have.
+- A string that sessions have already before the app starts gets no fixed place. A literal exists only once in a session.
+- Classes lie away from their methods and fields. A session writes to each class that it starts, and to few methods.
 
 ## Natives
 

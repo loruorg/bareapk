@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 
+use bareapk_vm::compiled::ahead::Part;
 use bareapk_vm::{Env, Method, Ref, Vm};
 
 /// The list for the platform, from runs of many apps. `cargo xtask profile` makes it.
@@ -34,6 +35,26 @@ pub fn methods(env: &Env, loader: Ref, list: &str) -> Vec<&'static Method> {
         }
     }
     found
+}
+
+/// The methods of a session that are worth machine code in the next one, in the form that [`methods`] takes. That are those
+/// that the interpreter has noted several times, and those that have code in the image of the app already.
+pub fn often(vm: &Vm) -> String {
+    /// The interpreter notes a method about each 3 us, so this one has run for some microseconds.
+    const TIMES: u32 = 3;
+    let mut list = BTreeMap::<String, Vec<String>>::new();
+    let noted = vm.noted_methods().into_iter().filter(|(_, count)| *count >= TIMES).map(|(m, _)| m);
+    for method in noted.chain(vm.methods_ahead(Part::App)) {
+        let class = String::from_utf8_lossy(method.class().descriptor()).into_owned();
+        list.entry(class).or_default().push(format!(" {}{}\n", method.name(), method.descriptor()));
+    }
+    list.into_iter()
+        .map(|(class, mut methods)| {
+            methods.sort_unstable();
+            methods.dedup();
+            format!("{class}\n{}", methods.concat())
+        })
+        .collect()
 }
 
 /// The list of all methods that the interpreter has noted, with their counts in front of the names. The platform's methods are

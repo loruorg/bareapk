@@ -302,12 +302,15 @@ impl Vm {
         first: impl FnOnce(&Vm),
     ) -> Result<Attached, StartError> {
         let registry = Arc::new(registry);
-        let ahead = load::open(&options, &registry);
-        let ahead = ahead.map(|memory| Vm::begin(options.clone(), registry.clone(), memory, None));
+        let ahead = match load::open(&options, &registry) {
+            Ok(Some(memory)) => Vm::begin(options.clone(), registry.clone(), memory, None).map(Some),
+            Ok(None) => Ok(None),
+            Err(e) => Err(StartError::Platform(e.to_string())),
+        };
         let env = match ahead {
-            Some(Ok(env)) => env,
+            Ok(Some(env)) => env,
             other => {
-                if let Some(Err(e)) = other {
+                if let Err(e) = other {
                     eprintln!("this session starts without the start image: {e}");
                 }
                 let memory = Memory::new(&options)?;

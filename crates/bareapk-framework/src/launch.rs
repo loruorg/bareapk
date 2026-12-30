@@ -6,9 +6,10 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 
 use bareapk_control::{EngineHost, Event, ExitReason, Failure, FailureKind, SessionOptions};
 use bareapk_os::{AndroidLayout, HostFolder, Mount, Os, OsConfig};
-use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Options, Registry, Thrown, Value, Vm};
 
 use crate::app::InstalledApp;
+use crate::callback::callback;
 use crate::device::Device;
 use crate::engine::Settings;
 use crate::image::Image;
@@ -226,7 +227,7 @@ fn main_thread(
     let mut options = Options::new(session.options.image.clone(), os);
     options.heap_max = HEAP;
     options.unpacked_dex = Some(session.options.profile.join("app").join("dex"));
-    options.app_classes = Some(session.options.profile.join("app").join("classes"));
+    options.app_images = Some(session.options.profile.join("app").join("image"));
     options.start_images = settings.start_image.then(|| crate::start::images(&session.options.image));
     let env = match Vm::start(options, registry()) {
         Ok(env) => env,
@@ -263,6 +264,13 @@ fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.app.manifest.target_sdk,))?;
+    // The full table of file types. Without it the core library knows only six of them.
+    let types = callback(env, "java/util/function/Supplier", |env, _| {
+        const MAP: &str = "()Llibcore/content/type/MimeMap;";
+        env.call_static("android/content/type/DefaultMimeMapFactory", "create", MAP, ()).map(Value::Ref)
+    })?;
+    let descriptor = "(Ljava/util/function/Supplier;)V";
+    env.call_static::<()>("libcore/content/type/MimeMap", "setDefaultSupplier", descriptor, (types,))?;
     env.call_static::<()>("android/security/keystore2/AndroidKeyStoreProvider", "install", "()V", ())?;
     let arguments = env.new_string_array::<&str>(&[])?;
     env.call_static("android/app/ActivityThread", "main", "([Ljava/lang/String;)V", (arguments,))

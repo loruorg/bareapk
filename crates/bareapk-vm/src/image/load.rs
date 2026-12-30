@@ -22,21 +22,24 @@ impl Roots {
     }
 }
 
-/// The memory of a runtime with an image from the folder that the options name. None if there is no good one.
-pub(crate) fn open(options: &Options, registry: &Registry) -> Option<Memory> {
-    let images = options.start_images.as_ref()?;
+/// The memory of a runtime with an image from the folder that the options name. None if there is none.
+pub(crate) fn open(options: &Options, registry: &Registry) -> Result<Option<Memory>, Refused> {
+    let Some(images) = &options.start_images else { return Ok(None) };
     // The image can have what code has made of the other properties.
     if options.properties.iter().any(|(name, _)| !is_of_session(name)) {
-        return None;
+        return Ok(None);
     }
-    let key = key::of(options, registry, &images.target).ok()?;
-    let image = format::open(&key::image_in(&images.folder, &key), &key).ok()?;
+    let key = key::of(options, registry, &images.target)?;
+    let image = match format::open(&key::image_in(&images.folder, &key), &key) {
+        Err(Refused::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
     let code = image.head.code.map(|c| CodeFile {
         path: key::code_in(&images.folder, &key),
         key,
         name: Digest32 { digest: c.digest, length: c.length },
     });
-    take(&image, key, options, code).ok()
+    take(&image, key, options, code).map(Some)
 }
 
 /// Maps the image and the boot files at the places that they had for the maker.

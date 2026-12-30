@@ -1,5 +1,5 @@
-//! Makes the start image of a platform, which lets apps start faster and share memory, and links the classes of an app for its
-//! next start.
+//! Makes the start image of a platform, which lets apps start faster and share memory, and the image of an app for its next
+//! start.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -21,13 +21,13 @@ pub fn run(platform: &Path) -> Result<Option<String>> {
     }))
 }
 
-/// Links the classes that a session of an app has used, for its next sessions. `plan` is the file that
-/// [`app_classes_later`] writes, and the result gets its place next to it.
+/// Makes the image of an app for its next sessions. `plan` is the file that [`make_later`] writes, and the result gets its
+/// place next to it.
 pub fn run_for_app(platform: &Path, plan: &Path) -> Result<String> {
     let text = std::fs::read_to_string(plan)
         .map_err(|e| Failure::new(FailureKind::NotFound, format!("cannot read {}: {e}", plan.display())))?;
-    let count = bareapk_framework::make_app_classes(platform, &text, &plan.with_extension("classes"))?;
-    Ok(format!("Linked {count} classes"))
+    let made = bareapk_framework::make_app_image(platform, &text, &plan.with_extension("classes"))?;
+    Ok(format!("Prepared {} classes, {} KB", made.classes, made.bytes >> 10))
 }
 
 /// The same in a process of the program that runs the sessions.
@@ -52,8 +52,8 @@ fn command(program: &Path, platform: &Path) -> Command {
     command
 }
 
-/// Lets another process make what the app has started without, a little later: the start image for the next app, or the linked
-/// classes for the next start of this one.
+/// Lets another process make what the app has started without, a little later: the start image for the next app, or the image of
+/// this app for its next start.
 pub(crate) fn make_later(platform: PathBuf, app: &Arc<bareapk_framework::App>) {
     // The app can end before.
     let app = Arc::downgrade(app);
@@ -74,14 +74,14 @@ fn make(platform: &Path, app: &Weak<bareapk_framework::App>) -> std::result::Res
     let mut command = command(&program, platform);
     let Some(app) = app.upgrade().map(|app| app.runtime()) else { return Ok(()) };
     if app.has_start_image() {
-        let Some((plan, to)) = app.plan_app_classes() else { return Ok(()) };
+        let Some((plan, to)) = app.plan_app_image() else { return Ok(()) };
         let file = to.with_extension("plan");
         let write = || {
             std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
             std::fs::write(&file, plan)
         };
         write().map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-        command.arg("--classes").arg(file);
+        command.arg("--app").arg(file);
     }
     drop(app);
     let status = command.status().map_err(|e| e.to_string())?;

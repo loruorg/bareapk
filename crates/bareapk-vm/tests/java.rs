@@ -29,9 +29,9 @@ struct Mode {
     used: Option<Mutex<Vec<String>>>,
     /// The folder with the start image that each session must use.
     start_images: Option<StartImages>,
-    /// The folder with the linked classes of the programs. Each session must use some.
-    app_classes: Option<PathBuf>,
-    /// Gets what a maker needs to link the classes of the programs.
+    /// The folder with the image of the programs. Each session must use it.
+    app_images: Option<PathBuf>,
+    /// Gets what a maker needs to make it.
     plans: Option<Mutex<Vec<(String, PathBuf)>>>,
     /// A thread collects garbage all the time, and the process keeps little code.
     is_harried: bool,
@@ -88,7 +88,7 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
     options.class_path = "/data/app/test/programs.dex".into();
     options.properties = vec![("java.io.tmpdir".into(), "/tmp".into())];
     options.start_images = mode.start_images.clone();
-    options.app_classes = mode.app_classes.clone();
+    options.app_images = mode.app_images.clone();
     let env = Vm::start(options, registry()).map_err(|e| e.to_string())?;
     if mode.start_images.is_some() != env.vm().has_start_image() {
         return Err("\nmissing: the start image".into());
@@ -111,9 +111,11 @@ fn run(image: &Path, programs: &Path, name: &str, mode: &Mode) -> Result<String,
         used.lock().unwrap().push(env.vm().used_classes());
     }
     match &mode.plans {
-        Some(plans) => plans.lock().unwrap().extend(env.vm().plan_app_classes(1)),
-        None if mode.app_classes.is_some() && env.vm().app_classes_used() == 0 => {
-            return Err("\nmissing: the classes of the app".into());
+        Some(plans) => {
+            plans.lock().unwrap().extend(env.vm().plan_app_image(1, &bareapk_jit::profile::often(env.vm())))
+        }
+        None if mode.app_images.is_some() && env.vm().app_classes_used() == 0 => {
+            return Err("\nmissing: the image of the app".into());
         }
         None => {}
     }
@@ -298,19 +300,34 @@ fn made_ahead() {
     );
 }
 
-/// Links the classes that any of the programs has used.
-fn link_programs(options: &Options, plans: Vec<(String, PathBuf)>, folder: &Path) {
+/// Makes one image with what any of the programs has used.
+fn make_app_image(options: &Options, plans: Vec<(String, PathBuf)>, folder: &Path) {
     let to = plans[0].1.clone();
     assert!(plans.iter().all(|p| p.1 == to), "all programs are in one file");
-    // The plans differ only in the lines for classes.
+    // The lines come in groups: where the files are, classes and strings, and then methods below their classes.
+    let split = |plan: &str| {
+        let (facts, methods) = plan.split_once("\nmethods\n").unwrap();
+        (facts.to_owned(), methods.to_owned())
+    };
+    let (facts, methods): (Vec<_>, Vec<_>) = plans.iter().map(|p| split(&p.0)).unzip();
     let mut seen = std::collections::HashSet::new();
-    let lines = plans.iter().flat_map(|p| p.0.lines()).filter(|l| seen.insert(*l));
-    let plan: String = lines.map(|l| format!("{l}\n")).collect();
+    let facts: Vec<&str> = facts.iter().flat_map(|f| f.lines()).filter(|l| seen.insert(*l)).collect();
+    let plan = format!("{}\nmethods\n{}", facts.join("\n"), methods.concat());
     std::fs::create_dir_all(folder).unwrap();
+    let code = |env: &Env, loader: Ref, list: &str, path: &Path, key: &[u8; 32]| {
+        let mut methods = bareapk_jit::profile::methods(env, loader, list);
+        methods.retain(|m| m.has_fixed_place());
+        methods.sort_unstable_by_key(|m| m.number());
+        methods.dedup_by_key(|m| m.number());
+        bareapk_jit::ahead::prepare(env, &methods);
+        let made = bareapk_jit::ahead::make(env, Part::App, &methods, path, key);
+        made.map(|made| Some(made.name)).map_err(|e| e.to_string())
+    };
     let start = Instant::now();
-    let count = bareapk_vm::image::app_make::make_app_classes(options, registry(), &plan, &to).unwrap();
-    eprintln!("{count} classes of the programs linked in {:?}", start.elapsed());
-    assert!(count > 100);
+    let made =
+        bareapk_vm::image::app_make::make_app_image(options, registry(), &plan, &to, Some(&code)).unwrap();
+    eprintln!("{} classes, {} strings of the programs in {:?}", made.classes, made.strings, start.elapsed());
+    assert!(made.classes > 100 && made.strings > 100, "{made:?}");
 }
 
 /// The image has all classes of the platform that the programs use, started as far as that is possible ahead of time.
@@ -327,12 +344,13 @@ fn start_image() {
     eprintln!("{} classes, {} started, {} refused", made.classes, made.started, made.refused.len());
     mode.start_images = Some(images);
     let classes = folder.join("app");
-    mode = Mode { app_classes: Some(classes.clone()), plans: Some(Mutex::default()), ..mode };
+    // Nothing is compiled, but the plans have the methods that ran often.
+    let jit = Some(Jit::count());
+    mode = Mode { app_images: Some(classes.clone()), plans: Some(Mutex::default()), jit, ..mode };
     check("start image", &mode);
-    link_programs(&options, mode.plans.take().unwrap().into_inner().unwrap(), &classes);
-    check("start image and linked classes", &mode);
+    make_app_image(&options, mode.plans.take().unwrap().into_inner().unwrap(), &classes);
     mode.jit = Some(Jit::default());
-    check("start image and compiler", &mode);
+    check("start image, image of the programs and compiler", &mode);
     mode = Mode { jit: Some(Jit::random(std::process::id())), is_harried: true, ..mode };
     check("start image and collections all the time", &mode);
     std::fs::remove_dir_all(&folder).unwrap();

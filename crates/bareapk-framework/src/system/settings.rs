@@ -11,11 +11,10 @@ use crate::app::is_dangerous;
 use crate::java;
 
 const PREFIX: &str = "android.settings.";
-const OTHERS: [&str; 10] = [
+const OTHERS: [&str; 9] = [
     "android.intent.action.MANAGE_APP_PERMISSIONS",
     "android.intent.action.POWER_USAGE_SUMMARY",
     "android.app.role.action.REQUEST_ROLE",
-    "android.app.action.ADD_DEVICE_ADMIN",
     "android.app.action.SET_NEW_PASSWORD",
     "android.net.vpn.SETTINGS",
     "android.os.storage.action.MANAGE_STORAGE",
