@@ -5,7 +5,7 @@ use super::{Linked, Place, Stages, Wishes};
 use crate::glsl::Stage;
 use crate::glsl::builtin::Variable as Known;
 use crate::glsl::layout::Rules;
-use crate::glsl::tree::{Storage, Variable};
+use crate::glsl::tree::{ExprKind, FunctionId, Shader, Storage, Variable, VariableId};
 use crate::glsl::types::Type;
 use crate::limits;
 
@@ -167,6 +167,35 @@ fn add_block(linked: &mut Linked, v: &Variable, name: &str, stage: Stage) -> Res
     Ok(first)
 }
 
+/// All variables that `main` and its functions use, in the order of their first use.
+fn first_uses(shader: &Shader) -> Vec<VariableId> {
+    fn walk(shader: &Shader, function: FunctionId, seen: &mut Vec<FunctionId>, out: &mut Vec<VariableId>) {
+        // A second call uses nothing new.
+        if seen.contains(&function) {
+            return;
+        }
+        seen.push(function);
+        let mut found = Vec::new();
+        for s in shader.functions[function as usize].body.iter().flatten() {
+            s.visit(&mut |e| match &e.kind {
+                ExprKind::Variable(id) => found.push(Ok(*id)),
+                ExprKind::Call(id, _) => found.push(Err(*id)),
+                _ => {}
+            });
+        }
+        for one in found {
+            match one {
+                Ok(id) if out.contains(&id) => {}
+                Ok(id) => out.push(id),
+                Err(function) => walk(shader, function, seen, out),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(shader, shader.main, &mut Vec::new(), &mut out);
+    out
+}
+
 pub(super) fn link_attributes(linked: &mut Linked, wishes: &Wishes) -> Result<(), String> {
     let Some(shader) = linked.shader(Stage::Vertex).cloned() else { return Ok(()) };
     let mut taken = 0u32;
@@ -198,8 +227,10 @@ pub(super) fn link_attributes(linked: &mut Linked, wishes: &Wishes) -> Result<()
         linked.attributes.push(Attribute { name, ty, location: Some(at) });
         linked.places.insert((Stage::Vertex, id as u32), Place::Location(at));
     }
-    // Large ones first, because they need locations side by side.
-    late.sort_by_key(|l| std::cmp::Reverse(l.3));
+    // Large ones first, because they need locations side by side. The rest is free, but some apps never ask for the locations.
+    // They work on phones where the attribute that `main` uses first has the first one.
+    let uses = first_uses(&shader);
+    late.sort_by_key(|l| (std::cmp::Reverse(l.3), uses.iter().position(|u| *u == l.0)));
     for (id, name, ty, size) in late {
         let bits = (1u32 << size) - 1;
         let at = (0..limits::VERTEX_ATTRIBS as u32 + 1 - size).find(|at| taken & bits << at == 0);

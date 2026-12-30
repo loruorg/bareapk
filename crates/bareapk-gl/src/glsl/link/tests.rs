@@ -77,6 +77,16 @@ fn varyings_fill_locations() {
 }
 
 #[test]
+fn the_first_attribute_that_is_used_has_the_first_location() {
+    let vertex = "attribute vec2 uv; attribute vec4 color; attribute vec3 at; varying vec4 c; varying vec2 t;\n\
+        vec4 place() { return vec4(at, 1); } void main() { gl_Position = place() + place(); t = uv; c = color; }";
+    let linked = program(vertex, "void main() {}", &Wishes::default()).unwrap();
+    let mut places: Vec<_> = linked.attributes.iter().map(|a| (a.location.unwrap(), &*a.name)).collect();
+    places.sort_unstable();
+    assert_eq!(places, [(0, "at"), (1, "uv"), (2, "color")]);
+}
+
+#[test]
 fn attributes_and_captures_are_found() {
     let wishes = Wishes {
         attributes: [("normal".to_owned(), 3)].into(),
