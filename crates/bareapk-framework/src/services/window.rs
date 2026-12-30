@@ -1,5 +1,7 @@
 //! `IWindowManager` and `IWindowSession`: the windows of the app, their places and their focus.
 
+mod focus;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,10 +15,12 @@ use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
 use crate::java;
-use crate::natives::view::input::{self, Channel, InputEvent};
+use crate::natives::view::input::{self, Channel};
 use crate::natives::view::surface::{self, Layer};
 use crate::screen::{self, Shown};
 use crate::session::Session;
+use focus::Front;
+pub(crate) use focus::Touched;
 
 const SESSION: &str = "android/view/IWindowSession";
 /// Results of `addToDisplay`: the app is visible and the device has a touch screen.
@@ -68,6 +72,10 @@ struct Window {
     frame: Frame,
     visible: bool,
     focused: bool,
+    /// Token of the activity that it belongs to.
+    owner: Arc<Global>,
+    /// That activity is in front.
+    in_front: bool,
     requested_types: i32,
     has_surface: bool,
     /// `IWindowId`, once the app has asked for it.
@@ -98,13 +106,6 @@ impl Style {
     }
 }
 
-/// A window that gets a touch, and where it is.
-pub(crate) struct Touched {
-    pub channel: Arc<Channel>,
-    pub left: i32,
-    pub top: i32,
-}
-
 #[derive(Default)]
 struct Slot(std::sync::OnceLock<Arc<Windows>>);
 
@@ -114,6 +115,8 @@ pub(crate) struct Windows {
     list: Mutex<Vec<Window>>,
     /// Tokens of activities that are being made again. Their windows hear of changes of the device after that.
     held: Mutex<Vec<Arc<Global>>>,
+    /// The activity whose windows get the keys.
+    front: Mutex<Front>,
     /// Nothing of the app is in front any more.
     left: AtomicBool,
     /// The user works with another window of the host.
@@ -129,6 +132,7 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
             session: crate::session::session(env),
             list: Mutex::default(),
             held: Mutex::default(),
+            front: Mutex::default(),
             left: AtomicBool::new(false),
             away: AtomicBool::new(false),
             awake: AtomicBool::new(false),
@@ -241,7 +245,7 @@ impl Windows {
         }
         let (width, height) = state.size();
         let token: Ref = env.field(params, "token")?;
-        let new = Window {
+        let mut new = Window {
             object: env.global(window),
             token: env.global(token),
             params: Arc::new(env.global(params)),
@@ -253,11 +257,17 @@ impl Windows {
             frame: (0, 0, width, height),
             visible: false,
             focused: false,
+            owner: Arc::new(env.global(token)),
+            in_front: false,
             requested_types,
             has_surface: false,
             id: None,
         };
         let mut list = self.list.lock();
+        if let Some(parent) = list.iter().find(|w| w.object.get(env) == token) {
+            new.owner = parent.owner.clone();
+        }
+        new.in_front = self.front.lock().is_owner(env, new.owner.get(env));
         let belongs = |w: &Window| w.object.get(env) == token || w.token.get(env) == token;
         let known: Vec<(i32, bool)> = list.iter().map(|w| (w.kind, belongs(w))).collect();
         let at = place_in_list(&known, new.kind);
@@ -467,7 +477,10 @@ impl Windows {
         let list = self.list.lock();
         let mut look = Look::default();
         let seen = |w: &&Window| w.visible && w.kind < FIRST_SYSTEM;
-        if let Some(w) = list.iter().rev().filter(seen).find(|w| w.focused) {
+        // Between two activities no window has it.
+        let from_top = || list.iter().rev().filter(seen);
+        let wants = |w: &&Window| w.style.flags & FLAG_NOT_FOCUSABLE == 0;
+        if let Some(w) = from_top().find(|w| w.focused).or_else(|| from_top().find(wants)) {
             look.shows_status = w.requested_types & STATUS_BARS != 0;
             look.shows_navigation = w.requested_types & NAVIGATION_BARS != 0;
         }
@@ -486,62 +499,9 @@ impl Windows {
         look
     }
 
-    /// The window of the host has the focus or not. Input of a controller needs the focus too.
-    pub fn set_host_focus(&self, focused: bool) {
-        if self.away.swap(!focused, Ordering::Relaxed) == focused {
-            self.update_focus();
-        }
-    }
-
-    /// The user leaves the app, so the focus goes to something else on the screen.
-    pub fn leave(&self) {
-        self.left.store(true, Ordering::Relaxed);
-        self.update_focus();
-    }
-
-    /// The highest visible window that wants keys has the focus.
-    fn update_focus(&self) {
-        let mut list = self.list.lock();
-        let left = self.left.load(Ordering::Relaxed) || self.away.load(Ordering::Relaxed);
-        let wants = |w: &Window| !left && w.visible && w.style.flags & FLAG_NOT_FOCUSABLE == 0;
-        let top = list.iter().rposition(wants);
-        for (n, window) in list.iter_mut().enumerate() {
-            let focused = Some(n) == top;
-            if focused != window.focused {
-                window.focused = focused;
-                if let Some(channel) = &window.channel {
-                    channel.send(InputEvent::Focus(focused));
-                }
-            }
-        }
-    }
-
     fn remove(&self, env: &Env, window: Ref) {
         self.list.lock().retain(|w| w.object.get(env) != window);
         self.changed(env);
-    }
-
-    /// The window that a finger at this place touches, and those that want to know of touches outside of them.
-    pub fn touched(&self, x: f32, y: f32) -> (Option<Touched>, Vec<Touched>) {
-        let mut outside = Vec::new();
-        for window in self.list.lock().iter().rev().filter(|w| w.visible) {
-            let Some(channel) =
-                window.channel.clone().filter(|_| window.style.flags & FLAG_NOT_TOUCHABLE == 0)
-            else {
-                continue;
-            };
-            let (left, top, right, bottom) = window.frame;
-            let inside = x >= left as f32 && y >= top as f32 && x < right as f32 && y < bottom as f32;
-            let found = Touched { channel, left, top };
-            // A window that takes keys takes all touches too, unless it says otherwise.
-            if inside || window.style.flags & (FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL) == 0 {
-                return (Some(found), outside);
-            }
-            if window.style.flags & FLAG_WATCH_OUTSIDE_TOUCH != 0 {
-                outside.push(found);
-            }
-        }
-        (None, outside)
     }
 
     /// `IWindowId`, by which the app tells windows apart.
@@ -583,11 +543,6 @@ impl Windows {
             found |= w.object.get(env) == window;
         }
         Ok(found)
-    }
-
-    /// The channel of the window that has the focus.
-    pub fn focused(&self) -> Option<Arc<Channel>> {
-        self.list.lock().iter().find(|w| w.focused).and_then(|w| w.channel.clone())
     }
 }
 
@@ -756,6 +711,11 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         // Only the system and tests of a device can change it.
         .method("setInTouchMode", |_: &M, _: &Env| {})
         .method("setInTouchModeOnAllDisplays", |_: &M, _: &Env| {})
+        .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
+        .method("getImeDisplayId", |_: &M, _: &Env| 0)
+        // The screen has no blur behind windows.
+        .method("registerCrossWindowBlurEnabledListener", |_: &M, _: &Env| false)
+        .method("unregisterCrossWindowBlurEnabledListener", |_: &M, _: &Env| {})
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
         .method("getDockedStackSide", |_: &M, _: &Env| -1)

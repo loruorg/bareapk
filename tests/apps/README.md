@@ -6,7 +6,7 @@ Each script uses one app from [F-Droid](https://f-droid.org) as a person would. 
 export BAREAPK_IMAGE=/path/to/image
 cargo xtask apps /path/to/apks                    # all scripts
 cargo xtask apps /path/to/apks vault --only-scripts   # apps with this in their name, nothing measured
-cargo xtask apps /path/to/apks vault --explore        # goes on after a step that fails, to write a script
+cargo xtask apps /path/to/apks vault --only-scripts --go-on   # all lines that fail, for the author of a script
 ```
 
 The first lines name the file at `https://f-droid.org/repo/` and its SHA-256:
@@ -34,7 +34,7 @@ allow java.net.UnknownHostException
 
 `tone` makes a sound with a frequency and a length in milliseconds, `image` a picture with a width and a height. A page can have them too, with `|~ tone 440 2000` or `|~ image 640 480` as its content. `|= iVBORw0K` adds bytes in Base64.
 
-The runner plays the servers of a script, also those with `https`. `serve ftp://files.example/docs/a.txt` is a file of a server that the app can also change. The app reaches nothing else. A page without a host belongs to `{server}`. `serve /list?id=7` is only for requests with this part in their question. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
+The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A `wss://` address is a WebSocket that sends each line as a message. `serve ftp://files.example/docs/a.txt` is a file of a server that the app can also change. A page without a host belongs to `{server}`. With a question in its address (`/list?page=2`) it answers only requests that have each part of it. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
 
 The steps:
 
@@ -51,6 +51,7 @@ Words that only the scripts have:
 | Word | Meaning |
 |---|---|
 | `start`, `stop` | `start` takes the options of the driver as JSON. The data stays when the app starts again |
+| `ended` | waits up to a minute until the app has ended by itself |
 | `gone SELECTOR` | waits until no view fits |
 | `scroll_to SELECTOR` | scrolls the largest list until the view is there |
 | `swipe_left SELECTOR` | a finger over the view, also `swipe_right`, `swipe_up`, `swipe_down` |
@@ -63,6 +64,6 @@ Words that only the scripts have:
 | `requests` | what the web server was asked: first line and body of each request |
 | `wait {"ms":500}` | only for apps that show something for a fixed time |
 
-`target/apps` also gets the log of each app and, in `*.steps.txt`, each request with its answer. With `--explore`, the views follow each step there.
+`target/apps` also gets the log of each app and, in `*.steps.txt`, each request with its answer. With `--go-on`, the views follow each step there.
 
 A script checks what a phone would show. It fails too when the log has an exception that no `allow` line names.

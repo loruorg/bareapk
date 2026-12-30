@@ -28,6 +28,8 @@ const OTHER_NAMES: &[u8] = &[0x55, 0x1d, 0x11];
 
 const NAME: &str = "BareAPK test authority";
 const CERTIFICATES: &str = "etc/security/cacerts";
+/// Those that pages in a `WebView` trust beside the list of the browser.
+const FOR_PAGES: &str = "etc/security/cacerts-added";
 
 pub struct Authority {
     key: SigningKey,
@@ -40,7 +42,7 @@ fn element(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
     let mut out = vec![kind];
     match u16::try_from(content.len()).unwrap_or(u16::MAX) {
         short @ ..0x80 => out.push(short as u8),
-        // Java refuses a length with a byte that it does not need.
+        // DER takes the shortest form.
         middle @ ..0x100 => out.extend([0x81, middle as u8]),
         long => {
             out.push(0x82);
@@ -127,9 +129,10 @@ impl Authority {
         ServerConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
             .with_safe_default_protocol_versions()
             .and_then(|config| {
-                config
-                    .with_no_client_auth()
-                    .with_single_cert(vec![CertificateDer::from(certificate)], key.into())
+                config.with_no_client_auth().with_single_cert(
+                    vec![CertificateDer::from(certificate), CertificateDer::from(self.own.clone())],
+                    key.into(),
+                )
             })
             .map(Arc::new)
             .map_err(|e| format!("a server for {host}: {e}"))
@@ -148,8 +151,13 @@ impl Authority {
         // Android finds a certificate by this number of the name of its owner.
         let sum = Md5::digest(name(NAME));
         let number = u32::from_le_bytes([sum[0], sum[1], sum[2], sum[3]]);
-        let file = to.join(CERTIFICATES).join(format!("{number:08x}.0"));
-        std::fs::write(&file, &self.own).map_err(fail(&file))
+        for folder in [CERTIFICATES, FOR_PAGES].map(|name| to.join(name)) {
+            let file = folder.join(format!("{number:08x}.0"));
+            std::fs::create_dir_all(&folder)
+                .and_then(|()| std::fs::write(&file, &self.own))
+                .map_err(fail(&file))?;
+        }
+        Ok(())
     }
 }
 
@@ -192,6 +200,7 @@ mod tests {
         authority.platform(&from, &to).unwrap();
         assert_eq!(std::fs::read(to.join("image.json")).unwrap(), b"{}");
         assert_eq!(std::fs::read_dir(to.join(CERTIFICATES)).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(to.join(FOR_PAGES)).unwrap().count(), 1);
         assert_eq!(std::fs::read_dir(from.join(CERTIFICATES)).unwrap().count(), 0);
         std::fs::remove_dir_all(&folder).unwrap();
     }

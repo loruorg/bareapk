@@ -209,7 +209,7 @@ impl Controller {
     }
 
     fn back(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
-        self.stack.finish(env, token, 0, Ref::NULL).map(|_| ())
+        self.stack.back(env, token)
     }
 
     fn up(

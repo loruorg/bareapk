@@ -1,6 +1,7 @@
 //! Screens that belong to the system of a phone and not to an app: the file picker, sharing, settings and the question for
 //! a permission. They are activities of the package `android` in the process of the app, and their code is here.
 
+mod admin;
 mod calendar;
 mod contacts;
 mod files;
@@ -27,6 +28,9 @@ use crate::java;
 /// What a screen does when it opens. It gets its activity.
 type Open = fn(&Env, Ref) -> Result<(), Thrown>;
 
+/// What a screen does when the back key is pressed. It gives false when the key closes the screen.
+type Back = fn(&Env, Ref) -> Result<bool, Thrown>;
+
 struct Screen {
     /// With slashes.
     class: &'static str,
@@ -39,7 +43,7 @@ struct Screen {
     /// What it does when it comes to the front, when it leaves it, and with the result of another activity.
     more: Option<More>,
     /// What the back key does. Without it, or when it gives false, the key closes the screen.
-    back: Option<fn(&Env, Ref) -> Result<bool, Thrown>>,
+    back: Option<Back>,
 }
 
 struct More {
@@ -53,7 +57,7 @@ struct More {
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 11] = [
+static SCREENS: [Screen; 12] = [
     Screen {
         class: "com/bareapk/system/Files",
         label: "Files",
@@ -153,6 +157,15 @@ static SCREENS: [Screen; 11] = [
         more: None,
         back: None,
     },
+    Screen {
+        class: "com/bareapk/system/Admin",
+        label: "Administrator",
+        theme: DIALOG,
+        icon: None,
+        open: admin::open,
+        more: None,
+        back: None,
+    },
 ];
 
 pub(crate) use ui::resource;
@@ -204,6 +217,7 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
         }
         ASK => 3,
         keys::ACTION => 6,
+        admin::ACTION => 11,
         _ if settings::has(action) => 2,
         _ => return None,
     };

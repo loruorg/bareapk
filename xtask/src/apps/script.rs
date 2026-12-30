@@ -97,6 +97,8 @@ pub enum Scheme {
 pub struct Page {
     pub method: String,
     pub scheme: Scheme,
+    /// A WebSocket, which sends each line of the content as a message.
+    pub is_socket: bool,
     pub host: String,
     /// With the question, when the page answers only this one.
     pub path: String,
@@ -114,17 +116,18 @@ impl Page {
         let is_method = |w: &&str| w.bytes().all(|b| b.is_ascii_uppercase());
         let method = words.next_if(is_method).unwrap_or("GET").to_owned();
         let address = words.next()?;
-        let (scheme, rest) = match address.split_once("://") {
-            Some(("https", rest)) => (Scheme::Https, rest),
-            Some(("ftp", rest)) => (Scheme::Ftp, rest),
-            Some((_, rest)) => (Scheme::Http, rest),
-            None => (Scheme::Http, address),
+        let (word, rest) = address.split_once("://").unwrap_or(("http", address));
+        let scheme = match word {
+            "https" | "wss" => Scheme::Https,
+            "ftp" => Scheme::Ftp,
+            _ => Scheme::Http,
         };
         let at = rest.find('/')?;
         let host = if at == 0 { HOST } else { &rest[..at] };
         Some(Self {
             method,
             scheme,
+            is_socket: matches!(word, "ws" | "wss"),
             host: host.to_owned(),
             path: rest[at..].to_owned(),
             mime_type: words.next().unwrap_or("text/plain").to_owned(),

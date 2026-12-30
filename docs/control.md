@@ -20,6 +20,8 @@ A selector describes a view:
 | `hint=Search` | the hint of an empty text field |
 | `class=Button` | the class name, with or without its Java package |
 | `class=Button & text=Save` | both at the same time |
+| `class=Button & nth=2` | the second view that fits |
+| `checked=false` | a switch or box that is off |
 | `Save` | the text or the content description |
 
 When several views fit, the first one of the top window counts. Views without a size are never found.
@@ -102,6 +104,7 @@ An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`,
 |---|---|
 | `invalid_request` | an argument has a wrong name or value |
 | `not_found` | there is no such app, action or file |
+| `missing_abi` | the app has machine code only for a processor type whose libraries are not installed. The field `abi` names it, and `bareapk setup --abi TYPE` gets them |
 | `timeout` | the view did not come, or the app did not become quiet |
 | `unsupported` | BareAPK cannot do this yet |
 | `setup_needed` | the Android platform files are missing, incomplete, or from an older BareAPK. `bareapk setup` makes them |

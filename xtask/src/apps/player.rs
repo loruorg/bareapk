@@ -14,6 +14,8 @@ use super::server::Server;
 
 /// How long a check waits for what it wants to see.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How long an app has to end by itself.
+const END: Duration = Duration::from_secs(60);
 /// How often a check looks again.
 const PAUSE: Duration = Duration::from_millis(50);
 /// Characters of an answer in the story of a run.
@@ -44,8 +46,8 @@ pub struct Player<'a> {
     last: (Value, Value),
     /// Events from here on belong to the last request.
     from: usize,
-    /// Go on after a step that fails, and keep the views after each step.
-    explores: bool,
+    /// Events until the last start of the app.
+    started: usize,
     /// The views of the step before, as `story` has them.
     views: String,
     /// Each request with its answer.
@@ -86,6 +88,15 @@ fn describe(node: &Value, depth: usize, out: &mut String) {
     node["children"].as_array().into_iter().flatten().for_each(|child| describe(child, depth + 1, out));
 }
 
+/// If a view in a list ends at the edge of the list, where a part of it can be hidden.
+fn is_cut(node: &Value, list: &Value) -> bool {
+    let ([left, top, right, bottom], [_, list_top, _, list_bottom]) = (bounds(node), bounds(list));
+    let [list_left, _, list_right, _] = bounds(list);
+    let is_inside = left >= list_left && right <= list_right && top >= list_top && bottom <= list_bottom;
+    let is_smaller = bottom - top < (list_bottom - list_top) / 2.0;
+    is_inside && is_smaller && (bottom >= list_bottom || top <= list_top)
+}
+
 /// The largest view that scrolls, in the top window that has one.
 fn scrollable(windows: &Value) -> Option<Value> {
     fn search(node: &Value, best: &mut Option<Value>) {
@@ -104,36 +115,46 @@ fn scrollable(windows: &Value) -> Option<Value> {
 }
 
 impl<'a> Player<'a> {
-    pub fn new(
-        driver: &'a mut Driver,
-        places: &'a Places,
-        server: Option<&'a Server>,
-        explores: bool,
-    ) -> Self {
-        let (last, views, story) = Default::default();
-        Self { driver, places, server, app: None, last, from: 0, explores, views, story }
+    pub fn new(driver: &'a mut Driver, places: &'a Places, server: Option<&'a Server>) -> Self {
+        Self {
+            driver,
+            places,
+            server,
+            app: None,
+            last: Default::default(),
+            from: 0,
+            started: 0,
+            views: String::new(),
+            story: String::new(),
+        }
     }
 
-    /// Does all steps. An error names each line that failed.
-    pub fn play(&mut self, script: &Script) -> Result<(), String> {
-        let mut failures = Vec::new();
+    /// Does all steps. An error names the line that failed, or with `go_on` each line that failed. Then the story also has
+    /// the views after each step.
+    pub fn play(&mut self, script: &Script, go_on: bool) -> Result<(), String> {
+        /// One fault can lead to many others.
+        const MOST_FAULTS: usize = 12;
+        let mut faults = Vec::new();
+        let mut has_ended = false;
         for step in &script.steps {
-            if let Err(why) = self.step(step) {
-                failures.push(format!("line {}: {}: {why}", step.line, step.text));
-                if !self.explores {
-                    break;
-                }
-                self.story += &format!("    FAILED: {why}\n");
-                // The next step starts an app again that has ended.
-                if why.ends_with("(not_found)") {
-                    self.app = None;
-                }
+            has_ended &= !matches!(&step.what, What::Do { name, .. } if name == "start");
+            if has_ended {
+                continue;
             }
-            if self.explores && matches!(step.what, What::Do { .. }) {
+            let done = self.step(step);
+            if go_on && matches!(step.what, What::Do { .. }) {
                 self.tell_views();
             }
+            let Err(why) = done else { continue };
+            has_ended = why.ends_with("(ended)") || why.ends_with("(not_found)");
+            self.story += &format!("    FAILED: {why}\n");
+            faults.push(format!("line {}: {}: {why}", step.line, step.text));
+            if !go_on || faults.len() == MOST_FAULTS {
+                break;
+            }
+            let _ = self.picture(&format!("failed-{}", step.line));
         }
-        if failures.is_empty() { Ok(()) } else { Err(failures.join("\n")) }
+        if faults.is_empty() { Ok(()) } else { Err(faults.join("\n    ")) }
     }
 
     /// Writes the views into the story, if they are not those of the step before.
@@ -152,7 +173,9 @@ impl<'a> Player<'a> {
         match &step.what {
             What::Do { name, arguments } => {
                 // An app that still moves takes a tap at the wrong place.
-                if self.app.is_some() && !matches!(name.as_str(), "stop" | "start" | "logs" | "stats") {
+                if self.app.is_some()
+                    && !matches!(name.as_str(), "stop" | "start" | "ended" | "logs" | "stats")
+                {
                     self.settle();
                 }
                 self.from = self.driver.event_count();
@@ -243,6 +266,11 @@ impl<'a> Player<'a> {
             self.start(&json!({}))?;
         }
         match name {
+            "ended" => {
+                let found = self.driver.event(self.started, END, |e| e["event"] == "ended");
+                self.app = None;
+                found.map(|(_, event)| event).ok_or_else(|| "the app still runs".into())
+            }
             "stop" => {
                 let app = self.app.take();
                 self.driver.ask("stop", &json!({ "app": app })).map_err(|e| text(&e))
@@ -266,8 +294,12 @@ impl<'a> Player<'a> {
 
     /// Starts the app, or starts it again with the data that it has saved.
     fn start(&mut self, options: &Value) -> Outcome {
-        if let Some(app) = self.app.take() {
-            self.driver.ask("stop", &json!({ "app": app })).map_err(|e| text(&e))?;
+        if let Some(app) = self.app.take()
+            && let Err(e) = self.driver.ask("stop", &json!({ "app": app }))
+            // Some apps end by themselves.
+            && !matches!(e.kind.as_str(), "not_found" | "ended")
+        {
+            return Err(text(&e));
         }
         let mut all = json!({
             "apk": self.places.apk,
@@ -284,6 +316,7 @@ impl<'a> Player<'a> {
             all[name] = value.clone();
         }
         let from = self.driver.event_count();
+        self.started = from;
         let running = self.driver.ask("start", &all).map_err(|e| text(&e))?;
         self.app = running["id"].as_str().map(str::to_owned);
         // An app without a window shows no picture, so only its end is a failure here.
@@ -387,6 +420,17 @@ impl<'a> Player<'a> {
         self.do_action("swipe", &json!({ "from": from, "to": to, "duration_ms": millis }))
     }
 
+    /// Moves a list a little, so that a view at its edge is there as a whole.
+    fn uncover(&mut self, node: &Value, list: &Value, arguments: &Value) -> Outcome {
+        let ([left, top, right, bottom], place) = (bounds(list), bounds(node));
+        let (x, y, step) = ((left + right) / 2.0, (top + bottom) / 2.0, (bottom - top) * 0.15);
+        let step = if place[3] >= bottom { -step } else { step };
+        self.do_action("swipe", &json!({ "from": [x, y], "to": [x, y + step], "duration_ms": 400 }))?;
+        self.settle();
+        let found = self.do_action("find", arguments)?;
+        Ok(found.as_array().and_then(|all| all.first()).unwrap_or(node).clone())
+    }
+
     /// Scrolls the largest list to its end, then to its start, until the view is there.
     fn scroll_to(&mut self, arguments: &Value) -> Outcome {
         // A fast swipe can go past the view, a slow one cannot.
@@ -394,14 +438,18 @@ impl<'a> Player<'a> {
             let mut before = Value::Null;
             for _ in 0..MOST_SWIPES {
                 let found = self.do_action("find", arguments)?;
-                if let Some(node) = found.as_array().and_then(|all| all.first()) {
-                    return Ok(node.clone());
-                }
                 let windows = self.views()?;
+                let list = scrollable(&windows);
+                if let Some(node) = found.as_array().and_then(|all| all.first()) {
+                    return match list.filter(|list| is_cut(node, list)) {
+                        Some(list) => self.uncover(node, &list, arguments),
+                        None => Ok(node.clone()),
+                    };
+                }
                 if windows == before {
                     break;
                 }
-                let list = scrollable(&windows).ok_or("it is not there, and nothing scrolls")?;
+                let list = list.ok_or("it is not there, and nothing scrolls")?;
                 self.swipe(&list, direction, millis)?;
                 self.settle();
                 before = windows;
@@ -428,5 +476,15 @@ mod tests {
         let plain = node("plain", false, 100, json!([]));
         assert_eq!(scrollable(&json!([below, plain])).unwrap()["id"], "below");
         assert!(scrollable(&json!([plain])).is_none());
+    }
+
+    #[test]
+    fn knows_what_a_list_can_hide() {
+        let at = |top: i32, bottom: i32| json!({ "bounds": { "left": 0, "top": top, "right": 9, "bottom": bottom } });
+        let list = at(100, 900);
+        assert!(is_cut(&at(860, 900), &list) && is_cut(&at(100, 120), &list));
+        assert!(
+            !is_cut(&at(400, 440), &list) && !is_cut(&at(900, 940), &list) && !is_cut(&at(100, 900), &list)
+        );
     }
 }

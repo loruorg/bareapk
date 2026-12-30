@@ -34,7 +34,7 @@ impl Kind {
             "ACTION_NOTIFICATION_LISTENER_SETTINGS" | "NOTIFICATION_LISTENER_DETAIL_SETTINGS" => {
                 Kind::Notifications
             }
-            "ADD_DEVICE_ADMIN" => Kind::Admin,
+            "DEVICE_ADMIN_SETTINGS" => Kind::Admin,
             _ => return None,
         })
     }
@@ -43,7 +43,7 @@ impl Kind {
         match self {
             Kind::Accessibility => accessibility::accessibility(env).components().cloned().collect(),
             Kind::Notifications => listeners::listeners(env).components().cloned().collect(),
-            Kind::Admin => admin::admins(env).components().cloned().collect(),
+            Kind::Admin => admin::components(env),
         }
     }
 
@@ -51,7 +51,7 @@ impl Kind {
         match self {
             Kind::Accessibility => accessibility::accessibility(env).is_on(class),
             Kind::Notifications => listeners::listeners(env).is_on(class),
-            Kind::Admin => admin::admins(env).is_on(class),
+            Kind::Admin => admin::is_on(env, class),
         }
     }
 
@@ -59,7 +59,7 @@ impl Kind {
         match self {
             Kind::Accessibility => accessibility::accessibility(env).switch(env, class, on),
             Kind::Notifications => listeners::listeners(env).switch(env, class, on),
-            Kind::Admin => admin::admins(env).switch(env, class, on),
+            Kind::Admin => admin::switch_class(env, class, on),
         }
     }
 }
@@ -157,7 +157,7 @@ mod tests {
         let kind = |page: &str| Kind::of_page(&format!("android.settings.{page}"));
         assert_eq!(kind("ACCESSIBILITY_SETTINGS"), Some(Kind::Accessibility));
         assert_eq!(kind("ACTION_NOTIFICATION_LISTENER_SETTINGS"), Some(Kind::Notifications));
-        assert_eq!(Kind::of_page("android.app.action.ADD_DEVICE_ADMIN"), Some(Kind::Admin));
+        assert_eq!(Kind::of_page("android.settings.DEVICE_ADMIN_SETTINGS"), Some(Kind::Admin));
         assert_eq!(kind("WIFI_SETTINGS"), None);
     }
 }
