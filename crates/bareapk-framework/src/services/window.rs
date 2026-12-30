@@ -185,6 +185,11 @@ fn place(
 }
 
 impl Windows {
+    /// The place of an `IWindow` above the lowest one. None for a window that is not on the screen.
+    pub fn place_of(&self, env: &Env, window: Ref) -> Option<usize> {
+        self.list.lock().iter().position(|w| w.object.get(env) == window)
+    }
+
     #[allow(clippy::too_many_arguments)] // The interface has them.
     fn add(
         &self,

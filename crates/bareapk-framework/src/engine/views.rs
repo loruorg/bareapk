@@ -4,6 +4,7 @@ use bareapk_control::{Bounds, ViewNode};
 use bareapk_vm::{Env, Ref, Thrown};
 
 use crate::java;
+use crate::services::window;
 
 /// `AccessibilityNodeProvider.HOST_VIEW_ID`.
 const HOST: i32 = -1;
@@ -12,11 +13,25 @@ const NO_ID: i32 = -1;
 /// Deeper trees come only from views that contain themselves.
 const MOST_DEPTH: usize = 400;
 
-/// Runs `each` for the root view of every window, the oldest first.
+/// Runs `each` for the root view of every window, the lowest first.
 pub(super) fn each_root(env: &Env, each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
     let class = "android/view/WindowManagerGlobal";
     let global: Ref = env.call_static(class, "getInstance", "()Landroid/view/WindowManagerGlobal;", ())?;
-    java::for_each(env, env.field(global, "mViews")?, each)
+    let windows = window::windows_of(env.vm());
+    let (roots, mut places) = (env.ref_vec(), Vec::new());
+    java::for_each(env, env.field(global, "mRoots")?, |root| {
+        let view: Ref = env.field(root, "mView")?;
+        if !view.is_null() {
+            let own: Ref = env.field(root, "mWindow")?;
+            // The platform keeps them in the order in which they were made. A dialog can be older than its activity.
+            places.push(windows.as_ref().and_then(|w| w.place_of(env, own)));
+            roots.push(view);
+        }
+        Ok(())
+    })?;
+    let mut order: Vec<usize> = (0..places.len()).collect();
+    order.sort_by_key(|i| places[*i]);
+    order.into_iter().filter_map(|i| roots.get(i)).try_for_each(each)
 }
 
 pub(super) fn tree(env: &Env) -> Result<Vec<ViewNode>, Thrown> {

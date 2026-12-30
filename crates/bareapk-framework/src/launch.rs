@@ -106,6 +106,7 @@ fn kernel(
     image: &Image,
     app: &InstalledApp,
     device: &Device,
+    begin: Option<&Begin>,
 ) -> Result<Arc<Os>, Failure> {
     let layout = AndroidLayout {
         image: options.image.clone(),
@@ -122,6 +123,10 @@ fn kernel(
     let fail = |what: &str, e: bareapk_os::Errno| internal(format!("cannot prepare {what}: {}", e.message()));
     let mut config = OsConfig::android(&layout).map_err(|e| fail("the files of the session", e))?;
     config.properties = properties(options, image, device);
+    if let Some(begin) = begin {
+        config.identity.pid = begin.pid;
+        config.process_name.clone_from(&begin.process);
+    }
     for library in &app.libraries {
         // The image has the classes without the JAR around them. The runtime opens both forms.
         if let [file] = &library.files[..] {
@@ -143,7 +148,21 @@ pub(crate) struct Started {
     pub vm: Arc<Vm>,
 }
 
-pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Started, Failure> {
+/// The start of a process other than the first one.
+#[derive(Clone, Debug)]
+pub(crate) struct Begin {
+    pub pid: i32,
+    /// `android:process` of the activity.
+    pub process: String,
+    /// The intent that opens it, in the form of a `Parcel`.
+    pub intent: Vec<u8>,
+}
+
+pub(crate) fn start(
+    options: SessionOptions,
+    host: Arc<dyn EngineHost>,
+    begin: Option<Begin>,
+) -> Result<Started, Failure> {
     if options.apks.is_empty() {
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
     }
@@ -158,9 +177,9 @@ pub(crate) fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Resul
     let app =
         InstalledApp::install(&options.apks, &options.profile, &image, &config, options.grant_permissions)?;
     let network = crate::services::network::policy(&options.network)?;
-    let os = kernel(&options, &image, &app, &device)?;
+    let os = kernel(&options, &image, &app, &device, begin.as_ref())?;
     os.set_network_policy(network);
-    let session = Session::new(options, host, app, device, os.clone());
+    let session = Session::new(options, host, app, device, os.clone(), begin);
 
     let (tell, told) = sync_channel(1);
     let own = session.clone();
@@ -208,6 +227,8 @@ fn main_thread(session: &Arc<Session>, os: Arc<Os>, tell: &SyncSender<Result<Arc
 
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
+    // The first one gives the class library the platform's table of file types.
+    env.call_static::<()>("com/android/internal/os/RuntimeInit", "preForkInit", "()V", ())?;
     env.call_static::<()>("com/android/internal/os/RuntimeInit", "commonInit", "()V", ())?;
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;

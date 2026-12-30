@@ -1,5 +1,6 @@
 //! Answers the requests of a controller.
 
+pub(crate) mod again;
 mod idle;
 pub(crate) mod input;
 mod intents;
@@ -46,7 +47,16 @@ pub struct Runtime {
 impl Runtime {
     /// Starts an app, as [`start`](crate::start) does.
     pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Self, Failure> {
-        let Started { session, vm } = launch::start(options, host)?;
+        Self::begin(options, host, None)
+    }
+
+    /// Starts an app, or the next process of one that runs already.
+    fn begin(
+        options: SessionOptions,
+        host: Arc<dyn EngineHost>,
+        begin: Option<launch::Begin>,
+    ) -> Result<Self, Failure> {
+        let Started { session, vm } = launch::start(options, host, begin)?;
         Ok(Self { session, vm, fingers: Default::default(), frozen: Arc::default() })
     }
 
@@ -89,6 +99,18 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    /// The end of a process whose session goes on: none of its threads runs again. Their memory stays, as they cannot end.
+    fn retire(&self) {
+        if let Ok(frozen) = self.vm.freeze() {
+            std::mem::forget(frozen);
+        }
+        if let Some(jni) = self.session.jni()
+            && let Some(process) = jni.process()
+        {
+            process.freeze();
+        }
     }
 
     fn resume(&self) {

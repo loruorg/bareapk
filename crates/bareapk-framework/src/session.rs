@@ -12,10 +12,15 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::app::InstalledApp;
 use crate::device::Device;
+use crate::launch::Begin;
 
 pub(crate) struct Session {
     pub options: SessionOptions,
     pub host: Arc<dyn EngineHost>,
+    /// `android:process` of what runs here. Parts of the app with another one run here too.
+    pub process: String,
+    /// What this process was started for. The first activity takes it.
+    pub begin: Mutex<Option<Begin>>,
     pub app: InstalledApp,
     pub device: Device,
     pub os: Arc<Os>,
@@ -36,11 +41,16 @@ impl Session {
         app: InstalledApp,
         device: Device,
         os: Arc<Os>,
+        begin: Option<Begin>,
     ) -> Arc<Self> {
+        let process =
+            begin.as_ref().map_or_else(|| app.manifest.application.process.clone(), |b| b.process.clone());
         let log = Log { host: host.clone(), lines: Mutex::default(), more: Condvar::new() };
         Arc::new(Self {
             options,
             host,
+            process,
+            begin: Mutex::new(begin),
             app,
             device,
             os,

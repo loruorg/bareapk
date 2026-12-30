@@ -1,0 +1,12 @@
+Again: process com.bareapk.again
+Again: turn 0 null
+Again: process com.bareapk.again:other
+Again: other
+Again: process com.bareapk.again
+Again: turn 1 t0
+Again: process com.bareapk.again:other
+Again: other
+Again: process com.bareapk.again
+Again: turn 2 t1
+> {"request": "shell", "command": "dumpsys activity activities | grep -c Hist; pidof com.bareapk.again | wc -l"}
+< "output":"1\n1\n"

@@ -13,6 +13,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use crate::java;
+use crate::launch::Begin;
 use crate::natives::os::looper;
 use crate::services::package::info;
 use crate::services::window;
@@ -65,6 +66,10 @@ struct Outcome {
 
 struct Record {
     id: u64,
+    /// `android:process`. All run in one, so it matters only when that ends.
+    process: String,
+    /// The intent for a new process, if this is not the one of the activity.
+    parcel: Option<Vec<u8>>,
     token: Arc<Global>,
     class: String,
     intent: Arc<Global>,
@@ -130,7 +135,68 @@ impl<'a> Item<'a> {
     }
 }
 
+/// If the theme of an activity lets what lies below shine through, as a dialog does.
+fn is_translucent(env: &Env, info: Ref) -> Result<bool, Thrown> {
+    let theme: i32 = env.call(info, "getThemeResource", "()I", ())?;
+    let types = "()Landroid/app/Application;";
+    let app: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
+    if theme == 0 || app.is_null() {
+        return Ok(false);
+    }
+    let resources: Ref = env.call(app, "getResources", "()Landroid/content/res/Resources;", ())?;
+    let types = "()Landroid/content/res/Resources$Theme;";
+    let style: Ref = env.call(resources, "newTheme", types, ())?;
+    env.call::<()>(style, "applyStyle", "(IZ)V", (theme, true))?;
+    let value = env.new_object("android/util/TypedValue", "()V", ())?;
+    for name in ["windowIsTranslucent", "windowIsFloating"] {
+        let attribute = crate::system::resource(env, "attr", name)?;
+        let types = "(ILandroid/util/TypedValue;Z)Z";
+        if env.call::<bool>(style, "resolveAttribute", types, (attribute, value, true))?
+            && env.field::<i32>(value, "data")? != 0
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// An intent as the bytes of a `Parcel`. One with open files or binders cannot leave its process and loses its extras.
+fn to_bytes(env: &Env, intent: Ref) -> Result<Vec<u8>, Thrown> {
+    let bytes = |intent: Ref| -> Result<Vec<u8>, Thrown> {
+        let parcel: Ref = env.call_static("android/os/Parcel", "obtain", "()Landroid/os/Parcel;", ())?;
+        env.call::<()>(intent, "writeToParcel", "(Landroid/os/Parcel;I)V", (parcel, 0))?;
+        let array: Ref = env.call(parcel, "marshall", "()[B", ())?;
+        env.call::<()>(parcel, "recycle", "()V", ())?;
+        Ok(env.read_array::<i8>(array)?.into_iter().map(|b| b as u8).collect())
+    };
+    bytes(intent).or_else(|thrown| {
+        env.catch(thrown);
+        let plain = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
+        env.set_field(plain, "mExtras", Ref::NULL)?;
+        bytes(plain)
+    })
+}
+
+/// Reads an intent of [`to_bytes`].
+fn from_bytes(env: &Env, bytes: &[u8]) -> Result<Ref, Thrown> {
+    let parcel: Ref = env.call_static("android/os/Parcel", "obtain", "()Landroid/os/Parcel;", ())?;
+    let bytes: Vec<i8> = bytes.iter().map(|b| *b as i8).collect();
+    let array = env.new_array_from(&bytes)?;
+    env.call::<()>(parcel, "unmarshall", "([BII)V", (array, 0, bytes.len() as i32))?;
+    env.call::<()>(parcel, "setDataPosition", "(I)V", (0,))?;
+    let creator: Ref = env.static_field("android/content/Intent", "CREATOR")?;
+    env.call(creator, "createFromParcel", "(Landroid/os/Parcel;)Ljava/lang/Object;", (parcel,))
+}
+
 impl Stack {
+    /// The process that follows this one, if an activity waits for it.
+    pub fn next_process(&self) -> Option<Begin> {
+        let records = self.records.lock();
+        let waits = |r: &&Record| !r.finishing && r.parcel.is_some();
+        let next = records.list.iter().rev().find(waits)?;
+        Some(Begin { pid: 0, process: next.process.clone(), intent: next.parcel.clone()? })
+    }
+
     pub fn new(session: Arc<Session>) -> Self {
         Self {
             session,
@@ -299,6 +365,7 @@ impl Stack {
         flags: i32,
         result_to: Option<ResultTo>,
     ) -> Result<(), Thrown> {
+        let process = java::text_field(env, info, "processName")?.unwrap_or_default();
         let token = env.new_object("android/os/Binder", "()V", ())?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         // Who answers the intent is decided here, and the app must not decide again.
@@ -306,8 +373,13 @@ impl Stack {
         env.call::<Ref>(copy, "setComponent", types, (info::name_of(env, info)?,))?;
         let orientation = env.field(info, "screenOrientation")?;
         let info_flags: i32 = env.field(info, "flags")?;
+        // An activity of the system runs in every process.
+        let is_other = process != self.session.process && process != crate::system::PACKAGE;
+        let parcel = if is_other { Some(to_bytes(env, copy)?) } else { None };
         let record = Record {
             id: 0,
+            process,
+            parcel,
             token: Arc::new(env.global(token)),
             class,
             intent: Arc::new(env.global(copy)),
@@ -315,7 +387,7 @@ impl Stack {
             no_history: flags & FLAG_NO_HISTORY != 0 || info_flags & 0x80 != 0,
             state: State::Waiting,
             finishing: false,
-            translucent: false,
+            translucent: is_translucent(env, info)?,
             result_to,
             orientation,
             results: Vec::new(),
@@ -713,6 +785,16 @@ impl Stack {
     pub fn open_main(&self, env: &Env) -> Result<(), Thrown> {
         use bareapk_apk::manifest::ComponentKind::Activity;
         let app = &self.session.app;
+        if let Some(begin) = self.session.begin.lock().take() {
+            let intent = from_bytes(env, &begin.intent)?;
+            let class =
+                java::text_field(env, env.field(intent, "mComponent")?, "mClass")?.unwrap_or_default();
+            if let Some(component) = app.component(Activity, &class) {
+                let info = info::component(env, &self.session, component, 0)?;
+                let options = StartOptions { request_code: -1, ..StartOptions::default() };
+                return self.start(env, intent, info, options).map(|_| ());
+            }
+        }
         let named = self.session.options.activity.as_ref().map(|name| app.full_name(name));
         let component = match &named {
             Some(name) => app.component(Activity, name),
