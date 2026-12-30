@@ -531,12 +531,18 @@ impl Region {
         let (mut general, mut vector) = ([0u32; 32], [0u32; 32]);
         for b in &self.blocks {
             let w = LOOP.pow(b.depth);
-            for u in &self.uses[b.first..b.first + b.len] {
-                for r in 0..32 {
-                    let count = |set: u32| set >> r & 1;
-                    general[r] = general[r].saturating_add(w * (count(u.reads) + count(u.writes)));
-                    vector[r] = vector[r].saturating_add(w * (count(u.v_reads) + count(u.v_writes)));
+            let add = |all: &mut [u32; 32], mut set: u32| {
+                while set != 0 {
+                    let r = set.trailing_zeros() as usize;
+                    all[r] = all[r].saturating_add(w);
+                    set &= set - 1;
                 }
+            };
+            for u in &self.uses[b.first..b.first + b.len] {
+                add(&mut general, u.reads);
+                add(&mut general, u.writes);
+                add(&mut vector, u.v_reads);
+                add(&mut vector, u.v_writes);
             }
         }
         (general, vector)
