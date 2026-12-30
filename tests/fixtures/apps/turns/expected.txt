@@ -65,3 +65,10 @@ Turns: twice onCreate false
 Turns: twice onDestroy true
 Turns: twice onCreate true
 Turns: twice focus
+> {"request":"send","component":".Restless"}
+Turns: restless onResume
+> {"request":"send","component":".Plain"}
+Turns: plain 0 411x842 portrait day de-DE Dreht sich 0
+> {"request":"key","action":"press","code":4}
+Turns: restless onResume
+Turns: plain onDestroy false

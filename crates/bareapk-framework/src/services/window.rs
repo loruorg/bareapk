@@ -395,6 +395,16 @@ impl Windows {
         self.tell_change(env, |token| hidden.iter().all(|h| h.get(env) != token))
     }
 
+    /// The token of the activity that has a window.
+    fn owner_of(&self, env: &Env, window: Ref) -> Option<Arc<Global>> {
+        self.list.lock().iter().find(|w| w.object.get(env) == window).map(|w| w.owner.clone())
+    }
+
+    /// If an activity has a picture on the screen.
+    pub fn shows(&self, env: &Env, token: Ref) -> bool {
+        self.list.lock().iter().any(|w| w.owner.get(env) == token && w.visible && w.has_surface)
+    }
+
     /// Tells the windows of one activity what they missed.
     pub fn activity_changed(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
         self.tell_change(env, |t| t == token)
@@ -613,9 +623,15 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
                 },
             )
             .method("remove", |w: &W, env: &Env, window: Ref| w.remove(env, window))
-            .method("finishDrawing", |_: &W, env: &Env, _window: Ref, transaction: Ref| {
+            .method("finishDrawing", |w: &W, env: &Env, window: Ref, transaction: Ref| {
                 // Changes that the window wanted to come together with its picture.
-                if transaction.is_null() { Ok(()) } else { env.call(transaction, "apply", "()V", ()) }
+                if !transaction.is_null() {
+                    env.call::<()>(transaction, "apply", "()V", ())?;
+                }
+                match w.owner_of(env, window) {
+                    Some(owner) => super::activity::stack(env).drawn(env, owner.get(env)),
+                    None => Ok(()),
+                }
             })
             .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
                 w.show_bars(env, window, types)
