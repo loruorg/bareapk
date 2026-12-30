@@ -40,6 +40,8 @@ fn element(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
     let mut out = vec![kind];
     match u16::try_from(content.len()).unwrap_or(u16::MAX) {
         short @ ..0x80 => out.push(short as u8),
+        // Java refuses a length with a byte that it does not need.
+        middle @ ..0x100 => out.extend([0x81, middle as u8]),
         long => {
             out.push(0x82);
             out.extend(long.to_be_bytes());
@@ -170,6 +172,13 @@ fn link_all(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lengths_have_no_byte_too_much() {
+        let head = |size: usize| element(OCTET_STRING, &[&vec![0; size]])[1..].to_vec();
+        assert_eq!([head(127)[0], head(128)[0], head(255)[0]], [127, 0x81, 0x81]);
+        assert_eq!(head(256)[..3], [0x82, 1, 0]);
+    }
 
     #[test]
     fn makes_certificates() {

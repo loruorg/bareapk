@@ -3,6 +3,7 @@
 //! The rows are kept in a database in the profile, so a file has the same number each time. Before a question is answered,
 //! the database is compared with the files.
 
+mod facts;
 mod schema;
 
 use std::collections::HashMap;
@@ -25,8 +26,6 @@ use crate::session::Session;
 const FRESH: Duration = Duration::from_millis(1500);
 /// A shared folder of the host can have any size.
 const MOST_FILES: usize = 50_000;
-/// As much of a picture as has its size in most files.
-const HEAD: usize = 256 << 10;
 
 pub(super) struct Media {
     session: Arc<Session>,
@@ -151,36 +150,35 @@ impl Media {
     }
 
     fn refresh(&self, env: &Env, id: i64, file: &Found) -> Result<(), Thrown> {
-        let (width, height) = self.size_of(env, &file.path);
-        let sql = "UPDATE files SET _size = ?, date_modified = ?, width = ?, height = ? WHERE _id = ?";
-        let values = [Value::Int(file.size), Value::Int(file.changed), width, height, Value::Int(id)];
-        self.sql(env, sql, &values).map(|_| ())
+        let sql = "UPDATE files SET _size = ?, date_modified = ? WHERE _id = ? RETURNING media_type";
+        let rows = self.sql(env, sql, &[Value::Int(file.size), Value::Int(file.changed), Value::Int(id)])?;
+        self.describe(env, id, &file.path, rows.first().map_or(0, |r| r[0].to_int()))
     }
 
-    fn size_of(&self, env: &Env, path: &str) -> (Value, Value) {
+    /// Fills in what a file says about itself.
+    fn describe(&self, env: &Env, id: i64, path: &str, kind: i64) -> Result<(), Thrown> {
         let os = env.vm().os();
-        let head = files::read_some(os, path, HEAD).unwrap_or_default();
-        match bareapk_gfx::picture::inspect(&head) {
-            Ok(info) => (Value::Int(info.width.into()), Value::Int(info.height.into())),
-            Err(_) => (Value::Null, Value::Null),
+        let facts = env.blocking(|| facts::of(os, path, kind));
+        if facts.is_empty() {
+            return Ok(());
         }
+        let names: Vec<String> = facts.iter().map(|(name, _)| format!("{name} = ?")).collect();
+        let values: Vec<Value> = facts.into_iter().map(|(_, value)| value).chain([Value::Int(id)]).collect();
+        self.sql(env, &format!("UPDATE files SET {} WHERE _id = ?", names.join(", ")), &values)?;
+        if kind == schema::AUDIO { self.number_names(env, id) } else { Ok(()) }
     }
 
     /// Adds a row for a file and gives its number.
     fn add(&self, env: &Env, file: &Found, owner: Option<&str>) -> Result<i64, Thrown> {
         let mime = mime_of(env, &file.path)?;
         let kind = schema::media_type(&mime);
-        let (width, height) =
-            if kind == schema::IMAGE { self.size_of(env, &file.path) } else { (Value::Null, Value::Null) };
         let (folder, name) = file.path.rsplit_once('/').unwrap_or_default();
         let relative = folder.strip_prefix(STORAGE).unwrap_or(folder).trim_start_matches('/');
         let bucket = folder.rsplit('/').next().unwrap_or_default();
         let is_download = relative == "Download" || relative.starts_with("Download/");
         let sql = "INSERT INTO files (_data, _display_name, title, mime_type, media_type, _size, date_added, \
-                   date_modified, datetaken, width, height, bucket_id, bucket_display_name, relative_path, \
-                   is_download, owner_package_name, is_music, album) \
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7 * 1000, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?11)";
-        let music = kind == schema::AUDIO && !["Ringtones", "Alarms", "Notifications"].contains(&bucket);
+                   date_modified, datetaken, bucket_id, bucket_display_name, relative_path, is_download, \
+                   owner_package_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7 * 1000, ?8, ?9, ?10, ?11, ?12)";
         let values = [
             Value::from(file.path.as_str()),
             Value::from(name),
@@ -189,23 +187,18 @@ impl Media {
             Value::Int(kind),
             Value::Int(file.size),
             Value::Int(file.changed),
-            width,
-            height,
             Value::Int(java_hash(&folder.to_lowercase())),
             Value::from(bucket),
             Value::from(if relative.is_empty() { "/".to_owned() } else { format!("{relative}/") }.as_str()),
             Value::Int(is_download.into()),
             owner.map_or(Value::Null, Value::from),
-            Value::Int(music.into()),
         ];
         let mut base = self.base.lock();
         let result = base.query(sql, &values);
         let id = base.last_insert_rowid();
         drop(base);
         result.map_err(|e| failed(env, &e))?;
-        if kind == schema::AUDIO {
-            self.number_names(env, id)?;
-        }
+        self.describe(env, id, &file.path, kind)?;
         Ok(id)
     }
 

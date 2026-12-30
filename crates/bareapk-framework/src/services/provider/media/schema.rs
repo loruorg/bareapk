@@ -5,6 +5,7 @@ pub(super) const VERSION: &str = "1400:1";
 
 pub(super) const IMAGE: i64 = 1;
 pub(super) const AUDIO: i64 = 2;
+pub(super) const VIDEO: i64 = 3;
 
 /// `MediaStore.Files.FileColumns.MEDIA_TYPE_*`.
 pub(super) fn media_type(mime: &str) -> i64 {
