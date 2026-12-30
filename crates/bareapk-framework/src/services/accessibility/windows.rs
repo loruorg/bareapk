@@ -105,7 +105,9 @@ impl Known {
     pub fn infos(&self, env: &Env, connection: i32) -> Result<Ref, Thrown> {
         let shown = self.shown(env)?;
         let count = shown.len() as i32;
-        let list = java::list(env, (0..count).zip(&shown), |(above, s)| info(env, s, count - above - 1, connection))?;
+        let list = java::list(env, (0..count).zip(&shown), |(above, s)| {
+            info(env, s, count - above - 1, connection)
+        })?;
         let class = "android/view/accessibility/AccessibilityWindowInfo$WindowListSparseArray";
         let out = env.new_object(class, "()V", ())?;
         env.call::<()>(out, "put", "(ILjava/lang/Object;)V", (0, list))?;

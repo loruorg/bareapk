@@ -83,7 +83,8 @@ type S = Arc<Shortcuts>;
 struct Slot(OnceLock<S>);
 
 pub(crate) fn shortcuts(env: &Env) -> S {
-    let make = || Arc::new(Shortcuts { session: session(env), state: Mutex::default(), file: Mutex::default() });
+    let make =
+        || Arc::new(Shortcuts { session: session(env), state: Mutex::default(), file: Mutex::default() });
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 
