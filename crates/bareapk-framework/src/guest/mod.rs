@@ -208,7 +208,10 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
         absent::helper(library("libnativehelper.so")),
         absent::objects(library("libOpenMAXAL.so")),
     ];
-    let egl = HostLibrary::new("libEGL.so").rest(crate::gl::egl_function(vm));
+    let runtime = Arc::downgrade(vm);
+    let egl = HostLibrary::new("libEGL.so")
+        .rest(crate::gl::egl_function(vm))
+        .opened(move || crate::gl::start_ahead(runtime));
     let gl = ["libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so"];
     let gl = gl.map(|name| HostLibrary::new(name).rest(crate::gl::gl_function(vm)));
     all.into_iter().map(|l| l.library).chain([egl]).chain(gl).collect()

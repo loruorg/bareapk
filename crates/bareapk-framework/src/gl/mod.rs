@@ -53,6 +53,26 @@ pub(crate) fn of(vm: &Arc<Vm>) -> Arc<Gl> {
     })
 }
 
+/// Starts the graphics card on its own thread, for an app that loads a library with OpenGL. Its first picture would wait for
+/// the driver otherwise.
+pub(crate) fn start_ahead(vm: Weak<Vm>) {
+    let work = move || {
+        let gl = vm.upgrade().map(|vm| of(&vm));
+        if let Some(gl) = gl {
+            gl.egl.start_ahead();
+        }
+    };
+    // Without a thread, the first context starts it.
+    let _ = std::thread::Builder::new().name("graphics start".to_owned()).spawn(work);
+}
+
+/// Gives a graphics card back that the app never used.
+pub(crate) fn rest(vm: &Vm) {
+    if let Some(gl) = vm.known_extension::<Gl>() {
+        gl.egl.rest();
+    }
+}
+
 impl Gl {
     /// Writes what the shaders and draws of the current context had to say into the log of the app.
     fn log_notes(&self) {

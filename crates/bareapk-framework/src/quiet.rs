@@ -176,6 +176,7 @@ fn give_up(vm: &Arc<Vm>) {
             quiet.look();
         }
     }
+    crate::gl::rest(vm);
     natives::database::release_memory(vm);
     bareapk_gfx::clear_caches();
     bareapk_gfx::bitmap::rest_bitmaps();
