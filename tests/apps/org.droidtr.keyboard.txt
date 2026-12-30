@@ -1,0 +1,40 @@
+# A keyboard for Turkish and other languages.
+apk org.droidtr.keyboard_66.apk
+sha256 785c6f865c92dc23f90574c58d8f02acb92e2be6e2560621f69ad64c2bc4c9d8
+
+> start
+> wait_for text=Keyboard Layout
+> picture settings
+
+# A person switches a keyboard on in the settings of the phone.
+> press_key home
+> wait_for text=Keyboards
+> tap class=Switch
+> tap text=Try the keyboard here
+> wait_for text=Q
+> tap text=Q
+> tap text=w
+> tap text=3
+> find class=EditText
+< "text":"Qw3"
+> picture keyboard
+
+> rotate landscape
+> wait_for text=Keyboards
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for text=Keyboards
+> wait_for_idle
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for text=Keyboards
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for text=Keyboards
+> picture large
+
+> stop
+> start
+> wait_for text=Keyboard Layout

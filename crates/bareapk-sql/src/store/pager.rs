@@ -139,6 +139,13 @@ fn next_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+fn page_size_in(head: &[u8]) -> usize {
+    match u16_at(head, header::PAGE_SIZE) {
+        1 => 65536,
+        size => size,
+    }
+}
+
 impl Pager {
     /// Opens a file, or a database in memory if the path is empty.
     pub fn open(
@@ -328,11 +335,22 @@ impl Pager {
         self.data_version += 1;
     }
 
+    /// The size of the pages, without a lock: it never changes while others use the file.
+    pub fn known_page_size(&self) -> Result<usize> {
+        let mut head = [0; 100];
+        match &self.file {
+            Some(file) if self.access == Access::None && file.read(0, &mut head)? == head.len() => {
+                if head[..16] != *TITLE {
+                    return Err(Error::new(code::NOTADB, "file is not a database"));
+                }
+                Ok(page_size_in(&head))
+            }
+            _ => Ok(self.page_size),
+        }
+    }
+
     fn set_page_size(&mut self, head: &[u8]) -> Result<()> {
-        let size = match u16_at(head, header::PAGE_SIZE) {
-            1 => 65536,
-            n => n,
-        };
+        let size = page_size_in(head);
         let reserved = usize::from(head[header::RESERVED]);
         if !size.is_power_of_two() || size < 512 || size - reserved < 480 {
             return Err(Error::new(code::NOTADB, "file is not a database"));

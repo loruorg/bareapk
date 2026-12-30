@@ -6,6 +6,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::activity::sleep;
 use crate::java;
 use crate::session::Session;
 
@@ -13,6 +14,7 @@ const DEFAULT_DISPLAY: i32 = 0;
 /// `DisplayManagerGlobal.EVENT_DISPLAY_CHANGED`.
 const EVENT_CHANGED: i32 = 2;
 const TYPE_INTERNAL: i32 = 1;
+const STATE_OFF: i32 = 1;
 const STATE_ON: i32 = 2;
 /// `FLAG_SUPPORTS_PROTECTED_BUFFERS`, `FLAG_SECURE`, `FLAG_TRUSTED`.
 const FLAGS: i32 = 1 | 2 | 1 << 7;
@@ -32,8 +34,9 @@ pub(crate) fn info(env: &Env, session: &Session) -> Result<Ref, Thrown> {
     int("displayId", DEFAULT_DISPLAY)?;
     int("type", TYPE_INTERNAL)?;
     int("flags", FLAGS)?;
-    int("state", STATE_ON)?;
-    java::set_known(env, out, "committedState", STATE_ON)?;
+    let shown = if sleep::is_asleep(env.vm()) { STATE_OFF } else { STATE_ON };
+    int("state", shown)?;
+    java::set_known(env, out, "committedState", shown)?;
     java::set_text(env, out, "name", Some("Built-in Screen"))?;
     java::set_text(env, out, "uniqueId", Some("local:0"))?;
     let (left, top, right, bottom) = state.app_frame();

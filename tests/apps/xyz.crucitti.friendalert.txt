@@ -1,0 +1,53 @@
+# Reminds of friends that one has not talked to for a long time.
+apk xyz.crucitti.friendalert_3.apk
+sha256 4dd2a2bb690874d258ca3777722c52b331de8c5605158a4bac1024e8dfff9a43
+
+> start
+> wait_for desc=Add contact
+
+# The person enters a friend in the contacts of the phone.
+> press_key home
+> tap text=CONTACTS
+> tap text=ADD CONTACT
+> type_text {"selector":"text=Name","text":"Anna Lee"}
+> type_text {"selector":"text=Phone","text":"+49 30 1234567"}
+> tap text=SAVE
+> wait_for text~=Anna Lee
+> picture contacts
+> stop
+> start
+> tap desc=Add contact
+> wait_for text=Anna Lee
+> picture add
+> tap text=Anna Lee
+> wait_for text=Last Contact:
+> tap text=Frequent
+> picture anna
+> tap text=SAVE
+> wait_for_idle
+> picture saved
+> stop
+> start
+> wait_for text=Anna Lee
+> tap desc=Settings
+> wait_for_idle
+> picture settings
+
+> rotate landscape
+> wait_for desc=Navigate up
+> picture landscape
+> rotate portrait
+> set_theme dark
+> wait_for desc=Navigate up
+> picture dark
+> set_theme light
+> resize {"width":720,"height":1280,"density":320}
+> wait_for desc=Navigate up
+> picture small
+> resize {"width":1600,"height":2560,"density":320}
+> wait_for desc=Navigate up
+> picture large
+
+> stop
+> start
+> wait_for text=Anna Lee
