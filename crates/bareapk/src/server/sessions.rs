@@ -55,6 +55,8 @@ pub struct StartApp {
     /// Show a window. Without it the app is headless.
     #[serde(default)]
     window: bool,
+    /// Play the sound of the app on this computer. Without it, an app in a window has sound and a headless one is silent.
+    sound: Option<bool>,
 }
 
 impl StartApp {
@@ -85,6 +87,9 @@ impl StartApp {
         }
         if let Some(activity) = self.activity {
             app = app.activity(activity);
+        }
+        if let Some(sound) = self.sound {
+            app = app.sound(sound);
         }
         if let Some(folder) = self.shared_folder {
             app = app.shared_folder(folder);

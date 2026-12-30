@@ -309,17 +309,34 @@ impl Os {
     /// Puts a file with fixed contents into the file tree, owned by root. It lies in memory, and takes the place of a file that
     /// a mount has at this path.
     pub fn add_file(&self, path: &str, contents: Vec<u8>, mode: u32) -> Result<()> {
-        let rel = path.trim_start_matches('/');
-        self.root_fs.put(rel, Some(contents), None, mode)?;
+        self.root_fs.put(path.trim_start_matches('/'), Some(contents), None, mode)?;
+        self.uncover(path);
+        Ok(())
+    }
+
+    /// The same for a file whose contents are made when a program opens it first or asks for its size. The files that a mount
+    /// has at this path cannot be read any more by their guest path when that happens.
+    pub fn add_late_file(
+        &self,
+        path: &str,
+        make: impl FnOnce() -> Vec<u8> + Send + 'static,
+        mode: u32,
+    ) -> Result<()> {
+        self.root_fs.put_late(path.trim_start_matches('/'), Box::new(make), mode)?;
+        self.uncover(path);
+        Ok(())
+    }
+
+    /// Lets a file of the root be seen where a mount lies over it.
+    fn uncover(&self, path: &str) {
         let covered = |m: &MountPoint| !m.at.is_empty() && path.starts_with(&format!("{}/", m.at));
         if self.mounts.list().iter().any(|m| covered(m) || m.at == path) {
             self.mounts.add(MountPoint {
                 at: path.to_owned(),
                 fs: self.root_fs.clone(),
-                root: rel.to_owned(),
+                root: path.trim_start_matches('/').to_owned(),
             });
         }
-        Ok(())
     }
 
     /// The host file behind a guest path, for programs of the host that need one. `None` for files without one.
