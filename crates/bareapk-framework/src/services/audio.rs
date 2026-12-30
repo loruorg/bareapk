@@ -7,6 +7,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::activity::broadcasts::{self, broadcasts, put_int};
 use crate::natives::media;
 
 /// Highest volumes of the streams `AudioManager.STREAM_*`, in their order. They start there, because the computer has a volume
@@ -90,20 +91,70 @@ impl Audio {
         if self.muted.lock()[at] { 0 } else { self.volumes.lock()[at] }
     }
 
-    fn set_volume(&self, env: &Env, stream: i32, volume: i32) {
-        let at = index(stream);
+    fn set_volume(&self, env: &Env, stream: i32, volume: i32) -> Result<(), Thrown> {
+        let (at, before) = (index(stream), self.volume(env, stream));
         self.volumes.lock()[at] = volume.clamp(lowest(stream), HIGHEST[at]);
-        self.muted.lock()[at] = false;
+        let was_muted = std::mem::replace(&mut self.muted.lock()[at], false);
         self.apply(env, stream);
+        self.tell_volume(env, stream, before)?;
+        if was_muted { self.tell_mute(env, stream, false) } else { Ok(()) }
     }
 
-    fn mute(&self, env: &Env, stream: i32, change: impl FnOnce(bool) -> bool) {
-        {
+    fn mute(&self, env: &Env, stream: i32, change: impl FnOnce(bool) -> bool) -> Result<(), Thrown> {
+        let before = self.volume(env, stream);
+        let (was, is) = {
             let mut muted = self.muted.lock();
             let m = &mut muted[index(stream)];
-            *m = change(*m);
+            let was = std::mem::replace(m, change(*m));
+            (was, *m)
+        };
+        if was == is {
+            return Ok(());
         }
         self.apply(env, stream);
+        self.tell_volume(env, stream, before)?;
+        self.tell_mute(env, stream, is)
+    }
+
+    /// Tells all receivers that a stream has another volume.
+    fn tell_volume(&self, env: &Env, stream: i32, before: i32) -> Result<(), Thrown> {
+        let now = self.volume(env, stream);
+        if now == before || !broadcasts::exist(env.vm()) {
+            return Ok(());
+        }
+        let stream = index(stream) as i32;
+        broadcasts(env).send_system(env, "android.media.VOLUME_CHANGED_ACTION", |intent| {
+            for (name, value) in [
+                ("EXTRA_VOLUME_STREAM_TYPE", stream),
+                ("EXTRA_VOLUME_STREAM_TYPE_ALIAS", stream),
+                ("EXTRA_VOLUME_STREAM_VALUE", now),
+                ("EXTRA_PREV_VOLUME_STREAM_VALUE", before),
+            ] {
+                put_int(env, intent, &format!("android.media.{name}"), value)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn tell_mute(&self, env: &Env, stream: i32, muted: bool) -> Result<(), Thrown> {
+        if !broadcasts::exist(env.vm()) {
+            return Ok(());
+        }
+        broadcasts(env).send_system(env, "android.media.STREAM_MUTE_CHANGED_ACTION", |intent| {
+            put_int(env, intent, "android.media.EXTRA_VOLUME_STREAM_TYPE", index(stream) as i32)?;
+            let name = env.new_string("android.media.EXTRA_STREAM_VOLUME_MUTED")?;
+            let types = "(Ljava/lang/String;Z)Landroid/content/Intent;";
+            env.call::<Ref>(intent, "putExtra", types, (name, muted)).map(|_| ())
+        })
+    }
+
+    fn set_ringer(&self, env: &Env, mode: i32) -> Result<(), Thrown> {
+        if self.ringer.swap(mode, Ordering::Relaxed) == mode || !broadcasts::exist(env.vm()) {
+            return Ok(());
+        }
+        broadcasts(env).send_system(env, "android.media.RINGER_MODE_CHANGED", |intent| {
+            put_int(env, intent, "android.media.EXTRA_RINGER_MODE", mode)
+        })
     }
 
     /// Gives the volume of a stream to the mixer.
@@ -113,17 +164,17 @@ impl Audio {
     }
 
     /// `AudioManager.ADJUST_*`: 1 louder, -1 softer, -100 off, 100 on, 101 the other of both.
-    fn adjust(&self, env: &Env, stream: i32, how: i32) {
+    fn adjust(&self, env: &Env, stream: i32, how: i32) -> Result<(), Thrown> {
         let at = index(stream);
         match how {
             1 | -1 => {
                 let now = self.volumes.lock()[at];
-                self.set_volume(env, stream, now + how);
+                self.set_volume(env, stream, now + how)
             }
             -100 => self.mute(env, stream, |_| true),
             100 => self.mute(env, stream, |_| false),
             101 => self.mute(env, stream, |now| !now),
-            _ => {}
+            _ => Ok(()),
         }
     }
 
@@ -208,7 +259,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isVolumeFixed", |_: &A, _: &Env| false)
         .method("getRingerModeExternal", ringer)
         .method("getRingerModeInternal", ringer)
-        .method("setRingerModeExternal", |a: &A, _: &Env, mode: i32| a.ringer.store(mode, Ordering::Relaxed))
+        .method("setRingerModeExternal", A::set_ringer)
         .method("getMode", |a: &A, _: &Env| a.mode.load(Ordering::Relaxed))
         .method("setMode", |a: &A, _: &Env, mode: i32| a.mode.store(mode, Ordering::Relaxed))
         .method("requestAudioFocus", A::request)
@@ -216,6 +267,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isMusicActive", |_: &A, env: &Env, remotely: bool| {
             !remotely && media::mixer(env.vm()).is_group_active(MUSIC)
         })
+        .method("getCommunicationDevice", |_: &A, _: &Env| media::SPEAKER)
         .method("isSpeakerphoneOn", |_: &A, _: &Env| false)
         .method("isBluetoothScoOn", |_: &A, _: &Env| false)
         .method("isBluetoothA2dpOn", |_: &A, _: &Env| false)

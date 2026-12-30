@@ -162,6 +162,16 @@ makes a copy first (`java::copy`).
 counted. `services/activity/stack.rs` decides which activity runs, and `services/window.rs` where windows are and who gets
 touches and keys.
 
+## Screens of the system
+
+What belongs to the system of a phone and not to an app is an activity of the package `android` in `system/`: the file picker, the
+list of apps for an intent, permissions, settings, and the home screen. The home screen is the host for widgets
+(`services/widgets.rs`) and tiles (`services/tiles.rs`), and it switches accessibility services on
+(`services/accessibility.rs`). `services/bound.rs` holds services of the app that the system itself binds.
+
+The bars of a phone are off by default, and then their insets and sizes are 0. The option `system_bars` draws them over the
+windows (`bars.rs`). Their buttons send the keys for back and home.
+
 ## Test apps
 
 `tests/fixtures/apps` has small apps in Java. `cargo xtask app-fixtures` builds them with the Android SDK, and

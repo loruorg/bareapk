@@ -168,7 +168,12 @@ fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
             }
             call.inherited(env)?;
             match (&*name, &screen.more) {
-                ("onCreate", _) => (screen.open)(env, own)?,
+                ("onCreate", _) => {
+                    (screen.open)(env, own)?;
+                    if screen.theme == FULL {
+                        ui::fit_bars(env, own)?;
+                    }
+                }
                 ("onResume", Some(more)) => (more.resume)(env, own)?,
                 _ => {}
             }

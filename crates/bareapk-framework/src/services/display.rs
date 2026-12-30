@@ -114,6 +114,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerCallbackWithEventMask", |_: &Displays, env: &Env, callback: Ref| {
             listen(env, callback)
         })
+        // There is no wireless screen.
+        .method("getWifiDisplayStatus", |_: &Displays, env: &Env| {
+            env.new_object("android/hardware/display/WifiDisplayStatus", "()V", ())
+        })
         .method("getOverlaySupport", |_: &Displays, _: &Env| Ref::NULL)
         .build(env)
 }

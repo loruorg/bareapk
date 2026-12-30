@@ -647,7 +647,8 @@ mod tests {
         let names: Vec<_> = all().iter().map(|action| action.name).collect();
         let expected = "info stats screenshot view_tree find wait_for wait_for_idle tap tap_at long_press long_press_at swipe pinch scroll \
             press_key type_text open_url send_intent rotate resize set_theme set_locale set_network set_location set_battery \
-            set_permission get_clipboard set_clipboard notifications logs shell pause resume";
+            set_permission get_clipboard set_clipboard notifications tap_notification dismiss_notification \
+            logs shell pause resume";
         assert_eq!(names, expected.split_whitespace().collect::<Vec<_>>());
     }
 
