@@ -12,12 +12,12 @@ use bareapk_gfx::picture::{
 use bareapk_gfx::raster::PixelFormat;
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 
-use super::animator::callback;
 use super::bitmap::{NewBitmap, color_space_object, new_object};
 use super::canvas::CanvasPeer;
 use super::decode::{bytes_object, insets_object, note};
 use super::peers::{ColorFilterPeer, SpacePeer, read_rect, write_rect};
-use super::streams::{read_all, read_asset, read_descriptor};
+use super::streams::{read_all, read_asset, read_buffer, read_descriptor};
+use crate::natives::os::looper::Looper;
 
 /// The Rust side of an `ImageDecoder`.
 struct Decoder {
@@ -183,8 +183,7 @@ fn register_decoder(reg: &mut Registry) {
             "nCreate",
             descriptor!("(Ljava/nio/ByteBuffer;II"),
             |env: &Env, buffer: Ref, start: i32, end: i32, _animated: bool, source: Ref| {
-                let bytes = super::streams::BufferPart::between(env, buffer, start, end)?.to_vec();
-                create(env, bytes, source)
+                create(env, read_buffer(env, buffer, start, end)?, source)
             },
         )
         .method(
@@ -278,14 +277,25 @@ fn draw_moving(env: &Env, a: A, canvas: Peer<CanvasPeer>) -> i64 {
     }
 }
 
-fn set_end_listener(env: &Env, a: A, listener: Ref) {
-    let listener = listener.non_null().map(|weak| {
-        callback(env, weak, |env, weak| {
+/// The listener runs on the thread that sets it, whichever thread draws the last frame.
+fn set_end_listener(env: &Env, a: A, listener: Ref) -> Result<(), Thrown> {
+    let Some(weak) = listener.non_null() else {
+        a.0.set_listener(None);
+        return Ok(());
+    };
+    let looper = Looper::of_this_thread(env).ok_or_else(|| {
+        env.throw_state("Must set AnimatedImageDrawable's AnimationCallback on a thread with a looper!")
+    })?;
+    let weak = Arc::new(env.global(weak));
+    a.0.set_listener(Some(Arc::new(move || {
+        let weak = weak.clone();
+        looper.post(move |env| {
             const DRAWABLE: &str = "android/graphics/drawable/AnimatedImageDrawable";
-            env.call_static(DRAWABLE, "callOnAnimationEnd", "(Ljava/lang/ref/WeakReference;)V", (weak,))
-        })
-    });
-    a.0.set_listener(listener);
+            let descriptor = "(Ljava/lang/ref/WeakReference;)V";
+            env.call_static(DRAWABLE, "callOnAnimationEnd", descriptor, (weak.get(env),))
+        });
+    })));
+    Ok(())
 }
 
 fn register_moving(reg: &mut Registry) {
