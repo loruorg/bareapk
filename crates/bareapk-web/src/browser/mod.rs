@@ -265,7 +265,10 @@ impl Host {
             old.reap();
         }
         let program = self.program().ok_or("this computer has no browser")?.clone();
-        let options = self.options.lock().clone();
+        let mut options = self.options.lock().clone();
+        // The browser and its font library have a working folder of their own.
+        options.folder = std::path::absolute(&options.folder)
+            .map_err(|e| format!("cannot use the folder {}: {e}", options.folder.display()))?;
         if self.forgets.swap(false, Ordering::AcqRel) {
             for name in ["Local Storage", "Session Storage", "IndexedDB", "Service Worker", "databases"] {
                 // Most of them do not exist.
@@ -278,7 +281,11 @@ impl Host {
         command.args(arguments(&options)).arg(format!("--user-data-dir={}", options.folder.display()));
         command.stdin(std::process::Stdio::null());
         command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        if let Some(list) = options.fonts.as_deref().filter(|_| cfg!(target_os = "linux")).and_then(font_list)
+        if let Some(list) = options
+            .fonts
+            .as_deref()
+            .filter(|_| cfg!(target_os = "linux"))
+            .and_then(|fonts| font_list(fonts, &options.folder))
         {
             command.env("FONTCONFIG_FILE", list);
         }
@@ -389,8 +396,8 @@ fn arguments(options: &Options) -> Vec<String> {
 }
 
 /// A list for the font library of Linux that names the fonts of the platform first and those of the computer after them.
-fn font_list(fonts: &std::path::Path) -> Option<PathBuf> {
-    let file = std::env::temp_dir().join(format!("bareapk-fonts-{}.conf", std::process::id()));
+fn font_list(fonts: &std::path::Path, folder: &std::path::Path) -> Option<PathBuf> {
+    let file = folder.join("fonts.conf");
     let alias = |generic: &str, family: &str| {
         format!(
             "<match target=\"pattern\"><test name=\"family\"><string>{generic}</string></test>\

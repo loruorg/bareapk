@@ -6,6 +6,7 @@ use bareapk_vm::{Env, Global, Kind, Ref, This, Thrown};
 use bareapk_web::page::*;
 use parking_lot::Mutex;
 
+use super::on_main;
 use super::view::{Slot, View, origin_uri};
 use crate::java;
 
@@ -400,10 +401,16 @@ fn position(
         return Ok(());
     }
     let web = view.web.clone();
-    // The device has no position of its own, so a page that may ask gets none.
+    let vm = web.vm();
     let answer = move |is_allowed: bool| {
-        let _ = is_allowed;
-        reply(None);
+        if !is_allowed {
+            return reply(None);
+        }
+        on_main(&vm, move |env| {
+            // An app without the permission has no position to give away.
+            reply(env.ignore(last_position(env)).flatten());
+            Ok(())
+        });
     };
     let name = format!("{}/", origin.trim_end_matches('/'));
     if let Some(is_allowed) = web.stores.position_allowed(&name) {
@@ -433,6 +440,31 @@ fn position(
     let callback = env.new_of_kind(POSITION, "()V", (), Once::new(given))?;
     let descriptor = "(Ljava/lang/String;Landroid/webkit/GeolocationPermissions$Callback;)V";
     env.call(client, "onGeolocationPermissionsShowPrompt", descriptor, (env.new_string(&name)?, callback))
+}
+
+/// The last position of the device: latitude, longitude, accuracy.
+fn last_position(env: &Env) -> Result<Option<(f64, f64, f64)>, Thrown> {
+    let context: Ref = env.call_static(
+        "android/app/ActivityThread",
+        "currentApplication",
+        "()Landroid/app/Application;",
+        (),
+    )?;
+    let text = "(Ljava/lang/String;)Ljava/lang/Object;";
+    let manager: Ref = env.call(context, "getSystemService", text, (env.new_string("location")?,))?;
+    if manager.is_null() {
+        return Ok(None);
+    }
+    for provider in ["fused", "gps", "network"] {
+        let text = "(Ljava/lang/String;)Landroid/location/Location;";
+        let place: Ref = env.call(manager, "getLastKnownLocation", text, (env.new_string(provider)?,))?;
+        if !place.is_null() {
+            let near: f32 = env.call(place, "getAccuracy", "()F", ())?;
+            let degrees = |name: &str| env.call::<f64>(place, name, "()D", ());
+            return Ok(Some((degrees("getLatitude")?, degrees("getLongitude")?, near.into())));
+        }
+    }
+    Ok(None)
 }
 
 /// `onCreateWindow`: the app puts a view for the window into a message.

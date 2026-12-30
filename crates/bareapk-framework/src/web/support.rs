@@ -8,7 +8,7 @@ use bareapk_web::page::Message;
 
 use super::messages::{self, Hearer};
 use super::view::{View, origin_uri};
-use super::{give, uri, web};
+use super::{give, on_main, uri, web};
 use crate::java;
 
 /// The class that the library looks for, and its one method.
@@ -258,14 +258,11 @@ fn page(env: &Env, view: Arc<View>) -> Result<Ref, Thrown> {
                 let id = env.global(id);
                 let vm = view.web.vm();
                 view.page().when_drawn(Box::new(move |()| {
-                    let main = vm.upgrade().and_then(|vm| crate::natives::os::looper::main(&vm));
-                    if let Some(main) = main {
-                        main.post(move |env| {
-                            let arguments = [id.get(env)];
-                            call(env, callback.get(env), "VisualStateCallback", "onComplete", &arguments)
-                                .map(|_| ())
-                        });
-                    }
+                    on_main(&vm, move |env| {
+                        let arguments = [id.get(env)];
+                        call(env, callback.get(env), "VisualStateCallback", "onComplete", &arguments)
+                            .map(|_| ())
+                    });
                 }));
                 Ok(Ref::NULL)
             }

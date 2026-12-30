@@ -381,6 +381,13 @@ impl Core {
     // --- Scripts ---
 
     /// Asks `agent.js` in the main frame. The answer is null when there is no document.
+    /// A call of the agent with a place of the view, in the units of the document's window.
+    fn at_place(&self, name: &str, x: f32, y: f32) -> String {
+        let density = self.state.lock().size.density.max(0.1);
+        let (x, y) = (x / density, y / density);
+        format!("{{const v=visualViewport;bareapk.{name}({x}/v.scale+v.offsetLeft,{y}/v.scale+v.offsetTop)}}")
+    }
+
     pub(super) fn ask_agent(&self, script: String, reply: impl FnOnce(Value) + Send + 'static) {
         let (place, agent) = {
             let state = self.state.lock();
@@ -793,13 +800,7 @@ impl Page for Core {
     }
 
     fn hit(&self, x: f32, y: f32, reply: Reply<Hit>) {
-        let density = self.state.lock().size.density.max(0.1);
-        let script = format!(
-            "bareapk.hit({}/visualViewport.scale+visualViewport.offsetLeft,{}/visualViewport.scale+visualViewport.offsetTop)",
-            x / density,
-            y / density
-        );
-        self.ask_agent(script, move |hit| {
+        self.ask_agent(self.at_place("hit", x, y), move |hit| {
             let text = |name: &str| hit[name].as_str().map(str::to_owned);
             reply(Hit {
                 link: text("link"),
@@ -865,6 +866,37 @@ impl Page for Core {
             let done = place.call("Page.captureSnapshot", json!({ "format": "mhtml" }));
             reply(done.ok().and_then(|d| Some(d["data"].as_str()?.as_bytes().to_vec())));
         });
+    }
+
+    fn print(&self, (width, height): (f32, f32), reply: Reply<Option<Vec<u8>>>) {
+        self.when_there(move |_, place| {
+            let params = json!({ "paperWidth": width, "paperHeight": height, "printBackground": false });
+            let done = place.call("Page.printToPDF", params);
+            use base64::Engine;
+            let file =
+                done.ok().and_then(|d| base64::prelude::BASE64_STANDARD.decode(d["data"].as_str()?).ok());
+            reply(file);
+        });
+    }
+
+    fn is_touch_free(&self, reply: Reply<bool>) {
+        self.ask_agent("bareapk.isTouchFree()".into(), move |is_free| {
+            reply(is_free.as_bool().unwrap_or(true))
+        });
+    }
+
+    fn select_at(&self, x: f32, y: f32, reply: Reply<bool>) {
+        self.ask_agent(self.at_place("selectAt", x, y), move |is_there| {
+            reply(is_there.as_bool().unwrap_or_default())
+        });
+    }
+
+    fn select_all(&self) {
+        self.ask_agent("bareapk.selectAll()".into(), |_| {});
+    }
+
+    fn clear_selection(&self) {
+        self.ask_agent("bareapk.clearSelection()".into(), |_| {});
     }
 
     fn exit_fullscreen(&self) {

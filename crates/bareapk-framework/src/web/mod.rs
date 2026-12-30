@@ -9,9 +9,11 @@ mod history;
 mod messages;
 mod nodes;
 mod objects;
+mod printing;
 mod questions;
 mod requests;
 mod screen;
+mod selecting;
 mod settings;
 mod stores;
 mod support;
@@ -26,6 +28,7 @@ use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
 use bareapk_web::switch::Engines;
 
+use crate::natives::os::looper;
 use crate::session::Session;
 use worker::Worker;
 
@@ -113,6 +116,13 @@ pub(crate) fn register(reg: &mut Registry) {
 fn uri(env: &Env, url: &str) -> Result<Ref, Thrown> {
     let text = env.new_string(url)?;
     env.call_static("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", (text,))
+}
+
+/// Runs work on the main thread, if the program still runs.
+fn on_main(vm: &Weak<Vm>, work: impl FnOnce(&Env) -> Result<(), Thrown> + Send + 'static) {
+    if let Some(main) = vm.upgrade().and_then(|vm| looper::main(&vm)) {
+        main.post(work);
+    }
 }
 
 /// Gives a value to a `ValueCallback`, which can be null.

@@ -155,7 +155,12 @@ impl Page for Switch {
     fn picture(&self) -> Picture {
         match self.browser().map(|b| b.picture()) {
             Some(Picture::None) | None => self.small_picture(),
-            Some(picture) => picture,
+            Some(picture) => {
+                // From here on nobody needs the page of the small engine.
+                let old = self.state.lock().now.take();
+                drop(old);
+                picture
+            }
         }
     }
 
@@ -383,6 +388,38 @@ impl Page for Switch {
 
     fn archive(&self, reply: Reply<Option<Vec<u8>>>) {
         self.in_browser("it is saved as a file", move |page| page.archive(reply));
+    }
+
+    fn print(&self, paper: (f32, f32), reply: Reply<Option<Vec<u8>>>) {
+        self.in_browser("it is printed", move |page| page.print(paper, reply));
+    }
+
+    fn is_touch_free(&self, reply: Reply<bool>) {
+        match self.browser() {
+            Some(browser) => browser.is_touch_free(reply),
+            // Without scripts a page cannot use a touch.
+            None => reply(true),
+        }
+    }
+
+    fn select_at(&self, x: f32, y: f32, reply: Reply<bool>) {
+        if let Some(browser) = self.browser() {
+            return browser.select_at(x, y, reply);
+        }
+        if !self.hit_at(x, y).has_words {
+            return reply(false);
+        }
+        self.in_browser("somebody selects words", move |page| page.select_at(x, y, reply));
+    }
+
+    fn select_all(&self) {
+        self.in_browser("somebody selects words", |page| page.select_all());
+    }
+
+    fn clear_selection(&self) {
+        if let Some(browser) = self.browser() {
+            browser.clear_selection();
+        }
     }
 
     fn exit_fullscreen(&self) {

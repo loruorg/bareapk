@@ -21,6 +21,7 @@ struct Book {
     taken: Mutex<Vec<String>>,
     tell: Mutex<Option<Sender<()>>>,
     window: Mutex<Option<Arc<dyn Page>>>,
+    has_network: std::sync::atomic::AtomicBool,
 }
 
 impl Book {
@@ -115,7 +116,9 @@ impl Client for Book {
         if let Some(header) = request.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("x-own")) {
             self.write(format!("header {}", header.1));
         }
-        reply(answer.map_or(Decision::Fail(LoadError::NameNotResolved), Decision::Respond));
+        let has_network = self.has_network.load(std::sync::atomic::Ordering::Relaxed);
+        let other = if has_network { Decision::Continue } else { Decision::Fail(LoadError::NameNotResolved) };
+        reply(answer.map_or(other, Decision::Respond));
     }
 
     fn call(&self, call: ObjectCall, reply: Reply<Result<ScriptValue, String>>) {
@@ -438,4 +441,131 @@ fn the_browser_keeps_no_secret_from_the_jar() {
     assert_eq!(s.evaluate("document.cookie"), "\"after=2; before=1\"");
     s.host.read_cookies();
     assert_eq!(s.host.cookies().get("https://own.test/dir/").as_deref(), Some("after=2; before=1"));
+}
+
+/// A server for one test. It answers each request with a function of its first line and its headers.
+fn serve(answer: impl Fn(&str, &str, &str) -> String + Send + 'static) -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (mut text, mut part) = (String::new(), [0; 4096]);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            // The body is as long as the header says.
+            let rest = loop {
+                let Ok(count) = stream.read(&mut part) else { break String::new() };
+                text.push_str(&String::from_utf8_lossy(&part[..count]));
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    if count == 0 {
+                        break String::new();
+                    }
+                    continue;
+                };
+                let head = head.to_ascii_lowercase();
+                let length =
+                    head.split("content-length: ").nth(1).and_then(|l| l.lines().next()?.parse().ok());
+                if count == 0 || body.len() >= length.unwrap_or(0) {
+                    break body.to_owned();
+                }
+            };
+            let (line, head) = text.split_once("\r\n").unwrap_or((&text, ""));
+            // The browser may open a connection before it needs one.
+            if !line.is_empty() {
+                let _ = stream.write_all(answer(line, head, &rest).as_bytes());
+            }
+        }
+    });
+    port
+}
+
+fn http(status: &str, headers: &str, body: &str) -> String {
+    let length = body.len();
+    format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {length}\r\n{headers}\r\n{body}")
+}
+
+/// Lets requests for the network through.
+fn open_with_network() -> Option<Session> {
+    let s = open(|_| {})?;
+    s.book.has_network.store(true, std::sync::atomic::Ordering::Relaxed);
+    Some(s)
+}
+
+#[test]
+fn servers_ask_for_passwords() {
+    let Some(mut s) = open_with_network() else { return };
+    let port = serve(|_, head, _| {
+        // `me:word`.
+        if head.contains("Basic bWU6d29yZA==") {
+            http("200 OK", "Content-Type: text/html\r\n", "<title>Inside</title>")
+        } else {
+            http("401 Unauthorized", "WWW-Authenticate: Basic realm=\"Club\"\r\n", "no")
+        }
+    });
+    s.page.load(Load::Url { url: format!("http://127.0.0.1:{port}/"), headers: Vec::new() });
+    s.wait("login 127.0.0.1 Club true");
+    s.wait("title Inside");
+}
+
+#[test]
+fn forms_redirects_and_downloads() {
+    let Some(mut s) = open_with_network() else { return };
+    s.book.taken.lock().unwrap().push("myapp:".into());
+    let port = serve(|line, head, body| {
+        let page = |text: &str| http("200 OK", "Content-Type: text/html\r\n", text);
+        let path = line.split(' ').nth(1).unwrap_or_default();
+        match path {
+            "/form" => page(&format!("<title>{} {body}</title>", line.split(' ').next().unwrap_or_default())),
+            "/headers" => {
+                page(&format!("<title>{}</title>", if head.contains("X-Own: yes") { "own" } else { "none" }))
+            }
+            "/away" => http("302 Found", "Location: /form\r\n", ""),
+            "/app" => http("302 Found", "Location: myapp://code?x=1\r\n", ""),
+            "/file" => http(
+                "200 OK",
+                "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"a.pdf\"\r\n",
+                "12345",
+            ),
+            _ => http("404 Not Found", "Content-Type: text/html\r\n", "<title>Nothing</title>"),
+        }
+    });
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    s.page.load(Load::Post { url: url("/form"), body: b"a=1&b=2".to_vec() });
+    s.wait("title POST a=1&b=2");
+    s.page.load(Load::Url { url: url("/headers"), headers: vec![("X-Own".into(), "yes".into())] });
+    s.wait("title own");
+    s.page.load(Load::Url { url: url("/away"), headers: Vec::new() });
+    s.wait(&format!("asks {} redirect=true taken=false", url("/form")));
+    s.wait("title GET ");
+    s.page.load(Load::Url { url: url("/app"), headers: Vec::new() });
+    s.wait("asks myapp://code?x=1 redirect=true taken=true");
+    s.page.load(Load::Url { url: url("/file"), headers: Vec::new() });
+    s.wait(&format!("download {} attachment; filename=\"a.pdf\" application/pdf 5", url("/file")));
+    s.page.load(Load::Url { url: url("/none"), headers: Vec::new() });
+    s.wait(&format!("http 404 {}", url("/none")));
+    s.wait("title Nothing");
+}
+
+#[test]
+fn settings_change_the_page() {
+    let Some(mut s) = open(|s| s.wide_viewport = false) else { return };
+    s.show("<!doctype html><meta name=viewport content='width=device-width'><p id=p style='font-size:16px'>text</p>");
+    let height = "Math.round(p.getBoundingClientRect().height * 10) / 10";
+    let before: f64 = s.evaluate(height).parse().unwrap();
+    let mut settings = Settings { runs_scripts: true, text_zoom: 200, is_dark: true, ..Settings::default() };
+    settings.user_agent =
+        Some("Mozilla/5.0 (Linux; Android 14; Test Build/1; wv) Chrome/120.0.0.0 Mobile".into());
+    s.page.set_settings(settings);
+    s.until("matchMedia('(prefers-color-scheme: dark)').matches", "true");
+    assert_eq!(
+        s.evaluate("[navigator.userAgentData.platform, navigator.userAgentData.mobile]"),
+        "[\"Android\",true]"
+    );
+    assert!(s.evaluate("navigator.userAgent").contains("Test Build/1; wv"));
+    let end = Instant::now() + PATIENCE;
+    while s.evaluate(height).parse::<f64>().unwrap() < before * 1.8 {
+        assert!(Instant::now() < end, "the letters stay {before} high");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

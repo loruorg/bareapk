@@ -6,8 +6,7 @@ use bareapk_vm::{Env, Kind, Ref, This, Thrown, Vm};
 use bareapk_web::page::*;
 
 use super::view::{Slot, View};
-use super::{delegate, editing, messages, objects, questions, requests};
-use crate::natives::os::looper;
+use super::{delegate, editing, messages, objects, on_main, questions, requests};
 
 /// Hears a page for a view. Everything goes to the main thread in its order.
 pub(super) struct Ear {
@@ -21,9 +20,8 @@ impl Ear {
     }
 
     fn on_main(&self, work: impl FnOnce(&Env, &View) -> Result<(), Thrown> + Send + 'static) {
-        let Some(main) = self.vm.upgrade().and_then(|vm| looper::main(&vm)) else { return };
         let view = self.view.clone();
-        main.post(move |env| match view.upgrade() {
+        on_main(&self.vm, move |env| match view.upgrade() {
             Some(view) if !view.is_destroyed.load(std::sync::atomic::Ordering::Relaxed) => work(env, &view),
             _ => Ok(()),
         });
@@ -228,6 +226,7 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
             env.call(listener, "onFindResultReceived", "(IIZ)V", (current as i32, count as i32, is_done))
         }
         Event::Fullscreen(on) => questions::fullscreen(env, view, on),
+        Event::Selected(words) => super::selecting::changed(env, view, words),
         Event::Editing(field) => editing::changed(env, view, field),
         Event::Closed => {
             let (client, Some(object)) = (view.get(env, Slot::ChromeClient)?, view.java(env)) else {

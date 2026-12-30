@@ -51,7 +51,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
 | `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm`, `os` |
 | `bareapk-gl` | EGL and OpenGL ES for guests | `gfx` |
-| `bareapk-web` | web pages for `WebView`: a browser of the host, driven without a window | `gfx` |
+| `bareapk-web` | web pages for `WebView`: a small engine for pages without scripts, and a browser of the host for all others | `gfx` |
 | `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `media`, `sql`, `web` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
@@ -199,6 +199,27 @@ of a controller (`> `) and parts of the reply (`< `).
 `android.graphics` natives record display lists (`bareapk-gfx`). The render thread of the session rasterizes damaged
 tiles in parallel and hands frames to a `Surface` of the host: a window, a shared-memory buffer or an encoder. OpenGL ES
 runs on `wgpu`, which uses Metal, Direct3D 12 or Vulkan.
+
+## Web pages
+
+`android.webkit` has its classes at run time (`framework/src/web`), and its pages come from `bareapk-web`. That crate knows
+nothing about the runtime: an embedder implements `Client` and gets a `Page`.
+
+- Each page begins in the small engine (`bareapk-web/src/small`). It reads HTML and CSS and draws with display lists, so a
+  help page costs about as much as any other view. It writes down everything that it would not show as a browser does
+  (`doubts`). One doubt, a script, or something from the network gives the page to the browser, which keeps it from then on.
+- The browser is Chrome, Chromium, Edge or Brave of the host. It gets its orders through a pipe, so there is no port. It has
+  no window and its own folder in the profile (`web/browser`). It starts with the first page that needs it and ends 10
+  seconds after the last one.
+- Files of the app never reach the browser by their path. Every request of a page comes to the embedder first, which
+  answers `file:`, `content:` and what `shouldInterceptRequest` wants. A `file:` request that nobody answers fails.
+- A script that calls an object of the app stops at a `debugger` statement until the answer is there. This works in every
+  frame and changes nothing about the rules of the page.
+- Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
+- Without a browser, the small engine shows every page as well as it can and says so in the log.
+
+`crates/bareapk-web/tests/compare.rs` compares the places of all elements in both engines. It runs on Linux, where a browser
+can use the fonts of the platform.
 
 ## The Linux that guests see
 

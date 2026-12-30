@@ -325,12 +325,18 @@ impl Source {
             drawn.with_layout(|layout| Inspector { document: d, layout, count: 0 }.hit(root, (x, y)));
         let Some(element) = element else { return Hit::default() };
         let link = d.closest(element, "a").filter(|a| d.attribute(*a, "href").is_some());
+        let has_text = |id: dom::Id| match &d.nodes[id].kind {
+            dom::Kind::Text(text) => !text.trim().is_empty(),
+            _ => false,
+        };
         let of = |id: dom::Id, name: &str| d.attribute(id, name).map(|h| crate::url::resolve(&self.base, h));
         Hit {
             link: link.and_then(|a| of(a, "href")),
             text: link.map(|a| d.text(a)).unwrap_or_default(),
             picture: (d.name(element) == "img").then(|| of(element, "src")).flatten(),
             is_field: matches!(d.name(element), "input" | "textarea" | "select" | "button" | "summary"),
+            has_words: link.is_none()
+                && (has_text(element) || d.nodes[element].children.iter().any(|c| has_text(*c))),
         }
     }
 
@@ -386,6 +392,8 @@ pub struct Hit {
     pub picture: Option<String>,
     /// It is something that a person can change.
     pub is_field: bool,
+    /// It has words that are no link.
+    pub has_words: bool,
 }
 
 /// A page that is laid out and drawn.

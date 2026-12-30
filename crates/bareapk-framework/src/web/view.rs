@@ -12,9 +12,8 @@ use parking_lot::Mutex;
 use super::callbacks::Ear;
 use super::objects::Objects;
 use super::settings::{Texts, Values};
-use super::{Web, delegate, give, history, messages, questions, requests, settings, uri};
+use super::{Web, delegate, give, history, messages, on_main, questions, requests, settings, uri};
 use crate::java;
-use crate::natives::os::looper;
 
 const CLASS: &str = "com/bareapk/web/Provider";
 /// The tag that keeps the Java objects of a view. Tags of the platform have this first byte.
@@ -41,6 +40,8 @@ pub(super) enum Slot {
     Fullscreen,
     /// `AccessibilityNodeProvider`.
     Nodes,
+    /// The `ActionMode` for selected words.
+    Bar,
     Count,
 }
 
@@ -69,6 +70,11 @@ pub(super) struct Known {
     /// Kind and text of what was touched, as `HitTestResult` has them.
     pub hit: bareapk_web::page::Hit,
     pub has_wrapped_height: bool,
+    /// Number of the touch that is on the view now, until it moves.
+    pub resting: Option<u64>,
+    /// The present touch was a long click, and the page gets nothing more of it.
+    pub is_spent: bool,
+    pub selected: Option<bareapk_web::page::Selected>,
 }
 
 pub(super) struct View {
@@ -310,14 +316,10 @@ fn post_url(view: &V, env: &Env, url: Option<String>, data: Ref) -> Result<(), T
 fn evaluate(view: &V, env: &Env, script: Option<String>, callback: Ref) {
     let Some(script) = script else { return };
     let callback = (!callback.is_null()).then(|| env.global(callback));
-    let me = view.weak();
-    let vm = Arc::downgrade(env.vm());
+    let vm = view.web.vm();
     let reply = callback.map(|callback| {
         Box::new(move |result: String| {
-            let (Some(view), Some(vm)) = (me.upgrade(), vm.upgrade()) else { return };
-            let Some(main) = looper::main(&vm) else { return };
-            let _ = view;
-            main.post(move |env| {
+            on_main(&vm, move |env| {
                 let result = env.new_string(&result)?;
                 give(env, callback.get(env), result)
             });
@@ -441,8 +443,7 @@ fn archive(view: &V, env: &Env, name: Option<String>, is_folder: bool, callback:
     };
     view.page().archive(Box::new(move |file| {
         let is_written = file.is_some_and(|f| crate::files::write(&os, &path, &f).is_ok());
-        let Some(main) = vm.upgrade().and_then(|vm| looper::main(&vm)) else { return };
-        main.post(move |env| {
+        on_main(&vm, move |env| {
             let Some(callback) = callback else { return Ok(()) };
             let path = java::text(env, is_written.then_some(path.as_str()))?;
             give(env, callback.get(env), path)
@@ -617,10 +618,7 @@ fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
         Ref::NULL
     })
     .method("capturePicture", |view: &V, env: &Env| delegate::capture(view, env))
-    .method("createPrintDocumentAdapter", |_: &V, env: &Env, _: Option<String>| {
-        unknown(env, "createPrintDocumentAdapter");
-        Ref::NULL
-    })
+    .method("createPrintDocumentAdapter", super::printing::adapter)
 }
 
 fn clients(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
@@ -665,8 +663,7 @@ fn clients(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
             let message = env.global(message);
             let vm = Arc::downgrade(env.vm());
             view.page().has_pictures(Box::new(move |has| {
-                let Some(main) = vm.upgrade().and_then(|vm| looper::main(&vm)) else { return };
-                main.post(move |env| {
+                on_main(&vm, move |env| {
                     let message = message.get(env);
                     env.set_field(message, "arg1", i32::from(has))?;
                     env.call(message, "sendToTarget", "()V", ())

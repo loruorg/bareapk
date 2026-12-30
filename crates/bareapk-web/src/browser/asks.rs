@@ -314,6 +314,16 @@ impl Core {
                     action: text("action"),
                 })));
             }
+            "selected" => {
+                let density = self.state.lock().size.density.max(0.1);
+                let edge = |i: usize| {
+                    (value["bounds"][i].as_f64().unwrap_or_default() as f32 * density).round() as i32
+                };
+                self.emit(Event::Selected((!value.is_null()).then(|| Selected {
+                    text: value["text"].as_str().unwrap_or_default().to_owned(),
+                    bounds: [edge(0), edge(1), edge(2), edge(3)],
+                })));
+            }
             "fullscreen" => self.emit(Event::Fullscreen(value.as_bool().unwrap_or_default())),
             _ => {}
         }

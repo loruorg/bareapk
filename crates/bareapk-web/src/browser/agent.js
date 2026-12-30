@@ -129,7 +129,49 @@
   for (const kind of ["focusin", "focusout", "input", "change", "keyup"]) {
     addEventListener(kind, () => setTimeout(readField), { capture: true, passive: true });
   }
-  document.addEventListener("selectionchange", fieldSoon, { capture: true, passive: true });
+
+  // --- Selected words ---
+
+  let isTaken = false;
+  addEventListener("touchstart", (event) => {
+    // The page has its turn first.
+    setTimeout(() => { isTaken = event.defaultPrevented; });
+  }, { capture: true, passive: true });
+  const wordAt = (x, y) => {
+    const range = document.caretRangeFromPoint(x, y);
+    const text = range?.startContainer;
+    if (text?.nodeType !== Node.TEXT_NODE) return null;
+    const parent = text.parentElement;
+    if (!parent || parent.closest("a[href],button") || getComputedStyle(parent).userSelect === "none") return null;
+    const words = new Intl.Segmenter(undefined, { granularity: "word" }).segment(text.data);
+    const word = words.containing(Math.min(range.startOffset, text.length - 1));
+    if (!word?.isWordLike) return null;
+    range.setStart(text, word.index);
+    range.setEnd(text, word.index + word.segment.length);
+    // The caret goes to the nearest text, which can be far away.
+    const isHere = [...range.getClientRects()].some(
+      (box) => x >= box.left - 8 && x <= box.right + 8 && y >= box.top - 8 && y <= box.bottom + 8);
+    return isHere ? range : null;
+  };
+
+  let selected = "null";
+  const readSelection = () => {
+    const selection = getSelection();
+    let now = null;
+    if (!selection.isCollapsed && !fieldOf(document.activeElement)) {
+      const text = selection.toString();
+      const box = selection.getRangeAt(0).getBoundingClientRect();
+      if (text.trim()) now = { text, bounds: toView(box) };
+    }
+    const state = JSON.stringify(now);
+    if (state !== selected) {
+      selected = state;
+      tell("selected", now);
+    }
+  };
+  const selectionLater = later(readSelection);
+  addEventListener("scroll", () => { if (selected !== "null") selectionLater(); }, { capture: true, passive: true });
+  document.addEventListener("selectionchange", () => { fieldSoon(); selectionLater(); }, { capture: true, passive: true });
   addEventListener("compositionstart", () => { composing = describeField()?.range ?? null; }, true);
   addEventListener("compositionupdate", (event) => {
     if (composing) composing = [composing[0], composing[0] + event.data.length];
@@ -488,6 +530,20 @@
       if (globalThis.Highlight) CSS.highlights.clear();
       document.getElementById("bareapk-find")?.remove();
     },
+    isTouchFree: () => !isTaken,
+    selectAt: (x, y) => {
+      const word = wordAt(x, y);
+      if (!word) return false;
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(word);
+      return true;
+    },
+    selectAll: () => {
+      const field = fieldOf(document.activeElement);
+      if (field && !field.isContentEditable) field.select(); else document.execCommand("selectAll");
+    },
+    clearSelection: () => getSelection().empty(),
     composed: () => {
       const state = composing && describeField();
       return state ? state.text.slice(...composing) : null;

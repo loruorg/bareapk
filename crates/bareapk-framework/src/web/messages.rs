@@ -119,23 +119,31 @@ pub(super) fn received(env: &Env, view: &View, number: u64, message: Message) ->
     }
 }
 
-/// Runs work now, or as a message of a `Handler`.
-fn run_on(
+/// A `Runnable` for work that is done once.
+pub(super) fn task(
     env: &Env,
-    handler: Option<Arc<Global>>,
     work: impl FnOnce(&Env) -> Result<(), Thrown> + Send + 'static,
-) -> Result<(), Thrown> {
+) -> Result<Ref, Thrown> {
     const CLASS: &str = "com/bareapk/web/Task";
     type Work = Box<dyn FnOnce(&Env) -> Result<(), Thrown> + Send>;
     type T = This<Mutex<Option<Work>>>;
-    let Some(handler) = handler else { return work(env) };
     Kind::ensure(env, CLASS, || {
         Kind::new(CLASS, "java/lang/Object", &["java/lang/Runnable"]).method("run", |t: &T, env: &Env| {
             let work = t.lock().take();
             work.map_or(Ok(()), |work| work(env))
         })
     })?;
-    let task = env.new_of_kind(CLASS, "()V", (), Mutex::new(Some(Box::new(work) as Work)))?;
+    env.new_of_kind(CLASS, "()V", (), Mutex::new(Some(Box::new(work) as Work)))
+}
+
+/// Runs work now, or as a message of a `Handler`.
+fn run_on(
+    env: &Env,
+    handler: Option<Arc<Global>>,
+    work: impl FnOnce(&Env) -> Result<(), Thrown> + Send + 'static,
+) -> Result<(), Thrown> {
+    let Some(handler) = handler else { return work(env) };
+    let task = task(env, work)?;
     env.call::<bool>(handler.get(env), "post", "(Ljava/lang/Runnable;)Z", (task,)).map(|_| ())
 }
 

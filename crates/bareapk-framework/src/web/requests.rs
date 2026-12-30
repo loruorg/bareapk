@@ -4,10 +4,9 @@ use bareapk_vm::{Env, Kind, Ref, This, Thrown};
 use bareapk_web::page::{Decision, Headers, LoadError, Request, Response};
 use bareapk_web::url;
 
-use super::uri;
 use super::view::{Slot, V, View, read_map};
+use super::{on_main, uri};
 use crate::java;
-use crate::natives::os::looper;
 
 const REQUEST: &str = "com/bareapk/web/Request";
 const ERROR: &str = "com/bareapk/web/Error";
@@ -371,7 +370,6 @@ pub(super) fn when_drawn(view: &V, env: &Env, id: i64, callback: Ref) {
     let callback = env.global(callback);
     let vm = view.web.vm();
     view.page().when_drawn(Box::new(move |()| {
-        let Some(main) = vm.upgrade().and_then(|vm| looper::main(&vm)) else { return };
-        main.post(move |env| env.call(callback.get(env), "onComplete", "(J)V", (id,)));
+        on_main(&vm, move |env| env.call(callback.get(env), "onComplete", "(J)V", (id,)));
     }));
 }
