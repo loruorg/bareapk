@@ -215,6 +215,8 @@ pub struct Vm {
     heap: Heap,
     keep: Keep,
     pub(crate) code_memory: Arc<CodeMemory>,
+    /// The units of code of this process by the start of their code.
+    pub(crate) units: RwLock<BTreeMap<u32, u32>>,
     registry: Registry,
     space: Arc<Space>,
 }
@@ -283,6 +285,7 @@ impl Vm {
             heap,
             keep: Keep::default(),
             code_memory: Arc::new(CodeMemory::new(space.clone())),
+            units: RwLock::default(),
             registry,
             space,
         });

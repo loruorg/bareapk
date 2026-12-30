@@ -183,7 +183,7 @@ impl<'a> Marker<'a> {
     /// Marks what the registers of an activation refer to. Registers that no code reads any more do not count. `called`
     /// tells that the activation waits for the method that it called.
     fn scan_frame(&mut self, f: &Frame, called: bool) {
-        if f.is_compiled() {
+        if f.is_anchor() {
             // Its values are on the host's stack, which is searched as a whole.
             return;
         }
@@ -214,7 +214,7 @@ impl<'a> Marker<'a> {
             self.scan_frame(f, called);
             // Host code between two activations can still need the arguments of the call, for example while it starts a
             // class. Without any, the younger one has its own copies.
-            called = !f.is_compiled() && f.flags.get() & ENTRY == 0;
+            called = !f.is_anchor() && f.flags.get() & ENTRY == 0;
             frame = f.prev;
         }
         self.mark_if_object(env.held.get() as u32);

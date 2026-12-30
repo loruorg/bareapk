@@ -269,9 +269,27 @@ fn log_i18n(env: &Env, level: i32, text: Option<String>, error: Ref) {
     log(env, letter.into(), text, error);
 }
 
+/// The last line of the log, and how often it came again since then.
+#[derive(Default)]
+struct LastLine(std::sync::Mutex<(String, u64)>);
+
+/// Equal lines after each other become one with their number, as the log of a phone has them. Some code of the platform writes
+/// the same line for each character of a text.
 fn log(env: &Env, level: u16, text: Option<String>, error: Ref) {
     let level = char::from_u32(level.into()).unwrap_or('?');
-    eprintln!("{level} System: {}", text.unwrap_or_default());
+    let line = format!("{level} System: {}", text.unwrap_or_default());
+    let last = env.vm().extension::<LastLine>();
+    let mut last = last.0.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 == line && error.is_null() {
+        last.1 += 1;
+        return;
+    }
+    if last.1 > 0 {
+        eprintln!("{level} System: the last line came {} more times", last.1);
+    }
+    eprintln!("{line}");
+    *last = (line, 0);
+    drop(last);
     if !error.is_null() {
         eprintln!("{}", env.describe(error));
     }
