@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
-use bareapk_media::mixer::Mixer;
+use bareapk_media::mixer::{GROUPS, Mixer};
 use bareapk_media::pcm::{Sample, places_for};
 use bareapk_native::user;
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
@@ -146,6 +146,15 @@ impl AsRef<Mixer> for Sound {
     fn as_ref(&self) -> &Mixer {
         &self.mixer
     }
+}
+
+/// Nobody hears this runtime any more, and it hears nothing. Its threads still get the time that a sound takes, so that none
+/// waits for ever.
+pub(crate) fn silence(vm: &Vm) {
+    if let Some(sound) = vm.known_extension::<Sound>() {
+        (0..GROUPS).for_each(|group| sound.set_level(group, 0.0));
+    }
+    microphone::set_muted(vm, true);
 }
 
 /// A `PlaybackParams` object.

@@ -48,7 +48,16 @@ struct Visualizer {
     changed: Condvar,
 }
 
-type V = Arc<Visualizer>;
+type V = Owner;
+
+/// The part of the Java object. Its thread ends with it, also when the runtime goes without `release`.
+struct Owner(Arc<Visualizer>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.0.change(|s| (s.enabled, s.released) = (false, true));
+    }
+}
 
 /// A wave as bytes around 128.
 fn wave(sound: &[f32], scaling: i32) -> Vec<u8> {
@@ -149,10 +158,10 @@ impl Visualizer {
     }
 }
 
-fn visualizer(env: &Env, this: Ref) -> Result<V, Thrown> {
+fn visualizer(env: &Env, this: Ref) -> Result<Arc<Visualizer>, Thrown> {
     let raw = env.field::<i64>(this, PEER)?;
     let peer = Peer::<V>::from_raw(env, raw);
-    peer.map(|p| (*p).clone()).ok_or_else(|| env.throw_state("the Visualizer was released"))
+    peer.map(|p| p.0.clone()).ok_or_else(|| env.throw_state("the Visualizer was released"))
 }
 
 fn set_up(env: &Env, this: Ref, weak: Ref, session: i32, ids: Ref, _source: Ref) -> Result<i32, Thrown> {
@@ -174,7 +183,7 @@ fn set_up(env: &Env, this: Ref, weak: Ref, session: i32, ids: Ref, _source: Ref)
     if !ids.is_null() {
         env.elements::<i32>(ids)?.set(0, new_number(env.vm()));
     }
-    env.set_field(this, PEER, Peer::new(env, Arc::new(v)).raw())?;
+    env.set_field(this, PEER, Peer::new(env, Owner(Arc::new(v))).raw())?;
     Ok(SUCCESS)
 }
 
@@ -182,7 +191,6 @@ fn release(env: &Env, this: Ref) -> Result<(), Thrown> {
     let raw = env.field::<i64>(this, PEER)?;
     if let Some(v) = Peer::<V>::from_raw(env, raw) {
         env.set_field(this, PEER, 0i64)?;
-        v.change(|s| (s.enabled, s.released) = (false, true));
         v.free();
     }
     Ok(())

@@ -58,6 +58,15 @@ pub(in crate::guest) struct Coding {
 }
 
 impl Coding {
+    /// Ends the codec, and the thread that calls the app.
+    pub fn close(&self) {
+        self.machine.stop();
+        self.machine.set_listener(None);
+        self.busy.close();
+        // The thread ends when nobody can send any more.
+        self.state.lock().messages = None;
+    }
+
     /// Forgets all buffers and the news about them.
     fn next_era(&self) {
         self.era.fetch_add(1, Ordering::AcqRel);
@@ -402,11 +411,8 @@ pub(super) fn register(library: Library) -> Library {
         }),
         ("AMediaCodec_delete", |g, t| {
             let Some(c) = g.codecs.remove(t.argument(0)) else { return Ok(INVALID_OBJECT as u64) };
-            c.machine.stop();
-            c.machine.set_listener(None);
+            c.close();
             c.busy.end();
-            // The thread that calls the app ends when nobody can send any more.
-            c.state.lock().messages = None;
             Ok(OK as u64)
         }),
         // The name belongs to the codec.

@@ -41,6 +41,18 @@ pub(crate) fn of(vm: &Vm) -> Option<Arc<Guest>> {
     vm.extension::<Slot>().0.get().cloned()
 }
 
+/// Ends the threads that call functions of the app, after its process has ended. They wait for news from objects of the host,
+/// not for the process, and each one keeps the process.
+pub(crate) fn end(vm: &Vm) {
+    let Some(guest) = of(vm) else { return };
+    guest.codecs.take_all().iter().for_each(|c| c.close());
+    guest.readers.take_all().iter().for_each(|r| r.close());
+    guest.audio_streams.take_all().iter().for_each(|s| s.close());
+    guest.opensl.close();
+    // The threads that read files of the app end with the files.
+    drop((guest.extractors.take_all(), guest.sources.take_all()));
+}
+
 /// Natives of platform classes that only exist for guest code.
 pub(crate) fn register(reg: &mut Registry) {
     activity::register_natives(reg);
