@@ -10,9 +10,14 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -202,10 +207,87 @@ public class Player extends Activity {
             log("second is over in " + near(600));
             first.release();
             m.release();
-            step(this::pool);
+            step(this::web);
         });
         started = System.nanoTime();
         first.start();
+    }
+
+    /** A file on a web server that gives any part of it. */
+    private void web() throws IOException {
+        byte[] data = tone(3000);
+        ServerSocket server = new ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"));
+        new Thread(() -> {
+            while (true) {
+                try (Socket s = server.accept()) {
+                    BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
+                    int from = 0;
+                    boolean live = false;
+                    for (String line = in.readLine(); line != null && !line.isEmpty(); line = in.readLine()) {
+                        live |= line.startsWith("GET /live");
+                        if (line.toLowerCase().startsWith("range: bytes=")) from = Integer.parseInt(line.substring(13).split("-")[0]);
+                    }
+                    if (live) {
+                        // A stream without an end, which is as fast as its sound.
+                        s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: audio/x-wav\r\nConnection: close\r\n\r\n".getBytes());
+                        s.getOutputStream().write(data, 0, 40);
+                        s.getOutputStream().write(new byte[] {-1, -1, -1, -1});
+                        for (int at = 44; ; at = at + 4410 < data.length ? at + 4410 : 44) {
+                            s.getOutputStream().write(data, at, Math.min(4410, data.length - at));
+                            Thread.sleep(90);
+                        }
+                    }
+                    String head = (from == 0 ? "HTTP/1.1 200 OK" : "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " + from + "-" + (data.length - 1) + "/" + data.length)
+                            + "\r\nContent-Type: audio/x-wav\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: " + (data.length - from) + "\r\n\r\n";
+                    s.getOutputStream().write(head.getBytes());
+                    s.getOutputStream().write(data, from, data.length - from);
+                } catch (IOException | InterruptedException e) {
+                    // The player goes away in the middle of an answer. The end of the server is the end of the thread.
+                    if (server.isClosed()) return;
+                }
+            }
+        }).start();
+        MediaPlayer p = new MediaPlayer();
+        int[] most = new int[1];
+        p.setDataSource("http://127.0.0.1:" + server.getLocalPort() + "/tone.wav");
+        p.setOnBufferingUpdateListener((m, percent) -> most[0] = Math.max(most[0], percent));
+        p.setOnErrorListener((m, what, extra) -> {
+            log("web error " + what + " " + extra);
+            return true;
+        });
+        p.setOnPreparedListener(m -> {
+            m.seekTo(2600);
+            m.start();
+            log("web " + m.getDuration() + " playing " + m.isPlaying());
+        });
+        p.setOnCompletionListener(m -> {
+            log("web is over at " + m.getCurrentPosition() + " buffered " + most[0]);
+            m.release();
+            step(() -> live(server));
+        });
+        p.prepareAsync();
+    }
+
+    private void live(ServerSocket server) throws IOException {
+        MediaPlayer p = new MediaPlayer();
+        p.setDataSource("http://127.0.0.1:" + server.getLocalPort() + "/live.wav");
+        long asked = System.nanoTime();
+        p.setOnPreparedListener(m -> {
+            m.start();
+            // A second of sound was not sent yet when the first of it is heard.
+            boolean early = System.nanoTime() - asked < 900_000_000L;
+            main.postDelayed(() -> {
+                log("live " + early + " plays " + (m.isPlaying() && m.getCurrentPosition() > 100));
+                m.release();
+                try {
+                    server.close();
+                } catch (IOException e) {
+                    log("server " + e);
+                }
+                step(this::pool);
+            }, 700);
+        });
+        p.prepareAsync();
     }
 
     private void pool() {

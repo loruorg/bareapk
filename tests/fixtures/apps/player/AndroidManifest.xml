@@ -5,8 +5,9 @@
     android:versionName="1.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.INTERNET" />
 
-    <application android:label="@string/name">
+    <application android:label="@string/name" android:usesCleartextTraffic="true">
         <activity android:name=".Player" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

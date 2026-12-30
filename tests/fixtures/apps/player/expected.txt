@@ -14,6 +14,9 @@ Player: error -38 0
 Player: object 200
 Player: first is over, second plays true
 Player: second is over in ok
+Player: web 3000 playing true
+Player: web is over at 3000 buffered 100
+Player: live true plays true
 Player: loaded 0 status true
 Player: loaded 1 status false
 Player: streams truetruetrue and none 0
