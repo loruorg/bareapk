@@ -140,7 +140,7 @@ fn factory(env: &Env) -> Result<Ref, Thrown> {
         "getWebkitToCompatConverter" => handler(env, convert),
         "getStatics" => handler(env, statics),
         "getServiceWorkerController" => {
-            let own = env.global(super::stores::service_workers(env)?);
+            let own = env.global(super::background::service_workers(env)?);
             handler(env, move |env, name, arguments| match name {
                 "getServiceWorkerWebSettings" => {
                     let text = "()Landroid/webkit/ServiceWorkerWebSettings;";

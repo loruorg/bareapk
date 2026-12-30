@@ -174,6 +174,30 @@ fn open_to(request: &Request) -> Headers {
     out
 }
 
+/// A request of a service worker.
+pub(super) fn asked(place: Place, params: &RawValue, load: Option<super::ServiceLoad>) {
+    let Some(paused) = read::<Paused>(params) else { return };
+    let request = Request {
+        url: paused.request.url,
+        method: paused.request.method,
+        headers: headers_of(&paused.request.headers),
+        ..Request::default()
+    };
+    let id = paused.request_id;
+    let is_network = matches!(scheme(&request.url).as_deref(), Some("http" | "https"));
+    let reply = Box::new(move |decision| match decision {
+        Decision::Respond(response) => fulfill(&place, &id, &response),
+        Decision::Fail(error) => fail(&place, &id, error),
+        // Files of the computer are never for a page.
+        Decision::Continue if !is_network => fail(&place, &id, LoadError::FileNotFound),
+        Decision::Continue => place.send("Fetch.continueRequest", json!({ "requestId": id })),
+    });
+    match load {
+        Some(load) => load(request, reply),
+        None => reply(Decision::Continue),
+    }
+}
+
 impl Core {
     /// None for documents that are no files, and for requests that are not from scripts.
     fn access_from_files(&self, kind: &str) -> Option<Access> {
@@ -454,6 +478,9 @@ impl Core {
         let text = value["errorText"].as_str().unwrap_or("net::ERR_FAILED");
         let error = error_of(text);
         if error == LoadError::Aborted || value["canceled"].as_bool() == Some(true) {
+            if request.is_main_frame {
+                self.gave_up(&request.url);
+            }
             return;
         }
         if request.is_main_frame {

@@ -1,6 +1,7 @@
 //! `android.webkit`: the classes behind `WebView`. On a phone they come from a package of their own. Here they are made at
 //! run time, and the pages are those of `bareapk-web`.
 
+mod background;
 mod callbacks;
 mod delegate;
 mod editing;
@@ -73,6 +74,8 @@ impl Web {
             Network::Off => (None, true),
             Network::Proxy { url } => (Some(url.clone()), false),
         };
+        // Each request of a page is looked at, but workers in the background have their own way.
+        let is_offline = is_offline || !session.app.has_permission("android.permission.INTERNET");
         let options = Options {
             density: session.device.state().display.density as f32 / 160.0,
             proxy,

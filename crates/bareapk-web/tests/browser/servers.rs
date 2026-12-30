@@ -174,3 +174,30 @@ fn each_page_ends_once() {
     let ends: Vec<&String> = lines.iter().filter(|l| l.starts_with("finished")).collect();
     assert_eq!(ends.len(), 12, "{ends:#?}");
 }
+
+#[test]
+fn service_workers_ask_the_embedder() {
+    let Some(mut s) = open_with_network() else { return };
+    let page = "<script>navigator.serviceWorker.onmessage = e => { document.title = e.data };\
+        navigator.serviceWorker.register('/worker.js').then(() => navigator.serviceWorker.ready)\
+        .then(r => r.active.postMessage('go'), e => document.title = String(e))</script>";
+    let port = serve(move |_, _, _| http("200 OK", "Content-Type: text/html\r\n", page));
+    s.host.set_service_load(Some(Arc::new(|request, reply| {
+        let body = if request.url.ends_with("/worker.js") {
+            "onmessage = async e => e.source.postMessage(await (await fetch('/words')).text())"
+        } else if request.url.ends_with("/words") {
+            "from the embedder"
+        } else {
+            return reply(Decision::Continue);
+        };
+        reply(Decision::Respond(Response {
+            status: 200,
+            reason: "OK".into(),
+            mime: Some("text/javascript".into()),
+            body: body.into(),
+            ..Response::default()
+        }));
+    })));
+    s.page.load(Load::Url { url: format!("http://127.0.0.1:{port}/"), headers: Vec::new() });
+    s.wait("title from the embedder");
+}

@@ -275,13 +275,13 @@ impl Core {
             "Page.loadEventFired" => self.finished(&place),
             "Page.frameStartedLoading" if is_main => self.state.lock().has_begun = true,
             "Page.frameStoppedLoading" if is_main => {
-                // A load that was stopped or that had no document ends without the event above. The end of the document
-                // before can come after the embedder wanted the next one, and says nothing about it.
+                // A document that was stopped ends without the event above. The end of the document before can come after
+                // the embedder wanted the next one, and says nothing about it.
                 let is_own = {
                     let state = self.state.lock();
-                    state.is_loading && state.has_begun
+                    state.is_loading && state.has_begun && state.pending.is_none()
                 };
-                if is_own && !self.gave_up() {
+                if is_own {
                     self.finished(&place);
                 }
             }
@@ -396,19 +396,18 @@ impl Core {
         self.read_history(place, Vec::new());
     }
 
-    /// The end of a load that brought no document: it was stopped, or the server had nothing to show. False if a document
-    /// came.
-    fn gave_up(&self) -> bool {
-        let (url, was_loading) = {
+    /// The end of a load that brought no document: it was stopped, or the server had nothing to show. The embedder may want
+    /// something else by now, and then nobody waits for this one.
+    pub(super) fn gave_up(&self, url: &str) {
+        {
             let mut state = self.state.lock();
-            let Some(url) = state.pending.take() else { return false };
-            (url, std::mem::take(&mut state.is_loading))
-        };
-        if was_loading {
-            self.emit(Event::Progress(100));
-            self.emit(Event::Finished { url });
+            if !state.is_loading || state.pending.as_deref() != Some(url) {
+                return;
+            }
+            (state.own, state.pending, state.is_loading) = (None, None, false);
         }
-        true
+        self.emit(Event::Progress(100));
+        self.emit(Event::Finished { url: url.to_owned() });
     }
 
     fn became_visible(&self) {
@@ -427,9 +426,7 @@ impl Core {
     pub(super) fn navigation_failed(&self, url: &str, text: &str) {
         let error = error_of(text);
         if error == LoadError::Aborted {
-            self.state.lock().own = None;
-            self.gave_up();
-            return;
+            return self.gave_up(url);
         }
         {
             let mut state = self.state.lock();

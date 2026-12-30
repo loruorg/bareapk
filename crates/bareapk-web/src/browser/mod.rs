@@ -14,10 +14,11 @@ mod input;
 mod page;
 mod pipe;
 mod requests;
+mod service;
 mod setup;
 mod values;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -36,6 +37,7 @@ pub(crate) use events::error_page;
 pub use find::{Program, find};
 use page::Core;
 pub(crate) use page::Opened;
+pub use service::ServiceLoad;
 
 /// How long the browser stays after the last page is gone.
 const REST: Duration = Duration::from_secs(10);
@@ -69,6 +71,7 @@ pub struct Host {
     cookies: Arc<Jar>,
     /// Work for a later time that does not wait for the browser.
     pub(crate) later: Worker,
+    service_load: Mutex<Option<ServiceLoad>>,
     /// The next browser starts without the files that pages have stored.
     forgets: AtomicBool,
     me: Weak<Host>,
@@ -90,6 +93,8 @@ pub(crate) struct Link {
     /// Sessions by the page that they belong to, as the browser announces them.
     sessions: Mutex<HashMap<String, String>>,
     announced: Condvar,
+    /// Sessions of service workers.
+    services: Mutex<HashSet<String>>,
     has_ended: AtomicBool,
     pub decoder: frames::Decoder,
     child: Mutex<std::process::Child>,
@@ -107,6 +112,7 @@ impl Host {
             link: Mutex::default(),
             cookies,
             later: Worker::new("web-later"),
+            service_load: Mutex::default(),
             forgets: AtomicBool::new(false),
             me: me.clone(),
         })
@@ -145,6 +151,11 @@ impl Host {
             // Without the file, pages see the usual version at the next start too.
             let _ = std::fs::write(self.version_file(), format!("{version}\n{stamp}"));
         }
+    }
+
+    /// Who answers the requests of service workers. Without one, they go to the network.
+    pub fn set_service_load(&self, load: Option<ServiceLoad>) {
+        *self.service_load.lock() = load;
     }
 
     /// Pages reach servers without a proxy between.
@@ -339,6 +350,7 @@ impl Host {
                 pages: Mutex::default(),
                 sessions: Mutex::default(),
                 announced: Condvar::new(),
+                services: Mutex::default(),
                 has_ended: AtomicBool::new(made.is_err()),
                 decoder: frames::Decoder::default(),
                 child: Mutex::new(started.child),
@@ -353,7 +365,7 @@ impl Host {
         self.keep_version(&version);
         let _ = link.version.set(version);
         let attach = json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
-            "filter": [{ "type": "page" }] });
+            "filter": [{ "type": "page" }, { "type": "service_worker" }] });
         link.connection.call(None, "Target.setAutoAttach", attach)?;
         let deny = json!({ "behavior": "deny", "eventsEnabled": true });
         link.connection.call(None, "Browser.setDownloadBehavior", deny)?;
@@ -523,6 +535,8 @@ struct Attached {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Target {
     pub target_id: String,
+    #[serde(default, rename = "type")]
+    kind: String,
     #[serde(default)]
     pub opener_id: Option<String>,
     #[serde(default)]
@@ -536,9 +550,21 @@ impl Listener for Link {
         {
             return page.event(method, params);
         }
+        let me = self.host.upgrade().and_then(|host| host.link());
+        if let (Some(me), Some(session)) = (&me, session)
+            && me.service_event(session, method, params)
+        {
+            return;
+        }
         match method {
             "Target.attachedToTarget" => {
                 let Some(new) = cdp::read::<Attached>(params) else { return };
+                if new.target_info.kind == "service_worker" {
+                    if let Some(me) = me {
+                        me.service_begins(new.session_id);
+                    }
+                    return;
+                }
                 // A window that a page opens belongs to that page until the embedder has decided.
                 match new.target_info.opener_id.as_deref().and_then(|id| self.page_of_frame(id)) {
                     Some(opener) => opener.window_opened(new.session_id, new.target_info),

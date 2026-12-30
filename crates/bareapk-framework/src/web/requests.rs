@@ -117,6 +117,19 @@ pub(super) fn load(env: &Env, view: &View, wanted: &Request) -> Decision {
     }
 }
 
+/// Answers a request of a service worker with `ServiceWorkerClient`.
+pub(super) fn load_for_service(env: &Env, client: Ref, wanted: &Request) -> Decision {
+    let answer = (|| {
+        let descriptor = "(Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;";
+        let own: Ref = env.call(client, "shouldInterceptRequest", descriptor, (request(env, wanted)?,))?;
+        if own.is_null() { Ok(Decision::Continue) } else { read_response(env, own).map(Decision::Respond) }
+    })();
+    answer.unwrap_or_else(|thrown| {
+        crash(env, thrown);
+        Decision::Fail(LoadError::Unknown)
+    })
+}
+
 /// An exception that nobody has caught ends the app, on this thread too.
 pub(super) fn crash(env: &Env, thrown: Thrown) {
     let exception = env.catch(thrown);
