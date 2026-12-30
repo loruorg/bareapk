@@ -345,6 +345,7 @@ impl Core {
     // --- Going to other documents ---
 
     fn navigated(&self, place: &Place, frame: &Value) {
+        self.host.origins.add(frame["securityOrigin"].as_str().unwrap_or_default());
         if !frame["parentId"].is_null() {
             return;
         }

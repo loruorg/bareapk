@@ -345,6 +345,8 @@ fn storage_must_be_turned_on() {
     s.page.set_settings(Settings { runs_scripts: true, has_storage: true, ..Settings::default() });
     s.show("<script>localStorage.setItem('name', 'kept')</script>");
     assert_eq!(s.evaluate("localStorage.getItem('name')"), "\"kept\"");
+    s.host.clear_storage(None);
+    s.until("localStorage.getItem('name')", "null");
 }
 
 #[test]
