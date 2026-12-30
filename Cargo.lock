@@ -271,6 +271,7 @@ dependencies = [
  "bareapk-apk",
  "bareapk-control",
  "bareapk-gfx",
+ "bareapk-jit",
  "bareapk-native",
  "bareapk-os",
  "bareapk-vm",
