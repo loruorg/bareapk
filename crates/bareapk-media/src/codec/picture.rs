@@ -123,23 +123,36 @@ impl Picture {
     pub fn to_rgba(&self, out: &mut [u8], stride: usize) {
         let f = self.factors();
         for (y, out) in out.chunks_mut(stride.max(1)).take(self.height).enumerate() {
-            let light = self.planes[0].row(y);
-            let light = &light[..self.width.min(light.len())];
-            let (u, v) = (self.planes[1].row(y / 2), self.planes[2].row(y / 2));
-            // Many at a time, and the rest of the row two by two.
-            let out = out.as_chunks_mut::<4>().0;
-            let blocks = (light.len() / BLOCK).min(u.len() / (BLOCK / 2)).min(v.len() / (BLOCK / 2));
-            let done = blocks.min(out.len() / BLOCK) * BLOCK;
-            let (many, rest) = out.split_at_mut(done);
-            let parts = light.as_chunks::<BLOCK>().0.iter().zip(u.as_chunks().0).zip(v.as_chunks().0);
-            for (out, ((light, u), v)) in many.as_chunks_mut::<BLOCK>().0.iter_mut().zip(parts) {
-                f.block(light, u, v, out);
-            }
-            let parts =
-                light[done..].chunks(2).zip(&u[(done / 2).min(u.len())..]).zip(&v[(done / 2).min(v.len())..]);
-            for (out, ((light, u), v)) in rest.chunks_mut(2).zip(parts) {
-                out.iter_mut().zip(light).for_each(|(out, l)| *out = f.pixel(*l, *u, *v));
-            }
+            self.write_row(f, y, out.as_chunks_mut::<4>().0);
+        }
+    }
+
+    /// Writes one row as red, green, blue and 255. Pixels that the picture does not have become zero.
+    pub fn row_to_rgba(&self, y: usize, out: &mut [[u8; 4]]) {
+        let light = self.planes[0].row(y).len().min(self.width);
+        let color = self.planes[1].row(y / 2).len().min(self.planes[2].row(y / 2).len());
+        let known = light.min(2 * color).min(out.len());
+        let (out, rest) = out.split_at_mut(known);
+        rest.fill([0; 4]);
+        self.write_row(self.factors(), y, out);
+    }
+
+    fn write_row(&self, f: Factors, y: usize, out: &mut [[u8; 4]]) {
+        let light = self.planes[0].row(y);
+        let light = &light[..self.width.min(light.len())];
+        let (u, v) = (self.planes[1].row(y / 2), self.planes[2].row(y / 2));
+        // Many at a time, and the rest of the row two by two.
+        let blocks = (light.len() / BLOCK).min(u.len() / (BLOCK / 2)).min(v.len() / (BLOCK / 2));
+        let done = blocks.min(out.len() / BLOCK) * BLOCK;
+        let (many, rest) = out.split_at_mut(done);
+        let parts = light.as_chunks::<BLOCK>().0.iter().zip(u.as_chunks().0).zip(v.as_chunks().0);
+        for (out, ((light, u), v)) in many.as_chunks_mut::<BLOCK>().0.iter_mut().zip(parts) {
+            f.block(light, u, v, out);
+        }
+        let parts =
+            light[done..].chunks(2).zip(&u[(done / 2).min(u.len())..]).zip(&v[(done / 2).min(v.len())..]);
+        for (out, ((light, u), v)) in rest.chunks_mut(2).zip(parts) {
+            out.iter_mut().zip(light).for_each(|(out, l)| *out = f.pixel(*l, *u, *v));
         }
     }
 

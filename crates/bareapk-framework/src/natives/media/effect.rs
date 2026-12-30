@@ -1,5 +1,5 @@
-//! `android.media.audiofx.AudioEffect`: the equalizer, the bass boost, the loudness enhancer, the virtualizer and the reverbs.
-//! The mixer does the work.
+//! `android.media.audiofx.AudioEffect`: the equalizer, the bass boost, the loudness enhancer, the virtualizer, the reverbs and
+//! the changes of the spectrum. The mixer does the work.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -8,6 +8,7 @@ use bareapk_media::mixer::{BANDS, Effects, Room, Settings};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::dynamics::Parameters;
 use super::{mixer, new_number};
 use crate::raw::nothing;
 
@@ -113,16 +114,31 @@ fn room(p: &[i32; 10]) -> Option<Room> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
-    Equalizer { levels: [i16; 5], preset: i16 },
-    Bass { strength: i16 },
-    Loudness { gain: i32 },
-    Virtualizer { strength: i16 },
-    Preset { room: i16 },
-    Environment { places: [i32; 10] },
+    Equalizer {
+        levels: [i16; 5],
+        preset: i16,
+    },
+    Bass {
+        strength: i16,
+    },
+    Loudness {
+        gain: i32,
+    },
+    Virtualizer {
+        strength: i16,
+    },
+    Preset {
+        room: i16,
+    },
+    Environment {
+        places: [i32; 10],
+    },
+    /// Its parameters are in [`Part`], because there are many.
+    Dynamics,
 }
 
 /// The type, a number for this program's effect, and the name.
-const KINDS: [(&str, &str, &str, Kind); 6] = [
+const KINDS: [(&str, &str, &str, Kind); 7] = [
     (
         "0bed4300-ddd6-11db-8f34-0002a5d5c51b",
         "5b2f6c1e-7f0b-4a0e-9d53-1c6f0b8a4e01",
@@ -159,6 +175,12 @@ const KINDS: [(&str, &str, &str, Kind); 6] = [
         "Environmental Reverb",
         Kind::Environment { places: ROOMS[0] },
     ),
+    (
+        "7261676f-6d75-7369-6364-28e2fd3ac39e",
+        "5b2f6c1e-7f0b-4a0e-9d53-1c6f0b8a4e07",
+        "Dynamics Processing",
+        Kind::Dynamics,
+    ),
 ];
 
 struct Part {
@@ -166,6 +188,17 @@ struct Part {
     enabled: bool,
     /// A reverb without a session has this for the tracks that send it a part of their sound.
     own: Option<Arc<Effects>>,
+    dynamics: Parameters,
+}
+
+impl Part {
+    fn get(&self, name: &[i32]) -> Option<Vec<u8>> {
+        if self.kind == Kind::Dynamics { self.dynamics.get(name) } else { self.kind.get(name) }
+    }
+
+    fn set(&mut self, name: &[i32], value: &[u8]) -> bool {
+        if self.kind == Kind::Dynamics { self.dynamics.set(name, value) } else { self.kind.set(name, value) }
+    }
 }
 
 /// All effects of an audio session.
@@ -207,8 +240,8 @@ impl Rack {
 
     /// Tells the mixer what all effects do together.
     fn mix(&self) {
-        let mut all = Settings::default();
-        for Part { kind, enabled, own } in self.parts.lock().values() {
+        let (mut all, mut sides) = (Settings::default(), None);
+        for Part { kind, enabled, own, dynamics } in self.parts.lock().values() {
             if let Some(own) = own {
                 let room = kind.room().filter(|_| *enabled);
                 own.set(Settings { room, only_echoes: true, ..Settings::default() });
@@ -223,9 +256,11 @@ impl Rack {
                 Kind::Loudness { gain } => all.gain += *gain as f32 / 100.0,
                 Kind::Virtualizer { strength } => all.wide = f32::from(*strength) / 1000.0,
                 Kind::Preset { .. } | Kind::Environment { .. } => all.room = kind.room().or(all.room),
+                Kind::Dynamics => sides = Some(dynamics.sides()),
             }
         }
         self.effects.set(all);
+        self.effects.set_dynamics(sides);
     }
 }
 
@@ -311,6 +346,7 @@ impl Kind {
                 0 => shorts(&[*room]),
                 _ => return None,
             },
+            Kind::Dynamics => return None,
             Kind::Environment { places } => {
                 let value = |(v, place): (&i32, &(i32, i32, usize))| v.to_ne_bytes()[..place.2].to_vec();
                 match *first {
@@ -465,7 +501,9 @@ fn set_up(
             all.retain(|_, e| e.strong_count() > 0);
             all.insert(number, Arc::downgrade(own));
         }
-        rack.parts.lock().insert(number, Part { kind: KINDS[n].3, enabled: false, own });
+        rack.parts
+            .lock()
+            .insert(number, Part { kind: KINDS[n].3, enabled: false, own, dynamics: Parameters::default() });
         rack.mix();
         env.set_field(this, EFFECT, Peer::new(env, Effect { rack, number }).raw())?;
     }
@@ -500,14 +538,14 @@ fn set(env: &Env, this: Ref, size: i32, key: Ref, count: i32, value: Ref) -> Res
     let value: Vec<i8> = env.read_array(value)?;
     let value = &value[..value.len().min(count.max(0) as usize)];
     let done =
-        e.rack.parts.lock().get_mut(&e.number).is_some_and(|p| p.kind.set(&key, bytemuck::cast_slice(value)));
+        e.rack.parts.lock().get_mut(&e.number).is_some_and(|p| p.set(&key, bytemuck::cast_slice(value)));
     e.rack.mix();
     Ok(if done { SUCCESS } else { BAD_VALUE })
 }
 
 fn get(env: &Env, this: Ref, size: i32, key: Ref, count: i32, value: Ref) -> Result<i32, Thrown> {
     let (e, key) = (effect(env, this)?, name(env, size, key)?);
-    let found = e.rack.parts.lock().get(&e.number).and_then(|p| p.kind.get(&key));
+    let found = e.rack.parts.lock().get(&e.number).and_then(|p| p.get(&key));
     let Some(found) = found.filter(|_| !value.is_null()) else { return Ok(BAD_VALUE) };
     let out = env.elements::<i8>(value)?;
     let count = found.len().min(count.max(0) as usize).min(out.len());

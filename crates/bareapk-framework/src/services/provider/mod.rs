@@ -72,6 +72,11 @@ pub(crate) trait Provider: Send + Sync + 'static {
         Err(env.throw("java/io/FileNotFoundException", &format!("No files supported by provider at {uri}")))
     }
 
+    /// Opens another form of an item, such as a picture for a film. `None` when the item is there only as it is.
+    fn open_as(&self, _env: &Env, _uri: &Uri, _mime: &str) -> Result<Option<Fd>, Thrown> {
+        Ok(None)
+    }
+
     /// Runs a method of its own. The answer is a `Bundle` or null.
     fn call(&self, env: &Env, method: &str, _argument: Option<String>, _extras: Ref) -> Result<Ref, Thrown> {
         env.vm().note_missing(&format!("provider method {method}"));
@@ -183,6 +188,13 @@ pub(crate) fn file_object(env: &Env, fd: Fd) -> Result<Ref, Thrown> {
     env.call_static("android/os/ParcelFileDescriptor", "adoptFd", types, (fd,))
 }
 
+/// An `AssetFileDescriptor` for all of a `ParcelFileDescriptor`.
+fn whole(env: &Env, file: Ref) -> Result<Ref, Thrown> {
+    // `AssetFileDescriptor.UNKNOWN_LENGTH`.
+    let types = "(Landroid/os/ParcelFileDescriptor;JJ)V";
+    env.new_object("android/content/res/AssetFileDescriptor", types, (file, 0i64, -1i64))
+}
+
 /// The object that apps talk to.
 struct Transport(Box<dyn Provider>);
 
@@ -236,13 +248,14 @@ impl Transport {
 
     fn open_asset(&self, env: &Env, source: Ref, uri: Ref, mode: Option<String>) -> Result<Ref, Thrown> {
         let file = self.open(env, source, uri, mode)?;
-        // `AssetFileDescriptor.UNKNOWN_LENGTH`.
-        let types = "(Landroid/os/ParcelFileDescriptor;JJ)V";
-        env.new_object("android/content/res/AssetFileDescriptor", types, (file, 0i64, -1i64))
+        whole(env, file)
     }
 
-    fn open_typed(&self, env: &Env, source: Ref, uri: Ref) -> Result<Ref, Thrown> {
-        self.open_asset(env, source, uri, Some("r".into()))
+    fn open_typed(&self, env: &Env, source: Ref, uri: Ref, mime: Option<String>) -> Result<Ref, Thrown> {
+        match self.0.open_as(env, &Uri::read(env, uri)?, mime.as_deref().unwrap_or("*/*"))? {
+            Some(fd) => whole(env, file_object(env, fd)?),
+            None => self.open_asset(env, source, uri, Some("r".into())),
+        }
     }
 
     /// The one type of an item, if the caller can read it.
