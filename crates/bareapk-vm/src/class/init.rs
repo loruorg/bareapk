@@ -30,7 +30,7 @@ impl Env {
         if class.status() == Status::Initializing {
             return Ok(());
         }
-        let is_aside = class.loader().is_boot() && self.vm().registry().is_aside(class.desc());
+        let is_aside = class.loader().is_boot() && self.vm().natives().is_aside(class.desc());
         maker.enter(class, is_aside).map_err(|why| self.throw("java/lang/InternalError", &why))?;
         let Err(thrown) = self.initialize_now(class) else {
             maker.leave(class, None);

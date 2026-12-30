@@ -15,7 +15,7 @@ use crate::raw::nothing;
 const CLASS: &str = "android/media/ImageReader";
 const CONTEXT: &str = "mNativeContext";
 const IMAGE: &str = "android/media/ImageReader$SurfaceImage";
-const BUFFER: &str = "mNativeBuffer";
+pub(super) const BUFFER: &str = "mNativeBuffer";
 
 /// Answers of `nativeImageSetup`.
 const SUCCESS: i32 = 0;
@@ -72,7 +72,7 @@ fn next(env: &Env, this: Ref, object: Ref) -> Result<i32, Thrown> {
     }
 }
 
-fn picture(env: &Env, object: Ref) -> Result<Peer<Arc<Image>>, Thrown> {
+pub(super) fn picture(env: &Env, object: Ref) -> Result<Peer<Arc<Image>>, Thrown> {
     let raw = env.field::<i64>(object, BUFFER)?;
     Peer::from_raw(env, raw).ok_or_else(|| env.throw_state("Image is not initialized"))
 }
@@ -82,24 +82,25 @@ fn give_back(env: &Env, this: Ref, object: Ref) -> Result<(), Thrown> {
     let raw = env.field::<i64>(object, BUFFER)?;
     if let Some(image) = Peer::<Arc<Image>>::from_raw(env, raw) {
         env.set_field(object, BUFFER, 0i64)?;
-        image.free();
         // A closed reader has no pictures to count.
         let raw = env.field::<i64>(this, CONTEXT)?;
         if let Some(r) = Peer::<Reader>::from_raw(env, raw) {
-            r.give_back();
+            r.give_back(&image);
         }
+        image.free();
     }
     Ok(())
 }
 
-fn planes(env: &Env, object: Ref, count: i32, _format: i32, _usage: i64) -> Result<Ref, Thrown> {
+/// The parts of a picture as objects of the class `SurfacePlane` inside of the class of the image.
+pub(super) fn planes(env: &Env, object: Ref, count: i32, class: &str) -> Result<Ref, Thrown> {
     let image = picture(env, object)?;
-    let class = "android/media/ImageReader$SurfaceImage$SurfacePlane";
-    let text = "(Landroid/media/ImageReader$SurfaceImage;IILjava/nio/ByteBuffer;)V";
+    let text = format!("(L{class};IILjava/nio/ByteBuffer;)V");
+    let class = &format!("{class}$SurfacePlane");
     let out = env.ref_vec();
     for p in env.blocking(|| image.planes()).into_iter().take(count.max(0) as usize) {
         let buffer = buffer_over(env, p.address, p.size)?;
-        out.push(env.new_object(class, text, (object, p.row as i32, p.pixel as i32, buffer))?);
+        out.push(env.new_object(class, &text, (object, p.row as i32, p.pixel as i32, buffer))?);
     }
     out.to_array(env.find_class(class)?)
 }
@@ -159,13 +160,22 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("nativeImageSetup", "(Landroid/media/Image;)I", next)
         .method("nativeReleaseImage", "(Landroid/media/Image;)V", give_back)
-        .method("nativeDetachImage", "(Landroid/media/Image;Z)I", |env: &Env, this: Ref, _: Ref, _: bool| {
-            // The picture stays with its object.
-            reader(env, this)?.give_back();
-            Ok::<_, Thrown>(0)
-        });
+        .method(
+            "nativeDetachImage",
+            "(Landroid/media/Image;Z)I",
+            |env: &Env, this: Ref, object: Ref, _: bool| {
+                // The picture stays with its object.
+                let image = picture(env, object)?;
+                reader(env, this)?.give_back(&image);
+                Ok::<_, Thrown>(0)
+            },
+        );
     reg.class(IMAGE)
-        .method("nativeCreatePlanes", "(IIJ)[Landroid/media/ImageReader$SurfaceImage$SurfacePlane;", planes)
+        .method(
+            "nativeCreatePlanes",
+            "(IIJ)[Landroid/media/ImageReader$SurfaceImage$SurfacePlane;",
+            |env: &Env, this: Ref, count: i32, _format: i32, _usage: i64| planes(env, this, count, IMAGE),
+        )
         .method("nativeGetWidth", "()I", |env: &Env, this: Ref| {
             Ok::<_, Thrown>(picture(env, this)?.size().0 as i32)
         })

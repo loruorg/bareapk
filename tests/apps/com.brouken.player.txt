@@ -1,0 +1,22 @@
+# Plays videos with ExoPlayer. Another app opens one with it.
+apk com.brouken.player_2174.apk
+sha256 89e459ee69f2350f5006fb514d7a7e7f2f9b4e590c3b03b1f4e66c0ffc16d1a2
+film video/a.mp4 640 360 4000
+
+> start
+> wait_for id=exo_bottom_bar
+> send_intent {"kind":"activity","action":"android.intent.action.VIEW","data":"file:///sdcard/Computer/video/a.mp4","mime_type":"video/mp4","component":"com.brouken.player/.PlayerActivity"}
+
+# The controls are hidden while the film runs. They come back at its end.
+> wait_for {"selector":"id=exo_position & text=00:04","timeout_ms":9000}
+> find id=exo_duration
+< "text":"00:04"
+> find id=exo_play_pause
+< "description":"Play"
+
+# Once more, from the start. A hint for new users lies over the controls, and the first key takes it away.
+> press_key back
+> tap id=exo_play_pause
+> gone id=exo_play_pause
+> wait_for {"selector":"id=exo_position & text=00:04","timeout_ms":9000}
+> picture over
