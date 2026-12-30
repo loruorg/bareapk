@@ -50,8 +50,7 @@ impl PreparedImage {
             reach: i32::from(self.filter == Filter::Linear),
         };
         let zero = Lanes([0.0; N]);
-        let mut cells =
-            Cells { left: [0; N], right: [0; N], top: [0; N], bottom: [0; N], x: zero, y: zero };
+        let mut cells = Cells { left: [0; N], right: [0; N], top: [0; N], bottom: [0; N], x: zero, y: zero };
         let is_inside = find_cells(p, size, &mut cells);
         if !is_inside && self.tile != (TileMode::Clamp, TileMode::Clamp) {
             return false;
