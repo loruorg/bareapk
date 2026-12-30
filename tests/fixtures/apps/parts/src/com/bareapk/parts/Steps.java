@@ -78,7 +78,17 @@ public final class Steps extends Activity {
             startActivity(new Intent(this, Single.class));
         } else if (resumed == 3) {
             handler.post(this::services);
+        } else if (resumed == 5) {
+            // Another page at each return must not go on for ever.
+            page();
+            handler.post(this::finish);
         }
+    }
+
+    /** Another program shows a page, and then the app goes on. */
+    private void page() {
+        Say.it("page");
+        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://bareapk.com/")));
     }
 
     @Override
@@ -227,7 +237,7 @@ public final class Steps extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] names, int[] results) {
         Say.it("permissions " + request + " " + String.join(" ", names) + " " + results[0] + " " + results[1]);
-        handler.post(this::finish);
+        handler.post(this::page);
     }
 
     @Override

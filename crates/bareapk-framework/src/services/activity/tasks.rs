@@ -114,8 +114,7 @@ pub(crate) fn open(
     if shows && !data.is_null() {
         let url: Ref = env.call(data, "toString", "()Ljava/lang/String;", ())?;
         if let Some(url) = for_host(&env.string(url)?) {
-            open_url(&crate::session::session(env), url);
-            return Ok(SUCCESS);
+            return open_url(env, url).map(|()| SUCCESS);
         }
     }
     Ok(NOT_RESOLVED)

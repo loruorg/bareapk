@@ -48,5 +48,9 @@ Parts: jobs left 0
 Parts: steps onPause
 Parts: permissions 5 android.permission.CAMERA android.permission.RECORD_AUDIO 0 -1
 Parts: steps onResume 4
+Parts: page
+Parts: steps onPause
+Parts: steps onResume 5
+Parts: page
 Parts: steps onPause
 Parts: steps onDestroy

@@ -214,10 +214,7 @@ fn run(env: &Env, activity: Ref, target: &Target) -> Result<(), Thrown> {
                 toast(env, activity, &format!("The file cannot be saved: {reason}"))
             }
         },
-        Target::Host(address) => {
-            open_url(&crate::session::session(env), address.clone());
-            Ok(())
-        }
+        Target::Host(address) => open_url(env, address.clone()),
     }
 }
 

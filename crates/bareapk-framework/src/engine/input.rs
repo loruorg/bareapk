@@ -14,7 +14,7 @@ use crate::natives::view::keys;
 use crate::natives::view::motion::{Coords, Motion, Pointer, Sample, axis};
 use crate::screen;
 use crate::services::accessibility;
-use crate::services::activity::stack;
+use crate::services::activity::{self, stack};
 use crate::services::window::{self, Touched};
 
 /// `InputDevice.SOURCE_TOUCHSCREEN` and `SOURCE_MOUSE`.
@@ -125,6 +125,9 @@ impl Runtime {
         let id = i32::try_from(finger).ok().filter(|id| *id < 32);
         let id =
             id.ok_or_else(|| Failure::new(FailureKind::InvalidRequest, "a finger has a number below 32"))?;
+        if action == PointerAction::Down {
+            activity::touched(&self.vm);
+        }
         let new = Finger { id, x: at.0, y: at.1, pressure };
         let now = self.now();
         let mut gesture = self.fingers.gesture.lock();
@@ -237,6 +240,7 @@ impl Runtime {
                 self.on_main(|env| stack(env).open_home(env))
             };
         }
+        activity::touched(&self.vm);
         if action != KeyAction::Up {
             self.key_down(code, meta)?;
         }

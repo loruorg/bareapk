@@ -42,6 +42,13 @@ pub(crate) fn stack(env: &Env) -> Arc<Stack> {
     slot.0.get_or_init(|| Arc::new(Stack::new(crate::session::session(env)))).clone()
 }
 
+/// A person touches the app or types.
+pub(crate) fn touched(vm: &Vm) {
+    if let Some(stack) = vm.extension::<Slot>().0.get() {
+        stack.touched();
+    }
+}
+
 /// The class of the activity that the user sees.
 pub(crate) fn visible(vm: &Vm) -> Option<String> {
     vm.extension::<Slot>().0.get().and_then(|s| s.visible_class())
@@ -373,7 +380,8 @@ fn has_remains(env: &Env, session: &Session) -> bool {
     shown || services(env).any_goes_on(keeps_all) || accessibility::of(env.vm()).is_some_and(|a| a.runs())
 }
 
-/// Tells the host about an address that another program must open.
-pub(crate) fn open_url(session: &Session, url: String) {
-    session.host.event(Event::OpenUrl { url });
+/// Lets another program of the host open an address.
+pub(crate) fn open_url(env: &Env, url: String) -> Result<(), Thrown> {
+    crate::session::session(env).host.event(Event::OpenUrl { url });
+    stack(env).visit_other(env)
 }

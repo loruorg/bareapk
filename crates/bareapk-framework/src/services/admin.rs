@@ -95,6 +95,5 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getStorageEncryptionStatus", |_: &A, _: &Env| ENCRYPTED)
         // The person at the computer locks the computer, and an app cannot.
         .method("lockNow", |_: &A, _: &Env| {})
-        .method("isDeviceSecure", |_: &A, _: &Env| false)
         .build(env)
 }
