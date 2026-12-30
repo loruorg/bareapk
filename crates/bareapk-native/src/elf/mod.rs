@@ -1,4 +1,5 @@
-//! ELF files of 64 bits: reading them, finding symbols of a loaded one, and making small ones.
+//! ELF files: reading them, finding symbols of a loaded one, and making small ones. Files of 32 and of 64 bits have the same
+//! parts, with numbers of another size at other places.
 
 mod build;
 pub mod exports;
@@ -71,10 +72,85 @@ impl Segment {
     }
 }
 
+/// The size of the numbers of a file, and what follows from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Class {
+    pub wide: bool,
+}
+
+impl Class {
+    pub fn of(machine: u16) -> Class {
+        Class { wide: machine != EM_ARM }
+    }
+
+    /// Bytes of an address.
+    pub fn word(self) -> usize {
+        if self.wide { 8 } else { 4 }
+    }
+
+    /// Bytes of an entry in the table of symbols.
+    pub fn symbol(self) -> usize {
+        if self.wide { 24 } else { 16 }
+    }
+
+    /// Bytes of the head and of an entry of the program headers.
+    fn heads(self) -> (usize, usize) {
+        if self.wide { (64, 56) } else { (52, 32) }
+    }
+}
+
+/// An entry of the table of symbols.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub name: u32,
+    pub value: u64,
+    pub size: u64,
+    pub info: u8,
+    pub section: u16,
+}
+
+impl Entry {
+    fn parse(class: Class, b: &[u8]) -> Option<Entry> {
+        Some(if class.wide {
+            Entry {
+                name: u32_at(b, 0)?,
+                info: *b.get(4)?,
+                section: u16_at(b, 6)?,
+                value: u64_at(b, 8)?,
+                size: u64_at(b, 16)?,
+            }
+        } else {
+            Entry {
+                name: u32_at(b, 0)?,
+                value: u32_at(b, 4)?.into(),
+                size: u32_at(b, 8)?.into(),
+                info: *b.get(12)?,
+                section: u16_at(b, 14)?,
+            }
+        })
+    }
+
+    fn write(&self, class: Class, out: &mut Vec<u8>) {
+        out.extend(self.name.to_le_bytes());
+        if class.wide {
+            out.extend([self.info, 0]);
+            out.extend(self.section.to_le_bytes());
+            out.extend(self.value.to_le_bytes());
+            out.extend(self.size.to_le_bytes());
+        } else {
+            out.extend((self.value as u32).to_le_bytes());
+            out.extend((self.size as u32).to_le_bytes());
+            out.extend([self.info, 0]);
+            out.extend(self.section.to_le_bytes());
+        }
+    }
+}
+
 /// The head of a file: enough to map it.
 #[derive(Clone, Debug)]
 pub struct Header {
     pub machine: u16,
+    pub class: Class,
     /// A program with fixed addresses, not one that can lie anywhere.
     pub fixed: bool,
     pub entry: u64,
@@ -88,10 +164,40 @@ impl Header {
         if b.get(..4) != Some(b"\x7fELF") {
             return Err(BadElf("the magic number is missing"));
         }
-        if b.get(4..6) != Some(&[2, 1]) {
-            return Err(BadElf("it is not little-endian with 64 bits"));
-        }
+        let class = match b.get(4..6) {
+            Some(&[2, 1]) => Class { wide: true },
+            Some(&[1, 1]) => Class { wide: false },
+            _ => return Err(BadElf("it is not little-endian with 32 or 64 bits")),
+        };
         let short = BadElf("it is too short");
+        let get32 = || {
+            let long = |at: usize| u32_at(b, at).map(u64::from);
+            let phoff = long(28)?;
+            let count = u16_at(b, 44)? as usize;
+            let mut segments = Vec::with_capacity(count.min(64));
+            for i in 0..count {
+                let at = usize::try_from(phoff).ok()?.checked_add(i * 32).filter(|at| *at < b.len())?;
+                segments.push(Segment {
+                    kind: u32_at(b, at)?,
+                    offset: long(at + 4)?,
+                    vaddr: long(at + 8)?,
+                    filesz: long(at + 16)?,
+                    memsz: long(at + 20)?,
+                    flags: u32_at(b, at + 24)?,
+                });
+            }
+            Some(Header {
+                machine: u16_at(b, 18)?,
+                class,
+                fixed: u16_at(b, 16)? == 2,
+                entry: long(24)?,
+                phoff,
+                segments,
+            })
+        };
+        if !class.wide {
+            return get32().ok_or(short);
+        }
         let get = || {
             let phoff = u64_at(b, 32)?;
             let count = u16_at(b, 56)? as usize;
@@ -109,6 +215,7 @@ impl Header {
             }
             Some(Header {
                 machine: u16_at(b, 18)?,
+                class,
                 fixed: u16_at(b, 16)? == 2,
                 entry: u64_at(b, 24)?,
                 phoff,
@@ -145,6 +252,7 @@ pub enum Symbol {
 /// A library that the guest's linker has loaded, read from memory.
 pub struct Loaded {
     pub base: u64,
+    class: Class,
     symtab: u64,
     strtab: u64,
     strsz: u64,
@@ -164,8 +272,8 @@ fn mem32(at: u64) -> Option<u32> {
     read(at).map(u32::from_le_bytes)
 }
 
-fn mem64(at: u64) -> Option<u64> {
-    read(at).map(u64::from_le_bytes)
+fn word_at(class: Class, at: u64) -> Option<u64> {
+    if class.wide { read(at).map(u64::from_le_bytes) } else { mem32(at).map(u64::from) }
 }
 
 impl Loaded {
@@ -177,10 +285,13 @@ impl Loaded {
         let first = h.span()?.0;
         let bias = base.wrapping_sub(first);
         let dynamic = h.segments.iter().find(|s| s.kind == PT_DYNAMIC)?;
-        let mut l = Loaded { base, symtab: 0, strtab: 0, strsz: 0, gnu_hash: 0, count: 0, soname: None };
-        for i in 0..dynamic.memsz / 16 {
-            let at = bias.wrapping_add(dynamic.vaddr) + i * 16;
-            let (tag, value) = (mem64(at)?, mem64(at + 8)?);
+        let class = h.class;
+        let mut l =
+            Loaded { base, class, symtab: 0, strtab: 0, strsz: 0, gnu_hash: 0, count: 0, soname: None };
+        let word = class.word() as u64;
+        for i in 0..dynamic.memsz / (2 * word) {
+            let at = bias.wrapping_add(dynamic.vaddr) + i * 2 * word;
+            let (tag, value) = (word_at(class, at)?, word_at(class, at + word)?);
             // Android's linker leaves addresses in the table as they are in the file.
             let place = bias.wrapping_add(value);
             match tag {
@@ -209,13 +320,12 @@ impl Loaded {
     /// A symbol that the library defines.
     pub fn symbol(&self, name: &str) -> Option<Symbol> {
         let check = |i: u64| {
-            let at = self.symtab + i * 24;
-            let (name_at, info, section) =
-                (mem32(at)?, read::<1>(at + 4)?[0], u16::from_le_bytes(read(at + 6)?));
+            let at = self.symtab + i * self.class.symbol() as u64;
+            let bytes = if self.class.wide { read::<24>(at)?.to_vec() } else { read::<16>(at)?.to_vec() };
+            let Entry { name: name_at, info, section, value, .. } = Entry::parse(self.class, &bytes)?;
             if section == 0 || info >> 4 == 0 || self.text(name_at as u64)? != name.as_bytes() {
                 return None;
             }
-            let value = mem64(at + 8)?;
             // Absolute symbols do not move with the library.
             let address = if section == 0xfff1 { value } else { self.bias()?.wrapping_add(value) };
             Some(if info & 15 == 10 { Symbol::Indirect(address) } else { Symbol::At(address) })
@@ -232,7 +342,7 @@ impl Loaded {
         if buckets == 0 {
             return None;
         }
-        let table = self.gnu_hash + 16 + bloom * 8;
+        let table = self.gnu_hash + 16 + bloom * self.class.word() as u64;
         let mut i = mem32(table + hash as u64 % buckets * 4)? as u64;
         if i < first {
             return None;

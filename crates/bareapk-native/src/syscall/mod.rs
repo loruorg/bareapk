@@ -5,6 +5,7 @@
 //! Each group of calls has a file. A call that nobody has written is counted by name and answers `ENOSYS`, as an old kernel
 //! does. Calls that Android forbids to apps answer as its filter does.
 
+mod arm32;
 mod files;
 mod io;
 mod memory;
@@ -71,15 +72,23 @@ fn ok(r: Result<impl Into<Answer>>) -> Result<Answer> {
 pub fn enter(t: &mut Thread) -> Option<Exit> {
     t.process().system_calls.fetch_add(1, Ordering::Relaxed);
     let x = &t.cpu.x;
-    let (number, a): (u32, Args) = match t.abi() {
+    let asked = x[x86::RAX];
+    let first: Args = [x[0], x[1], x[2], x[3], x[4], x[5]];
+    let (number, result) = match t.abi() {
+        Abi::Arm64 => {
+            let number = x[8] as u32;
+            (number, dispatch(t, number, first))
+        }
         Abi::X86_64 => {
             let a = [x[x86::RDI], x[x86::RSI], x[x86::RDX], x[x86::R10], x[8], x[9]];
-            x86_64::generic(x[x86::RAX] as u32, a)
+            let (number, a) = x86_64::generic(x[x86::RAX] as u32, a);
+            (number, dispatch(t, number, a))
         }
-        _ => (x[8] as u32, [x[0], x[1], x[2], x[3], x[4], x[5]]),
+        Abi::Arm32 => {
+            let number = x[7] as u32;
+            arm32::call(t, number, first)
+        }
     };
-    let asked = x[x86::RAX];
-    let result = dispatch(t, number, a);
     match result {
         Ok(Answer::Value(v)) => t.cpu.x[0] = v,
         Ok(Answer::Done) => {}
@@ -93,11 +102,18 @@ pub fn enter(t: &mut Thread) -> Option<Exit> {
                     t.cpu.pc -= 2;
                     t.cpu.x[x86::RAX] = asked;
                 }
+                // The lowest bit of the address says that the instruction had 2 bytes.
+                Some(h) if h.flags & SA_RESTART != 0 && t.abi() == Abi::Arm32 && t.cpu.pc & 1 != 0 => {
+                    t.cpu.pc -= 2;
+                }
                 Some(h) if h.flags & SA_RESTART != 0 => t.cpu.pc -= 4,
                 _ => t.cpu.x[0] = Errno::EINTR.as_syscall() as u64,
             }
         }
         Err(e) => t.cpu.x[0] = e.as_syscall() as u64,
+    }
+    if t.abi() == Abi::Arm32 {
+        t.cpu.x[0] &= 0xffff_ffff;
     }
     None
 }

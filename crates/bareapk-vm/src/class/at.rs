@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn references_work_in_each_range() {
         for _ in 0..2 {
-            let space: &'static Space = Box::leak(Box::new(Space::new().unwrap()));
+            let space: &'static Space = Box::leak(Box::new(Space::new(false).unwrap()));
             let names: &'static [u8; 3] = put(space, *b"abc");
             let last =
                 put(space, Node { next: At::of(None), made: Later::none(), names: Many::of(&names[..]) });

@@ -1,6 +1,6 @@
 //! What a library of the platform offers, read from its file.
 
-use super::{BadElf, Header, PT_DYNAMIC};
+use super::{BadElf, Entry, Header, PT_DYNAMIC};
 
 /// A variable of a library.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,7 +41,10 @@ impl File<'_> {
     }
 
     fn word(&self, address: u64) -> Option<u64> {
-        Some(u64::from_le_bytes(self.at(address, 8)?.try_into().ok()?))
+        let word = self.header.class.word();
+        let mut b = [0; 8];
+        b[..word].copy_from_slice(self.at(address, word as u64).filter(|b| b.len() == word)?);
+        Some(u64::from_le_bytes(b))
     }
 
     fn text(&self, address: u64) -> Option<String> {
@@ -110,9 +113,11 @@ pub fn read(bytes: &[u8]) -> Result<Exports, BadElf> {
     let dynamic = f.header.segments.iter().find(|s| s.kind == PT_DYNAMIC).ok_or(BadElf("it has no names"))?;
     let mut tags = std::collections::HashMap::new();
     let mut needed = vec![];
-    for i in 0..dynamic.filesz / 16 {
-        let at = dynamic.vaddr + 16 * i;
-        let (tag, value) = (f.word(at).ok_or(bad)?, f.word(at + 8).ok_or(bad)?);
+    let class = f.header.class;
+    let word = class.word() as u64;
+    for i in 0..dynamic.filesz / (2 * word) {
+        let at = dynamic.vaddr + 2 * word * i;
+        let (tag, value) = (f.word(at).ok_or(bad)?, f.word(at + word).ok_or(bad)?);
         match tag {
             0 => break,
             1 => needed.push(value),
@@ -141,17 +146,24 @@ pub fn read(bytes: &[u8]) -> Result<Exports, BadElf> {
         }
     }
 
+    // Files of 32 bits have the number to add in the place itself.
+    if let (Some(at), Some(len)) = (get(17), get(18)) {
+        for i in 0..len / 8 {
+            let entry = at + 8 * i;
+            let (place, kind) = (f.word(entry).ok_or(bad)?, f.word(entry + 4).ok_or(bad)?);
+            note(place, kind, f.word(place).unwrap_or(0));
+        }
+    }
+
     let needed = needed.iter().filter_map(|n| f.text(strings + n)).collect();
     let mut out = Exports { needed, ..Exports::default() };
     // The table of symbols ends where that of the texts begins, as all linkers write it.
-    let count = strings.saturating_sub(symbols) / 24;
+    let size = class.symbol() as u64;
+    let count = strings.saturating_sub(symbols) / size;
     for i in 1..count {
-        let Some(entry) = f.at(symbols + 24 * i, 24).filter(|e| e.len() == 24) else { break };
-        let name_at = u32::from_le_bytes(entry[..4].try_into().unwrap_or_default());
-        let (kind, binding) = (entry[4] & 15, entry[4] >> 4);
-        let section = u16::from_le_bytes([entry[6], entry[7]]);
-        let value = u64::from_le_bytes(entry[8..16].try_into().unwrap_or_default());
-        let size = u64::from_le_bytes(entry[16..].try_into().unwrap_or_default());
+        let Some(entry) = f.at(symbols + size * i, size).and_then(|e| Entry::parse(class, e)) else { break };
+        let Entry { name: name_at, value, size, info, section } = entry;
+        let (kind, binding) = (info & 15, info >> 4);
         let Some(name) = f.text(strings + name_at as u64).filter(|n| !n.is_empty()) else { continue };
         if section == 0 {
             out.wanted.push(name);
@@ -166,10 +178,9 @@ pub fn read(bytes: &[u8]) -> Result<Exports, BadElf> {
             // What the file does not have is zero at the start.
             let mut content = f.at(value, size).unwrap_or_default().to_vec();
             content.resize(size as usize, 0);
-            let in_place =
-                (size == 8).then(|| u64::from_le_bytes(content[..].try_into().unwrap_or_default()));
-            let to = pointers.get(&value).copied().or(in_place.filter(|v| *v != 0));
-            let target = to.filter(|_| size == 8).and_then(|t| f.at(t, TARGET)).map(<[u8]>::to_vec);
+            let in_place = f.word(value).filter(|v| size == word && *v != 0);
+            let to = pointers.get(&value).copied().or(in_place);
+            let target = to.filter(|_| size == word).and_then(|t| f.at(t, TARGET)).map(<[u8]>::to_vec);
             out.variables.push(Variable { name, content, target });
         }
     }
