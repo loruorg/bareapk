@@ -103,7 +103,7 @@ fn to_java(env: &Env, address: &SockAddr) -> Result<Ref, Thrown> {
             let path = env.new_array_from::<i8>(bytemuck::cast_slice(&bytes[2..]))?;
             env.new_object("android/system/UnixSocketAddress", "([B)V", (path,))
         }
-        SockAddr::Unspecified => Ok(Ref::NULL),
+        SockAddr::Unspecified | SockAddr::Netlink { .. } => Ok(Ref::NULL),
     }
 }
 
@@ -122,6 +122,6 @@ fn fill(env: &Env, object: Ref, address: &SockAddr) -> Result<(), Thrown> {
             let bytes = address.to_bytes();
             env.set_field(object, "sun_path", env.new_array_from::<i8>(bytemuck::cast_slice(&bytes[2..]))?)
         }
-        SockAddr::Unspecified => Ok(()),
+        SockAddr::Unspecified | SockAddr::Netlink { .. } => Ok(()),
     }
 }

@@ -17,6 +17,13 @@ From frameworks/base, android-14.0.0_r1 (Copyright 2005-2023 The Android Open So
   AttributeResolution in libs/androidfw.
 - crates/bareapk-apk/src/manifest/attr.rs: resource IDs of core/res/res/values/public-final.xml.
 
+- crates/bareapk-framework/src/natives: what the native methods of core/jni and libs/hwui/jni do, for example the flags of
+  Paint, the metrics of fonts, key character maps, parcels, message queues and motion events.
+- crates/bareapk-framework/src/natives/view/velocity.rs: the way to compute the speed of a finger, from
+  frameworks/native/libs/input/VelocityTracker.cpp.
+- crates/bareapk-framework/src/services: the rules of the activity, window, package, notification and job services in
+  services/core/java, for example launch modes, when an activity is made again, and who receives a broadcast.
+
 From frameworks/minikin, android-14.0.0_r1 (Copyright 2013-2023 The Android Open Source Project):
 
 - crates/bareapk-gfx/src/text: the rules for choosing fonts, for splitting text into runs and pieces, for measuring, for
@@ -35,3 +42,11 @@ From ICU 72 (Copyright 2016-2023 Unicode, Inc., Unicode License v3):
 
 - crates/bareapk-gfx/src/text/breaks: the format of compiled break rules and dictionaries, and the search for word
   borders in Thai, Lao, Khmer, Burmese, Chinese and Japanese.
+
+From FDLIBM 5.3:
+
+- crates/bareapk-vm/src/natives/strict.rs: sine, cosine, cube root, logarithms, hyperbolic functions and hypot.
+
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+  Developed at SunSoft, a Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this
+  software is freely granted, provided that this notice is preserved.

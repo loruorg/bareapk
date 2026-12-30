@@ -432,7 +432,10 @@ fn modifiers(flags: u32) -> &'static str {
 
 /// The rules of the language for the method that called reflection.
 fn check_access(env: &Env, owner: &Class, flags: u32, of: &Class) -> Result<(), Thrown> {
-    let Some(caller) = env.caller(1).map(Method::class_static) else { return Ok(()) };
+    // `Constructor.newInstance` is written in Java, and its caller is meant.
+    let is_reflection = |m: &Method| m.class().name() == "java.lang.reflect.Constructor";
+    let caller = env.caller(1).and_then(|m| if is_reflection(m) { env.caller(2) } else { Some(m) });
+    let Some(caller) = caller.map(Method::class_static) else { return Ok(()) };
     // The platform does not look at the class of a public member.
     if caller.may_use(owner, flags) {
         return Ok(());

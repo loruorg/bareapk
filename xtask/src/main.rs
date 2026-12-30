@@ -4,6 +4,7 @@ mod app_fixtures;
 mod bindings;
 mod java_fixtures;
 mod native_fixtures;
+mod survey;
 mod version;
 
 use std::process::ExitCode;
@@ -25,6 +26,11 @@ const COMMANDS: &[Command] = &[
         "native-fixtures",
         "Build the guest programs of tests/fixtures/native with the NDK. Names pick some.",
         native_fixtures::run,
+    ),
+    (
+        "survey",
+        "Run all APKs of a folder and say how far each one gets: `survey FOLDER [SECONDS]`.",
+        survey::run,
     ),
     (
         "version",

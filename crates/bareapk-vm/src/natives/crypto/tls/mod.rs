@@ -4,6 +4,7 @@
 //! older protocols and the suites with CBC, RC4 or static RSA are not offered.
 
 mod connection;
+mod descriptor;
 mod parties;
 mod suites;
 
@@ -174,6 +175,7 @@ pub(super) fn register(reg: &mut Registry) {
     facts(reg);
     sessions(reg);
     engine(reg);
+    descriptor::register(reg);
 }
 
 fn choices(reg: &mut Registry) {

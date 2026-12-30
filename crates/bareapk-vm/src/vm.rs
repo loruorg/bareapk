@@ -169,8 +169,8 @@ pub struct Vm {
     pub(crate) peers: Arc<Peers>,
     pub(crate) gc_stats: Mutex<GcStats>,
     pub(crate) gc_workers: usize,
-    /// Registers that are alive, by method and position.
-    pub(crate) live: Mutex<Map<u64, Arc<Live>>>,
+    /// Registers that are alive, by method and position, and if the call there has started.
+    pub(crate) live: Mutex<Map<(u32, u32, bool), Arc<Live>>>,
     /// The ring of references that wait for their queues.
     pub(crate) pending: AtomicU32,
     pub(crate) tasks: Tasks,
@@ -481,7 +481,8 @@ impl Vm {
         self.exit.set(Box::new(f)).is_ok()
     }
 
-    pub(crate) fn exit(&self, code: i32) {
+    /// Ends the process as `System.exit` does.
+    pub fn exit(&self, code: i32) {
         match self.exit.get() {
             Some(f) => f(code),
             None => std::process::exit(code),

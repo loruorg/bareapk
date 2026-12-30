@@ -4,6 +4,7 @@ mod common;
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bareapk_os::abi::*;
@@ -389,4 +390,93 @@ fn closing_ends_a_call_in_another_thread() {
     std::thread::sleep(Duration::from_millis(20));
     s.shutdown(l, SHUT_RDWR).unwrap();
     assert_eq!(t.join().unwrap().unwrap_err(), Errno::EINVAL);
+}
+
+/// Asks a service of the system as the C library does it.
+fn ask(s: &Os, request: &str) -> Vec<u8> {
+    let fd = s.socket(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    s.connect(fd, &SockAddr::Unix(UnixAddr::Path(b"/dev/socket/dnsproxyd".to_vec()))).unwrap();
+    s.write(fd, request.as_bytes()).unwrap();
+    s.write(fd, &[0]).unwrap();
+    let (mut all, mut b) = (vec![], [0; 50]);
+    loop {
+        match s.read(fd, &mut b).unwrap() {
+            0 => break,
+            n => all.extend_from_slice(&b[..n]),
+        }
+    }
+    s.close(fd).unwrap();
+    all
+}
+
+#[test]
+fn the_c_library_looks_up_names() {
+    let s = session();
+    let a = ask(&s, "getaddrinfo 10.1.2.3 443 0 0 1 0 0");
+    let word = |i: usize| u32::from_be_bytes(a[4 + 4 * i..8 + 4 * i].try_into().unwrap());
+    assert_eq!(&a[..4], b"222\0");
+    // One entry: more follows, flags, family, type, protocol, and an address of 16 bytes.
+    assert_eq!([word(0), word(1), word(2), word(3), word(4), word(5)], [1, 0, 2, 1, 6, 16]);
+    assert_eq!(&a[28..36], &[2, 0, 1, 187, 10, 1, 2, 3]);
+    assert_eq!(&a[44..], &[0; 8]);
+    let both = ask(&s, "getaddrinfo ^ http 1 -1 0 0 0");
+    assert_eq!((&both[..4], both.len()), (&b"222\0"[..], 4 + 3 * (28 + 28) + 3 * (28 + 16) + 4));
+    assert_eq!(&ask(&s, "getaddrinfo no.such.name.invalid ^ 0 0 0 0 0")[..4], b"401\0");
+    let h = ask(&s, "gethostbyname 0 127.0.0.1 2");
+    assert_eq!(&h[..4], b"222\0");
+    assert_eq!(&h[h.len() - 12..], &[0, 0, 0, 4, 127, 0, 0, 1, 0, 0, 0, 0]);
+    assert_eq!(ask(&s, "what is this"), b"500\0");
+}
+
+#[test]
+fn the_log_goes_to_the_host() {
+    let s = session();
+    let seen = Arc::new(std::sync::Mutex::new(vec![]));
+    let to = seen.clone();
+    s.set_log_sink(Box::new(move |l| {
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        to.lock().unwrap().push((l.buffer, l.tid, l.priority, text(l.tag), text(l.text)));
+    }));
+    let fd = s.socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0).unwrap();
+    s.connect(fd, &SockAddr::Unix(UnixAddr::Path(b"/dev/socket/logdw".to_vec()))).unwrap();
+    let message = [&[0, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 4][..], b"tag\0hello\0"].concat();
+    assert_eq!(s.write(fd, &message).unwrap(), message.len());
+    // Damaged messages and events are left out.
+    s.write(fd, &message[..8]).unwrap();
+    s.write(fd, &[&[2][..], &message[1..]].concat()).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(0, 261, 4, "tag".to_owned(), "hello".to_owned())]);
+}
+
+#[test]
+fn interfaces_answer_requests() {
+    let s = session();
+    let fd = s.socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, 0).unwrap();
+    // `RTM_GETADDR` for everything, with the sequence number 7.
+    let request = [&20u32.to_le_bytes()[..], &[22, 0, 1, 3, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]].concat();
+    assert_eq!(s.sendto(fd, &request, 0, None).unwrap(), 20);
+    let mut b = [0; 100];
+    let mut all = vec![];
+    loop {
+        let n = s.recvfrom(fd, &mut b, 0).unwrap().0;
+        // Each part has whole messages.
+        all.extend_from_slice(&b[..n]);
+        if b[4] == 3 || all.len() > 4 && all[all.len() - 16] == 3 {
+            break;
+        }
+    }
+    let len = u32::from_le_bytes(all[..4].try_into().unwrap()) as usize;
+    assert_eq!((&all[4..6], &all[8..12]), (&[20, 0][..], &[7, 0, 0, 0][..]));
+    assert_eq!((&all[16..20], &all[20..24]), (&[2, 8, 0x80, 254][..], &[1, 0, 0, 0][..]));
+    assert_eq!(&all[24..32], &[8, 0, 1, 0, 127, 0, 0, 1]);
+    assert!(len < all.len());
+    assert_eq!(s.sendto(fd, &[&request[..4], &[18], &request[5..]].concat(), 0, None), Err(Errno::EACCES));
+    let udp = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+    let mut r = [0; 40];
+    r[..2].copy_from_slice(b"lo");
+    assert_eq!(s.ioctl(udp, 0x8933, 0, &mut r).unwrap(), 0);
+    assert_eq!(&r[16..20], &[1, 0, 0, 0]);
+    assert_eq!(s.ioctl(udp, 0x8915, 0, &mut r).unwrap(), 0);
+    assert_eq!(&r[16..24], &[2, 0, 0, 0, 127, 0, 0, 1]);
+    r[..4].copy_from_slice(b"none");
+    assert_eq!(s.ioctl(udp, 0x8913, 0, &mut r), Err(Errno::ENODEV));
 }

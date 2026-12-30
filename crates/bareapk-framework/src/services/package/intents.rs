@@ -146,7 +146,7 @@ impl Intents {
         let selector: Ref = env.field(intent, "mSelector")?;
         let named: Ref = env.field(intent, "mComponent")?;
         let intent = if named.is_null() { selector.non_null().unwrap_or(intent) } else { intent };
-        let visible = |c: &Component| c.enabled || flags & get::DISABLED != 0;
+        let visible = |c: &Component| session.app.is_enabled(c) || flags & get::DISABLED != 0;
         if let Some((package, class)) = component_name(env, env.field(intent, "mComponent")?)? {
             let own = package == session.app.package();
             let found = list(session, kind).iter().find(|c| own && c.name == class && visible(c));

@@ -95,8 +95,8 @@ pub(crate) fn windows_of(vm: &Vm) -> Option<Arc<Windows>> {
     vm.extension::<Slot>().0.get().cloned()
 }
 
-/// The bars of the system and the size of the screen, as `InsetsState` has them.
-fn fill_insets(env: &Env, state: &State, out: Ref) -> Result<(), Thrown> {
+/// The bars of the system and the size of the screen, as `InsetsState` has them. A window sees the bars that it asks for.
+fn fill_insets(env: &Env, state: &State, types: i32, out: Ref) -> Result<(), Thrown> {
     let (width, height) = state.size();
     let frame = new_rect(env, 0, 0, width, height)?;
     env.call::<()>(out, "setDisplayFrame", "(Landroid/graphics/Rect;)V", (frame,))?;
@@ -107,7 +107,7 @@ fn fill_insets(env: &Env, state: &State, out: Ref) -> Result<(), Thrown> {
         let rect = new_rect(env, 0, top, width, bottom)?;
         let text = "(Landroid/graphics/Rect;)Landroid/view/InsetsSource;";
         env.call::<Ref>(source, "setFrame", text, (rect,))?;
-        env.call::<Ref>(source, "setVisible", "(Z)Landroid/view/InsetsSource;", (true,))?;
+        env.call::<Ref>(source, "setVisible", "(Z)Landroid/view/InsetsSource;", (types & kind != 0,))?;
         env.call::<()>(out, "addSource", "(Landroid/view/InsetsSource;)V", (source,))?;
     }
     Ok(())
@@ -131,7 +131,7 @@ impl Windows {
         scale: Ref,
     ) -> Result<i32, Thrown> {
         let state = self.session.device.state();
-        fill_insets(env, &state, insets)?;
+        fill_insets(env, &state, requested_types, insets)?;
         let way = if channel.is_null() {
             None
         } else {
@@ -225,7 +225,7 @@ impl Windows {
             (w.layer.clone(), first, w.requested_types)
         })?;
         let state = self.session.device.state();
-        fill_insets(env, &state, insets)?;
+        fill_insets(env, &state, types, insets)?;
         if !config.is_null() {
             let current = self.report_config(env, window)?;
             let text = "(Landroid/content/res/Configuration;Landroid/content/res/Configuration;)V";
@@ -256,6 +256,21 @@ impl Windows {
         }
         self.changed(env);
         Ok(result)
+    }
+
+    /// A window shows or hides the bars of the system. A call that comes before the window is added changes nothing: the
+    /// window brings its wish when it is added.
+    fn show_bars(&self, env: &Env, window: Ref, types: i32) -> Result<(), Thrown> {
+        let token = {
+            let mut list = self.list.lock();
+            let Some(w) = list.iter_mut().find(|w| w.object.get(env) == window) else { return Ok(()) };
+            if w.requested_types == types {
+                return Ok(());
+            }
+            w.requested_types = types;
+            w.token.get(env)
+        };
+        self.activity_changed(env, token)
     }
 
     fn is_held(&self, env: &Env, token: Ref) -> bool {
@@ -314,7 +329,7 @@ impl Windows {
             }
             let window = window.get(env);
             let insets = env.new_object("android/view/InsetsState", "()V", ())?;
-            fill_insets(env, &state, insets)?;
+            fill_insets(env, &state, types, insets)?;
             let frames = env.new_object("android/window/ClientWindowFrames", "()V", ())?;
             let frame = compute_frames(env, &state, params.get(env), insets, state.size(), types, frames)?;
             {
@@ -485,7 +500,7 @@ fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
                 if transaction.is_null() { Ok(()) } else { env.call(transaction, "apply", "()V", ()) }
             })
             .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
-                w.with(env, window, |one| one.requested_types = types)
+                w.show_bars(env, window, types)
             })
             .method("cancelDraw", |_: &W, _: &Env, _: Ref| false)
             .method("outOfMemory", |_: &W, _: &Env, _: Ref| false)
@@ -528,7 +543,7 @@ impl Manager {
     }
 
     fn insets(&self, env: &Env, _display: i32, _token: Ref, out: Ref) -> Result<bool, Thrown> {
-        fill_insets(env, &self.state(), out)?;
+        fill_insets(env, &self.state(), STATUS_BARS | NAVIGATION_BARS, out)?;
         // The bars of the system do not always take room from windows.
         Ok(false)
     }

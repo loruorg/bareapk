@@ -1,0 +1,441 @@
+//! JNI: Java code calls guest libraries, and guest code uses the runtime.
+//!
+//! Guest code gets tables of function addresses, as on a phone. Each address is a gate to a function of the host. While
+//! guest code runs, its thread is outside of managed code, so collections do not wait for it.
+
+mod call;
+mod data;
+mod library;
+mod members;
+mod refs;
+mod table;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock, Weak};
+
+use bareapk_vm::{Attached, Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
+use parking_lot::Mutex;
+
+use crate::a64::cpu::Cpu;
+use crate::process::{NativeError, Process, gate};
+use crate::thread::{Exit, Thread};
+use crate::user;
+use call::Writer;
+
+pub const VERSION: u32 = 0x0001_0006;
+const DETACHED: i64 = -2;
+const BAD_VERSION: i64 = -3;
+const ERROR: i64 = -1;
+
+/// What all functions of JNI share.
+pub(crate) struct Runtime {
+    vm: Weak<Vm>,
+    refs: refs::Table,
+    /// Copies of texts that guest code has until it gives them back.
+    copies: Mutex<HashMap<u64, Box<[u8]>>>,
+    /// The `JNIEnv *` of all threads, and the `JavaVM *`.
+    env: OnceLock<u64>,
+    java_vm: OnceLock<u64>,
+    /// Tests each reference and the state of exceptions at every call.
+    checked: AtomicBool,
+}
+
+/// What JNI knows about a guest thread.
+#[derive(Default)]
+pub(crate) struct ThreadState {
+    /// Null while the thread has nothing to do with the runtime.
+    env: Option<*const Env>,
+    /// Set when guest code has attached the thread itself.
+    attached: Option<Attached>,
+    /// Numbers of local references at each `PushLocalFrame`.
+    frames: Vec<usize>,
+    /// Number of local references before the call. Those belong to somebody else.
+    floor: usize,
+    /// Classes are looked up in this loader while a library starts.
+    loader: Option<Arc<bareapk_vm::Global>>,
+}
+
+/// Why a function of JNI has no result.
+pub(crate) enum Trouble {
+    /// An exception is pending.
+    Thrown,
+    /// The app has broken a rule. The process ends, as on a phone.
+    Fatal(String),
+}
+
+impl From<Thrown> for Trouble {
+    fn from(_: Thrown) -> Trouble {
+        Trouble::Thrown
+    }
+}
+
+impl From<call::Bad> for Trouble {
+    fn from(b: call::Bad) -> Trouble {
+        Trouble::Fatal(match b {
+            call::Bad::Reference(h) => format!("use of invalid jobject {h:#x}"),
+            call::Bad::Memory(at) => format!("arguments at the invalid address {at:#x}"),
+        })
+    }
+}
+
+type Answer = Result<u64, Trouble>;
+
+/// One call of a JNI function.
+pub(crate) struct Call<'a> {
+    rt: &'a Arc<Runtime>,
+    env: &'a Env,
+    /// Java code that this call runs can come back to the same guest thread, so there is no reference here.
+    thread: *mut Thread,
+}
+
+impl<'a> Call<'a> {
+    fn t(&mut self) -> &mut Thread {
+        // SAFETY: the thread waits in this call, and whoever used the pointer in between has returned.
+        unsafe { &mut *self.thread }
+    }
+
+    fn cpu(&self) -> &Cpu {
+        // SAFETY: as above.
+        unsafe { &(*self.thread).cpu }
+    }
+
+    fn arg(&self, i: usize) -> u64 {
+        self.cpu().x[i]
+    }
+
+    fn int(&self, i: usize) -> i32 {
+        self.arg(i) as i32
+    }
+
+    fn get(&self, handle: u64) -> Result<Ref, Trouble> {
+        let r = self.rt.refs.get(self.env, handle).ok_or(call::Bad::Reference(handle))?;
+        if !r.is_null() && self.rt.checked.load(Relaxed) && self.rt.refs.kind(self.env, handle) == 0 {
+            return Err(Trouble::Fatal(format!("use of deleted reference {handle:#x}")));
+        }
+        Ok(r)
+    }
+
+    /// The object of an argument that must not be null.
+    fn object(&self, i: usize) -> Result<Ref, Trouble> {
+        let r = self.get(self.arg(i))?;
+        if r.is_null() { Err(Trouble::Fatal(format!("argument {i} is null"))) } else { Ok(r) }
+    }
+
+    fn class(&self, i: usize) -> Result<&'a Class, Trouble> {
+        let r = self.object(i)?;
+        self.env.class_in(r).ok_or_else(|| {
+            Trouble::Fatal(format!("argument {i} is a {}, not a class", self.env.class_of(r).name()))
+        })
+    }
+
+    fn local(&self, r: Ref) -> u64 {
+        refs::local(self.env, r)
+    }
+
+    /// A text of the guest that ends in zero.
+    fn text(&self, at: u64) -> Result<Vec<u8>, Trouble> {
+        bareapk_os::fault::copy_text(at as usize, 1 << 30)
+            .map_err(|_| Trouble::Fatal(format!("text at the invalid address {at:#x}")))
+    }
+
+    fn name(&self, i: usize) -> Result<String, Trouble> {
+        self.text(self.arg(i)).map(|t| String::from_utf8_lossy(&t).into_owned())
+    }
+
+    fn write<T: user::Plain>(&self, at: u64, v: T) -> Result<(), Trouble> {
+        user::write(at, v).map_err(|_| Trouble::Fatal(format!("result at the invalid address {at:#x}")))
+    }
+
+    /// Gives a result of the kind that `letter` names.
+    fn give(&mut self, letter: u8, raw: u64) -> Answer {
+        Ok(match letter {
+            b'L' => self.local(Ref::from_offset(raw as u32)),
+            b'F' | b'D' => {
+                self.t().cpu.v[0] = raw as u128;
+                0
+            }
+            _ => raw,
+        })
+    }
+}
+
+thread_local! {
+    /// The guest thread that this host thread uses now, and its process.
+    static CURRENT: Cell<(*const Process, *mut Thread)> = const { Cell::new((std::ptr::null(), std::ptr::null_mut())) };
+    static OWNED: RefCell<Owned> = const { RefCell::new(Owned(vec![])) };
+}
+
+/// Guest contexts of this host thread, one for each session that it has worked for.
+struct Owned(Vec<*mut Thread>);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        for t in self.0.drain(..) {
+            // SAFETY: the pointer came from a box, and no call is active when the thread ends.
+            let t = unsafe { Box::from_raw(t) };
+            t.detach();
+        }
+    }
+}
+
+fn own(process: &Arc<Process>, t: Thread) -> *mut Thread {
+    let p = Box::into_raw(Box::new(t));
+    OWNED.with_borrow_mut(|all| all.0.push(p));
+    CURRENT.set((Arc::as_ptr(process), p));
+    p
+}
+
+/// The guest context of the calling thread. The first call makes one.
+fn guest_thread(process: &Arc<Process>) -> Result<*mut Thread, NativeError> {
+    let me = Arc::as_ptr(process);
+    let (owner, t) = CURRENT.get();
+    if owner == me {
+        return Ok(t);
+    }
+    // SAFETY: the pointers are valid until the thread ends.
+    let known = OWNED
+        .with_borrow(|all| all.0.iter().copied().find(|t| Arc::as_ptr(unsafe { (**t).process() }) == me));
+    if let Some(t) = known {
+        CURRENT.set((me, t));
+        return Ok(t);
+    }
+    process.attach().map(|t| own(process, t))
+}
+
+/// The guest side of a runtime: finds native methods in the libraries of the app and runs them.
+pub struct Jni {
+    process: Arc<Process>,
+    rt: Arc<Runtime>,
+    libraries: library::Libraries,
+}
+
+impl Jni {
+    /// Connects a runtime with a guest process. `main` is the context of the calling thread, from [`Process::start`].
+    /// The result goes to `Vm::set_native_linker`.
+    pub fn new(vm: &Arc<Vm>, process: Arc<Process>, mut main: Thread) -> Result<Jni, NativeError> {
+        let rt = Arc::new(Runtime {
+            vm: Arc::downgrade(vm),
+            refs: refs::Table::default(),
+            copies: Mutex::default(),
+            env: OnceLock::new(),
+            java_vm: OnceLock::new(),
+            checked: AtomicBool::new(false),
+        });
+        table::install(&rt, &mut main)?;
+        let vm = Arc::downgrade(vm);
+        process.set_on_exit(Box::new(move |code| {
+            if let Some(vm) = vm.upgrade() {
+                vm.exit(code);
+            }
+        }));
+        own(&process, main);
+        Ok(Jni { process, rt, libraries: library::Libraries::default() })
+    }
+
+    pub fn process(&self) -> &Arc<Process> {
+        &self.process
+    }
+
+    /// Turns on the tests that developers have on a phone: a reference that was deleted, or a call while an exception waits,
+    /// ends the process with a text. Without it, such a call does what it can.
+    pub fn check_calls(&self, on: bool) {
+        self.rt.checked.store(on, Relaxed);
+    }
+
+    /// Runs a guest function on the calling thread as native code of a Java method. `setup` writes the arguments. Returns the registers for the result, `x0` and `d0`.
+    fn run(
+        &self,
+        env: &Env,
+        function: u64,
+        setup: impl FnOnce(&mut Writer<'_>),
+        loader: Option<Arc<bareapk_vm::Global>>,
+    ) -> Result<(u64, u64), Thrown> {
+        run(&self.process, env, function, setup, loader)
+    }
+
+    fn code(&self, method: &Method, function: u64) -> NativeCode {
+        code(self.process.clone(), self.rt.clone(), method, function)
+    }
+}
+
+/// The code of a native method whose guest function is known.
+fn code(process: Arc<Process>, rt: Arc<Runtime>, method: &Method, function: u64) -> NativeCode {
+    let shorty = method.shorty().to_vec();
+    let is_static = method.is_static();
+    NativeCode::raw(move |env, method, words| {
+        let before = env.locals().len();
+        let setup = |w: &mut Writer<'_>| {
+            let (this, words) = if is_static {
+                (method.class().object(), words)
+            } else {
+                (Ref::from_offset(words[0]), &words[1..])
+            };
+            w.integer(rt.env.get().copied().unwrap_or(0));
+            w.integer(refs::local(env, this));
+            call::pass(env, w, &shorty[1..], words);
+        };
+        let r = run(&process, env, function, setup, None);
+        let result = r.map(|(x, v)| match shorty[0] {
+            b'L' => rt.refs.get(env, x).map(|r| r.offset() as u64).ok_or(x),
+            b'F' => Ok(v as u32 as u64),
+            b'D' => Ok(v),
+            letter => Ok(call::normalize(letter, x)),
+        });
+        env.locals().truncate(before);
+        match result {
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(x)) => {
+                let text = format!("{} returned the invalid jobject {x:#x}", method.full_name());
+                Err(env.throw("java/lang/InternalError", &text))
+            }
+            Err(e) => Err(e),
+        }
+    })
+}
+
+fn run(
+    process: &Arc<Process>,
+    env: &Env,
+    function: u64,
+    setup: impl FnOnce(&mut Writer<'_>),
+    loader: Option<Arc<bareapk_vm::Global>>,
+) -> Result<(u64, u64), Thrown> {
+    let floor = env.locals().len();
+    let p = match guest_thread(process) {
+        Ok(p) => p,
+        Err(e) => return Err(env.throw("java/lang/OutOfMemoryError", &format!("no guest thread: {e}"))),
+    };
+    // SAFETY: the pointer is that of the innermost user, who waits for this call.
+    let t = unsafe { &mut *p };
+    let cpu = &mut t.cpu;
+    let (pc, sp, fp, lr) = (cpu.pc, cpu.sp, cpu.x[29], cpu.x[30]);
+    cpu.sp &= !15;
+    let mut w = Writer::new(cpu);
+    setup(&mut w);
+    if w.finish().is_err() {
+        t.cpu.sp = sp;
+        return Err(env.throw("java/lang/StackOverflowError", "the native stack is full"));
+    }
+    t.cpu.pc = function;
+    t.cpu.x[30] = process.gate_address(gate::RETURN);
+    let outer = std::mem::replace(
+        &mut t.jni,
+        ThreadState { env: Some(std::ptr::from_ref(env)), attached: None, frames: vec![], floor, loader },
+    );
+    let exit = env.blocking(|| t.run());
+    let inner = std::mem::replace(&mut t.jni, outer);
+    drop(inner);
+    let result = (t.cpu.x[0], t.cpu.v[0] as u64);
+    (t.cpu.pc, t.cpu.sp, t.cpu.x[29], t.cpu.x[30]) = (pc, sp, fp, lr);
+    if let Some(e) = env.pending_exception() {
+        return Err(e);
+    }
+    match exit {
+        Exit::Gate(gate::RETURN) => Ok(result),
+        _ => Err(env.throw("java/lang/InternalError", "the process has ended")),
+    }
+}
+
+/// Runs a function of the table for guest code.
+fn enter(rt: &Arc<Runtime>, t: &mut Thread, index: usize, f: &table::Function) -> Result<(), Exit> {
+    let Some(env) = t.jni.env else {
+        return fatal(t, "a function of JNIEnv on a thread that is not attached");
+    };
+    let owner = Arc::as_ptr(t.process());
+    let p: *mut Thread = t;
+    let before = CURRENT.replace((owner, p));
+    // SAFETY: the environment belongs to this thread and lives as long as the state that has it.
+    let env = unsafe { &*env };
+    let result = env.managed(|| {
+        if rt.checked.load(Relaxed) && !env.exception().is_null() && !table::is_allowed_with_exception(index)
+        {
+            let e = env.describe(env.exception());
+            return Err(Trouble::Fatal(format!("JNI function {index} called with a pending exception: {e}")));
+        }
+        f(&mut Call { rt, env, thread: p })
+    });
+    CURRENT.set(before);
+    match result {
+        Ok(v) => t.cpu.x[0] = v,
+        Err(Trouble::Thrown) => t.cpu.x[0] = 0,
+        Err(Trouble::Fatal(text)) => return fatal(t, &text),
+    }
+    Ok(())
+}
+
+/// The app has broken a rule of JNI. The C library ends the process, and the crash handler of the app sees it.
+fn fatal(t: &mut Thread, text: &str) -> Result<(), Exit> {
+    let text = format!("JNI DETECTED ERROR IN APPLICATION: {text}");
+    t.process().set_abort_message(&text);
+    match t.system_symbol("libc.so", "abort") {
+        Ok(abort) => {
+            t.cpu.pc = abort;
+            Ok(())
+        }
+        Err(_) => Err(Exit::Signal { number: 6, report: text.into() }),
+    }
+}
+
+impl NativeLinker for Jni {
+    fn find(&self, env: &Env, method: &Method) -> Option<NativeCode> {
+        self.libraries.find(self, env, method).map(|f| self.code(method, f))
+    }
+
+    fn load(&self, env: &Env, path: &str, loader: Ref, _caller: Option<&Class>) -> Result<(), String> {
+        self.libraries.load(self, env, path, loader)
+    }
+}
+
+/// `GetEnv`, `AttachCurrentThread` and the other functions of `JavaVM`.
+fn invocation(rt: &Runtime, t: &mut Thread, index: usize) -> Result<(), Exit> {
+    let a = [t.cpu.x[0], t.cpu.x[1], t.cpu.x[2]];
+    let env = rt.env.get().copied().unwrap_or(0);
+    let result = match index {
+        4 | 7 => attach(rt, t, a[2], index == 7).and_then(|()| user::write(a[1], env).map_err(|_| ERROR)),
+        5 => {
+            // A thread of Java code cannot leave its own call.
+            let own = t.jni.attached.is_some();
+            if own {
+                t.jni = ThreadState::default();
+            }
+            if own || t.jni.env.is_none() { Ok(()) } else { Err(ERROR) }
+        }
+        6 => {
+            let version = a[2] as u32;
+            let known = matches!(version, 0x0001_0001 | 0x0001_0002 | 0x0001_0004 | 0x0001_0006);
+            let (value, result) = match (known, t.jni.env) {
+                (false, _) => (0, Err(BAD_VERSION)),
+                (_, None) => (0, Err(DETACHED)),
+                _ => (env, Ok(())),
+            };
+            user::write(a[1], value).map_err(|_| ERROR).and(result)
+        }
+        // A process has one runtime, which ends with it.
+        _ => Err(ERROR),
+    };
+    t.cpu.x[0] = result.map_or_else(|e| e as u64, |()| 0);
+    Ok(())
+}
+
+fn attach(rt: &Runtime, t: &mut Thread, arguments: u64, daemon: bool) -> Result<(), i64> {
+    if t.jni.env.is_some() {
+        return Ok(());
+    }
+    let vm = rt.vm.upgrade().ok_or(ERROR)?;
+    let mut name = None;
+    if arguments != 0 {
+        // The version, the name and the group of the thread.
+        let [_, text, _]: [u64; 3] = user::read(arguments).map_err(|_| ERROR)?;
+        if text != 0 {
+            name = user::text(text).ok().map(|n| String::from_utf8_lossy(&n).into_owned());
+        }
+    }
+    let name = name.unwrap_or_else(|| format!("Thread-{}", t.tid()));
+    let attached = vm.attach_java(&name, daemon).map_err(|_| ERROR)?;
+    attached.rest();
+    t.jni.env = Some(&raw const *attached);
+    t.jni.attached = Some(attached);
+    Ok(())
+}

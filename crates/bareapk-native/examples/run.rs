@@ -1,6 +1,6 @@
 //! Runs an arm64 program of Android on this computer.
 //!
-//! `cargo run --release -p bareapk-native --example run -- --image DIR program [arguments]`
+//! `cargo run --release -p bareapk-native --example run -- --image DIR [--interpret] program [arguments]`
 //!
 //! `program` is a file of the host. Its folder is `/data/local/tmp` in the guest, and libraries in it are found.
 
@@ -19,11 +19,12 @@ fn main() -> ExitCode {
         arguments.next();
         image = arguments.next().map(PathBuf::from);
     }
+    let interpret_only = arguments.next_if(|a| a == "--interpret").is_some();
     let (Some(image), Some(program)) = (image, arguments.next().map(PathBuf::from)) else {
-        eprintln!("usage: run --image DIR program [arguments]");
+        eprintln!("usage: run --image DIR [--interpret] program [arguments]");
         return ExitCode::FAILURE;
     };
-    match run(image, program, arguments.collect()) {
+    match run(image, program, arguments.collect(), interpret_only) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("error: {e}");
@@ -32,7 +33,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(image: PathBuf, program: PathBuf, arguments: Vec<String>) -> Result<u8, Box<dyn std::error::Error>> {
+fn run(
+    image: PathBuf,
+    program: PathBuf,
+    arguments: Vec<String>,
+    interpret_only: bool,
+) -> Result<u8, Box<dyn std::error::Error>> {
     let program = program.canonicalize()?;
     let folder = program.parent().ok_or("the program has no folder")?;
     let name = program.file_name().and_then(|n| n.to_str()).ok_or("the name of the program is not text")?;
@@ -76,6 +82,7 @@ fn run(image: PathBuf, program: PathBuf, arguments: Vec<String>) -> Result<u8, B
     let start = Start {
         environment: vec![("LD_LIBRARY_PATH".into(), "/data/local/tmp".into())],
         arguments,
+        interpret_only,
         ..Start::default()
     };
     let (process, exit) = Process::execute(os.clone(), &format!("/data/local/tmp/{name}"), &start)?;

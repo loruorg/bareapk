@@ -30,8 +30,12 @@ pub(super) fn register(reg: &mut Registry) {
             let names: Vec<String> = names.map(|(k, _)| String::from_utf8_lossy(k).into_owned()).collect();
             env.new_string_array(&names)
         })
-        .method("getISOLanguagesNative", "()[Ljava/lang/String;", |env: &Env| codes(env, "Languages", 2))
-        .method("getISOCountriesNative", "()[Ljava/lang/String;", |env: &Env| codes(env, "Countries", 2))
+        .method("getISOLanguagesNative", "()[Ljava/lang/String;", |env: &Env| {
+            codes(env, super::iso::LANGUAGES)
+        })
+        .method("getISOCountriesNative", "()[Ljava/lang/String;", |env: &Env| {
+            codes(env, super::iso::COUNTRIES)
+        })
         .method("getISO3Country", "(Ljava/lang/String;)Ljava/lang/String;", |env: &Env, tag: String| {
             iso3(env, "regions", &parts(&tag).2)
         })
@@ -112,16 +116,9 @@ fn display(env: &Env, by: &str, folder: &str, table: &str, code: String) -> Resu
     Ok(name.unwrap_or(code))
 }
 
-/// Codes with two letters that English has names for.
-fn codes(env: &Env, table: &str, len: usize) -> Result<Ref, Thrown> {
-    let p = &icu(env)?.package;
-    let folder = if table == "Countries" { "region/" } else { "lang/" };
-    let bundle = Bundle::open(p, folder, "en").and_then(|b| b.root().get(table));
-    let keys = bundle.into_iter().flat_map(|t| t.iter()).map(|(k, _)| k);
-    // Regions such as the European Union and the codes for "unknown" are no countries.
-    let is_code =
-        |k: &&[u8]| k.len() == len && !matches!(*k, b"EU" | b"EZ" | b"UN" | b"XA" | b"XB" | b"ZZ" | b"QO");
-    let names: Vec<String> = keys.filter(is_code).map(|k| String::from_utf8_lossy(k).into_owned()).collect();
+/// The codes with two letters of a table that has them with those of three letters.
+fn codes(env: &Env, table: &str) -> Result<Ref, Thrown> {
+    let names: Vec<&str> = table.split(' ').filter_map(|pair| pair.get(..2)).collect();
     env.new_string_array(&names)
 }
 

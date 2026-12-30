@@ -8,7 +8,7 @@ mod unwind;
 mod varhandles;
 
 use std::cell::Cell;
-use std::sync::atomic::Ordering::*;
+use std::sync::atomic::{AtomicU32, Ordering::*};
 
 use crate::Env;
 use crate::class::dexfile::Tables;
@@ -222,6 +222,13 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                             set!($inst >> 8, p.cast::<$t>().read() as i32 as u32);
                             next!(2)
                         }};
+                    }
+                    // Stores a reference. Whoever reads it must see the object behind it complete: its class, its zeros, and
+                    // what the constructor wrote to final fields. So everything before goes first.
+                    macro_rules! publish {
+                        ($p:expr, $v:expr) => {
+                            AtomicU32::from_ptr($p.cast()).store($v, Release)
+                        };
                     }
                     macro_rules! aput {
                         ($inst:ident, $t:ty, $shift:expr) => {{
@@ -664,7 +671,7 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                         throw!(env.throw_store(v, array));
                                     }
                                 }
-                                p.cast::<u32>().write(v);
+                                publish!(p, v);
                                 next!(2)
                             }
                             0x4e | 0x4f => aput!(inst, u8, 0),
@@ -684,7 +691,18 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                             0x55 | 0x56 => iget!(inst, i8),
                             0x57 => iget!(inst, u16),
                             0x58 => iget!(inst, i16),
-                            0x59 | 0x5b => iput!(inst, u32),
+                            0x59 => iput!(inst, u32),
+                            0x5b => {
+                                let object = r!(inst >> 12);
+                                let v = r!(inst >> 8 & 0xf);
+                                let at = (*tables).instance[u!(1) as usize].load(Relaxed);
+                                if at != 0 && object != 0 {
+                                    publish!(heap!(object, at), v);
+                                } else {
+                                    may!(env.put_field(u!(1).into(), object, v.into()));
+                                }
+                                next!(2)
+                            }
                             0x5a => {
                                 let object = r!(inst >> 12);
                                 let v = w!(inst >> 8 & 0xf);
@@ -712,7 +730,17 @@ fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                             0x63 | 0x64 => sget!(inst, i8),
                             0x65 => sget!(inst, u16),
                             0x66 => sget!(inst, i16),
-                            0x67 | 0x69 => sput!(inst, u32),
+                            0x67 => sput!(inst, u32),
+                            0x69 => {
+                                let v = r!(inst >> 8);
+                                let at = (*tables).statics[u!(1) as usize].load(Acquire);
+                                if at != 0 {
+                                    publish!(base.add(at as usize), v);
+                                } else {
+                                    may!(env.put_static(u!(1).into(), v.into()));
+                                }
+                                next!(2)
+                            }
                             0x68 => {
                                 let v = w!(inst >> 8);
                                 let at = (*tables).statics[u!(1) as usize].load(Acquire);

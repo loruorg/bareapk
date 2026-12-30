@@ -108,7 +108,10 @@ impl Shared {
 /// All threads of a runtime.
 #[derive(Default)]
 pub(crate) struct Threads {
+    /// Held for a moment only. Running threads read it too, and one that waits here cannot stop for a collection.
     slots: RwLock<Vec<Option<Arc<Shared>>>>,
+    /// Closed while the world stands still, so that no thread comes or goes. Only taken outside of managed code.
+    door: Mutex<()>,
     /// Only the thread that has it may stop the others.
     pub world: Mutex<()>,
     stopped: Mutex<()>,
@@ -170,8 +173,7 @@ pub(crate) struct Stopped<'a> {
     threads: &'a Threads,
     /// The other threads, all outside of managed code.
     pub others: Vec<&'a Env>,
-    /// Keeps threads from coming and going.
-    _slots: std::sync::RwLockReadGuard<'a, Vec<Option<Arc<Shared>>>>,
+    _door: MutexGuard<'a, ()>,
     _world: MutexGuard<'a, ()>,
 }
 
@@ -179,10 +181,10 @@ impl Vm {
     /// Stops all other threads. `world` is the guard of [`Threads::world`].
     pub(crate) fn stop_world<'a>(&'a self, me: Option<&Env>, world: MutexGuard<'a, ()>) -> Stopped<'a> {
         let threads = &self.threads;
-        let slots = threads.slots.read().unwrap_or_else(|e| e.into_inner());
+        let door = threads.door.lock().unwrap_or_else(|e| e.into_inner());
         let mut others = Vec::new();
-        for t in slots.iter().flatten() {
-            // SAFETY: a thread clears the pointer under the write lock before its `Env` goes away.
+        for t in threads.all() {
+            // SAFETY: a thread goes through the door before its `Env` goes away, and the door is closed.
             if let Some(env) = unsafe { t.env.load(Acquire).as_ref() }
                 && !me.is_some_and(|m| std::ptr::eq(m, env))
             {
@@ -203,7 +205,63 @@ impl Vm {
                 }
             }
         }
-        Stopped { threads, others, _slots: slots, _world: world }
+        Stopped { threads, others, _door: door, _world: world }
+    }
+}
+
+impl Vm {
+    /// All threads with what they do and where, for reports about a program that does not answer. It works from any host
+    /// thread and takes a second at most. A thread that does not stop in this time has no trace.
+    pub fn describe_threads(&self) -> String {
+        const LIMIT: Duration = Duration::from_millis(500);
+        let end = Instant::now() + LIMIT;
+        let world = loop {
+            match self.threads.world.try_lock() {
+                Ok(w) => break Some(w),
+                Err(_) if Instant::now() > end => break None,
+                Err(_) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        };
+        let door = world.as_ref().map(|_| self.threads.door.lock().unwrap_or_else(|e| e.into_inner()));
+        let all = self.threads.all();
+        // SAFETY: the pointers are only used while the door is closed, and a thread goes through it before its `Env` ends.
+        let env = |t: &Shared| door.as_ref().and_then(|_| unsafe { t.env.load(Acquire).as_ref() });
+        for e in all.iter().filter_map(|t| env(t)) {
+            e.poll.fetch_or(POLL_STOP, SeqCst);
+        }
+        let mut out = String::new();
+        if world.is_none() {
+            out.push_str("the runtime is busy with a collection\n");
+        }
+        for t in &all {
+            let does = match t.activity.load(Relaxed) {
+                a if a == Activity::Blocked as u8 => "blocked",
+                a if a == Activity::Waiting as u8 => "waiting",
+                a if a == Activity::TimedWaiting as u8 => "waiting with a limit",
+                a if a == Activity::Ended as u8 => "ended",
+                _ => "running",
+            };
+            let name = t.name.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let daemon = if t.daemon.load(Relaxed) { " daemon" } else { "" };
+            out.push_str(&format!("\"{name}\" {}{daemon} {does}\n", t.id));
+            let Some(e) = env(t) else { continue };
+            while e.state.load(SeqCst) == MANAGED && Instant::now() < end + LIMIT {
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            if e.state.load(SeqCst) == MANAGED {
+                out.push_str("\tdoes not stop\n");
+                continue;
+            }
+            for (method, pc) in e.frames().take(100) {
+                out.push_str(&format!("\tat {}\n", crate::exception::place_text(method, pc)));
+            }
+        }
+        for e in all.iter().filter_map(|t| env(t)) {
+            let _guard = self.threads.stopped.lock().unwrap_or_else(|e| e.into_inner());
+            e.poll.fetch_and(!POLL_STOP, SeqCst);
+        }
+        self.threads.resume.notify_all();
+        out
     }
 }
 
@@ -343,11 +401,6 @@ impl Env {
     pub(crate) fn clear_notified(&self) {
         self.shared.lock().notified = false;
     }
-
-    /// Sleeps until the time or an interrupt.
-    pub(crate) fn sleep_until(&self, until: Instant) -> Woken {
-        self.wait_gate(Some(until), |_| false, true)
-    }
 }
 
 impl Vm {
@@ -368,7 +421,10 @@ impl Vm {
                 return Err(e);
             }
         };
+        // A collection that runs does not know this thread, and could not stop it.
+        let door = self.threads.door.lock().unwrap_or_else(|e| e.into_inner());
         shared.env.store(env, Release);
+        drop(door);
         CURRENT.with_borrow_mut(|all| all.push((self.id, env)));
         let guard = Attached(env);
         guard.enter_managed();
@@ -406,11 +462,11 @@ impl Drop for Attached {
         vm.threads.arrived.notify_all();
         self.shared.activity.store(Activity::Ended as u8, Relaxed);
         let id = self.shared.id;
-        // The write lock waits for a collection, which holds the read lock while it uses the pointer.
-        let mut slots = vm.threads.slots.write().unwrap_or_else(|e| e.into_inner());
+        // A collection uses the pointer as long as the door is closed.
+        let door = vm.threads.door.lock().unwrap_or_else(|e| e.into_inner());
         self.shared.env.store(std::ptr::null_mut(), Release);
-        slots[id as usize - 1] = None;
-        drop(slots);
+        drop(door);
+        vm.threads.remove(id);
         CURRENT.with_borrow_mut(|all| all.retain(|e| e.1 != self.0));
         // SAFETY: the pointer came from a box in `attach`, and nobody can find it any more.
         drop(unsafe { Box::from_raw(self.0) });

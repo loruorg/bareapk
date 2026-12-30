@@ -105,6 +105,11 @@ pub(crate) fn empty(env: &Env, method: &Method) -> Result<Value, Thrown> {
         "Ljava/util/List;" => collections("emptyList")?,
         "Ljava/util/Map;" => collections("emptyMap")?,
         "Landroid/content/pm/ParceledListSlice;" => empty_slice(env)?,
+        "[I" => env.new_array::<i32>(0)?,
+        "[J" => env.new_array::<i64>(0)?,
+        "[F" => env.new_array::<f32>(0)?,
+        "[Z" => env.new_array::<bool>(0)?,
+        "[B" => env.new_array::<i8>(0)?,
         _ => match result.strip_prefix('[').and_then(|r| r.strip_prefix('L')?.strip_suffix(';')) {
             Some(class) => env.new_object_array(env.find_class(class)?, 0)?,
             None => return Ok(Value::zero(method.shorty()[0])),
