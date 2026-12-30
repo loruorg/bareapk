@@ -145,7 +145,7 @@ fn known_failures(apk: &Path) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for list in ["knownfailures.txt", "virtualdeviceknownfailures.txt"] {
         // Small modules have none.
-        let Ok(text) = apk.read(list) else { continue };
+        let Ok(text) = apk.read_name(list) else { continue };
         let text = String::from_utf8_lossy(&text).into_owned();
         let quoted = text.split('"').skip(1).step_by(2);
         names.extend(quoted.filter(|t| t.contains('.') && !t.contains(' ')).map(String::from));
