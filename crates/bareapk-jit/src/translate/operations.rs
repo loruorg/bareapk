@@ -61,6 +61,7 @@ impl Translator<'_> {
             }
             Op::CharAt => return self.char_at(n, method, a, args[1], call),
             Op::AppendChar => return self.append_char(n, method, a, args[1], call),
+            Op::SameText => return self.same_text(n, method, a, args[1], call),
             Op::IdentityHash => {
                 // The same as `Env::identity_hash`, which gives 0 for null too.
                 let place = ins.ushr_imm_s(a, 3);
@@ -182,6 +183,53 @@ impl Translator<'_> {
         self.b.switch_to_block(slow);
         let made = self.call_native(n, method, call, &[builder, character])?;
         self.b.ins().jump(next, &[made.into()]);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
+        Some(result)
+    }
+
+    /// Compares a string with an object. Most answers need no look at the characters: it is the same object, or null, or
+    /// something else than a string, or a string with another length.
+    fn same_text(
+        &mut self,
+        n: usize,
+        method: &'static Method,
+        string: Value,
+        other: Value,
+        call: &Call,
+    ) -> Option<Value> {
+        let (one, two) = (self.b.create_block(), self.b.create_block());
+        let (kind, length, text, next) =
+            (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let result = self.b.append_block_param(next, I32);
+        let (no, yes) = (self.int(0), self.int(1));
+        let is_same = self.b.ins().icmp(IntCC::Equal, string, other);
+        self.b.ins().brif(is_same, one, &[], two, &[]);
+        self.b.switch_to_block(one);
+        self.b.seal_block(one);
+        self.b.ins().jump(next, &[yes.into()]);
+        self.b.switch_to_block(two);
+        self.b.seal_block(two);
+        self.b.ins().brif(other, kind, &[], next, &[no.into()]);
+        self.b.switch_to_block(kind);
+        self.b.seal_block(kind);
+        let (own, its) = (self.class_word(string), self.class_word(other));
+        let is_string = self.b.ins().icmp(IntCC::Equal, own, its);
+        self.b.ins().brif(is_string, length, &[], next, &[no.into()]);
+        self.b.switch_to_block(length);
+        self.b.seal_block(length);
+        // The word also tells how wide the characters are. Text that fits into 8 bits is always stored so.
+        let fixed = self.fixed();
+        let [own, its] = [string, other].map(|s| {
+            let at = self.heap(s);
+            self.b.ins().load(I32, fixed, at, layout::STRING_COUNT as i32)
+        });
+        let is_as_long = self.b.ins().icmp(IntCC::Equal, own, its);
+        self.b.ins().brif(is_as_long, text, &[], next, &[no.into()]);
+        self.b.switch_to_block(text);
+        self.b.seal_block(text);
+        let v = self.call_native(n, method, call, &[string, other])?;
+        self.b.ins().jump(next, &[v.into()]);
         self.b.switch_to_block(next);
         self.b.seal_block(next);
         Some(result)

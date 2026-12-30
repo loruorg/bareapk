@@ -14,7 +14,7 @@ impl Machine {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Warm;
+pub(super) struct Warm {}
 
 impl Warm {
     pub fn code<'a>(&self, slow: &'a Code, _: usize) -> &'a Code {

@@ -42,8 +42,9 @@ pub(super) fn watch(env: &Env, node: &Arc<Node>, listener: Ref) {
 pub(super) struct Shown(HashMap<usize, IRect>);
 
 impl Shown {
-    /// Tells listeners what has changed with a frame. They run on the thread that draws.
-    pub fn update(&mut self, env: &Env, changes: &Changes, frame: i64) -> Result<(), Thrown> {
+    /// Tells listeners what has changed, with the number that the picture of the frame gets. They run on the thread that
+    /// draws.
+    pub fn update(&mut self, env: &Env, changes: &Changes, picture: u64) -> Result<(), Thrown> {
         if changes.places.is_empty() && self.0.is_empty() {
             return Ok(());
         }
@@ -59,7 +60,7 @@ impl Shown {
                 continue;
             };
             let IRect { left, top, right, bottom } = *place;
-            let arguments = (listener, frame, left, top, right, bottom);
+            let arguments = (listener, picture as i64, left, top, right, bottom);
             let wanted: bool = env.call_static(
                 LISTENER,
                 "callPositionChanged",
@@ -76,7 +77,7 @@ impl Shown {
                 LISTENER,
                 "callPositionLost",
                 "(Ljava/lang/ref/WeakReference;J)Z",
-                (listener, frame),
+                (listener, picture as i64),
             )?;
             if !wanted {
                 gone.push(*key);
