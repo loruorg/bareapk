@@ -24,6 +24,16 @@ const IDLE: Duration = Duration::from_millis(500);
 /// it runs all the time, and nothing else is as useful as its code.
 const URGENT: u32 = 4;
 
+impl Options {
+    /// How often a method must be seen before it is compiled.
+    fn threshold(&self, method: &Method, is_young: bool) -> u32 {
+        /// Code that runs for this long is worth any work.
+        const MOST: f32 = 10_000.0;
+        let least = self.threshold as f32 + method.code_units() as f32 * self.per_unit;
+        (least * if is_young { self.patience } else { 1.0 }).min(MOST) as u32
+    }
+}
+
 pub fn install(vm: &Arc<Vm>, options: Options) -> Result<(), Refused> {
     let shared = Shared::new(vm.code_memory().clone(), vm.object_class())?;
     let jit = Jit { work: Arc::new(Work { shared, options, state: Mutex::default(), changed: Condvar::new(), notes: AtomicU32::new(0) }) };

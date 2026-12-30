@@ -1,7 +1,7 @@
 //! Processors for which nobody makes code. The functions have the types of the others, and no method gets there, because none
 //! has machine code.
 
-use super::{Raw, Registers};
+use super::{Raw, Registers, run};
 use crate::Env;
 use crate::class::Method;
 
@@ -26,7 +26,9 @@ pub(crate) unsafe fn enter_loop(_: &Env, _: *mut u32, _: *const u8) -> u64 {
 
 /// # Safety
 /// As above.
-pub(crate) unsafe extern "C" fn leave() {}
+pub(crate) unsafe extern "C" fn leave() {
+    let _ = run;
+}
 
 macro_rules! record {
     ($f:path) => {{

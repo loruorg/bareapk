@@ -4,7 +4,6 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use crate::class::{Class, Method, mflag};
 use crate::env::NotSend;
-use crate::interp::frame::Frame;
 use crate::object::{JavaType, Ref, Value};
 use crate::{Env, Thrown as Error};
 
