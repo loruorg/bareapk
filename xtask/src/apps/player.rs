@@ -1,0 +1,348 @@
+//! Does the steps of a script with one app.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+
+use super::driver::{Driver, Refused};
+use super::script::{Script, Step, What};
+use super::server::Server;
+
+/// How long a check waits for what it wants to see.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// How often a check looks again.
+const PAUSE: Duration = Duration::from_millis(50);
+/// Swipes until a list must have ended.
+const MOST_SWIPES: usize = 40;
+
+/// Folders of one run.
+pub struct Places {
+    pub apk: PathBuf,
+    pub shared: PathBuf,
+    /// Where pictures go, with the name of the app as their first part.
+    pub out: PathBuf,
+    pub name: String,
+}
+
+pub struct Player<'a> {
+    driver: &'a mut Driver,
+    places: &'a Places,
+    server: &'a Server,
+    /// Number of the running app.
+    app: Option<String>,
+    /// The last request that only reads, and its answer.
+    last: (Value, Value),
+    /// Events from here on belong to the last request.
+    from: usize,
+}
+
+type Outcome = Result<Value, String>;
+
+fn text(refused: &Refused) -> String {
+    refused.to_string()
+}
+
+/// The part of the bounds of a node that a swipe uses.
+fn bounds(node: &Value) -> [f64; 4] {
+    ["left", "top", "right", "bottom"].map(|edge| node["bounds"][edge].as_f64().unwrap_or(0.0))
+}
+
+fn area(node: &Value) -> f64 {
+    let [left, top, right, bottom] = bounds(node);
+    (right - left).max(0.0) * (bottom - top).max(0.0)
+}
+
+/// One line for each view, for the person who writes a script.
+fn describe(node: &Value, depth: usize, out: &mut String) {
+    let text = |name: &str| node[name].as_str().map(|v| (name.to_owned(), v.to_owned()));
+    let class = node["class"].as_str().unwrap_or_default().rsplit('.').next().unwrap_or_default().to_owned();
+    *out += &format!("{:1$}{class}", "", depth * 2);
+    for (name, value) in ["id", "text", "description", "hint"].into_iter().filter_map(text) {
+        let short = value.rsplit_once(":id/").map_or(value.as_str(), |(_, id)| id);
+        *out += &format!(" {name}={short:?}");
+    }
+    let flags = ["clickable", "checkable", "checked", "selected", "focused", "scrollable", "editable"];
+    flags.into_iter().filter(|flag| node[flag] == true).for_each(|flag| *out += &format!(" {flag}"));
+    if node["enabled"] == false {
+        *out += " disabled";
+    }
+    *out += &format!(" {:?}\n", bounds(node).map(|edge| edge as i64));
+    node["children"].as_array().into_iter().flatten().for_each(|child| describe(child, depth + 1, out));
+}
+
+/// The largest view that scrolls, in the top window that has one.
+fn scrollable(windows: &Value) -> Option<Value> {
+    fn search(node: &Value, best: &mut Option<Value>) {
+        if node["scrollable"] == true && best.as_ref().is_none_or(|b| area(b) < area(node)) {
+            let mut own = node.clone();
+            own["children"] = Value::Null;
+            *best = Some(own);
+        }
+        node["children"].as_array().into_iter().flatten().for_each(|child| search(child, best));
+    }
+    windows.as_array()?.iter().rev().find_map(|window| {
+        let mut best = None;
+        search(window, &mut best);
+        best
+    })
+}
+
+impl<'a> Player<'a> {
+    pub fn new(driver: &'a mut Driver, places: &'a Places, server: &'a Server) -> Self {
+        Self { driver, places, server, app: None, last: Default::default(), from: 0 }
+    }
+
+    /// Does all steps. An error names the line that failed.
+    pub fn play(&mut self, script: &Script) -> Result<(), String> {
+        for step in &script.steps {
+            self.step(step).map_err(|why| format!("line {}: {}: {why}", step.line, step.text))?;
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, step: &Step) -> Result<(), String> {
+        match &step.what {
+            What::Do { name, arguments } => {
+                // An app that still moves takes a tap at the wrong place.
+                if self.app.is_some() && !matches!(name.as_str(), "stop" | "start" | "logs" | "stats") {
+                    self.settle();
+                }
+                self.from = self.driver.event_count();
+                let filled = self.fill(&arguments.to_string());
+                let arguments: Value = serde_json::from_str(&filled).map_err(|e| e.to_string())?;
+                let answer = self.request(name, &arguments)?;
+                self.last = (json!({ "name": name, "arguments": arguments }), answer);
+                Ok(())
+            }
+            What::Answer { part, present } => self.check_answer(&self.fill(part), *present),
+            What::Event { part } => {
+                let part = self.fill(part);
+                let found = self.driver.event(self.from, PATIENCE, |e| e.to_string().contains(&part));
+                let (at, _) = found.ok_or("it did not happen")?;
+                self.from = at + 1;
+                Ok(())
+            }
+        }
+    }
+
+    fn fill(&self, text: &str) -> String {
+        super::fill(text, self.server.address)
+    }
+
+    /// Looks at the answer, and asks again while an app can still change it.
+    fn check_answer(&mut self, part: &str, present: bool) -> Result<(), String> {
+        const READS: [&str; 9] = [
+            "find",
+            "view_tree",
+            "info",
+            "logs",
+            "notifications",
+            "get_clipboard",
+            "requests",
+            "read_file",
+            "shell",
+        ];
+        let end = Instant::now() + PATIENCE;
+        loop {
+            if self.last.1.to_string().contains(part) == present {
+                return Ok(());
+            }
+            let name = self.last.0["name"].as_str().unwrap_or_default().to_owned();
+            if Instant::now() >= end || !READS.contains(&name.as_str()) {
+                let answer: String = self.last.1.to_string().chars().take(600).collect();
+                return Err(format!("the answer is {answer}"));
+            }
+            std::thread::sleep(PAUSE);
+            let arguments = self.last.0["arguments"].clone();
+            // A file can be missing until the app has written it.
+            if let Ok(answer) = self.request(&name, &arguments) {
+                self.last.1 = answer;
+            }
+        }
+    }
+
+    /// Waits until the app rests. Some apps never do, and then a tap goes to a moving view as it does for a person.
+    fn settle(&mut self) {
+        let _ = self.act("wait_for_idle", &json!({ "quiet_ms": 80, "timeout_ms": 1500 }));
+    }
+
+    fn act(&mut self, action: &str, arguments: &Value) -> Result<Value, Refused> {
+        let app = self.app.clone().unwrap_or_default();
+        self.driver.ask("act", &json!({ "app": app, "action": action, "arguments": arguments }))
+    }
+
+    fn do_action(&mut self, action: &str, arguments: &Value) -> Outcome {
+        self.act(action, arguments).map_err(|e| text(&e))
+    }
+
+    fn request(&mut self, name: &str, arguments: &Value) -> Outcome {
+        match name {
+            "start" => return self.start(arguments),
+            "requests" => return Ok(json!(self.server.requests())),
+            "read_file" => {
+                let file = self.places.shared.join(arguments["name"].as_str().unwrap_or_default());
+                let content = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                return Ok(json!(String::from_utf8_lossy(&content)));
+            }
+            "wait" => {
+                let millis = arguments["ms"].as_u64().ok_or("it needs `{\"ms\":NUMBER}`")?;
+                std::thread::sleep(Duration::from_millis(millis));
+                return Ok(Value::Null);
+            }
+            _ => {}
+        }
+        if self.app.is_none() {
+            self.start(&json!({}))?;
+        }
+        match name {
+            "stop" => {
+                let app = self.app.take();
+                self.driver.ask("stop", &json!({ "app": app })).map_err(|e| text(&e))
+            }
+            "gone" => self.gone(arguments),
+            "picture" => {
+                let label = arguments["name"].as_str().unwrap_or("picture").to_owned();
+                self.picture(&label)
+            }
+            "clear" => self.clear(arguments),
+            "scroll_to" => self.scroll_to(arguments),
+            "swipe_left" | "swipe_right" | "swipe_up" | "swipe_down" => {
+                let node = self.do_action("wait_for", arguments)?;
+                self.swipe(&node, name.trim_start_matches("swipe_"))
+            }
+            _ => self.do_action(name, arguments),
+        }
+    }
+
+    /// Starts the app, or starts it again with the data that it has saved.
+    fn start(&mut self, options: &Value) -> Outcome {
+        if let Some(app) = self.app.take() {
+            self.driver.ask("stop", &json!({ "app": app })).map_err(|e| text(&e))?;
+        }
+        let mut all = json!({
+            "apk": self.places.apk,
+            "profile": "script",
+            "locale": "en-US",
+            "time_zone": "UTC",
+            "shared_folder": self.places.shared,
+        });
+        for (name, value) in options.as_object().into_iter().flatten() {
+            all[name] = value.clone();
+        }
+        let from = self.driver.event_count();
+        let running = self.driver.ask("start", &all).map_err(|e| text(&e))?;
+        self.app = running["id"].as_str().map(str::to_owned);
+        // An app without a window shows no picture, so only its end is a failure here.
+        let first = self
+            .driver
+            .event(from, Duration::from_secs(20), |e| e["event"] == "first_frame" || e["event"] == "ended");
+        match first {
+            Some((_, event)) if event["event"] == "ended" => Err(format!("the app has ended: {event}")),
+            Some(_) => Ok(running),
+            None => Err("no picture came after 20 s".into()),
+        }
+    }
+
+    fn gone(&mut self, arguments: &Value) -> Outcome {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let found = self.do_action("find", arguments)?;
+            if found.as_array().is_some_and(Vec::is_empty) {
+                return Ok(Value::Null);
+            }
+            if Instant::now() >= end {
+                return Err(format!("it is still there: {found}"));
+            }
+            std::thread::sleep(PAUSE);
+        }
+    }
+
+    pub fn picture(&mut self, label: &str) -> Outcome {
+        let answer = self.do_action("screenshot", &json!({}))?;
+        let png = STANDARD.decode(answer["png"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
+        let file = self.places.out.join(format!("{}-{label}.png", self.places.name));
+        std::fs::write(&file, png).map_err(|e| format!("{}: {e}", file.display()))?;
+        let views = self.views()?;
+        let mut lines = String::new();
+        views.as_array().into_iter().flatten().for_each(|window| describe(window, 0, &mut lines));
+        let file = file.with_extension("views.txt");
+        std::fs::write(&file, lines).map_err(|e| format!("{}: {e}", file.display()))?;
+        Ok(Value::Null)
+    }
+
+    fn views(&mut self) -> Outcome {
+        self.do_action("view_tree", &json!({}))
+    }
+
+    /// Taps a text field and deletes what is in it.
+    fn clear(&mut self, arguments: &Value) -> Outcome {
+        let node = self.do_action("wait_for", arguments)?;
+        self.do_action("tap", arguments)?;
+        let count = node["text"].as_str().unwrap_or_default().chars().count();
+        // The end of the text, wherever the tap has put the cursor.
+        self.do_action("press_key", &json!({ "key": "123" }))?;
+        for _ in 0..count {
+            self.do_action("press_key", &json!({ "key": "delete" }))?;
+        }
+        Ok(Value::Null)
+    }
+
+    fn swipe(&mut self, node: &Value, direction: &str) -> Outcome {
+        let [left, top, right, bottom] = bounds(node);
+        let (x, y) = ((left + right) / 2.0, (top + bottom) / 2.0);
+        let (near, far) = (0.2, 0.8);
+        let across = |part: f64| left + (right - left) * part;
+        let down = |part: f64| top + (bottom - top) * part;
+        let (from, to) = match direction {
+            "left" => ([across(far), y], [across(near), y]),
+            "right" => ([across(near), y], [across(far), y]),
+            "up" => ([x, down(far)], [x, down(near)]),
+            _ => ([x, down(near)], [x, down(far)]),
+        };
+        self.do_action("swipe", &json!({ "from": from, "to": to, "duration_ms": 200 }))
+    }
+
+    /// Scrolls the largest list to its end, then to its start, until the view is there.
+    fn scroll_to(&mut self, arguments: &Value) -> Outcome {
+        for direction in ["up", "down"] {
+            let mut before = Value::Null;
+            for _ in 0..MOST_SWIPES {
+                let found = self.do_action("find", arguments)?;
+                if let Some(node) = found.as_array().and_then(|all| all.first()) {
+                    return Ok(node.clone());
+                }
+                let windows = self.views()?;
+                if windows == before {
+                    break;
+                }
+                let list = scrollable(&windows).ok_or("it is not there, and nothing scrolls")?;
+                self.swipe(&list, direction)?;
+                self.settle();
+                before = windows;
+            }
+        }
+        Err("it is in no part of the list".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_largest_list_of_the_top_window() {
+        let node = |id: &str, scrolls: bool, right: i32, children: Value| {
+            json!({ "id": id, "scrollable": scrolls, "children": children,
+                "bounds": { "left": 0, "top": 0, "right": right, "bottom": 10 } })
+        };
+        let below = node("below", true, 100, json!([]));
+        let top =
+            node("root", false, 100, json!([node("a", true, 10, json!([])), node("b", true, 20, json!([]))]));
+        assert_eq!(scrollable(&json!([below, top])).unwrap()["id"], "b");
+        let plain = node("plain", false, 100, json!([]));
+        assert_eq!(scrollable(&json!([below, plain])).unwrap()["id"], "below");
+        assert!(scrollable(&json!([plain])).is_none());
+    }
+}

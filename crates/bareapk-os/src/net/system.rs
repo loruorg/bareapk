@@ -1,5 +1,6 @@
 //! Sockets of the system in `/dev/socket` that the C library of a phone talks to: name lookups and the log.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -28,6 +29,9 @@ pub struct LogLine<'a> {
     pub tag: &'a [u8],
     pub text: &'a [u8],
 }
+
+/// Tag of the lines that name what an app used and nobody has written.
+const MISSING_TAG: &str = "BareAPK";
 
 pub type LogSink = Box<dyn Fn(&LogLine<'_>) + Send + Sync>;
 
@@ -123,6 +127,28 @@ impl Os {
     /// Sets who hears what guest code writes to Android's log.
     pub fn set_log_sink(&self, f: LogSink) {
         *self.net.system.sink.write() = Some(f);
+    }
+
+    /// Writes a line to the log that guest code also writes to. Priorities go from 2 for "verbose" to 7 for "fatal".
+    pub fn log_line(&self, priority: u8, tag: &str, text: &str) {
+        let line = LogLine {
+            buffer: 0,
+            tid: self.gettid() as u16,
+            priority,
+            tag: tag.as_bytes(),
+            text: text.as_bytes(),
+        };
+        if let Some(sink) = &*self.net.system.sink.read() {
+            sink(&line);
+        }
+    }
+
+    /// Notes one use of something that nobody has written. The log gets the name when it is new.
+    pub fn count_missing(&self, counts: &mut BTreeMap<String, u64>, name: String) {
+        if !counts.contains_key(&name) {
+            self.log_line(5, MISSING_TAG, &format!("missing: {name}"));
+        }
+        *counts.entry(name).or_default() += 1;
     }
 
     /// Answers one client of the lookup service. The resolver of the host can take long, so each has a thread.
