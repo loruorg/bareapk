@@ -153,7 +153,7 @@ fn seen(notes: &[Calls]) -> Calls {
     let mut all: BTreeMap<(&Name, &str), (usize, BTreeMap<&str, usize>)> = BTreeMap::new();
     for (name, calls) in notes.iter().flatten() {
         for (call, classes) in calls {
-            let (apps, counts) = all.entry((name, call)).or_default();
+            let (apps, counts) = all.entry((name, call.as_str())).or_default();
             *apps += 1;
             classes.iter().for_each(|c| *counts.entry(c).or_default() += 1);
         }
