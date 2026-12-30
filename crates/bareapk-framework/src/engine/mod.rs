@@ -1,5 +1,6 @@
 //! Answers the requests of a controller.
 
+mod idle;
 mod input;
 mod intents;
 mod picture;
@@ -147,6 +148,10 @@ impl Engine for Runtime {
                 if broadcasts::exist(&self.vm) {
                     self.on_main(|env| broadcasts::broadcasts(env).battery_changed(env))?;
                 }
+                Reply::Done
+            }
+            Request::WaitForIdle { quiet_ms, timeout_ms } => {
+                self.wait_for_idle(quiet_ms, timeout_ms)?;
                 Reply::Done
             }
             Request::Rotate { orientation } => {

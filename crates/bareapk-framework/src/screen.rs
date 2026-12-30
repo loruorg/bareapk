@@ -2,8 +2,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Instant;
 
-use bareapk_control::FrameView;
+use bareapk_control::{Event, FrameView};
 use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
@@ -34,6 +35,7 @@ pub(crate) struct Screen {
     /// The picture that is put together, when there is more than one. Also makes pictures reach the host one by one.
     buffer: Mutex<Vec<u8>>,
     frames: AtomicU64,
+    last_change: Mutex<Option<Instant>>,
 }
 
 /// One picture and its place.
@@ -72,6 +74,11 @@ impl Screen {
         self.frames.load(Ordering::Relaxed)
     }
 
+    /// When the host got the last picture.
+    pub fn last_change(&self) -> Option<Instant> {
+        *self.last_change.lock()
+    }
+
     /// Gives the host the present picture. Nothing happens before the app has drawn.
     pub fn show(&self, session: &Session) {
         let (width, height) = size(session);
@@ -85,7 +92,12 @@ impl Screen {
                 &*buffer
             }
         };
-        self.frames.fetch_add(1, Ordering::Relaxed);
+        let before = self.frames.fetch_add(1, Ordering::Relaxed);
+        *self.last_change.lock() = Some(Instant::now());
+        if before == 0 {
+            let after_ms = session.start.elapsed().as_millis() as u64;
+            session.host.event(Event::FirstFrame { after_ms });
+        }
         session.host.present(FrameView { width, height, stride: width as usize * 4, pixels });
     }
 
