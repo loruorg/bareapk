@@ -563,10 +563,10 @@ mod tests {
         let make = |classes: &[&str]| {
             let mut registry = Registry::new();
             for class in classes {
-                registry.class(class).method("one", "()I", |_: &Env| 1).method("two", "()I", |_: &Env| 2);
+                registry.class(class).method("one", "()I", |_: &Env| 1i32).method("two", "()I", |_: &Env| 2i32);
             }
             // The list of a class can go on.
-            registry.class("b/B").method("one", "()I", |_: &Env| 3);
+            registry.class("b/B").method("one", "()I", |_: &Env| 3i32);
             Natives::from(registry)
         };
         let natives = make(&["c/C", "a/A", "b/B"]);
