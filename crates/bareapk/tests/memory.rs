@@ -47,12 +47,29 @@ fn number(text: &str, name: &str) -> u64 {
     values.map(|v| v.and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)).sum()
 }
 
+/// The mappings with the most changed pages.
+fn largest(smaps: &str) -> String {
+    let (mut all, mut title) = (Vec::new(), "");
+    for line in smaps.lines() {
+        match line.strip_prefix("Private_Dirty:") {
+            Some(_) => all.push((number(line, "Private_Dirty:"), title)),
+            // The first line of a mapping has its addresses.
+            None if line.split_once('-').is_some_and(|(start, _)| u64::from_str_radix(start, 16).is_ok()) => {
+                title = line
+            }
+            None => {}
+        }
+    }
+    all.sort_unstable_by(|a, b| b.cmp(a));
+    all.iter().take(12).map(|(dirty, title)| format!("{dirty:>6} KB  {title}\n")).collect()
+}
+
 #[test]
 fn a_waiting_session_is_small() {
     let session = Session::start();
     let dirty = number(&session.file("smaps_rollup"), "Private_Dirty:");
     let maps = session.file("maps");
-    assert!(dirty > 0 && dirty <= MOST_DIRTY, "{dirty} KB are dirty\n{}", session.file("smaps"));
+    assert!(dirty > 0 && dirty <= MOST_DIRTY, "{dirty} KB are dirty:\n{}", largest(&session.file("smaps")));
     for library in ["libX11", "libxcb", "libwayland", "libasound", "libEGL", "libvulkan"] {
         assert!(!maps.contains(library), "{library} is loaded without a window");
     }
