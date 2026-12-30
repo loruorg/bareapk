@@ -1,8 +1,10 @@
 //! A session that lives long: it turns its screen, opens and closes activities, and starts its app again. After all that it
-//! has the threads, the open files and the memory that it had before.
+//! has the threads, the open files and the memory that it had before, and nothing wakes it up.
 //!
 //! `TURNS=500` makes a long run of it.
 
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -65,6 +67,30 @@ impl Use {
     }
 }
 
+/// How often the threads of the process gave their processor away, by their numbers, with their names.
+fn switches() -> HashMap<OsString, (String, u64)> {
+    let mut out = HashMap::new();
+    for thread in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
+        // A thread can end meanwhile.
+        let Ok(status) = std::fs::read_to_string(thread.path().join("status")) else { continue };
+        let value = |name: &str| status.lines().find_map(|line| line.strip_prefix(name)).unwrap_or_default();
+        let count = value("voluntary_ctxt_switches:").trim().parse().unwrap_or(0);
+        out.insert(thread.file_name(), (value("Name:").trim().to_owned(), count));
+    }
+    out
+}
+
+/// The threads that wake up while nothing happens, with the number of times.
+fn wake_ups(time: Duration) -> Vec<(String, u64)> {
+    let before = switches();
+    std::thread::sleep(time);
+    let own = std::fs::read_link("/proc/thread-self").unwrap();
+    let own = own.file_name().unwrap().to_owned();
+    let new = switches().into_iter().filter(|(id, _)| *id != own);
+    let new = new.map(|(id, (name, count))| (name, count - before.get(&id).map_or(0, |(_, count)| *count)));
+    new.filter(|(_, count)| *count > 0).collect()
+}
+
 fn ask(app: &App, request: Request) -> Reply {
     use bareapk_control::Engine;
     app.handle(request).unwrap().0
@@ -113,10 +139,13 @@ fn a_long_session_does_not_grow() {
     (1..=turns).for_each(|n| turn(&app, n));
     let time = start.elapsed();
     let after = Use::at_rest();
+    // The platform watches each finalizer for 10 seconds.
+    std::thread::sleep(Duration::from_secs(12));
+    let awake = wake_ups(Duration::from_secs(8));
     drop(app);
     let gone = Use::at_rest();
     eprintln!(
-        "{turns} turns in {time:.1?}: empty {empty:?}, before {before:?}, after {after:?}, gone {gone:?}"
+        "{turns} turns in {time:.1?}: empty {empty:?}, before {before:?}, after {after:?}, gone {gone:?}, awake {awake:?}"
     );
     // The folder is in the temporary one, and the session has no file of it open any more.
     std::fs::remove_dir_all(&profile).unwrap();
@@ -124,6 +153,7 @@ fn a_long_session_does_not_grow() {
     assert!(after.threads <= before.threads + 2, "threads: {before:?}, then {after:?}");
     assert!(after.files <= before.files + 2, "open files: {before:?}, then {after:?}");
     assert!(after.megabytes <= before.megabytes + 12, "memory: {before:?}, then {after:?}");
+    assert!(awake.iter().map(|(_, count)| count).sum::<u64>() <= 2, "an idle session wakes up: {awake:?}");
     // Without the app only what the whole program shares stays.
     assert!(gone.threads <= empty.threads + 4, "threads: {empty:?}, then {gone:?}");
 }
