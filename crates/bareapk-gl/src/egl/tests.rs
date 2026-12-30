@@ -20,8 +20,13 @@ fn a_display_starts_and_ends() {
     assert_eq!(e.create_context(DISPLAY, 1, 0, &[(egl::CONTEXT_CLIENT_VERSION, 2)]), Err(egl::BAD_ALLOC));
     assert_eq!(e.create_context(DISPLAY, 99, 0, &[]), Err(egl::BAD_CONFIG));
     assert_eq!(e.create_context(DISPLAY, 1, 0, &[(egl::CONTEXT_CLIENT_VERSION, 4)]), Err(egl::BAD_MATCH));
+    // Two parts of an app have started it, so the first end changes nothing.
+    e.initialize(DISPLAY).unwrap();
+    e.terminate(DISPLAY).unwrap();
+    assert!(e.configs(DISPLAY).is_ok());
     e.terminate(DISPLAY).unwrap();
     assert_eq!(e.configs(DISPLAY), Err(egl::NOT_INITIALIZED));
+    assert_eq!(e.terminate(DISPLAY), Ok(()));
 }
 
 #[test]

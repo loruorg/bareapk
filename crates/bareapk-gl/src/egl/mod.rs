@@ -33,7 +33,9 @@ pub type Opener = Box<dyn Fn() -> Option<Arc<dyn Device>> + Send + Sync>;
 pub struct Egl {
     open: Opener,
     device: Mutex<Option<Arc<dyn Device>>>,
-    initialized: Mutex<bool>,
+    /// How often the display was initialized without an end. Android counts, so one part of an app cannot end the display of
+    /// another one.
+    users: Mutex<u32>,
     contexts: Mutex<HashMap<u64, Arc<Slot>>>,
     surfaces: Mutex<HashMap<u64, Arc<Surface>>>,
     syncs: Mutex<HashMap<u64, objects::Sync>>,
@@ -64,7 +66,7 @@ impl Egl {
         Self {
             open,
             device: Mutex::default(),
-            initialized: Mutex::default(),
+            users: Mutex::default(),
             contexts: Mutex::default(),
             surfaces: Mutex::default(),
             syncs: Mutex::default(),
@@ -99,7 +101,7 @@ impl Egl {
         if display != DISPLAY {
             return Err(egl::BAD_DISPLAY);
         }
-        *self.initialized.lock() = true;
+        *self.users.lock() += 1;
         Ok((1, 5))
     }
 
@@ -107,8 +109,14 @@ impl Egl {
         if display != DISPLAY {
             return Err(egl::BAD_DISPLAY);
         }
-        if !std::mem::take(&mut *self.initialized.lock()) {
-            return Ok(());
+        {
+            let mut users = self.users.lock();
+            // To end a display that has ended is no fault.
+            let before = *users;
+            *users = before.saturating_sub(1);
+            if before != 1 {
+                return Ok(());
+            }
         }
         // What a thread still uses goes away when the thread leaves it.
         let contexts: Vec<u64> = self.contexts.lock().keys().copied().collect();
@@ -122,7 +130,7 @@ impl Egl {
         if display != DISPLAY {
             return Err(egl::BAD_DISPLAY);
         }
-        if *self.initialized.lock() { Ok(()) } else { Err(egl::NOT_INITIALIZED) }
+        if *self.users.lock() > 0 { Ok(()) } else { Err(egl::NOT_INITIALIZED) }
     }
 
     /// The numbers of all configurations.

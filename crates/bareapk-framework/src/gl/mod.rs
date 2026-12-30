@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 use bareapk_gl::api::{Lent, Memory, Stop};
 use bareapk_gl::context::Context;
 use bareapk_gl::device::Device;
-use bareapk_gl::egl::Egl;
+use bareapk_gl::egl::{DISPLAY, Egl};
 use bareapk_gl::gl::OUT_OF_MEMORY;
 use bareapk_gl::{gpu, soft};
 use bareapk_native::{Loan, Process, user};
@@ -44,11 +44,12 @@ fn open(software: bool) -> Option<Arc<dyn Device>> {
 /// The state, which the first call makes.
 pub(crate) fn of(vm: &Arc<Vm>) -> Arc<Gl> {
     let software = crate::session::of(vm).is_some_and(|s| s.options.software_graphics);
-    vm.extension_or(|| Gl {
-        egl: Egl::new(Box::new(move || open(software))),
-        vm: Arc::downgrade(vm),
-        arrays: Mutex::default(),
-        guest: guest::Tables::default(),
+    vm.extension_or(|| {
+        let egl = Egl::new(Box::new(move || open(software)));
+        // On a phone the views draw with OpenGL too, so the display is there before the app asks for it and never ends.
+        let _ = egl.initialize(DISPLAY);
+        let guest = guest::Tables::default();
+        Gl { egl, vm: Arc::downgrade(vm), arrays: Mutex::default(), guest }
     })
 }
 
