@@ -342,6 +342,9 @@ impl Process {
             // SAFETY: the range is the new mapping from above. Guest code jumps into it.
             unsafe { process.os.mprotect(stubs as usize, size, PROT_READ | PROT_WRITE | PROT_EXEC)? };
         }
+        if abi == Abi::Arm32 {
+            process.map_helpers()?;
+        }
         process.describe_processor()?;
         process.add_name_service()?;
         process.os.add_file("/linkerconfig/ld.config.txt", LINKER_CONFIG.into(), 0o644)?;
@@ -354,6 +357,20 @@ impl Process {
 
     pub fn abi(&self) -> Abi {
         self.abi
+    }
+
+    /// Maps the page of the kernel with functions for 32-bit Arm.
+    fn map_helpers(&self) -> Result<(), NativeError> {
+        use crate::a32::helpers::{PAGE, SIZE, page};
+        let (at, how) = (user::host(PAGE as u64) as usize, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED);
+        // SAFETY: the range lies in the window for guests, in a part that a runtime does not use.
+        unsafe {
+            self.os.mmap(at, SIZE, PROT_READ | PROT_WRITE, how, -1, 0)?;
+            user::write_bytes(at as u64, &page())?;
+            self.os.mprotect(at, SIZE, PROT_READ | PROT_EXEC)?;
+        }
+        self.os.memory().set_name(at, SIZE, "[vectors]");
+        Ok(())
     }
 
     /// Code of a program that jumps to an address.
