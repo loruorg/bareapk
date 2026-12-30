@@ -33,7 +33,7 @@ impl Env {
         };
         let class = match name {
             [letter] => self.vm().primitive(*letter),
-            _ => self.load(from.loader, name)?,
+            _ => self.load(from.loader(), name)?,
         };
         let Some(class) = class else {
             return Err(self.no_class(name, Some(from)));
@@ -85,7 +85,7 @@ impl Env {
         let name = file.dex.string(id.name).map_err(bad)?;
         let ty = file.dex.type_name(id.ty).map_err(bad)?;
         let same = |f: &Field| {
-            if let Some(d) = f.class().dex
+            if let Some(d) = f.class().file()
                 && std::ptr::eq(d, file)
             {
                 return d.dex.field(f.index).is_ok_and(|x| x.name == id.name && x.ty == id.ty);
@@ -97,7 +97,7 @@ impl Env {
                 "No field {name} of type {ty} in class {} or its superclasses (declaration of '{}' appears in {})",
                 dotted_slashes(class),
                 class.name(),
-                class.dex.map_or("the runtime", |d| &d.location)
+                class.file().map_or("the runtime", |d| &d.location)
             );
             return Err(self.throw("java/lang/NoSuchFieldError", &text));
         };
@@ -167,7 +167,8 @@ impl Env {
             Call::Virtual => !method.is_static(),
             Call::Super => !method.is_static(),
             Call::Interface => {
-                !method.is_static() && (method.class().is_interface() || method.class().superclass.is_none())
+                !method.is_static()
+                    && (method.class().is_interface() || method.class().superclass().is_none())
             }
         };
         if !fits {
@@ -206,7 +207,7 @@ impl Env {
             class = self.vm().known().object;
         }
         let same = |m: &Method| {
-            if let Some(d) = m.class().dex
+            if let Some(d) = m.class().file()
                 && std::ptr::eq(d, file)
             {
                 return d.dex.method(m.index).is_ok_and(|x| x.name == id.name && x.proto == id.proto);
@@ -225,11 +226,11 @@ impl Env {
                 file.dex.proto_name(id.proto).unwrap_or_default(),
                 dotted_slashes(class),
                 class.name(),
-                class.dex.map_or("the runtime", |d| &d.location)
+                class.file().map_or("the runtime", |d| &d.location)
             );
             return Err(self.throw("java/lang/NoSuchMethodError", &text));
         };
-        let array_clone = method.class().superclass.is_none() && name == "clone";
+        let array_clone = method.class().superclass().is_none() && name == "clone";
         if !array_clone && !from.may_use(method.class(), method.access) {
             let text = format!("Method '{}' is inaccessible to class '{}'", method.full_name(), from.name());
             return Err(self.throw("java/lang/IllegalAccessError", &text));
@@ -251,7 +252,7 @@ impl Env {
             return Ok(method);
         }
         let slot = method.vindex.load(Relaxed);
-        match from.superclass.filter(|s| slot < s.vtable_len) {
+        match from.parent().filter(|s| slot < s.vtable_len) {
             Some(s) => Ok(s.vtable_method(slot)),
             None => Err(self.throw("java/lang/NoSuchMethodError", &method.full_name())),
         }
@@ -259,7 +260,7 @@ impl Env {
 }
 
 pub(crate) fn innermost(mut class: &'static Class) -> &'static Class {
-    while let Some(c) = class.component {
+    while let Some(c) = class.element() {
         class = c;
     }
     class
@@ -271,11 +272,11 @@ pub(crate) fn field_class(field: &'static Field) -> &'static Class {
 }
 
 fn dotted_slashes(class: &Class) -> String {
-    super::mutf8_str(class.descriptor).into_owned()
+    super::mutf8_str(class.desc()).into_owned()
 }
 
 fn file_of(class: &'static Class) -> &'static DexFile {
-    class.dex.expect("only code from a DEX file has indexes")
+    class.file().expect("only code from a DEX file has indexes")
 }
 
 /// The hash of a prototype's descriptor, remembered for each file.

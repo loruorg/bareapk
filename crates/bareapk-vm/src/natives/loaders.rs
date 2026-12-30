@@ -28,7 +28,10 @@ impl Env {
         let loader = match (known as u32).checked_sub(1).and_then(|id| vm.loader(id)) {
             Some(l) => l,
             None => {
-                let l = vm.add_loader(Some(self.global(object)));
+                let Some(l) = vm.add_loader(Some(self.global(object))) else {
+                    self.monitor_exit(object)?;
+                    return Err(self.throw("java/lang/OutOfMemoryError", "too many class loaders"));
+                };
                 self.set_field(object, "classTable", i64::from(l.id + 1))?;
                 l
             }
@@ -46,7 +49,7 @@ impl Env {
     ) -> Result<Option<&'static Class>, Thrown> {
         let known = self.vm().known();
         let class = self.class_of_static(object);
-        let last = match class.descriptor {
+        let last = match class.desc() {
             b"Ldalvik/system/PathClassLoader;"
             | b"Ldalvik/system/DexClassLoader;"
             | b"Ldalvik/system/InMemoryDexClassLoader;" => false,

@@ -20,9 +20,9 @@ pub(crate) fn create(env: &Env, class: &'static Class) -> Result<(), Thrown> {
     env.store_at::<i32>(object, vm.static_base() - 4, class.id as i32, Relaxed);
     let f = vm.mirror_fields();
     env.store_at(object, f.access_flags, class.access as i32, Relaxed);
-    env.store_at(object, f.super_class, class.superclass.map_or(Ref::NULL, Class::object), Relaxed);
-    env.store_at(object, f.component_type, class.component.map_or(Ref::NULL, Class::object), Relaxed);
-    env.store_at(object, f.class_loader, class.loader.object(env), Relaxed);
+    env.store_at(object, f.super_class, class.parent().map_or(Ref::NULL, Class::object), Relaxed);
+    env.store_at(object, f.component_type, class.element().map_or(Ref::NULL, Class::object), Relaxed);
+    env.store_at(object, f.class_loader, class.loader().object(env), Relaxed);
     env.store_at(object, f.dex_class_def_index, class.def_index.min(0xffff) as i32, Relaxed);
     env.store_at(object, f.object_size, class.object_size as i32, Relaxed);
     if class.is_primitive() {

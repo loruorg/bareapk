@@ -169,7 +169,8 @@ impl Translator<'_> {
         let class = self.class_word(array);
         let class = self.heap(class);
         let fixed = self.fixed();
-        let of = self.b.ins().load(I64, fixed, class, layout::CLASS_COMPONENT);
+        let of = self.b.ins().load(I32, fixed, class, layout::CLASS_COMPONENT);
+        let of = self.heap(of);
         // The first word of a class is its own number.
         let of = self.b.ins().load(I32, fixed, of, 0);
         let is = self.class_word(value);
