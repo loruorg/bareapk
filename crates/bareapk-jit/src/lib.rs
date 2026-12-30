@@ -27,7 +27,7 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bareapk_vm::Vm;
+use bareapk_vm::{Method, Vm};
 
 /// Why a method stays with the interpreter.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -67,12 +67,14 @@ pub struct Report {
 
 #[derive(Clone)]
 pub struct Options {
-    /// Threads that compile.
+    /// Threads that compile at most. All but one come only when a computation waits for its code.
     pub threads: usize,
     /// The interpreter looks at what runs after this many calls and rounds of loops.
     pub period: i32,
-    /// A method that was seen this often is compiled.
+    /// A method that was seen this often is compiled, plus [`per_unit`](Self::per_unit) times for each unit of its code.
     pub threshold: u32,
+    /// Large methods take the compiler longer, so they must run longer before that pays.
+    pub per_unit: f32,
     /// The thread that asks for code waits for it. For tests, because it makes programs do the same in each run.
     pub wait: bool,
     /// Gets a report after each compilation.
@@ -82,17 +84,33 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        // Two get through the burst of new code at the start of an app.
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let threads = if cores > 4 { 2 } else { 1 };
-        Options { threads, period: 251, threshold: 6, wait: false, report: None, explain: false }
+        Options {
+            threads: (cores / 4).clamp(1, 4),
+            period: 251,
+            // The interpreter takes about 3 us from one look to the next, and the compiler about 40 us for a unit. So a
+            // method gets code when it has run for as long as that takes. At the start of an app, few do.
+            threshold: 50,
+            per_unit: 10.0,
+            wait: false,
+            report: None,
+            explain: false,
+        }
     }
 }
 
 impl Options {
     /// Compiles every method before its first call and every loop at its first round, so all code runs as machine code.
     pub fn eager() -> Options {
-        Options { period: 1, threshold: 1, wait: true, ..Options::default() }
+        Options { period: 1, threshold: 1, per_unit: 0.0, wait: true, ..Options::default() }
+    }
+
+    /// How often a method must be seen before it is compiled.
+    pub(crate) fn threshold(&self, method: &Method) -> u32 {
+        /// Code that runs for this long is worth any work.
+        const MOST: f32 = 10_000.0;
+        let units = method.code_units() as f32;
+        self.threshold + (units * self.per_unit).min(MOST) as u32
     }
 }
 
