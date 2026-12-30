@@ -103,13 +103,13 @@ impl Core {
         let next = place.clone();
         let origin = crate::url::origin(&url);
         place.ask("Network.getCertificate", json!({ "origin": origin }), move |outcome| {
-            let first = outcome.ok().and_then(|o| Some(o["tableNames"][0].as_str()?.to_owned()));
-            let der = first.and_then(|t| BASE64_STANDARD.decode(t).ok()).unwrap_or_default();
+            let sent = outcome.ok().and_then(|o| o["tableNames"].as_array().cloned()).unwrap_or_default();
+            let chain = sent.iter().filter_map(|c| BASE64_STANDARD.decode(c.as_str()?).ok()).collect();
             let reply = Box::new(move |goes_on: bool| {
                 let action = if goes_on { "continue" } else { "cancel" };
                 next.send("Security.handleCertificateError", json!({ "eventId": id, "action": action }));
             });
-            client.ask(Question::Certificate { url, problem, der, reply });
+            client.ask(Question::Certificate { url, problem, chain, reply });
         });
     }
 

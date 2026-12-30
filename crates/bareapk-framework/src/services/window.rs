@@ -531,7 +531,6 @@ impl Windows {
         (None, outside)
     }
 
-    /// The channel of the window that has the focus.
     /// How high a window lies, if a person can see it: a window without transparent parts that fills the screen hides all
     /// below it. `window` is its `IWindow`.
     pub fn height(&self, env: &Env, window: Ref) -> Result<Option<usize>, Thrown> {
@@ -551,6 +550,7 @@ impl Windows {
         Ok(found)
     }
 
+    /// The channel of the window that has the focus.
     pub fn focused(&self) -> Option<Arc<Channel>> {
         self.list.lock().iter().find(|w| w.focused).and_then(|w| w.channel.clone())
     }

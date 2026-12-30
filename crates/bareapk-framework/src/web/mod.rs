@@ -15,6 +15,7 @@ mod screen;
 mod settings;
 mod stores;
 mod support;
+mod trust;
 mod view;
 mod worker;
 

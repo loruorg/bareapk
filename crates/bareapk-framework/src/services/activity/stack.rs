@@ -8,6 +8,7 @@ mod changes;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bareapk_apk::manifest::Component;
 use bareapk_control::{Event, ExitReason};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
@@ -33,6 +34,8 @@ const FLAG_FORWARD_RESULT: i32 = 0x0200_0000;
 const FLAG_NO_HISTORY: i32 = 0x4000_0000;
 const FLAG_REORDER_TO_FRONT: i32 = 0x0002_0000;
 
+const HOME: &str = "android.intent.category.HOME";
+
 const LAUNCH_SINGLE_TOP: i32 = 1;
 const LAUNCH_SINGLE_TASK: i32 = 2;
 
@@ -45,6 +48,33 @@ enum State {
     Paused,
     Stopped,
     Destroying,
+}
+
+/// If what lies below an activity can be seen, by its theme. The first activity comes before the app, and has nothing below.
+fn is_translucent(env: &Env, info: Ref) -> Result<bool, Thrown> {
+    let types = "()Landroid/app/Application;";
+    let app: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
+    if app.is_null() {
+        return Ok(false);
+    }
+    let resources: Ref = env.call(app, "getResources", "()Landroid/content/res/Resources;", ())?;
+    let types = "()Landroid/content/res/Resources$Theme;";
+    let theme: Ref = env.call(resources, "newTheme", types, ())?;
+    let id: i32 = env.call(info, "getThemeResource", "()I", ())?;
+    env.call::<()>(theme, "applyStyle", "(IZ)V", (id, true))?;
+    let window: Ref = env.static_field("com/android/internal/R$styleable", "Window")?;
+    let types = "([I)Landroid/content/res/TypedArray;";
+    let values: Ref = env.call(theme, "obtainStyledAttributes", types, (window,))?;
+    let class = "android/content/pm/ActivityInfo";
+    let types = "(Landroid/content/res/TypedArray;)Z";
+    let out = env.call_static(class, "isTranslucentOrFloating", types, (values,))?;
+    env.call::<()>(values, "recycle", "()V", ())?;
+    Ok(out)
+}
+
+/// If an activity is a home screen.
+fn is_home(activity: &Component) -> bool {
+    activity.filters.iter().any(|f| f.has_category(HOME))
 }
 
 /// Who gets the result of an activity.
@@ -315,7 +345,7 @@ impl Stack {
             no_history: flags & FLAG_NO_HISTORY != 0 || info_flags & 0x80 != 0,
             state: State::Waiting,
             finishing: false,
-            translucent: false,
+            translucent: is_translucent(env, info)?,
             result_to,
             orientation,
             results: Vec::new(),
@@ -464,6 +494,7 @@ impl Stack {
         self.tell_visible(id);
         let resume = self.resume_item(env)?;
         self.send(env, id, &items, Some(resume))?;
+        self.uncover(env)?;
         let token = self.with(id, |r| r.token.clone()).filter(|_| has_missed);
         match (crate::services::window::windows_of(env.vm()), token) {
             (Some(windows), Some(token)) => windows.activity_changed(env, token.get(env)),
@@ -537,7 +568,8 @@ impl Stack {
         let (gone, hidden) = {
             let records = self.records.lock();
             let covered = |at: usize| records.list[at + 1..].iter().any(|r| !r.translucent && !r.finishing);
-            let paused = records.list.iter().enumerate().filter(|(_, r)| r.state == State::Paused);
+            let from_top = records.list.iter().enumerate().rev();
+            let paused = from_top.filter(|(_, r)| r.state == State::Paused);
             let hidden: Vec<(u64, bool)> = paused
                 .filter(|(at, r)| !r.finishing && covered(*at))
                 .map(|(_, r)| (r.id, r.no_history))
@@ -637,6 +669,24 @@ impl Stack {
         Ok(true)
     }
 
+    /// The person goes back from an activity that does not care. The first screen of a home app stays: behind it is nothing.
+    pub fn back(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        let first = {
+            let records = self.records.lock();
+            let alone = records.list.iter().filter(|r| !r.finishing).count() == 1;
+            let first = records.list.iter().find(|r| !r.finishing).filter(|r| r.token.get(env) == token);
+            first.filter(|_| alone).map(|r| r.class.clone())
+        };
+        let shows_home = |class: String| {
+            let own = self.session.app.manifest.activities.iter().find(|a| a.name == class);
+            own.is_some_and(is_home)
+        };
+        if !first.is_some_and(shows_home) {
+            self.finish(env, token, RESULT_CANCELED, Ref::NULL)?;
+        }
+        Ok(())
+    }
+
     fn finish_id(
         &self,
         env: &Env,
@@ -680,7 +730,6 @@ impl Stack {
 
     /// Shows the home screen: that of the app, if it is one, else the one of the system.
     pub fn open_home(&self, env: &Env) -> Result<(), Thrown> {
-        const HOME: &str = "android.intent.category.HOME";
         let action = env.new_string("android.intent.action.MAIN")?;
         let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
         let types = "(Ljava/lang/String;)Landroid/content/Intent;";
@@ -688,7 +737,7 @@ impl Stack {
         env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_NEW_TASK,))?;
         let app = &self.session.app;
         let own = app.manifest.activities.iter().filter(|a| app.is_enabled(a));
-        let own = own.into_iter().find(|a| a.filters.iter().any(|f| f.has_category(HOME)));
+        let own = own.into_iter().find(|a| is_home(a));
         let info = match own {
             Some(own) => {
                 let names = (env.new_string(app.package())?, env.new_string(&own.name)?);
