@@ -270,8 +270,7 @@ fn hand_over(
     if command.kind == RELEASE {
         buffers.remove(&command.file);
     }
-    let arguments =
-        (command.kind, command.number, file, command.at as i64, command.length as i32, buffer);
+    let arguments = (command.kind, command.number, file, command.at as i64, command.length as i32, buffer);
     env.call(this, "onCommand", "(IJJJI[B)V", arguments)
 }
 

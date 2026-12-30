@@ -51,7 +51,7 @@ impl FileObject for RemoteFile {
 
     fn stat(&self) -> Result<Stat> {
         let size = i64::try_from(self.remote.size()?).map_err(|_| Errno::EOVERFLOW)?;
-        let blocks = size.div_ceil(512);
+        let blocks = size.saturating_add(511) / 512;
         let mode = S_IFREG | 0o600;
         Ok(Stat { ino: self.ino, mode, nlink: 1, size, blksize: 4096, blocks, ..Stat::default() })
     }
