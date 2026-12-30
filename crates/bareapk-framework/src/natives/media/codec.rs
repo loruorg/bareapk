@@ -306,6 +306,10 @@ fn set_parameters(env: &Env, this: Ref, names: Ref, values: Ref) -> Result<(), T
     if !names.is_null() && !values.is_null() {
         for name in env.elements::<Ref>(names)?.iter() {
             let name = env.string(name)?;
+            if name == "request-sync" {
+                with(env, this, |m| m.ask_for_key())?;
+                continue;
+            }
             // Wishes about speed that change nothing for a decoder that is always as fast as it can be.
             if !matches!(name.as_str(), "operating-rate" | "priority" | "low-latency" | "importance") {
                 env.vm().note_missing(&format!("the parameter {name} of MediaCodec"));

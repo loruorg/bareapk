@@ -154,6 +154,8 @@ struct State {
     ended: bool,
     /// Counts the flushes. What the thread makes from older packets is thrown away.
     era: u64,
+    /// The next picture that is encoded must stand for itself.
+    wants_key: bool,
     /// Pictures that are shown at a later moment.
     later: VecDeque<(Instant, Picture)>,
     has_screen_thread: bool,
@@ -309,6 +311,11 @@ impl Coder {
         self.0.state.lock().config.clone()
     }
 
+    /// Makes the next picture of an encoder one that stands for itself.
+    pub fn ask_for_key(&self) {
+        self.0.state.lock().wants_key = true;
+    }
+
     pub fn set_screen(&self, show: Show) {
         self.0.state.lock().show = Some(show);
     }
@@ -439,6 +446,11 @@ impl Shared {
                 }
             };
             let place = packet.place;
+            if let Work::Film { encoder, .. } = &mut work
+                && std::mem::take(&mut self.state.lock().wants_key)
+            {
+                encoder.ask_for_key();
+            }
             let result =
                 work.take(&self.setup, packet, |info, content, form| self.give(known, info, content, form));
             match result {
@@ -840,7 +852,7 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(seen, [(7, flag::CONFIG), (7, flag::KEY), (9, 0), (9, flag::END)]);
+        assert_eq!(seen, [(7, flag::CONFIG), (7, flag::KEY), (9, 0), (11, flag::END)]);
         decoder.finish(&mut pictures).unwrap();
         // Both ways have the same colors.
         for p in &pictures {

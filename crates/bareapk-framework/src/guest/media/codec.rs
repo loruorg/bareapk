@@ -309,8 +309,14 @@ const ACTIONS: [(&str, Action); 17] = [
         Ok(()) => OK.into(),
         Err(_) => INVALID_PARAMETER.into(),
     }),
-    // A decoder is always as fast as it can be, and an encoder keeps its first wishes.
-    ("setParameters", |_, _, _| OK.into()),
+    ("setParameters", |g, c, t| {
+        let Some(wishes) = g.formats.get(t.argument(1)) else { return INVALID_PARAMETER.into() };
+        // The others are about speed, and a codec is always as fast as it can be.
+        if wishes.get().get("request-sync").is_some() {
+            return status(c.machine.ask_for_key()).into();
+        }
+        OK.into()
+    }),
     ("signalEndOfInputStream", |_, c, _| status(c.machine.end_input()).into()),
     ("createInputSurface", input_window),
     ("releaseCrypto", |_, _, _| OK.into()),

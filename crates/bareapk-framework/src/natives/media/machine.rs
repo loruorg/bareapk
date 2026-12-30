@@ -338,7 +338,7 @@ impl Machine {
             // What comes before the start or after the end is for nobody.
             let Some(coder) = own.upgrade().and_then(|m| m.coder().ok()) else { return };
             let (picture, time) = to_input(frame);
-            coder.draw(picture, time.unwrap_or_else(|| clock.monotonic_nanos() / 1000));
+            coder.draw(picture, time.unwrap_or(clock.monotonic_nanos() / 1000));
         }));
         s.surface = Some(target.clone());
         Ok(target)
@@ -351,6 +351,12 @@ impl Machine {
             return Err(Trouble::State);
         }
         coder.draw(Vec::new(), 0);
+        Ok(())
+    }
+
+    /// Makes the next picture of an encoder one that stands for itself.
+    pub fn ask_for_key(&self) -> Done {
+        self.coder()?.ask_for_key();
         Ok(())
     }
 
