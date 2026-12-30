@@ -28,6 +28,11 @@ pub struct Cpu {
     pub(crate) control: [u32; 2],
     /// The table of this thread with the translations of jump targets.
     pub(crate) targets: u64,
+    /// The stack of the host when translated code begins, and how far calls of the guest may move it.
+    pub(crate) stack: [u64; 2],
+    /// Where the interpreter puts results that nobody wants, and why it has stopped.
+    pub(crate) lost: u64,
+    pub(crate) stopped: Stop,
     /// Code whose allocator tags its addresses, see [`decode_at`](crate::a64::decode::decode_at). Start and end.
     pub(crate) tagging: [u64; 2],
 }
@@ -108,7 +113,7 @@ pub fn condition(nzcv: u32, cond: u8) -> bool {
 }
 
 /// Why the processor stopped. `pc` points at the instruction, except for `Service` and `Host`, where it points behind it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Stop {
     /// `SVC`.
     Service,
@@ -116,7 +121,10 @@ pub enum Stop {
     Host(u16),
     Break(u16),
     Undefined,
+    /// A division by zero, or one whose result has no room.
+    Arithmetic,
     /// The budget is used up.
+    #[default]
     Budget,
     /// Somebody set `attention`.
     Attention,

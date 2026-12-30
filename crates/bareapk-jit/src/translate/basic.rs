@@ -225,6 +225,12 @@ impl Translator<'_> {
         ];
         let test = if i.code < 0x38 {
             let (a, b) = (self.get(i.a, Int), self.get(i.b, Int));
+            // `a < b`, `a >= b`, `a > b` and `a <= b`: the first two limit `a`, the others `b`.
+            match i.code {
+                0x34 | 0x35 => self.note_comparison(n, a, b),
+                0x36 | 0x37 => self.note_comparison(n, b, a),
+                _ => {}
+            }
             self.b.ins().icmp(how[usize::from(i.code - 0x32)], a, b)
         } else {
             let how = how[usize::from(i.code - 0x38)];

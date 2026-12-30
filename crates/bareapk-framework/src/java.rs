@@ -96,6 +96,28 @@ pub(crate) fn copy(env: &Env, object: Ref) -> Result<Ref, Thrown> {
     Ok(copy)
 }
 
+/// A `Parcelable` as the bytes of a `Parcel`.
+pub(crate) fn to_parcel(env: &Env, object: Ref) -> Result<Vec<u8>, Thrown> {
+    let parcel: Ref = env.call_static("android/os/Parcel", "obtain", "()Landroid/os/Parcel;", ())?;
+    env.call::<()>(object, "writeToParcel", "(Landroid/os/Parcel;I)V", (parcel, 0))?;
+    let array: Ref = env.call(parcel, "marshall", "()[B", ())?;
+    env.call::<()>(parcel, "recycle", "()V", ())?;
+    Ok(env.read_array::<i8>(array)?.into_iter().map(|b| b as u8).collect())
+}
+
+/// An object of a `Parcelable` class from the bytes of [`to_parcel`].
+pub(crate) fn from_parcel(env: &Env, class: &str, bytes: &[u8]) -> Result<Ref, Thrown> {
+    let parcel: Ref = env.call_static("android/os/Parcel", "obtain", "()Landroid/os/Parcel;", ())?;
+    let array = env.new_array_from::<i8>(bytemuck::cast_slice(bytes))?;
+    env.call::<()>(parcel, "unmarshall", "([BII)V", (array, 0, bytes.len() as i32))?;
+    env.call::<()>(parcel, "setDataPosition", "(I)V", (0,))?;
+    let creator: Ref = env.static_field(class, "CREATOR")?;
+    let types = "(Landroid/os/Parcel;)Ljava/lang/Object;";
+    let object = env.call(creator, "createFromParcel", types, (parcel,))?;
+    // The object can still read from the parcel later, so the parcel is not given back.
+    Ok(object)
+}
+
 /// What a method answers that has nothing to tell: an empty list, map or array of its type, else zero or null.
 pub(crate) fn empty(env: &Env, method: &Method) -> Result<Value, Thrown> {
     let descriptor = method.descriptor();

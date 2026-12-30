@@ -4,10 +4,11 @@
 //! operation of arm64 on less than a whole register clears the rest of it. So such results are computed in a register of
 //! their own and then put into their place.
 
-use super::expand::{Expand, Item, reg};
+use super::expand::{Expand, reg};
 use super::op::Op;
-use super::words::*;
 use crate::a64::inst::sysreg;
+use crate::front::words::*;
+use crate::front::{Item, Rare};
 use reg::{FP_FLAGS, T, V};
 
 pub(super) const fn bits(raw: u32, hi: u32, lo: u32) -> u32 {
@@ -223,7 +224,7 @@ impl Expand {
                 self.fp_out(wide, d, V);
             }
             // The rounding of the control register, which arm64 cannot do in one step.
-            12 | 13 if !e => self.push(Item::Rare(Op::Vector(raw))),
+            12 | 13 if !e => self.push(Item::Rare(Rare::Arm32(Op::Vector(raw)))),
             code @ (12 | 13) => {
                 let vm = self.fp_in(wide, m, V + 2);
                 self.put(two(if code == 13 { 0x1e38_0000 } else { 0x1e39_0000 } | ty, T[0], vm));
@@ -392,7 +393,7 @@ impl Expand {
             let imm = if up { size } else { -size };
             let at = if rn == 15 {
                 self.constant(T[2], (self.line.here() & !3).wrapping_add(imm as u32));
-                self.put(add_low(T[2], reg::BASE, T[2]));
+                self.put(three(ADD | WIDE, T[2], reg::BASE, T[2]));
                 T[2]
             } else {
                 self.place(rn, imm)
@@ -409,7 +410,7 @@ impl Expand {
         let start = if up { 0 } else { -size };
         let at = if rn == 15 {
             self.constant(T[2], self.line.here() & !3);
-            self.put(add_low(T[2], reg::BASE, T[2]));
+            self.put(three(ADD | WIDE, T[2], reg::BASE, T[2]));
             T[2]
         } else {
             self.place(rn, start)

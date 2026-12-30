@@ -1,19 +1,34 @@
 //! Methods of the core library that become machine instructions.
 
+use bareapk_vm::Method;
 use bareapk_vm::compiled::layout;
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{InstBuilder, Value, types::*};
+use cranelift_codegen::ir::{AtomicRmwOp, InstBuilder, MemFlagsData, Value, types::*};
 
-use super::Translator;
+use super::{Translator, region};
 use crate::known::Op;
 use crate::operands::Bank;
-use crate::plan::{Call, Target};
+use crate::plan::Call;
 
 impl Translator<'_> {
     /// The value of an operation, or None if this processor has no instruction for it. The object is not null.
-    pub(super) fn operation(&mut self, n: usize, op: Op, args: &[Value], call: &Call) -> Option<Value> {
+    pub(super) fn operation(
+        &mut self,
+        n: usize,
+        method: &'static Method,
+        op: Op,
+        args: &[Value],
+        call: &Call,
+    ) -> Option<Value> {
         let bank = Bank::of(call.args.last().map_or(b'I', |a| a.1));
+        if op == Op::CurrentThread {
+            let env = self.fixed();
+            return Some(self.b.ins().load(I32, env, self.env, layout::ENV_PEER));
+        }
         let a = args[0];
+        if let Some(done) = self.unsafe_operation(op, args) {
+            return done;
+        }
         let ins = self.b.ins();
         Some(match op {
             Op::Sqrt => ins.sqrt(a),
@@ -44,13 +59,71 @@ impl Translator<'_> {
                 let fixed = self.fixed();
                 self.b.ins().load(I32, fixed, at, layout::CLASS_OBJECT)
             }
-            Op::CharAt => return self.char_at(n, a, args[1], call),
+            Op::CharAt => return self.char_at(n, method, a, args[1], call),
+            Op::IdentityHash => {
+                // The same as `Env::identity_hash`, which gives 0 for null too.
+                let place = ins.ushr_imm_s(a, 3);
+                let x = self.b.ins().imul_imm_s(place, i64::from(0x9e37_79b1_u32 as i32));
+                let high = self.b.ins().ushr_imm_s(x, 15);
+                let mixed = self.b.ins().bxor(x, high);
+                self.b.ins().band_imm_s(mixed, 0x0fff_ffff)
+            }
+            Op::Referent => {
+                // The collector clears it while all threads wait.
+                let at = self.heap(a);
+                let offset = self.shared.referent;
+                let flags = self.flags(region::FIELD + offset);
+                self.b.ins().load(I32, flags, at, offset as i32)
+            }
+            _ => return None,
+        })
+    }
+
+    /// The operations of `Unsafe`. The arguments are the `Unsafe`, an object or null, an offset, and values.
+    fn unsafe_operation(&mut self, op: Op, args: &[Value]) -> Option<Option<Value>> {
+        let (Op::Read(letter)
+        | Op::ReadVolatile(letter)
+        | Op::WriteVolatile(letter)
+        | Op::CompareAndSet(letter)
+        | Op::GetAndAdd(letter)
+        | Op::GetAndSet(letter)) = op
+        else {
+            return None;
+        };
+        let ty = if letter == b'J' { I64 } else { I32 };
+        // Without an object the offset is an address.
+        let object = self.heap(args[1]);
+        let zero = self.constant(0);
+        let start = self.b.ins().select(args[1], object, zero);
+        let at = self.b.ins().iadd(start, args[2]);
+        // The place can be any field or element, so nobody may keep or move this access.
+        let flags = MemFlagsData::trusted().with_volatile(true);
+        Some(match op {
+            Op::Read(_) => Some(self.b.ins().load(ty, flags, at, 0)),
+            Op::ReadVolatile(_) => Some(self.b.ins().atomic_load(ty, flags, at)),
+            Op::WriteVolatile(_) => {
+                self.b.ins().atomic_store(flags, args[3], at);
+                None
+            }
+            Op::CompareAndSet(_) => {
+                let old = self.b.ins().atomic_cas(flags, at, args[3], args[4]);
+                let is = self.b.ins().icmp(IntCC::Equal, old, args[3]);
+                Some(self.b.ins().uextend(I32, is))
+            }
+            Op::GetAndAdd(_) => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Add, at, args[3])),
+            _ => Some(self.b.ins().atomic_rmw(ty, flags, AtomicRmwOp::Xchg, at, args[3])),
         })
     }
 
     /// One character of a string, which has 8 or 16 bits for each.
-    fn char_at(&mut self, n: usize, string: Value, index: Value, call: &Call) -> Option<Value> {
-        let Target::Op(method, _) = call.target else { return None };
+    fn char_at(
+        &mut self,
+        n: usize,
+        method: &'static Method,
+        string: Value,
+        index: Value,
+        call: &Call,
+    ) -> Option<Value> {
         let at = self.heap(string);
         let fixed = self.fixed();
         let count = self.b.ins().load(I32, fixed, at, layout::STRING_COUNT as i32);

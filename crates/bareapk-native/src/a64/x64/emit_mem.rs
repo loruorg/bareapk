@@ -202,8 +202,12 @@ impl Emit<'_> {
         true
     }
 
-    /// The address of an access. A base that is not in a host register is loaded into RAX.
+    /// The address of an access. What is not in a host register is loaded into RAX and RCX.
     fn address(&mut self, rn: u8, imm: i32, index: Index) -> Rm {
+        if let Some((_, base, more)) = self.sum.filter(|s| s.0 == rn) {
+            let base = self.value_sp(base, RAX);
+            return Rm::Mem(base, Some((self.value_sp(more, RCX), 0)), imm);
+        }
         let base = self.value_sp(rn, RAX);
         Rm::Mem(base, None, if index == Index::Post { 0 } else { imm })
     }

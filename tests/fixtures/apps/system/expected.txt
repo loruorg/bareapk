@@ -1,0 +1,100 @@
+Screens: ready
+> {"request": "shell", "command": "mkdir -p /tmp /sdcard/Download/Docs; echo hello > /sdcard/Download/a.txt; echo x > /sdcard/Download/b.png; pm revoke com.bareapk.systemtest android.permission.CAMERA"}
+< "code":0
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a ask >/dev/null"}
+< "code":0
+Screens: explain false
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'DENY'"}
+< "code":0,"output":""
+Screens: asked 7 android.permission.CAMERA -1
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a ask >/dev/null"}
+< "code":0
+Screens: explain true
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'ALLOW'"}
+< "code":0,"output":""
+Screens: asked 7 android.permission.CAMERA 0
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a ask >/dev/null"}
+< "code":0
+Screens: explain false
+Screens: asked 7 android.permission.CAMERA 0
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a open >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'Download/'"}
+< "code":0,"output":""
+> {"request": "shell", "command": "uiautomator dump /tmp/w.xml >/dev/null; grep -c b.png /tmp/w.xml"}
+< "output":"0\n"
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'a.txt'"}
+< "code":0,"output":""
+Screens: result 1 -1 content://com.android.externalstorage.documents/document/primary%3ADownload%2Fa.txt
+Screens: read hello a.txt 6 text/plain
+Screens: keeps primary:Download/a.txt false
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a open >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "sleep 0.5; input keyevent BACK"}
+< "code":0
+Screens: result 1 0
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a create >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'OK'"}
+< "code":0,"output":""
+Screens: result 2 -1 content://com.android.externalstorage.documents/document/primary%3Anew.txt
+Screens: wrote
+> {"request": "shell", "command": "cat /sdcard/new.txt"}
+< "output":"written"
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a tree >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'Download/'"}
+< "code":0,"output":""
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'USE THIS FOLDER'"}
+< "code":0,"output":""
+Screens: result 3 -1 content://com.android.externalstorage.documents/tree/primary%3ADownload
+Screens: made primary:Download/in tree.txt
+Screens: children Docs,a.txt,b.png,in tree.txt
+Screens: deleted true
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a share >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'Copy'"}
+< "code":0,"output":""
+Screens: clipboard shared text
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a settings >/dev/null"}
+< "code":0
+Screens: resolves true
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap '\u2611 camera'"}
+< "code":0,"output":""
+> {"request": "shell", "command": "for i in 1 2 3 4 5 6 7 8 9 10; do dumpsys package com.bareapk.systemtest | grep CAMERA: | grep false && break; sleep 0.5; done"}
+< CAMERA: granted=false
+> {"request": "shell", "command": "input keyevent BACK"}
+< "code":0
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a nobody >/dev/null"}
+< "code":0
+Screens: nobody
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a media >/dev/null"}
+< "code":0
+Screens: updated 1
+Screens: image dot.png 3 2 Test image/png 0 Pictures/Test/
+Screens: type image/png deleted 1
+Screens: images 1
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a accounts >/dev/null"}
+< "code":0
+Screens: added true false
+Screens: accounts 1 secret a.b/x t1
+Screens: removed true 0
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a session >/dev/null"}
+< "code":0
+Screens: metadata Song
+Screens: onPause
+Screens: state 2 5
+Screens: destroyed
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a keys >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; for i in 1 2 3 4 5 6 7 8 9 10; do tap 'OK' >/dev/null && break; sleep 0.3; done"}
+< "code":0
+Screens: alias null
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a vpn >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; for i in 1 2 3 4 5 6 7 8 9 10; do tap 'OK' >/dev/null && break; sleep 0.3; done"}
+< "code":0
+Screens: result 9 0
+> {"request": "shell", "command": "am start -n com.bareapk.systemtest/.Screens -f 0x20000000 -a language >/dev/null"}
+< "code":0
+Screens: language ar,en-US 1 ar
