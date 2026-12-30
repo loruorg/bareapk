@@ -55,10 +55,9 @@ impl std::str::FromStr for Abi {
     type Err = Error;
 
     fn from_str(text: &str) -> Result<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|abi| abi.name() == text)
-            .ok_or_else(|| Error::unsupported("processor type", format!("{text}; use arm64-v8a, x86_64 or armeabi-v7a")))
+        Self::ALL.into_iter().find(|abi| abi.name() == text).ok_or_else(|| {
+            Error::unsupported("processor type", format!("{text}; use arm64-v8a, x86_64 or armeabi-v7a"))
+        })
     }
 }
 
