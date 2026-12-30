@@ -359,17 +359,24 @@ impl Process {
         self.abi
     }
 
-    /// Maps the page of the kernel with functions for 32-bit Arm.
+    /// Maps the page of the kernel with functions for 32-bit Arm. It belongs to the program, as the window does, because
+    /// another session can run its code already.
     fn map_helpers(&self) -> Result<(), NativeError> {
         use crate::a32::helpers::{PAGE, SIZE, page};
-        let (at, how) = (user::host(PAGE as u64) as usize, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED);
-        // SAFETY: the range lies in the window for guests, in a part that a runtime does not use.
-        unsafe {
-            self.os.mmap(at, SIZE, PROT_READ | PROT_WRITE, how, -1, 0)?;
-            user::write_bytes(at as u64, &page())?;
-            self.os.mprotect(at, SIZE, PROT_READ | PROT_EXEC)?;
+        static IS_THERE: Mutex<bool> = Mutex::new(false);
+        let at = user::host(PAGE as u64) as usize;
+        let mut is_there = IS_THERE.lock();
+        if !*is_there {
+            let how = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
+            // SAFETY: the range lies in the window for guests, in a part that a runtime does not use, and nobody has it yet.
+            unsafe {
+                self.os.mmap(at, SIZE, PROT_READ | PROT_WRITE, how, -1, 0)?;
+                user::write_bytes(at as u64, &page())?;
+                self.os.mprotect(at, SIZE, PROT_READ | PROT_EXEC)?;
+            }
+            *is_there = true;
         }
-        self.os.memory().set_name(at, SIZE, "[vectors]");
+        self.os.memory().note(at, SIZE, PROT_READ | PROT_EXEC, "[vectors]");
         Ok(())
     }
 
@@ -652,6 +659,15 @@ impl Process {
         if let Some(f) = &*self.on_exit.lock() {
             f(code);
         }
+    }
+
+    /// Ends the process from outside, also one that is frozen. Its threads end when they notice it.
+    pub fn end(&self) {
+        self.exit(0);
+        self.thaw();
+        // These two hold the process.
+        let (maker, main) = (self.maker.lock().take(), self.main.lock().take());
+        drop((maker, main));
     }
 
     /// Lets no guest code run until [`thaw`](Self::thaw). Threads stop a little later, each at its next jump. One that waits

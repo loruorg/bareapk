@@ -2,14 +2,14 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bareapk_control::{Bounds, Event, FrameView};
 use bareapk_gfx::geom::IRect;
 use bareapk_gl::egl::Frame;
 use bareapk_gl::show::{self, Composer, Scene};
 use bareapk_vm::Vm;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 use crate::bars::{Bar, Bars};
 use crate::mix::{Piece, Stack};
@@ -87,6 +87,8 @@ pub(crate) struct Screen {
     pub quiet: OnceLock<Quiet>,
     frames: AtomicU64,
     last_change: Mutex<Option<Instant>>,
+    /// The first change is there.
+    drawn: Condvar,
 }
 
 /// A picture and its place, before anybody has asked for its pixels.
@@ -157,6 +159,13 @@ impl Screen {
         *self.last_change.lock()
     }
 
+    /// Waits for the first picture. False if there is none when the time is over.
+    pub fn wait_for_first(&self, limit: Duration) -> bool {
+        let mut last = self.last_change.lock();
+        self.drawn.wait_while_for(&mut last, |last| last.is_none(), limit);
+        last.is_some()
+    }
+
     /// Gives the host the present picture. Nothing happens before the app has drawn.
     pub fn show(&self, session: &Session) {
         self.give(session, None);
@@ -190,6 +199,7 @@ impl Screen {
             let before = self.frames.fetch_add(1, Ordering::Relaxed);
             *self.last_change.lock() = Some(Instant::now());
             if before == 0 {
+                self.drawn.notify_all();
                 let after_ms = session.start.elapsed().as_millis() as u64;
                 session.host.event(Event::FirstFrame { after_ms });
             }

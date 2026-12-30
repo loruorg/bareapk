@@ -18,6 +18,7 @@ use crate::class::{Class, at, mirror};
 use crate::compiled::ahead::{Ahead, Digest32, Part};
 use crate::compiled::evict::Evictions;
 use crate::compiled::kept::Kept;
+use crate::compiled::listing::Listing;
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
@@ -55,6 +56,8 @@ pub struct Options {
     pub start_images: Option<StartImages>,
     /// A folder for DEX files that the app has in compressed form. Without it each start unpacks them into memory.
     pub unpacked_dex: Option<PathBuf>,
+    /// Write the names of all machine code to `/tmp/perf-PID.map`, where `perf` looks for them. For Linux only.
+    pub lists_code: bool,
     /// The Linux that the code sees.
     pub os: Arc<Os>,
 }
@@ -106,6 +109,7 @@ impl Options {
             class_path: ".".into(),
             start_images: None,
             unpacked_dex: None,
+            lists_code: false,
             os,
         }
     }
@@ -238,6 +242,8 @@ pub struct Vm {
     exit: OnceLock<Box<dyn Fn(i32) + Send + Sync>>,
     /// See [`Vm::keep_garbage_while`].
     pub(crate) wait_with_garbage: OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
+    /// The object that ends each thread as an exception, once the runtime is over.
+    pub(crate) over: OnceLock<Global>,
     daemons: AtomicBool,
     extensions: Mutex<Map<TypeIdKey, Arc<dyn Any + Send + Sync>>>,
     /// What went wrong before exceptions could be made.
@@ -248,6 +254,8 @@ pub struct Vm {
     heap: Heap,
     keep: Keep,
     pub(crate) code_memory: Arc<CodeMemory>,
+    /// See [`Options::lists_code`].
+    pub(crate) listing: Option<Listing>,
     pub(crate) evictions: Evictions,
     pub(crate) kept: Kept,
     /// The units of code of this process by the start of their code.
@@ -316,6 +324,10 @@ impl Vm {
         let ahead = roots.map_or(HeapImage::default(), |r| r.heap());
         let heap = Heap::new(space.clone(), options.heap_max, ahead).map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let lists_code = options.lists_code && cfg!(target_os = "linux");
+        let listing = lists_code
+            .then(Listing::new)
+            .and_then(|made| made.inspect_err(|e| eprintln!("perf gets no names of machine code: {e}")).ok());
         let vm = Arc::new(Vm {
             compiler: OnceLock::new(),
             loops: Mutex::default(),
@@ -357,6 +369,7 @@ impl Vm {
             free_functions: RwLock::default(),
             exit: OnceLock::new(),
             wait_with_garbage: OnceLock::new(),
+            over: OnceLock::new(),
             daemons: AtomicBool::new(false),
             extensions: Mutex::default(),
             early_error: Mutex::default(),
@@ -364,6 +377,7 @@ impl Vm {
             heap,
             keep: Keep::default(),
             code_memory: Arc::new(CodeMemory::new(space.clone()).map_err(StartError::Memory)?),
+            listing,
             evictions: Evictions::default(),
             kept: Kept::default(),
             units: RwLock::default(),
@@ -381,6 +395,7 @@ impl Vm {
             mapped.map_err(|e| StartError::Platform(format!("the code of the start image: {e}")))?;
         }
         vm.first_classes(&env, files, roots).map_err(|_| vm.start_error(&env))?;
+        vm.list_ahead(Part::Platform);
         Ok(env)
     }
 

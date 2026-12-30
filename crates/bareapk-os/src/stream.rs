@@ -55,6 +55,12 @@ impl Os {
         self.install(OpenFile::new(self, Box::new(stream), flags, name.to_owned()), false)
     }
 
+    /// Gives a new session `/dev/null` as descriptors 0, 1 and 2, as Android does it for apps. Else the first files that it
+    /// opens would get these numbers, and code that prints something would write into them.
+    pub fn use_null_streams(&self) -> Result<()> {
+        (0..3).try_for_each(|_| self.open("/dev/null", O_RDWR, 0).map(drop))
+    }
+
     /// Connects descriptors 0, 1 and 2 of a new session with those of this process.
     pub fn use_host_streams(&self) -> Result<()> {
         self.open_stream(Some(Box::new(std::io::stdin())), None, "/dev/stdin")?;
@@ -82,6 +88,14 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_new_session_has_streams_that_lead_nowhere() {
+        let os = Os::new(OsConfig::default()).unwrap();
+        os.use_null_streams().unwrap();
+        assert_eq!((os.write(1, b"text"), os.read(0, &mut [0; 4])), (Ok(4), Ok(0)));
+        assert_eq!(os.open("/dev/null", O_RDONLY, 0), Ok(3));
     }
 
     #[test]

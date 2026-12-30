@@ -165,6 +165,7 @@ impl Engine for TestApp {
                     abi: None,
                     api_level: 34,
                     adb: None,
+                    start_image: false,
                 })
             }
             Request::Stats => Reply::Stats(Stats {
