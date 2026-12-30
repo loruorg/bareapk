@@ -10,7 +10,7 @@ use std::time::Duration;
 use bareapk_media::codec::encode::{Coded, SoundEncoder, sound_encoder};
 use bareapk_media::codec::{BadMedia, Codec};
 use bareapk_media::container::aac::RATES;
-use bareapk_media::container::write::{Mp4, Sink};
+use bareapk_media::container::write::{Mp4, Ogg, Output, Sink, Web};
 use bareapk_media::container::{Sound, Track};
 use bareapk_media::mixer::Format;
 use bareapk_media::pcm::{Sample, places_for};
@@ -35,11 +35,16 @@ mod output {
     pub const MP4: i32 = 2;
     pub const AMR: i32 = 3;
     pub const ADTS: i32 = 6;
+    pub const WEB: i32 = 9;
+    pub const OGG: i32 = 11;
 }
 /// `MediaRecorder.AudioEncoder`.
 const ENCODER_DEFAULT: i32 = 0;
 const ENCODER_AMR: i32 = 1;
 const ENCODER_AAC: i32 = 3;
+const ENCODER_OPUS: i32 = 7;
+/// The rates that Opus has.
+const OPUS_RATES: [u32; 5] = [8000, 12_000, 16_000, 24_000, 48_000];
 /// Events: news about the recording, with the reason why it has ended.
 const INFO: i32 = 2;
 const TOO_LONG: i32 = 800;
@@ -95,7 +100,7 @@ struct Recorder {
 
 /// The file that gets the packets.
 enum Out {
-    Mp4(Box<Mp4<File>>),
+    Packed(Box<dyn Output>),
     /// Packets without a container, with the place of the next one.
     Plain(File, u64, Option<usize>),
 }
@@ -113,7 +118,7 @@ struct Work {
 impl Out {
     fn write(&mut self, data: &[u8], time: i64) -> Result<u64, BadMedia> {
         match self {
-            Out::Mp4(file) => {
+            Out::Packed(file) => {
                 file.write(0, data, time, true)?;
                 Ok(file.size())
             }
@@ -129,7 +134,7 @@ impl Out {
 
     fn finish(self) -> bool {
         match self {
-            Out::Mp4(file) => file.finish().is_ok(),
+            Out::Packed(file) => file.finish().is_ok(),
             Out::Plain(_, at, _) => at > 0,
         }
     }
@@ -227,7 +232,7 @@ fn set_format(env: &Env, w: &mut Wishes, format: i32) -> Result<(), Thrown> {
         return Err(wrong_state(env));
     }
     use output::*;
-    if !matches!(format, DEFAULT | GPP | MP4 | AMR | ADTS) {
+    if !matches!(format, DEFAULT | GPP | MP4 | AMR | ADTS | WEB | OGG) {
         env.vm().note_missing(&format!("the file kind {format} of MediaRecorder"));
         return Err(env.throw(RUNTIME, "setOutputFormat failed."));
     }
@@ -243,6 +248,7 @@ fn set_encoder(env: &Env, w: &mut Wishes, encoder: i32) -> Result<(), Thrown> {
     let known = match encoder {
         ENCODER_DEFAULT | ENCODER_AMR => ENCODER_AMR,
         ENCODER_AAC..=5 => ENCODER_AAC,
+        ENCODER_OPUS => ENCODER_OPUS,
         _ => {
             env.vm().note_missing(&format!("the sound encoder {encoder} of MediaRecorder"));
             return Err(env.throw(RUNTIME, "setAudioEncoder failed."));
@@ -289,11 +295,13 @@ fn set_file(env: &Env, this: Ref, descriptor: Ref) -> Result<(), Thrown> {
 /// Makes the encoder and starts the file.
 fn build(w: &mut Wishes) -> Result<Work, BadMedia> {
     let format = w.format.unwrap_or(output::DEFAULT);
-    let amr = w.encoder.unwrap_or(ENCODER_AMR) == ENCODER_AMR;
-    let codec = if amr { Codec::AmrNb } else { Codec::Aac };
     // The rates that the platform takes when the app says nothing.
-    let rate = if amr { 8000 } else { nearest(if w.rate == 0 { 8000 } else { w.rate }) };
-    let channels = if amr { 1 } else { w.channels.clamp(1, 2) as usize };
+    let (codec, rate) = match w.encoder {
+        Some(ENCODER_AAC) => (Codec::Aac, nearest(&RATES, w.rate, 8000)),
+        Some(ENCODER_OPUS) => (Codec::Opus, nearest(&OPUS_RATES, w.rate, 48_000)),
+        _ => (Codec::AmrNb, 8000),
+    };
+    let channels = if codec == Codec::AmrNb { 1 } else { w.channels.clamp(1, 2) as usize };
     let bits = if w.bits == 0 { 12_200 } else { w.bits };
     let encoder = sound_encoder(codec, rate, channels, bits)?;
     let file = w.file.take().ok_or_else(|| BadMedia("no file was chosen".into()))?;
@@ -310,8 +318,14 @@ fn build(w: &mut Wishes) -> Result<Work, BadMedia> {
             Out::Plain(file, 0, Some(code))
         }
         _ => {
-            let mut file = Mp4::new(file)?;
-            file.location = w.has_place.then_some(w.place);
+            let mut file: Box<dyn Output> = match format {
+                output::WEB => Box::new(Web::new(file)),
+                output::OGG => Box::new(Ogg::new(file)),
+                _ => Box::new(Mp4::new(file)?),
+            };
+            if w.has_place {
+                file.set_location(w.place.0, w.place.1);
+            }
             file.add(Track {
                 codec: Some(codec),
                 mime: codec.mime().to_owned(),
@@ -320,15 +334,16 @@ fn build(w: &mut Wishes) -> Result<Work, BadMedia> {
                 bit_rate: Some(bits),
                 ..Track::default()
             })?;
-            Out::Mp4(Box::new(file))
+            Out::Packed(file)
         }
     };
     Ok(Work { encoder, out, rate, channels, longest: w.longest, largest: w.largest })
 }
 
-/// The next rate that AAC has.
-fn nearest(rate: u32) -> u32 {
-    RATES.into_iter().min_by_key(|r| r.abs_diff(rate)).unwrap_or(44_100)
+/// The next rate that an encoder has. 0 takes the usual one.
+fn nearest(rates: &[u32], rate: u32, usual: u32) -> u32 {
+    let rate = if rate == 0 { usual } else { rate };
+    rates.iter().copied().min_by_key(|r| r.abs_diff(rate)).unwrap_or(usual)
 }
 
 fn prepare(env: &Env, this: Ref) -> Result<(), Thrown> {
@@ -520,6 +535,7 @@ mod tests {
         // 44100 Hz has the number 4.
         let head = adts_head(4 << 4 | 2, 1000);
         assert_eq!(head, [0xff, 0xf1, 0x50, 0x80, 125, 0xff, 0xfc]);
-        assert_eq!((nearest(8000), nearest(43_000), nearest(1)), (8000, 44_100, 7350));
+        let aac = |rate| nearest(&RATES, rate, 8000);
+        assert_eq!((aac(0), aac(43_000), aac(1)), (8000, 44_100, 7350));
     }
 }
