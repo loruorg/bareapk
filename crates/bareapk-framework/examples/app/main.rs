@@ -4,7 +4,7 @@
 //!
 //! `--classes FILE` writes the names of the platform's classes that the app used. `--make-image` makes the start image of the
 //! platform folder, from the built-in list or from the list in the file that follows. `--survey` lists the natives that keep
-//! classes of such a list out of the image.
+//! classes of such a list out of the image, and `--no-image` starts without it.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use bareapk_control::{
     Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Request, SessionOptions,
 };
-use bareapk_framework::Runtime;
+use bareapk_framework::{Runtime, Settings};
 
 struct Terminal {
     start: Instant,
@@ -50,7 +50,7 @@ fn main() -> ExitCode {
     let mut image = std::env::var("BAREAPK_IMAGE").unwrap_or_default();
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut methods) = (0, false, None);
-    let (mut classes, mut make, mut survey) = (None, false, false);
+    let (mut classes, mut make, mut survey, mut use_image) = (None, false, false, true);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -64,6 +64,7 @@ fn main() -> ExitCode {
             "--classes" => classes = args.next(),
             "--make-image" => make = true,
             "--survey" => survey = true,
+            "--no-image" => use_image = false,
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
     }
@@ -90,9 +91,13 @@ fn main() -> ExitCode {
     let options = SessionOptions { apks, ..SessionOptions::new(image, first, profile) };
     let (tell, ended) = channel();
     let host = Arc::new(Terminal { start: Instant::now(), ended: Mutex::new(tell) });
-    let compiler =
-        if methods.is_some() { bareapk_jit::Options::count() } else { bareapk_jit::Options::default() };
-    let engine = match Runtime::with_compiler(options, host, compiler) {
+    // The image has methods that are compiled, and classes that this app does not use.
+    let mut settings =
+        Settings { start_image: use_image && methods.is_none() && classes.is_none(), ..Settings::default() };
+    if methods.is_some() {
+        settings.compiler = bareapk_jit::Options::count();
+    }
+    let engine = match Runtime::with_settings(options, host, settings) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!("error: {error}");

@@ -10,6 +10,7 @@ use bareapk_vm::{Env, Options, Registry, Thrown, Vm};
 
 use crate::app::InstalledApp;
 use crate::device::Device;
+use crate::engine::Settings;
 use crate::image::Image;
 use crate::session::Session;
 
@@ -154,7 +155,7 @@ pub(crate) struct Started {
 pub(crate) fn start(
     options: SessionOptions,
     host: Arc<dyn EngineHost>,
-    compiler: bareapk_jit::Options,
+    settings: Settings,
 ) -> Result<Started, Failure> {
     if options.apks.is_empty() {
         return Err(Failure::new(FailureKind::InvalidRequest, "no APK is given"));
@@ -178,7 +179,7 @@ pub(crate) fn start(
     let own = session.clone();
     let thread = std::thread::Builder::new().name("main".into()).stack_size(MAIN_STACK);
     thread
-        .spawn(move || main_thread(&own, os, compiler, &tell))
+        .spawn(move || main_thread(&own, os, settings, &tell))
         .map_err(|e| internal(format!("no main thread: {e}")))?;
     let vm = told.recv().map_err(|_| internal("the runtime ended while it started"))??;
     Ok(Started { session, vm })
@@ -187,7 +188,7 @@ pub(crate) fn start(
 fn main_thread(
     session: &Arc<Session>,
     os: Arc<Os>,
-    compiler: bareapk_jit::Options,
+    settings: Settings,
     tell: &SyncSender<Result<Arc<Vm>, Failure>>,
 ) {
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
@@ -195,7 +196,7 @@ fn main_thread(
     let mut options = Options::new(session.options.image.clone(), os);
     options.heap_max = HEAP;
     options.unpacked_dex = Some(session.options.profile.join("app").join("dex"));
-    options.start_images = Some(crate::start::images(&session.options.image));
+    options.start_images = settings.start_image.then(|| crate::start::images(&session.options.image));
     let env = match Vm::start(options, registry()) {
         Ok(env) => env,
         Err(error) => {
@@ -204,7 +205,7 @@ fn main_thread(
             return;
         }
     };
-    if let Err(error) = bareapk_jit::install(env.vm(), compiler) {
+    if let Err(error) = bareapk_jit::install(env.vm(), settings.compiler) {
         // The interpreter runs everything on processors that the compiler does not know.
         eprintln!("no compiler for Java code: {error}");
     }

@@ -28,7 +28,7 @@ use std::sync::Arc;
 use bareapk_control::{Engine, EngineHost, Failure, SessionOptions};
 use bareapk_vm::Registry;
 
-pub use engine::Runtime;
+pub use engine::{Runtime, Settings};
 pub use start::{make_start_image, survey_start_image};
 
 /// Adds the natives of the framework to a runtime that has not started yet.

@@ -5,6 +5,7 @@ use crate::{Env, Registry};
 
 /// Classes whose natives work on Java objects only and depend on nothing else.
 const ALL: &[&str] = &[
+    "java/lang/Character",
     "java/lang/Class",
     "java/lang/Double",
     "java/lang/Float",
@@ -26,6 +27,8 @@ const ALL: &[&str] = &[
     "java/lang/reflect/Parameter",
     "java/io/ObjectStreamClass",
     "java/util/concurrent/atomic/AtomicLong",
+    "com/android/icu/util/CaseMapperNative",
+    "com/android/icu/util/Icu4cMetadata",
     "libcore/util/CharsetUtils",
     "sun/misc/Version",
     // The numbers are those of the Linux that all sessions have.
@@ -57,6 +60,32 @@ const SOME: &[(&str, &[&str])] = &[
     ),
     ("java/lang/Thread", &["currentThread", "holdsLock", "interrupted", "isInterrupted"]),
     ("java/lang/VMClassLoader", &["findLoadedClass"]),
+    (
+        "libcore/icu/ICU",
+        &[
+            "getAvailableLocalesNative",
+            "getCldrVersion",
+            "getISO3Country",
+            "getISO3Language",
+            "getISOCountriesNative",
+            "getISOLanguagesNative",
+            "getIcuVersion",
+            "getScript",
+            "getUnicodeVersion",
+        ],
+    ),
+    (
+        "com/android/icu/charset/NativeConverter",
+        &["charsetForName", "contains", "getAvailableCharsetNames", "getNativeFinalizer"],
+    ),
+    ("com/android/icu/text/TimeZoneNamesNative", &["fillZoneStringsNative"]),
+    ("com/android/icu/util/regex/PatternNative", &["getMatchedGroupIndexImpl", "getNativeFinalizer"]),
+    ("com/android/icu/util/regex/MatcherNative", &["getNativeFinalizer", "groupCountImpl"]),
+    (
+        "com/android/org/conscrypt/NativeCrypto",
+        &["clinit", "usesBoringSsl_FIPS_mode", "EVP_has_aes_hardware"],
+    ),
+    ("libcore/math/NativeBN", &["bn2litEndInts"]),
     ("dalvik/system/VMStack", &["getCallingClassLoader", "getClosestUserClassLoader", "getStackClass2"]),
     (
         "dalvik/system/VMRuntime",
@@ -71,6 +100,13 @@ const SOME: &[(&str, &[&str])] = &[
             "vmVersion",
         ],
     ),
+];
+
+/// Natives that make or change objects of the host, see [`ahead_again`](crate::ClassNatives::ahead_again).
+const AGAIN: &[(&str, &[&str])] = &[
+    ("com/android/icu/util/regex/PatternNative", &["compileImpl", "openMatcherImpl"]),
+    ("com/android/icu/util/regex/MatcherNative", &["setInputImpl", "matchesImpl", "findNextImpl"]),
+    ("libcore/math/NativeBN", &["BN_new", "BN_free", "litEndInts2bn", "BN_mul", "BN_div", "BN_mod_exp"]),
 ];
 
 /// Access to fields and arrays. Accesses by address are in the list with the same names, but only memory that an
@@ -118,6 +154,9 @@ pub(super) fn register(reg: &mut Registry) {
     }
     for (class, names) in SOME {
         reg.class(class).ahead(names);
+    }
+    for (class, names) in AGAIN {
+        reg.class(class).ahead_again(names);
     }
     let objects = ["getObject", "putObject", "getObjectVolatile", "putObjectVolatile", "getAndSetObject"];
     reg.class("sun/misc/Unsafe").ahead(UNSAFE).ahead(&objects);

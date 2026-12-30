@@ -1,5 +1,5 @@
-# Classes that apps need at their start, in the order of their first use, from 6 test apps. A line that starts with a minus
-# names a class that is only linked. The option --classes of the example app writes such lists.
+# Classes of the platform that apps use at their start, from 6 apps, in the order of their first use. Those with a
+# minus are linked and not started. Made by `cargo xtask start-classes`, do not change it by hand.
 java/lang/Object
 -java/io/Serializable
 java/lang/reflect/AnnotatedElement

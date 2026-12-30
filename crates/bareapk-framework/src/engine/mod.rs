@@ -40,19 +40,34 @@ pub struct Runtime {
     fingers: Arc<input::Fingers>,
 }
 
+/// How the runtime of a session works. The results are the same with all settings.
+#[derive(Clone)]
+pub struct Settings {
+    /// The compiler for Java code.
+    pub compiler: bareapk_jit::Options,
+    /// Use the start image of the platform if there is one.
+    pub start_image: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { compiler: bareapk_jit::Options::default(), start_image: true }
+    }
+}
+
 impl Runtime {
     /// Starts an app, as [`start`](crate::start) does.
     pub fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Self, Failure> {
-        Self::with_compiler(options, host, bareapk_jit::Options::default())
+        Self::with_settings(options, host, Settings::default())
     }
 
-    /// The same with other settings of the compiler for Java code.
-    pub fn with_compiler(
+    /// The same with other settings of the runtime.
+    pub fn with_settings(
         options: SessionOptions,
         host: Arc<dyn EngineHost>,
-        compiler: bareapk_jit::Options,
+        settings: Settings,
     ) -> Result<Self, Failure> {
-        let Started { session, vm } = launch::start(options, host, compiler)?;
+        let Started { session, vm } = launch::start(options, host, settings)?;
         Ok(Self { session, vm, fingers: Default::default() })
     }
 
