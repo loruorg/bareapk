@@ -45,6 +45,11 @@ pub(crate) fn visible(vm: &Vm) -> Option<String> {
     vm.extension::<Slot>().0.get().and_then(|s| s.visible_class())
 }
 
+/// Class and state of every activity, the highest first.
+pub(crate) fn states(vm: &Vm) -> Vec<(String, &'static str)> {
+    vm.extension::<Slot>().0.get().map(|s| s.states()).unwrap_or_default()
+}
+
 struct ActivityManager {
     session: Arc<Session>,
     stack: Arc<Stack>,
@@ -91,7 +96,10 @@ impl ActivityManager {
     }
 
     fn finish_attach(&self, env: &Env, _start: i64) -> Result<(), Thrown> {
-        self.stack.open_main(env)
+        self.stack.open_main(env)?;
+        // What was on when the device was last used is on again.
+        crate::services::widgets::start(env)?;
+        crate::services::accessibility::start(env)
     }
 
     fn content_provider(

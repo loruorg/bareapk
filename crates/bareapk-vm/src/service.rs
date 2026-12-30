@@ -128,7 +128,7 @@ impl<T: Send + Sync + 'static> Service<T> {
         let classes: Vec<&Class> = interfaces.iter().map(|i| env.find_class(i)).collect::<Result<_, _>>()?;
         for b in &self.bound {
             let all = classes.iter().flat_map(|c| {
-                c.declared_methods().iter().chain(c.implements.iter().flat_map(|i| i.interface.methods))
+                c.declared_methods().iter().chain(c.rows().iter().flat_map(|i| i.interface().methods()))
             });
             let named: Vec<_> = all.filter(|m| m.name() == b.name).collect();
             if !named.iter().any(|m| fits(b, m.shorty())) {

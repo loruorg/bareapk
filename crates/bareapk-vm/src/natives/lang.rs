@@ -83,13 +83,13 @@ pub(super) fn register(reg: &mut Registry) {
         "hasStaticInitializer",
         "(Ljava/lang/Class;Z)Z",
         |env: &Env, c: Ref, inherited: bool| {
-            let own = |c: &Class| c.methods.iter().any(|m| m.name_bytes() == b"<clinit>");
+            let own = |c: &Class| c.methods().iter().any(|m| m.name_bytes() == b"<clinit>");
             let mut up = Some(env.class_static(c));
             while let Some(c) = up {
                 if own(c) || !inherited {
                     return own(c);
                 }
-                up = c.superclass;
+                up = c.parent();
             }
             false
         },
@@ -232,13 +232,13 @@ pub(super) fn arraycopy(
     if checked {
         for i in 0..count {
             let v: Ref = env.load_at(from, array_data(2) + (start + i) as u32 * 4, Relaxed);
-            let element = b.component.expect("an array has a type of elements");
+            let element = b.element().expect("an array has a type of elements");
             if !v.is_null() && !env.class_of_static(v).is_subclass_of(element) {
                 let text = format!(
                     "source[{}] of type {} cannot be stored in destination array of type {}",
                     start + i,
                     env.class_of(v).name(),
-                    crate::class::source_name(b.descriptor)
+                    crate::class::source_name(b.desc())
                 );
                 return Err(env.throw("java/lang/ArrayStoreException", &text));
             }

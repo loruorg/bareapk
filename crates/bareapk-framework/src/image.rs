@@ -54,10 +54,8 @@ impl Image {
                 .map_err(|e| fail(format!("libraries.json: {e}")))?,
             _ => Vec::new(),
         };
-        // The processor of the host comes first. The others are translated.
-        let own = if cfg!(target_arch = "x86_64") { "x86_64" } else { "arm64-v8a" };
-        let mut abis: Vec<String> = info.abis.into_iter().filter(|a| a == own || a == "arm64-v8a").collect();
-        abis.sort_by_key(|a| a != own);
+        let offered = bareapk_native::engine::offered().into_iter().map(|abi| abi.name().to_owned());
+        let abis = offered.filter(|name| info.abis.contains(name)).collect();
         Ok(Self { folder: folder.to_owned(), api: info.api, abis, libraries })
     }
 

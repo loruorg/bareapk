@@ -7,7 +7,7 @@ use super::{Site, Unit};
 use crate::Env;
 use crate::class::Method;
 use crate::interp::frame::{Frame, MACHINE};
-use crate::mem::space::{CODE_END, CODE_START};
+use crate::mem::space::{CODE_END, CODE_RUN, CODE_START};
 
 pub(crate) struct Activations<'a> {
     env: &'a Env,
@@ -79,9 +79,12 @@ impl Iterator for Activations<'_> {
 impl crate::Vm {
     /// The unit whose code has an address, by its offset, and the site of the call that returns to there.
     fn unit_around(&self, back: u32) -> Option<(&'static Unit, u32)> {
-        let units = self.units.read().unwrap_or_else(|e| e.into_inner());
-        let unit = self.unit_at(*units.range(..back).next_back()?.1)?;
-        drop(units);
+        let unit = if back < CODE_RUN {
+            self.ahead.get()?.before(back)?
+        } else {
+            let units = self.units.read().unwrap_or_else(|e| e.into_inner());
+            self.unit_at(*units.range(..back).next_back()?.1)?
+        };
         let distance = back - unit.entry.load(Relaxed);
         if distance > unit.size.load(Relaxed) {
             return None;

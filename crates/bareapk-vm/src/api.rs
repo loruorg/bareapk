@@ -307,7 +307,7 @@ impl Env {
             return Ok(());
         }
         let class = self.class_of_static(Ref::from_raw(value.to_raw()));
-        let loader = crate::class::resolve::field_class(f).loader;
+        let loader = crate::class::resolve::field_class(f).loader();
         match self.load(loader, f.descriptor())? {
             Some(want) if !class.is_subclass_of(want) => {
                 let text = format!("Rust code stores a {} into {f:?} of type {}", class.name(), want.name());

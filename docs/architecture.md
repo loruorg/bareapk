@@ -44,6 +44,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-gfx` | 2D drawing, paths, text (fonts, shaping, bidi, line breaks), picture files, display lists | |
 | `bareapk-pdf` | writes display lists as PDF files, draws PDF pages | `gfx` |
 | `bareapk-media` | audio and video containers, decoders, mixing | |
+| `bareapk-shell` | Shell of the device with streams: `sh`, file and text commands, `am`, `pm`, `input`, `dumpsys`, `logcat` and others over a trait `Device` | |
 | `bareapk-sql` | SQL database that reads and writes SQLite 3 files: journals, planner, full-text search, JSON | |
 | `bareapk-os` | the Linux that guests see: descriptors, path mapping, files, pipes, sockets, epoll, shared memory, clocks, `/proc` | |
 | `bareapk-vm` | object model, heap, class linker, interpreter, threads, `java.*` natives | `dex`, `os` |
@@ -126,9 +127,23 @@ volatile ones), because Java programs race.
 Each DEX file has flat tables from its string, type, field and method indexes to resolved entries. They are anonymous
 memory, so pages that nobody uses cost nothing.
 
-Every activation of a method links a small frame record (method, DEX position), also in compiled code. Stack traces,
-exception handlers and class-loader lookups use it. When a method became a part of its caller, one record stands for both,
-and a table of the compiled code tells which methods a position belongs to.
+4. Code of the platform can be made ahead of time, into a file that all sessions map and none of them writes to. It belongs
+   to one computer: its key has the processor, the program and the platform.
+
+Machine code has no addresses. Classes, methods, strings and code have fixed offsets in the memory range of the runtime, and
+functions of the runtime come from a table. So code made ahead of time and code made at run time are the same.
+
+The interpreter and native methods have a record for each activation, in a list. Machine code writes nothing down when it
+calls. Each function keeps a frame pointer, and a table tells the method and position of each return address. Where machine
+code calls Rust code, a bridge leaves a record with the frame pointer. Stack traces, exception handlers and class-loader
+lookups follow both. When a method became a part of its caller, the table tells which methods a position belongs to.
+
+| Offsets in the memory range | Contents |
+|---|---|
+| from `0x0010_0000` | classes, methods, fields |
+| from `0x1000_0000` | objects |
+| from `0xe000_0000` | machine code made ahead of time, then that of the process |
+| from `0xf000_0000` | words in which machine code remembers something |
 
 `bareapk_vm::compiled` has all that a compiler may know about the runtime: offsets, functions for rare cases, and what the
 indexes in DEX code stand for.
@@ -162,6 +177,16 @@ makes a copy first (`java::copy`).
 `services/names.rs` lists all services by name. An entry with `plain` has no Rust code yet, and all of its calls are
 counted. `services/activity/stack.rs` decides which activity runs, and `services/window.rs` where windows are and who gets
 touches and keys.
+
+## Screens of the system
+
+What belongs to the system of a phone and not to an app is an activity of the package `android` in `system/`: the file picker, the
+list of apps for an intent, permissions, settings, and the home screen. The home screen is the host for widgets
+(`services/widgets.rs`) and tiles (`services/tiles.rs`), and it switches accessibility services on
+(`services/accessibility.rs`). `services/bound.rs` holds services of the app that the system itself binds.
+
+The bars of a phone are off by default, and then their insets and sizes are 0. The option `system_bars` draws them over the
+windows (`bars.rs`). Their buttons send the keys for back and home.
 
 ## Test apps
 

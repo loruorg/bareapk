@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 
 use super::{Context, toast};
 use crate::java;
+use crate::natives::os::looper;
 use crate::session::Session;
 
 /// `NotificationManager.IMPORTANCE_DEFAULT`, `INTERRUPTION_FILTER_ALL`, and the first platform that asks for a permission.
@@ -44,6 +45,94 @@ pub(crate) fn of(vm: &Vm) -> Option<Arc<Notifications>> {
     vm.extension::<Slot>().0.get().cloned()
 }
 
+/// Hears of each change of the list.
+pub(crate) type Watcher = Arc<dyn Fn(&Env) -> Result<(), Thrown> + Send + Sync>;
+
+/// Who shows the notifications now.
+#[derive(Default)]
+struct Watch(Mutex<Option<Watcher>>);
+
+pub(crate) fn on_change(env: &Env, watcher: Option<Watcher>) {
+    *env.vm().extension::<Watch>().0.lock() = watcher;
+}
+
+/// Tells the one who shows the notifications, on the main thread.
+fn tell_watcher(env: &Env) {
+    if let (Some(watcher), Some(main)) =
+        (env.vm().extension::<Watch>().0.lock().clone(), looper::main(env.vm()))
+    {
+        main.post(move |env| watcher(env));
+    }
+}
+
+/// `Notification.FLAG_*`.
+const ONGOING: i32 = 0x2;
+const AUTO_CANCEL: i32 = 0x10;
+const NO_CLEAR: i32 = 0x20;
+
+/// The label of a button of a notification.
+fn action_label(env: &Env, action: Ref) -> Result<String, Thrown> {
+    Ok(java::string(env, env.field(action, "title")?)?.unwrap_or_default())
+}
+
+fn actions(env: &Env, object: Ref) -> Result<Vec<Ref>, Thrown> {
+    let all: Ref = env.field(object, "actions")?;
+    if all.is_null() { Ok(Vec::new()) } else { Ok(env.elements::<Ref>(all)?.iter().collect()) }
+}
+
+fn send(env: &Env, pending: Ref) -> Result<(), Thrown> {
+    if pending.is_null() { Ok(()) } else { env.call(pending, "send", "()V", ()) }
+}
+
+/// Taps a notification, or one of its buttons. False if there is no such notification or button.
+pub(crate) fn act(env: &Env, id: i32, tag: Option<&str>, button: Option<usize>) -> Result<bool, Thrown> {
+    let Some(all) = of(env.vm()) else { return Ok(false) };
+    let Some(object) = all.object(id, tag) else { return Ok(false) };
+    let object = object.get(env);
+    if let Some(at) = button {
+        let Some(action) = actions(env, object)?.get(at).copied() else { return Ok(false) };
+        send(env, env.field(action, "actionIntent")?)?;
+        return Ok(true);
+    }
+    send(env, env.field(object, "contentIntent")?)?;
+    if env.field::<i32>(object, "flags")? & AUTO_CANCEL != 0 {
+        let session = crate::session::session(env);
+        all.cancel(env, &session, |p| p.id == id && p.tag.as_deref() == tag);
+    }
+    Ok(true)
+}
+
+/// The number of the button with a label.
+pub(crate) fn find_action(
+    env: &Env,
+    id: i32,
+    tag: Option<&str>,
+    label: &str,
+) -> Result<Option<usize>, Thrown> {
+    let object = of(env.vm()).and_then(|all| all.object(id, tag));
+    let Some(object) = object else { return Ok(None) };
+    for (at, action) in actions(env, object.get(env))?.into_iter().enumerate() {
+        if action_label(env, action)? == label {
+            return Ok(Some(at));
+        }
+    }
+    Ok(None)
+}
+
+/// Removes a notification for a person. False if it is not there or stays.
+pub(crate) fn dismiss(env: &Env, id: i32, tag: Option<&str>) -> Result<bool, Thrown> {
+    let Some(all) = of(env.vm()) else { return Ok(false) };
+    let Some(object) = all.object(id, tag) else { return Ok(false) };
+    let object = object.get(env);
+    if env.field::<i32>(object, "flags")? & (ONGOING | NO_CLEAR) != 0 {
+        return Ok(false);
+    }
+    let session = crate::session::session(env);
+    all.cancel(env, &session, |p| p.id == id && p.tag.as_deref() == tag);
+    send(env, env.field(object, "deleteIntent")?)?;
+    Ok(true)
+}
+
 type N = Arc<Notifications>;
 
 fn is_allowed(session: &Session) -> bool {
@@ -65,9 +154,15 @@ fn list(all: &Named, env: &Env) -> Result<Ref, Thrown> {
 }
 
 impl Notifications {
-    fn changed(&self, session: &Session) {
+    fn changed(&self, env: &Env, session: &Session) {
         let count = self.posted.lock().len() as u32;
         session.host.event(Event::Notifications { count });
+        tell_watcher(env);
+    }
+
+    fn object(&self, id: i32, tag: Option<&str>) -> Option<Arc<Global>> {
+        let posted = self.posted.lock();
+        posted.iter().find(|p| p.id == id && p.tag.as_deref() == tag).map(|p| p.object.clone())
     }
 
     fn post(
@@ -90,11 +185,11 @@ impl Notifications {
             posted.retain(|p| (p.id, &p.tag) != (new.id, &new.tag));
             posted.push(new);
         }
-        self.changed(session);
+        self.changed(env, session);
         Ok(())
     }
 
-    fn cancel(&self, session: &Session, which: impl Fn(&Posted) -> bool) {
+    fn cancel(&self, env: &Env, session: &Session, which: impl Fn(&Posted) -> bool) {
         let gone = {
             let mut posted = self.posted.lock();
             let before = posted.len();
@@ -102,7 +197,7 @@ impl Notifications {
             before != posted.len()
         };
         if gone {
-            self.changed(session);
+            self.changed(env, session);
         }
     }
 
@@ -181,6 +276,11 @@ impl Notifications {
                 channel: java::string(env, channel)?,
                 title: text("android.title")?,
                 text: text("android.text")?,
+                actions: actions(env, object)?
+                    .into_iter()
+                    .map(|a| action_label(env, a))
+                    .collect::<Result<_, _>>()?,
+                ongoing: env.field::<i32>(object, "flags")? & (ONGOING | NO_CLEAR) != 0,
             });
         }
         Ok(out)
@@ -207,11 +307,11 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         )
         .method(
             "cancelNotificationWithTag",
-            |m: &M, _: &Env, _: Ref, _: Ref, tag: Option<String>, id: i32| {
-                m.all.cancel(&m.session, |p| p.id == id && p.tag == tag);
+            |m: &M, env: &Env, _: Ref, _: Ref, tag: Option<String>, id: i32| {
+                m.all.cancel(env, &m.session, |p| p.id == id && p.tag == tag);
             },
         )
-        .method("cancelAllNotifications", |m: &M, _: &Env| m.all.cancel(&m.session, |_| true))
+        .method("cancelAllNotifications", |m: &M, env: &Env| m.all.cancel(env, &m.session, |_| true))
         .method("getActiveNotifications", |m: &M, env: &Env| m.all.active(env, &m.session))
         .method("getActiveNotificationsWithAttribution", |m: &M, env: &Env| m.all.active(env, &m.session))
         .method("getAppActiveNotifications", |m: &M, env: &Env| {

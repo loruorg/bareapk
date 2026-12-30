@@ -1,4 +1,6 @@
-//! System calls of arm64 Linux, on top of `bareapk-os`.
+//! System calls of Linux, on top of `bareapk-os`.
+//!
+//! The numbers are those of arm64. The calls of the other types get the numbers of arm64 first.
 //!
 //! Each group of calls has a file. A call that nobody has written is counted by name and answers `ENOSYS`, as an old kernel
 //! does. Calls that Android forbids to apps answer as its filter does.
@@ -10,15 +12,17 @@ mod network;
 mod process;
 pub(crate) mod threads;
 mod time;
+mod x86_64;
 
 use std::sync::atomic::Ordering;
 
 use bareapk_os::{Errno, Result};
 
+use crate::abi::{Abi, x86};
 use crate::signal::{self, SA_RESTART};
 use crate::thread::{Exit, Thread};
 
-/// Arguments of a call, `x0` to `x5`.
+/// Arguments of a call.
 type Args = [u64; 6];
 
 /// What a call gives back.
@@ -63,11 +67,18 @@ fn ok(r: Result<impl Into<Answer>>) -> Result<Answer> {
     r.map(Into::into)
 }
 
-/// Runs the call that a thread asks for with `SVC`. Returns when the thread or the process ends.
+/// Runs the call that a thread asks for. Returns when the thread or the process ends.
 pub fn enter(t: &mut Thread) -> Option<Exit> {
     t.process().system_calls.fetch_add(1, Ordering::Relaxed);
-    let number = t.cpu.x[8] as u32;
-    let a: Args = [t.cpu.x[0], t.cpu.x[1], t.cpu.x[2], t.cpu.x[3], t.cpu.x[4], t.cpu.x[5]];
+    let x = &t.cpu.x;
+    let (number, a): (u32, Args) = match t.abi() {
+        Abi::X86_64 => {
+            let a = [x[x86::RDI], x[x86::RSI], x[x86::RDX], x[x86::R10], x[8], x[9]];
+            x86_64::generic(x[x86::RAX] as u32, a)
+        }
+        _ => (x[8] as u32, [x[0], x[1], x[2], x[3], x[4], x[5]]),
+    };
+    let asked = x[x86::RAX];
     let result = dispatch(t, number, a);
     match result {
         Ok(Answer::Value(v)) => t.cpu.x[0] = v,
@@ -77,6 +88,11 @@ pub fn enter(t: &mut Thread) -> Option<Exit> {
             // The call begins again after the handler, if that wants it. Without a handler nobody notices the pause, unless
             // the host has asked for the interruption.
             match signal::waiting(t) {
+                // The register for the result has the number of the call on x86, and it is still there.
+                Some(h) if h.flags & SA_RESTART != 0 && t.abi() == Abi::X86_64 => {
+                    t.cpu.pc -= 2;
+                    t.cpu.x[x86::RAX] = asked;
+                }
                 Some(h) if h.flags & SA_RESTART != 0 => t.cpu.pc -= 4,
                 _ => t.cpu.x[0] = Errno::EINTR.as_syscall() as u64,
             }
@@ -115,6 +131,8 @@ fn dispatch(t: &mut Thread, number: u32, a: Args) -> Result<Answer> {
 /// The name of a call, for messages.
 pub fn name(number: u32) -> &'static str {
     match number {
+        2000.. => "one that only x86 has",
+        x86_64::FORK => "fork",
         0..=4 => "io_setup and others",
         5..=16 => "xattr",
         51 => "chroot",

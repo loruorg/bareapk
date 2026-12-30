@@ -21,7 +21,7 @@ pub(super) fn register(reg: &mut Registry) {
             env.class_name(env.class_static(this))
         })
         .method("getInterfacesInternal", "()[Ljava/lang/Class;", |env: &Env, this: Ref| {
-            env.class_array(env.class_static(this).interfaces)
+            env.class_array(&env.class_static(this).own_interfaces().collect::<Vec<_>>())
         })
         .replace("isAssignableFrom", "(Ljava/lang/Class;)Z", |env: &Env, this: Ref, other: Ref| {
             if other.is_null() {
@@ -66,7 +66,7 @@ pub(super) fn register(reg: &mut Registry) {
             "(Ljava/lang/String;)Ljava/lang/reflect/Field;",
             |env: &Env, this: Ref, name: String| {
                 let class = env.class_static(this);
-                match class.fields.iter().find(|f| f.name() == name) {
+                match class.fields().iter().find(|f| f.name() == name) {
                     Some(f) => env.field_object(f),
                     None => {
                         let text = format!(
@@ -96,7 +96,7 @@ pub(super) fn register(reg: &mut Registry) {
             |env: &Env, this: Ref, public: bool| {
                 let class = env.class_static(this);
                 let wanted = class
-                    .methods
+                    .methods()
                     .iter()
                     .filter(|m| !m.is_constructor() && (!public || m.access & access::PUBLIC != 0));
                 executables(env, env.vm().known().method, wanted)
@@ -108,7 +108,7 @@ pub(super) fn register(reg: &mut Registry) {
             |env: &Env, this: Ref, public: bool| {
                 let class = env.class_static(this);
                 let wanted = class
-                    .methods
+                    .methods()
                     .iter()
                     .filter(|m| is_init(m) && (!public || m.access & access::PUBLIC != 0));
                 executables(env, env.vm().known().constructor, wanted)
@@ -125,7 +125,7 @@ pub(super) fn register(reg: &mut Registry) {
                 let params = parameter_names(env, params)?;
                 let all = || {
                     env.class_static(this)
-                        .methods
+                        .methods()
                         .iter()
                         .filter(|m| !m.is_constructor() && m.name_bytes() == name && takes(m, &params))
                 };
@@ -139,7 +139,7 @@ pub(super) fn register(reg: &mut Registry) {
             "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;",
             |env: &Env, this: Ref, params: Ref| {
                 let params = parameter_names(env, params)?;
-                let found = env.class_static(this).methods.iter().find(|m| is_init(m) && takes(m, &params));
+                let found = env.class_static(this).methods().iter().find(|m| is_init(m) && takes(m, &params));
                 found.map_or(Ok(Ref::NULL), |m| env.method_object(m))
             },
         )
@@ -219,7 +219,7 @@ fn can_make(class: &Class) -> bool {
 }
 
 fn location(class: &Class) -> &str {
-    class.dex.map_or("the runtime", |d| &d.location)
+    class.file().map_or("the runtime", |d| &d.location)
 }
 
 fn class_for_name(env: &Env, name: String, init: bool, loader: Ref) -> Result<Ref, Thrown> {
@@ -274,7 +274,7 @@ fn parameter_names(env: &Env, params: Ref) -> Result<Vec<Vec<u8>>, Thrown> {
     let mut names = Vec::new();
     for c in env.elements::<Ref>(params)?.iter() {
         // No method takes a null type, so this name fits none.
-        names.push(if c.is_null() { b"?".to_vec() } else { env.class_static(c).descriptor.to_vec() });
+        names.push(if c.is_null() { b"?".to_vec() } else { env.class_static(c).desc().to_vec() });
     }
     Ok(names)
 }
@@ -286,7 +286,7 @@ fn takes(m: &Method, params: &[Vec<u8>]) -> bool {
 fn fields(env: &Env, class: Ref, public: bool) -> Result<Ref, Thrown> {
     let class = env.class_static(class);
     let list = env.ref_vec();
-    for f in class.fields.iter().filter(|f| !public || f.access & access::PUBLIC != 0) {
+    for f in class.fields().iter().filter(|f| !public || f.access & access::PUBLIC != 0) {
         list.push(env.field_object(f)?);
     }
     list.to_array(env.vm().known().field)
@@ -319,7 +319,7 @@ impl Env {
     ) -> Result<&'static Class, Thrown> {
         let class = match descriptor {
             [letter] => self.vm().primitive(*letter),
-            _ => self.load(from.loader, descriptor)?,
+            _ => self.load(from.loader(), descriptor)?,
         };
         class.ok_or_else(|| self.no_class(descriptor, Some(from)))
     }
@@ -362,7 +362,7 @@ impl Env {
         let class = self.keep_class(f.class());
         let ty = self.type_object(class, f.descriptor())?;
         let o = self.alloc_object(known.field)?;
-        let index = (std::ptr::from_ref(f) as usize - class.fields.as_ptr() as usize) / size_of::<Field>();
+        let index = (std::ptr::from_ref(f) as usize - class.fields().as_ptr() as usize) / size_of::<Field>();
         self.store_at(o, known.field_class, class.object(), Relaxed);
         self.store_at(o, known.field_type, ty, Relaxed);
         self.store_at(o, known.field_access, f.access as i32, Relaxed);
@@ -380,7 +380,7 @@ impl Env {
         let known = self.vm().known();
         assert!(self.is_instance(object, known.field), "{object:?} is no field");
         let class = self.class_static(self.load_at(object, known.field_class, Relaxed));
-        &class.fields[self.load_at::<i32>(object, known.field_index, Relaxed) as usize]
+        &class.fields()[self.load_at::<i32>(object, known.field_index, Relaxed) as usize]
     }
 
     fn is_accessible(&self, member: Ref) -> Result<bool, Thrown> {
@@ -550,7 +550,7 @@ fn new_instance(env: &Env, this: Ref, args: Ref) -> Result<Ref, Thrown> {
 fn multi_array(env: &Env, class: Ref, sizes: Ref) -> Result<Ref, Thrown> {
     fn fill(env: &Env, class: &'static Class, sizes: &[i32]) -> Result<Ref, Thrown> {
         let array = env.alloc_array(class, sizes[0])?;
-        if let (Some(element), [_, rest @ ..]) = (class.component, sizes)
+        if let (Some(element), [_, rest @ ..]) = (class.element(), sizes)
             && !rest.is_empty()
         {
             let elements = env.elements::<Ref>(array)?;

@@ -20,6 +20,17 @@ impl std::error::Error for BadElf {}
 
 pub const EM_AARCH64: u16 = 183;
 pub const EM_X86_64: u16 = 62;
+pub const EM_ARM: u16 = 40;
+
+/// The kind of a relocation that adds the start of the library to a number.
+fn relative(machine: u16) -> u64 {
+    match machine {
+        EM_X86_64 => 8,
+        EM_ARM => 23,
+        _ => 0x403,
+    }
+}
+
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;

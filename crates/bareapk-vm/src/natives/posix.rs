@@ -218,25 +218,29 @@ fn files(reg: &mut Registry) {
         "getxattr",
         "(Ljava/lang/String;Ljava/lang/String;)[B",
         |env: &Env, _: Ref, path: String, name: String| {
-            let value = env.waiting("getxattr", Ref::NULL, |os| os.getxattr(&path, &name))?;
+            let value = env.waiting("getxattr", Ref::NULL, |os| os.getxattr(&path, &name, true))?;
             env.new_array_from(bytemuck::cast_slice::<u8, i8>(&value))
         },
     )
     .method("listxattr", "(Ljava/lang/String;)[Ljava/lang/String;", |env: &Env, _: Ref, path: String| {
-        env.waiting("listxattr", Ref::NULL, |os| os.stat(&path))?;
-        env.new_string_array::<&str>(&[])
+        let names = env.waiting("listxattr", Ref::NULL, |os| os.listxattr(&path, true))?;
+        env.new_string_array(&names)
     })
     .method(
         "setxattr",
         "(Ljava/lang/String;Ljava/lang/String;[BI)V",
-        |env: &Env, _: Ref, _: Ref, _: Ref, _: Ref, _: i32| {
-            Err::<(), _>(env.throw_errno("setxattr", Errno::ENOTSUP))
+        |env: &Env, _: Ref, path: String, name: String, value: Ref, flags: i32| {
+            let value = env.elements::<i8>(value)?.to_vec();
+            let value = bytemuck::cast_slice::<i8, u8>(&value);
+            env.waiting("setxattr", Ref::NULL, |os| os.setxattr(&path, &name, value, flags, true))
         },
     )
     .method(
         "removexattr",
         "(Ljava/lang/String;Ljava/lang/String;)V",
-        |env: &Env, _: Ref, _: Ref, _: Ref| Err::<(), _>(env.throw_errno("removexattr", Errno::ENOTSUP)),
+        |env: &Env, _: Ref, path: String, name: String| {
+            env.waiting("removexattr", Ref::NULL, |os| os.removexattr(&path, &name, true))
+        },
     );
 }
 

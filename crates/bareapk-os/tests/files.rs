@@ -409,3 +409,28 @@ fn a_file_in_memory_covers_one_of_a_mount() {
     assert_eq!(all.iter().filter(|n| *n == "fixed.txt").count(), 1);
     assert!(all.contains(&"new".to_owned()));
 }
+
+#[test]
+fn extended_attributes() {
+    let s = session();
+    let path = format!("{APP}/a.txt");
+    put(&s, &path, "a");
+    assert_eq!(s.getxattr(&path, "user.a", true), Err(Errno::ENODATA));
+    s.setxattr(&path, "user.a", b"\0one", 0, true).unwrap();
+    assert_eq!(s.setxattr(&path, "user.a", b"two", 1, true), Err(Errno::EEXIST));
+    assert_eq!(s.setxattr(&path, "user.b", b"two", 2, true), Err(Errno::ENODATA));
+    assert_eq!(s.setxattr(&path, "trusted.a", b"", 0, true), Err(Errno::EPERM));
+    assert_eq!(s.setxattr(&path, "other", b"", 0, true), Err(Errno::EOPNOTSUPP));
+    assert_eq!(s.setxattr(format!("{APP}/none"), "user.a", b"", 0, true), Err(Errno::ENOENT));
+    let moved = format!("{APP}/b.txt");
+    s.rename(&path, &moved).unwrap();
+    assert_eq!(s.getxattr(&moved, "user.a", true).unwrap(), b"\0one");
+    assert_eq!(s.listxattr(&moved, true).unwrap(), ["user.a", "security.selinux"]);
+    s.removexattr(&moved, "user.a", true).unwrap();
+    assert_eq!(s.removexattr(&moved, "user.a", true), Err(Errno::ENODATA));
+    // A new file with an old name has nothing of the old one.
+    s.setxattr(&moved, "user.a", b"x", 0, true).unwrap();
+    s.unlink(&moved).unwrap();
+    put(&s, &moved, "b");
+    assert_eq!(s.getxattr(&moved, "user.a", true), Err(Errno::ENODATA));
+}

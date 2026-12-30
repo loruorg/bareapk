@@ -12,7 +12,8 @@ use bareapk_os::Os;
 use crate::class::dexfile::{Bytes, DexFile};
 use crate::class::link::{self, ArrayParents};
 use crate::class::loader::{BootPath, Loader};
-use crate::class::{Class, mirror};
+use crate::class::{Class, at, mirror};
+use crate::compiled::ahead::Ahead;
 use crate::compiled::{CodeMemory, Compiler, Unit};
 use crate::hash::Map;
 use crate::hostmem::HostMemory;
@@ -183,7 +184,8 @@ pub struct Vm {
     pub(crate) init_gate: (Mutex<()>, Condvar),
     pub(crate) options: Options,
     classes: RwLock<Vec<&'static Class>>,
-    loaders: RwLock<Vec<&'static Loader>>,
+    /// How many the table of the session has.
+    loaders: Mutex<usize>,
     boot: OnceLock<&'static Loader>,
     class_class: OnceLock<&'static Class>,
     mirror_fields: OnceLock<MirrorFields>,
@@ -193,8 +195,8 @@ pub struct Vm {
     known: OnceLock<Known>,
     missing: Mutex<BTreeMap<String, u64>>,
     pub(crate) linker: OnceLock<Box<dyn NativeLinker>>,
-    /// Files that apps opened. Java code has their numbers, which start at 1.
-    dex_files: RwLock<Vec<&'static DexFile>>,
+    /// How many DEX files the table of the session has. Java code has their numbers, which start at 1.
+    dex_files: Mutex<usize>,
     pub(crate) host_memory: HostMemory,
     pub(crate) target_sdk: AtomicI32,
     pub(crate) api_level: OnceLock<Option<i32>>,
@@ -216,6 +218,9 @@ pub struct Vm {
     pub(crate) code_memory: Arc<CodeMemory>,
     /// The units of code of this process by the start of their code.
     pub(crate) units: RwLock<BTreeMap<u32, u32>>,
+    pub(crate) ahead: OnceLock<Ahead>,
+    /// How often the units of the file had to look for something.
+    pub(crate) ahead_misses: Mutex<Map<u32, u32>>,
     registry: Registry,
     space: Arc<Space>,
 }
@@ -237,6 +242,7 @@ impl Vm {
     pub fn start(options: Options, registry: Registry) -> Result<Attached, StartError> {
         let files = open_boot_files(&options.image)?;
         let space = Arc::new(Space::new().map_err(StartError::Memory)?);
+        space.tables().set_space(&space);
         let heap = Heap::new(space.clone(), options.heap_max).map_err(StartError::Memory)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let vm = Arc::new(Vm {
@@ -256,7 +262,7 @@ impl Vm {
             tasks: Tasks::default(),
             init_gate: (Mutex::new(()), Condvar::new()),
             classes: RwLock::default(),
-            loaders: RwLock::default(),
+            loaders: Mutex::default(),
             boot: OnceLock::new(),
             class_class: OnceLock::new(),
             mirror_fields: OnceLock::new(),
@@ -266,7 +272,7 @@ impl Vm {
             known: OnceLock::new(),
             missing: Mutex::default(),
             linker: OnceLock::new(),
-            dex_files: RwLock::default(),
+            dex_files: Mutex::default(),
             host_memory: HostMemory::default(),
             target_sdk: AtomicI32::new(0),
             api_level: OnceLock::new(),
@@ -284,6 +290,8 @@ impl Vm {
             keep: Keep::default(),
             code_memory: Arc::new(CodeMemory::new(space.clone())),
             units: RwLock::default(),
+            ahead: OnceLock::new(),
+            ahead_misses: Mutex::default(),
             registry,
             space,
         });
@@ -299,8 +307,10 @@ impl Vm {
     }
 
     fn link_first_classes(self: &Arc<Self>, env: &Env, files: Vec<DexFile>) -> Result<(), Thrown> {
-        let files: Vec<&'static DexFile> = files.into_iter().map(|f| self.keep(f)).collect();
-        let boot = self.add_loader(None);
+        let too_many = || env.throw("java/lang/OutOfMemoryError", "too many DEX files or class loaders");
+        let files: Option<Vec<&'static DexFile>> = files.into_iter().map(|f| self.add_dex_file(f)).collect();
+        let files = files.ok_or_else(too_many)?;
+        let boot = self.add_loader(None).ok_or_else(too_many)?;
         let path = BootPath { files, index: OnceLock::new() };
         let (file, def) = path
             .find(b"Ljava/lang/Class;")
@@ -355,16 +365,7 @@ impl Vm {
 
     /// Moves values to the memory for class data.
     pub(crate) fn keep_all<T: Send + Sync + 'static>(&self, values: Vec<T>) -> &'static [T] {
-        if values.is_empty() {
-            return &[];
-        }
-        const { assert!(align_of::<T>() <= 8 && !std::mem::needs_drop::<T>()) };
-        let p = self.space.alloc_meta(size_of::<T>() * values.len()).cast::<T>();
-        // SAFETY: the memory is new, aligned to 8 and large enough. The values have nothing to drop.
-        unsafe {
-            std::ptr::copy_nonoverlapping(values.as_ptr(), p, values.len());
-            std::slice::from_raw_parts(p, values.len())
-        }
+        self.space.keep_all(values)
     }
 
     pub(crate) fn keep_slice<T: Copy + Send + Sync + 'static>(&self, values: &[T]) -> &'static [T] {
@@ -391,15 +392,20 @@ impl Vm {
         self.boot.get().expect("the boot loader exists since the start")
     }
 
-    pub(crate) fn add_loader(&self, object: Option<crate::Global>) -> &'static Loader {
-        let mut loaders = self.loaders.write().unwrap_or_else(|e| e.into_inner());
-        let loader = self.keep(Loader::new(loaders.len() as u32, object));
-        loaders.push(loader);
-        loader
+    /// None if the session has too many.
+    pub(crate) fn add_loader(&self, object: Option<crate::Global>) -> Option<&'static Loader> {
+        let mut count = self.loaders.lock().unwrap_or_else(|e| e.into_inner());
+        if *count >= at::MOST {
+            return None;
+        }
+        let loader = self.keep(Loader::new(*count as u32, object));
+        self.space.tables().set_loader(*count, loader);
+        *count += 1;
+        Some(loader)
     }
 
     pub(crate) fn loader(&self, id: u32) -> Option<&'static Loader> {
-        self.loaders.read().unwrap_or_else(|e| e.into_inner()).get(id as usize).copied()
+        self.space.tables().loader(u16::try_from(id).ok()?)
     }
 
     pub(crate) fn classes(&self) -> RwLockReadGuard<'_, Vec<&'static Class>> {
@@ -436,11 +442,11 @@ impl Vm {
         let object = env.find_class_static("java/lang/Object")?;
         let interfaces =
             [env.find_class_static("java/lang/Cloneable")?, env.find_class_static("java/io/Serializable")?];
-        let rows = interfaces.map(|interface| crate::class::Implements { interface, methods: &[] });
+        let rows = interfaces.map(|interface| crate::class::Implements::new(interface, &[]));
         let made = ArrayParents {
             object,
             interfaces: self.keep_slice(&interfaces),
-            implements: self.keep_slice(&rows),
+            implements: self.keep_all(rows.into()),
         };
         Ok(*self.array_parents.get_or_init(|| made))
     }
@@ -455,16 +461,23 @@ impl Vm {
         self.known.get().is_some()
     }
 
-    pub(crate) fn add_dex_file(&self, file: DexFile) -> i64 {
+    /// Keeps a file and gives it the next number. None if the session has too many.
+    pub(crate) fn add_dex_file(&self, file: DexFile) -> Option<&'static DexFile> {
+        let mut count = self.dex_files.lock().unwrap_or_else(|e| e.into_inner());
+        let number = *count + 1;
+        if number >= at::MOST {
+            return None;
+        }
+        file.set_number(number as u32);
         let file = self.keep(file);
-        let mut files = self.dex_files.write().unwrap_or_else(|e| e.into_inner());
-        files.push(file);
-        files.len() as i64
+        self.space.tables().set_file(number, file);
+        *count = number;
+        Some(file)
     }
 
+    /// The file of a number that Java code has.
     pub(crate) fn dex_file(&self, number: i64) -> Option<&'static DexFile> {
-        let index = usize::try_from(number).ok()?.checked_sub(1)?;
-        self.dex_files.read().unwrap_or_else(|e| e.into_inner()).get(index).copied()
+        self.space.tables().file(u32::try_from(number).ok()?)
     }
 
     /// Sets what finds the code of native methods in the libraries of an app. Only the first one counts.

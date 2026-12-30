@@ -175,21 +175,44 @@ impl Context<'_> {
         self.raw.uc_mcontext.gregs[libc::REG_EFL as usize] as u64
     }
 
+    /// The state of the floating point and vector units, or null.
+    fn state(&self) -> *const u8 {
+        // SAFETY: the kernel puts a pointer to it behind the 23 general registers. C libraries have different names for it.
+        unsafe { (&raw const self.raw.uc_mcontext).cast::<*const u8>().add(23).read() }
+    }
+
     /// The start of the XMM registers, or null.
     pub fn vectors(&self) -> *const u128 {
-        let f = self.raw.uc_mcontext.fpregs;
-        if f.is_null() {
-            return std::ptr::null();
+        let state = self.state();
+        // SAFETY: the kernel stores at least 512 bytes behind this pointer.
+        if state.is_null() { std::ptr::null() } else { unsafe { state.add(160).cast() } }
+    }
+
+    pub fn set_flags(&mut self, v: u64) {
+        self.raw.uc_mcontext.gregs[libc::REG_EFL as usize] = v as i64;
+    }
+
+    /// The state of the floating point and vector units as `XSAVE` stores it. `None` when the kernel gives only the old part.
+    pub fn extended(&self) -> Option<&[u8]> {
+        // Words that the kernel puts into a free part of the old state.
+        const PLACE: usize = 464;
+        const MAGIC: u32 = 0x4650_5853;
+        let state = self.state();
+        if state.is_null() {
+            return None;
         }
-        // SAFETY: the kernel stores the floating point state behind this pointer.
-        unsafe { (&raw const (*f)._xmm).cast() }
+        // SAFETY: the kernel stores at least the 512 bytes of the old state, and with this number as many as it says.
+        unsafe {
+            let word = |at: usize| state.add(PLACE + at).cast::<u32>().read_unaligned();
+            (word(0) == MAGIC).then(|| std::slice::from_raw_parts(state, word(16) as usize))
+        }
     }
 
     /// The control and status word of the vector unit.
     pub fn vector_control(&self) -> u32 {
-        let f = self.raw.uc_mcontext.fpregs;
+        let state = self.state();
         // SAFETY: as in `vectors`.
-        if f.is_null() { 0 } else { unsafe { (*f).mxcsr } }
+        if state.is_null() { 0 } else { unsafe { state.add(24).cast::<u32>().read_unaligned() } }
     }
 
     pub fn set_argument(&mut self, v: u64) {
@@ -309,10 +332,23 @@ impl Context<'_> {
     }
 }
 
+#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
 const SIGNALS: [i32; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGTRAP];
-static BEFORE: OnceLock<[libc::sigaction; 5]> = OnceLock::new();
+/// The last two are for guests that run directly: a call of the kernel, and the wish of another thread. Programs that do not
+/// know the second one lose nothing, because the system ignores it.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+const SIGNALS: [i32; 7] = [
+    libc::SIGSEGV,
+    libc::SIGBUS,
+    libc::SIGILL,
+    libc::SIGFPE,
+    libc::SIGTRAP,
+    libc::SIGSYS,
+    super::redirect::INTERRUPT,
+];
+static BEFORE: OnceLock<[libc::sigaction; SIGNALS.len()]> = OnceLock::new();
 
-extern "C" fn handle(signal: i32, info: *mut libc::siginfo_t, context: *mut std::ffi::c_void) {
+pub(super) extern "C" fn handle(signal: i32, info: *mut libc::siginfo_t, context: *mut std::ffi::c_void) {
     // SAFETY: the system passes valid pointers. The error number of the interrupted code is kept.
     unsafe {
         let saved = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
@@ -332,12 +368,16 @@ extern "C" fn handle(signal: i32, info: *mut libc::siginfo_t, context: *mut std:
             libc::SIGBUS => Kind::Bus,
             libc::SIGILL => Kind::Illegal,
             libc::SIGFPE => Kind::Arithmetic,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            libc::SIGSYS => Kind::SystemCall,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            super::redirect::INTERRUPT => Kind::Interrupt,
             _ => Kind::Trap,
         };
         let fault = Fault { address: (*info).si_addr() as usize, pc: c.pc() as usize, kind };
         let known = super::dispatch(&mut c, &fault);
         set_errno(saved);
-        if known {
+        if known || kind == Kind::Interrupt {
             return;
         }
         // Somebody else's fault. The old handler gets it when the instruction runs again.
@@ -368,11 +408,15 @@ unsafe fn set_errno(value: i32) {
 pub fn install() {
     // SAFETY: the structures are plain data, and the handler has the signature that `SA_SIGINFO` asks for.
     unsafe {
-        let mut old: [libc::sigaction; 5] = std::mem::zeroed();
+        let mut old: [libc::sigaction; SIGNALS.len()] = std::mem::zeroed();
         let mut new: libc::sigaction = std::mem::zeroed();
         new.sa_sigaction = handle as *const () as usize;
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        if super::redirect::is_able() {
+            new.sa_sigaction = super::redirect::entry as *const () as usize;
+        }
         // Without `SA_NODEFER` a second fault after a jump out of the handler would end the process.
-        new.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER;
+        new.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER | libc::SA_RESTART;
         libc::sigemptyset(&mut new.sa_mask);
         for (signal, old) in SIGNALS.iter().zip(&mut old) {
             libc::sigaction(*signal, std::ptr::null(), old);

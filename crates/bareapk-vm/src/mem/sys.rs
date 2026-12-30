@@ -33,6 +33,43 @@ pub fn reserve(len: usize) -> io::Result<*mut u8> {
     }
 }
 
+/// Like [`reserve`], at a multiple of `align`, which is a power of two and not smaller than [`PAGE`].
+pub fn reserve_aligned(len: usize, align: usize) -> io::Result<*mut u8> {
+    #[cfg(unix)]
+    {
+        let all = len.checked_add(align).ok_or(io::ErrorKind::InvalidInput)?;
+        let p = reserve(all)?;
+        let skip = p.addr().next_multiple_of(align) - p.addr();
+        // SAFETY: both parts lie in the reservation that was made above, in front of and behind the range that stays.
+        unsafe {
+            if skip > 0 {
+                release(p, skip);
+            }
+            release(p.add(skip + len), align - skip);
+            Ok(p.add(skip))
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
+        // A reservation cannot be cut. So look for a place, give it back, and ask for the aligned part of it. Another thread
+        // can take it in between, and then the next try finds another place.
+        for _ in 0..16 {
+            let p = reserve(len.checked_add(align).ok_or(io::ErrorKind::InvalidInput)?)?;
+            let wanted = p.map_addr(|a| a.next_multiple_of(align));
+            // SAFETY: the reservation was made above, and nobody has used it. The new one touches no existing memory.
+            let made = unsafe {
+                release(p, len + align);
+                VirtualAlloc(wanted.cast(), len, MEM_RESERVE, PAGE_NOACCESS)
+            };
+            if !made.is_null() {
+                return Ok(made.cast());
+            }
+        }
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Makes reserved pages usable. They contain zeros, and cost nothing until they are touched.
 ///
 /// # Safety
@@ -68,6 +105,64 @@ pub unsafe fn commit_code(p: *mut u8, len: usize) -> io::Result<()> {
         !VirtualAlloc(p.cast(), len, MEM_COMMIT, PAGE_EXECUTE_READWRITE).is_null()
     };
     if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Puts the first `len` bytes of a file with code in the place of a part of a reservation. `signature` bytes behind them tell
+/// macOS that the code may run.
+///
+/// # Safety
+/// `p..p + len` consists of whole pages of one reservation, nobody uses it, and nobody changes the file.
+pub unsafe fn map_code(p: *mut u8, len: usize, file: &std::fs::File, signature: usize) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        #[cfg(target_vendor = "apple")]
+        {
+            /// Where the code starts, and where the signature lies in the file.
+            #[repr(C)]
+            struct Place {
+                start: libc::off_t,
+                signature: usize,
+                signature_len: usize,
+            }
+            /// From `sys/fcntl.h`.
+            const F_ADDFILESIGS_RETURN: libc::c_int = 97;
+            let place = Place { start: 0, signature: len, signature_len: signature };
+            // SAFETY: the call reads the structure and nothing else.
+            if unsafe { libc::fcntl(file.as_raw_fd(), F_ADDFILESIGS_RETURN, &raw const place) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        let _ = signature;
+        let (all, flags) = (libc::PROT_READ | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_FIXED);
+        // SAFETY: the caller owns the range.
+        if unsafe { libc::mmap(p.cast(), len, all, flags, file.as_raw_fd(), 0) } != libc::MAP_FAILED {
+            return Ok(());
+        }
+        // Some file systems have no files that run. Then the process gets a copy.
+        #[cfg(target_vendor = "apple")]
+        return Err(io::Error::last_os_error());
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        use std::io::{Read, Seek, SeekFrom};
+        let _ = signature;
+        // SAFETY: the caller owns the range.
+        unsafe { commit_code(p, len)? };
+        let mut from = file;
+        from.seek(SeekFrom::Start(0))?;
+        // SAFETY: the pages were made usable in the line above, and nobody else uses them.
+        from.read_exact(unsafe { std::slice::from_raw_parts_mut(p, len) })?;
+        #[cfg(windows)]
+        // SAFETY: the range is code memory of this process.
+        unsafe {
+            use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+            use windows_sys::Win32::System::Threading::GetCurrentProcess;
+            FlushInstructionCache(GetCurrentProcess(), p.cast(), len);
+        }
+        Ok(())
+    }
 }
 
 /// Puts memory for code in the place of a part of a reservation. False if another thread took the place meanwhile.
@@ -209,6 +304,30 @@ pub fn with_registers(f: &mut dyn FnMut(usize)) {
     std::hint::black_box(&mut saved);
 }
 
+/// Writes zeros to the part of the stack below the function that this is inlined into. What earlier calls left there is dead,
+/// but later calls can have it in places that they never write, and then the collector would take it for references.
+#[inline(always)]
+pub fn clear_dead_stack() {
+    /// Functions of the runtime rarely use more. The floor of the stack leaves much more room.
+    const BYTES: usize = 8192;
+    // SAFETY: the memory below the stack pointer belongs to this thread and nobody uses it. The writes go down, as systems want
+    // that give a stack its pages one after the other. Without `nostack` the compiler keeps nothing there.
+    unsafe {
+        #[cfg(target_arch = "aarch64")]
+        std::arch::asm!("mov {p}, sp", "2:", "stp xzr, xzr, [{p}, #-16]!", "subs {n}, {n}, #16", "b.ne 2b",
+            p = out(reg) _, n = inout(reg) BYTES => _);
+        #[cfg(target_arch = "x86_64")]
+        std::arch::asm!("2:", "mov qword ptr [rsp + {n} - {end}], 0", "sub {n}, 8", "jne 2b",
+            n = inout(reg) BYTES => _, end = const BYTES + 8);
+        #[cfg(target_arch = "riscv64")]
+        std::arch::asm!("mv {p}, sp", "2:", "addi {p}, {p}, -8", "sd zero, 0({p})", "addi {n}, {n}, -8", "bnez {n}, 2b",
+            p = out(reg) _, n = inout(reg) BYTES => _);
+        #[cfg(target_arch = "loongarch64")]
+        std::arch::asm!("move {p}, $sp", "2:", "addi.d {p}, {p}, -8", "st.d $zero, {p}, 0", "addi.d {n}, {n}, -8",
+            "bnez {n}, 2b", p = out(reg) _, n = inout(reg) BYTES => _);
+    }
+}
+
 /// The stack pointer of the function that this is inlined into.
 #[inline(always)]
 pub fn stack_pointer() -> usize {
@@ -244,6 +363,28 @@ mod tests {
             assert_eq!((*p.add(PAGE), *p.add(PAGE * 3 - 1)), (0, 0));
             *p.add(PAGE) = 9;
             release(p, len);
+        }
+    }
+
+    #[test]
+    fn aligned_ranges_belong_to_one_user() {
+        let (len, align) = (PAGE * 3, 1 << 32);
+        let all: Vec<*mut u8> = (0..4).map(|_| reserve_aligned(len, align).unwrap()).collect();
+        for (i, p) in all.iter().enumerate() {
+            assert_eq!(p.addr() % align, 0);
+            // SAFETY: the test owns the range and stays inside of it.
+            unsafe {
+                commit(*p, len).unwrap();
+                p.write(i as u8);
+                p.add(len - 1).write(7);
+            }
+        }
+        for (i, p) in all.iter().enumerate() {
+            // SAFETY: as above, and each range is released once.
+            unsafe {
+                assert_eq!((p.read(), p.add(len - 1).read()), (i as u8, 7));
+                release(*p, len);
+            }
         }
     }
 

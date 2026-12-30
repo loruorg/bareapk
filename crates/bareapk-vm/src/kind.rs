@@ -81,8 +81,8 @@ impl<T: Send + Sync + 'static> Kind<T> {
             let mut class = Some(env.keep_class(env.find_class(class)?));
             while let Some(c) = class {
                 have.extend(c.declared_methods());
-                have.extend(c.implements.iter().flat_map(|i| i.interface.methods));
-                class = c.superclass;
+                have.extend(c.rows().iter().flat_map(|i| i.interface().methods()));
+                class = c.parent();
             }
         }
         for b in &self.bound {

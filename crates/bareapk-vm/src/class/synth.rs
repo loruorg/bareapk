@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bareapk_dex::access;
 
-use super::{Class, Field, Method, link, mutf8_str};
+use super::{Class, Draft, Field, Implements, Method, link, mutf8_str};
 use crate::hash;
 use crate::object::{Ref, Value};
 use crate::registry::{Arg, NativeCode};
@@ -32,7 +32,7 @@ pub(crate) struct Attached {
 }
 
 fn attached(class: &Class) -> &Attached {
-    class.attached.get().expect("a class without a DEX file was made at run time")
+    class.attached().expect("a class without a DEX file was made at run time")
 }
 
 fn member(m: &Method) -> &Member {
@@ -166,7 +166,7 @@ fn shorty_of(params: &[&'static [u8]], ret: &[u8]) -> Vec<u8> {
 /// fields are static.
 pub(crate) fn finish(
     env: &Env,
-    class: Class,
+    class: Draft,
     members: Vec<Member>,
     codes: Vec<NativeCode>,
     direct: u32,
@@ -185,7 +185,7 @@ struct Direct {
 /// Finishes a class. The first `static_fields` fields are static, and the others belong to each object.
 fn finish_parts(
     env: &Env,
-    mut class: Class,
+    mut class: Draft,
     members: Vec<Member>,
     codes: Vec<NativeCode>,
     direct: Direct,
@@ -219,7 +219,7 @@ fn finish_parts(
         methods.push(method);
     }
     class.direct_count = direct.constructors + direct.statics;
-    let _ = class.attached.set(Attached { members, fields, throws: std::sync::OnceLock::new() });
+    class.attached = Some(Attached { members, fields, throws: std::sync::OnceLock::new() });
     link::finish(env, class, methods)
 }
 
@@ -311,8 +311,7 @@ impl Env {
         let loader = self.vm().boot_loader();
         let class = link::made_class(self, loader, &descriptor, superclass, &interfaces)?;
         let (mut members, mut codes) = (Vec::new(), Vec::new());
-        let own = &superclass.methods[..superclass.direct_count as usize];
-        for init in own.iter().filter(|m| m.is_constructor() && !m.is_static()) {
+        for init in superclass.direct_methods().iter().filter(|m| m.is_constructor() && !m.is_static()) {
             members.push(Member { origin: None, ..Member::of(init) });
             codes.push(NativeCode::raw(move |env, _, args| env.invoke_raw(init, args)));
         }
@@ -360,8 +359,8 @@ fn dispatched(m: &'static Method, dispatch: Arc<dyn Dispatch>) -> NativeCode {
 fn abstract_methods(superclass: &'static Class, interfaces: &[&'static Class]) -> Vec<&'static Method> {
     let mut found: Vec<&'static Method> = Vec::new();
     let all =
-        interfaces.iter().flat_map(|i| i.implements.iter().map(|x| x.interface).chain(std::iter::once(*i)));
-    for m in all.flat_map(|i| &i.methods[i.direct_count as usize..]) {
+        interfaces.iter().flat_map(|i| i.rows().iter().map(Implements::interface).chain(std::iter::once(*i)));
+    for m in all.flat_map(Class::virtual_methods) {
         let inherited = superclass
             .slots_with(m.hash)
             .map(|s| superclass.vtable_method(s))

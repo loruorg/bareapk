@@ -41,7 +41,7 @@ pub(crate) fn handler(
     exception: Ref,
 ) -> Option<(u32, u32)> {
     let from = method.class_static();
-    let file = from.dex?;
+    let file = from.file()?;
     for (n, c) in (0..).zip(method.code()?.catches_at(pc).ok()??) {
         let c = c.ok()?;
         let Some(ty) = c.ty else { return Some((n, c.address)) };
