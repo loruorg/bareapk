@@ -52,10 +52,7 @@ pub(super) fn ask(env: &Env, view: &View, question: Question) -> Result<(), Thro
         Question::Window { is_dialog, has_gesture, reply, .. } => {
             window(env, view, is_dialog, has_gesture, reply)
         }
-        Question::Resubmit { reply } => {
-            reply(false);
-            Ok(())
-        }
+        Question::Resubmit { reply } => resubmit(env, view, reply),
     }
 }
 
@@ -465,6 +462,31 @@ fn last_position(env: &Env) -> Result<Option<(f64, f64, f64)>, Thrown> {
         }
     }
     Ok(None)
+}
+
+/// `onFormResubmission`: the app sends one of two messages, and without a client nothing is sent again.
+fn resubmit(env: &Env, view: &View, reply: Reply<bool>) -> Result<(), Thrown> {
+    let (client, Some(object)) = (view.get(env, Slot::Client)?, view.java(env)) else {
+        reply(false);
+        return Ok(());
+    };
+    if client.is_null() {
+        reply(false);
+        return Ok(());
+    }
+    let once = std::sync::Arc::new(Once::new(reply));
+    let handler = env.new_object("android/os/Handler", "()V", ())?;
+    let message = |is_sent: bool| {
+        let once = once.clone();
+        let task = super::messages::task(env, move |_| {
+            once.give(is_sent);
+            Ok(())
+        })?;
+        let text = "(Landroid/os/Handler;Ljava/lang/Runnable;)Landroid/os/Message;";
+        env.call_static::<Ref>("android/os/Message", "obtain", text, (handler, task))
+    };
+    let descriptor = "(Landroid/webkit/WebView;Landroid/os/Message;Landroid/os/Message;)V";
+    env.call(client, "onFormResubmission", descriptor, (object, message(false)?, message(true)?))
 }
 
 /// `onCreateWindow`: the app puts a view for the window into a message.

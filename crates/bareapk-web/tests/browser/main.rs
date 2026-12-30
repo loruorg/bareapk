@@ -142,6 +142,41 @@ fn a_person_uses_a_page() {
     s.wait("scrolled 0");
 }
 
+#[test]
+fn a_script_of_the_app_waits_for_that_of_the_page() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.page.add_object("App".into(), 7, vec!["slow".into()]);
+    s.show("<script>log = []; setTimeout(() => { App.slow(); log.push('page') }, 30)</script>");
+    s.wait("call 7 slow");
+    s.evaluate("log.push('app')");
+    assert_eq!(s.evaluate("log"), "[\"page\",\"app\"]");
+}
+
+#[test]
+fn keys_without_a_use_come_back() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(
+        "<input id=i><p style='height:4000px'><script>onkeydown = e => { if (e.key === 'x') e.preventDefault() }</script>",
+    );
+    s.evaluate("document.body.focus()");
+    let mut id = 0;
+    let mut press = |s: &mut book::Session, name: &str, is_used: bool| {
+        id += 1;
+        let text = if name.len() == 1 { name.to_owned() } else { String::new() };
+        let key = Key { id, is_down: true, key: name.into(), text, ..Key::default() };
+        s.page.input(Input::Key(key));
+        s.wait(&format!("key {id} {is_used}"));
+    };
+    press(&mut s, "y", false);
+    press(&mut s, "x", true);
+    press(&mut s, "ArrowUp", false);
+    press(&mut s, "ArrowRight", false);
+    press(&mut s, "ArrowDown", true);
+    s.evaluate("i.focus()");
+    press(&mut s, "y", true);
+    assert_eq!(s.evaluate("i.value"), "\"y\"");
+}
+
 /// A person who types and taps, in all the ways in which apps use a page.
 #[test]
 fn no_tap_is_lost() {

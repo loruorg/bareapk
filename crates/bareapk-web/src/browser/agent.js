@@ -165,6 +165,32 @@
     addEventListener(kind, () => setTimeout(readField), { capture: true, passive: true });
   }
 
+  // --- Keys ---
+
+  /** The last key, and whether the browser does something with it when the page does not. */
+  let lastKey = null;
+  let hasUse = false;
+  const scrollsFor = (element, key) => {
+    const [side, sign] = {
+      ArrowDown: ["Top", 1], PageDown: ["Top", 1], End: ["Top", 1], " ": ["Top", 1],
+      ArrowUp: ["Top", -1], PageUp: ["Top", -1], Home: ["Top", -1], ArrowRight: ["Left", 1], ArrowLeft: ["Left", -1],
+    }[key] || [];
+    if (!side) return false;
+    const box = scrollParent(element);
+    const room = side === "Top" ? box.scrollHeight - box.clientHeight : box.scrollWidth - box.clientWidth;
+    const at = box["scroll" + side];
+    return sign < 0 ? at > 0 : at < room - 1;
+  };
+  for (const kind of ["keydown", "keyup"]) {
+    addEventListener(kind, (event) => {
+      const target = document.activeElement || document.documentElement;
+      const isPressed = ["Enter", " "].includes(event.key) && target.closest("a[href],button,input,select,summary");
+      lastKey = event;
+      hasUse = kind === "keydown"
+        && !!(event.key === "Tab" || fieldOf(target) || isPressed || scrollsFor(target, event.key));
+    }, { capture: true, passive: true });
+  }
+
   // --- Selected words ---
 
   let isTaken = false;
@@ -596,6 +622,13 @@
       if (field && !field.isContentEditable) field.select(); else document.execCommand("selectAll");
     },
     clearSelection: () => getSelection().empty(),
+    usesKey: () => {
+      const event = lastKey;
+      lastKey = null;
+      if (event) return event.defaultPrevented || hasUse;
+      // The keys of a frame go to the frame.
+      return document.activeElement?.localName === "iframe";
+    },
     composed: () => {
       const state = composing && describeField();
       return state ? state.text.slice(...composing) : null;

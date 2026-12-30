@@ -1,11 +1,11 @@
 //! Runs an app without a window and prints its log:
 //! `app [--image DIR] [--seconds N] [--missing] [--picture FILE.png] [--use STEPS] [--keep] [--shell COMMAND]
-//! [--methods FILE.txt] [--shared DIR] [--software] [--profile DIR] [--request JSON] app.apk`.
+//! [--methods FILE.txt] [--shared DIR] [--software] [--offline] [--profile DIR] [--request JSON] app.apk`.
 //!
 //! `--use` takes that many steps through the app, as a person would. `--keep` starts with the profile of the last run.
 //! `--shell` runs a command line of the device after a second, and can be there more than once.
-//! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card. `--request` sends a request to
-//! the session after its start, and can be there several times.
+//! `--offline` gives the app no network. `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics
+//! card. `--request` sends a request to the session after its start, and can be there several times.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Engine, EngineHost, Event, ExitReason, FrameView, Orientation, Reply, Request, SessionOptions,
+    Engine, EngineHost, Event, ExitReason, FrameView, Network, Orientation, Reply, Request, SessionOptions,
 };
 use bareapk_framework::App;
 
@@ -50,6 +50,7 @@ fn main() -> ExitCode {
     let (mut seconds, mut missing, mut picture, mut apks) = (10, false, None, Vec::new());
     let (mut steps, mut keep, mut commands, mut methods) = (0, false, Vec::new(), None);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
+    let mut network = Network::Host;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -64,6 +65,7 @@ fn main() -> ExitCode {
             "--shared" => shared = args.next().map(std::path::PathBuf::from),
             "--request" => requests.extend(args.next()),
             "--software" => software = true,
+            "--offline" => network = Network::Off,
             "--profile" => folder = args.next().map(std::path::PathBuf::from),
             _ => apks.push(std::path::PathBuf::from(arg)),
         }
@@ -82,6 +84,7 @@ fn main() -> ExitCode {
         apks,
         shared_folder: shared,
         software_graphics: software,
+        network,
         ..SessionOptions::new(image, first, profile)
     };
     let (tell, ended) = channel();

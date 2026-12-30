@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::cdp::read;
 use super::page::{Core, Document, Own, Place, can_navigate};
 use crate::page::{Decision, Event, Headers, LoadError, Request, Response};
-use crate::url::scheme;
+use crate::url::{decode_percent, scheme};
 
 /// What Chromium calls an error of the network, and what it is for the embedder.
 const ERRORS: [(&str, LoadError); 26] = [
@@ -204,6 +204,16 @@ pub(super) fn asked(place: Place, params: &RawValue, load: Option<super::Service
     }
 }
 
+/// `realm=com.example&account=name&args=...`, each value encoded.
+fn login_offer(header: &str) -> Option<Event> {
+    let value = |name: &str| {
+        let mut pairs = header.split('&').filter_map(|pair| pair.split_once('='));
+        let (_, value) = pairs.find(|(key, _)| key.trim() == name)?;
+        String::from_utf8(decode_percent(value.as_bytes())?).ok().filter(|v| !v.is_empty())
+    };
+    Some(Event::LoginOffer { realm: value("realm")?, account: value("account"), arguments: value("args")? })
+}
+
 impl Core {
     /// None for documents that are no files, and for requests that are not from scripts.
     fn access_from_files(&self, kind: &str) -> Option<Access> {
@@ -261,6 +271,7 @@ impl Core {
         {
             let mut state = self.state.lock();
             state.is_error = false;
+            state.sends_form = request.method == "POST" || matches!(own, Some(Own::Post(_)));
             // The browser writes addresses in its own way, and redirects lead to others.
             if let Some(pending) = &mut state.pending {
                 pending.clone_from(&request.url);
@@ -422,6 +433,9 @@ impl Core {
                 return self.leave_to_embedder(request, place);
             }
             return go_on();
+        }
+        if let Some(offer) = find("x-auto-login").and_then(login_offer) {
+            self.emit(offer);
         }
         let mime = find("content-type").unwrap_or_default();
         let mime = mime.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();

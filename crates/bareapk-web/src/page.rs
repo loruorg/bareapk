@@ -168,6 +168,17 @@ pub enum Event {
     Editing(Option<Editing>),
     /// Words that a person has selected outside of a field, or none.
     Selected(Option<Selected>),
+    /// The page has had the key with this number. Nobody did anything with it if it is not used.
+    KeyDone {
+        id: u64,
+        is_used: bool,
+    },
+    /// A server offers to log in with an account of the device.
+    LoginOffer {
+        realm: String,
+        account: Option<String>,
+        arguments: String,
+    },
     /// The page closed itself with `window.close()`.
     Closed,
     /// The process of the page ended.
@@ -455,6 +466,8 @@ pub mod modifier {
 /// A key as the DOM names it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Key {
+    /// Number for [`Event::KeyDone`], or 0 if nobody wants to know.
+    pub id: u64,
     pub is_down: bool,
     pub is_repeat: bool,
     /// `KeyboardEvent.key`.

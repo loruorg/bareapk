@@ -100,6 +100,12 @@ pub(super) struct State {
     pub documents: HashMap<i64, Document>,
     /// The entry of the empty page with which each window begins.
     pub first_entry: Option<i64>,
+    /// Entries that are answers to a form, which would be sent again with them.
+    pub posts: HashSet<i64>,
+    /// Whether the document on its way is one.
+    pub sends_form: bool,
+    /// The same for the document that has come, until its entry is known.
+    pub arrived_form: Option<bool>,
     pub entries: Vec<(i64, Entry)>,
     pub current: usize,
     /// Address of the document as the embedder sees it.
@@ -428,18 +434,18 @@ impl Core {
 
     /// Calls a function of `objects.js` in a frame.
     fn call_objects(&self, context: Option<i64>, call: String) {
-        self.when_there(move |me, place| {
+        let work = move |me: &Self, place: &Place| {
             let (key, context) = {
                 let state = me.state.lock();
                 (state.key.clone(), context.or(state.main))
             };
-            let mut params =
-                json!({ "expression": format!("globalThis.{key}?.{call}"), "silent": true, "userGesture": true });
+            let mut params = json!({ "expression": format!("globalThis.{key}?.{call}"), "silent": true, "userGesture": true });
             if let Some(context) = context {
                 params["contextId"] = context.into();
             }
             place.send("Runtime.evaluate", params);
-        });
+        };
+        self.when_there(move |me, place| me.in_turn(place, work));
     }
 
     /// Answers a question that `objects.js` asked.

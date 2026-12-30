@@ -7,6 +7,7 @@ mod delegate;
 mod editing;
 mod factory;
 mod history;
+mod keys;
 mod messages;
 mod nodes;
 mod objects;

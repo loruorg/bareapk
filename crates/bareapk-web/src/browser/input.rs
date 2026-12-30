@@ -1,7 +1,8 @@
 //! A page in the browser: what a person does with it.
 //!
-//! The browser throws away all input for a page whose script stands still, and each call to an object of the embedder stops
-//! a script. So input waits here until the page can take it, in the order in which it came.
+//! Each call to an object of the embedder makes a script stand still. In that time the browser throws away all input for the
+//! page, and it runs other scripts in the middle of the one that waits, which no page expects. So both wait here until the
+//! page can take them, in the order in which they came.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -14,15 +15,24 @@ use crate::page::{Event, Finger, Input, Key, TouchAction};
 /// How long a page may take over one thing before the next one goes to it all the same.
 const LIMIT: Duration = Duration::from_secs(1);
 
+type Work = Box<dyn FnOnce(&Core, &Place) + Send>;
+
 enum Order {
     /// Goes to the browser as if a person had done it.
     Give {
         method: &'static str,
         params: Value,
     },
+    /// The same for a key, about which the embedder wants to know more.
+    Key {
+        id: u64,
+        params: Value,
+    },
     /// Goes to `agent.js`, because the browser has no order for it.
     Agent(String),
     FinishComposing,
+    /// Scripts of the embedder.
+    Work(Work),
 }
 
 impl Order {
@@ -31,7 +41,8 @@ impl Order {
         match self {
             Self::Give { method: "Input.dispatchTouchEvent", params } => params["type"] == "touchEnd",
             Self::Give { method, .. } => *method != "Input.dispatchMouseEvent",
-            Self::Agent(_) | Self::FinishComposing => true,
+            Self::Work(_) => false,
+            Self::Key { .. } | Self::Agent(_) | Self::FinishComposing => true,
         }
     }
 
@@ -133,11 +144,24 @@ impl Core {
                 }
                 me.done(number);
             }),
+            Order::Key { id, params } => {
+                place.ask("Input.dispatchKeyEvent", params, move |_| {
+                    let Some(me) = me.upgrade() else { return };
+                    let weak = me.me.clone();
+                    me.ask_agent("bareapk.usesKey()".into(), move |is_used| {
+                        let Some(me) = weak.upgrade().filter(|me| !me.is_closed()) else { return };
+                        // Without an answer the page is gone, perhaps because of the key.
+                        me.client.event(Event::KeyDone { id, is_used: is_used.as_bool().unwrap_or(true) });
+                    });
+                    me.done(number);
+                });
+            }
             Order::Agent(script) => self.ask_agent(script, move |_| {
                 if let Some(me) = me.upgrade() {
                     me.done(number);
                 }
             }),
+            Order::Work(work) => work(self, place),
             // The same text is written in place of what is composed.
             Order::FinishComposing => self.ask_agent("bareapk.composed()".into(), move |text| {
                 let Some(me) = me.upgrade() else { return };
@@ -147,6 +171,12 @@ impl Core {
                 me.carry_out(&place, write, number);
             }),
         }
+    }
+
+    /// Runs work when no script of the page stands still, after all that waits already.
+    pub(super) fn in_turn(&self, place: &Place, work: impl FnOnce(&Self, &Place) + Send + 'static) {
+        self.state.lock().inputs.add(Order::Work(Box::new(work)));
+        self.give_waiting(place);
     }
 
     pub(super) fn send_input(&self, place: &Place, input: Input) {
@@ -219,7 +249,10 @@ fn order_of(key: &Key) -> Order {
     let params = json!({ "type": kind, "key": key.key, "code": key.code, "text": key.text,
         "windowsVirtualKeyCode": key.number, "nativeVirtualKeyCode": key.number, "autoRepeat": key.is_repeat,
         "modifiers": key.modifiers });
-    Order::Give { method: "Input.dispatchKeyEvent", params }
+    match key.id {
+        0 => Order::Give { method: "Input.dispatchKeyEvent", params },
+        id => Order::Key { id, params },
+    }
 }
 
 #[cfg(test)]
@@ -243,8 +276,10 @@ mod tests {
                         None => word.to_owned(),
                     }
                 }
+                Order::Key { id, .. } => format!("key {id}"),
                 Order::Agent(script) => script,
                 Order::FinishComposing => "finish".into(),
+                Order::Work(_) => "work".into(),
             })
             .collect()
     }

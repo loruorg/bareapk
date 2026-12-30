@@ -165,6 +165,13 @@ impl Core {
             if let (Some(document), Some(id)) = (state.arriving.take(), current_id) {
                 state.documents.insert(id, document);
             }
+            if let (Some(is_form), Some(id)) = (state.arrived_form.take(), current_id) {
+                if is_form {
+                    state.posts.insert(id);
+                } else {
+                    state.posts.remove(&id);
+                }
+            }
             let first = state.first_entry;
             let list = history["entries"].as_array().into_iter().flatten();
             let entry = |e: &Value| {
@@ -183,6 +190,7 @@ impl Core {
             state.current = position.unwrap_or(state.entries.len().saturating_sub(1));
             let ids: Vec<i64> = state.entries.iter().map(|(id, _)| *id).collect();
             state.documents.retain(|id, _| ids.contains(id));
+            state.posts.retain(|id| ids.contains(id));
             Event::History {
                 entries: state.entries.iter().map(|(_, e)| e.clone()).collect(),
                 current: state.current,
@@ -370,6 +378,7 @@ impl Core {
             let is_reload = matches!(state.own, Some(Own::Entry(id)) if state.entries.get(state.current).is_some_and(|(e, _)| *e == id));
             state.own = None;
             state.pending = None;
+            state.arrived_form = Some(state.sends_form);
             state.asked_by_proxy.clear();
             state.refused.clear();
             // A document from memory without an address of its own.

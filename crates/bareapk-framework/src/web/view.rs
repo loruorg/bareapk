@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
-use bareapk_vm::{Env, Kind, Ref, This, Thrown};
+use bareapk_vm::{Env, Global, Kind, Ref, This, Thrown};
 use bareapk_web::page::{Editing, Entry, Load, Node, Page, Size};
 use parking_lot::Mutex;
 
@@ -47,6 +47,8 @@ pub(super) enum Slot {
     Nodes,
     /// The `ActionMode` for selected words.
     Bar,
+    /// The `TextClassifier` of the app.
+    Classifier,
     Count,
 }
 
@@ -85,6 +87,9 @@ pub(super) struct Known {
     pub is_spent: bool,
     /// The long click has selected a word, and the finger goes on to others.
     pub is_selecting: bool,
+    /// Keys that the page has not dealt with yet, by number.
+    pub keys: Vec<(u64, Global)>,
+    pub key_count: u64,
     pub selected: Option<bareapk_web::page::Selected>,
 }
 
@@ -699,6 +704,11 @@ fn clients(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
             view.set(env, Slot::ChromeClient, client)
         })
         .method("getWebChromeClient", |view: &V, env: &Env| view.get(env, Slot::ChromeClient))
+        .method("setTextClassifier", |view: &V, env: &Env, own: Ref| view.set(env, Slot::Classifier, own))
+        .method("getTextClassifier", |view: &V, env: &Env| match view.get(env, Slot::Classifier)? {
+            Ref::NULL => env.static_field("android/view/textclassifier/TextClassifier", "NO_OP"),
+            own => Ok(own),
+        })
         .method("setDownloadListener", |view: &V, env: &Env, l: Ref| view.set(env, Slot::Download, l))
         .method("setPictureListener", |view: &V, env: &Env, l: Ref| view.set(env, Slot::Picture, l))
         .method("setFindListener", |view: &V, env: &Env, l: Ref| view.set(env, Slot::Find, l))

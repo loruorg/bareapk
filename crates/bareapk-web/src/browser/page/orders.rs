@@ -7,8 +7,24 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::super::{events, values};
-use super::{Core, Document, Own};
+use super::{Core, Document, Own, Place};
 use crate::page::*;
+
+impl Core {
+    fn load_again(&self) {
+        let place = {
+            let mut state = self.state.lock();
+            let entry = state.entries.get(state.current).map(|(id, _)| *id);
+            if let Some(id) = entry {
+                state.own = Some(Own::Entry(id));
+            }
+            state.place.clone()
+        };
+        if let Some(place) = place {
+            place.send("Page.reload", json!({}));
+        }
+    }
+}
 
 impl Page for Core {
     fn engine(&self) -> EngineKind {
@@ -18,10 +34,8 @@ impl Page for Core {
     fn load(&self, load: Load) {
         self.need(move |me, place| match load {
             Load::Url { url, .. } if url.get(..11).is_some_and(|s| s.eq_ignore_ascii_case("javascript:")) => {
-                place.send(
-                    "Runtime.evaluate",
-                    json!({ "expression": decode_percent(&url[11..]), "userGesture": true }),
-                );
+                let params = json!({ "expression": decode_percent(&url[11..]), "userGesture": true });
+                me.in_turn(place, |_, place| place.send("Runtime.evaluate", params));
             }
             Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }),
             Load::Post { url, body } => me.navigate(place, &url, Own::Post(body)),
@@ -33,15 +47,21 @@ impl Page for Core {
     }
 
     fn reload(&self) {
-        self.need(|me, place| {
-            let entry = {
+        self.need(|me, _| {
+            let is_form = {
                 let state = me.state.lock();
-                state.entries.get(state.current).map(|(id, _)| *id)
+                state.entries.get(state.current).is_some_and(|(id, _)| state.posts.contains(id))
             };
-            if let Some(id) = entry {
-                me.state.lock().own = Some(Own::Entry(id));
+            if !is_form {
+                return me.load_again();
             }
-            place.send("Page.reload", json!({}));
+            let weak = me.me.clone();
+            let reply = Box::new(move |is_sent| {
+                if let Some(me) = weak.upgrade().filter(|_| is_sent) {
+                    me.when_there(|me, _| me.load_again());
+                }
+            });
+            me.client.ask(Question::Resubmit { reply });
         });
     }
 
@@ -155,14 +175,15 @@ impl Page for Core {
     }
 
     fn evaluate(&self, script: String, reply: Option<Reply<String>>) {
-        self.need(move |_, place| {
+        let work = move |_: &Self, place: &Place| {
             let params = json!({ "expression": script, "returnByValue": true, "userGesture": true });
             place.ask("Runtime.evaluate", params, move |outcome| {
                 let Some(reply) = reply else { return };
                 let value = outcome.ok().filter(|o| o["exceptionDetails"].is_null());
                 reply(value.map_or("null".into(), |o| values::as_result(&o["result"]["value"])));
             });
-        });
+        };
+        self.need(move |me, place| me.in_turn(place, work));
     }
 
     fn add_object(&self, name: String, id: u64, methods: Vec<String>) {

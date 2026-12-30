@@ -81,6 +81,10 @@ impl Client for Book {
             }
             Event::Note(text) => format!("note {text}"),
             Event::Gone { crashed } => format!("gone {crashed}"),
+            Event::KeyDone { id, is_used } => format!("key {id} {is_used}"),
+            Event::LoginOffer { realm, account, arguments } => {
+                format!("offer {realm} {account:?} {arguments}")
+            }
             Event::Closed => "closed".into(),
             Event::Fullscreen(on) => format!("fullscreen {on}"),
             Event::Progress(_) | Event::Scale(_) | Event::ContentSize { .. } => return,

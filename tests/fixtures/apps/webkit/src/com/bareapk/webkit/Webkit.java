@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
@@ -139,6 +140,8 @@ public final class Webkit extends Activity {
         steps.add(this::history);
         steps.add(this::state);
         steps.add(this::requests);
+        steps.add(this::resend);
+        steps.add(this::keys);
         steps.add(this::hits);
         steps.add(this::objects);
         steps.add(this::ports);
@@ -248,6 +251,52 @@ public final class Webkit extends Activity {
             web.postUrl(HOST + "post", "a=1".getBytes(StandardCharsets.UTF_8));
         });
         web.loadUrl(HOST + "headers", headers);
+    }
+
+    /** The last page is the answer to a form. It is loaded again only when the app wants it. */
+    private void resend() {
+        web.setWebViewClient(new Client() {
+            private boolean isSecond;
+
+            @Override
+            public void onFormResubmission(WebView view, Message no, Message yes) {
+                say("resend " + isSecond);
+                (isSecond ? yes : no).sendToTarget();
+                if (!isSecond) {
+                    isSecond = true;
+                    view.post(view::reload);
+                }
+            }
+        });
+        finished = () -> show("resent", "p.textContent");
+        web.reload();
+    }
+
+    private void keys() {
+        web.setWebViewClient(new Client() {
+            @Override
+            public void onUnhandledKeyEvent(WebView view, KeyEvent event) {
+                say("unused key " + event.getKeyCode() + " " + event.getAction());
+                if (event.getKeyCode() == KeyEvent.KEYCODE_9 && event.getAction() == KeyEvent.ACTION_UP) {
+                    web.setWebViewClient(new Client());
+                    show("typed", "i.value");
+                }
+            }
+        });
+        data("<input id=i><script>onkeydown = e => { if (e.key === '5') e.preventDefault() }</script>", () -> {
+            web.requestFocus();
+            press(KeyEvent.KEYCODE_1);
+            press(KeyEvent.KEYCODE_5);
+            evaluate("i.focus()", focused -> {
+                press(KeyEvent.KEYCODE_3);
+                evaluate("i.blur()", gone -> press(KeyEvent.KEYCODE_9));
+            });
+        });
+    }
+
+    private void press(int code) {
+        web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+        web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
     }
 
     /** Touches each line of a page, and asks what is there. */
@@ -541,6 +590,12 @@ public final class Webkit extends Activity {
             }
             next();
         });
+        web.setWebViewClient(new Client() {
+            @Override
+            public void onReceivedLoginRequest(WebView view, String realm, String account, String arguments) {
+                say("offer " + realm + " " + account + " " + arguments);
+            }
+        });
         web.loadUrl(url + "/first");
     }
 
@@ -563,6 +618,7 @@ public final class Webkit extends Activity {
                             : "<title>" + path + "</title><script src='/more.js'></script>").getBytes(StandardCharsets.UTF_8);
                     String head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: "
                             + (path.endsWith(".js") ? "text/javascript" : "text/html")
+                            + (path.equals("/first") ? "\r\nX-Auto-Login: realm=com.test&account=a%40b.c&args=x" : "")
                             + "\r\nContent-Length: " + body.length + "\r\n\r\n";
                     one.getOutputStream().write(head.getBytes(StandardCharsets.UTF_8));
                     one.getOutputStream().write(body);

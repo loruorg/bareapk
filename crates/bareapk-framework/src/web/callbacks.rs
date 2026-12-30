@@ -6,7 +6,7 @@ use bareapk_vm::{Env, Kind, Ref, This, Thrown, Vm};
 use bareapk_web::page::*;
 
 use super::view::{Slot, View};
-use super::{delegate, editing, messages, objects, on_main, questions, requests};
+use super::{delegate, editing, keys, messages, objects, on_main, questions, requests};
 
 /// Hears a page for a view. Everything goes to the main thread in its order.
 pub(super) struct Ear {
@@ -237,6 +237,13 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
         Event::Fullscreen(on) => questions::fullscreen(env, view, on),
         Event::Selected(words) => super::selecting::changed(env, view, words),
         Event::Editing(field) => editing::changed(env, view, field),
+        Event::KeyDone { id, is_used } => keys::done(env, view, id, is_used),
+        Event::LoginOffer { realm, account, arguments } => {
+            tell(env, view, Slot::Client, "onReceivedLoginRequest", &[TEXT; 3].concat(), |v| {
+                let account = account.as_deref().map_or(Ok(Ref::NULL), text)?;
+                Ok(vec![v, text(&realm)?, account, text(&arguments)?])
+            })
+        }
         Event::Closed => {
             let (client, Some(object)) = (view.get(env, Slot::ChromeClient)?, view.java(env)) else {
                 return Ok(());
