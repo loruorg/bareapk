@@ -277,7 +277,6 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isHomeSoundEffectEnabled", |_: &A, _: &Env| false)
         .method("isStreamAffectedByMute", |_: &A, _: &Env| true)
         .method("isMasterMute", |_: &A, _: &Env| false)
-        // The computer changes its speakers without a word to the app.
         .method("isMicrophoneMuted", |_: &A, _: &Env| false)
         .method("isVolumeFixed", |_: &A, _: &Env| false)
         .method("getRingerModeExternal", ringer)
@@ -336,7 +335,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             device == 0 || device == media::SPEAKER
         })
         .method("startWatchingRoutes", |_: &A, env: &Env| {
-            // A new one says that the sound comes from the loudspeaker.
+            // A new one says that the sound comes from the loudspeaker. The computer changes its own without a word.
             env.new_object("android/media/AudioRoutesInfo", "()V", ())
         })
         // The device has one loudspeaker and one microphone, which never change, no surround sound, and no sounds for keys.
