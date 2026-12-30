@@ -69,7 +69,7 @@ impl Translator<'_> {
                 self.start_class_of(n, method);
                 self.call_native(n, method, call, args)
             }
-            Target::Op(method, op) => match self.operation(n, *op, args, call) {
+            Target::Op(method, op) => match self.operation(n, method, *op, args, call) {
                 Some(v) => Some(v),
                 None if matches!(op, Op::WriteVolatile(_)) => None,
                 None => {

@@ -148,6 +148,8 @@ pub fn translate(
     let shape = Shape::of(body.source.method);
     let method = body.source.method.number();
     f.signature = if loop_at.is_some() { loop_signature(CONV) } else { shape.signature(CONV) };
+    // Cranelift keeps distances from the first position, and one distance stands for no position.
+    f.params.ensure_base_srcloc(SourceLoc::new(0));
     let mut b = FunctionBuilder::new(f, context);
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);

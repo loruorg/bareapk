@@ -1,5 +1,6 @@
 //! Methods of the core library that become machine instructions.
 
+use bareapk_vm::Method;
 use bareapk_vm::compiled::layout;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{AtomicRmwOp, InstBuilder, MemFlagsData, Value, types::*};
@@ -7,11 +8,18 @@ use cranelift_codegen::ir::{AtomicRmwOp, InstBuilder, MemFlagsData, Value, types
 use super::{Translator, region};
 use crate::known::Op;
 use crate::operands::Bank;
-use crate::plan::{Call, Target};
+use crate::plan::Call;
 
 impl Translator<'_> {
     /// The value of an operation, or None if this processor has no instruction for it. The object is not null.
-    pub(super) fn operation(&mut self, n: usize, op: Op, args: &[Value], call: &Call) -> Option<Value> {
+    pub(super) fn operation(
+        &mut self,
+        n: usize,
+        method: &'static Method,
+        op: Op,
+        args: &[Value],
+        call: &Call,
+    ) -> Option<Value> {
         let bank = Bank::of(call.args.last().map_or(b'I', |a| a.1));
         if op == Op::CurrentThread {
             let env = self.fixed();
@@ -51,7 +59,7 @@ impl Translator<'_> {
                 let fixed = self.fixed();
                 self.b.ins().load(I32, fixed, at, layout::CLASS_OBJECT)
             }
-            Op::CharAt => return self.char_at(n, a, args[1], call),
+            Op::CharAt => return self.char_at(n, method, a, args[1], call),
             Op::IdentityHash => {
                 // The same as `Env::identity_hash`, which gives 0 for null too.
                 let place = ins.ushr_imm_s(a, 3);
@@ -108,8 +116,14 @@ impl Translator<'_> {
     }
 
     /// One character of a string, which has 8 or 16 bits for each.
-    fn char_at(&mut self, n: usize, string: Value, index: Value, call: &Call) -> Option<Value> {
-        let Target::Op(method, _) = call.target else { return None };
+    fn char_at(
+        &mut self,
+        n: usize,
+        method: &'static Method,
+        string: Value,
+        index: Value,
+        call: &Call,
+    ) -> Option<Value> {
         let at = self.heap(string);
         let fixed = self.fixed();
         let count = self.b.ins().load(I32, fixed, at, layout::STRING_COUNT as i32);
