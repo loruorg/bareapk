@@ -229,8 +229,10 @@ impl Looper {
         for event in &events[..count] {
             let fd = event.data as Fd;
             if fd == self.wake {
-                self.awake.store(false, Ordering::SeqCst);
+                // First the counter, then the flag. A wake between them finds the flag set and writes nothing, but the
+                // caller has not looked at its messages yet.
                 let _ = self.os.read(self.wake, &mut [0; 8]);
+                self.awake.store(false, Ordering::SeqCst);
                 found.woken = true;
                 continue;
             }
@@ -356,4 +358,45 @@ pub(super) fn register(reg: &mut Registry) {
             queue.0.polling.load(Ordering::Relaxed)
         })
         .method("nativeSetFileDescriptorEvents", "(JII)V", watch);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+
+    use bareapk_os::OsConfig;
+
+    use super::*;
+
+    #[test]
+    fn no_wake_is_lost() {
+        const ROUNDS: u32 = 100_000;
+        const LONG: Duration = Duration::from_secs(2);
+        let looper = Arc::new(Looper::new(&Os::new(OsConfig::default()).unwrap()).unwrap());
+        let (sent, seen) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let waiter = {
+            let (looper, sent, seen) = (looper.clone(), sent.clone(), seen.clone());
+            std::thread::spawn(move || {
+                while seen.load(Ordering::SeqCst) < ROUNDS {
+                    let start = Instant::now();
+                    looper.wait(Some(LONG), |wait| wait());
+                    assert!(start.elapsed() < LONG, "it slept through round {}", sent.load(Ordering::SeqCst));
+                    seen.store(sent.load(Ordering::SeqCst), Ordering::SeqCst);
+                }
+            })
+        };
+        // Two wakes shortly after each other. The second one often comes while the first one is read.
+        for round in 1..=ROUNDS {
+            sent.fetch_max(round, Ordering::SeqCst);
+            looper.wake();
+            if round % 2 == 0 {
+                while seen.load(Ordering::SeqCst) < round && !waiter.is_finished() {
+                    std::hint::spin_loop();
+                }
+            } else {
+                (0..round % 512).for_each(|_| std::hint::spin_loop());
+            }
+        }
+        waiter.join().unwrap();
+    }
 }
