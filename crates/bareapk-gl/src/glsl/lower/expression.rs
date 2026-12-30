@@ -4,7 +4,7 @@ use naga::{Expression, MathFunction, Statement};
 
 use super::Lowered;
 use super::function::{H, Passing, Writer, passing};
-use super::memory::member_index;
+use super::memory::{Spot, member_index};
 use super::module::{has_numbers, opaque_count, scalar};
 use crate::glsl::tree::{Direction, Expr, ExprKind, FunctionId, Unary};
 use crate::glsl::types::{Scalar, Shape, Type};
@@ -87,6 +87,21 @@ impl Writer<'_, '_> {
 
     /// Variables, and elements of other values.
     fn part(&mut self, e: &Expr) -> Lowered<H> {
+        if let ExprKind::Index(of, index) = &e.kind
+            && of.shape().is_some_and(|s| s.is_vector())
+            && index.constant().is_none()
+            && let Some(spot) = self.spot(of)?
+        {
+            // Drivers have faults with addresses of components in variables, so the number comes out of the whole vector.
+            let spot = match spot {
+                Spot::Memory(m) => Spot::Memory(self.index_memory(m, index)?),
+                other => {
+                    let whole = self.load_spot(&other, &of.ty)?;
+                    return self.access(whole, index);
+                }
+            };
+            return self.load_spot(&spot, &e.ty);
+        }
         if let Some(spot) = self.spot(e)? {
             return self.load_spot(&spot, &e.ty);
         }
@@ -282,7 +297,8 @@ impl Writer<'_, '_> {
             }
             let part =
                 if from.is_scalar() { value } else { self.components(value, 0, shape.rows, from.rows) };
-            let part = self.with_scalar(part, from, shape.scalar);
+            let rows = if from.is_scalar() { 1 } else { shape.rows };
+            let part = self.with_scalar(part, Shape::vector(from.scalar, rows), shape.scalar);
             return Ok(if from.is_scalar() { self.splat(part, shape.rows) } else { part });
         }
         let zero = self.constant(&Type::FLOAT, &[0]);

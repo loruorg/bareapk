@@ -2,6 +2,7 @@
 
 pub mod gradient;
 pub mod image;
+pub(crate) mod pixels;
 pub mod runtime;
 
 use std::sync::Arc;
@@ -10,10 +11,12 @@ use crate::bitmap::Bitmap;
 use crate::color::{Color, ColorFilter, ColorSpace, Xform};
 use crate::geom::{Matrix, Point, pt};
 use crate::raster::blend::{BlendMode, blend};
+use crate::raster::blit::Px;
 use crate::raster::lanes::{Lanes, N, Quad};
 use crate::raster::simd::kernels;
 use gradient::{Gradient, PreparedGradient};
 use image::PreparedImage;
+use pixels::AsPixels;
 use runtime::{PreparedEffect, RuntimeEffect};
 
 /// `Shader.TileMode`.
@@ -57,7 +60,8 @@ pub enum Shader {
     /// A shader whose colours go through a filter.
     Filtered(Arc<Shader>, Arc<ColorFilter>),
     /// A shader in the place of a picture with its colours. They have the range that pixels have.
-    Pixels(Arc<Shader>),
+    /// The number is the width of the picture.
+    Pixels(Arc<Shader>, usize),
 }
 
 impl Shader {
@@ -72,7 +76,7 @@ impl Shader {
                     && tile.1 != TileMode::Decal
             }
             Shader::Filtered(s, f) => s.is_opaque() && f.keeps_opaque(),
-            Shader::Pixels(s) => s.is_opaque(),
+            Shader::Pixels(s, _) => s.is_opaque(),
             Shader::Compose { .. } | Shader::Runtime(..) => false,
         }
     }
@@ -89,7 +93,7 @@ impl Shader {
                 *dst = Arc::new(dst.with_local(m));
                 *src = Arc::new(src.with_local(m));
             }
-            Shader::Filtered(inner, _) | Shader::Pixels(inner) => *inner = Arc::new(inner.with_local(m)),
+            Shader::Filtered(inner, _) | Shader::Pixels(inner, _) => *inner = Arc::new(inner.with_local(m)),
         }
         s
     }
@@ -124,7 +128,7 @@ impl Shader {
             }
             Shader::Runtime(e, local) => Shader::Runtime(Arc::new(e.detached(target)?), *local),
             Shader::Filtered(s, f) => Shader::Filtered(Arc::new(s.detached(target)?), f.clone()),
-            Shader::Pixels(s) => Shader::Pixels(Arc::new(s.detached(target)?)),
+            Shader::Pixels(s, width) => Shader::Pixels(Arc::new(s.detached(target)?), *width),
         })
     }
 
@@ -145,8 +149,8 @@ impl Shader {
             Shader::Image { bitmap, tile, filter, local } => {
                 let to_image = placed(local).invert()?;
                 let headroom = space.headroom();
-                let lit =
-                    bitmap.gain.as_ref().filter(|_| headroom > 1.0).and_then(|g| g.applied(bitmap, headroom));
+                let gain = bitmap.gain.as_ref().filter(|_| headroom > 1.0);
+                let lit = gain.and_then(|g| g.applied(bitmap, headroom, *filter));
                 let bitmap = lit.as_ref().unwrap_or(bitmap);
                 Prepared::Image(Box::new(PreparedImage::new(
                     bitmap, *tile, *filter, &to_image, space, color,
@@ -159,12 +163,18 @@ impl Shader {
                 Prepared::Compose(Box::new(both), *mode)
             }
             Shader::Runtime(e, local) => {
-                Prepared::Runtime(Box::new(e.prepare(&placed(local).invert()?, space, color)?))
+                let mut program = e.prepare(&placed(local).invert()?, space, color)?;
+                match program.take_picture() {
+                    Some(picture) => Prepared::Image(Box::new(picture)),
+                    None => Prepared::Runtime(Box::new(program)),
+                }
             }
             Shader::Filtered(s, f) => {
                 Prepared::Filtered(Box::new(s.prepare_part(m, outer, space, color)?), f.clone(), *space)
             }
-            Shader::Pixels(s) => Prepared::Pixels(Box::new(s.prepare_part(m, outer, space, color)?)),
+            Shader::Pixels(s, width) => {
+                Prepared::Pixels(Box::new(AsPixels::new(s.prepare_part(m, outer, space, color)?, *width)))
+            }
         })
     }
 }
@@ -178,7 +188,7 @@ pub(crate) enum Prepared {
     Compose(Box<(Prepared, Prepared)>, BlendMode),
     Runtime(Box<PreparedEffect>),
     Filtered(Box<Prepared>, Arc<ColorFilter>, ColorSpace),
-    Pixels(Box<Prepared>),
+    Pixels(Box<AsPixels>),
 }
 
 impl Prepared {
@@ -200,7 +210,8 @@ impl Prepared {
                 both.0.read_anywhere();
                 both.1.read_anywhere();
             }
-            Prepared::Filtered(s, ..) | Prepared::Pixels(s) => s.read_anywhere(),
+            Prepared::Filtered(s, ..) => s.read_anywhere(),
+            Prepared::Pixels(s) => s.read_anywhere(),
             // A program has done this for its own children.
             Prepared::Color(_) | Prepared::Gradient(_) | Prepared::Runtime(_) => {}
         }
@@ -223,10 +234,27 @@ impl Prepared {
                 s.eval(at, n, out);
                 f.apply(out, n, space);
             }
-            Prepared::Pixels(s) => {
-                s.eval(at, n, out);
-                out.clamp01(n);
-            }
+            Prepared::Pixels(s) => s.eval(at, n, out),
+        }
+    }
+
+    /// Whether [`bytes`](Self::bytes) is worth a question.
+    pub fn has_bytes(&self) -> bool {
+        match self {
+            Prepared::Image(_) => true,
+            Prepared::Runtime(e) => e.is_samples(),
+            Prepared::Pixels(s) => s.has_bytes(),
+            _ => false,
+        }
+    }
+
+    /// Fills a row with the colours as bytes, which is faster than one block after the other. False when it needs those.
+    pub fn bytes(&self, x: i32, y: i32, out: &mut [Px]) -> bool {
+        match self {
+            Prepared::Image(i) => i.bytes(x, y, out),
+            Prepared::Runtime(e) => e.bytes(x, y, out),
+            Prepared::Pixels(s) => s.bytes(x, y, out),
+            _ => false,
         }
     }
 
@@ -256,6 +284,15 @@ impl Coords {
             *v = (x + i as i32) as f32 + 0.5;
         }
         self.y.0 = [y as f32 + 0.5; N];
+    }
+
+    /// The first pixel when these are the centres of a whole block of neighbours.
+    pub fn pixel(&self) -> Option<(i32, i32)> {
+        const NEAR: f32 = 1e-3;
+        let (x, y) = (self.x.0[0] - 0.5, self.y.0[0] - 0.5);
+        let (column, row) = (x.round(), y.round());
+        let exact = (x - column).abs() < NEAR && (y - row).abs() < NEAR && image::is_row(&self.x, &self.y);
+        exact.then_some((column as i32, row as i32))
     }
 
     pub fn mapped(&self, m: &Matrix) -> Coords {
