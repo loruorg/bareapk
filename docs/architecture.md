@@ -101,9 +101,17 @@ The folder appears under its name only when it is complete. `image.json` has `ve
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
 - The heap range starts at an offset that small integers, colours and resource IDs do not hit.
+- An object that a collection has reached keeps its mark and is old. Most collections follow only new objects. They start at
+  the stacks, the handles and the old objects that got a reference since the last collection. Whoever stores a reference
+  writes a byte for the 512 bytes in which the object starts (`mem/cards.rs`), after the store. So the pause depends on what
+  is new and alive, not on the size of the heap.
+- When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
+  the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
+  Only an app that has no memory left stands still for a complete collection.
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
-  about 2 percent of the time. When an app has taken no new block for half a second, one thread collects and gives free
-  pages back to the system. It sleeps without a timer until the app takes a block again.
+  about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
+  thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
+- In tests a second search without marks and notes follows each collection. It panics when an object is lost.
 
 ## Memory of the process
 
@@ -115,7 +123,7 @@ tables of an app are unpacked once into the profile and mapped from there. The p
 4 GB, because the correction of its addresses would cost each session 2 MB.
 
 `bareapk_mem::Rest` does work when something was not used for a while. When an app shows at most 6 pictures in 2 seconds, a
-session collects garbage, empties its caches, packs its pictures and takes the pages of files out of its memory
+session empties its caches, packs its pictures and takes the pages of files out of its memory
 (`quiet.rs`). All of it comes back on use. From then on the session has no wake-ups. An app with a cursor that blinks rests
 again after 4, 8 and then each 16 seconds. While the app plays sound there is no collection, because apps forget to keep
 their players. An app that never stops takes the pages of files out of its memory every 3 seconds.
@@ -196,8 +204,15 @@ through the page cache.
 The files are in the folder `start` of the platform, one for each version of a program. The name comes from a digest of all
 that the contents depend on: the platform's list of files, the program, the processor, the user, the environment, and the
 natives with their marks. The file with machine code has the same name. `bareapk setup` makes the image.
-Without one an app starts slower and works the same, and a process with low priority makes it eight seconds later. The maker writes
-under another name, reads the file again and renames it. The eight newest images stay.
+Without one an app starts slower and works the same, and a process with low priority makes it eight seconds later. The maker
+writes under another name, reads the file again and renames it. The eight newest images stay.
+
+The classes of an app get a file too, in its profile (`image/app.rs`). Eight seconds after the start a session writes down
+where its DEX files lie in the memory range, and which classes it has used. A process with low priority links these classes
+in a runtime with the start image and writes their data to the file. The next session with the same files at the same places
+maps it. A class of the file has no loader and no `Class` object until the app asks for it. Then the session checks that its
+superclass and interfaces are the ones that it was linked with, and connects it. If they are others, it links the class as
+usual. The file has nothing that code of the app has done.
 
 ## Natives
 
