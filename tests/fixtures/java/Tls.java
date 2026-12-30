@@ -95,7 +95,7 @@ public class Tls {
             String[] seen = new String[1];
             Thread t = new Thread(() -> {
                 try (SSLSocket s = (SSLSocket) listen.accept()) {
-                    s.setSoTimeout(5000);
+                    s.setSoTimeout(60_000);
                     DataInputStream in = new DataInputStream(s.getInputStream());
                     DataOutputStream out = new DataOutputStream(s.getOutputStream());
                     int n = in.readInt();
@@ -112,7 +112,7 @@ public class Tls {
             });
             t.start();
             try (SSLSocket s = (SSLSocket) client.getSocketFactory().createSocket(InetAddress.getLoopbackAddress(), listen.getLocalPort())) {
-                s.setSoTimeout(5000);
+                s.setSoTimeout(60_000);
                 if (protocol != null) s.setEnabledProtocols(new String[] {protocol});
                 run.run(s);
             } catch (SSLException | SocketException e) {

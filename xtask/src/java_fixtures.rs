@@ -4,10 +4,12 @@
 //! as the JVM. The result goes to `target/fixtures/java`: `programs.dex` and `Name.expected`.
 
 use std::error::Error;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -127,6 +129,34 @@ pub(crate) fn make_dex(tools: &Tools, classes: &Path, out: &Path) -> Result<()> 
     Ok(())
 }
 
+/// Far more than any program needs. One that waits for ever would stop the build.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// Writes what a program prints to a file, if the program ends well and in time.
+fn run_program(command: &mut Command, to: &Path) -> Result<()> {
+    let (printed, errors) = (to.with_extension("printed"), to.with_extension("errors"));
+    let mut child = command.stdout(File::create(&printed)?).stderr(File::create(&errors)?).spawn()?;
+    let end = Instant::now() + LIMIT;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() > end {
+            child.kill()?;
+            child.wait()?;
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let text = String::from_utf8_lossy(&std::fs::read(&errors)?).into_owned();
+    std::fs::remove_file(&errors)?;
+    match status {
+        Some(s) if s.success() => Ok(std::fs::rename(&printed, to)?),
+        Some(s) => Err(format!("ended with {s}:\n{text}").into()),
+        None => Err(format!("did not end within {} seconds:\n{text}", LIMIT.as_secs()).into()),
+    }
+}
+
 /// Runs each program on the JVM, several at a time.
 fn run_programs(tools: &Tools, classes: &Path, out: &Path, programs: &[String]) -> Result<()> {
     let next = AtomicUsize::new(0);
@@ -136,15 +166,9 @@ fn run_programs(tools: &Tools, classes: &Path, out: &Path, programs: &[String]) 
         for _ in 0..threads {
             s.spawn(|| {
                 while let Some(name) = programs.get(next.fetch_add(1, Relaxed)) {
-                    let done = execute(
-                        Command::new(tools.java.join("java"))
-                            .args(JVM_OPTIONS)
-                            .arg("-cp")
-                            .arg(classes)
-                            .arg(name),
-                    )
-                    .and_then(|o| Ok(std::fs::write(out.join(format!("{name}.expected")), o.stdout)?));
-                    if let Err(e) = done {
+                    let mut command = Command::new(tools.java.join("java"));
+                    command.args(JVM_OPTIONS).arg("-cp").arg(classes).arg(name);
+                    if let Err(e) = run_program(&mut command, &out.join(format!("{name}.expected"))) {
                         failed.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{name}: {e}"));
                     }
                 }
