@@ -40,12 +40,14 @@ pub struct Listed {
     pub seen: HashMap<u32, Arc<Feedback>>,
 }
 
-/// Finds what a list names. `loader` is a `java.lang.ClassLoader`, or null for the platform. Classes are linked, and no static
-/// initializer runs.
-pub fn read(env: &Env, loader: Ref, list: &str) -> Listed {
+/// Links and finds a class by its descriptor. No static initializer runs.
+pub type FindClass<'a> = &'a dyn Fn(&str) -> Option<&'static Class>;
+
+/// Finds what a list names.
+pub fn read(env: &Env, find: FindClass<'_>, list: &str) -> Listed {
     let mut found = Listed::default();
     let mut classes: HashMap<&str, Option<&'static Class>> = HashMap::new();
-    let mut class_of = |name| *classes.entry(name).or_insert_with(|| env.link_class(loader, name));
+    let mut class_of = |name| *classes.entry(name).or_insert_with(|| find(name));
     let method_of = |class: Option<&'static Class>, text: &str| {
         let (name, descriptor) = text.split_at(text.find('(')?);
         env.vm().bytecode_of(class?, name, descriptor)
@@ -92,9 +94,10 @@ pub fn read(env: &Env, loader: Ref, list: &str) -> Listed {
     found
 }
 
-/// The methods of a list that exist and run bytecode, in its order.
+/// The methods of a list that exist and run bytecode, in its order. `loader` is a `java.lang.ClassLoader`, or null for the
+/// platform.
 pub fn methods(env: &Env, loader: Ref, list: &str) -> Vec<&'static Method> {
-    read(env, loader, list).methods
+    read(env, &|name| env.link_class(loader, name), list).methods
 }
 
 fn descriptor(class: &Class) -> String {

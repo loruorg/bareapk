@@ -299,8 +299,8 @@ fn kept() {
     run();
     assert!(keeper.has_news(env.vm()));
     let notes = keeper.notes(env.vm());
-    let make =
-        |path: &Path, key: &_| bareapk_jit::ahead::make_kept(&env, loader.get(&env), &notes, path, key);
+    let find = |name: &str| env.link_class(loader.get(&env), name);
+    let make = |path: &Path, key: &_| bareapk_jit::ahead::make_kept(&env, &find, &notes, path, key);
     let made = use_code(&env, Part::App, make).unwrap();
     assert!(made.methods > 30, "{made:?}");
     assert!(!keeper.has_news(env.vm()));

@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bareapk_vm::compiled::ahead::{self, Digest32, Part, Piece};
-use bareapk_vm::{Class, Env, Method, Ref, Vm};
+use bareapk_vm::{Class, Env, Method, Vm};
 use cranelift_codegen::Context;
 
 use crate::Refused;
 use crate::compile::{Cells, Quality, Shared, Translated, lock};
 use crate::plan::Extent;
-use crate::profile::{self, Feedback};
+use crate::profile::{self, Feedback, FindClass};
 
 /// Cranelift walks through large methods by recursion.
 const STACK: usize = 16 << 20;
@@ -68,11 +68,17 @@ pub fn make(
     make_with(env, part, methods, HashMap::new(), threads, path, key)
 }
 
-/// Makes the file of an app, for [`Part::App`], out of the [notes](crate::Keeper::notes) of a session. `loader` is the class
-/// loader of the app, whose classes are where all sessions will have them. One thread does the work, because the user can do
+/// Makes the file of an app, for [`Part::App`], out of the [notes](crate::Keeper::notes) of a session. `find` gives the classes
+/// of the app, which are where all sessions will have them. One thread does the work, because the user can do
 /// something else meanwhile.
-pub fn make_kept(env: &Env, loader: Ref, notes: &str, path: &Path, key: &[u8; 32]) -> Result<Made, Refused> {
-    let listed = profile::read(env, loader, notes);
+pub fn make_kept(
+    env: &Env,
+    find: FindClass<'_>,
+    notes: &str,
+    path: &Path,
+    key: &[u8; 32],
+) -> Result<Made, Refused> {
+    let listed = profile::read(env, find, notes);
     prepare_for(env, &listed.methods, Extent::Much);
     make_with(env, Part::App, &listed.methods, listed.seen, 1, path, key)
 }
